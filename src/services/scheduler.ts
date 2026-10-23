@@ -45,6 +45,7 @@ import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
+import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
 import { cleanText, promptOf, type ScheduleEntry, targetOf } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
@@ -99,6 +100,7 @@ export function startScheduler({ deps, onChange = () => {} }: { deps: Deps; onCh
   // tick finishes the entry instead of sending it again.
   const delivered = new Map<string, number>() // id -> next
   let waking = 0
+  let quietNote = '' // what the log last said about the quiet window
   let timer: ReturnType<typeof setTimeout> | undefined
   let ticking = false
   let stopped = false
@@ -119,6 +121,18 @@ export function startScheduler({ deps, onChange = () => {} }: { deps: Deps; onCh
       const later = (e: ScheduleEntry): boolean => typeof e.retryAt === 'number' && e.retryAt > now
       const due = listEntries().filter(e => e.next <= now && !flying.has(e.key) && !tried(e) && !later(e))
       if (!due.length) return
+      // The quiet window (core/quiet-window.ts): due runs wait for its end, not counted as waiting,
+      // so nothing wakes or prompts a session by itself meanwhile.
+      const quiet = quietWindowOf(cfg.quietWindow)
+      if (quiet && 'error' in quiet) {
+        if (quietNote !== quiet.error) log(`schedule: quietWindow ignored: ${quiet.error}`)
+        quietNote = quiet.error
+      } else if (quiet && inQuietWindow(quiet.window, now)) {
+        const { start, end, timeZone } = quiet.window
+        if (quietNote !== 'held') log(`schedule: quiet window ${start}-${end} ${timeZone}: due runs held until it ends`)
+        quietNote = 'held'
+        return
+      } else quietNote = ''
       // Fresh: whether a session sleeps or works decides what happens now.
       const items = await collect(deps)
       const set = deps.profiles()

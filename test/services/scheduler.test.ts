@@ -474,3 +474,33 @@ test('a call report waits for a working session, then goes in as information; th
   assert.deepEqual([runs(box)[0]?.result, runs(box)[0]?.kind, runs(box)[0]?.text], ['sent', 'call', 'Release 2.4 call'])
   assert.equal(read(box, 'dddd01'), null)
 })
+
+describe('quiet window', () => {
+  const hhmm = (ms: number): string => new Date(ms).toISOString().slice(11, 16)
+
+  test('a reminder due inside the quiet window waits, not sent and not counted as waiting', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee1', text: 'not at night', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box, {
+      quietWindow: { start: hhmm(Date.now() - HOUR), end: hhmm(Date.now() + HOUR), timeZone: 'UTC' },
+    })
+    await sleep(1500)
+    assert.deepEqual(prompts(box), [])
+    assert.deepEqual(runs(box), [])
+    const held = read(box, 'eeeee1')
+    assert.ok(held)
+    assert.equal(held?.waited, undefined)
+  })
+
+  test('outside the quiet window a due reminder goes as usual', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee2', text: 'by day', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box, {
+      quietWindow: { start: hhmm(Date.now() + HOUR), end: hhmm(Date.now() + 2 * HOUR), timeZone: 'UTC' },
+    })
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] by day'])
+  })
+})
