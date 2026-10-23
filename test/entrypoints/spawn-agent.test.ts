@@ -99,7 +99,9 @@ const callList = (box: Sandbox) => {
 }
 
 test('a folder as given: ~ is the home folder', () => {
-  assert.equal(absoluteDir('~'), absoluteDir(process.env.USERPROFILE || process.env.HOME || ''))
+  // os.homedir() follows USERPROFILE on Windows and HOME elsewhere
+  const home = process.platform === 'win32' ? process.env.USERPROFILE || process.env.HOME : process.env.HOME
+  assert.equal(absoluteDir('~'), absoluteDir(home || ''))
   assert.equal(absoluteDir('"C:\\Work"'), absoluteDir('C:\\Work'))
 })
 
