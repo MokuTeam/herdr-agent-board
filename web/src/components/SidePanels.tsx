@@ -1,14 +1,17 @@
 // The side panels, one open at a time in their shared place: the session sheet, the categories,
 // the schedule, the archive and, with more than one Claude profile folder found, the profiles; sleep
-// and wake while the payload carries its state line; the phones while the remote mode is on. A session sheet that fails to draw says so on its own and
+// and wake while the payload carries its state line; the phones while the remote mode is on; the
+// paths on this computer on the board seen from another device. A session sheet that fails to draw says so on its own and
 // leaves the board; opening another session tries again.
 import type { Archive } from '../hooks/useArchive.ts'
 import { offersProfiles } from '../models/profiles.ts'
+import { remotePage } from '../models/remote-page.ts'
 import { isWakeView } from '../models/wake.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { ArchivePanel } from './archive/ArchivePanel.tsx'
 import { CategoriesPanel, type CategoriesPanelProps } from './categories/CategoriesPanel.tsx'
 import { ErrorBoundary } from './ErrorBoundary.tsx'
+import { LocalPathsPanel, type LocalPathsPanelProps } from './phones/LocalPathsPanel.tsx'
 import { PhonesPanel, type PhonesPanelProps } from './phones/PhonesPanel.tsx'
 import { ProfilesPanel, type ProfilesPanelProps } from './profiles/ProfilesPanel.tsx'
 import { SchedulePanel, type SchedulePanelProps } from './schedule/SchedulePanel.tsx'
@@ -24,13 +27,24 @@ export interface SidePanelsProps {
   wake?: WakePanelProps
   /** Settings → Phones…; drawn only while the remote mode is on (the payload's `remote`). */
   phones?: PhonesPanelProps
+  /** Settings → Paths on this computer…; drawn only on the board seen from another device. */
+  localPaths?: LocalPathsPanelProps
   /** What the page hands the session sheet. */
   sheet?: SheetSlots
   /** The archive's panel (hooks/useArchive.ts); none: not drawn. */
   archive?: Archive
 }
 
-export function SidePanels({ categories, schedule, profiles, wake, phones, sheet, archive }: SidePanelsProps) {
+export function SidePanels({
+  categories,
+  schedule,
+  profiles,
+  wake,
+  phones,
+  localPaths,
+  sheet,
+  archive,
+}: SidePanelsProps) {
   const { data, ui, dispatch } = useBoardContext()
   return (
     <>
@@ -43,6 +57,7 @@ export function SidePanels({ categories, schedule, profiles, wake, phones, sheet
       {profiles && offersProfiles(data?.profiles) && <ProfilesPanel {...profiles} />}
       {wake && isWakeView(data?.wake) && <WakePanel {...wake} />}
       {phones && data?.remote && <PhonesPanel {...phones} />}
+      {localPaths && remotePage() && <LocalPathsPanel {...localPaths} />}
     </>
   )
 }

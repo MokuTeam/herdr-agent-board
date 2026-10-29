@@ -15,6 +15,7 @@ import { CARD_TEXT_KEY, cardTextNow, setCardText } from '../models/card-text.ts'
 import { LOOK_KEY, lookNow, setLook } from '../models/look.ts'
 import { type Dock, isDock } from '../models/panel-layout.ts'
 import { offersProfiles } from '../models/profiles.ts'
+import { remotePage } from '../models/remote-page.ts'
 import { settingPicked, settingsMenu } from '../models/settings-menu.ts'
 import { reducedMotion } from '../models/spring.ts'
 import { setTheme, THEME_KEY, themeNow } from '../models/theme.ts'
@@ -59,6 +60,9 @@ export interface SettingsDeps {
   /** The remote mode is on: Phones… is offered. */
   phones?(): boolean
   openPhones?(): void
+  /** The board on another device: Paths on this computer… is offered. */
+  localPaths?(): boolean
+  openLocalPaths?(): void
 }
 
 /** The menu out of the gear (`keyboard`: opened from the keyboard, the first item lit). */
@@ -79,6 +83,7 @@ export function settingsMenuFrom(deps: SettingsDeps): (button: HTMLElement, keyb
       fold: deps.fold(),
       wake: deps.wake?.() ?? false,
       phones: deps.phones?.() ?? false,
+      localPaths: deps.localPaths?.() ?? false,
     })
     const source: MenuSource = keyboard ? 'keyboard' : deps.coarse() ? 'touch' : 'mouse'
     deps.menu.open(items, {
@@ -100,6 +105,7 @@ export function settingsMenuFrom(deps: SettingsDeps): (button: HTMLElement, keyb
         else if (pick?.kind === 'wake') deps.openWake?.()
         else if (pick?.kind === 'fold') deps.chooseFold(pick.value)
         else if (pick?.kind === 'phones') deps.openPhones?.()
+        else if (pick?.kind === 'localPaths') deps.openLocalPaths?.()
       },
     })
   }
@@ -191,18 +197,20 @@ const crossFade = (): ((apply: () => void) => unknown) | undefined =>
 
 /**
  * Settings for the page: `menu` is the board's one menu (hooks/useContextMenus.ts);
- * `openProfiles` opens the Profiles panel, `openPhones` the Phones panel, `openWake` Sleep and wake.
+ * `openProfiles` opens the Profiles panel, `openPhones` the Phones panel, `openWake` Sleep and wake,
+ * `openLocalPaths` Paths on this computer.
  */
 export function useSettingsMenu(
   menu: MenuEngine,
   openProfiles: () => void,
   openPhones: () => void = () => {},
   openWake: () => void = () => {},
+  openLocalPaths: () => void = () => {},
 ): SettingsMenu {
   const { t, choose } = useLanguage()
   const board = useBoardContext()
   const place = usePanelPlace()
-  const latest = useLatest({ t, choose, board, openProfiles, openPhones, openWake })
+  const latest = useLatest({ t, choose, board, openProfiles, openPhones, openWake, openLocalPaths })
   const [expanded, setExpanded] = useState(false)
   const [gear] = useState(() => {
     const open = settingsMenuFrom({
@@ -267,6 +275,8 @@ export function useSettingsMenu(
       openWake: () => latest.current.openWake(),
       phones: () => !!latest.current.board.data?.remote,
       openPhones: () => latest.current.openPhones(),
+      localPaths: remotePage,
+      openLocalPaths: () => latest.current.openLocalPaths(),
     })
     return settingsGear(menu, open, setExpanded)
   })

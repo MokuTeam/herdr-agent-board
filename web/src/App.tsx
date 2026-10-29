@@ -71,6 +71,8 @@ export function App() {
   const [wake, setWake] = useState(false)
   // Settings → Phones…, while the remote mode is on; a phone that asks to pair opens it.
   const [phones, setPhones] = usePhonesPanel()
+  // Settings → Paths on this computer…, on the board seen from another device.
+  const [localPaths, setLocalPaths] = useState(false)
   // The reminders' buttons, shared by the schedule panel and the sheet.
   const reminders = useSchedule()
   // Sessions off the board and back, the archive's panel; Retry on a session back from it is its Return again.
@@ -120,6 +122,7 @@ export function App() {
     () => setProfiles(true),
     () => setPhones(true),
     () => setWake(true),
+    () => setLocalPaths(true),
   )
   // The lanes control and the profile switch folded into pills: their choices as menus.
   const picks = useSegmentPicks(menus.menu)
@@ -187,6 +190,7 @@ export function App() {
         profiles={{ open: profiles, onClose: () => setProfiles(false) }}
         wake={{ open: wake, onClose: () => setWake(false) }}
         phones={{ open: phones, onClose: () => setPhones(false) }}
+        localPaths={{ open: localPaths, onClose: () => setLocalPaths(false) }}
         archive={archive}
         sheet={{
           onNewSession: newSession,

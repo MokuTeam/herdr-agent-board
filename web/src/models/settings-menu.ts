@@ -6,6 +6,7 @@
 // browser's too (components/panel/place.ts). With more than one Claude
 // profile folder found, Profiles… opens their panel (components/profiles/ProfilesPanel.tsx). While
 // the remote mode is on (core/remote.ts), Phones… opens theirs (components/phones/PhonesPanel.tsx).
+// The board on another device has Paths on this computer… (components/phones/LocalPathsPanel.tsx).
 // While the payload carries wake's state line, Sleep and wake… opens its panel (components/wake).
 // How sessions asleep in "Waiting" fold is the board's, for every board (src/core/fold-mode.ts).
 import { FOLD_MODES, type FoldMode, isFoldMode } from '../../../src/core/fold-mode.ts'
@@ -39,6 +40,8 @@ export interface SettingsNow {
   wake?: boolean
   /** The remote mode is on (the payload's `remote`): Phones… is offered. */
   phones?: boolean
+  /** The board on another device (models/remote-page.ts): Paths on this computer… is offered. */
+  localPaths?: boolean
 }
 
 export function settingsMenu(now: SettingsNow): MenuEntry[] {
@@ -94,6 +97,7 @@ export function settingsMenu(now: SettingsNow): MenuEntry[] {
     ...(now.profiles ? [{ id: 'profiles', label: t('set.profiles') }] : []),
     ...(now.wake ? [{ id: 'wake', label: t('set.wake') }] : []),
     ...(now.phones ? [{ id: 'phones', label: t('set.phones') }] : []),
+    ...(now.localPaths ? [{ id: 'localPaths', label: t('set.localPaths') }] : []),
     { separator: true },
     { id: 'sleepers', label: t('tb.sleepersTitle'), checked: now.sleepers },
     ...(now.fold
@@ -122,6 +126,7 @@ export type SettingPick =
   | { kind: 'wake' }
   | { kind: 'fold'; value: FoldMode }
   | { kind: 'phones' }
+  | { kind: 'localPaths' }
   | null
 
 export function settingPicked(id: string): SettingPick {
@@ -135,5 +140,6 @@ export function settingPicked(id: string): SettingPick {
   if (id === 'wake') return { kind: 'wake' }
   if (kind === 'fold' && isFoldMode(value)) return { kind, value }
   if (id === 'phones') return { kind: 'phones' }
+  if (id === 'localPaths') return { kind: 'localPaths' }
   return null
 }
