@@ -288,22 +288,23 @@ test('a busy refusal can be retried after restart only on the original terminal'
   }
 })
 
-test('Workdesk workers remind their exact master once per turn, including sleep, with durable deduplication', async () => {
+test('Workdesk workers remind their exact master for the exact card among several open handoffs, with durable deduplication', async () => {
   isolatedHome()
   const cfg = normalizeConfig({ workdesk: { executable: process.execPath, topology: { deviceId: 'mac' } } })
   const deps = { cfg, log() {} } as unknown as Deps
   const db = openDb()
   if (!db) throw new Error('Missing test Board database')
   const master = { key: coordinator, sid: coordinator, name: 'Board-codex-master', lane: 'board' }
-  const addHandoff = (id: number, owner = master) => {
+  const addHandoff = (id: number, owner = master, key = `BOARD-${id}`) => {
     const store = workdeskStore(db)
     store.reserve(id, owner)
     store.handoff(
-      { ...task(id), key: `BOARD-${id}`, status: 'doing', executor: owner.name, executor_model: 'codex' },
+      { ...task(id), key, status: 'doing', executor: owner.name, executor_model: 'codex' },
       owner,
       Date.now(),
     )
   }
+  addHandoff(18)
   addHandoff(8)
   changeWorkerRoster(db, coordinator, { op: 'link', worker })
   const prompts: { sid: string | null; text: string; terminal: string | undefined }[] = []
@@ -312,14 +313,14 @@ test('Workdesk workers remind their exact master once per turn, including sleep,
       prompts.push({ sid: target.session, text, terminal: options?.boundTerminal })
       return { ok: true }
     })
-  const workerItem = item(worker, 'p1', { agent: 'claude' })
+  const workerItem = item(worker, 'p1', { agent: 'claude', name: 'BOARD-8 · Проверка 50%' })
   const masterItem = item(coordinator, 'p2')
   const foreignItem = item(other, 'p3', { name: master.name })
   let svc = start()
   function show(status: 'working' | 'idle' | 'sleeping', masterStatus = 'idle', duplicateMaster = false) {
     const workerPane = { ...live(worker, 'p1', status), agent: 'claude' }
     const masterPane = live(coordinator, 'p2', masterStatus)
-    const foreignPane = live(other, 'p3', status === 'idle' ? 'done' : 'working')
+    const foreignPane = live(other, 'p3', status === 'working' ? 'working' : 'done')
     svc.observe(
       snapshot(
         ...(status === 'sleeping' ? [] : [workerPane]),
@@ -367,9 +368,21 @@ test('Workdesk workers remind their exact master once per turn, including sleep,
     show('idle')
     expect(prompts).toHaveLength(2)
 
-    addHandoff(10, { ...master, key: other, sid: other })
+    const newMaster = { ...master, key: other, sid: other }
+    addHandoff(10, newMaster)
     show('working')
     show('idle')
+    expect(prompts).toHaveLength(2) // BOARD-8 cannot be resolved using another card at that master.
+
+    workerItem.name = 'Исполнитель без ключа'
+    show('working')
+    show('idle')
+    expect(prompts).toHaveLength(2)
+
+    addHandoff(11, newMaster, 'BOARD-9')
+    workerItem.name = 'BOARD-9 · Неоднозначный ключ'
+    show('working')
+    show('sleeping')
     expect(prompts).toHaveLength(2)
   } finally {
     await svc.stop()

@@ -19,7 +19,14 @@ function ordinary(item: Item): boolean {
   return item.key === item.session && workdeskAgent(item.agent) && !item.fork && !item.call && !item.day
 }
 
-function bindings(onlyTask: number | undefined): Map<string, WorkerReminderBinding> | null {
+const canonicalKey = /^[A-Z]{1,12}-[1-9][0-9]{0,15}$/
+
+type MasterCard = { taskId: number; thread: string; key: string | null }
+
+function bindings(
+  onlyTask: number | undefined,
+  exact: (sid: string) => Item | undefined,
+): Map<string, WorkerReminderBinding> | null {
   if (damageOf() !== null) return null
   const db = openDb({ create: false })
   if (!db) return null
@@ -35,42 +42,50 @@ function bindings(onlyTask: number | undefined): Map<string, WorkerReminderBindi
     const handoffs = db.db.query<{ task_id: number; thread_id: string; executor: string }, [string]>(
       'SELECT task_id, thread_id, executor FROM workdesk_handoffs WHERE session_key = ? AND thread_id IS NOT NULL',
     )
-    const cards = new Map<string, Omit<WorkerReminderBinding, 'sid'> | null>()
+    const cards = new Map<string, MasterCard[]>()
     for (const { sid, master } of workers) {
       if (!stableWorkdeskSid(sid) || !stableWorkdeskSid(master) || sid === master) continue
-      if (!cards.has(master)) {
-        const open = handoffs.all(master).filter(row => {
+      const worker = exact(sid)
+      if (!worker) continue
+      let open = cards.get(master)
+      if (!open) {
+        open = handoffs.all(master).flatMap(row => {
           const thread = getThread(db, row.thread_id)
-          return (
-            thread &&
-            isOpen(thread.status) &&
-            thread.assignee?.kind === 'session' &&
-            thread.assignee.key === master &&
-            thread.assignee.name === row.executor
+          if (
+            !thread ||
+            !isOpen(thread.status) ||
+            thread.assignee?.kind !== 'session' ||
+            thread.assignee.key !== master ||
+            thread.assignee.name !== row.executor
           )
-        })
-        const [card] = open
-        let key: unknown
-        if (open.length === 1 && card && (onlyTask === undefined || onlyTask === card.task_id)) {
+            return []
           // The original handoff note contains the canonical key even if the thread is renamed.
-          const first = entriesOf(db, card.thread_id)[1]
-          if (first?.type === 'note' && first.author.kind === 'owner') {
+          const note = entriesOf(db, row.thread_id)[1]
+          let key: unknown
+          if (note?.type === 'note' && note.author.kind === 'owner') {
             try {
-              key = object(JSON.parse(first.text.split('\n\n').at(-1) ?? ''))?.key
+              key = object(JSON.parse(note.text.split('\n\n').at(-1) ?? ''))?.key
             } catch {
               // Older handoffs may lack a canonical key.
             }
           }
-        }
-        cards.set(
-          master,
-          card && typeof key === 'string' && /^[A-Z]{1,12}-[1-9][0-9]{0,15}$/.test(key)
-            ? { master, thread: card.thread_id, key }
-            : null,
-        )
+          return [
+            {
+              taskId: row.task_id,
+              thread: row.thread_id,
+              key: typeof key === 'string' && canonicalKey.test(key) ? key : null,
+            },
+          ]
+        })
+        cards.set(master, open)
       }
-      const card = cards.get(master)
-      if (card) result.set(sid, { sid, ...card })
+      // The crew's session name starts with KEY ·. The SID roster establishes who owns
+      // the worker; the prefix only narrows that master's confirmed handoffs.
+      const prefix = worker.name.match(/^([^ ]+) · \S/u)?.[1]
+      const matches = prefix && canonicalKey.test(prefix) ? open.filter(card => card.key === prefix) : open
+      const [card] = matches
+      if (matches.length === 1 && card?.key && (onlyTask === undefined || onlyTask === card.taskId))
+        result.set(sid, { sid, master, thread: card.thread, key: card.key })
     }
     return result
   } finally {
@@ -89,13 +104,13 @@ export function observeWorkerReminders(
 ): Promise<void> | undefined {
   const cfg = workdeskConfig(deps.cfg.workdesk)
   if (!cfg?.topologyDeviceId) return
-  const routes = bindings(cfg.onlyTaskId)
-  if (!routes) return
   const exact = (sid: string) => {
     const matches = items.filter(item => item.session === sid)
     const [item] = matches
     return matches.length === 1 && item && ordinary(item) ? item : undefined
   }
+  const routes = bindings(cfg.onlyTaskId, exact)
+  if (!routes) return
   const observations: WorkerReminderObservation[] = []
   for (const route of routes.values()) {
     const item = exact(route.sid)
@@ -110,15 +125,16 @@ export function observeWorkerReminders(
   if (!canDeliver) return
   for (const pending of journal.pendingWorkerReminders()) {
     const { id, sid, master, thread, key, reason } = pending
+    const worker = exact(sid)
+    if (!worker) continue
     const route = routes.get(sid)
     if (route?.master !== master || route.thread !== thread || route.key !== key) {
       if (journal.reserveWorkerReminder(id)) journal.finishWorkerReminder(id)
       continue
     }
-    const worker = exact(sid)
     const target = exact(master)
     const native = current.find(o => o.sid === master && o.phase === 'free' && o.pane === target?.pane)
-    if (!worker || !target || !native || target.sleeping || !journal.reserveWorkerReminder(id)) continue
+    if (!target || !native || target.sleeping || !journal.reserveWorkerReminder(id)) continue
     const message = reason === 'free' ? 'исполнитель завершил ход' : 'исполнитель перешёл в сон'
     return deliver(deps, target, `[Workdesk] ${key} · ${message}. Проверь состояние карточки.`, {
       free: true,
