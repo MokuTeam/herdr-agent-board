@@ -12,6 +12,7 @@ import type { WorkdeskEvent } from '../core/workdesk-events.ts'
 import { stableWorkdeskSid } from '../core/workdesk-topology.ts'
 import { send } from './actions.ts'
 import type { Deps } from './deps.ts'
+import { observeWorkerReminders } from './workdesk-worker-reminders.ts'
 
 export function sessionObservations(snapshot: HerdrSnapshot, items: readonly Item[]): SessionObservation[] {
   const native = snapshot.panes.flatMap(pane => {
@@ -43,6 +44,7 @@ export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
   let stageTimer: ReturnType<typeof setTimeout> | undefined
   let stopping = false
   let dispatch: Promise<void> | undefined
+  let workerDispatch: Promise<void> | undefined
   let logged = false
   const listeners = new Set<() => void>()
   function enabled() {
@@ -123,11 +125,30 @@ export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
       }
     },
     observe(snapshot: HerdrSnapshot, items: readonly Item[], at: number) {
+      if (stopping) return
+      if (!enabled() && !deps.cfg.workdesk) return
+      const current = sessionObservations(snapshot, items)
+      safe(() => {
+        const reminder = observeWorkerReminders(
+          deps,
+          deliver,
+          store,
+          snapshot,
+          current,
+          items,
+          !workerDispatch && !dispatch,
+        )
+        if (reminder)
+          workerDispatch = reminder
+            .catch(() => deps.log('Workdesk worker reminder delivery unconfirmed'))
+            .finally(() => {
+              workerDispatch = undefined
+            })
+      })
       if (!enabled()) return
       safe(() => {
         const journal = store()
         journal.health('herdr', true, at)
-        const current = sessionObservations(snapshot, items)
         const departed = new Set<string>()
         for (const old of journal.trackedSessions()) {
           // A closed/moved pane or a deliberately sleeping session does not prove a crash.
@@ -141,7 +162,7 @@ export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
         }
         journal.sessions(current, departed, at)
         notify()
-        if (!dispatch)
+        if (!dispatch && !workerDispatch)
           dispatch = dispatchWake(current, items, at)
             .catch(() => deps.log('Board coordinator event delivery unconfirmed; events remain in the feed'))
             .finally(() => {
@@ -178,7 +199,7 @@ export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
     async stop() {
       stopping = true
       clearTimeout(stageTimer)
-      await dispatch
+      await Promise.all([dispatch, workerDispatch])
       notify()
       listeners.clear()
       db?.close()

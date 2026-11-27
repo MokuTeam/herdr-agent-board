@@ -11,6 +11,12 @@ export type SessionObservation = {
   phase: 'running' | 'free' | 'dialog' | 'owner' | 'unknown' | 'exited'
 }
 
+export type WorkerReminderBinding = { sid: string; master: string; thread: string; key: string }
+export type WorkerReminderObservation = WorkerReminderBinding & {
+  phase: 'running' | 'free' | 'sleeping'
+}
+export type WorkerReminder = WorkerReminderBinding & { id: number; reason: 'free' | 'sleeping' }
+
 type WakeTarget = Pick<SessionObservation, 'sid' | 'pane' | 'terminal'>
 type WakeRetry = WakeTarget & { through: number }
 
@@ -72,6 +78,20 @@ const EVENT_MIGRATIONS = [
       CREATE TABLE IF NOT EXISTS board_event_stages (
         task_id INTEGER PRIMARY KEY, assignment_id TEXT NOT NULL, revision INTEGER NOT NULL,
         stage TEXT NOT NULL, started_at INTEGER NOT NULL, emitted INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+    `,
+  },
+  {
+    version: 3,
+    store: 'board-events',
+    sql: `
+      CREATE TABLE workdesk_worker_phases (
+        sid TEXT PRIMARY KEY, master TEXT NOT NULL, thread TEXT NOT NULL, key TEXT NOT NULL,
+        phase TEXT NOT NULL, settled INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE workdesk_worker_reminders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT NOT NULL, master TEXT NOT NULL,
+        thread TEXT NOT NULL, key TEXT NOT NULL, reason TEXT NOT NULL, reserved INTEGER NOT NULL DEFAULT 0
       ) STRICT;
     `,
   },
@@ -192,6 +212,61 @@ export function boardEventStore(db: BoardDb) {
           if (item.phase === 'free' && old && old.phase !== 'unknown' && old.phase !== 'exited')
             event(tx, 'session.free', at, metadata)
         }
+      })
+    },
+    workerTransitions(current: readonly WorkerReminderObservation[]) {
+      const find = db.db.query<WorkerReminderObservation & { settled: number }, [string]>(
+        'SELECT * FROM workdesk_worker_phases WHERE sid = ?',
+      )
+      const same = (old: WorkerReminderBinding | null, item: WorkerReminderBinding) =>
+        old?.master === item.master && old.thread === item.thread && old.key === item.key
+      if (
+        !current.some(item => {
+          const old = find.get(item.sid)
+          return !same(old, item) || old?.phase !== item.phase
+        })
+      )
+        return
+      db.write('Workdesk worker transitions', ({ db: sql }) => {
+        for (const item of current) {
+          const { sid, master, thread, key, phase } = item
+          const saved = find.get(sid)
+          const old = same(saved, item) ? saved : null
+          if (old?.phase === phase) continue
+          const remind = old && !old.settled && (phase === 'sleeping' || (phase === 'free' && old.phase === 'running'))
+          const settled = phase !== 'running' && !!(remind || old?.settled)
+          sql
+            .query(`INSERT INTO workdesk_worker_phases VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(sid) DO UPDATE SET master=excluded.master,thread=excluded.thread,
+            key=excluded.key,phase=excluded.phase,settled=excluded.settled`)
+            .run(sid, master, thread, key, phase, Number(settled))
+          if (remind)
+            sql
+              .query('INSERT INTO workdesk_worker_reminders (sid, master, thread, key, reason) VALUES (?, ?, ?, ?, ?)')
+              .run(sid, master, thread, key, phase)
+        }
+      })
+    },
+    pendingWorkerReminders(): WorkerReminder[] {
+      return db.db
+        .query<WorkerReminder, []>(
+          'SELECT id, sid, master, thread, key, reason FROM workdesk_worker_reminders WHERE reserved = 0 ORDER BY id',
+        )
+        .all()
+    },
+    reserveWorkerReminder(id: number): boolean {
+      // Consume the attempt before prompting. An interrupted send has an uncertain outcome.
+      return db.write(
+        'Workdesk worker reminder',
+        ({ db: sql }) =>
+          !!sql.query('UPDATE workdesk_worker_reminders SET reserved = 1 WHERE id = ? AND reserved = 0').run(id)
+            .changes,
+      )
+    },
+    finishWorkerReminder(id: number, retry = false) {
+      db.write('Workdesk worker reminder', ({ db: sql }) => {
+        if (retry) sql.query('UPDATE workdesk_worker_reminders SET reserved = 0 WHERE id = ?').run(id)
+        else sql.query('DELETE FROM workdesk_worker_reminders WHERE id = ?').run(id)
       })
     },
     trackedSessions: () =>

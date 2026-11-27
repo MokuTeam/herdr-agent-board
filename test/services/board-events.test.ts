@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
 import { boardEventStore, openBoardEventDb } from '../../src/adapters/board-event-store.ts'
+import { openDb } from '../../src/adapters/db.ts'
 import type { HerdrPane, HerdrSnapshot } from '../../src/adapters/herdr.ts'
+import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
+import { changeWorkerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { normalizeConfig } from '../../src/core/categories.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { WorkdeskEvent } from '../../src/core/workdesk-events.ts'
@@ -10,6 +13,7 @@ import { createBoardEvents, sessionObservations } from '../../src/services/board
 import type { Deps } from '../../src/services/deps.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
+import { task } from '../support/workdesk-fixture.ts'
 
 const coordinator = '725b4602-d3d6-43ee-b7fc-b26fc0a3e7e5'
 const worker = '71a1f5bf-3102-7e90-bef9-9662c3db0a7c'
@@ -281,5 +285,94 @@ test('a busy refusal can be retried after restart only on the original terminal'
     expect(reopened.reserveWake(nextEvent, at + 120_000, moved)).toBe(retry[0]?.id ?? null)
   } finally {
     await next.stop()
+  }
+})
+
+test('Workdesk workers remind their exact master once per turn, including sleep, with durable deduplication', async () => {
+  isolatedHome()
+  const cfg = normalizeConfig({ workdesk: { executable: process.execPath, topology: { deviceId: 'mac' } } })
+  const deps = { cfg, log() {} } as unknown as Deps
+  const db = openDb()
+  if (!db) throw new Error('Missing test Board database')
+  const master = { key: coordinator, sid: coordinator, name: 'Board-codex-master', lane: 'board' }
+  const addHandoff = (id: number, owner = master) => {
+    const store = workdeskStore(db)
+    store.reserve(id, owner)
+    store.handoff(
+      { ...task(id), key: `BOARD-${id}`, status: 'doing', executor: owner.name, executor_model: 'codex' },
+      owner,
+      Date.now(),
+    )
+  }
+  addHandoff(8)
+  changeWorkerRoster(db, coordinator, { op: 'link', worker })
+  const prompts: { sid: string | null; text: string; terminal: string | undefined }[] = []
+  const start = () =>
+    createBoardEvents(deps, async (_deps, target, text, options) => {
+      prompts.push({ sid: target.session, text, terminal: options?.boundTerminal })
+      return { ok: true }
+    })
+  const workerItem = item(worker, 'p1', { agent: 'claude' })
+  const masterItem = item(coordinator, 'p2')
+  const foreignItem = item(other, 'p3', { name: master.name })
+  let svc = start()
+  function show(status: 'working' | 'idle' | 'sleeping', masterStatus = 'idle', duplicateMaster = false) {
+    const workerPane = { ...live(worker, 'p1', status), agent: 'claude' }
+    const masterPane = live(coordinator, 'p2', masterStatus)
+    const foreignPane = live(other, 'p3', status === 'idle' ? 'done' : 'working')
+    svc.observe(
+      snapshot(
+        ...(status === 'sleeping' ? [] : [workerPane]),
+        masterPane,
+        foreignPane,
+        ...(duplicateMaster ? [live(coordinator, 'p4')] : []),
+      ),
+      [status === 'sleeping' ? { ...workerItem, sleeping: true, pane: null } : workerItem, masterItem, foreignItem],
+      Date.now(),
+    )
+  }
+  try {
+    show('idle')
+    expect(prompts).toHaveLength(0)
+    show('working')
+    show('idle', 'working')
+    show('sleeping', 'idle', true)
+    expect(prompts).toHaveLength(0)
+    await svc.stop()
+    svc = start()
+    show('sleeping')
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toEqual({
+      sid: coordinator,
+      text: '[Workdesk] BOARD-8 · исполнитель завершил ход. Проверь состояние карточки.',
+      terminal: 'term-p2',
+    })
+    await svc.stop()
+    svc = start()
+    show('sleeping')
+    show('idle')
+    expect(prompts).toHaveLength(1)
+
+    show('working')
+    show('sleeping')
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]?.text).toContain('BOARD-8 · исполнитель перешёл в сон')
+    await svc.stop()
+    svc = start()
+
+    show('working')
+    show('idle', 'working')
+    changeWorkerRoster(db, other, { op: 'link', worker })
+    addHandoff(9, { ...master, key: other, sid: other })
+    show('idle')
+    expect(prompts).toHaveLength(2)
+
+    addHandoff(10, { ...master, key: other, sid: other })
+    show('working')
+    show('idle')
+    expect(prompts).toHaveLength(2)
+  } finally {
+    await svc.stop()
+    db.close()
   }
 })
