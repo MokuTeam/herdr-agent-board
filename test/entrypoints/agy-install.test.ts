@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { agyHookCommand, agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 async function install(box: Sandbox, args = ['--agy'], extra: Record<string, string> = {}) {
@@ -160,10 +161,10 @@ test('normal install on a Windows home with agy.cmd or agy.exe installs agy hook
       >
       expect(hooks.other?.PreInvocation?.[0]?.command).toBe('echo other')
       expect(hooks['agent-board']?.SessionStart?.[0]?.command).toBe(
-        `bun "${join(root, 'src', 'entrypoints', 'agy-hook.ts').replace(/\\/g, '/')}" --herdr-agent-board-hook`,
+        agyHookCommand(join(root, 'src', 'entrypoints', 'agy-hook.ts')),
       )
       expect(hooks['agent-board']?.PreInvocation?.[0]?.command).toBe(
-        `bun "${join(root, 'src', 'entrypoints', 'agy-hook.ts').replace(/\\/g, '/')}" --herdr-agent-board-hook`,
+        agyHookCommand(join(root, 'src', 'entrypoints', 'agy-hook.ts')),
       )
       expect(readFileSync(join(agyDir, 'hooks.json.bak-agent-board'), 'utf8')).toBe(hooksBefore)
 
@@ -185,7 +186,7 @@ test('normal install on a Windows home with agy.cmd or agy.exe installs agy hook
     }
     expect(settings.statusLine).toEqual({
       type: 'command',
-      command: `bun "${join(root, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+      command: agyStatusLineCommand(join(root, 'src', 'entrypoints', 'agy-statusline.ts')),
       stack_with_default: true,
     })
     expect(existsSync(join(agyDir, 'skills', 'herdr-agents', 'SKILL.md'))).toBe(true)
@@ -293,9 +294,7 @@ test('normal install without agy on PATH repairs stale board statusLine with bac
   expect(res.code).toBe(0)
   expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(staleBefore)
   const repaired = JSON.parse(readFileSync(settingsFile, 'utf8')) as { statusLine: { command: string } }
-  expect(repaired.statusLine.command).toBe(
-    `bun "${join(root, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
-  )
+  expect(repaired.statusLine.command).toBe(agyStatusLineCommand(join(root, 'src', 'entrypoints', 'agy-statusline.ts')))
 
   // Foreign statusLine stays untouched when agy is not on PATH.
   const foreignBox = await sandbox()

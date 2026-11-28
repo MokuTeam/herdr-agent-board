@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { agyHookCommand, agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
 import { agyAutoName } from '../../src/services/board.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
 import { sandbox } from '../support/sandbox.ts'
@@ -664,13 +665,37 @@ describe('agy statusLine and hooks path repair on board start (#961)', () => {
       expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(staleSettings)
       expect(readFileSync(`${hooksFile}.bak-agent-board`, 'utf8')).toBe(staleHooks)
       expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
-        `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+        agyStatusLineCommand(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts')),
       )
       expect(JSON.parse(readFileSync(hooksFile, 'utf8'))['agent-board'].SessionStart[0].command).toBe(
-        `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts').replace(/\\/g, '/')}" --herdr-agent-board-hook`,
+        agyHookCommand(join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts')),
       )
 
-      // 2. Current path is left untouched without creating a backup.
+      // 2. Quoted command pointing at the existing current ROOT is repaired to unquoted with backup.
+      const quotedBox = await sandbox()
+      const quotedHome = quotedBox.env.HOME as string
+      const quotedSettingsDir = join(quotedHome, '.gemini', 'antigravity-cli')
+      mkdirSync(quotedSettingsDir, { recursive: true })
+      const quotedFile = join(quotedSettingsDir, 'settings.json')
+      const quotedRaw = JSON.stringify(
+        {
+          statusLine: {
+            type: 'command',
+            command: `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+            stack_with_default: true,
+          },
+        },
+        null,
+        2,
+      )
+      writeFileSync(quotedFile, quotedRaw)
+      await serveBoard(quotedBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
+      expect(readFileSync(`${quotedFile}.bak-agent-board`, 'utf8')).toBe(quotedRaw)
+      expect(JSON.parse(readFileSync(quotedFile, 'utf8')).statusLine.command).toBe(
+        agyStatusLineCommand(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts')),
+      )
+
+      // 3. Already-unquoted current path is left untouched without creating a backup.
       const currentBox = await sandbox()
       const currentHome = currentBox.env.HOME as string
       const currentSettingsDir = join(currentHome, '.gemini', 'antigravity-cli')
@@ -680,7 +705,7 @@ describe('agy statusLine and hooks path repair on board start (#961)', () => {
         {
           statusLine: {
             type: 'command',
-            command: `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+            command: agyStatusLineCommand(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts')),
             stack_with_default: true,
           },
         },
@@ -692,7 +717,7 @@ describe('agy statusLine and hooks path repair on board start (#961)', () => {
       expect(readFileSync(currentFile, 'utf8')).toBe(currentRaw)
       expect(existsSync(`${currentFile}.bak-agent-board`)).toBe(false)
 
-      // 3. Foreign statusLine is left untouched without creating a backup.
+      // 4. Foreign statusLine is left untouched without creating a backup.
       const foreignBox = await sandbox()
       const foreignHome = foreignBox.env.HOME as string
       const foreignSettingsDir = join(foreignHome, '.gemini', 'antigravity-cli')

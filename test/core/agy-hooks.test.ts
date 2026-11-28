@@ -3,7 +3,10 @@ import {
   AGY_HOOK_EVENTS,
   AGY_HOOK_KEY,
   AGY_MCP_KEY,
+  agyHookCommand,
   agyHookPath,
+  agyShellArg,
+  agyStatusLineCommand,
   agyStatusLinePath,
   planAgyHooks,
   planAgyHooksRepair,
@@ -33,7 +36,7 @@ describe('Antigravity CLI hooks.json planning (core/agy-hooks.ts)', () => {
       expect(group[event]).toHaveLength(1)
       expect(group[event]?.[0]).toEqual({
         type: 'command',
-        command: `bun "${SCRIPT}" --herdr-agent-board-hook`,
+        command: `bun ${SCRIPT} --herdr-agent-board-hook`,
         timeout: 10,
       })
     }
@@ -58,9 +61,9 @@ describe('Antigravity CLI hooks.json planning (core/agy-hooks.ts)', () => {
     const group = after['agent-board'] as Record<string, { command: string }[]>
     expect(group.SessionStart?.map(h => h.command)).toEqual([
       'echo custom-hook',
-      `bun "${SCRIPT}" --herdr-agent-board-hook`,
+      `bun ${SCRIPT} --herdr-agent-board-hook`,
     ])
-    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun "${SCRIPT}" --herdr-agent-board-hook`])
+    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun ${SCRIPT} --herdr-agent-board-hook`])
   })
 
   test('refuses non-object root, non-object group, and non-array event entries', () => {
@@ -142,7 +145,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
       theme: 'dark',
       statusLine: {
         type: 'command',
-        command: `bun "${CURRENT_SL}"`,
+        command: `bun ${CURRENT_SL}`,
         stack_with_default: true,
       },
     })
@@ -151,14 +154,14 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
     const r2 = planAgySettingsRepair(missingOld, CURRENT_SL, () => true)
     expect(r2.changed).toBe(true)
     expect(r2.reason).toBe('repaired')
-    expect((r2.settings.statusLine as { command: string }).command).toBe(`bun "${CURRENT_SL}"`)
+    expect((r2.settings.statusLine as { command: string }).command).toBe(`bun ${CURRENT_SL}`)
   })
 
   test('leaves current statusLine untouched when pointing at current ROOT', () => {
     const current = {
       statusLine: {
         type: 'command',
-        command: `bun "${CURRENT_SL}"`,
+        command: `bun ${CURRENT_SL}`,
         stack_with_default: true,
       },
     }
@@ -227,7 +230,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
         PreInvocation: [
           {
             type: 'command',
-            command: `bun "${CURRENT_HOOK}" --herdr-agent-board-hook`,
+            command: `bun ${CURRENT_HOOK} --herdr-agent-board-hook`,
             timeout: 10,
           },
         ],
@@ -241,9 +244,9 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
     const group = repaired.settings['agent-board'] as Record<string, { command: string }[]>
     expect(group.SessionStart?.map(h => h.command)).toEqual([
       'echo keep-me',
-      `bun "${CURRENT_HOOK}" --herdr-agent-board-hook`,
+      `bun ${CURRENT_HOOK} --herdr-agent-board-hook`,
     ])
-    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun "${CURRENT_HOOK}" --herdr-agent-board-hook`])
+    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun ${CURRENT_HOOK} --herdr-agent-board-hook`])
     expect(repaired.settings.herdr).toEqual(staleHooks.herdr)
 
     const second = planAgyHooksRepair(repaired.settings, CURRENT_HOOK, p => p === CURRENT_HOOK)
@@ -251,5 +254,59 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
 
     const noGroup = { herdr: staleHooks.herdr }
     expect(planAgyHooksRepair(noGroup, CURRENT_HOOK, () => false).changed).toBe(false)
+  })
+
+  test('omits quotes on clean Windows paths for cmd /c and repairs legacy quoted commands at current ROOT', () => {
+    const winSl = 'C:\\Work\\agent-board\\src\\entrypoints\\agy-statusline.ts'
+    const winHook = 'C:\\Work\\agent-board\\src\\entrypoints\\agy-hook.ts'
+    expect(agyShellArg(winSl)).toBe('C:/Work/agent-board/src/entrypoints/agy-statusline.ts')
+    expect(agyStatusLineCommand(winSl)).toBe('bun C:/Work/agent-board/src/entrypoints/agy-statusline.ts')
+    expect(agyHookCommand(winHook)).toBe('bun C:/Work/agent-board/src/entrypoints/agy-hook.ts --herdr-agent-board-hook')
+    expect(agyStatusLineCommand(winSl).includes('"')).toBe(false)
+
+    // Legacy quoted command pointing at the existing current file must be repaired to unquoted.
+    const quotedCurrent = {
+      statusLine: {
+        type: 'command',
+        command: 'bun "C:/Work/agent-board/src/entrypoints/agy-statusline.ts"',
+        stack_with_default: true,
+      },
+    }
+    const fixedSl = planAgySettingsRepair(quotedCurrent, winSl, () => true)
+    expect(fixedSl.changed).toBe(true)
+    expect(fixedSl.reason).toBe('repaired')
+    expect((fixedSl.settings.statusLine as { command: string }).command).toBe(
+      'bun C:/Work/agent-board/src/entrypoints/agy-statusline.ts',
+    )
+    // Already unquoted (even with case difference on Windows): left untouched.
+    const unquotedCase = {
+      statusLine: {
+        type: 'command',
+        command: 'bun c:/work/agent-board/src/entrypoints/agy-statusline.ts',
+        stack_with_default: true,
+      },
+    }
+    expect(planAgySettingsRepair(unquotedCase, winSl, () => true)).toMatchObject({
+      changed: false,
+      reason: 'current',
+    })
+
+    const quotedHooks = {
+      'agent-board': {
+        SessionStart: [
+          {
+            type: 'command',
+            command: 'bun "C:/Work/agent-board/src/entrypoints/agy-hook.ts" --herdr-agent-board-hook',
+            timeout: 10,
+          },
+        ],
+      },
+    }
+    const fixedHooks = planAgyHooksRepair(quotedHooks, winHook, () => true)
+    expect(fixedHooks.changed).toBe(true)
+    const group = fixedHooks.settings['agent-board'] as Record<string, { command: string }[]>
+    expect(group.SessionStart?.[0]?.command).toBe(
+      'bun C:/Work/agent-board/src/entrypoints/agy-hook.ts --herdr-agent-board-hook',
+    )
   })
 })

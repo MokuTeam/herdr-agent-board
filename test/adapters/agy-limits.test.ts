@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agySettingsPlan, installAgySettings, repairAgyPaths } from '../../src/adapters/agy-hooks.ts'
 import { agyInstalled, agyOnPathCached, localAgyLimits, readAgyUsageFile } from '../../src/adapters/agy-limits.ts'
+import { agyHookCommand, agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
 import type { BoardAgyLimits, BoardDevice, BoardPayload } from '../../src/core/payload.ts'
 import { createBoardState } from '../../src/server/board-state.ts'
 import type { Deps } from '../../src/services/deps.ts'
@@ -320,10 +321,10 @@ describe('repairAgyPaths (#961)', () => {
     expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(originalSettings)
     expect(readFileSync(`${hooksFile}.bak-agent-board`, 'utf8')).toBe(originalHooks)
     expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
-      `bun "${currentStatusline.replace(/\\/g, '/')}"`,
+      agyStatusLineCommand(currentStatusline),
     )
     expect(JSON.parse(readFileSync(hooksFile, 'utf8'))['agent-board'].SessionStart[0].command).toBe(
-      `bun "${currentHook.replace(/\\/g, '/')}" --herdr-agent-board-hook`,
+      agyHookCommand(currentHook),
     )
     expect(logs.some(l => l.includes('agy statusLine: updated stale path'))).toBe(true)
     expect(logs.some(l => l.includes('agy hooks: updated stale path'))).toBe(true)
@@ -334,6 +335,28 @@ describe('repairAgyPaths (#961)', () => {
     expect(res2.settings).toEqual({ file: settingsFile, changed: false, backedUp: false, reason: 'current' })
     expect(res2.hooks).toEqual({ file: hooksFile, changed: false, backedUp: false, reason: 'current' })
     expect(readFileSync(settingsFile, 'utf8')).toBe(afterFirst)
+
+    // Quoted command pointing at the existing current file is repaired to unquoted on safe paths.
+    writeFileSync(
+      settingsFile,
+      JSON.stringify(
+        {
+          statusLine: {
+            type: 'command',
+            command: `bun "${currentStatusline.replace(/\\/g, '/')}"`,
+            stack_with_default: true,
+          },
+        },
+        null,
+        2,
+      ),
+    )
+    const resQuoted = repairAgyPaths({ root: newRoot, settingsDir, configDir })
+    expect(resQuoted.settings).toEqual({ file: settingsFile, changed: true, backedUp: false, reason: 'repaired' })
+    expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
+      agyStatusLineCommand(currentStatusline),
+    )
+    expect(repairAgyPaths({ root: newRoot, settingsDir, configDir }).settings.reason).toBe('current')
 
     // Moving to a third checkout updates settings.json while keeping the original backup intact.
     const thirdRoot = join(rootDir, 'third-agent-board')
