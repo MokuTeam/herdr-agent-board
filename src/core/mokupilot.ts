@@ -25,7 +25,156 @@
 //                       (Windows), else `meet` on PATH, meet.cmd standing for its checkout
 // Finding it is adapters/setup-facts.ts mokupilotCommand; starting it, services/mokupilot.ts.
 import { t } from './lang.ts'
+import { isRefusedProgram } from './launch/launcher-command.ts'
+import { isRoutableNodeAddress, plainAddress, type Viewer, viewerPlace } from './mokupilot-mode.ts'
+import { LOCAL } from './node-key.ts'
 import type { Item } from './types.ts'
+
+export const MOKUPILOT_LAUNCHER_VERSION = 1
+
+export interface MokupilotLauncherFile {
+  v: 1
+  version: string | null
+  repo: string | null
+  platform: string | null
+  argv: string[]
+  cwd: string | null
+  updated: number | null
+}
+
+export type ParsedLauncherFile =
+  | { ok: true; data: MokupilotLauncherFile }
+  | { ok: false; reason: 'invalid' | 'version' | 'shell'; version?: unknown }
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const trimOptString = (v: unknown, maxLen?: number): string | null => {
+  if (typeof v !== 'string') return null
+  const trimmed = v.trim()
+  if (!trimmed) return null
+  if (maxLen !== undefined && trimmed.length > maxLen) return null
+  return trimmed
+}
+
+/** Parse `~/.meeting-copilot/launcher.json`; refuses unknown `v` or shell executables. */
+export function parseMokupilotLauncher(raw: unknown): ParsedLauncherFile {
+  if (!isPlainObject(raw)) return { ok: false, reason: 'invalid' }
+  if (raw.v !== MOKUPILOT_LAUNCHER_VERSION) {
+    return { ok: false, reason: 'version', version: raw.v }
+  }
+  if (!Array.isArray(raw.argv) || raw.argv.length === 0 || !raw.argv.every(a => typeof a === 'string')) {
+    return { ok: false, reason: 'invalid' }
+  }
+  const first = raw.argv[0]?.trim() ?? ''
+  if (!first) return { ok: false, reason: 'invalid' }
+  if (isRefusedProgram(first)) return { ok: false, reason: 'shell' }
+  return {
+    ok: true,
+    data: {
+      v: MOKUPILOT_LAUNCHER_VERSION,
+      version: trimOptString(raw.version, 64),
+      repo: trimOptString(raw.repo),
+      platform: trimOptString(raw.platform),
+      argv: raw.argv.map(String),
+      cwd: trimOptString(raw.cwd),
+      updated: typeof raw.updated === 'number' && Number.isFinite(raw.updated) ? raw.updated : null,
+    },
+  }
+}
+
+export interface MokupilotAppFile {
+  pid: number
+  started: number | null
+  version: string | null
+}
+
+/** Parse `~/.meeting-copilot/app.json`; null when missing a valid positive integer pid. */
+export function parseMokupilotApp(raw: unknown): MokupilotAppFile | null {
+  if (!isPlainObject(raw)) return null
+  if (!Number.isSafeInteger(raw.pid) || (raw.pid as number) <= 0) return null
+  return {
+    pid: raw.pid as number,
+    started: typeof raw.started === 'number' && Number.isFinite(raw.started) ? raw.started : null,
+    version: trimOptString(raw.version, 64),
+  }
+}
+
+export interface MokupilotStatus {
+  installed: boolean
+  running: boolean
+  version: string | null
+}
+
+/** Validate `{ installed, running, version }` reported by a board or node snapshot. */
+export function mokupilotStatusOf(raw: unknown): MokupilotStatus | null {
+  if (!isPlainObject(raw)) return null
+  if (typeof raw.installed !== 'boolean' || typeof raw.running !== 'boolean') return null
+  if (raw.version !== null && (typeof raw.version !== 'string' || raw.version.length > 64)) return null
+  return {
+    installed: raw.installed,
+    running: raw.running,
+    version: raw.version,
+  }
+}
+
+export interface MokupilotDeviceCandidate {
+  id: string
+  title: string
+  local: boolean
+  online: boolean
+  status: MokupilotStatus | null
+  addresses?: readonly string[]
+}
+
+export interface MokupilotTargetPick {
+  candidate: MokupilotDeviceCandidate
+  why: 'viewer' | 'only' | 'order'
+}
+
+/**
+ * Pick the target device to launch/show MokuPilot on:
+ * 1. The viewer's device when it has MokuPilot (same viewer logic as core/mokupilot-mode.ts auto),
+ * 2. Else the only device that has it,
+ * 3. Else the first installed device in device order.
+ */
+export function pickMokupilotTarget(
+  candidates: readonly MokupilotDeviceCandidate[],
+  viewer: Viewer | null | undefined,
+  own: readonly string[],
+): MokupilotTargetPick | null {
+  let viewerDeviceId: string | null = null
+  const place = viewerPlace(viewer, own)
+  if (place.local) {
+    viewerDeviceId = candidates.find(c => c.local)?.id ?? LOCAL
+  } else if (place.address && isRoutableNodeAddress(place.address)) {
+    const hit = candidates.find(
+      c =>
+        !c.local &&
+        (c.addresses ?? []).some(addr => {
+          const plain = plainAddress(addr)
+          return plain && isRoutableNodeAddress(plain) && plain === place.address
+        }),
+    )
+    if (hit) viewerDeviceId = hit.id
+  }
+
+  const pickFrom = (pool: readonly MokupilotDeviceCandidate[]): MokupilotTargetPick | null => {
+    const first = pool[0]
+    if (!first) return null
+    if (viewerDeviceId) {
+      const hit = pool.find(c => c.id === viewerDeviceId)
+      if (hit) return { candidate: hit, why: 'viewer' }
+    }
+    if (pool.length === 1) return { candidate: first, why: 'only' }
+    return { candidate: first, why: 'order' }
+  }
+
+  const onlineInstalled = candidates.filter(c => c.online && c.status?.installed === true)
+  if (onlineInstalled.length > 0) return pickFrom(onlineInstalled)
+  const offlineInstalled = candidates.filter(c => !c.online && c.status?.installed === true)
+  return pickFrom(offlineInstalled)
+}
 
 /** A part of a configured command line: an argument, or a group left out when a value it uses is empty. */
 export type CommandPart = string | CommandPart[]
@@ -37,7 +186,16 @@ export type CommandPart = string | CommandPart[]
  * mokupilot:// link, nothing starts here), or { state: 'off' }.
  */
 export type MokupilotLauncher =
-  | { state: 'ok'; configured: boolean; file: string; args: string[]; template?: CommandPart[] | null }
+  | {
+      state: 'ok'
+      configured: boolean
+      file: string
+      args: string[]
+      template?: CommandPart[] | null
+      launchArgv?: string[]
+      launchCwd?: string | null
+      version?: string | null
+    }
   | { state: 'missing'; configured: boolean; file: string; error?: string }
   | { state: 'link'; configured: true }
   | { state: 'off'; configured: true }

@@ -7,6 +7,7 @@ import type { DeviceMarker } from './device-marker.ts'
 import type { FoldMode } from './fold-mode.ts'
 import type { JournalList } from './journal.ts'
 import type { LimitWindow } from './limits.ts'
+import type { MokupilotStatus } from './mokupilot.ts'
 import type { DeviceView, LinkStatus, NodeMasterPayload } from './nodes.ts'
 import type { PresenceView } from './presence.ts'
 import type { RemoteView } from './remote.ts'
@@ -124,6 +125,8 @@ export interface BoardPayload {
   shells?: string[]
   /** Whether a session's sheet offers a MokuPilot call with a fork of it (services/mokupilot.ts). */
   mokupilot?: boolean
+  /** Local MokuPilot installation and running state (`~/.meeting-copilot/launcher.json` & `app.json`). */
+  mokupilotStatus?: MokupilotStatus
   /** Whether the board can fork a session into a new tab here (services/launch/fork.ts canFork). */
   fork?: boolean
   /** Codex forks use herdr's Codex launcher independently of the configured Claude launcher. */
@@ -246,7 +249,7 @@ export interface BoardPayload {
   masterFlags?: MasterFlagsPayload
 }
 
-export type { NodeMasterPayload }
+export type { MokupilotStatus, NodeMasterPayload }
 
 /** The master-owned features on at a node's master (#775, core/master-flags.ts), and when they came (ms). */
 export interface MasterFlagsPayload {
@@ -283,11 +286,12 @@ export interface BoardDevice extends DeviceView {
   pilotBridge?: false
   /** It keeps its own profiles and gets no bundle (#802, `nodes.devices.<id>.ownProfiles`); absent, it gets them. */
   ownProfiles?: true
-  /**
-   * The lanes as that device has them (#923): a node's from its payload, this computer's its own. The
+  /** The lanes as that device has them (#923): a node's from its payload, this computer's its own. The
    * device switch on it draws these. Absent from a node older than that.
    */
   lanes?: DeviceLane[]
+  /** MokuPilot status on this device (#956); absent from a node older than that. */
+  mokupilotStatus?: MokupilotStatus
   /** The thresholds placement holds it to; null until the board writes them from its first status. */
   maxSessions: number | null
   minFreeMemMb: number | null

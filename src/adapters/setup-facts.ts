@@ -11,7 +11,7 @@ import { shimTarget } from '../core/install-plan.ts'
 import { t } from '../core/lang.ts'
 import { isRefusedProgram, launcherLabel } from '../core/launch/launcher-command.ts'
 import { claudeCommand, shellLine } from '../core/launch/spawn-args.ts'
-import { type CommandPart, type MokupilotLauncher, placeholdersIn } from '../core/mokupilot.ts'
+import { type CommandPart, type MokupilotLauncher, parseMokupilotLauncher, placeholdersIn } from '../core/mokupilot.ts'
 import { mokupilotMode } from '../core/mokupilot-mode.ts'
 import { defaultProfileDir, mergeProfiles, type Profile, shownProfiles } from '../core/profiles.ts'
 import {
@@ -192,7 +192,9 @@ function launcherFacts(launch: Config['launch'], env: Env, platform: string): La
 export interface MokupilotOptions {
   platform?: string
   env?: Env
+  home?: string
   exists?: (file: string) => boolean
+  read?: (file: string) => string | null
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
@@ -204,7 +206,13 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  */
 export function mokupilotCommand(
   cfg: Partial<Config> | null | undefined,
-  { platform = process.platform, env = process.env, exists = existsSync }: MokupilotOptions = {},
+  {
+    platform = process.platform,
+    env = process.env,
+    home = homedir(),
+    exists = existsSync,
+    read = readText,
+  }: MokupilotOptions = {},
 ): MokupilotLauncher {
   const set = cfg?.mokupilot
   if (set === false) return { state: 'off', configured: true }
@@ -262,6 +270,47 @@ export function mokupilotCommand(
       ? { state: 'ok', configured: true, ...c }
       : { state: 'missing', configured: true, file: c.missing }
   }
+  // ~/.meeting-copilot/launcher.json: written by MokuPilot's primary instance at every start.
+  const launcherPath = path.join(home, '.meeting-copilot', 'launcher.json')
+  if (exists(launcherPath)) {
+    const rawText = read(launcherPath)
+    if (rawText !== null) {
+      let raw: unknown = null
+      let jsonOk = false
+      try {
+        raw = JSON.parse(rawText)
+        jsonOk = true
+      } catch {}
+      if (jsonOk) {
+        const parsed = parseMokupilotLauncher(raw)
+        if (!parsed.ok && parsed.reason === 'version') {
+          return {
+            state: 'missing',
+            configured: false,
+            file: launcherPath,
+            error: t('mokupilot.err.launcherVersion', { v: String(parsed.version ?? '') }),
+          }
+        }
+        if (parsed.ok) {
+          const first = parsed.data.argv[0] ?? ''
+          const file = program(first)
+          if (file && !isRefusedProgram(file)) {
+            const rest = parsed.data.argv.slice(1)
+            const callArgs = rest.at(-1) === 'ui' ? rest.slice(0, -1) : rest
+            return {
+              state: 'ok',
+              configured: false,
+              file,
+              args: callArgs,
+              launchArgv: [file, ...rest],
+              launchCwd: parsed.data.cwd,
+              version: parsed.data.version,
+            }
+          }
+        }
+      }
+    }
+  }
   if (win) {
     const local = env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, 'AppData', 'Local') : '')
     const exe = local ? path.join(local, 'Programs', 'MokuPilot', 'MokuPilot.exe') : ''
@@ -274,6 +323,16 @@ export function mokupilotCommand(
   return 'file' in c
     ? { state: 'ok', configured: false, ...c }
     : { state: 'missing', configured: false, file: c.missing }
+}
+
+/** Local MokuPilot launcher resolution, ignoring `mode: 'link'` so local presence can still be queried. */
+export function mokupilotLocalCommand(
+  cfg: Partial<Config> | null | undefined,
+  opts: MokupilotOptions = {},
+): MokupilotLauncher {
+  if (cfg?.mokupilot === false) return { state: 'off', configured: true }
+  const set = cfg?.mokupilot
+  return mokupilotCommand({ ...cfg, mokupilot: { ...(isRecord(set) ? set : {}), mode: 'local' } }, opts)
 }
 
 /**
@@ -398,7 +457,7 @@ export async function gatherFacts(
     ...(wakeNew && { wakeNew }),
     launcher: launcherFacts(cfg?.launch, env, platform),
     // MokuPilot for calls with a fork of a session: how the board would start it.
-    mokupilot: mokupilotCommand(cfg, { platform, env }),
+    mokupilot: mokupilotCommand(cfg, { platform, env, home }),
     mokupilotMode: mokupilotMode(cfg?.mokupilot),
     // macOS shows the notifications through the board's own app, built at install.
     ...(platform === 'darwin' && { toastApp: toastAppState() }),

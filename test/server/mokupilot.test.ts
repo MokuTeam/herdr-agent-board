@@ -247,7 +247,9 @@ test('auto by who asks: a page through a proxy for another computer gets the lin
   const { get, post } = await boardWith(box, { mokupilot: { command: [process.execPath, launcher, record] } }, panes)
 
   // Settings → MokuPilot…: auto, MokuPilot here, and where a call from this page and from the phone goes.
-  assert.deepEqual(await get(), {
+  const view = await get()
+  assert.equal(typeof (view.target as { title?: unknown } | null)?.title, 'string')
+  assert.deepEqual(view, {
     ok: true,
     mode: 'auto',
     off: false,
@@ -256,6 +258,14 @@ test('auto by who asks: a page through a proxy for another computer gets the lin
     resolved: 'local',
     why: 'loopback-direct',
     auto: { resolved: 'local', why: 'loopback-direct', viewer: '127.0.0.1' },
+    target: {
+      device: 'local',
+      title: (view.target as { title: string }).title,
+      installed: true,
+      running: false,
+      version: null,
+      online: true,
+    },
   })
   const fromPhone = await get(PHONE)
   assert.equal(fromPhone.resolved, 'link')
@@ -335,4 +345,80 @@ test('the older "link": true reads as the link mode, and reading never rewrites 
   assert.equal(out.ok, false)
   assert.equal(out.resolved, 'local')
   assert.equal(out.why, 'loopback-direct')
+}, 30_000)
+
+test('POST /api/mokupilot/launch: launches via launcher.json, skips spawn when running, refuses bad guards/v', async () => {
+  const launcher = fileURLToPath(new URL('../support/fake-launcher.ts', import.meta.url))
+  const box = await sandbox()
+  const record = join(box.dir, 'launch.json')
+  const repo = join(box.dir, 'MokuPilotRepo')
+  const stateDir = join(box.env.HOME as string, '.meeting-copilot')
+  mkdirSync(repo, { recursive: true })
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(
+    join(stateDir, 'launcher.json'),
+    JSON.stringify({
+      v: 1,
+      version: '1.5.0',
+      repo,
+      platform: process.platform,
+      argv: [process.execPath, launcher, record, 'ui'],
+      cwd: repo,
+      updated: 1795000000,
+    }),
+  )
+  const panes = [
+    {
+      pane_id: 'p1',
+      agent: 'claude',
+      agent_session: { value: ID },
+      agent_status: 'idle',
+      cwd: box.dir,
+      workspace_id: 'wA',
+    },
+  ]
+  const { get, post } = await boardWith(box, {}, panes)
+
+  const initial = await get()
+  assert.equal((initial.target as { running?: boolean } | null)?.running, false)
+  assert.equal((initial.target as { version?: string } | null)?.version, '1.5.0')
+
+  // Guard checks
+  assert.equal((await post('/api/mokupilot/launch', {}, { 'x-board': '' })).status, 403)
+  assert.equal((await post('/api/mokupilot/launch', {}, { origin: 'http://evil.example' })).status, 403)
+  assert.equal(existsSync(record), false)
+
+  // Launch when not running -> spawns with launcher.json argv + cwd
+  const res = await post('/api/mokupilot/launch', {})
+  assert.equal(res.status, 200, JSON.stringify(await res.clone().json()))
+  const body = (await res.json()) as { ok: boolean; state: string; device: string; version: string }
+  assert.equal(body.ok, true)
+  assert.equal(body.state, 'launched')
+  assert.equal(body.device, 'local')
+  assert.equal(body.version, '1.5.0')
+
+  await until(() => existsSync(record) && readFileSync(record, 'utf8').length > 0, 10_000)
+  const seen = JSON.parse(readFileSync(record, 'utf8')) as { args: string[]; cwd: string }
+  assert.deepEqual(seen.args, ['ui'])
+  assert.equal(seen.cwd, realpathSync(repo))
+
+  // Stale app.json with dead pid -> still spawns
+  writeFileSync(join(stateDir, 'app.json'), JSON.stringify({ pid: 999999999, started: 1795000000, version: '1.5.0' }))
+  assert.equal((await get()).target && ((await get()).target as { running: boolean }).running, false)
+
+  // Alive app.json -> returns running and never spawns
+  writeFileSync(join(stateDir, 'app.json'), JSON.stringify({ pid: process.pid, started: 1795000000, version: '1.5.0' }))
+  writeFileSync(record, '')
+  const already = await post('/api/mokupilot/launch', {})
+  assert.equal(already.status, 200)
+  assert.deepEqual(await already.json(), {
+    ok: true,
+    state: 'running',
+    pid: process.pid,
+    version: '1.5.0',
+    device: 'local',
+    deviceTitle: ((await get()).target as { title: string }).title,
+  })
+  await Bun.sleep(200)
+  assert.equal(readFileSync(record, 'utf8'), '')
 }, 30_000)

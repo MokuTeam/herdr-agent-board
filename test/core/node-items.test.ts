@@ -326,4 +326,24 @@ describe('nodePart', () => {
       ['@server-1:c-double', null],
     ])
   })
+
+  test('extracts valid mokupilotStatus and drops malformed values (#956)', () => {
+    const valid = nodePart(
+      {
+        items: [],
+        mokupilotStatus: { installed: true, running: true, version: '1.4.0' },
+      },
+      'server-1',
+    )
+    expect(valid?.mokupilotStatus).toEqual({ installed: true, running: true, version: '1.4.0' })
+
+    const malformed = nodePart(
+      {
+        items: [],
+        mokupilotStatus: { installed: 'yes', running: false, version: null },
+      },
+      'server-1',
+    )
+    expect(malformed?.mokupilotStatus).toBeUndefined()
+  })
 })

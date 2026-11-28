@@ -6,14 +6,17 @@
 // MokuPilot is here at all, for the page: looked up again when its setting changes, and once a
 // minute for one installed or removed meanwhile.
 import { type SpawnOptions, spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { cwdOf } from '../adapters/claude-home.ts'
-import { mokupilotCommand } from '../adapters/setup-facts.ts'
+import { readMokupilotApp } from '../adapters/mokupilot-app.ts'
+import { isAlive } from '../adapters/process.ts'
+import { mokupilotCommand, mokupilotLocalCommand, readText } from '../adapters/setup-facts.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
+import { isRefusedProgram } from '../core/launch/launcher-command.ts'
 import { sameDir } from '../core/launch/names.ts'
-import { callable, callCommand, callLink } from '../core/mokupilot.ts'
+import { callable, callCommand, callLink, type MokupilotLauncher, type MokupilotStatus } from '../core/mokupilot.ts'
 import {
   isRegisteredNodeViewer,
   mokupilotMode,
@@ -168,7 +171,7 @@ export async function startCall(
     why: decided.why,
     ...(decided.viewer && { viewer: decided.viewer }),
   }
-  const launcher = decided.resolved === 'link' ? null : mokupilotCommand(cfg, { platform, env })
+  const launcher = decided.resolved === 'link' ? null : mokupilotCommand(cfg, { platform, env, home })
   if (launcher?.state === 'off') return { ok: false, error: t('mokupilot.err.off'), ...where }
   // Under auto, at this computer without MokuPilot: the panel can send calls to the viewer's own.
   if (launcher?.state === 'missing')
@@ -283,5 +286,139 @@ export function mokupilotCheck(
     const key = JSON.stringify(cfg.mokupilot ?? null)
     if (key !== seen.key || now() - seen.at > 60_000) seen = { key, at: now(), on: offered(cfg, find) }
     return seen.on
+  }
+}
+
+export interface LaunchMokupilotOptions {
+  platform?: string
+  env?: Record<string, string | undefined>
+  home?: string
+  exists?: (file: string) => boolean
+  read?: (file: string) => string | null
+  alive?: (pid: number) => boolean
+  isDir?: (dir: string) => boolean
+  run?: (file: string, args: string[], options: SpawnOptions) => CallChild
+}
+
+export type LaunchMokupilotResult =
+  | { ok: true; state: 'running'; pid: number; version: string | null }
+  | { ok: true; state: 'launched'; file: string; version: string | null }
+  | { ok: false; error: string }
+
+/**
+ * Plain Launch / Show MokuPilot on this computer (#956):
+ * - If `~/.meeting-copilot/app.json` is present and its pid is alive, returns `{ ok: true, state: 'running' }` without spawning.
+ * - Otherwise spawns detached (`unref`, `shell: false`, `windowsHide: true`) using `launcher.json` argv + cwd (or config/path fallback).
+ */
+export async function launchMokupilot(
+  cfg: Partial<Config>,
+  {
+    platform = process.platform,
+    env = process.env,
+    home = homedir(),
+    exists = existsSync,
+    read = readText,
+    alive = isAlive,
+    isDir: checkDir = isDir,
+    run = spawn,
+  }: LaunchMokupilotOptions = {},
+): Promise<LaunchMokupilotResult> {
+  if (cfg.mokupilot === false) return { ok: false, error: t('mokupilot.err.off') }
+  const app = readMokupilotApp({ home, platform, read, alive })
+  if (app !== null) {
+    return { ok: true, state: 'running', pid: app.pid, version: app.version }
+  }
+  const launcher = mokupilotLocalCommand(cfg, { platform, env, home, exists, read })
+  if (launcher.state === 'off') return { ok: false, error: t('mokupilot.err.off') }
+  if (launcher.state === 'missing') {
+    return { ok: false, error: launcher.error ?? t('mokupilot.err.missing', { file: launcher.file }) }
+  }
+  if (launcher.state === 'link') return { ok: false, error: t('mokupilot.err.notInstalled') }
+  if (launcher.template) return { ok: false, error: t('mokupilot.err.launchTemplate') }
+
+  let file: string
+  let args: string[]
+  let cwd: string | undefined
+  if (launcher.launchArgv?.length) {
+    file = launcher.launchArgv[0] ?? ''
+    args = launcher.launchArgv.slice(1)
+    cwd = launcher.launchCwd && checkDir(launcher.launchCwd) ? launcher.launchCwd : undefined
+  } else {
+    file = launcher.file
+    args = launcher.args.at(-1)?.toLowerCase().endsWith('run.py') ? [...launcher.args, 'ui'] : [...launcher.args]
+    cwd = undefined
+  }
+  if (!file || isRefusedProgram(file)) {
+    return { ok: false, error: t('mokupilot.err.commandShell') }
+  }
+
+  const childEnv = { ...env }
+  delete childEnv.HERDR_PANE_ID
+  delete childEnv.HERDR_TAB_ID
+
+  return new Promise(res => {
+    let child: CallChild
+    try {
+      child = run(file, args, {
+        ...(cwd ? { cwd } : {}),
+        env: childEnv,
+        detached: true,
+        shell: false,
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+    } catch (err) {
+      return res({ ok: false, error: t('mokupilot.err.start', { why: reason(err) }) })
+    }
+    child.once('error', err =>
+      res({
+        ok: false,
+        error: t('mokupilot.err.start', {
+          why: err.code === 'ENOENT' ? t('mokupilot.err.notFound', { file }) : err.code || err.message,
+        }),
+      }),
+    )
+    child.once('spawn', () => {
+      child.unref()
+      res({ ok: true, state: 'launched', file, version: launcher.version ?? null })
+    })
+  })
+}
+
+export interface StatusCheckOptions {
+  now?: () => number
+  find?: (cfg: Partial<Config>) => MokupilotLauncher
+  readApp?: () => ReturnType<typeof readMokupilotApp>
+}
+
+/**
+ * Local MokuPilot status (`{ installed, running, version }`):
+ * caches discovery for 60 s (or until `cfg.mokupilot` changes), while checking `app.json` live.
+ */
+export function mokupilotStatusCheck(
+  cfg: Partial<Config>,
+  { now = Date.now, find = c => mokupilotLocalCommand(c), readApp = () => readMokupilotApp() }: StatusCheckOptions = {},
+): () => MokupilotStatus {
+  let seen: { key: string | null; at: number; launcher: MokupilotLauncher } = {
+    key: null,
+    at: Number.NEGATIVE_INFINITY,
+    launcher: { state: 'missing', configured: false, file: '' },
+  }
+  return () => {
+    if (cfg.mokupilot === false) return { installed: false, running: false, version: null }
+    const app = readApp()
+    const key = JSON.stringify(cfg.mokupilot ?? null)
+    const expired = now() - seen.at > 60_000
+    const refreshForApp = app !== null && seen.launcher.state !== 'ok'
+    if (key !== seen.key || expired || refreshForApp) {
+      seen = { key, at: now(), launcher: find(cfg) }
+    }
+    const installed = seen.launcher.state === 'ok'
+    const launcherVersion = seen.launcher.state === 'ok' ? (seen.launcher.version ?? null) : null
+    return {
+      installed,
+      running: app !== null,
+      version: app?.version ?? (installed ? launcherVersion : null),
+    }
   }
 }
