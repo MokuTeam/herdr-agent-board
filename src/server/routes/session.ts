@@ -3,6 +3,7 @@
 // any guard; what else no route here answers goes on to the page's files and the 405 (main's chain).
 import { randomUUID } from 'node:crypto'
 import { type CardPatch, writeCard } from '../../adapters/cards.ts'
+import { windowsChildTranscript } from '../../adapters/claude-windows-transcript.ts'
 import { checkoutChanges, isCheckout } from '../../adapters/git.ts'
 import { helpersOf } from '../../adapters/helpers.ts'
 import { herdrText } from '../../adapters/herdr.ts'
@@ -22,6 +23,7 @@ import { checkName } from '../../core/launch/names.ts'
 import type { MessageGate } from '../../core/message-gate.ts'
 import { modelFamily } from '../../core/model-check.ts'
 import type { Viewer } from '../../core/mokupilot-mode.ts'
+import { nodeConfig } from '../../core/nodes.ts'
 import { isPiItem } from '../../core/pi.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import type { ConversationTurn } from '../../core/transcript.ts'
@@ -113,7 +115,15 @@ function byBoard(item: Item, conv: ConversationTurn[]): ConversationTurn[] {
 
 async function detail(app: SessionApp, item: Item) {
   const { deps } = app
-  const { transcript, claudeRoot, alive, since, pipe, apiError, ...shown } = item
+  const { transcript: savedTranscript, claudeRoot, alive, since, pipe, apiError, ...shown } = item
+  const transcript =
+    savedTranscript ??
+    (nodeConfig(deps.cfg.node)
+      ? await windowsChildTranscript(item, () => {
+          const profiles = deps.profiles()
+          return deps.homes.liveSessions([profiles.inheritedDir, ...profiles.list.map(profile => profile.dir)])
+        })
+      : null)
   // queued: the user's messages Claude has not taken in yet (queueWindow).
   // A pi session's turns are in its session file, its key.
   const thread = isAgyItem(item)

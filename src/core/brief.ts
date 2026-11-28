@@ -9,12 +9,12 @@ import { watchesBrief } from './watches.ts'
 import { type ThreadsConfig, threadsBrief } from './work-threads.ts'
 
 // Bump when the brief says something new: every running session gets it again on its next prompt.
-export const BRIEF_VERSION = 7
+export const BRIEF_VERSION = 8
 
 // The same for Codex sessions (entrypoints/codex-hook.ts), counted on its own: what a brief says only
 // to Codex raises this and leaves the Claude sessions as they are. It starts above BRIEF_VERSION
 // because Codex cards were stamped with that one, and they must hear the new text once.
-export const CODEX_BRIEF_VERSION = 10
+export const CODEX_BRIEF_VERSION = 11
 
 export interface BriefOptions {
   /** Whether the `agent-board` MCP server is registered for this session's harness. */
@@ -187,18 +187,20 @@ export function brief(
 
 /** How to ask with options, a recommendation and a default (#487), while decisions are on. */
 export function decisionsBrief(cfg: DecisionsConfig, mcp = false): string {
+  const question =
+    ' State the decision and context on the card, name concrete choices, and mark and explain the recommendation.'
   if (mcp) {
     const opts = cfg.defaults ? ', optional `recommend` (1-4), `default_after` ("2h")' : ', optional `recommend` (1-4)'
     const after = cfg.defaults
-      ? ' `default_after` needs `recommend`: with no answer and nothing from the owner in that time, the board types "go with your recommendation" and you go on. Only for what is easy to undo; never for something that cannot be undone or goes out to another person (a send, a post, a payment).'
+      ? ' `default_after` needs `recommend`: if the owner stays silent, the board answers with your recommendation. Only for reversible actions that stay local (no sends, posts or payments).'
       : ' Defaults are off on this board: ask without `default_after`.'
-    return `  With options: \`card\` op \`ask\` with \`options\` (2-4 labels, answered with one click${opts}).${after} \`board thread ask\` takes the same flags.`
+    return `  With options: \`card\` op \`ask\` with \`options\` (2-4 labels, answered with one click${opts}).${after}${question} \`board thread ask\` takes the same flags.`
   }
   const flags = cfg.defaults ? ' [--recommend <n>] [--default-after 2h]' : ' [--recommend <n>]'
   const after = cfg.defaults
-    ? ' --default-after needs --recommend: with no answer and nothing from the owner in that time, the board types "go with your recommendation" and you go on. Only for what is easy to undo; never for something that cannot be undone or goes out to another person (a send, a post, a payment).'
+    ? ' --default-after needs --recommend: if the owner stays silent, the board answers with your recommendation. Only for reversible actions that stay local (no sends, posts or payments).'
     : ' Defaults are off on this board: ask without --default-after.'
-  return `  With options: board ask "<question>" --option "<label>" --option "<label>"${flags}: two to four, answered with one click (the board types the label in).${after} board thread ask takes the same flags.`
+  return `  With options: board ask "<question>" --option "<label>" --option "<label>"${flags}: two to four, answered with one click (the board types the label in).${after}${question} board thread ask takes the same flags.`
 }
 
 /** How an agent asks the owner for a secret it must never see (#273), with the sinks there are. */
