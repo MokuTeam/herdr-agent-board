@@ -969,20 +969,42 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
  * `@<device>:<id>` and back): the threads it created or is assigned, its watches and its cursor
  * follow it. A watch or a cursor the new key has already stays as it is. How many rows changed.
  */
-export function rekeySession(tx: Tx, from: string, to: string): number {
+export function rekeySession(tx: Tx, from: string, to: string, name?: string): number {
   if (!from || !to || from === to) return 0
+  const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
   let n = 0
   for (const col of ['created_by', 'assignee'] as const)
-    n += tx.db
-      .query(
-        `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
-      )
-      .run(from, to).changes
-  n += tx.db.query('UPDATE OR IGNORE thread_watch SET session = ?2 WHERE session = ?1').run(from, to).changes
+    n += nextName
+      ? tx.db
+          .query(
+            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2, '$.name', ?3) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
+          )
+          .run(from, to, nextName).changes
+      : tx.db
+          .query(
+            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
+          )
+          .run(from, to).changes
+  n += nextName
+    ? tx.db
+        .query('UPDATE OR IGNORE thread_watch SET session = ?2, name = ?3 WHERE session = ?1')
+        .run(from, to, nextName).changes
+    : tx.db.query('UPDATE OR IGNORE thread_watch SET session = ?2 WHERE session = ?1').run(from, to).changes
   tx.db.query('DELETE FROM thread_watch WHERE session = ?1').run(from)
   n += tx.db.query('UPDATE OR IGNORE thread_cursor SET session = ?2 WHERE session = ?1').run(from, to).changes
   tx.db.query('DELETE FROM thread_cursor WHERE session = ?1').run(from)
   return n
+}
+
+/** Keys of open threads currently assigned to `session`. */
+export function openThreadKeys(db: BoardDb, session: string): string[] {
+  if (!session) return []
+  const rows = db.db
+    .query(
+      "SELECT key FROM threads WHERE json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?1 AND status NOT IN ('done', 'dropped') ORDER BY updated_at DESC",
+    )
+    .all(session) as { key: string }[]
+  return rows.map(r => r.key)
 }
 
 /** The threads a session counts as its own: those it created or is assigned. */

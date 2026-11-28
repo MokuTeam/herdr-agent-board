@@ -193,6 +193,8 @@ export interface ActionDeps {
   terminal?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of a session: its window, grown from `from` (hooks/useFork.ts). */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Continue a session in another agent or profile (#634). */
+  handoff?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** The archive (hooks/useArchive.ts): a session off the board, a tidy-up, its panel. */
   archive?: ArchiveMenus | undefined
   /** The title of the Claude profile `id`, for a move's toast (#256). */
@@ -280,6 +282,7 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     terminal: (key, from) => deps.terminal?.(key, elementFrom(from)),
     mokupilot: key => actions().callMokuPilot(key),
     fork: (key, from) => deps.fork?.(key, from),
+    handoff: (key, from) => deps.handoff?.(key, from),
     archive: key => deps.archive?.archiveSession(key),
     profile: (key, id) => {
       const m = moves()
@@ -423,6 +426,8 @@ export interface ContextMenusOptions {
   terminal?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of a session: its window (hooks/useFork.ts). */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Continue a session in another agent or profile (#634). */
+  handoff?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** The archive: a card's Archive, the tidy-ups, the panel (hooks/useArchive.ts). */
   archive?: ArchiveMenus | undefined
 }
@@ -534,6 +539,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
         rename: (key, el, kind) => page().options.rename(key, el, kind),
         terminal: (key, el) => page().options.terminal?.(key, el),
         fork: (key, from) => page().options.fork?.(key, from),
+        handoff: (key, from) => page().options.handoff?.(key, from),
         get archive() {
           return page().options.archive
         },

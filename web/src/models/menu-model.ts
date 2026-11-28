@@ -494,6 +494,17 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
           ? deviceChoices(ctx.devices, ctx.deviceAt ?? 'local', it.status === 'working' ? t('moveDevice.working') : '')
           : null,
       },
+    // Continue in another agent or Claude profile (#634): works on this box and nodes; refused mid-turn.
+    own &&
+      !!it.cwd && {
+        id: 'handoff',
+        label: t('handoff.menu'),
+        ...herdr(
+          turn
+            ? { disabled: true, reason: t(it.status === 'blocked' ? 'handoff.err.dialog' : 'handoff.err.working') }
+            : undefined,
+        ),
+      },
     dismissable && { id: 'dismiss', label: t(it.attention === 'later' ? 'asked.seen' : 'card.noReply'), ...edit() },
     SEP,
     it.cwd && !ctx.remote && here && { id: 'reveal', label: t('menu.openFolder'), ...edit() },

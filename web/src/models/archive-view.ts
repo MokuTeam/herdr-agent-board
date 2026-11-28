@@ -101,6 +101,8 @@ export interface ArchiveRowView {
   extra: string
   /** The extra's tooltip: what waits with it. */
   extraTitle: string | null
+  /** Target session when archived by handoff (#634). */
+  handoffTo?: { key: string; name: string; agent: string; at: number } | null
   /** A Return of it is on its way. */
   returning: boolean
   returnDisabled: boolean
@@ -143,6 +145,7 @@ export function archiveRowView(r: PublicArchiveRecord, s: RowScene): ArchiveRowV
     cwd: r.cwd,
     extra: extra.filter((x): x is string => !!x).join(' · '),
     extraTitle: r.held && !listed ? t('archive.heldHint') : null,
+    handoffTo: r.handoffTo ?? null,
     returning,
     returnDisabled: returning || !s.canMutate,
     armed: s.armed,

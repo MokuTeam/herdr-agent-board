@@ -48,6 +48,7 @@ import { askArchive, undoMs } from '../../services/archive.ts'
 import { askAside } from '../../services/aside.ts'
 import { collect } from '../../services/board.ts'
 import type { Deps } from '../../services/deps.ts'
+import { handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
@@ -62,8 +63,8 @@ type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 
 export interface SessionApp {
   deps: Deps
-  /** The board's launches, for a fork of a session (services/launch/fork.ts). */
-  launches?: Pick<Launches, 'start' | 'list'>
+  /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
+  launches?: Pick<Launches, 'start' | 'list' | 'state'>
   find(key: string): Item | undefined
   /** The board's items, for the sessions on the other end of a message. */
   items(): Item[]
@@ -74,6 +75,10 @@ export interface SessionApp {
   answering: Set<string>
   /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
   nodeAddresses?: () => readonly string[]
+  /** Move open threads and time entries from old key to new key on handoff (#634). */
+  rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
+  /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
+  openThreads?(key: string): string[]
 }
 
 const changed = (item: Item): Result => ({ ok: false, error: t('err.sessionChanged', { name: item.name }) })
@@ -381,6 +386,7 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
   'archive',
   'mokupilot',
   'fork',
+  'handoff',
   'stop',
   'sendnow',
 ])
@@ -457,6 +463,22 @@ async function act(
     case 'fork':
       return app.launches
         ? forkSession(deps, { launches: app.launches, items: app.items }, item, await body())
+        : { ok: false, error: `unknown action ${action}` }
+    // Continue a card in another agent or profile with a bounded handoff (#634).
+    case 'handoff':
+      return app.launches
+        ? handoffSession(
+            deps,
+            {
+              launches: app.launches,
+              items: app.items,
+              refresh: app.refresh,
+              rekeyCardState: app.rekeyCardState,
+              openThreads: app.openThreads,
+            },
+            item,
+            await body(),
+          )
         : { ok: false, error: `unknown action ${action}` }
     default:
       return { ok: false, error: `unknown action ${action}` }
@@ -547,7 +569,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     // launch, only from this page.
     {
       method: 'POST',
-      path: /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|stop|sendnow)$/,
+      path: /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$/,
       guard: ['board-header', 'origin', 'fresh-data'],
       handle: action,
     },

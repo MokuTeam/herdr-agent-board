@@ -82,6 +82,9 @@ export interface Card {
   /** A fork's: the id of the session it is a fork of, and when it started (its copied lines are older). */
   forkOf?: string
   forkAt?: number
+  /** Handoff link (#634): the source session this card continued from, or the target that took over. */
+  handoffFrom?: { key: string; name: string; agent: string; at: number }
+  handoffTo?: { key: string; name: string; agent: string; at: number }
   /** The session key or pane-<id> of the parent session that started this one with spawn-agent (#632). */
   parent?: string
   /** The user keeps it in sight: first in its column, whole, left out of a tidy-up. */

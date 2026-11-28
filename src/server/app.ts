@@ -90,7 +90,8 @@ import {
   sshVersion,
   writePidRecord,
 } from '../adapters/ssh.ts'
-import { rekeySession } from '../adapters/work-thread-store.ts'
+import { rekeyTimeSession } from '../adapters/time-store.ts'
+import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
 import {
   nodeSlicesView,
@@ -1476,6 +1477,15 @@ export async function startServer({
     log,
   })
 
+  const rekeyCardState = (from: string, to: string, name: string): { threads: number; time: number } =>
+    withThreadsDb(false, db =>
+      db?.write('handoff', tx => ({
+        threads: rekeySession(tx, from, to, name),
+        time: rekeyTimeSession(tx, from, to, name),
+      })),
+    ) ?? { threads: 0, time: 0 }
+  const openThreads = (key: string): string[] => withThreadsDb(false, db => (db ? openThreadKeys(db, key) : [])) ?? []
+
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
     setupRoute(setup),
@@ -1738,6 +1748,8 @@ export async function startServer({
       gate: messageGate(),
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
+      rekeyCardState,
+      openThreads,
     }),
     // The board's MCP for sessions of any agent kind (#813): each call the board command as its caller.
     ...mcpRoutes({
@@ -2815,6 +2827,12 @@ export async function startServer({
         const r = await pilotCalls.startForItem(item, viewer)
         return json(r.ok ? 200 : 409, r)
       },
+      onNodeHandoff(from, to, name) {
+        const r = rekeyCardState(from, to, name)
+        board.publish()
+        return r
+      },
+      openThreads,
     })
     routes.unshift(nodeProxy.route)
     const nodesTelegram = createNodesTelegram({

@@ -259,7 +259,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] | move <id|name|pane>... --device <id|local> [--dry-run] | fork [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-report --session <id> --file <report.md> [--report-id <stable-id>] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] | move <id|name|pane>... --device <id|local> [--dry-run] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-report --session <id> --file <report.md> [--report-id <stable-id>] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -1642,6 +1642,7 @@ async function main(): Promise<void> {
   if (cmd === 'sleep') return sleep()
   if (cmd === 'move') return move()
   if (cmd === 'fork') return fork()
+  if (cmd === 'handoff') return handoff()
   if (cmd === 'resume')
     return flagWords.includes('--pi')
       ? resumePi()
@@ -2138,6 +2139,72 @@ async function fork(): Promise<void> {
     throw new Error(String((isRecord(body) && body.error) || `the web board answered ${res.status}`))
   console.log(
     `ok · fork "${String(body.name)}" of ${s.name || s.key.slice(0, 8)} starts in a new tab with a copy of the conversation; its card is on the board`,
+  )
+}
+
+/**
+ * `board handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"]`:
+ * continues a session in another agent or Claude profile with a bounded handoff of its context,
+ * moves its card thread, lane and time, and archives the old session with a link.
+ */
+async function handoff(): Promise<void> {
+  const { handoffTargetSpec, parseHandoffArgs, parseHandoffTarget } = await import('../core/handoff.ts')
+  const parsed = parseHandoffArgs(words, target)
+  if (!parsed.ok) throw new Error(parsed.error)
+  const valid = parseHandoffTarget(parsed.toRaw)
+  if (!valid.ok) throw new Error(valid.error)
+  const wantedSession = parsed.session
+  const node = nodeConfig(cfg.node)
+  const { foreignTargets } = await import('./node-remote-cli.ts')
+  const up =
+    node && wantedSession && !foreignTargets([wantedSession], node.id)
+      ? (await foreignTargetsUp([wantedSession], node.id))[0]
+      : wantedSession
+  const key = node && up && foreignTargets([up], node.id) ? up : undefined
+  let s: { key: string; name?: string | undefined }
+  if (key) s = { key, name: wantedSession || key }
+  else if (!node && wantedSession && masterNodes()) {
+    const hit = await resolveMasterSession(wantedSession)
+    s = hit.kind === 'remote' || hit.kind === 'local' ? { key: hit.key, name: hit.name } : await resolveSession()
+  } else if (wantedSession && !target) {
+    const tLower = wantedSession.toLowerCase()
+    const hit = (await collect(deps)).find(i =>
+      [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === tLower),
+    )
+    if (!hit) throw new Error(`no session "${wantedSession}" on the board`)
+    s = { key: hit.key, name: hit.name }
+  } else {
+    s = await resolveSession()
+  }
+  if (cfg.web === false) throw new Error('board handoff goes through the web board, and config.json turns it off')
+  const to = handoffTargetSpec(valid.target)
+  const res = await fetch(`http://127.0.0.1:${cfg.port ?? 12422}/api/session/${encodeURIComponent(s.key)}/handoff`, {
+    method: 'POST',
+    headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      to,
+      ...(forkName && { name: forkName }),
+      ...(parsed.note && { note: parsed.note }),
+      by: 'agent',
+    }),
+    signal: AbortSignal.timeout(150_000),
+  }).catch(() => null)
+  if (!res) throw new Error('the web board does not answer, and board handoff goes through it (board doctor)')
+  const body: unknown = await res.json().catch(() => null)
+  if (!isRecord(body) || body.ok !== true)
+    throw new Error(String((isRecord(body) && body.error) || `the web board answered ${res.status}`))
+  const oldLabel = s.name || s.key.slice(0, 8)
+  const newKey = String(body.key ?? '')
+  const newName = String(body.name ?? oldLabel)
+  const threadsMoved = Number(body.threadsMoved) || 0
+  const timeMoved = Number(body.timeMoved) || 0
+  const movedParts = [
+    body.archived ? 'archived' : body.archiveError ? `not archived (${String(body.archiveError)})` : '',
+    threadsMoved ? `${threadsMoved} thread${threadsMoved === 1 ? '' : 's'}` : '',
+    timeMoved ? `${timeMoved} time entr${timeMoved === 1 ? 'y' : 'ies'}` : '',
+  ].filter(Boolean)
+  console.log(
+    `ok · handed off ${oldLabel} to "${newName}" (${to}, ${newKey})${movedParts.length ? ` · ${movedParts.join(', ')}` : ''}`,
   )
 }
 

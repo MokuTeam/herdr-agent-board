@@ -88,6 +88,8 @@ export interface BoardMenuActions {
   mokupilot(key: string, from: MenuOrigin): unknown
   /** A fork of the session in a new tab: its window (hooks/useFork.ts). */
   fork(key: string, from: MenuOrigin): unknown
+  /** Continue the session in another agent or profile (#634). */
+  handoff?(key: string, from: MenuOrigin): unknown
   /** Off the board until Return: its tab closes, Claude keeps the conversation (hooks/useArchive.ts). */
   archive(key: string, from: MenuOrigin): unknown
   /** To the Claude profile `id`, keeping its conversation (#256, models/profile-move.ts). */
@@ -332,6 +334,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (id === 'reveal') return void board.do.openPath(it.cwd, 'open')
       if (id === 'newHere') return void board.do.newSession({ item: it }, from)
       if (id === 'modelOk') return void board.do.modelOk?.(key, from)
+      if (id === 'handoff') return void board.do.handoff?.(key, from)
       if (isCardAction(id)) board.do[id](key, from)
     },
   }

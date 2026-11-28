@@ -199,6 +199,8 @@ interface ArchiveFacts {
   profileFolder?: string
   /** The profile its start asked for, when it ran in another (Item.profileWanted). */
   profileWanted?: string
+  /** Session that continued this card via handoff (#634), when archived by handoff. */
+  handoffTo?: { key: string; name: string; agent: string; at: number }
   [extra: string]: unknown
 }
 
