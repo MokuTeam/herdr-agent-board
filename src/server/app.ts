@@ -1750,24 +1750,56 @@ export async function startServer({
           cwd: ROOT,
           exists: existsSync,
           workspaceOf: async pane => (await snapshot()).panes.find(p => p.pane_id === pane)?.workspace_id ?? undefined,
-          serviceWorkspace: async () => {
+          fallbackWorkspace: async caller => {
             const workspaces = await workspaceList()
+            if (!workspaces.length) return undefined
+            if (caller.ownerService) return (workspaces.find(w => w.focused) ?? workspaces[0])?.id
+            const byLabel = (label: string | null | undefined): string | undefined => {
+              const trimmed = label?.trim()
+              return trimmed ? workspaces.find(w => w.label === trimmed)?.id : undefined
+            }
+            if (caller.session) {
+              const items = board.items()
+              const it = items.find(i => !i.device && (i.key === caller.session || i.session === caller.session))
+              const own = byLabel(it?.workspace)
+              if (own) return own
+              if (it?.category) {
+                const sibling = items.find(
+                  i => !i.device && i.category === it.category && i.key !== it.key && byLabel(i.workspace),
+                )
+                const laneWs = byLabel(sibling?.workspace)
+                if (laneWs) return laneWs
+              }
+            }
+            const boardWs = process.env.HERDR_WORKSPACE_ID?.trim()
+            if (boardWs && workspaces.some(w => w.id === boardWs)) return boardWs
             return (workspaces.find(w => w.focused) ?? workspaces[0])?.id
           },
         }),
       }),
       find: ref => {
         const items = board.items()
-        const it =
-          (ref.session && items.find(i => i.key === ref.session || i.session === ref.session)) ||
+        let it =
           (ref.pane && items.find(i => i.pane === ref.pane)) ||
+          (ref.session &&
+            (items.find(i => !i.device && (i.key === ref.session || i.session === ref.session)) ??
+              items.find(i => i.key === ref.session || i.session === ref.session))) ||
           null
-        // Its Claude folder as its hooks reported it: the profile a session's own command runs in.
-        const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir
+        let resolvedSession: string | undefined
+        if (!it && !ref.pane && !ref.session && ref.workspace) {
+          const days = items.filter(i => i.day && !i.pane && !i.device && !i.sleeping)
+          if (days.length === 1) {
+            it = days[0] ?? null
+            if (it) resolvedSession = it.key
+          }
+        }
+        // Its Claude folder as its hooks reported it, or as the day's registry reported it: the profile a session's own command runs in.
+        const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir ?? it?.claudeRoot
         const configDir = typeof dir === 'string' && isAbsolute(dir) ? dir : undefined
         if (!it && !configDir) return null
         return {
           ...(it?.pane && { pane: it.pane }),
+          ...(resolvedSession && { session: resolvedSession }),
           ...(it?.cwd && { cwd: it.cwd }),
           ...(configDir && { configDir }),
         }

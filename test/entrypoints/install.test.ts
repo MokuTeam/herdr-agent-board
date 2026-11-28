@@ -729,8 +729,14 @@ test('install registers the board MCP (#814) in every shown profile, once, at th
   const entry = {
     type: 'http',
     url: 'http://127.0.0.1:13077/mcp',
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
-    headers: { 'X-Board-Pane': '${HERDR_PANE_ID:-}' },
+    headers: {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
+      'X-Board-Pane': '${HERDR_PANE_ID:-}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
+      'X-Board-Session': '${CLAUDE_CODE_SESSION_ID:-}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
+      'X-Board-Workspace': '${HERDR_WORKSPACE_ID:-}',
+    },
   }
   for (let n = 0; n < 2; n++) {
     const { code, stdout, stderr } = await install(box)

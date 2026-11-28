@@ -39,9 +39,22 @@ function fakeBoard(answer?: (msg: any, req: Request) => Response) {
 }
 
 describe('httpRelayHeaders', () => {
-  test('the session --session names, else the herdr pane, else nothing (the owner)', () => {
+  test('the session --session names, else the herdr pane, else headless session/workspace env, else nothing (the owner)', () => {
     expect(httpRelayHeaders({ HERDR_PANE_ID: 'w5:p2R' })).toEqual({ 'X-Board-Pane': 'w5:p2R' })
     expect(httpRelayHeaders({ HERDR_PANE_ID: 'w5:p2R' }, 'pane-7')).toEqual({ 'X-Board-Session': 'pane-7' })
+    expect(httpRelayHeaders({ HERDR_PANE_ID: 'w5:p2R', HERDR_WORKSPACE_ID: 'w5' }, 'pane-7')).toEqual({
+      'X-Board-Session': 'pane-7',
+      'X-Board-Workspace': 'w5',
+    })
+    expect(httpRelayHeaders({ HERDR_PANE_ID: '', CLAUDE_CODE_SESSION_ID: 'day-1', HERDR_WORKSPACE_ID: 'w12' })).toEqual(
+      {
+        'X-Board-Session': 'day-1',
+        'X-Board-Workspace': 'w12',
+      },
+    )
+    expect(httpRelayHeaders({ HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: 'w12' })).toEqual({
+      'X-Board-Workspace': 'w12',
+    })
     expect(httpRelayHeaders({})).toEqual({})
     expect(httpRelayHeaders({ HERDR_PANE_ID: '' })).toEqual({})
   })
