@@ -2,7 +2,7 @@
 // master's own settings: its payload and the writes go up the relay under /api/master/
 // (src/core/master-relay.ts MASTER_SCOPE), which the master answers for the owner on an owner node
 // only. This computer is the default, as Settings was before; a board without nodes never offers it.
-import { MASTER_SCOPE_PREFIX } from '../../../src/core/master-relay.ts'
+import { MASTER_SCOPE_PREFIX } from '../../../src/core/node-key.ts'
 import { onNodePage } from './master-owned.ts'
 
 export type SettingsScope = 'here' | 'board'
