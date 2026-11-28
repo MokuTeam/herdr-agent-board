@@ -12,7 +12,12 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agySettingsPlan, installAgySettings, repairAgyPaths } from '../../src/adapters/agy-hooks.ts'
+import {
+  agySettingsPlan,
+  installAgySettings,
+  repairAgyPaths,
+  shortenWindowsPath,
+} from '../../src/adapters/agy-hooks.ts'
 import { agyInstalled, agyOnPathCached, localAgyLimits, readAgyUsageFile } from '../../src/adapters/agy-limits.ts'
 import { agyHookCommand, agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
 import type { BoardAgyLimits, BoardDevice, BoardPayload } from '../../src/core/payload.ts'
@@ -326,8 +331,8 @@ describe('repairAgyPaths (#961)', () => {
     expect(JSON.parse(readFileSync(hooksFile, 'utf8'))['agent-board'].SessionStart[0].command).toBe(
       agyHookCommand(currentHook),
     )
-    expect(logs.some(l => l.includes('agy statusLine: updated stale path'))).toBe(true)
-    expect(logs.some(l => l.includes('agy hooks: updated stale path'))).toBe(true)
+    expect(logs.some(l => l.includes('agy statusLine: repaired command'))).toBe(true)
+    expect(logs.some(l => l.includes('agy hooks: repaired command'))).toBe(true)
 
     // Current path: left untouched without rewriting.
     const afterFirst = readFileSync(settingsFile, 'utf8')
@@ -336,14 +341,37 @@ describe('repairAgyPaths (#961)', () => {
     expect(res2.hooks).toEqual({ file: hooksFile, changed: false, backedUp: false, reason: 'current' })
     expect(readFileSync(settingsFile, 'utf8')).toBe(afterFirst)
 
-    // Quoted command pointing at the existing current file is repaired to unquoted on safe paths.
+    // Running from another existing checkout (dev worktree) leaves valid existing paths alone.
+    const thirdRoot = join(rootDir, 'third-agent-board')
+    mkdirSync(join(thirdRoot, 'src', 'entrypoints'), { recursive: true })
+    writeFileSync(join(thirdRoot, 'src', 'entrypoints', 'agy-statusline.ts'), '// v3\n')
+    const resExistingOther = repairAgyPaths({ root: thirdRoot, settingsDir, configDir })
+    expect(resExistingOther.settings).toEqual({
+      file: settingsFile,
+      changed: false,
+      backedUp: false,
+      reason: 'current',
+    })
+    expect(resExistingOther.hooks).toEqual({ file: hooksFile, changed: false, backedUp: false, reason: 'current' })
+    expect(readFileSync(settingsFile, 'utf8')).toBe(afterFirst)
+
+    // Once the previous checkout is removed, repair repoints to thirdRoot while keeping the original backup.
+    rmSync(newRoot, { recursive: true, force: true })
+    const res3 = repairAgyPaths({ root: thirdRoot, settingsDir, configDir })
+    expect(res3.settings).toEqual({ file: settingsFile, changed: true, backedUp: false, reason: 'repaired' })
+    expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(originalSettings)
+    expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
+      agyStatusLineCommand(join(thirdRoot, 'src', 'entrypoints', 'agy-statusline.ts')),
+    )
+
+    // Quoted Windows command on an existing checkout is rewritten unquoted while keeping that checkout's path.
     writeFileSync(
       settingsFile,
       JSON.stringify(
         {
           statusLine: {
             type: 'command',
-            command: `bun "${currentStatusline.replace(/\\/g, '/')}"`,
+            command: 'bun "C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts"',
             stack_with_default: true,
           },
         },
@@ -351,20 +379,34 @@ describe('repairAgyPaths (#961)', () => {
         2,
       ),
     )
-    const resQuoted = repairAgyPaths({ root: newRoot, settingsDir, configDir })
+    const resQuoted = repairAgyPaths({
+      root: thirdRoot,
+      settingsDir,
+      configDir,
+      exists: p => p.includes('Work/main/agent-board'),
+    })
     expect(resQuoted.settings).toEqual({ file: settingsFile, changed: true, backedUp: false, reason: 'repaired' })
     expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
-      agyStatusLineCommand(currentStatusline),
+      'bun C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts',
     )
-    expect(repairAgyPaths({ root: newRoot, settingsDir, configDir }).settings.reason).toBe('current')
+  })
 
-    // Moving to a third checkout updates settings.json while keeping the original backup intact.
-    const thirdRoot = join(rootDir, 'third-agent-board')
-    mkdirSync(join(thirdRoot, 'src', 'entrypoints'), { recursive: true })
-    writeFileSync(join(thirdRoot, 'src', 'entrypoints', 'agy-statusline.ts'), '// v3\n')
-    const res3 = repairAgyPaths({ root: thirdRoot, settingsDir, configDir })
-    expect(res3.settings).toEqual({ file: settingsFile, changed: true, backedUp: false, reason: 'repaired' })
-    expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(originalSettings)
+  test('shortenWindowsPath shortens only the unsafe prefix and preserves the safe suffix', () => {
+    expect(shortenWindowsPath('/linux/path/agy-statusline.ts')).toBeNull()
+    expect(shortenWindowsPath('C:\\Work\\agent-board\\src\\entrypoints\\agy-statusline.ts')).toBe(
+      'C:/Work/agent-board/src/entrypoints/agy-statusline.ts',
+    )
+    const seen: string[] = []
+    expect(
+      shortenWindowsPath('C:\\Users\\John Doe\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts', dir => {
+        seen.push(dir)
+        return 'C:\\Users\\JOHNDO~1'
+      }),
+    ).toBe('C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts')
+    expect(seen).toEqual(['C:\\Users\\John Doe'])
+    expect(
+      shortenWindowsPath('C:\\Users\\John Doe\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts', () => null),
+    ).toBeNull()
   })
 
   test('leaves foreign statusLine, missing dirs, and corrupt JSON untouched without backups', () => {

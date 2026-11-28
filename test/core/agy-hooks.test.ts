@@ -36,7 +36,7 @@ describe('Antigravity CLI hooks.json planning (core/agy-hooks.ts)', () => {
       expect(group[event]).toHaveLength(1)
       expect(group[event]?.[0]).toEqual({
         type: 'command',
-        command: `bun ${SCRIPT} --herdr-agent-board-hook`,
+        command: `bun "${SCRIPT}" --herdr-agent-board-hook`,
         timeout: 10,
       })
     }
@@ -61,9 +61,9 @@ describe('Antigravity CLI hooks.json planning (core/agy-hooks.ts)', () => {
     const group = after['agent-board'] as Record<string, { command: string }[]>
     expect(group.SessionStart?.map(h => h.command)).toEqual([
       'echo custom-hook',
-      `bun ${SCRIPT} --herdr-agent-board-hook`,
+      `bun "${SCRIPT}" --herdr-agent-board-hook`,
     ])
-    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun ${SCRIPT} --herdr-agent-board-hook`])
+    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun "${SCRIPT}" --herdr-agent-board-hook`])
   })
 
   test('refuses non-object root, non-object group, and non-array event entries', () => {
@@ -129,7 +129,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
   const CURRENT_SL = '/new/herdr-agent-board/src/entrypoints/agy-statusline.ts'
   const CURRENT_HOOK = '/new/herdr-agent-board/src/entrypoints/agy-hook.ts'
 
-  test('rewrites stale board statusLine (missing on disk or pointing to another checkout) to current ROOT', () => {
+  test('repoints missing board statusLine to current ROOT, but leaves existing other checkouts alone', () => {
     const missingOld = {
       theme: 'dark',
       statusLine: {
@@ -145,23 +145,40 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
       theme: 'dark',
       statusLine: {
         type: 'command',
-        command: `bun ${CURRENT_SL}`,
+        command: `bun "${CURRENT_SL}"`,
         stack_with_default: true,
       },
     })
 
-    // Even if the old checkout still exists on disk, a path outside current ROOT is repaired.
+    // If the other checkout still exists on disk (e.g. running from a dev worktree), leave it untouched.
     const r2 = planAgySettingsRepair(missingOld, CURRENT_SL, () => true)
-    expect(r2.changed).toBe(true)
-    expect(r2.reason).toBe('repaired')
-    expect((r2.settings.statusLine as { command: string }).command).toBe(`bun ${CURRENT_SL}`)
+    expect(r2.changed).toBe(false)
+    expect(r2.reason).toBe('current')
+    expect(r2.settings).toBe(missingOld)
+
+    // Same on Windows when already unquoted and existing.
+    const existingWin = {
+      statusLine: {
+        type: 'command',
+        command: 'bun C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts',
+        stack_with_default: true,
+      },
+    }
+    const rWin = planAgySettingsRepair(
+      existingWin,
+      'C:\\Work\\worktree\\agent-board\\src\\entrypoints\\agy-statusline.ts',
+      () => true,
+    )
+    expect(rWin.changed).toBe(false)
+    expect(rWin.reason).toBe('current')
+    expect(rWin.settings).toBe(existingWin)
   })
 
   test('leaves current statusLine untouched when pointing at current ROOT', () => {
     const current = {
       statusLine: {
         type: 'command',
-        command: `bun ${CURRENT_SL}`,
+        command: `bun "${CURRENT_SL}"`,
         stack_with_default: true,
       },
     }
@@ -185,7 +202,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
     }
   })
 
-  test('handles Windows statusLine paths with spaces, Cyrillic, %, backslashes, and quoted bun.exe', () => {
+  test('handles Windows statusLine paths with spaces/8.3, Cyrillic, %, backslashes, and quoted bun.exe', () => {
     const winCurrent = 'C:\\Users\\Анна 100%\\new\\agent-board\\src\\entrypoints\\agy-statusline.ts'
     const oldWin = {
       statusLine: {
@@ -197,6 +214,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
     expect(agyStatusLinePath(oldWin.statusLine.command)).toBe(
       'C:\\Users\\Анна 100%\\old\\agent-board\\src\\entrypoints\\agy-statusline.ts',
     )
+    // Without 8.3 shortener, unsafe paths fall back to quotes.
     const repaired = planAgySettingsRepair(oldWin, winCurrent, () => false)
     expect(repaired.changed).toBe(true)
     expect(repaired.settings.statusLine).toEqual({
@@ -205,14 +223,18 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
       stack_with_default: true,
     })
 
-    const alreadyWin = planAgySettingsRepair(repaired.settings, winCurrent, p =>
-      p.toLowerCase().includes('new/agent-board'),
+    // With 8.3 shortener, paths with spaces become unquoted.
+    const spaceWin = 'C:\\Users\\John Doe\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts'
+    const shortened = agyShellArg(spaceWin, {
+      shorten: () => 'C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts',
+    })
+    expect(shortened).toBe('C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts')
+    expect(agyStatusLineCommand(spaceWin, { shorten: () => shortened })).toBe(
+      'bun C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts',
     )
-    expect(alreadyWin.changed).toBe(false)
-    expect(alreadyWin.reason).toBe('current')
   })
 
-  test('planAgyHooksRepair updates stale board hooks, leaves current and foreign hooks untouched', () => {
+  test('planAgyHooksRepair repoints missing board hooks, leaves existing other checkouts and foreign hooks untouched', () => {
     const staleHooks = {
       herdr: {
         PreInvocation: [{ type: 'command', command: "bash '/home/u/.gemini/config/hooks/herdr-agent-state.sh'" }],
@@ -230,7 +252,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
         PreInvocation: [
           {
             type: 'command',
-            command: `bun ${CURRENT_HOOK} --herdr-agent-board-hook`,
+            command: `bun "${CURRENT_HOOK}" --herdr-agent-board-hook`,
             timeout: 10,
           },
         ],
@@ -244,49 +266,58 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
     const group = repaired.settings['agent-board'] as Record<string, { command: string }[]>
     expect(group.SessionStart?.map(h => h.command)).toEqual([
       'echo keep-me',
-      `bun ${CURRENT_HOOK} --herdr-agent-board-hook`,
+      `bun "${CURRENT_HOOK}" --herdr-agent-board-hook`,
     ])
-    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun ${CURRENT_HOOK} --herdr-agent-board-hook`])
+    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun "${CURRENT_HOOK}" --herdr-agent-board-hook`])
     expect(repaired.settings.herdr).toEqual(staleHooks.herdr)
 
     const second = planAgyHooksRepair(repaired.settings, CURRENT_HOOK, p => p === CURRENT_HOOK)
     expect(second.changed).toBe(false)
 
+    // Existing other checkout hook is left alone.
+    const existingOther = {
+      'agent-board': {
+        SessionStart: [
+          {
+            type: 'command',
+            command: 'bun "/other/existing/agent-board/src/entrypoints/agy-hook.ts" --herdr-agent-board-hook',
+            timeout: 10,
+          },
+        ],
+      },
+    }
+    expect(planAgyHooksRepair(existingOther, CURRENT_HOOK, () => true).changed).toBe(false)
+
     const noGroup = { herdr: staleHooks.herdr }
     expect(planAgyHooksRepair(noGroup, CURRENT_HOOK, () => false).changed).toBe(false)
   })
 
-  test('omits quotes on clean Windows paths for cmd /c and repairs legacy quoted commands at current ROOT', () => {
-    const winSl = 'C:\\Work\\agent-board\\src\\entrypoints\\agy-statusline.ts'
-    const winHook = 'C:\\Work\\agent-board\\src\\entrypoints\\agy-hook.ts'
-    expect(agyShellArg(winSl)).toBe('C:/Work/agent-board/src/entrypoints/agy-statusline.ts')
-    expect(agyStatusLineCommand(winSl)).toBe('bun C:/Work/agent-board/src/entrypoints/agy-statusline.ts')
-    expect(agyHookCommand(winHook)).toBe('bun C:/Work/agent-board/src/entrypoints/agy-hook.ts --herdr-agent-board-hook')
-    expect(agyStatusLineCommand(winSl).includes('"')).toBe(false)
+  test('omits quotes on clean Windows paths and rewrites broken Windows quoted commands while preserving existing checkout path', () => {
+    const winSl = 'C:\\Work\\dev-wt\\agent-board\\src\\entrypoints\\agy-statusline.ts'
+    const winHook = 'C:\\Work\\dev-wt\\agent-board\\src\\entrypoints\\agy-hook.ts'
+    expect(agyShellArg(winSl)).toBe('C:/Work/dev-wt/agent-board/src/entrypoints/agy-statusline.ts')
+    expect(agyStatusLineCommand(winSl)).toBe('bun C:/Work/dev-wt/agent-board/src/entrypoints/agy-statusline.ts')
+    expect(agyHookCommand(winHook)).toBe(
+      'bun C:/Work/dev-wt/agent-board/src/entrypoints/agy-hook.ts --herdr-agent-board-hook',
+    )
 
-    // Legacy quoted command pointing at the existing current file must be repaired to unquoted.
-    const quotedCurrent = {
+    // Broken Windows quoted command on an EXISTING checkout (different from ROOT) is rewritten unquoted,
+    // keeping that existing checkout path instead of repointing to winSl.
+    const quotedExisting = {
       statusLine: {
         type: 'command',
-        command: 'bun "C:/Work/agent-board/src/entrypoints/agy-statusline.ts"',
+        command: 'bun "C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts"',
         stack_with_default: true,
       },
     }
-    const fixedSl = planAgySettingsRepair(quotedCurrent, winSl, () => true)
+    const fixedSl = planAgySettingsRepair(quotedExisting, winSl, () => true)
     expect(fixedSl.changed).toBe(true)
     expect(fixedSl.reason).toBe('repaired')
     expect((fixedSl.settings.statusLine as { command: string }).command).toBe(
-      'bun C:/Work/agent-board/src/entrypoints/agy-statusline.ts',
+      'bun C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts',
     )
-    // Already unquoted (even with case difference on Windows): left untouched.
-    const unquotedCase = {
-      statusLine: {
-        type: 'command',
-        command: 'bun c:/work/agent-board/src/entrypoints/agy-statusline.ts',
-        stack_with_default: true,
-      },
-    }
-    expect(planAgySettingsRepair(unquotedCase, winSl, () => true)).toMatchObject({
+    // Already unquoted on existing checkout: left untouched even when differing from winSl.
+    expect(planAgySettingsRepair(fixedSl.settings, winSl, () => true)).toMatchObject({
       changed: false,
       reason: 'current',
     })
@@ -296,7 +327,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
         SessionStart: [
           {
             type: 'command',
-            command: 'bun "C:/Work/agent-board/src/entrypoints/agy-hook.ts" --herdr-agent-board-hook',
+            command: 'bun "C:/Work/main/agent-board/src/entrypoints/agy-hook.ts" --herdr-agent-board-hook',
             timeout: 10,
           },
         ],
@@ -306,7 +337,7 @@ describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)',
     expect(fixedHooks.changed).toBe(true)
     const group = fixedHooks.settings['agent-board'] as Record<string, { command: string }[]>
     expect(group.SessionStart?.[0]?.command).toBe(
-      'bun C:/Work/agent-board/src/entrypoints/agy-hook.ts --herdr-agent-board-hook',
+      'bun C:/Work/main/agent-board/src/entrypoints/agy-hook.ts --herdr-agent-board-hook',
     )
   })
 })

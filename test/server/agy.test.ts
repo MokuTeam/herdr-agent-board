@@ -671,29 +671,34 @@ describe('agy statusLine and hooks path repair on board start (#961)', () => {
         agyHookCommand(join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts')),
       )
 
-      // 2. Quoted command pointing at the existing current ROOT is repaired to unquoted with backup.
-      const quotedBox = await sandbox()
-      const quotedHome = quotedBox.env.HOME as string
-      const quotedSettingsDir = join(quotedHome, '.gemini', 'antigravity-cli')
-      mkdirSync(quotedSettingsDir, { recursive: true })
-      const quotedFile = join(quotedSettingsDir, 'settings.json')
-      const quotedRaw = JSON.stringify(
-        {
-          statusLine: {
-            type: 'command',
-            command: `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
-            stack_with_default: true,
+      // 2. Existing other checkout (e.g. running board from a dev worktree) is left untouched without backup.
+      const otherPluginDir = mkdtempSync(join(tmpdir(), 'agy-other-root-'))
+      try {
+        mkdirSync(join(otherPluginDir, 'src', 'entrypoints'), { recursive: true })
+        writeFileSync(join(otherPluginDir, 'src', 'entrypoints', 'agy-statusline.ts'), '// other existing\n')
+        const otherBox = await sandbox()
+        const otherHome = otherBox.env.HOME as string
+        const otherSettingsDir = join(otherHome, '.gemini', 'antigravity-cli')
+        mkdirSync(otherSettingsDir, { recursive: true })
+        const otherFile = join(otherSettingsDir, 'settings.json')
+        const otherRaw = `${JSON.stringify(
+          {
+            statusLine: {
+              type: 'command',
+              command: agyStatusLineCommand(join(otherPluginDir, 'src', 'entrypoints', 'agy-statusline.ts')),
+              stack_with_default: true,
+            },
           },
-        },
-        null,
-        2,
-      )
-      writeFileSync(quotedFile, quotedRaw)
-      await serveBoard(quotedBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
-      expect(readFileSync(`${quotedFile}.bak-agent-board`, 'utf8')).toBe(quotedRaw)
-      expect(JSON.parse(readFileSync(quotedFile, 'utf8')).statusLine.command).toBe(
-        agyStatusLineCommand(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts')),
-      )
+          null,
+          2,
+        )}\n`
+        writeFileSync(otherFile, otherRaw)
+        await serveBoard(otherBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
+        expect(readFileSync(otherFile, 'utf8')).toBe(otherRaw)
+        expect(existsSync(`${otherFile}.bak-agent-board`)).toBe(false)
+      } finally {
+        rmSync(otherPluginDir, { recursive: true, force: true })
+      }
 
       // 3. Already-unquoted current path is left untouched without creating a backup.
       const currentBox = await sandbox()

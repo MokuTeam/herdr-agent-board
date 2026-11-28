@@ -362,7 +362,7 @@ describe('planAgySettings', () => {
     expect(fresh.settings.permissions).toEqual({ allow: ['command(board)'] })
     expect(fresh.settings.statusLine).toEqual({
       type: 'command',
-      command: `bun ${script}`,
+      command: `bun "${script}"`,
       stack_with_default: true,
     })
 
@@ -373,7 +373,7 @@ describe('planAgySettings', () => {
       script,
     )
     expect(moved.statusLineSet).toBe(true)
-    expect((moved.settings.statusLine as { command: string }).command).toBe(`bun ${script}`)
+    expect((moved.settings.statusLine as { command: string }).command).toBe(`bun "${script}"`)
 
     // Foreign user statusLine (command or non-command object like { enabled: false }) is left untouched.
     const foreign = planAgySettings(
@@ -417,11 +417,24 @@ describe('planAgySettings', () => {
       'bun "C:/Users/Анна 100%/herdr-agent-board/src/entrypoints/agy-statusline.ts"',
     )
 
-    // Clean Windows paths omit quotes so Go's cmd /c EscapeArg never passes literal quotes to bun.exe.
+    // Clean Windows paths omit quotes so Go's Windows exec never passes literal quotes to bun.exe.
     const cleanWin = planAgySettings({}, winBun, 'C:\\Work\\agent-board\\src\\entrypoints\\agy-statusline.ts')
     expect(cleanWin.statusLineSet).toBe(true)
     expect((cleanWin.settings.statusLine as { command: string }).command).toBe(
       'bun C:/Work/agent-board/src/entrypoints/agy-statusline.ts',
+    )
+
+    // Windows paths with spaces use 8.3 short paths when provided, avoiding quotes too.
+    const spacedWin = planAgySettings(
+      {},
+      winBun,
+      'C:\\Users\\John Doe\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts',
+      {
+        shorten: () => 'C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts',
+      },
+    )
+    expect((spacedWin.settings.statusLine as { command: string }).command).toBe(
+      'bun C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts',
     )
   })
 })
