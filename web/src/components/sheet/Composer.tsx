@@ -13,6 +13,7 @@ import { pageLog } from '../../api/client.ts'
 import { useActionRow } from '../../hooks/useActionRow.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import type { ComposerControls } from '../../hooks/useComposer.ts'
+import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { useSlash } from '../../hooks/useSlash.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { inMokupilot } from '../../models/call.ts'
@@ -23,7 +24,7 @@ import {
   pickInstead,
   readClipboardImages,
 } from '../../models/clipboard-image.ts'
-import { composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
+import { COARSE_POINTER_QUERY, composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
 import { focusHere, remotePage } from '../../models/remote-page.ts'
 import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
 import type { termButton } from '../../models/terminal.ts'
@@ -115,6 +116,7 @@ export function Composer({
   fold,
 }: ComposerProps) {
   const t = useT()
+  const coarse = useMediaQuery(COARSE_POINTER_QUERY)
   const fileInput = useRef<HTMLInputElement>(null)
   const actions = useRef<HTMLDivElement>(null)
   const row = useActionRow(actions)
@@ -140,7 +142,15 @@ export function Composer({
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (slash.onKeyDown(e)) return
-    if (!sendsOnKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing })) return
+    if (
+      !sendsOnKey({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        isComposing: e.nativeEvent.isComposing,
+        keyCode: e.nativeEvent.keyCode,
+      })
+    )
+      return
     e.preventDefault()
     e.currentTarget.form?.requestSubmit()
   }
@@ -369,6 +379,7 @@ export function Composer({
         <textarea
           id="message"
           rows={1}
+          {...(coarse && { enterKeyHint: 'enter' as const })}
           placeholder={t(
             aside.on ? 'aside.placeholder' : remotePage() ? 'compose.placeholderPhone' : 'compose.placeholder',
           )}
