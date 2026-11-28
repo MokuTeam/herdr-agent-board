@@ -23,17 +23,30 @@ export function workerRoster(db: BoardDb, master: string): string[] | null {
 
 export type WorkerChange = { op: 'link' | 'unlink'; worker: string } | { op: 'complete' | 'incomplete' }
 
-export function changeWorkerRoster(db: BoardDb, master: string, change: WorkerChange): void {
-  db.write('workdesk workers', ({ db: sql }) => {
+export function changeWorkerRoster(
+  db: BoardDb,
+  master: string,
+  change: WorkerChange,
+  remote?: { device: string; claimedSid: string; check(): void },
+): void {
+  db.write('workdesk workers', ({ db: sql, journal }) => {
+    remote?.check()
     sql.exec(schema)
     switch (change.op) {
-      case 'link':
+      case 'link': {
+        if (remote) {
+          const prior = sql
+            .query<{ master_sid: string }, [string]>('SELECT master_sid FROM workdesk_workers WHERE worker_sid=?')
+            .get(change.worker)
+          if (prior && prior.master_sid !== master) throw new Error('Worker already belongs to another roster')
+        }
         sql
           .query(
             'INSERT INTO workdesk_workers VALUES (?, ?) ON CONFLICT(worker_sid) DO UPDATE SET master_sid=excluded.master_sid',
           )
           .run(change.worker, master)
         break
+      }
       case 'unlink':
         sql.query('DELETE FROM workdesk_workers WHERE worker_sid=? AND master_sid=?').run(change.worker, master)
         break
@@ -44,5 +57,12 @@ export function changeWorkerRoster(db: BoardDb, master: string, change: WorkerCh
         sql.query('DELETE FROM workdesk_worker_coverage WHERE master_sid=?').run(master)
         break
     }
+    if (remote)
+      journal({
+        store: 'workdesk workers',
+        op: change.op,
+        ref: master,
+        after: { device: remote.device, claimedSid: remote.claimedSid, ...change },
+      })
   })
 }

@@ -515,6 +515,21 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         return spawnCall(id, call)
       case 'ask':
         return askFrom(id, call)
+      case 'workdesk': {
+        const link = o.links.link(id)
+        if (!link || call.files.length) return refused('Workdesk roster requires an authenticated node')
+        try {
+          const { changeNodeWorkerRoster } = await import('../workdesk-workers.ts')
+          const { readWorkdeskNodeSessions } = await import('../workdesk-node-roster.ts')
+          await changeNodeWorkerRoster(o.cfg.workdesk, id, call.session, call.argv, async () => {
+            const sessions = await readWorkdeskNodeSessions(link)
+            return o.links.link(id) === link && link.state().state === 'online' && !o.frozen?.() ? sessions : null
+          })
+          return { code: 0, out: [], err: [] }
+        } catch (err) {
+          return failed(messageOf(err))
+        }
+      }
     }
     const sub = call.argv[0] ?? 'help'
     const not = Object.hasOwn(NOT_FROM_NODE, sub) ? NOT_FROM_NODE[sub] : undefined

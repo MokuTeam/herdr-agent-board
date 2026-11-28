@@ -1,3 +1,4 @@
+import { WORKDESK_NODE_SESSIONS } from './workdesk-topology.ts'
 // The master door on a node (#498, docs/design/nodes 6.1, 6.2): which of the board's routes its
 // master may call through it, as data, and the refusal of everything else. No I/O: the door itself
 // is server/node-listener.ts.
@@ -69,6 +70,7 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|dismiss)$/ },
   // The node's facts (6.3) and a start from the master (6.4), on this door only.
   { method: 'GET', path: '/api/node/status', door: true },
+  { method: 'GET', path: WORKDESK_NODE_SESSIONS, door: true },
   { method: 'POST', path: '/api/node/launch', door: true },
   // The profile bundle (9.3): what the node has, a blob by its hash, the commit.
   { method: 'GET', path: new RegExp(`^/api/node/bundle/${KEY}$`), door: true },

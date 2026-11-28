@@ -58,3 +58,5 @@ export function topologyV1(device: string, observedAt: number, masters: MasterOb
   const snapshot: WorkdeskTopology = { version: 1, device_id: device, observed_at: observedAt, masters }
   return Buffer.byteLength(JSON.stringify(snapshot), 'utf8') <= BYTE_LIMIT ? snapshot : null
 }
+
+export const WORKDESK_NODE_SESSIONS = '/api/node/workdesk-sessions'
