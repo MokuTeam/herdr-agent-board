@@ -2,13 +2,17 @@
 // in a new tab with a copy of the conversation (claude --resume <id> --fork-session, an id of its
 // own), in the session's folder, lane and workspace, named and briefed; the session itself is not
 // touched. These run the server and the board's spawn-agent, as the archive's Return tests do.
-import { expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { expect, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { unusedPort } from '../support/board-server.ts'
-import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { nodePair } from '../support/node-pair.ts'
+import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const CODEX_FORK = 'b9d417d7-9b02-4e83-9dba-ec64536ae951'
@@ -103,7 +107,55 @@ async function board(box: Sandbox, cfg: Record<string, unknown> = {}) {
       headers: { 'content-type': 'application/json', 'x-board': '1' },
       body: JSON.stringify(body),
     }).then(async r => ({ status: r.status, body: (await r.json()) as Record<string, unknown> }))
-  return { proc, payload, post }
+  return { proc, port, url, payload, post }
+}
+
+function seedAgyConversationDb(homeDir: string, id: string): { agyRoot: string; dbPath: string } {
+  const agyRoot = join(homeDir, '.gemini', 'antigravity-cli')
+  const convDir = join(agyRoot, 'conversations')
+  mkdirSync(convDir, { recursive: true })
+  const dbPath = join(convDir, `${id}.db`)
+  const db = new Database(dbPath)
+  db.exec(`
+    CREATE TABLE trajectory_meta (id INTEGER PRIMARY KEY, trajectory_id TEXT, cascade_id TEXT);
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
+    CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+  `)
+  db.query('INSERT INTO trajectory_meta (id, trajectory_id, cascade_id) VALUES (1, ?, ?)').run(
+    'aaaaaaaa-1111-2222-3333-444444444444',
+    id,
+  )
+  db.query('INSERT INTO steps (idx, data) VALUES (0, ?)').run(Buffer.from('agy-prompt'))
+  db.close(false)
+  return { agyRoot, dbPath }
+}
+
+function writeFakeAgyBin(dir: string, version: string): void {
+  mkdirSync(dir, { recursive: true })
+  const bin = join(dir, 'agy')
+  writeFileSync(bin, `#!/bin/sh\necho "${version}"\n`)
+  chmodSync(bin, 0o755)
+}
+
+function agyProject(box: Sandbox, opts: { version?: string | null; seedDb?: boolean } = {}) {
+  if (opts.version !== null) {
+    const binDir = join(box.dir, 'agy-bin')
+    writeFakeAgyBin(binDir, opts.version ?? '1.5.19')
+    box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+  }
+  const dir = join(box.dir, 'Agy проект 100%')
+  mkdirSync(dir, { recursive: true })
+  const seeded = opts.seedDb === false ? null : seedAgyConversationDb(box.env.HOME as string, S)
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(
+    join(box.cards, `${S}.json`),
+    JSON.stringify({ key: S, name: 'Agy source', category: 'personal', result: 'keep me' }),
+  )
+  return {
+    dir,
+    agyRoot: seeded?.agyRoot ?? join(box.env.HOME as string, '.gemini', 'antigravity-cli'),
+    dbPath: seeded?.dbPath,
+  }
 }
 
 function codexProject(box: Sandbox): string {
@@ -493,3 +545,226 @@ test('an unmoved Claude session whose pane cd’d into a subdirectory still fork
     await b.proc.exited
   }
 }, 30_000)
+
+test('Antigravity Fork clones conversation DB, spawns --conversation, populates parent links, works via CLI, and leaves source untouched', async () => {
+  const box = await sandbox()
+  const { dir, agyRoot, dbPath } = agyProject(box)
+  if (!dbPath) throw new Error('expected seeded db')
+  const srcBytesBefore = readFileSync(dbPath)
+  const srcCardBefore = readFileSync(join(box.cards, `${S}.json`), 'utf8')
+  herdrWith(box, dir, 'agy')
+  const b = await board(box)
+  try {
+    expect((await b.payload()).agyFork).toBe(true)
+
+    const r = await b.post(`/api/session/${S}/fork`, { name: 'Agy · review', message: '-Try 100%' })
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    expect(await settled(b, r.body.id)).toMatchObject({ state: 'done', fork: S })
+
+    const runCall = calls(box).find(c => c.startsWith('pane run wP:p9 ')) ?? ''
+    const forkId = /--conversation ([0-9a-f-]{36})$/.exec(runCall)?.[1] ?? ''
+    expect(forkId).not.toBe('')
+    expect(forkId).not.toBe(S)
+    expect(runCall).toBe(`pane run wP:p9 agy --conversation ${forkId}`)
+    expect(box.calls()).toContainEqual([
+      'tab',
+      'create',
+      '--workspace',
+      'wP',
+      '--cwd',
+      dir,
+      '--label',
+      'Agy · review',
+      '--no-focus',
+    ])
+    expect(calls(box)).toContain('agent prompt wP:p9 /rename Agy · review')
+    expect(box.calls()).toContainEqual(['agent', 'prompt', 'wP:p9', ' -Try 100%'])
+
+    expect(createAgyHome(agyRoot).forkParent(forkId)).toBe(S)
+    expect(cardOf(box, forkId)).toMatchObject({ category: 'personal', forkOf: S })
+    expect(cardOf(box, forkId)?.profileWant).toBeUndefined()
+    expect(readFileSync(dbPath).equals(srcBytesBefore)).toBe(true)
+    expect(readFileSync(join(box.cards, `${S}.json`), 'utf8')).toBe(srcCardBefore)
+
+    // Even if fork card has no forkOf on disk, parent_references on disk links forkId <-> S in board items.
+    rmSync(join(box.cards, `${forkId}.json`), { force: true })
+    const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+    const panes = state['api snapshot'].result.snapshot.panes as Record<string, unknown>[]
+    panes.push({
+      pane_id: 'wP:p9',
+      tab_id: 'wP:t9',
+      workspace_id: 'wP',
+      agent: 'agy',
+      agent_session: { value: forkId },
+      agent_status: 'idle',
+      cwd: dir,
+      terminal_title_stripped: 'Agy · review',
+    })
+    writeFileSync(box.env.FAKE_HERDR_STATE as string, JSON.stringify(state))
+    b.proc.send('refresh')
+    for (const end = Date.now() + 10_000; ; ) {
+      const items = (await b.payload()).items as {
+        key: string
+        links?: { from?: { key: string; fork?: boolean }; started?: { key: string; fork?: boolean }[] }
+      }[]
+      const childItem = items.find(i => i.key === forkId)
+      const parentItem = items.find(i => i.key === S)
+      if (childItem && parentItem) {
+        expect(childItem.links?.from).toMatchObject({ key: S, name: 'Agy source', fork: true })
+        expect(parentItem.links?.started).toEqual(
+          expect.arrayContaining([expect.objectContaining({ key: forkId, fork: true })]),
+        )
+        break
+      }
+      if (Date.now() > end) throw new Error(`fork item ${forkId} missing from payload`)
+      b.proc.send('refresh')
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+
+    // `board fork --session <agy>` works through the sandbox server without touching live config/ports.
+    mkdirSync(dirname(configFile(box)), { recursive: true })
+    writeFileSync(configFile(box), JSON.stringify({ port: b.port }))
+    const cliProc = Bun.spawn(
+      [process.execPath, join(root, 'src', 'entrypoints', 'cli.ts'), 'fork', '--session', S, '--name', 'CLI Agy Fork'],
+      {
+        cwd: root,
+        env: { ...box.env, BOARD_TEST_PACE: '0.02' },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    const [cliOut, cliErr] = await Promise.all([
+      new Response(cliProc.stdout).text(),
+      new Response(cliProc.stderr).text(),
+    ])
+    expect(await cliProc.exited).toBe(0)
+    expect(cliErr).toBe('')
+    expect(cliOut).toContain('CLI Agy Fork')
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 45_000)
+
+test('Antigravity Fork refuses missing agy, < 1.5.18, and missing DB before opening a tab', async () => {
+  // 1. Outdated agy (< 1.5.18)
+  const oldBox = await sandbox()
+  const { dir: oldDir } = agyProject(oldBox, { version: '1.5.17' })
+  herdrWith(oldBox, oldDir, 'agy')
+  const oldBoard = await board(oldBox)
+  try {
+    expect((await oldBoard.payload()).agyFork).toBeUndefined()
+    const res = await oldBoard.post(`/api/session/${S}/fork`, {})
+    expect(res.status).toBe(409)
+    expect(String(res.body.error)).toContain('1.5.18')
+    expect(calls(oldBox).some(c => /^(tab create|pane run|agent start)/.test(c))).toBe(false)
+  } finally {
+    oldBoard.proc.kill()
+    await oldBoard.proc.exited
+  }
+
+  // 2. Missing agy binary on PATH
+  const missBox = await sandbox()
+  const { dir: missDir } = agyProject(missBox, { version: null })
+  herdrWith(missBox, missDir, 'agy')
+  const missBoard = await board(missBox)
+  try {
+    expect((await missBoard.payload()).agyFork).toBeUndefined()
+    const res = await missBoard.post(`/api/session/${S}/fork`, {})
+    expect(res.status).toBe(409)
+    expect(calls(missBox).some(c => /^(tab create|pane run|agent start)/.test(c))).toBe(false)
+  } finally {
+    missBoard.proc.kill()
+    await missBoard.proc.exited
+  }
+
+  // 3. agy 1.5.19 present, but local conversation DB is absent
+  const noDbBox = await sandbox()
+  const { dir: noDbDir } = agyProject(noDbBox, { version: '1.5.19', seedDb: false })
+  herdrWith(noDbBox, noDbDir, 'agy')
+  const noDbBoard = await board(noDbBox)
+  try {
+    const res = await noDbBoard.post(`/api/session/${S}/fork`, {})
+    expect(res.status).toBe(409)
+    expect(calls(noDbBox).some(c => /^(tab create|pane run|agent start)/.test(c))).toBe(false)
+  } finally {
+    noDbBoard.proc.kill()
+    await noDbBoard.proc.exited
+  }
+}, 45_000)
+
+test('Node Antigravity Fork exposes device agyFork, clones & spawns on the node, and preserves parent links on master', async () => {
+  const agyBinDir = mkdtempSync(join(tmpdir(), 'board-node-agy-bin-'))
+  onTestFinished(() => rmSync(agyBinDir, { recursive: true, force: true }))
+  writeFakeAgyBin(agyBinDir, '1.5.19')
+
+  const pair = await nodePair({
+    nodeEnv: () => ({ PATH: `${agyBinDir}${delimiter}${dirname(process.execPath)}` }),
+    nodeSetup: (_id, box) => {
+      seedAgyConversationDb(box.env.HOME as string, S)
+      mkdirSync(box.cards, { recursive: true })
+      writeFileSync(
+        join(box.cards, `${S}.json`),
+        JSON.stringify({ key: S, name: 'Node Agy Source', category: 'personal' }),
+      )
+    },
+  })
+  const node = pair.nodes[0]
+  if (!node) throw new Error('expected node')
+  const nodeDir = join(node.box.dir, 'node-agy-proj')
+  mkdirSync(nodeDir, { recursive: true })
+  herdrWith(node.box, nodeDir, 'agy')
+  node.proc.send('refresh')
+  pair.master.proc.send('refresh')
+
+  const readMaster = async () =>
+    (await (await fetch(`${pair.master.url}/api/board`)).json()) as {
+      agyFork?: boolean
+      devices?: { id: string; agyFork?: boolean }[]
+      items: { key: string; agent?: string }[]
+    }
+  let masterBoard = await readMaster()
+  for (const end = Date.now() + 10_000; ; ) {
+    const dev = masterBoard.devices?.find(d => d.id === node.id)
+    if (dev?.agyFork === true && masterBoard.items.some(i => i.key === `@${node.id}:${S}`)) break
+    if (Date.now() > end) {
+      throw new Error(`node agy session not ready on master: ${JSON.stringify(masterBoard.devices)}`)
+    }
+    node.proc.send('refresh')
+    pair.master.proc.send('refresh')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    masterBoard = await readMaster()
+  }
+  expect(masterBoard.agyFork).toBe(true)
+
+  const res = await fetch(`${pair.master.url}/api/session/${encodeURIComponent(`@${node.id}:${S}`)}/fork`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-board': '1' },
+    body: JSON.stringify({ name: 'Node Agy Fork' }),
+  })
+  const body = (await res.json()) as Record<string, unknown>
+  expect(res.status).toBe(200)
+  expect(body).toMatchObject({ ok: true, name: 'Node Agy Fork' })
+
+  await until(
+    () =>
+      node.box
+        .calls()
+        .map(a => a.join(' '))
+        .some(c => c.startsWith('agent prompt wP:p9 /rename Node Agy Fork')),
+    15_000,
+  )
+  const runCall =
+    node.box
+      .calls()
+      .map(a => a.join(' '))
+      .find(c => c.startsWith('pane run wP:p9 ')) ?? ''
+  const forkId = /--conversation ([0-9a-f-]{36})$/.exec(runCall)?.[1] ?? ''
+  expect(forkId).not.toBe('')
+  expect(forkId).not.toBe(S)
+
+  const nodeAgyRoot = join(node.box.env.HOME as string, '.gemini', 'antigravity-cli')
+  expect(createAgyHome(nodeAgyRoot).forkParent(forkId)).toBe(S)
+  expect(cardOf(node.box, forkId)).toMatchObject({ category: 'personal', forkOf: S })
+  expect(cardOf(node.box, S)).toMatchObject({ name: 'Node Agy Source' })
+}, 45_000)

@@ -30,6 +30,7 @@ import {
   wantsNativeMenu,
 } from './menu-model.ts'
 import { deskPage, remotePage } from './remote-page.ts'
+import { itemAgyFork } from './sheet.ts'
 
 export const LONG_PRESS_MS = 480
 export const SLOP = 9 // px a finger may wander before a long press becomes a scroll
@@ -147,6 +148,7 @@ export interface BoardMenuDeps {
       mokupilot?: boolean | undefined
       fork?: boolean | undefined
       codexFork?: boolean | undefined
+      agyFork?: boolean | undefined
       /** The schedule: a restart of a session on its way grays its Restart. */
       schedules?: readonly ScheduleEntry[] | undefined
       /** The Claude profiles (a board before them sent none). */
@@ -294,6 +296,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       mokupilot: !!state.data.mokupilot,
       fork: !!state.data.fork,
       codexFork: !!state.data.codexFork,
+      agyFork: itemAgyFork(it, state.data),
       categories: state.data.categories,
       column: board.column(it),
       category: board.category(it),

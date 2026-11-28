@@ -65,6 +65,7 @@ export type StartResult = { ok: true; id: string; session?: string } | { ok: fal
 export interface StartOptions {
   by?: string
   codexFork?: true
+  agyFork?: true
   resume?: string | null
   fork?: string | null
   parent?: ParentFacts | null
@@ -250,6 +251,7 @@ export function createLaunches({
       sessionId = null,
       remote = null,
       codexFork,
+      agyFork,
       origin = null,
       trust = false,
       by,
@@ -267,11 +269,16 @@ export function createLaunches({
     if (origin && !placing)
       return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: origin.device }) }
     // Only the board's own spawn-agent types a profile's start command: the others never read it.
-    const launcher = launcherFor(deps.cfg.launch, { resume: !!resume, fork: !!fork, ...(codexFork && { codexFork }) })
+    const launcher = launcherFor(deps.cfg.launch, {
+      resume: !!resume,
+      fork: !!fork,
+      ...(codexFork && { codexFork }),
+      ...(agyFork && { agyFork }),
+    })
     const r = await checkRequest(body, {
       // A node's start runs in its master's lane, and an agent's --lane may name any lane id (#903).
       categories: node || !byHand ? null : categories,
-      ...(codexFork ? { codexFork } : { profiles: deps.profiles() }),
+      ...(codexFork ? { codexFork } : agyFork ? { agyFork } : { profiles: deps.profiles() }),
       items,
       typesCommand: launcher.kind === 'builtin',
       ...(parent && { parent }),
@@ -309,6 +316,7 @@ export function createLaunches({
     if (
       fork &&
       !codexFork &&
+      !agyFork &&
       launcher.kind === 'herdr' &&
       herdrCannotResume(deps.cfg.launch ?? {}, r.launch.profileArgs)
     )
@@ -435,12 +443,14 @@ export function createLaunches({
         try {
           writeCard(it.key, {
             category: l.category,
-            // Codex has no Claude profile: a fork keeps its name and source, a new one its model.
+            // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
             ...(l.codexFork
               ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
-              : l.agent === CODEX_AGENT
-                ? {}
-                : { profileWant: l.profile }),
+              : l.agyFork
+                ? { ...(l.fork && forkCard(l.fork)) }
+                : l.agent === CODEX_AGENT
+                  ? {}
+                  : { profileWant: l.profile }),
             ...(l.model && { modelWant: l.model }),
             ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
             ...(l.by && { serviceStartBy: l.by }),

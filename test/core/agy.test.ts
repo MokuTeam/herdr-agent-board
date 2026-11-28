@@ -211,12 +211,13 @@ describe('Antigravity launch, stop and archive rules', () => {
     expect(() => agyCommand([])).toThrow('launch.agy')
   })
 
-  test('spawn-agent parseArgs supports --agent agy and --resume, refuses --fork and --thread', () => {
+  test('spawn-agent parseArgs supports --agent agy with --resume and --fork, refuses --thread', () => {
     const basic = parseArgs(['--name', 'Demo', '--cwd', '/tmp', '--agent', 'agy', '--model', 'gemini-4-neon-high'])
     expect(basic).toMatchObject({ name: 'Demo', cwd: '/tmp', agent: 'agy', model: 'gemini-4-neon-high' })
     const resumed = parseArgs(['--name', 'Demo', '--cwd', '/tmp', '--agent', 'agy', '--resume', ID])
     expect(resumed).toMatchObject({ agent: 'agy', resume: ID })
-    expect(() => parseArgs(['--name', 'Demo', '--cwd', '/tmp', '--agent', 'agy', '--fork', ID])).toThrow('--fork')
+    const forked = parseArgs(['--name', 'Demo', '--cwd', '/tmp', '--agent', 'agy', '--fork', ID])
+    expect(forked).toMatchObject({ agent: 'agy', fork: ID })
     expect(() => parseArgs(['--thread', 't1', '--agent', 'agy'])).toThrow('--thread')
     expect(choosesSession(['agy', '--conversation', ID])).toBe(true)
   })

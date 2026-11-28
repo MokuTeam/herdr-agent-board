@@ -536,6 +536,11 @@ export async function collect(
         writeCard(base.key, { moved: '' })
       } catch {} // its record is locked: the next refresh clears it
     }
+    const agyParent =
+      agy && base.session && typeof card.forkOf !== 'string' && !callOf?.parent
+        ? deps.agy.forkParent(base.session)
+        : null
+
     items.push({
       ...base,
       ...(moved && { movedTo: moved.to, ...(moved.at !== null && { movedAt: moved.at }) }),
@@ -588,7 +593,9 @@ export async function collect(
       // a fork's card says whose fork it is, and when it started; a call agent's file says it
       ...(typeof card.forkOf === 'string'
         ? { fork: { of: card.forkOf, at: Number(card.forkAt) || 0 } }
-        : callOf?.parent && { fork: { of: callOf.parent, at: callOf.since } }),
+        : callOf?.parent
+          ? { fork: { of: callOf.parent, at: callOf.since } }
+          : agyParent && { fork: { of: agyParent, at: 0 } }),
       ...(callOf && { call: callOf }), // a MokuPilot call agent (#326): its call and its task board
       // the model its start asked for (#380), when not the profile's default
       ...(typeof card.modelWant === 'string' && card.modelWant && { modelAsked: card.modelWant }),

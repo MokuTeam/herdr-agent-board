@@ -201,24 +201,41 @@ export type MokupilotLauncher =
   | { state: 'off'; configured: true }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const PLACEHOLDERS = ['session', 'cwd']
+const PLACEHOLDERS = ['session', 'cwd', 'harness']
+
+export type CallHarness = 'claude' | 'agy'
 
 /** The {names} in a part of a command line. */
 export const placeholdersIn = (s: unknown): string[] => [...String(s).matchAll(/\{(\w+)\}/g)].map(m => m[1] ?? '')
 
-/** A session a call can fork: a Claude Code session with its id. */
+/** A Claude Code session a call or side question can target: its UUID. */
 export const callable = (item: Pick<Item, 'agent' | 'session'> | null | undefined): boolean =>
   item?.agent === 'claude' && UUID.test(String(item?.session ?? ''))
 
+/** Which MokuPilot call harness an item uses (`claude` or `agy`), or null when not callable. */
+export const callHarnessOf = (item: Pick<Item, 'agent' | 'session'> | null | undefined): CallHarness | null => {
+  if (!item || !UUID.test(String(item.session ?? ''))) return null
+  if (item.agent === 'claude') return 'claude'
+  if (item.agent === 'agy') return 'agy'
+  return null
+}
+
+/** Whether a MokuPilot call can target this item (Claude Code or Antigravity CLI). */
+export const pilotCallable = (item: Pick<Item, 'agent' | 'session'> | null | undefined): boolean =>
+  callHarnessOf(item) !== null
+
 /**
  * The link the viewer's MokuPilot takes a call from, for a fork of `item`'s session in `cwd` (its
- * folder on the board's computer, as it is) when known: mokupilot://call?claude-session=<id>
- * [&cwd=<folder>], those two keys and no other, each value percent-encoded. Null for a session a
- * call cannot fork (callable).
+ * folder on the board's computer, as it is) when known:
+ * - Claude: `mokupilot://call?claude-session=<id>[&cwd=<folder>]`
+ * - Antigravity CLI: `mokupilot://call?harness=agy&session=<id>[&cwd=<folder>]`
+ * Null for a session a call cannot fork.
  */
 export function callLink(item: Pick<Item, 'agent' | 'session'> | null | undefined, cwd = ''): string | null {
-  if (!item || !callable(item)) return null
-  const query = [`claude-session=${encodeURIComponent(String(item.session))}`]
+  const harness = callHarnessOf(item)
+  if (!item || !harness) return null
+  const session = encodeURIComponent(String(item.session))
+  const query = harness === 'agy' ? [`harness=agy`, `session=${session}`] : [`claude-session=${session}`]
   if (cwd) query.push(`cwd=${encodeURIComponent(cwd)}`)
   return `mokupilot://call?${query.join('&')}`
 }
@@ -226,14 +243,19 @@ export function callLink(item: Pick<Item, 'agent' | 'session'> | null | undefine
 /** The command line for a call with a fork of `session`, in `cwd` when known: { file, args }. */
 export function callCommand(
   launcher: { file: string; args: string[]; template?: CommandPart[] | null | undefined },
-  { session, cwd = '' }: { session: string; cwd?: string },
+  { session, cwd = '', harness = 'claude' }: { session: string; cwd?: string; harness?: CallHarness },
 ): { file: string; args: string[] } {
   if (!launcher.template)
     return {
       file: launcher.file,
-      args: [...launcher.args, 'call', '--claude-session', session, ...(cwd ? ['--cwd', cwd] : [])],
+      args: [
+        ...launcher.args,
+        'call',
+        ...(harness === 'agy' ? ['--harness', 'agy', '--session', session] : ['--claude-session', session]),
+        ...(cwd ? ['--cwd', cwd] : []),
+      ],
     }
-  const vars: Record<string, string> = { session, cwd }
+  const vars: Record<string, string> = { session, cwd, harness }
   const fill = (s: CommandPart) =>
     String(s).replace(/\{(\w+)\}/g, (m, k: string) => {
       if (!PLACEHOLDERS.includes(k)) throw new Error(t('mokupilot.err.placeholder', { name: m }))

@@ -37,6 +37,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import { cleanupAgyClone, cloneAgyConversation, probeAgyForkSync } from '../../adapters/agy-fork.ts'
+import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
 import { noDaemonArgs } from '../../adapters/codex-flags.ts'
@@ -54,6 +56,7 @@ import {
 } from '../../adapters/profile-panes.ts'
 import { type Env, inheritedProfileDir, loadProfiles } from '../../adapters/profiles.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
+import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { isSidebarPane } from '../../core/board-pane.ts'
 import { categoryFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
@@ -448,13 +451,14 @@ export async function spawnAgent(
   const workspace = o.workspace || process.env.HERDR_WORKSPACE_ID
   if (!o.pane && !workspace) throw new Error('No herdr workspace: run it inside herdr or pass --workspace')
   const isCodex = o.agent === CODEX_AGENT
-  // Codex has no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
+  const isAgy = o.agent === AGY_AGENT
+  const isAgyFork = isAgy && !!o.fork
+  // Codex and Antigravity forks have no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
   if (isCodex && o.pane && codexHome)
     throw new Error('--pane keeps the env the pane has, so it cannot get CODEX_HOME: leave out --pane to get a new tab')
-  const known = isCodex ? [] : (profiles ?? loadProfiles({ home }))
-  const start: Start = isCodex
-    ? { configDir: null, profile: null }
-    : startProfile(o, { profiles: known, env, home, cwd })
+  const known = isCodex || isAgyFork ? [] : (profiles ?? loadProfiles({ home }))
+  const start: Start =
+    isCodex || isAgyFork ? { configDir: null, profile: null } : startProfile(o, { profiles: known, env, home, cwd })
   const { configDir, profile } = start
   // The user's own Claude folders: the profile of the agent that runs it, the default one, and the board's.
   const claudeDirs = [...new Set([inheritedProfileDir(env, home), defaultProfileDir(home), ...known.map(p => p.dir)])]
@@ -467,7 +471,6 @@ export async function spawnAgent(
       : (o.brief ?? '').trim()
   // The profile's start command, else `claude`; a bad one throws here, before herdr is asked.
   // pi's, agy's and Codex's own commands when asked for.
-  const isAgy = o.agent === AGY_AGENT
   const program = isCodex
     ? [...codex]
     : o.agent === 'pi'
@@ -482,14 +485,44 @@ export async function spawnAgent(
       `${isAgy ? 'launch.agy' : 'launch.claude'} picks its own session (${program.join(' ')}), so it cannot resume ${o.resume}`,
     )
   if (o.fork && choosesSession(program))
-    throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot fork ${o.fork}`)
+    throw new Error(
+      `${isAgy ? 'launch.agy' : 'launch.claude'} picks its own session (${program.join(' ')}), so it cannot fork ${o.fork}`,
+    )
   // Case files (#488): --thread makes the session the thread's assignee by the id it is given.
   if (o.thread && choosesSession(program))
     throw new Error(
       `launch.claude picks its own session (${program.join(' ')}), so --thread cannot tell which session to give ${o.thread}`,
     )
+  let agyClonedId: string | undefined
+  let agyCloneCreated = false
+  if (isAgyFork && o.fork) {
+    const agyRoot = defaultAgyRoot(env, home)
+    const preCloned = o.sessionId && createAgyHome(agyRoot).conversationDbPath(o.sessionId)
+    if (preCloned) {
+      agyClonedId = o.sessionId
+    } else {
+      const support = probeAgyForkSync({ agy: program }, { env, home, platform: winPlatform })
+      if (!support.ok) {
+        if (support.reason === 'missing') throw new Error(t('fork.err.agyMissing'))
+        if (support.reason === 'launcher') throw new Error(t('fork.err.agyLauncher'))
+        throw new Error(
+          t('fork.err.agyVersion', { version: support.version ?? 'unknown', min: MIN_AGY_FORK_VERSION_TEXT }),
+        )
+      }
+      const cloned = cloneAgyConversation(o.fork, {
+        root: agyRoot,
+        ...(o.sessionId && { newSessionId: o.sessionId }),
+      })
+      if (!cloned.ok) {
+        if (cloned.code === 'no-db') throw new Error(t('fork.err.noTranscript', { session: o.fork }))
+        throw new Error(t('fork.err.agyClone', { session: o.fork, why: cloned.error }))
+      }
+      agyClonedId = cloned.id
+      agyCloneCreated = true
+    }
+  }
   // A fork is a new session: its id is the one given, else one of its own, so its card is known.
-  // So is a start on a model or lane of its own, whose card says so; not one whose line picks its session, and not agy (no --session-id flag).
+  // So is a start on a model or lane of its own, whose card says so; not one whose line picks its session, and not non-fork agy (no --session-id flag).
   // Codex picks its own id: none is given.
   const boards = o.keepEnv || o.configDir !== undefined
   const isBoardChild = boards || launcherChild
@@ -511,7 +544,7 @@ export async function spawnAgent(
   const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
   const ownId =
     !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
-  const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? undefined : o.sessionId
+  const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
   // The model goes after the profile's arguments: of two --model, Claude, pi and agy take the last.
   // Codex: the pane's env must reach the session (adapters/codex-flags.ts).
   const line = [
@@ -523,7 +556,9 @@ export async function spawnAgent(
   const argv = o.resume
     ? [...line, isAgy ? '--conversation' : '--resume', o.resume]
     : o.fork
-      ? [...line, '--resume', o.fork, '--fork-session', '--session-id', String(sessionId)]
+      ? isAgy
+        ? agyForkArgs(line, String(agyClonedId))
+        : [...line, '--resume', o.fork, '--fork-session', '--session-id', String(sessionId)]
       : sessionId && !choosesSession(program)
         ? [...line, '--session-id', sessionId]
         : line
@@ -592,7 +627,7 @@ export async function spawnAgent(
   // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
   const writeCategory =
     cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
-  if (carded && (profile || o.model || parent || writeCategory))
+  if (carded && (profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
       ...(writeCategory && { category: writeCategory }),
       ...(profile && { profileWant: profile.id }),
@@ -664,6 +699,7 @@ export async function spawnAgent(
         `${isCodex ? 'Codex' : isAgy ? 'Antigravity' : 'Claude'} did not get ready in ${pane} within ${o.timeoutSec} s`,
       )
   } catch (err) {
+    if (agyCloneCreated && agyClonedId && !seen) cleanupAgyClone(defaultAgyRoot(env, home), agyClonedId)
     if (winPlatform === 'win32' && createdTab && !seen) {
       const tail = await cleanupEmptySpawnTab(createdTab, winTable, winPlatform).catch(() => null)
       if (tail && err instanceof Error) err.message = `${err.message}\nLast terminal output:\n${tail}`

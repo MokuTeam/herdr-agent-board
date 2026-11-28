@@ -39,6 +39,7 @@ export const MAX_BRIDGE_STREAM_BATCH_BYTES = 8 * 1024 * 1024
 const MAX_MCP_TOOLS = 64
 
 export type CallFileKind = 'protocol' | 'transcript' | 'utterances'
+export type PilotHarness = 'claude' | 'agy'
 const FILE_KINDS: ReadonlySet<string> = new Set<CallFileKind>(['protocol', 'transcript', 'utterances'])
 
 /** Env vars stripped before spawning headless claude on the node. */
@@ -52,6 +53,18 @@ const STRIP_ENV = [
   'ANTHROPIC_AUTH_TOKEN',
 ] as const
 
+/** Env vars stripped before spawning headless agy on the node. */
+const STRIP_AGY_ENV = [
+  'HERDR_PANE_ID',
+  'HERDR_TAB_ID',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  'ANTIGRAVITY_TRAJECTORY_ID',
+  'ANTIGRAVITY_LS_ADDRESS',
+  'ANTIGRAVITY_CSRF_TOKEN',
+  'ANTIGRAVITY_PROJECT_ID',
+  'ANTIGRAVITY_SOURCE_METADATA',
+] as const
+
 export interface PilotMcpSpec {
   name: string
   tools: string[]
@@ -62,6 +75,7 @@ export interface PilotCallCheckRequest {
   cwd: string
   profile: string
   profileFolder: string
+  harness?: PilotHarness
 }
 
 export interface PilotCallStartRequest {
@@ -74,6 +88,7 @@ export interface PilotCallStartRequest {
   fullAccess: boolean
   fork: boolean
   mcp: PilotMcpSpec | null
+  harness?: PilotHarness
 }
 
 export interface PilotMcpReply {
@@ -150,6 +165,7 @@ export interface PilotSessionSummary {
   category: string
   profile: string | null
   status: string
+  harness?: PilotHarness
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -184,15 +200,25 @@ export function isSafeCallFileName(name: string): boolean {
   return true
 }
 
+function parseHarness(raw: unknown): PilotHarness | undefined | { error: string } {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (raw === 'claude') return undefined
+  if (raw === 'agy') return 'agy'
+  return { error: 'invalid harness' }
+}
+
 export function parseCheckRequest(raw: unknown): PilotCallCheckRequest | { error: string } {
   if (!isRecord(raw)) return { error: 'invalid request body' }
   const session = typeof raw.session === 'string' ? raw.session.trim() : ''
   if (!UUID.test(session)) return { error: 'session must be a UUID' }
+  const harness = parseHarness(raw.harness)
+  if (isRecord(harness)) return harness
   return {
     session,
     cwd: cleanPath(raw.cwd),
     profile: typeof raw.profile === 'string' && !hasControl(raw.profile) ? raw.profile.trim().slice(0, 128) : '',
     profileFolder: cleanPath(raw.profileFolder),
+    ...(harness && { harness }),
   }
 }
 
@@ -200,6 +226,8 @@ export function parseStartRequest(raw: unknown): PilotCallStartRequest | { error
   if (!isRecord(raw)) return { error: 'invalid request body' }
   const session = typeof raw.session === 'string' ? raw.session.trim() : ''
   if (!UUID.test(session)) return { error: 'session must be a UUID' }
+  const harness = parseHarness(raw.harness)
+  if (isRecord(harness)) return harness
   const model = raw.model === undefined || raw.model === '' ? '' : cleanWord(raw.model, SAFE_MODEL)
   if (raw.model !== undefined && raw.model !== '' && !model) return { error: 'invalid model name' }
   const effort = raw.effort === undefined || raw.effort === '' ? '' : cleanWord(raw.effort, SAFE_EFFORT)
@@ -231,6 +259,7 @@ export function parseStartRequest(raw: unknown): PilotCallStartRequest | { error
     fullAccess: raw.fullAccess === true,
     fork: raw.fork !== false,
     mcp,
+    ...(harness && { harness }),
   }
 }
 
@@ -538,4 +567,51 @@ export function claudePilotEnv(
   if (profileDir === null) delete env.CLAUDE_CONFIG_DIR
   else if (typeof profileDir === 'string' && profileDir) env.CLAUDE_CONFIG_DIR = profileDir
   return env
+}
+
+/** Command-line arguments for headless Antigravity CLI (`agy`) running as a MokuPilot call agent. */
+export function agyPilotArgs(o: {
+  conversationId: string
+  model?: string
+  effort?: string
+  fullAccess: boolean
+}): string[] {
+  const args = ['--print=', '--input-format', 'stream-json', '--output-format', 'stream-json']
+  if (o.model) args.push('--model', o.model)
+  if (o.effort) args.push('--effort', o.effort)
+  if (o.fullAccess) args.push('--dangerously-skip-permissions')
+  else args.push('--mode', 'accept-edits')
+  args.push('--conversation', o.conversationId)
+  return args
+}
+
+/** Sanitized environment for headless Antigravity CLI on a node. */
+export function agyPilotEnv(base: Record<string, string | undefined>): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...base }
+  for (const key of STRIP_AGY_ENV) delete env[key]
+  return env
+}
+
+/** Classify an `agy` stdout NDJSON or plain-text line to surface failure reasons in plain words. */
+export function extractAgyError(line: string): {
+  kind: 'error' | 'clear' | 'notice' | 'plain' | 'other'
+  text: string
+} {
+  try {
+    const row: unknown = JSON.parse(line)
+    if (!isRecord(row)) return { kind: 'other', text: '' }
+    if (row.event === 'result' && isRecord(row.result)) {
+      const status = typeof row.result.status === 'string' ? row.result.status.toUpperCase() : ''
+      if (status === 'ERROR') {
+        const raw = typeof row.result.error === 'string' ? row.result.error.trim() : ''
+        const text = stripAnsi(raw).trim()
+        return text ? { kind: 'error', text } : { kind: 'other', text: '' }
+      }
+      if (status === 'SUCCESS') return { kind: 'clear', text: '' }
+    }
+    return { kind: 'other', text: '' }
+  } catch {
+    const text = stripAnsi(line).trim()
+    return text ? { kind: 'plain', text } : { kind: 'other', text: '' }
+  }
 }

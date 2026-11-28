@@ -216,7 +216,7 @@ export function launchRunner({
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
-        ...(l.codexFork ? { name: l.name } : { profileWant: l.profile }),
+        ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
         ...(l.fork && forkCard(l.fork)),
         ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
@@ -275,6 +275,7 @@ export function launchRunner({
       fork: !!l.fork,
       ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
       ...(l.codexFork && { codexFork: l.codexFork }),
+      ...(l.agyFork && { agyFork: l.agyFork }),
       codex: l.agent === CODEX_AGENT,
     })
     const r = await launcher.start(l, events(l))

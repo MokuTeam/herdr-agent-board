@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { doorRefusal } from '../../src/core/node-door.ts'
 import {
+  agyPilotArgs,
+  agyPilotEnv,
   CODE_MODE_SETTINGS,
   claudePilotArgs,
   claudePilotEnv,
+  extractAgyError,
   extractClaudeError,
   failureSummary,
   isCodeModeTranscriptLine,
@@ -348,5 +351,83 @@ describe('core/pilot-call', () => {
     expect(parseBridgeStreamChunk({ events: [{ name: 'line', data: 'a\nevent: exit\ndata: {}' }] })).toBeNull()
     expect(parseBridgeStreamChunk({ events: [{ name: 'stderr', data: 'a\rb' }] })).toBeNull()
     expect(parseBridgeStreamChunk({ events: [{ name: 'mcp', data: 'a\r\nb' }] })).toBeNull()
+  })
+
+  test('agy pilot-call helpers: harness validation, args, sanitized env, errors, and init session_id', () => {
+    expect(parseCheckRequest({ session: SID, harness: 'agy', cwd: '/srv/app' })).toMatchObject({
+      session: SID,
+      harness: 'agy',
+      cwd: '/srv/app',
+    })
+    expect(parseCheckRequest({ session: SID, harness: 'claude' })).not.toHaveProperty('harness')
+    expect(parseCheckRequest({ session: SID, harness: 'codex' })).toEqual({ error: 'invalid harness' })
+
+    expect(parseStartRequest({ session: SID, harness: 'agy', fork: true, model: 'gemini-4-neon-high' })).toMatchObject({
+      session: SID,
+      harness: 'agy',
+      fork: true,
+      model: 'gemini-4-neon-high',
+    })
+    expect(parseStartRequest({ session: SID, harness: 'bogus' })).toEqual({ error: 'invalid harness' })
+
+    expect(agyPilotArgs({ conversationId: FORK_SID, fullAccess: false })).toEqual([
+      '--print=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--mode',
+      'accept-edits',
+      '--conversation',
+      FORK_SID,
+    ])
+    expect(
+      agyPilotArgs({ conversationId: FORK_SID, model: 'gemini-4-neon-high', effort: 'high', fullAccess: true }),
+    ).toEqual([
+      '--print=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--model',
+      'gemini-4-neon-high',
+      '--effort',
+      'high',
+      '--dangerously-skip-permissions',
+      '--conversation',
+      FORK_SID,
+    ])
+
+    const sanitized = agyPilotEnv({
+      PATH: '/usr/bin',
+      HERDR_PANE_ID: 'w1:p1',
+      HERDR_TAB_ID: 'w1:t1',
+      ANTIGRAVITY_CONVERSATION_ID: SID,
+      ANTIGRAVITY_TRAJECTORY_ID: 't1',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999',
+      ANTIGRAVITY_CSRF_TOKEN: 'secret',
+      HOME: '/home/u',
+    })
+    expect(sanitized.PATH).toBe('/usr/bin')
+    expect(sanitized.HOME).toBe('/home/u')
+    expect(sanitized.HERDR_PANE_ID).toBeUndefined()
+    expect(sanitized.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined()
+    expect(sanitized.ANTIGRAVITY_CSRF_TOKEN).toBeUndefined()
+
+    expect(
+      extractAgyError(
+        JSON.stringify({ event: 'result', result: { status: 'ERROR', error: '\x1b[31mauth failed\x1b[0m' } }),
+      ),
+    ).toEqual({ kind: 'error', text: 'auth failed' })
+    expect(extractAgyError(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))).toEqual(
+      {
+        kind: 'clear',
+        text: '',
+      },
+    )
+    expect(extractAgyError('fatal stderr text')).toEqual({ kind: 'plain', text: 'fatal stderr text' })
+
+    const agyInit = JSON.stringify({ event: 'init', conversation_id: FORK_SID, init: { mode: 'accept-edits' } })
+    expect(extractInitSessionId(`event: line\ndata: ${JSON.stringify({ line: agyInit })}\n\n`)).toBe(FORK_SID)
   })
 })

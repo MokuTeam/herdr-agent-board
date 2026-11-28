@@ -279,6 +279,7 @@ export interface CardMenuContext extends MenuContext {
   /** The board can fork a session into a new tab. */
   fork?: boolean | undefined
   codexFork?: boolean | undefined
+  agyFork?: boolean | undefined
   /** A restart of it is on its way. */
   restarting?: boolean | undefined
   /** Why it cannot go to the archive now, a text key, or '' (src/core/archive.ts archiveBlock). */
@@ -416,11 +417,17 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
     own &&
       ctx.mokupilot &&
       claude &&
-      it.agent === 'claude' && { id: 'mokupilot', label: t('mokupilot.call'), ...edit() },
+      (it.agent === 'claude' || (ctx.agyFork && it.agent === 'agy')) && {
+        id: 'mokupilot',
+        label: t('mokupilot.call'),
+        ...edit(),
+      },
     // A fork in a new tab starts a session through herdr, as a new one does.
     own &&
       claude &&
-      ((ctx.fork && it.agent === 'claude') || (ctx.codexFork && it.agent === 'codex')) && {
+      ((ctx.fork && it.agent === 'claude') ||
+        (ctx.codexFork && it.agent === 'codex') ||
+        (ctx.agyFork && it.agent === 'agy')) && {
         id: 'fork',
         label: t('fork.menu'),
         ...herdr(),

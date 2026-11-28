@@ -770,3 +770,60 @@ test('link mode with non-inherited profile only bypasses refusal for registered 
     why: 'mode-link',
   })
 })
+
+test('a call from an Antigravity CLI session targets harness=agy locally, by link, and over the node bridge without a Claude profile', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-mokupilot-agy-'))
+  try {
+    const project = join(dir, 'agy proj')
+    mkdirSync(project)
+    const runs: Started[] = []
+    const run: Run = (file, args, opts) => {
+      const child: Started['child'] = new EventEmitter()
+      const started = Object.assign(child, { unref: () => {} })
+      runs.push({ file, args, opts, child })
+      queueMicrotask(() => child.emit('spawn'))
+      return started as unknown as CallChild
+    }
+    const cfg = { mokupilot: { command: [process.execPath] } }
+    const agyItem = { key: ID, session: ID, agent: 'agy', cwd: project, profile: null }
+    const opts = { platform: 'linux', env: { PATH: '', HOME: '/home/u' }, run }
+
+    assert.deepEqual(await startCall(cfg, agyItem, opts), {
+      ok: true,
+      state: 'launched',
+      file: process.execPath,
+      resolved: 'local',
+      why: 'no-peer',
+    })
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--harness', 'agy', '--session', ID, '--cwd', project])
+    assert.equal(runs.at(-1)?.opts.cwd, project)
+    assert.equal(runs.at(-1)?.opts.env?.MOKUPILOT_NODE_CALL_HARNESS, undefined)
+
+    const linked = await startCall({ mokupilot: { mode: 'link' } }, agyItem, {
+      ...opts,
+      viewer: { peer: '10.0.0.5', forwardedFor: null },
+    })
+    assert.deepEqual(linked, {
+      ok: true,
+      state: 'link',
+      url: `mokupilot://call?harness=agy&session=${ID}&cwd=${encodeURIComponent(project)}`,
+      resolved: 'link',
+      why: 'mode-link',
+    })
+
+    await startCall(cfg, agyItem, {
+      ...opts,
+      nodeCall: {
+        url: 'http://127.0.0.1:19999/api/mokupilot/node-call/g1',
+        token: 'tok',
+        device: 'server-2',
+        parent: `@server-2:${ID}`,
+        cwd: '/srv/remote',
+      },
+    })
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--harness', 'agy', '--session', ID, '--cwd', '/srv/remote'])
+    assert.equal(runs.at(-1)?.opts.env?.MOKUPILOT_NODE_CALL_HARNESS, 'agy')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

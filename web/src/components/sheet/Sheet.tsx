@@ -35,6 +35,7 @@ import {
   askedView,
   detailNotice,
   headButtons,
+  itemAgyFork,
   NO_HEAD_BUTTONS,
   sessionMissing,
   sheetAvailability,
@@ -408,7 +409,17 @@ export function SheetView(props: SheetViewProps) {
         item={item}
         availability={availability}
         buttons={
-          item ? headButtons(item, t, !!data?.mokupilot, schedules, !!data?.fork, !!data?.codexFork) : NO_HEAD_BUTTONS
+          item
+            ? headButtons(
+                item,
+                t,
+                !!data?.mokupilot,
+                schedules,
+                !!data?.fork,
+                !!data?.codexFork,
+                itemAgyFork(item, data),
+              )
+            : NO_HEAD_BUTTONS
         }
         term={item ? termButton(item, data, t) : undefined}
         changesHidden={!detail.data?.checkout}
