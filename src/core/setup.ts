@@ -201,6 +201,10 @@ export interface ProfileSettings {
 export interface SetupFacts {
   platform: string
   root: string
+  /** Board config.json path when unreadable or invalid JSON (left untouched until fixed by hand). */
+  configFile?: string
+  /** Parse/read error for board config.json when present and invalid. */
+  configError?: string
   /** Effective paths of this process; other writers' environments are not guessed. */
   cardStore?: CardStore | { error: string }
   /** The Node version the runtime reports (Bun: the Node version it is compatible with). */
@@ -297,6 +301,16 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
 
   const major = Number(String(facts.node ?? '').split('.')[0])
   if (major && major < 20) add('node', 'error', t('setup.node', { version: facts.node }), t('setup.node.detail'))
+
+  if (facts.configError) {
+    add(
+      'config',
+      'error',
+      t('setup.config.unreadable'),
+      t('setup.config.unreadableDetail', { file: facts.configFile || 'config.json', why: facts.configError }),
+      t('setup.config.unreadableFix'),
+    )
+  }
 
   const store = facts.cardStore
   if (store) {

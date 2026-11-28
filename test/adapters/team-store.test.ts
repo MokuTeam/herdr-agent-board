@@ -322,3 +322,23 @@ test('channel purge helpers and notice outbox (#854): remove only target thread,
   expect(refuseChannelNotice(msgOf(nEnv).id, 'not_member', 7)).toBe(false)
   expect(readThreads()[keepKey]?.id).toBe('general')
 })
+
+test('joinTeam and leaveTeam refuse a broken config.json with the parse error and leave it byte for byte; missing file gets defaults', () => {
+  isolatedHome()
+  expect(joinTeam({ hub: 'ws://100.64.0.7:7443', name: 'anna' })).toEqual({ ok: true })
+  const created = JSON.parse(readFileSync(configFile(), 'utf8')) as Record<string, unknown>
+  expect(Array.isArray(created.categories)).toBe(true)
+  expect(created.team).toEqual({ hub: 'ws://100.64.0.7:7443', name: 'anna' })
+
+  const broken = '{"language":"en",'
+  writeFileSync(configFile(), broken)
+  const j = joinTeam({ hub: 'ws://100.64.0.7:7443', name: 'bob' })
+  expect(j.ok).toBe(false)
+  expect(!j.ok ? j.error : '').toMatch(/does not read as JSON/)
+  expect(readFileSync(configFile(), 'utf8')).toBe(broken)
+
+  const l = leaveTeam()
+  expect(l.ok).toBe(false)
+  expect(!l.ok ? l.error : '').toMatch(/does not read as JSON/)
+  expect(readFileSync(configFile(), 'utf8')).toBe(broken)
+})

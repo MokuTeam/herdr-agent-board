@@ -4,7 +4,7 @@
 // category of a session from its folder (the longest match wins) until the agent sets one
 // itself. Agents may use ids that are not listed: they get a lane too. `profiles` are the Claude
 // config folders sessions run in (core/profiles.ts), the ones found on this computer added.
-import { existsSync, mkdirSync, statSync, watch } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { BG_TASK_STUCK_DEFAULT_MIN, BG_TASK_STUCK_MAX_MIN } from '../core/bg-task.ts'
@@ -54,7 +54,7 @@ import {
   verifySettingsOf,
 } from '../core/work-threads.ts'
 import { allCards, writeCard } from './cards.ts'
-import { isRecord, readJson, replaceFile, withLock } from './json-store.ts'
+import { isRecord, replaceFile, withLock } from './json-store.ts'
 import { masterOwnedEdit } from './master-flags-store.ts'
 import { configDir } from './paths.ts'
 import { findProfileDirs } from './profiles.ts'
@@ -63,10 +63,37 @@ type Raw = Record<string, unknown>
 /** What an edit answers the web board and the CLI with. */
 export type EditResult = { ok: true } | { ok: false; error: string }
 
+/** What config.json is on disk right now: missing, a valid JSON object, or unreadable / invalid. */
+export type ConfigFileState = { kind: 'missing' } | { kind: 'ok'; raw: Raw } | { kind: 'invalid'; error: string }
+
 export const configFile = (): string => join(configDir(), 'config.json')
 
+/** Read config.json telling missing, valid JSON object, and parse/read failure apart. */
+export function inspectConfigFile(path: string = configFile()): ConfigFileState {
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'invalid', error: err instanceof Error ? err.message : String(err) }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (err) {
+    return { kind: 'invalid', error: err instanceof Error ? err.message : String(err) }
+  }
+  if (!isRecord(parsed)) return { kind: 'invalid', error: 'JSON root must be an object' }
+  return { kind: 'ok', raw: parsed }
+}
+
+export const configUnreadableError = (why: string): string => t('err.configUnreadable', { why })
+
 /** config.json as it is on disk, or null when it is missing or no JSON object (half-written, say). */
-export const readConfigFile = (): Raw | null => readJson(configFile(), isRecord)
+export const readConfigFile = (): Raw | null => {
+  const state = inspectConfigFile()
+  return state.kind === 'ok' ? state.raw : null
+}
 
 function writeRaw(raw: Raw): void {
   mkdirSync(configDir(), { recursive: true })
@@ -96,10 +123,11 @@ export const configBusy = (err: unknown): boolean =>
  */
 function editConfig(change: (raw: Raw) => EditResult): EditResult {
   try {
-    return withConfigFile((had, save) => {
+    return withConfigFile((_, save) => {
       // there but not JSON (a comma too many): never replaced by the defaults, the owner's settings with it
-      if (!had && existsSync(configFile())) return { ok: false, error: t('err.configUnreadable') }
-      const raw = had ?? structuredClone<Raw>(DEFAULT_CONFIG)
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return { ok: false, error: configUnreadableError(state.error) }
+      const raw = state.kind === 'ok' ? state.raw : structuredClone<Raw>(DEFAULT_CONFIG)
       const r = change(raw)
       if (r.ok) save(raw)
       return r
@@ -125,12 +153,13 @@ export function editNodeSlice(change: (raw: Raw) => Raw): EditResult {
 }
 
 export function loadConfig(): Config {
-  const raw = readConfigFile()
-  if (!raw && !existsSync(configFile())) {
+  const state = inspectConfigFile()
+  if (state.kind === 'missing') {
     try {
       writeRaw(DEFAULT_CONFIG)
     } catch {}
   }
+  const raw = state.kind === 'ok' ? state.raw : null
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   useLanguage(typeof raw?.language === 'string' ? raw.language : DEFAULT_CONFIG.language)
   return normalizeConfig(raw)
@@ -590,10 +619,10 @@ export function editHousekeeping(body: unknown): EditResult {
  * edit (liveConfig).
  */
 export function joinTeam(team: { hub: string; name: string }): EditResult {
-  const raw = readConfigFile() ?? structuredClone<Raw>(DEFAULT_CONFIG)
-  raw.team = { ...(isRecord(raw.team) ? raw.team : {}), hub: team.hub, name: team.name }
-  writeRaw(raw)
-  return { ok: true }
+  return editConfig(raw => {
+    raw.team = { ...(isRecord(raw.team) ? raw.team : {}), hub: team.hub, name: team.name }
+    return { ok: true }
+  })
 }
 
 /**
@@ -616,11 +645,22 @@ export function editTeamServices(
 
 /** Leave it: `team` goes out of config.json. The key and the messages stay in the state folder. */
 export function leaveTeam(): EditResult {
-  const raw = readConfigFile()
-  if (!raw || !('team' in raw)) return { ok: true }
-  delete raw.team
-  writeRaw(raw)
-  return { ok: true }
+  const pre = inspectConfigFile()
+  if (pre.kind === 'missing') return { ok: true }
+  if (pre.kind === 'invalid') return { ok: false, error: configUnreadableError(pre.error) }
+  try {
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return { ok: false, error: configUnreadableError(state.error) }
+      if (state.kind === 'missing' || !('team' in state.raw)) return { ok: true }
+      delete state.raw.team
+      save(state.raw)
+      return { ok: true }
+    })
+  } catch (err) {
+    if (configBusy(err)) return { ok: false, error: t('err.configBusy') }
+    throw err
+  }
 }
 
 /**
@@ -715,11 +755,14 @@ export function withTimeProjects(raw: Raw, lane: string, projects: readonly stri
  * `board time add --new-project` and by the import. Nothing is written when every one is there.
  */
 export function addTimeProjects(lane: string, projects: readonly string[]): EditResult {
-  if (!readConfigFile())
-    return existsSync(configFile()) ? { ok: false, error: t('err.configUnreadable') } : { ok: true }
+  const pre = inspectConfigFile()
+  if (pre.kind === 'missing') return { ok: true }
+  if (pre.kind === 'invalid') return { ok: false, error: configUnreadableError(pre.error) }
   try {
-    return withConfigFile((raw, save) => {
-      if (raw && withTimeProjects(raw, lane, projects).length) save(raw)
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return { ok: false, error: configUnreadableError(state.error) }
+      if (state.kind === 'ok' && withTimeProjects(state.raw, lane, projects).length) save(state.raw)
       return { ok: true }
     })
   } catch (err) {
@@ -787,10 +830,11 @@ export function editWake(body: unknown): EditResult {
  */
 export function takeOverWake(fields: Raw): EditResult {
   try {
-    return withConfigFile((raw, save) => {
-      if (!raw && existsSync(configFile()))
-        return { ok: false, error: `${configFile()} does not read as JSON; nothing was taken over` }
-      const next = raw ?? structuredClone<Raw>(DEFAULT_CONFIG)
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid')
+        return { ok: false, error: `${configFile()} does not read as JSON (${state.error}); nothing was taken over` }
+      const next = state.kind === 'ok' ? state.raw : structuredClone<Raw>(DEFAULT_CONFIG)
       const section: Raw = isRecord(next.wake)
         ? { ...next.wake }
         : next.wake === undefined
@@ -1068,14 +1112,15 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
 export function saveFoundProfiles(inheritedDir: string, home: string = homedir()): boolean {
   // Only into a file that is there: the board's loadConfig makes it, with its defaults, on first use
   // (none: not even its folder, nor the lock in it)
-  if (!readConfigFile()) return false
+  if (inspectConfigFile().kind !== 'ok') return false
   try {
-    return withConfigFile((raw, save) => {
-      if (!raw) return false
-      const profiles = profilesIn(raw, home, inheritedDir)
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind !== 'ok') return false
+      const profiles = profilesIn(state.raw, home, inheritedDir)
       if (!profiles.added.length) return false
       profiles.save()
-      save(raw)
+      save(state.raw)
       return true
     })
   } catch (err) {

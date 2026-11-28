@@ -989,4 +989,27 @@ describe('the wake line (#119)', () => {
         false,
       )
   })
+
+  test('broken board config.json: error line naming the file, parse failure, and that nothing is written until fixed', () => {
+    const cfgPath = '/tmp/sandbox/herdr/plugins/config/agent-board/config.json'
+    const f = facts({ configFile: cfgPath, configError: 'Unexpected end of JSON input' })
+    const en = check(checkSetup(f, translator('en')), 'config')
+    expect(en.level).toBe('error')
+    expect(en.title).toBe('Board config.json cannot be read')
+    expect(en.detail).toContain(cfgPath)
+    expect(en.detail).toContain('Unexpected end of JSON input')
+    expect(en.detail).toContain('keeps its last good settings')
+    expect(en.detail).toContain('writes nothing to config.json')
+    expect(en.fix).toContain('Fix the JSON')
+    expect(report(checkSetup(f, translator('en')), translator('en'))).toContain('Board config.json cannot be read')
+
+    const ru = check(checkSetup(f, translator('ru')), 'config')
+    expect(ru.level).toBe('error')
+    expect(ru.title).toBe('Не читается config.json доски')
+    expect(ru.detail).toContain(cfgPath)
+    expect(ru.detail).toContain('Unexpected end of JSON input')
+    expect(ru.detail).toContain('ничего не пишет в config.json')
+
+    expect(checkSetup(facts()).some(c => c.id === 'config')).toBe(false)
+  })
 })

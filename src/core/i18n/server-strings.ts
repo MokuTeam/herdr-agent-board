@@ -412,6 +412,10 @@ export const SERVER_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'The server took too long to answer (a hung Docker daemon is a usual cause): try again later.',
     'server.err.launch':
       'The server could not write the run to /etc/agent-board/runs (a full disk, or /etc read-only?): it did not start, nothing was changed.',
+    'server.err.setupConfigNotSaved':
+      'The server was set up, but config.json could not take the summary ({error}). Fix config.json, then Look again to fill it in from the server.',
+    'server.err.undoConfigNotSaved':
+      'The server was undone, but config.json could not be updated ({error}). Fix config.json, then Look again.',
   },
   ru: {
     // ---- «На сервере» в панели
@@ -824,5 +828,9 @@ export const SERVER_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'server.err.timeout': 'Сервер слишком долго не отвечал (частая причина — зависший демон Docker): попробуйте позже.',
     'server.err.launch':
       'Сервер не смог записать запуск в /etc/agent-board/runs (диск заполнен или /etc только для чтения?): запуск не начался, ничего не изменено.',
+    'server.err.setupConfigNotSaved':
+      'Сервер настроен, но config.json не принял сводку ({error}). Поправьте config.json и нажмите «Осмотреть» ещё раз, чтобы подтянуть её с сервера.',
+    'server.err.undoConfigNotSaved':
+      'Настройка на сервере отменена, но config.json не обновился ({error}). Поправьте config.json и нажмите «Осмотреть» ещё раз.',
   },
 }
