@@ -500,6 +500,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
             mokupilot: data?.mokupilot,
             fork: data?.fork,
             codexFork: data?.codexFork,
+            agyFork: data?.agyFork,
             schedules: data?.schedules,
             profiles: data?.profiles,
             // A master's devices (#502): absent on every other board.

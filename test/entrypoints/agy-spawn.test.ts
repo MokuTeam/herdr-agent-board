@@ -1,6 +1,8 @@
+import { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
+import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { agyTrustScreen } from '../support/trust-screen.ts'
 
@@ -166,9 +168,59 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
     expect(cardOf(box2, START_ID)).toMatchObject({ key: START_ID, category: 'atlas', doing: 'keep' })
   })
 
-  test('spawn-agent --agent agy --resume uses --conversation and refuses --fork and --thread', async () => {
+  function writeFakeAgy(box: Sandbox, version: string): string {
+    const binDir = join(box.dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const file = join(binDir, 'agy')
+    writeFileSync(file, `#!/bin/sh\necho "${version}"\n`)
+    chmodSync(file, 0o755)
+    return binDir
+  }
+
+  function seedAgyDb(homeDir: string, id: string): { root: string; dbPath: string } {
+    const agyRoot = join(homeDir, '.gemini', 'antigravity-cli')
+    const convDir = join(agyRoot, 'conversations')
+    mkdirSync(convDir, { recursive: true })
+    const dbPath = join(convDir, `${id}.db`)
+    const db = new Database(dbPath)
+    db.exec(`
+      CREATE TABLE trajectory_meta (id INTEGER PRIMARY KEY, trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+    `)
+    db.query('INSERT INTO trajectory_meta (id, trajectory_id, cascade_id) VALUES (1, ?, ?)').run(
+      'aaaaaaaa-1111-2222-3333-444444444444',
+      id,
+    )
+    db.query('INSERT INTO steps (idx, data) VALUES (0, ?)').run(Buffer.from('hello'))
+    db.close(false)
+    return { root: agyRoot, dbPath }
+  }
+
+  test('spawn-agent --agent agy supports --resume and --fork via on-disk clone, refuses old agy and --thread', async () => {
     const box = await sandbox()
-    box.state(BASE_STATE)
+    const binDir = writeFakeAgy(box, '1.5.19')
+    const forkId = '3a4b5c6d-1111-4222-8333-444455556666'
+    const { root: agyRoot, dbPath: srcDbPath } = seedAgyDb(box.env.HOME as string, AGY_ID)
+    const srcBytesBefore = readFileSync(srcDbPath)
+    box.state({
+      ...BASE_STATE,
+      'pane get': {
+        seq: [
+          { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+          AGY_READY,
+          { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+          {
+            result: {
+              pane: {
+                ...AGY_READY.result.pane,
+                agent_session: { value: forkId },
+              },
+            },
+          },
+        ],
+      },
+    })
     const dir = join(box.dir, 'Resume dir')
     mkdirSync(dir)
     mkdirSync(box.cards, { recursive: true })
@@ -194,20 +246,51 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
       .find(c => c.startsWith('pane run wA:p9 '))
     expect(paneRun).toBe(`pane run wA:p9 agy --conversation ${AGY_ID}`)
 
-    const forked = await runScript(box, SPAWN, [
-      '--agent',
-      'agy',
-      '--fork',
-      AGY_ID,
-      '--name',
-      'Fork Agy',
-      '--cwd',
-      dir,
-      '--workspace',
-      'wA',
-    ])
-    expect(forked.code).not.toBe(0)
-    expect(forked.stderr).toMatch(/--fork/i)
+    const pathEnv = { PATH: `${binDir}${delimiter}${box.env.PATH}` }
+    const forked = await runScript(
+      box,
+      SPAWN,
+      [
+        '--agent',
+        'agy',
+        '--fork',
+        AGY_ID,
+        '--session-id',
+        forkId,
+        '--name',
+        'Fork Agy',
+        '--cwd',
+        dir,
+        '--workspace',
+        'wA',
+      ],
+      pathEnv,
+    )
+    expect(forked.code).toBe(0)
+    const runs = box
+      .calls()
+      .map(c => c.join(' '))
+      .filter(c => c.startsWith('pane run wA:p9 '))
+    expect(runs.at(-1)).toBe(`pane run wA:p9 agy --conversation ${forkId}`)
+    expect(existsSync(join(agyRoot, 'conversations', `${forkId}.db`))).toBe(true)
+    expect(createAgyHome(agyRoot).forkParent(forkId)).toBe(AGY_ID)
+    expect(readFileSync(srcDbPath).equals(srcBytesBefore)).toBe(true)
+    expect(cardOf(box, forkId)).toMatchObject({ key: forkId, forkOf: AGY_ID })
+    expect(cardOf(box, AGY_ID)).toMatchObject({ name: 'Kept Name' })
+
+    const oldBox = await sandbox()
+    const oldBin = writeFakeAgy(oldBox, '1.5.17')
+    seedAgyDb(oldBox.env.HOME as string, AGY_ID)
+    oldBox.state(BASE_STATE)
+    const oldRes = await runScript(
+      oldBox,
+      SPAWN,
+      ['--agent', 'agy', '--fork', AGY_ID, '--name', 'Old Agy', '--cwd', dir, '--workspace', 'wA'],
+      { PATH: `${oldBin}${delimiter}${oldBox.env.PATH}` },
+    )
+    expect(oldRes.code).not.toBe(0)
+    expect(oldRes.stderr).toMatch(/1\.5\.18|1\.5\.17/)
+    expect(oldBox.calls().some(c => c[0] === 'tab' && c[1] === 'create')).toBe(false)
 
     const threaded = await runScript(box, SPAWN, [
       '--agent',

@@ -2102,6 +2102,8 @@ export async function startServer({
       profiles: () => deps.profiles(),
       homes: deps.homes,
       items: board.items,
+      agy: deps.agy,
+      launch: () => deps.cfg.launch,
       refresh,
       log,
     })

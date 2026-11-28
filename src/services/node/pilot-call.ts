@@ -9,17 +9,29 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  type AgyCloneResult,
+  type AgyForkSupport,
+  cleanupAgyClone,
+  cloneAgyConversation,
+  probeAgyForkSync,
+} from '../../adapters/agy-fork.ts'
+import { type AgyHome, createAgyHome } from '../../adapters/agy-home.ts'
 import { enqueueReport, reportHash, reportIdentity } from '../../adapters/call-receipts.ts'
 import { type ClaudeHome, sessionCwd, transcriptUsesCodeMode } from '../../adapters/claude-home.ts'
 import { readSettings } from '../../adapters/hook-settings.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { addEntry, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
+import { MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { itemProfile } from '../../core/item-profile.ts'
 import { sameDir } from '../../core/launch/names.ts'
 import {
+  agyPilotArgs,
+  agyPilotEnv,
   claudePilotArgs,
   claudePilotEnv,
+  extractAgyError,
   extractClaudeError,
   failureSummary,
   isPilotCallId,
@@ -35,7 +47,7 @@ import {
 } from '../../core/pilot-call.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, resolveProfileDir } from '../../core/profiles.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
-import type { Item } from '../../core/types.ts'
+import type { Item, LaunchSpec } from '../../core/types.ts'
 import type { Answer } from './bundle.ts'
 
 export interface NodePilotCall {
@@ -60,6 +72,10 @@ export interface NodePilotCallDeps {
   refresh?(): void
   log(text: string): void
   claudeBin?(): string | null
+  agy?: Pick<AgyHome, 'root' | 'conversationDbPath' | 'sessionCwd'>
+  launch?: () => LaunchSpec | undefined
+  agyForkSupport?(): AgyForkSupport
+  agyClone?(src: string, opts?: { root?: string }): AgyCloneResult
   callsDir?(): string
   home?: string
   platform?: string
@@ -481,10 +497,66 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
     return { dir, configPath, server }
   }
 
+  function getAgyHome(): Pick<AgyHome, 'root' | 'conversationDbPath' | 'sessionCwd'> {
+    return deps.agy ?? createAgyHome()
+  }
+
+  function getAgySupport(): AgyForkSupport {
+    return deps.agyForkSupport
+      ? deps.agyForkSupport()
+      : probeAgyForkSync(deps.launch?.(), { env, home, platform: deps.platform ?? process.platform })
+  }
+
+  function agySupportError(support: Extract<AgyForkSupport, { ok: false }>): Answer {
+    if (support.reason === 'missing') {
+      return { status: 409, body: { ok: false, code: 'no-agy', error: 'Antigravity CLI (agy) not found on node' } }
+    }
+    if (support.reason === 'launcher') {
+      return {
+        status: 409,
+        body: { ok: false, code: 'agy-no-fork', error: 'launch.agy picks its own session and cannot run a call fork' },
+      }
+    }
+    return {
+      status: 409,
+      body: {
+        ok: false,
+        code: 'agy-no-fork',
+        error: `Antigravity CLI ${support.version ?? 'unknown'} cannot fork conversations (requires ${MIN_AGY_FORK_VERSION_TEXT}+)`,
+      },
+    }
+  }
+
+  function resolveAgyCwd(agyHome: Pick<AgyHome, 'sessionCwd'>, session: string, givenCwd: string): string {
+    const item = deps.items().find(i => i.session?.toLowerCase() === session.toLowerCase())
+    for (const candidate of [givenCwd, item?.cwd ?? '', agyHome.sessionCwd(session)]) {
+      if (candidate && isDir(candidate)) return candidate
+    }
+    return ''
+  }
+
   return {
     async check(rawBody) {
       const parsed = parseCheckRequest(rawBody)
       if ('error' in parsed) return { status: 400, body: { ok: false, error: parsed.error } }
+      if (parsed.harness === 'agy') {
+        const support = getAgySupport()
+        if (!support.ok) return agySupportError(support)
+        const agyHome = getAgyHome()
+        if (!agyHome.conversationDbPath(parsed.session)) {
+          return {
+            status: 404,
+            body: {
+              ok: false,
+              code: 'no-session',
+              error: `session ${parsed.session} conversation DB not found on node`,
+            },
+          }
+        }
+        const cwd = resolveAgyCwd(agyHome, parsed.session, parsed.cwd)
+        if (!cwd) return { status: 409, body: { ok: false, code: 'no-cwd', error: 'session folder not found on node' } }
+        return { status: 200, body: { ok: true, cwd, profile: '', harness: 'agy' } }
+      }
       const bin = deps.claudeBin ? deps.claudeBin() : findClaudeBin(env, home)
       if (!bin)
         return { status: 409, body: { ok: false, code: 'no-claude', error: 'Claude Code CLI not found on node' } }
@@ -502,17 +574,70 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
     async start(rawBody) {
       const parsed = parseStartRequest(rawBody)
       if ('error' in parsed) return { status: 400, body: { ok: false, error: parsed.error } }
-      const bin = deps.claudeBin ? deps.claudeBin() : findClaudeBin(env, home)
-      if (!bin)
-        return { status: 409, body: { ok: false, code: 'no-claude', error: 'Claude Code CLI not found on node' } }
-      const target = await resolveSessionTarget(deps, parsed)
-      if (parsed.fork && !target.transcript)
-        return {
-          status: 404,
-          body: { ok: false, code: 'no-session', error: `session ${parsed.session} transcript not found on node` },
+      const isAgy = parsed.harness === 'agy'
+      let bin: string | null = null
+      let prefixArgs: string[] = []
+      let targetCwd = ''
+      let conversationId = parsed.session
+      let agyClonedRoot = ''
+      let agyClonedId = ''
+      let targetProfileDir: string | null = null
+      let targetProfileEnvDir: string | null | undefined
+      let targetTranscript: string | null = null
+
+      if (isAgy) {
+        const support = getAgySupport()
+        if (!support.ok) return agySupportError(support)
+        const agyHome = getAgyHome()
+        if (parsed.fork && !agyHome.conversationDbPath(parsed.session)) {
+          return {
+            status: 404,
+            body: {
+              ok: false,
+              code: 'no-session',
+              error: `session ${parsed.session} conversation DB not found on node`,
+            },
+          }
         }
-      if (!target.cwd)
-        return { status: 409, body: { ok: false, code: 'no-cwd', error: 'session folder not found on node' } }
+        targetCwd = resolveAgyCwd(agyHome, parsed.session, parsed.cwd)
+        if (!targetCwd) {
+          return { status: 409, body: { ok: false, code: 'no-cwd', error: 'session folder not found on node' } }
+        }
+        if (parsed.fork) {
+          const cloned = deps.agyClone
+            ? deps.agyClone(parsed.session, { root: agyHome.root })
+            : cloneAgyConversation(parsed.session, { root: agyHome.root })
+          if (!cloned.ok) {
+            return {
+              status: cloned.code === 'no-db' ? 404 : 500,
+              body: { ok: false, error: `agy fork clone failed: ${cloned.error}` },
+            }
+          }
+          conversationId = cloned.id
+          if (!deps.agyClone) {
+            agyClonedRoot = agyHome.root
+            agyClonedId = cloned.id
+          }
+        }
+        bin = support.executable
+        prefixArgs = support.program.slice(1)
+      } else {
+        bin = deps.claudeBin ? deps.claudeBin() : findClaudeBin(env, home)
+        if (!bin)
+          return { status: 409, body: { ok: false, code: 'no-claude', error: 'Claude Code CLI not found on node' } }
+        const target = await resolveSessionTarget(deps, parsed)
+        if (parsed.fork && !target.transcript)
+          return {
+            status: 404,
+            body: { ok: false, code: 'no-session', error: `session ${parsed.session} transcript not found on node` },
+          }
+        if (!target.cwd)
+          return { status: 409, body: { ok: false, code: 'no-cwd', error: 'session folder not found on node' } }
+        targetCwd = target.cwd
+        targetProfileDir = target.profileDir
+        targetProfileEnvDir = target.profileEnvDir
+        targetTranscript = target.transcript
+      }
 
       const runId = newId()
       const run: RunState = {
@@ -540,7 +665,7 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
         closing: false,
       }
 
-      if (parsed.mcp) {
+      if (parsed.mcp && !isAgy) {
         try {
           const proxy = startMcpProxy(run, parsed.mcp)
           run.mcpServer = proxy.server
@@ -553,52 +678,70 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
             body: { ok: false, error: `mcp proxy failed: ${err instanceof Error ? err.message : String(err)}` },
           }
         }
+      } else if (parsed.mcp && isAgy) {
+        deps.log(`pilot-call ${runId}: agy CLI has no --mcp-config flag; skipping per-call MCP proxy`)
       }
 
-      const codeMode = target.transcript
-        ? await transcriptUsesCodeMode(target.transcript)
-        : target.profileDir
-          ? profileHasCodeMode(readSettings(target.profileDir).settings)
-          : false
+      const codeMode =
+        !isAgy &&
+        (targetTranscript
+          ? await transcriptUsesCodeMode(targetTranscript)
+          : targetProfileDir
+            ? profileHasCodeMode(readSettings(targetProfileDir).settings)
+            : false)
 
-      const args = claudePilotArgs({
-        session: parsed.session,
-        fork: parsed.fork,
-        model: parsed.model,
-        effort: parsed.effort,
-        fullAccess: parsed.fullAccess,
-        codeMode,
-        ...(run.mcpConfigPath && parsed.mcp
-          ? { mcpConfigPath: run.mcpConfigPath, mcpName: parsed.mcp.name, mcpTools: parsed.mcp.tools }
-          : {}),
-      })
-      const childEnv = claudePilotEnv(env, target.profileEnvDir)
+      const args = isAgy
+        ? [
+            ...prefixArgs,
+            ...agyPilotArgs({
+              conversationId,
+              model: parsed.model,
+              effort: parsed.effort,
+              fullAccess: parsed.fullAccess,
+            }),
+          ]
+        : claudePilotArgs({
+            session: parsed.session,
+            fork: parsed.fork,
+            model: parsed.model,
+            effort: parsed.effort,
+            fullAccess: parsed.fullAccess,
+            codeMode,
+            ...(run.mcpConfigPath && parsed.mcp
+              ? { mcpConfigPath: run.mcpConfigPath, mcpName: parsed.mcp.name, mcpTools: parsed.mcp.tools }
+              : {}),
+          })
+      const childEnv = isAgy ? agyPilotEnv(env) : claudePilotEnv(env, targetProfileEnvDir)
 
       let child: ChildProcess
       try {
         child = runSpawn(bin, args, {
-          cwd: target.cwd,
+          cwd: targetCwd,
           env: childEnv,
           stdio: ['pipe', 'pipe', 'pipe'],
         })
       } catch (err) {
         cleanupMcp(run)
+        if (agyClonedRoot && agyClonedId) cleanupAgyClone(agyClonedRoot, agyClonedId)
         return {
           status: 500,
-          body: { ok: false, error: `claude failed to start: ${err instanceof Error ? err.message : String(err)}` },
+          body: {
+            ok: false,
+            error: `${isAgy ? 'agy' : 'claude'} failed to start: ${err instanceof Error ? err.message : String(err)}`,
+          },
         }
       }
       run.child = child
-      // Absorb async EPIPE if claude exits while stdin is being written.
+      // Absorb async EPIPE if child exits while stdin is being written.
       child.stdin?.on('error', () => {})
       runs.set(runId, run)
       deps.log(
-        `pilot-call ${runId}: started ${parsed.fork ? 'fork of ' : ''}${parsed.session.slice(0, 8)} in ${target.cwd}`,
+        `pilot-call ${runId}: started ${isAgy ? 'agy ' : ''}${parsed.fork ? 'fork of ' : ''}${parsed.session.slice(0, 8)} in ${targetCwd}`,
       )
 
       run.flushStdout = readLines(child.stdout, line => {
         emit(run, { name: 'line', data: JSON.stringify({ line }) })
-        const info = extractClaudeError(line)
+        const info = isAgy ? extractAgyError(line) : extractClaudeError(line)
         if (info.kind === 'error') run.lastError = info.text
         else if (info.kind === 'clear') run.lastError = ''
         else if (info.kind === 'notice') run.lastNotice = info.text
@@ -640,7 +783,15 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
         }
       }, maxLifeMs)
 
-      return { status: 200, body: { ok: true, id: runId, cwd: target.cwd } }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: runId,
+          cwd: targetCwd,
+          ...(isAgy && { harness: 'agy', conversationId }),
+        },
+      }
     },
 
     events(runId, req) {

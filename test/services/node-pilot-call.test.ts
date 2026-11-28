@@ -1,10 +1,13 @@
+import { Database } from 'bun:sqlite'
 import { describe, expect, onTestFinished, test } from 'bun:test'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import type { AgyForkSupport } from '../../src/adapters/agy-fork.ts'
+import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { type ClaudeHome, createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { CODE_MODE_SETTINGS, NO_HOOKS_SETTINGS } from '../../src/core/pilot-call.ts'
 import { profileSet } from '../../src/core/profiles.ts'
@@ -406,6 +409,194 @@ describe('createNodePilotCall Code Mode detection and failure reporting (#683)',
     }
     expect(exit3.code).toBeNull()
     expect(exit3.stderr).toContain('SIGKILL')
+
+    call.closeAll()
+  })
+})
+
+describe('createNodePilotCall Antigravity CLI (harness: agy)', () => {
+  function seedAgyEnv() {
+    const root = mkdtempSync(join(tmpdir(), 'node-pilot-agy-'))
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+    const homeDir = join(root, 'home')
+    const agyRoot = join(homeDir, '.gemini', 'antigravity-cli')
+    const convDir = join(agyRoot, 'conversations')
+    const projDir = join(root, 'proj')
+    mkdirSync(convDir, { recursive: true })
+    mkdirSync(projDir, { recursive: true })
+    const dbPath = join(convDir, `${SID}.db`)
+    const db = new Database(dbPath)
+    db.exec(`
+      CREATE TABLE trajectory_meta (id INTEGER PRIMARY KEY, trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+    `)
+    db.query('INSERT INTO trajectory_meta (id, trajectory_id, cascade_id) VALUES (1, ?, ?)').run(
+      'aaaaaaaa-1111-2222-3333-444444444444',
+      SID,
+    )
+    db.query('INSERT INTO steps (idx, data) VALUES (0, ?)').run(Buffer.from('first-turn'))
+    db.close(false)
+    return { root, homeDir, agyRoot, dbPath, projDir }
+  }
+
+  function makeAgyItem(cwd: string): Item {
+    return {
+      key: SID,
+      session: SID,
+      pane: 'p1',
+      workspace: 'Personal',
+      cwd,
+      status: 'idle',
+      name: 'Agy Atlas',
+      autoName: 'Agy Atlas',
+      category: 'personal',
+      categorySet: true,
+      column: 'idle',
+      attention: '',
+      agent: 'agy',
+      profile: null,
+    }
+  }
+
+  test('check validates agy >= 1.5.18, DB, and cwd, and refuses missing/old agy or missing DB', async () => {
+    const { homeDir, agyRoot, projDir } = seedAgyEnv()
+    const agyHome = createAgyHome(agyRoot)
+    const profiles = profileSet([], join(homeDir, '.claude'))
+    let support: () => AgyForkSupport = () => ({
+      ok: true,
+      version: '1.5.19',
+      executable: '/usr/local/bin/agy',
+      program: ['agy'],
+    })
+
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: () => createClaudeHome(join(homeDir, '.claude')), liveSessions: () => new Map() },
+      items: () => [makeAgyItem(projDir)],
+      log: () => {},
+      agy: agyHome,
+      agyForkSupport: () => support(),
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+    })
+
+    expect(await call.check({ session: SID, cwd: projDir, harness: 'agy' })).toEqual({
+      status: 200,
+      body: { ok: true, cwd: projDir, profile: '', harness: 'agy' },
+    })
+
+    const missingDb = '22222222-3333-4444-5555-666666666666'
+    expect(await call.check({ session: missingDb, cwd: projDir, harness: 'agy' })).toMatchObject({
+      status: 404,
+      body: { ok: false, code: 'no-session' },
+    })
+
+    support = () => ({ ok: false, reason: 'old', version: '1.5.17' })
+    expect(await call.check({ session: SID, cwd: projDir, harness: 'agy' })).toMatchObject({
+      status: 409,
+      body: { ok: false, code: 'agy-no-fork' },
+    })
+
+    support = () => ({ ok: false, reason: 'missing' })
+    expect(await call.check({ session: SID, cwd: projDir, harness: 'agy' })).toMatchObject({
+      status: 409,
+      body: { ok: false, code: 'no-agy' },
+    })
+    call.closeAll()
+  })
+
+  test('start with harness=agy clones the DB on fork, spawns headless agy stream-json, and leaves source untouched', async () => {
+    const { homeDir, agyRoot, dbPath, projDir } = seedAgyEnv()
+    const srcBytesBefore = readFileSync(dbPath)
+    const agyHome = createAgyHome(agyRoot)
+    const profiles = profileSet([], join(homeDir, '.claude'))
+    const spawns: { file: string; args: string[]; opts: SpawnOptions; child: PassThrough & EventEmitter }[] = []
+    const logs: string[] = []
+
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: () => createClaudeHome(join(homeDir, '.claude')), liveSessions: () => new Map() },
+      items: () => [makeAgyItem(projDir)],
+      log: line => logs.push(line),
+      agy: agyHome,
+      agyForkSupport: () => ({
+        ok: true,
+        version: '1.5.19',
+        executable: '/usr/local/bin/agy',
+        program: ['agy', '--extra'],
+      }),
+      home: homeDir,
+      platform: 'linux',
+      env: { PATH: '/usr/bin', HERDR_PANE_ID: 'w1:p1', ANTIGRAVITY_CONVERSATION_ID: SID },
+      spawn: (file, args, opts) => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        })
+        spawns.push({ file, args, opts, child: child as unknown as PassThrough & EventEmitter })
+        return child as unknown as ChildProcess
+      },
+    })
+
+    const started = await call.start({
+      session: SID,
+      cwd: projDir,
+      harness: 'agy',
+      fork: true,
+      model: 'gemini-4-neon-high',
+      effort: 'high',
+      mcp: { name: 'prompter', tools: ['mcp__prompter__get_state'] },
+    })
+    expect(started.status).toBe(200)
+    const runId = (started.body as { id: string }).id
+    const sp = spawns[0]
+    expect(sp).toBeDefined()
+    expect(sp?.file).toBe('/usr/local/bin/agy')
+    const convIdx = sp?.args.indexOf('--conversation') ?? -1
+    expect(convIdx).toBeGreaterThan(-1)
+    const clonedId = sp?.args[convIdx + 1] ?? ''
+    expect(clonedId).not.toBe(SID)
+    expect(sp?.args).toEqual([
+      '--extra',
+      '--print=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--model',
+      'gemini-4-neon-high',
+      '--effort',
+      'high',
+      '--mode',
+      'accept-edits',
+      '--conversation',
+      clonedId,
+    ])
+    expect(sp?.opts.env?.HERDR_PANE_ID).toBeUndefined()
+    expect(sp?.opts.env?.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined()
+    expect(existsSync(join(agyRoot, 'conversations', `${clonedId}.db`))).toBe(true)
+    expect(agyHome.forkParent(clonedId)).toBe(SID)
+    expect(readFileSync(dbPath).equals(srcBytesBefore)).toBe(true)
+    expect(logs.some(l => l.includes('--mcp-config'))).toBe(true)
+
+    const rawChild = sp?.child as unknown as {
+      stdout: PassThrough
+      emit: (ev: string, ...args: unknown[]) => boolean
+    }
+    rawChild.stdout.write(`${JSON.stringify({ event: 'init', conversation_id: clonedId })}\n`)
+    rawChild.stdout.write(
+      `${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'bad call turn' } })}\n`,
+    )
+    rawChild.emit('close', 1, null)
+
+    const sseRes = call.events(runId, new Request('http://127.0.0.1/events'))
+    const text = await sseRes.text()
+    expect(text).toContain(clonedId)
+    expect(text).toContain('bad call turn')
 
     call.closeAll()
   })
