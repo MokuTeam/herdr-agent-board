@@ -301,14 +301,14 @@ export interface LaunchMokupilotOptions {
 }
 
 export type LaunchMokupilotResult =
-  | { ok: true; state: 'running'; pid: number; version: string | null }
+  | { ok: true; state: 'shown'; file: string; pid: number; version: string | null }
   | { ok: true; state: 'launched'; file: string; version: string | null }
   | { ok: false; error: string }
 
 /**
- * Plain Launch / Show MokuPilot on this computer (#956):
- * - If `~/.meeting-copilot/app.json` is present and its pid is alive, returns `{ ok: true, state: 'running' }` without spawning.
- * - Otherwise spawns detached (`unref`, `shell: false`, `windowsHide: true`) using `launcher.json` argv + cwd (or config/path fallback).
+ * Plain Launch / Show MokuPilot on this computer (#956, #962):
+ * - Always spawns detached (`unref`, `shell: false`, `windowsHide: true`) using `launcher.json` argv + cwd (or config/path fallback), whether or not `~/.meeting-copilot/app.json` says MokuPilot is already running (since MokuPilot is single-instance and a second start activates and raises the existing window).
+ * - When `app.json` has an alive pid, answers `{ ok: true, state: 'shown', file, pid, version }`; otherwise `{ ok: true, state: 'launched', file, version }`.
  */
 export async function launchMokupilot(
   cfg: Partial<Config>,
@@ -325,9 +325,6 @@ export async function launchMokupilot(
 ): Promise<LaunchMokupilotResult> {
   if (cfg.mokupilot === false) return { ok: false, error: t('mokupilot.err.off') }
   const app = readMokupilotApp({ home, platform, read, alive })
-  if (app !== null) {
-    return { ok: true, state: 'running', pid: app.pid, version: app.version }
-  }
   const launcher = mokupilotLocalCommand(cfg, { platform, env, home, exists, read })
   if (launcher.state === 'off') return { ok: false, error: t('mokupilot.err.off') }
   if (launcher.state === 'missing') {
@@ -380,7 +377,11 @@ export async function launchMokupilot(
     )
     child.once('spawn', () => {
       child.unref()
-      res({ ok: true, state: 'launched', file, version: launcher.version ?? null })
+      if (app !== null) {
+        res({ ok: true, state: 'shown', file, pid: app.pid, version: app.version ?? launcher.version ?? null })
+      } else {
+        res({ ok: true, state: 'launched', file, version: launcher.version ?? null })
+      }
     })
   })
 }

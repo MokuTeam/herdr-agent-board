@@ -1,9 +1,9 @@
-// End-to-end tests of Launch / Show MokuPilot across a master and a node (#956):
+// End-to-end tests of Launch / Show MokuPilot across a master and a node (#956, #962):
 // node reports { installed, running, version } in its payload snapshot, master aggregates it,
 // node door route POST /api/node/mokupilot/launch enforces master token auth, and master
-// POST /api/mokupilot/launch routes to the node over the link without spawning when running.
+// POST /api/mokupilot/launch routes to the node over the link to launch or show MokuPilot.
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BoardPayload } from '../../src/core/payload.ts'
@@ -107,12 +107,12 @@ describe('node MokuPilot launch (#956)', () => {
     expect(seen.args).toEqual(['ui'])
     expect(seen.cwd).toBe(realpathSync(nodeRepo))
 
-    // Once app.json on the node has an alive pid, master returns running without spawning again.
+    // Once app.json on the node has an alive pid, master routes to node, spawns launcher argv+cwd, and returns shown.
     writeFileSync(
       join(nodeStateDir, 'app.json'),
       JSON.stringify({ pid: process.pid, started: 1795000000, version: '1.2.3' }),
     )
-    writeFileSync(nodeRecord, '')
+    rmSync(nodeRecord, { force: true })
     const showRes = await fetch(`${pair.master.url}/api/mokupilot/launch`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
@@ -121,12 +121,16 @@ describe('node MokuPilot launch (#956)', () => {
     expect(showRes.status).toBe(200)
     expect(await showRes.json()).toMatchObject({
       ok: true,
-      state: 'running',
+      state: 'shown',
+      file: process.execPath,
       pid: process.pid,
       device: 'server-1',
       version: '1.2.3',
     })
-    await Bun.sleep(200)
-    expect(readFileSync(nodeRecord, 'utf8')).toBe('')
+    expect(node.proxy.requests.filter(r => r === 'POST /api/node/mokupilot/launch')).toHaveLength(2)
+    await until(() => existsSync(nodeRecord) && readFileSync(nodeRecord, 'utf8').length > 0, 10_000)
+    const shownSeen = JSON.parse(readFileSync(nodeRecord, 'utf8')) as { args: string[]; cwd: string }
+    expect(shownSeen.args).toEqual(['ui'])
+    expect(shownSeen.cwd).toBe(realpathSync(nodeRepo))
   }, 30_000)
 })

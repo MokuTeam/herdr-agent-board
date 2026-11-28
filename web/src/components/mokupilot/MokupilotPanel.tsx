@@ -12,6 +12,7 @@ import { useT } from '../../i18n/I18nProvider.tsx'
 import {
   isMokupilotLaunchReply,
   isMokupilotView,
+  launchToastLine,
   MOKUPILOT_MODES,
   type MokupilotMode,
   type MokupilotView,
@@ -68,9 +69,7 @@ export function MokupilotPanel({ open, onClose, back }: MokupilotPanelProps) {
     try {
       const res = await api.post('/api/mokupilot/launch', {}, isMokupilotLaunchReply)
       const { t, toast } = latest.current
-      toast(
-        t(res.state === 'running' ? 'mokupilot.alreadyRunningOn' : 'mokupilot.launchedOn', { device: res.deviceTitle }),
-      )
+      toast(launchToastLine(res, t))
       await ask()
     } catch (err) {
       const { t, toast } = latest.current
