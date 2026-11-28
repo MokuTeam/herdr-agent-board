@@ -1,22 +1,27 @@
-import type {
+import {
   boardEventStore,
-  SessionObservation,
-  WorkerReminderBinding,
-  WorkerReminderObservation,
+  openBoardEventDb,
+  type SessionObservation,
+  type WorkerReminder,
+  type WorkerReminderBinding,
+  type WorkerReminderObservation,
 } from '../adapters/board-event-store.ts'
 import { damageOf, openDb } from '../adapters/db.ts'
-import type { HerdrSnapshot } from '../adapters/herdr.ts'
+import { type HerdrSnapshot, nativeBoardSid } from '../adapters/herdr.ts'
 import { entriesOf, getThread } from '../adapters/work-thread-store.ts'
 import { workdeskHandoffTable } from '../adapters/workdesk-store.ts'
 import type { Item } from '../core/types.ts'
 import { isOpen } from '../core/work-threads.ts'
 import { object, workdeskConfig } from '../core/workdesk.ts'
 import { stableWorkdeskSid, workdeskAgent } from '../core/workdesk-topology.ts'
-import type { send } from './actions.ts'
+import { send } from './actions.ts'
+import { collect } from './board.ts'
 import type { Deps } from './deps.ts'
 
 function ordinary(item: Item): boolean {
-  return item.key === item.session && workdeskAgent(item.agent) && !item.fork && !item.call && !item.day
+  return (
+    item.key === item.session && workdeskAgent(item.agent) && !item.fork && !item.call && !item.day && !item.movedTo
+  )
 }
 
 const canonicalKey = /^[A-Z]{1,12}-[1-9][0-9]{0,15}$/
@@ -104,11 +109,7 @@ export function observeWorkerReminders(
 ): Promise<void> | undefined {
   const cfg = workdeskConfig(deps.cfg.workdesk)
   if (!cfg?.topologyDeviceId) return
-  const exact = (sid: string) => {
-    const matches = items.filter(item => item.session === sid)
-    const [item] = matches
-    return matches.length === 1 && item && ordinary(item) ? item : undefined
-  }
+  const exact = exactItems(items)
   const routes = bindings(cfg.onlyTaskId, exact)
   if (!routes) return
   const observations: WorkerReminderObservation[] = []
@@ -124,7 +125,7 @@ export function observeWorkerReminders(
   journal.workerTransitions(observations)
   if (!canDeliver) return
   for (const pending of journal.pendingWorkerReminders()) {
-    const { id, sid, master, thread, key, reason } = pending
+    const { id, sid, master, thread, key } = pending
     const worker = exact(sid)
     if (!worker) continue
     const route = routes.get(sid)
@@ -135,17 +136,115 @@ export function observeWorkerReminders(
     const target = exact(master)
     const native = current.find(o => o.sid === master && o.phase === 'free' && o.pane === target?.pane)
     if (!target || !native || target.sleeping || !journal.reserveWorkerReminder(id)) continue
-    const message = reason === 'free' ? 'исполнитель завершил ход' : 'исполнитель перешёл в сон'
-    return deliver(deps, target, `[Workdesk] ${key} · ${message}. Проверь состояние карточки.`, {
-      free: true,
-      draft: true,
-      boundTerminal: native.terminal,
-    }).then(
-      result => journal.finishWorkerReminder(id, !result.ok && !!result.busy),
-      () => {
-        journal.finishWorkerReminder(id)
-        deps.log('Workdesk worker reminder delivery unconfirmed')
-      },
-    )
+    return deliverReserved(deps, deliver, journal, pending, target, native.terminal)
+  }
+}
+
+function exactItems(items: readonly Item[]) {
+  return (sid: string) => {
+    const matches = items.filter(item => item.session === sid)
+    const [item] = matches
+    return matches.length === 1 && item && ordinary(item) ? item : undefined
+  }
+}
+
+function deliverReserved(
+  deps: Deps,
+  deliver: typeof send,
+  journal: ReturnType<typeof boardEventStore>,
+  pending: WorkerReminder,
+  target: Item,
+  terminal: string,
+): Promise<void> {
+  const message = pending.reason === 'free' ? 'исполнитель завершил ход' : 'исполнитель перешёл в сон'
+  return deliver(deps, target, `[Workdesk] ${pending.key} · ${message}. Проверь состояние карточки.`, {
+    free: true,
+    draft: true,
+    boundTerminal: terminal,
+  }).then(
+    result => journal.finishWorkerReminder(pending.id, !result.ok && !!result.busy),
+    () => {
+      journal.finishWorkerReminder(pending.id)
+      deps.log('Workdesk worker reminder delivery unconfirmed')
+    },
+  )
+}
+
+export function workdeskSleeperReminders(deps: Deps): WorkerReminder[] {
+  if (!workdeskConfig(deps.cfg.workdesk)?.topologyDeviceId) return []
+  try {
+    const db = openBoardEventDb(false)
+    try {
+      return db ? boardEventStore(db).pendingWorkerReminders() : []
+    } finally {
+      db?.close()
+    }
+  } catch {
+    deps.log('Workdesk worker reminder journal unavailable')
+    return []
+  }
+}
+
+export function workdeskSleeperTarget(
+  deps: Deps,
+  pending: WorkerReminder,
+  snapshot: HerdrSnapshot,
+  items: readonly Item[],
+): Item | undefined {
+  const target = exactItems(items)(pending.master)
+  if (!target?.sleeping || !stableWorkdeskSid(pending.master)) return
+  if (snapshot.panes.some(p => p.agent_session?.value === pending.master || (p.pane_id === target.pane && p.agent)))
+    return
+  if (currentBinding(deps, pending, items)) return target
+}
+
+function currentBinding(deps: Deps, pending: WorkerReminder, items: readonly Item[]): boolean {
+  const cfg = workdeskConfig(deps.cfg.workdesk)
+  if (!cfg?.topologyDeviceId) return false
+  const route = bindings(cfg.onlyTaskId, exactItems(items))?.get(pending.sid)
+  return route?.master === pending.master && route.thread === pending.thread && route.key === pending.key
+}
+
+export async function deliverWokenWorkdeskReminder(deps: Deps, pending: WorkerReminder): Promise<void> {
+  let fresh: HerdrSnapshot | undefined
+  const items = await collect(deps, {
+    observed: snapshot => {
+      fresh = snapshot
+    },
+  })
+  if (fresh) await deliverScheduledWorkdeskReminder(deps, pending, fresh, items)
+}
+
+export async function deliverScheduledWorkdeskReminder(
+  deps: Deps,
+  pending: WorkerReminder,
+  snapshot: HerdrSnapshot,
+  items: readonly Item[],
+): Promise<void> {
+  const native = snapshot.panes.filter(pane => pane.agent_session?.value === pending.master)
+  const [pane] = native
+  const target = exactItems(items)(pending.master)
+  if (
+    native.length !== 1 ||
+    !pane?.terminal_id ||
+    nativeBoardSid(pane) !== pending.master ||
+    (pane.agent_status !== 'idle' && pane.agent_status !== 'done') ||
+    !target ||
+    target.sleeping ||
+    target.pane !== pane.pane_id ||
+    target.agent !== pane.agent ||
+    target.attention === 'ask' ||
+    target.attention === 'question' ||
+    !currentBinding(deps, pending, items)
+  )
+    return
+  const db = openBoardEventDb(false)
+  if (!db) return
+  try {
+    const journal = boardEventStore(db)
+    if (journal.reserveWorkerReminder(pending.id))
+      await deliverReserved(deps, send, journal, pending, target, pane.terminal_id)
+  } finally {
+    db.close()
   }
 }

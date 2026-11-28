@@ -53,7 +53,7 @@
 import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
-import { herdr } from '../adapters/herdr.ts'
+import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
@@ -87,6 +87,12 @@ import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
 import { recordOwnerPostFailure } from './work-threads.ts'
 import type { Verifier } from './work-verify.ts'
+import {
+  deliverScheduledWorkdeskReminder,
+  deliverWokenWorkdeskReminder,
+  workdeskSleeperReminders,
+  workdeskSleeperTarget,
+} from './workdesk-worker-reminders.ts'
 
 // A run on its way (waking a session takes up to three minutes) holds its claim this long.
 const CLAIM_MS = 5 * 60_000
@@ -258,7 +264,8 @@ export function startScheduler({
           (e.why !== CODEX_DELIVERY_UNKNOWN || delivered.get(e.id) === e.next),
       )
       const due = ready.filter(e => !flying.has(e.key) && (!tried(e) || remoteWoke(e)))
-      if (!due.length) return
+      const workdeskReminders = workdeskSleeperReminders(deps)
+      if (!due.length && !workdeskReminders.length) return
       // Keep remote deliveries for the same session strictly FIFO when an earlier entry waits on dialog/draft/busy.
       const headBlocked = (e: ScheduleEntry): boolean =>
         ready.some(
@@ -270,7 +277,37 @@ export function startScheduler({
             (!earlier.idle || !!e.idle),
         )
       // Fresh: whether a session sleeps or works decides what happens now.
-      const items = await collect(deps)
+      let native: HerdrSnapshot | undefined
+      const items = await collect(
+        deps,
+        workdeskReminders.length
+          ? {
+              observed: snapshot => {
+                native = snapshot
+              },
+            }
+          : {},
+      )
+      if (native && !paused && !stopped) {
+        for (const pending of workdeskReminders) {
+          if (flying.has(pending.master)) continue
+          const target = workdeskSleeperTarget(deps, pending, native, items)
+          if (target && waking >= MAX_WAKING) continue
+          flying.add(pending.master)
+          const run = target
+            ? wakeForReminder(target, true).then(async result => {
+                if (result.ok && !stopped && !paused) await deliverWokenWorkdeskReminder(deps, pending)
+                if (!result.ok) log(result.error)
+              })
+            : deliverScheduledWorkdeskReminder(deps, pending, native, items)
+          void run
+            .catch(err => log(`Workdesk worker reminder ${pending.id}: ${messageOf(err)}`))
+            .finally(() => {
+              flying.delete(pending.master)
+              if (target) onChange()
+            })
+        }
+      }
       const set = deps.profiles()
       // A session's profile: as its item on the board says, else (gone from the board) its card.
       const profileOf = (key: string): Pick<Item, 'profile' | 'profileFolder'> =>
@@ -454,6 +491,14 @@ export function startScheduler({
     return more
   }
 
+  function wakeForReminder(item: Item, exactSid = false): Promise<ActionResult> {
+    waking++
+    return wake(deps, item, { exactSid }).finally(() => {
+      waking--
+      deps.wake.forget()
+    })
+  }
+
   /**
    * `other`: why it does not go to the session now in its pane (another profile's), '' for none.
    * `more`: reminders that go with it as one prompt, a line each (alongside); claimed, sent, held
@@ -496,11 +541,7 @@ export function startScheduler({
       entry = first
       let r: Awaited<ReturnType<typeof send>> = { ok: true }
       if (item.sleeping) {
-        waking++
-        r = await wake(deps, item).finally(() => {
-          waking--
-          deps.wake.forget()
-        })
+        r = await wakeForReminder(item)
         // Cancelled while the session woke up: nothing to send.
         if (r.ok) batch = batch.filter(e => getEntry(e.id))
         const left = batch[0]

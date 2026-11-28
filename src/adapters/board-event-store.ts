@@ -98,7 +98,8 @@ const EVENT_MIGRATIONS = [
 ]
 
 /** A separate database so restoring Board content leaves transport and wake receipts intact. */
-export const openBoardEventDb = () => openDb({ path: join(stateDir(), 'board-events.db'), steps: EVENT_MIGRATIONS })
+export const openBoardEventDb = (create = true) =>
+  openDb({ path: join(stateDir(), 'board-events.db'), steps: EVENT_MIGRATIONS, create })
 
 export function boardEventStore(db: BoardDb) {
   function get(key: string): string | undefined {

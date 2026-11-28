@@ -294,3 +294,133 @@ for (const [name, wake, why] of [
       assert.deepEqual(paneCalls(box), [])
     },
   )
+
+for (const scenario of ['finish', 'sleep', 'ambiguous after wake'] as const) {
+  test(`Workdesk scheduler wake: ${scenario}`, async () => {
+    const ambiguous = scenario === 'ambiguous after wake'
+    const reason = scenario === 'sleep' ? 'sleep' : 'finish'
+    const box = await sandbox()
+    const { cwd, list } = workSleeper(box)
+    const worker = '71a1f5bf-3102-7e90-bef9-9662c3db0a7c'
+    const foreign = '71a1f7ef-1bb4-7141-b631-47d57cd8da5f'
+    const live = (sid: string, pane: string, status: string) => ({
+      pane_id: pane,
+      terminal_id: `term-${pane}`,
+      cwd,
+      workspace_id: 'w1',
+      tab_id: 't1',
+      terminal_title_stripped: sid === worker ? 'BOARD-24 · тест' : 'Report',
+      agent: 'claude',
+      agent_session: { value: sid },
+      agent_status: status,
+    })
+    const workerPane = { pane_id: 'p2', cwd, workspace_id: 'w1', tab_id: 't1' }
+    const sleepers = join(stateDir(box), 'wake-sessions.json')
+    const wakeState = JSON.parse(readFileSync(sleepers, 'utf8'))
+    wakeState.p2 = { ...wakeState.p1, session: worker, name: 'BOARD-24 · тест' }
+    writeFileSync(sleepers, JSON.stringify(wakeState))
+    const foreignPane = live(foreign, 'p3', 'idle')
+    const masterPane = live(SID, 'p1', 'idle')
+    const snapshot = (...panes: object[]) => ({
+      panes,
+      workspaces: [{ workspace_id: 'w1', label: 'Test' }],
+      tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
+    })
+    const before = snapshot(
+      { pane_id: 'p1', terminal_id: 'term-p1', cwd, workspace_id: 'w1', tab_id: 't1' },
+      workerPane,
+      foreignPane,
+    )
+    const after = snapshot(masterPane, workerPane, foreignPane, ...(ambiguous ? [live(SID, 'p4', 'idle')] : []))
+    herdrAsleep(box, cwd, {
+      shell: process.platform === 'win32' ? 'pwsh.exe' : 'zsh',
+      extra: {
+        'api snapshot': {
+          result: { snapshot: before },
+          until: ['pane run'],
+          // biome-ignore lint/suspicious/noThenProperty: fake herdr state after wake
+          then: { result: { snapshot: after } },
+        },
+      },
+    })
+    const workdesk = { executable: process.execPath, topology: { deviceId: 'mac' } }
+    const seed = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `
+      import { openDb } from './src/adapters/db.ts'
+      import { workdeskStore } from './src/adapters/workdesk-store.ts'
+      import { changeWorkerRoster } from './src/adapters/workdesk-worker-store.ts'
+      import { createBoardEvents } from './src/services/board-events.ts'
+      import { normalizeConfig } from './src/core/categories.ts'
+      import { task } from './test/support/workdesk-fixture.ts'
+      const [master, worker, reason, cfg] = ${JSON.stringify([SID, worker, reason, { workdesk }])}
+      const db = openDb()
+      const owner = { key: master, sid: master, name: 'Report', lane: 'board' }
+      const store = workdeskStore(db)
+      store.reserve(24, owner)
+      store.handoff({ ...task(24), key: 'BOARD-24', status: 'doing', executor: owner.name, executor_model: 'codex' }, owner, Date.now())
+      changeWorkerRoster(db, master, { op: 'link', worker })
+      db.close()
+      const deps = { cfg: normalizeConfig(cfg), log: console.error }
+      const start = () => createBoardEvents(deps)
+      const svc = start()
+      const work = { key: worker, session: worker, name: 'BOARD-24 · тест', pane: 'p2', agent: 'claude', attention: '' }
+      const sleeper = { key: master, session: master, name: 'Report', pane: 'p1', agent: 'claude', sleeping: true }
+      const observe = (events, status) => events.observe({
+        workspaces: [], tabs: [], panes: status === 'sleeping' ? [] : [{
+          pane_id: 'p2', terminal_id: 'term-p2', agent: 'claude', agent_status: status, agent_session: { value: worker },
+        }],
+      }, [status === 'sleeping' ? { ...work, sleeping: true, pane: null } : work, sleeper], Date.now())
+      observe(svc, 'working')
+      if (reason === 'finish') observe(svc, 'idle')
+      observe(svc, 'sleeping')
+      await svc.stop()
+      const reopened = start()
+      observe(reopened, 'sleeping')
+      const pending = reopened.store().pendingWorkerReminders()
+      if (pending.length !== 1 || pending[0].master !== master || pending[0].key !== 'BOARD-24')
+        throw new Error(JSON.stringify(pending))
+      await reopened.stop()
+    `,
+      ],
+      { env: box.env },
+    )
+    assert.equal(seed.exitCode, 0, seed.stderr.toString())
+    const proc = await scheduler(box, { workdesk, profiles: list, wake: false }, boardOnPath(box))
+    const wakeCalls = () => box.calls().filter(call => call[0] === 'pane' && call[1] === 'run')
+    const promptCalls = () => box.calls().filter(call => call[0] === 'agent' && call[1] === 'prompt')
+    await until(() => wakeCalls().length === 1 && (ambiguous || prompts(box).length === 1), 4_000).catch(err => {
+      throw new Error(JSON.stringify({ messages: proc.messages.slice(-8), calls: box.calls().slice(-18) }), {
+        cause: err,
+      })
+    })
+    assert.equal(wakeCalls()[0]?.[2], 'p1')
+    assert.match(wakeCalls()[0]?.join(' ') ?? '', new RegExp(SID))
+    if (ambiguous) {
+      // The local wake renames the pane at the end, before the scheduler's fresh collect.
+      await until(() => {
+        const calls = box.calls()
+        const renamed = calls.findIndex(call => call[0] === 'pane' && call[1] === 'rename')
+        return renamed !== -1 && calls.slice(renamed + 1).some(call => call[0] === 'api' && call[1] === 'snapshot')
+      })
+      assert.deepEqual(promptCalls(), [])
+    } else {
+      assert.deepEqual(
+        promptCalls().map(call => call[2]),
+        ['p1'],
+      )
+      assert.match(
+        prompts(box)[0] ?? '',
+        reason === 'finish' ? /BOARD-24 · исполнитель завершил ход/ : /BOARD-24 · исполнитель перешёл в сон/,
+      )
+    }
+    proc.kill()
+    await proc.exited
+    await scheduler(box, { workdesk, profiles: list, wake: false }, boardOnPath(box))
+    await Bun.sleep(1300)
+    assert.equal(wakeCalls().length, 1)
+    assert.equal(promptCalls().length, ambiguous ? 0 : 1)
+  })
+}
