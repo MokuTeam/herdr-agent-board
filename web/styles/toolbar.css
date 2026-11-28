@@ -536,6 +536,18 @@
   .toolbar .journal-open > span {
     display: none;
   }
+  .toolbar .mokupilot-tb-btn {
+    width: 30px;
+    padding: 0;
+  }
+  .toolbar .mokupilot-tb-btn > span:not(.mokupilot-tb-dot) {
+    display: none;
+  }
+  .toolbar .mokupilot-tb-btn .mokupilot-tb-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+  }
   .toolbar .cal-tb-join {
     display: none;
   }
@@ -569,16 +581,24 @@
   .toolbar .cal-tb.soon {
     display: none;
   }
+  .toolbar .status-usage-empty {
+    display: none;
+  }
 }
 
 /* ---------------------------------------------------------------- Phone (<= 760px) */
 @media (max-width: 760px) {
-  :root {
+  :root,
+  .toolbar {
     --gutter: 12px;
+  }
+  .page {
+    overflow-x: clip;
   }
   .tb-top {
     height: 48px;
     gap: 4px;
+    overflow-x: clip;
   }
   .tb-left,
   .tb-right {
@@ -591,7 +611,8 @@
     font-size: 12px;
   }
   .tb-btn.tb-icon,
-  .toolbar .journal-open {
+  .toolbar .journal-open,
+  .toolbar .mokupilot-tb-btn {
     width: 32px;
   }
   .tb-menu-btn,
@@ -608,6 +629,13 @@
   .toolbar #next-attention {
     padding: 0 7px;
     gap: 4px;
+  }
+  .toolbar #next-attention:disabled {
+    width: 32px;
+    padding: 0;
+  }
+  .toolbar #next-attention:disabled > span {
+    display: none;
   }
   .toolbar .tb-btn.tb-primary {
     padding: 0 8px;

@@ -51,6 +51,21 @@ describe('stylesheet loading order and token foundation (#651)', () => {
   })
 })
 
+function atBlock(sheet: string, query: string): string {
+  const text = plain(sheet)
+  const at = text.indexOf(query)
+  if (at < 0) return ''
+  const open = text.indexOf('{', at)
+  if (open < 0) return ''
+  let depth = 1
+  let i = open + 1
+  for (; i < text.length && depth > 0; i++) {
+    if (text[i] === '{') depth++
+    else if (text[i] === '}') depth--
+  }
+  return text.slice(open + 1, i - 1)
+}
+
 describe('Hybrid B+C header geometry (#651)', () => {
   test('Row 1 (.tb-top) is 46px tall and never wraps', () => {
     expect(plain(toolbarCss)).not.toMatch(/flex-wrap:\s*wrap/)
@@ -91,6 +106,34 @@ describe('Hybrid B+C header geometry (#651)', () => {
     expect(toolbarCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transition: none/)
     expect(railCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transition: none/)
     expect(settingsCss).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transition: none/)
+  })
+
+  test('phone and narrow container rules collapse MokuPilot, unknown usage, and disabled Next buttons (#971)', () => {
+    const c780 = atBlock(toolbarCss, '@container (max-width: 780px)')
+    expect(rule(c780, '.toolbar .mokupilot-tb-btn')).toMatchObject({ width: '30px', padding: '0' })
+    expect(rule(c780, '.toolbar .mokupilot-tb-btn > span:not(.mokupilot-tb-dot)')).toMatchObject({ display: 'none' })
+    expect(rule(c780, '.toolbar .mokupilot-tb-btn .mokupilot-tb-dot')).toMatchObject({
+      position: 'absolute',
+      top: '5px',
+      right: '5px',
+    })
+
+    const c560 = atBlock(toolbarCss, '@container (max-width: 560px)')
+    expect(rule(c560, '.toolbar .status-usage-empty')).toMatchObject({ display: 'none' })
+
+    const m760 = atBlock(toolbarCss, '@media (max-width: 760px)')
+    expect(rule(m760, ':root,\n  .toolbar')).toMatchObject({ '--gutter': '12px' })
+    expect(rule(m760, '.page')).toMatchObject({ 'overflow-x': 'clip' })
+    expect(rule(m760, '.tb-top')).toMatchObject({ 'overflow-x': 'clip' })
+    expect(rule(m760, '.tb-btn.tb-icon,\n  .toolbar .journal-open,\n  .toolbar .mokupilot-tb-btn')).toMatchObject({
+      width: '32px',
+    })
+    expect(rule(m760, '.toolbar #next-attention:disabled')).toMatchObject({ width: '32px', padding: '0' })
+    expect(rule(m760, '.toolbar #next-attention:disabled > span')).toMatchObject({ display: 'none' })
+
+    // Desktop rules remain intact outside media/container queries.
+    const mpCss = read('web/styles/mokupilot.css')
+    expect(rule(mpCss, '.mokupilot-tb-btn')).toMatchObject({ position: 'relative' })
   })
 })
 

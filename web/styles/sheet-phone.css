@@ -24,6 +24,7 @@
 
 @media (max-width: 760px) {
   .sheet { top: 8px; right: 8px; bottom: 8px; width: min(560px, calc(100vw - 16px)); }
+  .sheet-grip::before { content: ""; position: absolute; inset: -24px -10px -24px -6px; }
   #sheet .sheet-body { padding-right: 16px; padding-left: 16px; }
   #sheet .msg { padding-right: 10px; padding-left: 10px; }
   #sheet .msg:not(.user) { max-width: 100%; }
