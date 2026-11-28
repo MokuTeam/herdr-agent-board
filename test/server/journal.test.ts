@@ -123,7 +123,7 @@ test('an API error stop: listed as stopped on an error, and the flag stays off t
   const line = (o: Record<string, unknown>) => JSON.stringify({ timestamp: '2026-11-21T08:00:00.000Z', cwd, ...o })
   writeFileSync(
     join(project, `${sid}.jsonl`),
-    [
+    `${[
       line({ type: 'user', message: { role: 'user', content: 'go' } }),
       line({
         type: 'assistant',
@@ -134,7 +134,7 @@ test('an API error stop: listed as stopped on an error, and the flag stays off t
           content: [{ type: 'text', text: 'API Error: 529 overloaded' }],
         },
       }),
-    ].join('\n') + '\n',
+    ].join('\n')}\n`,
   )
   box.state(snapshot('done'))
   const payload = await showing(proc, url, 'done')

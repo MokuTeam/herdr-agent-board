@@ -930,4 +930,19 @@ describe('what the review of the first draft found', () => {
     )
     assert.equal(boardSlice({ launch: { claude: 'wrap' } }, {}, accept).report[0]?.accepted, true)
   })
+
+  test('a hook script inside a /tmp profile folder keeps its script name instead of falling back to the program (#803)', () => {
+    const tmpCtx: BundleContext = {
+      from: 'linux',
+      to: 'linux',
+      profileDir: '/tmp/bundle-sync-xyz/home/.claude',
+      home: '/tmp/bundle-sync-xyz/home',
+      programs: ['python3'],
+    }
+    const part = classifySettings(hookSettings(`python ${tmpCtx.profileDir}/hooks/save.py`), tmpCtx)
+    expect(part.report.filter(l => l.why === 'script-sent' || l.why === 'program-renamed').map(l => l.name)).toEqual([
+      'save',
+      'save',
+    ])
+  })
 })

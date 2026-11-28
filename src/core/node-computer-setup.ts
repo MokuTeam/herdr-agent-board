@@ -1,8 +1,7 @@
 // "Add a computer" (#513, docs/design/nodes 11.2, 20.2): pure view types, relay link helper,
 // and validation for claiming a computer behind NAT by one command. No node: import, safe for web/.
-import { DEVICE_ID, LOCAL } from './node-key.ts'
+import { DEVICE_ID, LOCAL, NODE_PORT } from './node-key.ts'
 import type { MasterState } from './node-setup.ts'
-import { NODE_PORT } from './nodes.ts'
 import type { Text } from './server-plan.ts'
 
 export type { MasterState }

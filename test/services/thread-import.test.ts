@@ -535,7 +535,12 @@ test('import: a thread that is not shared sends nothing (#557)', async () => {
     taskFile([{ ...ITEMS[0], status: 'done', done_at: iso('12:00'), updated_at: iso('12:00') }]),
   )
   const calls: string[] = []
-  const r = await run(master, ['import', file], { sendOut: async (_t, e) => (calls.push(e), { out: 'sent' }) })
+  const r = await run(master, ['import', file], {
+    sendOut: async (_t, e) => {
+      calls.push(e)
+      return { out: 'sent' }
+    },
+  })
   expect(r.out).toBe('ok · claude/3dbb2396 · 1 updated')
   expect(calls).toEqual([])
 })

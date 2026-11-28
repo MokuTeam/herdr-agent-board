@@ -12,7 +12,7 @@
 // node (428 with `scope: 'master'`), and the window opens here, on this board's own localhost, with
 // `&scope=master`: it reads and answers the master's confirmation through the relay
 // (/api/master/team/confirm/<id>). RP ID `localhost` has no port, so the same passkey signs.
-import { MASTER_SCOPE_PREFIX } from '../../../src/core/master-relay.ts'
+import { MASTER_SCOPE_PREFIX } from '../../../src/core/node-key.ts'
 import { ApiError, isReply, type Reply, replyOf } from '../api/client.ts'
 
 /** What the window posts to the page that opened it. */

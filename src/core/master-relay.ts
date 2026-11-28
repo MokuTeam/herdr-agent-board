@@ -35,6 +35,7 @@
 // - never a Team peer, nor a caller through the node's own remote listeners (403 master-relay-remote).
 // Settings → The whole board (#887) asks for the master's own settings under `/api/master/`
 // (MASTER_SCOPE): the owner's only, those paths only, the passkey's window on the node's own page.
+import { MASTER_SCOPE_PREFIX } from './node-key.ts'
 import { keyedPath } from './node-proxy.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { hasUnprintable } from './team.ts'
@@ -139,10 +140,10 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
 ]
 
 /**
- * Settings → The whole board (#887): a node's page asks for its master's own settings under this
+ * Settings -> The whole board (#887): a node's page asks for its master's own settings under this
  * prefix, which the node relays as the owner's and the master answers for a relayed owner only.
  */
-export const MASTER_SCOPE_PREFIX = '/api/master'
+export { MASTER_SCOPE_PREFIX }
 
 /** The passkey's window for the master on a node's page (#887): the node holds it while [::1] is not its own. */
 export const MASTER_CONFIRM_PATH = /^\/api\/master\/team\/confirm\//

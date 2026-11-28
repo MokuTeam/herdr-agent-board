@@ -21,8 +21,17 @@ import type { Item } from '../../src/core/types.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { type Sandbox, sandbox } from '../support/sandbox.ts'
 import { routeTable, seedAccess, stateFolder, viaCaddy } from '../support/tunnel-board.ts'
+
+/** Waits until `fn` (awaited) holds: sandbox.ts's until takes a plain predicate only. */
+async function until(fn: () => unknown, timeout = 5000): Promise<void> {
+  const deadline = Date.now() + timeout
+  while (!(await fn())) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for test fixture')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
 
 const K = '@server-1:pane-p'
 /** A login cookie's token: 43 characters of base64url. */
@@ -46,9 +55,17 @@ function herdrOf(box: Sandbox, panes: FakePane[]): void {
   })
 }
 
-/** What the node's door was asked since `from`, without the link's own status and stream. */
+/** What the node's door was asked since `from`, without the link's own status, stream and master-relay calls. */
 const askedSince = (requests: string[], from: number): string[] =>
-  requests.slice(from).filter(r => r !== 'GET /api/node/status' && r !== 'GET /api/events' && r !== 'GET /api/hello')
+  requests
+    .slice(from)
+    .filter(
+      r =>
+        r !== 'GET /api/node/status' &&
+        r !== 'GET /api/events' &&
+        r !== 'GET /api/hello' &&
+        !/^(GET|POST) \/api\/node\/master-relay(\/|$)/.test(r),
+    )
 
 const prompts = (box: Sandbox): string[][] => box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt')
 
@@ -492,7 +509,8 @@ describe('a node card through the master', () => {
       PAIR_ENV,
     )
     await until(async () => {
-      const res = await fetch(`${url}/api/nodes`)
+      const res = await fetch(`${url}/api/nodes`).catch(() => null)
+      if (!res?.ok) return false
       const devices = ((await res.json()) as { devices: { id: string; link: { reason?: string } | null }[] }).devices
       return devices.find(d => d.id === 'server-1')?.link?.reason === 'api'
     }, 10_000)

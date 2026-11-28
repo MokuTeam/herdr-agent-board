@@ -172,6 +172,11 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
     ['GET', '/api/threads/events', 'refused'],
     ['POST', '/api/threads/atlas-1', 'refused'],
   ],
+  // Passkey window loopback guard for master-scoped settings on a node (#887): local only.
+  'ANY ^\\/api\\/master\\/team\\/confirm\\/': [
+    ['GET', '/api/master/team/confirm/AAAAAAAAAAAAAAAAAAAAAA', 'refused'],
+    ['POST', '/api/master/team/confirm/AAAAAAAAAAAAAAAAAAAAAA', 'refused'],
+  ],
   // The NetSuite session store (#860): a bridge on this computer, with its token; a node's own route
   // (first, before the relay) checks it and passes the rest up to its master's store.
   'ANY ^\\/api\\/ns-sessions(?:\\/|$)': [
@@ -305,6 +310,10 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/team/threads': [['GET', '/api/team/threads', 'refused']],
   'GET ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)$': [['GET', '/api/team/threads/team/general', 'refused']],
   'POST /api/team/post': [['POST', '/api/team/post', 'refused']],
+  'POST /api/team/upload': [['POST', '/api/team/upload', 'refused']],
+  'GET ^\\/api\\/team\\/files\\/([^/]+)\\/([^/]+)\\/([^/]+)\\/([^/]+)$': [
+    ['GET', '/api/team/files/team/general/id/photo.png', 'refused'],
+  ],
   'POST /api/team/react': [['POST', '/api/team/react', 'refused']],
   'POST /api/team/agent-react': [['POST', '/api/team/agent-react', 'refused']],
   'POST ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)\\/(assign|release|mute|unmute)$': [
@@ -682,15 +691,17 @@ describe('without node', () => {
     const url = `http://127.0.0.1:${webPort}`
     const reloads = (): number => proc.messages.filter(m => (m as { reloaded?: boolean }).reloaded).length
 
-    // The same table, in the same order, as the board with `node` without the two routes only a node
-    // puts first: the NetSuite store's check of its bridge's token (#860), then the master relay
-    // (#764). The door adds no route to it.
+    // The same table, in the same order, as the board with `node` without the three routes only a
+    // node puts first: the NetSuite store's check of its bridge's token (#860), the passkey
+    // loopback guard for master-scoped settings (#887), then the master relay (#764). The door
+    // adds no route to it.
     const nodeOnly = [
       { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
+      { method: 'ANY', path: '^\\/api\\/master\\/team\\/confirm\\/' },
       { method: 'ANY', path: '^\\/api\\/' },
     ]
-    expect(nodeTable.slice(0, 2)).toEqual(nodeOnly)
-    expect(routeTable(proc)).toEqual(nodeTable.slice(2))
+    expect(nodeTable.slice(0, nodeOnly.length)).toEqual(nodeOnly)
+    expect(routeTable(proc)).toEqual(nodeTable.slice(nodeOnly.length))
     expect(await (await fetch(`${url}/api/hello`)).text()).toBe(mainHello())
     expect(await listens(doorPort)).toBe(false)
     if (defaultFree) expect(await listens(NODE_PORT)).toBe(false)

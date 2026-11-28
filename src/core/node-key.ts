@@ -65,3 +65,13 @@ export function validMasterUrl(raw: unknown): string | null {
     return null
   }
 }
+
+/**
+ * Settings -> The whole board (#887): a node's page asks for its master's own settings under this
+ * prefix, kept here (no imports) so browser code does not pull core/master-relay.ts, core/nodes.ts
+ * or core/team.ts into the page bundle. core/master-relay.ts re-exports it.
+ */
+export const MASTER_SCOPE_PREFIX = '/api/master'
+
+/** The node's door, on 127.0.0.1, when `node.port` and a link's `port` do not say. */
+export const NODE_PORT = 12430
