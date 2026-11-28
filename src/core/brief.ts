@@ -9,12 +9,12 @@ import { watchesBrief } from './watches.ts'
 import { type ThreadsConfig, threadsBrief } from './work-threads.ts'
 
 // Bump when the brief says something new: every running session gets it again on its next prompt.
-export const BRIEF_VERSION = 8
+export const BRIEF_VERSION = 7
 
 // The same for Codex sessions (entrypoints/codex-hook.ts), counted on its own: what a brief says only
 // to Codex raises this and leaves the Claude sessions as they are. It starts above BRIEF_VERSION
 // because Codex cards were stamped with that one, and they must hear the new text once.
-export const CODEX_BRIEF_VERSION = 11
+export const CODEX_BRIEF_VERSION = 10
 
 export interface BriefOptions {
   /** Whether the `agent-board` MCP server is registered for this session's harness. */
