@@ -51,6 +51,7 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
   let localTask: WorkdeskTask | undefined
   const pair = await nodePair({
     masterCfg,
+    masterEnv: { BOARD_TEST_WORKDESK_NODE_REFRESH_MS: '350' },
     panes: () => [pane(master, 'wA:p1', 'idle')],
     masterPanes: () => [pane(local, 'p-local', 'idle')],
     nodeCfg: () => ({ workdesk: false }),
@@ -97,7 +98,7 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
         fake.write({ tasks: fixtureRows, topology: true, workerActivity: true })
         read = () => fake.calls('board_heartbeat').map(call => call.params.arguments as Heartbeat)
       }
-      masterCfg.workdesk = { ...workdesk, intervalSec: 1, topology: { deviceId: 'laptop' } }
+      masterCfg.workdesk = { ...workdesk, intervalSec: 120, topology: { deviceId: 'laptop' } }
       const db = openDb({ path: join(stateFolder(box), 'board.db') })
       if (!db) throw new Error('fixture database missing')
       try {
@@ -175,6 +176,8 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
   const db = openDb({ path: join(stateFolder(pair.master.box), 'board.db'), create: false })
   if (!db) throw new Error('missing fixture master DB')
   try {
+    await until(() => localHart().length > 0 && remoteHart().length > 0, 5500)
+    const initialLocalPulses = localHart().length
     const masterKey = nodeKey(node.id, master)
     const rounds = () =>
       db.db.query("SELECT 1 FROM sqlite_schema WHERE name='workdesk_worker_rounds'").get()
@@ -250,6 +253,7 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
     )
     expect(localHart().at(-1)?.topology?.masters).toEqual(localExpected)
     expect(localHart().every(entry => entry.worker_activity === undefined)).toBe(true)
+    expect(localHart()).toHaveLength(initialLocalPulses)
     if (control) expect(readBack().seen.find(item => item.key === task.key)?.board.worker_active_until).toBeUndefined()
     if (control)
       console.log('real Workdesk MCP and owner readback: worker name, activity, stale and disconnected revocation')
