@@ -13,7 +13,7 @@ import type { GitFacts } from '../../core/git-access.ts'
 import { CLAUDE_AGENT, launchAgents } from '../../core/launch/agents.ts'
 import { NODE_API } from '../../core/node-door.ts'
 import type { NodeConfig, NodeStatus } from '../../core/nodes.ts'
-import type { Profile } from '../../core/profiles.ts'
+import { DEFAULT_PROFILE, type Profile } from '../../core/profiles.ts'
 import type { Item, LaunchSpec, LaunchView } from '../../core/types.ts'
 import { agyOnPath, codexOnPath, piOnPath } from '../launch/launches.ts'
 
@@ -62,6 +62,7 @@ export interface StatusSources {
   updates?: () => 'git' | 'archive'
   /** The MokuTab functions folder's stamp (#864, services/node/fn-sync.ts); undefined without the folder. */
   functions?: () => string | undefined
+  hasClaudeOAuth?: () => Promise<boolean>
   platform?: string
   arch?: string
   home?: string
@@ -70,6 +71,20 @@ export interface StatusSources {
 
 const LIVE: ReadonlySet<string> = new Set(['starting', 'waiting', 'trust'])
 const MB = 1024 * 1024
+// Leave room for the other status facts and the transport (nodes/link.ts ASK_MS is 1500 ms).
+const OAUTH_STATUS_WAIT_MS = 750
+
+async function oauthForStatus(probe: () => Promise<boolean>): Promise<boolean | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const late = new Promise<null>(resolve => {
+      timer = setTimeout(resolve, OAUTH_STATUS_WAIT_MS, null)
+    })
+    return await Promise.race([probe(), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /** `~` and `~/...` at the home folder; anything else resolved as it is. */
 export function expandHome(dir: string, home: string): string {
@@ -99,6 +114,19 @@ export function loggedIn(dir: string, platform: string, exists: (file: string) =
   return platform === 'darwin' ? null : false
 }
 
+/** Login for the Windows default profile can also come from the actual launch environment. */
+export async function launchLoggedIn(
+  profile: Profile,
+  platform: string,
+  exists: (file: string) => boolean,
+  hasClaudeOAuth?: () => Promise<boolean | null>,
+): Promise<boolean | null> {
+  const ordinary = loggedIn(profile.dir, platform, exists)
+  if (ordinary === false && platform === 'win32' && profile.id === DEFAULT_PROFILE && hasClaudeOAuth)
+    return hasClaudeOAuth()
+  return ordinary
+}
+
 /**
  * What a start may name on this node: what its new-session window offers (Claude Code, and pi or
  * agy when config.json says how to start it or it is on PATH). With the config's own launcher
@@ -118,6 +146,8 @@ export function agentsOf(
 export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeStatus | null> } {
   const platform = src.platform ?? process.platform
   const exists = src.exists ?? existsSync
+  const probe = src.hasClaudeOAuth
+  const hasClaudeOAuth = probe && (() => oauthForStatus(probe))
   let commit: Promise<string> | null = null
   let programs: string[] | null = null
   const programsOnce = (ask: () => readonly string[]): string[] => {
@@ -135,7 +165,18 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
       if (!node) return null
       const items = src.items()
       const awake = items.filter(i => !i.sleeping)
-      const [load, sha, git] = await Promise.all([(src.load ?? sysLoad)(), commitOnce(), src.git?.()])
+      const [load, sha, git, profiles] = await Promise.all([
+        (src.load ?? sysLoad)(),
+        commitOnce(),
+        src.git?.(),
+        Promise.all(
+          src.profiles().map(async p => ({
+            id: p.id,
+            loggedIn: await launchLoggedIn(p, platform, exists, hasClaudeOAuth),
+            bundle: src.bundle?.(p.id) ?? null,
+          })),
+        ),
+      ])
       const agyLimits = src.agyLimits?.()
       const functions = src.functions?.()
       return {
@@ -156,9 +197,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         },
         launches: src.launches().filter(l => LIVE.has(l.state)).length,
         workRootFreeMb: (src.freeMb ?? freeMbUnder)(expandHome(node.workRoot, src.home ?? homedir())),
-        profiles: src
-          .profiles()
-          .map(p => ({ id: p.id, loggedIn: loggedIn(p.dir, platform, exists), bundle: src.bundle?.(p.id) ?? null })),
+        profiles,
         agents: agentsOf(
           src.launch(),
           src.piFound ?? piOnPath,

@@ -198,6 +198,7 @@ import { createMoveIn, type MoveIn } from '../services/move-in.ts'
 import { createMoveOut, type MoveOut } from '../services/move-out.ts'
 import { createNodeBundle, nodeBundleDeps } from '../services/node/bundle.ts'
 import { createCheckouts } from '../services/node/checkout.ts'
+import { createWindowsClaudeOAuth } from '../services/node/claude-login.ts'
 import { createNodeDesk } from '../services/node/desk.ts'
 import { createNodeFunctions, functionsDir, type NodeFunctions } from '../services/node/fn-sync.ts'
 import { createNodeGit } from '../services/node/git-access.ts'
@@ -2154,7 +2155,9 @@ export async function startServer({
       git: nodeGit,
       log,
     })
+    const hasClaudeOAuth = createWindowsClaudeOAuth(() => cfg.launch)
     const status = createNodeStatus({
+      hasClaudeOAuth,
       node: () => nodeConfig(cfg.node),
       // The MokuTab functions folder's stamp (#864): one look at the folder, nothing without it.
       functions: () => ownFunctions().stamp(),
@@ -2274,6 +2277,7 @@ export async function startServer({
     const nodeTelegram = createNodeTelegram({ cfg, profiles: () => deps.profiles(), log, refresh })
     refreshLocalPilotCallRoutes()
     const nodeLaunch = createNodeLaunch({
+      hasClaudeOAuth,
       node: () => nodeConfig(cfg.node),
       start: (body, session, o) =>
         launches.start(body, board.items(), {
@@ -2631,6 +2635,7 @@ export async function startServer({
     // Where a new session runs (#504), and the Devices row of this computer (#500): this computer's
     // own status by the code a node answers with.
     const ownStatus = createNodeStatus({
+      hasClaudeOAuth: createWindowsClaudeOAuth(() => cfg.launch),
       node: () => {
         const n = nodesConfig(cfg.nodes)
         return n && { id: n.id, port: 0, workRoot: '~', listen: 'loopback', tls: false, relay: null }
