@@ -101,6 +101,7 @@ const HERDR_ACTIONS = [
   'permit',
   'workspace',
   'fork',
+  'handoff',
   'stop',
   'sendnow',
 ]

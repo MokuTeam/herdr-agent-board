@@ -44,7 +44,7 @@ import {
   rekeyOutcome,
   splitTargets,
 } from '../../core/node-proxy.ts'
-import { LOCAL, type NodesConfig, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
+import { LOCAL, type NodesConfig, nodeKey, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { Link } from '../../services/nodes/link.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
@@ -68,6 +68,10 @@ export interface NodeProxyApp {
   local: readonly Route[]
   /** Starting a MokuPilot call for a node card runs MokuPilot on the master (#618). */
   pilotCall?(req: Request, ctx: RouteContext, p: KeyedPath): Promise<Response>
+  /** Move master-side threads and time entries when a node session completes a handoff (#634). */
+  onNodeHandoff?(from: string, to: string, name: string): { threads: number; time: number }
+  /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
+  openThreads?(key: string): string[]
 }
 
 export interface NodeProxy extends RemoteDelivery {
@@ -238,6 +242,53 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       const refused = refusal(ctx, WRITE)
       if (refused) return refused
       return app.pilotCall(req, ctx, p)
+    }
+    // Handoff on a node (#634): map target Claude profile, forward master's open threads, and rekey master threads/time.
+    if (p.area === 'session' && p.rest === '/handoff' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r) return r.refused
+      const rawBody = await ctx.rawBody()
+      const sent: Record<string, unknown> = isRecord(rawBody) ? { ...rawBody } : {}
+      const profilesMap = conf()?.devices[p.device]?.profiles
+      if (typeof sent.to === 'string' && /^claude:/i.test(sent.to.trim())) {
+        const pid = sent.to.trim().slice(7).trim()
+        sent.to = `claude:${profilesMap?.[pid] ?? pid}`
+      }
+      if (typeof sent.profile === 'string' && sent.profile) {
+        sent.profile = profilesMap?.[sent.profile] ?? sent.profile
+      }
+      const oldMasterKey = nodeKey(p.device, p.key)
+      const masterThreads = app.openThreads?.(oldMasterKey) ?? []
+      if (masterThreads.length) {
+        const prev = Array.isArray(sent.threads) ? sent.threads.filter((x): x is string => typeof x === 'string') : []
+        sent.threads = [...new Set([...masterThreads, ...prev])]
+      }
+      const res = await forward(
+        p.device,
+        r.link,
+        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+        jsonInit(sent),
+        req,
+      )
+      const answer = await answerOf(res)
+      if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.key === 'string') {
+        const newMasterKey = nodeKey(p.device, answer.key)
+        const moved = app.onNodeHandoff?.(oldMasterKey, newMasterKey, String(answer.name ?? '')) ?? {
+          threads: 0,
+          time: 0,
+        }
+        return json(res.status, {
+          ...answer,
+          key: newMasterKey,
+          oldKey: oldMasterKey,
+          ...(typeof answer.id === 'string' && { id: nodeKey(p.device, answer.id) }),
+          threadsMoved: (Number(answer.threadsMoved) || 0) + moved.threads,
+          timeMoved: (Number(answer.timeMoved) || 0) + moved.time,
+        })
+      }
+      return json(res.status, isRecord(answer) ? answer : { ok: false, error: `HTTP ${res.status}` })
     }
     const stream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
     // A terminal's other requests are POSTs, as on this board (routes/terminal.ts).

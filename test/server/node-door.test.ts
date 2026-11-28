@@ -257,12 +257,13 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET ^\\/api\\/session\\/([^/]+)\\/helper\\/([A-Za-z0-9-]{1,120})$': [
     ['GET', '/api/session/x1/helper/h1', 'refused'],
   ],
-  'POST ^\\/api\\/session\\/([^/]+)\\/(answer|permit|archive|workspace|fork|stop|sendnow)$': [
+  'POST ^\\/api\\/session\\/([^/]+)\\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$': [
     ['POST', '/api/session/x1/answer', 'door'],
     ['POST', '/api/session/x1/permit', 'door'],
     ['POST', '/api/session/x1/archive', 'door'],
     ['POST', '/api/session/x1/workspace', 'door'],
     ['POST', '/api/session/x1/fork', 'door'],
+    ['POST', '/api/session/x1/handoff', 'door'],
     ['POST', '/api/session/x1/stop', 'door'],
     ['POST', '/api/session/x1/sendnow', 'door'],
   ],

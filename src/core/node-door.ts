@@ -42,7 +42,9 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'GET', path: session('/(changes|history|meter)') },
   {
     method: 'POST',
-    path: session('/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|aside)'),
+    path: session(
+      '/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|aside)',
+    ),
   },
   // The bulk actions, with the node's own keys.
   { method: 'POST', path: '/api/sleep' },

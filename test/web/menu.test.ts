@@ -119,8 +119,9 @@ const categories = [
 const real = (items: MenuEntry[] | null | undefined): MenuItem[] =>
   (items ?? []).filter((i): i is MenuItem => !isSeparator(i))
 const ids = (items: MenuEntry[] | null | undefined) => real(items).map(i => i.id)
-/** A card's menu without the board's own Favorites item (#64), which upstream's has not. */
-const upstream = (items: MenuEntry[]) => items.filter(i => isSeparator(i) || i.id !== 'favorite')
+/** A card's menu without items added after b2c5afa (Favorites #64, Handoff #634). */
+const upstream = (items: MenuEntry[]) =>
+  items.filter(i => isSeparator(i) || (i.id !== 'favorite' && i.id !== 'handoff'))
 const find = (items: MenuEntry[] | null | undefined, id: string): MenuItem | undefined =>
   real(items).find(i => i.id === id)
 const idle = {
@@ -150,6 +151,26 @@ test('a card’s menu forks a Claude session where the board can: after the call
   assert.equal(find(cardMenu(claude, fresh), 'fork'), undefined)
   assert.equal(find(cardMenu({ ...claude, session: null }, { ...fresh, fork: true }), 'fork'), undefined)
   assert.equal(find(cardMenu({ ...claude, agent: 'codex' }, { ...fresh, fork: true }), 'fork'), undefined)
+})
+
+test('a card’s menu offers handoff for local and node sessions with a folder, refused mid-turn or in MokuPilot', () => {
+  const m = cardMenu(idle, fresh)
+  const item = find(m, 'handoff')
+  assert.equal(item?.label, 'Continue in another agent…')
+  assert.equal(item?.disabled, undefined)
+  // Offered on another device too (#634), and disabled when that device is offline.
+  assert.equal(find(cardMenu(idle, { ...fresh, device: { title: 's1', why: '' } }), 'handoff')?.disabled, undefined)
+  assert.equal(
+    find(cardMenu(idle, { ...fresh, device: { title: 's1', why: 's1 is offline' } }), 'handoff')?.disabled,
+    true,
+  )
+  // Disabled when working or dialog-blocked, or stale herdr data.
+  assert.equal(find(cardMenu({ ...idle, status: 'working' }, fresh), 'handoff')?.disabled, true)
+  assert.equal(find(cardMenu({ ...idle, status: 'blocked' }, fresh), 'handoff')?.disabled, true)
+  assert.equal(find(cardMenu(idle, { ...fresh, canMutate: false }), 'handoff')?.disabled, true)
+  // Absent without cwd or for a MokuPilot call agent.
+  assert.equal(find(cardMenu({ ...idle, cwd: '' }, fresh), 'handoff'), undefined)
+  assert.equal(find(cardMenu({ ...idle, pane: null, call: { id: 'c1' } }, fresh), 'handoff'), undefined)
 })
 
 test('a card’s menu offers a MokuPilot call for a Claude session when MokuPilot is here, also with stale herdr data', () => {
@@ -183,6 +204,7 @@ test('a card’s menu follows its state', () => {
     'favorite',
     'category',
     'status',
+    'handoff',
     'reveal',
     'changes',
     'history',

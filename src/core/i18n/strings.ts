@@ -17,6 +17,7 @@ import { DECISION_STRINGS } from './decision-strings.ts'
 import { DESIGN_STRINGS } from './design-strings.ts'
 import { FEATURE_STRINGS } from './feature-strings.ts'
 import { FORK_STRINGS } from './fork-strings.ts'
+import { HANDOFF_STRINGS } from './handoff-strings.ts'
 import { HELPER_STRINGS } from './helper-strings.ts'
 import { JOURNAL_STRINGS } from './journal-strings.ts'
 import { LAUNCH_STRINGS } from './launch-strings.ts'
@@ -1606,6 +1607,7 @@ for (const code of Object.keys(REMOTE_STRINGS) as Lang[]) Object.assign(STRINGS[
 for (const code of Object.keys(ARCHIVE_STRINGS) as Lang[]) Object.assign(STRINGS[code], ARCHIVE_STRINGS[code])
 // And a fork of a session.
 for (const code of Object.keys(FORK_STRINGS) as Lang[]) Object.assign(STRINGS[code], FORK_STRINGS[code])
+for (const code of Object.keys(HANDOFF_STRINGS) as Lang[]) Object.assign(STRINGS[code], HANDOFF_STRINGS[code])
 // And Stop and Send now on a working session (#330).
 for (const code of Object.keys(TURN_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_STRINGS[code])
 // And a side question to a session.

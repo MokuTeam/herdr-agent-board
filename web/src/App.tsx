@@ -13,6 +13,7 @@ import { FileChips } from './components/files/FileChip.tsx'
 import { PictureLook } from './components/files/PictureLook.tsx'
 import { QuickLook } from './components/files/QuickLook.tsx'
 import { ForkPop } from './components/fork/ForkPop.tsx'
+import { HandoffPop } from './components/fork/HandoffPop.tsx'
 import { HelpersWindow } from './components/helpers/HelpersWindow.tsx'
 import { AwayStrip } from './components/journal/AwayStrip.tsx'
 import { closeLimits, LimitsPop } from './components/LimitsPop.tsx'
@@ -37,6 +38,7 @@ import { useDialogHistory } from './hooks/useDialogHistory.ts'
 import { useFileChips } from './hooks/useFileChips.ts'
 import { useFileLinks } from './hooks/useFileLinks.ts'
 import { useFork } from './hooks/useFork.ts'
+import { useHandoff } from './hooks/useHandoff.ts'
 import { useHelpers } from './hooks/useHelpers.ts'
 import { useJournal } from './hooks/useJournal.ts'
 import { useLaunch } from './hooks/useLaunch.ts'
@@ -257,6 +259,8 @@ export function App() {
   const archive = useArchive()
   // A fork of a session in a new tab: its window, out of the button or the card it was asked from.
   const fork = useFork()
+  // Hand off a session to another agent or Claude profile (#634).
+  const handoff = useHandoff()
   // The launch window, and the cards of sessions on their way; without fresh data the board says why.
   // Retry on a fork opens its window again with what it was given.
   const launch = useLaunch({
@@ -297,6 +301,7 @@ export function App() {
     launch: launch.menus,
     terminal: terminal.openTerminal,
     fork: fork.show,
+    handoff: handoff.show,
     archive,
   })
   // Settings (the gear): light or dark, the language, where the panels sit, sleeping sessions, the profiles.
@@ -531,6 +536,7 @@ export function App() {
           launch={launch.slots}
           takeovers={launch.takeovers}
           archive={archive}
+          onHandoff={handoff.show}
         />
       </div>
       <SidePanels
@@ -729,6 +735,7 @@ export function App() {
       <LaunchDialog launch={launch.dialog} refs={launch.refs} />
       {/* Only while it is open or folding away: the page is as it was otherwise. */}
       {!fork.hidden && <ForkPop fork={fork} />}
+      {!handoff.hidden && <HandoffPop handoff={handoff} />}
       <ContextMenu engine={menus.menu} />
       <RenameField rename={rename} />
       {data?.calendar && <Reminders onOpen={showEvent} />}

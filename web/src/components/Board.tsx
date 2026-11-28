@@ -35,6 +35,8 @@ export interface BoardProps {
   roomBelow?: () => number
   /** The archive: a card dragged onto its place, which comes up with the drag, goes there. */
   archive?: Pick<Archive, 'archiveSession'>
+  /** Continue the session in another agent or profile (#634). */
+  onHandoff?: (key: string, from: HTMLElement | null) => void
 }
 
 const buttonOf = (e: MouseEvent<HTMLElement>): HTMLElement | null | undefined =>
@@ -49,6 +51,7 @@ export function Board({
   takeovers,
   roomBelow,
   archive,
+  onHandoff,
 }: BoardProps) {
   const t = useT()
   const { data, ui, canMutate, canEdit, dispatch, toast } = useBoardContext()
@@ -110,6 +113,7 @@ export function Board({
     else if (act === 'write') open(key, true)
     else if (act === 'dismiss') void actions.dismissAsk(key)
     else if (act === 'sleep') void actions.sleepSession(key)
+    else if (act === 'handoff') onHandoff?.(key, button ?? null)
     else if (act === 'rel') goToSession(button?.dataset.key ?? '')
     // Stop takes its own presses (StopButton.tsx): the card opens nothing.
     else if (act === 'stop') return

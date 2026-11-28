@@ -91,6 +91,8 @@ export interface StartOptions {
    * node (services/node/launch.ts). The board answers the folder-trust dialog for the launch's folder.
    */
   trust?: boolean
+  /** Keep this launch local to the current board instead of letting the node placer move it (#634). */
+  localOnly?: boolean | undefined
 }
 
 /** How a launch went, for a start of the server's own that waits on it (a verifier, #492); null once it is gone. */
@@ -98,6 +100,8 @@ export interface LaunchState {
   state: Launch['state']
   error: string
   sessionId: string | null
+  pane?: string | null | undefined
+  key?: string | null | undefined
 }
 
 /**
@@ -254,6 +258,7 @@ export function createLaunches({
       agyFork,
       origin = null,
       trust = false,
+      localOnly = false,
       by,
     }: StartOptions = {},
   ): Promise<StartResult> {
@@ -261,10 +266,10 @@ export function createLaunches({
       return { ok: false, field: 'launcher', error: 'Master handover is in progress; new session starts are paused.' }
     }
     const categories = new Set([...deps.cfg.categories.map(c => c.id), ...items.map(i => i.category)])
-    // Resume, fork, a node's own start from its master and a local verifier (#492) are never placed:
-    // they run where they are, a local verifier in the worker's folder on this computer. A node
-    // verifier (#675, `remote` set) goes through the placer, pinned to its worker's node.
-    const placing = resume || fork || node || (sessionId && !remote) ? null : placer()
+    // Resume, fork, localOnly handoff, a node's own start from its master and a local verifier (#492)
+    // are never placed: they run where they are. A node verifier (#675, `remote` set) goes through
+    // the placer, pinned to its worker's node.
+    const placing = resume || fork || node || localOnly || (sessionId && !remote) ? null : placer()
     if (remote && !placing) return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: remote }) }
     if (origin && !placing)
       return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: origin.device }) }
@@ -595,6 +600,6 @@ export function createLaunches({
         error = refusalText(l.place.refuse, t, titles)
       } else if (l.place?.queueFull) error = t('place.queueFull')
     }
-    return { state: l.state, error, sessionId: l.sessionId }
+    return { state: l.state, error, sessionId: l.sessionId, pane: l.pane, key: l.key }
   }
 }
