@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   buildHandoffBrief,
+  clip,
   DEFAULT_HANDOFF_BUDGET,
   handoffBlock,
   handoffTargetSpec,
@@ -167,5 +168,41 @@ describe('buildHandoffBrief', () => {
     const occurrences = res.text.split('Fix bug #42').length - 1
     expect(occurrences).toBe(1)
     expect(res.text).toContain('Working on it.')
+  })
+
+  test('never leaves a lone surrogate when the budget boundary hits a surrogate pair', () => {
+    const base = {
+      sourceName: 'alpha',
+      sourceAgent: 'claude',
+      sourceKey: 's1',
+      cwd: '/work/repo',
+      category: 'other',
+      turns: [{ role: 'user' as const, text: 'Goal', at: 1 }],
+    }
+    const headerOnly = buildHandoffBrief({ ...base, budget: 200 })
+    // Place an emoji so its high surrogate lands right on the 200-char cut boundary.
+    const prefixLen = 200 - headerOnly.text.length - 'Owner note: '.length - 2
+    const emojiNote = `${'a'.repeat(Math.max(1, prefixLen))}😀tail`
+    const res = buildHandoffBrief({ ...base, note: emojiNote, budget: 200 })
+    expect(res.text.length).toBeLessThanOrEqual(200)
+    expect(res.text.isWellFormed()).toBe(true)
+  })
+})
+
+describe('clip', () => {
+  test('never splits a surrogate pair across any cut length', () => {
+    for (const sample of ['ab😀cd', 'ab 😀cd', '😀😀😀', '𠮷野家🚀end']) {
+      for (let max = 0; max <= sample.length + 1; max++) {
+        const out = clip(sample, max)
+        expect(out.length).toBeLessThanOrEqual(max)
+        expect(out.isWellFormed()).toBe(true)
+      }
+    }
+    expect(clip('ab😀cd', 4)).toBe('ab…')
+    expect(clip('ab 😀cd', 5)).toBe('ab…')
+    expect(clip('😀cd', 2)).toBe('…')
+    expect(clip('😀😀😀', 5)).toBe('😀😀…')
+    expect(clip('😀😀😀', 4)).toBe('😀…')
+    expect(clip('😀', 2)).toBe('😀')
   })
 })

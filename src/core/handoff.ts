@@ -6,6 +6,7 @@ import { AGY_AGENT, CLAUDE_AGENT, type LaunchAgentId } from './launch/agents.ts'
 import { PI_AGENT } from './pi.ts'
 import type { ConversationTurn } from './transcript.ts'
 
+// shortcut: counts UTF-16 characters rather than tokens (roughly 3k-4k tokens for ASCII, more for CJK/emoji), upgrade to a tokenizer or per-agent token estimator if briefs exceed target context limits.
 export const DEFAULT_HANDOFF_BUDGET = 12_000
 export const MAX_HANDOFF_BUDGET = 20_000
 export const MIN_HANDOFF_BUDGET = 200
@@ -140,10 +141,14 @@ export function handoffBlock(it: HandoffCandidate | null | undefined): string {
   return ''
 }
 
-const clip = (s: string, max: number): string => {
+export const clip = (s: string, max: number): string => {
   if (max <= 0) return ''
   if (s.length <= max) return s
-  return max === 1 ? '…' : `${s.slice(0, max - 1).trimEnd()}…`
+  if (max === 1) return '…'
+  let end = max - 1
+  const last = s.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end--
+  return `${s.slice(0, end).trimEnd()}…`
 }
 
 const oneLine = (s: string, max: number): string => clip(s.replace(/\s+/g, ' ').trim(), max)

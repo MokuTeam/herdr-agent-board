@@ -1217,6 +1217,30 @@ Fork is offered for Codex only when the board finds its command on PATH; the rou
 board payload's `fork` (Claude) and `codexFork` (Codex). Code: `src/services/launch/fork.ts`, `web/src/hooks/useFork.ts`,
 `web/src/components/fork/ForkPop.tsx`.
 
+## Handoff
+
+"Continue in another agent…" in a session's card menu (and as a button under "Needs me" when
+`lostAccess` is set) opens a popup to continue the card in another agent (`agy`, `codex`, `pi`,
+or `claude`) or Claude profile (`claude:<profile>`), with an optional new name and note. On the CLI:
+`board handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"]`
+(or `--session <id|name|pane>`).
+
+The board reads the source session's initial user goal and recent turns across Claude, Codex, pi,
+and Antigravity, builds a character-bounded prompt (`DEFAULT_HANDOFF_BUDGET`, clamped to
+`[200, 20_000]`) with clipped tool details, card note, open thread keys, and any owner note, and
+starts a fresh session locally in the same folder and lane. Once it settles, the lane, open threads,
+and time entries move to the new session, `handoffFrom` / `handoffTo` links are recorded, and the
+old session is archived with a `"Continued in <name>"` link that opens the new card.
+
+Handoff refuses before launching anything when the session is mid-turn (`working`), blocked on a
+terminal dialog (`blocked`), still starting, missing a working folder (`cwd`), running active
+background helpers while awake, or is a MokuPilot call or service agent. On timeout or launch
+failure, the old session stays untouched.
+
+`POST /api/session/<key>/handoff` with `{ to | agent/profile, name?, note?, budget? }`. Code:
+`src/core/handoff.ts`, `src/services/handoff.ts`, `web/src/hooks/useHandoff.ts`,
+`web/src/components/fork/HandoffPop.tsx`.
+
 ## When a card is under "Needs me"
 
 1. A dialog holds the session in the terminal (permission prompt, question form, MCP input, a pi
@@ -4848,6 +4872,9 @@ board sleep <id|name|pane>... [--when-free] [--self]
 board fork [--name "<Name>"] ["<note>"]
                           a fork of this session in a new tab, with a copy of its conversation
                           (the web board starts it; the note is its first message); see Fork
+board handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"]
+                          continue a session in another agent or Claude profile, moving its lane,
+                          threads and time, and archiving the old one with a link; see Handoff
 --session <id|name|pane>  for another session's card
 board presence [here|away|call]
                           whether the user is at the computer, away or on a call (where news

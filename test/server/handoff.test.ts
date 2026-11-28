@@ -146,6 +146,8 @@ function herdrHandoff(
     sourceStatus?: 'idle' | 'working'
     nextAgent?: string
     nextSession?: string
+    sourceRead?: string
+    agentRead?: string
   } = {},
 ): void {
   const srcAgent = opts.sourceAgent ?? 'claude'
@@ -184,7 +186,10 @@ function herdrHandoff(
     'agent get wP:p9': {
       result: { agent: { agent: nextAgent, agent_status: 'idle', agent_session: { value: nextSession } } },
     },
-    'agent read': { text: CLAUDE_PROMPT },
+    'agent read wP:p1': { text: opts.sourceRead ?? CLAUDE_PROMPT },
+    'agent read wP:p9': { text: opts.agentRead ?? CLAUDE_PROMPT },
+    'agent read': { text: opts.agentRead ?? CLAUDE_PROMPT },
+    'pane read wP:p9': { text: opts.agentRead ?? '❯ ' },
     'pane read': { text: '❯ ' },
     'agent start': { result: null },
     'workspace list': { result: { workspaces } },
@@ -209,7 +214,12 @@ async function startBoard(box: Sandbox, cfg: Record<string, unknown> = {}, waitK
       language: 'en',
       ...cfg,
     },
-    { BOARD_TEST_PACE: '0.02', BOARD_HANDOFF_WAIT_MS: '8000' },
+    {
+      BOARD_TEST_PACE: '0.02',
+      BOARD_HANDOFF_WAIT_MS: '8000',
+      CODEX_HOME: join(box.env.HOME as string, '.codex'),
+      PI_CODING_AGENT_DIR: join(box.env.HOME as string, '.pi', 'agent'),
+    },
   )
   await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready), 10_000)
   const url = `http://127.0.0.1:${port}`
@@ -521,6 +531,216 @@ test('handoff on a plain board without board.db succeeds without creating board.
     expect(String(res.body.key ?? '')).toMatch(/^[0-9a-f-]{36}$/)
     expect(res.body).toMatchObject({ ok: true, threadsMoved: 0, timeMoved: 0, archived: true })
     expect(existsSync(dbPath)).toBe(false)
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('handoff launches a fake pi binary as target, names it with /name, and moves card state (#984)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'pi')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = claudeProject(box, S)
+  const { threadKey, entryId } = seedDbForSession(box, S, 'Probe card')
+  const piOutFile = join(
+    box.env.HOME as string,
+    '.pi',
+    'agent',
+    'sessions',
+    'proj',
+    '2026-11-28T10-05-00Z_pi-out-1.jsonl',
+  )
+  herdrHandoff(box, dir, {
+    nextAgent: 'pi',
+    nextSession: piOutFile,
+    agentRead: 'Session name set\n❯ ',
+  })
+
+  const b = await startBoard(box, { time: TIME_CFG })
+  try {
+    const res = await b.post(`/api/session/${S}/handoff`, {
+      to: 'pi',
+      name: 'Pi cont',
+      note: 'pick up in pi',
+    })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    const newKey = String(res.body.key ?? '')
+    expect(newKey.length).toBeGreaterThan(0)
+    expect(res.body).toMatchObject({
+      ok: true,
+      key: newKey,
+      oldKey: S,
+      name: 'Pi cont',
+      agent: 'pi',
+      archived: true,
+      threadsMoved: 1,
+      timeMoved: 1,
+    })
+
+    expect(calls(box).some(c => c === 'pane run wP:p9 pi' || c.startsWith('pane run wP:p9 pi '))).toBe(true)
+    const piPrompts = box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9')
+    expect(piPrompts.some(c => c[3] === '/name Pi cont')).toBe(true)
+    const briefPrompt = piPrompts.findLast(c => c[3] && !c[3].startsWith('/name'))?.[3] ?? ''
+    expect(briefPrompt).toContain('Initial goal')
+    expect(briefPrompt).toContain('ship the #634 handoff flow cleanly')
+    expect(briefPrompt).toContain('Owner note: pick up in pi')
+    expect(archiveOf(box, S)).toMatchObject({
+      key: S,
+      handoffTo: { key: newKey, name: 'Pi cont', agent: 'pi' },
+    })
+
+    const db = openDb({ path: join(stateFolder(box), 'board.db') })
+    if (!db) throw new Error('expected board.db')
+    try {
+      expect(threadByKey(db, threadKey)?.assignee).toEqual({ kind: 'session', key: newKey, name: 'Pi cont' })
+      expect(getEntry(db, entryId)?.by).toEqual({ key: newKey, name: 'Pi cont' })
+    } finally {
+      db.close()
+    }
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('handoff reads Codex rollout transcript context as source (#984)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'agy')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = join(box.dir, 'codex-proj')
+  mkdirSync(dir, { recursive: true })
+  const codexSrc = 'c3d4e5f6-a7b8-4c9d-ae0f-1234567890cd'
+  const rolloutDir = join(box.env.HOME as string, '.codex', 'sessions', '2026', '11', '28')
+  mkdirSync(rolloutDir, { recursive: true })
+  const rolloutLines = [
+    { type: 'session_meta', timestamp: '2026-11-28T10:00:00Z', payload: { id: codexSrc, cwd: dir } },
+    {
+      type: 'response_item',
+      timestamp: '2026-11-28T10:00:01Z',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Initial Codex goal: migrate handoff parser' }],
+      },
+    },
+    {
+      type: 'response_item',
+      timestamp: '2026-11-28T10:00:02Z',
+      payload: {
+        type: 'function_call',
+        call_id: 'call-1',
+        name: 'exec_command',
+        arguments: JSON.stringify({ cmd: 'bun test test/core/handoff.test.ts' }),
+      },
+    },
+    {
+      type: 'response_item',
+      timestamp: '2026-11-28T10:00:03Z',
+      payload: { type: 'function_call_output', call_id: 'call-1', output: 'pass' },
+    },
+    {
+      type: 'response_item',
+      timestamp: '2026-11-28T10:00:04Z',
+      payload: {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Codex work finished; hand off to agy.' }],
+      },
+    },
+  ]
+  writeFileSync(
+    join(rolloutDir, `rollout-2026-11-28T10-00-00-${codexSrc}.jsonl`),
+    `${rolloutLines.map(l => JSON.stringify(l)).join('\n')}\n`,
+  )
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(
+    join(box.cards, `${codexSrc}.json`),
+    JSON.stringify({ key: codexSrc, name: 'Codex card', category: 'personal' }),
+  )
+
+  herdrHandoff(box, dir, { sourceAgent: 'codex', sourceSession: codexSrc, nextAgent: 'agy', sourceRead: '› ' })
+  const b = await startBoard(box, {}, codexSrc)
+  try {
+    const res = await b.post(`/api/session/${codexSrc}/handoff`, { to: 'agy', name: 'From Codex' })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    expect(res.body).toMatchObject({ ok: true, oldKey: codexSrc, agent: 'agy', archived: true })
+
+    const briefPrompt =
+      box
+        .calls()
+        .findLast(
+          c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9' && !c[3]?.startsWith('/rename'),
+        )?.[3] ?? ''
+    expect(briefPrompt).toContain('(codex,')
+    expect(briefPrompt).toContain('Initial Codex goal: migrate handoff parser')
+    expect(briefPrompt).toContain('Codex work finished; hand off to agy.')
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('handoff reads pi session transcript context as source (#984)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'agy')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = join(box.dir, 'pi-proj')
+  mkdirSync(dir, { recursive: true })
+  const piSessionDir = join(box.env.HOME as string, '.pi', 'agent', 'sessions', 'proj')
+  mkdirSync(piSessionDir, { recursive: true })
+  const piSrcFile = join(piSessionDir, '2026-11-28T10-00-00Z_pi-src-1.jsonl')
+  const piLines = [
+    { type: 'session', version: 3, id: 'pi-src-1', timestamp: '2026-11-28T10:00:00Z', cwd: dir },
+    {
+      type: 'message',
+      id: 'm1',
+      parentId: null,
+      timestamp: '2026-11-28T10:00:01Z',
+      message: { role: 'user', content: [{ type: 'text', text: 'Initial pi goal: verify pi handoff source' }] },
+    },
+    {
+      type: 'message',
+      id: 'm2',
+      parentId: 'm1',
+      timestamp: '2026-11-28T10:00:02Z',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Pi transcript ready for handoff.' }],
+        stopReason: 'stop',
+      },
+    },
+  ]
+  writeFileSync(piSrcFile, `${piLines.map(l => JSON.stringify(l)).join('\n')}\n`)
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(
+    join(box.cards, `${piSrcFile.replace(/[^A-Za-z0-9_-]/g, '_')}.json`),
+    JSON.stringify({ key: piSrcFile, name: 'Pi card', category: 'personal' }),
+  )
+
+  herdrHandoff(box, dir, { sourceAgent: 'pi', sourceSession: piSrcFile, nextAgent: 'agy' })
+  const b = await startBoard(box, {}, piSrcFile)
+  try {
+    const res = await b.post(`/api/session/${encodeURIComponent(piSrcFile)}/handoff`, { to: 'agy', name: 'From Pi' })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    expect(res.body).toMatchObject({ ok: true, oldKey: piSrcFile, agent: 'agy', archived: false })
+    expect(String(res.body.archiveError ?? '')).toContain('Claude')
+
+    const briefPrompt =
+      box
+        .calls()
+        .findLast(
+          c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9' && !c[3]?.startsWith('/rename'),
+        )?.[3] ?? ''
+    expect(briefPrompt).toContain('(pi,')
+    expect(briefPrompt).toContain('Initial pi goal: verify pi handoff source')
+    expect(briefPrompt).toContain('Pi transcript ready for handoff.')
   } finally {
     b.proc.kill()
     await b.proc.exited
