@@ -116,6 +116,7 @@ describe('routes', () => {
       'styles/questions.css',
       'styles/secrets.css',
       'styles/terminal.css',
+      'styles/card-window.css',
       'styles/helpers.css',
       'styles/profiles.css',
       'styles/wake.css',
