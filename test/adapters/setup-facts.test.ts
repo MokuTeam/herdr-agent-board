@@ -530,4 +530,32 @@ describe('gatherFacts', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('gatherFacts flags a broken board config.json with its path and parse failure, and omits it when missing or valid', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'board-setup-'))
+    try {
+      const home = join(dir, 'home')
+      const appData = join(dir, 'appdata')
+      const env = { PATH: join(dir, 'bin'), APPDATA: appData }
+      const options = { root: ROOT_A, env, platform: 'linux', home }
+
+      const missing = await gatherFacts({ wakeUrl: null, wake: false }, options)
+      assert.equal(missing.configError, undefined)
+      assert.equal(missing.configFile, undefined)
+
+      const cfgPath = join(appData, 'herdr', 'plugins', 'config', 'agent-board', 'config.json')
+      mkdirSync(join(cfgPath, '..'), { recursive: true })
+      writeFileSync(cfgPath, '{"language":"en",')
+      const broken = await gatherFacts({ wakeUrl: null, wake: false }, options)
+      assert.equal(broken.configFile, cfgPath)
+      assert.ok(broken.configError && broken.configError.length > 0)
+
+      writeFileSync(cfgPath, '{"language":"en"}')
+      const valid = await gatherFacts({ wakeUrl: null, wake: false }, options)
+      assert.equal(valid.configError, undefined)
+      assert.equal(valid.configFile, undefined)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

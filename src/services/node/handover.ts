@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { hostname, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { accessFile, readLogins, readPasskeys, readSecrets } from '../../adapters/access-store.ts'
-import { readConfigFile, withConfigFile } from '../../adapters/config-file.ts'
+import { configUnreadableError, inspectConfigFile, readConfigFile, withConfigFile } from '../../adapters/config-file.ts'
 import { dbFile, integrityOf } from '../../adapters/db.ts'
 import { pinnedTls } from '../../adapters/door-cert.ts'
 import {
@@ -561,7 +561,12 @@ export function createNodeHandover(o: NodeHandoverOptions): NodeHandover {
           return { status: 409, body: { ok: false, error: 'handover bundle id or target mismatch' } }
         }
 
-        const existingTargetCfg = readConfigFile() ?? (structuredClone(o.cfg) as unknown as Record<string, unknown>)
+        const cfgState = inspectConfigFile()
+        if (cfgState.kind === 'invalid') {
+          return { status: 409, body: { ok: false, error: configUnreadableError(cfgState.error) } }
+        }
+        const existingTargetCfg =
+          cfgState.kind === 'ok' ? cfgState.raw : (structuredClone(o.cfg) as unknown as Record<string, unknown>)
         const targetConfig = buildTargetMasterConfig(body.oldConfig, existingTargetCfg, {
           flippedNodes: body.flippedNodes,
           keepTargetNode: true,
@@ -587,7 +592,11 @@ export function createNodeHandover(o: NodeHandoverOptions): NodeHandover {
               readLocalSshHostKeys(),
             )
           }
-          withConfigFile((_, save) => save(targetConfig))
+          withConfigFile((_, save) => {
+            const cur = inspectConfigFile()
+            if (cur.kind === 'invalid') throw new Error(configUnreadableError(cur.error))
+            save(targetConfig)
+          })
           const otherNodes = unpacked.manifest.credentials.map(c => c.id).filter(id => id !== unpacked.manifest.from)
           writeHandoverState({
             v: 1,
