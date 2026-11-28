@@ -10,7 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { repairAgyPaths } from '../adapters/agy-hooks.ts'
+import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { listArchive } from '../adapters/archive-store.ts'
 import { allCards, readCard } from '../adapters/cards.ts'
@@ -559,11 +559,11 @@ export async function startServer({
   } catch (err) {
     log(`profiles: ${messageOf(err)}`)
   }
-  // Repair stale agy statusLine and hooks paths after a board move or archive update (#961).
+  // Repair stale or broken-quoted agy statusLine after a board move or archive update (#961).
   try {
-    repairAgyPaths({ root: pluginRoot(), log })
+    repairAgyStatusLine({ root: pluginRoot(), log })
   } catch (err) {
-    log(`agy paths: ${messageOf(err)}`)
+    log(`agy statusLine: ${messageOf(err)}`)
   }
   // The React page (web/src/main.tsx) is bundled in memory (Bun.build) and served as /app.js, with
   // what it runs before it paints (web/src/theme.ts) as /theme.js; their version, with the page's
@@ -607,7 +607,7 @@ export async function startServer({
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
     repairAgy: () => {
-      repairAgyPaths({ root: pluginRoot(), log })
+      repairAgyStatusLine({ root: pluginRoot(), log })
     },
     // The merge rewrote code files and one more is touched: run.ts restarts the board and
     // wake-run.ts wake, as on any code change. A board whose run.ts did not answer in 10 s restarts
@@ -2209,7 +2209,7 @@ export async function startServer({
       installer: () => runInstaller(root),
       backupSettings: () => backupSettings(),
       repairAgy: () => {
-        repairAgyPaths({ root, log })
+        repairAgyStatusLine({ root, log })
       },
       restart: old => {
         touchCode(old)

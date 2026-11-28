@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agyHookCommand, agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
+import { agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
 import { agyAutoName } from '../../src/services/board.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
 import { sandbox } from '../support/sandbox.ts'
@@ -614,15 +614,14 @@ describe('agy card naming and subagent working status (#650)', () => {
   }, 20_000)
 })
 
-describe('agy statusLine and hooks path repair on board start (#961)', () => {
-  test('rewrites stale board statusLine and hooks with backup on server start, leaves current and foreign untouched', async () => {
+describe('agy statusLine repair on board start (#961)', () => {
+  test('rewrites stale board statusLine with backup on server start while leaving hooks.json, current, other existing checkouts, and foreign untouched', async () => {
     const pluginDir = mkdtempSync(join(tmpdir(), 'agy-plugin-root-'))
     try {
       mkdirSync(join(pluginDir, 'src', 'entrypoints'), { recursive: true })
       writeFileSync(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts'), '// current\n')
-      writeFileSync(join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts'), '// current\n')
 
-      // 1. Stale paths in sandbox ~/.gemini are repaired to BOARD_TEST_PLUGIN_ROOT on start.
+      // 1. Missing stale statusLine path in sandbox ~/.gemini is repaired to BOARD_TEST_PLUGIN_ROOT; hooks.json is untouched.
       const staleBox = await sandbox()
       const staleHome = staleBox.env.HOME as string
       const staleSettingsDir = join(staleHome, '.gemini', 'antigravity-cli')
@@ -663,13 +662,11 @@ describe('agy statusLine and hooks path repair on board start (#961)', () => {
 
       await serveBoard(staleBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
       expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(staleSettings)
-      expect(readFileSync(`${hooksFile}.bak-agent-board`, 'utf8')).toBe(staleHooks)
       expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
         agyStatusLineCommand(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts')),
       )
-      expect(JSON.parse(readFileSync(hooksFile, 'utf8'))['agent-board'].SessionStart[0].command).toBe(
-        agyHookCommand(join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts')),
-      )
+      expect(readFileSync(hooksFile, 'utf8')).toBe(staleHooks)
+      expect(existsSync(`${hooksFile}.bak-agent-board`)).toBe(false)
 
       // 2. Existing other checkout (e.g. running board from a dev worktree) is left untouched without backup.
       const otherPluginDir = mkdtempSync(join(tmpdir(), 'agy-other-root-'))

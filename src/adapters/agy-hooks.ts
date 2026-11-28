@@ -9,7 +9,6 @@ import {
   AGY_HOOK_KEY,
   isWindowsPath,
   planAgyHooks,
-  planAgyHooksRepair,
   planAgyMcp,
   planAgySettings,
   planAgySettingsRepair,
@@ -111,7 +110,8 @@ function readJsonFile(file: string): { before: string | null; parsed: unknown } 
   }
 }
 
-const SAFE_WIN_SEGMENT = /^[A-Za-z0-9_.:~-]+$/
+const UNSAFE_WIN_SEGMENT = /[\s"'`$();&|<>%^!]/
+const WIN_UNWORKABLE = /[\s"]/
 
 function windowsShortName(dir: string): string | null {
   if (process.platform !== 'win32') return null
@@ -143,7 +143,7 @@ export function shortenWindowsPath(
   let lastUnsafe = -1
   for (let i = 1; i < parts.length; i++) {
     const seg = parts[i] ?? ''
-    if (seg && !SAFE_WIN_SEGMENT.test(seg)) lastUnsafe = i
+    if (seg && UNSAFE_WIN_SEGMENT.test(seg)) lastUnsafe = i
   }
   if (lastUnsafe < 0) return parts.join('/')
   const unsafePrefix = parts.slice(0, lastUnsafe + 1).join('\\')
@@ -151,13 +151,14 @@ export function shortenWindowsPath(
   const shortPrefix = lookup(unsafePrefix)
   if (!shortPrefix) return null
   const normShort = shortPrefix.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (WIN_UNWORKABLE.test(normShort)) return null
   return cleanSuffix ? `${normShort}/${cleanSuffix}` : normShort
 }
 
 export function agyHooksPlan(dir: string, script: string): { file: string; before: string | null; after: string } {
   const file = join(dir, 'hooks.json')
   const { before, parsed: settings } = readJsonFile(file)
-  const next = planAgyHooks(settings, script, { shorten: shortenWindowsPath })
+  const next = planAgyHooks(settings, script)
   const unchanged = before !== null && JSON.stringify(settings) === JSON.stringify(next)
   return { file, before, after: unchanged && before !== null ? before : `${JSON.stringify(next, null, 2)}\n` }
 }
@@ -198,16 +199,27 @@ export function agySettingsPlan(
   dir: string,
   bun: string,
   statusline: string,
-): { file: string; before: string | null; after: string; statusLineSet: boolean } {
+): {
+  file: string
+  before: string | null
+  after: string
+  statusLineSet: boolean
+  reason?: 'foreign' | 'unshortenable'
+} {
   const file = join(dir, 'settings.json')
   const { before, parsed: settings } = readJsonFile(file)
-  const { settings: next, statusLineSet } = planAgySettings(settings, bun, statusline, { shorten: shortenWindowsPath })
+  const {
+    settings: next,
+    statusLineSet,
+    reason,
+  } = planAgySettings(settings, bun, statusline, { shorten: shortenWindowsPath })
   const unchanged = before !== null && JSON.stringify(settings) === JSON.stringify(next)
   return {
     file,
     before,
     after: unchanged && before !== null ? before : `${JSON.stringify(next, null, 2)}\n`,
     statusLineSet,
+    ...(reason && { reason }),
   }
 }
 
@@ -219,93 +231,57 @@ export function installAgySettings(plan: ReturnType<typeof agySettingsPlan>): vo
   writeWithBackup(plan)
 }
 
-export interface RepairAgyOptions {
+export interface RepairAgyStatusLineOptions {
   root: string
   settingsDir?: string | undefined
-  configDir?: string | undefined
   exists?: ((file: string) => boolean) | undefined
   shorten?: ((path: string) => string | null) | undefined
   log?: ((msg: string) => void) | undefined
 }
 
-export interface RepairAgyEntryResult {
+export interface RepairAgyStatusLineResult {
   file: string
   changed: boolean
   backedUp: boolean
-  reason: 'repaired' | 'current' | 'foreign' | 'missing' | 'error'
-}
-
-export interface RepairAgyResult {
-  settings: RepairAgyEntryResult
-  hooks: RepairAgyEntryResult
+  reason: 'repaired' | 'current' | 'foreign' | 'missing' | 'unshortenable' | 'error'
 }
 
 /**
- * Repair agent-board `statusLine` and hook entries in Antigravity CLI config files when their
- * path is missing on disk or uses broken Windows quoting (#961). Backs up each modified file
- * before its first rewrite and leaves missing, foreign, and valid existing checkouts untouched.
+ * Repair agent-board's `statusLine` in `~/.gemini/antigravity-cli/settings.json` when its path is
+ * missing on disk or uses broken Windows quoting (#961). Backs up the file before its first
+ * rewrite and leaves missing, foreign, valid existing checkouts, and unshortenable spaced Windows
+ * paths untouched. Never touches `hooks.json`.
  */
-export function repairAgyPaths(opts: RepairAgyOptions): RepairAgyResult {
+export function repairAgyStatusLine(opts: RepairAgyStatusLineOptions): RepairAgyStatusLineResult {
   const settingsDir = opts.settingsDir ?? agySettingsDir()
-  const configDir = opts.configDir ?? agyConfigDir()
   const exists = opts.exists ?? existsSync
   const shorten = opts.shorten ?? shortenWindowsPath
   const statusline = join(opts.root, 'src', 'entrypoints', 'agy-statusline.ts')
-  const hookScript = join(opts.root, 'src', 'entrypoints', 'agy-hook.ts')
-
   const settingsFile = join(settingsDir, 'settings.json')
-  let settingsResult: RepairAgyEntryResult = {
-    file: settingsFile,
-    changed: false,
-    backedUp: false,
-    reason: 'missing',
-  }
-  if (existsSync(settingsFile)) {
-    try {
-      const { before, parsed } = readJsonFile(settingsFile)
-      if (parsed !== undefined) {
-        const plan = planAgySettingsRepair(parsed, statusline, exists, { shorten })
-        if (!plan.changed) {
-          settingsResult = { file: settingsFile, changed: false, backedUp: false, reason: plan.reason }
-        } else {
-          const after = `${JSON.stringify(plan.settings, null, 2)}\n`
-          const backedUp = writeWithBackup({ file: settingsFile, before, after })
-          opts.log?.(`agy statusLine: repaired command in ${settingsFile}`)
-          settingsResult = { file: settingsFile, changed: true, backedUp, reason: 'repaired' }
-        }
-      }
-    } catch (err) {
-      opts.log?.(`agy statusLine: not changed: ${err instanceof Error ? err.message : String(err)}`)
-      settingsResult = { file: settingsFile, changed: false, backedUp: false, reason: 'error' }
-    }
-  }
 
-  const hooksFile = join(configDir, 'hooks.json')
-  let hooksResult: RepairAgyEntryResult = {
-    file: hooksFile,
-    changed: false,
-    backedUp: false,
-    reason: 'missing',
+  if (!existsSync(settingsFile)) {
+    return { file: settingsFile, changed: false, backedUp: false, reason: 'missing' }
   }
-  if (existsSync(hooksFile)) {
-    try {
-      const { before, parsed } = readJsonFile(hooksFile)
-      if (parsed !== undefined) {
-        const plan = planAgyHooksRepair(parsed, hookScript, exists, { shorten })
-        if (!plan.changed) {
-          hooksResult = { file: hooksFile, changed: false, backedUp: false, reason: 'current' }
-        } else {
-          const after = `${JSON.stringify(plan.settings, null, 2)}\n`
-          const backedUp = writeWithBackup({ file: hooksFile, before, after })
-          opts.log?.(`agy hooks: repaired command in ${hooksFile}`)
-          hooksResult = { file: hooksFile, changed: true, backedUp, reason: 'repaired' }
-        }
-      }
-    } catch (err) {
-      opts.log?.(`agy hooks: not changed: ${err instanceof Error ? err.message : String(err)}`)
-      hooksResult = { file: hooksFile, changed: false, backedUp: false, reason: 'error' }
+  try {
+    const { before, parsed } = readJsonFile(settingsFile)
+    if (parsed === undefined) {
+      return { file: settingsFile, changed: false, backedUp: false, reason: 'missing' }
     }
+    const plan = planAgySettingsRepair(parsed, statusline, exists, { shorten })
+    if (!plan.changed) {
+      if (plan.reason === 'unshortenable') {
+        opts.log?.(
+          `agy statusLine: not changed: path contains spaces and no 8.3 short path is available (${settingsFile})`,
+        )
+      }
+      return { file: settingsFile, changed: false, backedUp: false, reason: plan.reason }
+    }
+    const after = `${JSON.stringify(plan.settings, null, 2)}\n`
+    const backedUp = writeWithBackup({ file: settingsFile, before, after })
+    opts.log?.(`agy statusLine: repaired command in ${settingsFile}`)
+    return { file: settingsFile, changed: true, backedUp, reason: 'repaired' }
+  } catch (err) {
+    opts.log?.(`agy statusLine: not changed: ${err instanceof Error ? err.message : String(err)}`)
+    return { file: settingsFile, changed: false, backedUp: false, reason: 'error' }
   }
-
-  return { settings: settingsResult, hooks: hooksResult }
 }

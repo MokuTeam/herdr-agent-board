@@ -51,7 +51,7 @@ import {
   installAgyHooks,
   installAgyMcp,
   installAgySettings,
-  repairAgyPaths,
+  repairAgyStatusLine,
 } from '../adapters/agy-hooks.ts'
 import { defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
@@ -198,7 +198,9 @@ if (args.includes('--agy')) {
     console.log(
       settingsPlan.statusLineSet
         ? `Antigravity CLI status line: ${agyStatusline} in ${settingsPlan.file}`
-        : `Antigravity CLI status line in ${settingsPlan.file}: left as it was (not ours)`,
+        : settingsPlan.reason === 'unshortenable'
+          ? `Antigravity CLI status line in ${settingsPlan.file}: left as it was (path has spaces and no 8.3 short path is available)`
+          : `Antigravity CLI status line in ${settingsPlan.file}: left as it was (not ours)`,
     )
     if (Bun.which('bun') === null)
       console.log('Antigravity CLI hooks: warning: bun is not on PATH; add Bun to PATH before starting agy.')
@@ -413,7 +415,9 @@ try {
       console.log(
         settingsPlan.statusLineSet
           ? `Antigravity CLI status line: ${agyStatusline} in ${settingsPlan.file}`
-          : `Antigravity CLI status line in ${settingsPlan.file}: left as it was (not ours)`,
+          : settingsPlan.reason === 'unshortenable'
+            ? `Antigravity CLI status line in ${settingsPlan.file}: left as it was (path has spaces and no 8.3 short path is available)`
+            : `Antigravity CLI status line in ${settingsPlan.file}: left as it was (not ours)`,
       )
     } catch (err) {
       console.log(`Antigravity CLI status line: not changed: ${messageOf(err)}`)
@@ -432,7 +436,7 @@ try {
       )
     }
   } else {
-    repairAgyPaths({ root: ROOT, log: msg => console.log(msg) })
+    repairAgyStatusLine({ root: ROOT, log: msg => console.log(msg) })
     if (hasAgyDir && !agyHasBoardHooks(agyConfigDir())) {
       console.log(
         `Antigravity CLI hooks: not changed: ${agyConfigDir()} exists, but agy was not found on PATH (run bun src/entrypoints/install.ts --agy)`,

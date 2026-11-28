@@ -13,54 +13,47 @@ export const AGY_MCP_KEY = 'agent-board'
 
 // An argv marker survives a moved checkout without adding non-schema fields to hooks.json.
 const MARKER = '--herdr-agent-board-hook'
-// Safe characters for an unquoted Windows path argument (includes `~` for 8.3 short names).
-const SAFE_UNQUOTED_WIN_PATH = /^[A-Za-z]:[A-Za-z0-9_./:~-]+$/
+const WIN_NEEDS_SHORTEN = /[\s"'`$();&|<>%^!]/
+const WIN_UNWORKABLE = /[\s"]/
 
 export const isWindowsPath = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
 
 export interface AgyCommandOptions {
   /**
-   * Optional Windows 8.3 short-path resolver for paths with spaces or non-ASCII/shell chars.
-   * Returns the shortened path (forward or backslashes) or null if unavailable.
+   * Optional Windows 8.3 short-path resolver for paths containing spaces or shell metacharacters.
+   * Returns the shortened path (forward or backslashes), or null if 8.3 short names are unavailable.
    */
   shorten?: ((path: string) => string | null) | undefined
 }
 
 /**
- * Format a script path for Antigravity CLI's runner.
- * POSIX keeps `quote(path)` as before (`sh -c` strips quotes and handles spaces).
- * Windows omits quotes whenever the forward-slash path has no spaces or shell metacharacters
- * (avoiding literal `""C:/...""` under Go's Windows exec); for Windows paths with spaces or
- * unsafe characters, tries an 8.3 short path via `opts.shorten` before falling back to `quote`.
+ * Format a statusLine script path for Antigravity CLI.
+ * POSIX keeps `quote(path)` (`sh -c` strips quotes and handles spaces).
+ * Windows `statusLine` splits on whitespace with no shell, so safe paths are unquoted; paths with
+ * spaces use an 8.3 short path via `opts.shorten`, or return `null` when unavailable.
  */
-export function agyShellArg(path: string, opts?: AgyCommandOptions): string {
+export function agyShellArg(path: string, opts?: AgyCommandOptions): string | null {
   if (!isWindowsPath(path)) return quote(path)
   const normalized = path.replace(/\\/g, '/')
-  if (SAFE_UNQUOTED_WIN_PATH.test(normalized)) return normalized
+  if (!WIN_NEEDS_SHORTEN.test(normalized)) return normalized
   const shortened = opts?.shorten?.(path)?.replace(/\\/g, '/')
-  if (shortened && SAFE_UNQUOTED_WIN_PATH.test(shortened)) return shortened
-  return quote(path)
+  if (shortened && !WIN_UNWORKABLE.test(shortened)) return shortened
+  if (WIN_UNWORKABLE.test(normalized)) return null
+  return normalized
 }
 
-export const agyHookCommand = (script: string, opts?: AgyCommandOptions): string =>
-  `bun ${agyShellArg(script, opts)} ${MARKER}`
+export function agyStatusLineCommand(statusline: string, opts?: AgyCommandOptions): string | null {
+  const arg = agyShellArg(statusline, opts)
+  return arg === null ? null : `bun ${arg}`
+}
 
-export const agyStatusLineCommand = (statusline: string, opts?: AgyCommandOptions): string =>
-  `bun ${agyShellArg(statusline, opts)}`
-
-/** Whether an agy command has broken Windows quoting (embedded `"` on a Windows path). */
+/** Whether an agy statusLine command has broken Windows quoting (embedded `"` on a Windows path). */
 export function isBrokenWindowsAgyCommand(cmd: string, path: string): boolean {
   return isWindowsPath(path) && cmd.includes('"')
 }
 
 const installedCommand =
-  /^(?:"[^"\r\n]*bun(?:\.exe)?"|[^\s"'`$();&|<>]*bun(?:\.exe)?)[ \t]+(?:"([^"\r\n]+)"|([^\s"'`$();&|<>]+))(?:[ \t]+(--herdr-agent-board-hook))?[ \t]*$/i
-
-/** Extract the script path from a command written by `planAgyHooks`, or null. */
-export function agyHookPath(command: string): string | null {
-  const match = installedCommand.exec(command)
-  return match ? (match[1] ?? match[2] ?? null) : null
-}
+  /^bun(?:\.exe)?[ \t]+(?:"([^"\r\n]+)"|([^\s"'`$();&|<>]+))(?:[ \t]+(--herdr-agent-board-hook))?[ \t]*$/i
 
 function ourCommand(command: string, script: string): boolean {
   const match = installedCommand.exec(command)
@@ -81,7 +74,7 @@ function isOurHandler(entry: unknown, ours: (cmd: string) => boolean): boolean {
  * `PreInvocation` hooks under the `"agent-board"` key, preserving `"herdr"` and every
  * other user or plugin hook untouched.
  */
-export function planAgyHooks(settings: unknown, script: string, opts?: AgyCommandOptions): Record<string, unknown> {
+export function planAgyHooks(settings: unknown, script: string): Record<string, unknown> {
   if (settings !== undefined && !isRecord(settings)) throw new Error('hooks.json is not a JSON object; left as it was')
   const next: Record<string, unknown> = structuredClone(settings ?? {})
   if (next[AGY_HOOK_KEY] !== undefined && !isRecord(next[AGY_HOOK_KEY]))
@@ -90,7 +83,9 @@ export function planAgyHooks(settings: unknown, script: string, opts?: AgyComman
   next[AGY_HOOK_KEY] = group
 
   const ours = (command: string): boolean => ourCommand(command, script)
-  const command = agyHookCommand(script, opts)
+  // Antigravity CLI runs hook commands via `sh -c` on Unix and PowerShell on Windows; unquoted `bun`
+  // avoids outer-quote stripping and works in PowerShell, cmd, Git Bash, and POSIX sh.
+  const command = `bun ${quote(script)} ${MARKER}`
   const handler = { type: 'command', command, timeout: 10 }
 
   for (const event of AGY_HOOK_EVENTS) {
@@ -151,17 +146,19 @@ export function planAgySettings(
   _bun: string,
   statusline: string,
   opts?: AgyCommandOptions,
-): { settings: Record<string, unknown>; statusLineSet: boolean } {
+): { settings: Record<string, unknown>; statusLineSet: boolean; reason?: 'foreign' | 'unshortenable' } {
   if (settings !== undefined && !isRecord(settings))
     throw new Error('settings.json is not a JSON object; left as it was')
   const next: Record<string, unknown> = structuredClone(settings ?? {})
   const cur = next.statusLine
   const curCmd = isRecord(cur) && typeof cur.command === 'string' ? cur.command : ''
   const ours = !cur || (!!curCmd && isOurAgyStatusLine(curCmd, statusline))
-  if (!ours) return { settings: next, statusLineSet: false }
+  if (!ours) return { settings: next, statusLineSet: false, reason: 'foreign' }
+  const command = agyStatusLineCommand(statusline, opts)
+  if (command === null) return { settings: next, statusLineSet: false, reason: 'unshortenable' }
   next.statusLine = {
     type: 'command',
-    command: agyStatusLineCommand(statusline, opts),
+    command,
     stack_with_default: true,
   }
   return { settings: next, statusLineSet: true }
@@ -170,7 +167,7 @@ export function planAgySettings(
 export interface AgySettingsRepairResult {
   settings: Record<string, unknown>
   changed: boolean
-  reason: 'repaired' | 'current' | 'foreign' | 'missing'
+  reason: 'repaired' | 'current' | 'foreign' | 'missing' | 'unshortenable'
 }
 
 /**
@@ -197,6 +194,9 @@ export function planAgySettingsRepair(
     return { settings, changed: false, reason: 'current' }
   }
   const nextCmd = pathExists ? agyStatusLineCommand(curPath, opts) : agyStatusLineCommand(statusline, opts)
+  if (nextCmd === null) {
+    return { settings, changed: false, reason: 'unshortenable' }
+  }
   if (nextCmd === curCmd) {
     return { settings, changed: false, reason: 'current' }
   }
@@ -208,43 +208,4 @@ export function planAgySettingsRepair(
     stack_with_default: (cur as Record<string, unknown>).stack_with_default ?? true,
   }
   return { settings: next, changed: true, reason: 'repaired' }
-}
-
-/**
- * Repair existing agent-board hook commands in `~/.gemini/config/hooks.json` only when their
- * script path is missing on disk or uses broken Windows quoting. Never adds missing hook groups,
- * never touches foreign hooks, and leaves any valid existing checkout alone.
- */
-export function planAgyHooksRepair(
-  settings: unknown,
-  script: string,
-  exists: (path: string) => boolean,
-  opts?: AgyCommandOptions,
-): { settings: Record<string, unknown>; changed: boolean } {
-  if (!isRecord(settings)) throw new Error('hooks.json is not a JSON object; left as it was')
-  const group = settings[AGY_HOOK_KEY]
-  if (!isRecord(group)) return { settings, changed: false }
-  const ours = (command: string): boolean => ourCommand(command, script)
-  let changed = false
-  const nextGroup: Record<string, unknown> = { ...group }
-  for (const [event, entries] of Object.entries(group)) {
-    if (!Array.isArray(entries)) continue
-    let eventChanged = false
-    const nextEntries = entries.map(entry => {
-      if (!isOurHandler(entry, ours) || !isRecord(entry) || typeof entry.command !== 'string') return entry
-      const curPath = agyHookPath(entry.command)
-      const pathExists = curPath !== null && exists(curPath)
-      if (pathExists && !isBrokenWindowsAgyCommand(entry.command, curPath)) return entry
-      const nextCmd = pathExists ? agyHookCommand(curPath, opts) : agyHookCommand(script, opts)
-      if (nextCmd === entry.command) return entry
-      eventChanged = true
-      return { ...entry, command: nextCmd }
-    })
-    if (eventChanged) {
-      nextGroup[event] = nextEntries
-      changed = true
-    }
-  }
-  if (!changed) return { settings, changed: false }
-  return { settings: { ...structuredClone(settings), [AGY_HOOK_KEY]: nextGroup }, changed: true }
 }
