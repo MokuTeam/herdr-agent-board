@@ -193,7 +193,7 @@ import type { Deps } from '../services/deps.ts'
 import { createHousekeeping } from '../services/housekeeping.ts'
 import { createJournal } from '../services/journal.ts'
 import { createLaunches } from '../services/launch/launches.ts'
-import { mokupilotCheck } from '../services/mokupilot.ts'
+import { launchMokupilot, mokupilotCheck, mokupilotStatusCheck } from '../services/mokupilot.ts'
 import { createMoveIn, type MoveIn } from '../services/move-in.ts'
 import { createMoveOut, type MoveOut } from '../services/move-out.ts'
 import { createNodeBundle, nodeBundleDeps } from '../services/node/bundle.ts'
@@ -236,6 +236,7 @@ import { createMasterHandover, type MasterHandover } from '../services/nodes/han
 import { createNodeLinks, linkTimes, type NodeLinks } from '../services/nodes/links.ts'
 import { masterFlagsFor } from '../services/nodes/master-flags.ts'
 import { createMasterRelayRunner, type MasterRelayRunner } from '../services/nodes/master-relay.ts'
+import { createNodeMokupilotLaunch } from '../services/nodes/mokupilot-launch.ts'
 import { moveToDevice } from '../services/nodes/move-device.ts'
 import { createPilotBridgeRunner, type PilotBridgeRunner } from '../services/nodes/pilot-bridge.ts'
 import { createNodePilotCalls, type NodePilotCalls } from '../services/nodes/pilot-call.ts'
@@ -623,6 +624,7 @@ export async function startServer({
   // Whether MokuPilot is here for calls with a fork of a session: looked up again when its
   // setting changes, and once a minute for one installed or removed meanwhile.
   const mokupilot = mokupilotCheck(cfg)
+  const mokupilotStatus = mokupilotStatusCheck(cfg)
   // Side questions to a session go as Claude Code's /btw in its pane: nothing to look up here.
   const aside = () => true
   // A notification click asks for a session: pages that connect right after are told it too.
@@ -1277,6 +1279,7 @@ export async function startServer({
     setup: setup.summary,
     wake: wake.current,
     mokupilot,
+    mokupilotStatus,
     remote: listener.view,
     aside,
     accessRev: () => accessRev,
@@ -1454,6 +1457,15 @@ export async function startServer({
     },
   })
 
+  const mokupilotLauncher = createNodeMokupilotLaunch({
+    cfg,
+    links: () => nodeLinks,
+    aggregate: () => nodeAggregate,
+    localStatus: mokupilotStatus,
+    onLaunched: () => board.publish(),
+    log,
+  })
+
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
     setupRoute(setup),
@@ -1475,8 +1487,8 @@ export async function startServer({
     settingsRoute(),
     // Settings → Watches, Decisions, Away journal (#596), on this computer only.
     featureSettingsRoute(),
-    // Settings → MokuPilot…: where a call starts, here or on the viewer's computer.
-    ...mokupilotRoutes(cfg),
+    // Settings → MokuPilot…: where a call starts, and launching/showing MokuPilot.
+    ...mokupilotRoutes(cfg, { launcher: mokupilotLauncher }),
     // The user's presence: read, switched and set (the page, the phone, the Android app).
     ...presenceRoutes(presence),
     // The NetSuite session store (#860, #897): a MokuTab bridge's; a pure node relays it to its master.
@@ -2387,6 +2399,14 @@ export async function startServer({
         },
         handover: nodeHandover,
         functions: ownFunctions(),
+        mokupilotLaunch: async () => {
+          const r = await launchMokupilot(cfg)
+          if (r.ok) {
+            board.publish()
+            return { status: 200, body: r }
+          }
+          return { status: 409, body: r }
+        },
       }),
       log,
       onChange: () => {

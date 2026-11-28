@@ -15,6 +15,7 @@
 import { type BgTaskSummary, MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { checklistActive, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT } from './checklist.ts'
 import { decisionAnswerOf } from './decisions.ts'
+import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
 import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import type { DeviceLane } from './payload.ts'
@@ -30,6 +31,8 @@ export interface NodePart {
   machine?: string
   /** Its own lanes (#923): from `ownLanes` of a node that draws its master's, else its `categories`. */
   lanes?: DeviceLane[]
+  /** MokuPilot status on this node (#956). */
+  mokupilotStatus?: MokupilotStatus
 }
 
 /** The longest strings kept, as long as the board's own items carry. */
@@ -592,5 +595,13 @@ export function nodePart(
   const machine = nonEmpty(LEN.id)(raw.machine, k) as string | undefined
   // The offline copy keeps them as `lanes`.
   const lanes = list(LANE)(raw.ownLanes ?? raw.lanes ?? raw.categories, k) as DeviceLane[] | undefined
-  return { items, launches, schedules, ...(machine && { machine }), ...(lanes && lanes.length > 0 && { lanes }) }
+  const mokupilotStatus = mokupilotStatusOf(raw.mokupilotStatus)
+  return {
+    items,
+    launches,
+    schedules,
+    ...(machine && { machine }),
+    ...(lanes && lanes.length > 0 && { lanes }),
+    ...(mokupilotStatus && { mokupilotStatus }),
+  }
 }

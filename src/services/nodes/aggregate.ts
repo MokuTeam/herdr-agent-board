@@ -238,6 +238,7 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
           ...(update && { update }),
           // Its lanes as it has them (#923), for the device switch on it.
           ...(got?.part.lanes && { lanes: got.part.lanes }),
+          ...(got?.part.mokupilotStatus && { mokupilotStatus: got.part.mokupilotStatus }),
         })
         if (!got) continue
         out.items.push(...got.part.items)

@@ -110,6 +110,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'GET', path: /^\/api\/node\/pilot-bridge\/req\/[A-Za-z0-9_-]{8,64}\/body$/, door: true },
   { method: 'POST', path: /^\/api\/node\/pilot-bridge\/res\/[A-Za-z0-9_-]{8,64}$/, door: true },
   { method: 'POST', path: /^\/api\/node\/pilot-bridge\/stream\/[A-Za-z0-9_-]{8,64}$/, door: true },
+  // Plain Launch / Show MokuPilot on this node (#956).
+  { method: 'POST', path: '/api/node/mokupilot/launch', door: true },
   // The master relay (#764): the stream the master holds for this node's requests to it, a large
   // body of one, the answer's head and its stream chunks.
   { method: 'GET', path: '/api/node/master-relay', door: true },

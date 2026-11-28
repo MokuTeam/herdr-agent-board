@@ -30,6 +30,7 @@ import { claudeProgram, commandText } from '../core/launch/spawn-args.ts'
 import type { Limits } from '../core/limits.ts'
 import type { AdminEdge } from '../core/links.ts'
 import { familyTitle } from '../core/model-check.ts'
+import type { MokupilotStatus } from '../core/mokupilot.ts'
 import { dropMovedCards } from '../core/node-items.ts'
 import { LOCAL, nodeConfig, nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import type {
@@ -118,6 +119,8 @@ interface Options {
   wake?: () => WakeView | null
   /** Whether MokuPilot is here for calls with a fork of a session (services/mokupilot.ts). */
   mokupilot?: () => boolean
+  /** Local MokuPilot installation and running state (#956, services/mokupilot.ts). */
+  mokupilotStatus?: () => MokupilotStatus
   /** The remote mode as the page shows it; null while it is off (server/remote.ts). */
   remote?: () => RemoteView | null
   /** Whether the board can ask a session a side question (services/aside.ts: /btw in its pane). */
@@ -319,6 +322,7 @@ export function createBoardState({
   setup,
   wake,
   mokupilot,
+  mokupilotStatus,
   remote,
   aside,
   accessRev,
@@ -489,9 +493,10 @@ export function createBoardState({
             .filter(c => c.configured || items.some(i => i.category === c.id))
             .map(({ id, title, color }) => ({ id, title, color }))
         : []
+    const mpStatus = mokupilotStatus?.()
     const devices = others
       ? others.devices.map(d => {
-          if (d.id === LOCAL) return { ...d, lanes: ownLanes }
+          if (d.id === LOCAL) return { ...d, lanes: ownLanes, ...(mpStatus && { mokupilotStatus: mpStatus }) }
           const n = held?.[d.id] ?? 0
           return n > 0 ? { ...d, held: n } : d
         })
@@ -521,6 +526,7 @@ export function createBoardState({
       shells: terminalOn(cfg) ? (terminals?.keys() ?? []) : [],
       // mokupilot: whether a session's sheet offers a MokuPilot call with a fork of it.
       mokupilot: mokupilot?.() ?? false,
+      ...(mpStatus && { mokupilotStatus: mpStatus }),
       // fork: whether the board can fork a session into a new tab with its launcher.
       fork: canFork(cfg),
       // codexFork: only on a board with a Codex session that can fork, so other boards' payload stays as it was.

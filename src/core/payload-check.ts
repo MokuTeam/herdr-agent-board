@@ -1,6 +1,7 @@
 // The board payload's shape as a reader relies on it: the page (web/src/api/client.ts), and a
 // master reading a node's event stream (services/nodes/link.ts). Pure, and the page imports it, so
 // both take one check: a payload the page would refuse is refused by the master too.
+import { mokupilotStatusOf } from './mokupilot.ts'
 import type { BoardPayload, BoardProfile } from './payload.ts'
 
 export type Guard<T> = (value: unknown) => value is T
@@ -61,6 +62,8 @@ export const isBoardPayload: Guard<BoardPayload> = (value): value is BoardPayloa
   (value.shells === undefined || (Array.isArray(value.shells) && value.shells.every(s => typeof s === 'string'))) &&
   // Whether MokuPilot is here for calls (a board before it did not say).
   (value.mokupilot === undefined || typeof value.mokupilot === 'boolean') &&
+  // Local MokuPilot status (#956; a board before it did not say).
+  (value.mokupilotStatus === undefined || mokupilotStatusOf(value.mokupilotStatus) !== null) &&
   // Whether the board can fork a session (a board before forks did not say).
   (value.fork === undefined || typeof value.fork === 'boolean') &&
   // Whether the board can ask side questions (a board before them did not say).

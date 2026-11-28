@@ -7,6 +7,7 @@
 //   (useToolbarCollapse + useCollapse), surfacing a compact restore button (#toolbar-peek) in Row 1.
 // - Below Row 2: connection banner, optional workdesk line, and the 5 column heads.
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { api, errorText } from '../api/client.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
 import { useCollapse } from '../hooks/useCollapse.ts'
 import { useColumnWidths } from '../hooks/useColumnWidths.ts'
@@ -19,6 +20,7 @@ import type { ToolbarMenu } from '../hooks/useToolbarMore.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { deviceOptions, pickedDevice } from '../models/devices.ts'
 import { litLanes } from '../models/lane-picks.ts'
+import { isMokupilotLaunchReply, mokupilotToolbarTarget } from '../models/mokupilot.ts'
 import { pickedProfile, profileOptions } from '../models/profiles.ts'
 import { adminHere } from '../models/remote-page.ts'
 import { columnHeads, documentTitle, laneOptions, summaryParts } from '../models/toolbar.ts'
@@ -30,7 +32,7 @@ import { CalendarButton } from './calendar/CalendarButton.tsx'
 import { classNames } from './class-names.ts'
 import { DeviceSwitch } from './devices/DeviceSwitch.tsx'
 import { NodeMasterBanner } from './devices/NodeMasterBanner.tsx'
-import { CloseIcon, FilterIcon, JournalIcon, MenuIcon, PlusIcon, SearchIcon } from './icons.tsx'
+import { CloseIcon, FilterIcon, JournalIcon, MenuIcon, PhoneIcon, PlusIcon, SearchIcon } from './icons.tsx'
 import { Lanes } from './Lanes.tsx'
 import { NextAttention } from './NextAttention.tsx'
 import { ProfileSwitch } from './ProfileSwitch.tsx'
@@ -82,7 +84,7 @@ export function Toolbar({
   railAlert = false,
 }: ToolbarProps) {
   const t = useT()
-  const { data, ui, dispatch, canMutate, canEdit, now } = useBoardContext()
+  const { data, ui, dispatch, canMutate, canEdit, toast, now } = useBoardContext()
   const { visible, categoryOf, anyProfile, anyDevice, lanes: categories } = useBoardView()
   const lanes = data && laneOptions(categories, visible, ui.filter, categoryOf, t)
   const profiles = data && profileOptions(data.profiles, anyProfile, t)
@@ -93,6 +95,23 @@ export function Toolbar({
   const fit = useRef<HTMLDivElement>(null)
   const filters = useRef<HTMLDivElement>(null)
   const [phoneSearchOpen, setPhoneSearchOpen] = useState(false)
+  const [mpLaunching, setMpLaunching] = useState(false)
+  const mpTarget = mokupilotToolbarTarget(data, t('mokupilot.thisDevice'))
+
+  const launchMokupilotApp = async () => {
+    if (mpLaunching) return
+    setMpLaunching(true)
+    try {
+      const res = await api.post('/api/mokupilot/launch', {}, isMokupilotLaunchReply)
+      toast(
+        t(res.state === 'running' ? 'mokupilot.alreadyRunningOn' : 'mokupilot.launchedOn', { device: res.deviceTitle }),
+      )
+    } catch (err) {
+      toast(errorText(err, t), true)
+    } finally {
+      setMpLaunching(false)
+    }
+  }
   const scrolled = useScrolled()
   const collapse = useToolbarCollapse(filters, true)
   useCollapse(filters, collapse.collapsed)
@@ -256,6 +275,25 @@ export function Toolbar({
               >
                 <JournalIcon />
                 <span>{journal.label}</span>
+              </button>
+            )}
+            {mpTarget && (
+              <button
+                type="button"
+                className={classNames('tb-btn mokupilot-tb-btn', mpTarget.running && 'running')}
+                id="mokupilot-launch-tb"
+                disabled={!canEdit || mpLaunching}
+                title={t(mpTarget.running ? 'mokupilot.showHint' : 'mokupilot.launchHint', { device: mpTarget.title })}
+                aria-label={t(mpTarget.running ? 'mokupilot.showHint' : 'mokupilot.launchHint', {
+                  device: mpTarget.title,
+                })}
+                onClick={() => void launchMokupilotApp()}
+              >
+                <PhoneIcon />
+                {mpTarget.running && <span className="mokupilot-tb-dot" aria-hidden="true" />}
+                <span>
+                  {t(mpTarget.running ? 'mokupilot.showOn' : 'mokupilot.launchOn', { device: mpTarget.title })}
+                </span>
               </button>
             )}
             <StatusControl anchor={limitsAnchor} alerts={alertCount} />

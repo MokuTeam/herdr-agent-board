@@ -90,6 +90,8 @@ export interface NodeDoorSources {
   handover?: NodeHandover
   /** `/api/node/functions...` (#864, services/node/fn-sync.ts): the MokuTab functions folder, synced through the master. */
   functions?: NodeFunctions
+  /** `POST /api/node/mokupilot/launch` (#956): launch or show MokuPilot on this node. */
+  mokupilotLaunch?: () => Promise<Answer>
 }
 
 /** A bundle of the functions registry over the door: its tree is 16 MB at most, base64 in JSON. */
@@ -313,6 +315,19 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
       : []),
     ...(o.handover ? handoverDoorRoutes(o.handover) : []),
     ...(o.functions ? functionsDoorRoutes(o.functions) : []),
+    ...(o.mokupilotLaunch
+      ? [
+          {
+            method: 'POST' as const,
+            path: '/api/node/mokupilot/launch',
+            async handle() {
+              const fn = o.mokupilotLaunch
+              if (!fn) return json(404, { ok: false, error: 'not found' })
+              return answer(await fn())
+            },
+          },
+        ]
+      : []),
   ]
 }
 
