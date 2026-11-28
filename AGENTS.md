@@ -18,6 +18,26 @@ same thing, every change starts from an issue:
   request), and what comes up on the way goes into the issue, so the next person finds it there.
   A finding outside your task gets an issue of its own instead of a change in passing.
 
+## The smallest complete change
+
+Adapted from [Ponytail](https://github.com/DietrichGebert/ponytail) (MIT). Before writing new code,
+stop at the first rung that holds:
+
+1. Does it need to exist? Skip unasked features, options, wrappers and abstractions.
+2. Already in this codebase (a helper, pattern or module)? Reuse it.
+3. Standard library or platform feature? Use it.
+4. An installed dependency? Use it; never add one for a few lines.
+5. Otherwise, the minimum code that works.
+
+- **Complete, not half-done.** Be lazy about the solution, never about the change: update every
+  caller, test and fixture it breaks. Never cut validation at trust boundaries, error handling
+  against data loss, security, accessibility, or what the issue asks for.
+- **Mark shortcuts.** A shortcut with a known limit gets a code comment
+  `shortcut: <the limit>, <when to upgrade>`. A reviewer treats a marked shortcut as a decision,
+  not a finding, unless the expected load already crosses it.
+- **End every done report with risks.** A thread done entry and pull request body end with one or
+  two lines naming what was skipped or not checked, and any risk the owner must know.
+
 ## Everyone's setup, not yours
 
 The board runs on many machines, each set up its own way: Windows, macOS and Linux; Claude Code
