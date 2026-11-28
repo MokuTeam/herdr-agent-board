@@ -128,7 +128,7 @@ export function createWorkdeskWatcher({
         }
 
         async function publishTopology(tasks: Map<number, WorkdeskTask> | null): Promise<void> {
-          const observeNode = device && tasks ? nodeActivity?.() : undefined
+          const observeNode = device && tasks && workersSupported ? nodeActivity?.() : undefined
           let topology: WorkdeskTopology | null = null
           if (device && tasks) {
             try {
@@ -146,7 +146,7 @@ export function createWorkdeskWatcher({
               signal,
             )
             for (const entry of remote) {
-              if (await heartbeat(entry.topology, workersSupported ? entry.worker_activity : undefined)) {
+              if (await heartbeat(entry.topology, entry.worker_activity)) {
                 if (entry.current) publishedNodes.add(entry.device)
                 else publishedNodes.delete(entry.device)
               }
