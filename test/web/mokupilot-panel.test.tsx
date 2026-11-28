@@ -10,6 +10,7 @@ import type { MenuEntry } from '../../web/src/models/menu-model.ts'
 import {
   isMokupilotLaunchReply,
   isMokupilotView,
+  launchToastLine,
   type MokupilotView,
   mokupilotToolbarTarget,
   nowLine,
@@ -201,7 +202,20 @@ describe('Launch / Show MokuPilot UI (#956)', () => {
         target: { device: 'local', title: 'Local', installed: true, running: false, version: null, online: true },
       }),
     ).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'shown', device: 'local', deviceTitle: 'Local' })).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'launched', device: 'local', deviceTitle: 'Local' })).toBe(true)
     expect(isMokupilotLaunchReply({ ok: true, state: 'running', device: 'local', deviceTitle: 'Local' })).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'other', device: 'local', deviceTitle: 'Local' })).toBe(false)
+
+    const en = translator('en')
+    expect(launchToastLine({ state: 'shown', deviceTitle: 'WinBox' }, en)).toBe('MokuPilot window brought up on WinBox')
+    expect(launchToastLine({ state: 'launched', deviceTitle: 'WinBox' }, en)).toBe('MokuPilot launched on WinBox')
+    expect(launchToastLine({ state: 'running', deviceTitle: 'WinBox' }, en)).toBe(
+      'MokuPilot is already running on WinBox',
+    )
+    const ru = translator('ru')
+    expect(launchToastLine({ state: 'shown', deviceTitle: 'WinBox' }, ru)).toBe('Окно MokuPilot показано на WinBox')
+    expect(launchToastLine({ state: 'launched', deviceTitle: 'WinBox' }, ru)).toBe('MokuPilot запущен на WinBox')
   })
 
   test('toolbar shows Launch/Show MokuPilot with device name only when a device has MokuPilot', () => {

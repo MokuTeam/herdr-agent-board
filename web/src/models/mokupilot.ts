@@ -40,7 +40,7 @@ export interface MokupilotView extends MokupilotPlace {
 /** POST /api/mokupilot/launch success answer. */
 export interface MokupilotLaunchReply {
   ok: true
-  state: 'launched' | 'running'
+  state: 'launched' | 'shown' | 'running'
   device: string
   deviceTitle: string
   version?: string | null
@@ -72,9 +72,20 @@ export const isMokupilotView = (v: unknown): v is MokupilotView =>
 export const isMokupilotLaunchReply = (v: unknown): v is MokupilotLaunchReply =>
   isRecord(v) &&
   v.ok === true &&
-  (v.state === 'launched' || v.state === 'running') &&
+  (v.state === 'launched' || v.state === 'shown' || v.state === 'running') &&
   typeof v.device === 'string' &&
   typeof v.deviceTitle === 'string'
+
+/** Toast line for POST /api/mokupilot/launch's answer. */
+export function launchToastLine(reply: Pick<MokupilotLaunchReply, 'state' | 'deviceTitle'>, t: Translator): string {
+  const key =
+    reply.state === 'shown'
+      ? 'mokupilot.shownOn'
+      : reply.state === 'running'
+        ? 'mokupilot.alreadyRunningOn'
+        : 'mokupilot.launchedOn'
+  return t(key, { device: reply.deviceTitle })
+}
 
 export interface MokupilotToolbarTarget {
   device: string

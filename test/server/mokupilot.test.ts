@@ -3,7 +3,7 @@
 // stand-in (support/fake-launcher.ts) that writes down how it was started.
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isBoardPayload } from '../../web/src/api/client.ts'
@@ -347,7 +347,7 @@ test('the older "link": true reads as the link mode, and reading never rewrites 
   assert.equal(out.why, 'loopback-direct')
 }, 30_000)
 
-test('POST /api/mokupilot/launch: launches via launcher.json, skips spawn when running, refuses bad guards/v', async () => {
+test('POST /api/mokupilot/launch: launches via launcher.json, spawns and answers shown when running, refuses bad guards/v', async () => {
   const launcher = fileURLToPath(new URL('../support/fake-launcher.ts', import.meta.url))
   const box = await sandbox()
   const record = join(box.dir, 'launch.json')
@@ -406,19 +406,22 @@ test('POST /api/mokupilot/launch: launches via launcher.json, skips spawn when r
   writeFileSync(join(stateDir, 'app.json'), JSON.stringify({ pid: 999999999, started: 1795000000, version: '1.5.0' }))
   assert.equal((await get()).target && ((await get()).target as { running: boolean }).running, false)
 
-  // Alive app.json -> returns running and never spawns
+  // Alive app.json -> spawns launcher argv+cwd and returns shown
   writeFileSync(join(stateDir, 'app.json'), JSON.stringify({ pid: process.pid, started: 1795000000, version: '1.5.0' }))
-  writeFileSync(record, '')
-  const already = await post('/api/mokupilot/launch', {})
-  assert.equal(already.status, 200)
-  assert.deepEqual(await already.json(), {
+  rmSync(record, { force: true })
+  const shown = await post('/api/mokupilot/launch', {})
+  assert.equal(shown.status, 200)
+  assert.deepEqual(await shown.json(), {
     ok: true,
-    state: 'running',
+    state: 'shown',
+    file: process.execPath,
     pid: process.pid,
     version: '1.5.0',
     device: 'local',
     deviceTitle: ((await get()).target as { title: string }).title,
   })
-  await Bun.sleep(200)
-  assert.equal(readFileSync(record, 'utf8'), '')
+  await until(() => existsSync(record) && readFileSync(record, 'utf8').length > 0, 10_000)
+  const shownSeen = JSON.parse(readFileSync(record, 'utf8')) as { args: string[]; cwd: string }
+  assert.deepEqual(shownSeen.args, ['ui'])
+  assert.equal(shownSeen.cwd, realpathSync(repo))
 }, 30_000)

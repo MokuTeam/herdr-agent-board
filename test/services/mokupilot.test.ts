@@ -549,7 +549,7 @@ test('readMokupilotApp & mokupilotLocalStatus: running checks app.json pid alive
   }
 })
 
-test('launchMokupilot: spawns detached/no-shell/windowsHide with launcher.json argv+cwd, never spawns when running', async () => {
+test('launchMokupilot: spawns detached/no-shell/windowsHide with launcher.json argv+cwd or configured command, answers shown when running', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-mp-launch-'))
   try {
     const state = join(dir, '.meeting-copilot')
@@ -601,32 +601,63 @@ test('launchMokupilot: spawns detached/no-shell/windowsHide with launcher.json a
     assert.equal(r.opts.env?.HERDR_PANE_ID, undefined)
     assert.equal(r.opts.env?.HERDR_TAB_ID, undefined)
 
-    // 2. Stale app.json (dead pid) -> still spawns
+    // 2. Stale app.json (dead pid) -> still spawns and answers launched
     writeFileSync(app, JSON.stringify({ pid: 88888, started: 1795000000, version: '3.0.0' }))
     const stale = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: () => false, run })
-    assert.equal(stale.ok, true)
+    assert.deepEqual(stale, { ok: true, state: 'launched', file: process.execPath, version: '3.0.0' })
     assert.equal(runs.length, 2)
 
-    // 3. Running (app.json present + pid alive) -> returns running, NEVER spawns
-    const running = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: pid => pid === 88888, run })
-    assert.deepEqual(running, { ok: true, state: 'running', pid: 88888, version: '3.0.0' })
-    assert.equal(runs.length, 2)
+    // 3. Running (app.json present + pid alive) -> spawns once with same argv+cwd+options and answers shown
+    const shown = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: pid => pid === 88888, run })
+    assert.deepEqual(shown, { ok: true, state: 'shown', file: process.execPath, pid: 88888, version: '3.0.0' })
+    assert.equal(runs.length, 3)
+    const s = runs[2]
+    assert.ok(s)
+    assert.equal(s.file, process.execPath)
+    assert.deepEqual(s.args, [join(repo, 'run.py'), 'ui'])
+    assert.equal(s.opts.cwd, repo)
+    assert.equal(s.opts.detached, true)
+    assert.equal(s.opts.shell, false)
+    assert.equal(s.opts.stdio, 'ignore')
+    assert.equal(s.opts.windowsHide, true)
+    assert.equal(s.child.unrefed, true)
+    assert.equal(s.opts.env?.HERDR_PANE_ID, undefined)
+    assert.equal(s.opts.env?.HERDR_TAB_ID, undefined)
 
-    // 4. Unknown v in launcher.json -> refused, never spawns
-    writeFileSync(launcher, JSON.stringify({ v: 99, argv: [process.execPath, 'ui'], cwd: repo }))
-    const badV = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: () => false, run })
-    assert.equal(badV.ok, false)
-    assert.match(badV.ok ? '' : badV.error, /Unsupported MokuPilot launcher\.json/)
-    assert.equal(runs.length, 2)
-
-    // 5. mokupilot: false -> refused, never spawns
-    const off = await launchMokupilot(
-      { mokupilot: false },
-      { home: dir, platform: 'linux', env, alive: () => false, run },
+    // 4. Configured mokupilot.command when running -> spawns once with configured command and answers shown
+    const configured = await launchMokupilot(
+      { mokupilot: { command: [process.execPath, 'custom-arg'] } },
+      { home: dir, platform: 'linux', env, alive: pid => pid === 88888, run },
     )
-    assert.equal(off.ok, false)
-    assert.match(off.ok ? '' : off.error, /turned off/)
-    assert.equal(runs.length, 2)
+    assert.deepEqual(configured, { ok: true, state: 'shown', file: process.execPath, pid: 88888, version: '3.0.0' })
+    assert.equal(runs.length, 4)
+    const c = runs[3]
+    assert.ok(c)
+    assert.equal(c.file, process.execPath)
+    assert.deepEqual(c.args, ['custom-arg'])
+    assert.equal(c.opts.cwd, undefined)
+    assert.equal(c.opts.detached, true)
+    assert.equal(c.opts.shell, false)
+    assert.equal(c.opts.stdio, 'ignore')
+    assert.equal(c.opts.windowsHide, true)
+    assert.equal(c.child.unrefed, true)
+
+    // 5. Unknown v in launcher.json -> refused, never spawns (both not running and running)
+    writeFileSync(launcher, JSON.stringify({ v: 99, argv: [process.execPath, 'ui'], cwd: repo }))
+    for (const alive of [() => false, (pid: number) => pid === 88888]) {
+      const badV = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive, run })
+      assert.equal(badV.ok, false)
+      assert.match(badV.ok ? '' : badV.error, /Unsupported MokuPilot launcher\.json/)
+      assert.equal(runs.length, 4)
+    }
+
+    // 6. mokupilot: false -> refused, never spawns (both not running and running)
+    for (const alive of [() => false, (pid: number) => pid === 88888]) {
+      const off = await launchMokupilot({ mokupilot: false }, { home: dir, platform: 'linux', env, alive, run })
+      assert.equal(off.ok, false)
+      assert.match(off.ok ? '' : off.error, /turned off/)
+      assert.equal(runs.length, 4)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

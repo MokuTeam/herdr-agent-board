@@ -20,7 +20,7 @@ import type { ToolbarMenu } from '../hooks/useToolbarMore.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { deviceOptions, pickedDevice } from '../models/devices.ts'
 import { litLanes } from '../models/lane-picks.ts'
-import { isMokupilotLaunchReply, mokupilotToolbarTarget } from '../models/mokupilot.ts'
+import { isMokupilotLaunchReply, launchToastLine, mokupilotToolbarTarget } from '../models/mokupilot.ts'
 import { pickedProfile, profileOptions } from '../models/profiles.ts'
 import { adminHere } from '../models/remote-page.ts'
 import { columnHeads, documentTitle, laneOptions, summaryParts } from '../models/toolbar.ts'
@@ -103,9 +103,7 @@ export function Toolbar({
     setMpLaunching(true)
     try {
       const res = await api.post('/api/mokupilot/launch', {}, isMokupilotLaunchReply)
-      toast(
-        t(res.state === 'running' ? 'mokupilot.alreadyRunningOn' : 'mokupilot.launchedOn', { device: res.deviceTitle }),
-      )
+      toast(launchToastLine(res, t))
     } catch (err) {
       toast(errorText(err, t), true)
     } finally {
