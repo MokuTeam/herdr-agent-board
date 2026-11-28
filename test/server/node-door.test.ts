@@ -17,7 +17,7 @@ import { NODE_PORT } from '../../src/core/nodes.ts'
 import { REMOTE_API } from '../../src/core/remote.ts'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
+import { NODE_ONLY_ROUTES, routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
 
 const TOKEN_A = 'A'.repeat(43)
 const TOKEN_B = 'B'.repeat(43)
@@ -695,13 +695,8 @@ describe('without node', () => {
     // node puts first: the NetSuite store's check of its bridge's token (#860), the passkey
     // loopback guard for master-scoped settings (#887), then the master relay (#764). The door
     // adds no route to it.
-    const nodeOnly = [
-      { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
-      { method: 'ANY', path: '^\\/api\\/master\\/team\\/confirm\\/' },
-      { method: 'ANY', path: '^\\/api\\/' },
-    ]
-    expect(nodeTable.slice(0, nodeOnly.length)).toEqual(nodeOnly)
-    expect(routeTable(proc)).toEqual(nodeTable.slice(nodeOnly.length))
+    expect(nodeTable.slice(0, NODE_ONLY_ROUTES.length)).toEqual(NODE_ONLY_ROUTES)
+    expect(routeTable(proc)).toEqual(nodeTable.slice(NODE_ONLY_ROUTES.length))
     expect(await (await fetch(`${url}/api/hello`)).text()).toBe(mainHello())
     expect(await listens(doorPort)).toBe(false)
     if (defaultFree) expect(await listens(NODE_PORT)).toBe(false)

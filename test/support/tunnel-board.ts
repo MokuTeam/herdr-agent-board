@@ -141,6 +141,17 @@ export function routeTable(proc: Child): TableRoute[] {
 }
 
 /**
+ * The three prefix routes only a node board puts ahead of the plain route table: the NetSuite
+ * store's bridge-token check (#860), the passkey loopback guard for master-scoped settings (#887),
+ * and the master relay (#764).
+ */
+export const NODE_ONLY_ROUTES: TableRoute[] = [
+  { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
+  { method: 'ANY', path: '^\\/api\\/master\\/team\\/confirm\\/' },
+  { method: 'ANY', path: '^\\/api\\/' },
+]
+
+/**
  * One raw path for each RegExp route, by its source: a session `s1`, a launch `l1`, a day's upload.
  * Desktop-only spellings are avoided, so that a route reached with a login is the route itself.
  */
