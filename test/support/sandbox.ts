@@ -165,7 +165,7 @@ export async function sandbox(t?: Registrar): Promise<Sandbox> {
 
 export async function until(fn: () => unknown, timeout = 5000): Promise<void> {
   const deadline = Date.now() + timeout
-  while (!fn()) {
+  while (!(await fn())) {
     if (Date.now() > deadline) throw new Error('Timed out waiting for test fixture')
     await new Promise(resolve => setTimeout(resolve, 10))
   }

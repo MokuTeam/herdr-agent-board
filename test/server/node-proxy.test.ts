@@ -21,17 +21,8 @@ import type { Item } from '../../src/core/types.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
-import { type Sandbox, sandbox } from '../support/sandbox.ts'
+import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { routeTable, seedAccess, stateFolder, viaCaddy } from '../support/tunnel-board.ts'
-
-/** Waits until `fn` (awaited) holds: sandbox.ts's until takes a plain predicate only. */
-async function until(fn: () => unknown, timeout = 5000): Promise<void> {
-  const deadline = Date.now() + timeout
-  while (!(await fn())) {
-    if (Date.now() > deadline) throw new Error('Timed out waiting for test fixture')
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-}
 
 const K = '@server-1:pane-p'
 /** A login cookie's token: 43 characters of base64url. */

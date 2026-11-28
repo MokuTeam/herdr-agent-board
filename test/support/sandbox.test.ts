@@ -99,6 +99,23 @@ test('a test run cut off midway leaves nothing its sandbox started running, a de
   }
 }, 40_000)
 
+test('until awaits async predicates and still handles sync predicates and timeouts', async () => {
+  let asyncCalls = 0
+  await until(async () => {
+    await Bun.sleep(15)
+    return ++asyncCalls >= 3
+  }, 2000)
+  expect(asyncCalls).toBe(3)
+
+  await expect(until(async () => false, 60)).rejects.toThrow('Timed out waiting for test fixture')
+
+  let syncCalls = 0
+  await until(() => ++syncCalls >= 3, 2000)
+  expect(syncCalls).toBe(3)
+
+  await expect(until(() => false, 60)).rejects.toThrow('Timed out waiting for test fixture')
+})
+
 afterAll(() => {
   // Registered by onTestFinished: the directory is gone once the test ended.
   expect(dirs.length).toBe(1)
