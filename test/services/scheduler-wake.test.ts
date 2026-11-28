@@ -295,9 +295,10 @@ for (const [name, wake, why] of [
     },
   )
 
-for (const scenario of ['finish', 'sleep', 'ambiguous after wake'] as const) {
+for (const scenario of ['finish', 'sleep', 'Codex master', 'ambiguous after wake'] as const) {
   test(`Workdesk scheduler wake: ${scenario}`, async () => {
     const ambiguous = scenario === 'ambiguous after wake'
+    const codex = scenario === 'Codex master'
     const reason = scenario === 'sleep' ? 'sleep' : 'finish'
     const box = await sandbox()
     const { cwd, list } = workSleeper(box)
@@ -318,23 +319,58 @@ for (const scenario of ['finish', 'sleep', 'ambiguous after wake'] as const) {
     const sleepers = join(stateDir(box), 'wake-sessions.json')
     const wakeState = JSON.parse(readFileSync(sleepers, 'utf8'))
     wakeState.p2 = { ...wakeState.p1, session: worker, name: 'BOARD-24 · тест' }
+    const codexHome = join(box.dir, 'Codex home')
+    if (codex) {
+      const logs = join(codexHome, 'sessions', '2026', '11', '23')
+      mkdirSync(logs, { recursive: true })
+      writeFileSync(
+        join(logs, `rollout-2026-11-23T10-00-00-${SID}.jsonl`),
+        `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd } })}\n`,
+      )
+      writeFileSync(
+        join(stateDir(box), 'wake-codex.json'),
+        JSON.stringify({
+          [SID]: { ...wakeState.p1, pane: 'p1', argv: [], workspace: 'w1', workspaceLabel: 'Test' },
+        }),
+      )
+      delete wakeState.p1
+    }
     writeFileSync(sleepers, JSON.stringify(wakeState))
     const foreignPane = live(foreign, 'p3', 'idle')
-    const masterPane = live(SID, 'p1', 'idle')
+    const masterPane = { ...live(SID, 'p1', 'idle'), agent: codex ? 'codex' : 'claude' }
     const snapshot = (...panes: object[]) => ({
       panes,
       workspaces: [{ workspace_id: 'w1', label: 'Test' }],
       tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
     })
-    const before = snapshot(
-      { pane_id: 'p1', terminal_id: 'term-p1', cwd, workspace_id: 'w1', tab_id: 't1' },
-      workerPane,
-      foreignPane,
-    )
+    const shellPane = {
+      pane_id: 'p1',
+      terminal_id: 'term-p1',
+      cwd,
+      workspace_id: 'w1',
+      tab_id: 't1',
+      label: '💤 Report',
+    }
+    const before = snapshot(shellPane, workerPane, foreignPane)
     const after = snapshot(masterPane, workerPane, foreignPane, ...(ambiguous ? [live(SID, 'p4', 'idle')] : []))
     herdrAsleep(box, cwd, {
       shell: process.platform === 'win32' ? 'pwsh.exe' : 'zsh',
       extra: {
+        ...(codex && {
+          'pane get': {
+            result: { pane: shellPane },
+            until: ['pane run'],
+            // biome-ignore lint/suspicious/noThenProperty: fake herdr state after wake
+            then: { result: { pane: masterPane } },
+          },
+          'agent get': {
+            result: { agent: null },
+            until: ['pane run'],
+            // biome-ignore lint/suspicious/noThenProperty: fake herdr state after wake
+            then: { result: { agent: masterPane } },
+          },
+          'agent read': { text: '› \x1b[2mAsk Codex\x1b[0m' },
+        }),
         'api snapshot': {
           result: { snapshot: before },
           until: ['pane run'],
@@ -388,7 +424,8 @@ for (const scenario of ['finish', 'sleep', 'ambiguous after wake'] as const) {
       { env: box.env },
     )
     assert.equal(seed.exitCode, 0, seed.stderr.toString())
-    const proc = await scheduler(box, { workdesk, profiles: list, wake: false }, boardOnPath(box))
+    const env = { ...boardOnPath(box), CODEX_HOME: codexHome }
+    const proc = await scheduler(box, { workdesk, profiles: list, wake: false }, env)
     const wakeCalls = () => box.calls().filter(call => call[0] === 'pane' && call[1] === 'run')
     const promptCalls = () => box.calls().filter(call => call[0] === 'agent' && call[1] === 'prompt')
     await until(() => wakeCalls().length === 1 && (ambiguous || prompts(box).length === 1), 4_000).catch(err => {
@@ -398,6 +435,7 @@ for (const scenario of ['finish', 'sleep', 'ambiguous after wake'] as const) {
     })
     assert.equal(wakeCalls()[0]?.[2], 'p1')
     assert.match(wakeCalls()[0]?.join(' ') ?? '', new RegExp(SID))
+    if (codex) assert.match(wakeCalls()[0]?.join(' ') ?? '', /resume --codex/)
     if (ambiguous) {
       // The local wake renames the pane at the end, before the scheduler's fresh collect.
       await until(() => {
@@ -418,7 +456,7 @@ for (const scenario of ['finish', 'sleep', 'ambiguous after wake'] as const) {
     }
     proc.kill()
     await proc.exited
-    await scheduler(box, { workdesk, profiles: list, wake: false }, boardOnPath(box))
+    await scheduler(box, { workdesk, profiles: list, wake: false }, env)
     await Bun.sleep(1300)
     assert.equal(wakeCalls().length, 1)
     assert.equal(promptCalls().length, ambiguous ? 0 : 1)
