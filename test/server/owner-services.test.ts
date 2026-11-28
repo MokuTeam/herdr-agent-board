@@ -107,6 +107,7 @@ test('a passkey issues an isolated MCP identity with attribution, spawn limits a
   expect((await rpc({ 'x-board-session': service.key })).status).toBe(401)
   expect((await rpc({ ...headers, 'x-board-session': 'pane-wA:p9' })).status).toBe(400)
   expect((await rpc({ ...headers, 'x-board-pane': 'wA:p9' })).status).toBe(400)
+  expect((await rpc({ ...headers, 'x-board-workspace': 'w12' })).status).toBe(400)
   expect((await rpc({ ...headers, origin: 'https://example.com' })).status).toBe(403)
   expect((await fetch(url + path, { headers })).status).toBe(403)
   expect((await post(url, path, { op: 'revoke', key: service.key }, headers)).status).toBe(403)

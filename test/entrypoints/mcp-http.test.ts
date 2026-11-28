@@ -264,6 +264,15 @@ describe('the caller in the env', () => {
       HERDR_WORKSPACE_ID: 'w2',
     })
   })
+
+  test('workspace alone does not mark BOARD_MCP_CALLER', () => {
+    expect(callerEnv(board, { workspace: 'w12' })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      HERDR_WORKSPACE_ID: 'w12',
+    })
+  })
 })
 
 describe('the child', () => {
@@ -285,18 +294,25 @@ describe('the child', () => {
         exists: () => false,
         workspaceOf: async pane => {
           asked.push(pane)
-          return 'wA'
+          return pane === 'p1' ? 'wA' : undefined
         },
+        fallbackWorkspace: async c => (c.session === 'day-1' ? 'w12' : undefined),
       })
       const spawn = { program: 'spawn-agent' as const, argv: ['--name', 'cleo'] }
       const caller = { pane: 'p1', configDir: '/home/anna/.claude-work' }
       expect((await run(spawn, caller)).out).toEqual(['p1|wA|/home/anna/.claude-work|--name cleo'])
+      // Pane caller prefers live workspaceOf(pane) over a stale header workspace, falling back only when undefined.
+      expect((await run(spawn, { pane: 'p1', workspace: 'w0' })).out).toEqual(['p1|wA||--name cleo'])
+      expect((await run(spawn, { pane: 'p2', workspace: 'w0' })).out).toEqual(['p2|w0||--name cleo'])
       expect((await run({ program: 'board', argv: ['agents'] }, caller)).out).toEqual([
         'p1||/home/anna/.claude-work|agents',
       ])
+      // Headless session caller keeps its header workspace or falls back via fallbackWorkspace.
+      expect((await run(spawn, { session: 'day-1', workspace: 'w12' })).out).toEqual(['|w12||--name cleo'])
+      expect((await run(spawn, { session: 'day-1' })).out).toEqual(['|w12||--name cleo'])
       expect((await run(spawn, { session: 'ben-1' })).out).toEqual(['|||--name cleo'])
       expect((await run(spawn, null)).out).toEqual(['|||--name cleo'])
-      expect(asked).toEqual(['p1'])
+      expect(asked).toEqual(['p1', 'p1', 'p2'])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

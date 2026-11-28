@@ -448,7 +448,7 @@ export async function spawnAgent(
     isDir = statSync(cwd).isDirectory()
   } catch {}
   if (!isDir) throw new Error(`No such folder: ${cwd}`)
-  const workspace = o.workspace || process.env.HERDR_WORKSPACE_ID
+  const workspace = o.workspace || env.HERDR_WORKSPACE_ID
   if (!o.pane && !workspace) throw new Error('No herdr workspace: run it inside herdr or pass --workspace')
   const isCodex = o.agent === CODEX_AGENT
   const isAgy = o.agent === AGY_AGENT

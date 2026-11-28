@@ -510,17 +510,25 @@ export function childRunner(o: {
    */
   workspaceOf?: (pane: string) => Promise<string | undefined>
   serviceWorkspace?: () => Promise<string | undefined>
+  fallbackWorkspace?: (caller: Caller) => Promise<string | undefined>
   runMs?: Partial<Record<BoardRun['program'], number>>
 }): Runner {
   return async (run, given) => {
     let caller = given
-    if (run.program === 'spawn-agent' && caller?.pane && !caller.workspace && o.workspaceOf) {
-      const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
-      if (workspace) caller = { ...caller, workspace }
-    }
-    if (run.program === 'spawn-agent' && caller?.ownerService && o.serviceWorkspace) {
-      const workspace = await o.serviceWorkspace().catch(() => undefined)
-      if (workspace) caller = { ...caller, workspace }
+    if (run.program === 'spawn-agent') {
+      if (caller?.pane && o.workspaceOf) {
+        const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
+        if (workspace) caller = { ...caller, workspace }
+      }
+      if (!caller?.workspace) {
+        const workspace =
+          caller?.ownerService && o.serviceWorkspace
+            ? await o.serviceWorkspace().catch(() => undefined)
+            : (caller?.session || caller?.ownerService) && o.fallbackWorkspace
+              ? await o.fallbackWorkspace(caller).catch(() => undefined)
+              : undefined
+        if (workspace) caller = { ...caller, workspace }
+      }
     }
     const file = join(o.root, 'src', 'entrypoints', PROGRAM_FILE[run.program])
     const cwd = caller?.cwd && o.exists(caller.cwd) ? caller.cwd : o.cwd
