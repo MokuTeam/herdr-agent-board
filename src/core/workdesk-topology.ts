@@ -60,3 +60,9 @@ export function topologyV1(device: string, observedAt: number, masters: MasterOb
 }
 
 export const WORKDESK_NODE_SESSIONS = '/api/node/workdesk-sessions'
+
+/** Workdesk's worker activity is for a visible worker explicitly named for this card. */
+export function workerTaskKey(name: string | undefined): string | null {
+  if (!name || name.length > 100 || NAME_CONTROL.test(name)) return null
+  return /^([A-Z]{1,12}-[1-9][0-9]{0,15}) · \S/.exec(name)?.[1] ?? null
+}

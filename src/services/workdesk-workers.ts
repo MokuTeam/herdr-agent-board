@@ -3,13 +3,15 @@ import { type BoardDb, openDb } from '../adapters/db.ts'
 import { agentGet, snapshot } from '../adapters/herdr.ts'
 import { getThread } from '../adapters/work-thread-store.ts'
 import { workdeskHandoffTable } from '../adapters/workdesk-store.ts'
-import { changeWorkerRoster, type WorkerChange } from '../adapters/workdesk-worker-store.ts'
+import { changeWorkerRoster, type WorkerChange, type WorkerRound } from '../adapters/workdesk-worker-store.ts'
 import { isNodeOnly, nodeKey } from '../core/nodes.ts'
 import { isMirrored } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
 import { isOpen } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
-import { stableWorkdeskSid, workdeskAgent } from '../core/workdesk-topology.ts'
+import { stableWorkdeskSid, workdeskAgent, workerTaskKey } from '../core/workdesk-topology.ts'
+
+import type { NodeRosterSession } from './workdesk-node-roster.ts'
 
 async function callerSid(): Promise<string> {
   const pane = process.env.HERDR_PANE_ID
@@ -27,35 +29,55 @@ async function callerSid(): Promise<string> {
   throw new Error('Workdesk workers requires the master’s own Claude or Codex session with an exact Herdr SID')
 }
 
-function requireHandoff(db: BoardDb, master: string, remote: boolean): void {
+function requireHandoff(db: BoardDb, master: string, remote: boolean, workerName?: string): WorkerRound | null {
   const rows = workdeskHandoffTable(db)
     ? db.db
-        .query<{ thread_id: string; executor: string }, [string]>(
-          'SELECT thread_id, executor FROM workdesk_handoffs WHERE session_key=? AND thread_id IS NOT NULL',
+        .query<{ task_id: number; thread_id: string; executor: string }, [string]>(
+          'SELECT task_id, thread_id, executor FROM workdesk_handoffs WHERE session_key=? AND thread_id IS NOT NULL',
         )
         .all(master)
     : []
-  if (
-    !rows.some(row => {
-      const thread = getThread(db, row.thread_id)
-      return (
-        thread &&
-        isOpen(thread.status) &&
-        thread.assignee?.kind === 'session' &&
-        thread.assignee.key === master &&
-        (!remote || (thread.scope === 'local' && !isMirrored(thread) && thread.assignee.name === row.executor))
-      )
-    })
-  )
-    throw new Error('Workdesk workers requires a local Workdesk handoff assigned to this master')
+  let open = false
+  const key = workerTaskKey(workerName)
+  const tasks: typeof rows = []
+  for (const row of rows) {
+    const thread = getThread(db, row.thread_id)
+    if (!thread || !isOpen(thread.status) || thread.assignee?.kind !== 'session' || thread.assignee.key !== master)
+      continue
+    if (!remote) return null
+    if (thread.scope !== 'local' || isMirrored(thread) || thread.assignee.name !== row.executor) continue
+    open = true
+    if (key && thread.title.startsWith(`${key} `)) tasks.push(row)
+  }
+  if (!open) throw new Error('Workdesk workers requires a local Workdesk handoff assigned to this master')
+  const task = tasks[0]
+  if (!task || tasks.length !== 1) return null
+  return db.db
+    .query<WorkerRound, [number, string, string]>(`
+    SELECT task_id, assignment_id, revision FROM workdesk_dialog_bindings
+    WHERE task_id=? AND thread_id=? AND executor=?
+  `)
+    .get(task.task_id, task.thread_id, task.executor)
 }
 
-function change(master: string, edit: WorkerChange, remote?: { device: string; claimedSid: string }): void {
+function change(
+  master: string,
+  edit: WorkerChange,
+  remote?: { device: string; claimedSid: string; workerName?: string },
+): void {
   const db = openDb({ create: false })
   if (!db) throw new Error('No Workdesk handoff database')
   try {
     if (!remote) requireHandoff(db, master, false)
-    changeWorkerRoster(db, master, edit, remote && { ...remote, check: () => requireHandoff(db, master, true) })
+    changeWorkerRoster(
+      db,
+      master,
+      edit,
+      remote && {
+        ...remote,
+        check: () => requireHandoff(db, master, true, remote.workerName),
+      },
+    )
   } finally {
     db.close()
   }
@@ -149,7 +171,7 @@ export async function changeNodeWorkerRoster(
   device: string,
   claimedSid: string,
   args: readonly string[],
-  snapshotOfNode: () => Promise<{ sid: string; fork: boolean }[] | null>,
+  snapshotOfNode: () => Promise<NodeRosterSession[] | null>,
 ): Promise<void> {
   requireTopology(raw)
   if (!stableWorkdeskSid(claimedSid)) throw new Error('Give the master’s exact Herdr SID')
@@ -158,11 +180,12 @@ export async function changeNodeWorkerRoster(
   const sessions = await snapshotOfNode()
   function observed(sid: string) {
     const matches = sessions?.filter(item => item.sid === sid)
-    return matches?.length === 1 && !matches[0]?.fork
+    return matches?.length === 1 && !matches[0]?.fork ? matches[0] : undefined
   }
   if (!observed(claimedSid)) throw new Error('The claimed SID is not unique in a fresh Herdr snapshot of this node')
-  if (edit.op === 'link' && 'worker' in edit && !observed(edit.worker))
+  const worker = edit.op === 'link' && 'worker' in edit ? observed(edit.worker) : undefined
+  if (edit.op === 'link' && !worker)
     throw new Error('The worker SID is not unique in a fresh Herdr snapshot of this node')
   const scoped = 'worker' in edit ? { ...edit, worker: nodeKey(device, edit.worker) } : edit
-  change(nodeKey(device, claimedSid), scoped, { device, claimedSid })
+  change(nodeKey(device, claimedSid), scoped, { device, claimedSid, ...(worker && { workerName: worker.name }) })
 }

@@ -523,7 +523,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
           const { readWorkdeskNodeSessions } = await import('../workdesk-node-roster.ts')
           await changeNodeWorkerRoster(o.cfg.workdesk, id, call.session, call.argv, async () => {
             const sessions = await readWorkdeskNodeSessions(link)
-            return o.links.link(id) === link && link.state().state === 'online' && !o.frozen?.() ? sessions : null
+            return o.links.link(id) === link && link.state().state === 'online' && !o.frozen?.()
+              ? (sessions?.sessions ?? null)
+              : null
           })
           return { code: 0, out: [], err: [] }
         } catch (err) {
