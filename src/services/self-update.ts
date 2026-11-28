@@ -66,6 +66,8 @@ export interface SelfUpdateDeps {
   installer(): Promise<StepResult>
   /** A dated copy of each shown profile's settings.json: the files written. */
   backupSettings(): string[]
+  /** Repair stale agy statusLine/hooks paths after an update (#961). */
+  repairAgy?(): void
   /** The board and wake restart on the code now in the folder (run.ts and wake-run.ts watch it). */
   restart(): void
   /** Wake runs and answers now. */
@@ -191,6 +193,13 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
     if (p.installer) {
       const why = await install()
       if (why) return fail('installer', why, now, true)
+    }
+    if (d.repairAgy) {
+      try {
+        d.repairAgy()
+      } catch (err) {
+        d.log(`self-update: agy paths: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
     if (p.wake && !(await d.wakeBack(p.at))) return fail('wake', '', now, true)
     d.log(

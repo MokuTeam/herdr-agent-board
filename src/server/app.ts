@@ -10,6 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { listArchive } from '../adapters/archive-store.ts'
 import { allCards, readCard } from '../adapters/cards.ts'
@@ -558,6 +559,12 @@ export async function startServer({
   } catch (err) {
     log(`profiles: ${messageOf(err)}`)
   }
+  // Repair stale or broken-quoted agy statusLine after a board move or archive update (#961).
+  try {
+    repairAgyStatusLine({ root: pluginRoot(), log })
+  } catch (err) {
+    log(`agy statusLine: ${messageOf(err)}`)
+  }
   // The React page (web/src/main.tsx) is bundled in memory (Bun.build) and served as /app.js, with
   // what it runs before it paints (web/src/theme.ts) as /theme.js; their version, with the page's
   // other files, tells open pages to reload. The quick look's viewers are bundled apart, for the
@@ -599,6 +606,9 @@ export async function startServer({
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
+    repairAgy: () => {
+      repairAgyStatusLine({ root: pluginRoot(), log })
+    },
     // The merge rewrote code files and one more is touched: run.ts restarts the board and
     // wake-run.ts wake, as on any code change. A board whose run.ts did not answer in 10 s restarts
     // itself as a node's update does (quit(75)).
@@ -2198,6 +2208,9 @@ export async function startServer({
       // update does, so the skills in the Claude profiles are the running code's.
       installer: () => runInstaller(root),
       backupSettings: () => backupSettings(),
+      repairAgy: () => {
+        repairAgyStatusLine({ root, log })
+      },
       restart: old => {
         touchCode(old)
         touchCode(root)

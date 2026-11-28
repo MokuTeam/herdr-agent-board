@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { agyStatusLineCommand } from '../../src/core/agy-hooks.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 async function install(box: Sandbox, args = ['--agy'], extra: Record<string, string> = {}) {
@@ -185,7 +186,7 @@ test('normal install on a Windows home with agy.cmd or agy.exe installs agy hook
     }
     expect(settings.statusLine).toEqual({
       type: 'command',
-      command: `bun "${join(root, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+      command: agyStatusLineCommand(join(root, 'src', 'entrypoints', 'agy-statusline.ts')) ?? '',
       stack_with_default: true,
     })
     expect(existsSync(join(agyDir, 'skills', 'herdr-agents', 'SKILL.md'))).toBe(true)
@@ -264,4 +265,53 @@ test('install --mcp and broken hooks.json print "not changed:" when agy is insta
   expect(normal.stdout).toContain('board MCP (agent-board) for Antigravity CLI: not changed:')
   expect(readFileSync(join(agyDir, 'hooks.json'), 'utf8')).toBe('{broken')
   expect(existsSync(join(agyDir, 'mcp_config.json'))).toBe(false)
+})
+
+test('normal install without agy on PATH repairs stale board statusLine with backup while leaving foreign statusLine untouched (#961)', async () => {
+  const box = await sandbox()
+  const home = box.env.USERPROFILE as string
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  mkdirSync(dirname(config), { recursive: true })
+  writeFileSync(config, '{"language":"en","wakeUrl":"","wake":false}')
+
+  const settingsDir = join(home, '.gemini', 'antigravity-cli')
+  mkdirSync(settingsDir, { recursive: true })
+  const settingsFile = join(settingsDir, 'settings.json')
+  const staleBefore = JSON.stringify(
+    {
+      statusLine: {
+        type: 'command',
+        command: 'bun "/old/agent-board/src/entrypoints/agy-statusline.ts"',
+        stack_with_default: true,
+      },
+    },
+    null,
+    2,
+  )
+  writeFileSync(settingsFile, staleBefore)
+
+  const res = await install(box, [], { BOARD_TEST_PLATFORM: 'win32' })
+  expect(res.code).toBe(0)
+  expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(staleBefore)
+  const repaired = JSON.parse(readFileSync(settingsFile, 'utf8')) as { statusLine: { command: string } }
+  expect(repaired.statusLine.command).toBe(
+    agyStatusLineCommand(join(root, 'src', 'entrypoints', 'agy-statusline.ts')) ?? '',
+  )
+
+  // Foreign statusLine stays untouched when agy is not on PATH.
+  const foreignBox = await sandbox()
+  const foreignHome = foreignBox.env.USERPROFILE as string
+  const foreignCfg = join(foreignBox.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  mkdirSync(dirname(foreignCfg), { recursive: true })
+  writeFileSync(foreignCfg, '{"language":"en","wakeUrl":"","wake":false}')
+  const foreignDir = join(foreignHome, '.gemini', 'antigravity-cli')
+  mkdirSync(foreignDir, { recursive: true })
+  const foreignFile = join(foreignDir, 'settings.json')
+  const foreignBefore = '{"statusLine":{"type":"command","command":"custom-status.sh"}}\n'
+  writeFileSync(foreignFile, foreignBefore)
+
+  const resForeign = await install(foreignBox, [], { BOARD_TEST_PLATFORM: 'win32' })
+  expect(resForeign.code).toBe(0)
+  expect(readFileSync(foreignFile, 'utf8')).toBe(foreignBefore)
+  expect(existsSync(`${foreignFile}.bak-agent-board`)).toBe(false)
 })
