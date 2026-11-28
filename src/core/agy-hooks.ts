@@ -14,7 +14,13 @@ export const AGY_MCP_KEY = 'agent-board'
 // An argv marker survives a moved checkout without adding non-schema fields to hooks.json.
 const MARKER = '--herdr-agent-board-hook'
 const installedCommand =
-  /^bun(?:\.exe)?[ \t]+(?:"([^"\r\n]+)"|([^\s"'`$();&|<>]+))(?:[ \t]+(--herdr-agent-board-hook))?[ \t]*$/i
+  /^(?:"[^"\r\n]*bun(?:\.exe)?"|[^\s"'`$();&|<>]*bun(?:\.exe)?)[ \t]+(?:"([^"\r\n]+)"|([^\s"'`$();&|<>]+))(?:[ \t]+(--herdr-agent-board-hook))?[ \t]*$/i
+
+/** Extract the script path from a command written by `planAgyHooks`, or null. */
+export function agyHookPath(command: string): string | null {
+  const match = installedCommand.exec(command)
+  return match ? (match[1] ?? match[2] ?? null) : null
+}
 
 function ourCommand(command: string, script: string): boolean {
   const match = installedCommand.exec(command)
@@ -78,11 +84,23 @@ export function planAgyMcp(config: unknown, bun: string, cli: string): Record<st
   return next
 }
 
-const OUR_AGY_STATUS_LINE = /agent-board.*[\\/]entrypoints[\\/]agy-statusline\.ts/
+export const OUR_AGY_STATUS_LINE = /agent-board.*[\\/]entrypoints[\\/]agy-statusline\.ts/i
 
-function isOurAgyStatusLine(cmd: string, script: string): boolean {
+const AGY_STATUS_LINE_CMD =
+  /^(?:"[^"\r\n]*bun(?:\.exe)?"|[^\s"'`$();&|<>]*bun(?:\.exe)?)[ \t]+(?:"([^"\r\n]+)"|([^\s"'`$();&|<>]+))[ \t]*$/i
+const AGY_STATUS_LINE_PATH =
+  /(?:"([^"\r\n]*[\\/]entrypoints[\\/]agy-statusline\.ts)"|([^\s"'`$();&|<>]*[\\/]entrypoints[\\/]agy-statusline\.ts))/i
+
+/** Whether a statusLine command belongs to agent-board. */
+export function isOurAgyStatusLine(cmd: string, script: string): boolean {
   const n = normPath(cmd)
   return (!!script && n.includes(normPath(script))) || OUR_AGY_STATUS_LINE.test(cmd)
+}
+
+/** Extract the statusline script path from an agy statusLine command, or null. */
+export function agyStatusLinePath(cmd: string): string | null {
+  const m = AGY_STATUS_LINE_CMD.exec(cmd) ?? AGY_STATUS_LINE_PATH.exec(cmd)
+  return m ? (m[1] ?? m[2] ?? null) : null
 }
 
 /**
@@ -109,4 +127,82 @@ export function planAgySettings(
     stack_with_default: true,
   }
   return { settings: next, statusLineSet: true }
+}
+
+export interface AgySettingsRepairResult {
+  settings: Record<string, unknown>
+  changed: boolean
+  reason: 'repaired' | 'current' | 'foreign' | 'missing'
+}
+
+/**
+ * Repair an existing agent-board `statusLine` in `~/.gemini/antigravity-cli/settings.json` when its
+ * script path is missing or points outside the current `statusline`. Never adds `statusLine` when
+ * absent and never touches a foreign `statusLine`.
+ */
+export function planAgySettingsRepair(
+  settings: unknown,
+  statusline: string,
+  exists: (path: string) => boolean,
+): AgySettingsRepairResult {
+  if (!isRecord(settings)) throw new Error('settings.json is not a JSON object; left as it was')
+  const cur = settings.statusLine
+  if (!cur) return { settings, changed: false, reason: 'missing' }
+  const curCmd = isRecord(cur) && typeof cur.command === 'string' ? cur.command : ''
+  if (!curCmd || !isOurAgyStatusLine(curCmd, statusline)) {
+    return { settings, changed: false, reason: 'foreign' }
+  }
+  const curPath = agyStatusLinePath(curCmd)
+  const expectedCmd = `bun ${quote(statusline)}`
+  const pathMatches = curPath !== null && normPath(curPath) === normPath(statusline)
+  const pathExists = curPath !== null && exists(curPath)
+  if ((pathMatches && pathExists) || (curCmd === expectedCmd && pathMatches)) {
+    return { settings, changed: false, reason: 'current' }
+  }
+  const next: Record<string, unknown> = structuredClone(settings)
+  next.statusLine = {
+    ...(cur as Record<string, unknown>),
+    type: 'command',
+    command: expectedCmd,
+    stack_with_default: (cur as Record<string, unknown>).stack_with_default ?? true,
+  }
+  return { settings: next, changed: true, reason: 'repaired' }
+}
+
+/**
+ * Repair existing agent-board hook commands in `~/.gemini/config/hooks.json` when their script path
+ * is missing or points outside the current `script`. Never adds missing hook groups or touches
+ * foreign hooks.
+ */
+export function planAgyHooksRepair(
+  settings: unknown,
+  script: string,
+  exists: (path: string) => boolean,
+): { settings: Record<string, unknown>; changed: boolean } {
+  if (!isRecord(settings)) throw new Error('hooks.json is not a JSON object; left as it was')
+  const group = settings[AGY_HOOK_KEY]
+  if (!isRecord(group)) return { settings, changed: false }
+  const ours = (command: string): boolean => ourCommand(command, script)
+  const expectedCmd = `bun ${quote(script)} ${MARKER}`
+  let changed = false
+  const nextGroup: Record<string, unknown> = { ...group }
+  for (const [event, entries] of Object.entries(group)) {
+    if (!Array.isArray(entries)) continue
+    let eventChanged = false
+    const nextEntries = entries.map(entry => {
+      if (!isOurHandler(entry, ours) || !isRecord(entry) || typeof entry.command !== 'string') return entry
+      const curPath = agyHookPath(entry.command)
+      const pathMatches = curPath !== null && normPath(curPath) === normPath(script)
+      const pathExists = curPath !== null && exists(curPath)
+      if ((pathMatches && pathExists) || (entry.command === expectedCmd && pathMatches)) return entry
+      eventChanged = true
+      return { ...entry, command: expectedCmd }
+    })
+    if (eventChanged) {
+      nextGroup[event] = nextEntries
+      changed = true
+    }
+  }
+  if (!changed) return { settings, changed: false }
+  return { settings: { ...structuredClone(settings), [AGY_HOOK_KEY]: nextGroup }, changed: true }
 }

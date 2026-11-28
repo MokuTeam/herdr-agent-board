@@ -1,9 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agyAutoName } from '../../src/services/board.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
+import { sandbox } from '../support/sandbox.ts'
 
 type Item = Record<string, unknown>
 type Detail = { conversation: Item[]; queued: unknown[]; helpers: Item[] }
@@ -608,5 +610,101 @@ describe('agy card naming and subagent working status (#650)', () => {
       autoName: 'Codex Own Title',
       status: 'idle',
     })
+  }, 20_000)
+})
+
+describe('agy statusLine and hooks path repair on board start (#961)', () => {
+  test('rewrites stale board statusLine and hooks with backup on server start, leaves current and foreign untouched', async () => {
+    const pluginDir = mkdtempSync(join(tmpdir(), 'agy-plugin-root-'))
+    try {
+      mkdirSync(join(pluginDir, 'src', 'entrypoints'), { recursive: true })
+      writeFileSync(join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts'), '// current\n')
+      writeFileSync(join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts'), '// current\n')
+
+      // 1. Stale paths in sandbox ~/.gemini are repaired to BOARD_TEST_PLUGIN_ROOT on start.
+      const staleBox = await sandbox()
+      const staleHome = staleBox.env.HOME as string
+      const staleSettingsDir = join(staleHome, '.gemini', 'antigravity-cli')
+      const staleConfigDir = join(staleHome, '.gemini', 'config')
+      mkdirSync(staleSettingsDir, { recursive: true })
+      mkdirSync(staleConfigDir, { recursive: true })
+      const settingsFile = join(staleSettingsDir, 'settings.json')
+      const hooksFile = join(staleConfigDir, 'hooks.json')
+      const staleSettings = JSON.stringify(
+        {
+          statusLine: {
+            type: 'command',
+            command: 'bun "/old/checkout/agent-board/src/entrypoints/agy-statusline.ts"',
+            stack_with_default: true,
+          },
+        },
+        null,
+        2,
+      )
+      const staleHooks = JSON.stringify(
+        {
+          herdr: { PreInvocation: [{ type: 'command', command: 'herdr-state' }] },
+          'agent-board': {
+            SessionStart: [
+              {
+                type: 'command',
+                command: 'bun "/old/checkout/agent-board/src/entrypoints/agy-hook.ts" --herdr-agent-board-hook',
+                timeout: 10,
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      )
+      writeFileSync(settingsFile, staleSettings)
+      writeFileSync(hooksFile, staleHooks)
+
+      await serveBoard(staleBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
+      expect(readFileSync(`${settingsFile}.bak-agent-board`, 'utf8')).toBe(staleSettings)
+      expect(readFileSync(`${hooksFile}.bak-agent-board`, 'utf8')).toBe(staleHooks)
+      expect(JSON.parse(readFileSync(settingsFile, 'utf8')).statusLine.command).toBe(
+        `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+      )
+      expect(JSON.parse(readFileSync(hooksFile, 'utf8'))['agent-board'].SessionStart[0].command).toBe(
+        `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-hook.ts').replace(/\\/g, '/')}" --herdr-agent-board-hook`,
+      )
+
+      // 2. Current path is left untouched without creating a backup.
+      const currentBox = await sandbox()
+      const currentHome = currentBox.env.HOME as string
+      const currentSettingsDir = join(currentHome, '.gemini', 'antigravity-cli')
+      mkdirSync(currentSettingsDir, { recursive: true })
+      const currentFile = join(currentSettingsDir, 'settings.json')
+      const currentRaw = `${JSON.stringify(
+        {
+          statusLine: {
+            type: 'command',
+            command: `bun "${join(pluginDir, 'src', 'entrypoints', 'agy-statusline.ts').replace(/\\/g, '/')}"`,
+            stack_with_default: true,
+          },
+        },
+        null,
+        2,
+      )}\n`
+      writeFileSync(currentFile, currentRaw)
+      await serveBoard(currentBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
+      expect(readFileSync(currentFile, 'utf8')).toBe(currentRaw)
+      expect(existsSync(`${currentFile}.bak-agent-board`)).toBe(false)
+
+      // 3. Foreign statusLine is left untouched without creating a backup.
+      const foreignBox = await sandbox()
+      const foreignHome = foreignBox.env.HOME as string
+      const foreignSettingsDir = join(foreignHome, '.gemini', 'antigravity-cli')
+      mkdirSync(foreignSettingsDir, { recursive: true })
+      const foreignFile = join(foreignSettingsDir, 'settings.json')
+      const foreignRaw = '{"statusLine":{"type":"command","command":"custom-agy-status"}}\n'
+      writeFileSync(foreignFile, foreignRaw)
+      await serveBoard(foreignBox, { language: 'en' }, { BOARD_TEST_PLUGIN_ROOT: pluginDir })
+      expect(readFileSync(foreignFile, 'utf8')).toBe(foreignRaw)
+      expect(existsSync(`${foreignFile}.bak-agent-board`)).toBe(false)
+    } finally {
+      rmSync(pluginDir, { recursive: true, force: true })
+    }
   }, 20_000)
 })

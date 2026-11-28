@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { AGY_HOOK_EVENTS, AGY_HOOK_KEY, AGY_MCP_KEY, planAgyHooks, planAgyMcp } from '../../src/core/agy-hooks.ts'
+import {
+  AGY_HOOK_EVENTS,
+  AGY_HOOK_KEY,
+  AGY_MCP_KEY,
+  agyHookPath,
+  agyStatusLinePath,
+  planAgyHooks,
+  planAgyHooksRepair,
+  planAgyMcp,
+  planAgySettingsRepair,
+} from '../../src/core/agy-hooks.ts'
 
 const SCRIPT = '/home/agent-board/agent-board/src/entrypoints/agy-hook.ts'
 
@@ -109,5 +119,137 @@ describe('Antigravity CLI mcp_config.json planning (core/agy-hooks.ts)', () => {
   test('refuses non-object root and non-object mcpServers', () => {
     expect(() => planAgyMcp([], BUN, CLI)).toThrow('not a JSON object')
     expect(() => planAgyMcp({ mcpServers: [] }, BUN, CLI)).toThrow('not an object')
+  })
+})
+
+describe('planAgySettingsRepair & planAgyHooksRepair (core/agy-hooks.ts, #961)', () => {
+  const CURRENT_SL = '/new/herdr-agent-board/src/entrypoints/agy-statusline.ts'
+  const CURRENT_HOOK = '/new/herdr-agent-board/src/entrypoints/agy-hook.ts'
+
+  test('rewrites stale board statusLine (missing on disk or pointing to another checkout) to current ROOT', () => {
+    const missingOld = {
+      theme: 'dark',
+      statusLine: {
+        type: 'command',
+        command: 'bun "/old/checkout/agent-board/src/entrypoints/agy-statusline.ts"',
+        stack_with_default: true,
+      },
+    }
+    const r1 = planAgySettingsRepair(missingOld, CURRENT_SL, () => false)
+    expect(r1.changed).toBe(true)
+    expect(r1.reason).toBe('repaired')
+    expect(r1.settings).toEqual({
+      theme: 'dark',
+      statusLine: {
+        type: 'command',
+        command: `bun "${CURRENT_SL}"`,
+        stack_with_default: true,
+      },
+    })
+
+    // Even if the old checkout still exists on disk, a path outside current ROOT is repaired.
+    const r2 = planAgySettingsRepair(missingOld, CURRENT_SL, () => true)
+    expect(r2.changed).toBe(true)
+    expect(r2.reason).toBe('repaired')
+    expect((r2.settings.statusLine as { command: string }).command).toBe(`bun "${CURRENT_SL}"`)
+  })
+
+  test('leaves current statusLine untouched when pointing at current ROOT', () => {
+    const current = {
+      statusLine: {
+        type: 'command',
+        command: `bun "${CURRENT_SL}"`,
+        stack_with_default: true,
+      },
+    }
+    const r = planAgySettingsRepair(current, CURRENT_SL, p => p === CURRENT_SL)
+    expect(r.changed).toBe(false)
+    expect(r.reason).toBe('current')
+    expect(r.settings).toBe(current)
+  })
+
+  test('never modifies foreign or missing statusLine', () => {
+    for (const settings of [
+      { trustedWorkspaces: ['/work'] },
+      { statusLine: { type: 'command', command: '~/.gemini/antigravity-cli/custom-status.sh' } },
+      { statusLine: { enabled: false } },
+      { statusLine: { type: 'command', command: 'bun "/other/tool/src/entrypoints/agy-statusline.ts"' } },
+    ]) {
+      const r = planAgySettingsRepair(settings, CURRENT_SL, () => false)
+      expect(r.changed).toBe(false)
+      expect(r.reason).toBe(settings.statusLine ? 'foreign' : 'missing')
+      expect(r.settings).toBe(settings)
+    }
+  })
+
+  test('handles Windows statusLine paths with spaces, Cyrillic, %, backslashes, and quoted bun.exe', () => {
+    const winCurrent = 'C:\\Users\\Анна 100%\\new\\agent-board\\src\\entrypoints\\agy-statusline.ts'
+    const oldWin = {
+      statusLine: {
+        type: 'command',
+        command:
+          '"C:\\Users\\Анна 100%\\.bun\\bin\\bun.exe" "C:\\Users\\Анна 100%\\old\\agent-board\\src\\entrypoints\\agy-statusline.ts"',
+      },
+    }
+    expect(agyStatusLinePath(oldWin.statusLine.command)).toBe(
+      'C:\\Users\\Анна 100%\\old\\agent-board\\src\\entrypoints\\agy-statusline.ts',
+    )
+    const repaired = planAgySettingsRepair(oldWin, winCurrent, () => false)
+    expect(repaired.changed).toBe(true)
+    expect(repaired.settings.statusLine).toEqual({
+      type: 'command',
+      command: 'bun "C:/Users/Анна 100%/new/agent-board/src/entrypoints/agy-statusline.ts"',
+      stack_with_default: true,
+    })
+
+    const alreadyWin = planAgySettingsRepair(repaired.settings, winCurrent, p =>
+      p.toLowerCase().includes('new/agent-board'),
+    )
+    expect(alreadyWin.changed).toBe(false)
+    expect(alreadyWin.reason).toBe('current')
+  })
+
+  test('planAgyHooksRepair updates stale board hooks, leaves current and foreign hooks untouched', () => {
+    const staleHooks = {
+      herdr: {
+        PreInvocation: [{ type: 'command', command: "bash '/home/u/.gemini/config/hooks/herdr-agent-state.sh'" }],
+      },
+      'agent-board': {
+        SessionStart: [
+          { type: 'command', command: 'echo keep-me' },
+          {
+            type: 'command',
+            command:
+              '"C:/Users/Test/.bun/bin/bun.exe" "/old/agent-board/src/entrypoints/agy-hook.ts" --herdr-agent-board-hook',
+            timeout: 10,
+          },
+        ],
+        PreInvocation: [
+          {
+            type: 'command',
+            command: `bun "${CURRENT_HOOK}" --herdr-agent-board-hook`,
+            timeout: 10,
+          },
+        ],
+      },
+    }
+    expect(agyHookPath(staleHooks['agent-board'].SessionStart[1]?.command ?? '')).toBe(
+      '/old/agent-board/src/entrypoints/agy-hook.ts',
+    )
+    const repaired = planAgyHooksRepair(staleHooks, CURRENT_HOOK, p => p === CURRENT_HOOK)
+    expect(repaired.changed).toBe(true)
+    const group = repaired.settings['agent-board'] as Record<string, { command: string }[]>
+    expect(group.SessionStart?.map(h => h.command)).toEqual([
+      'echo keep-me',
+      `bun "${CURRENT_HOOK}" --herdr-agent-board-hook`,
+    ])
+    expect(group.PreInvocation?.map(h => h.command)).toEqual([`bun "${CURRENT_HOOK}" --herdr-agent-board-hook`])
+    expect(repaired.settings.herdr).toEqual(staleHooks.herdr)
+
+    const second = planAgyHooksRepair(repaired.settings, CURRENT_HOOK, p => p === CURRENT_HOOK)
+    expect(second.changed).toBe(false)
+
+    const noGroup = { herdr: staleHooks.herdr }
+    expect(planAgyHooksRepair(noGroup, CURRENT_HOOK, () => false).changed).toBe(false)
   })
 })

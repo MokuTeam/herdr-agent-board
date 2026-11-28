@@ -51,6 +51,7 @@ import {
   installAgyHooks,
   installAgyMcp,
   installAgySettings,
+  repairAgyPaths,
 } from '../adapters/agy-hooks.ts'
 import { defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
@@ -430,10 +431,13 @@ try {
         `herdr's Antigravity CLI hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install antigravity-cli.`,
       )
     }
-  } else if (hasAgyDir && !agyHasBoardHooks(agyConfigDir())) {
-    console.log(
-      `Antigravity CLI hooks: not changed: ${agyConfigDir()} exists, but agy was not found on PATH (run bun src/entrypoints/install.ts --agy)`,
-    )
+  } else {
+    repairAgyPaths({ root: ROOT, log: msg => console.log(msg) })
+    if (hasAgyDir && !agyHasBoardHooks(agyConfigDir())) {
+      console.log(
+        `Antigravity CLI hooks: not changed: ${agyConfigDir()} exists, but agy was not found on PATH (run bun src/entrypoints/install.ts --agy)`,
+      )
+    }
   }
   // The board's MCP server (#814): each shown profile's user scope, and Codex, agy and pi where they are the board's.
   if (mcpOn())

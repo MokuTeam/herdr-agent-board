@@ -4,7 +4,14 @@
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, posix, win32 } from 'node:path'
-import { AGY_HOOK_KEY, planAgyHooks, planAgyMcp, planAgySettings } from '../core/agy-hooks.ts'
+import {
+  AGY_HOOK_KEY,
+  planAgyHooks,
+  planAgyHooksRepair,
+  planAgyMcp,
+  planAgySettings,
+  planAgySettingsRepair,
+} from '../core/agy-hooks.ts'
 import { agyConfigured } from '../core/launch/agents.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { findCommand } from './setup-facts.ts'
@@ -122,17 +129,20 @@ export function agyMcpPlan(
   return { file, before, after: unchanged && before !== null ? before : `${JSON.stringify(next, null, 2)}\n` }
 }
 
-function writeWithBackup(plan: { file: string; before: string | null; after: string }): void {
-  if (plan.before === plan.after) return
+function writeWithBackup(plan: { file: string; before: string | null; after: string }): boolean {
+  if (plan.before === plan.after) return false
+  let backedUp = false
   if (plan.before !== null) {
     try {
       copyFileSync(plan.file, `${plan.file}.bak-agent-board`, constants.COPYFILE_EXCL)
+      backedUp = true
     } catch (err) {
       if (!(err && typeof err === 'object' && 'code' in err && err.code === 'EEXIST')) throw err
     }
   }
   mkdirSync(dirname(plan.file), { recursive: true })
   writeFileSync(plan.file, plan.after)
+  return backedUp
 }
 
 export function installAgyHooks(plan: ReturnType<typeof agyHooksPlan>): void {
@@ -162,4 +172,93 @@ export function installAgyMcp(plan: ReturnType<typeof agyMcpPlan>): void {
 
 export function installAgySettings(plan: ReturnType<typeof agySettingsPlan>): void {
   writeWithBackup(plan)
+}
+
+export interface RepairAgyOptions {
+  root: string
+  settingsDir?: string | undefined
+  configDir?: string | undefined
+  exists?: ((file: string) => boolean) | undefined
+  log?: ((msg: string) => void) | undefined
+}
+
+export interface RepairAgyEntryResult {
+  file: string
+  changed: boolean
+  backedUp: boolean
+  reason: 'repaired' | 'current' | 'foreign' | 'missing' | 'error'
+}
+
+export interface RepairAgyResult {
+  settings: RepairAgyEntryResult
+  hooks: RepairAgyEntryResult
+}
+
+/**
+ * Repair stale agent-board `statusLine` and hook paths in Antigravity CLI config files so they
+ * point at `root` after a board move or archive update (#961). Backs up each modified file before
+ * its first rewrite and leaves missing or foreign configurations untouched.
+ */
+export function repairAgyPaths(opts: RepairAgyOptions): RepairAgyResult {
+  const settingsDir = opts.settingsDir ?? agySettingsDir()
+  const configDir = opts.configDir ?? agyConfigDir()
+  const exists = opts.exists ?? existsSync
+  const statusline = join(opts.root, 'src', 'entrypoints', 'agy-statusline.ts')
+  const hookScript = join(opts.root, 'src', 'entrypoints', 'agy-hook.ts')
+
+  const settingsFile = join(settingsDir, 'settings.json')
+  let settingsResult: RepairAgyEntryResult = {
+    file: settingsFile,
+    changed: false,
+    backedUp: false,
+    reason: 'missing',
+  }
+  if (existsSync(settingsFile)) {
+    try {
+      const { before, parsed } = readJsonFile(settingsFile)
+      if (parsed !== undefined) {
+        const plan = planAgySettingsRepair(parsed, statusline, exists)
+        if (!plan.changed) {
+          settingsResult = { file: settingsFile, changed: false, backedUp: false, reason: plan.reason }
+        } else {
+          const after = `${JSON.stringify(plan.settings, null, 2)}\n`
+          const backedUp = writeWithBackup({ file: settingsFile, before, after })
+          opts.log?.(`agy statusLine: updated stale path to ${statusline} in ${settingsFile}`)
+          settingsResult = { file: settingsFile, changed: true, backedUp, reason: 'repaired' }
+        }
+      }
+    } catch (err) {
+      opts.log?.(`agy statusLine: not changed: ${err instanceof Error ? err.message : String(err)}`)
+      settingsResult = { file: settingsFile, changed: false, backedUp: false, reason: 'error' }
+    }
+  }
+
+  const hooksFile = join(configDir, 'hooks.json')
+  let hooksResult: RepairAgyEntryResult = {
+    file: hooksFile,
+    changed: false,
+    backedUp: false,
+    reason: 'missing',
+  }
+  if (existsSync(hooksFile)) {
+    try {
+      const { before, parsed } = readJsonFile(hooksFile)
+      if (parsed !== undefined) {
+        const plan = planAgyHooksRepair(parsed, hookScript, exists)
+        if (!plan.changed) {
+          hooksResult = { file: hooksFile, changed: false, backedUp: false, reason: 'current' }
+        } else {
+          const after = `${JSON.stringify(plan.settings, null, 2)}\n`
+          const backedUp = writeWithBackup({ file: hooksFile, before, after })
+          opts.log?.(`agy hooks: updated stale path to ${hookScript} in ${hooksFile}`)
+          hooksResult = { file: hooksFile, changed: true, backedUp, reason: 'repaired' }
+        }
+      }
+    } catch (err) {
+      opts.log?.(`agy hooks: not changed: ${err instanceof Error ? err.message : String(err)}`)
+      hooksResult = { file: hooksFile, changed: false, backedUp: false, reason: 'error' }
+    }
+  }
+
+  return { settings: settingsResult, hooks: hooksResult }
 }
