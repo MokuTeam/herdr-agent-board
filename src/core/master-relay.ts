@@ -45,6 +45,9 @@ const TEAM_UPLOAD_PATH = '/api/team/upload'
 
 export type RelayMethod = 'GET' | 'POST'
 
+/** How long a node waits for a relayed device move's head (matches CLI's 30 min timeout, #990). */
+export const RELAY_MOVE_HEAD_MS = 30 * 60_000
+
 export interface RelayEntry {
   /** The feature group the path belongs to (T4 moves the others one group at a time). */
   group: string
@@ -63,6 +66,8 @@ export interface RelayEntry {
    * `foreign`, a bulk request that names another machine's session. Any other body stays here.
    */
   when?: 'device' | 'foreign'
+  /** Longer head wait (ms) for entries whose master work takes minutes (device moves, #990). */
+  headMs?: number
 }
 
 /**
@@ -108,7 +113,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'launch', method: 'POST', path: /^\/api\/fs\/dirs$/, when: 'device' },
   { group: 'launch', method: 'POST', path: /^\/api\/launch$/ },
   { group: 'launch', method: 'POST', path: /^\/api\/launch\/[\w-]+\/(?:dismiss|trust|close)$/ },
-  { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device' },
+  { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device', headMs: RELAY_MOVE_HEAD_MS },
   { group: 'moves', method: 'POST', path: /^\/api\/sleep$/, when: 'foreign' },
   { group: 'moves', method: 'POST', path: /^\/api\/archive$/, when: 'foreign' },
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },

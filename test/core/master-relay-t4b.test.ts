@@ -7,6 +7,7 @@ import {
   masterBulkBody,
   masterNodesBody,
   nodeBulkBody,
+  RELAY_MOVE_HEAD_MS,
   relayBodyWants,
   relayDevicesPath,
   relayMatch,
@@ -45,7 +46,20 @@ test('Team, Devices and its forms, starts and their follow-ups are in the table;
     ['GET', '/api/teams'],
   ] as const)
     expect([m, p, relayTablePath(m, p)]).toEqual([m, p, false])
-  expect(relayMatch('POST', '/api/move', never)).toMatchObject({ kind: 'table', entry: { when: 'device' } })
+  expect(relayMatch('POST', '/api/move', never)).toMatchObject({
+    kind: 'table',
+    entry: { when: 'device', headMs: RELAY_MOVE_HEAD_MS },
+  })
+  expect(RELAY_MOVE_HEAD_MS).toBe(30 * 60_000)
+  for (const [m, p] of [
+    ['GET', '/api/threads'],
+    ['POST', '/api/sleep'],
+    ['POST', '/api/archive'],
+    ['POST', '/api/launch'],
+  ] as const) {
+    const matched = relayMatch(m, p, never)
+    expect(matched?.kind === 'table' && matched.entry.headMs).toBeUndefined()
+  }
   expect(relayMatch('POST', '/api/sleep', never)).toMatchObject({ kind: 'table', entry: { when: 'foreign' } })
 })
 

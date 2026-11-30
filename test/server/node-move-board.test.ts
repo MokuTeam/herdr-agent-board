@@ -182,7 +182,7 @@ function masterSession(box: Sandbox): string {
   return cwd
 }
 
-async function pairWithSession(): Promise<{
+async function pairWithSession(o: { nodeEnv?: (id: string) => Record<string, string> } = {}): Promise<{
   pair: Pair
   cwd: string
   nodeAsleep: (on: boolean) => void
@@ -207,6 +207,7 @@ async function pairWithSession(): Promise<{
     masterCfg: { wakeUrl: masterWake.url },
     masterPanes: () => [],
     nodeCfg: () => ({ wakeUrl: nodeWake.url }),
+    ...(o.nodeEnv && { nodeEnv: o.nodeEnv }),
     nodeSetup: (_id, box) => {
       mkdirSync(join(home(box), '.claude'), { recursive: true })
       writeFileSync(join(home(box), '.claude', '.credentials.json'), '{}')
@@ -437,3 +438,111 @@ test('the session commits and pushes there: the move back takes the commit, and 
     close()
   }
 }, 90_000)
+
+test('board move --device from a node waits past default relay headMs and recovers on lost relay answer (#990)', async () => {
+  // 1. Long move past default relay head timeout (50 ms) succeeds from the node CLI.
+  {
+    const { pair, cwd, nodeAsleep, close } = await pairWithSession({
+      nodeEnv: () => ({ BOARD_RELAY_HEAD_MS: '50' }),
+    })
+    try {
+      const node = pair.nodes[0]
+      if (!node) throw new Error('no node')
+      await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+      const sub = join(cwd, 'web')
+      const nodeWorktree = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x')
+      resumable(node.box, join(nodeWorktree, 'web'))
+      const go = await post(pair.master.url, { targets: [S], device: 'server-1' })
+      expect((go.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'moved' })
+
+      nodeAsleep(true)
+      await waitFor(
+        async () => (await items(pair.master.url)).some(i => i.key === `@server-1:${S}` && i.sleeping),
+        () => node.proc.send('refresh'),
+      )
+      resumable(pair.master.box, sub)
+      mkdirSync(dirname(configPath(node.box)), { recursive: true })
+      writeFileSync(
+        configPath(node.box),
+        JSON.stringify({
+          language: 'en',
+          port: Number(new URL(node.url).port),
+          node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+        }),
+      )
+
+      const cli = await node.box.run('cli', { args: ['move', S, '--device', 'laptop'], env: {} }).exited
+      expect(cli.code).toBe(0)
+      expect(cli.stdout).toContain('ok · 1 moved to laptop')
+      expect(cli.stdout).toContain('Atlas: moved to laptop')
+    } finally {
+      close()
+    }
+  }
+
+  // 2. When a move exceeds moveHeadMs (504 master-relay-unknown), the node CLI checks master slices and reports moved.
+  {
+    const { pair, cwd, nodeAsleep, close } = await pairWithSession({
+      nodeEnv: () => ({ BOARD_RELAY_MOVE_HEAD_MS: '80' }),
+    })
+    try {
+      const node = pair.nodes[0]
+      if (!node) throw new Error('no node')
+      await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+      const sub = join(cwd, 'web')
+      const nodeWorktree = join(node.box.dir, 'example.com', 'anna', 'atlas-feature-x')
+      resumable(node.box, join(nodeWorktree, 'web'))
+      const go = await post(pair.master.url, { targets: [S], device: 'server-1' })
+      expect((go.body.results as Record<string, unknown>[])[0]).toMatchObject({ result: 'moved' })
+
+      nodeAsleep(true)
+      await waitFor(
+        async () => (await items(pair.master.url)).some(i => i.key === `@server-1:${S}` && i.sleeping),
+        () => node.proc.send('refresh'),
+      )
+      resumable(pair.master.box, sub)
+      node.proxy.intercept = async (method, path) => {
+        if (method === 'POST' && path === `/api/node/move/out/${S}/finish`) {
+          pair.master.box.state({
+            'api snapshot': {
+              result: {
+                snapshot: {
+                  panes: [
+                    {
+                      pane_id: 'wP:p9',
+                      tab_id: 'wP:t9',
+                      workspace_id: 'wP',
+                      agent: 'claude',
+                      agent_session: { value: S },
+                      agent_status: 'idle',
+                      cwd: sub,
+                    },
+                  ],
+                  tabs: [],
+                  workspaces: [{ workspace_id: 'wP', label: 'Personal' }],
+                },
+              },
+            },
+          })
+        }
+        return null
+      }
+      mkdirSync(dirname(configPath(node.box)), { recursive: true })
+      writeFileSync(
+        configPath(node.box),
+        JSON.stringify({
+          language: 'en',
+          port: Number(new URL(node.url).port),
+          node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+        }),
+      )
+
+      const cli = await node.box.run('cli', { args: ['move', S, '--device', 'laptop'], env: {} }).exited
+      expect(cli.code).toBe(0)
+      expect(cli.stdout).toContain('ok · 1 moved to laptop')
+      expect(cli.stdout).toContain(`Atlas: moved to laptop (@laptop:${S}) · relay answer lost; verified on laptop`)
+    } finally {
+      close()
+    }
+  }
+}, 120_000)

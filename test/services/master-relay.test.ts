@@ -108,6 +108,17 @@ function masterBoard() {
         return json(200, { ok: true, n: writes, got: await ctx.rawBody() })
       },
     },
+    {
+      method: 'POST',
+      path: '/api/move',
+      guard: ['board-header'],
+      async handle(_req, ctx) {
+        if (hang) await hang
+        writes++
+        const body = (await ctx.rawBody()) as { targets?: unknown[] }
+        return json(200, { ok: true, results: [{ target: String(body.targets?.[0] ?? ''), result: 'moved' }] })
+      },
+    },
     // The node proxy's place: another device's session.
     {
       method: 'ANY',
@@ -187,13 +198,20 @@ async function rig(
     master?: boolean
     node?: boolean
     headMs?: number
+    moveHeadMs?: number
     sessions?: string[]
     relayed?: (method: string, rawPath: string, status: number) => void
   } = {},
 ): Promise<Rig> {
   const cfg = (o.node === false ? {} : { node: { id: 'server-1', port: NODE_PORT, workRoot: '/tmp' } }) as Config
   const items = (o.sessions ?? ['pane-p1']).map(nodeItem)
-  const relay = createMasterRelay({ cfg, items: () => items, log: () => {}, ...(o.headMs && { headMs: o.headMs }) })
+  const relay = createMasterRelay({
+    cfg,
+    items: () => items,
+    log: () => {},
+    ...(o.headMs && { headMs: o.headMs }),
+    ...(o.moveHeadMs && { moveHeadMs: o.moveHeadMs }),
+  })
   onTestFinished(() => relay.close())
   const master = masterBoard()
   const route = masterRelayRoute(relay, o.relayed)
@@ -367,6 +385,35 @@ describe('the master away, or slow', () => {
     const res = await r.ask('/api/threads/atlas-1')
     expect(res.status).toBe(504)
     expect(((await res.json()) as { error: string }).error).toBe('master-relay-timeout')
+    release()
+  })
+
+  test('a device move waits past the default head timeout while other routes keep it (#990)', async () => {
+    const r = await rig({ headMs: 120 })
+    let release = (): void => {}
+    r.master.setHang(new Promise<void>(resolve => (release = resolve)))
+    const moving = r.ask('/api/move', post({ targets: ['pane-p1'], device: 'laptop' }))
+    const timedOut = await r.ask('/api/threads/atlas-1', post({ op: 'post', text: 'x' }))
+    expect(timedOut.status).toBe(504)
+    expect(((await timedOut.json()) as { error: string }).error).toBe('master-relay-unknown')
+    await Bun.sleep(150)
+    release()
+    const moved = await moving
+    expect(moved.status).toBe(200)
+    expect(await moved.json()).toEqual({ ok: true, results: [{ target: '@server-1:pane-p1', result: 'moved' }] })
+    // A local profile move still falls through to the local route, never relayed.
+    const profileMove = await r.ask('/api/move', post({ targets: ['pane-p1'], profile: 'work' }))
+    expect(profileMove.status).toBe(409)
+    expect(await profileMove.json()).toEqual({ local: true, path: '/api/move' })
+  })
+
+  test('a device move past its own moveHeadMs still reports 504 master-relay-unknown (#990)', async () => {
+    const r = await rig({ headMs: 120, moveHeadMs: 100 })
+    let release = (): void => {}
+    r.master.setHang(new Promise<void>(resolve => (release = resolve)))
+    const res = await r.ask('/api/move', post({ targets: ['pane-p1'], device: 'laptop' }))
+    expect(res.status).toBe(504)
+    expect(((await res.json()) as { error: string }).error).toBe('master-relay-unknown')
     release()
   })
 })

@@ -5270,7 +5270,9 @@ through the relay ends.
 When the master is offline, or the link is down, the node answers 503 `node-master-offline` with a
 plain reason, never its own "threads are off". A read whose answer takes longer than 30 seconds is
 504 `master-relay-timeout`. A write that was sent and got no answer (the link went, or the 30
-seconds passed) is 502 or 504 `master-relay-unknown`: it may or may not have been done.
+seconds passed) is 502 or 504 `master-relay-unknown`: it may or may not have been done. A device move
+(`POST /api/move`) waits up to 30 minutes instead, and `board move` on a node that still gets no
+answer looks up where the session is and says whether it moved.
 
 A write carries an idempotency key: the caller's `Idempotency-Key` header, or one the node makes.
 The master remembers the answers per device by key (the last 500, small ones only), so a write
