@@ -14,6 +14,7 @@ import type { LinksIndex } from '../adapters/links.ts'
 import { callAgentsGate, taskBoard } from '../adapters/mokupilot-call.ts'
 import { dayGate } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
+import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
@@ -21,6 +22,7 @@ import { AGY_AGENT, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
+import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait } from '../core/call-start.ts'
 import { categoryFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
@@ -52,6 +54,7 @@ import { piSleeperPane } from '../core/wake/pi.ts'
 import { asciiKey, keyFor } from '../core/wake/topics.ts'
 import { scheduleZone } from '../core/when.ts'
 import { archivedFiles, getArchived, hides, isArchived, settleReturned } from './archive.ts'
+import { expireCallWaitsOnCard } from './call-start.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
 
@@ -430,6 +433,7 @@ export async function collect(
   const services = teamConfig(cfg.team) ? serviceAgents(cfg.team) : []
   const serviceLanes = new Map(services.map(s => [s.key, s.lane]))
   const archived = archivedFiles()
+  const callWaitTtl = knobMs('BOARD_CALL_WAIT_TTL_MS', CALL_WAIT_TTL_MS)
 
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
@@ -445,7 +449,13 @@ export async function collect(
         } catch {} // its record is locked: the next refresh settles it
       }
     }
-    const saved = cards.get(base.key) ?? {}
+    const rawSaved = cards.get(base.key) ?? {}
+    const { card: saved, changed: callWaitExpired } = effectiveCardCallWait(rawSaved, now, callWaitTtl)
+    if (callWaitExpired) {
+      try {
+        expireCallWaitsOnCard(base.key, now, callWaitTtl)
+      } catch {} // its record is locked: the next refresh clears it
+    }
     // Moved to another device (#616, services/move-out.ts): its card there is the one; this one,
     // asleep here, is left out until it comes back (a move back clears the mark) or runs here again.
     // One that stays awake carries the mark in `movedTo` (#642) so the master drops it by the mark.
@@ -541,6 +551,10 @@ export async function collect(
         ? deps.agy.forkParent(base.session)
         : null
 
+    const callIds = cardCallWaitsOf(card)
+      .map(w => w.callId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+
     items.push({
       ...base,
       ...(moved && { movedTo: moved.to, ...(moved.at !== null && { movedAt: moved.at }) }),
@@ -556,6 +570,7 @@ export async function collect(
       doingAt: card.doing ? (card.doingAt ?? card.updatedAt ?? null) : doing && call ? call.updated : null,
       wait: card.wait ?? '',
       waitSince: card.waitSince ?? null,
+      ...(callIds.length && { callIds }),
       result: card.result ?? '',
       // A call agent's title and recap from before its call are its parent's, copied with the
       // conversation; its prompts are what MokuPilot feeds it from the call.

@@ -2,6 +2,15 @@
 // pure validation, CLI argument building, and environment sanitization shared between the node's
 // door endpoints (services/node/pilot-call.ts, services/node/pilot-bridge.ts) and the master's
 // bridge (services/nodes/pilot-call.ts, services/nodes/pilot-bridge.ts). No I/O here.
+import {
+  CALL_ID_RE,
+  type CallEndInput,
+  type CallHarness,
+  type CallStartInput,
+  parseCallEndInput,
+  parseCallStartInput,
+  parseHarnessFlag,
+} from './call-start.ts'
 import { stripAnsi } from './dialogs/input-box.ts'
 import { DEVICE_ID, LOCAL, parseNodeKey } from './node-key.ts'
 
@@ -108,6 +117,8 @@ export interface PilotCallReportRequest {
   session: string
   report: string
   reportId: string | null
+  callId: string | null
+  harness: CallHarness | null
 }
 
 export interface PilotCallOpenRequest {
@@ -127,6 +138,8 @@ export type PilotBridgeOp =
   | 'close'
   | 'files'
   | 'report'
+  | 'call-start'
+  | 'call-end'
   | 'end'
 
 export interface PilotBridgeRequest {
@@ -324,7 +337,37 @@ export function parseReportRequest(raw: unknown): PilotCallReportRequest | { err
       return { error: 'invalid reportId' }
     reportId = raw.reportId
   }
-  return { session, report, reportId }
+  let callId: string | null = null
+  if (raw.callId !== undefined && raw.callId !== null && raw.callId !== '') {
+    const trimmed = typeof raw.callId === 'string' ? raw.callId.trim() : ''
+    if (!CALL_ID_RE.test(trimmed)) return { error: 'invalid callId' }
+    callId = trimmed
+  }
+  const harness = parseHarnessFlag(raw.harness)
+  if (typeof harness === 'object' && harness !== null) return harness
+  return { session, report, reportId, callId, harness }
+}
+
+export function parseCallStartRequest(raw: unknown): CallStartInput | { error: string } {
+  if (!isRecord(raw)) return { error: 'invalid call-start request' }
+  return parseCallStartInput({
+    session: raw.session,
+    fork: raw.fork,
+    title: raw.title,
+    start: raw.start,
+    callId: raw.callId,
+    harness: raw.harness,
+  })
+}
+
+export function parseCallEndRequest(raw: unknown): CallEndInput | { error: string } {
+  if (!isRecord(raw)) return { error: 'invalid call-end request' }
+  return parseCallEndInput({
+    session: raw.session,
+    callId: raw.callId,
+    reason: raw.reason,
+    harness: raw.harness,
+  })
 }
 
 const BRIDGE_OPS: ReadonlySet<string> = new Set<PilotBridgeOp>([
@@ -338,6 +381,8 @@ const BRIDGE_OPS: ReadonlySet<string> = new Set<PilotBridgeOp>([
   'close',
   'files',
   'report',
+  'call-start',
+  'call-end',
   'end',
 ])
 const STREAM_EVENT_NAMES: ReadonlySet<string> = new Set<PilotBridgeStreamEvent['name']>([

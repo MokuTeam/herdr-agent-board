@@ -15,7 +15,9 @@ import {
   parseBridgeRequest,
   parseBridgeResponse,
   parseBridgeStreamChunk,
+  parseCallEndRequest,
   parseCallFilesRequest,
+  parseCallStartRequest,
   parseCheckRequest,
   parseMcpReply,
   parseOpenRequest,
@@ -110,7 +112,16 @@ describe('core/pilot-call', () => {
 
   test('parseReportRequest normalizes BOM and line endings', () => {
     const ok = parseReportRequest({ session: SID, report: '\uFEFFline1\r\nline2\r\n', reportId: 'call-123' })
-    expect(ok).toEqual({ session: SID, report: 'line1\nline2', reportId: 'call-123' })
+    expect(ok).toEqual({ session: SID, report: 'line1\nline2', reportId: 'call-123', callId: null, harness: null })
+    const withCallId = parseReportRequest({
+      session: SID,
+      report: 'ok',
+      callId: 'call-9',
+      harness: 'agy',
+    })
+    expect(withCallId).toEqual({ session: SID, report: 'ok', reportId: null, callId: 'call-9', harness: 'agy' })
+    expect('error' in parseReportRequest({ session: SID, report: 'ok', callId: '../bad' })).toBe(true)
+    expect('error' in parseReportRequest({ session: SID, report: 'ok', harness: 'codex' })).toBe(true)
     expect('error' in parseReportRequest({ session: SID, report: '   ' })).toBe(true)
     expect('error' in parseReportRequest({ session: SID, report: 'ok', reportId: '../bad' })).toBe(true)
   })
@@ -277,6 +288,7 @@ describe('core/pilot-call', () => {
     ).toBeNull()
     expect(doorRefusal('POST', '/api/node/pilot-call/files', '/api/node/pilot-call/files')).toBeNull()
     expect(doorRefusal('POST', '/api/node/pilot-call/report', '/api/node/pilot-call/report')).toBeNull()
+    expect(doorRefusal('POST', '/api/node/pilot-call/call-start', '/api/node/pilot-call/call-start')).toBeNull()
     // /api/session/<key>/mokupilot is never exposed on the node door: master runs MokuPilot locally.
     expect(doorRefusal('POST', `/api/session/${SID}/mokupilot`, `/api/session/${SID}/mokupilot`)).not.toBeNull()
     // Node-to-master pilot-bridge door routes (#700).
@@ -328,6 +340,66 @@ describe('core/pilot-call', () => {
       grantId: 'grant12345',
       body: '{}',
     })
+    expect(parseBridgeRequest({ id: 'req12345678', op: 'call-start', grantId: 'grant12345', body: '{}' })).toEqual({
+      id: 'req12345678',
+      op: 'call-start',
+      grantId: 'grant12345',
+      body: '{}',
+    })
+    expect(parseBridgeRequest({ id: 'req12345678', op: 'call-end', grantId: 'grant12345', body: '{}' })).toEqual({
+      id: 'req12345678',
+      op: 'call-end',
+      grantId: 'grant12345',
+      body: '{}',
+    })
+    expect(
+      parseCallStartRequest({
+        session: SID,
+        fork: FORK_SID,
+        title: 'Bi-weekly sync',
+        start: '2026-11-30T21:00:00Z',
+        callId: 'call-1',
+      }),
+    ).toEqual({
+      session: SID,
+      fork: FORK_SID,
+      title: 'Bi-weekly sync',
+      start: '2026-11-30T21:00:00Z',
+      callId: 'call-1',
+      harness: null,
+    })
+    expect(
+      parseCallStartRequest({
+        session: SID,
+        start: '2026-11-30T21:00:00+04:00',
+        harness: 'agy',
+      }),
+    ).toEqual({
+      session: SID,
+      fork: null,
+      title: null,
+      start: '2026-11-30T21:00:00+04:00',
+      callId: null,
+      harness: 'agy',
+    })
+    expect(parseCallStartRequest({ session: SID, start: '2026-11-30T21:00:00Z', harness: 'codex' })).toEqual({
+      error: 'harness must be claude or agy',
+    })
+    expect('error' in parseCallStartRequest({ session: 'bad' })).toBe(true)
+    expect(parseCallEndRequest({ session: SID, callId: 'call-1', reason: 'discarded', harness: 'agy' })).toEqual({
+      session: SID,
+      callId: 'call-1',
+      reason: 'discarded',
+      harness: 'agy',
+    })
+    expect(parseCallEndRequest({ callId: 'call-1' })).toEqual({
+      session: null,
+      callId: 'call-1',
+      reason: 'no-report',
+      harness: null,
+    })
+    expect('error' in parseCallEndRequest({ callId: '../bad' })).toBe(true)
+    expect(doorRefusal('POST', '/api/node/pilot-call/call-end', '/api/node/pilot-call/call-end')).toBeNull()
     expect(parseBridgeRequest({ id: 'req12345678', op: 'bogus' })).toBeNull()
     expect(parseBridgeRequest({ id: 'bad', op: 'open' })).toBeNull()
 

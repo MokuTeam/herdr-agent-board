@@ -287,6 +287,9 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST ^\\/api\\/session\\/([^/]+)\\/(\\w+)$': [
     ['POST', '/api/session/x1/rename', 'door'],
     ['POST', '/api/session/x1/card', 'door'],
+    ['POST', '/api/session/x1/callstart', 'door'],
+    ['POST', '/api/session/x1/callend', 'door'],
+    ['POST', '/api/session/x1/callreport', 'door'],
     ['POST', '/api/session/x1/other', 'refused'],
   ],
   // For the board on this computer only (core/remote.ts localOnly), and the rest of the board's

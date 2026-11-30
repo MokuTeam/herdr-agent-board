@@ -42,6 +42,8 @@ const RUN_POST =
   /^\/api\/mokupilot\/node-call\/([A-Za-z0-9_-]{8,64})\/runs\/([A-Za-z0-9_-]{8,64})\/(stdin|mcp-reply|close)$/
 const FILES = /^\/api\/mokupilot\/node-call\/([A-Za-z0-9_-]{8,64})\/files$/
 const REPORT = /^\/api\/mokupilot\/node-call\/([A-Za-z0-9_-]{8,64})\/report$/
+const CALL_START = /^\/api\/mokupilot\/node-call\/([A-Za-z0-9_-]{8,64})\/call-start$/
+const CALL_END = /^\/api\/mokupilot\/node-call\/([A-Za-z0-9_-]{8,64})\/call-end$/
 const END = /^\/api\/mokupilot\/node-call\/([A-Za-z0-9_-]{8,64})\/end$/
 
 type Authorized =
@@ -174,6 +176,40 @@ export function pilotCallRoutes(input: PilotCallRouteSources | NodePilotCalls): 
           return json(400, { ok: false, error: 'invalid json' })
         }
         return a.kind === 'master' ? a.master.deliverReport(a.grant, body) : a.node.deliverReport(a.grant, body)
+      },
+    },
+    {
+      method: 'POST',
+      path: CALL_START,
+      async handle(req, ctx) {
+        const a = auth(req, ctx.params[0] ?? '')
+        if ('err' in a) return a.err
+        const raw = await readTextUpTo(req, MAX_SMALL_JSON)
+        if (raw === null) return json(413, { ok: false, error: 'too large' })
+        let body: unknown
+        try {
+          body = JSON.parse(raw || '{}')
+        } catch {
+          return json(400, { ok: false, error: 'invalid json' })
+        }
+        return a.kind === 'master' ? a.master.deliverCallStart(a.grant, body) : a.node.deliverCallStart(a.grant, body)
+      },
+    },
+    {
+      method: 'POST',
+      path: CALL_END,
+      async handle(req, ctx) {
+        const a = auth(req, ctx.params[0] ?? '')
+        if ('err' in a) return a.err
+        const raw = await readTextUpTo(req, MAX_SMALL_JSON)
+        if (raw === null) return json(413, { ok: false, error: 'too large' })
+        let body: unknown
+        try {
+          body = JSON.parse(raw || '{}')
+        } catch {
+          return json(400, { ok: false, error: 'invalid json' })
+        }
+        return a.kind === 'master' ? a.master.deliverCallEnd(a.grant, body) : a.node.deliverCallEnd(a.grant, body)
       },
     },
     {

@@ -60,6 +60,8 @@ export interface NodePilotBridge {
   ): Promise<Response>
   uploadFiles(grant: NodeBridgeGrant, rawBody: string): Promise<Response>
   deliverReport(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
+  deliverCallStart(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
+  deliverCallEnd(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
   end(grant: NodeBridgeGrant): Promise<Response>
   sync(): void
   close(): void
@@ -758,6 +760,14 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
 
     deliverReport(grant, rawBody) {
       return rpc('report', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
+    },
+
+    deliverCallStart(grant, rawBody) {
+      return rpc('call-start', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
+    },
+
+    deliverCallEnd(grant, rawBody) {
+      return rpc('call-end', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
     },
 
     async end(grant) {

@@ -32,7 +32,13 @@
 //   board schedule --move <id>   moves an entry parked with an archived session to this session
 //                            (or --session's), into the schedule as Return would put it back
 //   board unschedule <id|all>    removes an entry, a parked one too (all: every entry of this session)
-//   board call-report --session <id> --file <report.md> [--report-id <stable-id>]
+//   board call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy]
+//                            tells the source session a fork of it went into a MokuPilot call, sets
+//                            its card waiting on the call, and waits until it is free (waking it)
+//   board call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy]
+//                            closes a MokuPilot call that ended without a report, clears that call's
+//                            wait on the card, and queues one short line once (idempotent by call-id)
+//   board call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy]
 //                            a MokuPilot call's results (services/mokupilot.ts) for the
 //                            session it was a fork of: the board types them in once the session
 //                            is free, for its information, waking it if it sleeps
@@ -150,7 +156,10 @@ import { homedir, hostname, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import {
+  callEndIdentity,
+  callStartIdentity,
   enqueueReport,
+  findCallStartByCallId,
   getReceipt,
   type Receipt,
   readReport,
@@ -193,6 +202,13 @@ import { peekAgySleepers, peekPiSleepers, wakeCodexFile } from '../adapters/wake
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { formatListLines } from '../core/board-list.ts'
 import { withBoardPaths } from '../core/board-paths.ts'
+import {
+  CALL_ID_RE,
+  type CallHarness,
+  parseCallEndInput,
+  parseCallStartInput,
+  parseHarnessFlag,
+} from '../core/call-start.ts'
 import { categoryFor, categoryInfo, itemLane } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
@@ -252,6 +268,13 @@ import {
   profileDoubt,
 } from '../services/archive.ts'
 import { collect } from '../services/board.ts'
+import {
+  clearCallStartWaitForSession,
+  enqueueCallEnd,
+  enqueueCallStart,
+  findCardCallWaitByCallId,
+  formatCallStartReceiptJson,
+} from '../services/call-start.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
@@ -260,7 +283,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-report --session <id> --file <report.md> [--report-id <stable-id>] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -1649,6 +1672,8 @@ async function main(): Promise<void> {
     }
     throw new Error(`no entry "${rawId}"; see board schedule`)
   }
+  if (cmd === 'call-start') return callStart()
+  if (cmd === 'call-end') return callEnd()
   if (cmd === 'call-report') return callReport()
   if (cmd === 'remote') return remote()
   if (cmd === 'tunnel') return tunnel()
@@ -1813,7 +1838,17 @@ async function main(): Promise<void> {
         )
       }
       // Back at work: whatever it waited for has arrived, whatever it asked is settled.
-      writeCard(s.key, { doing: text, wait: '', waitSince: '', ask: '', askSince: '', result: '', by: 'agent' })
+      writeCard(s.key, {
+        doing: text,
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: '',
+        by: 'agent',
+      })
       ended = await endWatch(s)
       break
     case 'wait': {
@@ -1832,7 +1867,7 @@ async function main(): Promise<void> {
             flagWords,
             after: dashes < 0 ? [] : argv.slice(dashes + 1),
             now,
-            setWait: wait => writeCard(s.key, { wait, waitSince: now, by: 'agent' }),
+            setWait: wait => writeCard(s.key, { wait, waitSince: now, callWait: '', callWaits: '', by: 'agent' }),
             note: schedulerNote,
             alsoEnd: await takenOver(s),
           }),
@@ -1843,7 +1878,7 @@ async function main(): Promise<void> {
         await postRemoteSession(s.key, 'card', { wait: text, by: 'agent' }, s.device, s.name ?? s.key)
         return console.log(`ok · ${remoteLine({ ...s.remoteItem, wait: text }, s.cwd)} (on node ${s.device})`)
       }
-      writeCard(s.key, { wait: text, waitSince: now, by: 'agent' })
+      writeCard(s.key, { wait: text, waitSince: now, callWait: '', callWaits: '', by: 'agent' })
       ended = await endWatch(s)
       // Watches off (#486): --probe is words of the text, as before; said only where it was given.
       if (!watchesConfig(gate.watches) && flagWords.includes('--probe'))
@@ -1900,7 +1935,17 @@ async function main(): Promise<void> {
           `ok · ${remoteLine({ ...s.remoteItem, doing: '', wait: '', ask: '', result: text }, s.cwd)} (on node ${s.device})`,
         )
       }
-      writeCard(s.key, { doing: '', wait: '', waitSince: '', ask: '', askSince: '', result: text, by: 'agent' })
+      writeCard(s.key, {
+        doing: '',
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: text,
+        by: 'agent',
+      })
       ended = await endWatch(s)
       break
     case 'clear':
@@ -1911,7 +1956,16 @@ async function main(): Promise<void> {
           `ok · ${remoteLine({ ...s.remoteItem, doing: '', wait: '', ask: '', result: '' }, s.cwd)} (on node ${s.device})`,
         )
       }
-      writeCard(s.key, { doing: '', wait: '', waitSince: '', ask: '', askSince: '', result: '' })
+      writeCard(s.key, {
+        doing: '',
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: '',
+      })
       ended = await endWatch(s)
       break
     case 'favorite': {
@@ -5173,6 +5227,318 @@ async function tunnelTest(webPort: number, origin: string): Promise<void> {
   if (steps.some(step => step.ok === false)) process.exitCode = 1
 }
 
+function flagValue(flag: string): string | null {
+  const idx = flagWords.indexOf(flag)
+  if (idx < 0) return null
+  const value = flagWords[idx + 1]
+  if (value === undefined || value.startsWith('--')) throw new Error(`missing ${flag.slice(2)}`)
+  return value
+}
+
+/**
+ * Resolve a `call-start` / `call-report` `--session` target when this board is a master or node,
+ * returning remote target info when the session runs on another device. Plain standalone boards
+ * return `null` immediately with no extra lookups.
+ */
+async function resolveRemoteCallTarget(
+  rawTarget: string,
+): Promise<{ key: string; device: string; name: string } | null> {
+  if (!nodeConfig(cfg.node) && masterNodes()) {
+    const hit = await matchMasterSession(rawTarget)
+    if (hit.kind === 'remote') return { key: hit.key, device: hit.device, name: hit.name }
+    if (hit.kind === 'ambiguous') throw new Error(hit.error)
+    if (hit.kind === 'local') return null
+    const at = parseNodeKey(rawTarget)
+    if (at && at.device !== masterNodes()?.id) throw new Error(`no session "${rawTarget}" on the board`)
+    return null
+  }
+  const node = nodeConfig(cfg.node)
+  if (!node) return null
+  const at = parseNodeKey(rawTarget)
+  if (at && at.device !== node.id) return { key: rawTarget, device: at.device, name: rawTarget }
+  const bare = (at ? at.key : rawTarget).toLowerCase()
+  const localItems = await collect(deps).catch((): Item[] => [])
+  const isLocal =
+    localItems.some(i => [i.key, i.session].some(v => v && v.toLowerCase() === bare)) ||
+    liveSessions().has(at ? at.key : rawTarget)
+  if (isLocal) return null
+  if (cfg.web !== false) {
+    try {
+      const look = await foreignBoardLookup(node.id)
+      const m = look.match(rawTarget)
+      if (m && 'error' in m) throw new Error(m.error)
+      if (m) {
+        return {
+          key: m.key,
+          device: parseNodeKey(m.key)?.device ?? '',
+          name: look.nameOf(m.key) || rawTarget,
+        }
+      }
+    } catch (err) {
+      if (at) throw err
+      if (err instanceof Error && /fits \d+ sessions/.test(err.message)) throw err
+    }
+  }
+  return null
+}
+
+async function resolveLocalCallSession(
+  session: string,
+  harness?: CallHarness | null,
+): Promise<{ item: Item | null; name: string; cwd?: string }> {
+  let item: Item | null = null
+  try {
+    item = (await collect(deps)).find(i => i.key === session || i.session === session) ?? null
+  } catch {}
+  if (harness === 'agy') {
+    const agyItem = item && isAgyItem(item) ? item : null
+    const name = agyItem?.name ?? item?.name ?? deps.agy.sessionTitle(session) ?? ''
+    const cwd = agyItem?.cwd || item?.cwd || deps.agy.sessionCwd(session) || undefined
+    return { item: agyItem ?? item, name, ...(cwd && { cwd }) }
+  }
+  const claudeName =
+    item?.name ?? deps.homes.liveSessions(deps.profiles().list.map(p => p.dir)).get(session)?.session.name ?? ''
+  if (harness !== 'claude' && !item && !claudeName && deps.agy.hasConversation(session)) {
+    const cwd = deps.agy.sessionCwd(session) || undefined
+    return { item: null, name: deps.agy.sessionTitle(session) || '', ...(cwd && { cwd }) }
+  }
+  const cwd = item?.cwd || undefined
+  return { item, name: claudeName, ...(cwd && { cwd }) }
+}
+
+/**
+ * Resolve `board call-end --call-id <id>` on a master across remote nodes when `--session` is omitted
+ * and no local receipt or card wait carries `callId`. Plain standalone and node boards skip this.
+ */
+async function tryRemoteCallEnd(
+  callId: string,
+  payload: Record<string, unknown>,
+  statusOnly: boolean,
+): Promise<Record<string, unknown> | null> {
+  if (nodeConfig(cfg.node) || !masterNodes() || cfg.web === false) return null
+  const board = await boardAnswer()
+  if (!board || !Array.isArray(board.items)) return null
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const remoteItems: { key: string; name: string; matchedWait: boolean }[] = []
+  for (const raw of board.items) {
+    if (!isRecord(raw) || typeof raw.key !== 'string') continue
+    const at = parseNodeKey(raw.key)
+    if (!at) continue
+    const matchedWait = Array.isArray(raw.callIds) && raw.callIds.includes(callId)
+    remoteItems.push({
+      key: raw.key,
+      name: typeof raw.name === 'string' && raw.name ? raw.name : raw.key,
+      matchedWait,
+    })
+  }
+  remoteItems.sort((a, b) => Number(b.matchedWait) - Number(a.matchedWait))
+  for (const entry of remoteItems) {
+    const r = await boardCall(cfg.port, `/api/session/${encodeURIComponent(entry.key)}/callend`, {
+      method: 'POST',
+      body: statusOnly ? { status: true, callId } : entry.matchedWait ? payload : { ...payload, onlyIfKnown: true },
+    })
+    if (!r) continue
+    if (entry.matchedWait) {
+      const plain = relayLine(r)
+      if (plain) throw new Error(`${entry.name}: ${plain}`)
+      if (r.body.ok !== true) {
+        const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
+        throw new Error(`${entry.name}: ${rawErr}`)
+      }
+      return { ...r.body, _remoteName: entry.name, _remoteDevice: parseNodeKey(entry.key)?.device ?? '' }
+    }
+    if (r.status === 200 && r.body.ok === true && (r.body.found === true || isRecord(r.body.receipt))) {
+      return { ...r.body, _remoteName: entry.name, _remoteDevice: parseNodeKey(entry.key)?.device ?? '' }
+    }
+  }
+  return null
+}
+
+/**
+ * Notify the source session that a fork of it went into a MokuPilot call (#1008): queued as a
+ * schedule entry of kind 'call-start', due now and sent once free (waking if asleep), and sets the
+ * card waiting on the call until the matching `call-report` or `call-end` clears it.
+ */
+async function callStart(): Promise<void> {
+  const usage =
+    'usage: board call-start --session <session id> [--fork <fork session id>] [--title "<title>"] --start <ISO time> [--call-id <stable-id>] [--harness claude|agy]'
+  const parsedKey = target ? parseNodeKey(target) : null
+  const session = parsedKey ? parsedKey.key : target
+  if (!target || !session || !UUID.test(session)) throw new Error(`${usage}; the session id is a UUID`)
+  const callId = flagValue('--call-id') ?? undefined
+  if (flagWords.includes('--status')) {
+    if (!callId) throw new Error('--status requires --call-id')
+    callStartIdentity(session, callId)
+    const remote = await resolveRemoteCallTarget(target)
+    if (remote) {
+      const r = await postRemoteSession(remote.key, 'callstart', { status: true, callId }, remote.device, remote.name)
+      if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
+      return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
+    }
+    const receipt = getReceipt(session, callId, 'start')
+    if (!receipt) throw new Error('no receipt for this session and call-id')
+    return printCallStartReceipt(formatCallStartReceiptJson(receipt))
+  }
+  const fork = flagValue('--fork') ?? undefined
+  const title = flagValue('--title') ?? undefined
+  const start = flagValue('--start')
+  const harness = flagValue('--harness') ?? undefined
+  if (!start) throw new Error(usage)
+  const parsed = parseCallStartInput({ session, fork, title, start, callId, harness })
+  if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
+  const remote = await resolveRemoteCallTarget(target)
+  if (remote) {
+    const res = await postRemoteSession(
+      remote.key,
+      'callstart',
+      {
+        ...(parsed.fork !== undefined && { fork: parsed.fork }),
+        ...(parsed.title !== undefined && { title: parsed.title }),
+        start: parsed.start,
+        ...(parsed.callId && { callId: parsed.callId }),
+        ...(parsed.harness && { harness: parsed.harness }),
+      },
+      remote.device,
+      remote.name,
+    )
+    if (parsed.callId && isRecord(res.receipt)) {
+      return printCallStartReceipt({
+        ...(res.receipt as Parameters<typeof printCallStartReceipt>[0]),
+        ...(typeof res.updated === 'boolean' && { updated: res.updated }),
+      })
+    }
+    return console.log(
+      `ok · call start ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
+    )
+  }
+  const resolved = await resolveLocalCallSession(session, parsed.harness)
+  const r = enqueueCallStart(parsed, { ...resolved, zone })
+  if (r.receipt) return printCallStartReceipt(formatCallStartReceiptJson(r.receipt, r.updated))
+  console.log(
+    `ok · call start ${r.id} for ${resolved.name || session.slice(0, 8)}, typed in once the session is free · cancel: board unschedule ${r.id}${await schedulerNote()}`,
+  )
+}
+
+/**
+ * Close a MokuPilot call that ended without producing a report (#1008): clears that call's wait
+ * on the card and queues one short end line once (idempotent by `--call-id`).
+ */
+async function callEnd(): Promise<void> {
+  const usage =
+    'usage: board call-end --call-id <stable-id> [--session <session id>] [--reason discarded|no-report] [--harness claude|agy]'
+  const parsedKey = target ? parseNodeKey(target) : null
+  const explicitSession = parsedKey ? parsedKey.key : target
+  const callId = flagValue('--call-id') ?? undefined
+  const reason = flagValue('--reason') ?? undefined
+  const harness = flagValue('--harness') ?? undefined
+  const parsed = parseCallEndInput({
+    ...(explicitSession !== undefined && { session: explicitSession }),
+    ...(callId !== undefined && { callId }),
+    ...(reason !== undefined && { reason }),
+    ...(harness !== undefined && { harness }),
+  })
+  if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
+  const statusOnly = flagWords.includes('--status')
+
+  if (target && explicitSession) {
+    if (statusOnly) {
+      callEndIdentity(explicitSession, parsed.callId)
+      const remote = await resolveRemoteCallTarget(target)
+      if (remote) {
+        const r = await postRemoteSession(
+          remote.key,
+          'callend',
+          { status: true, callId: parsed.callId },
+          remote.device,
+          remote.name,
+        )
+        if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
+        return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
+      }
+      const receipt = getReceipt(explicitSession, parsed.callId, 'end')
+      if (!receipt) throw new Error('no receipt for this session and call-id')
+      return printCallStartReceipt(formatCallStartReceiptJson(receipt))
+    }
+    const remote = await resolveRemoteCallTarget(target)
+    if (remote) {
+      const res = await postRemoteSession(
+        remote.key,
+        'callend',
+        {
+          callId: parsed.callId,
+          ...(parsed.reason && { reason: parsed.reason }),
+          ...(parsed.harness && { harness: parsed.harness }),
+        },
+        remote.device,
+        remote.name,
+      )
+      if (isRecord(res.receipt)) {
+        return printCallStartReceipt(res.receipt as Parameters<typeof printCallStartReceipt>[0])
+      }
+      return console.log(
+        `ok · call end ${String(res.id)} for ${remote.name || explicitSession.slice(0, 8)} (on node ${remote.device})`,
+      )
+    }
+    const resolved = await resolveLocalCallSession(explicitSession, parsed.harness)
+    const r = enqueueCallEnd({ ...parsed, session: explicitSession }, resolved)
+    return printCallStartReceipt(formatCallStartReceiptJson(r.receipt))
+  }
+
+  // --session omitted: resolve locally from start receipts or active card callWaits, then master remote sessions.
+  const startHit = findCallStartByCallId(parsed.callId)
+  if (startHit && 'ambiguous' in startHit) {
+    throw new Error(
+      `call-id "${parsed.callId}" matches multiple sessions (${startHit.ambiguous.join(', ')}); pass --session`,
+    )
+  }
+  const cardHits = findCardCallWaitByCallId(parsed.callId)
+  if (!startHit && cardHits.length > 1) {
+    throw new Error(
+      `call-id "${parsed.callId}" matches multiple cards (${cardHits.map(h => h.cardKey).join(', ')}); pass --session`,
+    )
+  }
+  let localSession = startHit?.receipt.session
+  let matchedCardItem: Item | null = null
+  const firstHit = cardHits[0]
+  if (!localSession && firstHit) {
+    try {
+      matchedCardItem = (await collect(deps)).find(i => i.key === firstHit.cardKey) ?? null
+    } catch {}
+    localSession = matchedCardItem?.session ?? firstHit.cardKey
+  }
+  if (localSession) {
+    if (statusOnly) {
+      const receipt = getReceipt(localSession, parsed.callId, 'end')
+      if (!receipt) throw new Error('no receipt for this call-id')
+      return printCallStartReceipt(formatCallStartReceiptJson(receipt))
+    }
+    const resolved = await resolveLocalCallSession(localSession, parsed.harness)
+    const item = resolved.item ?? matchedCardItem
+    const r = enqueueCallEnd({ ...parsed, session: localSession }, { ...resolved, item })
+    return printCallStartReceipt(formatCallStartReceiptJson(r.receipt))
+  }
+  const remoteHit = await tryRemoteCallEnd(
+    parsed.callId,
+    {
+      callId: parsed.callId,
+      ...(parsed.reason && { reason: parsed.reason }),
+      ...(parsed.harness && { harness: parsed.harness }),
+    },
+    statusOnly,
+  )
+  if (remoteHit) {
+    if (isRecord(remoteHit.receipt)) {
+      return printCallStartReceipt(remoteHit.receipt as Parameters<typeof printCallStartReceipt>[0])
+    }
+    return console.log(`ok · call end ${String(remoteHit.id)} for ${String(remoteHit._remoteName || parsed.callId)}`)
+  }
+  throw new Error(
+    statusOnly
+      ? 'no receipt for this call-id'
+      : `no active or started call with call-id "${parsed.callId}"; pass --session to target a session directly`,
+  )
+}
+
 /**
  * A MokuPilot call's results for the session it was a fork of (MokuPilot runs this once its
  * protocol is ready, from outside any pane): queued as a schedule entry of kind 'call', due now
@@ -5183,15 +5549,39 @@ async function tunnelTest(webPort: number, origin: string): Promise<void> {
  * that receipt, not another entry; --status shows the receipt.
  */
 async function callReport(): Promise<void> {
-  const usage = 'usage: board call-report --session <Claude session id> --file <report.md>'
-  if (!target || !UUID.test(target)) throw new Error(`${usage}; the session id is a UUID`)
-  const session = target
+  const usage =
+    'usage: board call-report --session <session id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy]'
+  const parsedKey = target ? parseNodeKey(target) : null
+  const session = parsedKey ? parsedKey.key : target
+  if (!target || !session || !UUID.test(session)) throw new Error(`${usage}; the session id is a UUID`)
   const ri = flagWords.indexOf('--report-id')
   const reportId = ri >= 0 ? flagWords[ri + 1] : null
   if (ri >= 0 && (!reportId || reportId.startsWith('--'))) throw new Error('missing report-id')
   if (reportId) reportIdentity(session, reportId)
+  const callIdRaw = flagValue('--call-id')
+  if (callIdRaw !== null && !CALL_ID_RE.test(callIdRaw)) throw new Error(`bad call-id "${callIdRaw}"`)
+  const callId = callIdRaw ?? undefined
+  const harnessRaw = flagValue('--harness')
+  let harness: CallHarness | undefined
+  if (harnessRaw !== null) {
+    const h = parseHarnessFlag(harnessRaw)
+    if (h && typeof h === 'object' && 'error' in h) throw new Error(h.error)
+    harness = h ?? undefined
+  }
   if (flagWords.includes('--status')) {
     if (!reportId) throw new Error('--status requires --report-id')
+    const remote = await resolveRemoteCallTarget(target)
+    if (remote) {
+      const r = await postRemoteSession(
+        remote.key,
+        'callreport',
+        { status: true, reportId },
+        remote.device,
+        remote.name,
+      )
+      if (!isRecord(r.receipt)) throw new Error('no receipt for this session and report-id')
+      return printReceipt(r.receipt as Receipt)
+    }
     const receipt = getReceipt(session, reportId)
     if (!receipt) throw new Error('no receipt for this session and report-id')
     return printReceipt(receipt)
@@ -5211,27 +5601,42 @@ async function callReport(): Promise<void> {
     .replace(/\r\n?/g, '\n')
     .trim()
   if (!report) throw new Error(`the report ${file} is empty`)
+  const remote = await resolveRemoteCallTarget(target)
+  if (remote) {
+    const res = await postRemoteSession(
+      remote.key,
+      'callreport',
+      {
+        report,
+        ...(reportId && { reportId }),
+        ...(callId && { callId }),
+        ...(harness && { harness }),
+      },
+      remote.device,
+      remote.name,
+    )
+    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as Receipt)
+    return console.log(
+      `ok · call report ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
+    )
+  }
   const contentHash = reportHash(report)
   if (report.length > MAX_REPORT) {
     const note = `\n\n[the report goes on; all of it: ${file}]`
     report = `${report.slice(0, MAX_REPORT - note.length).trimEnd()}${note}`
   }
   // The board's own idea of the session, when herdr answers: its name for the schedule, and its
-  // pane and folder, which find it again after /clear.
-  let item: Item | null = null
-  try {
-    item = (await collect(deps)).find(i => i.key === session || i.session === session) ?? null
-  } catch {}
-  // Else its name in Claude's registry. MokuPilot runs this from its own env, so not only this
-  // env's profile: the session may run in any profile listed, a hidden one too.
-  const name =
-    item?.name ?? deps.homes.liveSessions(deps.profiles().list.map(p => p.dir)).get(session)?.session.name ?? ''
+  // pane and folder, which find it again after /clear. Also falls back to agy conversations.
+  const resolved = await resolveLocalCallSession(session, harness)
+  const item = resolved.item
+  const name = resolved.name
   const now = Date.now()
   const fields: NewEntry = {
     key: reportId ? session.toLowerCase() : (item?.key ?? session),
     name,
     ...(item?.pane && { pane: item.pane }),
-    ...(item?.cwd && { cwd: item.cwd }),
+    ...((item?.cwd ?? resolved.cwd) && { cwd: item?.cwd ?? resolved.cwd }),
+    ...(harness && { harness }),
     kind: 'call',
     idle: true,
     text: report,
@@ -5245,9 +5650,11 @@ async function callReport(): Promise<void> {
       findEntry: key => listEntries().find(e => isRecord(e.receipt) && e.receipt.key === key),
       createEntry: receipt => addEntry({ ...fields, receipt }),
     })
+    if (!receipt.reused) clearCallStartWaitForSession(session, item?.key, callId)
     return printReceipt(receipt)
   }
   const e = addEntry(fields)
+  clearCallStartWaitForSession(session, item?.key, callId)
   console.log(
     `ok · call report ${e.id} for ${name || session.slice(0, 8)}, typed in once the session is free · cancel: board unschedule ${e.id}${await schedulerNote()}`,
   )
@@ -5323,6 +5730,28 @@ function printReceipt(receipt: Receipt): void {
       entryId: receipt.entryId,
       state: receipt.state,
       reused: !!receipt.reused,
+    }),
+  )
+  if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
+}
+
+/** A retry-safe call-start/end receipt, as JSON; delivery under way or not known exits with 2: do not replay. */
+function printCallStartReceipt(receipt: {
+  callId: string
+  session: string
+  entryId: string
+  state: string
+  reused?: boolean
+  updated?: boolean
+}): void {
+  console.log(
+    JSON.stringify({
+      callId: receipt.callId,
+      session: receipt.session,
+      entryId: receipt.entryId,
+      state: receipt.state,
+      reused: !!receipt.reused,
+      ...(receipt.updated !== undefined && { updated: receipt.updated }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2

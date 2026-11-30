@@ -90,6 +90,10 @@ export interface NodePilotCalls {
   uploadFiles(grant: NodePilotCallGrant, rawBody: string): Promise<Response>
   /** Queue a post-call report for the grant's origin session on the target. */
   deliverReport(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
+  /** Queue a call-start notice and card wait for the grant's origin session on the target. */
+  deliverCallStart(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
+  /** Queue a call-end notice and clear the call wait on the target. */
+  deliverCallEnd(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
   /** End and revoke a grant, closing any active runs on the target. */
   end(grant: NodePilotCallGrant): Promise<Response>
   /** Close all grants (board shutdown). */
@@ -996,12 +1000,46 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         session: grant.session,
         report: rawBody.report,
         ...(typeof rawBody.reportId === 'string' && { reportId: rawBody.reportId }),
+        ...(typeof rawBody.callId === 'string' && { callId: rawBody.callId }),
+        ...(typeof rawBody.harness === 'string' && { harness: rawBody.harness }),
       }
       if (grant.target.kind === 'local') {
         if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
         return answerToResponse(await deps.localPilotCall.deliverReport(forwarded))
       }
       return forwardJson(grant.target.device, '/api/node/pilot-call/report', JSON.stringify(forwarded))
+    },
+
+    async deliverCallStart(grant, rawBody) {
+      if (!isRecord(rawBody)) return jsonRes(400, { ok: false, error: 'invalid call-start request' })
+      const forwarded = {
+        session: grant.session,
+        ...(typeof rawBody.fork === 'string' && { fork: rawBody.fork }),
+        ...(typeof rawBody.title === 'string' && { title: rawBody.title }),
+        start: rawBody.start,
+        ...(typeof rawBody.callId === 'string' && { callId: rawBody.callId }),
+        ...(typeof rawBody.harness === 'string' && { harness: rawBody.harness }),
+      }
+      if (grant.target.kind === 'local') {
+        if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
+        return answerToResponse(await deps.localPilotCall.deliverCallStart(forwarded))
+      }
+      return forwardJson(grant.target.device, '/api/node/pilot-call/call-start', JSON.stringify(forwarded))
+    },
+
+    async deliverCallEnd(grant, rawBody) {
+      if (!isRecord(rawBody)) return jsonRes(400, { ok: false, error: 'invalid call-end request' })
+      const forwarded = {
+        session: grant.session,
+        callId: rawBody.callId,
+        ...(typeof rawBody.reason === 'string' && { reason: rawBody.reason }),
+        ...(typeof rawBody.harness === 'string' && { harness: rawBody.harness }),
+      }
+      if (grant.target.kind === 'local') {
+        if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
+        return answerToResponse(await deps.localPilotCall.deliverCallEnd(forwarded))
+      }
+      return forwardJson(grant.target.device, '/api/node/pilot-call/call-end', JSON.stringify(forwarded))
     },
 
     async end(grant) {

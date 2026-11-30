@@ -505,6 +505,24 @@ function pilotCallDoorRoutes(pc: NodePilotCall): Route[] {
         return answer(await pc.deliverReport(body))
       },
     },
+    {
+      method: 'POST',
+      path: '/api/node/pilot-call/call-start',
+      async handle(req) {
+        const body = await jsonUpTo(req, 1024 * 1024)
+        if (body === undefined) return json(413, { ok: false, error: 'too-big' })
+        return answer(await pc.deliverCallStart(body))
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/node/pilot-call/call-end',
+      async handle(req) {
+        const body = await jsonUpTo(req, 1024 * 1024)
+        if (body === undefined) return json(413, { ok: false, error: 'too-big' })
+        return answer(await pc.deliverCallEnd(body))
+      },
+    },
   ]
 }
 

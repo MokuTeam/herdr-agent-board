@@ -856,7 +856,7 @@ export function startScheduler({
     id: entry.id,
     key: entry.key,
     name: entry.name,
-    text: entry.kind === 'call' ? callTitle(entry.text) : entry.text,
+    text: entry.kind === 'call' || entry.kind === 'call-start' ? callTitle(entry.text) : entry.text,
     ...(entry.kind && { kind: entry.kind }),
     ...(entry.kind === 'restart' && { by: entry.by }),
     cron: entry.cron,

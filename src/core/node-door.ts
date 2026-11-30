@@ -45,7 +45,7 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   {
     method: 'POST',
     path: session(
-      '/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|aside)',
+      '/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|aside|callstart|callreport|callend)',
     ),
   },
   // The bulk actions, with the node's own keys.
@@ -111,6 +111,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/node\/pilot-call\/[A-Za-z0-9_-]{8,64}\/(stdin|mcp-reply|close)$/, door: true },
   { method: 'POST', path: '/api/node/pilot-call/files', door: true },
   { method: 'POST', path: '/api/node/pilot-call/report', door: true },
+  { method: 'POST', path: '/api/node/pilot-call/call-start', door: true },
+  { method: 'POST', path: '/api/node/pilot-call/call-end', door: true },
   // Node-to-master MokuPilot call bridge (#700): reverse RPC + SSE stream relay over the master's link.
   { method: 'GET', path: '/api/node/pilot-bridge', door: true },
   { method: 'GET', path: /^\/api\/node\/pilot-bridge\/req\/[A-Za-z0-9_-]{8,64}\/body$/, door: true },

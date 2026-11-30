@@ -380,6 +380,7 @@ const ITEM: Record<string, Check> = {
   doingAt: orNull(num),
   wait: str(LEN.text),
   waitSince: orNull(num),
+  callIds: list(str(LEN.id), 20),
   result: str(LEN.text),
   title: str(LEN.text),
   prompt: str(LEN.text),

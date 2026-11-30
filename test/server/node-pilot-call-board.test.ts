@@ -16,6 +16,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { callStartWaitText } from '../../src/core/call-start.ts'
 import { CODE_MODE_SETTINGS, NO_HOOKS_SETTINGS } from '../../src/core/pilot-call.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { nodePair } from '../support/node-pair.ts'
@@ -387,7 +388,7 @@ describe('MokuPilot calls with node sessions (#618)', () => {
       body: JSON.stringify({ kill: true }),
     })
 
-    // 6. Upload call files to the node and deliver call report to the node's schedule store.
+    // 6. Upload call files to the node, deliver call-start + report to the node's schedule store.
     const upRes = await fetch(`${cap.url}/files`, {
       method: 'POST',
       headers: auth,
@@ -406,6 +407,64 @@ describe('MokuPilot calls with node sessions (#618)', () => {
     expect(upBody.ok).toBe(true)
     expect(readFileSync(upBody.paths.protocol, 'utf8')).toBe('# Meeting Notes\nDone.')
 
+    const firstNode = pair.nodes[0]
+    if (!firstNode) throw new Error('missing node')
+
+    const recentStart = new Date(Date.now() - 5 * 60_000).toISOString()
+    const callStartRes = await fetch(`${cap.url}/call-start`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        fork: FORK_SID,
+        title: 'Loadsmart bi-weekly',
+        start: recentStart,
+        callId: 'bridge-cs-1',
+      }),
+    })
+    expect(callStartRes.status).toBe(200)
+    const callStartBody = (await callStartRes.json()) as {
+      ok: boolean
+      id: string
+      receipt?: { callId: string; entryId: string; reused: boolean }
+    }
+    expect(callStartBody.ok).toBe(true)
+    expect(callStartBody.receipt?.callId).toBe('bridge-cs-1')
+    expect(callStartBody.receipt?.reused).toBe(false)
+
+    // Retry with same callId is idempotent.
+    const startRetry = await fetch(`${cap.url}/call-start`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        fork: FORK_SID,
+        title: 'Loadsmart bi-weekly',
+        start: recentStart,
+        callId: 'bridge-cs-1',
+      }),
+    })
+    expect(startRetry.status).toBe(200)
+    const retryBody = (await startRetry.json()) as { id: string; receipt?: { reused: boolean } }
+    expect(retryBody.id).toBe(callStartBody.id)
+    expect(retryBody.receipt?.reused).toBe(true)
+
+    const nodeSchedDir = join(stateFolder(firstNode.box), 'schedule')
+    const startEntry = JSON.parse(readFileSync(join(nodeSchedDir, `${callStartBody.id}.json`), 'utf8')) as {
+      key: string
+      kind: string
+      text: string
+      by: string
+    }
+    expect(startEntry.key).toBe(ORIGIN_SID)
+    expect(startEntry.kind).toBe('call-start')
+    expect(startEntry.by).toBe('mokupilot')
+    expect(startEntry.text).toContain('Loadsmart bi-weekly')
+    expect(startEntry.text).toContain(FORK_SID)
+
+    const nodeCardPath = join(firstNode.box.cards, `${ORIGIN_SID}.json`)
+    const cardDuringCall = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as { wait?: string; callWait?: unknown }
+    expect(cardDuringCall.wait).toBe(callStartWaitText('Loadsmart bi-weekly', recentStart))
+    expect(cardDuringCall.callWait).toBeDefined()
+
     const repRes = await fetch(`${cap.url}/report`, {
       method: 'POST',
       headers: auth,
@@ -415,11 +474,12 @@ describe('MokuPilot calls with node sessions (#618)', () => {
     const repBody = (await repRes.json()) as { ok: boolean; id: string }
     expect(repBody.ok).toBe(true)
 
-    const firstNode = pair.nodes[0]
-    if (!firstNode) throw new Error('missing node')
-    const nodeSchedDir = join(stateFolder(firstNode.box), 'schedule')
+    const cardAfterReport = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as { wait?: string; callWait?: unknown }
+    expect(cardAfterReport.wait).toBeUndefined()
+    expect(cardAfterReport.callWait).toBeUndefined()
+
     const schedFiles = readdirSync(nodeSchedDir).filter(f => f.endsWith('.json'))
-    expect(schedFiles.length).toBeGreaterThanOrEqual(1)
+    expect(schedFiles.length).toBeGreaterThanOrEqual(2)
     const entry = JSON.parse(readFileSync(join(nodeSchedDir, `${repBody.id}.json`), 'utf8')) as {
       key: string
       kind: string
@@ -430,6 +490,144 @@ describe('MokuPilot calls with node sessions (#618)', () => {
     expect(entry.kind).toBe('call')
     expect(entry.by).toBe('mokupilot')
     expect(entry.text).toContain('Summary from call.')
+
+    // 6b. CLI `board call-start` and `board call-report` run on the master target the node session cleanly.
+    const masterCfgDir = join(pair.master.box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
+    mkdirSync(masterCfgDir, { recursive: true })
+    writeFileSync(
+      join(masterCfgDir, 'config.json'),
+      JSON.stringify({
+        language: 'en',
+        port: Number(new URL(pair.master.url).port),
+        wakeUrl: null,
+        nodes: pair.masterConfig.nodes,
+      }),
+    )
+    const cliStartAt = new Date(Date.now() - 4 * 60_000).toISOString()
+    const cliStart = await pair.master.box.run('cli', {
+      args: [
+        'call-start',
+        '--session',
+        ORIGIN_SID,
+        '--fork',
+        FORK_SID,
+        '--title',
+        'Master CLI Sync',
+        '--start',
+        cliStartAt,
+        '--call-id',
+        'cli-cs-1',
+      ],
+    }).exited
+    expect(cliStart.code, cliStart.stderr).toBe(0)
+    const cliStartReceipt = JSON.parse(cliStart.stdout) as { callId: string; entryId: string; reused: boolean }
+    expect(cliStartReceipt.callId).toBe('cli-cs-1')
+    expect(cliStartReceipt.reused).toBe(false)
+    expect(existsSync(join(nodeSchedDir, `${cliStartReceipt.entryId}.json`))).toBe(true)
+    const cardAfterCliStart = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as { wait?: string }
+    expect(cardAfterCliStart.wait).toBe(callStartWaitText('Master CLI Sync', cliStartAt))
+
+    const cliStartRetry = await pair.master.box.run('cli', {
+      args: [
+        'call-start',
+        '--session',
+        ORIGIN_SID,
+        '--fork',
+        FORK_SID,
+        '--title',
+        'Master CLI Sync',
+        '--start',
+        cliStartAt,
+        '--call-id',
+        'cli-cs-1',
+      ],
+    }).exited
+    expect(cliStartRetry.code, cliStartRetry.stderr).toBe(0)
+    expect((JSON.parse(cliStartRetry.stdout) as { reused: boolean }).reused).toBe(true)
+
+    const reportFile = join(tmp, 'cli-report.md')
+    writeFileSync(reportFile, '# Master CLI Report\nDone over node link.')
+    const cliReport = await pair.master.box.run('cli', {
+      args: ['call-report', '--session', ORIGIN_SID, '--file', reportFile, '--report-id', 'cli-rep-1'],
+    }).exited
+    expect(cliReport.code, cliReport.stderr).toBe(0)
+    const cardAfterCliReport = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as { wait?: string; callWait?: unknown }
+    expect(cardAfterCliReport.wait).toBeUndefined()
+    expect(cardAfterCliReport.callWait).toBeUndefined()
+
+    // 6c. Bridge call-start with optional fork/title -> repeat fills fork in-place -> call-end closes without report.
+    const bridgeOptAt = new Date(Date.now() - 2 * 60_000).toISOString()
+    const bridgeOptStart = await fetch(`${cap.url}/call-start`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        start: bridgeOptAt,
+        callId: 'bridge-opt-1',
+      }),
+    })
+    expect(bridgeOptStart.status).toBe(200)
+    const bridgeOptFill = await fetch(`${cap.url}/call-start`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        fork: FORK_SID,
+        title: 'Late Fill',
+        start: bridgeOptAt,
+        callId: 'bridge-opt-1',
+      }),
+    })
+    expect(bridgeOptFill.status).toBe(200)
+    const bridgeOptFillBody = (await bridgeOptFill.json()) as {
+      ok: boolean
+      id: string
+      receipt?: { reused?: boolean; updated?: boolean }
+    }
+    expect(bridgeOptFillBody.ok).toBe(true)
+    expect(bridgeOptFillBody.receipt?.updated).toBe(true)
+    expect(bridgeOptFillBody.receipt?.reused).toBe(true)
+    const filledEntry = JSON.parse(readFileSync(join(nodeSchedDir, `${bridgeOptFillBody.id}.json`), 'utf8')) as {
+      text: string
+    }
+    expect(filledEntry.text).toContain('Late Fill')
+    expect(filledEntry.text).toContain(FORK_SID)
+
+    // Wait for master /api/board payload to carry active callIds for one-step resolution when --session is omitted.
+    await until(async () => {
+      const b = (await (await fetch(`${pair.master.url}/api/board`)).json()) as {
+        items: { key: string; callIds?: string[] }[]
+      }
+      const item = b.items.find(i => i.key === `@server-1:${ORIGIN_SID}`)
+      return item?.callIds?.includes('bridge-opt-1') ?? false
+    }, 5000)
+
+    // Close the call from master CLI without --session and verify idempotency.
+    const cliEnd = await pair.master.box.run('cli', {
+      args: ['call-end', '--call-id', 'bridge-opt-1', '--reason', 'discarded'],
+    }).exited
+    expect(cliEnd.code, cliEnd.stderr).toBe(0)
+    const cliEndReceipt = JSON.parse(cliEnd.stdout) as { callId: string; entryId: string; reused: boolean }
+    expect(cliEndReceipt.callId).toBe('bridge-opt-1')
+    expect(cliEndReceipt.reused).toBe(false)
+    const endEntry = JSON.parse(readFileSync(join(nodeSchedDir, `${cliEndReceipt.entryId}.json`), 'utf8')) as {
+      kind?: string
+      text: string
+    }
+    expect(endEntry.kind).toBe('call-end')
+    expect(endEntry.text).toContain('Late Fill')
+    expect(endEntry.text).toContain('discarded')
+    const cardAfterCliEnd = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as { wait?: string; callWait?: unknown }
+    expect(cardAfterCliEnd.wait).toBeUndefined()
+    expect(cardAfterCliEnd.callWait).toBeUndefined()
+
+    const bridgeEndRetry = await fetch(`${cap.url}/call-end`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ callId: 'bridge-opt-1', reason: 'discarded' }),
+    })
+    expect(bridgeEndRetry.status).toBe(200)
+    const bridgeEndRetryBody = (await bridgeEndRetry.json()) as { id: string; receipt?: { reused?: boolean } }
+    expect(bridgeEndRetryBody.id).toBe(cliEndReceipt.entryId)
+    expect(bridgeEndRetryBody.receipt?.reused).toBe(true)
 
     // 7. End grant: subsequent calls with its token return 401.
     expect((await fetch(`${cap.url}/end`, { method: 'POST', headers: auth, body: '{}' })).status).toBe(200)

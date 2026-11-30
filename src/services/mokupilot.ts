@@ -132,7 +132,9 @@ export function callProfileEnv(
  * error } when it could not; past the first checks each says where it went and why (`resolved`,
  * `why`, the viewer's address under `auto`). It runs on its own, past the board's lifetime. This is NOT an application-ready,
  * call-started or recording-started acknowledgement: an IPC handshake is required for those. The
- * folder is the one the session started in. With `profiles`, a session in another profile than
+ * source session is notified once MokuPilot actually starts the call via `board call-start`, so
+ * `startCall` itself emits no separate started note (avoiding duplicate notes). The folder is the
+ * one the session started in. With `profiles`, a session in another profile than
  * the board's own has the launcher start in that profile (callProfileEnv): MokuPilot finds the
  * session and runs its fork in it, and hands it to a copy already running in another profile (one
  * from before that takes the call in its own profile, where the session is not found, and starts

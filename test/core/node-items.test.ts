@@ -80,6 +80,7 @@ describe('nodePart', () => {
               talks: [{ key: OTHER, name: 'boss', at: 3, in: 1, out: 2 }],
             },
             fork: { of: OTHER, at: 4 },
+            callIds: ['call-1', 'call-2'],
             launch: launch({ key: SID }),
           }),
         ],
@@ -98,6 +99,7 @@ describe('nodePart', () => {
       talks: [{ key: `@server-1:${OTHER}`, name: 'boss', at: 3, in: 1, out: 2 }],
     })
     expect(it?.fork).toEqual({ of: `@server-1:${OTHER}`, at: 4 })
+    expect(it?.callIds).toEqual(['call-1', 'call-2'])
     expect((it?.launch as { key: string } | undefined)?.key).toBe(`@server-1:${SID}`)
     expect(got?.launches as unknown[]).toEqual([
       { ...launch(), id: '@server-1:l-1', parent: `@server-1:${SID}`, device: 'server-1' },
