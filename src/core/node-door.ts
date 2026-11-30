@@ -59,8 +59,10 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // File chips, quick look, a file sent with a message.
   { method: 'POST', path: '/api/fs/stat' },
   { method: 'POST', path: '/api/fs/preview' },
+  { method: 'POST', path: '/api/fs/html' },
   { method: 'POST', path: '/api/fs/dirs' },
   { method: 'GET', path: '/api/fs/raw' },
+  { method: 'GET', path: '/api/fs/html' },
   { method: 'GET', path: '/api/fs/download' },
   { method: 'GET', path: /^\/uploads\/\d{4}-\d{2}-\d{2}\/[^/]+$/ },
   { method: 'POST', path: '/api/upload' },

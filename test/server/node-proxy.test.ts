@@ -18,6 +18,7 @@ import { createDeviceStore, createNodeStore } from '../../src/adapters/node-stor
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
@@ -261,6 +262,26 @@ describe('a node card through the master', () => {
     expect(download.headers.get('content-disposition')).toContain('pic.png')
     await download.body?.cancel()
 
+    // HTML quick look (#1006): POST mints via the node's /api/fs/preview through the door, GET serves from the master with HTML_CSP and no fs-token.
+    const htmlFile = join(node.box.dir, 'report.html')
+    const htmlBody = '<!doctype html><html><body><script>window.ok=1</script></body></html>'
+    writeFileSync(htmlFile, htmlBody)
+    const ownHtml = join(stateFolder(node.box), 'node', 'own.html')
+    writeFileSync(ownHtml, '<p>secret</p>')
+    expect((await post(at('/api/fs/html'), { key: K, path: ownHtml })).status).toBe(403)
+    const htmlMint = await answer(await post(at('/api/fs/html'), { key: K, path: htmlFile }))
+    expect(htmlMint.status, JSON.stringify(htmlMint.body)).toBe(200)
+    const htmlTicket = String(htmlMint.body.ticket ?? '')
+    expect(htmlTicket.length).toBeGreaterThan(0)
+    const htmlRes = await fetch(at(`/api/fs/html?ticket=${encodeURIComponent(htmlTicket)}`))
+    expect(htmlRes.status).toBe(200)
+    expect(htmlRes.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(htmlRes.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(htmlRes.headers.get('cache-control')).toBe('no-store')
+    expect(await htmlRes.text()).toBe(htmlBody)
+    expect((await fetch(at(`/api/fs/html?ticket=${encodeURIComponent(htmlTicket)}`))).status).toBe(403)
+
     // An upload lands in the node's uploads; the message carries the node's path.
     const name = 'заметки 100%.txt'
     const up = await answer(
@@ -321,6 +342,14 @@ describe('a node card through the master', () => {
     })
     expect(away.status, await away.clone().text()).toBe(200)
     expect(prompts(node.box).at(-1)?.slice(2)).toEqual(['p', 'from the phone'])
+    const tunnelMint = await caddy.post('/api/fs/html', { key: K, path: htmlFile })
+    expect(tunnelMint.status).toBe(200)
+    const { ticket: tunnelTicket } = (await tunnelMint.json()) as { ticket: string }
+    const tunnelHtml = await caddy.get(`/api/fs/html?ticket=${encodeURIComponent(tunnelTicket)}`)
+    expect(tunnelHtml.status).toBe(200)
+    expect(tunnelHtml.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(tunnelHtml.headers.get('x-frame-options')).toBeNull()
+    expect(await tunnelHtml.text()).toBe(htmlBody)
 
     const route = routeTable(master.proc)
     expect(route[0]).toEqual({ method: 'ANY', path: '^\\/' })

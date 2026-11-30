@@ -48,8 +48,10 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/term/s1/agent/close'],
       ['POST', '/api/fs/stat'],
       ['POST', '/api/fs/preview'],
+      ['POST', '/api/fs/html'],
       ['POST', '/api/fs/dirs'],
       ['GET', '/api/fs/raw'],
+      ['GET', '/api/fs/html'],
       ['GET', '/api/fs/download'],
       ['GET', '/uploads/2026-11-21/a.png'],
       ['POST', '/api/upload'],
@@ -232,6 +234,8 @@ describe('everything else is 404, whatever the spelling', () => {
   test('an encoded letter is no way past it', () => {
     for (const [method, raw] of [
       ['POST', '/api/fs/%6Fpen'],
+      ['POST', '/api/fs/%68tml'],
+      ['GET', '/api/fs/%68tml'],
       ['GET', '/api/%72emote'],
       ['POST', '/api/%72emote'],
       ['POST', '/api/fs/%73tat'],
@@ -273,6 +277,7 @@ describe('everything else is 404, whatever the spelling', () => {
     expect(refusal('GET', '/api/term/s1/agent/input')).toEqual(NOT_FOUND)
     expect(refusal('HEAD', '/api/board')).toEqual(NOT_FOUND)
     expect(refusal('PUT', '/api/upload')).toEqual(NOT_FOUND)
+    expect(refusal('PUT', '/api/fs/html')).toEqual(NOT_FOUND)
     expect(refusal('DELETE', '/api/session/s1')).toEqual(NOT_FOUND)
   })
 

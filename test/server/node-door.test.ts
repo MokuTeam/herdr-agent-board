@@ -15,6 +15,7 @@ import { relayMatch } from '../../src/core/master-relay.ts'
 import { doorRefusal, NODE_API } from '../../src/core/node-door.ts'
 import { NODE_PORT } from '../../src/core/nodes.ts'
 import { REMOTE_API } from '../../src/core/remote.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { NODE_ONLY_ROUTES, routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
@@ -206,6 +207,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/fs/dirs': [['POST', '/api/fs/dirs', 'door']],
   'POST /api/fs/stat': [['POST', '/api/fs/stat', 'door']],
   'POST /api/fs/preview': [['POST', '/api/fs/preview', 'door']],
+  'POST /api/fs/html': [['POST', '/api/fs/html', 'door']],
   'POST /api/fs/open': [['POST', '/api/fs/open', 'refused']],
   'POST ^\\/api\\/fs\\/': [
     ['POST', '/api/fs/list', 'refused'],
@@ -213,6 +215,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   ],
   'POST /api/open-url': [['POST', '/api/open-url', 'refused']],
   'GET /api/fs/raw': [['GET', '/api/fs/raw', 'door']],
+  'GET /api/fs/html': [['GET', '/api/fs/html', 'door']],
   'GET /api/fs/download': [['GET', '/api/fs/download', 'door']],
   'POST /api/upload': [['POST', '/api/upload', 'door']],
   'GET ^\\/uploads\\/(\\d{4}-\\d{2}-\\d{2})\\/([^/]+)$': [['GET', '/uploads/2026-11-21/a.png', 'door']],
@@ -498,6 +501,43 @@ describe('the master door', () => {
     expect(await answer(master.get('/api/session/%E0%A4%A/changes'))).toEqual([400, { error: 'path' }])
     // A write without X-Board.
     expect(await answer(master.post('/api/sleep', { keys: [] }, { 'x-board': '' }))).toEqual([403, { error: 'header' }])
+  })
+
+  test('HTML quick look ticket round trip through the door (#1006): POST mints, GET serves with HTML_CSP and sandbox, single use, own files refused', async () => {
+    const htmlFile = join(box.dir, 'report.html')
+    const htmlBody = '<!doctype html><html><body><script>window.x=1</script></body></html>'
+    writeFileSync(htmlFile, htmlBody)
+    const ownHtml = join(nodeFolder(box), 'own.html')
+    writeFileSync(ownHtml, '<p>secret</p>')
+
+    expect(await answer(master.post('/api/fs/html', { path: htmlFile }, { 'x-board': '' }))).toEqual([
+      403,
+      { error: 'header' },
+    ])
+    expect((await master.post('/api/fs/html', { path: ownHtml })).status).toBe(403)
+    expect(await answer(master.post('/api/fs/%68tml', { path: htmlFile }))).toEqual([404, { error: 'not found' }])
+    expect(await answer(master.get('/api/fs/%68tml?ticket=abc'))).toEqual([404, { error: 'not found' }])
+
+    const [mintStatus, mintBody] = await answer(master.post('/api/fs/html', { path: htmlFile }))
+    expect(mintStatus).toBe(200)
+    const { ticket } = mintBody as { ticket: string }
+    expect(typeof ticket).toBe('string')
+    expect(ticket.length).toBeGreaterThan(0)
+
+    const served = await master.get(`/api/fs/html?ticket=${encodeURIComponent(ticket)}`)
+    expect(served.status).toBe(200)
+    expect(served.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(served.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(HTML_CSP).toMatch(/sandbox allow-scripts allow-popups(;|$)/)
+    expect(HTML_CSP).not.toMatch(/allow-same-origin/)
+    expect(served.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(served.headers.get('cache-control')).toBe('no-store')
+    expect(await served.text()).toBe(htmlBody)
+
+    expect(await answer(master.get(`/api/fs/html?ticket=${encodeURIComponent(ticket)}`))).toEqual([
+      403,
+      { error: 'ticket' },
+    ])
   })
 
   test("GET /api/node/status on the door: the node's facts; the web board has no such route", async () => {
