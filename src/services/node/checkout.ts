@@ -9,7 +9,7 @@
 // (core/portable.ts repoAddress), never taken from the other side's word as a folder name.
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, isAbsolute, join, posix, relative, resolve, win32 } from 'node:path'
 import {
   addWorktreeFrom,
   checkoutOrigin,
@@ -111,16 +111,17 @@ export const MAX_KNOWN = 200
 const ORIGIN_MS = 60_000
 
 /** Two paths name one folder (real paths where they exist). */
-function sameFolder(a: string, b: string): boolean {
+function sameFolder(a: string, b: string, platform: string = process.platform): boolean {
+  const path = platform === 'win32' ? win32 : posix
   const real = (p: string): string => {
     try {
       return realpathSync.native(p)
     } catch {
-      return resolve(p)
+      return path.resolve(p)
     }
   }
   const [x, y] = [real(a), real(b)]
-  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y
+  return platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y
 }
 
 /** Whether `inner` is `outer` or below it. */
@@ -150,19 +151,24 @@ export async function findOwnCheckout(o: {
   known?: readonly string[] | undefined
   home: string
   origin: (dir: string) => Promise<{ root: string; origin: string | null } | null>
+  platform?: string
+  isDir?: (dir: string) => boolean
 }): Promise<string | null> {
+  const platform = o.platform ?? process.platform
+  const path = platform === 'win32' ? win32 : posix
+  const isDir = o.isDir ?? existsDir
   const want = o.address.toLowerCase()
   const named = Object.entries(o.repos ?? {})
     .filter(([a]) => a.toLowerCase() === want)
-    .map(([, folder]) => expandHome(folder, o.home))
+    .map(([, folder]) => expandHome(folder, o.home, platform))
   const asked = new Set<string>()
   for (const folder of [...named, ...(o.known ?? [])]) {
     if (asked.size >= MAX_KNOWN) break
-    if (!folder || !isAbsolute(folder) || asked.has(folder)) continue
+    if (!folder || !path.isAbsolute(folder) || asked.has(folder)) continue
     asked.add(folder)
-    if (!existsDir(folder)) continue
+    if (!isDir(folder)) continue
     const got = await o.origin(folder)
-    if (!got || sameFolder(got.root, o.managed) || !existsDir(got.root)) continue
+    if (!got || sameFolder(got.root, o.managed, platform) || !isDir(got.root)) continue
     if (got.origin?.toLowerCase() === want) return got.root
   }
   return null

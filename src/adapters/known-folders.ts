@@ -2,7 +2,7 @@
 // address: it runs in a checkout of that repository it already has instead of cloning a second
 // one (services/node/checkout.ts). Read only when such a start comes; nothing here is written.
 import { readFileSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { claudeStateFile } from '../core/move.ts'
 
 /**
@@ -10,11 +10,12 @@ import { claudeStateFile } from '../core/move.ts'
  * paths of this computer (Claude also keeps `ssh:` ones there). Nothing when the file is missing
  * or does not read.
  */
-export function claudeProjects(file: string): string[] {
+export function claudeProjects(file: string, platform: string = process.platform): string[] {
   try {
     const projects = (JSON.parse(readFileSync(file, 'utf8')) as { projects?: unknown } | null)?.projects
     if (!projects || typeof projects !== 'object' || Array.isArray(projects)) return []
-    return Object.keys(projects).filter(k => isAbsolute(k))
+    const abs = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute
+    return Object.keys(projects).filter(k => abs(k))
   } catch {
     return []
   }
@@ -41,6 +42,7 @@ export function knownFolders(o: {
   }
   for (const s of o.sessions) add(s.cwd)
   for (const a of o.archived) add(a.cwd)
-  for (const dir of o.profileDirs) for (const f of claudeProjects(claudeStateFile(dir, o.home, o.platform))) add(f)
+  for (const dir of o.profileDirs)
+    for (const f of claudeProjects(claudeStateFile(dir, o.home, o.platform), o.platform)) add(f)
   return out
 }

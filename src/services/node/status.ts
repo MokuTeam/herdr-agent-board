@@ -4,7 +4,7 @@
 // threshold and takes no decision; the master does.
 import { existsSync, statfsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, win32 } from 'node:path'
 import { archiveStamp, headCommit } from '../../adapters/git.ts'
 import { ROOT } from '../../adapters/paths.ts'
 import { type SysLoad, sysLoad } from '../../adapters/sysload.ts'
@@ -72,10 +72,11 @@ const LIVE: ReadonlySet<string> = new Set(['starting', 'waiting', 'trust'])
 const MB = 1024 * 1024
 
 /** `~` and `~/...` at the home folder; anything else resolved as it is. */
-export function expandHome(dir: string, home: string): string {
+export function expandHome(dir: string, home: string, platform: string = process.platform): string {
+  const path = platform === 'win32' ? win32 : posix
   if (dir === '~') return home
-  if (dir.startsWith('~/') || dir.startsWith('~\\')) return join(home, dir.slice(2))
-  return resolve(dir)
+  if (dir.startsWith('~/') || dir.startsWith('~\\')) return path.join(home, dir.slice(2))
+  return path.resolve(dir)
 }
 
 /** Free space for this user on the volume of `dir`, or of the nearest folder above it that exists. */

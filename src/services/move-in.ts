@@ -4,14 +4,15 @@
 // lane and profile; once the master saw the start on its way it settles the schedule entries.
 // The same code on a node (through its door, server/routes/node.ts) and on the master (in process).
 //
-// The folder: on a node the clone under `node.workRoot` by the repository's address, as a placed
-// start has it (services/node/launch.ts); on the master, the folder the session had here before it
-// left (its card's `moved`) when it is still a checkout of the same repository, else an existing
-// checkout of that address on this computer (`nodes.repos`, or known folders), else cloned under
-// `nodes.workRoot` (default `~/work`), as on a node (#988). Then fetched, and the branch found: the
-// checkout itself when it is on it, else the worktree that has it, else a new worktree beside the
-// checkout. Only fast-forwarded: a checkout there with changes, or with commits of its own on the
-// branch, is refused, nothing of it lost.
+// The folder: on a node, an existing checkout of that address (`node.repos`, or known folders),
+// else cloned under `node.workRoot` by the repository's address (#991), as a placed start has it
+// (services/node/checkout.ts); on the master, the folder the session had here before it left (its
+// card's `moved`) when it is still a checkout of the same repository, else an existing checkout of
+// that address on this computer (`nodes.repos`, or known folders), else cloned under `nodes.workRoot`
+// (default `~/work`), as on a node (#988). Then fetched, and the branch found: the checkout itself
+// when it is on it, else the worktree that has it, else a new worktree beside the checkout. Only
+// fast-forwarded: a checkout there with changes, or with commits of its own on the branch, is
+// refused, nothing of it lost.
 import {
   chmodSync,
   copyFileSync,
@@ -24,7 +25,7 @@ import {
   statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, join, posix, win32 } from 'node:path'
 import { readCard, writeCard } from '../adapters/cards.ts'
 import { checkoutFacts } from '../adapters/git.ts'
 import { grantTrust } from '../adapters/move-files.ts'
@@ -90,7 +91,7 @@ export interface MoveInDeps {
   node(): NodeConfig | null
   /** This board as a master: its `workRoot` and `repos` (#988). null when not a master. */
   nodes?: () => NodesConfig | null
-  /** Folders this computer already works in (adapters/known-folders.ts), for master move-in (#988). */
+  /** Folders this computer already works in (adapters/known-folders.ts), for master and node move-in (#988, #991). */
   known?: () => string[]
   profiles(): ProfileSet
   /** The board's own launches.start for a resume of `session` (the archive's Return path). */
@@ -105,6 +106,7 @@ export interface MoveInDeps {
   home?: string
   platform?: string
   exists?: (file: string) => boolean
+  isDir?: (dir: string) => boolean
 }
 
 /** A refusal: `why` is one line for the owner. */
@@ -186,7 +188,9 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
   const blobs = d.blobs ?? blobStore(join(stateDir(), 'move-in'))
   const home = d.home ?? homedir()
   const platform = d.platform ?? process.platform
+  const pathMod = platform === 'win32' ? win32 : posix
   const exists = d.exists ?? existsSync
+  const isDir = d.isDir ?? ((dir: string) => !!statSync(dir, { throwIfNoEntry: false })?.isDirectory())
   /** One move at a time in a checkout: two clones or worktrees in one folder would fail each other. */
   const chains = new Map<string, Promise<unknown>>()
   function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -216,22 +220,48 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
   }
 
   function managedOf(workRoot: string, address: string): { ok: true; root: string; there: boolean } | MoveInRefusal {
-    const root = expandHome(workRoot, home)
-    const checkout = join(root, ...address.split('/'))
+    const root = expandHome(workRoot, home, platform)
+    const checkout = pathMod.join(root, ...address.split('/'))
     // The address rule keeps it below the work folder; checked here too, as the folder is made from it.
-    const below = relative(root, checkout)
-    if (!below || below.startsWith('..') || isAbsolute(below)) return refuse('repo', 'the address')
-    return { ok: true, root: checkout, there: !!statSync(checkout, { throwIfNoEntry: false })?.isDirectory() }
+    const below = pathMod.relative(root, checkout)
+    if (!below || below.startsWith('..') || pathMod.isAbsolute(below)) return refuse('repo', 'the address')
+    return { ok: true, root: checkout, there: isDir(checkout) }
+  }
+
+  async function ownOrManaged(
+    workRoot: string,
+    repos: Record<string, string> | undefined,
+    address: string,
+  ): Promise<{ ok: true; root: string; there: boolean; own?: true } | MoveInRefusal> {
+    const managed = managedOf(workRoot, address)
+    if (!managed.ok) return managed
+    let known: string[] = []
+    try {
+      known = d.known?.() ?? []
+    } catch {}
+    const originOf = repo.origin ?? checkoutOrigin
+    const own = await findOwnCheckout({
+      address,
+      managed: managed.root,
+      repos,
+      known,
+      home,
+      origin: dir => originOf(dir).catch(() => null),
+      platform,
+      isDir,
+    })
+    if (own) return { ok: true, root: own, there: true, own: true }
+    return managed
   }
 
   /** The checkout the repository has here, or where it would be cloned; read only. */
-  async function rootOf(p: MovePack): Promise<{ ok: true; root: string; there: boolean } | MoveInRefusal> {
+  async function rootOf(p: MovePack): Promise<{ ok: true; root: string; there: boolean; own?: true } | MoveInRefusal> {
     const node = d.node()
-    if (node) return managedOf(node.workRoot, p.folder.address)
+    if (node) return ownOrManaged(node.workRoot, node.repos, p.folder.address)
     // The master: first the folder the session had here before it left, when it is still there.
     const card = readCard(p.session) as (Card & { moved?: { cwd?: unknown } }) | null
     const before = typeof card?.moved?.cwd === 'string' ? card.moved.cwd : ''
-    if (before && statSync(before, { throwIfNoEntry: false })?.isDirectory()) {
+    if (before && isDir(before)) {
       const c = await repo.checkout(before)
       if (!c || c.address !== p.folder.address)
         return refuse('repo', `${before} is no longer a checkout of ${p.folder.address}`)
@@ -240,28 +270,13 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     // Never ran here (or its old checkout is gone): an existing checkout on the master, else the
     // clone under nodes.workRoot (default ~/work), as on a node (#988).
     const master = d.nodes?.() ?? null
-    const managed = managedOf(master?.workRoot ?? '~/work', p.folder.address)
-    if (!managed.ok) return managed
-    let known: string[] = []
-    try {
-      known = d.known?.() ?? []
-    } catch {}
-    const originOf = repo.origin ?? checkoutOrigin
-    const own = await findOwnCheckout({
-      address: p.folder.address,
-      managed: managed.root,
-      repos: master?.repos,
-      known,
-      home,
-      origin: dir => originOf(dir).catch(() => null),
-    })
-    if (own) return { ok: true, root: own, there: true }
-    return managed
+    return ownOrManaged(master?.workRoot ?? '~/work', master?.repos, p.folder.address)
   }
 
   /** Whether the pack carries uncommitted changes. */
   const carries = (p: MovePack): boolean => p.files.some(f => f.kind === 'change') || p.folder.deleted.length > 0
-  const subdirOf = (p: MovePack, at: string): string => (p.folder.subdir ? join(at, ...p.folder.subdir.split('/')) : at)
+  const subdirOf = (p: MovePack, at: string): string =>
+    p.folder.subdir ? pathMod.join(at, ...p.folder.subdir.split('/')) : at
 
   /**
    * Where the session would run here and whether it can, changing nothing in a checkout (check(), a
@@ -352,11 +367,11 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
         return refuse('repo', `${at} has commits of its own on ${branch}`)
     }
     const cwd = subdirOf(p, at)
-    if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
-      return refuse('repo', `no folder ${p.folder.subdir} in ${at}`)
-    // On a node the author the source gives goes into the clone's own config, as for a placed start (#611).
+    if (!isDir(cwd)) return refuse('repo', `no folder ${p.folder.subdir} in ${at}`)
+    // On a node the author the source gives goes into the clone's own config, as for a placed
+    // start (#611), never into the owner's own checkout (#816, #991).
     const given = p.folder.identity
-    if (d.node() && given && !sameIdentity(await repo.identity(at), given)) {
+    if (d.node() && !got.own && given && !sameIdentity(await repo.identity(at), given)) {
       const set = await repo.setIdentity(at, given)
       if (!set.ok) return refuse('repo', `the git identity could not be set: ${set.why}`)
     }
