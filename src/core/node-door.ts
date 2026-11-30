@@ -37,6 +37,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // The node's payload.
   { method: 'GET', path: '/api/events' },
   { method: 'GET', path: '/api/board' },
+  // The node's own local token spend (#1003).
+  { method: 'GET', path: '/api/spend' },
   // The card and its sheet.
   { method: 'GET', path: session('') },
   { method: 'GET', path: session('/(changes|history|meter)') },

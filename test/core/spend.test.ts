@@ -1,5 +1,14 @@
 import { describe, expect, test } from 'bun:test'
-import { aggregateSpend, formatTokens, parseClaudeSpend, parseCodexSpend, parsePiSpend } from '../../src/core/spend.ts'
+import {
+  aggregateSpend,
+  formatTokens,
+  isSpendReport,
+  mergeSpendReports,
+  parseClaudeSpend,
+  parseCodexSpend,
+  parsePiSpend,
+  type SpendReport,
+} from '../../src/core/spend.ts'
 
 const line = (obj: unknown): string => JSON.stringify(obj)
 
@@ -312,5 +321,244 @@ describe('formatTokens and aggregateSpend', () => {
     const strKey = 'toString'
     expect(report.days[0]?.byLane[ctorKey]?.total).toBe(125)
     expect(report.days[0]?.byLane[strKey]?.total).toBe(125)
+  })
+})
+
+describe('mergeSpendReports (#1003)', () => {
+  const counts = (total: number, responses = 1) => ({
+    input: Math.floor(total / 2),
+    output: total - Math.floor(total / 2),
+    cacheRead: 0,
+    cacheWrite: 0,
+    total,
+    responses,
+  })
+
+  const makeReport = (
+    sessions: SpendReport['sessions'],
+    opts: { from?: string; to?: string; lane?: string | null } = {},
+  ): SpendReport => ({
+    from: opts.from ?? '2026-11-23',
+    to: opts.to ?? '2026-11-23',
+    zone: 'UTC',
+    lane: opts.lane ?? null,
+    total: counts(sessions.reduce((sum, s) => sum + s.counts.total, 0)),
+    lanes: [],
+    days: [],
+    sessions,
+  })
+
+  test('sums online devices, tracks offline/old/error devices, and prefixes remote session keys', () => {
+    const laptop = makeReport([
+      {
+        key: 's-laptop',
+        name: 'laptop-sess',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(500, 2),
+        byDay: { '2026-11-23': counts(500, 2) },
+      },
+    ])
+    const s1 = makeReport([
+      {
+        key: 's-node1',
+        name: 'node1-sess',
+        lane: 'centium',
+        agent: 'codex',
+        counts: counts(700, 3),
+        byDay: { '2026-11-23': counts(700, 3) },
+      },
+    ])
+
+    const merged = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+        { id: 'server-2', title: 'Server 2', status: 'offline' },
+        { id: 'server-3', title: 'Server 3', status: 'old' },
+        { id: 'server-4', title: 'Server 4', status: 'error', detail: 'timeout' },
+      ],
+    })
+
+    expect(isSpendReport(merged)).toBe(true)
+    expect(merged.total.total).toBe(1200)
+    expect(merged.total.responses).toBe(5)
+    expect(merged.sessions.map(s => [s.key, s.device, s.counts.total])).toEqual([
+      ['@server-1:s-node1', 'server-1', 700],
+      ['s-laptop', 'laptop', 500],
+    ])
+    expect(merged.devices).toEqual([
+      { id: 'laptop', title: 'Laptop', status: 'ok', counts: counts(500, 2), sessions: 1 },
+      { id: 'server-1', title: 'Server 1', status: 'ok', counts: counts(700, 3), sessions: 1 },
+      { id: 'server-2', title: 'Server 2', status: 'offline' },
+      { id: 'server-3', title: 'Server 3', status: 'old' },
+      { id: 'server-4', title: 'Server 4', status: 'error', detail: 'timeout' },
+    ])
+  })
+
+  test('deduplicates moved sessions with movedTo, legacy board alias, chain moves, without movedTo, and lane filters', () => {
+    const sid = '11111111-1111-4111-8111-111111111111'
+    const noMarkSid = '22222222-2222-4222-8222-222222222222'
+    const backSid = '33333333-3333-4333-8333-333333333333'
+
+    const laptop = makeReport([
+      // Moved laptop -> server-1 -> server-2 (chain)
+      {
+        key: sid,
+        name: 'centium',
+        lane: 'centium',
+        agent: 'claude',
+        counts: counts(400, 1),
+        byDay: { '2026-11-23': counts(400, 1) },
+        movedTo: 'server-1',
+      },
+      // Duplicate without movedTo (e.g. older node or manually copied): larger total wins
+      {
+        key: noMarkSid,
+        name: 'copied',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(300, 1),
+        byDay: { '2026-11-23': counts(300, 1) },
+      },
+      // Moved back from server-1 to legacy 'board' (masterId = 'laptop')
+      {
+        key: backSid,
+        name: 'back',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(900, 4),
+        byDay: { '2026-11-23': counts(900, 4) },
+      },
+    ])
+    const s1 = makeReport([
+      {
+        key: sid,
+        name: 'centium',
+        lane: 'centium',
+        agent: 'claude',
+        counts: counts(600, 2),
+        byDay: { '2026-11-23': counts(600, 2) },
+        movedTo: 'server-2',
+      },
+      {
+        key: noMarkSid,
+        name: 'copied',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(800, 3),
+        byDay: { '2026-11-23': counts(800, 3) },
+      },
+      {
+        key: backSid,
+        name: 'back',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(900, 4),
+        byDay: { '2026-11-23': counts(900, 4) },
+        movedTo: 'board',
+      },
+    ])
+    const s2 = makeReport([
+      {
+        key: sid,
+        name: 'centium',
+        lane: 'personal',
+        agent: 'claude',
+        counts: counts(1000, 5),
+        byDay: { '2026-11-23': counts(1000, 5) },
+      },
+    ])
+
+    const all = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+        { id: 'server-2', title: 'Server 2', status: 'ok', report: s2 },
+      ],
+    })
+
+    expect(all.total.total).toBe(1000 + 800 + 900)
+    expect(all.sessions.map(s => [s.key, s.device, s.counts.total, s.movedTo])).toEqual([
+      [`@server-2:${sid}`, 'server-2', 1000, undefined],
+      [backSid, 'laptop', 900, undefined],
+      [`@server-1:${noMarkSid}`, 'server-1', 800, undefined],
+    ])
+
+    // When filtering by lane 'centium', sid now lives on server-2 in lane 'personal',
+    // so superseded copies on laptop/server-1 must NOT resurrect under lane 'centium'.
+    const centiumOnly = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: 'centium',
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+        { id: 'server-2', title: 'Server 2', status: 'ok', report: s2 },
+      ],
+    })
+    expect(centiumOnly.total.total).toBe(0)
+    expect(centiumOnly.sessions).toEqual([])
+  })
+
+  test('preserves Windows paths, machine-local pane-* keys per device, and names with spaces, Cyrillic, and %', () => {
+    const winPiKey = 'C:\\Users\\owner\\.pi\\sessions\\2026 11\\a 100%.jsonl'
+    const laptop = makeReport([
+      {
+        key: 'pane-1',
+        name: 'Проект 100% laptop',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(300, 1),
+        byDay: { '2026-11-23': counts(300, 1) },
+      },
+      {
+        key: winPiKey,
+        name: 'Win pi 100% session',
+        lane: 'atlas',
+        agent: 'pi',
+        counts: counts(200, 1),
+        byDay: { '2026-11-23': counts(200, 1) },
+      },
+    ])
+    const s1 = makeReport([
+      {
+        key: 'pane-1',
+        name: 'Задача с пробелами 50%',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(400, 2),
+        byDay: { '2026-11-23': counts(400, 2) },
+      },
+    ])
+    const merged = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+      ],
+    })
+    expect(merged.total.total).toBe(900)
+    expect(merged.sessions.map(s => [s.key, s.name, s.device, s.counts.total])).toEqual([
+      ['@server-1:pane-1', 'Задача с пробелами 50%', 'server-1', 400],
+      ['pane-1', 'Проект 100% laptop', 'laptop', 300],
+      [winPiKey, 'Win pi 100% session', 'laptop', 200],
+    ])
   })
 })

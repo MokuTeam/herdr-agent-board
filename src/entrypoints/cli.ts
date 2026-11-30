@@ -211,7 +211,7 @@ import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
-import { isNodeOnly, type NodesConfig, nodeConfig, nodeKey, nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import { isNodeOnly, LOCAL, type NodesConfig, nodeConfig, nodeKey, nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
@@ -4546,7 +4546,22 @@ async function timeCommand(): Promise<void> {
 
 async function spendCommand(): Promise<void> {
   const { spendCmd } = await import('./spend-cli.ts')
-  process.exitCode = await spendCmd(rest, { cfg, deps })
+  const isNode = nodeConfig(cfg.node) !== null
+  const nodes = isNode ? null : masterNodes()
+  const hasRemote = !!nodes?.order.some(id => id !== LOCAL && !!nodes.devices[id]?.link && !nodes.devices[id]?.revoked)
+  const role = isNode ? 'node' : hasRemote ? 'master' : 'single'
+  if (role === 'single') {
+    process.exitCode = await spendCmd(rest, { cfg, deps })
+    return
+  }
+  const fetchBoard =
+    cfg.web === false
+      ? async () => null
+      : async (path: string) => {
+          const { boardCall } = await import('./node-remote-cli.ts')
+          return boardCall(cfg.port, path, { ms: 35_000 })
+        }
+  process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard })
 }
 
 /** `board journal …` (#489, entrypoints/journal-cli.ts): what changed on the board since the owner left. */

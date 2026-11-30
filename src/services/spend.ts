@@ -7,24 +7,31 @@ import { listArchive } from '../adapters/archive-store.ts'
 import { allCards } from '../adapters/cards.ts'
 import { cwdOf } from '../adapters/claude-home.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
+import { isRecord } from '../adapters/json-store.ts'
+import { knobMs } from '../adapters/pacing.ts'
 import { readTranscriptSpend } from '../adapters/spend-reader.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { categoryFor } from '../core/categories.ts'
 import { isCodexItem, isCodexSession } from '../core/codex.ts'
 import { normDir } from '../core/launch/names.ts'
+import { LOCAL, type NodesConfig } from '../core/nodes.ts'
 import { isPiItem, piSessionCwd, piSessionId } from '../core/pi.ts'
 import {
   type AggregateSessionInput,
   addDays,
   aggregateSpend,
+  type DeviceSpendPart,
+  isSpendReport,
   localZone,
+  mergeSpendReports,
   type SessionSpend,
   type SpendAgent,
   type SpendReport,
 } from '../core/spend.ts'
 import { timeConfig } from '../core/time.ts'
-import type { Config, Item } from '../core/types.ts'
+import type { Card, Config, Item } from '../core/types.ts'
 import type { Deps } from './deps.ts'
+import type { NodeLinks } from './nodes/links.ts'
 
 const DAY_MS = 86_400_000
 const READ_CONCURRENCY = 8
@@ -74,6 +81,8 @@ export interface CollectSpendOptions {
   /** Optional roots for tests (defaults to real Codex and pi locations). */
   codexRoots?: readonly string[]
   piRoots?: readonly string[]
+  /** Include `movedTo` hints for multi-device merge (#1003); omitted on single-machine reports. */
+  includeMoved?: boolean
 }
 
 interface Candidate {
@@ -83,6 +92,27 @@ interface Candidate {
   agent: SpendAgent
   path: string
   minAt?: number
+  movedTo?: string
+}
+
+const MOVE_GRACE_MS = 5_000
+
+/** Target device from `item.movedTo` or `card.moved.to`, ignored if transcript was modified after moving. */
+function movedTargetOf(card: Card | undefined, itemMovedTo: string | undefined, mtimeMs?: number): string | undefined {
+  if (typeof itemMovedTo === 'string' && itemMovedTo.trim()) return itemMovedTo.trim()
+  const raw = card?.moved
+  if (!isRecord(raw)) return undefined
+  const to = typeof raw.to === 'string' ? raw.to.trim() : ''
+  if (!to) return undefined
+  if (
+    typeof raw.at === 'number' &&
+    Number.isFinite(raw.at) &&
+    typeof mtimeMs === 'number' &&
+    mtimeMs > raw.at + MOVE_GRACE_MS
+  ) {
+    return undefined
+  }
+  return to
 }
 
 async function piFirstLineCwd(file: string): Promise<string> {
@@ -160,6 +190,10 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     candidates.push({ ...c, path: resolved })
   }
 
+  const cards = allCards()
+  const cardsByNorm = new Map<string, ReturnType<typeof cards.get>>()
+  for (const [k, v] of cards) cardsByNorm.set(normDir(k), v)
+
   for (const item of items) {
     if (isAgyItem(item)) continue
     let agent: SpendAgent | null = null
@@ -175,6 +209,8 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
       path = item.transcript
     }
     if (!agent || !path) continue
+    const card = cards.get(item.key) ?? (item.session ? cards.get(item.session) : undefined)
+    const movedTo = opts.includeMoved && agent === 'claude' ? movedTargetOf(card, item.movedTo) : undefined
     addCandidate({
       key: item.key,
       name: item.name,
@@ -182,13 +218,11 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
       agent,
       path,
       ...(item.fork?.at && item.fork.at > 0 && { minAt: item.fork.at }),
+      ...(movedTo && { movedTo }),
     })
     if (item.session) seenIds.add(isPiItem(item) ? normDir(item.session) : item.session)
   }
 
-  const cards = allCards()
-  const cardsByNorm = new Map<string, ReturnType<typeof cards.get>>()
-  for (const [k, v] of cards) cardsByNorm.set(normDir(k), v)
   const archived = listArchive()
   const archivedBySession = new Map<string, (typeof archived)[number]>()
   const archivedByNorm = new Map<string, (typeof archived)[number]>()
@@ -233,6 +267,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         }
         const name = card?.name || reg?.name || arch?.name || ''
         const minAt = typeof card?.forkAt === 'number' && card.forkAt > 0 ? card.forkAt : undefined
+        const movedTo = opts.includeMoved ? movedTargetOf(card, undefined, st.mtimeMs) : undefined
         addCandidate({
           key: sessionId,
           name,
@@ -240,6 +275,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
           agent: 'claude',
           path: full,
           ...(minAt !== undefined && { minAt }),
+          ...(movedTo && { movedTo }),
         })
       }
     }
@@ -328,7 +364,14 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
       if (!read || read.spend.total.total <= 0) return null
       const fallbackName = c.agent === 'pi' ? piSessionId(c.path).slice(0, 8) || c.key : c.key.slice(0, 8)
       const name = c.name || read.title || fallbackName
-      return { key: c.key, name, lane: c.lane, agent: c.agent, spend: read.spend }
+      return {
+        key: c.key,
+        name,
+        lane: c.lane,
+        agent: c.agent,
+        spend: read.spend,
+        ...(c.movedTo && { movedTo: c.movedTo }),
+      }
     },
   )
 
@@ -338,5 +381,127 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     zone,
     lane,
     sessions: readSessions.filter((s): s is AggregateSessionInput => s !== null),
+  })
+}
+
+export interface SpendNodesSource {
+  conf: NodesConfig
+  links: Pick<NodeLinks, 'link'>
+}
+
+export interface CollectBoardSpendOptions extends CollectSpendOptions {
+  nodes?: SpendNodesSource | null
+  signal?: AbortSignal
+  nodeTimeoutMs?: number
+}
+
+const DEFAULT_NODE_SPEND_MS = 15_000
+
+async function fetchNodeSpend(
+  id: string,
+  title: string,
+  nodes: SpendNodesSource,
+  nodePath: string,
+  timeoutMs: number,
+  callerSignal?: AbortSignal,
+): Promise<DeviceSpendPart> {
+  const link = nodes.links.link(id)
+  if (!link) return { id, title, status: 'offline' }
+  const st = link.state()
+  if (st.state === 'refused' && st.reason === 'api') return { id, title, status: 'old' }
+  if (st.state !== 'online') return { id, title, status: 'offline' }
+
+  const ac = new AbortController()
+  let timedOut = false
+  const onCallerAbort = (): void => ac.abort()
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+  if (callerSignal?.aborted) ac.abort()
+  const timer = setTimeout(() => {
+    timedOut = true
+    ac.abort()
+  }, timeoutMs)
+
+  try {
+    const res = await link.fetch(nodePath, { method: 'GET', signal: ac.signal })
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => {})
+      return { id, title, status: 'old' }
+    }
+    if (res.status === 503) {
+      await res.body?.cancel().catch(() => {})
+      return { id, title, status: 'offline' }
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {})
+      return { id, title, status: 'error', detail: `HTTP ${res.status}` }
+    }
+    const body: unknown = await res.json().catch(() => null)
+    if (!isSpendReport(body)) return { id, title, status: 'error', detail: 'invalid response' }
+    return { id, title, status: 'ok', report: body }
+  } catch {
+    if (timedOut) return { id, title, status: 'error', detail: 'timeout' }
+    if (callerSignal?.aborted) return { id, title, status: 'error', detail: 'aborted' }
+    if (link.state().state !== 'online') return { id, title, status: 'offline' }
+    return { id, title, status: 'error', detail: 'unreachable' }
+  } finally {
+    clearTimeout(timer)
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+  }
+}
+
+/**
+ * Collect spend across this board and every configured online node when running as a master (#1003);
+ * single-machine boards and boards with no remote devices return the plain local SpendReport.
+ */
+export async function collectBoardSpend(opts: CollectBoardSpendOptions): Promise<SpendReport> {
+  const conf = opts.nodes?.conf ?? null
+  const remoteIds = conf
+    ? conf.order.filter(id => id !== LOCAL && !!conf.devices[id]?.link && !conf.devices[id]?.revoked)
+    : []
+  if (!conf || !opts.nodes || remoteIds.length === 0) return collectSpend(opts)
+
+  const zone = opts.zone ?? spendZone(opts.cfg)
+  const lane = opts.lane ?? null
+  const params = new URLSearchParams({ from: opts.from, to: opts.to, zone, local: '1', moved: '1' })
+  if (lane) params.set('lane', lane)
+  const nodePath = `/api/spend?${params.toString()}`
+  const timeoutMs = opts.nodeTimeoutMs ?? knobMs('BOARD_NODE_SPEND_MS', DEFAULT_NODE_SPEND_MS)
+  const nodes = opts.nodes
+
+  const [localReport, remoteParts] = await Promise.all([
+    collectSpend({ ...opts, zone, lane, includeMoved: true }),
+    Promise.all(
+      remoteIds.map(id => fetchNodeSpend(id, conf.devices[id]?.title || id, nodes, nodePath, timeoutMs, opts.signal)),
+    ),
+  ])
+
+  const remoteById = new Map(remoteParts.map(p => [p.id, p]))
+  const localPart: DeviceSpendPart = {
+    id: conf.id,
+    title: conf.devices[LOCAL]?.title || conf.id,
+    local: true,
+    status: 'ok',
+    report: localReport,
+  }
+  const parts: DeviceSpendPart[] = []
+  let sawLocal = false
+  for (const id of conf.order) {
+    if (id === LOCAL) {
+      parts.push(localPart)
+      sawLocal = true
+    } else {
+      const rp = remoteById.get(id)
+      if (rp) parts.push(rp)
+    }
+  }
+  if (!sawLocal) parts.unshift(localPart)
+
+  return mergeSpendReports({
+    from: opts.from,
+    to: opts.to,
+    zone,
+    lane,
+    parts,
+    masterId: conf.id,
   })
 }
