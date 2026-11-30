@@ -334,6 +334,66 @@ test('rekeyMovedWatch updates key, name, cwd and clears stale pane and goneSince
     probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
   })
   expect(rekeyMovedWatch(watch, 'other', S)).toBeUndefined()
+  expect(rekeyMovedWatch(watch, oldKey, oldKey)).toBeUndefined()
+})
+
+test('rekeyMovedWatch preserves probe command/timing and all non-rekey fields across variants', () => {
+  const oldKey = `@server-1:${S}`
+  const newKey = `@server-2:${S}`
+  const probe = { cmd: 'gh run view 42 --json status', everyMs: 300_000, timeoutMs: 15_000, silenceMs: 86_400_000 }
+  const watch: WatchEntry = {
+    id: 'w2',
+    kind: 'watch',
+    key: oldKey,
+    name: 'Old',
+    text: 'wait ci',
+    next: 999,
+    created: 111,
+    pane: 'w2:p1',
+    cwd: '/node/repo',
+    by: 'agent',
+    from: { key: 'watch', name: 'watch' },
+    movedFrom: { key: 'earlier', name: 'Earlier' },
+    probe,
+    checks: 5,
+    lastCheck: 888,
+    errors: 2,
+    lastError: 'exit 2',
+    errorsTold: true,
+    firstDone: true,
+    silenceTold: false,
+    goneSince: 777,
+    claim: { pid: 99, at: 890 },
+  }
+  const next = rekeyMovedWatch(watch, oldKey, newKey, {
+    name: 'New',
+    probe: { cmd: 'evil', everyMs: 1, timeoutMs: 1, silenceMs: 1 },
+    text: 'changed',
+    next: 1,
+    checks: 0,
+  } as unknown as { name?: string; cwd?: string })
+  expect(next).toEqual({
+    id: 'w2',
+    kind: 'watch',
+    key: newKey,
+    name: 'New',
+    text: 'wait ci',
+    next: 999,
+    created: 111,
+    cwd: '/node/repo',
+    by: 'agent',
+    from: { key: 'watch', name: 'watch' },
+    movedFrom: { key: 'earlier', name: 'Earlier' },
+    probe,
+    checks: 5,
+    lastCheck: 888,
+    errors: 2,
+    lastError: 'exit 2',
+    errorsTold: true,
+    firstDone: true,
+    silenceTold: false,
+    claim: { pid: 99, at: 890 },
+  })
 })
 
 test("the profile there goes by each device's map of the master's ids", () => {
