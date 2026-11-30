@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
+import { claudeProjects } from '../../src/adapters/known-folders.ts'
 import { worktreePath } from '../../src/core/launch/names.ts'
 import type { MovePack } from '../../src/core/move-device.ts'
 import { nodesConfig } from '../../src/core/nodes.ts'
@@ -222,6 +223,7 @@ async function laptopPack(
     subdir?: string
     head: string
     changes?: Record<string, string>
+    identity?: { name: string; email: string }
   },
 ): Promise<MovePack> {
   const session = o.session ?? S2
@@ -244,6 +246,7 @@ async function laptopPack(
       subdir: o.subdir ?? '',
       head: o.head,
       deleted: [],
+      ...(o.identity && { identity: o.identity }),
     },
     files,
     entries: [],
@@ -403,24 +406,200 @@ test('laptop-born session is refused when address cannot be cloned', async () =>
   expect(started).toEqual([])
 })
 
-test('pure node move-in ignores nodes and known, still clones under node.workRoot', async () => {
-  const { mainHead } = setupExampleRemote()
-  const own = join(home, 'Projects', 'atlas')
-  mkdirSync(join(home, 'Projects'), { recursive: true })
+test('node move-in uses known checkout (including spaces in folder names), makes worktree for other branch, and leaves own git identity untouched', async () => {
+  const { mainHead, featureHead } = setupExampleRemote()
+  const own = join(home, 'Work', 'BSD', 'Life Remembered')
+  mkdirSync(join(home, 'Work', 'BSD'), { recursive: true })
   git(home, 'clone', '--quiet', REMOTE_URL, own)
   const nodeWork = join(home, 'node-work')
+  const managed = join(nodeWork, 'example.test', 'anna', 'atlas')
   const m = moveIn({
-    node: () => ({ id: 'server-1', port: 12430, workRoot: nodeWork, listen: 'loopback', tls: false, relay: null }),
-    nodes: () => nodesConfig({ workRoot: join(home, 'master-work'), repos: { [REMOTE_ADDR]: own } }),
-    known: () => [own],
+    node: () => ({ id: 'laptop', port: 12430, workRoot: nodeWork, listen: 'loopback', tls: false, relay: null }),
+    known: () => ['/no/such/path', join(own, 'src')],
     repo: defaultMoveRepo(),
     platform: 'linux',
   })
   writeFileSync(join(home, '.claude', '.credentials.json'), '{}')
-  const p = await laptopPack(m, { branch: 'main', head: mainHead })
-  const r = await m.commit(p)
-  const expected = join(nodeWork, 'example.test', 'anna', 'atlas')
-  expect(r.ok).toBe(true)
-  if (!r.ok) throw new Error(r.why)
-  expect(realpathSync(r.cwd)).toBe(realpathSync(expected))
+
+  const p1 = await laptopPack(m, {
+    branch: 'main',
+    subdir: 'src',
+    head: mainHead,
+    changes: { 'notes/from server.md': 'ok\n' },
+    identity: { name: 'Server Author', email: 'server@example.test' },
+  })
+  const c1 = await m.check(p1)
+  expect(c1.ok).toBe(true)
+  if (!c1.ok) throw new Error(c1.why)
+  expect(realpathSync(c1.cwd)).toBe(realpathSync(join(own, 'src')))
+  expect(existsSync(managed)).toBe(false)
+
+  const r1 = await m.commit(p1)
+  expect(r1.ok).toBe(true)
+  if (!r1.ok) throw new Error(r1.why)
+  expect(realpathSync(r1.cwd)).toBe(realpathSync(join(own, 'src')))
+  expect(readFileSync(join(own, 'notes', 'from server.md'), 'utf8')).toBe('ok\n')
+  expect(existsSync(managed)).toBe(false)
+  const emailCheck = Bun.spawnSync(['git', 'config', '--local', '--get', 'user.email'], { cwd: own })
+  expect(emailCheck.exitCode).not.toBe(0)
+
+  // A session on another branch gets a sibling worktree beside the known checkout.
+  const S3 = '55555555-6666-4777-8888-999900001111'
+  const p2 = await laptopPack(m, { session: S3, branch: 'feature-x', head: featureHead })
+  const r2 = await m.commit(p2)
+  const expectedWt = worktreePath(own, 'feature-x')
+  expect(r2.ok).toBe(true)
+  if (!r2.ok) throw new Error(r2.why)
+  expect(realpathSync(r2.cwd)).toBe(realpathSync(expectedWt))
+  expect(existsSync(managed)).toBe(false)
+})
+
+test('node move-in prefers node.repos over known (case-insensitive address) and falls back to node.workRoot ignoring master nodes config', async () => {
+  const { mainHead } = setupExampleRemote()
+  const own1 = join(home, 'Work', 'Client One')
+  const own2 = join(home, 'Work', 'Client Two')
+  mkdirSync(join(home, 'Work'), { recursive: true })
+  git(home, 'clone', '--quiet', REMOTE_URL, own1)
+  git(home, 'clone', '--quiet', REMOTE_URL, own2)
+  const nodeWork = join(home, 'node-work')
+  const managed = join(nodeWork, 'example.test', 'anna', 'atlas')
+
+  const mRepos = moveIn({
+    node: () => ({
+      id: 'laptop',
+      port: 12430,
+      workRoot: nodeWork,
+      listen: 'loopback',
+      tls: false,
+      relay: null,
+      repos: { 'Example.test/ANNA/atlas': own2 },
+    }),
+    known: () => [own1],
+    repo: defaultMoveRepo(),
+    platform: 'linux',
+  })
+  writeFileSync(join(home, '.claude', '.credentials.json'), '{}')
+  const p1 = await laptopPack(mRepos, { branch: 'main', head: mainHead })
+  const c1 = await mRepos.check(p1)
+  expect(c1.ok).toBe(true)
+  if (!c1.ok) throw new Error(c1.why)
+  expect(realpathSync(c1.cwd)).toBe(realpathSync(own2))
+  const r1 = await mRepos.commit(p1)
+  expect(r1.ok).toBe(true)
+  if (!r1.ok) throw new Error(r1.why)
+  expect(realpathSync(r1.cwd)).toBe(realpathSync(own2))
+  expect(existsSync(managed)).toBe(false)
+
+  // Without node.repos or known match, node ignores master's nodes config and clones under node.workRoot.
+  const S3 = '66666666-7777-4888-8999-000011112222'
+  const mFallback = moveIn({
+    node: () => ({ id: 'laptop', port: 12430, workRoot: nodeWork, listen: 'loopback', tls: false, relay: null }),
+    nodes: () => nodesConfig({ workRoot: join(home, 'master-work'), repos: { [REMOTE_ADDR]: own1 } }),
+    known: () => [],
+    repo: defaultMoveRepo(),
+    platform: 'linux',
+  })
+  const p2 = await laptopPack(mFallback, {
+    session: S3,
+    branch: 'main',
+    head: mainHead,
+    identity: { name: 'Server Author', email: 'server@example.test' },
+  })
+  const r2 = await mFallback.commit(p2)
+  expect(r2.ok).toBe(true)
+  if (!r2.ok) throw new Error(r2.why)
+  expect(realpathSync(r2.cwd)).toBe(realpathSync(managed))
+  expect(git(managed, 'config', '--local', '--get', 'user.email')).toBe('server@example.test')
+})
+
+test('node move-in resolves Windows-style paths with spaces from node.repos and known folders (including .claude.json)', async () => {
+  const stateFile = join(home, '.claude-win.json')
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      projects: {
+        'C:/Work/BSD/Life Remembered': {},
+        'ssh:ops@212.132.106.55:/srv/git/x': {},
+      },
+    }),
+  )
+  expect(claudeProjects(stateFile, 'win32')).toEqual(['C:/Work/BSD/Life Remembered'])
+
+  const winDirs = new Set([
+    'C:/Work/BSD/Life Remembered',
+    'C:\\Work\\BSD\\Life Remembered',
+    'C:\\Work\\BSD\\Life Remembered\\sub dir',
+    'C:\\Work\\BSD\\Preferred Client',
+  ])
+  const winHead = 'b'.repeat(40)
+  const stubRepo = {
+    ...defaultMoveRepo(),
+    origin: async (dir: string) =>
+      dir === 'C:/Work/BSD/Life Remembered' || dir === 'C:\\Work\\BSD\\Preferred Client'
+        ? {
+            root: dir === 'C:/Work/BSD/Life Remembered' ? 'C:\\Work\\BSD\\Life Remembered' : dir,
+            origin: '212.132.106.55/srv/git/centium-liferemembered',
+          }
+        : null,
+    fetch: async () => ({ ok: true as const }),
+    state: async (_dir: string, ref: string) => ({
+      ok: true as const,
+      state: { branch: 'main', head: winHead, clean: true, ref, target: winHead },
+    }),
+    worktreeWith: async () => null,
+    isAncestor: async () => true,
+  }
+
+  let reposMap: Record<string, string> | undefined
+  let knownList = claudeProjects(stateFile, 'win32')
+  const m = moveIn({
+    node: () => ({
+      id: 'laptop',
+      port: 12430,
+      workRoot: '~',
+      listen: 'loopback',
+      tls: false,
+      relay: null,
+      ...(reposMap && { repos: reposMap }),
+    }),
+    known: () => knownList,
+    repo: stubRepo,
+    home: 'C:\\Users\\Roman',
+    platform: 'win32',
+    exists: f => f.endsWith('.credentials.json'),
+    isDir: dir => winDirs.has(dir),
+  })
+
+  const pMain = await laptopPack(m, {
+    url: 'ops@212.132.106.55:/srv/git/centium-liferemembered.git',
+    address: '212.132.106.55/srv/git/centium-liferemembered',
+    branch: 'main',
+    subdir: 'sub dir',
+    head: winHead,
+  })
+  expect(await m.check(pMain)).toMatchObject({ ok: true, cwd: 'C:\\Work\\BSD\\Life Remembered\\sub dir' })
+
+  const pBranch = await laptopPack(m, {
+    url: 'ops@212.132.106.55:/srv/git/centium-liferemembered.git',
+    address: '212.132.106.55/srv/git/centium-liferemembered',
+    branch: 'feature/x',
+    head: winHead,
+  })
+  expect(await m.check(pBranch)).toMatchObject({ ok: true, cwd: 'C:\\Work\\BSD\\Life Remembered-feature-x' })
+
+  reposMap = { '212.132.106.55/srv/git/centium-liferemembered': 'C:\\Work\\BSD\\Preferred Client' }
+  const pRepo = await laptopPack(m, {
+    url: 'ops@212.132.106.55:/srv/git/centium-liferemembered.git',
+    address: '212.132.106.55/srv/git/centium-liferemembered',
+    branch: 'main',
+    head: winHead,
+  })
+  expect(await m.check(pRepo)).toMatchObject({ ok: true, cwd: 'C:\\Work\\BSD\\Preferred Client' })
+
+  reposMap = undefined
+  knownList = []
+  expect(await m.check(pRepo)).toMatchObject({
+    ok: true,
+    cwd: 'C:\\Users\\Roman\\212.132.106.55\\srv\\git\\centium-liferemembered',
+  })
 })
