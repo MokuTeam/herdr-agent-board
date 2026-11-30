@@ -139,6 +139,35 @@ export function folderName(s: string): string {
   )
 }
 
+/**
+ * The main checkout of `address` this computer already has, other than the board's own clone
+ * `managed`: `repos` first, then `known` folders in their order. null: none.
+ */
+export async function findOwnCheckout(o: {
+  address: string
+  managed: string
+  repos?: Record<string, string> | undefined
+  known?: readonly string[] | undefined
+  home: string
+  origin: (dir: string) => Promise<{ root: string; origin: string | null } | null>
+}): Promise<string | null> {
+  const want = o.address.toLowerCase()
+  const named = Object.entries(o.repos ?? {})
+    .filter(([a]) => a.toLowerCase() === want)
+    .map(([, folder]) => expandHome(folder, o.home))
+  const asked = new Set<string>()
+  for (const folder of [...named, ...(o.known ?? [])]) {
+    if (asked.size >= MAX_KNOWN) break
+    if (!folder || !isAbsolute(folder) || asked.has(folder)) continue
+    asked.add(folder)
+    if (!existsDir(folder)) continue
+    const got = await o.origin(folder)
+    if (!got || sameFolder(got.root, o.managed) || !existsDir(got.root)) continue
+    if (got.origin?.toLowerCase() === want) return got.root
+  }
+  return null
+}
+
 export function createCheckouts(
   d: {
     repo?: RepoOps
@@ -182,25 +211,18 @@ export function createCheckouts(
    * `managed`: `place.repos` first, then the known folders in their order. null: none.
    */
   async function ownCheckout(address: string, managed: string, place: Place): Promise<string | null> {
-    const want = address.toLowerCase()
-    const named = Object.entries(place.repos ?? {})
-      .filter(([a]) => a.toLowerCase() === want)
-      .map(([, folder]) => expandHome(folder, home()))
     let others: string[] = []
     try {
       others = d.known?.() ?? []
     } catch {}
-    const asked = new Set<string>()
-    for (const folder of [...named, ...others]) {
-      if (asked.size >= MAX_KNOWN) break
-      if (!folder || !isAbsolute(folder) || asked.has(folder)) continue
-      asked.add(folder)
-      if (!existsDir(folder)) continue
-      const got = await origin(folder)
-      if (!got || sameFolder(got.root, managed) || !existsDir(got.root)) continue
-      if (got.origin?.toLowerCase() === want) return got.root
-    }
-    return null
+    return findOwnCheckout({
+      address,
+      managed,
+      repos: place.repos,
+      known: others,
+      home: home(),
+      origin,
+    })
   }
 
   /**

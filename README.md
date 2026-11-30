@@ -772,9 +772,14 @@ caches, `.env`) never travel; the target rebuilds what it needs, and a secret go
 gets secrets. A session at work is refused too ("try again when it is free"): its conversation must be
 whole before it is copied, and `--when-free` stays a profile move's. A free one is put to sleep
 first, as `board sleep` does. On a node the repository is the clone under `node.workRoot` by its
-address, cloned when missing (a move does not yet look for the owner's own checkout, as a placed
-start does since #816); back on this computer it is the checkout the
-session left. Either is fetched, and the branch found: the checkout itself when it is on it, else
+address, cloned when missing (a move on a node does not yet look for the owner's own checkout, as a
+placed start does since #816). On this computer (the master), a session that left here returns to
+the checkout it left when that folder is still there; a session that never ran here, or whose old
+checkout is gone, runs in an existing checkout of that address (`nodes.repos`, else the folders of
+local sessions, the archive and Claude profiles), or clones it under `nodes.workRoot` (default
+`~/work`). When cloning, the URL is taken from the source's remote only in `https://`, `ssh://` or
+`user@host:path` form; an ssh alias remote (`host:path` without `user@`) falls back to
+`https://<address>.git`. Either is fetched, and the branch found: the checkout itself when it is on it, else
 the worktree that has it, else a new worktree beside it. It is only fast-forwarded: a checkout
 there with commits of its own on the branch is refused, and so is one with changes, unless they are
 exactly the ones that went from it with this session (a move back, its card remembers each file's
