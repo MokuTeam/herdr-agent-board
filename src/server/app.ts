@@ -63,9 +63,9 @@ import { inheritedProfileDir } from '../adapters/profiles.ts'
 import {
   listEntries,
   listWatches,
+  rekeyWatch,
   removeEntry,
   updateEntry,
-  updateWatch,
   watchesDir,
 } from '../adapters/schedule-store.ts'
 import { writeSink } from '../adapters/secret-sinks.ts'
@@ -1734,7 +1734,7 @@ export async function startServer({
                   updateEntry,
                   removeEntry: id => removeEntry(id, 'cancelled'),
                   listWatches,
-                  updateWatch,
+                  rekeyWatch,
                 },
                 log,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),

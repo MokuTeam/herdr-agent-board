@@ -22,7 +22,6 @@ import {
   masterEntriesToRekey,
   profileOn,
   rekeyMovedEntry,
-  rekeyMovedWatch,
 } from '../../core/move-device.ts'
 import { isDevice } from '../../core/node-key.ts'
 import { type NodesConfig, nodeKey, parseNodeKey } from '../../core/nodes.ts'
@@ -92,7 +91,7 @@ export interface MasterScheduleOps {
   ): ScheduleEntry | null | undefined
   removeEntry(id: string): ScheduleEntry | null
   listWatches(): WatchEntry[]
-  updateWatch(id: string, change: (watch: WatchEntry) => WatchEntry | null | undefined): WatchEntry | null | undefined
+  rekeyWatch(id: string, oldKey: string, newKey: string, opts?: { name?: string; cwd?: string }): WatchEntry | undefined
 }
 
 export interface DeviceMoveOptions {
@@ -533,12 +532,10 @@ function rekeyMasterSchedule(
   }
   for (const w of store.listWatches()) {
     if (w.key !== oldKey) continue
-    const updated = store.updateWatch(w.id, cur =>
-      rekeyMovedWatch(cur, oldKey, newKey, {
-        name: opts.name,
-        ...(opts.targetIsLocal && opts.cwd && { cwd: opts.cwd }),
-      }),
-    )
+    const updated = store.rekeyWatch(w.id, oldKey, newKey, {
+      name: opts.name,
+      ...(opts.targetIsLocal && opts.cwd && { cwd: opts.cwd }),
+    })
     if (updated) watches++
   }
   return { entries, watches, dedupedPackIds }

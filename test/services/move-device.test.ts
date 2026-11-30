@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { MovePack } from '../../src/core/move-device.ts'
+import { type MovePack, rekeyMovedWatch } from '../../src/core/move-device.ts'
 import type { LinkStatus, NodesConfig } from '../../src/core/nodes.ts'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
@@ -312,15 +312,11 @@ function memoryMasterSchedule(
         return cur
       },
       listWatches: () => [...watches.values()],
-      updateWatch(id, change) {
+      rekeyWatch(id, oldKey, newKey, opts) {
         const cur = watches.get(id)
         if (!cur) return undefined
-        const next = change(structuredClone(cur))
-        if (next === undefined) return undefined
-        if (next === null) {
-          watches.delete(id)
-          return null
-        }
+        const next = rekeyMovedWatch(structuredClone(cur), oldKey, newKey, opts)
+        if (!next) return undefined
         watches.set(id, next)
         return next
       },
@@ -440,6 +436,7 @@ test('node to master move re-keys master-held entries and watches without duplic
     key: S,
     name: 'Atlas',
     cwd: '/master/atlas',
+    probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
   })
   expect(store.watches.get('w1')?.pane).toBeUndefined()
   expect(store.watches.get('w1')?.goneSince).toBeUndefined()
@@ -619,6 +616,7 @@ test('master to node move carries pack entries and re-keys non-pack master entri
     key: newKey,
     name: 'Atlas',
     cwd: '/m/atlas',
+    probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
   })
   expect(store.watches.get('w1')?.pane).toBeUndefined()
 })
