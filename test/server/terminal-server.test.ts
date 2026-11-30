@@ -63,7 +63,7 @@ async function board(box: Sandbox, cfg: Record<string, unknown> = {}) {
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
     })
-    return { status: r.status, body: (await r.json()) as Reply['body'] }
+    return { status: r.status, headers: r.headers, body: (await r.json()) as Reply['body'] }
   }
   const typed = () =>
     box
@@ -95,21 +95,21 @@ function postSplit(url: string, body: unknown): Promise<number | undefined> {
   })
 }
 
-/** The first event of a terminal stream. */
-async function firstEvent(url: string): Promise<unknown> {
+/** The first event of a terminal stream, with its HTTP response headers. */
+async function firstEvent(url: string): Promise<{ headers: Headers; data: unknown }> {
   const controller = new AbortController()
   const res = await fetch(url, { signal: controller.signal })
   const reader = res.body?.getReader()
-  if (!reader) return null
+  if (!reader) return { headers: res.headers, data: null }
   let text = ''
   const decoder = new TextDecoder()
   try {
     for (;;) {
       const { value, done } = await reader.read()
-      if (done) return null
+      if (done) return { headers: res.headers, data: null }
       text += decoder.decode(value, { stream: true })
       const m = /data: (.*)\n\n/.exec(text)
-      if (m?.[1]) return JSON.parse(m[1])
+      if (m?.[1]) return { headers: res.headers, data: JSON.parse(m[1]) }
     }
   } finally {
     controller.abort()
@@ -159,7 +159,9 @@ test('the terminal: only the page’s own requests, its own shell, the same sess
   // The page takes the board as the server sends it, the terminal's fields included.
   assert.ok(isBoardPayload(before) && isBoardPayload(withShell))
   const first = await firstEvent(`${url}/api/term/s1/shell/stream?t=${before.fsToken}`)
-  assert.deepEqual(first, { t: 'frame', drop: 0, keep: 0, lines: ['PS> '], cols: 80 })
+  assert.deepEqual(first.data, { t: 'frame', drop: 0, keep: 0, lines: ['PS> '], cols: 80 })
+  assert.equal(first.headers.get('cache-control'), 'no-cache, no-transform')
+  assert.equal(first.headers.get('x-accel-buffering'), 'no')
 
   // Typing: the text as typed, then the key; a key the board does not send stops the whole request.
   const ok = await post('/api/term/s1/shell/input', {
@@ -226,6 +228,51 @@ test('the terminal: only the page’s own requests, its own shell, the same sess
   assert.ok(!JSON.stringify(proc.messages).includes('secret-typed'))
   assert.ok(!JSON.stringify(proc.messages).includes('/login'))
 }, 60_000)
+
+test('x-term-order keeps pipelined HTTP input in order and ?timing=1 logs without leaking text', async () => {
+  const box = await sandbox()
+  const { proc, post, typed } = await board(box)
+  const p2 = post(
+    '/api/term/s1/agent/input?timing=1',
+    { session: 's1', steps: [{ text: 'secret-two' }] },
+    { 'x-board': '1', 'x-term-order': 'clientA:2' },
+  )
+  await new Promise(r => setTimeout(r, 25))
+  const p1 = post(
+    '/api/term/s1/agent/input?timing=1',
+    { session: 's1', steps: [{ text: 'secret-one' }] },
+    { 'x-board': '1', 'x-term-order': 'clientA:1' },
+  )
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(r1.status, 200)
+  assert.equal(r2.status, 200)
+  assert.equal(r1.headers.get('x-term-order'), 'clientA:1')
+  assert.equal(r2.headers.get('x-term-order'), 'clientA:2')
+  const r3 = await post(
+    '/api/term/s1/agent/input?timing=1',
+    { session: 's1', steps: [{ text: 'secret-three' }] },
+    { 'x-board': '1', 'x-term-order': 'clientA:3' },
+  )
+  assert.equal(r3.status, 200)
+  assert.equal(r3.headers.get('x-term-order'), 'clientA:3')
+  const rPlain = await post('/api/term/s1/agent/input', { session: 's1', steps: [{ key: 'enter' }] })
+  assert.equal(rPlain.status, 200)
+  assert.equal(rPlain.headers.get('x-term-order'), null)
+  assert.deepEqual(typed(), [
+    ['send-text', 'w1:p1', 'secret-one'],
+    ['send-text', 'w1:p1', 'secret-two'],
+    ['send-text', 'w1:p1', 'secret-three'],
+    ['send-keys', 'w1:p1', 'enter'],
+  ])
+  await new Promise(r => setTimeout(r, 50))
+  const logs = proc.messages.map(m => (m as { log?: string }).log ?? '').filter(l => l.includes('term timing'))
+  assert.equal(logs.length, 3)
+  assert.ok(logs.some(l => /^term timing w1:p1 target=agent (?:via=\w+ )?check=\d+ms\(live\) .*send=\d+ms/.test(l)))
+  assert.ok(logs.some(l => /^term timing w1:p1 target=agent (?:via=\w+ )?check=\d+ms\(cached\) .*send=\d+ms/.test(l)))
+  assert.ok(!JSON.stringify(proc.messages).includes('secret-one'))
+  assert.ok(!JSON.stringify(proc.messages).includes('secret-two'))
+  assert.ok(!JSON.stringify(proc.messages).includes('secret-three'))
+}, 30_000)
 
 test('terminal: false in config.json turns the terminal off', async () => {
   const box = await sandbox()

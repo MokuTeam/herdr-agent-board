@@ -638,7 +638,7 @@ export async function startServer({
     changed: () => board.publish(),
   })
   // The terminal (services/terminals.ts): shells the board opened in sessions' folders, and live panes.
-  const terminals = createTerminals({ onChange: () => board.publish() })
+  const terminals = createTerminals({ onChange: () => board.publish(), log })
   // What of the board is not set up on this computer, for the page's quiet note.
   const setup = createSetupChecks({ deps, onChange: () => board.publish(), ...(gather && { gather }) })
   // Whether MokuPilot is here for calls with a fork of a session: looked up again when its

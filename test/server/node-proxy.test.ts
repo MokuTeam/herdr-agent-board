@@ -445,6 +445,8 @@ describe('a node card through the master', () => {
     const stream = await fetch(streamAt(outside))
     expect(stream.status).toBe(200)
     expect(stream.headers.get('content-type')).toBe('text/event-stream')
+    expect(stream.headers.get('cache-control')).toBe('no-cache, no-transform')
+    expect(stream.headers.get('x-accel-buffering')).toBe('no')
     const reader = stream.body?.getReader()
     if (!reader) throw new Error('no stream')
     const decoder = new TextDecoder()
@@ -455,6 +457,23 @@ describe('a node card through the master', () => {
       seen += decoder.decode(next.value, { stream: true })
     }
     expect(node.proxy.requests.some(r => r.startsWith(`GET /api/term/pane-p/agent/stream`))).toBe(true)
+    // Proxied terminal input forwards x-term-order to the node.
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [codexPane(node.box, 'p')], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent prompt': { result: {} },
+      'pane read': { text: 'PS> the node screen\n' },
+      'pane send-text': { result: null },
+    })
+    const termInputRes = await post(
+      `${master.url}/api/term/${encodeURIComponent(K)}/agent/input`,
+      { session: null, steps: [{ text: 'hi' }] },
+      { 'x-term-order': 'c9:1' },
+    )
+    expect(termInputRes.status).toBe(200)
+    const sentInput = node.proxy.received.findLast(r => r.request === 'POST /api/term/pane-p/agent/input')
+    expect(sentInput?.headers['x-term-order']).toBe('c9:1')
+
     // The node forgets the master, as `board node forget` does: the stream ends.
     const store = createNodeStore({ dir: join(stateFolder(node.box), 'node') })
     const [held] = store.list()
