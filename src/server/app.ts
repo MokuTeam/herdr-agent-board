@@ -1196,6 +1196,14 @@ export async function startServer({
       out: createMoveOut({ deps, items: board.items, log }),
       in: createMoveIn({
         node: () => nodeConfig(cfg.node),
+        nodes: () => nodesConfig(cfg.nodes, hostname()),
+        known: () =>
+          knownFolders({
+            sessions: board.items(),
+            archived: listArchive(),
+            profileDirs: deps.profiles().list.map(p => p.dir),
+            home: homedir(),
+          }),
         profiles: () => deps.profiles(),
         start: (body, session) => launches.start(body, board.items(), { resume: session }),
         launch: id => launches.list().find(l => l.id === id),
