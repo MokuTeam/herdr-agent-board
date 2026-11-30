@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { desktopOnly } from '../../src/core/remote.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { sharedSandbox } from '../support/board-server.ts'
 import { canSymlink } from '../support/fs.ts'
 import type { Sandbox } from '../support/sandbox.ts'
@@ -404,4 +405,32 @@ describe('the board’s own files through the tunnel', () => {
     // The sessions were there all along: a card's routes were the card's.
     expect(await answer(remote('GET', '/api/session/s1/changes'))).toEqual([403, { error: OWN }])
   }, 120_000)
+
+  test('HTML preview ticket works through the tunnel with HTML_CSP and no X-Frame-Options, while own files stay refused (#986)', async () => {
+    const htmlFile = join(box.dir, 'report.html')
+    const ownHtml = join(state, 'own.html')
+    writeFileSync(htmlFile, '<!doctype html><html><body><script>window.ok=1</script></body></html>')
+    writeFileSync(ownHtml, '<p>secret</p>')
+
+    for (const path of ['/api/fs/html', '/api/fs/%68tml'])
+      expect([path, ...(await answer(remote('POST', path, { path: ownHtml })))]).toEqual([path, 403, { error: OWN }])
+
+    const anon = viaCaddy(tunnel)
+    expect((await anon.post('/api/fs/html', { path: htmlFile })).status).toBe(401)
+
+    const minted = await remote('POST', '/api/fs/html', { path: htmlFile })
+    expect(minted.status).toBe(200)
+    const { ticket } = (await minted.json()) as { ticket: string }
+    expect(ticket).toBeTruthy()
+
+    const served = await remote('GET', `/api/fs/html?ticket=${encodeURIComponent(ticket)}`)
+    expect(served.status).toBe(200)
+    expect(served.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(served.headers.get('x-frame-options')).toBeNull()
+    expect(served.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(served.headers.get('cache-control')).toBe('no-store')
+    expect(await served.text()).toBe('<!doctype html><html><body><script>window.ok=1</script></body></html>')
+
+    expect((await remote('GET', `/api/fs/html?ticket=${encodeURIComponent(ticket)}`)).status).toBe(403)
+  })
 })

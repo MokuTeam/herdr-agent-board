@@ -49,6 +49,8 @@ const KIND_BY_EXTENSION = new Map(
   Object.entries({
     md: 'markdown',
     markdown: 'markdown',
+    html: 'html',
+    htm: 'html',
     json: 'json',
     csv: 'csv',
     tsv: 'csv',
@@ -74,6 +76,9 @@ export const kindOfName = (p: string): string =>
 /** The bytes of an image, PDF, video or audio file: the run's token stands for the X-Board header. */
 export const rawUrl = (path: string, token: string | null | undefined, key?: string | null): string =>
   `/api/fs/raw?${key && parseNodeKey(key) ? `key=${encodeURIComponent(key)}&` : ''}path=${encodeURIComponent(path)}&t=${encodeURIComponent(token ?? '')}`
+
+/** An HTML file rendered in the quick look iframe: authenticated by its single-use ticket, never the run token. */
+export const htmlUrl = (ticket: string): string => `/api/fs/html?ticket=${encodeURIComponent(ticket)}`
 
 // ---------------------------------------------------------------- paths, either separator
 

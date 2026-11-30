@@ -56,3 +56,7 @@
 /* A picture from a Team message full size (components/files/PictureLook.tsx, #873): the quick
    look's window, over the side panel it was opened from. */
 .ql.picture-look { z-index: 71; }
+/* An HTML file in a sandboxed iframe (Preview.tsx, #986): fills the body and scrolls inside;
+   source view and truncated fallback keep .ql-body's own scroll. */
+.ql-body:has(> .ql-html) { overflow: hidden; overscroll-behavior: contain; }
+.ql-frame.ql-html { position: absolute; inset: 0; background: #fff; }

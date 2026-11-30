@@ -121,11 +121,14 @@ function signInAnswer(r: SignIn): Response {
   })
 }
 
-/** Never in a frame: a login screen in front of a shell is no page to put inside someone else's. */
+/** Never in a frame, unless the route's own CSP explicitly allows framing (`frame-ancestors 'self'`). */
 function unframed(res: Response): Response {
   const set = (headers: Headers): void => {
-    headers.set('x-frame-options', 'DENY')
-    if (!headers.has('content-security-policy')) headers.set('content-security-policy', "frame-ancestors 'none'")
+    const csp = headers.get('content-security-policy')
+    if (!csp) headers.set('content-security-policy', "frame-ancestors 'none'")
+    const frameAncestors = csp?.split(';').find(d => /^\s*frame-ancestors\b/i.test(d))
+    const allowsFrame = frameAncestors !== undefined && !/^\s*frame-ancestors\s+'none'\s*$/i.test(frameAncestors)
+    if (!allowsFrame) headers.set('x-frame-options', 'DENY')
   }
   try {
     set(res.headers)

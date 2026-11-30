@@ -279,3 +279,25 @@ test('a Word document and a spreadsheet: their kind, and no text in their previe
     assert.equal(look.error, undefined)
   }
 })
+
+test('HTML files: classified as html, cut at the text limit when oversized (#986)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-html-'))
+  assert.equal(kindOf('report.html'), 'html')
+  assert.equal(kindOf('C:\\Reports\\Index.HTM'), 'html')
+  assert.equal(kindOf('a.css'), 'text')
+  assert.equal(kindOf('a.xml'), 'text')
+
+  const small = join(dir, 'report.html')
+  writeFileSync(small, '<!doctype html><html><body><h1>Hi</h1></body></html>')
+  const smallPreview = preview(small)
+  assert.equal(smallPreview.kind, 'html')
+  assert.equal(smallPreview.text, '<!doctype html><html><body><h1>Hi</h1></body></html>')
+  assert.equal(smallPreview.truncated, false)
+
+  const big = join(dir, 'big.htm')
+  writeFileSync(big, Array.from({ length: 6000 }, (_, i) => `<p>line ${i + 1}</p>`).join('\n'))
+  const bigPreview = preview(big)
+  assert.equal(bigPreview.kind, 'html')
+  assert.equal(bigPreview.truncated, true)
+  assert.equal(bigPreview.lines, 5000)
+})
