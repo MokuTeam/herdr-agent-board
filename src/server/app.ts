@@ -296,7 +296,7 @@ import { boardRoutes } from './routes/board.ts'
 import { boardEventRoutes } from './routes/board-events.ts'
 import { calendarRoutes, eventReveal } from './routes/calendar.ts'
 import { decisionsRoutes } from './routes/decisions.ts'
-import { fsRoutes } from './routes/fs.ts'
+import { createHtmlTickets, fsRoutes } from './routes/fs.ts'
 import { housekeepingRoutes } from './routes/housekeeping.ts'
 import { journalRoutes } from './routes/journal.ts'
 import { launchRoutes } from './routes/launch.ts'
@@ -1486,6 +1486,8 @@ export async function startServer({
     ) ?? { threads: 0, time: 0 }
   const openThreads = (key: string): string[] => withThreadsDb(false, db => (db ? openThreadKeys(db, key) : [])) ?? []
 
+  const htmlTickets = createHtmlTickets()
+
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
     setupRoute(setup),
@@ -1501,7 +1503,7 @@ export async function startServer({
     ...boardRoutes(board, events),
     // The edge log, every link event read from the transcripts (adapters/edge-log.ts); this computer only.
     ...linksRoutes(board),
-    ...fsRoutes(),
+    ...fsRoutes(htmlTickets),
     ...uploadRoutes(),
     revealRoute(board, events, reveals, word => threadReveal({ cfg }, events, threadShown, word), revealUp),
     settingsRoute(),
@@ -2833,6 +2835,7 @@ export async function startServer({
         return r
       },
       openThreads,
+      htmlTickets,
     })
     routes.unshift(nodeProxy.route)
     const nodesTelegram = createNodesTelegram({

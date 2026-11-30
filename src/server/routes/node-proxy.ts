@@ -53,6 +53,7 @@ import { auditForwarded } from '../../services/secrets.ts'
 import { terminalOn } from '../../services/terminals.ts'
 import { type Body, type Guard, json, type Route, type RouteContext } from '../http.ts'
 import { MAX_UPLOAD } from '../uploads.ts'
+import type { HtmlTicketStore } from './fs.ts'
 
 export interface NodeProxyApp {
   /** The live config: `nodes` and `terminal` are read at each request. */
@@ -66,6 +67,8 @@ export interface NodeProxyApp {
   remote(): Item[]
   /** The board's own routes, without this one: this computer's part of a bulk request. */
   local: readonly Route[]
+  /** Single-use ticket store shared with fsRoutes for rendering node HTML files safely. */
+  htmlTickets?: HtmlTicketStore
   /** Starting a MokuPilot call for a node card runs MokuPilot on the master (#618). */
   pilotCall?(req: Request, ctx: RouteContext, p: KeyedPath): Promise<Response>
   /** Move master-side threads and time entries when a node session completes a handoff (#634). */
@@ -568,6 +571,32 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     return forward(at.device, r.link, `${ctx.rawPath}${query}`, init, req)
   }
 
+  /** Single-use ticket for rendering a node's HTML file, minted from its `/api/fs/preview` answer. */
+  async function htmlTicket(req: Request, ctx: RouteContext): Promise<Response | undefined> {
+    const body = await ctx.rawBody().catch(() => undefined)
+    if (!isRecord(body)) return undefined
+    const at = deviceKey(body.key)
+    if (!at) return undefined
+    const refused = ctx.refuse('board-header')
+    if (refused) return refused
+    if (!app.htmlTickets) return json(404, { error: 'not found' })
+    const r = reach(at.device)
+    if ('refused' in r) return r.refused
+    const { key: _, ...rest } = body
+    const res = await forward(at.device, r.link, '/api/fs/preview', jsonInit(rest), req)
+    const answer = await answerOf(res)
+    if (!res.ok || !isRecord(answer))
+      return json(res.status, isRecord(answer) ? answer : { error: `HTTP ${res.status}` })
+    if (answer.error === 'missing') return json(404, { error: 'not found' })
+    if (answer.error === 'denied') return json(403, { error: 'denied' })
+    if (typeof answer.error === 'string') return json(500, { error: answer.error })
+    if (answer.dir || answer.kind !== 'html' || typeof answer.text !== 'string') return json(403, { error: 'not html' })
+    if (answer.truncated) return json(413, { error: 'truncated' })
+    const targetPath = typeof answer.path === 'string' && answer.path ? answer.path : String(body.path ?? '')
+    const ticket = app.htmlTickets.mint({ path: targetPath, key: String(body.key), html: answer.text })
+    return json(200, { ticket })
+  }
+
   const route: Route = {
     method: 'ANY',
     // Every path: what is not for a node goes on to the board's own routes, which answer it as before.
@@ -581,6 +610,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         const field = BULK[path]
         if (field) return bulk(req, ctx, path, field)
         if (BY_KEY.has(path) || DESKTOP.has(path) || path === '/api/schedule') return byBody(ctx, path)
+        if (path === '/api/fs/html') return htmlTicket(req, ctx)
         const s = SECRET.exec(ctx.rawPath)
         if (s) return secret(req, ctx, s[1] ?? '')
         if (path === '/api/upload') return upload(req, ctx)

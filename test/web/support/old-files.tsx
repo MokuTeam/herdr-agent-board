@@ -29,9 +29,10 @@ import {
 import { OLD_MARKDOWN, oldCode, oldSource } from './old-app.ts'
 import { withoutPreloads } from './sheet-scene.tsx'
 
-/** What the server answers: a preview by path, a session's changes, its history by query. */
+/** What the server answers: a preview by path, an HTML preview ticket, a session's changes, its history by query. */
 export interface FilesServer {
   preview?: (path: string) => unknown
+  htmlTicket?: (path: string, key?: string) => string | null | Promise<string | null>
   changes?: (key: string) => unknown
   history?: (key: string, query: string) => unknown
 }
@@ -237,6 +238,7 @@ export class NewLook {
     this.nav = quickLookNav({
       t: () => this.t,
       preview: async path => (server.preview ? previewOf(await server.preview(path)) : never()),
+      ...(server.htmlTicket ? { htmlTicket: async (path, key) => (await server.htmlTicket?.(path, key)) ?? null } : {}),
       changes: async key => (server.changes ? changesOf(await server.changes(key)) : never()),
       history: async (key, query) => (server.history ? historyOf(await server.history(key, query)) : never()),
       changed() {},
@@ -266,6 +268,9 @@ export class NewLook {
   }
   mode(mode: 'view' | 'source'): void {
     this.nav.setMode(mode)
+  }
+  async flush(): Promise<void> {
+    await flush()
   }
   async search(query: string): Promise<void> {
     this.nav.search(query)

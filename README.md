@@ -480,8 +480,8 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   `herdr-reveal:` or `file:` link, or relative to the session's folder in `code`, with an
   optional `:line`) becomes a chip once the board finds it on disk; file tool calls in the
   folded runs open the same way. A chip opens a quick look over the board, grown out of the
-  chip: images, PDF, Word documents and spreadsheets, video and audio, Markdown (rendered or
-  source), code and text with line
+  chip: images, PDF, Word documents and spreadsheets, video and audio, Markdown and HTML (rendered or
+  source; cut HTML falls back to source), code and text with line
   numbers (the `:line` lit and scrolled to), JSON pretty, CSV and TSV as a table (`,` `;` tab or
   `|` between fields, UTF-8 or Windows' old code page as Excel saves it, quoted fields with line
   breaks, up to 20 000 rows drawn as they scroll into view), folders as a list to
@@ -4755,8 +4755,13 @@ or `xdg-open`, no shell) and `POST /api/open-url` (http(s) only) need the `X-Boa
 every POST. `GET /api/fs/raw` serves images, PDF, video and audio, with ranges, to the page's
 `<img>`, `<video>` and the quick look's viewers (Word documents and spreadsheets too), which cannot
 send headers: it needs the `fsToken` from the
-board payload, new on every start, which only the board's own page can read. Text never comes
-raw, and raw responses carry a CSP that runs no script. The quick look's viewers
+board payload, new on every start, which only the board's own page can read. `/api/fs/raw` never
+serves text, and raw responses carry a CSP that runs no script. `POST /api/fs/html` (`X-Board`
+required) mints a single-use ticket (60 s TTL, bound to that one path and node key; node files are
+read via the master's `/api/fs/preview` proxy), and `GET /api/fs/html?ticket=...` serves
+non-truncated `.html`/`.htm` files without the run token under its own CSP that runs script
+sandboxed (`sandbox allow-scripts allow-popups`, `connect-src 'none'`, `form-action 'none'`,
+`frame-ancestors 'self'`, `nosniff`, `no-store`). The quick look's viewers
 (`web/src/viewers/`, `src/server/viewers.ts`) are scripts of their own beside app.js, each bundled
 apart and imported only when such a file is opened: `pdf-viewer.js` (PDF.js, which reads the PDF
 through `/api/fs/raw`, in ranges past 8 MB), PDF.js's worker as `pdf.worker.js`, and what the
