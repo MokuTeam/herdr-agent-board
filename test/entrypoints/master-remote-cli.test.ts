@@ -125,9 +125,31 @@ function standInMaster(
       if (req.method === 'GET' && path === '/api/board') {
         return Response.json({
           items: payloadItems,
+          schedules: [
+            {
+              id: `@${LAPTOP}:n1a2b3`,
+              key: `@${LAPTOP}:${NODE_SID}`,
+              name: 'Node Worker',
+              text: 'remote ping',
+              next: Date.now() + 3_600_000,
+            },
+          ],
           devices: [{ id: 'local', status: { id: MASTER_ID } }],
           profiles: [],
         })
+      }
+      if (req.method === 'POST' && path === '/api/schedule') {
+        const b = (body ?? {}) as { op?: string; id?: string; key?: string }
+        if (b.op === 'cancel') {
+          return Response.json({
+            ok: true,
+            id: b.id,
+            name: 'Node Worker',
+            next: Date.now() + 3_600_000,
+            text: 'remote ping',
+          })
+        }
+        if (b.op === 'cancel-all') return Response.json({ ok: true, removed: 2 })
       }
       if (req.method === 'POST' && path === '/api/archive') {
         const b = (body ?? {}) as { keys?: string[] }
@@ -232,7 +254,7 @@ describe('master CLI acting on node sessions (#930)', () => {
       const byName = await runCli(box, board.port, ['archive', '--session', 'Node Worker'])
       expect(byName).toEqual({
         code: 0,
-        out: "ok · archived Node Worker (on node laptop): its pane is closed; the user can bring it back from the board's archive (Archive on the toolbar)",
+        out: "ok · archived Node Worker: its pane is closed; the user can bring it back from the board's archive (Archive on the toolbar)",
       })
 
       const byRef = await runCli(box, board.port, [
@@ -241,6 +263,22 @@ describe('master CLI acting on node sessions (#930)', () => {
         `Shared Name [${SHARED_NODE_SID.slice(0, 8)}]`,
       ])
       expect(byRef.code).toBe(0)
+
+      const byShortRef = await runCli(box, board.port, ['archive', '--session', NODE_SID.slice(0, 8)])
+      expect(byShortRef.code).toBe(0)
+
+      const byRemotePane = await runCli(box, board.port, ['archive', '--session', 'w2:p1'])
+      expect(byRemotePane.code).toBe(0)
+
+      const byPrefixedShortRef = await runCli(box, board.port, [
+        'archive',
+        '--session',
+        `@${LAPTOP}:${NODE_SID.slice(0, 8)}`,
+      ])
+      expect(byPrefixedShortRef.code).toBe(0)
+
+      const byPrefixedPane = await runCli(box, board.port, ['archive', '--session', `@${LAPTOP}:w2:p1`])
+      expect(byPrefixedPane.code).toBe(0)
 
       const byPrefixed = await runCli(box, board.port, ['archive', '--session', `@${LAPTOP}:${NODE_SID}`])
       expect(byPrefixed.code).toBe(0)
@@ -258,6 +296,10 @@ describe('master CLI acting on node sessions (#930)', () => {
       expect(archives.map(r => r.body)).toEqual([
         { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
         { op: 'archive', keys: [`@${LAPTOP}:${SHARED_NODE_SID}`], immediate: true },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
         { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
         { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
         { op: 'archive', keys: [NODE_PANE_KEY], immediate: true },
@@ -336,6 +378,25 @@ describe('master CLI acting on node sessions (#930)', () => {
       expect(slept.code).toBe(0)
       expect(slept.out).toContain('ok · 1 put to sleep')
       expect(slept.out).toContain('Node Worker: asleep')
+
+      const sleptByRefAndPane = await runCli(box, board.port, ['sleep', NODE_SID.slice(0, 8), 'w2:p3'])
+      expect(sleptByRefAndPane.code).toBe(0)
+      expect(sleptByRefAndPane.out).toContain('ok · 2 put to sleep')
+      expect(sleptByRefAndPane.out).toContain('Node Worker: asleep')
+      expect(sleptByRefAndPane.out).toContain('Проба 100% node: asleep')
+
+      const unschedPrefixed = await runCli(box, board.port, ['unschedule', `@${LAPTOP}:n1a2b3`])
+      expect(unschedPrefixed.code).toBe(0)
+      expect(unschedPrefixed.out).toContain(`ok · removed @${LAPTOP}:n1a2b3`)
+      expect(unschedPrefixed.out).toContain('Node Worker')
+
+      const unschedBare = await runCli(box, board.port, ['unschedule', 'n1a2b3'])
+      expect(unschedBare.code).toBe(0)
+      expect(unschedBare.out).toContain(`ok · removed @${LAPTOP}:n1a2b3`)
+
+      const unschedAllRemote = await runCli(box, board.port, ['unschedule', 'all', '--session', 'Node Worker'])
+      expect(unschedAllRemote.code).toBe(0)
+      expect(unschedAllRemote.out).toBe('ok · removed 2 entries')
 
       const movedProfile = await runCli(box, board.port, ['move', 'Node Worker', '--profile', 'work', '--when-free'])
       expect(movedProfile.code).toBe(0)
@@ -523,7 +584,7 @@ describe('master CLI acting on node sessions (#930)', () => {
 
     const archived = await cliOnMaster(['archive', '--session', 'Node Claude'])
     expect(archived.code, archived.out).toBe(0)
-    expect(archived.out).toContain('ok · archived Node Claude (on node server-1): its pane is closed')
+    expect(archived.out).toContain('ok · archived Node Claude: its pane is closed')
 
     const nodeArchiveFile = join(stateFolder(node.box), 'archive', `${NODE_SID}.json`)
     expect(existsSync(nodeArchiveFile)).toBe(true)

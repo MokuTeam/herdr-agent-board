@@ -1,7 +1,7 @@
 // board archive on a node (#798): another machine's session named by its id or name, found among
 // the master's `board agents --json` views and named in the node's terms for the relay.
 import { expect, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { RELAY_ERRORS } from '../../src/core/master-relay.ts'
 import {
@@ -17,20 +17,26 @@ import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const views = [
   // The master's own session: no device in its own terms.
-  { key: 'b1c2d3e4-0000-4000-8000-000000000001', name: 'atlas', names: ['atlas'], device: null },
+  { key: 'b1c2d3e4-0000-4000-8000-000000000001', name: 'atlas', names: ['atlas'], device: null, pane: 'w1:p1' },
   // server-2's session, by its prefixed key.
   {
     key: `@server-2:${SID}`,
     name: 'agent-board-android-c5',
     names: ['agent-board-android-c5', 'cleo'],
     device: 'server-2',
+    pane: 'wZ:p1',
+    session: SID,
   },
   // This node's own session (laptop): looked for on the node first, never matched here.
-  { key: '@laptop:c0ffee00-0000-4000-8000-000000000002', name: 'ben', names: ['ben'], device: 'laptop' },
+  { key: '@laptop:c0ffee00-0000-4000-8000-000000000002', name: 'ben', names: ['ben'], device: 'laptop', pane: 'w1:p2' },
 ]
 
-test("another machine's session by its bare id, its prefixed key or its name, in the node's terms", () => {
+test("another machine's session by its bare id, its prefixed key, ref, pane or its name, in the node's terms", () => {
   expect(foreignMatch(views, SID, 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
+  expect(foreignMatch(views, SID.slice(0, 8), 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
+  expect(foreignMatch(views, 'wZ:p1', 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
+  expect(foreignMatch(views, `@server-2:${SID.slice(0, 8)}`, 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
+  expect(foreignMatch(views, '@server-2:wZ:p1', 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
   expect(foreignMatch(views, SID.toUpperCase(), 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
   expect(foreignMatch(views, `@server-2:${SID}`, 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
   expect(foreignMatch(views, 'Agent-Board-Android-C5', 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
@@ -39,6 +45,24 @@ test("another machine's session by its bare id, its prefixed key or its name, in
   expect(foreignMatch(views, '@server-1:b1c2d3e4-0000-4000-8000-000000000001', 'laptop', 'server-1')).toEqual({
     key: '@server-1:b1c2d3e4-0000-4000-8000-000000000001',
   })
+  expect(foreignMatch(views, '@server-1:b1c2d3e4', 'laptop', 'server-1')).toEqual({
+    key: '@server-1:b1c2d3e4-0000-4000-8000-000000000001',
+  })
+  expect(foreignMatch(views, 'w1:p1', 'laptop', 'server-1')).toEqual({
+    key: '@server-1:b1c2d3e4-0000-4000-8000-000000000001',
+  })
+  const paneKeyed = [
+    ...views,
+    {
+      key: '@server-3:pane-w3:p4',
+      name: 'pane-s',
+      names: ['pane-s'],
+      device: 'server-3',
+      pane: 'w3:p4',
+      session: 'deadbeef-0000-4000-8000-000000000009',
+    },
+  ]
+  expect(foreignMatch(paneKeyed, 'deadbeef', 'laptop', 'server-1')).toEqual({ key: '@server-3:pane-w3:p4' })
   const sameNames = [
     ...views,
     { key: '@server-3:deadbeef-0000-4000-8000-000000000009', name: 'cleo', names: ['cleo'], device: 'server-3' },
@@ -145,20 +169,24 @@ test("board archive on a node: another machine's session by its id or its name g
     const byName = await archiveCli(box, board.port, 'agent-board-android-c5')
     expect(byName).toEqual({
       code: 0,
-      out: `ok · archived @server-2:${SID}: the user can bring it back from the board's archive (Archive on the toolbar)`,
+      out: "ok · archived agent-board-android-c5: its pane is closed; the user can bring it back from the board's archive (Archive on the toolbar)",
     })
     expect(board.calls).toEqual([{ cmd: 'agents', argv: ['--json'], session: ME, lane: null, files: [] }])
     expect((await archiveCli(box, board.port, SID)).code).toBe(0)
+    expect((await archiveCli(box, board.port, SID.slice(0, 8))).code).toBe(0)
+    expect((await archiveCli(box, board.port, 'wZ:p1')).code).toBe(0)
     expect((await archiveCli(box, board.port, 'atlas')).code).toBe(0)
     expect(archived).toEqual([
-      { op: 'archive', keys: [`@server-2:${SID}`] },
-      { op: 'archive', keys: [`@server-2:${SID}`] },
-      { op: 'archive', keys: ['@server-1:b1c2d3e4-0000-4000-8000-000000000001'] },
+      { op: 'archive', keys: [`@server-2:${SID}`], immediate: true },
+      { op: 'archive', keys: [`@server-2:${SID}`], immediate: true },
+      { op: 'archive', keys: [`@server-2:${SID}`], immediate: true },
+      { op: 'archive', keys: [`@server-2:${SID}`], immediate: true },
+      { op: 'archive', keys: ['@server-1:b1c2d3e4-0000-4000-8000-000000000001'], immediate: true },
     ])
     // A name no machine has: the same answer as before, nothing archived.
     const none = await archiveCli(box, board.port, 'nobody')
     expect(none).toEqual({ code: 1, out: 'board: no session "nobody" on the board' })
-    expect(archived).toHaveLength(3)
+    expect(archived).toHaveLength(5)
   } finally {
     board.stop()
   }
@@ -171,7 +199,7 @@ test("board sleep, fork and move --device on a node: another machine's session b
   try {
     const slept = await nodeCli(box, board.port, ['sleep', 'cleo'])
     expect(slept.code).toBe(0)
-    expect(slept.out).toStartWith('ok · 1 put to sleep of 1')
+    expect(slept.out).toStartWith('ok · 1 put to sleep')
     const forked = await nodeCli(box, board.port, ['fork', '--session', SID])
     expect(forked.code).toBe(0)
     const moved = await nodeCli(box, board.port, ['move', 'atlas', '--device', 'local'])
@@ -492,12 +520,56 @@ test('board move --profile and --device from a node resolve board-wide (includin
         return Response.json({ items: [], relayedDevices: { master: 'server-1' } })
       if (req.method === 'POST' && (path === '/api/node/call' || path === '/api/node-cli')) {
         calls.push({ path, body })
+        const b = body as { cmd?: string } | null
+        if (b?.cmd === 'unschedule') {
+          return Response.json({
+            state: 'answered',
+            code: 0,
+            out: ["ok · removed 0 entries held by the board's computer"],
+            err: [],
+          })
+        }
         return Response.json({
           state: 'answered',
           code: 0,
           out: [JSON.stringify(views)],
           err: [],
         })
+      }
+      if (req.method === 'POST' && path === '/api/archive') {
+        calls.push({ path, body })
+        const b = body as { keys?: string[] }
+        return Response.json({
+          ok: true,
+          done: (b.keys ?? []).map(k => ({
+            key: k,
+            name: k === `@server-1:${MASTER_SID}` ? 'atlas' : 'cleo',
+            held: 0,
+            closed: true,
+          })),
+          failed: [],
+        })
+      }
+      if (req.method === 'POST' && path === '/api/sleep') {
+        calls.push({ path, body })
+        const b = body as { targets?: string[] }
+        return Response.json({
+          ok: true,
+          results: (b.targets ?? []).map(t => ({
+            target: t,
+            key: t,
+            name: t === `@server-1:${MASTER_SID}` ? 'atlas' : 'cleo',
+            result: 'asleep',
+          })),
+        })
+      }
+      if (req.method === 'POST' && path === '/api/schedule') {
+        calls.push({ path, body })
+        const b = body as { op?: string; id?: string; key?: string }
+        if (b.op === 'cancel') {
+          return Response.json({ ok: true, id: b.id, name: 'atlas', next: Date.now() + 60_000, text: 'ping' })
+        }
+        if (b.op === 'cancel-all') return Response.json({ ok: true, removed: 2 })
       }
       if (req.method === 'POST' && path === '/api/move') {
         calls.push({ path, body })
@@ -652,11 +724,105 @@ test('board move --profile and --device from a node resolve board-wide (includin
     expect(lost.out).toContain('may have moved to default')
     expect(lost.out).toContain('board agents')
 
-    // 6. Sessionless board archive still does not call /api/node-cli (foreignLookup returns null without a session).
+    // 6. Sessionless board archive, board sleep, mixed local+remote sleep, and board unschedule (#997).
     calls.length = 0
     const arch = await runWithCfg(['archive', '--session', 'atlas'], { CLAUDE_CODE_SESSION_ID: '' })
-    expect(arch.code).not.toBe(0)
+    expect(arch.code).toBe(0)
+    expect(arch.out).toBe(
+      "ok · archived atlas: its pane is closed; the user can bring it back from the board's archive (Archive on the toolbar)",
+    )
+    expect(calls).toEqual([
+      { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
+      { path: '/api/archive', body: { op: 'archive', keys: [`@server-1:${MASTER_SID}`], immediate: true } },
+    ])
+
+    // Local session archive makes zero master calls (local path keeps today's path; refused here only because fake herdr lacks pane get).
+    calls.length = 0
+    await runWithCfg(['archive', '--session', 'LocalWorker'], { CLAUDE_CODE_SESSION_ID: ME })
     expect(calls).toEqual([])
+
+    // Sessionless sleep and mixed local+remote sleep.
+    calls.length = 0
+    const sleptSessionless = await runWithCfg(['sleep', SID.slice(0, 8)], { CLAUDE_CODE_SESSION_ID: '' })
+    expect(sleptSessionless.code).toBe(0)
+    expect(sleptSessionless.out).toBe('ok · 1 put to sleep\ncleo: asleep')
+    expect(calls).toEqual([
+      { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+    ])
+
+    calls.length = 0
+    const sleptMixed = await runWithCfg(['sleep', 'LocalWorker', 'wZ:p1'], { CLAUDE_CODE_SESSION_ID: ME })
+    expect(sleptMixed.code).toBe(0)
+    expect(sleptMixed.out).toBe('ok · 1 put to sleep, 1 asleep already\nLocalWorker (p1): asleep already\ncleo: asleep')
+    expect(calls).toEqual([
+      { path: '/api/node/call', body: { cmd: 'agents', argv: ['--json'], session: ME, lane: null, files: [] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+    ])
+
+    // Explicit @device:<id> unschedule and unschedule all --session <remote>.
+    calls.length = 0
+    const unschedId = await runWithCfg(['unschedule', '@server-1:e1e2e3'], { CLAUDE_CODE_SESSION_ID: '' })
+    expect(unschedId.code).toBe(0)
+    expect(unschedId.out).toContain('ok · removed @server-1:e1e2e3')
+    const unschedAll = await runWithCfg(['unschedule', 'all', '--session', 'atlas'], { CLAUDE_CODE_SESSION_ID: '' })
+    expect(unschedAll.code).toBe(0)
+    expect(unschedAll.out).toBe('ok · removed 2 entries')
+    expect(calls).toEqual([
+      { path: '/api/schedule', body: { op: 'cancel', id: '@server-1:e1e2e3' } },
+      { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
+      { path: '/api/schedule', body: { op: 'cancel-all', key: `@server-1:${MASTER_SID}` } },
+    ])
+
+    // 7. Local-only sleep, unschedule <id>, and unschedule all --session make zero master lookup or relay calls.
+    calls.length = 0
+    const sleptLocal = await runWithCfg(['sleep', 'LocalWorker'], { CLAUDE_CODE_SESSION_ID: ME })
+    expect(sleptLocal.code).toBe(0)
+    expect(sleptLocal.out).toBe('ok · 0 put to sleep, 1 asleep already\nLocalWorker (p1): asleep already')
+    expect(calls).toEqual([])
+
+    const schedDir = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/schedule')
+    mkdirSync(schedDir, { recursive: true })
+    const putLocalEntry = (id: string, text: string) => {
+      const next = Date.now() + 60_000
+      writeFileSync(
+        join(schedDir, `${id}.json`),
+        JSON.stringify({
+          id,
+          key: LOCAL_SID,
+          name: 'LocalWorker',
+          text,
+          at: next,
+          next,
+          created: Date.now(),
+          by: 'agent',
+        }),
+      )
+    }
+    putLocalEntry('ab12cd', 'local ping')
+    calls.length = 0
+    const unschedLocalId = await runWithCfg(['unschedule', 'ab12cd'], { CLAUDE_CODE_SESSION_ID: ME })
+    expect(unschedLocalId.code).toBe(0)
+    expect(existsSync(join(schedDir, 'ab12cd.json'))).toBe(false)
+    expect(calls).toEqual([])
+
+    putLocalEntry('ab12ce', 'local ping 2')
+    calls.length = 0
+    const unschedLocalAll = await runWithCfg(['unschedule', 'all', '--session', 'LocalWorker'], {
+      CLAUDE_CODE_SESSION_ID: ME,
+    })
+    expect(unschedLocalAll.code).toBe(0)
+    expect(unschedLocalAll.out).toContain('ok · removed 1 entry')
+    expect(existsSync(join(schedDir, 'ab12ce.json'))).toBe(false)
+    // Zero /api/node-cli, zero agents lookup, zero /api/schedule calls; only #806's masterUnscheduleAll uplink remains.
+    expect(calls.filter(c => c.path !== '/api/node/call' || (c.body as { cmd?: string }).cmd !== 'unschedule')).toEqual(
+      [],
+    )
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      path: '/api/node/call',
+      body: { cmd: 'unschedule', argv: ['all'], session: LOCAL_SID },
+    })
   } finally {
     wakeServer.stop(true)
     board.stop(true)

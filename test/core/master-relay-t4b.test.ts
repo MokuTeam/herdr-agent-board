@@ -6,6 +6,7 @@ import { devicesForNode, nodeSlicesView, nodesAnswerForNode, slicesOf } from '..
 import {
   masterBulkBody,
   masterNodesBody,
+  masterScheduleBody,
   nodeBulkBody,
   RELAY_MOVE_HEAD_MS,
   relayBodyWants,
@@ -36,6 +37,7 @@ test('Team, Devices and its forms, starts and their follow-ups are in the table;
     ['POST', '/api/move'],
     ['POST', '/api/sleep'],
     ['POST', '/api/archive'],
+    ['POST', '/api/schedule'],
   ] as const)
     expect([m, p, relayTablePath(m, p)]).toEqual([m, p, true])
   for (const [m, p] of [
@@ -79,6 +81,11 @@ test("a body-gated path goes up only for a move to another device or another mac
   expect(relayBodyWants('foreign', '/api/archive', { op: 'archive', targets: ['@cleo:k1'] }, 'ben')).toBe(false)
   expect(relayBodyWants('foreign', '/api/sleep', null, 'ben')).toBe(false)
   expect(relayBodyWants('foreign', '/api/sleep', ['@cleo:k1'], 'ben')).toBe(false)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: '@cleo:e1' }, 'ben')).toBe(true)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: '@ben:e1' }, 'ben')).toBe(false)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: 'e1' }, 'ben')).toBe(false)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@cleo:k1' }, 'ben')).toBe(true)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@ben:k1' }, 'ben')).toBe(false)
 })
 
 test('a node names its own sessions by prefixed key and its own device by id; the master strips its own', () => {
@@ -106,6 +113,13 @@ test('a node names its own sessions by prefixed key and its own device by id; th
   expect(masterBulkBody('/api/sleep', { targets: ['@ben:k2'] }, 'atlas')).toEqual({ targets: ['@ben:k2'] })
   expect(masterBulkBody('/api/sleep', 'odd', 'atlas')).toBe('odd')
   expect(masterBulkBody('/api/threads', { targets: ['@atlas:k1'] }, 'atlas')).toEqual({ targets: ['@atlas:k1'] })
+  expect(masterScheduleBody({ op: 'cancel', id: '@atlas:e1' }, 'atlas')).toEqual({ op: 'cancel', id: 'e1' })
+  expect(masterScheduleBody({ op: 'cancel', id: '@ben:e1' }, 'atlas')).toEqual({ op: 'cancel', id: '@ben:e1' })
+  expect(masterScheduleBody({ op: 'cancel-all', key: '@atlas:k1' }, 'atlas')).toEqual({ op: 'cancel-all', key: 'k1' })
+  expect(masterScheduleBody({ op: 'cancel-all', key: '@ben:k1' }, 'atlas')).toEqual({
+    op: 'cancel-all',
+    key: '@ben:k1',
+  })
 })
 
 test("Team for a relayed owner: all of it but the passkey's window and its list's changes; Devices' paths", () => {

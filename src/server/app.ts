@@ -61,6 +61,7 @@ import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../ada
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
 import {
+  endWatches,
   listEntries,
   listWatches,
   removeEntry,
@@ -122,6 +123,7 @@ import {
   masterDeviceId,
   masterLaunchBody,
   masterNodesBody,
+  masterScheduleBody,
   masterScopeBody,
   masterScopePath,
   NODE_CLI_PATH,
@@ -188,7 +190,7 @@ import { type NoticeDesktop, noticeDesktop } from '../integrations/notice-toast.
 import { type ReminderDesktop, reminderDesktop } from '../integrations/reminder-toast.ts'
 import { type TeamDesktop, teamDesktop } from '../integrations/team-toast.ts'
 import { createAccess } from '../services/access.ts'
-import { askArchive } from '../services/archive.ts'
+import { askArchive, dropHeld } from '../services/archive.ts'
 import { backupView, startBackups } from '../services/backup.ts'
 import { createBackupServer } from '../services/backup-server.ts'
 import { createBoardEvents } from '../services/board-events.ts'
@@ -2017,6 +2019,11 @@ export async function startServer({
       const body = masterBulkBody(raw, await req.json().catch(() => null), selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
+    if (from && req.method === 'POST' && raw === '/api/schedule') {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterScheduleBody(await req.json().catch(() => null), selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
     // A node's New session options / dirs / launch (#948): `local` becomes `from.device`, this master's `selfId` becomes `local`.
     if (from && req.method === 'GET' && raw === '/api/launch/options') {
       const dev = url.searchParams.get('device')
@@ -2857,6 +2864,13 @@ export async function startServer({
         return r
       },
       openThreads,
+      cancelMasterSchedule(key) {
+        const mine = listEntries().filter(e => e.key === key)
+        for (const e of mine) removeEntry(e.id)
+        const n = mine.length + dropHeld(key).length + endWatches(key, []).length
+        if (n) refresh()
+        return n
+      },
       htmlTickets,
     })
     routes.unshift(nodeProxy.route)

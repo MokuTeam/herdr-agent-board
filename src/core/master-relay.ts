@@ -116,6 +116,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device', headMs: RELAY_MOVE_HEAD_MS },
   { group: 'moves', method: 'POST', path: /^\/api\/sleep$/, when: 'foreign' },
   { group: 'moves', method: 'POST', path: /^\/api\/archive$/, when: 'foreign' },
+  { group: 'moves', method: 'POST', path: /^\/api\/schedule$/, when: 'foreign' },
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },
   { group: 'cli', method: 'POST', path: /^\/api\/node-cli$/, relayOnly: true },
   { group: 'reveal', method: 'POST', path: /^\/api\/node-reveal$/, relayOnly: true },
@@ -630,6 +631,11 @@ export const BULK_FIELD: Readonly<Record<string, 'targets' | 'keys'>> = {
  */
 export function relayBodyWants(when: 'device' | 'foreign', path: string, body: unknown, self: string): boolean {
   if (!isObject(body)) return false
+  if (path === '/api/schedule') {
+    const ref = body.op === 'cancel-all' ? body.key : body.id
+    const at = typeof ref === 'string' ? parseNodeKey(ref) : null
+    return !!at && at.device !== self
+  }
   const field = BULK_FIELD[path]
   const list = field && Array.isArray(body[field]) ? (body[field] as unknown[]) : []
   const foreign = list.some(t => {
@@ -694,6 +700,18 @@ export function masterBulkBody(path: string, body: unknown, selfId: string): unk
     [field]: list,
     ...(path === '/api/move' && body.device === selfId && { device: 'local' }),
   }
+}
+
+/**
+ * `/api/schedule` as the master runs it (#997): a prefixed entry id (`cancel`) or session key
+ * (`cancel-all`) of the master's own device loses its prefix; any other stays for the node proxy.
+ */
+export function masterScheduleBody(body: unknown, selfId: string): unknown {
+  if (!isObject(body) || !selfId) return body
+  const field = body.op === 'cancel-all' ? 'key' : 'id'
+  const at = typeof body[field] === 'string' ? parseNodeKey(body[field] as string) : null
+  if (!at || at.device !== selfId) return body
+  return { ...body, [field]: at.key }
 }
 
 /**
