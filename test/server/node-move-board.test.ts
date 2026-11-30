@@ -10,7 +10,7 @@
 // resumed in it, the node's card marked moved in turn. A checkout with changes is refused first,
 // with the reason, and nothing is put to sleep, copied or started.
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -753,6 +753,230 @@ test('board move --profile and --device from a node resolve sessions on master a
     masterMovedOut = true
     expect(devMove.code).toBe(0)
     expect(devMove.stdout).toContain(`MasterAtlas: moved to server-2 (@server-2:${S_MASTER})`)
+  } finally {
+    masterWake.close()
+    node1Wake.close()
+    node2Wake.close()
+  }
+}, 120_000)
+
+test('device move re-keys master-held schedule entries and watches across master-to-node, node-to-node, and node-to-master (#996)', async () => {
+  const S_OTHER = '40000000-0000-4000-8000-000000000004'
+  const watchFile = (box: Sandbox, id: string): string => join(stateFolder(box), 'schedule', 'watches', `${id}.json`)
+  const readJsonFile = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, 'utf8'))
+  const writeJsonFile = (path: string, data: unknown): void => {
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(data))
+  }
+
+  let where: 'master' | 'server-1' | 'server-2' = 'master'
+  let masterCwd = ''
+  let node1Web = ''
+  let node2Web = ''
+  const makeSimpleWake = async (owner: 'master' | 'server-1' | 'server-2', cwd: () => string) => {
+    const server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      const entry = {
+        session: S,
+        pane: '',
+        name: 'Atlas',
+        workspace: 'Personal',
+        cwd: cwd(),
+        slept_at: new Date().toISOString(),
+      }
+      res.end(JSON.stringify(req.url?.startsWith('/sleeping') && where === owner ? [entry] : []))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() }
+  }
+
+  const masterWake = await makeSimpleWake('master', () => join(masterCwd, 'web'))
+  const node1Wake = await makeSimpleWake('server-1', () => node1Web)
+  const node2Wake = await makeSimpleWake('server-2', () => node2Web)
+
+  try {
+    const pair = await nodePair({
+      count: 2,
+      env: GIT_ENV,
+      masterPanes: () => [],
+      panes: () => [],
+      masterSetup: box => {
+        masterCwd = masterSession(box)
+        const future = Date.now() + 86_400_000
+        writeJsonFile(entryFile(box, 'dec123'), {
+          id: 'dec123',
+          key: S,
+          name: 'Atlas',
+          pane: 'w1:p1',
+          cwd: join(masterCwd, 'web'),
+          text: 'decide',
+          next: future,
+          decision: 'd1',
+        })
+        writeJsonFile(entryFile(box, 'b10001'), {
+          id: 'b10001',
+          key: S,
+          name: 'Atlas',
+          text: '',
+          next: future,
+          kind: 'restart',
+        })
+        writeJsonFile(entryFile(box, 'b20002'), {
+          id: 'b20002',
+          key: S_OTHER,
+          name: 'Other',
+          text: 'other session',
+          next: future,
+        })
+        writeJsonFile(watchFile(box, 'c10001'), {
+          id: 'c10001',
+          kind: 'watch',
+          key: S,
+          name: 'Atlas',
+          pane: 'w1:p1',
+          cwd: join(masterCwd, 'web'),
+          text: 'wait ci',
+          next: future,
+          probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+        })
+      },
+      nodeSetup: (_id, box) => {
+        mkdirSync(join(home(box), '.claude'), { recursive: true })
+        writeFileSync(join(home(box), '.claude', '.credentials.json'), '{}')
+      },
+      masterCfg: { wakeUrl: masterWake.url },
+      nodeCfg: id => ({ wakeUrl: id === 'server-1' ? node1Wake.url : node2Wake.url }),
+      masterEnv: { BOARD_MOVE_START_WAIT_MS: '20000' },
+    })
+
+    const n1 = pair.nodes[0]
+    const n2 = pair.nodes[1]
+    if (!n1 || !n2) throw new Error('expected 2 nodes')
+    const n1Worktree = join(n1.box.dir, 'example.com', 'anna', 'atlas-feature-x')
+    const n2Worktree = join(n2.box.dir, 'example.com', 'anna', 'atlas-feature-x')
+    node1Web = join(n1Worktree, 'web')
+    node2Web = join(n2Worktree, 'web')
+
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    await pair.waitDevice('server-2', d => d.link?.state === 'online', 10_000)
+
+    mkdirSync(dirname(configPath(pair.master.box)), { recursive: true })
+    writeFileSync(
+      configPath(pair.master.box),
+      JSON.stringify({ ...pair.masterConfig, port: Number(new URL(pair.master.url).port) }),
+    )
+
+    // 1. Master -> Node (server-1)
+    resumable(n1.box, node1Web)
+    const dry1 = await pair.master.box.run('cli', { args: ['move', S, '--device', 'server-1', '--dry-run'], env: {} })
+      .exited
+    expect(dry1.code).toBe(0)
+    expect(dry1.stdout).toContain('2 schedule entries, 1 watch')
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(true)
+    expect(readJsonFile(entryFile(pair.master.box, 'dec123')).key).toBe(S)
+
+    const go1 = await pair.master.box.run('cli', { args: ['move', S, '--device', 'server-1'], env: {} }).exited
+    expect(go1.code).toBe(0)
+    expect(go1.stdout).toContain('2 schedule entries moved')
+    expect(go1.stdout).toContain('1 watch moved')
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
+    expect(readJsonFile(entryFile(n1.box, 'abc123'))).toMatchObject({ key: S, text: 'check the map' })
+    const decAfter1 = readJsonFile(entryFile(pair.master.box, 'dec123'))
+    expect(decAfter1.key).toBe(`@server-1:${S}`)
+    expect(decAfter1.pane).toBeUndefined()
+    expect(decAfter1.cwd).toBeUndefined()
+    const wchAfter1 = readJsonFile(watchFile(pair.master.box, 'c10001'))
+    expect(wchAfter1.key).toBe(`@server-1:${S}`)
+    expect(wchAfter1.pane).toBeUndefined()
+    expect(readJsonFile(entryFile(pair.master.box, 'b10001')).key).toBe(S)
+    expect(readJsonFile(entryFile(pair.master.box, 'b20002')).key).toBe(S_OTHER)
+
+    // 2. Node -> Node (server-1 -> server-2), including a master-held entry and a duplicate of the node's abc123
+    where = 'server-1'
+    await waitFor(
+      async () => (await items(pair.master.url)).some(i => i.key === `@server-1:${S}` && i.sleeping),
+      () => n1.proc.send('refresh'),
+    )
+    const future = Date.now() + 86_400_000
+    writeJsonFile(entryFile(pair.master.box, 'd10001'), {
+      id: 'd10001',
+      key: `@server-1:${S}`,
+      name: 'Atlas',
+      pane: 'wP:p9',
+      cwd: node1Web,
+      why: 'node-offline',
+      text: 'held on master',
+      next: future,
+    })
+    writeJsonFile(entryFile(pair.master.box, 'abc123'), {
+      id: 'abc123',
+      key: `@server-1:${S}`,
+      name: 'Atlas',
+      text: 'check the map',
+      next: future,
+    })
+
+    resumable(n2.box, node2Web)
+    const dry2 = await pair.master.box.run('cli', {
+      args: ['move', `@server-1:${S}`, '--device', 'server-2', '--dry-run'],
+      env: {},
+    }).exited
+    expect(dry2.code).toBe(0)
+    expect(dry2.stdout).toContain('3 schedule entries, 1 watch')
+
+    const go2 = await pair.master.box.run('cli', {
+      args: ['move', `@server-1:${S}`, '--device', 'server-2'],
+      env: {},
+    }).exited
+    expect(go2.code).toBe(0)
+    expect(go2.stdout).toContain('3 schedule entries moved')
+    expect(go2.stdout).toContain('1 watch moved')
+    expect(existsSync(entryFile(n1.box, 'abc123'))).toBe(false)
+    expect(readJsonFile(entryFile(n2.box, 'abc123'))).toMatchObject({ key: S, text: 'check the map' })
+    expect(existsSync(entryFile(pair.master.box, 'abc123'))).toBe(false)
+    const mhdAfter2 = readJsonFile(entryFile(pair.master.box, 'd10001'))
+    expect(mhdAfter2.key).toBe(`@server-2:${S}`)
+    expect(mhdAfter2.pane).toBeUndefined()
+    expect(mhdAfter2.cwd).toBeUndefined()
+    expect(mhdAfter2.why).toBeUndefined()
+    expect(readJsonFile(entryFile(pair.master.box, 'dec123')).key).toBe(`@server-2:${S}`)
+    expect(readJsonFile(watchFile(pair.master.box, 'c10001')).key).toBe(`@server-2:${S}`)
+    expect(readJsonFile(entryFile(pair.master.box, 'b10001')).key).toBe(S)
+    expect(readJsonFile(entryFile(pair.master.box, 'b20002')).key).toBe(S_OTHER)
+
+    // 3. Node -> Master (server-2 -> local)
+    where = 'server-2'
+    await waitFor(
+      async () => (await items(pair.master.url)).some(i => i.key === `@server-2:${S}` && i.sleeping),
+      () => n2.proc.send('refresh'),
+    )
+    const masterSub = join(masterCwd, 'web')
+    resumable(pair.master.box, masterSub)
+    const dry3 = await pair.master.box.run('cli', {
+      args: ['move', `@server-2:${S}`, '--device', 'local', '--dry-run'],
+      env: {},
+    }).exited
+    expect(dry3.code).toBe(0)
+    expect(dry3.stdout).toContain('3 schedule entries, 1 watch')
+
+    const go3 = await pair.master.box.run('cli', {
+      args: ['move', `@server-2:${S}`, '--device', 'local'],
+      env: {},
+    }).exited
+    expect(go3.code).toBe(0)
+    expect(go3.stdout).toContain('3 schedule entries moved')
+    expect(go3.stdout).toContain('1 watch moved')
+    expect(existsSync(entryFile(n2.box, 'abc123'))).toBe(false)
+    expect(readJsonFile(entryFile(pair.master.box, 'abc123'))).toMatchObject({ key: S, text: 'check the map' })
+    expect(readJsonFile(entryFile(pair.master.box, 'dec123'))).toMatchObject({ key: S, decision: 'd1' })
+    expect(readJsonFile(entryFile(pair.master.box, 'd10001'))).toMatchObject({ key: S, text: 'held on master' })
+    expect(readJsonFile(watchFile(pair.master.box, 'c10001'))).toMatchObject({ key: S, cwd: masterSub })
+    expect(readJsonFile(entryFile(pair.master.box, 'b10001')).key).toBe(S)
+    expect(readJsonFile(entryFile(pair.master.box, 'b20002')).key).toBe(S_OTHER)
+    const masterEntryFiles = readdirSync(join(stateFolder(pair.master.box), 'schedule'))
+      .filter(f => f.endsWith('.json'))
+      .sort()
+    expect(masterEntryFiles).toEqual(['abc123.json', 'b10001.json', 'b20002.json', 'd10001.json', 'dec123.json'])
   } finally {
     masterWake.close()
     node1Wake.close()

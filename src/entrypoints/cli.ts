@@ -2806,8 +2806,14 @@ function planLines(o: Record<string, unknown>, where: string): string {
   const kb = (n: unknown): string => `${Math.max(1, Math.round(Number(n) / 1024))} KB`
   const changes = (Array.isArray(p.changes) ? p.changes : []).filter(isRecord)
   const deleted = Array.isArray(p.deleted) ? p.deleted.map(String) : []
+  const entries = typeof p.entries === 'number' && p.entries > 0 ? p.entries : 0
+  const watches = typeof p.watches === 'number' && p.watches > 0 ? p.watches : 0
+  const schedParts: string[] = []
+  if (entries > 0) schedParts.push(`${entries} schedule entr${entries === 1 ? 'y' : 'ies'}`)
+  if (watches > 0) schedParts.push(`${watches} watch${watches === 1 ? '' : 'es'}`)
+  const sched = schedParts.length ? `; ${schedParts.join(', ')}` : ''
   return [
-    `${who}: would move to ${where}, into ${String(p.cwd)} (${String(p.address)} at ${String(p.branch)}); ${String(p.files)} file(s) of its own, ${kb(p.bytes)}`,
+    `${who}: would move to ${where}, into ${String(p.cwd)} (${String(p.address)} at ${String(p.branch)}); ${String(p.files)} file(s) of its own, ${kb(p.bytes)}${sched}`,
     changes.length || deleted.length
       ? `  with ${changes.length + deleted.length} uncommitted change(s):`
       : '  nothing uncommitted goes with it',

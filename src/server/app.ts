@@ -60,7 +60,14 @@ import { goLater, holdsGit, pluginCommit, startGuard, touchCode } from '../adapt
 import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../adapters/probe.ts'
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
-import { listEntries, watchesDir } from '../adapters/schedule-store.ts'
+import {
+  listEntries,
+  listWatches,
+  removeEntry,
+  updateEntry,
+  updateWatch,
+  watchesDir,
+} from '../adapters/schedule-store.ts'
 import { writeSink } from '../adapters/secret-sinks.ts'
 import {
   adoptArchive,
@@ -1721,6 +1728,13 @@ export async function startServer({
                 items: () => dropMovedCards([...board.items(), ...(nodeAggregate?.part()?.items ?? [])], masterId),
                 rekeyThreads: (from, to) => {
                   withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
+                },
+                masterSchedule: {
+                  listEntries,
+                  updateEntry,
+                  removeEntry: id => removeEntry(id, 'cancelled'),
+                  listWatches,
+                  updateWatch,
                 },
                 log,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
