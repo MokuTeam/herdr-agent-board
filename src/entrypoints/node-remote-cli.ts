@@ -3,8 +3,10 @@
 // board, whose relay hands them to the master (core/master-relay.ts); this computer's own sessions
 // stay with the commands' own code, as before. Nothing here runs on a board without `node`.
 import { knobMs, pace } from '../adapters/pacing.ts'
+import { parseTo } from '../core/agent-send.ts'
 import { BOARD_SLICES_PATH } from '../core/master-relay.ts'
 import { LOCAL, parseNodeKey } from '../core/node-key.ts'
+import { cleanName } from '../core/schedule-rules.ts'
 
 /** Whether one of `targets` is a session of another machine than `self` (`@<device>:<key>`). */
 export function foreignTargets(targets: readonly string[], self: string): boolean {
@@ -84,20 +86,42 @@ export function foreignMatch(
   self: string,
   masterId: string,
 ): { key: string } | { error: string } | null {
-  const want = target.toLowerCase()
+  const trimmed = target.trim()
+  if (!trimmed) return null
   const views = viewsOf(raw).filter(v => v.device !== self)
   const bare = (v: ForeignView): string => (parseNodeKey(v.key)?.key ?? v.key).toLowerCase()
-  let found = views.filter(v => v.key.toLowerCase() === want || bare(v) === want)
-  if (!found.length) found = views.filter(v => v.names.some(n => n.toLowerCase() === want))
+  const at = parseNodeKey(trimmed)
+  const wantMaster = !!at && !!masterId && at.device === masterId
+  const pool = wantMaster ? views.filter(v => v.device === null) : views
+  const want = (wantMaster && at ? at.key : trimmed).toLowerCase()
+  let found = pool.filter(v => v.key.toLowerCase() === want || bare(v) === want)
+  if (!found.length) {
+    const { to, ref } = parseTo(wantMaster && at ? at.key : trimmed)
+    if (to) {
+      found = pool.filter(v => v.key.toLowerCase() === to || bare(v) === to)
+      if (!found.length) {
+        const wanted = cleanName(to).toLowerCase()
+        const byName = pool.filter(v =>
+          v.names.some(n => n.toLowerCase() === to || cleanName(n).toLowerCase() === wanted),
+        )
+        if (ref.length >= 8) {
+          const byRef = byName.filter(v => bare(v).startsWith(ref))
+          found = byRef.length || byName.length !== 1 ? byRef : byName
+        } else {
+          found = byName
+        }
+      }
+    }
+  }
   if (found.length > 1)
     return {
-      error: `"${target}" fits ${found.length} sessions of other machines (${found.map(v => v.key).join(', ')}); give its key`,
+      error: `"${trimmed}" fits ${found.length} sessions of other machines (${found.map(v => v.key).join(', ')}); give its key`,
     }
   const one = found[0]
   if (!one) return null
   if (one.device !== null) return { key: parseNodeKey(one.key) ? one.key : `@${one.device}:${one.key}` }
   if (!masterId)
-    return { error: `"${target}" is a session of the board's computer, whose id this computer does not know yet` }
+    return { error: `"${trimmed}" is a session of the board's computer, whose id this computer does not know yet` }
   return { key: `@${masterId}:${one.key}` }
 }
 

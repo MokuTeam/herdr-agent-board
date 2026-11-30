@@ -508,3 +508,38 @@ test('a move the files refuse is refused before a running session is put to slee
   expect(w.wakeCalls).toEqual([])
   for (const key of [SID, BARE]) expect(card(box, key)).toMatchObject({ profileDir: w.claude })
 })
+
+test('board move --profile default carries exact folder trust even when ~/.claude.json trusts a parent folder, and supports --json (#994)', async () => {
+  const box = await sandbox()
+  const w = await world(box, [asleep('p1', SID, 'Billing')])
+  // Put Billing in Work first.
+  conversation(w, w.work, SID)
+  writeFileSync(
+    join(box.cards, `${SID}.json`),
+    JSON.stringify({ key: SID, name: 'Billing', profile: 'work', profileDir: w.work }),
+  )
+  // Work trusts the project folder; Default (~/.claude.json) only trusts the parent box.dir.
+  writeFileSync(
+    join(w.work, '.claude.json'),
+    JSON.stringify({ projects: { [w.cwd.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }),
+  )
+  writeFileSync(
+    join(w.home, '.claude.json'),
+    JSON.stringify({ projects: { [box.dir.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }),
+  )
+  // Simulate missing pane cwd so moveAsleep resolves cwd from the copied transcript.
+  herdrWith(box, [asleep('p1', SID, 'Billing')], '')
+
+  const r = await board(box, ['move', 'Billing', '--profile', 'default', '--json'])
+  expect(r.code).toBe(0)
+  const parsed = JSON.parse(r.out)
+  expect(parsed).toMatchObject({
+    ok: true,
+    results: [{ target: 'Billing', result: 'moved', key: SID, notes: ['folder trust copied'] }],
+  })
+  const defaultState = json(join(w.home, '.claude.json'))
+  expect(defaultState.projects).toMatchObject({
+    [box.dir.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true },
+    [w.cwd]: { hasTrustDialogAccepted: true },
+  })
+})

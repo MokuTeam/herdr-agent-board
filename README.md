@@ -137,7 +137,7 @@ Every install (the install action, `bun src/entrypoints/install.ts`, an update t
 installer, a node's update, Install in the Profiles panel, a node's profile sync) registers the
 board's MCP server, `agent-board`, in each agent harness on the computer it runs on, pointing at
 that computer's own board (`http://127.0.0.1:<port>/mcp`; a node's board relays to its master).
-Its tools (`card`, `schedule`, `agents`, `threads`, `thread`, `spawn`, `cal`) run the same code
+Its tools (`card`, `schedule`, `agents`, `threads`, `thread`, `team`, `spawn`, `cal`, `move`) run the same code
 as the `board` commands and `spawn-agent`. Each call says which herdr pane it comes from, so one
 entry serves every session and each session acts as itself; a call from outside herdr acts as the
 owner. A session that is running gets the tools when it starts again.
@@ -719,12 +719,16 @@ a name used in two profiles never wakes the other one; the board shows and wakes
 say), with its session id and conversation:
 
 ```sh
-board move Billing w2:p7 3f2a9c1e-... --profile work   # names, panes or session ids
+board move Billing w2:p7 3f2a9c1e-... --profile work   # names, panes, refs or session ids
 board move Billing --profile work --when-free          # a busy one once it is free
+board move Billing --profile work --json               # JSON { ok, results }
 ```
 
 The target is a listed, shown profile other than the session's own; with one profile shown there
-is nowhere to move. A session asleep is moved as it is and stays asleep; a free one is put to sleep
+is nowhere to move. Both `--profile` and `--device` resolve targets board-wide from any device
+(by key, session id, name, `"Name [ref]"` or pane, asking the master for sessions on other
+machines while keeping local sessions on their local path); a foreign target goes through the
+master to the device holding the session. A session asleep is moved as it is and stays asleep; a free one is put to sleep
 first, as `board sleep` does, and woken again in the new profile once moved; a busy one (working,
 a dialog, unsent text, background tasks) is refused with the reason, or with `--when-free` gets a
 sleep entry (`board unschedule <id>` cancels it) that moves it once it is asleep. The move copies
@@ -736,7 +740,8 @@ renamed into place) and the session's folder and file history are copied over th
 refused when the target has a longer or different copy (one that went on by itself), when the
 session runs in the target profile, or when the source has none; these are found before a running
 session is put to sleep, so it stays up. A card from before the board kept profiles moves from the folder wake's entry
-names. When the source profile trusts the session's folder and the target does not, that one
+names. When the source profile trusts the session's folder and the target does not trust that folder
+itself (even if it trusts a parent directory), that one
 `hasTrustDialogAccepted` is copied into the target's `.claude.json` (`~/.claude.json` for the
 default folder), so a wake does not stop at Claude's folder-trust dialog. The card then names the
 target's folder, with no "wrong profile" tag, and so does wake's entry for the sleeper (a wake
@@ -1709,7 +1714,9 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   `ListAgents` and `SendMessage` over stdio JSON-RPC using the same path.
 - `/mcp` on the board's own port (#813) is the board as an MCP server over Streamable HTTP, for
   any agent harness: tools `card`, `schedule`, `agents`, `threads`, `thread`, `team` (#819: `board
-  team` roster, inbox, thread, post, reply, react and wait; see [Team](#team)), `spawn` and `cal`, each
+  team` roster, inbox, thread, post, reply, react and wait; see [Team](#team)), `spawn`, `cal` and
+  `move` (`targets`, `profile` or `device`, optional `when_free` or `dry_run`, returning
+  `{ ok, results }` through the board-wide `board move` path), each
   call the `board` command (or `spawn-agent`) run as its caller, so a node answers it exactly as the
   command does there. The caller is read on every call from `X-Board-Pane` (its herdr pane, taken as
   the session herdr says runs there now) or `X-Board-Session`; with neither it is the owner. Only
@@ -5271,9 +5278,10 @@ through the relay ends.
 When the master is offline, or the link is down, the node answers 503 `node-master-offline` with a
 plain reason, never its own "threads are off". A read whose answer takes longer than 30 seconds is
 504 `master-relay-timeout`. A write that was sent and got no answer (the link went, or the 30
-seconds passed) is 502 or 504 `master-relay-unknown`: it may or may not have been done. A device move
-(`POST /api/move`) waits up to 30 minutes instead, and `board move` on a node that still gets no
-answer looks up where the session is and says whether it moved.
+seconds passed) is 502 or 504 `master-relay-unknown`: it may or may not have been done. A move
+(`POST /api/move`, whether `--device` or `--profile` for another device's session) waits up to 30
+minutes instead, and `board move --device` on a node that still gets no answer looks up where the
+session is and says whether it moved.
 
 A write carries an idempotency key: the caller's `Idempotency-Key` header, or one the node makes.
 The master remembers the answers per device by key (the last 500, small ones only), so a write

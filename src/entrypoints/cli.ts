@@ -211,7 +211,7 @@ import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
-import { isNodeOnly, type NodesConfig, nodeConfig, nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import { isNodeOnly, type NodesConfig, nodeConfig, nodeKey, nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
@@ -229,7 +229,7 @@ import {
   stamp,
   waitsPart,
 } from '../core/schedule-cli.ts'
-import { MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
+import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
@@ -260,7 +260,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] | move <id|name|pane>... --device <id|local> [--dry-run] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-report --session <id> --file <report.md> [--report-id <stable-id>] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-report --session <id> --file <report.md> [--report-id <stable-id>] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -2456,27 +2456,33 @@ async function archive(): Promise<void> {
 }
 
 /**
- * On a node (#798): the sessions of other machines as the master's `board agents --json` lists them,
- * asked once as this session through the uplink, as a lookup of a target by its id or name that
- * gives its key in this node's terms (`@<device>:<key>`), null when none fits. null instead of the
- * lookup when this is no session (the uplink asks as one). The master not answering is its own
- * error, never "no session".
+ * On a node (#798, #994): the sessions of other machines as the master's `board agents --json`
+ * lists them, asked once through the uplink (as `fromKey`, or as the owner when outside a session),
+ * returning the master's id and a per-target matcher that preserves ambiguity errors. The master
+ * not answering is its own error, never "no session".
  */
-async function foreignLookup(self: string): Promise<((target: string) => string | null) | null> {
-  const from = await ownSession().catch(() => null)
-  if (!from?.key) return null
-  const [{ callBoard }, { boardCall, foreignMatch }] = await Promise.all([
+async function foreignBoardLookup(
+  self: string,
+  fromKey?: string,
+): Promise<{
+  masterId: string
+  match: (target: string) => { key: string } | { error: string } | null
+}> {
+  const key = fromKey ?? (await ownSession().catch(() => null))?.key ?? ''
+  const [{ callBoard, callBoardAsOwner }, { boardCall, foreignMatch }] = await Promise.all([
     import('./node-call.ts'),
     import('./node-remote-cli.ts'),
   ])
   const asked = "the board's computer could not be asked for other machines' sessions"
-  const answer = await callBoard(cfg.port)({
-    cmd: 'agents',
-    argv: ['--json'],
-    session: from.key,
-    lane: null,
-    files: [],
-  })
+  const answer = key
+    ? await callBoard(cfg.port)({
+        cmd: 'agents',
+        argv: ['--json'],
+        session: key,
+        lane: null,
+        files: [],
+      })
+    : await callBoardAsOwner(cfg.port)({ cmd: 'agents', argv: ['--json'] })
   if (!answer) throw new Error(`${asked}: ${NO_BOARD}`)
   if (answer.state !== 'answered') throw new Error(`${asked}: it is not reachable from here now`)
   if (answer.code !== 0) throw new Error(`${asked}: ${answer.err.join('; ') || `exit ${answer.code}`}`)
@@ -2489,8 +2495,25 @@ async function foreignLookup(self: string): Promise<((target: string) => string 
   // The master's own sessions go by its id, which this node's payload carries (core/board-slices.ts).
   const relayed = (await boardCall(cfg.port, '/api/board', { ms: 5000 }))?.body.relayedDevices
   const masterId = isRecord(relayed) && typeof relayed.master === 'string' ? relayed.master : ''
+  return {
+    masterId,
+    match: target => foreignMatch(views, target, self, masterId),
+  }
+}
+
+/**
+ * On a node (#798): the sessions of other machines as the master's `board agents --json` lists them,
+ * asked once as this session through the uplink, as a lookup of a target by its id or name that
+ * gives its key in this node's terms (`@<device>:<key>`), null when none fits. null instead of the
+ * lookup when this is no session (the uplink asks as one). The master not answering is its own
+ * error, never "no session".
+ */
+async function foreignLookup(self: string): Promise<((target: string) => string | null) | null> {
+  const from = await ownSession().catch(() => null)
+  if (!from?.key) return null
+  const { match } = await foreignBoardLookup(self, from.key)
   return target => {
-    const m = foreignMatch(views, target, self, masterId)
+    const m = match(target)
     if (m && 'error' in m) throw new Error(m.error)
     return m?.key ?? null
   }
@@ -2803,11 +2826,23 @@ async function moveDevice(
   device: string,
   dryRun: boolean,
   nodeId: string | null = null,
+  asJson = false,
+  askedMap?: ReadonlyMap<string, string>,
+  preRefused: readonly Record<string, unknown>[] = [],
 ): Promise<void> {
   if (whenFree)
     throw new Error(
       '--when-free is for a move to another profile; a move to another device takes a session that is free',
     )
+  const where = device === 'local' ? 'this computer' : device
+  if (!targets.length && preRefused.length) {
+    if (asJson) return console.log(JSON.stringify({ ok: true, results: preRefused }))
+    const lines = preRefused.map(o => {
+      const who = typeof o.name === 'string' && o.name ? o.name : `"${String(o.target)}"`
+      return `${who}: refused, ${String(o.why ?? '')}`
+    })
+    return console.log([`ok · 0 moved to ${where}, ${preRefused.length} refused`, ...lines].join('\n'))
+  }
   const webPort = Number(cfg.port) || 12422
   const remoteCli = nodeId !== null ? await import('./node-remote-cli.ts') : null
   let refs: ReturnType<NonNullable<typeof remoteCli>['snapshotMoveTargets']> = []
@@ -2831,32 +2866,75 @@ async function moveDevice(
     throw new Error(NO_BOARD)
   }
   const r: unknown = await res.json().catch(() => null)
-  const where = device === 'local' ? 'this computer' : device
+  const restoreAsked = (o: Record<string, unknown>): Record<string, unknown> => {
+    const t = typeof o.target === 'string' ? askedMap?.get(o.target) : undefined
+    return t ? { ...o, target: t } : o
+  }
   if (!res.ok || !isRecord(r) || !Array.isArray(r.results)) {
     if (remoteCli && isRecord(r) && r.error === RELAY_ERRORS.unknown) {
       if (dryRun) {
         throw new Error('the link to the master went before the dry-run answer came back: nothing was moved; try again')
       }
-      const verified = await remoteCli.verifyDeviceMoveOnNode({ port: webPort, refs, device })
+      const verifyDevice = nodeId && device === nodeId ? 'local' : device
+      const verified = await remoteCli.verifyDeviceMoveOnNode({ port: webPort, refs, device: verifyDevice })
       if (!verified.reachable) {
         throw new Error(
           `the relay answer was lost and the master could not be reached to check whether the move to ${where} went through`,
         )
       }
       const place = (d: string | undefined): string => (d === 'local' ? 'this computer' : (d ?? 'its source'))
-      const lines = verified.outcomes.map(o => {
-        const who = o.name ? o.name : `"${o.target}"`
-        if (o.status === 'moved') {
-          const extra = o.oldCardStays ? ` · old card still on ${place(o.stillOn)}` : ''
-          return `${who}: moved to ${where}${o.newKey ? ` (${o.newKey})` : ''} · relay answer lost; verified on ${where}${extra}`
-        }
-        if (o.status === 'not-moved') {
-          return `${who}: not moved (still on ${place(o.stillOn)}; relay answer was lost)`
-        }
-        return `${who}: outcome unknown (not found on ${where} or its source; relay answer was lost)`
-      })
+      if (asJson) {
+        const jsonResults = [
+          ...preRefused,
+          ...verified.outcomes.map(o => {
+            const targetName = askedMap?.get(o.target) ?? o.target
+            if (o.status === 'moved') {
+              const notes = ['relay answer lost', ...(o.oldCardStays ? [`old card still on ${place(o.stillOn)}`] : [])]
+              return {
+                target: targetName,
+                ...(o.name && { name: o.name }),
+                result: 'moved',
+                ...(o.newKey && { newKey: o.newKey }),
+                notes,
+              }
+            }
+            return {
+              target: targetName,
+              ...(o.name && { name: o.name }),
+              result: 'refused',
+              why:
+                o.status === 'not-moved'
+                  ? `not moved (still on ${place(o.stillOn)}; relay answer was lost)`
+                  : `outcome unknown (not found on ${where} or its source; relay answer was lost)`,
+            }
+          }),
+        ]
+        const moved = verified.outcomes.filter(o => o.status === 'moved').length
+        const notMoved = verified.outcomes.length - moved + preRefused.length
+        console.log(JSON.stringify({ ok: notMoved === 0 && moved > 0, results: jsonResults }))
+        if (!(notMoved === 0 && moved > 0)) process.exitCode = 1
+        return
+      }
+      const lines = [
+        ...preRefused.map(o => {
+          const who = typeof o.name === 'string' && o.name ? o.name : `"${String(o.target)}"`
+          return `${who}: refused, ${String(o.why ?? '')}`
+        }),
+        ...verified.outcomes.map(o => {
+          const targetName = askedMap?.get(o.target) ?? o.target
+          const who = o.name ? o.name : `"${targetName}"`
+          if (o.status === 'moved') {
+            const extra = o.oldCardStays ? ` · old card still on ${place(o.stillOn)}` : ''
+            return `${who}: moved to ${where}${o.newKey ? ` (${o.newKey})` : ''} · relay answer lost; verified on ${where}${extra}`
+          }
+          if (o.status === 'not-moved') {
+            return `${who}: not moved (still on ${place(o.stillOn)}; relay answer was lost)`
+          }
+          return `${who}: outcome unknown (not found on ${where} or its source; relay answer was lost)`
+        }),
+      ]
       const moved = verified.outcomes.filter(o => o.status === 'moved').length
-      const notMoved = verified.outcomes.length - moved
+      const notMoved = verified.outcomes.length - moved + preRefused.length
       if (notMoved === 0 && moved > 0) {
         console.log([`ok · ${moved} moved to ${where}`, ...lines].join('\n'))
         return
@@ -2866,9 +2944,14 @@ async function moveDevice(
       process.exitCode = 1
       return
     }
+    if (remoteCli && isRecord(r)) {
+      const plain = remoteCli.relayLine({ status: res.status, body: r })
+      if (plain) throw new Error(plain)
+    }
     throw new Error(`the board said ${res.status}${isRecord(r) && r.error ? `: ${String(r.error)}` : ''}`)
   }
-  const results = r.results.filter(isRecord)
+  const results = [...preRefused, ...r.results.filter(isRecord).map(restoreAsked)]
+  if (asJson) return console.log(JSON.stringify({ ok: true, results }))
   const moved = results.filter(o => o.result === 'moved').length
   if (dryRun) return console.log(results.map(o => planLines(o, where)).join('\n'))
   const lines = results.map(o => {
@@ -2887,7 +2970,8 @@ async function moveDevice(
  * Claude profile, keeping their conversation (services/move.ts); a line for each. In English for
  * agents, whatever language the board speaks.
  */
-async function printMoveResults(results: MoveOutcome[], profile: string): Promise<void> {
+async function printMoveResults(results: MoveOutcome[], profile: string, asJson = false): Promise<void> {
+  if (asJson) return console.log(JSON.stringify({ ok: true, results }))
   const count = (result: MoveOutcome['result']): number => results.filter(o => o.result === result).length
   const head = [
     `${count('moved')} moved to ${profile}`,
@@ -2898,95 +2982,313 @@ async function printMoveResults(results: MoveOutcome[], profile: string): Promis
   console.log([`ok · ${head.filter(Boolean).join(', ')}${note}`, ...results.map(o => moveLine(o, profile))].join('\n'))
 }
 
-async function move(): Promise<void> {
-  const asked = parseMoveAny([...rest, ...(target ? [target] : [])])
-  const node = nodeConfig(cfg.node)
-  if (asked.device !== undefined) {
-    // On a node (#798): a bare id or name of another machine's session goes by its key, which the relay takes up.
-    let targets = asked.targets
-    if (node) targets = await foreignTargetsUp(asked.targets, node.id)
-    else if (masterNodes()) {
-      targets = await Promise.all(
-        asked.targets.map(async t => {
-          const hit = await matchMasterSession(t)
-          return hit.kind === 'local' || hit.kind === 'remote' ? hit.key : t
-        }),
-      )
+type LocalMoveMatch = { kind: 'local'; resolved: string } | { kind: 'ambiguous'; error: string }
+
+function matchLocalMoveTarget(
+  items: readonly Item[],
+  rawTarget: string,
+  selfId: string,
+  parseToFn: (s: string) => { to: string; ref: string },
+): LocalMoveMatch | null {
+  const trimmed = rawTarget.trim()
+  if (!trimmed) return null
+  const at = parseNodeKey(trimmed)
+  if (at && at.device !== selfId) return null
+  const unwrapped = at ? at.key : trimmed
+  const fits = sessionsFor(items, unwrapped)
+  if (fits.length === 1 && fits[0]) return { kind: 'local', resolved: fits[0].key }
+  if (fits.length > 1) return { kind: 'local', resolved: unwrapped }
+  const { to, ref } = parseToFn(unwrapped)
+  if (to) {
+    const wanted = cleanName(to).toLowerCase()
+    const byName = items.filter(i =>
+      [i.name, i.autoName].some(n => !!n && (n.toLowerCase() === to || cleanName(n).toLowerCase() === wanted)),
+    )
+    if (ref.length >= 8) {
+      const byRef = byName.filter(i => (i.session ?? i.key).toLowerCase().startsWith(ref))
+      if (byRef.length === 1 && byRef[0]) return { kind: 'local', resolved: byRef[0].key }
+      if (byRef.length > 1) {
+        const several = byRef.map(i => `${i.name} in ${i.pane ?? '?'}`).join(', ')
+        return { kind: 'ambiguous', error: `fits several sessions (${several}); give its session id or pane` }
+      }
+      // Do not fall back to byName when a ref was given, so a remote session with that ref can still match.
+      return null
     }
-    return moveDevice(targets, asked.device, asked.dryRun, node?.id ?? null)
+    if (byName.length === 1 && byName[0]) return { kind: 'local', resolved: byName[0].key }
+    if (byName.length > 1) return { kind: 'local', resolved: unwrapped }
   }
-  let { targets } = asked
-  const { profile } = asked
-  if (!node && masterNodes()) {
-    const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
-    const matches = new Map<string, MasterHit>()
-    for (const t of uniqueAsked) matches.set(t, await matchMasterSession(t))
-    const hasRemoteOrAmbiguous = uniqueAsked.some(t => {
-      const k = matches.get(t)?.kind
-      return k === 'remote' || k === 'ambiguous'
-    })
-    if (hasRemoteOrAmbiguous) {
-      const remoteKeyOf = new Map<string, string>()
-      const localEntries: { asked: string; resolved: string }[] = []
-      for (const t of uniqueAsked) {
-        const hit = matches.get(t)
-        if (hit?.kind === 'remote') remoteKeyOf.set(t, hit.key)
-        else if (hit?.kind === 'local') localEntries.push({ asked: t, resolved: hit.key })
-        else if (hit?.kind === 'none') localEntries.push({ asked: t, resolved: t })
-      }
-      const remoteByKey = new Map<string, MoveOutcome>()
-      if (remoteKeyOf.size) {
-        const remoteKeys = [...new Set(remoteKeyOf.values())]
-        const { boardCall, relayLine } = await import('./node-remote-cli.ts')
-        const r = await boardCall(cfg.port, '/api/move', {
-          method: 'POST',
-          body: { targets: remoteKeys, profile, ...(whenFree && { whenFree: true }) },
-          ms: 5 * 60_000,
+  return null
+}
+
+async function move(): Promise<void> {
+  const asJsonFlag = flagWords.includes('--json')
+  try {
+    const asked = parseMoveAny([...rest, ...(target ? [target] : [])])
+    const asJson = asked.json === true
+    const node = nodeConfig(cfg.node)
+    if (asked.device !== undefined) {
+      let targets = asked.targets
+      const askedMap = new Map<string, string>()
+      const preRefused: Record<string, unknown>[] = []
+      if (node) {
+        const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+        const uniqueAsked = [...new Set(asked.targets.map(s => s.trim()).filter(Boolean))]
+        const resolved = new Map<string, string>()
+        const unknown: string[] = []
+        for (const t of uniqueAsked) {
+          const at = parseNodeKey(t)
+          if (at && at.device !== node.id) {
+            resolved.set(t, t)
+            continue
+          }
+          const localHit = matchLocalMoveTarget(localItems, t, node.id, parseTo)
+          if (localHit?.kind === 'local') resolved.set(t, localHit.resolved)
+          else if (localHit?.kind === 'ambiguous')
+            preRefused.push({ target: t, result: 'refused', why: localHit.error })
+          else unknown.push(t)
+        }
+        if (unknown.length) {
+          const look = await foreignBoardLookup(node.id)
+          for (const t of unknown) {
+            const m = look.match(t)
+            if (m && 'error' in m) preRefused.push({ target: t, result: 'refused', why: m.error })
+            else if (m) {
+              resolved.set(t, m.key)
+              if (m.key !== t) askedMap.set(m.key, t)
+            } else resolved.set(t, t)
+          }
+        }
+        targets = uniqueAsked.flatMap(t => {
+          const r = resolved.get(t)
+          return r !== undefined ? [r] : []
         })
-        if (!r) throw new Error(NO_BOARD)
-        const plain = relayLine(r)
-        if (plain) throw new Error(`${plain}; nothing was moved`)
-        const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as MoveOutcome[]
-        if (!got.length) throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
-        for (const o of got) {
-          const at = parseNodeKey(o.target)
-          const fixed: MoveOutcome = o.why && at ? { ...o, why: nodeErrorLine(o.why, at.device) } : o
-          remoteByKey.set(o.key ?? o.target, fixed)
+      } else if (masterNodes()) {
+        targets = await Promise.all(
+          asked.targets.map(async t => {
+            const hit = await matchMasterSession(t)
+            if (hit.kind === 'local' || hit.kind === 'remote') {
+              if (hit.key !== t) askedMap.set(hit.key, t)
+              return hit.key
+            }
+            return t
+          }),
+        )
+      }
+      return await moveDevice(targets, asked.device, asked.dryRun, node?.id ?? null, asJson, askedMap, preRefused)
+    }
+    let { targets } = asked
+    const { profile } = asked
+    if (node) {
+      const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+      const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
+      type NodeHit =
+        | { kind: 'local'; resolved: string }
+        | { kind: 'foreign'; key: string }
+        | { kind: 'ambiguous'; error: string }
+        | { kind: 'none' }
+      const hits = new Map<string, NodeHit>()
+      const unknown: string[] = []
+      for (const t of uniqueAsked) {
+        const at = parseNodeKey(t)
+        if (at && at.device !== node.id) {
+          hits.set(t, { kind: 'foreign', key: t })
+          continue
+        }
+        const localHit = matchLocalMoveTarget(localItems, t, node.id, parseTo)
+        if (localHit) hits.set(t, localHit)
+        else unknown.push(t)
+      }
+      let masterId = ''
+      if (unknown.length) {
+        const look = await foreignBoardLookup(node.id)
+        masterId = look.masterId
+        for (const t of unknown) {
+          const m = look.match(t)
+          if (m && 'error' in m) hits.set(t, { kind: 'ambiguous', error: m.error })
+          else if (m) hits.set(t, { kind: 'foreign', key: m.key })
+          else hits.set(t, { kind: 'none' })
         }
       }
-      const from = localEntries.length ? await ownSession() : null
-      const items = localEntries.length ? await collect(deps) : []
-      const localOutcomes = localEntries.length
-        ? await moveMany(
-            deps,
-            items,
-            localEntries.map(e => e.resolved),
-            { profile, whenFree, by: 'agent', ...(from && { from }) },
-          )
-        : []
-      const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
-      const results: MoveOutcome[] = uniqueAsked.map((t): MoveOutcome => {
-        const hit = matches.get(t)
-        if (hit?.kind === 'ambiguous') return { target: t, result: 'refused', why: hit.error }
-        if (hit?.kind === 'remote') {
-          const o = remoteByKey.get(hit.key)
-          return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no answer' }
+      const needsRelayOrRefusal = uniqueAsked.some(t => {
+        const k = hits.get(t)?.kind
+        return k === 'foreign' || k === 'ambiguous'
+      })
+      if (needsRelayOrRefusal) {
+        const foreignKeys = [
+          ...new Set(
+            uniqueAsked.flatMap(t => {
+              const h = hits.get(t)
+              return h?.kind === 'foreign' ? [h.key] : []
+            }),
+          ),
+        ]
+        const foreignByKey = new Map<string, MoveOutcome>()
+        if (foreignKeys.length) {
+          const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+          const r = await boardCall(cfg.port, '/api/move', {
+            method: 'POST',
+            body: { targets: foreignKeys, profile, ...(whenFree && { whenFree: true }) },
+            ms: 30 * 60_000,
+          })
+          if (!r) throw new Error(NO_BOARD)
+          const plain = relayLine(r)
+          if (r.body.error === RELAY_ERRORS.unknown) {
+            throw new Error(
+              `${plain ?? 'the link to the master went before its answer came back'}; the session may have moved to ${profile}, check with board agents`,
+            )
+          }
+          if (plain) throw new Error(`${plain}; nothing was moved`)
+          const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as MoveOutcome[]
+          if (!got.length)
+            throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
+          for (const o of got) {
+            const at = parseNodeKey(o.target) ?? (o.key ? parseNodeKey(o.key) : null)
+            const fixed: MoveOutcome = o.why && at ? { ...o, why: nodeErrorLine(o.why, at.device) } : o
+            if (o.key) foreignByKey.set(o.key, fixed)
+            if (o.target) foreignByKey.set(o.target, fixed)
+            if (masterId) {
+              if (o.target && !parseNodeKey(o.target)) foreignByKey.set(nodeKey(masterId, o.target), fixed)
+              if (o.key && !parseNodeKey(o.key)) foreignByKey.set(nodeKey(masterId, o.key), fixed)
+            }
+          }
         }
-        const resolved = hit?.kind === 'local' ? hit.key : t
+        const localEntries = uniqueAsked.flatMap(t => {
+          const h = hits.get(t)
+          return h?.kind === 'local' ? [{ asked: t, resolved: h.resolved }] : []
+        })
+        const from = localEntries.length ? await ownSession() : null
+        const localOutcomes = localEntries.length
+          ? await moveMany(
+              deps,
+              localItems,
+              localEntries.map(e => e.resolved),
+              { profile, whenFree, by: 'agent', ...(from && { from }) },
+            )
+          : []
+        const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
+        const results: MoveOutcome[] = uniqueAsked.map((t): MoveOutcome => {
+          const hit = hits.get(t)
+          if (hit?.kind === 'ambiguous') return { target: t, result: 'refused', why: hit.error }
+          if (hit?.kind === 'foreign') {
+            const bare = parseNodeKey(hit.key)
+            const o =
+              foreignByKey.get(hit.key) ??
+              (masterId && bare?.device === masterId ? foreignByKey.get(bare.key) : undefined)
+            return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no answer' }
+          }
+          if (hit?.kind === 'local') {
+            const o = localByResolved.get(hit.resolved)
+            return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no such session on the board' }
+          }
+          return { target: t, result: 'refused', why: 'no such session on the board' }
+        })
+        return await printMoveResults(results, profile, asJson)
+      }
+      // Every target is local (or none anywhere): keep today's local path with no master call.
+      const localTargets = uniqueAsked.map(t => {
+        const h = hits.get(t)
+        return h?.kind === 'local' ? h.resolved : t
+      })
+      const from = await ownSession()
+      const results = await moveMany(deps, localItems, localTargets, {
+        profile,
+        whenFree,
+        by: 'agent',
+        ...(from && { from }),
+      })
+      const localByResolved = new Map(results.map(o => [o.target, o]))
+      const mapped: MoveOutcome[] = uniqueAsked.map(t => {
+        const h = hits.get(t)
+        const resolved = h?.kind === 'local' ? h.resolved : t
         const o = localByResolved.get(resolved)
         return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no such session on the board' }
       })
-      return printMoveResults(results, profile)
+      return await printMoveResults(mapped, profile, asJson)
     }
-    targets = targets.map(t => {
-      const hit = matches.get(t.trim())
-      return hit?.kind === 'local' ? hit.key : t
-    })
+    if (!node && masterNodes()) {
+      const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
+      const matches = new Map<string, MasterHit>()
+      for (const t of uniqueAsked) matches.set(t, await matchMasterSession(t))
+      const hasRemoteOrAmbiguous = uniqueAsked.some(t => {
+        const k = matches.get(t)?.kind
+        return k === 'remote' || k === 'ambiguous'
+      })
+      if (hasRemoteOrAmbiguous) {
+        const remoteKeyOf = new Map<string, string>()
+        const localEntries: { asked: string; resolved: string }[] = []
+        for (const t of uniqueAsked) {
+          const hit = matches.get(t)
+          if (hit?.kind === 'remote') remoteKeyOf.set(t, hit.key)
+          else if (hit?.kind === 'local') localEntries.push({ asked: t, resolved: hit.key })
+          else if (hit?.kind === 'none') localEntries.push({ asked: t, resolved: t })
+        }
+        const remoteByKey = new Map<string, MoveOutcome>()
+        if (remoteKeyOf.size) {
+          const remoteKeys = [...new Set(remoteKeyOf.values())]
+          const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+          const r = await boardCall(cfg.port, '/api/move', {
+            method: 'POST',
+            body: { targets: remoteKeys, profile, ...(whenFree && { whenFree: true }) },
+            ms: 5 * 60_000,
+          })
+          if (!r) throw new Error(NO_BOARD)
+          const plain = relayLine(r)
+          if (r.body.error === RELAY_ERRORS.unknown) {
+            throw new Error(
+              `${plain ?? 'the link to the master went before its answer came back'}; the session may have moved to ${profile}, check with board agents`,
+            )
+          }
+          if (plain) throw new Error(`${plain}; nothing was moved`)
+          const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as MoveOutcome[]
+          if (!got.length)
+            throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
+          for (const o of got) {
+            const at = parseNodeKey(o.target)
+            const fixed: MoveOutcome = o.why && at ? { ...o, why: nodeErrorLine(o.why, at.device) } : o
+            remoteByKey.set(o.key ?? o.target, fixed)
+          }
+        }
+        const from = localEntries.length ? await ownSession() : null
+        const items = localEntries.length ? await collect(deps) : []
+        const localOutcomes = localEntries.length
+          ? await moveMany(
+              deps,
+              items,
+              localEntries.map(e => e.resolved),
+              { profile, whenFree, by: 'agent', ...(from && { from }) },
+            )
+          : []
+        const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
+        const results: MoveOutcome[] = uniqueAsked.map((t): MoveOutcome => {
+          const hit = matches.get(t)
+          if (hit?.kind === 'ambiguous') return { target: t, result: 'refused', why: hit.error }
+          if (hit?.kind === 'remote') {
+            const o = remoteByKey.get(hit.key)
+            return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no answer' }
+          }
+          const resolved = hit?.kind === 'local' ? hit.key : t
+          const o = localByResolved.get(resolved)
+          return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no such session on the board' }
+        })
+        return await printMoveResults(results, profile, asJson)
+      }
+      targets = targets.map(t => {
+        const hit = matches.get(t.trim())
+        return hit?.kind === 'local' ? hit.key : t
+      })
+    }
+    const from = await ownSession()
+    const items = await collect(deps)
+    const results = await moveMany(deps, items, targets, { profile, whenFree, by: 'agent', ...(from && { from }) })
+    return await printMoveResults(results, profile, asJson)
+  } catch (err) {
+    if (asJsonFlag) {
+      console.log(JSON.stringify({ ok: false, error: messageOf(err) }))
+      process.exitCode = 1
+      return
+    }
+    throw err
   }
-  const from = await ownSession()
-  const items = await collect(deps)
-  const results = await moveMany(deps, items, targets, { profile, whenFree, by: 'agent', ...(from && { from }) })
-  return printMoveResults(results, profile)
 }
 
 /**

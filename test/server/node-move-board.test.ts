@@ -102,14 +102,14 @@ async function fakeWake(cwd: () => string, asleep: () => boolean): Promise<{ url
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() }
 }
 
-/** herdr ready to resume S in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9. */
-function resumable(box: Sandbox, cwd: string): void {
+/** herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9. */
+function resumable(box: Sandbox, cwd: string, session = S): void {
   const fresh = {
     pane_id: 'wP:p9',
     tab_id: 'wP:t9',
     workspace_id: 'wP',
     agent: 'claude',
-    agent_session: { value: S },
+    agent_session: { value: session },
     agent_status: 'idle',
     cwd,
   }
@@ -544,5 +544,218 @@ test('board move --device from a node waits past default relay headMs and recove
     } finally {
       close()
     }
+  }
+}, 120_000)
+
+test('board move --profile and --device from a node resolve sessions on master and another node, and profile moves carry folder trust (#994)', async () => {
+  const S_MASTER = '10000000-0000-4000-8000-000000000001'
+  const S_NODE1 = '20000000-0000-4000-8000-000000000002'
+  const S_NODE2 = '30000000-0000-4000-8000-000000000003'
+  const makeWake = async (entry: () => { session: string; name: string; cwd: string; dir: string } | null) => {
+    const server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      const e = entry()
+      if (req.url?.startsWith('/sleeping')) {
+        res.end(
+          JSON.stringify(
+            e
+              ? [
+                  {
+                    session: e.session,
+                    pane: '',
+                    name: e.name,
+                    cwd: e.cwd,
+                    slept_at: new Date().toISOString(),
+                    workspace: 'Personal',
+                    profile: { dir: e.dir },
+                  },
+                ]
+              : [],
+          ),
+        )
+        return
+      }
+      res.end('{}')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() }
+  }
+
+  let masterCwd = ''
+  let node1Cwd = ''
+  let node2Cwd = ''
+  let masterDir = ''
+  let node1Dir = ''
+  let node2Dir = ''
+  let masterMovedOut = false
+  const masterWake = await makeWake(() =>
+    masterMovedOut ? null : { session: S_MASTER, name: 'MasterAtlas', cwd: join(masterCwd, 'web'), dir: masterDir },
+  )
+  const node1Wake = await makeWake(() => ({ session: S_NODE1, name: 'Node1Ben', cwd: node1Cwd, dir: node1Dir }))
+  const node2Wake = await makeWake(() => ({ session: S_NODE2, name: 'Node2Cleo', cwd: node2Cwd, dir: node2Dir }))
+
+  const seedSession = (box: Sandbox, dir: string, session: string, cwd: string, name: string, trustParent = false) => {
+    const proj = join(dir, 'projects', cwd.replace(/[\\/]+$/, '').replace(/[^a-zA-Z0-9]/g, '-'))
+    mkdirSync(proj, { recursive: true })
+    writeFileSync(join(proj, `${session}.jsonl`), `${JSON.stringify({ type: 'user', cwd, sessionId: session })}\n`)
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(
+      join(box.cards, `${session}.json`),
+      JSON.stringify({ key: session, name, category: 'other', profile: 'default', profileDir: dir }),
+    )
+    const claudeDir = join(home(box), '.claude')
+    const workDir = join(home(box), '.claude-work')
+    mkdirSync(claudeDir, { recursive: true })
+    mkdirSync(workDir, { recursive: true })
+    writeFileSync(join(claudeDir, 'settings.json'), '{}')
+    writeFileSync(join(workDir, 'settings.json'), '{}')
+    writeFileSync(join(workDir, '.credentials.json'), '{}')
+    // Source (~/.claude.json) trusts cwd; target (work/.claude.json) trusts only parent box.dir.
+    writeFileSync(
+      join(home(box), '.claude.json'),
+      JSON.stringify({ projects: { [cwd.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }),
+    )
+    writeFileSync(
+      join(workDir, '.claude.json'),
+      JSON.stringify({
+        projects: trustParent ? { [box.dir.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } : {},
+      }),
+    )
+  }
+
+  let pair: Pair | null = null
+  try {
+    pair = await nodePair({
+      count: 2,
+      env: GIT_ENV,
+      masterPanes: () => [],
+      panes: () => [],
+      masterSetup: box => {
+        masterDir = join(home(box), '.claude')
+        masterCwd = join(box.dir, 'atlas')
+        git(box.dir, 'clone', '--quiet', URL_, masterCwd)
+        git(masterCwd, 'checkout', '--quiet', 'feature-x')
+        seedSession(box, masterDir, S_MASTER, join(masterCwd, 'web'), 'MasterAtlas', true)
+      },
+      nodeSetup: (id, box) => {
+        const dir = join(home(box), '.claude')
+        const cwd = join(box.dir, `proj-${id}`)
+        mkdirSync(cwd, { recursive: true })
+        if (id === 'server-1') {
+          node1Dir = dir
+          node1Cwd = cwd
+          seedSession(box, dir, S_NODE1, cwd, 'Node1Ben', true)
+        } else {
+          node2Dir = dir
+          node2Cwd = cwd
+          seedSession(box, dir, S_NODE2, cwd, 'Node2Cleo', true)
+        }
+      },
+      masterCfg: {
+        wakeUrl: masterWake.url,
+        profiles: [{ id: 'work', title: 'Work', dir: '~/.claude-work', hidden: false }],
+      },
+      nodeCfg: (id, box) => ({
+        wakeUrl: id === 'server-1' ? node1Wake.url : node2Wake.url,
+        profiles: [{ id: 'work', title: 'Work', dir: join(home(box), '.claude-work'), hidden: false }],
+      }),
+      masterEnv: { BOARD_MOVE_START_WAIT_MS: '20000' },
+    })
+    const master = pair.master
+    const n1 = pair.nodes[0]
+    const n2 = pair.nodes[1]
+    if (!n1 || !n2) throw new Error('expected 2 nodes')
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    await pair.waitDevice('server-2', d => d.link?.state === 'online', 10_000)
+    await waitFor(
+      async () => {
+        const res = await fetch(`${n1.url}/api/board`)
+        const b = (await res.json()) as { stale?: boolean; relayedDevices?: { master?: string } }
+        return !b.stale && b.relayedDevices?.master === 'laptop'
+      },
+      () => n1.proc.send('refresh'),
+    )
+    await waitFor(
+      async () => {
+        const res = await fetch(`${n2.url}/api/board`)
+        const b = (await res.json()) as { stale?: boolean }
+        return !b.stale
+      },
+      () => n2.proc.send('refresh'),
+    )
+    await waitFor(
+      async () => {
+        const res = await fetch(`${master.url}/api/board`)
+        const b = (await res.json()) as { stale?: boolean; items: Item[] }
+        return !b.stale && b.items.some(i => i.key === S_MASTER) && b.items.some(i => i.key === `@server-2:${S_NODE2}`)
+      },
+      () => master.proc.send('refresh'),
+    )
+
+    // Write node1 config.json for CLI runs on server-1.
+    mkdirSync(dirname(configPath(n1.box)), { recursive: true })
+    writeFileSync(
+      configPath(n1.box),
+      JSON.stringify({
+        language: 'en',
+        wakeUrl: node1Wake.url,
+        port: Number(new URL(n1.url).port),
+        profiles: [{ id: 'work', title: 'Work', dir: join(home(n1.box), '.claude-work'), hidden: false }],
+        node: { id: 'server-1', port: n1.doorPort, workRoot: n1.box.dir },
+      }),
+    )
+
+    // 1. Local session on server-1 moves locally with trust carried even when target trusts parent folder.
+    const localMove = await n1.box.run('cli', { args: ['move', 'Node1Ben', '--profile', 'work'], env: {} }).exited
+    expect(localMove.code).toBe(0)
+    expect(localMove.stdout).toContain('Node1Ben: moved to work · folder trust copied')
+    expect(JSON.parse(readFileSync(join(home(n1.box), '.claude-work', '.claude.json'), 'utf8')).projects).toMatchObject(
+      {
+        [n1.box.dir.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true },
+        [node1Cwd]: { hasTrustDialogAccepted: true },
+      },
+    )
+
+    // 2. Foreign session on master moved to work from server-1 via master relay.
+    const masterMove = await n1.box.run('cli', { args: ['move', 'MasterAtlas', '--profile', 'work'], env: {} }).exited
+    expect(masterMove.code).toBe(0)
+    expect(masterMove.stdout).toContain('MasterAtlas: moved to work · folder trust copied')
+    const masterWorkDir = join(home(pair.master.box), '.claude-work')
+    expect(JSON.parse(readFileSync(join(masterWorkDir, '.claude.json'), 'utf8')).projects).toMatchObject({
+      [pair.master.box.dir.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true },
+      [join(masterCwd, 'web')]: { hasTrustDialogAccepted: true },
+    })
+    masterDir = masterWorkDir
+
+    // 3. Foreign session on server-2 moved to work from server-1 via master relay + nodeProxy.
+    const node2Move = await n1.box.run('cli', { args: ['move', 'Node2Cleo', '--profile', 'work'], env: {} }).exited
+    expect(node2Move.code).toBe(0)
+    expect(node2Move.stdout).toContain('Node2Cleo: moved to work · folder trust copied')
+    expect(JSON.parse(readFileSync(join(home(n2.box), '.claude-work', '.claude.json'), 'utf8')).projects).toMatchObject(
+      {
+        [n2.box.dir.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true },
+        [node2Cwd]: { hasTrustDialogAccepted: true },
+      },
+    )
+
+    // 4. Master session moved to server-2 via --device from server-1 (sessionless).
+    await waitFor(
+      async () => {
+        const res = await fetch(`${master.url}/api/board`)
+        const b = (await res.json()) as { items: Item[] }
+        return b.items.some(i => i.key === S_MASTER && i.profile === 'work')
+      },
+      () => master.proc.send('refresh'),
+    )
+    const n2Worktree = join(n2.box.dir, 'example.com', 'anna', 'atlas-feature-x')
+    resumable(n2.box, join(n2Worktree, 'web'), S_MASTER)
+    const devMove = await n1.box.run('cli', { args: ['move', 'MasterAtlas', '--device', 'server-2'], env: {} }).exited
+    masterMovedOut = true
+    expect(devMove.code).toBe(0)
+    expect(devMove.stdout).toContain(`MasterAtlas: moved to server-2 (@server-2:${S_MASTER})`)
+  } finally {
+    masterWake.close()
+    node1Wake.close()
+    node2Wake.close()
   }
 }, 120_000)

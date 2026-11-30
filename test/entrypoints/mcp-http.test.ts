@@ -26,7 +26,7 @@ const bad = (name: string, args: Record<string, unknown>): string => {
 }
 
 describe('the tools', () => {
-  test('the list: eight, the threads two as the stdio server has them', () => {
+  test('the list: nine, the threads two as the stdio server has them', () => {
     expect(HTTP_TOOLS.map(t => t.name)).toEqual([
       'card',
       'schedule',
@@ -36,6 +36,7 @@ describe('the tools', () => {
       'team',
       'spawn',
       'cal',
+      'move',
     ])
     expect(HTTP_TOOLS.filter(t => t.name === 'threads' || t.name === 'thread')).toEqual([...TOOLS])
     for (const t of HTTP_TOOLS) expect(t.inputSchema.additionalProperties).toBe(false)
@@ -207,6 +208,30 @@ describe('the tools', () => {
     expect(bad('spawn', { name: 'a', cwd: '/w', agent: 'gpt' })).toMatch(/agent is claude, pi, agy, codex/)
     expect(bad('spawn', { name: 'a', cwd: '/w', profile: '--keep-env' })).toMatch(/profile/)
     expect(bad('spawn', { name: 'a', cwd: '/w', brief: 'x'.repeat(16_001) })).toMatch(/brief is longer/)
+  })
+
+  test('move: board move --json with profile or device, validation and spaces/unicode targets', () => {
+    expect(
+      toolRun('move', {
+        targets: ['Atlas [1a2b3c4d]', 'Проба 50%', 'w1:p2'],
+        profile: 'work',
+        when_free: true,
+      }),
+    ).toEqual({
+      program: 'board',
+      argv: ['move', '--json', '--profile', 'work', '--when-free', '--', 'Atlas [1a2b3c4d]', 'Проба 50%', 'w1:p2'],
+    })
+    expect(toolRun('move', { targets: ['Atlas'], device: 'server-1', dry_run: true })).toEqual({
+      program: 'board',
+      argv: ['move', '--json', '--device', 'server-1', '--dry-run', '--', 'Atlas'],
+    })
+    expect(bad('move', { targets: [] })).toBe('move needs targets: one or more sessions')
+    expect(bad('move', { targets: ['a'] })).toBe('move needs profile or device')
+    expect(bad('move', { targets: ['a'], profile: 'work', device: 'local' })).toBe('profile or device, not both')
+    expect(bad('move', { targets: ['a'], device: 'local', when_free: true })).toBe('when_free goes with profile')
+    expect(bad('move', { targets: ['a'], profile: 'work', dry_run: true })).toBe('dry_run goes with device')
+    expect(bad('move', { targets: ['--session'], profile: 'work' })).toMatch(/target/)
+    expect(bad('move', { targets: ['a'], profile: '--when-free' })).toMatch(/profile/)
   })
 })
 
@@ -386,5 +411,24 @@ describe('JSON-RPC', () => {
     )
     expect(refused.result.isError).toBe(true)
     expect(runs).toHaveLength(1)
+  })
+
+  test('move tool returns board move JSON and stays off owner services', async () => {
+    const { mcp, runs } = server()
+    const ok = JSON.parse(
+      (await mcp.handle(call(5, 'move', { targets: ['Atlas'], profile: 'work' }), { pane: 'p1' })) ?? '',
+    )
+    expect(runs.at(-1)?.argv).toEqual(['board', 'move', '--json', '--profile', 'work', '--', 'Atlas'])
+    expect(ok.result.isError).toBe(true)
+    const serviceDenied = JSON.parse(
+      (await mcp.handle(call(6, 'move', { targets: ['Atlas'], profile: 'work' }), {
+        session: 'svc-1',
+        ownerService: { key: 'svc-1', name: 'svc' },
+      })) ?? '',
+    )
+    expect(serviceDenied.result).toEqual({
+      content: [{ type: 'text', text: 'Tool unavailable to owner services' }],
+      isError: true,
+    })
   })
 })

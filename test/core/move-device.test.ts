@@ -35,6 +35,17 @@ test('board move takes --device or --profile, never both, and checks the device 
     '--dry-run is for a move to another device',
   )
   expect(parseMoveAny(['atlas', '--profile', 'work'])).toEqual({ targets: ['atlas'], profile: 'work' })
+  expect(parseMoveAny(['--json', '--profile', 'work', '--', 'Atlas [1a2b3c4d]', 'Проба 50%'])).toEqual({
+    targets: ['Atlas [1a2b3c4d]', 'Проба 50%'],
+    profile: 'work',
+    json: true,
+  })
+  expect(parseMoveAny(['--device', 'server-1', '--dry-run', '--json', '--', '--leading-dash'])).toEqual({
+    targets: ['--leading-dash'],
+    device: 'server-1',
+    dryRun: true,
+    json: true,
+  })
   expect(() => parseMoveAny(['atlas', '--device', 'server-1', '--profile', 'work'])).toThrow('not both')
   expect(() => parseMoveAny(['atlas', '--device', 'Server 1'])).toThrow('not a device id')
   expect(() => parseMoveAny(['atlas', '--device'])).toThrow('needs a device id')
