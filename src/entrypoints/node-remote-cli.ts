@@ -52,11 +52,16 @@ export function relayLine(r: { status: number; body: Record<string, unknown> }):
   return null
 }
 
+const HEX_PREFIX = /^[0-9a-f]{8,}$/i
+
 /** A session of the master's `board agents --json` (core/agent-send.ts AgentView), as far as it is read here. */
 interface ForeignView {
   key: string
+  name: string
   names: string[]
   device: string | null
+  pane: string | null
+  session: string | null
 }
 
 const viewsOf = (raw: unknown): ForeignView[] =>
@@ -65,20 +70,42 @@ const viewsOf = (raw: unknown): ForeignView[] =>
         if (typeof v !== 'object' || v === null) return []
         const r = v as Record<string, unknown>
         if (typeof r.key !== 'string' || !r.key) return []
-        const names = [r.name, ...(Array.isArray(r.names) ? r.names : [])].filter(
+        const name = typeof r.name === 'string' ? r.name : ''
+        const names = [name, ...(Array.isArray(r.names) ? r.names : [])].filter(
           (n): n is string => typeof n === 'string' && n !== '',
         )
-        return [{ key: r.key, names, device: typeof r.device === 'string' && r.device ? r.device : null }]
+        return [
+          {
+            key: r.key,
+            name: name || names[0] || '',
+            names,
+            device: typeof r.device === 'string' && r.device ? r.device : null,
+            pane: typeof r.pane === 'string' && r.pane ? r.pane : null,
+            session: typeof r.session === 'string' && r.session ? r.session : null,
+          },
+        ]
       })
     : []
 
+/** Human-readable name for a resolved node-terms key from `board agents --json` views, or null. */
+export function foreignViewName(raw: unknown, key: string, masterId: string): string | null {
+  const at = parseNodeKey(key)
+  const views = viewsOf(raw)
+  const hit = at
+    ? masterId && at.device === masterId
+      ? views.find(v => v.device === null && v.key === at.key)
+      : views.find(v => v.device === at.device && (v.key === key || v.key === at.key))
+    : views.find(v => v.key === key)
+  return hit?.name || null
+}
+
 /**
  * Another machine's session that `target` names (#798), among the master's `board agents --json`
- * views: by its key or session id (with or without the device's prefix), else by its name, as
- * `board archive` finds one of this computer's. Its key in this node's terms: `@<device>:<key>`,
- * the master's own sessions under the master's id (`masterId`). This node's own sessions (`self`)
- * are not among them: they were looked for here first. null when none fits; an error when several do
- * or the master's own one fits and its id is not known.
+ * views: by its key, session id, pane, 8+ hex ref (with or without the device's prefix), else by
+ * its name (and optional `[ref]`). Its key in this node's terms: `@<device>:<key>`, the master's
+ * own sessions under the master's id (`masterId`). This node's own sessions (`self`) are not among
+ * them: they were looked for here first. null when none fits; an error when several do or the
+ * master's own one fits and its id is not known.
  */
 export function foreignMatch(
   raw: unknown,
@@ -90,22 +117,30 @@ export function foreignMatch(
   if (!trimmed) return null
   const views = viewsOf(raw).filter(v => v.device !== self)
   const bare = (v: ForeignView): string => (parseNodeKey(v.key)?.key ?? v.key).toLowerCase()
+  const idOf = (v: ForeignView): string => (v.session ?? parseNodeKey(v.key)?.key ?? v.key).toLowerCase()
   const at = parseNodeKey(trimmed)
   const wantMaster = !!at && !!masterId && at.device === masterId
-  const pool = wantMaster ? views.filter(v => v.device === null) : views
-  const want = (wantMaster && at ? at.key : trimmed).toLowerCase()
-  let found = pool.filter(v => v.key.toLowerCase() === want || bare(v) === want)
+  const wantDevice = at && !wantMaster ? at.device : null
+  const pool = wantMaster
+    ? views.filter(v => v.device === null)
+    : wantDevice
+      ? views.filter(v => v.device === wantDevice)
+      : views
+  const unwrapped = at && (wantMaster || wantDevice) ? at.key : trimmed
+  const want = unwrapped.toLowerCase()
+  let found = pool.filter(v => v.key.toLowerCase() === want || bare(v) === want || v.session?.toLowerCase() === want)
+  if (!found.length) found = pool.filter(v => v.pane?.toLowerCase() === want)
   if (!found.length) {
-    const { to, ref } = parseTo(wantMaster && at ? at.key : trimmed)
+    const { to, ref } = parseTo(unwrapped)
     if (to) {
-      found = pool.filter(v => v.key.toLowerCase() === to || bare(v) === to)
+      found = pool.filter(v => v.key.toLowerCase() === to || bare(v) === to || v.session?.toLowerCase() === to)
       if (!found.length) {
         const wanted = cleanName(to).toLowerCase()
         const byName = pool.filter(v =>
           v.names.some(n => n.toLowerCase() === to || cleanName(n).toLowerCase() === wanted),
         )
         if (ref.length >= 8) {
-          const byRef = byName.filter(v => bare(v).startsWith(ref))
+          const byRef = byName.filter(v => idOf(v).startsWith(ref) || bare(v).startsWith(ref))
           found = byRef.length || byName.length !== 1 ? byRef : byName
         } else {
           found = byName
@@ -113,6 +148,8 @@ export function foreignMatch(
       }
     }
   }
+  if (!found.length && HEX_PREFIX.test(want))
+    found = pool.filter(v => idOf(v).startsWith(want) || bare(v).startsWith(want))
   if (found.length > 1)
     return {
       error: `"${trimmed}" fits ${found.length} sessions of other machines (${found.map(v => v.key).join(', ')}); give its key`,

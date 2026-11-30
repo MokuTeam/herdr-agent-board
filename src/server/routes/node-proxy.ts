@@ -75,6 +75,8 @@ export interface NodeProxyApp {
   onNodeHandoff?(from: string, to: string, name: string): { threads: number; time: number }
   /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
   openThreads?(key: string): string[]
+  /** Remove master-held schedule entries for a node session (`board unschedule all`, #997). */
+  cancelMasterSchedule?(key: string): number
 }
 
 export interface NodeProxy extends RemoteDelivery {
@@ -454,7 +456,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       const { device: _device, key: _key, ...rest } = body
       return forward(body.device, r.link, path, jsonInit(rest))
     }
-    const field = path === '/api/schedule' ? 'id' : 'key'
+    const field = path === '/api/schedule' && body.op !== 'cancel-all' ? 'id' : 'key'
     const at = deviceKey(body[field])
     if (!at) return undefined
     const refused = ctx.refuse('board-header')
@@ -464,7 +466,15 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     // The file routes read the session's folder from the body: the node knows no key there.
     const { [field]: _, ...rest } = body
     const sent = path.startsWith('/api/fs/') ? rest : { ...rest, [field]: at.key }
-    return forward(at.device, r.link, path, jsonInit(sent))
+    const res = await forward(at.device, r.link, path, jsonInit(sent))
+    if (path === '/api/schedule' && body.op === 'cancel-all' && res.ok) {
+      const answer = await answerOf(res.clone())
+      const masterRemoved = app.cancelMasterSchedule?.(String(body.key)) ?? 0
+      const base = isRecord(answer) ? answer : { ok: true }
+      const nodeRemoved = typeof base.removed === 'number' ? base.removed : 0
+      return json(res.status, { ...base, removed: nodeRemoved + masterRemoved })
+    }
+    return res
   }
 
   /** The owner's answer to a secret form a node's card holds (design 10, item 2). Never logged, never kept. */

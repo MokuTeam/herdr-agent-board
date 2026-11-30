@@ -422,3 +422,31 @@ test('#930 resolveTarget strips own device prefix and matches bare non-UUID remo
       'third-node (key @server-3:pane-w3:p9) on node server-3): give its name with its ref, or its key',
   })
 })
+
+test('#997 resolveTarget matches 8+ hex refs, remote panes, @device:<ref|pane>, and propagates pane/session in agentViewsOf', () => {
+  const targets = targetsOf([
+    card(A, 'master-s', { pane: 'w1:p1' }),
+    card(`@laptop:${B}`, 'node-s', { device: 'laptop', pane: 'wZ:p1' }),
+    card('@server-2:pane-w2:p5', 'pane-only', { device: 'server-2', session: C, pane: 'w2:p5' }),
+    card(`@server-3:${B.replace('bbbbbbbb', 'bbbbbbbc')}`, 'other-b', { device: 'server-3', pane: 'wZ:p1' }),
+  ])
+  // Bare 8-hex ref matches local or remote.
+  expect(resolveTarget(targets, A.slice(0, 8), 'master-1')).toMatchObject({ target: { key: A } })
+  expect(resolveTarget(targets, B.slice(0, 8), 'master-1')).toMatchObject({ target: { key: `@laptop:${B}` } })
+  // Remote pane matches when unique; local pane wins when shared, and shared remote panes report ambiguity.
+  expect(resolveTarget(targets, 'w2:p5', 'master-1')).toMatchObject({ target: { key: '@server-2:pane-w2:p5' } })
+  expect(resolveTarget(targets, 'wZ:p1', 'master-1')).toMatchObject({ ambiguous: true })
+  // @device:<ref> and @device:<pane> disambiguate.
+  expect(resolveTarget(targets, `@laptop:${B.slice(0, 8)}`, 'master-1')).toMatchObject({
+    target: { key: `@laptop:${B}` },
+  })
+  expect(resolveTarget(targets, '@laptop:wZ:p1', 'master-1')).toMatchObject({ target: { key: `@laptop:${B}` } })
+  // @<own>:<short-ref> only checks local sessions and does not leak to remote.
+  expect(resolveTarget(targets, `@master-1:${B.slice(0, 8)}`, 'master-1')).toBeNull()
+  // Bare 8-hex prefix of pane-keyed remote session matches via its session id.
+  expect(resolveTarget(targets, C.slice(0, 8), 'master-1')).toMatchObject({ target: { key: '@server-2:pane-w2:p5' } })
+
+  const views = agentViewsOf(targets)
+  expect(views.find(v => v.key === `@laptop:${B}`)).toMatchObject({ pane: 'wZ:p1', session: B })
+  expect(views.find(v => v.key === '@server-2:pane-w2:p5')).toMatchObject({ pane: 'w2:p5', session: C })
+})

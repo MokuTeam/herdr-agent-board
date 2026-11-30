@@ -5205,10 +5205,7 @@ What goes up is a declared list, one feature group at a time:
   being refused; Move master role stays on the master.
 - Starts (#786): `GET /api/launch/options`, `POST /api/launch` and a start's dismiss, trust and close
   (a start the master placed on this node stays its own). The master's placer picks the machine.
-- Moves and bulk requests (#786): `POST /api/move` with a device other than `local`, and
-  `POST /api/sleep` or `POST /api/archive` that name another machine's session. The node names its
-  own sessions in them by `@<its id>:<key>` (and `local` by its id), so the master's node proxy
-  hands them back; anything else stays with the node's own route.
+- Moves, bulk requests and schedule cancellations (#786, #997): `POST /api/move` with a device other than `local` (or a profile move naming another machine's session), `POST /api/sleep` or `POST /api/archive` that name another machine's session, and `POST /api/schedule` (`cancel` or `cancel-all`) naming another machine's entry id or session. The node names its own sessions in bulk requests by `@<its id>:<key>` (and `local` by its id), so the master's node proxy hands them back; anything else stays with the node's own route.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. Everything else stays on the node as before. The
@@ -5243,8 +5240,7 @@ Three more paths are the master's answers for a node only, never routes of its o
 
 Since #786 a terminal on a node also has `board nodes` (the master's devices; `update <id>` and
 `sync <id>` asked of the master), `board update` (the master ships its commit to this node), and
-`board sleep`, `board archive --session` and `board fork --session` with another machine's
-`@<device>:<key>`, which go through the node's own board and its relay. The node's own page shows
+`board sleep`, `board archive --session`, `board unschedule` (`@<device>:<id>` or `all --session <target>`) and `board fork --session` resolving sessions board-wide by bare id, 8-hex ref, pane, name, `"Name [ref]"`, or `@<device>:<key>`, which go through the node's own board and its relay (#997). The node's own page shows
 the master's devices with this computer as the row with no link (`relayedDevices`), and the Team
 panel while the master runs Team.
 
