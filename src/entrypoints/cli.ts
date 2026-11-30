@@ -208,6 +208,7 @@ import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { agyCommand, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
+import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
 import { isNodeOnly, type NodesConfig, nodeConfig, nodesConfig, parseNodeKey } from '../core/nodes.ts'
@@ -2797,12 +2798,26 @@ function planLines(o: Record<string, unknown>, where: string): string {
  * the running board, which must be the master (services/nodes/move-device.ts); a line for each. A
  * session at work is refused, never waited for: its conversation must be whole before it is copied.
  */
-async function moveDevice(targets: string[], device: string, dryRun: boolean): Promise<void> {
+async function moveDevice(
+  targets: string[],
+  device: string,
+  dryRun: boolean,
+  nodeId: string | null = null,
+): Promise<void> {
   if (whenFree)
     throw new Error(
       '--when-free is for a move to another profile; a move to another device takes a session that is free',
     )
   const webPort = Number(cfg.port) || 12422
+  const remoteCli = nodeId !== null ? await import('./node-remote-cli.ts') : null
+  let refs: ReturnType<NonNullable<typeof remoteCli>['snapshotMoveTargets']> = []
+  if (remoteCli && !dryRun) {
+    const before = await remoteCli.boardCall(webPort, '/api/board', { ms: 5000 })
+    refs = remoteCli.snapshotMoveTargets(
+      targets,
+      before?.status === 200 ? remoteCli.boardItemsOf(before.body.items) : [],
+    )
+  }
   let res: Response
   try {
     res = await fetch(`http://127.0.0.1:${webPort}/api/move`, {
@@ -2816,11 +2831,45 @@ async function moveDevice(targets: string[], device: string, dryRun: boolean): P
     throw new Error(NO_BOARD)
   }
   const r: unknown = await res.json().catch(() => null)
-  if (!res.ok || !isRecord(r) || !Array.isArray(r.results))
+  const where = device === 'local' ? 'this computer' : device
+  if (!res.ok || !isRecord(r) || !Array.isArray(r.results)) {
+    if (remoteCli && isRecord(r) && r.error === RELAY_ERRORS.unknown) {
+      if (dryRun) {
+        throw new Error('the link to the master went before the dry-run answer came back: nothing was moved; try again')
+      }
+      const verified = await remoteCli.verifyDeviceMoveOnNode({ port: webPort, refs, device })
+      if (!verified.reachable) {
+        throw new Error(
+          `the relay answer was lost and the master could not be reached to check whether the move to ${where} went through`,
+        )
+      }
+      const place = (d: string | undefined): string => (d === 'local' ? 'this computer' : (d ?? 'its source'))
+      const lines = verified.outcomes.map(o => {
+        const who = o.name ? o.name : `"${o.target}"`
+        if (o.status === 'moved') {
+          const extra = o.oldCardStays ? ` · old card still on ${place(o.stillOn)}` : ''
+          return `${who}: moved to ${where}${o.newKey ? ` (${o.newKey})` : ''} · relay answer lost; verified on ${where}${extra}`
+        }
+        if (o.status === 'not-moved') {
+          return `${who}: not moved (still on ${place(o.stillOn)}; relay answer was lost)`
+        }
+        return `${who}: outcome unknown (not found on ${where} or its source; relay answer was lost)`
+      })
+      const moved = verified.outcomes.filter(o => o.status === 'moved').length
+      const notMoved = verified.outcomes.length - moved
+      if (notMoved === 0 && moved > 0) {
+        console.log([`ok · ${moved} moved to ${where}`, ...lines].join('\n'))
+        return
+      }
+      if (moved === 0) throw new Error(lines.join('\n'))
+      console.log([`partial · ${moved} moved to ${where}, ${notMoved} not moved`, ...lines].join('\n'))
+      process.exitCode = 1
+      return
+    }
     throw new Error(`the board said ${res.status}${isRecord(r) && r.error ? `: ${String(r.error)}` : ''}`)
+  }
   const results = r.results.filter(isRecord)
   const moved = results.filter(o => o.result === 'moved').length
-  const where = device === 'local' ? 'this computer' : device
   if (dryRun) return console.log(results.map(o => planLines(o, where)).join('\n'))
   const lines = results.map(o => {
     const who = typeof o.name === 'string' && o.name ? o.name : `"${String(o.target)}"`
@@ -2864,7 +2913,7 @@ async function move(): Promise<void> {
         }),
       )
     }
-    return moveDevice(targets, asked.device, asked.dryRun)
+    return moveDevice(targets, asked.device, asked.dryRun, node?.id ?? null)
   }
   let { targets } = asked
   const { profile } = asked

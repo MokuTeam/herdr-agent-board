@@ -2,7 +2,9 @@
 // (sleep, archive, fork) and Devices (board nodes, board update). These go to this computer's own
 // board, whose relay hands them to the master (core/master-relay.ts); this computer's own sessions
 // stay with the commands' own code, as before. Nothing here runs on a board without `node`.
-import { parseNodeKey } from '../core/node-key.ts'
+import { knobMs, pace } from '../adapters/pacing.ts'
+import { BOARD_SLICES_PATH } from '../core/master-relay.ts'
+import { LOCAL, parseNodeKey } from '../core/node-key.ts'
 
 /** Whether one of `targets` is a session of another machine than `self` (`@<device>:<key>`). */
 export function foreignTargets(targets: readonly string[], self: string): boolean {
@@ -97,4 +99,189 @@ export function foreignMatch(
   if (!masterId)
     return { error: `"${target}" is a session of the board's computer, whose id this computer does not know yet` }
   return { key: `@${masterId}:${one.key}` }
+}
+
+/** A session item as read from `/api/board` or `/api/board-slices` for lost-answer move checks (#990). */
+export interface MoveBoardItem {
+  key: string
+  session?: string
+  pane?: string
+  name?: string
+  autoName?: string
+  device?: string
+}
+
+/** What a node CLI knew about a move target before sending `POST /api/move` (#990). */
+export interface MoveTargetRef {
+  target: string
+  bareKey?: string
+  session?: string
+  name?: string
+  from?: string
+}
+
+export interface RecoveredMoveOutcome {
+  target: string
+  name?: string
+  status: 'moved' | 'not-moved' | 'unknown'
+  newKey?: string
+  stillOn?: string
+  oldCardStays?: boolean
+}
+
+export interface VerifyMoveResult {
+  reachable: boolean
+  outcomes: RecoveredMoveOutcome[]
+}
+
+/** Extracts board items with the fields needed to track a moved session across devices. */
+export function boardItemsOf(raw: unknown): MoveBoardItem[] {
+  if (!Array.isArray(raw)) return []
+  const out: MoveBoardItem[] = []
+  for (const v of raw) {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) continue
+    const r = v as Record<string, unknown>
+    if (typeof r.key !== 'string' || !r.key) continue
+    out.push({
+      key: r.key,
+      ...(typeof r.session === 'string' && r.session && { session: r.session }),
+      ...(typeof r.pane === 'string' && r.pane && { pane: r.pane }),
+      ...(typeof r.name === 'string' && r.name && { name: r.name }),
+      ...(typeof r.autoName === 'string' && r.autoName && { autoName: r.autoName }),
+      ...(typeof r.device === 'string' && r.device && { device: r.device }),
+    })
+  }
+  return out
+}
+
+const itemDevice = (item: MoveBoardItem): string => item.device || parseNodeKey(item.key)?.device || LOCAL
+const itemBareKey = (item: MoveBoardItem): string => parseNodeKey(item.key)?.key ?? item.key
+
+function findMoveItem(target: string, items: readonly MoveBoardItem[]): MoveBoardItem | null {
+  const at = parseNodeKey(target)
+  const matchIn = (pool: readonly MoveBoardItem[], want: string, full: string): MoveBoardItem | null => {
+    const low = want.toLowerCase()
+    const fullLow = full.toLowerCase()
+    const byId = pool.filter(i =>
+      [itemBareKey(i), i.session, i.pane, i.key].some(
+        v => !!v && (v.toLowerCase() === low || v.toLowerCase() === fullLow),
+      ),
+    )
+    if (byId.length === 1) return byId[0] ?? null
+    if (byId.length > 1) return null
+    const byName = pool.filter(i => [i.name, i.autoName].some(v => !!v && v.toLowerCase() === low))
+    return byName.length === 1 ? (byName[0] ?? null) : null
+  }
+  if (at)
+    return matchIn(
+      items.filter(i => itemDevice(i) === at.device),
+      at.key,
+      target,
+    )
+  const local = items.filter(i => itemDevice(i) === LOCAL)
+  return matchIn(local, target, target) ?? matchIn(items, target, target)
+}
+
+/** Captures each move target's session id and bare key before `POST /api/move` runs (#990). */
+export function snapshotMoveTargets(targets: readonly string[], items: readonly MoveBoardItem[]): MoveTargetRef[] {
+  const asked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
+  return asked.map(t => {
+    const hit = findMoveItem(t, items)
+    if (hit) {
+      const name = hit.name || hit.autoName
+      return {
+        target: t,
+        bareKey: itemBareKey(hit),
+        ...(hit.session && { session: hit.session }),
+        ...(name && { name }),
+        from: itemDevice(hit),
+      }
+    }
+    const at = parseNodeKey(t)
+    return { target: t, ...(at ? { bareKey: at.key, from: at.device } : {}) }
+  })
+}
+
+/** Compares pre-move target snapshots against current items to determine whether each move landed (#990). */
+export function assessMoveOutcomes(
+  refs: readonly MoveTargetRef[],
+  device: string,
+  items: readonly MoveBoardItem[],
+): RecoveredMoveOutcome[] {
+  return refs.map(ref => {
+    const ids = [ref.session, ref.bareKey]
+      .filter((v): v is string => typeof v === 'string' && v.length > 0)
+      .map(v => v.toLowerCase())
+    const wantTarget = ref.target.toLowerCase()
+    const matches = (i: MoveBoardItem): boolean => {
+      if (ids.length) return [itemBareKey(i), i.session].some(v => !!v && ids.includes(v.toLowerCase()))
+      return [itemBareKey(i), i.session, i.pane, i.name, i.autoName].some(v => !!v && v.toLowerCase() === wantTarget)
+    }
+    const onTarget = items.find(i => itemDevice(i) === device && matches(i))
+    const onOther = items.find(i => itemDevice(i) !== device && matches(i))
+    if (onTarget) {
+      const newKey = device === LOCAL ? itemBareKey(onTarget) : onTarget.key
+      const name = onTarget.name || onTarget.autoName || ref.name
+      return {
+        target: ref.target,
+        ...(name && { name }),
+        status: 'moved',
+        newKey,
+        ...(onOther && { oldCardStays: true, stillOn: itemDevice(onOther) }),
+      }
+    }
+    if (onOther) {
+      const name = onOther.name || onOther.autoName || ref.name
+      return { target: ref.target, ...(name && { name }), status: 'not-moved', stillOn: itemDevice(onOther) }
+    }
+    return { target: ref.target, ...(ref.name && { name: ref.name }), status: 'unknown' }
+  })
+}
+
+/**
+ * After a lost relay answer (`master-relay-unknown`) on `board move --device`, polls the node's
+ * `/api/board` and relayed `/api/board-slices` until every target shows on `device` or the window expires (#990).
+ */
+export async function verifyDeviceMoveOnNode(o: {
+  port: unknown
+  refs: readonly MoveTargetRef[]
+  device: string
+  waitMs?: number
+  pollMs?: number
+  fetchBoard?: () => Promise<MoveBoardItem[] | null>
+  fetchSlices?: () => Promise<MoveBoardItem[] | null>
+}): Promise<VerifyMoveResult> {
+  const fetchBoard =
+    o.fetchBoard ??
+    (async () => {
+      const r = await boardCall(o.port, '/api/board', { ms: 5000 })
+      return r?.status === 200 ? boardItemsOf(r.body.items).filter(i => itemDevice(i) === LOCAL) : null
+    })
+  const fetchSlices =
+    o.fetchSlices ??
+    (async () => {
+      const r = await boardCall(o.port, BOARD_SLICES_PATH, { ms: 10_000 })
+      if (r?.status !== 200 || r.body.ok !== true || typeof r.body.slices !== 'object' || r.body.slices === null)
+        return null
+      return boardItemsOf((r.body.slices as Record<string, unknown>).items)
+    })
+  const waitMs = o.waitMs ?? knobMs('BOARD_MOVE_RECOVER_MS', 15_000)
+  const pollMs = o.pollMs ?? Math.max(20, Math.round(500 * pace()))
+  const deadline = Date.now() + waitMs
+  let everReachable = false
+  let lastOutcomes: RecoveredMoveOutcome[] = assessMoveOutcomes(o.refs, o.device, [])
+  for (;;) {
+    const [localItems, remoteItems] = await Promise.all([fetchBoard(), fetchSlices()])
+    const slicesOk = remoteItems !== null
+    if (slicesOk) everReachable = true
+    if (slicesOk || (o.device === LOCAL && localItems !== null)) {
+      const items = [...(localItems ?? []), ...(remoteItems ?? [])]
+      lastOutcomes = assessMoveOutcomes(o.refs, o.device, items)
+      if (lastOutcomes.length > 0 && lastOutcomes.every(x => x.status === 'moved'))
+        return { reachable: true, outcomes: lastOutcomes }
+    }
+    if (Date.now() >= deadline) break
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
+  return { reachable: everReachable, outcomes: lastOutcomes }
 }

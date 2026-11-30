@@ -3,7 +3,15 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { foreignMatch, foreignTargets } from '../../src/entrypoints/node-remote-cli.ts'
+import { RELAY_ERRORS } from '../../src/core/master-relay.ts'
+import {
+  assessMoveOutcomes,
+  boardItemsOf,
+  foreignMatch,
+  foreignTargets,
+  snapshotMoveTargets,
+  verifyDeviceMoveOnNode,
+} from '../../src/entrypoints/node-remote-cli.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
@@ -97,7 +105,7 @@ function standIn(archived: unknown[], o: { unreachable?: boolean } = {}) {
   return { port: server.port as number, calls, posted, stop: () => server.stop(true) }
 }
 
-async function nodeCli(box: Sandbox, port: number, args: string[]) {
+async function nodeCli(box: Sandbox, port: number, args: string[], extraEnv: Record<string, string> = {}) {
   const dir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
   mkdirSync(dir, { recursive: true })
   writeFileSync(
@@ -106,7 +114,7 @@ async function nodeCli(box: Sandbox, port: number, args: string[]) {
   )
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), ...args], {
     cwd: root,
-    env: { ...box.env, CLAUDE_CODE_SESSION_ID: ME },
+    env: { ...box.env, CLAUDE_CODE_SESSION_ID: ME, ...extraEnv },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -181,5 +189,234 @@ test('the master not reachable is said as such, not as "no session"; nothing is 
     expect(archived).toEqual([])
   } finally {
     board.stop()
+  }
+}, 30_000)
+
+test('snapshotMoveTargets and assessMoveOutcomes track moved, not-moved, duplicate-card and unknown states (#990)', () => {
+  const S_SCALE = '11111111-2222-4333-8444-555555555555'
+  const S_PANE = '22222222-3333-4444-8555-666666666666'
+  const before = boardItemsOf([
+    { key: S_SCALE, session: S_SCALE, name: 'Centium-Scale' },
+    { key: 'pane-p1', session: S_PANE, pane: 'p1', name: 'Тест 100%' },
+    { key: `@server-2:${SID}`, session: SID, name: 'cleo', device: 'server-2' },
+    null,
+    { key: '' },
+  ])
+  const refs = snapshotMoveTargets(['Centium-Scale', 'Тест 100%', `@server-2:${SID}`, 'missing'], before)
+  expect(refs).toEqual([
+    { target: 'Centium-Scale', bareKey: S_SCALE, session: S_SCALE, name: 'Centium-Scale', from: 'local' },
+    { target: 'Тест 100%', bareKey: 'pane-p1', session: S_PANE, name: 'Тест 100%', from: 'local' },
+    { target: `@server-2:${SID}`, bareKey: SID, session: SID, name: 'cleo', from: 'server-2' },
+    { target: 'missing' },
+  ])
+
+  // Node -> server-2: Centium-Scale moved, Тест 100% moved (pane-keyed matched by session UUID) with old card still on local, cleo moved to local.
+  expect(
+    assessMoveOutcomes(refs.slice(0, 2), 'server-2', [
+      { key: `@server-2:${S_SCALE}`, session: S_SCALE, name: 'Centium-Scale', device: 'server-2' },
+      { key: `@server-2:${S_PANE}`, session: S_PANE, name: 'Тест 100%', device: 'server-2' },
+      { key: 'pane-p1', session: S_PANE, pane: 'p1', name: 'Тест 100%' },
+    ]),
+  ).toEqual([
+    {
+      target: 'Centium-Scale',
+      name: 'Centium-Scale',
+      status: 'moved',
+      newKey: `@server-2:${S_SCALE}`,
+    },
+    {
+      target: 'Тест 100%',
+      name: 'Тест 100%',
+      status: 'moved',
+      newKey: `@server-2:${S_PANE}`,
+      oldCardStays: true,
+      stillOn: 'local',
+    },
+  ])
+
+  const [refScale, , refCleo, refMissing] = refs
+  if (!refScale || !refCleo || !refMissing) throw new Error('expected 4 refs')
+
+  // Not moved and unknown.
+  expect(
+    assessMoveOutcomes([refScale, refMissing], 'server-2', [{ key: S_SCALE, session: S_SCALE, name: 'Centium-Scale' }]),
+  ).toEqual([
+    { target: 'Centium-Scale', name: 'Centium-Scale', status: 'not-moved', stillOn: 'local' },
+    { target: 'missing', status: 'unknown' },
+  ])
+
+  // Master/other -> local.
+  expect(assessMoveOutcomes([refCleo], 'local', [{ key: SID, session: SID, name: 'cleo' }])).toEqual([
+    { target: `@server-2:${SID}`, name: 'cleo', status: 'moved', newKey: SID },
+  ])
+})
+
+test('verifyDeviceMoveOnNode polls until moved, handles local arrival when slices are down, and reports unreachable (#990)', async () => {
+  const S_SCALE = '11111111-2222-4333-8444-555555555555'
+  const refs = [{ target: 'Centium-Scale', bareKey: S_SCALE, session: S_SCALE, name: 'Centium-Scale', from: 'local' }]
+
+  let step = 0
+  const ok = await verifyDeviceMoveOnNode({
+    port: 0,
+    refs,
+    device: 'server-2',
+    waitMs: 500,
+    pollMs: 10,
+    fetchBoard: async () => (step < 2 ? [{ key: S_SCALE, session: S_SCALE, name: 'Centium-Scale' }] : []),
+    fetchSlices: async () => {
+      step++
+      if (step === 1) return null
+      if (step === 2) return []
+      return [{ key: `@server-2:${S_SCALE}`, session: S_SCALE, name: 'Centium-Scale', device: 'server-2' }]
+    },
+  })
+  expect(ok).toEqual({
+    reachable: true,
+    outcomes: [{ target: 'Centium-Scale', name: 'Centium-Scale', status: 'moved', newKey: `@server-2:${S_SCALE}` }],
+  })
+
+  // Moving to local: even if slices stay unreachable, local board arrival confirms the move.
+  const localOk = await verifyDeviceMoveOnNode({
+    port: 0,
+    refs: [{ target: `@server-2:${SID}`, bareKey: SID, session: SID, name: 'cleo', from: 'server-2' }],
+    device: 'local',
+    waitMs: 100,
+    pollMs: 10,
+    fetchBoard: async () => [{ key: SID, session: SID, name: 'cleo' }],
+    fetchSlices: async () => null,
+  })
+  expect(localOk).toEqual({
+    reachable: true,
+    outcomes: [{ target: `@server-2:${SID}`, name: 'cleo', status: 'moved', newKey: SID }],
+  })
+
+  const down = await verifyDeviceMoveOnNode({
+    port: 0,
+    refs,
+    device: 'server-2',
+    waitMs: 30,
+    pollMs: 10,
+    fetchBoard: async () => [],
+    fetchSlices: async () => null,
+  })
+  expect(down.reachable).toBe(false)
+})
+
+function moveStandIn(o: { moveStatus: number; moveBody: unknown; boardItems: unknown[]; slicesItems: unknown[] }) {
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (req.method === 'GET' && path === '/api/board')
+        return Response.json({ items: o.boardItems, relayedDevices: { master: 'server-1' } })
+      if (req.method === 'GET' && path === '/api/board-slices')
+        return Response.json({ ok: true, slices: { items: o.slicesItems } })
+      if (req.method === 'POST' && path === '/api/node/call')
+        return Response.json({ state: 'answered', code: 0, out: ['[]'], err: [] })
+      if (req.method === 'POST' && path === '/api/move') return Response.json(o.moveBody, { status: o.moveStatus })
+      return new Response(null, { status: 404 })
+    },
+  })
+  return { port: server.port as number, stop: () => server.stop(true) }
+}
+
+test('board move --device recovers from 504/502 master-relay-unknown by checking where the session is (#990)', async () => {
+  const box = await sandbox()
+  box.state({ 'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } } })
+  const S_SCALE = '11111111-2222-4333-8444-555555555555'
+
+  // 1. 504 master-relay-unknown, move actually succeeded -> exit 0 with verified output.
+  let movedOnMaster = false
+  const okServer = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (req.method === 'GET' && path === '/api/board')
+        return Response.json({
+          items: movedOnMaster ? [] : [{ key: S_SCALE, session: S_SCALE, name: 'Centium-Scale' }],
+          relayedDevices: { master: 'server-1' },
+        })
+      if (req.method === 'GET' && path === '/api/board-slices')
+        return Response.json({
+          ok: true,
+          slices: {
+            items: movedOnMaster
+              ? [{ key: `@server-2:${S_SCALE}`, session: S_SCALE, name: 'Centium-Scale', device: 'server-2' }]
+              : [],
+          },
+        })
+      if (req.method === 'POST' && path === '/api/node/call')
+        return Response.json({ state: 'answered', code: 0, out: ['[]'], err: [] })
+      if (req.method === 'POST' && path === '/api/move') {
+        movedOnMaster = true
+        return Response.json({ ok: false, error: RELAY_ERRORS.unknown, message: 'lost' }, { status: 504 })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    const res = await nodeCli(box, okServer.port as number, ['move', S_SCALE, '--device', 'server-2'])
+    expect(res.code).toBe(0)
+    expect(res.out).toContain('ok · 1 moved to server-2')
+    expect(res.out).toContain(
+      `Centium-Scale: moved to server-2 (@server-2:${S_SCALE}) · relay answer lost; verified on server-2`,
+    )
+  } finally {
+    okServer.stop(true)
+  }
+
+  // 2. 502 master-relay-unknown, move did NOT happen -> exit 1 saying not moved (no bare 502/504).
+  const stayed = moveStandIn({
+    moveStatus: 502,
+    moveBody: { ok: false, error: RELAY_ERRORS.unknown, message: 'lost' },
+    boardItems: [{ key: S_SCALE, session: S_SCALE, name: 'Centium-Scale' }],
+    slicesItems: [],
+  })
+  try {
+    const res = await nodeCli(box, stayed.port, ['move', S_SCALE, '--device', 'server-2'], {
+      BOARD_MOVE_RECOVER_MS: '150',
+      BOARD_TEST_PACE: '0.02',
+    })
+    expect(res.code).toBe(1)
+    expect(res.out).toContain('Centium-Scale: not moved (still on this computer; relay answer was lost)')
+    expect(res.out).not.toContain('the board said 502')
+  } finally {
+    stayed.stop()
+  }
+
+  // 3. 504 on --dry-run -> exit 1 saying nothing was moved.
+  const dry = moveStandIn({
+    moveStatus: 504,
+    moveBody: { ok: false, error: RELAY_ERRORS.unknown, message: 'lost' },
+    boardItems: [{ key: S_SCALE, session: S_SCALE, name: 'Centium-Scale' }],
+    slicesItems: [],
+  })
+  try {
+    const res = await nodeCli(box, dry.port, ['move', S_SCALE, '--device', 'server-2', '--dry-run'])
+    expect(res.code).toBe(1)
+    expect(res.out).toContain('dry-run')
+    expect(res.out).toContain('nothing was moved')
+  } finally {
+    dry.stop()
+  }
+
+  // 4. Short normal move -> unchanged output.
+  const normal = moveStandIn({
+    moveStatus: 200,
+    moveBody: {
+      ok: true,
+      results: [{ target: S_SCALE, name: 'Centium-Scale', result: 'moved', newKey: `@server-2:${S_SCALE}` }],
+    },
+    boardItems: [],
+    slicesItems: [],
+  })
+  try {
+    const res = await nodeCli(box, normal.port, ['move', S_SCALE, '--device', 'server-2'])
+    expect(res.code).toBe(0)
+    expect(res.out).toBe(`ok · 1 moved to server-2\nCentium-Scale: moved to server-2 (@server-2:${S_SCALE})`)
+  } finally {
+    normal.stop()
   }
 }, 30_000)
