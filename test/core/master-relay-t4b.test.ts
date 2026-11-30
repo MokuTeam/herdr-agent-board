@@ -22,6 +22,7 @@ const never = () => false
 test('Team, Devices and its forms, starts and their follow-ups are in the table; Move master role and focus are not', () => {
   for (const [m, p] of [
     ['GET', '/api/team'],
+    ['GET', '/api/spend'],
     ['POST', '/api/team/send'],
     ['POST', '/api/team/draft/abc/send'],
     ['GET', '/api/team/unread'],

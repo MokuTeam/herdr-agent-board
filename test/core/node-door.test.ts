@@ -16,6 +16,7 @@ describe('the door takes what 6.2 lists', () => {
       ['GET', '/api/hello'],
       ['GET', '/api/events'],
       ['GET', '/api/board'],
+      ['GET', '/api/spend'],
       ['GET', '/api/session/s1'],
       ['GET', '/api/session/s1/changes'],
       ['GET', '/api/session/s1/history'],

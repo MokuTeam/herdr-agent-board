@@ -1675,8 +1675,17 @@ export async function startServer({
     ...secretsRoutes({ refresh }),
     // Time entries by day and client, as billed (#233): read only, the remote page too.
     ...timeRoutes(cfg),
-    // Token spend by lane and local day (#636): read only, the remote page too.
-    ...spendRoutes({ cfg, deps, items: board.items }),
+    // Token spend by lane and local day (#636, #1003): read only, the remote page too.
+    ...spendRoutes({
+      cfg,
+      deps,
+      items: board.items,
+      nodes: () => {
+        if (!nodeLinks) return null
+        const conf = nodesConfig(cfg.nodes, hostname())
+        return conf ? { conf, links: nodeLinks } : null
+      },
+    }),
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
     // Settings → Backup… (#233): the passphrase, the targets, the server's setup; this computer only.
@@ -2318,15 +2327,18 @@ export async function startServer({
       items: board.items,
       log,
       // What this node answers itself (#786): a Team of its own config.json, `GET /api/launch/options?device=local`
-      // for its own new-session window (#948), and a start the master placed here.
+      // for its own new-session window (#948), `GET /api/spend?...&local=1` for local fallback (#1003),
+      // and a start the master placed here.
       stays: (entry, raw, search) =>
         entry.group === 'team'
           ? teamConfig(cfg.team) !== null
-          : entry.group === 'launch' && raw === '/api/launch/options'
-            ? new URLSearchParams(search).get('device') === LOCAL
-            : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
-              ? launches.list().some(l => l.id === raw.split('/')[3])
-              : false,
+          : entry.group === 'spend' && raw === '/api/spend'
+            ? new URLSearchParams(search).get('local') === '1'
+            : entry.group === 'launch' && raw === '/api/launch/options'
+              ? new URLSearchParams(search).get('device') === LOCAL
+              : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
+                ? launches.list().some(l => l.id === raw.split('/')[3])
+                : false,
     })
     const upFlags = createNodeMasterFlags({ cfg, log, changed: () => void runRefresh() })
     nodeFlags = upFlags

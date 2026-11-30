@@ -84,6 +84,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'threads', method: 'POST', path: /^\/api\/threads\/[^/]+$/ },
   { group: 'time', method: 'GET', path: /^\/api\/time$/ },
   { group: 'time', method: 'POST', path: /^\/api\/time$/ },
+  { group: 'spend', method: 'GET', path: /^\/api\/spend$/ },
   { group: 'time', method: 'GET', path: /^\/api\/time-settings$/ },
   { group: 'time', method: 'POST', path: /^\/api\/time-settings$/ },
   { group: 'calendar', method: 'GET', path: /^\/api\/calendar$/ },

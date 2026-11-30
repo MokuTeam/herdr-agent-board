@@ -1,7 +1,7 @@
 // Token spend panel (#636): per-lane, per-day token spend beside Time.
 // Fetches GET /api/spend only when opened; nothing runs for setups that never open it.
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
-import { formatTokens, type SpendCounts, type SpendReport } from '../../../../src/core/spend.ts'
+import { addCounts, emptyCounts, formatTokens, type SpendCounts, type SpendReport } from '../../../../src/core/spend.ts'
 import { errorText, replyOf } from '../../api/client.ts'
 import { useLaneFades } from '../../hooks/useLaneFades.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
@@ -58,7 +58,25 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           setReport(body)
           setError(null)
         } else {
-          setError(String((body as { error?: unknown }).error ?? res.status))
+          const errCode =
+            typeof (body as { error?: unknown }).error === 'string' ? String((body as { error?: unknown }).error) : ''
+          const relayFailed =
+            res.status === 503 ||
+            res.status === 504 ||
+            res.status === 502 ||
+            errCode === 'node-master-offline' ||
+            errCode.startsWith('master-relay-')
+          if (relayFailed) {
+            const localRes = await fetch(`${url}&local=1`, { cache: 'no-store' })
+            const localBody = await replyOf(localRes)
+            if (!turns.current.last(n)) return
+            if (localRes.ok && isSpendReport(localBody)) {
+              setReport({ ...localBody, localOnly: true })
+              setError(null)
+              return
+            }
+          }
+          setError(errCode || String(res.status))
         }
       } catch (err) {
         if (turns.current.last(n)) setError(errorText(err, latest.current.t))
@@ -115,6 +133,59 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
 
   const activeDayCols = shown?.days.filter(d => !lane || (d.byLane[lane]?.total ?? 0) > 0).map(d => d.day) ?? []
 
+  const devices = shown?.devices ?? []
+  const deviceTitles = new Map(devices.map(d => [d.id, d.title || d.id]))
+  const deviceTitle = (id: string) => deviceTitles.get(id) ?? id
+  const deviceRows = devices.map(d => {
+    if (d.status !== 'ok' || !lane) return d
+    const counts = emptyCounts()
+    let sessions = 0
+    for (const s of filteredSessions) {
+      if (s.device !== d.id) continue
+      addCounts(counts, s.counts)
+      sessions += 1
+    }
+    return { ...d, counts, sessions }
+  })
+  const showDevices = deviceRows.length > 0 && (summaryCounts.total > 0 || deviceRows.some(d => d.status !== 'ok'))
+  const devicesSection = showDevices ? (
+    <section className="spend-section">
+      <h4 className="spend-heading">{t('spend.byDevice')}</h4>
+      <ul className="spend-devices">
+        {deviceRows.map(d => {
+          const label = d.title || d.id
+          if (d.status !== 'ok') {
+            const note =
+              d.status === 'offline'
+                ? t('spend.device.offline')
+                : d.status === 'old'
+                  ? t('spend.device.old')
+                  : d.detail
+                    ? `${t('spend.device.error')}: ${d.detail}`
+                    : t('spend.device.error')
+            return (
+              <li key={d.id} className="spend-device-row spend-device-down">
+                <span className="spend-device-name">{label}</span>
+                <span className="spend-device-note">{note}</span>
+              </li>
+            )
+          }
+          const c = d.counts ?? emptyCounts()
+          const n = d.sessions ?? 0
+          return (
+            <li key={d.id} className="spend-device-row" title={cellTooltip(c, t)}>
+              <span className="spend-device-name">{label}</span>
+              <div className="spend-session-nums">
+                <strong>{formatTokens(c.total)}</strong>
+                <span className="spend-session-sub">{t('spend.sessions', { n })}</span>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  ) : null
+
   return (
     <Panel id="spend-sheet" kind="spend" open={open} onClose={onClose} title={<h2>{t('spend.title')}</h2>}>
       <div className="sheet-body cats-body time-body spend-body">
@@ -160,6 +231,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
 
         {!shown && loading && !error && <p className="sheet-meta time-empty">{t('spend.loading')}</p>}
         {error && <p className="access-problem">{t('spend.loadError', { error })}</p>}
+        {shown?.localOnly && <p className="spend-local-note">{t('spend.localOnly')}</p>}
 
         {shown && (lanes.length > 1 || (lane !== null && lanes.length > 0)) && (
           // biome-ignore lint/a11y/useSemanticElements: scrollable chip strip matches TimePanel
@@ -181,7 +253,12 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
           </div>
         )}
 
-        {shown && summaryCounts.total === 0 && <p className="time-empty">{t('spend.empty')}</p>}
+        {shown && summaryCounts.total === 0 && (
+          <>
+            <p className="time-empty">{t('spend.empty')}</p>
+            {devicesSection}
+          </>
+        )}
 
         {shown && summaryCounts.total > 0 && (
           <>
@@ -369,6 +446,7 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
                               <span className="time-dot">{s.name}</span>
                             </span>
                           )}
+                          {s.device && <span className="spend-device">{deviceTitle(s.device)}</span>}
                           {s.agent !== 'claude' && <span className="spend-agent">{s.agent}</span>}
                         </div>
                         <div className="spend-session-nums">
@@ -385,6 +463,8 @@ export function SpendPanel({ open, onClose }: SpendPanelProps) {
                 </ul>
               </section>
             )}
+
+            {devicesSection}
 
             <p className="time-zone">{t('spend.zone', { zone: shown.zone })}</p>
           </>
