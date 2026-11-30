@@ -26,19 +26,30 @@ export interface DeviceMoveArgs {
   targets: string[]
   device: string
   dryRun: boolean
+  json?: true
 }
 
 /** `board move`: a profile move or a device move, never both; throws with the usage. */
 export function parseMoveAny(
   args: readonly string[],
-): { targets: string[]; profile: string; device?: undefined } | (DeviceMoveArgs & { profile?: undefined }) {
+):
+  | { targets: string[]; profile: string; device?: undefined; json?: true }
+  | (DeviceMoveArgs & { profile?: undefined }) {
   const targets: string[] = []
   let profile: string | undefined
   let device: string | undefined
   let dryRun = false
+  let json = false
+  let rest = false
   for (let i = 0; i < args.length; i++) {
     const arg = String(args[i])
-    if (arg === '--dry-run') dryRun = true
+    if (rest) {
+      if (arg.trim()) targets.push(arg)
+      continue
+    }
+    if (arg === '--') rest = true
+    else if (arg === '--dry-run') dryRun = true
+    else if (arg === '--json') json = true
     else if (arg === '--profile' || arg === '--device') {
       const value = args[++i]
       if (value === undefined || value.startsWith('-'))
@@ -52,11 +63,11 @@ export function parseMoveAny(
   if (profile !== undefined && device !== undefined) throw new Error(`--profile or --device, not both. ${MOVE_USAGE}`)
   if (device !== undefined) {
     if (device !== LOCAL && !DEVICE_ID.test(device)) throw new Error(`"${device}" is not a device id. ${MOVE_USAGE}`)
-    return { targets, device, dryRun }
+    return { targets, device, dryRun, ...(json && { json: true }) }
   }
   if (dryRun) throw new Error(`--dry-run is for a move to another device. ${MOVE_USAGE}`)
   if (!profile) throw new Error(`to which profile or device? ${MOVE_USAGE}`)
-  return { targets, profile }
+  return { targets, profile, ...(json && { json: true }) }
 }
 
 /** Why a folder does not travel: the card and `board move` say it in one line (moveWhyText). */

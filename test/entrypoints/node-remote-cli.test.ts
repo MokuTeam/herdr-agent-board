@@ -35,6 +35,17 @@ test("another machine's session by its bare id, its prefixed key or its name, in
   expect(foreignMatch(views, `@server-2:${SID}`, 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
   expect(foreignMatch(views, 'Agent-Board-Android-C5', 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
   expect(foreignMatch(views, 'cleo', 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
+  expect(foreignMatch(views, `cleo [${SID.slice(0, 8)}]`, 'laptop', 'server-1')).toEqual({ key: `@server-2:${SID}` })
+  expect(foreignMatch(views, '@server-1:b1c2d3e4-0000-4000-8000-000000000001', 'laptop', 'server-1')).toEqual({
+    key: '@server-1:b1c2d3e4-0000-4000-8000-000000000001',
+  })
+  const sameNames = [
+    ...views,
+    { key: '@server-3:deadbeef-0000-4000-8000-000000000009', name: 'cleo', names: ['cleo'], device: 'server-3' },
+  ]
+  expect(foreignMatch(sameNames, 'cleo [deadbeef]', 'laptop', 'server-1')).toEqual({
+    key: '@server-3:deadbeef-0000-4000-8000-000000000009',
+  })
 })
 
 test("the master's own session goes by the master's id; without it known, a plain error", () => {
@@ -418,5 +429,236 @@ test('board move --device recovers from 504/502 master-relay-unknown by checking
     expect(res.out).toBe(`ok · 1 moved to server-2\nCentium-Scale: moved to server-2 (@server-2:${S_SCALE})`)
   } finally {
     normal.stop()
+  }
+}, 30_000)
+
+test('board move --profile and --device from a node resolve board-wide (including sessionless), keep local local, and support mixed batches (#994)', async () => {
+  const box = await sandbox()
+  const LOCAL_SID = '4f5a6b7c-8d9e-4f0a-8b1c-2d3e4f5a6b7c'
+  const MASTER_SID = 'b1c2d3e4-0000-4000-8000-000000000001'
+  const home = box.env.USERPROFILE as string
+  const claude = join(home, '.claude')
+  const workDir = join(home, '.claude-work')
+  for (const d of [claude, workDir]) {
+    mkdirSync(join(d, 'projects', 'p'), { recursive: true })
+    writeFileSync(join(d, 'settings.json'), '{}')
+  }
+  const cwd = join(box.dir, 'proj')
+  mkdirSync(cwd, { recursive: true })
+  const projName = cwd.replace(/[\\/]+$/, '').replace(/[^a-zA-Z0-9]/g, '-')
+  mkdirSync(join(claude, 'projects', projName), { recursive: true })
+  writeFileSync(
+    join(claude, 'projects', projName, `${LOCAL_SID}.jsonl`),
+    `${JSON.stringify({ cwd, sessionId: LOCAL_SID })}\n`,
+  )
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(
+    join(box.cards, `${LOCAL_SID}.json`),
+    JSON.stringify({ key: LOCAL_SID, name: 'LocalWorker', profile: 'default', profileDir: claude }),
+  )
+  box.state({
+    'api snapshot': {
+      result: {
+        snapshot: {
+          panes: [{ pane_id: 'p1', agent: null, cwd }],
+          tabs: [],
+          workspaces: [],
+        },
+      },
+    },
+  })
+  // Fake wake listing LOCAL_SID asleep.
+  const wakeServer = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/sleeping')
+        return Response.json([
+          { session: LOCAL_SID, pane: 'p1', name: 'LocalWorker', slept_at: new Date().toISOString() },
+        ])
+      return Response.json({}, { status: 404 })
+    },
+  })
+  const calls: { path: string; body: unknown }[] = []
+  let relayUnknown = false
+  const board = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      const body: unknown = req.method === 'POST' ? await req.json().catch(() => null) : null
+      if (req.method === 'GET' && path === '/api/board')
+        return Response.json({ items: [], relayedDevices: { master: 'server-1' } })
+      if (req.method === 'POST' && (path === '/api/node/call' || path === '/api/node-cli')) {
+        calls.push({ path, body })
+        return Response.json({
+          state: 'answered',
+          code: 0,
+          out: [JSON.stringify(views)],
+          err: [],
+        })
+      }
+      if (req.method === 'POST' && path === '/api/move') {
+        calls.push({ path, body })
+        if (relayUnknown) {
+          return Response.json(
+            {
+              error: 'master-relay-unknown',
+              message: "the link to the board's computer went before its answer came back",
+            },
+            { status: 504 },
+          )
+        }
+        const b = body as { targets?: string[]; device?: string }
+        if (b.device !== undefined) {
+          return Response.json({
+            ok: true,
+            results: (b.targets ?? []).map(t => ({
+              target: t,
+              name: t === `@server-1:${MASTER_SID}` ? 'atlas' : 'cleo',
+              result: 'moved',
+              newKey: t,
+            })),
+          })
+        }
+        return Response.json({
+          ok: true,
+          results: (b.targets ?? []).map(t => ({
+            target: t === `@server-1:${MASTER_SID}` ? MASTER_SID : t,
+            key: t === `@server-1:${MASTER_SID}` ? MASTER_SID : t,
+            name: t === `@server-1:${MASTER_SID}` ? 'atlas' : 'cleo',
+            result: 'moved',
+            notes: ['folder trust copied'],
+          })),
+        })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    const cfgDir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
+    mkdirSync(cfgDir, { recursive: true })
+    const runWithCfg = async (args: string[], extraEnv: Record<string, string>) => {
+      writeFileSync(
+        join(cfgDir, 'config.json'),
+        JSON.stringify({
+          language: 'en',
+          wakeUrl: `http://127.0.0.1:${wakeServer.port}`,
+          port: board.port,
+          profiles: [{ id: 'work', title: 'Work', dir: workDir, hidden: false }],
+          node: { id: 'laptop', port: 12430, workRoot: '/srv/work' },
+        }),
+      )
+      const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), ...args], {
+        cwd: root,
+        env: { ...box.env, ...extraEnv },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      const [o, e] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+      return { code: await proc.exited, out: `${o}${e}`.trim() }
+    }
+
+    // 1. Local session keeps today's local path (no board / master calls made), including duplicate aliases.
+    const localOnly = await runWithCfg(['move', 'LocalWorker', LOCAL_SID, '--profile', 'work', '--json'], {
+      CLAUDE_CODE_SESSION_ID: ME,
+    })
+    expect(localOnly.code).toBe(0)
+    expect(JSON.parse(localOnly.out)).toEqual({
+      ok: true,
+      results: [
+        {
+          target: 'LocalWorker',
+          result: 'moved',
+          notes: ['folder not trusted in work: Claude will ask once'],
+          key: LOCAL_SID,
+          name: 'LocalWorker',
+          pane: 'p1',
+        },
+        {
+          target: LOCAL_SID,
+          result: 'moved',
+          notes: ['folder not trusted in work: Claude will ask once'],
+          key: LOCAL_SID,
+          name: 'LocalWorker',
+          pane: 'p1',
+        },
+      ],
+    })
+    expect(calls).toEqual([])
+
+    // 2. Foreign sessions (master + another node) from a sessionless terminal go via /api/node-cli + /api/move.
+    const foreign = await runWithCfg(['move', 'atlas', 'cleo', '--profile', 'default', '--when-free', '--json'], {
+      CLAUDE_CODE_SESSION_ID: '',
+    })
+    expect(foreign.code).toBe(0)
+    expect(JSON.parse(foreign.out)).toEqual({
+      ok: true,
+      results: [
+        { target: 'atlas', key: MASTER_SID, name: 'atlas', result: 'moved', notes: ['folder trust copied'] },
+        { target: 'cleo', key: `@server-2:${SID}`, name: 'cleo', result: 'moved', notes: ['folder trust copied'] },
+      ],
+    })
+    expect(calls).toEqual([
+      { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
+      {
+        path: '/api/move',
+        body: { targets: [`@server-1:${MASTER_SID}`, `@server-2:${SID}`], profile: 'default', whenFree: true },
+      },
+    ])
+
+    // 3. Mixed batch (local + foreign) moves local locally and relays foreign, in asked order.
+    calls.length = 0
+    const mixed = await runWithCfg(['move', 'LocalWorker', 'atlas', '--profile', 'default'], {
+      CLAUDE_CODE_SESSION_ID: ME,
+    })
+    expect(mixed.code).toBe(0)
+    expect(mixed.out.split('\n')).toEqual([
+      'ok · 2 moved to default',
+      'LocalWorker (p1): moved to default · its conversation was there already, from a move cut off before · folder not trusted in default: Claude will ask once',
+      'atlas: moved to default · folder trust copied',
+    ])
+    expect(calls).toEqual([
+      { path: '/api/node/call', body: { cmd: 'agents', argv: ['--json'], session: ME, lane: null, files: [] } },
+      { path: '/api/move', body: { targets: [`@server-1:${MASTER_SID}`], profile: 'default' } },
+    ])
+
+    // 4. Device move sessionless from a node resolves master & another node sessions board-wide.
+    calls.length = 0
+    const dev = await runWithCfg(['move', 'atlas', `cleo [${SID.slice(0, 8)}]`, '--device', 'local', '--json'], {
+      CLAUDE_CODE_SESSION_ID: '',
+    })
+    expect(dev.code).toBe(0)
+    expect(JSON.parse(dev.out)).toEqual({
+      ok: true,
+      results: [
+        { target: 'atlas', name: 'atlas', result: 'moved', newKey: `@server-1:${MASTER_SID}` },
+        { target: `cleo [${SID.slice(0, 8)}]`, name: 'cleo', result: 'moved', newKey: `@server-2:${SID}` },
+      ],
+    })
+    expect(calls).toEqual([
+      { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
+      { path: '/api/move', body: { targets: [`@server-1:${MASTER_SID}`, `@server-2:${SID}`], device: 'local' } },
+    ])
+
+    // 5. master-relay-unknown on a node --profile move says it may have moved and points to board agents.
+    calls.length = 0
+    relayUnknown = true
+    const lost = await runWithCfg(['move', 'atlas', '--profile', 'default'], { CLAUDE_CODE_SESSION_ID: ME })
+    relayUnknown = false
+    expect(lost.code).not.toBe(0)
+    expect(lost.out).not.toContain('nothing was moved')
+    expect(lost.out).toContain('may have moved to default')
+    expect(lost.out).toContain('board agents')
+
+    // 6. Sessionless board archive still does not call /api/node-cli (foreignLookup returns null without a session).
+    calls.length = 0
+    const arch = await runWithCfg(['archive', '--session', 'atlas'], { CLAUDE_CODE_SESSION_ID: '' })
+    expect(arch.code).not.toBe(0)
+    expect(calls).toEqual([])
+  } finally {
+    wakeServer.stop(true)
+    board.stop(true)
   }
 }, 30_000)

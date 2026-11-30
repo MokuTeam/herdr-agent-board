@@ -1,6 +1,6 @@
 ---
 name: herdr-agents
-description: "How a Codex session that runs inside herdr (HERDR_PANE_ID is set) works as a master: use the agent-board MCP tools (card, schedule, agents, threads, thread, team, spawn, cal) first and fall back to board --session <sid> / spawn-agent / herdr agent prompt when MCP is unavailable or for CLI-only flags. For the raw herdr CLI reference run `herdr --skill`."
+description: "How a Codex session that runs inside herdr (HERDR_PANE_ID is set) works as a master: use the agent-board MCP tools (card, schedule, agents, threads, thread, team, spawn, move, cal) first and fall back to board --session <sid> / spawn-agent / herdr agent prompt when MCP is unavailable or for CLI-only flags. For the raw herdr CLI reference run `herdr --skill`."
 ---
 
 <!-- agent-board: installed by the agent-board plugin's install action (--codex-home); it replaces this file on updates. -->
@@ -21,7 +21,7 @@ No `HERDR_ENV=1`: you are not in herdr (a plain terminal, `codex exec`). Then no
 
 ## Your board card
 
-The board's hook told you at the start how to keep your card current. Prefer the `agent-board` MCP server's tools (`card`, `schedule`, `agents`, `threads`, `thread`, `team`, `spawn`, `cal`), which run as your session with no `--session` to pass:
+The board's hook told you at the start how to keep your card current. Prefer the `agent-board` MCP server's tools (`card`, `schedule`, `agents`, `threads`, `thread`, `team`, `spawn`, `move`, `cal`), which run as your session with no `--session` to pass:
 
 - `card` (`op`: `"doing"`, `text`: `"<3-8 words>"`) at the start of each distinct step; `cat` (`lane`, optional `text`) for your lane.
 - `card` (`op`: `"ask"`, `text`: `"<question>"`) before ending a turn that needs the user; `wait` (`text`: `"<on what>"`) when blocked outside this chat; `done` (`text`: `"<result>"`) when the task is finished.

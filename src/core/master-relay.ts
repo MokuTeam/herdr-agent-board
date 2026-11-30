@@ -637,6 +637,8 @@ export function relayBodyWants(when: 'device' | 'foreign', path: string, body: u
     return !!at && at.device !== self
   })
   if (when === 'foreign') return foreign
+  // A profile move naming another machine's session relays to the master; local-only stays here (#994).
+  if (path === '/api/move' && typeof body.profile === 'string' && body.profile !== '' && !body.device) return foreign
   if (typeof body.device !== 'string' || body.device === '') return false
   // A move here (`local`) of another machine's session pulls it to this computer: the master moves it.
   return body.device !== 'local' || foreign
