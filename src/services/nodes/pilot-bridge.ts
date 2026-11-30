@@ -395,6 +395,30 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
         return
       }
 
+      if (req.op === 'call-start') {
+        let parsed: unknown = {}
+        try {
+          parsed = JSON.parse(bodyText || '{}')
+        } catch {
+          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
+          return
+        }
+        await postResponseObj(link, req.id, await o.pilotCalls.deliverCallStart(grant, parsed), signal)
+        return
+      }
+
+      if (req.op === 'call-end') {
+        let parsed: unknown = {}
+        try {
+          parsed = JSON.parse(bodyText || '{}')
+        } catch {
+          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
+          return
+        }
+        await postResponseObj(link, req.id, await o.pilotCalls.deliverCallEnd(grant, parsed), signal)
+        return
+      }
+
       if (req.op === 'end') {
         await postResponseObj(link, req.id, await o.pilotCalls.end(grant), signal)
       }

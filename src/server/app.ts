@@ -182,6 +182,7 @@ import {
 } from '../core/tunnel.ts'
 import type { Config, Item } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
+import { scheduleZone } from '../core/when.ts'
 import { threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
@@ -2200,6 +2201,7 @@ export async function startServer({
       launch: () => deps.cfg.launch,
       refresh,
       log,
+      zone: () => scheduleZone(cfg.time),
     })
     process.on('exit', nodePilotCall.closeAll)
     return nodePilotCall

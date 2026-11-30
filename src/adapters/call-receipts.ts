@@ -19,14 +19,24 @@ const STATES = ['queued', 'dispatching', 'sent', 'delivery-unknown', 'cancelled'
 export type ReceiptState = (typeof STATES)[number]
 const isState = (s: unknown): s is ReceiptState => STATES.some(state => state === s)
 
-/** A report's session and id; `key` is the journal's key for the pair. */
-export type ReportKey = { key: string; session: string; reportId: string }
+export type ReceiptKind = 'start' | 'end'
+
+export interface CallStartMeta {
+  start: string
+  fork?: string
+  title?: string
+  harness?: 'claude' | 'agy'
+}
+
+/** A report's, call-start's, or call-end's session and id; `key` is the journal's key for the pair (and kind). */
+export type ReportKey = { key: string; session: string; reportId: string; kind?: ReceiptKind }
 /** The same with the hash of the report's full normalized text: a queue entry's `receipt`. */
 export type ReportIdentity = ReportKey & { hash: string }
 /** A journal record: the identity, its queue entry, and how far its delivery got. */
 export type Receipt = ReportIdentity & {
   entryId: string
   state: ReceiptState
+  callMeta?: CallStartMeta
   createdAt?: number
   updatedAt?: number
   [extra: string]: unknown
@@ -50,15 +60,53 @@ export function reportIdentity(session: string, reportId: string, hash?: string)
   return hash === undefined ? { key, session: lower, reportId } : { key, session: lower, reportId, hash }
 }
 
+/** A call-start's session (lower-cased) and call-id, checked; with `hash`, the identity an entry carries. */
+export function callStartIdentity(session: string, callId: string): ReportKey
+export function callStartIdentity(session: string, callId: string, hash: string): ReportIdentity
+export function callStartIdentity(session: string, callId: string, hash?: string): ReportKey | ReportIdentity {
+  if (!UUID.test(session) || !REPORT_ID.test(callId))
+    throw new Error(
+      'call-id must be 1-128 letters, digits, dots, colons, underscores or hyphens; session must be a UUID',
+    )
+  const lower = session.toLowerCase()
+  const key = reportHash(`${lower}\nstart\n${callId}`)
+  return hash === undefined
+    ? { key, session: lower, reportId: callId, kind: 'start' }
+    : { key, session: lower, reportId: callId, hash, kind: 'start' }
+}
+
+/** A call-end's session (lower-cased) and call-id, checked; with `hash`, the identity an entry carries. */
+export function callEndIdentity(session: string, callId: string): ReportKey
+export function callEndIdentity(session: string, callId: string, hash: string): ReportIdentity
+export function callEndIdentity(session: string, callId: string, hash?: string): ReportKey | ReportIdentity {
+  if (!UUID.test(session) || !REPORT_ID.test(callId))
+    throw new Error(
+      'call-id must be 1-128 letters, digits, dots, colons, underscores or hyphens; session must be a UUID',
+    )
+  const lower = session.toLowerCase()
+  const key = reportHash(`${lower}\nend\n${callId}`)
+  return hash === undefined
+    ? { key, session: lower, reportId: callId, kind: 'end' }
+    : { key, session: lower, reportId: callId, hash, kind: 'end' }
+}
+
 const text = (v: unknown): string => (typeof v === 'string' ? v : '')
+const isKind = (v: unknown): v is ReceiptKind => v === 'start' || v === 'end'
 /** The identity a queue entry carries, as read from its file: a field that is not text is ''. */
 function identityOf(entry: ReceiptEntry): ReportIdentity {
   const r = isRecord(entry.receipt) ? entry.receipt : {}
-  return { key: text(r.key), session: text(r.session), reportId: text(r.reportId), hash: text(r.hash) }
+  return {
+    key: text(r.key),
+    session: text(r.session),
+    reportId: text(r.reportId),
+    hash: text(r.hash),
+    ...(isKind(r.kind) && { kind: r.kind }),
+  }
 }
 
 const isReceipt = (key: string, r: unknown): r is Receipt =>
   isRecord(r) &&
+  (r.kind === undefined || isKind(r.kind)) &&
   typeof r.hash === 'string' &&
   HASH.test(r.hash) &&
   typeof r.session === 'string' &&
@@ -66,7 +114,7 @@ const isReceipt = (key: string, r: unknown): r is Receipt =>
   r.session === r.session.toLowerCase() &&
   typeof r.reportId === 'string' &&
   REPORT_ID.test(r.reportId) &&
-  key === reportHash(`${r.session}\n${r.reportId}`) &&
+  key === (r.kind ? reportHash(`${r.session}\n${r.kind}\n${r.reportId}`) : reportHash(`${r.session}\n${r.reportId}`)) &&
   r.key === key &&
   typeof r.entryId === 'string' &&
   ENTRY_ID.test(r.entryId) &&
@@ -110,9 +158,24 @@ const mark = (saved: Receipt, state: ReceiptState): void => {
   saved.updatedAt = Date.now()
 }
 
-export function getReceipt(session: string, reportId: string): Receipt | null {
-  const { key } = reportIdentity(session, reportId)
+export function getReceipt(session: string, reportId: string, kind?: ReceiptKind): Receipt | null {
+  const { key } =
+    kind === 'start'
+      ? callStartIdentity(session, reportId)
+      : kind === 'end'
+        ? callEndIdentity(session, reportId)
+        : reportIdentity(session, reportId)
   return validate(readJson(receiptsFile(), isJournal)).records[key] ?? null
+}
+
+/** Find a stored `call-start` receipt by `callId` across sessions when `--session` is omitted. */
+export function findCallStartByCallId(callId: string): { receipt: Receipt } | { ambiguous: string[] } | null {
+  if (!REPORT_ID.test(callId)) return null
+  const records = validate(readJson(receiptsFile(), isJournal)).records
+  const matches = Object.values(records).filter(r => r.kind === 'start' && r.reportId === callId)
+  if (matches.length === 1 && matches[0]) return { receipt: matches[0] }
+  if (matches.length > 1) return { ambiguous: matches.map(m => m.session) }
+  return null
 }
 
 /** The report file for a retry-safe report: more than MAX_REPORT_BYTES is refused unread. */
@@ -149,7 +212,13 @@ export function enqueueReport(
     const saved = records[identity.key]
     if (saved) {
       if (saved.hash !== identity.hash)
-        throw new Error('report-id conflict: content differs from the original export; use a new revision id')
+        throw new Error(
+          identity.kind === 'start'
+            ? 'call-id conflict: details differ from the original call-start; use a new call-id'
+            : identity.kind === 'end'
+              ? 'call-id conflict: details differ from the original call-end; use a new call-id'
+              : 'report-id conflict: content differs from the original export; use a new revision id',
+        )
       if (saved.state === 'queued' && !findEntry(identity.key)) mark(saved, 'delivery-unknown')
       return { ...saved, reused: true }
     }
@@ -174,13 +243,145 @@ export function enqueueReport(
   })
 }
 
+function isCallStartMeta(v: unknown): v is CallStartMeta {
+  return isRecord(v) && typeof v.start === 'string' && v.start.length > 0
+}
+
+export interface CallStartEnqueueResult {
+  receipt: Receipt & { reused?: boolean }
+  reused: boolean
+  updated: boolean
+  updatedInPlace: boolean
+  filledFork: string | null
+  mergedMeta: CallStartMeta
+}
+
+/**
+ * Atomic idempotent enqueue for `call-start --call-id`. A repeat with the same `callId` fills in
+ * missing optional fields (`fork`, `title`, `harness`), updates a still-queued entry in place, or
+ * reports `updatedInPlace: false` so the caller can deliver a short follow-up line.
+ */
+export function enqueueCallStartReceipt(opts: {
+  session: string
+  callId: string
+  meta: CallStartMeta
+  buildText(meta: CallStartMeta): string
+  findEntry(key: string): ReceiptEntry | undefined
+  createEntry(identity: ReportIdentity, text: string): { id: string }
+  updateQueuedEntry(entryId: string, text: string, identity: ReportIdentity): boolean
+}): CallStartEnqueueResult {
+  const baseKey = callStartIdentity(opts.session, opts.callId)
+  return change(records => {
+    const saved = records[baseKey.key]
+    if (saved) {
+      const prev: CallStartMeta = isCallStartMeta(saved.callMeta)
+        ? {
+            start: saved.callMeta.start,
+            ...(typeof saved.callMeta.fork === 'string' && { fork: saved.callMeta.fork }),
+            ...(typeof saved.callMeta.title === 'string' && { title: saved.callMeta.title }),
+            ...(saved.callMeta.harness && { harness: saved.callMeta.harness }),
+          }
+        : { start: opts.meta.start }
+      const pMs = Date.parse(prev.start)
+      const nMs = Date.parse(opts.meta.start)
+      if (Number.isFinite(pMs) && Number.isFinite(nMs) && pMs !== nMs) {
+        throw new Error('call-id conflict: start time differs from the original call-start; use a new call-id')
+      }
+      if (prev.fork && opts.meta.fork && prev.fork !== opts.meta.fork) {
+        throw new Error('call-id conflict: fork differs from the original call-start; use a new call-id')
+      }
+      if (prev.title && opts.meta.title && prev.title !== opts.meta.title) {
+        throw new Error('call-id conflict: title differs from the original call-start; use a new call-id')
+      }
+      if (prev.harness && opts.meta.harness && prev.harness !== opts.meta.harness) {
+        throw new Error('call-id conflict: harness differs from the original call-start; use a new call-id')
+      }
+      const filledFork = !prev.fork && opts.meta.fork ? opts.meta.fork : null
+      const filledTitle = !prev.title && opts.meta.title ? opts.meta.title : null
+      const filledHarness = !prev.harness && opts.meta.harness ? opts.meta.harness : null
+      const updated = !!(filledFork || filledTitle || filledHarness)
+      if (!updated) {
+        if (saved.state === 'queued' && !opts.findEntry(saved.key)) mark(saved, 'delivery-unknown')
+        return {
+          receipt: { ...saved, reused: true },
+          reused: true,
+          updated: false,
+          updatedInPlace: false,
+          filledFork: null,
+          mergedMeta: prev,
+        }
+      }
+      const mergedMeta: CallStartMeta = {
+        start: prev.start,
+        ...((prev.fork || opts.meta.fork) && { fork: prev.fork || opts.meta.fork }),
+        ...((prev.title || opts.meta.title) && { title: prev.title || opts.meta.title }),
+        ...((prev.harness || opts.meta.harness) && { harness: prev.harness || opts.meta.harness }),
+      }
+      const nextText = opts.buildText(mergedMeta)
+      const nextHash = reportHash(nextText)
+      const nextIdentity = callStartIdentity(saved.session, saved.reportId, nextHash)
+      saved.callMeta = mergedMeta
+      saved.updatedAt = Date.now()
+      let updatedInPlace = false
+      if (saved.state === 'queued') {
+        if (!opts.findEntry(saved.key)) {
+          mark(saved, 'delivery-unknown')
+        } else if (opts.updateQueuedEntry(saved.entryId, nextText, nextIdentity)) {
+          saved.hash = nextHash
+          updatedInPlace = true
+        }
+      }
+      return {
+        receipt: { ...saved, reused: true },
+        reused: true,
+        updated: true,
+        updatedInPlace,
+        filledFork,
+        mergedMeta,
+      }
+    }
+
+    if (Object.keys(records).length >= MAX_RECEIPTS) {
+      throw new Error(
+        `call receipt limit (${MAX_RECEIPTS}) reached; archive/reconcile receipts explicitly, no ids were evicted`,
+      )
+    }
+    const textBody = opts.buildText(opts.meta)
+    const identity = callStartIdentity(opts.session, opts.callId, reportHash(textBody))
+    const orphan = opts.findEntry(identity.key)
+    if (orphan && identityOf(orphan).hash !== identity.hash) {
+      throw new Error('call-id conflict with an existing queued call-start')
+    }
+    const entry = orphan ?? opts.createEntry(identity, textBody)
+    const now = Date.now()
+    const receipt: Receipt = {
+      ...identity,
+      entryId: entry.id,
+      state: orphan ? 'delivery-unknown' : 'queued',
+      callMeta: opts.meta,
+      createdAt: now,
+      updatedAt: now,
+    }
+    records[identity.key] = receipt
+    return {
+      receipt,
+      reused: false,
+      updated: false,
+      updatedInPlace: false,
+      filledFork: null,
+      mergedMeta: opts.meta,
+    }
+  })
+}
+
 export function verifyReport(entry: ReceiptEntry): Receipt {
   const identity = identityOf(entry)
-  const saved = getReceipt(identity.session, identity.reportId)
+  const saved = getReceipt(identity.session, identity.reportId, identity.kind)
   if (
     !saved ||
     saved.key !== identity.key ||
     saved.hash !== identity.hash ||
+    saved.kind !== identity.kind ||
     saved.entryId !== entry.id ||
     entry.key !== saved.session
   )
@@ -195,6 +396,7 @@ function recordOf(records: Record<string, Receipt>, entry: ReceiptEntry): Receip
   const same =
     saved &&
     saved.hash === identity.hash &&
+    saved.kind === identity.kind &&
     saved.entryId === entry.id &&
     entry.key === saved.session &&
     identity.session === saved.session &&
@@ -230,7 +432,13 @@ export function deferReport(entry: ReceiptEntry): ReceiptState {
   return change(records => {
     const identity = identityOf(entry)
     const saved = records[identity.key]
-    if (!saved || saved.entryId !== entry.id || saved.hash !== identity.hash || entry.key !== saved.session)
+    if (
+      !saved ||
+      saved.entryId !== entry.id ||
+      saved.hash !== identity.hash ||
+      saved.kind !== identity.kind ||
+      entry.key !== saved.session
+    )
       throw new Error('call receipt does not match its queue entry')
     if (saved.state === 'dispatching') mark(saved, 'queued')
     return saved.state

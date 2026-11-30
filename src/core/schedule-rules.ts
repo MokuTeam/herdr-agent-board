@@ -1,9 +1,10 @@
 // The rules of the schedule that need no files: what an entry may hold, what the session is told
 // when one is due, and which session an entry is for. Storage is src/adapters/schedule-store.ts, sending is
 // src/services/scheduler.ts.
+import { CALL_END_KIND, CALL_START_KIND, CALL_START_UPDATE_KIND } from './call-start.ts'
 import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
-import { CALL_NOTE } from './notices.ts'
+import { CALL_NOTE, CALL_START_NOTE } from './notices.ts'
 import { TURN_RESUME_KIND } from './turn-resume.ts'
 import type { Item } from './types.ts'
 import { formatPrompt, type RouteItem } from './wake/route.ts'
@@ -185,6 +186,12 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
   const from = setter ? ` from ${setter}` : ''
   if (entry.kind === 'call')
     return `[mokupilot call report${notes.length ? `; ${notes.join('; ')}` : ''}]\n${entry.text}\n\n${CALL_NOTE}`
+  if (entry.kind === CALL_START_KIND)
+    return `[mokupilot call start${notes.length ? `; ${notes.join('; ')}` : ''}]\n${entry.text}\n\n${CALL_START_NOTE}`
+  if (entry.kind === CALL_START_UPDATE_KIND)
+    return `[mokupilot call start${notes.length ? `; ${notes.join('; ')}` : ''}] ${entry.text}`
+  if (entry.kind === CALL_END_KIND)
+    return `[mokupilot call end${notes.length ? `; ${notes.join('; ')}` : ''}] ${entry.text}`
   const tag = entry.cron ? `board schedule ${entry.id}${from}: ${entry.cron}` : `board reminder${from}`
   return `[${tag}${notes.length ? `; ${notes.join('; ')}` : ''}] ${entry.text}`
 }

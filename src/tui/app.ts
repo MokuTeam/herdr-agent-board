@@ -156,6 +156,8 @@ function clearCard(it: Item): void {
     doing: '',
     wait: '',
     waitSince: '',
+    callWait: '',
+    callWaits: '',
     ask: '',
     askSince: '',
     result: '',
@@ -253,7 +255,12 @@ function onAction(name: string): void {
     case 'wait':
       if (it)
         ask(t('tui.waitsFor', { name: it.name }), it.wait, text => {
-          save(it.key, text ? { wait: text, waitSince: Date.now(), by: 'user' } : { wait: '', waitSince: '' })
+          save(
+            it.key,
+            text
+              ? { wait: text, waitSince: Date.now(), callWait: '', callWaits: '', by: 'user' }
+              : { wait: '', waitSince: '', callWait: '', callWaits: '' },
+          )
           void refresh()
         })
       return

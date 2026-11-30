@@ -82,6 +82,8 @@ const COMMANDS: string[][] = [
   ['fork', 'look at the logs'],
   ['schedule'],
   ['unschedule', 'all'],
+  ['call-start', '--fork', 'f1', '--title', 'Sync', '--start', '2026-11-30T21:00:00Z'],
+  ['call-end', '--call-id', 'c1'],
   ['call-report', '--file', 'report.md'],
   ['remote', 'on'],
   ['tunnel', 'on'],

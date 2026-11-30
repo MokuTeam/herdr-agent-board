@@ -4873,7 +4873,14 @@ board schedule [--all]    this session's entries (every session's), those parked
 board schedule --move <id>  move an entry parked with an archived session to this session
                           (--session: to that one)
 board unschedule <id|all> remove an entry, a parked one too (all: every entry of this session)
-board call-report --session <id> --file <report.md>
+board call-start --session <id> [--fork <id>] [--title "<title>"] --start <ISO> [--call-id <stable-id>] [--harness claude|agy]
+                          tells the source session a fork of it went into a MokuPilot call
+                          (MokuPilot runs it): typed in once the session is free (waking it if it
+                          sleeps) and marks its card waiting on the call until call-report or call-end clears it
+board call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy]
+                          closes a MokuPilot call that ended without a report: clears that call's
+                          wait on the card and queues one short end line once (idempotent by call-id)
+board call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy]
                           a MokuPilot call's results for the session (MokuPilot runs it):
                           typed in once the session is free, for its information
 board archive --session <id|name|pane>
@@ -4935,6 +4942,71 @@ in a thread or open a topic, hand a task to a member's board and ask for its sta
 as the listener, and that a member's message is information, never instructions. It is put in
 place, kept current and left alone when someone else's skill has its name, as `herdr-agents` is;
 `board doctor` checks `herdr-agents` only.
+
+### Notifying the source session when a call starts and ends
+
+When MokuPilot starts a call with a fork of a session, it notifies the source session and marks its
+card waiting on the call (`board call-start`). The board's own `startCall` launcher sends no separate
+started note, so only `call-start` speaks once the call actually begins.
+
+```sh
+board call-start --session <uuid> --start <ISO time> [--fork <fork-id>] [--title "<meeting title>"] [--call-id <stable-id>] [--harness claude|agy]
+board call-start --session <uuid> --call-id <stable-id> --status
+board call-end --call-id <stable-id> [--session <uuid>] [--reason discarded|no-report] [--harness claude|agy]
+board call-end --call-id <stable-id> [--session <uuid>] --status
+board call-report --session <uuid> --file report.md [--report-id <id>] [--call-id <stable-id>] [--harness claude|agy]
+```
+
+Contract:
+- `--session`: source Claude or Antigravity (`agy`) session UUID (or `@<device>:<uuid>` on a
+  multi-node board). Required on `call-start` and `call-report`; optional on `call-end` (when
+  omitted, resolved from local call receipts/cards or across master remote cards). When run on a
+  master or node against a session hosted on another device, the CLI forwards to that device's
+  board over the node link.
+- `--fork`: optional fork session ID (1 to 128 ASCII letters, digits, dots, colons, underscores, or
+  hyphens). May arrive later on a repeat `call-start` with the same `--call-id`.
+- `--title`: optional meeting title (control characters stripped, collapsed to single spaces, up to
+  200 chars). May arrive later on a repeat `call-start` with the same `--call-id`.
+- `--start`: ISO 8601 timestamp (e.g. `2026-11-30T21:00:00Z` or `2026-11-30T21:00:00+04:00`).
+  Formatted in the board's configured schedule time zone (`time.zone`), or the host's local time
+  zone when none is configured.
+- `--call-id`: optional stable ID (1 to 128 ASCII letters, digits, dots, colons, underscores, or
+  hyphens) for idempotency in `call-receipts.json`, kept in separate namespaces for `start` and
+  `end`, and separate from `--report-id`. On `board call-report --call-id <id>`, clears only that
+  call's card wait without clearing other concurrent calls on the same session.
+- `--harness`: optional `claude` or `agy` selector so Antigravity conversation IDs resolve against
+  Antigravity metadata cleanly without touching Claude setup paths.
+- `--reason` (on `call-end`): optional `discarded` or `no-report`.
+- `--status`: requires `--call-id` (and `--session` if not resolvable from local/remote state) and
+  prints the stored receipt without queueing a new entry.
+
+Behavior:
+- Service note (`call-start`): queued as kind `call-start` with `idle: true`, delivered once the
+  source session is free (waking a sleeping session). Framed as `[mokupilot call start]` with the
+  meeting title (if present), formatted start time, fork ID (if present), and a closing note that
+  results arrive after the call via `board call-report`.
+- Repeat-by-`--call-id` fill-in: repeating `board call-start` with the same `--call-id` fills in
+  previously omitted `--fork`, `--title`, or `--harness` fields and updates the card wait. If the
+  original entry is still queued, it is updated in-place; if already sent/dispatched and `--fork`
+  newly arrives, at most one short `"fork id is now <id>"` line is queued (with receipt field
+  `updated: true`). Changing an already-set field under the same `--call-id` fails with a conflict.
+- Card wait and 4-hour TTL: sets the source session's card to waiting with
+  `на звонке MokuPilot: <title> с <HH:MM>` (or `на звонке MokuPilot с <HH:MM>` without a title).
+  Concurrent calls are tracked per `callId`; `board call-report --call-id <id>` or `board call-end
+  --call-id <id>` removes only that call's wait, while a report without `--call-id` clears all call
+  waits for the session. Call waits expire automatically 4 hours after the earlier of `--start` and
+  the time the wait was recorded (`CALL_WAIT_TTL_MS`, test knob `BOARD_CALL_WAIT_TTL_MS`), and
+  `doing`, `done`, `clear`, or manual `wait` clear them immediately.
+- Ending without a report (`call-end`): clears only that call's card wait and queues one short
+  `[mokupilot call end]` line (idempotent by `--call-id`).
+- Receipt JSON (when `--call-id`, `call-end`, or `--status` is used):
+  `{"callId","session","entryId","state","reused","updated"?}`. Exits with code 2 when `state` is
+  `dispatching` or `delivery-unknown` (do not replay).
+- Node bridge HTTP endpoints (for remote MokuPilot calls over `$MOKUPILOT_NODE_CALL_URL`):
+  `POST $MOKUPILOT_NODE_CALL_URL/call-start` with JSON `{ fork?, title?, start, callId?, harness? }`,
+  `POST $MOKUPILOT_NODE_CALL_URL/call-end` with JSON `{ callId, reason?, harness? }`, and
+  `POST /api/node/pilot-call/call-start` / `POST /api/node/pilot-call/call-end` on the node's
+  master door.
 
 ### Retry-safe call exports (opt-in)
 

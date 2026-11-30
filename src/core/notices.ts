@@ -62,14 +62,16 @@ export interface ReminderNotice {
   note: string
 }
 
-/** A MokuPilot call's results the board typed in (see callNotice). */
+/** A MokuPilot call's results, call-start, or call-end notice the board typed in (see callNotice). */
 export interface CallNotice {
   kind: 'call'
+  start?: true
+  end?: true
   status: 'event'
-  /** The report's title (its first line). */
+  /** The report's, meeting's, or end notice's title (its first line). */
   name: string
   note: string
-  /** The report, without the closing note. */
+  /** The report or call notice body, without the closing note. */
   detail: string
 }
 
@@ -218,22 +220,37 @@ export const callTitle = (report: unknown): string =>
 export const CALL_NOTE =
   'This is for your information: the results of a MokuPilot call the user held with a fork of this session. Take the decisions into account; do not start work on them unless the user asks.'
 /**
- * A MokuPilot call's results the board typed in (`board call-report`, core/schedule-rules.ts
- * promptOf), "[mokupilot call report; notes]\n<report>\n\n<CALL_NOTE>", as { kind: 'call', status:
- * 'event', name: the report's title (its first line), note, detail: the report without the note }.
+ * What follows a MokuPilot call-start notice in the session's prompt (core/schedule-rules.ts
+ * promptOf): informational only, results arrive after the call via board call-report.
+ */
+export const CALL_START_NOTE =
+  'This is for your information: the owner took a fork of this session into a MokuPilot call. Call results will arrive here after the call via board call-report. Do not start new work on this note unless the user asks.'
+/**
+ * A MokuPilot call's results, call-start, or call-end notice the board typed in (`board call-report` /
+ * `board call-start` / `board call-end`, core/schedule-rules.ts promptOf),
+ * "[mokupilot call report|start|end; notes]\n<body>\n\n<note>",
+ * as { kind: 'call', start?, end?, status: 'event', name: the first line's title, note, detail }.
  * Null for anything else.
  */
 export function callNotice(text: unknown): CallNotice | null {
-  const m = /^\[mokupilot call report\b((?:[^[\]]|\[[^\]]*\])*)\]\s*([\s\S]*)$/.exec(String(text ?? '').trim())
+  const m = /^\[mokupilot call (report|start|end)\b((?:[^[\]]|\[[^\]]*\])*)\]\s*([\s\S]*)$/.exec(
+    String(text ?? '').trim(),
+  )
   if (!m) return null
-  let body = (m[2] ?? '').trim()
-  if (body.endsWith(CALL_NOTE)) body = body.slice(0, -CALL_NOTE.length).trim()
+  const tag = m[1]
+  const isStart = tag === 'start'
+  const isEnd = tag === 'end'
+  let body = (m[3] ?? '').trim()
+  if (isStart && body.endsWith(CALL_START_NOTE)) body = body.slice(0, -CALL_START_NOTE.length).trim()
+  else if (!isStart && !isEnd && body.endsWith(CALL_NOTE)) body = body.slice(0, -CALL_NOTE.length).trim()
   const title = callTitle(body)
   return {
     kind: 'call',
+    ...(isStart && { start: true as const }),
+    ...(isEnd && { end: true as const }),
     status: 'event',
     name: clip(title, 200),
-    note: clip((m[1] ?? '').replace(/^\s*;/, '').trim(), 300),
+    note: clip((m[2] ?? '').replace(/^\s*;/, '').trim(), 300),
     // Whole (#187): the thread's budget counts it with the rest (core/transcript.ts fitThread).
     detail: body,
   }
