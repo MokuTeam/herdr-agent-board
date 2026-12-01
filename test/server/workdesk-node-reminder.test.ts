@@ -84,6 +84,9 @@ for (const scenario of ['finish', 'wake', 'ambiguous after wake'] as const) {
         return db
           .query<{ phase: string }, [string]>('SELECT phase FROM workdesk_worker_phases WHERE sid = ?')
           .get(nodeKey(bound.id, worker))
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'SQLITE_BUSY') return null
+        throw error
       } finally {
         db.close()
       }
