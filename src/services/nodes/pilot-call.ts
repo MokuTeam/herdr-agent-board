@@ -9,9 +9,12 @@
 //    session on the master or a third device, openForNode() resolves the target and mints a grant
 //    scoped to `ownerDevice` so services/nodes/pilot-bridge.ts can proxy the call over the link.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isRecord } from '../../adapters/json-store.ts'
+import { dirname, join } from 'node:path'
+import { isRecord, readJson, replaceFile } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import { t } from '../../core/lang.ts'
 import { callHarnessOf, callLink, pilotCallable } from '../../core/mokupilot.ts'
 import { mokupilotMode, resolveMode, type Viewer } from '../../core/mokupilot-mode.ts'
@@ -121,12 +124,18 @@ export interface NodePilotCallsDeps {
   home?: string
   platform?: string
   env?: Record<string, string | undefined>
+  stateDir?: string
   /** Grant TTL in ms (default 6 hours). */
   grantTtlMs?: number
   /** Probe timeout in ms (default 5 s). */
   checkTimeoutMs?: number
   /** Maximum active bridge grants per calling node (#730, default 16). */
   maxGrantsPerNode?: number
+}
+
+type SerializedGrant = Omit<NodePilotCallGrant, 'allowedSessions' | 'runs'> & {
+  allowedSessions: string[]
+  runs: string[]
 }
 
 const CHECK_TIMEOUT_MS = 5000
@@ -187,6 +196,7 @@ function parseJsonBody(rawBody: string): { ok: true; value: unknown } | { ok: fa
 export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const grants = new Map<string, NodePilotCallGrant>()
   const grantedParents = new Map<string, Map<string, number>>()
+  const grantsFile = join(deps.stateDir ?? stateDir(), 'pilot-call-grants.json')
   const stdinChains = new Map<string, Promise<void>>()
   const own = deps.own ?? ownAddresses
   const launch = deps.launch ?? startCall
@@ -194,9 +204,104 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const checkTimeoutMs = deps.checkTimeoutMs ?? knobMs('BOARD_PILOT_CHECK_MS', CHECK_TIMEOUT_MS)
   const maxGrantsPerNode = Math.max(1, deps.maxGrantsPerNode ?? DEFAULT_MAX_GRANTS_PER_NODE)
 
-  function sweep(): void {
+  function saveState(): void {
+    try {
+      if (grants.size === 0 && grantedParents.size === 0) {
+        rmSync(grantsFile, { force: true })
+        return
+      }
+      const grantsOut = [...grants.values()].map(g => ({
+        ...g,
+        allowedSessions: [...g.allowedSessions],
+        runs: [...g.runs],
+      }))
+      const parentsOut = Object.fromEntries(
+        [...grantedParents].filter(([, m]) => m.size > 0).map(([d, m]) => [d, Object.fromEntries(m)]),
+      )
+      mkdirSync(dirname(grantsFile), { recursive: true })
+      replaceFile(
+        grantsFile,
+        JSON.stringify({ version: 1, grants: grantsOut, grantedParents: parentsOut }),
+        undefined,
+        0o600,
+      )
+    } catch (err) {
+      deps.log(`pilot-call: saving grants failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  function loadState(): void {
+    if (!nodesConfig(deps.cfg.nodes) || !existsSync(grantsFile)) return
+    const raw = readJson(grantsFile, isRecord)
+    if (raw?.version !== 1 || !Array.isArray(raw.grants)) return
     const now = Date.now()
-    for (const [id, g] of grants) if (g.expiresAt <= now) grants.delete(id)
+    let dirty = false
+    const countByOwner = new Map<string, number>()
+    for (const e of raw.grants) {
+      if (
+        !isRecord(e) ||
+        !isPilotCallId(e.id) ||
+        typeof e.token !== 'string' ||
+        !e.token ||
+        typeof e.expiresAt !== 'number' ||
+        e.expiresAt <= now
+      ) {
+        dirty = true
+        continue
+      }
+      const s = e as unknown as SerializedGrant
+      if (s.ownerDevice) {
+        const n = countByOwner.get(s.ownerDevice) ?? 0
+        if (n >= maxGrantsPerNode) {
+          dirty = true
+          continue
+        }
+        countByOwner.set(s.ownerDevice, n + 1)
+      }
+      const localTarget = s.target?.kind === 'local'
+      if (localTarget && Array.isArray(s.runs) && s.runs.length > 0) dirty = true
+      grants.set(s.id, {
+        ...s,
+        allowedSessions: new Set(Array.isArray(s.allowedSessions) ? s.allowedSessions : []),
+        runs: localTarget ? new Set() : new Set(Array.isArray(s.runs) ? s.runs : []),
+      })
+    }
+    if (isRecord(raw.grantedParents)) {
+      for (const [dev, rec] of Object.entries(raw.grantedParents)) {
+        if (!isRecord(rec)) continue
+        const kept = Object.entries(rec).filter((x): x is [string, number] => typeof x[1] === 'number' && x[1] > now)
+        if (kept.length !== Object.keys(rec).length) dirty = true
+        if (kept.length > MAX_PARENTS_PER_NODE) {
+          kept.sort((a, b) => a[1] - b[1])
+          kept.splice(0, kept.length - MAX_PARENTS_PER_NODE)
+          dirty = true
+        }
+        if (kept.length > 0) grantedParents.set(dev, new Map(kept))
+      }
+    }
+    if (dirty) saveState()
+  }
+
+  loadState()
+
+  function sweep(persist = true): void {
+    const now = Date.now()
+    let removed = false
+    for (const [id, g] of grants) {
+      if (g.expiresAt <= now) {
+        grants.delete(id)
+        removed = true
+      }
+    }
+    for (const [dev, map] of grantedParents) {
+      for (const [k, exp] of map)
+        if (exp <= now) {
+          map.delete(k)
+          removed = true
+        }
+      if (map.size === 0) grantedParents.delete(dev)
+    }
+    if (removed && persist) saveState()
   }
 
   function bridgeEnabled(device: string): boolean {
@@ -316,7 +421,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     profileFolder: string
     harness?: PilotHarness
   }): NodePilotCallGrant {
-    sweep()
+    sweep(false)
     const grantId = randomBytes(16).toString('base64url')
     const token = randomBytes(32).toString('base64url')
     const grant: NodePilotCallGrant = {
@@ -338,6 +443,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       expiresAt: Date.now() + grantTtlMs,
     }
     grants.set(grantId, grant)
+    saveState()
     return grant
   }
 
@@ -547,7 +653,11 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
               if (!droppingLine && lineBuf) {
                 const initSid = extractInitSessionId(lineBuf)
                 if (initSid && initSid.toLowerCase() !== grant.session.toLowerCase()) {
-                  grant.allowedSessions.add(initSid.toLowerCase())
+                  const lower = initSid.toLowerCase()
+                  if (!grant.allowedSessions.has(lower)) {
+                    grant.allowedSessions.add(lower)
+                    if (grants.has(grant.id)) saveState()
+                  }
                 }
               }
               lineBuf = ''
@@ -648,7 +758,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         },
       })
       if (!started.ok) {
-        grants.delete(grant.id)
+        if (grants.delete(grant.id)) saveState()
         return started
       }
       deps.log(`pilot-call: launched MokuPilot for ${item.key} via grant ${grant.id.slice(0, 8)}`)
@@ -736,6 +846,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         ...(resolved.harness && { harness: resolved.harness }),
       })
       recordCallParent(callingDevice, grant.prefixedKey)
+      saveState()
       deps.log(
         `pilot-call: opened bridge grant ${grant.id.slice(0, 8)} for node ${callingDevice} -> ${resolved.prefixedKey}`,
       )
@@ -861,12 +972,14 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     },
 
     revokeForNode(callingDevice) {
-      grantedParents.delete(callingDevice)
+      let changed = grantedParents.delete(callingDevice)
       for (const [id, grant] of [...grants.entries()]) {
         if (grant.ownerDevice !== callingDevice) continue
         grants.delete(id)
+        changed = true
         void closeGrantRuns(grant, true)
       }
+      if (changed) saveState()
     },
 
     async startRun(grant, rawBody) {
@@ -896,8 +1009,9 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
         const ans = await deps.localPilotCall.start(forwarded)
         const body = ans.body as { ok?: unknown; id?: unknown }
-        if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id)) {
+        if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id) && !grant.runs.has(body.id)) {
           grant.runs.add(body.id)
+          if (grants.has(grant.id)) saveState()
         }
         return answerToResponse(ans)
       }
@@ -905,8 +1019,9 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const text = await res.text()
       try {
         const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
-        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id)) {
+        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id) && !grant.runs.has(parsed.id)) {
           grant.runs.add(parsed.id)
+          if (grants.has(grant.id)) saveState()
         }
       } catch {}
       return new Response(text, {
@@ -1043,7 +1158,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     },
 
     async end(grant) {
-      grants.delete(grant.id)
+      if (grants.delete(grant.id)) saveState()
       await closeGrantRuns(grant, false)
       return jsonRes(200, { ok: true })
     },

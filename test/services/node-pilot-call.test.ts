@@ -601,3 +601,181 @@ describe('createNodePilotCall Antigravity CLI (harness: agy)', () => {
     call.closeAll()
   })
 })
+
+describe('createNodePilotCall idle close window (#1025)', () => {
+  test('survives 2 min without an events client, lets a new events client continue, and closes after 5 min idle', async () => {
+    const prevPace = process.env.BOARD_TEST_PACE
+    const prevIdle = process.env.BOARD_PILOT_CALL_IDLE_MS
+    onTestFinished(() => {
+      if (prevPace === undefined) delete process.env.BOARD_TEST_PACE
+      else process.env.BOARD_TEST_PACE = prevPace
+      if (prevIdle === undefined) delete process.env.BOARD_PILOT_CALL_IDLE_MS
+      else process.env.BOARD_PILOT_CALL_IDLE_MS = prevIdle
+    })
+    // Pace 0.005 turns 60 s into 300 ms, 2 min into 600 ms, and 5 min into 1500 ms.
+    process.env.BOARD_TEST_PACE = '0.005'
+    delete process.env.BOARD_PILOT_CALL_IDLE_MS
+
+    const { homeDir, claudeDir, writeTranscript } = makeEnv()
+    const nodeDir = join(homeDir, 'proj')
+    mkdirSync(nodeDir, { recursive: true })
+    writeTranscript(nodeDir, [{ type: 'user', cwd: nodeDir, sessionId: SID, message: { role: 'user', content: 'hi' } }])
+    const home = createClaudeHome(claudeDir)
+    const profiles = profileSet(
+      [{ id: 'default', title: 'Default', dir: claudeDir, color: 'indigo', hidden: false }],
+      claudeDir,
+    )
+
+    const kills: string[] = []
+    const logs: string[] = []
+    let fakeChild: (EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough }) | null = null
+
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: (): Pick<ClaudeHome, 'transcriptPath'> => home, liveSessions: () => new Map() },
+      items: () => [makeItem(nodeDir)],
+      log: line => logs.push(line),
+      claudeBin: () => '/usr/bin/claude',
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: (sig?: NodeJS.Signals) => {
+            const s = sig ?? 'SIGTERM'
+            kills.push(s)
+            if (s === 'SIGKILL') child.emit('close', null, 'SIGKILL')
+            return true
+          },
+        })
+        fakeChild = child
+        return child as unknown as ChildProcess
+      },
+    })
+    onTestFinished(() => call.closeAll())
+
+    const started = await call.start({ session: SID, cwd: nodeDir, profile: 'default', profileFolder: '', fork: true })
+    expect(started.status).toBe(200)
+    const runId = (started.body as { id: string }).id
+    if (!fakeChild) throw new Error('missing spawned child')
+    const child = fakeChild as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough }
+
+    // Client 1 attaches, reads initial comment, then disconnects.
+    const ac1 = new AbortController()
+    const res1 = call.events(runId, new Request('http://127.0.0.1/events', { signal: ac1.signal }))
+    if (!res1.body) throw new Error('missing events body 1')
+    const reader1 = res1.body.getReader()
+    await reader1.read()
+    ac1.abort()
+    await reader1.cancel().catch(() => {})
+
+    // Wait 2 simulated minutes (600 ms > old 60 s default, < new 5 min default).
+    await new Promise(r => setTimeout(r, 600))
+    expect(kills).toEqual([])
+
+    // Emit stdout while disconnected (buffered into backlog), then reattach client 2.
+    const msgDuring = JSON.stringify({ type: 'assistant', text: 'during-disconnect' })
+    child.stdout.write(`${msgDuring}\n`)
+
+    const ac2 = new AbortController()
+    const res2 = call.events(runId, new Request('http://127.0.0.1/events', { signal: ac2.signal }))
+    if (!res2.body) throw new Error('missing events body 2')
+    const reader2 = res2.body.getReader()
+    const decoder = new TextDecoder()
+    let seen = ''
+    const waitForText = async (needle: string): Promise<void> => {
+      const deadline = Date.now() + 1000
+      while (!seen.includes(needle) && Date.now() < deadline) {
+        const next = await reader2.read()
+        if (next.done) break
+        seen += decoder.decode(next.value, { stream: true })
+      }
+      expect(seen).toContain(needle)
+    }
+
+    await waitForText('during-disconnect')
+
+    const msgAfter = JSON.stringify({ type: 'assistant', text: 'after-reattach' })
+    child.stdout.write(`${msgAfter}\n`)
+    await waitForText('after-reattach')
+    expect(call.stdin(runId, { line: '{"type":"user"}' }).status).toBe(200)
+
+    // Stay attached past the original 5 min mark (total > 1600 ms) to verify events() cleared the idle timer.
+    await new Promise(r => setTimeout(r, 1000))
+    expect(kills).toEqual([])
+
+    // Now disconnect client 2 and verify the run closes after the 5 min idle window (~1500 ms).
+    ac2.abort()
+    await reader2.cancel().catch(() => {})
+    const closeDeadline = Date.now() + 2500
+    while (kills.length === 0 && Date.now() < closeDeadline) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+    expect(kills).toContain('SIGKILL')
+    expect(logs.some(l => l.includes('client disconnected too long, closing'))).toBe(true)
+  }, 10_000)
+
+  test('BOARD_PILOT_CALL_IDLE_MS knob still overrides the default idle close timeout', async () => {
+    const prevPace = process.env.BOARD_TEST_PACE
+    const prevIdle = process.env.BOARD_PILOT_CALL_IDLE_MS
+    onTestFinished(() => {
+      if (prevPace === undefined) delete process.env.BOARD_TEST_PACE
+      else process.env.BOARD_TEST_PACE = prevPace
+      if (prevIdle === undefined) delete process.env.BOARD_PILOT_CALL_IDLE_MS
+      else process.env.BOARD_PILOT_CALL_IDLE_MS = prevIdle
+    })
+    process.env.BOARD_TEST_PACE = '1'
+    process.env.BOARD_PILOT_CALL_IDLE_MS = '60'
+
+    const { homeDir, claudeDir, writeTranscript } = makeEnv()
+    const nodeDir = join(homeDir, 'proj')
+    mkdirSync(nodeDir, { recursive: true })
+    writeTranscript(nodeDir, [{ type: 'user', cwd: nodeDir, sessionId: SID, message: { role: 'user', content: 'hi' } }])
+    const home = createClaudeHome(claudeDir)
+    const profiles = profileSet(
+      [{ id: 'default', title: 'Default', dir: claudeDir, color: 'indigo', hidden: false }],
+      claudeDir,
+    )
+
+    const kills: string[] = []
+    const logs: string[] = []
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: (): Pick<ClaudeHome, 'transcriptPath'> => home, liveSessions: () => new Map() },
+      items: () => [makeItem(nodeDir)],
+      log: line => logs.push(line),
+      claudeBin: () => '/usr/bin/claude',
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: (sig?: NodeJS.Signals) => {
+            const s = sig ?? 'SIGTERM'
+            kills.push(s)
+            if (s === 'SIGKILL') child.emit('close', null, 'SIGKILL')
+            return true
+          },
+        })
+        return child as unknown as ChildProcess
+      },
+    })
+    onTestFinished(() => call.closeAll())
+
+    const started = await call.start({ session: SID, cwd: nodeDir, profile: 'default', profileFolder: '', fork: true })
+    expect(started.status).toBe(200)
+
+    const deadline = Date.now() + 500
+    while (kills.length === 0 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    expect(kills).toContain('SIGKILL')
+    expect(logs.some(l => l.includes('no client connected in time, closing'))).toBe(true)
+  })
+})

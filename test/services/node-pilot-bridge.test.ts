@@ -5,7 +5,7 @@
 // 4. startForItem link mode returns mokupilot:// link for any viewer (including NAT) while keeping node probe; auto/local unchanged (#754).
 // 5. Longer timeouts for start/files RPCs and cleanup close(kill:true) when start finishes after 504.
 import { describe, expect, onTestFinished, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PilotBridgeRequest } from '../../src/core/pilot-call.ts'
@@ -71,6 +71,7 @@ function makeBridge(over: Partial<Parameters<typeof createNodePilotBridge>[0]> =
     items: () => [],
     profiles: () => profiles,
     log: () => {},
+    stateDir: dir,
     ...over,
   })
   onTestFinished(() => bridge.close())
@@ -237,6 +238,7 @@ describe('NodePilotBridge reconnect, back-pressure, and timeouts (#729)', () => 
         links: { link: () => null, onChange: () => () => {} },
         port: () => 12422,
         log: () => {},
+        stateDir: scratchDir(),
       }),
       log: () => {},
     })
@@ -478,6 +480,7 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: fakeLocalCall,
       ownItems: () => [masterItem],
       remoteItems: () => [server2Item],
@@ -576,6 +579,7 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
         links: { link: id => (id === 'server-1' ? fakeLink : null), onChange: () => () => {} },
         port: () => 12422,
         log: () => {},
+        stateDir: dir,
         own: () => ['100.64.0.1'],
         launch: fakeLaunch,
       })
@@ -766,6 +770,7 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       links: { link: () => null, onChange: () => () => {} },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: localCall,
       ownItems: () => [masterItem],
       masterId: () => 'laptop',
@@ -813,6 +818,7 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       links: { link: () => null, onChange: () => () => {} },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: localCall,
       ownItems: () => [masterItem],
       masterId: () => 'laptop',
@@ -827,6 +833,7 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       links: { link: () => null, onChange: () => () => {} },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
     })
     onTestFinished(() => plainCalls.close())
     expect(plainCalls.bridgeEnabled('local')).toBe(false)
@@ -885,6 +892,7 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       links: { link: () => null, onChange: () => () => {} },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: fakeLocal,
       ownItems: () => [masterItem],
       masterId: () => 'laptop',
@@ -1065,5 +1073,380 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true, id: 'ce-1' })
     await s.reader.cancel()
+  })
+})
+
+describe('bridge grant persistence across restart (#1025)', () => {
+  test('node bridge grants survive restart with 0600 state file, drop expired entries, and clear on end or opt-out', async () => {
+    const dir = scratchDir()
+    const grantsPath = join(dir, 'pilot-bridge-grants.json')
+
+    const bridge1 = makeBridge({ stateDir: dir, grantTtlMs: 60_000 })
+    const stream1 = bridge1.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const s1 = await readBridgeReqs(stream1)
+
+    const openP = bridge1.open({ session: SID_MASTER })
+    const openReq = await s1.nextReq()
+    bridge1.respond(openReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-persist-remote',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const openBody = (await (await openP).json()) as { ok: boolean; url: string; token: string }
+    expect(openBody.ok).toBe(true)
+    const grantId = openBody.url.split('/').pop() as string
+    const token = openBody.token
+
+    expect(existsSync(grantsPath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(grantsPath).mode & 0o777).toBe(0o600)
+    }
+
+    // Simulated graceful restart: close first instance, create second over the same stateDir.
+    await s1.reader.cancel()
+    bridge1.close()
+
+    const bridge2 = makeBridge({ stateDir: dir, grantTtlMs: 60_000 })
+    expect(bridge2.authorize(grantId, 'Bearer wrong-token')).toBeNull()
+    const grant2 = bridge2.authorize(grantId, `Bearer ${token}`)
+    expect(grant2).not.toBeNull()
+    expect(grant2?.remoteGrantId).toBe('grant-persist-remote')
+    if (!grant2) throw new Error('expected persisted grant after restart')
+
+    // Preserved remoteGrantId still forwards RPCs over a new bridge stream.
+    const stream2 = bridge2.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const s2 = await readBridgeReqs(stream2)
+    const callP = bridge2.deliverCallEnd(grant2, { callId: 'c-persist', reason: 'done' })
+    const callReq = await s2.nextReq()
+    expect(callReq.op).toBe('call-end')
+    expect(callReq.grantId).toBe('grant-persist-remote')
+    bridge2.respond(callReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, id: 'ce-persist' }),
+    })
+    expect((await callP).status).toBe(200)
+
+    // Ending the grant removes it from disk so a third instance refuses it.
+    const endP = bridge2.end(grant2)
+    const endReq = await s2.nextReq()
+    expect(endReq.op).toBe('end')
+    bridge2.respond(endReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true }),
+    })
+    expect((await endP).status).toBe(200)
+    expect(existsSync(grantsPath)).toBe(false)
+
+    await s2.reader.cancel()
+    bridge2.close()
+
+    const bridge3 = makeBridge({ stateDir: dir, grantTtlMs: 60_000 })
+    expect(bridge3.authorize(grantId, `Bearer ${token}`)).toBeNull()
+    bridge3.close()
+
+    // Expired grant is dropped on restart and pruned from disk.
+    const expDir = scratchDir()
+    const expPath = join(expDir, 'pilot-bridge-grants.json')
+    const shortBridge = makeBridge({ stateDir: expDir, grantTtlMs: 30 })
+    const expStream = shortBridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const sExp = await readBridgeReqs(expStream)
+    const expOpenP = shortBridge.open({ session: SID_MASTER })
+    const expReq = await sExp.nextReq()
+    shortBridge.respond(expReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-expired-remote',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const expBody = (await (await expOpenP).json()) as { url: string; token: string }
+    const expGrantId = expBody.url.split('/').pop() as string
+    await sExp.reader.cancel()
+    shortBridge.close()
+
+    await new Promise(r => setTimeout(r, 50))
+    const restartedExp = makeBridge({ stateDir: expDir, grantTtlMs: 60_000 })
+    expect(restartedExp.authorize(expGrantId, `Bearer ${expBody.token}`)).toBeNull()
+    expect(existsSync(expPath)).toBe(false)
+    restartedExp.close()
+
+    // Opting out via sync() clears persisted grants; disabled/unconfigured bridge writes nothing.
+    const offDir = scratchDir()
+    const offPath = join(offDir, 'pilot-bridge-grants.json')
+    const nodeCfg: Record<string, unknown> = { id: 'server-1', port: 12430, workRoot: offDir }
+    const cfgMutable = { node: nodeCfg } as Config
+    const offBridge = makeBridge({ cfg: cfgMutable, stateDir: offDir, grantTtlMs: 60_000 })
+    const offStream = offBridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const sOff = await readBridgeReqs(offStream)
+    const offOpenP = offBridge.open({ session: SID_MASTER })
+    const offReq = await sOff.nextReq()
+    offBridge.respond(offReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-optout-remote',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const offBody = (await (await offOpenP).json()) as { url: string; token: string }
+    const offGrantId = offBody.url.split('/').pop() as string
+    expect(existsSync(offPath)).toBe(true)
+    nodeCfg.pilotBridge = false
+    offBridge.sync()
+    expect(existsSync(offPath)).toBe(false)
+    expect(offBridge.authorize(offGrantId, `Bearer ${offBody.token}`)).toBeNull()
+    await sOff.reader.cancel()
+    offBridge.close()
+
+    const plainDir = scratchDir()
+    const plainBridge = makeBridge({ cfg: {} as Config, stateDir: plainDir })
+    expect(existsSync(join(plainDir, 'pilot-bridge-grants.json'))).toBe(false)
+    plainBridge.close()
+  })
+
+  test('master bridge grants survive restart with 0600 state file, keep limits and runs/forks, and drop expired entries', async () => {
+    const dir = scratchDir()
+    const grantsPath = join(dir, 'pilot-call-grants.json')
+    const FORK_SID = '44444444-5555-6666-7777-888888888888'
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'atlas-master') })
+    const server2Item = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: join(dir, 'atlas-server2'),
+    })
+    const startBodies: Record<string, unknown>[] = []
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async raw => {
+        startBodies.push(raw as Record<string, unknown>)
+        return { status: 200, body: { ok: true, id: RUN_ID } }
+      },
+      events: () => {
+        const initLine = JSON.stringify({
+          line: JSON.stringify({ type: 'system', subtype: 'init', session_id: FORK_SID }),
+        })
+        const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const fakeServer2Link: Pick<Link, 'fetch' | 'state' | 'onState'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      onState: () => () => {},
+      async fetch(path: string) {
+        if (path === '/api/node/pilot-call/check') {
+          return new Response(JSON.stringify({ ok: true, cwd: server2Item.cwd, profile: 'default' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (path === '/api/node/pilot-call/start') {
+          return new Response(JSON.stringify({ ok: true, id: RUN_ID }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }
+
+    const mkCalls = (grantTtlMs = 60_000, cfgOverride?: Config) =>
+      createNodePilotCalls({
+        cfg:
+          cfgOverride ??
+          ({
+            nodes: {
+              id: 'laptop',
+              devices: {
+                'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+                'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+              },
+            },
+          } as Config),
+        links: {
+          link: id => (id === 'server-2' ? (fakeServer2Link as unknown as Link) : null),
+          onChange: () => () => {},
+        },
+        port: () => 12422,
+        log: () => {},
+        stateDir: dir,
+        localPilotCall: fakeLocal,
+        ownItems: () => [masterItem],
+        remoteItems: () => [server2Item],
+        masterId: () => 'laptop',
+        grantTtlMs,
+        maxGrantsPerNode: 2,
+      })
+
+    const calls1 = mkCalls(60_000)
+    const openBridge = await calls1.openForNode('server-1', { session: SID_MASTER })
+    expect(openBridge.status).toBe(200)
+    const bridgeGrantId = (openBridge.body as { grantId: string }).grantId
+    const bridgeGrant1 = calls1.authorizeForNode('server-1', bridgeGrantId)
+    if (!bridgeGrant1) throw new Error('expected bridge grant')
+
+    const startRes = await calls1.startRun(bridgeGrant1, { fork: true })
+    expect(startRes.status).toBe(200)
+    const evRes = await calls1.events(bridgeGrant1, RUN_ID, new Request('http://127.0.0.1/events'))
+    await evRes.text()
+
+    const openLocalRes = await calls1.openLocal({ device: 'server-2', session: SID_SERVER2 })
+    expect(openLocalRes.status).toBe(200)
+    const localBody = (await openLocalRes.json()) as { url: string; token: string }
+    const localGrantId = localBody.url.split('/').pop() as string
+    const localGrant1 = calls1.authorize(localGrantId, `Bearer ${localBody.token}`)
+    if (!localGrant1) throw new Error('expected local grant')
+    expect((await calls1.startRun(localGrant1, { fork: true })).status).toBe(200)
+
+    expect(existsSync(grantsPath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(grantsPath).mode & 0o777).toBe(0o600)
+    }
+
+    // Simulated restart: close first instance, open second over same stateDir.
+    calls1.close()
+    const calls2 = mkCalls(60_000)
+
+    const bridgeGrant2 = calls2.authorizeForNode('server-1', bridgeGrantId)
+    expect(bridgeGrant2).not.toBeNull()
+    expect(calls2.authorizeForNode('server-2', bridgeGrantId)).toBeNull()
+    expect(calls2.authorize(bridgeGrantId, `Bearer ${localBody.token}`)).toBeNull()
+    if (!bridgeGrant2) throw new Error('expected bridge grant after restart')
+
+    const localGrant2 = calls2.authorize(localGrantId, `Bearer ${localBody.token}`)
+    expect(localGrant2).not.toBeNull()
+    if (!localGrant2) throw new Error('expected local grant after restart')
+    expect(calls2.authorize(localGrantId, 'Bearer wrong-token')).toBeNull()
+    expect(calls2.authorizeForNode('server-1', localGrantId)).toBeNull()
+    expect(calls2.allowsCallParent('server-1', SID_MASTER)).toBe(true)
+
+    // Local runs are dropped on master restart; remote node runs and observed fork UUIDs are kept.
+    const postLocalRun = await calls2.runPost(
+      bridgeGrant2,
+      RUN_ID,
+      'stdin',
+      JSON.stringify({ line: '{"type":"user"}' }),
+    )
+    expect(postLocalRun.status).toBe(404)
+    const postRemoteRun = await calls2.runPost(
+      localGrant2,
+      RUN_ID,
+      'stdin',
+      JSON.stringify({ line: '{"type":"user"}' }),
+    )
+    expect(postRemoteRun.status).toBe(200)
+    const resumeFork = await calls2.startRun(bridgeGrant2, { fork: false, session: FORK_SID })
+    expect(resumeFork.status).toBe(200)
+    expect(startBodies.at(-1)?.session).toBe(FORK_SID)
+
+    // Per-node grant limit (maxGrantsPerNode = 2) includes surviving grants.
+    const secondGrant = await calls2.openForNode('server-1', { session: SID_MASTER })
+    expect(secondGrant.status).toBe(200)
+    const thirdGrant = await calls2.openForNode('server-1', { session: SID_MASTER })
+    expect(thirdGrant.status).toBe(429)
+
+    // Revoking server-1 clears its persisted grants/parents while keeping localGrantId across another restart.
+    calls2.revokeForNode('server-1')
+    calls2.close()
+
+    const calls3 = mkCalls(60_000)
+    expect(calls3.authorizeForNode('server-1', bridgeGrantId)).toBeNull()
+    expect(calls3.allowsCallParent('server-1', SID_MASTER)).toBe(false)
+    expect(calls3.authorize(localGrantId, `Bearer ${localBody.token}`)).not.toBeNull()
+    calls3.close()
+
+    // Expired grants are dropped on restart and cleaned from disk.
+    const expDir = scratchDir()
+    const expPath = join(expDir, 'pilot-call-grants.json')
+    const shortCalls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: expDir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+      grantTtlMs: 30,
+    })
+    const expOpen = await shortCalls.openForNode('server-1', { session: SID_MASTER })
+    expect(expOpen.status).toBe(200)
+    const expGrantId = (expOpen.body as { grantId: string }).grantId
+    shortCalls.close()
+
+    await new Promise(r => setTimeout(r, 50))
+    const restartedExp = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: expDir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+      grantTtlMs: 60_000,
+    })
+    expect(restartedExp.authorizeForNode('server-1', expGrantId)).toBeNull()
+    expect(restartedExp.allowsCallParent('server-1', SID_MASTER)).toBe(true)
+    expect((JSON.parse(readFileSync(expPath, 'utf8')) as { grants: unknown[] }).grants).toEqual([])
+    restartedExp.revokeForNode('server-1')
+    expect(existsSync(expPath)).toBe(false)
+    restartedExp.close()
+
+    // Non-master setup does no state-file I/O.
+    const plainDir = scratchDir()
+    const plainCalls = createNodePilotCalls({
+      cfg: {} as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: plainDir,
+    })
+    expect(existsSync(join(plainDir, 'pilot-call-grants.json'))).toBe(false)
+    plainCalls.close()
   })
 })
