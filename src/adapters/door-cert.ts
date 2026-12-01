@@ -11,8 +11,9 @@ import {
   X509Certificate,
 } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
+import { Agent as HttpsAgent, type AgentOptions as HttpsAgentOptions, request as httpsRequest } from 'node:https'
 import { join } from 'node:path'
-import { connect as tlsConnect } from 'node:tls'
+import { type PeerCertificate, checkServerIdentity as tlsCheckServerIdentity, connect as tlsConnect } from 'node:tls'
 import { replaceFile } from './json-store.ts'
 import { nodeDir } from './paths.ts'
 
@@ -186,27 +187,246 @@ export function ensureDoorCert(nodeId: string, dir = nodeDir()): DoorCert {
   return made
 }
 
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1'])
+
+function checkPinnedIdentity(expected: Buffer, host: string, cert: PeerCertificate): Error | undefined {
+  const raw = (cert as { raw?: Uint8Array } | null | undefined)?.raw
+  if (!(raw instanceof Uint8Array)) {
+    return Object.assign(new Error('door certificate missing raw DER bytes'), { code: 'ERR_DOOR_CERT_MISMATCH' })
+  }
+  const got = createHash('sha256').update(raw).digest()
+  if (got.length !== expected.length || !timingSafeEqual(got, expected)) {
+    return Object.assign(new Error('door certificate does not match the pinned certificate'), {
+      code: 'ERR_DOOR_CERT_MISMATCH',
+    })
+  }
+  const cleanHost = host.replace(/^\[|\]$/g, '')
+  const directErr = tlsCheckServerIdentity(cleanHost, cert)
+  if (!directErr) return undefined
+  // Direct tailnet/LAN links dial a node IP while the door cert SAN lists loopback addresses.
+  if (!LOOPBACK_HOSTS.has(cleanHost) && !tlsCheckServerIdentity('127.0.0.1', cert)) return undefined
+  return directErr
+}
+
 /**
  * Bun `fetch` TLS options that pin the exact certificate `certPem` (both as trust anchor `ca` and by
- * raw DER SHA-256 comparison in `checkServerIdentity`).
+ * raw DER SHA-256 + SAN verification in `checkServerIdentity`).
  */
 export function pinnedTls(certPem: string): NonNullable<BunFetchRequestInit['tls']> {
   const expected = createHash('sha256').update(new X509Certificate(certPem).raw).digest()
   return {
     ca: certPem,
     rejectUnauthorized: true,
-    checkServerIdentity(_host, cert) {
-      const raw = (cert as { raw?: Uint8Array } | null | undefined)?.raw
-      if (!(raw instanceof Uint8Array)) {
-        return Object.assign(new Error('door certificate missing raw DER bytes'), { code: 'ERR_DOOR_CERT_MISMATCH' })
-      }
-      const got = createHash('sha256').update(raw).digest()
-      if (got.length !== expected.length || !timingSafeEqual(got, expected)) {
-        return Object.assign(new Error('door certificate does not match the pinned certificate'), {
-          code: 'ERR_DOOR_CERT_MISMATCH',
+    checkServerIdentity(host, cert) {
+      return checkPinnedIdentity(expected, host, cert as PeerCertificate)
+    },
+  }
+}
+
+export interface PinnedFetch {
+  fetch(url: string, init?: RequestInit): Promise<Response>
+  close(): void
+}
+
+async function toBodyBuffer(body: NonNullable<RequestInit['body']>): Promise<Uint8Array> {
+  if (typeof body === 'string') return Buffer.from(body, 'utf8')
+  if (body instanceof Uint8Array) return body
+  return new Uint8Array(await new Response(body).arrayBuffer())
+}
+
+async function writeStreamBody(
+  req: ReturnType<typeof httpsRequest>,
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal | null,
+): Promise<void> {
+  const reader = body.getReader()
+  let stopped = false
+  const onStop = (): void => {
+    if (stopped) return
+    stopped = true
+    void reader.cancel().catch(() => {})
+  }
+  req.once('close', onStop)
+  req.once('error', onStop)
+  signal?.addEventListener('abort', onStop, { once: true })
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done || stopped || req.destroyed) break
+      if (!value || value.byteLength === 0) continue
+      if (!req.write(value)) {
+        await new Promise<void>(resolve => {
+          const wake = (): void => {
+            req.off('drain', wake)
+            req.off('close', wake)
+            req.off('error', wake)
+            resolve()
+          }
+          req.once('drain', wake)
+          req.once('close', wake)
+          req.once('error', wake)
         })
+        if (stopped || req.destroyed) break
       }
-      return undefined
+    }
+    if (!stopped && !req.destroyed) req.end()
+  } catch (err) {
+    if (!req.destroyed) req.destroy(err instanceof Error ? err : new Error(String(err)))
+  } finally {
+    req.off('close', onStop)
+    req.off('error', onStop)
+    signal?.removeEventListener('abort', onStop)
+    reader.releaseLock()
+  }
+}
+
+/**
+ * Persistent HTTPS client using a keep-alive `node:https` Agent so `checkServerIdentity` runs once
+ * per TLS socket while subsequent requests reuse the open connection (unlike Bun `fetch(..., { tls })`
+ * which disables pooling when `checkServerIdentity` is provided). Tailored for door requests: no
+ * redirect following or automatic decompression; honors `method`, `headers`, `body`, and `signal`.
+ */
+export function createPinnedFetch(certOrTls: string | NonNullable<BunFetchRequestInit['tls']>): PinnedFetch {
+  const tlsOpts = typeof certOrTls === 'string' ? pinnedTls(certOrTls) : certOrTls
+  const ca = tlsOpts.ca as HttpsAgentOptions['ca']
+  const checkIdentity = tlsOpts.checkServerIdentity
+    ? (hostname: string, cert: PeerCertificate) => tlsOpts.checkServerIdentity?.(hostname, cert)
+    : undefined
+  const agent = new HttpsAgent({
+    keepAlive: true,
+    keepAliveMsecs: 15_000,
+    maxFreeSockets: 8,
+    ...(ca !== undefined && { ca }),
+    rejectUnauthorized: tlsOpts.rejectUnauthorized ?? true,
+    ...(checkIdentity && { checkServerIdentity: checkIdentity }),
+  })
+
+  return {
+    async fetch(url, init = {}) {
+      const u = new URL(url)
+      const method = (init.method ?? 'GET').toUpperCase()
+      const headersOut: Record<string, string> = {}
+      new Headers(init.headers).forEach((value, key) => {
+        headersOut[key] = value
+      })
+      const streamBody = init.body instanceof ReadableStream ? (init.body as ReadableStream<Uint8Array>) : null
+      const bodyBuf =
+        !streamBody && init.body !== undefined && init.body !== null ? await toBodyBuffer(init.body) : null
+      if (bodyBuf && !('content-length' in headersOut)) {
+        headersOut['content-length'] = String(bodyBuf.byteLength)
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const signal = init.signal
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+          return
+        }
+        let settled = false
+        const req = httpsRequest({
+          hostname: u.hostname.replace(/^\[|\]$/g, ''),
+          port: u.port ? Number(u.port) : 443,
+          path: `${u.pathname}${u.search}`,
+          method,
+          headers: headersOut,
+          agent,
+        })
+        let onStreamAbort: (() => void) | null = null
+        const onAbort = (): void => {
+          const reason = signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+          req.destroy(reason instanceof Error ? reason : new Error(String(reason)))
+          if (!settled) {
+            settled = true
+            reject(reason)
+          }
+        }
+        const cleanup = (): void => {
+          signal?.removeEventListener('abort', onAbort)
+          if (onStreamAbort) signal?.removeEventListener('abort', onStreamAbort)
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+        req.on('error', err => {
+          cleanup()
+          if (!settled) {
+            settled = true
+            reject(err)
+          }
+        })
+        req.on('response', res => {
+          settled = true
+          const status = res.statusCode ?? 200
+          const respHeaders = new Headers()
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (v === undefined) continue
+            if (Array.isArray(v)) {
+              for (const item of v) respHeaders.append(k, item)
+            } else {
+              respHeaders.set(k, v)
+            }
+          }
+          if (status === 204 || status === 205 || status === 304 || method === 'HEAD') {
+            cleanup()
+            res.resume()
+            resolve(new Response(null, { status, headers: respHeaders }))
+            return
+          }
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              let closed = false
+              const finish = (): void => {
+                cleanup()
+                if (!closed) {
+                  closed = true
+                  try {
+                    controller.close()
+                  } catch {}
+                }
+              }
+              const fail = (err: unknown): void => {
+                cleanup()
+                if (!closed) {
+                  closed = true
+                  try {
+                    controller.error(err)
+                  } catch {}
+                }
+              }
+              res.on('data', (chunk: Buffer) => {
+                if (closed) return
+                controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+                if (controller.desiredSize !== null && controller.desiredSize <= 0) res.pause()
+              })
+              res.on('end', finish)
+              res.on('close', finish)
+              res.on('error', fail)
+              if (signal) {
+                onStreamAbort = () => {
+                  const reason = signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+                  req.destroy()
+                  res.destroy()
+                  fail(reason)
+                }
+                if (signal.aborted) onStreamAbort()
+                else signal.addEventListener('abort', onStreamAbort, { once: true })
+              }
+            },
+            pull() {
+              res.resume()
+            },
+            cancel() {
+              cleanup()
+              req.destroy()
+              res.destroy()
+            },
+          })
+          resolve(new Response(stream, { status, headers: respHeaders }))
+        })
+        if (streamBody) void writeStreamBody(req, streamBody, signal)
+        else if (bodyBuf) req.end(bodyBuf)
+        else req.end()
+      })
+    },
+    close() {
+      agent.destroy()
     },
   }
 }
