@@ -229,3 +229,71 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
     db.close()
   }
 })
+
+test('canonical project key routes both display forms while explicit routes and saved assignments win', async () => {
+  const fake = mcp(isolatedHome())
+  const other = master('Other-codex-master', 'pane-other', 'codex')
+  const explicit = master('Explicit-master', 'pane-explicit', 'claude')
+  const saved = master('Saved-master', 'pane-saved', 'claude')
+  const db = openDb()
+  if (!db) throw new Error('missing db')
+  workdeskStore(db).reserve(106, { key: saved.key, name: saved.name, lane: saved.category })
+  db.close()
+  fake.write({
+    includeKey: true,
+    tasks: [
+      { ...task(101, 'OTHER'), project_key: 'OTHER' },
+      { ...task(102, 'Прочее'), project_key: 'OTHER' },
+      { ...task(103, 'Explicit'), project_key: 'OTHER' },
+      { ...task(104, 'No master'), project_key: 'MISSING' },
+      task(105, 'OTHER'),
+      { ...task(106, 'Explicit'), project_key: 'OTHER', status: 'doing', executor: saved.name },
+      { ...task(107, 'Invalid key'), project_key: ' OTHER ' },
+      { ...task(108, 'Canonical override'), project_key: 'OVERRIDE' },
+    ],
+  })
+  const cfg = normalizeConfig({
+    threads: true,
+    workdesk: { ...fake.config, masters: { Explicit: explicit.name, OVERRIDE: explicit.name } },
+  })
+  const watcher = createWorkdeskWatcher({
+    cfg,
+    items: () => [...testMasters, other, explicit, saved],
+    onChange: () => {},
+    log: () => {},
+  })
+  onTestFinished(() => watcher.stop())
+  watcher.configChanged()
+  await until(() => !!watcher.view()?.polledAt)
+  expect(fake.calls('list_board_tasks').map(call => call.params.arguments)).toEqual([{ include_key: true }])
+  expect(fake.calls('claim_task').map(call => call.params.arguments)).toEqual(
+    [
+      other.name,
+      other.name,
+      explicit.name,
+      'Coordinator-backup',
+      'Coordinator-backup',
+      saved.name,
+      'Coordinator-backup',
+      explicit.name,
+    ].map((executor, index) => ({ task_id: 101 + index, executor, include_key: true })),
+  )
+})
+
+test('canonical master collision leaves the card queued instead of claiming for either session or fallback', async () => {
+  const fake = mcp(isolatedHome())
+  fake.write({ includeKey: true, tasks: [{ ...task(109, 'Прочее'), project_key: 'OTHER' }] })
+  const cfg = normalizeConfig({ threads: true, workdesk: { ...fake.config, routeNodeMasters: true } })
+  const watcher = createWorkdeskWatcher({
+    cfg,
+    items: () => [...testMasters, master('Other-codex-master', 'pane-local-other', 'codex')],
+    nodeItems: () => [master('other-CODEX-master', '@node:pane-other', 'codex')],
+    onChange: () => {},
+    log: () => {},
+  })
+  onTestFinished(() => watcher.stop())
+  watcher.configChanged()
+  await until(() => !!watcher.view()?.polledAt)
+  expect(watcher.view()).toMatchObject({ queue: 1, problem: 'master' })
+  expect(fake.calls('claim_task')).toHaveLength(0)
+})

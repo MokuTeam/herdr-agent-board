@@ -6,6 +6,7 @@ import { type WorkdeskMaster, workdeskStore } from '../adapters/workdesk-store.t
 import type { Config, Item } from '../core/types.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import {
+  legacyWorkdeskMaster,
   object,
   projectKey,
   validTaskId,
@@ -45,8 +46,31 @@ function masterFor(items: readonly Item[] | null, name: string): WorkdeskMaster 
   const matches = sessionsFor(items ?? [], name)
   const item = matches[0]
   if (matches.length !== 1 || !item || (item.agent !== 'claude' && item.agent !== 'codex')) return null
+  return masterOf(item, name)
+}
+
+function masterOf(item: Item, name: string): WorkdeskMaster {
   const sid = item.session
   return { key: item.key, name, lane: item.category, ...(stableWorkdeskSid(sid) && { sid }) }
+}
+
+function routeMaster(
+  items: readonly Item[] | null,
+  active: WorkdeskConfig,
+  task: WorkdeskTask,
+  savedExecutor?: string,
+): WorkdeskMaster | null {
+  const canonical = task.projectKey?.toLowerCase()
+  const explicit =
+    savedExecutor ?? active.masters.get(projectKey(task.project)) ?? (canonical && active.masters.get(canonical))
+  if (explicit) return masterFor(items, explicit)
+  if (canonical) {
+    const matches = (items ?? []).filter(item => item.name.toLowerCase() === `${canonical}-codex-master`)
+    if (matches.length > 1) return null
+    const item = matches[0]
+    if (item?.agent === 'codex') return masterOf(item, item.name)
+  }
+  return masterFor(items, legacyWorkdeskMaster(task.project) ?? active.fallback)
 }
 
 export function createWorkdeskWatcher({
@@ -255,10 +279,9 @@ export function createWorkdeskWatcher({
                 const resumed = saved && task.executor === saved.executor
                 if (saved?.thread_id || (!eligible.has(task.id) && !resumed)) continue
 
-                const name = saved?.executor ?? active.masters.get(projectKey(task.project)) ?? active.fallback
                 const local = items()
                 const candidates = active.routeNodeMasters && local ? [...local, ...(nodeItems?.() ?? [])] : local
-                const master = masterFor(candidates, name)
+                const master = routeMaster(candidates, active, task, saved?.executor)
                 if (!master || (saved && master.key !== saved.session_key)) {
                   problem ??= 'master'
                   continue

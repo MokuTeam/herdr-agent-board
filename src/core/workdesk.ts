@@ -30,6 +30,10 @@ export type WorkdeskConfig = WorkdeskMcpConfig & {
 
 export const projectKey = (name: string): string => name.trim().toLowerCase()
 
+const legacyMasters = new Map(Object.entries(DEFAULT_MASTERS).map(([project, name]) => [projectKey(project), name]))
+
+export const legacyWorkdeskMaster = (project: string): string | undefined => legacyMasters.get(projectKey(project))
+
 export const object = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 
@@ -65,7 +69,7 @@ export function workdeskConfig(raw: unknown): WorkdeskConfig | null {
   if (!localWord(fallback) || (onlyTaskId !== undefined && !validTaskId(onlyTaskId))) return null
   const routes = object(masters)
   if (!routes) return null
-  const mapping = new Map(Object.entries(DEFAULT_MASTERS).map(([project, name]) => [projectKey(project), name]))
+  const mapping = new Map<string, string>()
   for (const [project, name] of Object.entries(routes)) {
     if (!localWord(project) || !localWord(name)) return null
     mapping.set(projectKey(project), name.trim())
@@ -109,6 +113,7 @@ export type WorkdeskTask = {
   key?: string
   title: string
   project: string
+  projectKey?: string
   description: string
   acceptance: string
   url: string
@@ -135,12 +140,13 @@ export function workdeskTask(raw: unknown): WorkdeskTask | null {
     (executor_model !== 'codex' && executor_model !== 'claude-opus')
   )
     return null
-  const { key, assignment_id, revision } = task
+  const { key, project_key, assignment_id, revision } = task
   const assignment = validAssignmentId(assignment_id) && validTaskId(revision) ? { id: assignment_id, revision } : null
   return {
     id,
     title,
     project,
+    ...(typeof project_key === 'string' && /^[A-Z]{1,12}$/.test(project_key) && { projectKey: project_key }),
     description,
     acceptance,
     url,
