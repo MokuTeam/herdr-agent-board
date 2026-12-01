@@ -338,6 +338,20 @@ test('a message ending in a question: its last sentence or two, markup ignored',
   assert.equal(trailingQuestion('Code:\n```js\nif (a?) b\n```\nThat is all.'), '')
   assert.equal(trailingQuestion('Options:\n1. A\n2. B\n\nWhich one?'), 'Which one?')
   assert.equal(trailingQuestion('Готово. Отправлять?'), 'Готово. Отправлять?') // any script
+  // A question line followed by one short sign-off line still counts.
+  assert.equal(trailingQuestion('Отправить письмо клиенту?\nЖду ответа.'), 'Отправить письмо клиенту?')
+  assert.equal(
+    trailingQuestion('The draft is ready. Send it?\n\nWaiting for your OK.\n'),
+    'The draft is ready. Send it?',
+  )
+  assert.equal(trailingQuestion('Отправлять?\n*Жду твоего ок.*'), 'Отправлять?')
+  // Multiple trailing lines, a long tail, list/heading/quote lines, or a same-line statement do not.
+  assert.equal(trailingQuestion('Send it?\nWaiting.\nThanks.'), '')
+  assert.equal(trailingQuestion(`Send it?\n${'a'.repeat(81)}`), '')
+  assert.equal(trailingQuestion('Options:\n1. Retry?\n2. Abort.'), '')
+  assert.equal(trailingQuestion('- Send now?\n- Wait.'), '')
+  assert.equal(trailingQuestion('Send it?\n> Note'), '')
+  assert.equal(trailingQuestion('Send it? No, wait.'), '')
 })
 
 test('the session thread: a call that works with others is a line of its own', () => {

@@ -167,15 +167,26 @@ export function toolDetail(name: string, input: unknown): string {
   return any ? clip(firstLine(any), 160) : ''
 }
 
+const TRAILING_MARKUP = /[\s*_`)\]»"'”]+$/u
+const SIGN_OFF_MAX = 80
+const NON_SIGN_OFF = /^(?:[#|>]|[-*•]\s|\d+[.)]\s)/
+
 /**
  * The question a message ends with, or '' when it does not end with one: its last sentence or
- * two, without markdown. Code blocks and trailing markup ( **, `, quotes, brackets) are ignored.
+ * two, without markdown. Code blocks and trailing markup ( **, `, quotes, brackets) are ignored,
+ * and a question line followed by one short sign-off line still counts.
  */
 export function trailingQuestion(text: unknown): string {
-  const body = String(text ?? '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[\s*_`)\]»"'”]+$/u, '')
-  if (!body.endsWith('?')) return ''
+  const raw = String(text ?? '').replace(/```[\s\S]*?```/g, ' ')
+  let body = raw.replace(TRAILING_MARKUP, '')
+  if (!body.endsWith('?')) {
+    const lines = raw.split('\n')
+    while (lines.length && !lines[lines.length - 1]?.trim()) lines.pop()
+    const tail = (lines.pop() ?? '').replace(/[*_`~]+/g, '').trim()
+    const prev = lines.join('\n').replace(TRAILING_MARKUP, '')
+    if (!tail || tail.length > SIGN_OFF_MAX || NON_SIGN_OFF.test(tail) || !prev.endsWith('?')) return ''
+    body = prev
+  }
   const para = body.split(/\n\s*\n/).pop() ?? ''
   const sentences = para
     .replace(/[*_`#>]+/g, '')

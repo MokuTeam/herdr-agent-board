@@ -46,9 +46,10 @@ export const busy = (status: AgentStatus | string): boolean => status === 'worki
  *   ask       the agent said so with `board ask` (cleared when the user replies), or it waits on a
  *             secret request only the user can fill (#273), even in the middle of its turn
  *   question  it ended its turn with a question nobody answered yet (unless the user waved that
- *             exact question off on the board: card.dismissed)
+ *             exact question off on the board: card.dismissed). Raises the card even when it waits
+ *             or was dragged to another column.
  *   later     the user dragged it to "Needs me" to look at it later (card.pin)
- * A card the user dragged elsewhere (card.pin) shows no question until the pin goes.
+ * A card the user dragged elsewhere (card.pin) still hides `ask` and `access` until the pin goes.
  */
 export function attentionOf(status: AgentStatus | string, card?: Card | null, info?: TranscriptInfo | null): Attention {
   const secret = secretWaits(card)
@@ -56,13 +57,9 @@ export function attentionOf(status: AgentStatus | string, card?: Card | null, in
   if (status === 'working' && !secret && !access) return ''
   if (access) return isPin(card?.pin) && card.pin !== 'me' ? '' : 'access'
   if (status === 'blocked') return 'decision'
-  const own: Attention =
-    card?.ask || secret
-      ? 'ask'
-      : !card?.wait && info?.question && !info.replied && card?.dismissed !== info.question
-        ? 'question'
-        : ''
-  if (isPin(card?.pin)) return card.pin === 'me' ? own || 'later' : ''
+  const question = !!(info?.question && !info.replied && card?.dismissed !== info.question)
+  const own: Attention = card?.ask || secret ? 'ask' : question ? 'question' : ''
+  if (isPin(card?.pin)) return card.pin === 'me' ? own || 'later' : question ? 'question' : ''
   return own
 }
 
