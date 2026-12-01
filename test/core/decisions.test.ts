@@ -178,7 +178,7 @@ test('the brief: the block only while decisions are on, for Claude, and without 
   expect(lines[at + 1]).toStartWith(
     '  With options: board ask "<question>" --option "<label>" --option "<label>" [--recommend <n>] [--default-after 2h]',
   )
-  expect(lines[at + 1]).toContain('never for something that cannot be undone or goes out to another person')
+  expect(lines[at + 1]).toContain('Only for reversible actions that stay local (no sends, posts or payments).')
   // Everything else as it was.
   expect(lines.filter((_, i) => i !== at + 1).join('\n')).toBe(off)
   const noDefaults = brief(cfg, null, '/x', env, 'Claude', null, null, [], false, null, false, { defaults: false })
@@ -247,5 +247,14 @@ test("a device's card on the master (#781): its decision is carried, so the mast
     const bad = nodePart({ items: [raw] }, 'studio')?.items[0]
     expect(bad?.key).toBe(`@studio:${sid}`)
     expect(bad && 'decision' in bad).toBe(false)
+  }
+})
+
+test('decision briefs tell CLI and MCP agents how to ask a self-contained question', () => {
+  for (const mcp of [false, true]) {
+    const line = decisionsBrief({ defaults: false }, mcp)
+    expect(line).toContain('the decision and context on the card')
+    expect(line).toContain('name concrete choices')
+    expect(line).toContain('mark and explain the recommendation')
   }
 })
