@@ -8,10 +8,13 @@
 //    that the master subscribes to (services/nodes/pilot-bridge.ts), so no inbound connection from
 //    node to master is ever needed (works behind NAT and ssh/relay links).
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
+import { isRecord, readJson, replaceFile } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import { t } from '../../core/lang.ts'
 import { callHarnessOf } from '../../core/mokupilot.ts'
 import { nodeConfig } from '../../core/nodes.ts'
@@ -77,6 +80,7 @@ export interface NodePilotBridgeDeps {
   home?: string
   platform?: string
   env?: Record<string, string | undefined>
+  stateDir?: string
   grantTtlMs?: number
   rpcTimeoutMs?: number
   startTimeoutMs?: number
@@ -94,6 +98,13 @@ interface ActiveStream {
   end(): void
   abort(): void
 }
+
+interface PersistedBridgeGrants {
+  version: 1
+  grants: NodeBridgeGrant[]
+}
+
+export const pilotBridgeGrantsFile = (dir = stateDir()): string => join(dir, 'pilot-bridge-grants.json')
 
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
@@ -138,6 +149,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
   const encoder = new TextEncoder()
   const clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const grants = new Map<string, NodeBridgeGrant>()
+  const grantsFile = pilotBridgeGrantsFile(deps.stateDir)
   const pendingRpcs = new Map<string, PendingRpc>()
   const pendingBodies = new Map<string, string>()
   const expiredStarts = new Map<string, { grantId: string; at: number }>()
@@ -149,6 +161,58 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     const nc = nodeConfig(deps.cfg.node)
     return nc !== null && nc.pilotBridge !== false
   }
+
+  function saveGrants(): void {
+    try {
+      if (grants.size === 0) {
+        if (existsSync(grantsFile)) rmSync(grantsFile, { force: true })
+        return
+      }
+      mkdirSync(dirname(grantsFile), { recursive: true })
+      const payload: PersistedBridgeGrants = { version: 1, grants: [...grants.values()] }
+      replaceFile(grantsFile, JSON.stringify(payload), undefined, 0o600)
+    } catch (err) {
+      deps.log(`pilot-bridge: saving grants failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  function loadGrants(): void {
+    if (!enabled() || !existsSync(grantsFile)) return
+    const raw = readJson(grantsFile, isRecord)
+    if (raw?.version !== 1 || !Array.isArray(raw.grants)) {
+      deps.log('pilot-bridge: ignoring malformed persisted grants file')
+      return
+    }
+    const now = Date.now()
+    let dirty = false
+    for (const entry of raw.grants) {
+      if (
+        !isRecord(entry) ||
+        !isPilotCallId(entry.id) ||
+        typeof entry.token !== 'string' ||
+        !entry.token ||
+        !isPilotCallId(entry.remoteGrantId) ||
+        typeof entry.expiresAt !== 'number' ||
+        !Number.isFinite(entry.expiresAt)
+      ) {
+        dirty = true
+        continue
+      }
+      if (entry.expiresAt <= now) {
+        dirty = true
+        continue
+      }
+      grants.set(entry.id, {
+        id: entry.id,
+        token: entry.token,
+        remoteGrantId: entry.remoteGrantId,
+        expiresAt: entry.expiresAt,
+      })
+    }
+    if (dirty) saveGrants()
+  }
+
+  loadGrants()
 
   function disconnectAll(): void {
     if (ping) {
@@ -165,10 +229,17 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     clients.clear()
   }
 
-  function sweepGrants(): void {
+  function sweepGrants(persist = true): void {
     const now = Date.now()
-    for (const [id, g] of grants) if (g.expiresAt <= now) grants.delete(id)
+    let removed = false
+    for (const [id, g] of grants) {
+      if (g.expiresAt <= now) {
+        grants.delete(id)
+        removed = true
+      }
+    }
     for (const [id, s] of expiredStarts) if (now - s.at > EXPIRED_START_TTL_MS) expiredStarts.delete(id)
+    if (removed && persist) saveGrants()
   }
 
   function timeoutFor(op: PilotBridgeOp): number {
@@ -533,7 +604,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
           return jsonRes(check.status, check.body)
         }
         if (data.locality === 'remote' && isPilotCallId(data.grantId)) {
-          sweepGrants()
+          sweepGrants(false)
           const id = randomBytes(16).toString('base64url')
           const token = randomBytes(32).toString('base64url')
           grants.set(id, {
@@ -542,6 +613,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
             remoteGrantId: data.grantId,
             expiresAt: Date.now() + grantTtlMs,
           })
+          saveGrants()
           const url = `http://127.0.0.1:${deps.port()}/api/mokupilot/node-call/${id}`
           return jsonRes(200, {
             ok: true,
@@ -771,13 +843,17 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     },
 
     async end(grant) {
-      grants.delete(grant.id)
+      if (grants.delete(grant.id)) saveGrants()
       if (!clients.size) return jsonRes(200, { ok: true })
       return rpc('end', { grantId: grant.remoteGrantId, body: '{}' })
     },
 
     sync() {
-      if (!enabled()) disconnectAll()
+      if (!enabled()) {
+        const had = grants.size > 0
+        disconnectAll()
+        if (had || existsSync(grantsFile)) saveGrants()
+      }
     },
 
     close() {

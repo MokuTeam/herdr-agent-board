@@ -95,7 +95,7 @@ export interface NodePilotCallDeps {
   platform?: string
   env?: Record<string, string | undefined>
   spawn?: (file: string, args: string[], options: SpawnOptions) => ChildProcess
-  /** How long a run stays alive after its SSE client disconnects without reconnecting. */
+  /** How long a run stays alive after its SSE client disconnects without reconnecting (default 5 min). */
   idleCloseMs?: number
   /** Maximum lifetime of one call process (default 4 hours). */
   maxLifeMs?: number
@@ -144,6 +144,7 @@ const MAX_BACKLOG_EVENTS = 2000
 const MAX_BACKLOG_BYTES = 16 * 1024 * 1024
 const STDERR_TAIL_MAX = 40
 const SSE_PING_MS = 20_000
+const DEFAULT_IDLE_CLOSE_MS = 5 * 60 * 1000
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
   'cache-control': 'no-store',
@@ -315,7 +316,7 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
   const env = deps.env ?? process.env
   const home = deps.home ?? homedir()
   const runSpawn = deps.spawn ?? spawn
-  const idleCloseMs = deps.idleCloseMs ?? knobMs('BOARD_PILOT_CALL_IDLE_MS', 60_000)
+  const idleCloseMs = deps.idleCloseMs ?? knobMs('BOARD_PILOT_CALL_IDLE_MS', DEFAULT_IDLE_CLOSE_MS)
   const maxLifeMs = deps.maxLifeMs ?? knobMs('BOARD_PILOT_CALL_MAX_MS', 4 * 3600 * 1000)
   const mcpTimeoutMs = deps.mcpTimeoutMs ?? knobMs('BOARD_PILOT_MCP_TIMEOUT_MS', 60_000)
   const exitedRetentionMs = deps.exitedRetentionMs ?? knobMs('BOARD_PILOT_CALL_RETAIN_MS', 60_000)
