@@ -51,6 +51,7 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
   let localTask: WorkdeskTask | undefined
   const pair = await nodePair({
     masterCfg,
+    nodesCfg: { lanes: 'all', order: ['local', 'server-1'] },
     masterEnv: { BOARD_TEST_WORKDESK_NODE_REFRESH_MS: '350' },
     panes: () => [pane(master, 'wA:p1', 'idle')],
     masterPanes: () => [pane(local, 'p-local', 'idle')],
@@ -139,7 +140,7 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
   const activePane = pane(worker, 'wA:p9', 'working', name)
   const localHart = () => read().filter(entry => entry.topology?.device_id === 'laptop')
   const remoteHart = () => read().filter(entry => entry.worker_activity?.device_id === node.id)
-  const env = { HERDR_PANE_ID: 'wA:p1', CODEX_THREAD_ID: master }
+  const env = { HERDR_PANE_ID: 'wA:p1', HERDR_WORKSPACE_ID: 'wA', CODEX_THREAD_ID: master }
   const spawnWorker = () =>
     Bun.spawn(
       [
@@ -149,8 +150,6 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
         name,
         '--cwd',
         node.box.dir,
-        '--workspace',
-        'wA',
         '--workdesk-worker',
         '--timeout-sec',
         '6',
@@ -192,7 +191,12 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
     ])
     expect({ code, err }).toEqual({ code: 0, err: '' })
     expect(out).toContain('pane=wA:p9')
-    expect(node.box.calls().some(args => args[0] === 'pane' && args[1] === 'run')).toBe(true)
+    const starts = (calls: string[][]) => calls.filter(args => args[0] === 'pane' && args[1] === 'run')
+    expect(starts(node.box.calls())).toHaveLength(1)
+    expect(starts(pair.master.box.calls())).toEqual([])
+    const placed = await fetch(`${pair.master.url}/api/board`)
+    expect(placed.ok).toBe(true)
+    expect(await placed.json()).toMatchObject({ launches: [] })
     await until(() => remoteHart().at(-1)?.worker_activity?.workers[0]?.name === name, 5500)
     expect(rounds()).toEqual([
       {
