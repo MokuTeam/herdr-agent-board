@@ -138,11 +138,19 @@ type SerializedGrant = Omit<NodePilotCallGrant, 'allowedSessions' | 'runs'> & {
   runs: string[]
 }
 
+interface OriginFork {
+  origin: string
+  device: string
+  at: number
+  expiresAt: number
+}
+
 const CHECK_TIMEOUT_MS = 5000
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
 const DEFAULT_MAX_GRANTS_PER_NODE = 16
 const CALL_PARENT_TTL_MS = 24 * 3600 * 1000
 const MAX_PARENTS_PER_NODE = 64
+const MAX_FORKS_PER_DEVICE = 64
 const jsonRes = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
@@ -196,6 +204,7 @@ function parseJsonBody(rawBody: string): { ok: true; value: unknown } | { ok: fa
 export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const grants = new Map<string, NodePilotCallGrant>()
   const grantedParents = new Map<string, Map<string, number>>()
+  const originForks = new Map<string, OriginFork>()
   const grantsFile = join(deps.stateDir ?? stateDir(), 'pilot-call-grants.json')
   const stdinChains = new Map<string, Promise<void>>()
   const own = deps.own ?? ownAddresses
@@ -203,10 +212,46 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const grantTtlMs = deps.grantTtlMs ?? knobMs('BOARD_PILOT_GRANT_TTL_MS', DEFAULT_GRANT_TTL_MS)
   const checkTimeoutMs = deps.checkTimeoutMs ?? knobMs('BOARD_PILOT_CHECK_MS', CHECK_TIMEOUT_MS)
   const maxGrantsPerNode = Math.max(1, deps.maxGrantsPerNode ?? DEFAULT_MAX_GRANTS_PER_NODE)
+  const ownerKey = (ownerDevice?: string): string => ownerDevice ?? LOCAL
+  const isForkExpired = (entry: OriginFork, now: number): boolean =>
+    entry.expiresAt <= now || entry.at + grantTtlMs <= now
+
+  function recordOriginFork(forkId: string, grant: NodePilotCallGrant): boolean {
+    const origin = grant.session.toLowerCase()
+    const device = ownerKey(grant.ownerDevice)
+    const now = Date.now()
+    if (forkId === origin) return false
+    const prev = originForks.get(forkId)
+    if (prev && !isForkExpired(prev, now) && (prev.origin !== origin || prev.device !== device)) {
+      return false
+    }
+    originForks.delete(forkId)
+    let count = 0
+    let oldestKey: string | undefined
+    let oldestAt = Infinity
+    for (const [k, v] of originForks) {
+      if (isForkExpired(v, now)) {
+        originForks.delete(k)
+        continue
+      }
+      if (v.device === device) {
+        count++
+        if (v.at < oldestAt) {
+          oldestAt = v.at
+          oldestKey = k
+        }
+      }
+    }
+    if (count >= MAX_FORKS_PER_DEVICE && oldestKey !== undefined) {
+      originForks.delete(oldestKey)
+    }
+    originForks.set(forkId, { origin, device, at: now, expiresAt: now + grantTtlMs })
+    return true
+  }
 
   function saveState(): void {
     try {
-      if (grants.size === 0 && grantedParents.size === 0) {
+      if (grants.size === 0 && grantedParents.size === 0 && originForks.size === 0) {
         rmSync(grantsFile, { force: true })
         return
       }
@@ -218,10 +263,11 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const parentsOut = Object.fromEntries(
         [...grantedParents].filter(([, m]) => m.size > 0).map(([d, m]) => [d, Object.fromEntries(m)]),
       )
+      const forksOut = Object.fromEntries(originForks)
       mkdirSync(dirname(grantsFile), { recursive: true })
       replaceFile(
         grantsFile,
-        JSON.stringify({ version: 1, grants: grantsOut, grantedParents: parentsOut }),
+        JSON.stringify({ version: 1, grants: grantsOut, grantedParents: parentsOut, originForks: forksOut }),
         undefined,
         0o600,
       )
@@ -279,6 +325,48 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         if (kept.length > 0) grantedParents.set(dev, new Map(kept))
       }
     }
+    if (isRecord(raw.originForks)) {
+      const byDevice = new Map<string, [string, OriginFork][]>()
+      for (const [rawFork, rec] of Object.entries(raw.originForks)) {
+        const forkId = rawFork.toLowerCase()
+        if (
+          !UUID.test(forkId) ||
+          !isRecord(rec) ||
+          typeof rec.origin !== 'string' ||
+          !UUID.test(rec.origin) ||
+          typeof rec.device !== 'string' ||
+          rec.device.length === 0 ||
+          typeof rec.at !== 'number' ||
+          !Number.isFinite(rec.at)
+        ) {
+          dirty = true
+          continue
+        }
+        const origin = rec.origin.toLowerCase()
+        if (forkId === origin) {
+          dirty = true
+          continue
+        }
+        const expiresAt =
+          typeof rec.expiresAt === 'number' && Number.isFinite(rec.expiresAt) ? rec.expiresAt : rec.at + grantTtlMs
+        if (expiresAt <= now || rec.at + grantTtlMs <= now) {
+          dirty = true
+          continue
+        }
+        if (rawFork !== forkId || rec.origin !== origin) dirty = true
+        const list = byDevice.get(rec.device) ?? []
+        list.push([forkId, { origin, device: rec.device, at: rec.at, expiresAt }])
+        byDevice.set(rec.device, list)
+      }
+      for (const list of byDevice.values()) {
+        if (list.length > MAX_FORKS_PER_DEVICE) {
+          list.sort((a, b) => a[1].at - b[1].at)
+          list.splice(0, list.length - MAX_FORKS_PER_DEVICE)
+          dirty = true
+        }
+        for (const [forkId, entry] of list) originForks.set(forkId, entry)
+      }
+    }
     if (dirty) saveState()
   }
 
@@ -300,6 +388,12 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
           removed = true
         }
       if (map.size === 0) grantedParents.delete(dev)
+    }
+    for (const [forkId, entry] of originForks) {
+      if (isForkExpired(entry, now)) {
+        originForks.delete(forkId)
+        removed = true
+      }
     }
     if (removed && persist) saveState()
   }
@@ -422,6 +516,16 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     harness?: PilotHarness
   }): NodePilotCallGrant {
     sweep(false)
+    const origin = o.session.toLowerCase()
+    const device = ownerKey(o.ownerDevice)
+    // Only fork UUIDs observed in system.init for this origin and calling device may be resumed in-place
+    // (never the live origin session).
+    const allowedSessions = new Set<string>()
+    for (const [forkId, entry] of originForks) {
+      if (entry.origin === origin && entry.device === device && forkId !== origin) {
+        allowedSessions.add(forkId)
+      }
+    }
     const grantId = randomBytes(16).toString('base64url')
     const token = randomBytes(32).toString('base64url')
     const grant: NodePilotCallGrant = {
@@ -437,8 +541,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       profile: o.profile,
       profileFolder: o.profileFolder,
       ...(o.harness && { harness: o.harness }),
-      // Only fork UUIDs observed in system.init may be resumed in-place (never the live origin session).
-      allowedSessions: new Set(),
+      allowedSessions,
       runs: new Set(),
       expiresAt: Date.now() + grantTtlMs,
     }
@@ -654,9 +757,11 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
                 const initSid = extractInitSessionId(lineBuf)
                 if (initSid && initSid.toLowerCase() !== grant.session.toLowerCase()) {
                   const lower = initSid.toLowerCase()
-                  if (!grant.allowedSessions.has(lower)) {
-                    grant.allowedSessions.add(lower)
-                    if (grants.has(grant.id)) saveState()
+                  const addedToGrant = !grant.allowedSessions.has(lower)
+                  if (addedToGrant) grant.allowedSessions.add(lower)
+                  if (grants.has(grant.id)) {
+                    const recorded = recordOriginFork(lower, grant)
+                    if (addedToGrant || recorded) saveState()
                   }
                 }
               }
@@ -973,6 +1078,12 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
 
     revokeForNode(callingDevice) {
       let changed = grantedParents.delete(callingDevice)
+      for (const [forkId, entry] of originForks) {
+        if (entry.device === callingDevice) {
+          originForks.delete(forkId)
+          changed = true
+        }
+      }
       for (const [id, grant] of [...grants.entries()]) {
         if (grant.ownerDevice !== callingDevice) continue
         grants.delete(id)
@@ -1169,6 +1280,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       }
       grants.clear()
       grantedParents.clear()
+      originForks.clear()
     },
   }
 }
