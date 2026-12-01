@@ -87,6 +87,7 @@ describe('the door takes what 6.2 lists', () => {
     expect(NODE_API).toBe(1)
     expect(DOOR_ROUTES.filter(r => r.door).map(r => [r.method, String(r.path)])).toEqual([
       ['GET', '/api/node/status'],
+      ['POST', '/api/node/workdesk-reminder'],
       ['POST', '/api/node/launch'],
       ['GET', String(/^\/api\/node\/bundle\/[^/]+$/)],
       ['PUT', String(/^\/api\/node\/bundle\/[^/]+\/blob\/[0-9a-f]{64}$/)],

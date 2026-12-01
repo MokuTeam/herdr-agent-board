@@ -10,6 +10,8 @@ import { damageOf, openDb } from '../adapters/db.ts'
 import { type HerdrSnapshot, nativeBoardSid } from '../adapters/herdr.ts'
 import { entriesOf, getThread } from '../adapters/work-thread-store.ts'
 import { workdeskHandoffTable } from '../adapters/workdesk-store.ts'
+import { parseNodeKey } from '../core/node-key.ts'
+import { isMirrored } from '../core/thread-import.ts'
 import type { Item } from '../core/types.ts'
 import { isOpen } from '../core/work-threads.ts'
 import { object, workdeskConfig } from '../core/workdesk.ts'
@@ -18,7 +20,9 @@ import { send } from './actions.ts'
 import { collect } from './board.ts'
 import type { Deps } from './deps.ts'
 
-function ordinary(item: Item): boolean {
+export const isCanonicalReminderKey = (key: unknown): key is string => typeof key === 'string' && canonicalKey.test(key)
+
+export function ordinaryWorkdeskSession(item: Item): boolean {
   return (
     item.key === item.session && workdeskAgent(item.agent) && !item.fork && !item.call && !item.day && !item.movedTo
   )
@@ -28,9 +32,10 @@ const canonicalKey = /^[A-Z]{1,12}-[1-9][0-9]{0,15}$/
 
 type MasterCard = { taskId: number; thread: string; key: string | null }
 
-function bindings(
+export function workerReminderBindings(
   onlyTask: number | undefined,
-  exact: (sid: string) => Item | undefined,
+  exact: (sid: string) => Pick<Item, 'name'> | undefined,
+  device?: string,
 ): Map<string, WorkerReminderBinding> | null {
   if (damageOf() !== null) return null
   const db = openDb({ create: false })
@@ -49,7 +54,18 @@ function bindings(
     )
     const cards = new Map<string, MasterCard[]>()
     for (const { sid, master } of workers) {
-      if (!stableWorkdeskSid(sid) || !stableWorkdeskSid(master) || sid === master) continue
+      if (sid === master) continue
+      if (device) {
+        const workerKey = parseNodeKey(sid)
+        const masterKey = parseNodeKey(master)
+        if (
+          workerKey?.device !== device ||
+          masterKey?.device !== device ||
+          !stableWorkdeskSid(workerKey.key) ||
+          !stableWorkdeskSid(masterKey.key)
+        )
+          continue
+      } else if (!stableWorkdeskSid(sid) || !stableWorkdeskSid(master)) continue
       const worker = exact(sid)
       if (!worker) continue
       let open = cards.get(master)
@@ -59,6 +75,7 @@ function bindings(
           if (
             !thread ||
             !isOpen(thread.status) ||
+            (device && (thread.scope !== 'local' || isMirrored(thread))) ||
             thread.assignee?.kind !== 'session' ||
             thread.assignee.key !== master ||
             thread.assignee.name !== row.executor
@@ -87,7 +104,8 @@ function bindings(
       // The crew's session name starts with KEY ·. The SID roster establishes who owns
       // the worker; the prefix only narrows that master's confirmed handoffs.
       const prefix = worker.name.match(/^([^ ]+) · \S/u)?.[1]
-      const matches = prefix && canonicalKey.test(prefix) ? open.filter(card => card.key === prefix) : open
+      const matches =
+        prefix && canonicalKey.test(prefix) ? open.filter(card => card.key === prefix) : device ? [] : open
       const [card] = matches
       if (matches.length === 1 && card?.key && (onlyTask === undefined || onlyTask === card.taskId))
         result.set(sid, { sid, master, thread: card.thread, key: card.key })
@@ -110,7 +128,7 @@ export function observeWorkerReminders(
   const cfg = workdeskConfig(deps.cfg.workdesk)
   if (!cfg?.topologyDeviceId) return
   const exact = exactItems(items)
-  const routes = bindings(cfg.onlyTaskId, exact)
+  const routes = workerReminderBindings(cfg.onlyTaskId, exact)
   if (!routes) return
   const observations: WorkerReminderObservation[] = []
   for (const route of routes.values()) {
@@ -144,8 +162,13 @@ function exactItems(items: readonly Item[]) {
   return (sid: string) => {
     const matches = items.filter(item => item.session === sid)
     const [item] = matches
-    return matches.length === 1 && item && ordinary(item) ? item : undefined
+    return matches.length === 1 && item && ordinaryWorkdeskSession(item) ? item : undefined
   }
+}
+
+export function workerReminderText(key: string, reason: WorkerReminder['reason']): string {
+  const message = reason === 'free' ? 'исполнитель завершил ход' : 'исполнитель перешёл в сон'
+  return `[Workdesk] ${key} · ${message}. Проверь состояние карточки.`
 }
 
 function deliverReserved(
@@ -156,8 +179,7 @@ function deliverReserved(
   target: Item,
   terminal: string,
 ): Promise<void> {
-  const message = pending.reason === 'free' ? 'исполнитель завершил ход' : 'исполнитель перешёл в сон'
-  return deliver(deps, target, `[Workdesk] ${pending.key} · ${message}. Проверь состояние карточки.`, {
+  return deliver(deps, target, workerReminderText(pending.key, pending.reason), {
     free: true,
     draft: true,
     boundTerminal: terminal,
@@ -201,7 +223,7 @@ export function workdeskSleeperTarget(
 function currentBinding(deps: Deps, pending: WorkerReminder, items: readonly Item[]): boolean {
   const cfg = workdeskConfig(deps.cfg.workdesk)
   if (!cfg?.topologyDeviceId) return false
-  const route = bindings(cfg.onlyTaskId, exactItems(items))?.get(pending.sid)
+  const route = workerReminderBindings(cfg.onlyTaskId, exactItems(items))?.get(pending.sid)
   return route?.master === pending.master && route.thread === pending.thread && route.key === pending.key
 }
 

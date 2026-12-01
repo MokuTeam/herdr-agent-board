@@ -83,10 +83,12 @@ import { collect } from './board.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
+import type { Link } from './nodes/link.ts'
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
 import { recordOwnerPostFailure } from './work-threads.ts'
 import type { Verifier } from './work-verify.ts'
+import { passScopedWorkdeskReminders } from './workdesk-node-reminders.ts'
 import {
   deliverScheduledWorkdeskReminder,
   deliverWokenWorkdeskReminder,
@@ -173,6 +175,7 @@ export function startScheduler({
   remote,
   remoteItems,
   verify,
+  workdeskNodeLink,
 }: {
   deps: Deps
   onChange?: () => void
@@ -181,6 +184,7 @@ export function startScheduler({
   remoteItems?: () => readonly Item[]
   /** Verified done (#492, services/work-verify.ts): its sweep on every tick, its `verify` entries. */
   verify?: Verifier
+  workdeskNodeLink?: (device: string) => Pick<Link, 'fetch'> | null
 }): {
   stop(): void
   /** Pause scheduled ticks during a master handover (#697). */
@@ -210,6 +214,7 @@ export function startScheduler({
   let waking = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let ticking = false
+  let scopedWorkdesk: Promise<void> | undefined
   let stopped = false
   let paused = false
   // Watches (#486, services/watches.ts): their probes, only while config.json's `watches` is on.
@@ -225,6 +230,13 @@ export function startScheduler({
     if (ticking || stopped || paused) return
     ticking = true
     try {
+      if (workdeskNodeLink && cfg.workdesk && cfg.nodes && !scopedWorkdesk) {
+        scopedWorkdesk = passScopedWorkdeskReminders(deps, workdeskNodeLink, () => !stopped && !paused)
+          .catch(err => log(`Workdesk node reminder: ${messageOf(err)}`))
+          .finally(() => {
+            scopedWorkdesk = undefined
+          })
+      }
       const archived = await closeDue(deps, { log }).catch((err: unknown) => {
         log(`archive: ${messageOf(err)}`)
         return null
