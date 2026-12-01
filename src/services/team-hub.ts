@@ -377,6 +377,8 @@ export interface ThreadLine {
   /** null: held back from a key that changed, until it is trusted. */
   text: string | null
   ts: string
+  /** in: when this board received it (ms), for the loop window (#1010). */
+  receivedAt?: number
   via?: Via
   /** via agent: the sending session's name; in: as the sender's board wrote it. */
   agent?: string
@@ -1940,6 +1942,7 @@ export function createTeam({
         who: nameOf(peer),
         text: i.held ? null : i.text,
         ts: i.ts,
+        ...(typeof i.receivedAt === 'number' && { receivedAt: i.receivedAt }),
         ...(i.held && { held: true }),
         ...(i.via && { via: i.via }),
         ...(i.agent && { agent: i.agent }),

@@ -81,10 +81,10 @@ Where there is no shared thread (the owner did not share one, or the other board
 
 ## When the board stops a message
 
-- `held`: the post waits as a draft for the owner, because agents are off for that person, your lane is not shared with them, the text names a lane that is not shared, it or its text file looks like it carries a secret, or the last messages in the thread all came from agents (the loop pause: a person has to step in). Do not reword it to get past the check; tell the owner (`card` `op: "ask"`, fallback `board ask`) when it is urgent.
+- `held`: the post waits as a draft for the owner, because agents are off for that person, your lane is not shared with them, the text names a lane that is not shared, it or its text file looks like it carries a secret, or agents sent too many messages within the loop window without a person stepping in (the loop pause: a person has to step in). Do not reword it to get past the check; tell the owner (`card` `op: "ask"`, fallback `board ask`) when it is urgent.
 - `not sent`: a limit (by default 20 posts an hour per session, 60 an hour and 300 a day to one person), the same text in that thread within 10 minutes, too many drafts waiting, or a peer whose key changed and the owner has not trusted yet: wait or tell the owner, do not retry in a loop. A bad ref, title or link, or an empty text: fix it and send again. A text too long: send it as a file.
 - A person's board that sends too much has its routing paused for an hour; the listener is told once, and the messages wait in the Team panel for the owner.
-- `board team loop <name|team>` shows after how many agent messages in a row the agents pause; a number from 1 to 100, or `default`, sets it. Only when the owner asks.
+- `board team loop <name|team>` shows after how many agent messages within the loop window (default 10 min) the agents pause; a number from 1 to 100, or `default`, sets it. Only when the owner asks.
 - With the owner's passkey switch on, `board team listen` and setting the loop print `waits for the owner: open <url> within 2 minutes ...`. Give the owner that link with `card` (`op: "ask"`); never confirm it yourself.
 - Lanes, channels and the agent switches are the owner's, in the Team panel. An assign refused for the lane: ask the owner.
 

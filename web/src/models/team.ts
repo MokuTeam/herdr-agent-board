@@ -206,6 +206,7 @@ export interface AgentsView {
   paused: Record<string, number>
   lanes: { id: string; title: string }[]
   loopDefault?: number
+  loopWindowMin?: number
   /** The owner's service agents (#819): a card each with no pane, in its lane. */
   services?: ServiceAgentView[]
   /** What teammates can address here (#832): each session with a handle someone reaches now. */
@@ -390,6 +391,7 @@ export const isAgentsView = (v: unknown): v is AgentsView =>
   Array.isArray(v.lanes) &&
   v.lanes.every(l => isObj(l) && typeof l.id === 'string' && typeof l.title === 'string') &&
   (v.loopDefault === undefined || typeof v.loopDefault === 'number') &&
+  (v.loopWindowMin === undefined || typeof v.loopWindowMin === 'number') &&
   (v.services === undefined ||
     (Array.isArray(v.services) &&
       v.services.every(

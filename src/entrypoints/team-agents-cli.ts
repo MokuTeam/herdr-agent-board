@@ -402,7 +402,7 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
     )
   }
   if (op === 'loop') {
-    // How many agent messages in a row, both ways, before the next one waits for the owner (#360).
+    // How many agent messages within the loop window before the next one waits for the owner (#360, #1010).
     if (rest.length < 1 || rest.length > 2) throw new Error(`usage: ${AGENT_USAGE}`)
     const [who = '', n] = rest
     const to = targetOf(ctx, who)
@@ -412,7 +412,14 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
       const entry = peers[to]
       const own = isRecord(entry) && validLoop(entry.loop) ? entry.loop : null
       const fallback = isRecord(reply) && validLoop(reply.loopDefault) ? reply.loopDefault : DEFAULT_LIMITS.loopRun
-      return `${whoOf(ctx, to)}: agents pause after ${own ?? fallback} messages in a row${own === null ? ' (the default)' : ''}`
+      const windowMin =
+        isRecord(reply) &&
+        typeof reply.loopWindowMin === 'number' &&
+        Number.isInteger(reply.loopWindowMin) &&
+        reply.loopWindowMin >= 1
+          ? reply.loopWindowMin
+          : DEFAULT_LIMITS.loopWindowMin
+      return `${whoOf(ctx, to)}: agents pause after ${own ?? fallback} messages within ${windowMin} min${own === null ? ' (the default)' : ''}`
     }
     const loop = n === 'default' ? null : /^\d{1,3}$/.test(n) ? Number(n) : Number.NaN
     if (loop !== null && !validLoop(loop)) throw new Error('the loop pause is a whole number from 1 to 100, or default')
@@ -426,8 +433,8 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
       return printable(`waits for the owner: open ${reply.confirm} within 2 minutes and confirm it with a passkey`)
     if (!isRecord(reply) || reply.ok !== true) throw new Error(`the board answered ${status}`)
     return loop === null
-      ? `ok · ${whoOf(ctx, to)}: agents pause after the board's default number of messages in a row`
-      : `ok · ${whoOf(ctx, to)}: agents pause after ${loop} messages in a row`
+      ? `ok · ${whoOf(ctx, to)}: agents pause after the board's default loop limit`
+      : `ok · ${whoOf(ctx, to)}: agents pause after ${loop} agent messages within the loop window`
   }
   if (op === 'reply') {
     // A ref after --to that a shell took for a comment (`#...`) arrives as nothing.

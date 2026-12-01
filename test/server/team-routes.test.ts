@@ -580,9 +580,11 @@ describe('team on, against a hub in this process', () => {
     const agents = async () =>
       (await (await fetch(`${url}/api/team/agents`)).json()) as {
         loopDefault: number
+        loopWindowMin: number
         peers: Record<string, { loop?: number }>
       }
     expect((await agents()).loopDefault).toBe(20)
+    expect((await agents()).loopWindowMin).toBe(10)
     expect((await agents()).peers[anna.pub]?.loop).toBe(5)
     expect((await agents()).peers.team?.loop).toBe(30)
     expect((await post(url, '/api/team/agents', { peer: anna.pub, loop: null })).status).toBe(428)

@@ -592,7 +592,7 @@ describe('agent drafts and agent requests (#231, #216)', () => {
     const parts = mark.flatMap(m => m.children)
     expect(parts.slice(0, 2).map(c => text([c]))).toEqual([
       'draft from an agent',
-      'held: the last messages all came from agents',
+      'held: too many agent messages in the loop window',
     ])
     // Then when the agent wrote it (#415).
     expect(parts).toHaveLength(3)

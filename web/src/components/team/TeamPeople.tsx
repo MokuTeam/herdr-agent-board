@@ -283,7 +283,9 @@ function AgentSwitches({
                   onAgents({ peer: scope, loop: n })
                 }}
               />
-              <span className="todo-meta">{t('team.loopHint', { n: agents.loopDefault ?? '' })}</span>
+              <span className="todo-meta">
+                {t('team.loopHint', { n: agents.loopDefault ?? '', w: agents.loopWindowMin ?? 10 })}
+              </span>
             </label>
           </div>
         )

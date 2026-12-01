@@ -39,6 +39,7 @@ export interface BridgeConfig {
   /** Times of day (server time, HH:MM) the batch is read. */
   batch: { at: string[] }
   loop: number
+  loopWindowMin: number
   refuse: 'once' | 'silent'
 }
 
@@ -126,6 +127,9 @@ export function parseConfig(raw: unknown, dir: string): ConfigResult {
 
   const loop = raw.loop === undefined ? 20 : raw.loop
   if (!intIn(loop, 1, 100)) errors.push('loop: 1 to 100')
+  const loopWindowMin = raw.loopWindowMin === undefined ? 10 : raw.loopWindowMin
+  if (!(typeof loopWindowMin === 'number' && Number.isInteger(loopWindowMin) && loopWindowMin >= 1))
+    errors.push('loopWindowMin: 1 or more')
   const refuse = raw.refuse === undefined ? 'once' : raw.refuse
   if (refuse !== 'once' && refuse !== 'silent') errors.push('refuse: once or silent')
   const socket = raw.socket === undefined ? join(dir, 'bridge.sock') : raw.socket
@@ -144,6 +148,7 @@ export function parseConfig(raw: unknown, dir: string): ConfigResult {
       wake: { gapSec: gapSec as number, maxPerHour: maxPerHour as number },
       batch: { at: [...new Set(at as string[])].sort() },
       loop: loop as number,
+      loopWindowMin: loopWindowMin as number,
       refuse: refuse as 'once' | 'silent',
     },
   }

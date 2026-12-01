@@ -114,14 +114,14 @@ async function world(team: Record<string, unknown> = {}): Promise<World> {
 
 const sent = (ws: FakeWs): Message[] => ws.of('send').map(f => msgOf((f as { env: Envelope }).env))
 
-async function deliver(w: World, from: KeyPair, text: string, body: Partial<Message['body']> = {}): Promise<string> {
-  const env = await question(
-    from,
-    w.me,
-    text,
-    { body: { text, ...body } as Message['body'] },
-    new Date(w.s.clock.now()).toISOString(),
-  )
+async function deliver(
+  w: World,
+  from: KeyPair,
+  text: string,
+  body: Partial<Message['body']> = {},
+  ts = new Date(w.s.clock.now()).toISOString(),
+): Promise<string> {
+  const env = await question(from, w.me, text, { body: { text, ...body } as Message['body'] }, ts)
   const before = w.ws.of('ack').length
   w.ws.recv({ t: 'deliver', env })
   await until(() => w.ws.of('ack').length > before, 'an ack')
@@ -457,7 +457,52 @@ describe("an agent's post (#216)", () => {
       return w.router.agentPost({ to: w.P.pub, thread: { id: fresh.id }, text: `r${n}`, session })
     }
     for (let n = 1; n <= 10; n++) expect(await again(n)).toMatchObject({ sent: true })
-    expect(await again(11)).toMatchObject({ sent: false, reason: 'loop' })
+    expect(await again(11)).toMatchObject({ sent: false, reason: 'loop', detail: '20 agent messages within 10 min' })
+  })
+
+  test('#1010: slow agent exchange spread over hours does not pause; fast run within window pauses with both numbers', async () => {
+    const w = await world({ agentLimits: { loopRun: 20, loopWindowMin: 10 } })
+    agentsOn(w.P.pub, ['acme'])
+    const session = { key: 'sess-acme' }
+    const slow = { id: crypto.randomUUID(), title: 'Slow' }
+    for (let n = 1; n <= 11; n++) {
+      await deliver(w, w.P, `q${n}`, { via: 'agent', thread: slow })
+      w.s.clock.skew(15 * 60_000)
+      expect(await w.router.agentPost({ to: w.P.pub, thread: { id: slow.id }, text: `a${n}`, session })).toMatchObject({
+        sent: true,
+      })
+      w.s.clock.skew(15 * 60_000)
+    }
+    const fast = { id: crypto.randomUUID(), title: 'Fast' }
+    changeAgents(x => {
+      ;(x.peers[w.P.pub] as { loop?: number }).loop = 4
+    })
+    for (let n = 1; n <= 2; n++) {
+      await deliver(w, w.P, `fq${n}`, { via: 'agent', thread: fast })
+      expect(await w.router.agentPost({ to: w.P.pub, thread: { id: fast.id }, text: `fa${n}`, session })).toMatchObject(
+        {
+          sent: true,
+        },
+      )
+    }
+    expect(await w.router.agentPost({ to: w.P.pub, thread: { id: fast.id }, text: 'fa3', session })).toMatchObject({
+      sent: false,
+      reason: 'loop',
+      detail: '4 agent messages within 10 min',
+    })
+    await deliver(w, w.P, 'person resets', { thread: fast })
+    expect(await w.router.agentPost({ to: w.P.pub, thread: { id: fast.id }, text: 'fa4', session })).toMatchObject({
+      sent: true,
+    })
+    // Incoming messages are timed by receive time (receivedAt), not an old sender ts.
+    const stale = { id: crypto.randomUUID(), title: 'StaleTs' }
+    const oldTs = new Date(w.s.clock.now() - 2 * 3_600_000).toISOString()
+    for (let n = 1; n <= 4; n++) await deliver(w, w.P, `old${n}`, { via: 'agent', thread: stale }, oldTs)
+    expect(await w.router.agentPost({ to: w.P.pub, thread: { id: stale.id }, text: 's1', session })).toMatchObject({
+      sent: false,
+      reason: 'loop',
+      detail: '4 agent messages within 10 min',
+    })
   })
 
   test('the limits refuse, not hold: per session, and the same text again', async () => {
