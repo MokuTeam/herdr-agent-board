@@ -5,7 +5,8 @@ import type { WorkdeskTask } from '../../src/core/workdesk.ts'
 import type { OwnerEvent } from '../../src/core/workdesk-dialog.ts'
 
 type State = {
-  tasks: WorkdeskTask[]
+  tasks: (WorkdeskTask & { project_key?: string })[]
+  includeKey?: boolean
   missing?: boolean
   dropClaim?: number
   conflict?: number
@@ -40,6 +41,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         : [...tools, ...(state.dialog ? dialogTools : [])]
       ).map(name => ({
         name,
+        ...(state.includeKey &&
+          ['list_board_tasks', 'claim_task'].includes(name) && {
+            inputSchema: { properties: { include_key: { type: 'boolean' } } },
+          }),
         ...(state.topology &&
           name === 'board_heartbeat' && {
             inputSchema: { properties: { topology: { properties: { version: { enum: [1] } } } } },
@@ -61,7 +66,13 @@ for await (const line of createInterface({ input: process.stdin })) {
         : response({ ok: true, received_at: Date.now(), ...(ack && { topology: ack }) }),
     )
   }
-  if (params.name === 'list_board_tasks') send(id, response({ tasks: state.invalidList ? null : state.tasks }))
+  if (params.name === 'list_board_tasks') {
+    const tasks = state.tasks.map(({ project_key, ...task }) => ({
+      ...task,
+      ...(state.includeKey && params.arguments.include_key === true && { project_key }),
+    }))
+    send(id, response({ tasks: state.invalidList ? null : tasks }))
+  }
   if (state.dialog && dialogTools.includes(params.name)) {
     const dialog = state.dialog
     const { after } = params.arguments
