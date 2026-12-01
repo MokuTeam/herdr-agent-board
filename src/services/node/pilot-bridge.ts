@@ -20,7 +20,10 @@ import { callHarnessOf } from '../../core/mokupilot.ts'
 import { nodeConfig } from '../../core/nodes.ts'
 import {
   isPilotCallId,
+  MAX_BRIDGE_STREAM_BATCH_BYTES,
   PILOT_BRIDGE_INLINE_BYTES,
+  PILOT_BRIDGE_STREAM_HEADER,
+  PILOT_BRIDGE_STREAM_NDJSON,
   type PilotBridgeOp,
   type PilotBridgeRequest,
   type PilotHarness,
@@ -48,6 +51,7 @@ export interface NodePilotBridge {
   reqBody(reqId: string): Response
   respond(reqId: string, rawBody: unknown): Answer
   streamChunk(streamId: string, rawBody: unknown, signal?: AbortSignal): Promise<Answer>
+  streamNdjson(streamId: string, body: ReadableStream<Uint8Array> | null, signal?: AbortSignal): Promise<Answer>
 
   // Local MokuPilot-facing endpoints (server/routes/pilot-call.ts)
   open(rawBody: unknown): Promise<Response>
@@ -94,6 +98,7 @@ interface PendingRpc {
 }
 
 interface ActiveStream {
+  readonly signal: AbortSignal
   write(chunk: string, signal?: AbortSignal): Promise<boolean>
   end(): void
   abort(): void
@@ -388,6 +393,36 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     return out
   }
 
+  async function applyStreamChunk(
+    streamId: string,
+    active: ActiveStream,
+    rawBody: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ answer: Answer; done: boolean }> {
+    const chunk = parseBridgeStreamChunk(rawBody)
+    if (!chunk) return { answer: { status: 400, body: { ok: false, error: 'invalid stream chunk' } }, done: false }
+    let payload = ''
+    if (chunk.events) {
+      for (const ev of chunk.events) payload += `event: ${ev.name}\ndata: ${ev.data}\n\n`
+    }
+    if (chunk.error) {
+      payload += `event: exit\ndata: ${JSON.stringify({ code: -1, stderr: chunk.error })}\n\n`
+    }
+    if (payload) {
+      const ok = await active.write(payload, signal)
+      if (!ok) {
+        activeStreams.delete(streamId)
+        active.abort()
+        return { answer: { status: 404, body: { ok: false, error: 'stream closed' } }, done: false }
+      }
+    }
+    if (chunk.done) {
+      activeStreams.delete(streamId)
+      active.end()
+    }
+    return { answer: { status: 200, body: { ok: true } }, done: chunk.done === true }
+  }
+
   return {
     stream(req) {
       if (!enabled()) return jsonRes(404, { ok: false, error: 'not found' })
@@ -437,6 +472,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store',
           connection: 'keep-alive',
+          [PILOT_BRIDGE_STREAM_HEADER]: PILOT_BRIDGE_STREAM_NDJSON,
         },
       })
     },
@@ -491,28 +527,111 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       if (!isPilotCallId(streamId)) return { status: 404, body: { ok: false, error: 'not found' } }
       const active = activeStreams.get(streamId)
       if (!active) return { status: 404, body: { ok: false, error: 'stream closed' } }
-      const chunk = parseBridgeStreamChunk(rawBody)
-      if (!chunk) return { status: 400, body: { ok: false, error: 'invalid stream chunk' } }
-      let payload = ''
-      if (chunk.events) {
-        for (const ev of chunk.events) payload += `event: ${ev.name}\ndata: ${ev.data}\n\n`
+      return (await applyStreamChunk(streamId, active, rawBody, signal)).answer
+    },
+
+    async streamNdjson(streamId, body, signal) {
+      if (!isPilotCallId(streamId)) return { status: 404, body: { ok: false, error: 'not found' } }
+      const active = activeStreams.get(streamId)
+      if (!active) return { status: 404, body: { ok: false, error: 'stream closed' } }
+      if (!body) return { status: 400, body: { ok: false, error: 'invalid stream body' } }
+
+      const combinedAc = new AbortController()
+      const abortCombined = (): void => combinedAc.abort()
+      if (signal?.aborted || active.signal.aborted) combinedAc.abort()
+      else {
+        signal?.addEventListener('abort', abortCombined, { once: true })
+        active.signal.addEventListener('abort', abortCombined, { once: true })
       }
-      if (chunk.error) {
-        payload += `event: exit\ndata: ${JSON.stringify({ code: -1, stderr: chunk.error })}\n\n`
+
+      const reader = body.getReader()
+      const stopReader = (): void => void reader.cancel().catch(() => {})
+      if (combinedAc.signal.aborted) stopReader()
+      else combinedAc.signal.addEventListener('abort', stopReader, { once: true })
+
+      const maxLineBytes = MAX_BRIDGE_STREAM_BATCH_BYTES + 4096
+      const decoder = new TextDecoder()
+      let lineParts: Uint8Array[] = []
+      let pendingBytes = 0
+
+      const processLineBytes = async (bytes: Uint8Array): Promise<{ answer: Answer; done: boolean } | null> => {
+        const text = decoder.decode(bytes).trim()
+        if (!text) return null
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          return { answer: { status: 400, body: { ok: false, error: 'invalid stream chunk' } }, done: false }
+        }
+        return await applyStreamChunk(streamId, active, parsed, combinedAc.signal)
       }
-      if (payload) {
-        const ok = await active.write(payload, signal)
-        if (!ok) {
-          activeStreams.delete(streamId)
-          active.abort()
+
+      try {
+        for (;;) {
+          if (combinedAc.signal.aborted) {
+            return { status: 404, body: { ok: false, error: 'stream closed' } }
+          }
+          const next = await reader.read()
+          if (next.done) {
+            if (pendingBytes > 0) {
+              const tail = lineParts.length === 1 && lineParts[0] ? lineParts[0] : Buffer.concat(lineParts)
+              lineParts = []
+              pendingBytes = 0
+              const res = await processLineBytes(tail)
+              if (res && (res.answer.status !== 200 || res.done)) return res.answer
+            }
+            return combinedAc.signal.aborted && active.signal.aborted
+              ? { status: 404, body: { ok: false, error: 'stream closed' } }
+              : { status: 200, body: { ok: true } }
+          }
+          const chunk = next.value
+          let start = 0
+          for (;;) {
+            const nl = chunk.indexOf(0x0a, start)
+            if (nl < 0) {
+              const remLen = chunk.byteLength - start
+              if (remLen > 0) {
+                if (pendingBytes + remLen > maxLineBytes) {
+                  return { status: 413, body: { ok: false, error: 'too-big' } }
+                }
+                lineParts.push(start === 0 ? chunk : chunk.subarray(start))
+                pendingBytes += remLen
+              }
+              break
+            }
+            const sliceLen = nl - start
+            if (pendingBytes + sliceLen > maxLineBytes) {
+              return { status: 413, body: { ok: false, error: 'too-big' } }
+            }
+            let lineBytes: Uint8Array
+            if (lineParts.length === 0) {
+              lineBytes = chunk.subarray(start, nl)
+            } else {
+              if (sliceLen > 0) lineParts.push(chunk.subarray(start, nl))
+              lineBytes = Buffer.concat(lineParts)
+              lineParts = []
+              pendingBytes = 0
+            }
+            start = nl + 1
+            const res = await processLineBytes(lineBytes)
+            if (res && (res.answer.status !== 200 || res.done)) return res.answer
+            if (combinedAc.signal.aborted) {
+              return { status: 404, body: { ok: false, error: 'stream closed' } }
+            }
+          }
+        }
+      } catch (err) {
+        if (combinedAc.signal.aborted) {
           return { status: 404, body: { ok: false, error: 'stream closed' } }
         }
+        throw err
+      } finally {
+        signal?.removeEventListener('abort', abortCombined)
+        active.signal.removeEventListener('abort', abortCombined)
+        combinedAc.signal.removeEventListener('abort', stopReader)
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
       }
-      if (chunk.done) {
-        activeStreams.delete(streamId)
-        active.end()
-      }
-      return { status: 200, body: { ok: true } }
     },
 
     async open(rawBody) {
@@ -677,6 +796,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
         return new Response(null, { status: 499 })
       }
       const streamId = newId()
+      const streamAbort = new AbortController()
       let ended = false
       let eof = false
       let pingTimer: ReturnType<typeof setInterval> | null = null
@@ -692,6 +812,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       const cleanup = (notifyMaster: boolean): void => {
         if (ended) return
         ended = true
+        streamAbort.abort()
         queue.length = 0
         queuedBytes = 0
         activeStreams.delete(streamId)
@@ -775,6 +896,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
             req.signal.addEventListener('abort', onAbort, { once: true })
 
             activeStreams.set(streamId, {
+              signal: streamAbort.signal,
               write,
               end: () => {
                 if (ended || eof) return
