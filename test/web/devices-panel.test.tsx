@@ -650,6 +650,21 @@ describe('Update, on a node on another version (#590)', () => {
       text: 'The update failed: bun install failed on the device (it needs the network); the old copy stays',
       offer: true,
     })
+    expect(failed('busy-call')).toEqual({
+      state: 'failed',
+      text: 'The update failed: a MokuPilot call is live on this device',
+      offer: true,
+    })
+    expect(
+      updateLine(
+        device('s', { sameCommit: false, update: { state: 'failed', commit: 'b', error: 'busy-call', at } }),
+        translator('ru'),
+      ),
+    ).toEqual({
+      state: 'failed',
+      text: 'Обновление не удалось: на этом устройстве идёт звонок MokuPilot',
+      offer: true,
+    })
     // what the button cannot mend says to update by hand, with no button
     expect(failed('platform')).toEqual({
       state: 'failed',

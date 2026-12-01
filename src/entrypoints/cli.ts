@@ -70,7 +70,7 @@
 //                            node's half of a revoke (#510): one master forgotten, or the only one.
 //                            Until the install exists, for a node set up by hand; a board without
 //                            `node` in config.json says it is none
-//   board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]   this board as a
+//   board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]   this board as a
 //                            master (#499): its devices in order with their link's state, read from
 //                            the running board; token stores a device's token read from stdin (never
 //                            an argument, never echoed); key makes the device's ssh link key when
@@ -81,7 +81,7 @@
 //                            this board, now or when it is back; --forget drops its token and key
 //                            now without telling it (#510)
 //   board doctor             what is set up on this computer, and what is missing (core/setup.ts)
-//   board update             the board's update of itself from git (#617) now, through the running
+//   board update [--force]   the board's update of itself from git (#617) now, through the running
 //                            web board, whether or not Settings → Updates… turns it on: says what it
 //                            did or why it skipped, and after an update waits for the board to come
 //                            back on the new commit
@@ -283,7 +283,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update [--force] | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -1482,7 +1482,11 @@ async function main(): Promise<void> {
     return
   }
 
-  if (cmd === 'update') return isNodeOnly(cfg) ? updateFromMaster() : selfUpdateNow()
+  if (cmd === 'update') {
+    if (words.some(w => w !== '--force')) throw new Error('usage: board update [--force]')
+    const force = words.includes('--force')
+    return isNodeOnly(cfg) ? updateFromMaster(force) : selfUpdateNow(force)
+  }
 
   if (cmd === 'housekeeping') {
     const usageErr = 'usage: board housekeeping --dry-run [--json] | board housekeeping status [--json]'
@@ -4055,7 +4059,7 @@ async function masterCmd(): Promise<void> {
 async function nodesCmd(): Promise<void> {
   const [op = 'status', id = ''] = words
   const usage =
-    'usage: board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]'
+    'usage: board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]'
   const { nodesConfig } = await import('../core/nodes.ts')
   const nodes = nodesConfig(cfg.nodes, (await import('node:os')).hostname())
   // On a node (#786): the master's devices, read through the relay; update and sync asked of it.
@@ -4108,10 +4112,14 @@ async function nodesCmd(): Promise<void> {
     return nodesSecret(webPort, id, sink, nodes.devices[id]?.sinks)
   }
   if (op === 'update') {
-    if (!id || words.length > 2) throw new Error(usage)
-    if (id === 'local' || !nodes.devices[id]?.link)
-      throw new Error(`no device ${id} with a link: \`board nodes\` lists them`)
-    return nodesUpdate(webPort, id)
+    const args = words.slice(1)
+    const force = args.includes('--force')
+    const restIds = args.filter(a => a !== '--force')
+    const targetId = restIds[0] ?? ''
+    if (!targetId || restIds.length !== 1 || targetId.startsWith('-')) throw new Error(usage)
+    if (targetId === 'local' || !nodes.devices[targetId]?.link)
+      throw new Error(`no device ${targetId} with a link: \`board nodes\` lists them`)
+    return nodesUpdate(webPort, targetId, force)
   }
   if (op === 'revoke') {
     const flags = words.slice(2)
@@ -4165,6 +4173,7 @@ async function nodesCmd(): Promise<void> {
 const UPDATE_WHY: Record<string, string> = {
   offline: 'the node is not reachable',
   busy: 'an update of it is under way already',
+  'busy-call': 'a MokuPilot call is live on this device (pass --force to update anyway)',
   revoked: 'the device is revoked',
   'too-big': 'the archive is larger than the node takes',
   token: "the node did not take this board's token",
@@ -4206,14 +4215,18 @@ const UPDATE_WHY: Record<string, string> = {
 async function nodesOnNode(op: string, id: string): Promise<void> {
   const webPort = Number(cfg.port) || 12422
   const usage =
-    'usage on a node: board nodes [update <id> | sync <id> [<profile>] | sync-functions [--dry-run]]; the rest runs on the master'
+    'usage on a node: board nodes [update <id> [--force] | sync <id> [<profile>] | sync-functions [--dry-run]]; the rest runs on the master'
   if (op === 'sync-functions') {
     if (words.length > 2 || (id && id !== '--dry-run')) throw new Error(usage)
     return nodesSyncFunctions(webPort, id === '--dry-run')
   }
   if (op === 'update') {
-    if (!id || words.length > 2) throw new Error(usage)
-    return nodesUpdate(webPort, id)
+    const args = words.slice(1)
+    const force = args.includes('--force')
+    const restIds = args.filter(a => a !== '--force')
+    const targetId = restIds[0] ?? ''
+    if (!targetId || restIds.length !== 1 || targetId.startsWith('-')) throw new Error(usage)
+    return nodesUpdate(webPort, targetId, force)
   }
   if (op === 'sync') {
     if (!id || words.length > 3) throw new Error(usage)
@@ -4244,13 +4257,13 @@ async function nodesOnNode(op: string, id: string): Promise<void> {
   )
 }
 
-async function nodesUpdate(webPort: number, id: string): Promise<void> {
+async function nodesUpdate(webPort: number, id: string, force = false): Promise<void> {
   let res: Response
   try {
     res = await fetch(`http://127.0.0.1:${webPort}/api/nodes`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify({ op: 'update', id }),
+      body: JSON.stringify({ op: 'update', id, ...(force && { force: true }) }),
       // The board's own limits for the upload and the node's install, and a minute over.
       signal: AbortSignal.timeout(18 * 60_000),
     })
@@ -5669,19 +5682,19 @@ async function callReport(): Promise<void> {
  * `board update` on a node (#786): a node runs its master's commit, so the master ships it here
  * (Settings, Devices' Update; POST /api/nodes { op: 'update' } through the relay).
  */
-async function updateFromMaster(): Promise<void> {
+async function updateFromMaster(force = false): Promise<void> {
   const node = nodeConfig(cfg.node)
-  if (!node) return selfUpdateNow()
-  return nodesUpdate(Number(cfg.port) || 12422, node.id)
+  if (!node) return selfUpdateNow(force)
+  return nodesUpdate(Number(cfg.port) || 12422, node.id, force)
 }
 
-async function selfUpdateNow(): Promise<void> {
+async function selfUpdateNow(force = false): Promise<void> {
   if (cfg.web === false) throw new Error('board update goes through the web board, and config.json turns it off')
   const url = `http://127.0.0.1:${cfg.port ?? 12422}/api/self-update`
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ op: 'check' }),
+    body: JSON.stringify({ op: 'check', ...(force && { force: true }) }),
     signal: AbortSignal.timeout(15 * 60_000),
   }).catch(() => null)
   if (!res) throw new Error('the web board does not answer, and board update goes through it (board doctor)')
@@ -5695,6 +5708,11 @@ async function selfUpdateNow(): Promise<void> {
     for (const title of Array.isArray(rec.came) ? rec.came : []) console.log(`  ${String(title)}`)
   }
   if (r.restarting !== true) {
+    if (r.outcome === 'skipped' && r.reason === 'busy-call') {
+      console.log('not updated · a MokuPilot call is live (pass --force to update anyway)')
+      process.exitCode = 1
+      return
+    }
     const bad = r.outcome === 'failed' || (r.outcome === 'skipped' && r.reason !== 'node')
     console.log(`${r.outcome === 'failed' ? 'failed' : 'ok'} · ${says(body.view)}`)
     if (r.outcome === 'updated') came(r)

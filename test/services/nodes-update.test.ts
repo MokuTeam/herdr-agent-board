@@ -333,4 +333,40 @@ describe('the master ships its commit to a node by itself', () => {
     await h.change()
     expect(h.node().requests).toHaveLength(2)
   })
+
+  test('a live MokuPilot call holds automatic updates and unforced ship(), nudge() ships when it ends, force overrides, and origin is logged (#1024)', async () => {
+    const busy = true
+    const h = harness({ callBusy: id => id === 'server-1' && busy })
+    // Auto-update holds while the call is live without marking failed or setting tried.
+    await h.change()
+    expect(h.node().requests).toEqual([])
+    expect(h.updater.view('server-1')).toBeNull()
+
+    // Unforced ship refuses with busy-call and logs the caller.
+    const refused = await h.updater.ship('server-1', { askedBy: 'cli, 127.0.0.1' })
+    expect(refused).toEqual({ ok: false, commit: OURS, error: 'busy-call' })
+    expect(h.updater.view('server-1')).toMatchObject({ state: 'failed', error: 'busy-call', commit: OURS })
+    expect(h.node().requests).toEqual([])
+    expect(h.logs.at(-1)).toContain('(asked by cli, 127.0.0.1)')
+
+    // Forced ship proceeds despite the live call and logs who asked.
+    const forced = await h.updater.ship('server-1', { force: true, askedBy: 'cli, laptop' })
+    expect(forced).toEqual({ ok: true, commit: OURS })
+    expect(h.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+    expect(h.logs.some(l => l === `nodes: updating server-1 to ${OURS.slice(0, 12)} (asked by cli, laptop)`)).toBe(true)
+
+    // On a fresh updater where the call ends later, the next link change ships the held auto-update.
+    let busy2 = true
+    const h2 = harness({ callBusy: id => id === 'server-1' && busy2 })
+    await h2.change()
+    expect(h2.node().requests).toEqual([])
+    expect(await h2.updater.ship('server-1', { askedBy: 'web, 127.0.0.1' })).toMatchObject({
+      ok: false,
+      error: 'busy-call',
+    })
+    busy2 = false
+    await h2.change()
+    expect(h2.node().requests).toEqual(['PUT /api/node/update/blob', 'POST /api/node/update'])
+    expect(h2.logs.some(l => l === `nodes: updating server-1 to ${OURS.slice(0, 12)}`)).toBe(true)
+  })
 })

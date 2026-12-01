@@ -593,6 +593,8 @@ export async function startServer({
   // The placer (#504): made with the links below, the first time config.json has `nodes`; until then,
   // and whenever `nodes` is off, a start runs here as it always has.
   let nodePlacer: Placer | null = null
+  let nodePilotCall: NodePilotCall | null = null
+  let nodePilotCalls: NodePilotCalls | null = null
   // Sessions started from the board (services/launch): their progress goes out with the board.
   const launches = createLaunches({
     deps,
@@ -614,6 +616,10 @@ export async function startServer({
     busy: () => {
       const n = launches.list().filter(l => l.state !== 'done' && l.state !== 'failed').length
       return n ? `${n} session start${n === 1 ? '' : 's'} in flight` : null
+    },
+    callBusy: () => {
+      const n = nodePilotCalls ? nodePilotCalls.activeMasterCalls() : (nodePilotCall?.activeRuns() ?? 0)
+      return n ? `${n} MokuPilot call${n === 1 ? '' : 's'} live` : null
     },
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
@@ -2187,7 +2193,6 @@ export async function startServer({
   // A node's calls to its master (#508, services/node/uplink.ts): the outbox and its stream on the
   // door, and `POST /api/node/call` for this computer's own `board thread`, on this listener alone.
   let nodeUplink: NodeUplink | null = null
-  let nodePilotCall: NodePilotCall | null = null
   let nodePilotBridge: NodePilotBridge | null = null
   // A node's requests to its master (#764, services/node/master-relay.ts): the route first in this board's
   // own table (never the door's), and the stream the master holds on the door.
@@ -2199,7 +2204,6 @@ export async function startServer({
   const nodePlatform = process.env.BOARD_TEST_PLATFORM || process.platform
   let localCallRoutes: Route[] | null = null
   let localPilotCallRoutes: Route[] | null = null
-  let nodePilotCalls: NodePilotCalls | null = null
   let pilotBridgeRunner: PilotBridgeRunner | null = null
   let masterRelayRunner: MasterRelayRunner | null = null
 
@@ -2781,6 +2785,7 @@ export async function startServer({
       archive: commit => archiveCommit(root, commit),
       onChange: () => board.publish(),
       revoked: id => nodesConfig(cfg.nodes)?.devices[id]?.revoked === true,
+      callBusy: id => nodePilotCalls?.hasActiveCall(id) ?? false,
       log,
     })
     // An offline copy still due is written also on an exit that skips close().

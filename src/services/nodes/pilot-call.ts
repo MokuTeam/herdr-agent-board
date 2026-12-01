@@ -99,6 +99,10 @@ export interface NodePilotCalls {
   deliverCallEnd(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
   /** End and revoke a grant, closing any active runs on the target. */
   end(grant: NodePilotCallGrant): Promise<Response>
+  /** Whether a MokuPilot call run is live on `device` (as grant owner or target). */
+  hasActiveCall(device: string): boolean
+  /** Number of live MokuPilot call runs that depend on this master process. */
+  activeMasterCalls(): number
   /** Close all grants (board shutdown). */
   close(): void
 }
@@ -131,6 +135,8 @@ export interface NodePilotCallsDeps {
   checkTimeoutMs?: number
   /** Maximum active bridge grants per calling node (#730, default 16). */
   maxGrantsPerNode?: number
+  remoteIdleMs?: number
+  now?: () => number
 }
 
 type SerializedGrant = Omit<NodePilotCallGrant, 'allowedSessions' | 'runs'> & {
@@ -195,13 +201,16 @@ function parseJsonBody(rawBody: string): { ok: true; value: unknown } | { ok: fa
 
 export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const grants = new Map<string, NodePilotCallGrant>()
+  const remoteRuns = new Map<string, { streams: number; idleUntil: number }>()
   const grantedParents = new Map<string, Map<string, number>>()
   const grantsFile = join(deps.stateDir ?? stateDir(), 'pilot-call-grants.json')
   const stdinChains = new Map<string, Promise<void>>()
   const own = deps.own ?? ownAddresses
   const launch = deps.launch ?? startCall
+  const nowFn = deps.now ?? Date.now
   const grantTtlMs = deps.grantTtlMs ?? knobMs('BOARD_PILOT_GRANT_TTL_MS', DEFAULT_GRANT_TTL_MS)
   const checkTimeoutMs = deps.checkTimeoutMs ?? knobMs('BOARD_PILOT_CHECK_MS', CHECK_TIMEOUT_MS)
+  const remoteIdleMs = deps.remoteIdleMs ?? knobMs('BOARD_PILOT_CALL_IDLE_MS', 5 * 60_000)
   const maxGrantsPerNode = Math.max(1, deps.maxGrantsPerNode ?? DEFAULT_MAX_GRANTS_PER_NODE)
 
   function saveState(): void {
@@ -285,7 +294,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   loadState()
 
   function sweep(persist = true): void {
-    const now = Date.now()
+    const now = nowFn()
     let removed = false
     for (const [id, g] of grants) {
       if (g.expiresAt <= now) {
@@ -613,9 +622,16 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     }
   }
 
-  function teeInitEvents(grant: NodePilotCallGrant, res: Response, done: () => void): Response {
+  function teeInitEvents(grant: NodePilotCallGrant, res: Response, done: (sawExit: boolean) => void): Response {
+    let sawExit = false
+    let doneCalled = false
+    const finish = (): void => {
+      if (doneCalled) return
+      doneCalled = true
+      done(sawExit)
+    }
     if (!res.ok || !res.body) {
-      done()
+      finish()
       return new Response(res.body, {
         status: res.status,
         headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
@@ -630,7 +646,8 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       async pull(controller) {
         const next = await reader.read().catch(() => ({ done: true as const, value: undefined }))
         if (next.done) {
-          done()
+          if (!droppingLine && lineBuf.trim() === 'event: exit') sawExit = true
+          finish()
           try {
             controller.close()
           } catch {}
@@ -651,6 +668,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
             }
             if (i < parts.length - 1) {
               if (!droppingLine && lineBuf) {
+                if (lineBuf.trim() === 'event: exit') sawExit = true
                 const initSid = extractInitSessionId(lineBuf)
                 if (initSid && initSid.toLowerCase() !== grant.session.toLowerCase()) {
                   const lower = initSid.toLowerCase()
@@ -668,7 +686,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         }
       },
       cancel() {
-        done()
+        finish()
         return reader.cancel().catch(() => {})
       },
     })
@@ -696,6 +714,22 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       )
     })
     return Promise.all(closes)
+  }
+
+  const isRemoteLive = (runId: string, now: number): boolean => {
+    const r = remoteRuns.get(runId)
+    if (!r) return false
+    if (r.streams > 0 || r.idleUntil > now) return true
+    remoteRuns.delete(runId)
+    return false
+  }
+
+  const grantLiveRuns = (g: NodePilotCallGrant, now: number): number => {
+    let n = 0
+    for (const id of g.runs) {
+      if (g.target.kind === 'local' ? deps.localPilotCall?.isRunLive(id) : isRemoteLive(id, now)) n++
+    }
+    return n
   }
 
   return {
@@ -976,6 +1010,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       for (const [id, grant] of [...grants.entries()]) {
         if (grant.ownerDevice !== callingDevice) continue
         grants.delete(id)
+        for (const runId of grant.runs) remoteRuns.delete(runId)
         changed = true
         void closeGrantRuns(grant, true)
       }
@@ -1019,9 +1054,12 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const text = await res.text()
       try {
         const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
-        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id) && !grant.runs.has(parsed.id)) {
-          grant.runs.add(parsed.id)
-          if (grants.has(grant.id)) saveState()
+        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id)) {
+          remoteRuns.set(parsed.id, { streams: 0, idleUntil: nowFn() + remoteIdleMs })
+          if (!grant.runs.has(parsed.id)) {
+            grant.runs.add(parsed.id)
+            if (grants.has(grant.id)) saveState()
+          }
         }
       } catch {}
       return new Response(text, {
@@ -1049,19 +1087,32 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const offLinks = deps.links.onChange(id => {
         if (id === device && deps.links.link(id) !== r.link) end()
       })
+      let live: { streams: number; idleUntil: number } | null = null
       let finished = false
-      const done = (): void => {
+      const done = (sawExit = false): void => {
         if (finished) return
         finished = true
+        if (live) {
+          live.streams = Math.max(0, live.streams - 1)
+          if (sawExit) remoteRuns.delete(runId)
+          else if (live.streams === 0) live.idleUntil = nowFn() + remoteIdleMs
+        }
         offState()
         offLinks()
         req.signal.removeEventListener('abort', end)
       }
       try {
         const res = await r.link.fetch(`/api/node/pilot-call/${runId}/events`, { method: 'GET', signal: ac.signal })
-        return teeInitEvents(grant, res, () => {
+        if (res.ok && res.body) {
+          live = remoteRuns.get(runId) ?? { streams: 0, idleUntil: 0 }
+          live.streams++
+          remoteRuns.set(runId, live)
+        } else if (res.status === 404) {
+          remoteRuns.delete(runId)
+        }
+        return teeInitEvents(grant, res, sawExit => {
           end()
-          done()
+          done(sawExit)
         })
       } catch (err) {
         done()
@@ -1080,7 +1131,9 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
           if (action === 'mcp-reply') return answerToResponse(deps.localPilotCall.mcpReply(runId, parsed.value))
           return answerToResponse(deps.localPilotCall.close(runId, parsed.value))
         }
-        return forwardJson(grant.target.device, `/api/node/pilot-call/${runId}/${action}`, rawBody)
+        const res = await forwardJson(grant.target.device, `/api/node/pilot-call/${runId}/${action}`, rawBody)
+        if ((action === 'close' && res.ok) || res.status === 404) remoteRuns.delete(runId)
+        return res
       }
       if (action === 'stdin') {
         const chainKey = `${grant.id}\u0000${runId}`
@@ -1159,11 +1212,31 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
 
     async end(grant) {
       if (grants.delete(grant.id)) saveState()
+      for (const runId of grant.runs) remoteRuns.delete(runId)
       await closeGrantRuns(grant, false)
       return jsonRes(200, { ok: true })
     },
 
+    hasActiveCall(device) {
+      sweep()
+      const now = nowFn()
+      return [...grants.values()].some(
+        g =>
+          (g.ownerDevice === device || (g.target.kind === 'node' && g.target.device === device)) &&
+          grantLiveRuns(g, now) > 0,
+      )
+    },
+
+    activeMasterCalls() {
+      sweep()
+      const now = nowFn()
+      let count = deps.localPilotCall?.activeRuns() ?? 0
+      for (const g of grants.values()) if (g.target.kind === 'node') count += grantLiveRuns(g, now)
+      return count
+    },
+
     close() {
+      remoteRuns.clear()
       for (const grant of [...grants.values()]) {
         void closeGrantRuns(grant, true)
       }

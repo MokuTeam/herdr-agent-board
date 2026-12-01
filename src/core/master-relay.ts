@@ -358,6 +358,8 @@ export const RELAY_REQUEST_HEADERS: readonly string[] = [
   'x-filename',
   // The MokuTab bridge's client line for the store's log (#860); never its token.
   'x-ns-store-client',
+  // Whether a relayed request came from the node's web page or CLI (#1024).
+  'x-board-client',
 ]
 
 /** The answer headers that come back. */

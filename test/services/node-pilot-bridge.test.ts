@@ -62,6 +62,8 @@ function makeBridge(over: Partial<Parameters<typeof createNodePilotBridge>[0]> =
     deliverReport: async () => ({ status: 404, body: { ok: false } }),
     deliverCallStart: async () => ({ status: 404, body: { ok: false } }),
     deliverCallEnd: async () => ({ status: 404, body: { ok: false } }),
+    activeRuns: () => 0,
+    isRunLive: () => false,
     closeAll: () => {},
   }
   const bridge = createNodePilotBridge({
@@ -451,6 +453,8 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      activeRuns: () => 0,
+      isRunLive: () => false,
       closeAll: () => {},
     }
 
@@ -753,6 +757,8 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      activeRuns: () => 0,
+      isRunLive: () => false,
       closeAll: () => {},
     }
     const cfg = {
@@ -875,6 +881,8 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      activeRuns: () => 0,
+      isRunLive: () => false,
       closeAll: () => {},
     }
 
@@ -1258,6 +1266,8 @@ describe('bridge grant persistence across restart (#1025)', () => {
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
       deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
       deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      activeRuns: () => 0,
+      isRunLive: () => false,
       closeAll: () => {},
     }
 

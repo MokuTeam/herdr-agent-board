@@ -34,13 +34,18 @@ export interface ShipAnswer {
   detail?: string
 }
 
+export interface ShipOptions {
+  force?: boolean
+  askedBy?: string
+}
+
 export interface NodeUpdater {
   /** The device's update as its view shows it; null when none runs and none failed. */
   view(id: string): DeviceUpdate | null
   /** An update to the device is on its way (sent, or the node restarting on it). */
   updating(id: string): boolean
   /** Ships this board's commit to the device now (asked): a session in a turn or not. */
-  ship(id: string): Promise<ShipAnswer>
+  ship(id: string, opts?: ShipOptions): Promise<ShipAnswer>
   close(): void
 }
 
@@ -56,6 +61,8 @@ export interface NodeUpdaterOptions {
   onChange(): void
   /** Whether config.json marks the device revoked (#510): it gets no update, by itself or asked. */
   revoked?: (id: string) => boolean
+  /** Whether a MokuPilot call is live on the device (#1024): holds auto-updates and unforced ship(). */
+  callBusy?: (id: string) => boolean
   log(text: string): void
   clock?: Clock
   backMs?: number
@@ -78,6 +85,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
   /** Looks asked for while one ran: made once it ends. */
   const again = new Set<string>()
   const revoked = (id: string): boolean => o.revoked?.(id) === true
+  const callBusy = (id: string): boolean => o.callBusy?.(id) === true
 
   function set(id: string, next: DeviceUpdate | null): void {
     const timer = backTimers.get(id)
@@ -90,9 +98,9 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     o.onChange()
   }
 
-  const fail = (id: string, commit: string, error: string, detail?: string): ShipAnswer => {
+  const fail = (id: string, commit: string, error: string, detail?: string, askedBy?: string): ShipAnswer => {
     o.log(
-      `nodes: the update of ${id} to ${short(commit)} failed: ${error}${detail ? ` (${detail.slice(0, 200)})` : ''}`,
+      `nodes: the update of ${id} to ${short(commit)} failed: ${error}${detail ? ` (${detail.slice(0, 200)})` : ''}${askedBy ? ` (asked by ${askedBy})` : ''}`,
     )
     set(id, { state: 'failed', commit, error, ...(detail && { detail }), at: clock.now() })
     return { ok: false, commit, error, ...(detail && { detail }) }
@@ -119,14 +127,14 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
         ? 'not-built'
         : 'node'
 
-  async function send(id: string, commit: string): Promise<ShipAnswer> {
+  async function send(id: string, commit: string, askedBy?: string): Promise<ShipAnswer> {
     const link = o.links.link(id)
-    if (link?.state().state !== 'online') return fail(id, commit, 'offline')
+    if (link?.state().state !== 'online') return fail(id, commit, 'offline', undefined, askedBy)
     set(id, { state: 'updating', commit, at: clock.now() })
-    o.log(`nodes: updating ${id} to ${short(commit)}`)
+    o.log(`nodes: updating ${id} to ${short(commit)}${askedBy ? ` (asked by ${askedBy})` : ''}`)
     const archive = await archiveOf(commit)
-    if (!archive) return fail(id, commit, 'git-archive')
-    if (archive.bytes.length > MAX_ARCHIVE_BYTES) return fail(id, commit, 'too-big')
+    if (!archive) return fail(id, commit, 'git-archive', undefined, askedBy)
+    if (archive.bytes.length > MAX_ARCHIVE_BYTES) return fail(id, commit, 'too-big', undefined, askedBy)
     try {
       const put = await link.fetch('/api/node/update/blob', {
         method: 'PUT',
@@ -212,7 +220,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
     if (!online || theirs === null || now?.state === 'updating' || now?.state === 'restarting') return
     const pair = `${ours}>${theirs}`
     if (tried.get(id) === pair) return
-    if (turn) return
+    if (turn || callBusy(id)) return
     tried.set(id, pair)
     if (!(await o.canShip())) {
       fail(id, ours, 'no-checkout')
@@ -231,7 +239,7 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       const s = states.get(id)?.state
       return s === 'updating' || s === 'restarting'
     },
-    async ship(id) {
+    async ship(id, opts = {}) {
       const now = states.get(id)
       if (pending.has(id) || now?.state === 'updating' || now?.state === 'restarting')
         return { ok: false, commit: now?.commit ?? '', error: 'busy' }
@@ -239,14 +247,15 @@ export function createNodeUpdater(o: NodeUpdaterOptions): NodeUpdater {
       pending.add(id)
       try {
         const ours = await o.commit()
-        if (!ours || !(await o.canShip())) return fail(id, ours, 'no-checkout')
+        if (!ours || !(await o.canShip())) return fail(id, ours, 'no-checkout', undefined, opts.askedBy)
         const { theirs } = facts(id)
         if (theirs === ours) {
           if (states.has(id)) set(id, null)
           return { ok: true, current: true, commit: ours }
         }
+        if (!opts.force && callBusy(id)) return fail(id, ours, 'busy-call', undefined, opts.askedBy)
         if (theirs !== null) tried.set(id, `${ours}>${theirs}`)
-        return await send(id, ours)
+        return await send(id, ours, opts.askedBy)
       } finally {
         pending.delete(id)
       }

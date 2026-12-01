@@ -615,3 +615,41 @@ test('repairAgy runs on self-update completion even when installer is false or n
   expect(res2.outcome).toBe('updated')
   expect(w2.events).toEqual(['fetch', 'pending', 'merge', 'repairAgy'])
 })
+
+test('a live MokuPilot call holds scheduled and manual self-updates until it ends, and force overrides (#1024)', async () => {
+  let callBusy: string | null = '1 MokuPilot call live'
+  const w = world({}, { callBusy: () => callBusy, config: () => ({ every: 'day', at: '04:00' }) })
+  const u = createSelfUpdate(w.deps)
+
+  // Scheduled check waits with busy-call, holds before 5 minutes, and runs once the call ends after 5 minutes.
+  expect(await u.check()).toMatchObject({ outcome: 'skipped', reason: 'busy-call', detail: '1 MokuPilot call live' })
+  expect(w.events).toEqual(['fetch'])
+  w.tick(4 * MIN)
+  expect(await u.tick()).toBeNull()
+  callBusy = null
+  w.tick(MIN)
+  expect(await u.tick()).toMatchObject({ outcome: 'updated', restarting: true })
+
+  // Manual check refuses with busy-call while a call is live, and force overrides it.
+  const callBusy2: string | null = '1 MokuPilot call live'
+  const w2 = world({}, { callBusy: () => callBusy2 })
+  const u2 = createSelfUpdate(w2.deps)
+  expect(await u2.check({ byHand: true })).toMatchObject({ outcome: 'skipped', reason: 'busy-call', byHand: true })
+  expect(w2.events).toEqual(['fetch'])
+  expect(await u2.check({ byHand: true, force: true })).toMatchObject({
+    outcome: 'updated',
+    restarting: true,
+    byHand: true,
+  })
+  expect(callBusy2).toBe('1 MokuPilot call live')
+
+  // A call that starts during bun install rolls back lockfiles and skips with busy-call.
+  let calls = 0
+  const w3 = world(
+    { changed: ['bun.lock'], locks: 'M\tbun.lock' },
+    { callBusy: () => (++calls > 1 ? '1 MokuPilot call live' : null) },
+  )
+  expect(await createSelfUpdate(w3.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'busy-call' })
+  expect(w3.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+  expect(w3.events).not.toContain('merge')
+})

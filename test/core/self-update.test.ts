@@ -128,14 +128,16 @@ test('the schedule: hourly an hour after the last check; daily once the time pas
   expect(due(daily, { at: four + MIN, outcome: 'current' }, day, 0)).toBe(false)
 })
 
-test('a check that waited on a launch is tried again in five minutes, whatever the schedule', () => {
+test('a check that waited on a launch or live call is tried again in five minutes, whatever the schedule', () => {
   const now = new Date(2026, 10, 23, 12, 0, 0).getTime()
   const daily = autoUpdateConfig({ every: 'day', at: '04:00' })
-  const busy: UpdateRecord = { at: now, outcome: 'skipped', reason: 'busy' }
-  expect(due(daily, busy, now + 4 * MIN, 0)).toBe(false)
-  expect(due(daily, busy, now + 5 * MIN, 0)).toBe(true)
-  // by hand it does not come back by itself
-  expect(due(daily, { ...busy, byHand: true }, now + 5 * MIN, 0)).toBe(false)
+  for (const reason of ['busy', 'busy-call'] as const) {
+    const busy: UpdateRecord = { at: now, outcome: 'skipped', reason }
+    expect(due(daily, busy, now + 4 * MIN, 0)).toBe(false)
+    expect(due(daily, busy, now + 5 * MIN, 0)).toBe(true)
+    // by hand it does not come back by itself
+    expect(due(daily, { ...busy, byHand: true }, now + 5 * MIN, 0)).toBe(false)
+  }
 })
 
 test('how it stands: a board that did not come back first, then failures, skips, and the plain states', () => {
@@ -228,4 +230,22 @@ test('archive-dirty and archive skip reasons format as plain sentences in en and
   expect(bad && standingText(bad, english)).toContain('missing commit')
   expect(bad && standingText(bad, russian)).toContain('из архива в git-checkout')
   expect(bad && standingText(bad, russian)).toContain('missing commit')
+})
+
+test('busy-call standing has level ok and plain text in en and ru (#1024)', () => {
+  const now = 10 * HOUR
+  const on = autoUpdateConfig(true)
+  const st = standing(on, { last: { at: now, outcome: 'skipped', reason: 'busy-call' } }, now)
+  expect(st).toEqual({ level: 'ok', key: 'skipped.busy-call', values: { branch: '', detail: '' } })
+  expect(st && standingText(st, english)).toBe('Waiting: a MokuPilot call is live. Tried again in 5 minutes.')
+  expect(st && standingText(st, russian)).toBe('Ждёт: идёт звонок MokuPilot. Повтор через 5 минут.')
+
+  const hand = standing(on, { last: { at: now, outcome: 'skipped', reason: 'busy-call', byHand: true } }, now)
+  expect(hand).toEqual({ level: 'ok', key: 'skipped.busy-call.hand', values: { branch: '', detail: '' } })
+  const enHand = hand ? standingText(hand, english) : ''
+  const ruHand = hand ? standingText(hand, russian) : ''
+  expect(enHand).toContain('--force')
+  expect(enHand).not.toContain('Tried again in 5 minutes')
+  expect(ruHand).toContain('--force')
+  expect(ruHand).not.toContain('Повтор через 5 минут')
 })

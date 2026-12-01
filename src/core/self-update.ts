@@ -49,6 +49,7 @@ export type SkipReason =
   | 'diverged'
   | 'lockfiles'
   | 'busy'
+  | 'busy-call'
   | 'restart'
   | 'running'
 
@@ -67,6 +68,7 @@ export const SKIP_REASONS: readonly SkipReason[] = [
   'diverged',
   'lockfiles',
   'busy',
+  'busy-call',
   'restart',
   'running',
 ]
@@ -254,7 +256,8 @@ export function lastSlot(at: string, now: number): number {
  */
 export function due(cfg: AutoUpdateConfig, last: UpdateRecord | undefined, now: number, startedAt: number): boolean {
   if (!cfg.on) return false
-  if (last?.outcome === 'skipped' && last.reason === 'busy' && !last.byHand) return now - last.at >= BUSY_RETRY_MS
+  if (last?.outcome === 'skipped' && (last.reason === 'busy' || last.reason === 'busy-call') && !last.byHand)
+    return now - last.at >= BUSY_RETRY_MS
   if (cfg.every === 'hour') return !last || now - last.at >= HOUR
   return lastSlot(cfg.at, now) > (last?.at ?? startedAt)
 }
@@ -302,8 +305,11 @@ export function standing(cfg: AutoUpdateConfig, s: UpdateState, now: number): Up
     }
   if (last.outcome === 'skipped')
     return {
-      level: last.reason === 'node' || last.reason === 'busy' || last.reason === 'running' ? 'ok' : 'warn',
-      key: `skipped.${last.reason ?? 'fetch'}`,
+      level:
+        last.reason === 'node' || last.reason === 'busy' || last.reason === 'busy-call' || last.reason === 'running'
+          ? 'ok'
+          : 'warn',
+      key: last.reason === 'busy-call' && last.byHand ? 'skipped.busy-call.hand' : `skipped.${last.reason ?? 'fetch'}`,
       values: { branch: last.branch ?? '', detail: last.detail ?? '' },
     }
   if (!cfg.on) return null

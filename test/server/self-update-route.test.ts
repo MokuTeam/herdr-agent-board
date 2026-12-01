@@ -56,9 +56,11 @@ test('a wrong value, or none, refuses the whole edit and writes nothing', () => 
 
 function app(state: UpdateState = {}) {
   let checks = 0
+  let lastOpts: { byHand?: boolean; force?: boolean } | undefined
   const updater: SelfUpdate = {
-    check: async () => {
+    check: async o => {
       checks++
+      lastOpts = o
       return { at: 1, outcome: 'current', branch: 'main', commit: 'c'.repeat(40) } satisfies CheckResult
     },
     resume: async () => null,
@@ -83,7 +85,7 @@ function app(state: UpdateState = {}) {
     const res = await dispatch(routes, req, url, url.pathname, STATE)
     return { status: res.status, body: (await res.json()) as Record<string, unknown> }
   }
-  return { call, checks: () => checks }
+  return { call, checks: () => checks, lastOpts: () => lastOpts }
 }
 
 test('the route stays on the computer, wants X-Board, and answers with its view', async () => {
@@ -110,5 +112,10 @@ test('the route stays on the computer, wants X-Board, and answers with its view'
   const check = await a.call('POST', { op: 'check' })
   expect(check.body).toMatchObject({ ok: true, result: { outcome: 'current' } })
   expect(a.checks()).toBe(1)
+  expect(a.lastOpts()).toEqual({ byHand: true })
+  const forced = await a.call('POST', { op: 'check', force: true })
+  expect(forced.status).toBe(200)
+  expect(a.lastOpts()).toEqual({ byHand: true, force: true })
+  expect((await a.call('POST', { op: 'check', force: 'yes' })).status).toBe(400)
   expect((await a.call('POST', { op: 'nope' })).status).toBe(400)
 })
