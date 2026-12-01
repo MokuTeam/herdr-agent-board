@@ -2163,3 +2163,319 @@ describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', (
     expect(responses.get('req-stdin-fast-2')).toBe(200)
   })
 })
+
+describe('new grant resumes earlier call fork for same origin and device (#1031)', () => {
+  test('resumes fork for same origin and calling device after grant ends, while refusing other origin, other device, unknown session, and live origin', async () => {
+    const dir = scratchDir()
+    const FORK_1 = '44444444-5555-6666-7777-888888888888'
+    const FORK_LOCAL = '55555555-6666-7777-8888-999999999999'
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'atlas-master') })
+    const server2Item = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: join(dir, 'atlas-server2'),
+    })
+    const localStarts: Record<string, unknown>[] = []
+    const remoteStarts: Record<string, unknown>[] = []
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async raw => {
+        localStarts.push(raw as Record<string, unknown>)
+        return { status: 200, body: { ok: true, id: RUN_ID } }
+      },
+      events: () => {
+        const initLine = JSON.stringify({
+          line: JSON.stringify({ type: 'system', subtype: 'init', session_id: FORK_1 }),
+        })
+        const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const fakeServer2Link: Pick<Link, 'fetch' | 'state' | 'onState'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      onState: () => () => {},
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-call/check') {
+          return new Response(JSON.stringify({ ok: true, cwd: server2Item.cwd, profile: 'default' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (path === '/api/node/pilot-call/start') {
+          remoteStarts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          return new Response(JSON.stringify({ ok: true, id: RUN_ID }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (path === `/api/node/pilot-call/${RUN_ID}/events`) {
+          const initLine = JSON.stringify({
+            line: JSON.stringify({ type: 'system', subtype: 'init', session_id: FORK_LOCAL }),
+          })
+          const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: {
+            'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+            'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+          },
+        },
+      } as Config,
+      links: {
+        link: id => (id === 'server-2' ? (fakeServer2Link as unknown as Link) : null),
+        onChange: () => () => {},
+      },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      remoteItems: () => [server2Item],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    // 1. server-1 opens grant A for SID_MASTER, forks FORK_1, and grant A ends.
+    const openA = await calls.openForNode('server-1', { session: SID_MASTER })
+    expect(openA.status).toBe(200)
+    const grantA = calls.authorizeForNode('server-1', (openA.body as { grantId: string }).grantId)
+    if (!grantA) throw new Error('expected grantA')
+    expect((await calls.startRun(grantA, { fork: true })).status).toBe(200)
+    await (await calls.events(grantA, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await calls.end(grantA)).status).toBe(200)
+
+    // 2. server-1 opens grant B for SID_MASTER and resumes FORK_1.
+    const openB = await calls.openForNode('server-1', { session: SID_MASTER })
+    expect(openB.status).toBe(200)
+    const grantB = calls.authorizeForNode('server-1', (openB.body as { grantId: string }).grantId)
+    if (!grantB) throw new Error('expected grantB')
+    const resumeOk = await calls.startRun(grantB, { fork: false, session: FORK_1 })
+    expect(resumeOk.status).toBe(200)
+    expect(localStarts.at(-1)).toMatchObject({ session: FORK_1, fork: false })
+
+    // 3. Unknown session and live origin session stay 403 on grant B.
+    expect((await calls.startRun(grantB, { fork: false, session: SID_UNLISTED })).status).toBe(403)
+    const liveOriginRes = await calls.startRun(grantB, { fork: false, session: SID_MASTER })
+    expect(liveOriginRes.status).toBe(403)
+    expect(await liveOriginRes.json()).toEqual({ ok: false, error: 'session not allowed for this call grant' })
+
+    // 4. Other origin on same device gets 403 for FORK_1.
+    const openOtherOrigin = await calls.openForNode('server-1', { device: 'server-2', session: SID_SERVER2 })
+    expect(openOtherOrigin.status).toBe(200)
+    const grantOtherOrigin = calls.authorizeForNode('server-1', (openOtherOrigin.body as { grantId: string }).grantId)
+    if (!grantOtherOrigin) throw new Error('expected grantOtherOrigin')
+    expect((await calls.startRun(grantOtherOrigin, { fork: false, session: FORK_1 })).status).toBe(403)
+
+    // 5. Other device with same origin gets 403 for FORK_1.
+    const openOtherDev = await calls.openForNode('server-2', { session: SID_MASTER })
+    expect(openOtherDev.status).toBe(200)
+    const grantOtherDev = calls.authorizeForNode('server-2', (openOtherDev.body as { grantId: string }).grantId)
+    if (!grantOtherDev) throw new Error('expected grantOtherDev')
+    expect((await calls.startRun(grantOtherDev, { fork: false, session: FORK_1 })).status).toBe(403)
+
+    // 6. Master-launched grants follow the same rule and stay isolated from remote node devices.
+    const openM1 = await calls.openLocal({ device: 'server-2', session: SID_SERVER2 })
+    expect(openM1.status).toBe(200)
+    const m1Body = (await openM1.json()) as { url: string; token: string }
+    const grantM1 = calls.authorize(m1Body.url.split('/').pop() as string, `Bearer ${m1Body.token}`)
+    if (!grantM1) throw new Error('expected grantM1')
+    expect((await calls.startRun(grantM1, { fork: true })).status).toBe(200)
+    await (await calls.events(grantM1, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await calls.end(grantM1)).status).toBe(200)
+
+    const openM2 = await calls.openLocal({ device: 'server-2', session: SID_SERVER2 })
+    expect(openM2.status).toBe(200)
+    const m2Body = (await openM2.json()) as { url: string; token: string }
+    const grantM2 = calls.authorize(m2Body.url.split('/').pop() as string, `Bearer ${m2Body.token}`)
+    if (!grantM2) throw new Error('expected grantM2')
+    const masterResume = await calls.startRun(grantM2, { fork: false, session: FORK_LOCAL })
+    expect(masterResume.status).toBe(200)
+    expect(remoteStarts.at(-1)).toMatchObject({ session: FORK_LOCAL, fork: false })
+
+    // server-1 grant for SID_SERVER2 cannot resume master's FORK_LOCAL, and master grant cannot resume server-1's FORK_1.
+    expect((await calls.startRun(grantOtherOrigin, { fork: false, session: FORK_LOCAL })).status).toBe(403)
+    expect((await calls.startRun(grantM2, { fork: false, session: FORK_1 })).status).toBe(403)
+  })
+
+  test('fork record survives restart over same stateDir, clears on revokeForNode, and expires with grant TTL', async () => {
+    const dir = scratchDir()
+    const grantsPath = join(dir, 'pilot-call-grants.json')
+    const FORK_PERSIST = '66666666-7777-8888-9999-aaaaaaaaaaaa'
+    const FORK_EXP = '77777777-8888-9999-aaaa-bbbbbbbbbbbb'
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'atlas-master') })
+    const server2Item = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: join(dir, 'atlas-server2'),
+    })
+
+    const mkFakeLocal = (forkId: string): NodePilotCall => ({
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () => {
+        const initLine = JSON.stringify({
+          line: JSON.stringify({ type: 'system', subtype: 'init', session_id: forkId }),
+        })
+        const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    })
+
+    const fakeServer2Link: Pick<Link, 'fetch' | 'state' | 'onState'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      onState: () => () => {},
+      async fetch(path: string) {
+        if (path === '/api/node/pilot-call/check') {
+          return new Response(JSON.stringify({ ok: true, cwd: server2Item.cwd, profile: 'default' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }
+
+    const mkCalls = (stateDir: string, grantTtlMs: number, forkId: string) =>
+      createNodePilotCalls({
+        cfg: {
+          nodes: {
+            id: 'laptop',
+            devices: {
+              'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+              'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+            },
+          },
+        } as Config,
+        links: {
+          link: id => (id === 'server-2' ? (fakeServer2Link as unknown as Link) : null),
+          onChange: () => () => {},
+        },
+        port: () => 12422,
+        log: () => {},
+        stateDir,
+        localPilotCall: mkFakeLocal(forkId),
+        ownItems: () => [masterItem],
+        remoteItems: () => [server2Item],
+        masterId: () => 'laptop',
+        grantTtlMs,
+      })
+
+    // 1. Grant A creates FORK_PERSIST, grant A ends, instance restarts over same stateDir.
+    const calls1 = mkCalls(dir, 60_000, FORK_PERSIST)
+    const openA = await calls1.openForNode('server-1', { session: SID_MASTER })
+    expect(openA.status).toBe(200)
+    const grantA = calls1.authorizeForNode('server-1', (openA.body as { grantId: string }).grantId)
+    if (!grantA) throw new Error('expected grantA')
+    expect((await calls1.startRun(grantA, { fork: true })).status).toBe(200)
+    await (await calls1.events(grantA, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await calls1.end(grantA)).status).toBe(200)
+    calls1.close()
+
+    expect(existsSync(grantsPath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(grantsPath).mode & 0o777).toBe(0o600)
+    }
+    const persisted = JSON.parse(readFileSync(grantsPath, 'utf8')) as {
+      originForks?: Record<string, { origin: string; device: string; at: number }>
+    }
+    expect(persisted.originForks?.[FORK_PERSIST]?.origin).toBe(SID_MASTER)
+    expect(persisted.originForks?.[FORK_PERSIST]?.device).toBe('server-1')
+
+    const calls2 = mkCalls(dir, 60_000, FORK_PERSIST)
+    onTestFinished(() => calls2.close())
+    const openB = await calls2.openForNode('server-1', { session: SID_MASTER })
+    expect(openB.status).toBe(200)
+    const grantB = calls2.authorizeForNode('server-1', (openB.body as { grantId: string }).grantId)
+    if (!grantB) throw new Error('expected grantB')
+    expect((await calls2.startRun(grantB, { fork: false, session: FORK_PERSIST })).status).toBe(200)
+
+    const openOtherDev = await calls2.openForNode('server-2', { session: SID_MASTER })
+    const grantOtherDev = calls2.authorizeForNode('server-2', (openOtherDev.body as { grantId: string }).grantId)
+    if (!grantOtherDev) throw new Error('expected grantOtherDev')
+    expect((await calls2.startRun(grantOtherDev, { fork: false, session: FORK_PERSIST })).status).toBe(403)
+
+    const openOtherOrigin = await calls2.openForNode('server-1', { device: 'server-2', session: SID_SERVER2 })
+    const grantOtherOrigin = calls2.authorizeForNode('server-1', (openOtherOrigin.body as { grantId: string }).grantId)
+    if (!grantOtherOrigin) throw new Error('expected grantOtherOrigin')
+    expect((await calls2.startRun(grantOtherOrigin, { fork: false, session: FORK_PERSIST })).status).toBe(403)
+
+    calls2.revokeForNode('server-1')
+    const openAfterRevoke = await calls2.openForNode('server-1', { session: SID_MASTER })
+    const grantAfterRevoke = calls2.authorizeForNode('server-1', (openAfterRevoke.body as { grantId: string }).grantId)
+    if (!grantAfterRevoke) throw new Error('expected grantAfterRevoke')
+    expect((await calls2.startRun(grantAfterRevoke, { fork: false, session: FORK_PERSIST })).status).toBe(403)
+
+    // 2. TTL expiry in-process drops expired fork records before minting a new grant.
+    const expDir1 = scratchDir()
+    const shortCalls1 = mkCalls(expDir1, 30, FORK_EXP)
+    onTestFinished(() => shortCalls1.close())
+    const shortOpen1 = await shortCalls1.openForNode('server-1', { session: SID_MASTER })
+    const shortGrant1 = shortCalls1.authorizeForNode('server-1', (shortOpen1.body as { grantId: string }).grantId)
+    if (!shortGrant1) throw new Error('expected shortGrant1')
+    expect((await shortCalls1.startRun(shortGrant1, { fork: true })).status).toBe(200)
+    await (await shortCalls1.events(shortGrant1, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await shortCalls1.end(shortGrant1)).status).toBe(200)
+
+    await new Promise(r => setTimeout(r, 60))
+    const shortOpen2 = await shortCalls1.openForNode('server-1', { session: SID_MASTER })
+    const shortGrant2 = shortCalls1.authorizeForNode('server-1', (shortOpen2.body as { grantId: string }).grantId)
+    if (!shortGrant2) throw new Error('expected shortGrant2')
+    expect((await shortCalls1.startRun(shortGrant2, { fork: false, session: FORK_EXP })).status).toBe(403)
+
+    // 3. TTL expiry across restart prunes expired fork records from disk on load.
+    const expDir2 = scratchDir()
+    const expPath2 = join(expDir2, 'pilot-call-grants.json')
+    const shortCalls2 = mkCalls(expDir2, 30, FORK_EXP)
+    const expOpenA = await shortCalls2.openForNode('server-1', { session: SID_MASTER })
+    const expGrantA = shortCalls2.authorizeForNode('server-1', (expOpenA.body as { grantId: string }).grantId)
+    if (!expGrantA) throw new Error('expected expGrantA')
+    expect((await shortCalls2.startRun(expGrantA, { fork: true })).status).toBe(200)
+    await (await shortCalls2.events(expGrantA, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await shortCalls2.end(expGrantA)).status).toBe(200)
+    shortCalls2.close()
+
+    await new Promise(r => setTimeout(r, 60))
+    const restarted = mkCalls(expDir2, 60_000, FORK_EXP)
+    onTestFinished(() => restarted.close())
+    const afterExp = JSON.parse(readFileSync(expPath2, 'utf8')) as { originForks?: Record<string, unknown> }
+    expect(afterExp.originForks).toEqual({})
+    const restartedOpen = await restarted.openForNode('server-1', { session: SID_MASTER })
+    const restartedGrant = restarted.authorizeForNode('server-1', (restartedOpen.body as { grantId: string }).grantId)
+    if (!restartedGrant) throw new Error('expected restartedGrant')
+    expect((await restarted.startRun(restartedGrant, { fork: false, session: FORK_EXP })).status).toBe(403)
+  })
+})
