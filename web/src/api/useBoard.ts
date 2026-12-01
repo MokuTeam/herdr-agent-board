@@ -47,8 +47,8 @@ export function useBoard(): LiveBoard {
 
   useEffect(() => {
     let started = false
-    // In a phone's browser: an answer that was not the stream (a 502 from serve while the board's
-    // listener is down) closes it for good, so it is opened again here, waiting longer each time (#108).
+    // A fatal EventSource error (such as a 502 when opening the stream) needs a new stream.
+    // Retry on desktop and remote pages; EventSource handles its own transient errors.
     let retry: ReturnType<typeof setTimeout> | undefined
     let wait: number | null = null
     const reopen = () => {
@@ -72,10 +72,10 @@ export function useBoard(): LiveBoard {
         // In a phone's browser: unpaired on the computer, the board says so as it ends the stream.
         if (remotePage()) {
           stream.addEventListener('unpaired', () => dispatchEvent(new Event(UNPAIRED)))
-          stream.addEventListener('error', () => {
-            if (stream.readyState === EventSource.CLOSED) reopen()
-          })
         }
+        stream.addEventListener('error', () => {
+          if (stream.readyState === EventSource.CLOSED) reopen()
+        })
         return stream
       },
       snapshot: signal => api.board(signal),
@@ -98,7 +98,10 @@ export function useBoard(): LiveBoard {
     // until a frame comes again (models/drawn.ts).
     let undrawn = false
     const resume = () => {
-      if (!pageAway() && !undrawn) connection.resume()
+      if (pageAway() || undrawn) return
+      clearTimeout(retry)
+      retry = undefined
+      connection.resume()
     }
     const suspend = () => connection.suspend()
     const visibility = () => (document.hidden ? suspend() : resume())
