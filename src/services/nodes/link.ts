@@ -374,6 +374,14 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   const ask = deps.fetch ?? ((url: string, init: RequestInit) => fetch(url, init))
   const pipe = pipeFor(device, deps)
   const log = (text: string): void => deps.log(`node ${device.id}: ${text}`)
+  let streamReported = false
+  function reportStreamDrop(code: number | 'unknown' = 'unknown'): void {
+    if (closed || streamReported) return
+    streamReported = true
+    deps.log(
+      `/api/events disconnect source=node at=${new Date(clock.now()).toISOString()} status=${code} node=${device.id}`,
+    )
+  }
   let status: LinkStatus = { state: 'connecting', since: clock.now(), heardAt: null }
   /** The last byte, or the link's start before any: what offline is counted from. */
   let lastByte = clock.now()
@@ -568,6 +576,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   }
 
   function took(p: BoardPayload): void {
+    streamReported = false
     payload = p
     payloadAt = clock.now()
     // Online, and what a retry before said is cleared.
@@ -617,8 +626,8 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
           }
         }
       }
-    } catch (err) {
-      if (!held.drop) log(`the stream: ${messageOf(err)}`)
+    } catch {
+      // Report an unexpected end once from once(), whether the body failed or closed.
     } finally {
       reader.releaseLock()
       held.ac.abort()
@@ -668,8 +677,10 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       stream = null
       if (held.drop) return afterDrop(held.drop)
       if (o.tls && isCertError(err)) return refuse('cert', 'the door answered with another certificate')
+      reportStreamDrop()
       return later(`the stream: ${messageOf(err)}`)
     }
+    if (!res.ok || !res.body) reportStreamDrop(res.status)
     if (res.status === 401 || res.status === 429) {
       await res.body?.cancel()
       stream = null
@@ -693,11 +704,15 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     if (stream === held) stream = null
     if (held.drop) return afterDrop(held.drop)
     if (clock.now() - upAt >= UP_RESETS_MS * cfg.pace) attempt = 1
+    reportStreamDrop()
     later('the stream ended')
   }
 
   function afterDrop(drop: Drop): void {
-    if (drop === 'dead') later(`nothing from the node for ${Math.round(cfg.deadMs / 1000)} s`)
+    if (drop === 'dead') {
+      reportStreamDrop()
+      later(`nothing from the node for ${Math.round(cfg.deadMs / 1000)} s`)
+    }
     // close: nothing more; again: run() goes on; refused: refuse() was called.
   }
 

@@ -79,6 +79,7 @@ const looks = new Map<number, () => void>()
 const retries = new Map<number, () => void>()
 let ids = 0
 let snapshots = 0
+const reports: unknown[] = []
 let n = 0
 /** A board the server sends: each one apart by its refresh time. */
 const board = () => JSON.stringify(payload({ lastSuccessfulRefreshAt: ++n }))
@@ -117,7 +118,11 @@ beforeAll(async () => {
   set('clearTimeout', (id: number) => {
     if (!retries.delete(id)) clearTimeout(id)
   })
-  set('fetch', async () => {
+  set('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/log') {
+      reports.push(JSON.parse(String(init?.body)))
+      return new Response('{}')
+    }
     snapshots++
     return new Response(board(), { headers: { 'content-type': 'application/json' } })
   })
@@ -143,6 +148,7 @@ afterEach(async () => {
   looks.clear()
   retries.clear()
   snapshots = 0
+  reports.length = 0
   hidden = false
   online = true
 })
@@ -253,6 +259,8 @@ test('a hidden page: suspended as before; a frame that comes while it is hidden 
   await fire('visibilitychange', document)
   expect(open().length).toBe(1)
   expect(FakeStream.all.length).toBe(2)
+  await opened()
+  expect(reports).toEqual([])
 })
 
 test('gone with the page: no more looks, and the frame it asked for is given back', async () => {
@@ -280,6 +288,7 @@ test('a browser without animation frames keeps its stream as before: no watch', 
 test('a permanently closed local stream retries and restores choices after the fresh board', async () => {
   const live = await mount()
   expect(live().canMutate).toBe(true)
+  const before = Date.now()
   const stream = open()[0]
   await act(async () => stream?.fail(0))
   expect(live().canMutate).toBe(false)
@@ -293,6 +302,10 @@ test('a permanently closed local stream retries and restores choices after the f
   })
   expect(snapshots).toBe(2)
   expect(live().canMutate).toBe(false)
+  expect(reports).toEqual([])
   await opened()
   expect(live().canMutate).toBe(true)
+  await say()
+  expect(reports).toEqual([{ event: 'board-events-disconnect', at: expect.any(Number) }])
+  expect((reports[0] as { at: number }).at).toBeGreaterThanOrEqual(before)
 })

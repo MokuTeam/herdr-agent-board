@@ -38,4 +38,17 @@ describe('POST /api/log', () => {
     expect((await post({ text: 'x' }, {})).status).toBe(403)
     expect((await post({ text: 'x' }, { 'x-board': '1', origin: 'https://evil.example' })).status).toBe(403)
   })
+  test('a stream report uses only its timestamp and the serving Board identity', async () => {
+    const at = Date.UTC(2026, 11, 1, 17, 5)
+    expect((await post({ event: 'board-events-disconnect', at: 'invalid' })).status).toBe(400)
+    expect(
+      (await post({ event: 'board-events-disconnect', at, status: 502, node: 'spoofed', text: 'private-marker' }))
+        .status,
+    ).toBe(200)
+    expect(logged(proc, '/api/events disconnect source=browser at=2026-12-01T17:05:00.000Z status=unknown node=')).toBe(
+      true,
+    )
+    expect(logged(proc, 'private-marker')).toBe(false)
+    expect(logged(proc, 'node=spoofed')).toBe(false)
+  })
 })

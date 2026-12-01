@@ -7,7 +7,7 @@ import { nextRetryMs, remotePage, UNPAIRED } from '../models/remote-page.ts'
 import { type CalOpen, listenForCalOpens, listenForReveals, type Reveal } from '../models/reveal.ts'
 import { listenForTeamOpens, type TeamOpen } from '../models/team.ts'
 import { listenForThreadOpens, type ThreadOpen } from '../models/work-threads.ts'
-import { api, type BoardPayload, isBoardPayload } from './client.ts'
+import { api, type BoardPayload, isBoardPayload, postJson } from './client.ts'
 
 export interface LiveBoard {
   data: BoardPayload | null
@@ -47,6 +47,8 @@ export function useBoard(): LiveBoard {
 
   useEffect(() => {
     let started = false
+    let unpaired = false
+    let disconnectedAt: number | null = null
     // A fatal EventSource error (such as a 502 when opening the stream) needs a new stream.
     // Retry on desktop and remote pages; EventSource handles its own transient errors.
     let retry: ReturnType<typeof setTimeout> | undefined
@@ -63,6 +65,7 @@ export function useBoard(): LiveBoard {
     let latest: BoardPayload | null = null
     const connection = boardConnection({
       source: () => {
+        unpaired = false
         const stream = new EventSource('/api/events')
         // A notification clicked while this page is open (entrypoints/web-open.ts through /api/reveal).
         listenForReveals(stream, () => latest, setReveal)
@@ -71,7 +74,11 @@ export function useBoard(): LiveBoard {
         listenForThreadOpens(stream, setThreadOpen)
         // In a phone's browser: unpaired on the computer, the board says so as it ends the stream.
         if (remotePage()) {
-          stream.addEventListener('unpaired', () => dispatchEvent(new Event(UNPAIRED)))
+          stream.addEventListener('unpaired', () => {
+            unpaired = true
+            disconnectedAt = null
+            dispatchEvent(new Event(UNPAIRED))
+          })
         }
         stream.addEventListener('error', () => {
           if (stream.readyState === EventSource.CLOSED) reopen()
@@ -87,9 +94,19 @@ export function useBoard(): LiveBoard {
         latest = value
         setData(value)
       },
+      streamError() {
+        if (!unpaired) disconnectedAt ??= Date.now()
+      },
       connected(value) {
         setConnected(value)
-        if (value) wait = null
+        if (value) {
+          wait = null
+          if (disconnectedAt !== null) {
+            // Report after reconnect, when the existing log endpoint can be reached.
+            void postJson('/api/log', { event: 'board-events-disconnect', at: disconnectedAt }).catch(() => {})
+            disconnectedAt = null
+          }
+        }
         // The first resume closes a stream that never was: that is no drop.
         if (!value && started) setDropped(true)
       },

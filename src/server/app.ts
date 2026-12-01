@@ -1730,7 +1730,10 @@ export async function startServer({
     // Settings → Housekeeping… (#652): memory guard and leftover browser tab sweep; this computer only.
     ...housekeepingRoutes({ housekeeping, changed: () => board.publish() }),
     // A line from the page for this log (a phone's browser says what it could not do there).
-    pageLogRoute(log),
+    pageLogRoute(
+      log,
+      () => nodeConfig(cfg.node)?.id ?? nodesConfig(cfg.nodes, hostname())?.id ?? deviceIdFromHost(hostname()),
+    ),
     scheduleRoute(refresh),
     // Several sessions put to sleep at once, for agents (services/sleep.ts).
     sleepRoute({ deps, items: board.items, refresh }),
