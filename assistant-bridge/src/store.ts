@@ -276,6 +276,13 @@ export function openStore(path: string) {
         filter.thread ?? null,
         filter.thread ?? null,
       ).map(toMessage),
+    /** Routed/sent messages of a thread (oldest first: via and receive/send time), for the loop window. */
+    threadRunEntries: (thread: string, includeId?: string): { via: string | undefined; ts: number }[] =>
+      all(
+        `SELECT via, at FROM messages WHERE thread = ? AND (state IN ('batched', 'delivered', 'read', 'sent') OR id = ?) ORDER BY at, rowid`,
+        thread,
+        includeId ?? '',
+      ).map(r => ({ via: r.via === null ? undefined : String(r.via), ts: Number(r.at) })),
 
     // ---- outbox
     addOut: (o: OutItem): void =>

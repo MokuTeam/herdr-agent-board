@@ -32,10 +32,13 @@ export interface AgentLimits {
   /** The same text in the same thread again within this many minutes is refused. */
   echoMin: number
   /**
-   * This many agent messages in a row in a thread (both ways) pause this board's agents there: the
-   * default for a peer whose own setting (PeerAgents.loop, #360) is not set.
+   * This many agent messages in a row in a thread (both ways) within `loopWindowMin` minutes pause
+   * this board's agents there: the default for a peer whose own setting (PeerAgents.loop, #360) is
+   * not set.
    */
   loopRun: number
+  /** The time window in minutes for the loop pause (#1010). */
+  loopWindowMin: number
   /** More agent messages an hour than this from one peer pause routing for that peer for an hour. */
   inboundHour: number
   /** At most one notice per thread to a session this often, in minutes. */
@@ -48,6 +51,7 @@ export const DEFAULT_LIMITS: AgentLimits = {
   peerDay: 300,
   echoMin: 10,
   loopRun: 20,
+  loopWindowMin: 10,
   inboundHour: 60,
   noticeGapMin: 2,
 }
@@ -148,10 +152,54 @@ export const validLoop = (v: unknown): v is number =>
 export const loopFor = (peer: { loop?: unknown } | undefined, limits: Pick<AgentLimits, 'loopRun'>): number =>
   validLoop(peer?.loop) ? peer.loop : limits.loopRun
 
-/** Whether the last `run` messages of a thread (oldest first, `via` of each) all came from agents. */
-export function loopRun(vias: (string | undefined)[], run: number): boolean {
-  if (vias.length < run) return false
-  return vias.slice(-run).every(v => v === 'agent')
+/** A thread message as loopRun inspects it: who sent it (`via`) and when (`ts`). */
+export interface LoopEntry {
+  via?: string | undefined
+  ts?: string | number | undefined
+}
+
+function parseLoopTs(ts: string | number | undefined): number | null {
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : null
+  if (typeof ts === 'string' && ts) {
+    const ms = Date.parse(ts)
+    return Number.isFinite(ms) ? ms : null
+  }
+  return null
+}
+
+/**
+ * How many agent messages in the current unbroken tail of `entries` (oldest first) fall within
+ * `windowMin` minutes of `now` (#1010). A non-agent message ends the run; messages without a valid
+ * timestamp count as inside the window so old data stays safe.
+ */
+export function loopCount(
+  entries: readonly LoopEntry[],
+  windowMin = DEFAULT_LIMITS.loopWindowMin,
+  now = Date.now(),
+): number {
+  const cutoff = now - windowMin * 60_000
+  let count = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry?.via !== 'agent') break
+    const at = parseLoopTs(entry.ts)
+    if (at === null || at >= cutoff) count++
+  }
+  return count
+}
+
+/**
+ * Whether the current unbroken tail of agent messages in a thread (oldest first) has at least
+ * `run` messages within the last `windowMin` minutes of `now` (#1010).
+ */
+export function loopRun(
+  entries: readonly LoopEntry[],
+  run: number,
+  windowMin = DEFAULT_LIMITS.loopWindowMin,
+  now = Date.now(),
+): boolean {
+  if (run < 1 || entries.length < run) return false
+  return loopCount(entries, windowMin, now) >= run
 }
 
 /**
@@ -302,7 +350,9 @@ export function heldWhy(reason: string, who: string, detail?: string): string {
     case 'lane_name':
       return `it names the lane ${detail ?? ''}, which is not shared with ${who}`
     case 'loop':
-      return 'the last messages in this thread all came from agents: a person has to step in'
+      return detail
+        ? `${detail}: a person has to step in`
+        : 'the last messages in this thread all came from agents: a person has to step in'
     default:
       return reason
   }

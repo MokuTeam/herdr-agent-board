@@ -258,6 +258,7 @@ describe('switches for a channel, and the loop pause (#360)', () => {
       [ANA, '', '20'],
       [BOB, '', '20'],
     ])
+    expect(text(nodes)).toContain('messages within 10 min from agents (empty: 20)')
     const blur = (scope: string, value: string) => {
       const fn = hostsOf(p).find(h => h.props['data-loop'] === scope)?.props.onBlur
       if (typeof fn !== 'function') throw new Error('no loop input')

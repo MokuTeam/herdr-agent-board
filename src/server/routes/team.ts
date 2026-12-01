@@ -155,14 +155,16 @@ function exposedView(team: TeamService, router: TeamRouter | undefined) {
 function agentsView(cfg: Pick<Config, 'categories' | 'team'>, exposed?: unknown[], router?: TeamRouter): unknown {
   const s = readAgents()
   const team = typeof cfg.team === 'object' && cfg.team !== null ? (cfg.team as Record<string, unknown>) : {}
+  const lim = agentLimits(team.agentLimits)
   return {
     off: s.off,
     ...(s.mastersOnly && { mastersOnly: true }),
     listener: s.listener && router ? router.resolveSession(s.listener) : s.listener,
     peers: s.peers,
     paused: s.paused,
-    // The loop pause of a peer without its own (#360).
-    loopDefault: agentLimits(team.agentLimits).loopRun,
+    // The loop pause of a peer without its own (#360) and its time window (#1010).
+    loopDefault: lim.loopRun,
+    loopWindowMin: lim.loopWindowMin,
     lanes: cfg.categories.map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title })),
     // The owner's service agents (#819): each a card with no pane, in its lane.
     services: serviceAgents(cfg.team),

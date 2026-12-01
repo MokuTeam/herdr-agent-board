@@ -307,13 +307,38 @@ describe('from the board to the assistant', () => {
     expect((await w.mod.take('deliver')).trigger).toBe(1)
     await say(w, 'anna', 'two', agentBody)
     const pause = await w.mod.take('notice')
-    expect(pause.text).toStartWith('hub: loop pause in thread aaaaaaaa after 2 agent messages')
+    expect(pause.text).toStartWith('hub: loop pause in thread aaaaaaaa after 2 agent messages within 10 min')
     expect(await w.mod.none('deliver')).toEqual([])
     await say(w, 'anna', 'three', agentBody)
     expect(await w.mod.none('notice')).toEqual([])
     // A person writes: the run ends and the thread wakes again.
     await say(w, 'anna', 'I am here', { thread: { id: TOPIC, title: 'Ping pong' } })
     expect((await w.mod.take('deliver')).trigger).toBe(1)
+  })
+
+  test('#1010: slow run of 20 agent messages over hours does not pause; fast run of 20 within window pauses with both numbers', async () => {
+    const w = await setup({ wake: { gapSec: 0, maxPerHour: 100 } })
+    const SLOW = 'bbbbbbbb-1111-4111-8111-111111111111'
+    const FAST = 'cccccccc-1111-4111-8111-111111111111'
+    for (let i = 1; i <= 20; i++) {
+      if (i > 1) w.clock.skew(15 * 60_000)
+      await say(w, 'anna', `slow-${i}`, { via: 'agent', agent: 'planner', thread: { id: SLOW, title: 'Slow' } })
+      if (i === 1) await w.mod.take('notice')
+      expect((await w.mod.take('deliver')).trigger).toBe(1)
+    }
+    expect(await w.mod.none('notice', 50)).toEqual([])
+    for (let i = 1; i <= 19; i++) {
+      await say(w, 'anna', `fast-${i}`, { via: 'agent', agent: 'planner', thread: { id: FAST, title: 'Fast' } })
+      if (i === 1) await w.mod.take('notice')
+      expect((await w.mod.take('deliver')).trigger).toBe(1)
+    }
+    await say(w, 'anna', 'fast-20', { via: 'agent', agent: 'planner', thread: { id: FAST, title: 'Fast' } })
+    const pause = await w.mod.take('notice')
+    expect(pause.text).toStartWith('hub: loop pause in thread cccccccc after 20 agent messages within 10 min')
+    expect(await w.mod.none('deliver', 50)).toEqual([])
+    const blocked = await w.mod.call(`host:${INBOX_ID}`, 'send', { thread: FAST.slice(0, 8), text: 'blocked' })
+    expect(blocked.ok).toBe(false)
+    expect(blocked.text).toContain('20 agent messages within 10 min')
   })
 
   test('close messages share one wake: the second waits out the gap', async () => {

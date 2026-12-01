@@ -56,7 +56,7 @@ test("#360: board team loop shows a peer's pause (its own or the default), sets 
     port: 0,
     hostname: '127.0.0.1',
     async fetch(req) {
-      if (req.method === 'GET') return Response.json({ peers, loopDefault: 20 })
+      if (req.method === 'GET') return Response.json({ peers, loopDefault: 20, loopWindowMin: 10 })
       posted.push(await req.json())
       return postAnswer()
     },
@@ -68,10 +68,14 @@ test("#360: board team loop shows a peer's pause (its own or the default), sets 
       self: async () => ({ key: 'k1' }),
       find: async () => ({ key: 'k1' }),
     }
-    expect(await teamAgents('loop', ['anna'], ctx)).toBe('anna: agents pause after 20 messages in a row (the default)')
+    expect(await teamAgents('loop', ['anna'], ctx)).toBe(
+      'anna: agents pause after 20 messages within 10 min (the default)',
+    )
     peers = { [P]: { on: true, lanes: [], loop: 7 } }
-    expect(await teamAgents('loop', ['anna'], ctx)).toBe('anna: agents pause after 7 messages in a row')
-    expect(await teamAgents('loop', ['anna', '40'], ctx)).toBe('ok · anna: agents pause after 40 messages in a row')
+    expect(await teamAgents('loop', ['anna'], ctx)).toBe('anna: agents pause after 7 messages within 10 min')
+    expect(await teamAgents('loop', ['anna', '40'], ctx)).toBe(
+      'ok · anna: agents pause after 40 agent messages within the loop window',
+    )
     expect(await teamAgents('loop', ['team', 'default'], ctx)).toContain("the board's default")
     expect(posted).toEqual([
       { peer: P, loop: 40 },

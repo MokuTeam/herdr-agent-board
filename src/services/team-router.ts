@@ -537,11 +537,14 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         else if (lane) [reason, detail] = ['lane_name', lane]
         else if (key) {
           // What the owner sent from a draft is a person's step: it breaks a run as a person's message does.
-          const vias = team
+          const lines = team
             .threadLines(key)
             .filter(l => l.dir !== 'draft')
-            .map(l => (l.pressed ? undefined : l.via))
-          if (loopRun(vias, loopFor(peer, limits()))) reason = 'loop'
+            .map(l => ({ via: l.pressed ? undefined : l.via, ts: l.dir === 'in' ? l.receivedAt : l.ts }))
+          const lim = limits()
+          const max = loopFor(peer, lim)
+          if (loopRun(lines, max, lim.loopWindowMin, now()))
+            [reason, detail] = ['loop', `${max} agent messages within ${lim.loopWindowMin} min`]
         }
       }
       if (reason) {
