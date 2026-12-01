@@ -1,5 +1,6 @@
 import type { StageObservation } from '../adapters/board-event-store.ts'
 import { openDb } from '../adapters/db.ts'
+import { knobMs } from '../adapters/pacing.ts'
 import { supportsTopology, WorkdeskToolError, withWorkdeskMcp } from '../adapters/workdesk-mcp.ts'
 import { type WorkdeskMaster, workdeskStore } from '../adapters/workdesk-store.ts'
 import type { Config, Item } from '../core/types.ts'
@@ -17,12 +18,14 @@ import {
 } from '../core/workdesk.ts'
 import { type BoardObservation, stableWorkdeskSid, type WorkdeskTopology } from '../core/workdesk-topology.ts'
 import { sessionsFor } from './sleep.ts'
+import { type NodeActivityReader, observeWorkdeskNodeActivity } from './workdesk-node-activity.ts'
 import { observeWorkdesk } from './workdesk-topology.ts'
 
 type Options = {
   cfg: Config
   items(): readonly Item[] | null
   nodeItems?(): readonly Item[]
+  nodeActivity?(): NodeActivityReader | undefined
   observation?(): BoardObservation | null
   onChange(): void
   log(message: string): void
@@ -30,6 +33,10 @@ type Options = {
   stageTracking?(): boolean
   stages?(rows: StageObservation[]): void
 }
+
+// Workdesk expires each worker observation after 30 s, independently of the queue poll.
+const NODE_ACTIVITY_REFRESH_MS = 12_000
+type PollMode = 'tasks' | 'presence' | 'nodes'
 
 const REQUIRED = ['board_heartbeat', 'list_board_tasks', 'claim_task', 'report_task']
 const empty = (): WorkdeskPayload => ({ queue: null, polledAt: null, problem: null })
@@ -46,6 +53,7 @@ export function createWorkdeskWatcher({
   cfg,
   items,
   nodeItems,
+  nodeActivity,
   observation,
   onChange,
   log,
@@ -57,9 +65,11 @@ export function createWorkdeskWatcher({
   let config: WorkdeskConfig | null = null
   let signature = ''
   let timer: ReturnType<typeof setTimeout> | undefined
+  let nodeTimer: ReturnType<typeof setTimeout> | undefined
   let current: AbortController | null = null
   let inFlight: Promise<WorkdeskProblem | null> | null = null
   let lastTasks: Map<number, WorkdeskTask> | null = null
+  const publishedNodes = new Set<string>()
   let loggedProblem = false
   let stopped = false
 
@@ -73,7 +83,7 @@ export function createWorkdeskWatcher({
   async function poll(
     active: WorkdeskConfig,
     signal: AbortSignal,
-    presenceOnly = false,
+    mode: PollMode,
     targetId?: number,
   ): Promise<WorkdeskProblem | null> {
     let problem: WorkdeskProblem | null = null
@@ -86,11 +96,19 @@ export function createWorkdeskWatcher({
           active.onlyTaskId === undefined && supportsTopology(tools.get('board_heartbeat'))
             ? active.topologyDeviceId
             : undefined
-        async function heartbeat(topology: WorkdeskTopology | null = null): Promise<void> {
-          if (!tools.has('board_heartbeat') || signal.aborted) return
+        const workersSupported = object(object(tools.get('board_heartbeat'))?.properties)?.worker_activity !== undefined
+        async function heartbeat(topology: WorkdeskTopology | null = null, workerActivity?: unknown): Promise<boolean> {
+          if (!tools.has('board_heartbeat') || signal.aborted) return false
           try {
-            const result = object(await mcp.call('board_heartbeat', topology ? { topology } : {}))
+            const activity = object(workerActivity)
+            const result = object(
+              await mcp.call('board_heartbeat', {
+                ...(topology && { topology }),
+                ...(activity && { worker_activity: activity }),
+              }),
+            )
             const ack = object(result?.topology)
+            const workerAck = object(result?.worker_activity)
             if (
               result?.ok !== true ||
               !Number.isSafeInteger(result.received_at) ||
@@ -98,22 +116,53 @@ export function createWorkdeskWatcher({
                 (ack?.version !== 1 ||
                   ack.device_id !== topology.device_id ||
                   ack.observed_at !== topology.observed_at ||
-                  typeof ack.accepted !== 'boolean'))
-            )
+                  typeof ack.accepted !== 'boolean')) ||
+              (activity &&
+                (workerAck?.version !== 1 ||
+                  workerAck.device_id !== activity.device_id ||
+                  workerAck.observed_at !== activity.observed_at ||
+                  typeof workerAck.accepted !== 'boolean'))
+            ) {
               problem ??= 'heartbeat'
+              return false
+            }
+            return (!topology || ack?.accepted === true) && (!activity || workerAck?.accepted === true)
           } catch {
             problem ??= 'heartbeat'
+            return false
           }
         }
 
-        if (presenceOnly) {
+        async function publishTopology(tasks: Map<number, WorkdeskTask> | null): Promise<void> {
+          const observeNode = device && tasks && workersSupported ? nodeActivity?.() : undefined
           let topology: WorkdeskTopology | null = null
-          if (device && lastTasks) {
+          if (mode !== 'nodes' && device && tasks) {
             try {
-              topology = observeWorkdesk(device, observation?.() ?? null, [...lastTasks.values()])
+              topology = observeWorkdesk(device, observation?.() ?? null, [...tasks.values()], !!observeNode)
             } catch {}
           }
-          await heartbeat(topology)
+          if (mode !== 'nodes') await heartbeat(topology)
+          if (!device || !tasks || !observeNode || signal.aborted) return
+          try {
+            const remote = await observeWorkdeskNodeActivity(
+              device,
+              [...tasks.values()],
+              observeNode,
+              publishedNodes,
+              signal,
+            )
+            for (const entry of remote) {
+              if (await heartbeat(entry.topology, entry.worker_activity)) {
+                if (entry.current) publishedNodes.add(entry.device)
+                else publishedNodes.delete(entry.device)
+              }
+            }
+          } catch {
+            if (!signal.aborted) problem ??= 'heartbeat'
+          }
+        }
+        if (mode !== 'tasks') {
+          await publishTopology(lastTasks)
           return
         }
         // Older tools and installations keep the original heartbeat-before-queue path.
@@ -267,34 +316,47 @@ export function createWorkdeskWatcher({
           // A topology failure never gates the preceding claim or thread. Fall back to presence
           // without replacing the device snapshot when any source is partial.
           lastTasks = observedTasks
-          if (device && !streamDriven?.()) {
-            let topology: WorkdeskTopology | null = null
-            if (observedTasks && !signal.aborted && threadsConfig(cfg.threads)) {
-              try {
-                topology = observeWorkdesk(device, observation?.() ?? null, [...observedTasks.values()])
-              } catch {}
-            }
-            await heartbeat(topology)
-          }
+          if (device && !streamDriven?.())
+            await publishTopology(threadsConfig(cfg.threads) && !signal.aborted ? observedTasks : null)
         }
       })
     } catch {
       problem ??= 'connection'
     } finally {
-      if (!signal.aborted && !presenceOnly) publish({ queue, polledAt, problem })
+      if (!signal.aborted && mode === 'tasks') publish({ queue, polledAt, problem })
     }
     return problem
   }
 
-  function start(active: WorkdeskConfig, presenceOnly: boolean, parent?: AbortSignal, targetId?: number) {
+  function start(active: WorkdeskConfig, mode: PollMode, parent?: AbortSignal, targetId?: number) {
     const controller = new AbortController()
     current = controller
     const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
-    inFlight = poll(active, signal, presenceOnly, targetId).finally(() => {
+    inFlight = poll(active, signal, mode, targetId).finally(() => {
       inFlight = null
       current = null
+      armNode()
     })
     return inFlight
+  }
+
+  function armNode(): void {
+    const active = config
+    const refresh = knobMs('BOARD_TEST_WORKDESK_NODE_REFRESH_MS', NODE_ACTIVITY_REFRESH_MS)
+    if (!active || stopped || !lastTasks || !publishedNodes.size || active.intervalSec * 1000 <= refresh) {
+      clearTimeout(nodeTimer)
+      nodeTimer = undefined
+      return
+    }
+    if (nodeTimer) return
+    const scheduled = setTimeout(async () => {
+      // Retain this timer's ownership while another poll finishes; ordinary events must not push the node refresh back.
+      while (inFlight && nodeTimer === scheduled) await inFlight
+      if (nodeTimer !== scheduled || config !== active || stopped) return
+      nodeTimer = undefined
+      await start(active, 'nodes')
+    }, refresh)
+    nodeTimer = scheduled
   }
 
   function arm(delay: number): void {
@@ -308,7 +370,7 @@ export function createWorkdeskWatcher({
       }
       const active = config
       const started = Date.now()
-      void start(active, streamDriven?.() === true).finally(() =>
+      void start(active, streamDriven?.() === true ? 'presence' : 'tasks').finally(() =>
         arm(config !== active ? 0 : Math.max(0, active.intervalSec * 1000 - (Date.now() - started))),
       )
     }, delay)
@@ -320,7 +382,7 @@ export function createWorkdeskWatcher({
       while (inFlight) await inFlight
       signal.throwIfAborted()
       if (!config || stopped) throw new Error('Workdesk watcher unavailable')
-      const problem = await start(config, false, signal, targetId)
+      const problem = await start(config, 'tasks', signal, targetId)
       // A queued card with no local master remains in Workdesk for the next fallback scan.
       // A snapshot is still usable by the v2 relay and other assignments.
       if (
@@ -337,6 +399,9 @@ export function createWorkdeskWatcher({
       signature = next
       current?.abort()
       lastTasks = null
+      publishedNodes.clear()
+      clearTimeout(nodeTimer)
+      nodeTimer = undefined
       config = workdeskConfig(cfg.workdesk)
       if (config) publish(empty())
       else if (cfg.workdesk == null || cfg.workdesk === false) {
@@ -347,6 +412,8 @@ export function createWorkdeskWatcher({
     async stop(): Promise<void> {
       stopped = true
       clearTimeout(timer)
+      clearTimeout(nodeTimer)
+      nodeTimer = undefined
       current?.abort()
       await inFlight
     },

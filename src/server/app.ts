@@ -1187,6 +1187,17 @@ export async function startServer({
       return part.items.filter(item => item.device && connected.has(item.device))
     },
     observation: () => board.observation(),
+    nodeActivity: () => {
+      const links = nodeLinks
+      if (!links) return undefined
+      return async (device, signal) => {
+        const link = links.link(device)
+        if (link?.state().state !== 'online' || signal.aborted) return null
+        const { readWorkdeskNodeSessions } = await import('../services/workdesk-node-roster.ts')
+        const snapshot = await readWorkdeskNodeSessions(link, signal)
+        return nodeLinks === links && links.link(device) === link && link.state().state === 'online' ? snapshot : null
+      }
+    },
     streamDriven,
     stageTracking: boardEvents.enabled,
     stages: rows => boardEvents.stages(rows),

@@ -1690,7 +1690,7 @@ async function main(): Promise<void> {
   if (cmd === 'workdesk') {
     if (target !== undefined) throw new Error('Workdesk workers uses the calling master session')
     const { workdeskWorkerCommand } = await import('../services/workdesk-workers.ts')
-    return workdeskWorkerCommand(words, cfg.workdesk)
+    return workdeskWorkerCommand(words, cfg)
   }
   if (cmd === 'mcp') return mcpCommand()
   if (cmd === 'secret') return secretCommand()

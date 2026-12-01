@@ -28,6 +28,7 @@ export interface NodeCall {
     | 'schedule'
     | 'spawn'
     | 'ask'
+    | 'workdesk'
   argv: string[]
   session: string
   lane: string | null
