@@ -368,10 +368,17 @@ export async function checkWake(
  * port; never while the new wake took the question but is slow to answer: it may be waking that
  * very session, so nothing is typed (`wakeBusy`).
  */
-export async function wake(deps: Deps, item: Item): Promise<ActionResult> {
+export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
+  // Address-bound reminders use the board's local SID-based resume. The HTTP router also
+  // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
+  if (exactSid && item.agent === 'claude') {
+    const check = canWakeAgain(deps, item, deps.profiles())
+    return check.ok ? wakeHere(deps, item) : { ok: false, error: check.error }
+  }
   const check = await checkWake(deps, item)
   if (!check.ok) return { ok: false, error: check.error }
   if (isPiItem(item)) return wakePiItem(deps, item)
+  if (isCodexItem(item) && exactSid) return wakeAgyHere(deps, item)
   if (isAgyItem(item) || isCodexItem(item)) return wakeAgyItem(deps, item)
   if (offFileSleeper(deps.cfg, item)) return wakeHere(deps, item)
   const fresh = newWake(deps)
