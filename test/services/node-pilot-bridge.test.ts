@@ -8,7 +8,13 @@ import { describe, expect, onTestFinished, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { PilotBridgeRequest } from '../../src/core/pilot-call.ts'
+import {
+  MAX_BRIDGE_STREAM_BATCH_BYTES,
+  PILOT_BRIDGE_NDJSON_TYPE,
+  PILOT_BRIDGE_STREAM_HEADER,
+  PILOT_BRIDGE_STREAM_NDJSON,
+  type PilotBridgeRequest,
+} from '../../src/core/pilot-call.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import type { Config, Item } from '../../src/core/types.ts'
 import { createNodePilotBridge } from '../../src/services/node/pilot-bridge.ts'
@@ -1448,5 +1454,712 @@ describe('bridge grant persistence across restart (#1025)', () => {
     })
     expect(existsSync(join(plainDir, 'pilot-call-grants.json'))).toBe(false)
     plainCalls.close()
+  })
+})
+
+describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', () => {
+  test('events of one stream are not held behind an in-flight POST on a delayed fake door and keep order', async () => {
+    const dir = scratchDir()
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'stream-master') })
+    const DELAY_MS = 60
+    const TOTAL_EVENTS = 10
+
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    const openGrant = await calls.openForNode('server-1', { session: SID_MASTER })
+    const grantId = (openGrant.body as { grantId: string }).grantId
+    const grant = calls.authorizeForNode('server-1', grantId)
+    if (!grant) throw new Error('expected grant')
+    grant.runs.add(RUN_ID)
+
+    let pushReq: ((req: PilotBridgeRequest) => void) | null = null
+    let streamPostCount = 0
+    const received: { name: string; data: string }[] = []
+    let sawDone = false
+
+    const fakeLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              pushReq = req => {
+                controller.enqueue(new TextEncoder().encode(`event: req\ndata: ${JSON.stringify(req)}\n\n`))
+              }
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream',
+              [PILOT_BRIDGE_STREAM_HEADER]: PILOT_BRIDGE_STREAM_NDJSON,
+            },
+          })
+        }
+        if (path.startsWith('/api/node/pilot-bridge/stream/')) {
+          streamPostCount++
+          const ct = new Headers(init?.headers).get('content-type')
+          if (ct === PILOT_BRIDGE_NDJSON_TYPE && init?.body instanceof ReadableStream) {
+            const reader = (init.body as ReadableStream<Uint8Array>).getReader()
+            const dec = new TextDecoder()
+            let buf = ''
+            const deliveries: Promise<void>[] = []
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              buf += dec.decode(value, { stream: true })
+              for (;;) {
+                const nl = buf.indexOf('\n')
+                if (nl < 0) break
+                const line = buf.slice(0, nl).trim()
+                buf = buf.slice(nl + 1)
+                if (!line) continue
+                const parsed = JSON.parse(line) as {
+                  events?: { name: string; data: string }[]
+                  done?: boolean
+                }
+                deliveries.push(
+                  new Promise<void>(resolve =>
+                    setTimeout(() => {
+                      if (parsed.events) received.push(...parsed.events)
+                      if (parsed.done) sawDone = true
+                      resolve()
+                    }, DELAY_MS),
+                  ),
+                )
+              }
+            }
+            await Promise.all(deliveries)
+            return new Response(JSON.stringify({ ok: true }), { status: 200 })
+          }
+          await new Promise(r => setTimeout(r, DELAY_MS))
+          const chunk = JSON.parse(String(init?.body ?? '{}')) as {
+            events?: { name: string; data: string }[]
+            done?: boolean
+          }
+          if (chunk.events) received.push(...chunk.events)
+          if (chunk.done) sawDone = true
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (fakeLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+
+    for (const fn of listeners) fn('server-1')
+    const waitStart = Date.now()
+    while (!pushReq && Date.now() < waitStart + 2000) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!pushReq) throw new Error('bridge stream did not connect')
+    const sendReq: (req: PilotBridgeRequest) => void = pushReq
+
+    sendReq({ id: 'req-ev-stream-1', op: 'events', grantId, runId: RUN_ID, streamId: 'stream-fast-1' })
+    while (!streamController && Date.now() < waitStart + 2000) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!streamController) throw new Error('local events stream did not open')
+    const ctrl: ReadableStreamDefaultController<Uint8Array> = streamController
+
+    const enc = new TextEncoder()
+    const t0 = Date.now()
+    for (let i = 0; i < TOTAL_EVENTS; i++) {
+      ctrl.enqueue(enc.encode(`event: line\ndata: ${JSON.stringify({ seq: i })}\n\n`))
+      await new Promise(r => setTimeout(r, 5))
+    }
+    ctrl.enqueue(enc.encode('event: exit\ndata: {"code":0,"stderr":""}\n\n'))
+    ctrl.close()
+
+    const deadline = Date.now() + 3000
+    while (!sawDone && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    const elapsedMs = Date.now() - t0
+
+    expect(sawDone).toBe(true)
+    expect(streamPostCount).toBe(1)
+    expect(received.filter(e => e.name === 'line').map(e => (JSON.parse(e.data) as { seq: number }).seq)).toEqual(
+      Array.from({ length: TOTAL_EVENTS }, (_, i) => i),
+    )
+    expect(received.at(-1)?.name).toBe('exit')
+    // Must arrive in roughly one delay (+ emit spacing), NOT TOTAL_EVENTS * DELAY_MS (600 ms).
+    expect(elapsedMs).toBeLessThan(DELAY_MS * 3.5)
+  })
+
+  test('end-to-end NodePilotBridge.streamNdjson delivers events in order over delayed streaming POST', async () => {
+    const dir = scratchDir()
+    const DELAY_MS = 50
+    const TOTAL_EVENTS = 10
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'e2e-ndjson') })
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const bridge = makeBridge()
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    let streamPosts = 0
+    const delayedLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          return bridge.stream(
+            new Request('http://127.0.0.1/api/node/pilot-bridge', {
+              ...(init?.signal ? { signal: init.signal } : {}),
+            }),
+          )
+        }
+        if (path.startsWith('/api/node/pilot-bridge/res/')) {
+          const reqId = path.split('/').pop() as string
+          const ans = bridge.respond(reqId, JSON.parse(String(init?.body ?? '{}')))
+          return new Response(JSON.stringify(ans.body), { status: ans.status })
+        }
+        if (path.startsWith('/api/node/pilot-bridge/stream/')) {
+          streamPosts++
+          const streamId = path.split('/').pop() as string
+          const body = init?.body as ReadableStream<Uint8Array>
+          const delayedBody = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const reader = body.getReader()
+              void (async () => {
+                try {
+                  for (;;) {
+                    const { done, value } = await reader.read()
+                    if (done) {
+                      setTimeout(() => {
+                        try {
+                          controller.close()
+                        } catch {}
+                      }, DELAY_MS)
+                      break
+                    }
+                    const copy = Uint8Array.from(value)
+                    setTimeout(() => {
+                      try {
+                        controller.enqueue(copy)
+                      } catch {}
+                    }, DELAY_MS)
+                  }
+                } catch {}
+              })()
+            },
+          })
+          const ans = await bridge.streamNdjson(streamId, delayedBody, init?.signal ?? undefined)
+          return new Response(JSON.stringify(ans.body), { status: ans.status })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (delayedLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+    for (const fn of listeners) fn('server-1')
+
+    const openRes = await bridge.open({ session: SID_MASTER })
+    const openBody = (await openRes.json()) as { ok: boolean; url: string; token: string }
+    expect(openBody.ok).toBe(true)
+    const grant = bridge.authorize(openBody.url.split('/').pop() as string, `Bearer ${openBody.token}`)
+    if (!grant) throw new Error('expected grant')
+
+    const startRes = await bridge.startRun(grant, { fork: true })
+    const runId = ((await startRes.json()) as { id: string }).id
+
+    const evRes = await bridge.events(grant, runId, new Request('http://127.0.0.1/events'))
+    if (!evRes.body) throw new Error('expected events body')
+    const waitCtrlDeadline = Date.now() + 2000
+    while (!streamController && Date.now() < waitCtrlDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!streamController) throw new Error('expected local events controller')
+    const ctrl: ReadableStreamDefaultController<Uint8Array> = streamController
+
+    const enc = new TextEncoder()
+    const t0 = Date.now()
+    for (let i = 0; i < TOTAL_EVENTS; i++) {
+      ctrl.enqueue(enc.encode(`event: line\ndata: ${JSON.stringify({ seq: i })}\n\n`))
+      await new Promise(r => setTimeout(r, 4))
+    }
+    ctrl.enqueue(enc.encode('event: exit\ndata: {"code":0,"stderr":""}\n\n'))
+    ctrl.close()
+
+    const reader = evRes.body.getReader()
+    const dec = new TextDecoder()
+    let sseBuf = ''
+    const seqs: number[] = []
+    let sawExit = false
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      sseBuf += dec.decode(value, { stream: true })
+      for (;;) {
+        const sep = sseBuf.indexOf('\n\n')
+        if (sep < 0) break
+        const block = sseBuf.slice(0, sep)
+        sseBuf = sseBuf.slice(sep + 2)
+        let evName = ''
+        let evData = ''
+        for (const l of block.split('\n')) {
+          if (l.startsWith('event:')) evName = l.slice(6).trim()
+          else if (l.startsWith('data:')) evData += l.slice(5).trimStart()
+        }
+        if (evName === 'line' && evData) seqs.push((JSON.parse(evData) as { seq: number }).seq)
+        if (evName === 'exit') sawExit = true
+      }
+    }
+    const elapsedMs = Date.now() - t0
+    expect(streamPosts).toBe(1)
+    expect(sawExit).toBe(true)
+    expect(seqs).toEqual(Array.from({ length: TOTAL_EVENTS }, (_, i) => i))
+    expect(elapsedMs).toBeLessThan(DELAY_MS * 3.5)
+  })
+
+  test('NodePilotBridge.streamNdjson enforces framing, size/newline validation, backpressure, and abort', async () => {
+    const bridge = makeBridge({ streamQueueBytes: 1024 })
+    const stream = bridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    expect(stream.headers.get(PILOT_BRIDGE_STREAM_HEADER)).toBe(PILOT_BRIDGE_STREAM_NDJSON)
+    const s = await readBridgeReqs(stream)
+
+    const openP = bridge.open({ session: SID_MASTER })
+    const openReq = await s.nextReq()
+    bridge.respond(openReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-ndjson-1',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const openBody = (await (await openP).json()) as { url: string; token: string }
+    const grant = bridge.authorize(openBody.url.split('/').pop() as string, `Bearer ${openBody.token}`)
+    if (!grant) throw new Error('expected grant')
+
+    const nextEventsId = async (): Promise<string> => {
+      for (;;) {
+        const r = await s.nextReq()
+        if (r.op === 'events' && r.streamId) return r.streamId
+      }
+    }
+
+    // 1. Multi-line + split UTF-8/JSON boundaries + empty keepalive lines + backpressure + done.
+    const evRes = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events'))
+    const streamId = await nextEventsId()
+    if (!evRes.body) throw new Error('missing events body')
+    const sseReader = evRes.body.getReader()
+
+    const enc = new TextEncoder()
+    let ndjsonCtrl!: ReadableStreamDefaultController<Uint8Array>
+    const ndjsonBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        ndjsonCtrl = c
+      },
+    })
+    const streamP = bridge.streamNdjson(streamId, ndjsonBody)
+
+    const line1 = `${JSON.stringify({ events: [{ name: 'line', data: JSON.stringify({ text: 'Привет-1' }) }] })}\n`
+    const line2 = `${JSON.stringify({ events: [{ name: 'line', data: JSON.stringify({ text: 'A'.repeat(1200) }) }] })}\n`
+    const line3 = `${JSON.stringify({ events: [{ name: 'line', data: JSON.stringify({ text: 'B'.repeat(1200) }) }] })}\n`
+
+    // Send keepalive newline + split UTF-8 line1 across two chunks + line2 in same chunk.
+    const line1Bytes = enc.encode(line1)
+    const splitAt = Math.floor(line1Bytes.byteLength / 2)
+    ndjsonCtrl.enqueue(enc.encode('\n   \n'))
+    ndjsonCtrl.enqueue(line1Bytes.subarray(0, splitAt))
+    const combinedTail = new Uint8Array(line1Bytes.byteLength - splitAt + enc.encode(line2).byteLength)
+    combinedTail.set(line1Bytes.subarray(splitAt), 0)
+    combinedTail.set(enc.encode(line2), line1Bytes.byteLength - splitAt)
+    ndjsonCtrl.enqueue(combinedTail)
+    ndjsonCtrl.enqueue(enc.encode(line3))
+    ndjsonCtrl.enqueue(enc.encode(`${JSON.stringify({ done: true })}\n`))
+    ndjsonCtrl.close()
+
+    // Drain SSE reader -> streamP must resolve 200 with all payloads intact in order.
+    const dec = new TextDecoder()
+    let collected = ''
+    for (;;) {
+      const { done, value } = await sseReader.read()
+      if (done) break
+      collected += dec.decode(value, { stream: true })
+    }
+    expect(await streamP).toEqual({ status: 200, body: { ok: true } })
+    expect(collected).toContain('Привет-1')
+    expect(collected.indexOf('Привет-1')).toBeLessThan(collected.indexOf('A'.repeat(100)))
+    expect(collected.indexOf('A'.repeat(100))).toBeLessThan(collected.indexOf('B'.repeat(100)))
+
+    // 2. Oversized line returns 413 immediately.
+    const evRes2 = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events'))
+    const sid2 = await nextEventsId()
+    const oversizeBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode('x'.repeat(MAX_BRIDGE_STREAM_BATCH_BYTES + 4097)))
+        c.close()
+      },
+    })
+    expect((await bridge.streamNdjson(sid2, oversizeBody)).status).toBe(413)
+    await evRes2.body?.cancel().catch(() => {})
+
+    // 3. Newline-injected event data returns 400 and does not emit injected SSE event.
+    const evRes3 = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events'))
+    const sid3 = await nextEventsId()
+    const badBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(
+          enc.encode(`${JSON.stringify({ events: [{ name: 'line', data: 'ok\n\nevent: exit\ndata: {}' }] })}\n`),
+        )
+        c.close()
+      },
+    })
+    expect((await bridge.streamNdjson(sid3, badBody)).status).toBe(400)
+    await bridge.streamChunk(sid3, { done: true })
+    expect(await evRes3.text()).not.toContain('event: exit')
+
+    // 4. Aborting consumer mid-stall unblocks streamNdjson with 404 and cancels body stream.
+    const ac4 = new AbortController()
+    const evRes4 = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events', { signal: ac4.signal }))
+    const sid4 = await nextEventsId()
+    let bodyCanceled = false
+    const stalledBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode(`${JSON.stringify({ events: [{ name: 'line', data: 'X'.repeat(1200) }] })}\n`))
+        c.enqueue(enc.encode(`${JSON.stringify({ events: [{ name: 'line', data: 'Y'.repeat(1200) }] })}\n`))
+      },
+      cancel() {
+        bodyCanceled = true
+      },
+    })
+    let settled4 = false
+    const p4 = bridge.streamNdjson(sid4, stalledBody).then(ans => {
+      settled4 = true
+      return ans
+    })
+    await new Promise(r => setTimeout(r, 30))
+    expect(settled4).toBe(false)
+    ac4.abort()
+    await evRes4.body?.cancel().catch(() => {})
+    expect(await p4).toEqual({ status: 404, body: { ok: false, error: 'stream closed' } })
+    expect(bodyCanceled).toBe(true)
+  })
+
+  test('legacy node without x-pilot-bridge-stream header keeps application/json postChunk path', async () => {
+    const dir = scratchDir()
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'legacy-node') })
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () =>
+        new Response('event: line\ndata: {"seq":1}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    const openGrant = await calls.openForNode('server-1', { session: SID_MASTER })
+    const grantId = (openGrant.body as { grantId: string }).grantId
+    const grant = calls.authorizeForNode('server-1', grantId)
+    if (!grant) throw new Error('expected grant')
+    grant.runs.add(RUN_ID)
+
+    let pushReq: ((req: PilotBridgeRequest) => void) | null = null
+    const contentTypes: (string | null)[] = []
+    const chunks: Record<string, unknown>[] = []
+    const legacyLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                pushReq = req =>
+                  controller.enqueue(new TextEncoder().encode(`event: req\ndata: ${JSON.stringify(req)}\n\n`))
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        if (path.startsWith('/api/node/pilot-bridge/stream/')) {
+          contentTypes.push(new Headers(init?.headers).get('content-type'))
+          chunks.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (legacyLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+
+    for (const fn of listeners) fn('server-1')
+    const waitDeadline = Date.now() + 2000
+    while (!pushReq && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!pushReq) throw new Error('expected bridge stream')
+    ;(pushReq as (req: PilotBridgeRequest) => void)({
+      id: 'req-legacy-ev',
+      op: 'events',
+      grantId,
+      runId: RUN_ID,
+      streamId: 'stream-legacy-1',
+    })
+
+    while (!chunks.some(c => c.done === true) && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    expect(contentTypes.length).toBeGreaterThanOrEqual(2)
+    expect(contentTypes.every(ct => ct === 'application/json')).toBe(true)
+    expect(chunks.flatMap(c => (c.events as { name: string }[] | undefined) ?? []).map(e => e.name)).toEqual([
+      'line',
+      'exit',
+    ])
+  })
+
+  test('consecutive stdin calls stay ordered without waiting for the previous postRes RTT', async () => {
+    const dir = scratchDir()
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'stdin-fast') })
+    const stdinTimes: { line: string; at: number }[] = []
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () => new Response('', { status: 404 }),
+      stdin: (_runId, raw) => {
+        stdinTimes.push({ line: String((raw as { line?: unknown }).line ?? ''), at: Date.now() })
+        return { status: 200, body: { ok: true } }
+      },
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    const openGrant = await calls.openForNode('server-1', { session: SID_MASTER })
+    const grantId = (openGrant.body as { grantId: string }).grantId
+    const grant = calls.authorizeForNode('server-1', grantId)
+    if (!grant) throw new Error('expected grant')
+    grant.runs.add(RUN_ID)
+
+    const RES_DELAY_MS = 80
+    let pushReq: ((req: PilotBridgeRequest) => void) | null = null
+    const responses = new Map<string, number>()
+
+    const slowResLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                pushReq = req =>
+                  controller.enqueue(new TextEncoder().encode(`event: req\ndata: ${JSON.stringify(req)}\n\n`))
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        if (path.startsWith('/api/node/pilot-bridge/res/')) {
+          await new Promise(r => setTimeout(r, RES_DELAY_MS))
+          const reqId = path.split('/').pop() as string
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { status: number }
+          responses.set(reqId, parsed.status)
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (slowResLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+
+    for (const fn of listeners) fn('server-1')
+    const waitDeadline = Date.now() + 2000
+    while (!pushReq && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!pushReq) throw new Error('expected bridge stream')
+    const sendReq: (req: PilotBridgeRequest) => void = pushReq
+
+    const t0 = Date.now()
+    sendReq({ id: 'req-stdin-fast-1', op: 'stdin', grantId, runId: RUN_ID, body: JSON.stringify({ line: 'first' }) })
+    sendReq({ id: 'req-stdin-fast-2', op: 'stdin', grantId, runId: RUN_ID, body: JSON.stringify({ line: 'second' }) })
+
+    while (stdinTimes.length < 2 && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    const deliveryElapsed = Date.now() - t0
+    expect(stdinTimes.map(x => x.line)).toEqual(['first', 'second'])
+    expect(deliveryElapsed).toBeLessThan(RES_DELAY_MS - 20)
+
+    while (responses.size < 2 && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    expect(responses.get('req-stdin-fast-1')).toBe(200)
+    expect(responses.get('req-stdin-fast-2')).toBe(200)
   })
 })

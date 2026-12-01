@@ -11,6 +11,9 @@ import {
   MAX_BRIDGE_RESPONSE_BYTES,
   MAX_BRIDGE_STREAM_BATCH_BYTES,
   MAX_CALL_FILES_REQUEST_BYTES,
+  PILOT_BRIDGE_NDJSON_TYPE,
+  PILOT_BRIDGE_STREAM_HEADER,
+  PILOT_BRIDGE_STREAM_NDJSON,
   type PilotBridgeRequest,
   type PilotBridgeStreamEvent,
   parseBridgeRequest,
@@ -81,6 +84,29 @@ async function readTextBounded(res: Response, maxBytes: number): Promise<string 
   return new TextDecoder().decode(Buffer.concat(chunks))
 }
 
+type RpcReply = { status: number; contentType: string; body: string }
+
+function collectStreamBatches(events: readonly { name: string; data: string }[]): PilotBridgeStreamEvent[][] {
+  const batches: PilotBridgeStreamEvent[][] = []
+  let batch: PilotBridgeStreamEvent[] = []
+  let batchBytes = 0
+  for (const ev of events) {
+    if (!STREAM_EVENT_NAMES.has(ev.name)) continue
+    if (ev.data.includes('\n') || ev.data.includes('\r')) continue
+    const item: PilotBridgeStreamEvent = { name: ev.name as PilotBridgeStreamEvent['name'], data: ev.data }
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1
+    if (batch.length > 0 && (batch.length >= 2000 || batchBytes + itemBytes > MAX_BRIDGE_STREAM_BATCH_BYTES - 1024)) {
+      batches.push(batch)
+      batch = []
+      batchBytes = 0
+    }
+    batch.push(item)
+    batchBytes += itemBytes
+  }
+  if (batch.length > 0) batches.push(batch)
+  return batches
+}
+
 export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridgeRunner {
   const following = new Map<string, { ac: AbortController; done: Promise<void> }>()
   const activeStreams = new Map<string, AbortController>()
@@ -144,11 +170,9 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
     body: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const clipped =
-      Buffer.byteLength(body, 'utf8') > MAX_BRIDGE_RESPONSE_BYTES
-        ? jsonStr({ ok: false, error: 'bridge response too large' })
-        : body
-    const finalStatus = Buffer.byteLength(body, 'utf8') > MAX_BRIDGE_RESPONSE_BYTES ? 502 : status
+    const oversize = Buffer.byteLength(body, 'utf8') > MAX_BRIDGE_RESPONSE_BYTES
+    const clipped = oversize ? jsonStr({ ok: false, error: 'bridge response too large' }) : body
+    const finalStatus = oversize ? 502 : status
     await link
       .fetch(`/api/node/pilot-bridge/res/${reqId}`, {
         method: 'POST',
@@ -160,10 +184,10 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
       .catch(() => {})
   }
 
-  async function postResponseObj(link: Link, reqId: string, res: Response, signal: AbortSignal): Promise<void> {
+  async function responseToReply(res: Response): Promise<RpcReply> {
     const body = await res.text().catch(() => '')
     const contentType = res.headers.get('content-type') || 'application/json'
-    await postRes(link, reqId, res.status, contentType, body, signal)
+    return { status: res.status, contentType, body }
   }
 
   async function postChunk(
@@ -192,6 +216,7 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
     req: PilotBridgeRequest,
     streamAc: AbortController,
     linkSignal: AbortSignal,
+    streamNdjson: boolean,
   ): Promise<void> {
     const streamId = req.streamId
     if (!streamId) return
@@ -229,49 +254,97 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
       const stopReader = (): void => void reader.cancel().catch(() => {})
       streamAc.signal.addEventListener('abort', stopReader, { once: true })
       let rest = ''
-      try {
-        for (;;) {
-          if (streamAc.signal.aborted) break
-          const next = await reader.read()
-          if (next.done || streamAc.signal.aborted) break
-          const got = takeEvents(rest + decoder.decode(next.value, { stream: true }))
-          rest = got.rest
-          const batch: PilotBridgeStreamEvent[] = []
-          let batchBytes = 0
-          for (const ev of got.events) {
-            if (!STREAM_EVENT_NAMES.has(ev.name)) continue
-            if (ev.data.includes('\n') || ev.data.includes('\r')) continue
-            const item: PilotBridgeStreamEvent = { name: ev.name as PilotBridgeStreamEvent['name'], data: ev.data }
-            const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1
-            if (
-              batch.length > 0 &&
-              (batch.length >= 2000 || batchBytes + itemBytes > MAX_BRIDGE_STREAM_BATCH_BYTES - 1024)
-            ) {
-              const ok = await postChunk(link, streamId, { events: batch.splice(0) }, streamAc.signal)
-              batchBytes = 0
+      if (streamNdjson) {
+        const bodyEncoder = new TextEncoder()
+        // Initial newline flushes HTTP headers immediately (before the first CLI event arrives).
+        const pending: Uint8Array[] = [bodyEncoder.encode('\n')]
+        let streamEnded = false
+        const outStream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            while (pending.length === 0 && !streamEnded) {
+              if (streamAc.signal.aborted) {
+                streamEnded = true
+                break
+              }
+              let next: Awaited<ReturnType<typeof reader.read>>
+              try {
+                next = await reader.read()
+              } catch (err) {
+                if (!streamAc.signal.aborted && !postedDone) {
+                  postedDone = true
+                  pending.push(bodyEncoder.encode(`${JSON.stringify({ done: true, error: messageOf(err) })}\n`))
+                }
+                streamEnded = true
+                break
+              }
+              if (next.done || streamAc.signal.aborted) {
+                if (!streamAc.signal.aborted && !postedDone) {
+                  postedDone = true
+                  pending.push(bodyEncoder.encode(`${JSON.stringify({ done: true })}\n`))
+                }
+                streamEnded = true
+                break
+              }
+              const decoded = decoder.decode(next.value, { stream: true })
+              const got = takeEvents(rest + decoded)
+              rest = got.rest
+              for (const batch of collectStreamBatches(got.events)) {
+                pending.push(bodyEncoder.encode(`${JSON.stringify({ events: batch })}\n`))
+              }
+              if (pending.length === 0 && decoded.includes(': ping')) {
+                pending.push(bodyEncoder.encode('\n'))
+              }
+            }
+            if (pending.length > 0) {
+              controller.enqueue(pending.shift() as Uint8Array)
+              return
+            }
+            try {
+              controller.close()
+            } catch {}
+          },
+          cancel() {
+            streamEnded = true
+            void reader.cancel().catch(() => {})
+          },
+        })
+        try {
+          const postResponse = await link.fetch(`/api/node/pilot-bridge/stream/${streamId}`, {
+            method: 'POST',
+            headers: { 'content-type': PILOT_BRIDGE_NDJSON_TYPE },
+            body: outStream,
+            signal: streamAc.signal,
+          })
+          await postResponse.body?.cancel().catch(() => {})
+          if (!postResponse.ok) streamAc.abort()
+        } finally {
+          streamAc.signal.removeEventListener('abort', stopReader)
+          await reader.cancel().catch(() => {})
+        }
+      } else {
+        try {
+          for (;;) {
+            if (streamAc.signal.aborted) break
+            const next = await reader.read()
+            if (next.done || streamAc.signal.aborted) break
+            const got = takeEvents(rest + decoder.decode(next.value, { stream: true }))
+            rest = got.rest
+            for (const batch of collectStreamBatches(got.events)) {
+              const ok = await postChunk(link, streamId, { events: batch }, streamAc.signal)
               if (!ok) {
                 streamAc.abort()
                 break
               }
             }
-            batch.push(item)
-            batchBytes += itemBytes
           }
-          if (batch.length > 0 && !streamAc.signal.aborted) {
-            const ok = await postChunk(link, streamId, { events: batch }, streamAc.signal)
-            if (!ok) {
-              streamAc.abort()
-              break
-            }
-          }
+        } finally {
+          streamAc.signal.removeEventListener('abort', stopReader)
+          await reader.cancel().catch(() => {})
         }
-      } finally {
-        streamAc.signal.removeEventListener('abort', stopReader)
-        await reader.cancel().catch(() => {})
-      }
 
-      if (!streamAc.signal.aborted && !postedDone) {
-        await postChunk(link, streamId, { done: true }, linkSignal)
+        if (!streamAc.signal.aborted && !postedDone) {
+          await postChunk(link, streamId, { done: true }, linkSignal)
+        }
       }
     } catch (err) {
       if (!streamAc.signal.aborted && !postedDone) {
@@ -283,34 +356,34 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
     }
   }
 
-  async function dispatchRpc(
+  async function executeRpc(
     deviceId: string,
     link: Link,
     req: PilotBridgeRequest,
     signal: AbortSignal,
-  ): Promise<void> {
+    onBodyDone: () => void,
+  ): Promise<RpcReply | null> {
     try {
       let bodyText = req.body ?? ''
       if (req.hasBody) {
-        const bodyRes = await link.fetch(`/api/node/pilot-bridge/req/${req.id}/body`, { signal })
-        if (!bodyRes.ok) {
-          await bodyRes.body?.cancel()
-          await postRes(
-            link,
-            req.id,
-            bodyRes.status,
-            'application/json',
-            jsonStr({ ok: false, error: 'body fetch failed' }),
-            signal,
-          )
-          return
+        try {
+          const bodyRes = await link.fetch(`/api/node/pilot-bridge/req/${req.id}/body`, { signal })
+          if (!bodyRes.ok) {
+            await bodyRes.body?.cancel()
+            return {
+              status: bodyRes.status,
+              contentType: 'application/json',
+              body: jsonStr({ ok: false, error: 'body fetch failed' }),
+            }
+          }
+          const fetched = await readTextBounded(bodyRes, MAX_CALL_FILES_REQUEST_BYTES)
+          if (fetched === null) {
+            return { status: 413, contentType: 'application/json', body: jsonStr({ ok: false, error: 'too large' }) }
+          }
+          bodyText = fetched
+        } finally {
+          onBodyDone()
         }
-        const fetched = await readTextBounded(bodyRes, MAX_CALL_FILES_REQUEST_BYTES)
-        if (fetched === null) {
-          await postRes(link, req.id, 413, 'application/json', jsonStr({ ok: false, error: 'too large' }), signal)
-          return
-        }
-        bodyText = fetched
       }
 
       if (req.op === 'open') {
@@ -318,42 +391,31 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
         try {
           parsed = JSON.parse(bodyText || '{}')
         } catch {
-          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
-          return
+          return { status: 400, contentType: 'application/json', body: jsonStr({ ok: false, error: 'invalid json' }) }
         }
         const r = await o.pilotCalls.openForNode(deviceId, parsed)
-        await postRes(link, req.id, r.status, 'application/json', jsonStr(r.body), signal)
-        return
+        return { status: r.status, contentType: 'application/json', body: jsonStr(r.body) }
       }
 
       if (req.op === 'sessions') {
         if (!o.pilotCalls.bridgeEnabled(deviceId)) {
-          await postRes(
-            link,
-            req.id,
-            403,
-            'application/json',
-            jsonStr({ ok: false, error: t('mokupilot.err.bridgeOff') }),
-            signal,
-          )
-          return
+          return {
+            status: 403,
+            contentType: 'application/json',
+            body: jsonStr({ ok: false, error: t('mokupilot.err.bridgeOff') }),
+          }
         }
         const sessions = o.pilotCalls.listSessions()
-        await postRes(
-          link,
-          req.id,
-          200,
-          'application/json',
-          jsonStr({ ok: true, sessions, masterOnline: true }),
-          signal,
-        )
-        return
+        return {
+          status: 200,
+          contentType: 'application/json',
+          body: jsonStr({ ok: true, sessions, masterOnline: true }),
+        }
       }
 
       const grant = req.grantId ? o.pilotCalls.authorizeForNode(deviceId, req.grantId) : null
       if (!grant) {
-        await postRes(link, req.id, 401, 'application/json', jsonStr({ ok: false, error: 'unauthorized' }), signal)
-        return
+        return { status: 401, contentType: 'application/json', body: jsonStr({ ok: false, error: 'unauthorized' }) }
       }
 
       if (req.op === 'start') {
@@ -361,26 +423,17 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
         try {
           parsed = JSON.parse(bodyText || '{}')
         } catch {
-          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
-          return
+          return { status: 400, contentType: 'application/json', body: jsonStr({ ok: false, error: 'invalid json' }) }
         }
-        await postResponseObj(link, req.id, await o.pilotCalls.startRun(grant, parsed), signal)
-        return
+        return await responseToReply(await o.pilotCalls.startRun(grant, parsed))
       }
 
       if (req.op === 'stdin' || req.op === 'mcp-reply' || req.op === 'close') {
-        await postResponseObj(
-          link,
-          req.id,
-          await o.pilotCalls.runPost(grant, req.runId ?? '', req.op, bodyText || '{}'),
-          signal,
-        )
-        return
+        return await responseToReply(await o.pilotCalls.runPost(grant, req.runId ?? '', req.op, bodyText || '{}'))
       }
 
       if (req.op === 'files') {
-        await postResponseObj(link, req.id, await o.pilotCalls.uploadFiles(grant, bodyText || '{}'), signal)
-        return
+        return await responseToReply(await o.pilotCalls.uploadFiles(grant, bodyText || '{}'))
       }
 
       if (req.op === 'report') {
@@ -388,11 +441,9 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
         try {
           parsed = JSON.parse(bodyText || '{}')
         } catch {
-          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
-          return
+          return { status: 400, contentType: 'application/json', body: jsonStr({ ok: false, error: 'invalid json' }) }
         }
-        await postResponseObj(link, req.id, await o.pilotCalls.deliverReport(grant, parsed), signal)
-        return
+        return await responseToReply(await o.pilotCalls.deliverReport(grant, parsed))
       }
 
       if (req.op === 'call-start') {
@@ -400,11 +451,9 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
         try {
           parsed = JSON.parse(bodyText || '{}')
         } catch {
-          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
-          return
+          return { status: 400, contentType: 'application/json', body: jsonStr({ ok: false, error: 'invalid json' }) }
         }
-        await postResponseObj(link, req.id, await o.pilotCalls.deliverCallStart(grant, parsed), signal)
-        return
+        return await responseToReply(await o.pilotCalls.deliverCallStart(grant, parsed))
       }
 
       if (req.op === 'call-end') {
@@ -412,24 +461,30 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
         try {
           parsed = JSON.parse(bodyText || '{}')
         } catch {
-          await postRes(link, req.id, 400, 'application/json', jsonStr({ ok: false, error: 'invalid json' }), signal)
-          return
+          return { status: 400, contentType: 'application/json', body: jsonStr({ ok: false, error: 'invalid json' }) }
         }
-        await postResponseObj(link, req.id, await o.pilotCalls.deliverCallEnd(grant, parsed), signal)
-        return
+        return await responseToReply(await o.pilotCalls.deliverCallEnd(grant, parsed))
       }
 
       if (req.op === 'end') {
-        await postResponseObj(link, req.id, await o.pilotCalls.end(grant), signal)
+        return await responseToReply(await o.pilotCalls.end(grant))
       }
+      return null
     } catch (err) {
       if (!signal.aborted) {
-        await postRes(link, req.id, 500, 'application/json', jsonStr({ ok: false, error: messageOf(err) }), signal)
+        return { status: 500, contentType: 'application/json', body: jsonStr({ ok: false, error: messageOf(err) }) }
       }
+      return null
     }
   }
 
-  function scheduleReq(deviceId: string, link: Link, req: PilotBridgeRequest, signal: AbortSignal): void {
+  function scheduleReq(
+    deviceId: string,
+    link: Link,
+    req: PilotBridgeRequest,
+    signal: AbortSignal,
+    streamNdjson: boolean,
+  ): void {
     if (req.op === 'events-close') {
       if (req.streamId) {
         const key = `${deviceId}:${req.streamId}`
@@ -454,7 +509,7 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
       }
       const streamAc = new AbortController()
       activeStreams.set(key, streamAc)
-      void runStream(deviceId, link, req, streamAc, signal)
+      void runStream(deviceId, link, req, streamAc, signal, streamNdjson)
       return
     }
     if ((inflightByDevice.get(deviceId) ?? 0) >= maxInflightPerDevice) {
@@ -480,15 +535,29 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
       return
     }
     inc(inflightByDevice, deviceId)
-    if (req.hasBody) inc(bodyFetchesByDevice, deviceId)
+    let bodyHeld = req.hasBody === true
+    if (bodyHeld) inc(bodyFetchesByDevice, deviceId)
+    const releaseBody = (): void => {
+      if (!bodyHeld) return
+      bodyHeld = false
+      dec(bodyFetchesByDevice, deviceId)
+    }
     const run = async (): Promise<void> => {
+      let reply: RpcReply | null = null
       try {
-        if (signal.aborted) return
-        await dispatchRpc(deviceId, link, req, signal)
+        if (!signal.aborted) {
+          reply = await executeRpc(deviceId, link, req, signal, releaseBody)
+        }
       } finally {
-        dec(inflightByDevice, deviceId)
-        if (req.hasBody) dec(bodyFetchesByDevice, deviceId)
+        releaseBody()
       }
+      if (reply && !signal.aborted) {
+        void postRes(link, req.id, reply.status, reply.contentType, reply.body, signal).finally(() => {
+          dec(inflightByDevice, deviceId)
+        })
+        return
+      }
+      dec(inflightByDevice, deviceId)
     }
     if (req.op === 'stdin' && req.runId) {
       const chainKey = `${deviceId}\u0000${req.grantId ?? ''}\u0000${req.runId}`
@@ -516,6 +585,7 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
           if (!res.ok || !res.body) {
             await res.body?.cancel()
           } else {
+            const streamNdjson = res.headers.get(PILOT_BRIDGE_STREAM_HEADER) === PILOT_BRIDGE_STREAM_NDJSON
             const reader = res.body.getReader()
             const decoder = new TextDecoder()
             const stop = (): void => void reader.cancel().catch(() => {})
@@ -538,7 +608,7 @@ export function createPilotBridgeRunner(o: PilotBridgeRunnerOptions): PilotBridg
                     raw = JSON.parse(e.data)
                   } catch {}
                   const req = parseBridgeRequest(raw)
-                  if (req) scheduleReq(id, link, req, ac.signal)
+                  if (req) scheduleReq(id, link, req, ac.signal, streamNdjson)
                 }
               }
             } finally {

@@ -44,6 +44,10 @@ export const PILOT_BRIDGE_INLINE_BYTES = 64 * 1024
 export const MAX_BRIDGE_RESPONSE_BYTES = 4 * 1024 * 1024
 /** Maximum SSE batch payload posted across the node-to-master pilot bridge (#700). */
 export const MAX_BRIDGE_STREAM_BATCH_BYTES = 8 * 1024 * 1024
+/** Response header on GET /api/node/pilot-bridge advertising NDJSON streaming support on /stream/:id (#1029). */
+export const PILOT_BRIDGE_STREAM_HEADER = 'x-pilot-bridge-stream'
+export const PILOT_BRIDGE_STREAM_NDJSON = 'ndjson'
+export const PILOT_BRIDGE_NDJSON_TYPE = 'application/x-ndjson'
 /** Maximum number of MCP tools allowed in one call. */
 const MAX_MCP_TOOLS = 64
 

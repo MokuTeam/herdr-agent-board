@@ -19,6 +19,7 @@ import {
   MAX_CALL_FILES_REQUEST_BYTES,
   MAX_MCP_BODY_BYTES,
   MAX_STDIN_LINE_BYTES,
+  PILOT_BRIDGE_NDJSON_TYPE,
 } from '../../core/pilot-call.ts'
 import { WORKDESK_NODE_REMINDER } from '../../core/workdesk-node-reminder.ts'
 import { WORKDESK_NODE_SESSIONS } from '../../core/workdesk-topology.ts'
@@ -579,6 +580,10 @@ function pilotBridgeDoorRoutes(pb: NodePilotBridge): Route[] {
       method: 'POST',
       path: PILOT_BRIDGE_STREAM,
       async handle(req, ctx) {
+        const ct = (req.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase()
+        if (ct === PILOT_BRIDGE_NDJSON_TYPE) {
+          return answer(await pb.streamNdjson(ctx.params[0] ?? '', req.body, req.signal))
+        }
         const body = await jsonUpTo(req, MAX_BRIDGE_STREAM_BATCH_BYTES + 4096)
         if (body === undefined) return json(413, { ok: false, error: 'too-big' })
         return answer(await pb.streamChunk(ctx.params[0] ?? '', body, req.signal))
