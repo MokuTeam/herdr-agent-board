@@ -358,7 +358,12 @@ function card(deps: Deps, item: Item, body: Body): Result {
   if (typeof body.column === 'string') {
     if (body.column === item.auto) Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     else if (isPin(body.column))
-      Object.assign(patch, { pin: body.column, pinAt: Date.now(), pinBusy: busy(item.status) ? 1 : '' })
+      Object.assign(patch, {
+        pin: body.column,
+        pinAt: Date.now(),
+        pinBusy: busy(item.status) ? 1 : '',
+        ...(body.column !== 'me' && item.attention === 'question' && item.question && { dismissed: item.question }),
+      })
     else return { ok: false, error: t('err.pinWork', { col: t('q', { s: t('col.work') }) }) }
   }
   const unpin = { pin: '', pinAt: '', pinBusy: '' }
@@ -373,7 +378,7 @@ function card(deps: Deps, item: Item, body: Body): Result {
     Object.assign(
       patch,
       { ask: '', askSince: '', dismissed: item.attention === 'question' ? item.question : '' },
-      unpin,
+      item.pin === 'me' ? unpin : {},
     )
   writeCard(item.key, patch)
   if (
