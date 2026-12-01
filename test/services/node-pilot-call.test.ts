@@ -12,8 +12,9 @@ import { type ClaudeHome, createClaudeHome } from '../../src/adapters/claude-hom
 import { CODE_MODE_SETTINGS, NO_HOOKS_SETTINGS } from '../../src/core/pilot-call.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
-import type { Item } from '../../src/core/types.ts'
+import type { Config, Item } from '../../src/core/types.ts'
 import { createNodePilotCall } from '../../src/services/node/pilot-call.ts'
+import { createNodePilotCalls } from '../../src/services/nodes/pilot-call.ts'
 
 const SID = '11111111-2222-3333-4444-555555555555'
 
@@ -599,6 +600,171 @@ describe('createNodePilotCall Antigravity CLI (harness: agy)', () => {
     expect(text).toContain('bad call turn')
 
     call.closeAll()
+  })
+
+  test('activeRuns() and isRunLive() drop to 0/false on exit before retention expiry (#1024)', async () => {
+    const { homeDir, claudeDir, writeTranscript } = makeEnv()
+    const nodeDir = join(homeDir, 'proj')
+    mkdirSync(nodeDir, { recursive: true })
+    writeTranscript(nodeDir, [{ type: 'user', cwd: nodeDir, sessionId: SID, message: { role: 'user', content: 'hi' } }])
+    const home = createClaudeHome(claudeDir)
+    const profiles = profileSet(
+      [{ id: 'default', title: 'Default', dir: claudeDir, color: 'indigo', hidden: false }],
+      claudeDir,
+    )
+    const children: EventEmitter[] = []
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: () => home, liveSessions: () => new Map() },
+      items: () => [makeItem(nodeDir)],
+      log: () => {},
+      claudeBin: () => '/usr/bin/claude',
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+      exitedRetentionMs: 60_000,
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        })
+        children.push(child)
+        return child as unknown as ChildProcess
+      },
+    })
+    expect(call.activeRuns()).toBe(0)
+    const started = await call.start({ session: SID, cwd: nodeDir, profile: 'default', profileFolder: '', fork: true })
+    const runId = (started.body as { id: string }).id
+    expect([call.activeRuns(), call.isRunLive(runId)]).toEqual([1, true])
+    children[0]?.emit('close', 0, null)
+    expect([call.activeRuns(), call.isRunLive(runId)]).toEqual([0, false])
+    call.closeAll()
+  })
+})
+
+describe('createNodePilotCalls active call tracking (#1024)', () => {
+  test('hasActiveCall and activeMasterCalls track live runs rather than idle open grants', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'node-pilot-calls-active-'))
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+    const liveLocal = new Set<string>()
+    let seq = 0
+    const localCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: '/master/proj', profile: 'default' } }),
+      start: async () => {
+        const id = `localRun000${++seq}`
+        liveLocal.add(id)
+        return { status: 200, body: { ok: true, id } }
+      },
+      events: () => new Response('', { status: 404 }),
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true } }),
+      activeRuns: () => liveLocal.size,
+      isRunLive: (id: string) => liveLocal.has(id),
+      closeAll: () => {},
+    }
+    let clock = 1_000_000
+    let sseChunks: string[] = []
+    const fakeLink = {
+      id: 'server-1',
+      state: () => ({ state: 'online' as const, since: 0, heardAt: null }),
+      view: () => ({ id: 'server-1', status: null }),
+      payload: () => null,
+      onState: () => () => {},
+      fetch: async (path: string) => {
+        if (path === '/api/node/pilot-call/check')
+          return Response.json({ ok: true, cwd: '/srv/work', profile: 'default' })
+        if (path === '/api/node/pilot-call/start') return Response.json({ ok: true, id: `remoteRun000${++seq}` })
+        if (path.endsWith('/events')) {
+          const body = sseChunks.join('')
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        return Response.json({ ok: true })
+      },
+    }
+    const masterSid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'master',
+          devices: {
+            laptop: { link: { kind: 'direct', url: 'http://127.0.0.1:12431' } },
+            'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:12432' } },
+          },
+        },
+      } as Config,
+      links: { link: id => (id === 'server-1' ? (fakeLink as never) : null), onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: root,
+      localPilotCall: localCall,
+      ownItems: () => [{ ...makeItem('/master/proj'), key: masterSid, session: masterSid }],
+      remoteItems: () => [{ ...makeItem('/srv/work'), key: `@server-1:${SID}`, device: 'server-1' }],
+      masterId: () => 'master',
+      remoteIdleMs: 5 * 60_000,
+      now: () => clock,
+    })
+    onTestFinished(() => calls.close())
+
+    // Open local grant without a run: not live. Start run -> live; exit -> clears without end(grant).
+    const gLocOpen = await calls.openForNode('laptop', { session: masterSid })
+    const gLoc = calls.authorizeForNode('laptop', (gLocOpen.body as { grantId: string }).grantId)
+    if (!gLoc) throw new Error('expected local grant')
+    expect([calls.hasActiveCall('laptop'), calls.activeMasterCalls()]).toEqual([false, 0])
+    const locId = ((await (await calls.startRun(gLoc, { fork: true })).json()) as { id: string }).id
+    expect([calls.hasActiveCall('laptop'), calls.activeMasterCalls()]).toEqual([true, 1])
+    liveLocal.delete(locId)
+    expect([calls.hasActiveCall('laptop'), calls.activeMasterCalls()]).toEqual([false, 0])
+
+    // Open remote grant without a run -> not live; startRun -> live on both; event: exit clears immediately.
+    const gRemOpen = await calls.openForNode('laptop', { session: SID })
+    const gRem = calls.authorizeForNode('laptop', (gRemOpen.body as { grantId: string }).grantId)
+    if (!gRem) throw new Error('expected remote grant')
+    expect([calls.hasActiveCall('laptop'), calls.hasActiveCall('server-1'), calls.activeMasterCalls()]).toEqual([
+      false,
+      false,
+      0,
+    ])
+    const r1 = ((await (await calls.startRun(gRem, { fork: true })).json()) as { id: string }).id
+    expect([calls.hasActiveCall('laptop'), calls.hasActiveCall('server-1'), calls.activeMasterCalls()]).toEqual([
+      true,
+      true,
+      1,
+    ])
+    sseChunks = ['event: exit\ndata: {"code":0}\n\n']
+    await (await calls.events(gRem, r1, new Request('http://master/events'))).text()
+    expect([calls.hasActiveCall('laptop'), calls.hasActiveCall('server-1'), calls.activeMasterCalls()]).toEqual([
+      false,
+      false,
+      0,
+    ])
+
+    // Disconnect without exit stays live within remoteIdleMs and expires past it; runPost('close') clears immediately.
+    const r2 = ((await (await calls.startRun(gRem, { fork: true })).json()) as { id: string }).id
+    sseChunks = ['event: line\ndata: {"line":"hi"}\n\n']
+    await (await calls.events(gRem, r2, new Request('http://master/events'))).text()
+    clock += 4 * 60_000
+    expect(calls.hasActiveCall('server-1')).toBe(true)
+    clock += 2 * 60_000
+    expect([calls.hasActiveCall('laptop'), calls.hasActiveCall('server-1'), calls.activeMasterCalls()]).toEqual([
+      false,
+      false,
+      0,
+    ])
+    const r3 = ((await (await calls.startRun(gRem, { fork: true })).json()) as { id: string }).id
+    expect(calls.hasActiveCall('server-1')).toBe(true)
+    await calls.runPost(gRem, r3, 'close', '{}')
+    expect([calls.hasActiveCall('laptop'), calls.hasActiveCall('server-1'), calls.activeMasterCalls()]).toEqual([
+      false,
+      false,
+      0,
+    ])
   })
 })
 

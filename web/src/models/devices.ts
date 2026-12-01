@@ -320,6 +320,7 @@ const BY_HAND: ReadonlySet<string> = new Set([
 const UPDATE_CODES: ReadonlySet<string> = new Set([
   'offline',
   'busy',
+  'busy-call',
   'no-checkout',
   'git-archive',
   'platform',

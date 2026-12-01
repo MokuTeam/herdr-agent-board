@@ -60,6 +60,8 @@ export interface SelfUpdateDeps {
   canRestart: boolean
   /** A restart would hurt now (a launch in flight): what holds it, or null. */
   busy(): string | null
+  /** A MokuPilot call is live on the master (#1024): what holds it, or null. */
+  callBusy?(): string | null
   /** bun install in the plugin's folder (the lockfile as it is). */
   install(): Promise<StepResult>
   /** entrypoints/install.ts of the code now in the folder. */
@@ -87,7 +89,7 @@ export type CheckResult = UpdateRecord & { restarting?: true }
 
 export interface SelfUpdate {
   /** One check now: by hand (board update, Check now) or by the schedule. */
-  check(o?: { byHand?: boolean }): Promise<CheckResult>
+  check(o?: { byHand?: boolean; force?: boolean }): Promise<CheckResult>
   /** At the board's start: a pending update is finished on the new code. */
   resume(): Promise<UpdateRecord | null>
   /** The schedule's tick: a check when one is due. */
@@ -222,7 +224,7 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       })
   }
 
-  async function check(byHand: boolean): Promise<CheckResult> {
+  async function check(byHand: boolean, force: boolean): Promise<CheckResult> {
     const at = d.now()
     const skip = (reason: SkipReason, more: Partial<UpdateRecord> = {}): UpdateRecord => {
       const r: UpdateRecord = { at, outcome: 'skipped', reason, ...more, ...(byHand && { byHand }) }
@@ -290,6 +292,8 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       return skip('fetch', { branch: b, commit: from, detail: firstLines(diff.err) || 'git diff failed' })
     const changed = diff.out.split(/\r?\n/).filter(Boolean)
     const plan = planFor(changed)
+    const callHolds = force ? null : (d.callBusy?.() ?? null)
+    if (callHolds) return skip('busy-call', { branch: b, commit: from, detail: callHolds })
     const holds = d.busy()
     if (holds) return skip('busy', { branch: b, commit: from, detail: holds })
     let locks: string[] = []
@@ -332,7 +336,12 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
           await putBack(locks, true)
           return failed('install', firstLines(r.detail))
         }
-        // a session start that began while bun install ran would be cut short by the restart
+        // a live call or session start that began while bun install ran would be cut short by the restart
+        const lateCall = force ? null : (d.callBusy?.() ?? null)
+        if (lateCall) {
+          await putBack(locks, true)
+          return skip('busy-call', { branch: b, commit: from, detail: lateCall })
+        }
         const late = d.busy()
         if (late) {
           await putBack(locks, true)
@@ -381,7 +390,7 @@ export function createSelfUpdate(d: SelfUpdateDeps): SelfUpdate {
       if (running) return { at: d.now(), outcome: 'skipped', reason: 'running' }
       running = true
       try {
-        return await check(!!o.byHand)
+        return await check(!!o.byHand, !!o.force)
       } finally {
         running = false
       }

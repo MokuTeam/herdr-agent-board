@@ -257,6 +257,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updateFailed': 'The update failed: {why}',
     'node.dev.upd.offline': 'the device is not reachable',
     'node.dev.upd.busy': 'an update is under way already',
+    'node.dev.upd.busy-call': 'a MokuPilot call is live on this device',
     'node.dev.upd.revoked': 'the device is revoked',
     'node.dev.upd.no-checkout':
       'this board has no git checkout to send its code from (installed from an archive, or git is missing): update the device by hand',
@@ -805,6 +806,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.updateFailed': 'Обновление не удалось: {why}',
     'node.dev.upd.offline': 'устройство недоступно',
     'node.dev.upd.busy': 'обновление уже идёт',
+    'node.dev.upd.busy-call': 'на этом устройстве идёт звонок MokuPilot',
     'node.dev.upd.revoked': 'устройство отозвано',
     'node.dev.upd.no-checkout':
       'у этой доски нет git-копии, из которой можно отправить код (установлена из архива или нет git): обновите устройство вручную',

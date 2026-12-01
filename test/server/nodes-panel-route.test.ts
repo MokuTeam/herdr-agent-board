@@ -281,4 +281,67 @@ describe('POST /api/nodes, the panel’s ops (#510)', () => {
       sshPort: 2222,
     })
   })
+
+  test('POST /api/nodes op:update logs caller origin, forwards force, and returns 409 on busy-call (#1024)', async () => {
+    isolatedHome()
+    seed({ language: 'en', nodes: NODES })
+    const calls: { id: string; force?: boolean; askedBy?: string }[] = []
+    let nextResult = { ok: false, commit: 'a'.repeat(40), error: 'busy-call' }
+    const testLinks = { ...links(), link: (id: string) => (id === 'server-1' ? ({} as never) : null) } as NodeLinks
+    const [, post] = nodesRoutes(testLinks, undefined, panel(), undefined, {
+      view: () => null,
+      async ship(id, opts) {
+        calls.push({ id, ...opts })
+        return nextResult
+      },
+    })
+    if (!post) throw new Error('no route')
+
+    const handle = async (
+      body: unknown,
+      headers: Record<string, string> = {},
+      ctxExtra: { relayFrom?: string; peer?: () => string } = {},
+    ) => {
+      const ctx = {
+        body: async () => body ?? {},
+        rawBody: async () => body,
+        peer: ctxExtra.peer ?? (() => '127.0.0.1'),
+        ...(ctxExtra.relayFrom && { relayFrom: ctxExtra.relayFrom }),
+      } as never
+      const res = (await post.handle(
+        new Request('http://127.0.0.1/api/nodes', { method: 'POST', headers }),
+        ctx,
+      )) as Response
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+    }
+
+    // Non-boolean force is rejected with 400.
+    expect(await handle({ op: 'update', id: 'server-1', force: 'yes' })).toEqual({
+      status: 400,
+      body: { error: 'force' },
+    })
+
+    // CLI without Origin -> 409 on busy-call.
+    expect(await handle({ op: 'update', id: 'server-1' })).toEqual({
+      status: 409,
+      body: nextResult,
+    })
+
+    // Web with Origin and force: true -> 200.
+    nextResult = { ok: true, commit: 'a'.repeat(40), error: '' }
+    expect(
+      (await handle({ op: 'update', id: 'server-1', force: true }, { origin: 'http://127.0.0.1:12422' })).status,
+    ).toBe(200)
+
+    // Relayed CLI and relayed web from another device.
+    await handle({ op: 'update', id: 'server-1' }, { 'x-board-client': 'cli' }, { relayFrom: 'laptop' })
+    await handle({ op: 'update', id: 'server-1' }, { 'x-board-client': 'web' }, { relayFrom: 'laptop' })
+
+    expect(calls).toEqual([
+      { id: 'server-1', force: false, askedBy: 'cli, 127.0.0.1' },
+      { id: 'server-1', force: true, askedBy: 'web, 127.0.0.1' },
+      { id: 'server-1', force: false, askedBy: 'cli, laptop' },
+      { id: 'server-1', force: false, askedBy: 'web, laptop' },
+    ])
+  })
 })

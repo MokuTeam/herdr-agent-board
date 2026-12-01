@@ -51,7 +51,8 @@ export function selfUpdateRoutes(app: SelfUpdateApp): Route[] {
           return json(r.ok ? 200 : 400, { ...r, view: await view() })
         }
         if (b.op === 'check') {
-          const result = await app.updater.check({ byHand: true })
+          if (b.force !== undefined && typeof b.force !== 'boolean') return json(400, { ok: false, error: 'force' })
+          const result = await app.updater.check({ byHand: true, ...(b.force === true && { force: true }) })
           app.changed()
           return json(200, { ok: true, result, view: await view() })
         }

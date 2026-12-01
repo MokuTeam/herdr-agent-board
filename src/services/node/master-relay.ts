@@ -351,6 +351,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         const v = req.headers.get(name)
         if (v !== null) headers[name] = v
       }
+      headers['x-board-client'] = req.headers.has('origin') || req.headers.has('referer') ? 'web' : 'cli'
       const id = newId()
       const large = bytes.byteLength > RELAY_INLINE_BYTES
       const sent: RelayRequest = {

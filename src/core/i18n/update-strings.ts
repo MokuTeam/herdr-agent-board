@@ -42,6 +42,8 @@ export const UPDATE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'selfUpdate.skipped.diverged': '{branch} went its own way from its upstream ({detail}): update it by hand.',
     'selfUpdate.skipped.lockfiles': 'Skipped: package.json or bun.lock was added or removed upstream: update by hand.',
     'selfUpdate.skipped.busy': 'Waiting: {detail}. Tried again in 5 minutes.',
+    'selfUpdate.skipped.busy-call': 'Waiting: a MokuPilot call is live. Tried again in 5 minutes.',
+    'selfUpdate.skipped.busy-call.hand': 'Not updated: a MokuPilot call is live (pass --force to update anyway).',
     'selfUpdate.skipped.restart':
       'Skipped: nothing would start this board again after the update (it does not run under run.ts).',
     'selfUpdate.skipped.running': 'An update is under way.',
@@ -101,6 +103,9 @@ export const UPDATE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'selfUpdate.skipped.lockfiles':
       'Пропущено: package.json или bun.lock добавлен или удалён в upstream: обновите руками.',
     'selfUpdate.skipped.busy': 'Ждёт: {detail}. Повтор через 5 минут.',
+    'selfUpdate.skipped.busy-call': 'Ждёт: идёт звонок MokuPilot. Повтор через 5 минут.',
+    'selfUpdate.skipped.busy-call.hand':
+      'Не обновлено: идёт звонок MokuPilot (передайте --force, чтобы обновить всё равно).',
     'selfUpdate.skipped.restart': 'Пропущено: после обновления доску некому запустить снова (она не под run.ts).',
     'selfUpdate.skipped.running': 'Обновление уже идёт.',
     'selfUpdate.failed.install': 'bun install не прошёл; checkout остался на {from}. {detail}',

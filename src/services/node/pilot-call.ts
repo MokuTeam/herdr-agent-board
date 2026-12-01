@@ -72,6 +72,10 @@ export interface NodePilotCall {
   deliverReport(body: unknown): Promise<Answer>
   deliverCallStart(body: unknown): Promise<Answer>
   deliverCallEnd(body: unknown): Promise<Answer>
+  /** Number of live (non-exited) pilot-call runs on this board. */
+  activeRuns(): number
+  /** Whether `runId` is currently live (exists and has not exited). */
+  isRunLive(runId: string): boolean
   closeAll(): void
 }
 
@@ -1169,6 +1173,19 @@ export function createNodePilotCall(deps: NodePilotCallDeps): NodePilotCall {
           body: { ok: false, error: msg },
         }
       }
+    },
+
+    activeRuns() {
+      let count = 0
+      for (const run of runs.values()) {
+        if (!run.exited) count++
+      }
+      return count
+    },
+
+    isRunLive(runId) {
+      const run = runs.get(runId)
+      return !!run && !run.exited
     },
 
     closeAll() {
