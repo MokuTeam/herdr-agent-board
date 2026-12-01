@@ -294,6 +294,7 @@ import { keepThreadsDb, threadsPayload, withThreadsDb } from '../services/work-t
 import { createVerifier } from '../services/work-verify.ts'
 import { createWorkdeskDialog } from '../services/workdesk-dialog.ts'
 import { runWorkdeskEvents, workdeskEventHandlers } from '../services/workdesk-events.ts'
+import { workdeskNodeReminderDoor } from '../services/workdesk-node-reminders.ts'
 import { createWorkdeskWatcher } from '../services/workdesk-watcher.ts'
 import { createBoardState } from './board-state.ts'
 import { dispatch, json, peerOf, type Route } from './http.ts'
@@ -1186,6 +1187,17 @@ export async function startServer({
       return part.items.filter(item => item.device && connected.has(item.device))
     },
     observation: () => board.observation(),
+    nodeActivity: () => {
+      const links = nodeLinks
+      if (!links) return undefined
+      return async (device, signal) => {
+        const link = links.link(device)
+        if (link?.state().state !== 'online' || signal.aborted) return null
+        const { readWorkdeskNodeSessions } = await import('../services/workdesk-node-roster.ts')
+        const snapshot = await readWorkdeskNodeSessions(link, signal)
+        return nodeLinks === links && links.link(device) === link && link.state().state === 'online' ? snapshot : null
+      }
+    },
     streamDriven,
     stageTracking: boardEvents.enabled,
     stages: rows => boardEvents.stages(rows),
@@ -2433,6 +2445,7 @@ export async function startServer({
       // profile bundle its master sends (#506) and a secret given to one of its sinks (#507).
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
+        workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
         bundle: nodeBundle,
         secrets: nodeSecrets,
@@ -3204,6 +3217,10 @@ export async function startServer({
     remote: () => nodeProxy,
     remoteItems: () => nodeAggregate?.part()?.items ?? [],
     verify: verifier,
+    workdeskNodeLink: device => {
+      const link = nodeLinks?.link(device)
+      return link?.state().state === 'online' ? link : null
+    },
   })
   if (handoverFrozen) scheduler.pause()
   workdesk.configChanged()

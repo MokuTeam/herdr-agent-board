@@ -113,7 +113,7 @@ async function startHere(
 ): Promise<{ line: string; child: SpawnParty }> {
   const launch = cfg.launch ?? {}
   const register = o.workdeskWorker
-    ? await (await import('../services/workdesk-workers.ts')).prepareWorkerLaunch(cfg.workdesk)
+    ? await (await import('../services/workdesk-workers.ts')).prepareWorkerLaunch(cfg)
     : null
   const home = homedir()
   const r = await spawnAgent(o, {
@@ -140,7 +140,7 @@ async function startHere(
   })
   if (register) {
     try {
-      register(r.kind, r.session)
+      await register(r.kind, r.session)
     } catch (err) {
       // The worker is already running. Keep the normal success line and avoid a duplicate launch.
       console.error(

@@ -32,6 +32,7 @@ export const UPLINK_COMMANDS: ReadonlySet<string> = new Set([
   'schedule',
   'spawn',
   'ask',
+  'workdesk',
 ])
 
 /** The exit code of a call the master does not take, whatever the node sent. */
@@ -119,7 +120,7 @@ export function isRememberedCall(cmd: string, argv: readonly string[]): boolean 
   if (cmd === 'thread' || cmd === 'threads') return sub === 'verdict' || sub === 'ask'
   if (cmd === 'send' || cmd === 'away' || cmd === 'remind' || cmd === 'every' || cmd === 'unschedule') return true
   // spawn-agent's start (#760): a call sent again on a new stream must not start a second session.
-  if (cmd === 'spawn') return true
+  if (cmd === 'spawn' || cmd === 'workdesk') return true
   // A node session's question with options (#781): sent again, it must not open a second decision.
   if (cmd === 'ask') return true
   if (cmd === 'time') return TIME_WRITE_SUBS.has(sub)
