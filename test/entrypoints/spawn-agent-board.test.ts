@@ -348,7 +348,7 @@ test('the board’s own launcher, which runs spawn-agent as a child, does not co
   assert.deepEqual(board.requests, [])
 }, 30_000)
 
-test('--resume, --fork and --pane go as without nodes, and so does a Workdesk worker’s start', async () => {
+test('--resume, --fork and --pane go as without nodes', async () => {
   const board = fakeBoard({ payload: () => ({ items: [caller], launches: [] }) })
   const cfg = { port: board.port, nodes: {} }
   for (const more of [

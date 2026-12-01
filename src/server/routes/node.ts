@@ -20,6 +20,7 @@ import {
   MAX_MCP_BODY_BYTES,
   MAX_STDIN_LINE_BYTES,
 } from '../../core/pilot-call.ts'
+import { WORKDESK_NODE_SESSIONS } from '../../core/workdesk-topology.ts'
 import type { MoveIn } from '../../services/move-in.ts'
 import type { MoveOut } from '../../services/move-out.ts'
 import type { Answer, NodeBundle } from '../../services/node/bundle.ts'
@@ -35,6 +36,7 @@ import type { NodeSecrets } from '../../services/node/secrets.ts'
 import type { NodeTelegram } from '../../services/node/telegram.ts'
 import type { NodeUpdate } from '../../services/node/update.ts'
 import type { NodeUplink } from '../../services/node/uplink.ts'
+import { captureWorkdeskNodeSessions } from '../../services/workdesk-node-roster.ts'
 import { json, type Route } from '../http.ts'
 import { doorMaster } from '../node-listener.ts'
 
@@ -187,6 +189,17 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
   const relayKey = o.relayKey
   return [
     ...(o.move ? moveRoutes(o.move) : []),
+    {
+      method: 'GET',
+      path: WORKDESK_NODE_SESSIONS,
+      async handle() {
+        try {
+          return json(200, await captureWorkdeskNodeSessions())
+        } catch {
+          return json(503, { error: 'snapshot' })
+        }
+      },
+    },
     {
       method: 'GET',
       path: '/api/node/status',

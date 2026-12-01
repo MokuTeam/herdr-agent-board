@@ -2,6 +2,7 @@ import { damageOf, openDb } from '../adapters/db.ts'
 import { getThread } from '../adapters/work-thread-store.ts'
 import { workdeskHandoffReader } from '../adapters/workdesk-store.ts'
 import { workerRoster } from '../adapters/workdesk-worker-store.ts'
+import { parseNodeKey } from '../core/nodes.ts'
 import type { Item } from '../core/types.ts'
 import { isOpen } from '../core/work-threads.ts'
 import type { WorkdeskTask } from '../core/workdesk.ts'
@@ -39,6 +40,7 @@ export function observeWorkdesk(
   device: string,
   observation: BoardObservation | null,
   tasks: readonly WorkdeskTask[],
+  separateNodes = false,
 ): WorkdeskTopology | null {
   if (!observation) return null
   const held = tasks.filter(task => (task.status === 'doing' || task.status === 'waiting') && task.executor)
@@ -52,7 +54,7 @@ export function observeWorkdesk(
     for (const task of held) {
       const saved = find(task.id)
       // Claims with no corresponding local reservation belong to another observer or workflow.
-      if (!saved || saved.executor !== task.executor) continue
+      if (!saved || saved.executor !== task.executor || (separateNodes && parseNodeKey(saved.session_key))) continue
       const thread = saved.thread_id ? getThread(db, saved.thread_id) : null
       if (
         !thread ||
