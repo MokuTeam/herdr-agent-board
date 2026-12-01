@@ -21,12 +21,18 @@ describe('boardMcpUrl and the entries', () => {
     expect(boardMcpUrl('13002')).toBe('http://127.0.0.1:13002/mcp')
     expect(boardMcpUrl('nope')).toBe(URL)
   })
-  test("Claude's entry sends the pane from the session's environment, empty outside herdr", () => {
+  test("Claude's entry sends the pane, session and workspace from the session's environment, empty when unset", () => {
     expect(claudeMcpEntry(URL)).toEqual({
       type: 'http',
       url: URL,
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal Claude Code expands
-      headers: { 'X-Board-Pane': '${HERDR_PANE_ID:-}' },
+      headers: {
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal Claude Code expands
+        'X-Board-Pane': '${HERDR_PANE_ID:-}',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal Claude Code expands
+        'X-Board-Session': '${CLAUDE_CODE_SESSION_ID:-}',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal Claude Code expands
+        'X-Board-Workspace': '${HERDR_WORKSPACE_ID:-}',
+      },
     })
   })
   test('the stdio entry runs board mcp --http with the given Bun, Windows paths and spaces as they are', () => {

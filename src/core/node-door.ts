@@ -37,12 +37,16 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // The node's payload.
   { method: 'GET', path: '/api/events' },
   { method: 'GET', path: '/api/board' },
+  // The node's own local token spend (#1003).
+  { method: 'GET', path: '/api/spend' },
   // The card and its sheet.
   { method: 'GET', path: session('') },
   { method: 'GET', path: session('/(changes|history|meter)') },
   {
     method: 'POST',
-    path: session('/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|aside)'),
+    path: session(
+      '/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|aside|callstart|callreport|callend)',
+    ),
   },
   // The bulk actions, with the node's own keys.
   { method: 'POST', path: '/api/sleep' },
@@ -55,8 +59,10 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // File chips, quick look, a file sent with a message.
   { method: 'POST', path: '/api/fs/stat' },
   { method: 'POST', path: '/api/fs/preview' },
+  { method: 'POST', path: '/api/fs/html' },
   { method: 'POST', path: '/api/fs/dirs' },
   { method: 'GET', path: '/api/fs/raw' },
+  { method: 'GET', path: '/api/fs/html' },
   { method: 'GET', path: '/api/fs/download' },
   { method: 'GET', path: /^\/uploads\/\d{4}-\d{2}-\d{2}\/[^/]+$/ },
   { method: 'POST', path: '/api/upload' },
@@ -105,6 +111,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/node\/pilot-call\/[A-Za-z0-9_-]{8,64}\/(stdin|mcp-reply|close)$/, door: true },
   { method: 'POST', path: '/api/node/pilot-call/files', door: true },
   { method: 'POST', path: '/api/node/pilot-call/report', door: true },
+  { method: 'POST', path: '/api/node/pilot-call/call-start', door: true },
+  { method: 'POST', path: '/api/node/pilot-call/call-end', door: true },
   // Node-to-master MokuPilot call bridge (#700): reverse RPC + SSE stream relay over the master's link.
   { method: 'GET', path: '/api/node/pilot-bridge', door: true },
   { method: 'GET', path: /^\/api\/node\/pilot-bridge\/req\/[A-Za-z0-9_-]{8,64}\/body$/, door: true },

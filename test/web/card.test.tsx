@@ -6,6 +6,7 @@ import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import { resultToken } from '../../web/src/models/attention.ts'
 import { item } from './support/board.tsx'
 import { bothCards, type Scene } from './support/board-scene.tsx'
+import { findAll, parseHtml } from './support/markup.ts'
 
 const MIN = 60_000
 // Half minutes: the two sides read the clock a few ms apart and must not straddle a minute.
@@ -389,4 +390,38 @@ test('a Codex card says its model and effort under its name (#426); a Claude car
   expect(bothCards({ items: [claude] }, 'd').react).not.toContain('card-meter')
   // Without an effort (no turn yet): nothing.
   expect(bothCards({ items: [{ ...codex, effort: null }] }, 'c').react).not.toContain('card-meter')
+})
+
+test('a card with lostAccess shows the handoff button, disabled while working or without canMutate (#984)', () => {
+  const lostAccess = { kind: 'limit' as const, resetsAt: null, at: ago(2) }
+  const base = item({
+    key: 'la',
+    name: 'Limit hit',
+    column: 'me',
+    attention: 'ask',
+    cwd: '/repo',
+    status: 'idle',
+    lostAccess,
+  })
+  const handoffButtons = (scene: Scene, key: string) =>
+    findAll(parseHtml(bothCards(scene, key).react), el => el.attrs.get('data-act') === 'handoff')
+
+  const enabled = handoffButtons({ items: [base], canMutate: true }, 'la')
+  expect(enabled).toHaveLength(1)
+  expect(enabled[0]?.attrs.get('class')).toBe('button card-handoff-offer')
+  expect(enabled[0]?.attrs.has('disabled')).toBe(false)
+  expect(bothCards({ items: [base], canMutate: true }, 'la').react).toContain('Continue in another agent…')
+
+  const whileWorking = handoffButtons({ items: [{ ...base, status: 'working' }], canMutate: true }, 'la')
+  expect(whileWorking).toHaveLength(1)
+  expect(whileWorking[0]?.attrs.has('disabled')).toBe(true)
+
+  const readOnly = handoffButtons({ items: [base], canMutate: false }, 'la')
+  expect(readOnly).toHaveLength(1)
+  expect(readOnly[0]?.attrs.has('disabled')).toBe(true)
+
+  const { lostAccess: _omitted, ...withoutLostAccess } = base
+  expect(handoffButtons({ items: [withoutLostAccess] }, 'la')).toHaveLength(0)
+  expect(handoffButtons({ items: [{ ...base, cwd: '' }] }, 'la')).toHaveLength(0)
+  expect(handoffButtons({ items: [{ ...base, pane: null, service: true }] }, 'la')).toHaveLength(0)
 })

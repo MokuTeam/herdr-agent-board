@@ -1,7 +1,15 @@
 // `board move` (#250): which profile a session may move to, from where, and the folder trust that
 // goes with it into the target profile's `.claude.json` (core/move.ts).
 import { expect, test } from 'bun:test'
-import { claudeStateFile, moveProfile, moveSource, parseMove, trustedKey, withTrust } from '../../src/core/move.ts'
+import {
+  claudeStateFile,
+  hasOwnTrust,
+  moveProfile,
+  moveSource,
+  parseMove,
+  trustedKey,
+  withTrust,
+} from '../../src/core/move.ts'
 import type { Profile } from '../../src/core/profiles.ts'
 
 const HOME = 'C:\\Users\\Иван Пе%'
@@ -86,16 +94,55 @@ test('withTrust: only that project gets hasTrustDialogAccepted, under the source
     userID: 'u',
     projects: { 'C:/Work/BSD/Проект 50%': { hasTrustDialogAccepted: true } },
   })
-  // Nothing to change: the target trusts it (here a folder above), the source does not, no target file.
-  expect(withTrust(source, { projects: { 'C:/Work': { hasTrustDialogAccepted: true } } }, cwd, 'win32')).toBeNull()
+  // Nothing to change: the target trusts the folder itself, the source does not, no target file.
+  expect(
+    withTrust(source, { projects: { 'c:/work/bsd/Проект 50%': { hasTrustDialogAccepted: true } } }, cwd, 'win32'),
+  ).toBeNull()
+  // Target trusting only a parent folder (or having hasTrustDialogAccepted: false on cwd) still gets cwd's own trust.
+  expect(withTrust(source, { projects: { 'C:/Work': { hasTrustDialogAccepted: true } } }, cwd, 'win32')).toEqual({
+    projects: {
+      'C:/Work': { hasTrustDialogAccepted: true },
+      'C:/Work/BSD/Проект 50%': { hasTrustDialogAccepted: true },
+    },
+  })
+  expect(
+    withTrust(
+      source,
+      {
+        projects: {
+          'C:/Work': { hasTrustDialogAccepted: true },
+          'C:/Work/BSD/Проект 50%': { hasTrustDialogAccepted: false },
+        },
+      },
+      cwd,
+      'win32',
+    ),
+  ).toEqual({
+    projects: {
+      'C:/Work': { hasTrustDialogAccepted: true },
+      'C:/Work/BSD/Проект 50%': { hasTrustDialogAccepted: true },
+    },
+  })
   expect(withTrust({ projects: {} }, target, cwd, 'win32')).toBeNull()
   expect(withTrust(source, null, cwd, 'win32')).toBeNull()
   expect(withTrust(source, target, '', 'win32')).toBeNull()
-  // Elsewhere the folder is spelled as it is.
+  // Elsewhere the folder is spelled as it is; hasOwnTrust reuses sameDir (slash and case folded).
   const posix = { projects: { '/work/a b/c': { hasTrustDialogAccepted: true } } }
   expect(withTrust(posix, {}, '/work/a b/c/', 'linux')).toEqual({
     projects: { '/work/a b/c': { hasTrustDialogAccepted: true } },
   })
+  expect(withTrust(posix, { projects: { '/work': { hasTrustDialogAccepted: true } } }, '/work/a b/c', 'linux')).toEqual(
+    {
+      projects: {
+        '/work': { hasTrustDialogAccepted: true },
+        '/work/a b/c': { hasTrustDialogAccepted: true },
+      },
+    },
+  )
+  expect(hasOwnTrust({ projects: { '/work': { hasTrustDialogAccepted: true } } }, '/work/a b/c')).toBe(false)
+  expect(hasOwnTrust({ projects: { '/Work/A B/C': { hasTrustDialogAccepted: true } } }, '/work/a b/c')).toBe(true)
+  expect(hasOwnTrust({ projects: { '/work/a b/c': { hasTrustDialogAccepted: true } } }, '/work/a b/c/')).toBe(true)
+  expect(hasOwnTrust({ projects: { 'C:/Work/A': { hasTrustDialogAccepted: true } } }, 'c:\\work\\a\\')).toBe(true)
 })
 
 test('withTrust: a source that trusts only a folder above gives the target the session’s own folder, never that one', () => {

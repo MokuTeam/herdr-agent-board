@@ -190,6 +190,28 @@ export const HTTP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'move',
+    description:
+      'Move sessions to another Claude profile or another device (`board move`), resolving targets board-wide on any device. Give profile or device (one of them). Returns JSON { ok, results }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targets: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          description: 'Session names, "Name [ref]", keys, session ids or panes',
+        },
+        profile: { type: 'string', description: 'Target Claude profile id (with optional when_free)' },
+        device: { type: 'string', description: 'Target device id, or local (with optional dry_run)' },
+        when_free: { type: 'boolean', description: 'profile: wait until busy sessions are free' },
+        dry_run: { type: 'boolean', description: 'device: show what would move without moving' },
+      },
+      required: ['targets'],
+      additionalProperties: false,
+    },
+  },
 ] as const
 
 /**
@@ -369,6 +391,28 @@ function calArgv(a: Record<string, unknown>): string[] {
   return out
 }
 
+function moveArgv(a: Record<string, unknown>): string[] {
+  if (!Array.isArray(a.targets) || !a.targets.length) throw new Bad('move needs targets: one or more sessions')
+  const targets = a.targets.map(t => need(targetWord(t, 'target'), 'a target is blank'))
+  const profile = word(a.profile, 'profile')
+  const device = word(a.device, 'device')
+  if (profile && device) throw new Bad('profile or device, not both')
+  if (!profile && !device) throw new Bad('move needs profile or device')
+  if (a.when_free !== undefined && typeof a.when_free !== 'boolean') throw new Bad('when_free must be a boolean')
+  if (a.dry_run !== undefined && typeof a.dry_run !== 'boolean') throw new Bad('dry_run must be a boolean')
+  if (a.when_free === true && !profile) throw new Bad('when_free goes with profile')
+  if (a.dry_run === true && !device) throw new Bad('dry_run goes with device')
+  return [
+    'move',
+    '--json',
+    ...(profile ? ['--profile', profile] : ['--device', device as string]),
+    ...(a.when_free === true ? ['--when-free'] : []),
+    ...(a.dry_run === true ? ['--dry-run'] : []),
+    '--',
+    ...targets,
+  ]
+}
+
 /** What a call of `name` runs; a Bad for a call that cannot run. */
 export function toolRun(name: unknown, args: Record<string, unknown>): BoardRun {
   const board = (argv: string[]): BoardRun => ({ program: 'board', argv })
@@ -389,6 +433,8 @@ export function toolRun(name: unknown, args: Record<string, unknown>): BoardRun 
       return { program: 'spawn-agent', argv: spawnArgv(args) }
     case 'cal':
       return board(calArgv(args))
+    case 'move':
+      return board(moveArgv(args))
     default:
       throw new Bad(`no tool "${String(name)}": ${HTTP_TOOLS.map(t => t.name).join(', ')}`)
   }
@@ -510,21 +556,30 @@ export function childRunner(o: {
    */
   workspaceOf?: (pane: string) => Promise<string | undefined>
   serviceWorkspace?: () => Promise<string | undefined>
+  fallbackWorkspace?: (caller: Caller) => Promise<string | undefined>
   runMs?: Partial<Record<BoardRun['program'], number>>
 }): Runner {
   return async (run, given) => {
     let caller = given
-    if (run.program === 'spawn-agent' && caller?.pane && !caller.workspace && o.workspaceOf) {
-      const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
-      if (workspace) caller = { ...caller, workspace }
-    }
-    if (run.program === 'spawn-agent' && caller?.ownerService && o.serviceWorkspace) {
-      const workspace = await o.serviceWorkspace().catch(() => undefined)
-      if (workspace) caller = { ...caller, workspace }
+    if (run.program === 'spawn-agent') {
+      if (caller?.pane && o.workspaceOf) {
+        const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
+        if (workspace) caller = { ...caller, workspace }
+      }
+      if (!caller?.workspace) {
+        const workspace =
+          caller?.ownerService && o.serviceWorkspace
+            ? await o.serviceWorkspace().catch(() => undefined)
+            : (caller?.session || caller?.ownerService) && o.fallbackWorkspace
+              ? await o.fallbackWorkspace(caller).catch(() => undefined)
+              : undefined
+        if (workspace) caller = { ...caller, workspace }
+      }
     }
     const file = join(o.root, 'src', 'entrypoints', PROGRAM_FILE[run.program])
     const cwd = caller?.cwd && o.exists(caller.cwd) ? caller.cwd : o.cwd
-    const ms = o.runMs?.[run.program] ?? RUN_MS[run.program]
+    const ms =
+      o.runMs?.[run.program] ?? (run.program === 'board' && run.argv[0] === 'move' ? 30 * 60_000 : RUN_MS[run.program])
     let proc: Bun.Subprocess<'ignore', 'pipe', 'pipe'>
     try {
       proc = Bun.spawn([process.execPath, file, ...run.argv], {

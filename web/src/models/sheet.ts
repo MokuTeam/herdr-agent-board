@@ -174,6 +174,22 @@ export const NO_HEAD_BUTTONS: HeadButtons = {
   archiveTitle: undefined,
 }
 
+export function itemAgyFork(
+  it: Pick<Item, 'device'>,
+  data:
+    | {
+        agyFork?: boolean | undefined
+        devices?: readonly { id: string; agyFork?: boolean | undefined }[] | undefined
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!data) return false
+  if (it.device) return data.devices?.find(d => d.id === it.device)?.agyFork === true
+  const local = data.devices?.find(d => d.id === 'local')
+  return local ? local.agyFork === true : data.agyFork === true
+}
+
 /**
  * `mokupilot`: the board says MokuPilot is here for calls with a fork of a session; `schedules`:
  * the board's (a restart of it on its way says so on Restart); `fork`: the board can fork a
@@ -186,6 +202,7 @@ export function headButtons(
   schedules: readonly ScheduleEntry[] = [],
   fork = false,
   codexFork = false,
+  agyFork = false,
 ): HeadButtons {
   const pending = restartPending(schedules, it.key) ? restartOf(schedules, it.key) : undefined
   // Gray with the reason while it works (a turn, a dialog, its helpers), as in its menu.
@@ -200,8 +217,12 @@ export function headButtons(
     restartHidden:
       !!it.sleeping || !it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
     restartTitle: pending ? `${t('sheet.restartPending')}. ${restartText(pending, t)}` : t('sheet.restartHint'),
-    mokupilotHidden: !(mokupilot && it.session && it.agent === 'claude') || away,
-    forkHidden: !(it.session && ((fork && it.agent === 'claude') || (codexFork && it.agent === 'codex'))) || away,
+    mokupilotHidden: !(mokupilot && it.session && (it.agent === 'claude' || (agyFork && it.agent === 'agy'))) || away,
+    forkHidden:
+      !(
+        it.session &&
+        ((fork && it.agent === 'claude') || (codexFork && it.agent === 'codex') || (agyFork && it.agent === 'agy'))
+      ) || away,
     archiveHidden: !it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
     archiveTitle: why ? t(why) : t('archive.sheetHint'),
   }

@@ -572,7 +572,7 @@ export function classifySettings(settings: unknown, ctx: BundleContext, walked?:
           continue
         }
         if (isBoardHook(hook.command, ctx)) continue
-        const name = hookName(hook.command)
+        const name = hookName(withProfileDir(hook.command, ctx))
         const v = judge(hook.command)
         if (v.ok) {
           sent.push({ ...clone(hook), command: v.command })

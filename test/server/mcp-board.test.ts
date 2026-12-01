@@ -10,6 +10,7 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { dayName } from '../../src/core/mokupilot-day.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { boardConfig, rpc, tool } from '../support/mcp-client.ts'
 import { type FakePane, showPanes } from '../support/node-pair.ts'
@@ -166,4 +167,155 @@ test("spawn through /mcp: a new tab in the caller's workspace and profile", asyn
     `CLAUDE_CONFIG_DIR=${work}`,
     '--no-focus',
   ])
+}, 60_000)
+
+test('spawn through /mcp from a headless MokuPilot day session: without device, device local, workspace-only, and fallback workspace', async () => {
+  const box = await sandbox()
+  const home = box.env.HOME as string
+  const defDir = join(home, '.claude')
+  const work = join(home, '.claude-work')
+  for (const dir of [defDir, work]) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'settings.json'), '{}')
+  }
+  const project = join(box.dir, 'Day project')
+  mkdirSync(project)
+  const DAY = '3dbb2396-0000-4000-8000-000000000967'
+  const dayDir = join(home, '.meeting-copilot', 'day', dayName(new Date()))
+  mkdirSync(dayDir, { recursive: true })
+  writeFileSync(
+    join(dayDir, 'state.json'),
+    JSON.stringify({
+      provider: 'claude',
+      model: 'opus',
+      cwd: project,
+      claude_config_dir: work,
+      name: 'Day Master',
+      mode: 'agent',
+      fork_session: DAY,
+      ended_at: null,
+    }),
+  )
+  mkdirSync(join(work, 'sessions'), { recursive: true })
+  writeFileSync(
+    join(work, 'sessions', `${process.pid}.json`),
+    JSON.stringify({
+      pid: process.pid,
+      sessionId: DAY,
+      cwd: project,
+      startedAt: Date.now() - 60_000,
+      kind: 'interactive',
+      entrypoint: 'sdk-cli',
+      name: 'day-master',
+      status: 'idle',
+      statusUpdatedAt: Date.now() - 5_000,
+    }),
+  )
+  const workspaces = [
+    { workspace_id: 'w12', label: 'MokuPilot', focused: false },
+    { workspace_id: 'wA', label: 'Acme', focused: true },
+  ]
+  box.state({
+    'api snapshot': {
+      result: {
+        snapshot: { panes: [{ ...claude(box, 'p1', 'anna-1'), workspace_id: 'wA' }], tabs: [], workspaces },
+      },
+    },
+    'workspace list': { result: { workspaces } },
+    'tab create': { result: { tab: { tab_id: 'w12:t9' }, root_pane: { pane_id: 'w12:p9', terminal_id: 'term-9' } } },
+    'tab rename': { result: null },
+    'pane run': { result: null },
+    'pane get': { result: { pane: { pane_id: 'w12:p9', tab_id: 'w12:t9', agent: 'claude', agent_status: 'idle' } } },
+    'agent list': { result: { agents: [{ pane_id: 'w12:p9' }] } },
+    'agent rename': { result: null },
+    'agent prompt': { result: null },
+    'pane read': { text: 'Session renamed to: Worker' },
+    'pane send-keys': { result: null },
+  })
+  const profiles = [
+    { id: 'default', title: 'Private', dir: defDir, color: 'indigo', hidden: false },
+    { id: 'work', title: 'Work', dir: work, color: 'teal', hidden: false },
+  ]
+  const { url } = await serveBoard(box, { language: 'en', profiles }, { BOARD_TEST_PACE: '0.02' })
+  boardConfig(box, url, { profiles })
+
+  // Wait until the board snapshot includes the headless day card.
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    const b = (await (await fetch(`${url}/api/board`)).json()) as { stale: boolean; items: { key: string }[] }
+    if (!b.stale && b.items.some(i => i.key === DAY)) break
+    await Bun.sleep(25)
+  }
+
+  const tabCreates = () => box.calls().filter(c => c[0] === 'tab' && c[1] === 'create')
+
+  // 1. Headless session + workspace headers, no device -> starts in w12 with day session's profile.
+  const r1 = await tool(
+    url,
+    'spawn',
+    { name: 'Worker 1', cwd: project, brief: 'start' },
+    { 'x-board-session': DAY, 'x-board-workspace': 'w12' },
+  )
+  expect(r1, r1.text).toMatchObject({ error: false })
+  expect(r1.text).toContain('pane=w12:p9')
+  expect(tabCreates().at(-1)).toEqual([
+    'tab',
+    'create',
+    '--workspace',
+    'w12',
+    '--cwd',
+    project,
+    '--label',
+    'Worker 1',
+    '--env',
+    `CLAUDE_CONFIG_DIR=${work}`,
+    '--no-focus',
+  ])
+
+  // 2. Same caller with device: 'local' -> works too.
+  const r2 = await tool(
+    url,
+    'spawn',
+    { name: 'Worker 2', cwd: project, brief: 'start', device: 'local' },
+    { 'x-board-session': DAY, 'x-board-workspace': 'w12' },
+  )
+  expect(r2, r2.text).toMatchObject({ error: false })
+  expect(tabCreates().at(-1)?.[3]).toBe('w12')
+
+  // 3. Workspace header alone (empty pane and session) -> resolves to the headless day card and starts in w12.
+  const r3 = await tool(
+    url,
+    'spawn',
+    { name: 'Worker 3', cwd: project, brief: 'start' },
+    { 'x-board-workspace': 'w12' },
+  )
+  expect(r3, r3.text).toMatchObject({ error: false })
+  expect(tabCreates().at(-1)).toEqual([
+    'tab',
+    'create',
+    '--workspace',
+    'w12',
+    '--cwd',
+    project,
+    '--label',
+    'Worker 3',
+    '--env',
+    `CLAUDE_CONFIG_DIR=${work}`,
+    '--no-focus',
+  ])
+
+  // 4. Session header without workspace header -> falls back to focused workspace (wA).
+  const r4 = await tool(url, 'spawn', { name: 'Worker 4', cwd: project, brief: 'start' }, { 'x-board-session': DAY })
+  expect(r4, r4.text).toMatchObject({ error: false })
+  expect(tabCreates().at(-1)?.[3]).toBe('wA')
+
+  // 5. Pane-based caller still resolves by live pane workspace (wA), ignoring stale session/workspace headers.
+  const r5 = await tool(
+    url,
+    'spawn',
+    { name: 'Worker 5', cwd: project, brief: 'start' },
+    { 'x-board-pane': 'p1', 'x-board-session': 'stale-old', 'x-board-workspace': 'w12' },
+  )
+  expect(r5, r5.text).toMatchObject({ error: false })
+  expect(tabCreates().at(-1)?.[3]).toBe('wA')
 }, 60_000)

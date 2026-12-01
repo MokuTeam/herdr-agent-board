@@ -299,7 +299,15 @@ export async function askArchive(
     grace = UNDO_MS,
     now = Date.now(),
     tr = t,
-  }: { by?: 'user' | 'agent'; from?: SessionRef | null; grace?: number; now?: number; tr?: Translator } = {},
+    handoffTo,
+  }: {
+    by?: 'user' | 'agent'
+    from?: SessionRef | null
+    grace?: number
+    now?: number
+    tr?: Translator
+    handoffTo?: ArchiveRecord['handoffTo']
+  } = {},
 ): Promise<AskArchive> {
   const block = archiveBlock(item, listEntries())
   if (block) return { ok: false, why: block }
@@ -325,6 +333,7 @@ export async function askArchive(
     ...(item.profile !== undefined && { profile: item.profile }),
     ...(item.profileFolder !== undefined && { profileFolder: item.profileFolder }),
     ...(item.profileWanted !== undefined && { profileWanted: item.profileWanted }),
+    ...(handoffTo && { handoffTo }),
     archivedAt: now,
     by,
     ...(from && { from: { key: String(from.key), name: String(from.name ?? '') } }),

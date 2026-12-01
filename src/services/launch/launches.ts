@@ -65,6 +65,7 @@ export type StartResult = { ok: true; id: string; session?: string } | { ok: fal
 export interface StartOptions {
   by?: string
   codexFork?: true
+  agyFork?: true
   resume?: string | null
   fork?: string | null
   parent?: ParentFacts | null
@@ -90,6 +91,8 @@ export interface StartOptions {
    * node (services/node/launch.ts). The board answers the folder-trust dialog for the launch's folder.
    */
   trust?: boolean
+  /** Keep this launch local to the current board instead of letting the node placer move it (#634). */
+  localOnly?: boolean | undefined
 }
 
 /** How a launch went, for a start of the server's own that waits on it (a verifier, #492); null once it is gone. */
@@ -97,6 +100,8 @@ export interface LaunchState {
   state: Launch['state']
   error: string
   sessionId: string | null
+  pane?: string | null | undefined
+  key?: string | null | undefined
 }
 
 /**
@@ -250,8 +255,10 @@ export function createLaunches({
       sessionId = null,
       remote = null,
       codexFork,
+      agyFork,
       origin = null,
       trust = false,
+      localOnly = false,
       by,
     }: StartOptions = {},
   ): Promise<StartResult> {
@@ -259,19 +266,24 @@ export function createLaunches({
       return { ok: false, field: 'launcher', error: 'Master handover is in progress; new session starts are paused.' }
     }
     const categories = new Set([...deps.cfg.categories.map(c => c.id), ...items.map(i => i.category)])
-    // Resume, fork, a node's own start from its master and a local verifier (#492) are never placed:
-    // they run where they are, a local verifier in the worker's folder on this computer. A node
-    // verifier (#675, `remote` set) goes through the placer, pinned to its worker's node.
-    const placing = resume || fork || node || (sessionId && !remote) ? null : placer()
+    // Resume, fork, localOnly handoff, a node's own start from its master and a local verifier (#492)
+    // are never placed: they run where they are. A node verifier (#675, `remote` set) goes through
+    // the placer, pinned to its worker's node.
+    const placing = resume || fork || node || localOnly || (sessionId && !remote) ? null : placer()
     if (remote && !placing) return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: remote }) }
     if (origin && !placing)
       return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: origin.device }) }
     // Only the board's own spawn-agent types a profile's start command: the others never read it.
-    const launcher = launcherFor(deps.cfg.launch, { resume: !!resume, fork: !!fork, ...(codexFork && { codexFork }) })
+    const launcher = launcherFor(deps.cfg.launch, {
+      resume: !!resume,
+      fork: !!fork,
+      ...(codexFork && { codexFork }),
+      ...(agyFork && { agyFork }),
+    })
     const r = await checkRequest(body, {
       // A node's start runs in its master's lane, and an agent's --lane may name any lane id (#903).
       categories: node || !byHand ? null : categories,
-      ...(codexFork ? { codexFork } : { profiles: deps.profiles() }),
+      ...(codexFork ? { codexFork } : agyFork ? { agyFork } : { profiles: deps.profiles() }),
       items,
       typesCommand: launcher.kind === 'builtin',
       ...(parent && { parent }),
@@ -309,6 +321,7 @@ export function createLaunches({
     if (
       fork &&
       !codexFork &&
+      !agyFork &&
       launcher.kind === 'herdr' &&
       herdrCannotResume(deps.cfg.launch ?? {}, r.launch.profileArgs)
     )
@@ -435,12 +448,14 @@ export function createLaunches({
         try {
           writeCard(it.key, {
             category: l.category,
-            // Codex has no Claude profile: a fork keeps its name and source, a new one its model.
+            // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
             ...(l.codexFork
               ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
-              : l.agent === CODEX_AGENT
-                ? {}
-                : { profileWant: l.profile }),
+              : l.agyFork
+                ? { ...(l.fork && forkCard(l.fork)) }
+                : l.agent === CODEX_AGENT
+                  ? {}
+                  : { profileWant: l.profile }),
             ...(l.model && { modelWant: l.model }),
             ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
             ...(l.by && { serviceStartBy: l.by }),
@@ -585,6 +600,6 @@ export function createLaunches({
         error = refusalText(l.place.refuse, t, titles)
       } else if (l.place?.queueFull) error = t('place.queueFull')
     }
-    return { state: l.state, error, sessionId: l.sessionId }
+    return { state: l.state, error, sessionId: l.sessionId, pane: l.pane, key: l.key }
   }
 }

@@ -154,6 +154,7 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
   const nav = quickLookNav({
     t: deps.t,
     preview: (path, key) => api.preview(path, key),
+    htmlTicket: (path, key) => api.htmlTicket(path, key),
     changes: key => api.changes(key),
     history: (key, query) => api.history(key, query),
     changed(next) {

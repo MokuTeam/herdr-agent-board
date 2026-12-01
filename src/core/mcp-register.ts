@@ -18,6 +18,8 @@ export const BOARD_MCP = 'agent-board'
 export const PANE_HEADER = 'X-Board-Pane'
 /** The header with a session key, for a caller that names one (`board --session <key> mcp --http`). */
 export const SESSION_HEADER = 'X-Board-Session'
+/** The header with the caller's herdr workspace (#967), for headless sessions with no pane. */
+export const WORKSPACE_HEADER = 'X-Board-Workspace'
 
 type Rec = Record<string, unknown>
 const isRecord = (v: unknown): v is Rec => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -43,10 +45,20 @@ export function hasCodexMcpEntry(text: string | null): boolean {
   }
 }
 
-/** Claude Code's entry: HTTP, the pane from the session's environment, empty outside herdr. */
+/** Claude Code's entry: HTTP, the pane, session and workspace from the session's environment, empty when unset. */
 export function claudeMcpEntry(url: string): Rec {
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code expands it, not this code
-  return { type: 'http', url, headers: { [PANE_HEADER]: '${HERDR_PANE_ID:-}' } }
+  return {
+    type: 'http',
+    url,
+    headers: {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code expands it, not this code
+      [PANE_HEADER]: '${HERDR_PANE_ID:-}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code expands it, not this code
+      [SESSION_HEADER]: '${CLAUDE_CODE_SESSION_ID:-}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code expands it, not this code
+      [WORKSPACE_HEADER]: '${HERDR_WORKSPACE_ID:-}',
+    },
+  }
 }
 
 /** The stdio entry (agy, pi): `board mcp --http` run by the Bun that runs the board. */

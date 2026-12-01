@@ -43,7 +43,7 @@ export const OFFER_DAYS = 3
 
 export function ArchivePanel({ archive }: { archive: Archive }) {
   const t = useT()
-  const { data, ui, canMutate, canEdit } = useBoardContext()
+  const { data, ui, canMutate, canEdit, dispatch } = useBoardContext()
   const body = useRef<HTMLDivElement>(null)
   const { panel } = archive
   // Drawn from the first opening on; closed, it keeps what it showed while it slides out.
@@ -134,6 +134,10 @@ export function ArchivePanel({ archive }: { archive: Archive }) {
             onDropParked={(key, id, row) => void archive.dropParked(key, id, row)}
             onArmMove={(id, to) => archive.armMove(id, to)}
             onMoveParked={(key, id, to, row) => void archive.moveParked(key, id, to, row)}
+            onOpenSession={key => {
+              dispatch({ type: 'open', key })
+              archive.closePanel()
+            }}
           />
         )}
       </div>
@@ -163,6 +167,7 @@ export interface ArchiveBodyProps {
   /** Move's first step (a pick in the picker); the second, a click on "Move to …?", moves it. */
   onArmMove?: (id: string, to: string) => void
   onMoveParked?: (key: string, id: string, to: string, row: HTMLElement | null) => void
+  onOpenSession?: (key: string) => void
 }
 
 /** What #archive-body shows: the tidy-up's offer, the archive by day, or why it is empty. */
@@ -248,6 +253,19 @@ function ArchiveRow({ record, ...props }: ArchiveBodyProps & { record: PublicArc
             <span className="arch-extra" title={row.extraTitle ?? undefined}>
               {row.extra}
             </span>
+          )}
+          {row.handoffTo && (
+            <button
+              type="button"
+              className="arch-extra"
+              data-arch-handoff={row.handoffTo.key}
+              title={t('handoff.continuedInHint')}
+              onClick={() => {
+                if (row.handoffTo) props.onOpenSession?.(row.handoffTo.key)
+              }}
+            >
+              {t('handoff.continuedIn', { name: row.handoffTo.name })}
+            </button>
           )}
         </div>
       </div>

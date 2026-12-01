@@ -17,6 +17,8 @@ const BODY_MAX = 1 << 20
 
 /** A herdr pane id as herdr gives it (w5:p2P, 3, p_1). */
 const PANE = /^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$/
+/** A herdr workspace id as herdr gives it (w12, w5). */
+const WORKSPACE = /^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,127}$/
 /** A session key: a UUID, pane-<id>, a pi session's file; one line, never a flag. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: a key is one line of printable characters
 const SESSION = /^(?!-)[^\x00-\x1f\x7f]{1,512}$/
@@ -28,28 +30,40 @@ const rpcError = (status: number, message: string): Response =>
   json(status, { jsonrpc: '2.0', id: null, error: { code: -32600, message } })
 
 /**
- * The session the board knows by this pane or key: its folder, its Claude folder, and its pane when
- * it runs on this computer.
+ * The session the board knows by this pane, key or workspace: its key, folder, Claude folder, and
+ * pane when it runs on this computer.
  */
 export type FindCaller = (ref: {
   pane?: string
   session?: string
-}) => { pane?: string; cwd?: string; configDir?: string } | null
+  workspace?: string
+}) => { pane?: string; session?: string; cwd?: string; configDir?: string; workspace?: string } | null
 
 /** Who the request says it is from; a string when what it says cannot be read. */
 export function callerOf(req: Request, find: FindCaller): Caller | null | string {
   const pane = req.headers.get('x-board-pane')?.trim() || undefined
   const session = req.headers.get('x-board-session')?.trim() || undefined
+  const workspace = req.headers.get('x-board-workspace')?.trim() || undefined
   if (pane !== undefined && !PANE.test(pane)) return 'X-Board-Pane is not a herdr pane id'
   if (session !== undefined && !SESSION.test(session)) return 'X-Board-Session is not a session key'
-  if (pane === undefined && session === undefined) return null
-  const known = find({ ...(pane && { pane }), ...(session && { session }) })
+  if (workspace !== undefined && !WORKSPACE.test(workspace)) return 'X-Board-Workspace is not a herdr workspace id'
+  if (pane === undefined && session === undefined && workspace === undefined) return null
+  // When X-Board-Pane is present, ignore X-Board-Session so a stale inherited id never pins an earlier conversation (#630).
+  const effectiveSession = pane ? undefined : session
+  const known = find({
+    ...(pane && { pane }),
+    ...(effectiveSession && { session: effectiveSession }),
+    ...(!pane && !effectiveSession && workspace && { workspace }),
+  })
   const ownPane = pane ?? known?.pane
+  const ownSession = effectiveSession ?? known?.session
+  const ownWorkspace = workspace ?? known?.workspace
   return {
     ...(ownPane && { pane: ownPane }),
-    ...(session && { session }),
+    ...(ownSession && { session: ownSession }),
     ...(known?.cwd && { cwd: known.cwd }),
     ...(known?.configDir && { configDir: known.configDir }),
+    ...(ownWorkspace && { workspace: ownWorkspace }),
   }
 }
 
@@ -90,7 +104,10 @@ export function mcpRoutes(o: { mcp: HttpMcp; find: FindCaller; ownerServicesEnab
         const session = req.headers.get('x-board-session')
         if (token === null && isOwnerServiceKey(session?.trim()))
           return rpcError(401, 'An owner service token is required')
-        if (token !== null && (session !== null || req.headers.has('x-board-pane')))
+        if (
+          token !== null &&
+          (session !== null || req.headers.has('x-board-pane') || req.headers.has('x-board-workspace'))
+        )
           return rpcError(400, 'The owner service token supplies the caller identity')
         const caller = token === null ? callerOf(req, o.find) : null
         if (typeof caller === 'string') return rpcError(400, caller)

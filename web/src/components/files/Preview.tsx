@@ -1,7 +1,7 @@
 // What the quick look shows of a file or folder (the old page's files.js render, folder, code,
 // table, empty): images (they zoom, zoom.ts), video and audio from the raw bytes; a PDF, a Word
 // document and a spreadsheet drawn by the board's own viewers (web/src/viewers/, #176); Markdown
-// rendered or as source; CSV as a table,
+// rendered or as source; HTML rendered in a sandboxed iframe or as source; CSV as a table,
 // its rows drawn as they scroll into view; code and text in numbered lines (the line it was opened
 // at lit); folders as a list to walk through; and why there is nothing to show.
 import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -11,6 +11,7 @@ import { useT } from '../../i18n/I18nProvider.tsx'
 import {
   codeLines,
   dateText,
+  htmlUrl,
   type IconName,
   iconName,
   inFolder,
@@ -58,6 +59,8 @@ export function LookEmpty({ icon, text, onOpen }: { icon: IconName; text: string
 export interface PreviewProps {
   data: FileLook
   mode: LookMode
+  /** Single-use ticket for HTML rendered mode (`undefined` while minting, `null` to fall back to source). */
+  htmlTicket?: string | null | undefined
   /** The run's token for the raw bytes. */
   token: string | null
   /** Node session key (`@<device>:<key>`) when the file lives on a node. */
@@ -81,6 +84,7 @@ export interface PreviewProps {
 export function Preview({
   data: d,
   mode,
+  htmlTicket,
   token,
   sessionKey,
   onGo,
@@ -134,6 +138,19 @@ export function Preview({
         // biome-ignore lint/security/noDangerouslySetInnerHtml: markdown() escapes every piece of text itself and makes only known tags
         <article className="md ql-md" dangerouslySetInnerHTML={{ __html: markdown(d.text, { soft: true }) }} />
       )
+    if (d.kind === 'html' && mode === 'view' && !d.truncated) {
+      if (typeof htmlTicket === 'string' && htmlTicket)
+        return (
+          <iframe
+            className="ql-frame ql-html"
+            src={htmlUrl(htmlTicket)}
+            sandbox="allow-scripts allow-popups"
+            referrerPolicy="no-referrer"
+            title={d.name ?? ''}
+          />
+        )
+      if (htmlTicket === undefined) return <div className="ql-wait">{t('loading')}</div>
+    }
     return <Code text={d.text} line={d.line} />
   }
   return <LookEmpty icon={iconName(d.kind === 'binary' ? 'file' : d.kind)} text={t('ql.noPreview')} onOpen={onOpen} />

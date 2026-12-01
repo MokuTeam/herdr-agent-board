@@ -7,13 +7,16 @@
 // every wake run it there, with no "wrong profile" tag. One that was awake is woken again, now in
 // the new profile; one that was asleep stays asleep. The board's card and lane menus move them
 // through POST /api/move (server/routes/move.ts, #256).
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { basename, dirname } from 'node:path'
 import { writeCard } from '../adapters/cards.ts'
+import { cwdOf } from '../adapters/claude-home.ts'
 import { checkCopy, copySession, copyTrust } from '../adapters/move-files.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { claudeStateFile, moveProfile, moveSource } from '../core/move.ts'
 import type { Profile } from '../core/profiles.ts'
-import { SESSION_ID } from '../core/resume.ts'
+import { projectFolderName, SESSION_ID } from '../core/resume.ts'
 import type { SessionRef } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
 import type { BoardWake } from '../integrations/wake.ts'
@@ -202,7 +205,15 @@ export async function moveAsleep(
       : []
   try {
     const from = claudeStateFile(src.dir, home, platform)
-    const trust = copyTrust(from, claudeStateFile(to.dir, home, platform), item.cwd, platform)
+    const recorded = await cwdOf(copied.copied.transcript).catch(() => null)
+    const under = basename(dirname(copied.copied.transcript))
+    const trustCwd =
+      [item.cwd, recorded].find(c => !!c && projectFolderName(c) === under && existsSync(c)) ||
+      [item.cwd, recorded].find(c => !!c && projectFolderName(c) === under) ||
+      item.cwd ||
+      recorded ||
+      ''
+    const trust = copyTrust(from, claudeStateFile(to.dir, home, platform), trustCwd, platform)
     if (trust === 'copied') notes.push('folder trust copied')
     if (trust === 'none') notes.push(`folder not trusted in ${to.id}: Claude will ask once`)
   } catch (err) {

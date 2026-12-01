@@ -129,6 +129,8 @@ export interface NodeUpdateDeps {
   installer?: () => Promise<StepResult>
   /** A dated copy of each settings.json, before the installer writes them (adapters/self-update.ts backupSettings); the files copied. */
   backupSettings?: () => string[]
+  /** Repair stale agy statusLine/hooks paths once settled on the new code (#961). */
+  repairAgy?: () => void
   log(text: string): void
 }
 
@@ -434,6 +436,13 @@ export function createNodeUpdate(d: NodeUpdateDeps): NodeUpdate {
       // Only Windows has such a record; nothing of it is read elsewhere.
       if (platform === 'win32' && !(await settled())) return
       if (d.installer) await installOnce(d.installer)
+      if (!busy && d.repairAgy) {
+        try {
+          d.repairAgy()
+        } catch (err) {
+          d.log(`node: agy paths: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
     },
     async blob(body, told) {
       const no = cannot()

@@ -19,6 +19,7 @@
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { rekeyMovedWatch } from '../core/move-device.ts'
 import {
   cleanName,
   cleanTelegramItems,
@@ -378,6 +379,20 @@ export function updateWatch(
   // No such watch: nothing to change, and no folder made for it (`board unschedule <typo>`).
   if (!ID.test(String(id)) || !existsSync(watchFile(String(id)))) return undefined
   return updateJson(watchFile(String(id)), (w: WatchEntry | null) => (w ? change(w) : undefined), isWatchEntry)
+}
+
+/**
+ * Re-key a watch whose session moved to another device (#996, #1000): changes only key,
+ * from/movedFrom keys, name and cwd (and clears stale pane and goneSince), never the probe
+ * command or its timing. Updating cwd on a move into this computer changes where the probe runs.
+ */
+export function rekeyWatch(
+  id: unknown,
+  oldKey: string,
+  newKey: string,
+  opts?: { name?: string; cwd?: string },
+): WatchEntry | undefined {
+  return updateWatch(id, w => rekeyMovedWatch(w, oldKey, newKey, opts)) ?? undefined
 }
 
 /** Delete a watch; returns it, or null when there was none. */

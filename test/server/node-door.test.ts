@@ -15,9 +15,10 @@ import { relayMatch } from '../../src/core/master-relay.ts'
 import { doorRefusal, NODE_API } from '../../src/core/node-door.ts'
 import { NODE_PORT } from '../../src/core/nodes.ts'
 import { REMOTE_API } from '../../src/core/remote.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
+import { NODE_ONLY_ROUTES, routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
 
 const TOKEN_A = 'A'.repeat(43)
 const TOKEN_B = 'B'.repeat(43)
@@ -172,6 +173,11 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
     ['GET', '/api/threads/events', 'refused'],
     ['POST', '/api/threads/atlas-1', 'refused'],
   ],
+  // Passkey window loopback guard for master-scoped settings on a node (#887): local only.
+  'ANY ^\\/api\\/master\\/team\\/confirm\\/': [
+    ['GET', '/api/master/team/confirm/AAAAAAAAAAAAAAAAAAAAAA', 'refused'],
+    ['POST', '/api/master/team/confirm/AAAAAAAAAAAAAAAAAAAAAA', 'refused'],
+  ],
   // The NetSuite session store (#860): a bridge on this computer, with its token; a node's own route
   // (first, before the relay) checks it and passes the rest up to its master's store.
   'ANY ^\\/api\\/ns-sessions(?:\\/|$)': [
@@ -201,6 +207,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/fs/dirs': [['POST', '/api/fs/dirs', 'door']],
   'POST /api/fs/stat': [['POST', '/api/fs/stat', 'door']],
   'POST /api/fs/preview': [['POST', '/api/fs/preview', 'door']],
+  'POST /api/fs/html': [['POST', '/api/fs/html', 'door']],
   'POST /api/fs/open': [['POST', '/api/fs/open', 'refused']],
   'POST ^\\/api\\/fs\\/': [
     ['POST', '/api/fs/list', 'refused'],
@@ -208,6 +215,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   ],
   'POST /api/open-url': [['POST', '/api/open-url', 'refused']],
   'GET /api/fs/raw': [['GET', '/api/fs/raw', 'door']],
+  'GET /api/fs/html': [['GET', '/api/fs/html', 'door']],
   'GET /api/fs/download': [['GET', '/api/fs/download', 'door']],
   'POST /api/upload': [['POST', '/api/upload', 'door']],
   'GET ^\\/uploads\\/(\\d{4}-\\d{2}-\\d{2})\\/([^/]+)$': [['GET', '/uploads/2026-11-21/a.png', 'door']],
@@ -257,12 +265,13 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET ^\\/api\\/session\\/([^/]+)\\/helper\\/([A-Za-z0-9-]{1,120})$': [
     ['GET', '/api/session/x1/helper/h1', 'refused'],
   ],
-  'POST ^\\/api\\/session\\/([^/]+)\\/(answer|permit|archive|workspace|fork|stop|sendnow)$': [
+  'POST ^\\/api\\/session\\/([^/]+)\\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$': [
     ['POST', '/api/session/x1/answer', 'door'],
     ['POST', '/api/session/x1/permit', 'door'],
     ['POST', '/api/session/x1/archive', 'door'],
     ['POST', '/api/session/x1/workspace', 'door'],
     ['POST', '/api/session/x1/fork', 'door'],
+    ['POST', '/api/session/x1/handoff', 'door'],
     ['POST', '/api/session/x1/stop', 'door'],
     ['POST', '/api/session/x1/sendnow', 'door'],
   ],
@@ -278,6 +287,9 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST ^\\/api\\/session\\/([^/]+)\\/(\\w+)$': [
     ['POST', '/api/session/x1/rename', 'door'],
     ['POST', '/api/session/x1/card', 'door'],
+    ['POST', '/api/session/x1/callstart', 'door'],
+    ['POST', '/api/session/x1/callend', 'door'],
+    ['POST', '/api/session/x1/callreport', 'door'],
     ['POST', '/api/session/x1/other', 'refused'],
   ],
   // For the board on this computer only (core/remote.ts localOnly), and the rest of the board's
@@ -305,6 +317,10 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/team/threads': [['GET', '/api/team/threads', 'refused']],
   'GET ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)$': [['GET', '/api/team/threads/team/general', 'refused']],
   'POST /api/team/post': [['POST', '/api/team/post', 'refused']],
+  'POST /api/team/upload': [['POST', '/api/team/upload', 'refused']],
+  'GET ^\\/api\\/team\\/files\\/([^/]+)\\/([^/]+)\\/([^/]+)\\/([^/]+)$': [
+    ['GET', '/api/team/files/team/general/id/photo.png', 'refused'],
+  ],
   'POST /api/team/react': [['POST', '/api/team/react', 'refused']],
   'POST /api/team/agent-react': [['POST', '/api/team/agent-react', 'refused']],
   'POST ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)\\/(assign|release|mute|unmute)$': [
@@ -357,7 +373,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/time': [['POST', '/api/time', 'refused']],
   'GET /api/time-settings': [['GET', '/api/time-settings', 'refused']],
   'POST /api/time-settings': [['POST', '/api/time-settings', 'refused']],
-  'GET /api/spend': [['GET', '/api/spend', 'refused']],
+  'GET /api/spend': [['GET', '/api/spend', 'door']],
   'POST /api/calendar-reminders': [['POST', '/api/calendar-reminders', 'refused']],
   'GET /api/calendar': [['GET', '/api/calendar', 'refused']],
   'POST /api/calendar': [['POST', '/api/calendar', 'refused']],
@@ -488,6 +504,43 @@ describe('the master door', () => {
     expect(await answer(master.get('/api/session/%E0%A4%A/changes'))).toEqual([400, { error: 'path' }])
     // A write without X-Board.
     expect(await answer(master.post('/api/sleep', { keys: [] }, { 'x-board': '' }))).toEqual([403, { error: 'header' }])
+  })
+
+  test('HTML quick look ticket round trip through the door (#1006): POST mints, GET serves with HTML_CSP and sandbox, single use, own files refused', async () => {
+    const htmlFile = join(box.dir, 'report.html')
+    const htmlBody = '<!doctype html><html><body><script>window.x=1</script></body></html>'
+    writeFileSync(htmlFile, htmlBody)
+    const ownHtml = join(nodeFolder(box), 'own.html')
+    writeFileSync(ownHtml, '<p>secret</p>')
+
+    expect(await answer(master.post('/api/fs/html', { path: htmlFile }, { 'x-board': '' }))).toEqual([
+      403,
+      { error: 'header' },
+    ])
+    expect((await master.post('/api/fs/html', { path: ownHtml })).status).toBe(403)
+    expect(await answer(master.post('/api/fs/%68tml', { path: htmlFile }))).toEqual([404, { error: 'not found' }])
+    expect(await answer(master.get('/api/fs/%68tml?ticket=abc'))).toEqual([404, { error: 'not found' }])
+
+    const [mintStatus, mintBody] = await answer(master.post('/api/fs/html', { path: htmlFile }))
+    expect(mintStatus).toBe(200)
+    const { ticket } = mintBody as { ticket: string }
+    expect(typeof ticket).toBe('string')
+    expect(ticket.length).toBeGreaterThan(0)
+
+    const served = await master.get(`/api/fs/html?ticket=${encodeURIComponent(ticket)}`)
+    expect(served.status).toBe(200)
+    expect(served.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(served.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(HTML_CSP).toMatch(/sandbox allow-scripts allow-popups(;|$)/)
+    expect(HTML_CSP).not.toMatch(/allow-same-origin/)
+    expect(served.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(served.headers.get('cache-control')).toBe('no-store')
+    expect(await served.text()).toBe(htmlBody)
+
+    expect(await answer(master.get(`/api/fs/html?ticket=${encodeURIComponent(ticket)}`))).toEqual([
+      403,
+      { error: 'ticket' },
+    ])
   })
 
   test("GET /api/node/status on the door: the node's facts; the web board has no such route", async () => {
@@ -682,15 +735,12 @@ describe('without node', () => {
     const url = `http://127.0.0.1:${webPort}`
     const reloads = (): number => proc.messages.filter(m => (m as { reloaded?: boolean }).reloaded).length
 
-    // The same table, in the same order, as the board with `node` without the two routes only a node
-    // puts first: the NetSuite store's check of its bridge's token (#860), then the master relay
-    // (#764). The door adds no route to it.
-    const nodeOnly = [
-      { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
-      { method: 'ANY', path: '^\\/api\\/' },
-    ]
-    expect(nodeTable.slice(0, 2)).toEqual(nodeOnly)
-    expect(routeTable(proc)).toEqual(nodeTable.slice(2))
+    // The same table, in the same order, as the board with `node` without the three routes only a
+    // node puts first: the NetSuite store's check of its bridge's token (#860), the passkey
+    // loopback guard for master-scoped settings (#887), then the master relay (#764). The door
+    // adds no route to it.
+    expect(nodeTable.slice(0, NODE_ONLY_ROUTES.length)).toEqual(NODE_ONLY_ROUTES)
+    expect(routeTable(proc)).toEqual(nodeTable.slice(NODE_ONLY_ROUTES.length))
     expect(await (await fetch(`${url}/api/hello`)).text()).toBe(mainHello())
     expect(await listens(doorPort)).toBe(false)
     if (defaultFree) expect(await listens(NODE_PORT)).toBe(false)

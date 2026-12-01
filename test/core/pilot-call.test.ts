@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { doorRefusal } from '../../src/core/node-door.ts'
 import {
+  agyPilotArgs,
+  agyPilotEnv,
   CODE_MODE_SETTINGS,
   claudePilotArgs,
   claudePilotEnv,
+  extractAgyError,
   extractClaudeError,
   failureSummary,
   isCodeModeTranscriptLine,
@@ -12,7 +15,9 @@ import {
   parseBridgeRequest,
   parseBridgeResponse,
   parseBridgeStreamChunk,
+  parseCallEndRequest,
   parseCallFilesRequest,
+  parseCallStartRequest,
   parseCheckRequest,
   parseMcpReply,
   parseOpenRequest,
@@ -107,7 +112,16 @@ describe('core/pilot-call', () => {
 
   test('parseReportRequest normalizes BOM and line endings', () => {
     const ok = parseReportRequest({ session: SID, report: '\uFEFFline1\r\nline2\r\n', reportId: 'call-123' })
-    expect(ok).toEqual({ session: SID, report: 'line1\nline2', reportId: 'call-123' })
+    expect(ok).toEqual({ session: SID, report: 'line1\nline2', reportId: 'call-123', callId: null, harness: null })
+    const withCallId = parseReportRequest({
+      session: SID,
+      report: 'ok',
+      callId: 'call-9',
+      harness: 'agy',
+    })
+    expect(withCallId).toEqual({ session: SID, report: 'ok', reportId: null, callId: 'call-9', harness: 'agy' })
+    expect('error' in parseReportRequest({ session: SID, report: 'ok', callId: '../bad' })).toBe(true)
+    expect('error' in parseReportRequest({ session: SID, report: 'ok', harness: 'codex' })).toBe(true)
     expect('error' in parseReportRequest({ session: SID, report: '   ' })).toBe(true)
     expect('error' in parseReportRequest({ session: SID, report: 'ok', reportId: '../bad' })).toBe(true)
   })
@@ -274,6 +288,7 @@ describe('core/pilot-call', () => {
     ).toBeNull()
     expect(doorRefusal('POST', '/api/node/pilot-call/files', '/api/node/pilot-call/files')).toBeNull()
     expect(doorRefusal('POST', '/api/node/pilot-call/report', '/api/node/pilot-call/report')).toBeNull()
+    expect(doorRefusal('POST', '/api/node/pilot-call/call-start', '/api/node/pilot-call/call-start')).toBeNull()
     // /api/session/<key>/mokupilot is never exposed on the node door: master runs MokuPilot locally.
     expect(doorRefusal('POST', `/api/session/${SID}/mokupilot`, `/api/session/${SID}/mokupilot`)).not.toBeNull()
     // Node-to-master pilot-bridge door routes (#700).
@@ -325,6 +340,66 @@ describe('core/pilot-call', () => {
       grantId: 'grant12345',
       body: '{}',
     })
+    expect(parseBridgeRequest({ id: 'req12345678', op: 'call-start', grantId: 'grant12345', body: '{}' })).toEqual({
+      id: 'req12345678',
+      op: 'call-start',
+      grantId: 'grant12345',
+      body: '{}',
+    })
+    expect(parseBridgeRequest({ id: 'req12345678', op: 'call-end', grantId: 'grant12345', body: '{}' })).toEqual({
+      id: 'req12345678',
+      op: 'call-end',
+      grantId: 'grant12345',
+      body: '{}',
+    })
+    expect(
+      parseCallStartRequest({
+        session: SID,
+        fork: FORK_SID,
+        title: 'Bi-weekly sync',
+        start: '2026-11-30T21:00:00Z',
+        callId: 'call-1',
+      }),
+    ).toEqual({
+      session: SID,
+      fork: FORK_SID,
+      title: 'Bi-weekly sync',
+      start: '2026-11-30T21:00:00Z',
+      callId: 'call-1',
+      harness: null,
+    })
+    expect(
+      parseCallStartRequest({
+        session: SID,
+        start: '2026-11-30T21:00:00+04:00',
+        harness: 'agy',
+      }),
+    ).toEqual({
+      session: SID,
+      fork: null,
+      title: null,
+      start: '2026-11-30T21:00:00+04:00',
+      callId: null,
+      harness: 'agy',
+    })
+    expect(parseCallStartRequest({ session: SID, start: '2026-11-30T21:00:00Z', harness: 'codex' })).toEqual({
+      error: 'harness must be claude or agy',
+    })
+    expect('error' in parseCallStartRequest({ session: 'bad' })).toBe(true)
+    expect(parseCallEndRequest({ session: SID, callId: 'call-1', reason: 'discarded', harness: 'agy' })).toEqual({
+      session: SID,
+      callId: 'call-1',
+      reason: 'discarded',
+      harness: 'agy',
+    })
+    expect(parseCallEndRequest({ callId: 'call-1' })).toEqual({
+      session: null,
+      callId: 'call-1',
+      reason: 'no-report',
+      harness: null,
+    })
+    expect('error' in parseCallEndRequest({ callId: '../bad' })).toBe(true)
+    expect(doorRefusal('POST', '/api/node/pilot-call/call-end', '/api/node/pilot-call/call-end')).toBeNull()
     expect(parseBridgeRequest({ id: 'req12345678', op: 'bogus' })).toBeNull()
     expect(parseBridgeRequest({ id: 'bad', op: 'open' })).toBeNull()
 
@@ -348,5 +423,83 @@ describe('core/pilot-call', () => {
     expect(parseBridgeStreamChunk({ events: [{ name: 'line', data: 'a\nevent: exit\ndata: {}' }] })).toBeNull()
     expect(parseBridgeStreamChunk({ events: [{ name: 'stderr', data: 'a\rb' }] })).toBeNull()
     expect(parseBridgeStreamChunk({ events: [{ name: 'mcp', data: 'a\r\nb' }] })).toBeNull()
+  })
+
+  test('agy pilot-call helpers: harness validation, args, sanitized env, errors, and init session_id', () => {
+    expect(parseCheckRequest({ session: SID, harness: 'agy', cwd: '/srv/app' })).toMatchObject({
+      session: SID,
+      harness: 'agy',
+      cwd: '/srv/app',
+    })
+    expect(parseCheckRequest({ session: SID, harness: 'claude' })).not.toHaveProperty('harness')
+    expect(parseCheckRequest({ session: SID, harness: 'codex' })).toEqual({ error: 'invalid harness' })
+
+    expect(parseStartRequest({ session: SID, harness: 'agy', fork: true, model: 'gemini-4-neon-high' })).toMatchObject({
+      session: SID,
+      harness: 'agy',
+      fork: true,
+      model: 'gemini-4-neon-high',
+    })
+    expect(parseStartRequest({ session: SID, harness: 'bogus' })).toEqual({ error: 'invalid harness' })
+
+    expect(agyPilotArgs({ conversationId: FORK_SID, fullAccess: false })).toEqual([
+      '--print=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--mode',
+      'accept-edits',
+      '--conversation',
+      FORK_SID,
+    ])
+    expect(
+      agyPilotArgs({ conversationId: FORK_SID, model: 'gemini-4-neon-high', effort: 'high', fullAccess: true }),
+    ).toEqual([
+      '--print=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--model',
+      'gemini-4-neon-high',
+      '--effort',
+      'high',
+      '--dangerously-skip-permissions',
+      '--conversation',
+      FORK_SID,
+    ])
+
+    const sanitized = agyPilotEnv({
+      PATH: '/usr/bin',
+      HERDR_PANE_ID: 'w1:p1',
+      HERDR_TAB_ID: 'w1:t1',
+      ANTIGRAVITY_CONVERSATION_ID: SID,
+      ANTIGRAVITY_TRAJECTORY_ID: 't1',
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999',
+      ANTIGRAVITY_CSRF_TOKEN: 'secret',
+      HOME: '/home/u',
+    })
+    expect(sanitized.PATH).toBe('/usr/bin')
+    expect(sanitized.HOME).toBe('/home/u')
+    expect(sanitized.HERDR_PANE_ID).toBeUndefined()
+    expect(sanitized.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined()
+    expect(sanitized.ANTIGRAVITY_CSRF_TOKEN).toBeUndefined()
+
+    expect(
+      extractAgyError(
+        JSON.stringify({ event: 'result', result: { status: 'ERROR', error: '\x1b[31mauth failed\x1b[0m' } }),
+      ),
+    ).toEqual({ kind: 'error', text: 'auth failed' })
+    expect(extractAgyError(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))).toEqual(
+      {
+        kind: 'clear',
+        text: '',
+      },
+    )
+    expect(extractAgyError('fatal stderr text')).toEqual({ kind: 'plain', text: 'fatal stderr text' })
+
+    const agyInit = JSON.stringify({ event: 'init', conversation_id: FORK_SID, init: { mode: 'accept-edits' } })
+    expect(extractInitSessionId(`event: line\ndata: ${JSON.stringify({ line: agyInit })}\n\n`)).toBe(FORK_SID)
   })
 })

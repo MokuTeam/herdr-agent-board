@@ -5,8 +5,9 @@
 // is on is the parent's word (`canSend`), so a message of files alone can turn it on.
 import { type ReactNode, type Ref, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { mentionAt } from '../../../../src/core/team-directory.ts'
+import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { sendsOnKey } from '../../models/composer.ts'
+import { COARSE_POINTER_QUERY, sendsOnKey } from '../../models/composer.ts'
 import { MENTION_NONE_KEY, type MentionPerson, type MentionRow, mentionRows } from '../../models/team.ts'
 import type { Quote } from '../../models/team-chat.ts'
 
@@ -62,6 +63,7 @@ export function TeamComposer({
   mentions = [],
 }: TeamComposerProps) {
   const t = useT()
+  const coarse = useMediaQuery(COARSE_POINTER_QUERY)
   const box = useRef<HTMLTextAreaElement>(null)
   const listId = useId()
   const caretAfter = useRef<number | null>(null)
@@ -178,6 +180,7 @@ export function TeamComposer({
           ref={box}
           value={value}
           rows={1}
+          {...(coarse && { enterKeyHint: 'enter' as const })}
           placeholder={placeholder}
           aria-label={placeholder}
           {...(mentions.length > 0 && { 'aria-autocomplete': 'list' as const })}
@@ -217,7 +220,15 @@ export function TeamComposer({
               onCancelReply?.()
               return
             }
-            if (!sendsOnKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing })) return
+            if (
+              !sendsOnKey({
+                key: e.key,
+                shiftKey: e.shiftKey,
+                isComposing: e.nativeEvent.isComposing,
+                keyCode: e.nativeEvent.keyCode,
+              })
+            )
+              return
             e.preventDefault()
             if (ready) onSend()
           }}

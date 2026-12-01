@@ -18,6 +18,7 @@ import { createDeviceStore, createNodeStore } from '../../src/adapters/node-stor
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
@@ -46,9 +47,17 @@ function herdrOf(box: Sandbox, panes: FakePane[]): void {
   })
 }
 
-/** What the node's door was asked since `from`, without the link's own status and stream. */
+/** What the node's door was asked since `from`, without the link's own status, stream and master-relay calls. */
 const askedSince = (requests: string[], from: number): string[] =>
-  requests.slice(from).filter(r => r !== 'GET /api/node/status' && r !== 'GET /api/events' && r !== 'GET /api/hello')
+  requests
+    .slice(from)
+    .filter(
+      r =>
+        r !== 'GET /api/node/status' &&
+        r !== 'GET /api/events' &&
+        r !== 'GET /api/hello' &&
+        !/^(GET|POST) \/api\/node\/master-relay(\/|$)/.test(r),
+    )
 
 const prompts = (box: Sandbox): string[][] => box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt')
 
@@ -253,6 +262,26 @@ describe('a node card through the master', () => {
     expect(download.headers.get('content-disposition')).toContain('pic.png')
     await download.body?.cancel()
 
+    // HTML quick look (#1006): POST mints via the node's /api/fs/preview through the door, GET serves from the master with HTML_CSP and no fs-token.
+    const htmlFile = join(node.box.dir, 'report.html')
+    const htmlBody = '<!doctype html><html><body><script>window.ok=1</script></body></html>'
+    writeFileSync(htmlFile, htmlBody)
+    const ownHtml = join(stateFolder(node.box), 'node', 'own.html')
+    writeFileSync(ownHtml, '<p>secret</p>')
+    expect((await post(at('/api/fs/html'), { key: K, path: ownHtml })).status).toBe(403)
+    const htmlMint = await answer(await post(at('/api/fs/html'), { key: K, path: htmlFile }))
+    expect(htmlMint.status, JSON.stringify(htmlMint.body)).toBe(200)
+    const htmlTicket = String(htmlMint.body.ticket ?? '')
+    expect(htmlTicket.length).toBeGreaterThan(0)
+    const htmlRes = await fetch(at(`/api/fs/html?ticket=${encodeURIComponent(htmlTicket)}`))
+    expect(htmlRes.status).toBe(200)
+    expect(htmlRes.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(htmlRes.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(htmlRes.headers.get('cache-control')).toBe('no-store')
+    expect(await htmlRes.text()).toBe(htmlBody)
+    expect((await fetch(at(`/api/fs/html?ticket=${encodeURIComponent(htmlTicket)}`))).status).toBe(403)
+
     // An upload lands in the node's uploads; the message carries the node's path.
     const name = 'заметки 100%.txt'
     const up = await answer(
@@ -313,6 +342,14 @@ describe('a node card through the master', () => {
     })
     expect(away.status, await away.clone().text()).toBe(200)
     expect(prompts(node.box).at(-1)?.slice(2)).toEqual(['p', 'from the phone'])
+    const tunnelMint = await caddy.post('/api/fs/html', { key: K, path: htmlFile })
+    expect(tunnelMint.status).toBe(200)
+    const { ticket: tunnelTicket } = (await tunnelMint.json()) as { ticket: string }
+    const tunnelHtml = await caddy.get(`/api/fs/html?ticket=${encodeURIComponent(tunnelTicket)}`)
+    expect(tunnelHtml.status).toBe(200)
+    expect(tunnelHtml.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(tunnelHtml.headers.get('x-frame-options')).toBeNull()
+    expect(await tunnelHtml.text()).toBe(htmlBody)
 
     const route = routeTable(master.proc)
     expect(route[0]).toEqual({ method: 'ANY', path: '^\\/' })
@@ -437,6 +474,8 @@ describe('a node card through the master', () => {
     const stream = await fetch(streamAt(outside))
     expect(stream.status).toBe(200)
     expect(stream.headers.get('content-type')).toBe('text/event-stream')
+    expect(stream.headers.get('cache-control')).toBe('no-cache, no-transform')
+    expect(stream.headers.get('x-accel-buffering')).toBe('no')
     const reader = stream.body?.getReader()
     if (!reader) throw new Error('no stream')
     const decoder = new TextDecoder()
@@ -447,6 +486,23 @@ describe('a node card through the master', () => {
       seen += decoder.decode(next.value, { stream: true })
     }
     expect(node.proxy.requests.some(r => r.startsWith(`GET /api/term/pane-p/agent/stream`))).toBe(true)
+    // Proxied terminal input forwards x-term-order to the node.
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [codexPane(node.box, 'p')], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent prompt': { result: {} },
+      'pane read': { text: 'PS> the node screen\n' },
+      'pane send-text': { result: null },
+    })
+    const termInputRes = await post(
+      `${master.url}/api/term/${encodeURIComponent(K)}/agent/input`,
+      { session: null, steps: [{ text: 'hi' }] },
+      { 'x-term-order': 'c9:1' },
+    )
+    expect(termInputRes.status).toBe(200)
+    const sentInput = node.proxy.received.findLast(r => r.request === 'POST /api/term/pane-p/agent/input')
+    expect(sentInput?.headers['x-term-order']).toBe('c9:1')
+
     // The node forgets the master, as `board node forget` does: the stream ends.
     const store = createNodeStore({ dir: join(stateFolder(node.box), 'node') })
     const [held] = store.list()
@@ -492,7 +548,8 @@ describe('a node card through the master', () => {
       PAIR_ENV,
     )
     await until(async () => {
-      const res = await fetch(`${url}/api/nodes`)
+      const res = await fetch(`${url}/api/nodes`).catch(() => null)
+      if (!res?.ok) return false
       const devices = ((await res.json()) as { devices: { id: string; link: { reason?: string } | null }[] }).devices
       return devices.find(d => d.id === 'server-1')?.link?.reason === 'api'
     }, 10_000)

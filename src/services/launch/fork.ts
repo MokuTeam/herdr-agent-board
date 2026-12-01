@@ -5,10 +5,13 @@
 // conversation was recorded in: Claude resumes a session only from there), lane, workspace and
 // Claude profile, under the name it is given and with an optional first message. Who it is a fork
 // of is in its own transcript, whose copied lines carry `forkedFrom` (core/links.ts).
+import { probeAgyForkSync } from '../../adapters/agy-fork.ts'
 import { transcriptCwd } from '../../adapters/claude-home.ts'
 import { workspaceList } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
+import { isAgyItem, isAgySession } from '../../core/agy.ts'
+import { MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { categoryInfo } from '../../core/categories.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
@@ -46,23 +49,46 @@ export function canCodexFork(): boolean {
   return !!(found.ps ?? found.sh)
 }
 
+export function canAgyFork(cfg: Pick<Config, 'launch'>): boolean {
+  return probeAgyForkSync(cfg.launch).ok
+}
+
 /**
  * Start a fork of `item` (`body`: { name?, message? }): { ok, id, name, launch } once its launch
  * is on its way (its card shows at once), or { ok: false, error } before anything started. Only a
- * Claude or Codex session with an id and a local conversation can be forked. Claude keeps its
- * profile, hidden or not (request.ts); Codex uses its own launcher and herdr's Codex environment.
+ * Claude, Codex, or Antigravity session with an id and a local conversation can be forked. Claude
+ * keeps its profile, hidden or not (request.ts); Codex uses its own launcher and herdr's Codex
+ * environment; Antigravity clones the conversation DB on disk and opens it with `--conversation`.
  */
 export async function forkSession(deps: Deps, app: ForkApp, item: Item, body: unknown): Promise<ForkResult> {
   const b = isRecord(body) ? body : {}
   const codex = isCodexItem(item) && isCodexSession(item.session ?? '')
-  if ((!callable(item) && !codex) || !item.session)
+  const agy = isAgyItem(item) && isAgySession(item.session ?? '')
+  if ((!callable(item) && !codex && !agy) || !item.session)
     return { ok: false, error: t('fork.err.notClaude', { name: item.name }) }
-  const transcript = codex ? deps.codex.transcriptInfo(item.session) : item.transcript
-  if (!transcript) return { ok: false, error: t('fork.err.noTranscript', { session: item.session }) }
-  if (codex && !canCodexFork()) return { ok: false, error: t('fork.err.codexMissing') }
-  // Claude finds a session by the folder whose project folder holds its transcript (#621).
-  const cwd = codex ? await deps.codex.cwdOf(item.session) : await transcriptCwd(item.transcript, item.cwd)
-  if (!cwd) return { ok: false, error: t('fork.err.noFolder') }
+  let cwd: string | null = ''
+  if (agy) {
+    const support = probeAgyForkSync(deps.cfg.launch)
+    if (!support.ok) {
+      if (support.reason === 'missing') return { ok: false, error: t('fork.err.agyMissing') }
+      if (support.reason === 'launcher') return { ok: false, error: t('fork.err.agyLauncher') }
+      return {
+        ok: false,
+        error: t('fork.err.agyVersion', { version: support.version ?? 'unknown', min: MIN_AGY_FORK_VERSION_TEXT }),
+      }
+    }
+    if (!deps.agy.conversationDbPath(item.session))
+      return { ok: false, error: t('fork.err.noTranscript', { session: item.session }) }
+    cwd = deps.agy.sessionCwd(item.session) || item.cwd
+    if (!cwd) return { ok: false, error: t('fork.err.agyNoFolder') }
+  } else {
+    const transcript = codex ? deps.codex.transcriptInfo(item.session) : item.transcript
+    if (!transcript) return { ok: false, error: t('fork.err.noTranscript', { session: item.session }) }
+    if (codex && !canCodexFork()) return { ok: false, error: t('fork.err.codexMissing') }
+    // Claude finds a session by the folder whose project folder holds its transcript (#621).
+    cwd = codex ? await deps.codex.cwdOf(item.session) : await transcriptCwd(item.transcript, item.cwd)
+    if (!cwd) return { ok: false, error: t('fork.err.noFolder') }
+  }
   let workspaces: { id: string; label: string }[]
   try {
     workspaces = (await workspaceList(8000)).map(w => ({ id: w.id, label: w.label ?? '' }))
@@ -84,7 +110,7 @@ export async function forkSession(deps: Deps, app: ForkApp, item: Item, body: un
   const started = await app.launches.start(
     { name, cwd, category: item.category, workspace, message, parent: item.key },
     items,
-    { fork: item.session, ...(codex && { codexFork: true }) },
+    { fork: item.session, ...(codex && { codexFork: true }), ...(agy && { agyFork: true }) },
   )
   if (!started.ok) return { ok: false, error: started.error, field: started.field }
   deps.log(`fork ${item.name}: ${name} from ${item.session} in ${cwd}`)

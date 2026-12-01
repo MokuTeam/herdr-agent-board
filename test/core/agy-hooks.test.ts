@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { AGY_HOOK_EVENTS, AGY_HOOK_KEY, AGY_MCP_KEY, planAgyHooks, planAgyMcp } from '../../src/core/agy-hooks.ts'
+import {
+  AGY_HOOK_EVENTS,
+  AGY_HOOK_KEY,
+  AGY_MCP_KEY,
+  agyShellArg,
+  agyStatusLineCommand,
+  agyStatusLinePath,
+  planAgyHooks,
+  planAgyMcp,
+  planAgySettingsRepair,
+} from '../../src/core/agy-hooks.ts'
 
 const SCRIPT = '/home/agent-board/agent-board/src/entrypoints/agy-hook.ts'
 
@@ -109,5 +119,142 @@ describe('Antigravity CLI mcp_config.json planning (core/agy-hooks.ts)', () => {
   test('refuses non-object root and non-object mcpServers', () => {
     expect(() => planAgyMcp([], BUN, CLI)).toThrow('not a JSON object')
     expect(() => planAgyMcp({ mcpServers: [] }, BUN, CLI)).toThrow('not an object')
+  })
+})
+
+describe('planAgySettingsRepair (core/agy-hooks.ts, #961)', () => {
+  const CURRENT_SL = '/new/herdr-agent-board/src/entrypoints/agy-statusline.ts'
+
+  test('repoints missing board statusLine to current ROOT, but leaves existing other checkouts alone', () => {
+    const missingOld = {
+      theme: 'dark',
+      statusLine: {
+        type: 'command',
+        command: 'bun "/old/checkout/agent-board/src/entrypoints/agy-statusline.ts"',
+        stack_with_default: true,
+      },
+    }
+    const r1 = planAgySettingsRepair(missingOld, CURRENT_SL, () => false)
+    expect(r1.changed).toBe(true)
+    expect(r1.reason).toBe('repaired')
+    expect(r1.settings).toEqual({
+      theme: 'dark',
+      statusLine: {
+        type: 'command',
+        command: `bun "${CURRENT_SL}"`,
+        stack_with_default: true,
+      },
+    })
+
+    // If the other checkout still exists on disk (e.g. running from a dev worktree), leave it untouched.
+    const r2 = planAgySettingsRepair(missingOld, CURRENT_SL, () => true)
+    expect(r2.changed).toBe(false)
+    expect(r2.reason).toBe('current')
+    expect(r2.settings).toBe(missingOld)
+
+    // Same on Windows when already unquoted and existing.
+    const existingWin = {
+      statusLine: {
+        type: 'command',
+        command: 'bun C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts',
+        stack_with_default: true,
+      },
+    }
+    const rWin = planAgySettingsRepair(
+      existingWin,
+      'C:\\Work\\worktree\\agent-board\\src\\entrypoints\\agy-statusline.ts',
+      () => true,
+    )
+    expect(rWin.changed).toBe(false)
+    expect(rWin.reason).toBe('current')
+    expect(rWin.settings).toBe(existingWin)
+  })
+
+  test('leaves current statusLine untouched when pointing at current ROOT', () => {
+    const current = {
+      statusLine: {
+        type: 'command',
+        command: `bun "${CURRENT_SL}"`,
+        stack_with_default: true,
+      },
+    }
+    const r = planAgySettingsRepair(current, CURRENT_SL, p => p === CURRENT_SL)
+    expect(r.changed).toBe(false)
+    expect(r.reason).toBe('current')
+    expect(r.settings).toBe(current)
+  })
+
+  test('never modifies foreign or missing statusLine', () => {
+    for (const settings of [
+      { trustedWorkspaces: ['/work'] },
+      { statusLine: { type: 'command', command: '~/.gemini/antigravity-cli/custom-status.sh' } },
+      { statusLine: { enabled: false } },
+      { statusLine: { type: 'command', command: 'bun "/other/tool/src/entrypoints/agy-statusline.ts"' } },
+    ]) {
+      const r = planAgySettingsRepair(settings, CURRENT_SL, () => false)
+      expect(r.changed).toBe(false)
+      expect(r.reason).toBe(settings.statusLine ? 'foreign' : 'missing')
+      expect(r.settings).toBe(settings)
+    }
+  })
+
+  test('handles Windows statusLine paths with spaces/8.3, Cyrillic, %, backslashes, and quoted bun.exe', () => {
+    const winCurrent = 'C:\\Users\\Анна 100%\\new\\agent-board\\src\\entrypoints\\agy-statusline.ts'
+    const oldWin = {
+      statusLine: {
+        type: 'command',
+        command:
+          '"C:\\Users\\Анна 100%\\.bun\\bin\\bun.exe" "C:\\Users\\Анна 100%\\old\\agent-board\\src\\entrypoints\\agy-statusline.ts"',
+      },
+    }
+    expect(agyStatusLinePath(oldWin.statusLine.command)).toBe(
+      'C:\\Users\\Анна 100%\\old\\agent-board\\src\\entrypoints\\agy-statusline.ts',
+    )
+    // Without 8.3 shortener, paths with spaces cannot work under whitespace-splitting exec -> leave untouched.
+    const unshortenable = planAgySettingsRepair(oldWin, winCurrent, () => false)
+    expect(unshortenable.changed).toBe(false)
+    expect(unshortenable.reason).toBe('unshortenable')
+    expect(unshortenable.settings).toBe(oldWin)
+
+    // With 8.3 shortener, paths with spaces become unquoted.
+    const spaceWin = 'C:\\Users\\John Doe\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts'
+    const shortSl = 'C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts'
+    expect(agyShellArg(spaceWin, { shorten: () => shortSl })).toBe(shortSl)
+    expect(agyStatusLineCommand(spaceWin, { shorten: () => shortSl })).toBe(`bun ${shortSl}`)
+    const repairedShort = planAgySettingsRepair(oldWin, spaceWin, () => false, { shorten: () => shortSl })
+    expect(repairedShort.changed).toBe(true)
+    expect(repairedShort.reason).toBe('repaired')
+    expect(repairedShort.settings.statusLine).toEqual({
+      type: 'command',
+      command: `bun ${shortSl}`,
+      stack_with_default: true,
+    })
+  })
+
+  test('omits quotes on clean Windows paths and rewrites broken Windows quoted statusLine while preserving existing checkout path', () => {
+    const winSl = 'C:\\Work\\dev-wt\\agent-board\\src\\entrypoints\\agy-statusline.ts'
+    expect(agyShellArg(winSl)).toBe('C:/Work/dev-wt/agent-board/src/entrypoints/agy-statusline.ts')
+    expect(agyStatusLineCommand(winSl)).toBe('bun C:/Work/dev-wt/agent-board/src/entrypoints/agy-statusline.ts')
+
+    // Broken Windows quoted command on an EXISTING checkout (different from ROOT) is rewritten unquoted,
+    // keeping that existing checkout path instead of repointing to winSl.
+    const quotedExisting = {
+      statusLine: {
+        type: 'command',
+        command: 'bun "C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts"',
+        stack_with_default: true,
+      },
+    }
+    const fixedSl = planAgySettingsRepair(quotedExisting, winSl, () => true)
+    expect(fixedSl.changed).toBe(true)
+    expect(fixedSl.reason).toBe('repaired')
+    expect((fixedSl.settings.statusLine as { command: string }).command).toBe(
+      'bun C:/Work/main/agent-board/src/entrypoints/agy-statusline.ts',
+    )
+    // Already unquoted on existing checkout: left untouched even when differing from winSl.
+    expect(planAgySettingsRepair(fixedSl.settings, winSl, () => true)).toMatchObject({
+      changed: false,
+      reason: 'current',
+    })
   })
 })

@@ -20,5 +20,16 @@ plus what experiment #308 found a code reviewer must check on the commit itself.
 - **One commit to revert.** The change reverts cleanly as one commit (or one squash), with nothing
   outside the task in it.
 
+## Report format
+
 A pass needs a report (`--file`): one line per acceptance line and per point above, each with what
-you looked at.
+you looked at. Findings format adapted from [Ponytail](https://github.com/DietrichGebert/ponytail)
+(MIT):
+
+- **Group findings into three sections** (skip empty ones): **Must fix** (bug, security, data loss,
+  breaks at expected load), **Should fix** (untested risky code, real slowness, duplication, mixed
+  jobs, unneeded code), and **Nice to have** (small speed-ups, shorter forms).
+- **Number findings continuously across all groups** so the author can refer to them by number. Each
+  finding has four short parts: **What this is**, **Problem**, **Fix**, and **If we skip it**.
+- **End with two lines:** `Verdict: Ship.` (or `Verdict: fix 1 and 3 first.`), and `Not checked:`
+  naming anything that mattered and could not be checked (or `none`).

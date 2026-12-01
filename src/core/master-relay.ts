@@ -35,6 +35,7 @@
 // - never a Team peer, nor a caller through the node's own remote listeners (403 master-relay-remote).
 // Settings → The whole board (#887) asks for the master's own settings under `/api/master/`
 // (MASTER_SCOPE): the owner's only, those paths only, the passkey's window on the node's own page.
+import { MASTER_SCOPE_PREFIX } from './node-key.ts'
 import { keyedPath } from './node-proxy.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { hasUnprintable } from './team.ts'
@@ -43,6 +44,9 @@ import { MAX_UPLOAD, TEAM_FILE_PATH } from './upload-name.ts'
 const TEAM_UPLOAD_PATH = '/api/team/upload'
 
 export type RelayMethod = 'GET' | 'POST'
+
+/** How long a node waits for a relayed device move's head (matches CLI's 30 min timeout, #990). */
+export const RELAY_MOVE_HEAD_MS = 30 * 60_000
 
 export interface RelayEntry {
   /** The feature group the path belongs to (T4 moves the others one group at a time). */
@@ -62,6 +66,8 @@ export interface RelayEntry {
    * `foreign`, a bulk request that names another machine's session. Any other body stays here.
    */
   when?: 'device' | 'foreign'
+  /** Longer head wait (ms) for entries whose master work takes minutes (device moves, #990). */
+  headMs?: number
 }
 
 /**
@@ -78,6 +84,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'threads', method: 'POST', path: /^\/api\/threads\/[^/]+$/ },
   { group: 'time', method: 'GET', path: /^\/api\/time$/ },
   { group: 'time', method: 'POST', path: /^\/api\/time$/ },
+  { group: 'spend', method: 'GET', path: /^\/api\/spend$/ },
   { group: 'time', method: 'GET', path: /^\/api\/time-settings$/ },
   { group: 'time', method: 'POST', path: /^\/api\/time-settings$/ },
   { group: 'calendar', method: 'GET', path: /^\/api\/calendar$/ },
@@ -107,9 +114,10 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'launch', method: 'POST', path: /^\/api\/fs\/dirs$/, when: 'device' },
   { group: 'launch', method: 'POST', path: /^\/api\/launch$/ },
   { group: 'launch', method: 'POST', path: /^\/api\/launch\/[\w-]+\/(?:dismiss|trust|close)$/ },
-  { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device' },
+  { group: 'moves', method: 'POST', path: /^\/api\/move$/, when: 'device', headMs: RELAY_MOVE_HEAD_MS },
   { group: 'moves', method: 'POST', path: /^\/api\/sleep$/, when: 'foreign' },
   { group: 'moves', method: 'POST', path: /^\/api\/archive$/, when: 'foreign' },
+  { group: 'moves', method: 'POST', path: /^\/api\/schedule$/, when: 'foreign' },
   { group: 'payload', method: 'GET', path: /^\/api\/board-slices$/, relayOnly: true },
   { group: 'cli', method: 'POST', path: /^\/api\/node-cli$/, relayOnly: true },
   { group: 'reveal', method: 'POST', path: /^\/api\/node-reveal$/, relayOnly: true },
@@ -139,10 +147,10 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
 ]
 
 /**
- * Settings → The whole board (#887): a node's page asks for its master's own settings under this
+ * Settings -> The whole board (#887): a node's page asks for its master's own settings under this
  * prefix, which the node relays as the owner's and the master answers for a relayed owner only.
  */
-export const MASTER_SCOPE_PREFIX = '/api/master'
+export { MASTER_SCOPE_PREFIX }
 
 /** The passkey's window for the master on a node's page (#887): the node holds it while [::1] is not its own. */
 export const MASTER_CONFIRM_PATH = /^\/api\/master\/team\/confirm\//
@@ -624,6 +632,11 @@ export const BULK_FIELD: Readonly<Record<string, 'targets' | 'keys'>> = {
  */
 export function relayBodyWants(when: 'device' | 'foreign', path: string, body: unknown, self: string): boolean {
   if (!isObject(body)) return false
+  if (path === '/api/schedule') {
+    const ref = body.op === 'cancel-all' ? body.key : body.id
+    const at = typeof ref === 'string' ? parseNodeKey(ref) : null
+    return !!at && at.device !== self
+  }
   const field = BULK_FIELD[path]
   const list = field && Array.isArray(body[field]) ? (body[field] as unknown[]) : []
   const foreign = list.some(t => {
@@ -631,6 +644,8 @@ export function relayBodyWants(when: 'device' | 'foreign', path: string, body: u
     return !!at && at.device !== self
   })
   if (when === 'foreign') return foreign
+  // A profile move naming another machine's session relays to the master; local-only stays here (#994).
+  if (path === '/api/move' && typeof body.profile === 'string' && body.profile !== '' && !body.device) return foreign
   if (typeof body.device !== 'string' || body.device === '') return false
   // A move here (`local`) of another machine's session pulls it to this computer: the master moves it.
   return body.device !== 'local' || foreign
@@ -686,6 +701,18 @@ export function masterBulkBody(path: string, body: unknown, selfId: string): unk
     [field]: list,
     ...(path === '/api/move' && body.device === selfId && { device: 'local' }),
   }
+}
+
+/**
+ * `/api/schedule` as the master runs it (#997): a prefixed entry id (`cancel`) or session key
+ * (`cancel-all`) of the master's own device loses its prefix; any other stays for the node proxy.
+ */
+export function masterScheduleBody(body: unknown, selfId: string): unknown {
+  if (!isObject(body) || !selfId) return body
+  const field = body.op === 'cancel-all' ? 'key' : 'id'
+  const at = typeof body[field] === 'string' ? parseNodeKey(body[field] as string) : null
+  if (!at || at.device !== selfId) return body
+  return { ...body, [field]: at.key }
 }
 
 /**

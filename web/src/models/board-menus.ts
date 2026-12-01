@@ -30,6 +30,7 @@ import {
   wantsNativeMenu,
 } from './menu-model.ts'
 import { deskPage, remotePage } from './remote-page.ts'
+import { itemAgyFork } from './sheet.ts'
 
 export const LONG_PRESS_MS = 480
 export const SLOP = 9 // px a finger may wander before a long press becomes a scroll
@@ -87,6 +88,8 @@ export interface BoardMenuActions {
   mokupilot(key: string, from: MenuOrigin): unknown
   /** A fork of the session in a new tab: its window (hooks/useFork.ts). */
   fork(key: string, from: MenuOrigin): unknown
+  /** Continue the session in another agent or profile (#634). */
+  handoff?(key: string, from: MenuOrigin): unknown
   /** Off the board until Return: its tab closes, Claude keeps the conversation (hooks/useArchive.ts). */
   archive(key: string, from: MenuOrigin): unknown
   /** To the Claude profile `id`, keeping its conversation (#256, models/profile-move.ts). */
@@ -147,6 +150,7 @@ export interface BoardMenuDeps {
       mokupilot?: boolean | undefined
       fork?: boolean | undefined
       codexFork?: boolean | undefined
+      agyFork?: boolean | undefined
       /** The schedule: a restart of a session on its way grays its Restart. */
       schedules?: readonly ScheduleEntry[] | undefined
       /** The Claude profiles (a board before them sent none). */
@@ -294,6 +298,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       mokupilot: !!state.data.mokupilot,
       fork: !!state.data.fork,
       codexFork: !!state.data.codexFork,
+      agyFork: itemAgyFork(it, state.data),
       categories: state.data.categories,
       column: board.column(it),
       category: board.category(it),
@@ -329,6 +334,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (id === 'reveal') return void board.do.openPath(it.cwd, 'open')
       if (id === 'newHere') return void board.do.newSession({ item: it }, from)
       if (id === 'modelOk') return void board.do.modelOk?.(key, from)
+      if (id === 'handoff') return void board.do.handoff?.(key, from)
       if (isCardAction(id)) board.do[id](key, from)
     },
   }

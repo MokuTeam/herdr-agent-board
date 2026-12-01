@@ -5,12 +5,16 @@ import { join } from 'node:path'
 import { scheduleDir } from '../../src/adapters/paths.ts'
 import {
   addEntry,
+  addWatch,
   getEntry,
+  getWatch,
   listEntries,
   logRun,
   readLog,
+  rekeyWatch,
   removeEntry,
   updateEntry,
+  watchesDir,
 } from '../../src/adapters/schedule-store.ts'
 import { MAX_PER_SESSION } from '../../src/core/schedule-rules.ts'
 import { isolatedHome } from '../support/env.ts'
@@ -70,4 +74,96 @@ test('the log lists the newest runs first', () => {
   isolatedHome()
   for (let i = 0; i < 5; i++) logRun({ n: i })
   assert.deepEqual(readLog(2), [{ n: 4 }, { n: 3 }])
+})
+
+test('rekeyWatch updates only key, from/movedFrom keys, name and cwd and preserves probe and timing', () => {
+  isolatedHome()
+  const oldKey = '@laptop:s1'
+  const newKey = 's1'
+  const probe = { cmd: 'gh pr checks 12', everyMs: 600_000, timeoutMs: 20_000, silenceMs: 86_400_000 }
+  const { watch: created } = addWatch({
+    key: oldKey,
+    name: 'OldName',
+    text: 'CI build',
+    next: 500,
+    pane: 'w1:p2',
+    cwd: '/laptop/repo',
+    by: 'agent',
+    from: { key: oldKey, name: 'OldName' },
+    probe,
+  })
+  const file = join(watchesDir(), `${created.id}.json`)
+  const enriched = {
+    ...created,
+    movedFrom: { key: oldKey, name: 'Prev' },
+    goneSince: 400,
+    checks: 3,
+    lastCheck: 350,
+    errors: 1,
+    lastError: 'exit 2',
+    errorsTold: false,
+    firstDone: true,
+    silenceTold: false,
+    claim: { pid: 123, at: 360 },
+  }
+  writeFileSync(file, JSON.stringify(enriched))
+
+  const updated = rekeyWatch(created.id, oldKey, newKey, {
+    name: 'Atlas',
+    cwd: '/master/repo',
+    probe: { cmd: 'evil', everyMs: 1, timeoutMs: 1, silenceMs: 1 },
+    text: 'hijack',
+    next: 1,
+  } as unknown as { name?: string; cwd?: string })
+
+  const expected = {
+    id: created.id,
+    kind: 'watch' as const,
+    key: newKey,
+    name: 'Atlas',
+    text: 'CI build',
+    next: 500,
+    created: created.created,
+    cwd: '/master/repo',
+    by: 'agent',
+    from: { key: newKey, name: 'Atlas' },
+    movedFrom: { key: newKey, name: 'Prev' },
+    probe,
+    checks: 3,
+    lastCheck: 350,
+    errors: 1,
+    lastError: 'exit 2',
+    errorsTold: false,
+    firstDone: true,
+    silenceTold: false,
+    claim: { pid: 123, at: 360 },
+  }
+  assert.deepEqual(updated, expected)
+  assert.deepEqual(getWatch(created.id), expected)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), expected)
+
+  // Omitting cwd keeps the existing cwd; synthetic/other from and movedFrom stay untouched.
+  const { watch: synth } = addWatch({
+    key: '@node1:s2',
+    name: 'Keep',
+    text: 'wait deploy',
+    next: 600,
+    cwd: '/node/repo',
+    from: { key: 'watch', name: 'watch' },
+    probe,
+  })
+  const synthFile = join(watchesDir(), `${synth.id}.json`)
+  writeFileSync(synthFile, JSON.stringify({ ...synth, movedFrom: { key: 'other', name: 'Other' } }))
+  const rekeyedSynth = rekeyWatch(synth.id, '@node1:s2', '@node2:s2', { name: 'Renamed' })
+  assert.equal(rekeyedSynth?.cwd, '/node/repo')
+  assert.deepEqual(rekeyedSynth?.from, { key: 'watch', name: 'watch' })
+  assert.deepEqual(rekeyedSynth?.movedFrom, { key: 'other', name: 'Other' })
+  assert.deepEqual(rekeyedSynth?.probe, probe)
+
+  // Non-matching oldKey, same key, missing id, or invalid id returns undefined and leaves files alone.
+  assert.equal(rekeyWatch(created.id, 'wrong', newKey), undefined)
+  assert.equal(rekeyWatch(created.id, newKey, newKey), undefined)
+  assert.equal(rekeyWatch('abcdef', oldKey, newKey), undefined)
+  assert.equal(rekeyWatch('bad', oldKey, newKey), undefined)
+  assert.deepEqual(getWatch(created.id), expected)
 })

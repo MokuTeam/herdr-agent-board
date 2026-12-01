@@ -17,10 +17,14 @@ function routes() {
       return id === undefined ? null : JSON.stringify({ jsonrpc: '2.0', id, result: {} })
     },
   }
-  const find = (ref: { pane?: string; session?: string }) =>
+  const find = (ref: { pane?: string; session?: string; workspace?: string }) =>
     ref.session === 'anna-1' || ref.pane === 'p1'
       ? { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' }
-      : null
+      : ref.session === 'day-1'
+        ? { cwd: '/work/day', configDir: '/home/day/.claude' }
+        : ref.workspace === 'w12'
+          ? { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude' }
+          : null
   return { table: mcpRoutes({ mcp, find }), seen }
 }
 
@@ -48,15 +52,23 @@ describe('/mcp', () => {
       expect((await send(table, req(), state, peer)).status).toBe(200)
   })
 
-  test('the caller per request: a pane, a key the board knows, none', async () => {
+  test('the caller per request: a pane, a key the board knows, headless session/workspace, none', async () => {
     const { table, seen } = routes()
     await send(table, req({ 'x-board-pane': 'p1' }))
+    await send(table, req({ 'x-board-pane': 'p1', 'x-board-session': 'stale-old', 'x-board-workspace': 'w0' }))
     await send(table, req({ 'x-board-session': 'anna-1' }))
+    await send(table, req({ 'x-board-session': 'day-1', 'x-board-workspace': 'w12' }))
+    await send(table, req({ 'x-board-workspace': 'w12' }))
+    await send(table, req({ 'x-board-workspace': 'w99' }))
     await send(table, req({ 'x-board-session': 'pane-w2:p9' }))
     await send(table, req())
     expect(seen).toEqual([
       { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' },
+      { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work', workspace: 'w0' },
       { pane: 'p1', session: 'anna-1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' },
+      { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude', workspace: 'w12' },
+      { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude', workspace: 'w12' },
+      { workspace: 'w99' },
       { session: 'pane-w2:p9' },
       null,
     ])
@@ -69,12 +81,15 @@ describe('/mcp', () => {
     expect((await send(table, req({}, `"${'x'.repeat(1 << 20)}"`))).status).toBe(413)
   })
 
-  test('caller headers that cannot be a pane or a key', () => {
+  test('caller headers that cannot be a pane, key or workspace', () => {
     const find = () => null
     const of = (h: Record<string, string>) => callerOf(new Request('http://127.0.0.1/mcp', { headers: h }), find)
     expect(of({ 'x-board-pane': 'w5:p2P' })).toEqual({ pane: 'w5:p2P' })
     expect(of({ 'x-board-pane': '-x' })).toBe('X-Board-Pane is not a herdr pane id')
     expect(of({ 'x-board-pane': 'a b' })).toBe('X-Board-Pane is not a herdr pane id')
+    expect(of({ 'x-board-workspace': 'w12' })).toEqual({ workspace: 'w12' })
+    expect(of({ 'x-board-workspace': '-x' })).toBe('X-Board-Workspace is not a herdr workspace id')
+    expect(of({ 'x-board-workspace': 'a b' })).toBe('X-Board-Workspace is not a herdr workspace id')
     expect(of({ 'x-board-session': '--session' })).toBe('X-Board-Session is not a session key')
     expect(of({ 'x-board-session': 'C:/Users/anna/.pi/sessions/one file.jsonl' })).toEqual({
       session: 'C:/Users/anna/.pi/sessions/one file.jsonl',

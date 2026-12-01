@@ -13,13 +13,14 @@ import { homedir } from 'node:os'
 import { readCard } from '../../adapters/cards.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { t } from '../../core/lang.ts'
-import { callable } from '../../core/mokupilot.ts'
+import { callHarnessOf } from '../../core/mokupilot.ts'
 import { nodeConfig } from '../../core/nodes.ts'
 import {
   isPilotCallId,
   PILOT_BRIDGE_INLINE_BYTES,
   type PilotBridgeOp,
   type PilotBridgeRequest,
+  type PilotHarness,
   type PilotSessionSummary,
   parseBridgeResponse,
   parseBridgeStreamChunk,
@@ -59,6 +60,8 @@ export interface NodePilotBridge {
   ): Promise<Response>
   uploadFiles(grant: NodeBridgeGrant, rawBody: string): Promise<Response>
   deliverReport(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
+  deliverCallStart(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
+  deliverCallEnd(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
   end(grant: NodeBridgeGrant): Promise<Response>
   sync(): void
   close(): void
@@ -257,7 +260,23 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     })
   }
 
-  function localOpenResponse(session: string, cwd: string, profile: string, item?: Item): Response {
+  function localOpenResponse(
+    session: string,
+    cwd: string,
+    profile: string,
+    item?: Item,
+    harness?: PilotHarness,
+  ): Response {
+    if (harness === 'agy') {
+      return jsonRes(200, {
+        ok: true,
+        locality: 'local',
+        session,
+        cwd,
+        profile: '',
+        harness: 'agy',
+      })
+    }
     const set = deps.profiles()
     const profItem = { profile: profile || item?.profile || null, profileFolder: item?.profileFolder ?? '' }
     const prof = callProfileEnv(profItem, set, { env, home, platform })
@@ -280,7 +299,9 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
   function localSessions(): PilotSessionSummary[] {
     const out: PilotSessionSummary[] = []
     for (const it of deps.items()) {
-      if (it.call || it.day || it.movedTo || !callable(it)) continue
+      if (it.call || it.day || it.movedTo) continue
+      const h = callHarnessOf(it)
+      if (!h) continue
       out.push({
         key: it.key,
         session: String(it.session),
@@ -290,6 +311,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
         category: it.category,
         profile: it.profile ?? null,
         status: it.status,
+        ...(h === 'agy' && { harness: h }),
       })
     }
     return out
@@ -432,25 +454,41 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       const lower = parsed.session.toLowerCase()
       const localItem = deps
         .items()
-        .find(i => !i.call && !i.day && !i.movedTo && callable(i) && String(i.session).toLowerCase() === lower)
-      let foreignCwdFallback: { cwd: string; profile: string } | null = null
+        .find(i => !i.call && !i.day && !i.movedTo && !!callHarnessOf(i) && String(i.session).toLowerCase() === lower)
+      const itemHarness = localItem ? callHarnessOf(localItem) : null
+      let activeHarness: PilotHarness | undefined = itemHarness === 'agy' ? 'agy' : undefined
+      let foreignCwdFallback: { cwd: string; profile: string; harness?: PilotHarness } | null = null
 
       if (!parsed.device || (selfId && parsed.device === selfId)) {
         const movedAway = !localItem && !!readCard(parsed.session)?.moved
-        const check = await deps.localPilotCall.check({
+        let check = await deps.localPilotCall.check({
           session: parsed.session,
           cwd: parsed.cwd || localItem?.cwd || '',
           profile: localItem?.profile || '',
           profileFolder: localItem?.profileFolder || '',
+          ...(activeHarness && { harness: activeHarness }),
         })
+        if (!localItem && check.status === 404) {
+          const agyCheck = await deps.localPilotCall.check({
+            session: parsed.session,
+            cwd: parsed.cwd || '',
+            profile: '',
+            profileFolder: '',
+            harness: 'agy',
+          })
+          if (agyCheck.status === 200) {
+            check = agyCheck
+            activeHarness = 'agy'
+          }
+        }
         const checkBody = check.body as Record<string, unknown>
         if (!movedAway && check.status === 200 && checkBody.ok === true && typeof checkBody.cwd === 'string') {
           const profile = typeof checkBody.profile === 'string' ? checkBody.profile : localItem?.profile || ''
           const foreignCwd = !parsed.device && !!parsed.cwd && !localItem && !isDir(parsed.cwd) && clients.size > 0
           if (!foreignCwd) {
-            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem)
+            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem, activeHarness)
           }
-          foreignCwdFallback = { cwd: checkBody.cwd, profile }
+          foreignCwdFallback = { cwd: checkBody.cwd, profile, ...(activeHarness && { harness: activeHarness }) }
         }
         if (parsed.device && selfId && parsed.device === selfId) {
           return jsonRes(check.status, check.body)
@@ -459,7 +497,13 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
 
       if (!clients.size) {
         if (foreignCwdFallback) {
-          return localOpenResponse(parsed.session, foreignCwdFallback.cwd, foreignCwdFallback.profile, localItem)
+          return localOpenResponse(
+            parsed.session,
+            foreignCwdFallback.cwd,
+            foreignCwdFallback.profile,
+            localItem,
+            foreignCwdFallback.harness,
+          )
         }
         return jsonRes(503, { ok: false, error: t('mokupilot.err.masterOffline') })
       }
@@ -473,16 +517,18 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
 
       if (res.status === 200 && data?.ok === true) {
         if (data.locality === 'local') {
+          const remoteHarness: PilotHarness | undefined = data.harness === 'agy' ? 'agy' : activeHarness
           const check = await deps.localPilotCall.check({
             session: parsed.session,
             cwd: parsed.cwd || (typeof data.cwd === 'string' ? data.cwd : '') || localItem?.cwd || '',
             profile: localItem?.profile || '',
             profileFolder: localItem?.profileFolder || '',
+            ...(remoteHarness && { harness: remoteHarness }),
           })
           const checkBody = check.body as Record<string, unknown>
           if (check.status === 200 && checkBody.ok === true && typeof checkBody.cwd === 'string') {
             const profile = typeof checkBody.profile === 'string' ? checkBody.profile : localItem?.profile || ''
-            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem)
+            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem, remoteHarness)
           }
           return jsonRes(check.status, check.body)
         }
@@ -506,12 +552,19 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
             parent: data.parent,
             session: data.session,
             cwd: data.cwd,
+            ...(data.harness === 'agy' && { harness: 'agy' }),
           })
         }
       }
 
       if (res.status === 404 && foreignCwdFallback) {
-        return localOpenResponse(parsed.session, foreignCwdFallback.cwd, foreignCwdFallback.profile, localItem)
+        return localOpenResponse(
+          parsed.session,
+          foreignCwdFallback.cwd,
+          foreignCwdFallback.profile,
+          localItem,
+          foreignCwdFallback.harness,
+        )
       }
 
       return new Response(text, {
@@ -707,6 +760,14 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
 
     deliverReport(grant, rawBody) {
       return rpc('report', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
+    },
+
+    deliverCallStart(grant, rawBody) {
+      return rpc('call-start', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
+    },
+
+    deliverCallEnd(grant, rawBody) {
+      return rpc('call-end', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
     },
 
     async end(grant) {

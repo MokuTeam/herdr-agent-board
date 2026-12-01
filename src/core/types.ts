@@ -2,6 +2,7 @@
 
 import type { BgTaskSummary, RunningBgTask } from './bg-task.ts'
 import type { CallView } from './call-agent.ts'
+import type { CardCallWait } from './call-start.ts'
 import type { Checklist } from './checklist.ts'
 import type { CompactView } from './compact.ts'
 import type { CardDecision, DecisionAnswer } from './decisions.ts'
@@ -53,6 +54,10 @@ export interface Card {
   doingAt?: number
   wait?: string
   waitSince?: number
+  /** Active MokuPilot call-start wait marker (#1008), cleared by matching call-report or card change. */
+  callWait?: CardCallWait
+  /** Active MokuPilot call-start waits keyed by callId (#1008), supporting concurrent calls. */
+  callWaits?: CardCallWait[]
   result?: string
   ask?: string
   askSince?: number
@@ -82,6 +87,9 @@ export interface Card {
   /** A fork's: the id of the session it is a fork of, and when it started (its copied lines are older). */
   forkOf?: string
   forkAt?: number
+  /** Handoff link (#634): the source session this card continued from, or the target that took over. */
+  handoffFrom?: { key: string; name: string; agent: string; at: number }
+  handoffTo?: { key: string; name: string; agent: string; at: number }
   /** The session key or pane-<id> of the parent session that started this one with spawn-agent (#632). */
   parent?: string
   /** The user keeps it in sight: first in its column, whole, left out of a tidy-up. */
@@ -370,6 +378,8 @@ export interface Item {
   doingAt?: number | null
   wait?: string
   waitSince?: number | null
+  /** Active MokuPilot call IDs waiting on this session (#1008), for one-step call-end resolution. */
+  callIds?: string[]
   result?: string
   title?: string
   prompt?: string

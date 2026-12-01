@@ -47,7 +47,7 @@ import { sh } from '../support/fake-root.ts'
 import { fakeSshBin } from '../support/fake-ssh-bin.ts'
 import { PAIR_ENV, showPanes } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { routeTable, stateFolder } from '../support/tunnel-board.ts'
+import { NODE_ONLY_ROUTES, routeTable, stateFolder } from '../support/tunnel-board.ts'
 
 setDefaultTimeout(60_000)
 
@@ -532,8 +532,10 @@ describe('without relay keys: other setups stay unchanged', () => {
 
     await Bun.sleep(400)
 
-    // Route table of plain vs node without relay/tls is identical
-    expect(routeTable(node.proc)).toEqual(routeTable(plain.proc))
+    // Route table of plain vs node without relay/tls differs only by the three standard node-only prefix routes.
+    const nodeRoutes = routeTable(node.proc)
+    expect(nodeRoutes.slice(0, NODE_ONLY_ROUTES.length)).toEqual(NODE_ONLY_ROUTES)
+    expect(nodeRoutes.slice(NODE_ONLY_ROUTES.length)).toEqual(routeTable(plain.proc))
     expect(await (await fetch(`${node.url}/api/hello`)).text()).toBe(
       await (await fetch(`${plain.url}/api/hello`)).text(),
     )

@@ -20,7 +20,8 @@
 //   included: the door locks out a caller after five wrong tokens a minute.
 // - status(): `GET /api/node/status` every 30 s while the stream is open, and when asked, each
 //   within 1.5 s.
-import { isCertError } from '../../adapters/door-cert.ts'
+import { createHash } from 'node:crypto'
+import { createPinnedFetch, isCertError, type PinnedFetch } from '../../adapters/door-cert.ts'
 import type { PidRecord, SshChild } from '../../adapters/ssh.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { MASTER_BOARD_URL_HEADER, NODE_API } from '../../core/node-door.ts'
@@ -381,6 +382,35 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   let nodeStatus: NodeStatus | null = null
   /** The door, once its hello said it is this device's; null before, while refused, and when the pipe fails. */
   let door: Door | null = null
+  let pinnedClient: {
+    base: string
+    tls: NonNullable<BunFetchRequestInit['tls']>
+    caKey: string | null
+    client: PinnedFetch
+  } | null = null
+  const caKeyOf = (ca: unknown): string | null => {
+    if (typeof ca === 'string' || ca instanceof Uint8Array) return createHash('sha256').update(ca).digest('hex')
+    return null
+  }
+  const dropPinnedClient = (): void => {
+    if (!pinnedClient) return
+    pinnedClient.client.close()
+    pinnedClient = null
+  }
+  const pinnedFor = (base: string, tls: NonNullable<BunFetchRequestInit['tls']>): PinnedFetch => {
+    const caKey = caKeyOf(tls.ca)
+    if (
+      pinnedClient &&
+      pinnedClient.base === base &&
+      (pinnedClient.tls === tls || (caKey !== null && pinnedClient.caKey === caKey))
+    ) {
+      return pinnedClient.client
+    }
+    dropPinnedClient()
+    const client = createPinnedFetch(tls)
+    pinnedClient = { base, tls, caKey, client }
+    return client
+  }
   let attempt = 1
   let retry: unknown = null
   let statusTimer: unknown = null
@@ -438,6 +468,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   /** A cause waiting does not heal: tried again in a minute (`afterMs` when the node says longer); never for a link not built. */
   function refuse(reason: LinkReason, detail: string, afterMs = 0): void {
     door = null
+    dropPinnedClient()
     if (closed) return
     const now = clock.now()
     const wait = Math.max(Math.round(REFUSED_RETRY_MS * cfg.pace), afterMs)
@@ -463,7 +494,12 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   }
 
   function call(o: Door, path: string, init: RequestInit, token: string | null): Promise<Response> {
-    return ask(`${o.base}${path}`, { ...init, headers: headers(init, token, o), ...(o.tls && { tls: o.tls }) })
+    const url = `${o.base}${path}`
+    const h = headers(init, token, o)
+    if (!deps.fetch && o.tls && o.base.startsWith('https://')) {
+      return pinnedFor(o.base, o.tls).fetch(url, { ...init, headers: h })
+    }
+    return ask(url, { ...init, headers: h, ...(o.tls && { tls: o.tls }) })
   }
 
   const boardUrlHeader = (): Record<string, string> =>
@@ -755,6 +791,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
         stream.drop = 'again'
         stream.ac.abort()
       }
+      dropPinnedClient()
       void pipe.reset().then(kick)
     },
     killNow: () => pipe.killNow(),
@@ -762,6 +799,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       if (closed) return
       closed = true
       door = null
+      dropPinnedClient()
       cancelRetry()
       statusOff()
       clock.clearInterval(watch)

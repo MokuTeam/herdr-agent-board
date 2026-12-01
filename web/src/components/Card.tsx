@@ -556,6 +556,7 @@ function CallLine({ call }: { call: CallView }) {
 /** Under "Needs me": a question form's first question and options, else the question or the kind of stop. */
 function CardAsk({ item }: { item: Item }) {
   const t = useT()
+  const { canMutate } = useBoardContext()
   const questions = pendingQuestions(item)
   if (questions) {
     const line = questionLine(questions, t)
@@ -580,6 +581,16 @@ function CardAsk({ item }: { item: Item }) {
       </div>
       {/* Decisions (#487): its options, the default and Hold; nothing for an ask without them. */}
       {item.decision && <CardDecision item={item} />}
+      {item.lostAccess && !inMokupilot(item) && !!item.cwd && (
+        <button
+          type="button"
+          className="button card-handoff-offer"
+          data-act="handoff"
+          disabled={!canMutate || item.status === 'working'}
+        >
+          {t('handoff.offer')}
+        </button>
+      )}
     </>
   )
 }

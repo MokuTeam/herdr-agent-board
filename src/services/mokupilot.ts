@@ -16,7 +16,13 @@ import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { isRefusedProgram } from '../core/launch/launcher-command.ts'
 import { sameDir } from '../core/launch/names.ts'
-import { callable, callCommand, callLink, type MokupilotLauncher, type MokupilotStatus } from '../core/mokupilot.ts'
+import {
+  callCommand,
+  callHarnessOf,
+  callLink,
+  type MokupilotLauncher,
+  type MokupilotStatus,
+} from '../core/mokupilot.ts'
 import {
   isRegisteredNodeViewer,
   mokupilotMode,
@@ -126,7 +132,9 @@ export function callProfileEnv(
  * error } when it could not; past the first checks each says where it went and why (`resolved`,
  * `why`, the viewer's address under `auto`). It runs on its own, past the board's lifetime. This is NOT an application-ready,
  * call-started or recording-started acknowledgement: an IPC handshake is required for those. The
- * folder is the one the session started in. With `profiles`, a session in another profile than
+ * source session is notified once MokuPilot actually starts the call via `board call-start`, so
+ * `startCall` itself emits no separate started note (avoiding duplicate notes). The folder is the
+ * one the session started in. With `profiles`, a session in another profile than
  * the board's own has the launcher start in that profile (callProfileEnv): MokuPilot finds the
  * session and runs its fork in it, and hands it to a copy already running in another profile (one
  * from before that takes the call in its own profile, where the session is not found, and starts
@@ -149,9 +157,12 @@ export async function startCall(
     nodeCall,
   }: CallOptions = {},
 ): Promise<CallResult> {
-  if (!item || !callable(item)) return { ok: false, error: t('mokupilot.err.notClaude') }
-  const profileEnv = !nodeCall && profiles ? callProfileEnv(item, profiles, { env, home, platform }) : undefined
-  if (!nodeCall && profiles && profileEnv === null)
+  const harness = callHarnessOf(item)
+  if (!item || !harness) return { ok: false, error: t('mokupilot.err.notClaude') }
+  const isClaude = harness === 'claude'
+  const profileEnv =
+    isClaude && !nodeCall && profiles ? callProfileEnv(item, profiles, { env, home, platform }) : undefined
+  if (isClaude && !nodeCall && profiles && profileEnv === null)
     return { ok: false, error: t('mokupilot.err.profileUnknown', { profile: profileLabel(item, profiles) }) }
   if (cfg.mokupilot === false) return { ok: false, error: t('mokupilot.err.off') }
   // Here or on the viewer's computer: by the mode, and under `auto` by who asks.
@@ -162,7 +173,7 @@ export async function startCall(
   const registeredNode =
     decided.resolved === 'link' &&
     isRegisteredNodeViewer(viewer, nodeAddresses ? nodeAddresses() : configuredNodeAddresses(nodesConfig(cfg.nodes)))
-  if (!nodeCall && profiles && profileEnv && decided.resolved === 'link' && !registeredNode) {
+  if (isClaude && !nodeCall && profiles && profileEnv && decided.resolved === 'link' && !registeredNode) {
     const board = profiles.inherited?.title || profiles.inheritedDir
     return { ok: false, error: t('mokupilot.err.profile', { board, profile: profileLabel(item, profiles) }) }
   }
@@ -186,10 +197,14 @@ export async function startCall(
   // For a node call (#618), the folder lives on the node and was verified there.
   const effectiveCwd = nodeCall
     ? nodeCall.cwd
-    : await (async () => {
-        const recorded = (item.transcript && (await cwdOf(item.transcript))) || item.cwd || ''
-        return recorded && isDir(recorded) ? recorded : ''
-      })()
+    : isClaude
+      ? await (async () => {
+          const recorded = (item.transcript && (await cwdOf(item.transcript))) || item.cwd || ''
+          return recorded && isDir(recorded) ? recorded : ''
+        })()
+      : item.cwd && isDir(item.cwd)
+        ? item.cwd
+        : ''
   // The viewer's MokuPilot runs the fork here over ssh, from this folder: nothing starts here.
   if (!launcher || launcher.state === 'link') {
     if (nodeCall) return { ok: false, error: t('mokupilot.err.nodeLink'), ...where }
@@ -204,7 +219,7 @@ export async function startCall(
   }
   let cmd: { file: string; args: string[] }
   try {
-    cmd = callCommand(launcher, { session: String(item.session), cwd: effectiveCwd })
+    cmd = callCommand(launcher, { session: String(item.session), cwd: effectiveCwd, harness })
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err), ...where }
   }
@@ -218,14 +233,19 @@ export async function startCall(
     childEnv.MOKUPILOT_NODE_CALL_TOKEN = nodeCall.token
     childEnv.MOKUPILOT_NODE_CALL_DEVICE = nodeCall.device
     childEnv.MOKUPILOT_NODE_CALL_PARENT = nodeCall.parent
+    if (harness === 'agy') childEnv.MOKUPILOT_NODE_CALL_HARNESS = 'agy'
+    else delete childEnv.MOKUPILOT_NODE_CALL_HARNESS
   } else {
     delete childEnv.MOKUPILOT_NODE_CALL_URL
     delete childEnv.MOKUPILOT_NODE_CALL_TOKEN
     delete childEnv.MOKUPILOT_NODE_CALL_DEVICE
     delete childEnv.MOKUPILOT_NODE_CALL_PARENT
+    delete childEnv.MOKUPILOT_NODE_CALL_HARNESS
     // The session's profile: MokuPilot hands it to a copy already running in another.
-    if (profileEnv?.dir === null) delete childEnv.CLAUDE_CONFIG_DIR
-    else if (profileEnv) childEnv.CLAUDE_CONFIG_DIR = profileEnv.dir
+    if (isClaude) {
+      if (profileEnv?.dir === null) delete childEnv.CLAUDE_CONFIG_DIR
+      else if (profileEnv) childEnv.CLAUDE_CONFIG_DIR = profileEnv.dir
+    }
   }
   return new Promise(res => {
     let child: CallChild

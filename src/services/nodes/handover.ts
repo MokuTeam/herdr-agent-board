@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dropKey } from '../../adapters/backup-store.ts'
-import { readConfigFile, withConfigFile } from '../../adapters/config-file.ts'
+import { configUnreadableError, inspectConfigFile, withConfigFile } from '../../adapters/config-file.ts'
 import { dbFile } from '../../adapters/db.ts'
 import { ensureDoorCert } from '../../adapters/door-cert.ts'
 import {
@@ -352,7 +352,9 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
     lastNeed = undefined
     const host = hostFn()
     const nCfg = nodesConfig(o.cfg.nodes, host)
-    const rawCfg = readConfigFile() ?? (structuredClone(o.cfg) as unknown as Record<string, unknown>)
+    const cfgState = inspectConfigFile()
+    const rawCfg =
+      cfgState.kind === 'ok' ? cfgState.raw : (structuredClone(o.cfg) as unknown as Record<string, unknown>)
     const checks: HandoverCheckItem[] = []
     const errors: string[] = []
     const warnings: string[] = []
@@ -363,6 +365,10 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
     }
     const passCheck = (id: HandoverCheckItem['id'], detail: string): void => {
       checks.push({ id, ok: true, detail, blocking: true })
+    }
+
+    if (cfgState.kind === 'invalid') {
+      failCheck('master', configUnreadableError(cfgState.error))
     }
 
     if (!nCfg) {
@@ -867,7 +873,15 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
 
         const id = stampId(now())
         currentId = id
-        const rawCfg = readConfigFile() ?? (structuredClone(o.cfg) as unknown as Record<string, unknown>)
+        const cfgState = inspectConfigFile()
+        if (cfgState.kind === 'invalid') {
+          phase = 'failed'
+          step = null
+          lastError = configUnreadableError(cfgState.error)
+          return { ok: false, error: lastError, plan }
+        }
+        const rawCfg =
+          cfgState.kind === 'ok' ? cfgState.raw : (structuredClone(o.cfg) as unknown as Record<string, unknown>)
         const nCfg = nodesConfig(rawCfg.nodes, hostFn())
         if (!nCfg) {
           phase = 'failed'
@@ -1063,7 +1077,11 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
             nodeConfig: oldNodeCfg,
             keepNodesFrozen: true,
           })
-          withConfigFile((_, save) => save(frozenOldConfig))
+          withConfigFile((_, save) => {
+            const cur = inspectConfigFile()
+            if (cur.kind === 'invalid') throw new Error(configUnreadableError(cur.error))
+            save(frozenOldConfig)
+          })
           await o.reloadConfig()
 
           // Pair new master on all online peer nodes.
@@ -1383,7 +1401,11 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
             nodeConfig: oldNodeCfg,
             keepNodesFrozen: false,
           })
-          withConfigFile((_, save) => save(finalOldConfig))
+          withConfigFile((_, save) => {
+            const cur = inspectConfigFile()
+            if (cur.kind === 'invalid') throw new Error(configUnreadableError(cur.error))
+            save(finalOldConfig)
+          })
           await o.reloadConfig()
           o.setFreeze(false)
 

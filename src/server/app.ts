@@ -10,6 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { listArchive } from '../adapters/archive-store.ts'
 import { allCards, readCard } from '../adapters/cards.ts'
@@ -59,7 +60,15 @@ import { goLater, holdsGit, pluginCommit, startGuard, touchCode } from '../adapt
 import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../adapters/probe.ts'
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
-import { listEntries, watchesDir } from '../adapters/schedule-store.ts'
+import {
+  endWatches,
+  listEntries,
+  listWatches,
+  rekeyWatch,
+  removeEntry,
+  updateEntry,
+  watchesDir,
+} from '../adapters/schedule-store.ts'
 import { writeSink } from '../adapters/secret-sinks.ts'
 import {
   adoptArchive,
@@ -89,7 +98,8 @@ import {
   sshVersion,
   writePidRecord,
 } from '../adapters/ssh.ts'
-import { rekeySession } from '../adapters/work-thread-store.ts'
+import { rekeyTimeSession } from '../adapters/time-store.ts'
+import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
 import {
   nodeSlicesView,
@@ -113,6 +123,7 @@ import {
   masterDeviceId,
   masterLaunchBody,
   masterNodesBody,
+  masterScheduleBody,
   masterScopeBody,
   masterScopePath,
   NODE_CLI_PATH,
@@ -171,6 +182,7 @@ import {
 } from '../core/tunnel.ts'
 import type { Config, Item } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
+import { scheduleZone } from '../core/when.ts'
 import { threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
@@ -179,7 +191,7 @@ import { type NoticeDesktop, noticeDesktop } from '../integrations/notice-toast.
 import { type ReminderDesktop, reminderDesktop } from '../integrations/reminder-toast.ts'
 import { type TeamDesktop, teamDesktop } from '../integrations/team-toast.ts'
 import { createAccess } from '../services/access.ts'
-import { askArchive } from '../services/archive.ts'
+import { askArchive, dropHeld } from '../services/archive.ts'
 import { backupView, startBackups } from '../services/backup.ts'
 import { createBackupServer } from '../services/backup-server.ts'
 import { createBoardEvents } from '../services/board-events.ts'
@@ -294,7 +306,7 @@ import { boardRoutes } from './routes/board.ts'
 import { boardEventRoutes } from './routes/board-events.ts'
 import { calendarRoutes, eventReveal } from './routes/calendar.ts'
 import { decisionsRoutes } from './routes/decisions.ts'
-import { fsRoutes } from './routes/fs.ts'
+import { createHtmlTickets, fsRoutes } from './routes/fs.ts'
 import { housekeepingRoutes } from './routes/housekeeping.ts'
 import { journalRoutes } from './routes/journal.ts'
 import { launchRoutes } from './routes/launch.ts'
@@ -558,6 +570,12 @@ export async function startServer({
   } catch (err) {
     log(`profiles: ${messageOf(err)}`)
   }
+  // Repair stale or broken-quoted agy statusLine after a board move or archive update (#961).
+  try {
+    repairAgyStatusLine({ root: pluginRoot(), log })
+  } catch (err) {
+    log(`agy statusLine: ${messageOf(err)}`)
+  }
   // The React page (web/src/main.tsx) is bundled in memory (Bun.build) and served as /app.js, with
   // what it runs before it paints (web/src/theme.ts) as /theme.js; their version, with the page's
   // other files, tells open pages to reload. The quick look's viewers are bundled apart, for the
@@ -599,6 +617,9 @@ export async function startServer({
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
+    repairAgy: () => {
+      repairAgyStatusLine({ root: pluginRoot(), log })
+    },
     // The merge rewrote code files and one more is touched: run.ts restarts the board and
     // wake-run.ts wake, as on any code change. A board whose run.ts did not answer in 10 s restarts
     // itself as a node's update does (quit(75)).
@@ -618,7 +639,7 @@ export async function startServer({
     changed: () => board.publish(),
   })
   // The terminal (services/terminals.ts): shells the board opened in sessions' folders, and live panes.
-  const terminals = createTerminals({ onChange: () => board.publish() })
+  const terminals = createTerminals({ onChange: () => board.publish(), log })
   // What of the board is not set up on this computer, for the page's quiet note.
   const setup = createSetupChecks({ deps, onChange: () => board.publish(), ...(gather && { gather }) })
   // Whether MokuPilot is here for calls with a fork of a session: looked up again when its
@@ -1185,6 +1206,14 @@ export async function startServer({
       out: createMoveOut({ deps, items: board.items, log }),
       in: createMoveIn({
         node: () => nodeConfig(cfg.node),
+        nodes: () => nodesConfig(cfg.nodes, hostname()),
+        known: () =>
+          knownFolders({
+            sessions: board.items(),
+            archived: listArchive(),
+            profileDirs: deps.profiles().list.map(p => p.dir),
+            home: homedir(),
+          }),
         profiles: () => deps.profiles(),
         start: (body, session) => launches.start(body, board.items(), { resume: session }),
         launch: id => launches.list().find(l => l.id === id),
@@ -1466,6 +1495,17 @@ export async function startServer({
     log,
   })
 
+  const rekeyCardState = (from: string, to: string, name: string): { threads: number; time: number } =>
+    withThreadsDb(false, db =>
+      db?.write('handoff', tx => ({
+        threads: rekeySession(tx, from, to, name),
+        time: rekeyTimeSession(tx, from, to, name),
+      })),
+    ) ?? { threads: 0, time: 0 }
+  const openThreads = (key: string): string[] => withThreadsDb(false, db => (db ? openThreadKeys(db, key) : [])) ?? []
+
+  const htmlTickets = createHtmlTickets()
+
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
     setupRoute(setup),
@@ -1481,7 +1521,7 @@ export async function startServer({
     ...boardRoutes(board, events),
     // The edge log, every link event read from the transcripts (adapters/edge-log.ts); this computer only.
     ...linksRoutes(board),
-    ...fsRoutes(),
+    ...fsRoutes(htmlTickets),
     ...uploadRoutes(),
     revealRoute(board, events, reveals, word => threadReveal({ cfg }, events, threadShown, word), revealUp),
     settingsRoute(),
@@ -1636,8 +1676,17 @@ export async function startServer({
     ...secretsRoutes({ refresh }),
     // Time entries by day and client, as billed (#233): read only, the remote page too.
     ...timeRoutes(cfg),
-    // Token spend by lane and local day (#636): read only, the remote page too.
-    ...spendRoutes({ cfg, deps, items: board.items }),
+    // Token spend by lane and local day (#636, #1003): read only, the remote page too.
+    ...spendRoutes({
+      cfg,
+      deps,
+      items: board.items,
+      nodes: () => {
+        if (!nodeLinks) return null
+        const conf = nodesConfig(cfg.nodes, hostname())
+        return conf ? { conf, links: nodeLinks } : null
+      },
+    }),
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
     // Settings → Backup… (#233): the passphrase, the targets, the server's setup; this computer only.
@@ -1692,6 +1741,13 @@ export async function startServer({
                 rekeyThreads: (from, to) => {
                   withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
                 },
+                masterSchedule: {
+                  listEntries,
+                  updateEntry,
+                  removeEntry: id => removeEntry(id, 'cancelled'),
+                  listWatches,
+                  rekeyWatch,
+                },
                 log,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
               },
@@ -1728,6 +1784,8 @@ export async function startServer({
       gate: messageGate(),
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
+      rekeyCardState,
+      openThreads,
     }),
     // The board's MCP for sessions of any agent kind (#813): each call the board command as its caller.
     ...mcpRoutes({
@@ -1740,24 +1798,56 @@ export async function startServer({
           cwd: ROOT,
           exists: existsSync,
           workspaceOf: async pane => (await snapshot()).panes.find(p => p.pane_id === pane)?.workspace_id ?? undefined,
-          serviceWorkspace: async () => {
+          fallbackWorkspace: async caller => {
             const workspaces = await workspaceList()
+            if (!workspaces.length) return undefined
+            if (caller.ownerService) return (workspaces.find(w => w.focused) ?? workspaces[0])?.id
+            const byLabel = (label: string | null | undefined): string | undefined => {
+              const trimmed = label?.trim()
+              return trimmed ? workspaces.find(w => w.label === trimmed)?.id : undefined
+            }
+            if (caller.session) {
+              const items = board.items()
+              const it = items.find(i => !i.device && (i.key === caller.session || i.session === caller.session))
+              const own = byLabel(it?.workspace)
+              if (own) return own
+              if (it?.category) {
+                const sibling = items.find(
+                  i => !i.device && i.category === it.category && i.key !== it.key && byLabel(i.workspace),
+                )
+                const laneWs = byLabel(sibling?.workspace)
+                if (laneWs) return laneWs
+              }
+            }
+            const boardWs = process.env.HERDR_WORKSPACE_ID?.trim()
+            if (boardWs && workspaces.some(w => w.id === boardWs)) return boardWs
             return (workspaces.find(w => w.focused) ?? workspaces[0])?.id
           },
         }),
       }),
       find: ref => {
         const items = board.items()
-        const it =
-          (ref.session && items.find(i => i.key === ref.session || i.session === ref.session)) ||
+        let it =
           (ref.pane && items.find(i => i.pane === ref.pane)) ||
+          (ref.session &&
+            (items.find(i => !i.device && (i.key === ref.session || i.session === ref.session)) ??
+              items.find(i => i.key === ref.session || i.session === ref.session))) ||
           null
-        // Its Claude folder as its hooks reported it: the profile a session's own command runs in.
-        const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir
+        let resolvedSession: string | undefined
+        if (!it && !ref.pane && !ref.session && ref.workspace) {
+          const days = items.filter(i => i.day && !i.pane && !i.device && !i.sleeping)
+          if (days.length === 1) {
+            it = days[0] ?? null
+            if (it) resolvedSession = it.key
+          }
+        }
+        // Its Claude folder as its hooks reported it, or as the day's registry reported it: the profile a session's own command runs in.
+        const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir ?? it?.claudeRoot
         const configDir = typeof dir === 'string' && isAbsolute(dir) ? dir : undefined
         if (!it && !configDir) return null
         return {
           ...(it?.pane && { pane: it.pane }),
+          ...(resolvedSession && { session: resolvedSession }),
           ...(it?.cwd && { cwd: it.cwd }),
           ...(configDir && { configDir }),
         }
@@ -1939,6 +2029,11 @@ export async function startServer({
       const body = masterBulkBody(raw, await req.json().catch(() => null), selfId)
       req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
     }
+    if (from && req.method === 'POST' && raw === '/api/schedule') {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterScheduleBody(await req.json().catch(() => null), selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
     // A node's New session options / dirs / launch (#948): `local` becomes `from.device`, this master's `selfId` becomes `local`.
     if (from && req.method === 'GET' && raw === '/api/launch/options') {
       const dev = url.searchParams.get('device')
@@ -2102,8 +2197,11 @@ export async function startServer({
       profiles: () => deps.profiles(),
       homes: deps.homes,
       items: board.items,
+      agy: deps.agy,
+      launch: () => deps.cfg.launch,
       refresh,
       log,
+      zone: () => scheduleZone(cfg.time),
     })
     process.on('exit', nodePilotCall.closeAll)
     return nodePilotCall
@@ -2198,6 +2296,9 @@ export async function startServer({
       // update does, so the skills in the Claude profiles are the running code's.
       installer: () => runInstaller(root),
       backupSettings: () => backupSettings(),
+      repairAgy: () => {
+        repairAgyStatusLine({ root, log })
+      },
       restart: old => {
         touchCode(old)
         touchCode(root)
@@ -2228,15 +2329,18 @@ export async function startServer({
       items: board.items,
       log,
       // What this node answers itself (#786): a Team of its own config.json, `GET /api/launch/options?device=local`
-      // for its own new-session window (#948), and a start the master placed here.
+      // for its own new-session window (#948), `GET /api/spend?...&local=1` for local fallback (#1003),
+      // and a start the master placed here.
       stays: (entry, raw, search) =>
         entry.group === 'team'
           ? teamConfig(cfg.team) !== null
-          : entry.group === 'launch' && raw === '/api/launch/options'
-            ? new URLSearchParams(search).get('device') === LOCAL
-            : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
-              ? launches.list().some(l => l.id === raw.split('/')[3])
-              : false,
+          : entry.group === 'spend' && raw === '/api/spend'
+            ? new URLSearchParams(search).get('local') === '1'
+            : entry.group === 'launch' && raw === '/api/launch/options'
+              ? new URLSearchParams(search).get('device') === LOCAL
+              : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
+                ? launches.list().some(l => l.id === raw.split('/')[3])
+                : false,
     })
     const upFlags = createNodeMasterFlags({ cfg, log, changed: () => void runRefresh() })
     nodeFlags = upFlags
@@ -2768,6 +2872,20 @@ export async function startServer({
         const r = await pilotCalls.startForItem(item, viewer)
         return json(r.ok ? 200 : 409, r)
       },
+      onNodeHandoff(from, to, name) {
+        const r = rekeyCardState(from, to, name)
+        board.publish()
+        return r
+      },
+      openThreads,
+      cancelMasterSchedule(key) {
+        const mine = listEntries().filter(e => e.key === key)
+        for (const e of mine) removeEntry(e.id)
+        const n = mine.length + dropHeld(key).length + endWatches(key, []).length
+        if (n) refresh()
+        return n
+      },
+      htmlTickets,
     })
     routes.unshift(nodeProxy.route)
     const nodesTelegram = createNodesTelegram({

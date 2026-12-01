@@ -13,6 +13,7 @@ import { createLinks } from '../adapters/links.ts'
 import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
+import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
 import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
@@ -63,7 +64,7 @@ import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { collect } from '../services/board.ts'
 import type { Deps } from '../services/deps.ts'
-import { canCodexFork, canFork } from '../services/launch/fork.ts'
+import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
 import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
@@ -494,9 +495,16 @@ export function createBoardState({
             .map(({ id, title, color }) => ({ id, title, color }))
         : []
     const mpStatus = mokupilotStatus?.()
+    const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
     const devices = others
       ? others.devices.map(d => {
-          if (d.id === LOCAL) return { ...d, lanes: ownLanes, ...(mpStatus && { mokupilotStatus: mpStatus }) }
+          if (d.id === LOCAL)
+            return {
+              ...d,
+              lanes: ownLanes,
+              ...(mpStatus && { mokupilotStatus: mpStatus }),
+              ...(localAgyFork && { agyFork: true }),
+            }
           const n = held?.[d.id] ?? 0
           return n > 0 ? { ...d, held: n } : d
         })
@@ -531,6 +539,8 @@ export function createBoardState({
       fork: canFork(cfg),
       // codexFork: only on a board with a Codex session that can fork, so other boards' payload stays as it was.
       ...(list.some(isCodexItem) && canCodexFork() && { codexFork: true }),
+      // agyFork: only when local or a node has an agy session and agy >= 1.5.18 is available.
+      ...((localAgyFork || others?.devices.some(d => d.agyFork)) && { agyFork: true }),
       // aside: whether a session's sheet offers a side question (/btw typed into the session).
       aside: aside?.() ?? false,
       setup: setup?.() ?? null,

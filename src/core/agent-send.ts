@@ -62,6 +62,8 @@ export const refOf = (t: Pick<Target, 'key' | 'session'>): string => idOf(t.key,
 
 /** A ref SendMessage and `board send` take: 8 hex characters. */
 const HEX_REF = /^[0-9a-f]{8}/i
+/** A bare 8+ hex prefix (e.g. a short session id like `b9c068ec`). */
+const HEX_PREFIX = /^[0-9a-f]{8,}$/i
 
 /**
  * "Name [ref]", as a list shows a target and SendMessage or `board send` takes it; a card whose id is
@@ -183,6 +185,8 @@ export interface AgentView {
   label: string
   agent: string | null
   device: string | null
+  pane?: string | null
+  session?: string | null
   status: string
   sleeping: boolean
   self: boolean
@@ -204,6 +208,8 @@ export function agentViewsOf(
     label: labelOf(t),
     agent: t.agent,
     device: t.device,
+    ...(t.pane && { pane: t.pane }),
+    ...(t.session && { session: t.session }),
     status: t.sleeping ? 'asleep' : t.status || 'live',
     sleeping: t.sleeping,
     self: !!o.selfKey && t.key === o.selfKey,
@@ -283,14 +289,40 @@ export function resolveTarget(
   word: string,
   own = '',
 ): { target: Target } | { error: string; ambiguous: true } | null {
-  const at = parseNodeKey(word.trim())
-  const ref = at && own && at.device === own ? at.key : word
-  let fits = matching(targets, ref)
-  if (!fits.length) {
-    const w = ref.trim().toLowerCase()
-    if (w) {
-      fits = targets.filter(t => t.device === null && t.pane?.toLowerCase() === w)
-      if (!fits.length) fits = targets.filter(t => t.device !== null && parseNodeKey(t.key)?.key.toLowerCase() === w)
+  const trimmed = word.trim()
+  if (!trimmed) return null
+  const at = parseNodeKey(trimmed)
+  let fits: Target[] = []
+  if (at && (!own || at.device !== own)) {
+    fits = matching(targets, trimmed)
+    if (!fits.length) {
+      const onDevice = targets.filter(t => t.device === at.device)
+      const w = at.key.trim().toLowerCase()
+      if (w) {
+        fits = onDevice.filter(
+          t =>
+            parseNodeKey(t.key)?.key.toLowerCase() === w ||
+            t.session?.toLowerCase() === w ||
+            t.pane?.toLowerCase() === w,
+        )
+        if (!fits.length && HEX_PREFIX.test(w))
+          fits = onDevice.filter(t => idOf(t.key, t.session).toLowerCase().startsWith(w))
+      }
+    }
+  } else {
+    const ownOnly = !!(at && own && at.device === own)
+    const pool = ownOnly ? targets.filter(t => t.device === null) : targets
+    const ref = ownOnly && at ? at.key : trimmed
+    fits = matching(pool, ref)
+    if (!fits.length) {
+      const w = ref.trim().toLowerCase()
+      if (w) {
+        fits = pool.filter(t => t.device === null && t.pane?.toLowerCase() === w)
+        if (!fits.length) fits = pool.filter(t => t.device !== null && parseNodeKey(t.key)?.key.toLowerCase() === w)
+        if (!fits.length) fits = pool.filter(t => t.device !== null && t.pane?.toLowerCase() === w)
+        if (!fits.length && HEX_PREFIX.test(w))
+          fits = pool.filter(t => idOf(t.key, t.session).toLowerCase().startsWith(w))
+      }
     }
   }
   if (!fits.length) return null
@@ -299,7 +331,7 @@ export function resolveTarget(
     return {
       ambiguous: true,
       error:
-        `"${word.trim()}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
+        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
         'give its name with its ref, or its key',
     }
   return { target }

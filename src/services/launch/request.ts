@@ -48,6 +48,8 @@ const given = (v: unknown): string | undefined => (v === undefined || v === null
 export interface LaunchRequest {
   /** A Codex fork selected by the server, independently of the new-session agent picker. */
   codexFork?: true
+  /** An Antigravity CLI fork selected by the server, independently of the new-session agent picker. */
+  agyFork?: true
   name: string
   label: string
   cwd: string
@@ -140,6 +142,7 @@ export async function checkRequest(
     nodeProfile: isNodeProfile = false,
     anyPin = false,
     codexFork,
+    agyFork,
   }: {
     categories?: Set<string> | null
     items?: Item[]
@@ -157,7 +160,11 @@ export async function checkRequest(
      * placer may still send the start elsewhere by the folder's checkout.
      */
     anyPin?: boolean
-  } & ({ codexFork: true; profiles?: never } | { codexFork?: never; profiles: ProfileSet }),
+  } & (
+    | { codexFork: true; agyFork?: never; profiles?: never }
+    | { agyFork: true; codexFork?: never; profiles?: never }
+    | { codexFork?: never; agyFork?: never; profiles: ProfileSet }
+  ),
 ): Promise<CheckResult> {
   const fail = (field: string, key: string, vars?: Vars): CheckResult => ({ ok: false, field, error: t(key, vars) })
   const b = isRecord(body) ? body : {}
@@ -256,6 +263,7 @@ export async function checkRequest(
   }
   const none = { profile: '', profileDir: '', configDir: null, profileArgs: [], profileCommand: null }
   if (codexFork) return { ok: true, launch: { ...common, codexFork, agent: CODEX_AGENT, model: null, ...none } }
+  if (agyFork) return { ok: true, launch: { ...common, agyFork, agent: AGY_AGENT, model: null, ...none } }
   // The agent: the one the request names, which the board must offer; else the board's default.
   // Picked here, but refused only after the profile, as before Codex: Codex has no Claude profile.
   const asked = given(b.agent)

@@ -75,7 +75,7 @@ export function StatusControl({ anchor, alerts = 0 }: StatusControlProps) {
           {reading.label} <b>{reading.pct}%</b>
         </span>
       ) : (
-        !presence && <span className="status-usage">{t('limits.unknown')}</span>
+        !presence && <span className="status-usage status-usage-empty">{t('limits.unknown')}</span>
       )}
       {alerts > 0 && (
         <span className="status-alert" title={t('tb.statusAlerts', { n: alerts })}>

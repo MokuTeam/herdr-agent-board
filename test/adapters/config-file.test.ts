@@ -18,22 +18,49 @@ import {
   addTimeProjects,
   configFile,
   type EditResult,
+  editAutoUpdate,
+  editBackup,
   editCategories,
+  editFeatures,
+  editHousekeeping,
   editMokupilot,
+  editNodeSlice,
+  editNodes,
+  editNodesAdding,
+  editPresence,
   editProfiles,
   editSettings,
+  editTeamServices,
+  editThreads,
+  editTodos,
   editTunnel,
+  editTunnelAdmin,
+  editWake,
+  joinTeam,
+  leaveTeam,
   loadConfig,
   saveFoundProfiles,
+  setPwaOn,
+  setRemoteOn,
+  setRemoteOwnerAdmin,
   setTunnelOn,
+  setTunnelSetup,
   takeOverWake,
 } from '../../src/adapters/config-file.ts'
 import { isRecord, renameWithRetry, replaceFile } from '../../src/adapters/json-store.ts'
 import { configDir } from '../../src/adapters/paths.ts'
 import { loadProfiles } from '../../src/adapters/profiles.ts'
+import { TimeError } from '../../src/adapters/time-store.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { sameDir } from '../../src/core/launch/names.ts'
+import { timeConfig } from '../../src/core/time.ts'
+import { dispatch, type GuardState } from '../../src/server/http.ts'
+import { settingsRoute } from '../../src/server/routes/settings.ts'
+import { wakeRoutes } from '../../src/server/routes/wake.ts'
 import { newDropKey } from '../../src/services/backup-server.ts'
+import { editCalendarSettings } from '../../src/services/calendar-settings.ts'
+import { withNewProject } from '../../src/services/time.ts'
+import { createWakeControl } from '../../src/services/wake/control.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const saved = (): Record<string, unknown> => JSON.parse(readFileSync(configFile(), 'utf8'))
@@ -755,3 +782,214 @@ test('a busy lock in a writer that answers for itself: the takeover says it in w
   assert.equal(readFileSync(key, 'utf8'), 'old key')
   assert.equal(((saved().backup as Record<string, unknown>).server as Record<string, unknown>).set, 'x')
 }, 15_000)
+
+test('every config.json writer refuses a broken or non-object file with the parse failure, keeps it byte for byte, and writes defaults when missing', async () => {
+  const home = profileHome()
+  useLanguage('en')
+
+  const writers = (backupDir: string): Array<[string, () => EditResult]> => [
+    ['setRemoteOn', () => setRemoteOn(true)],
+    ['setRemoteOwnerAdmin', () => setRemoteOwnerAdmin(true)],
+    ['setPwaOn', () => setPwaOn(true)],
+    ['editTunnel', () => editTunnel({ host: 'ssh.example.com' })],
+    ['editTunnelAdmin', () => editTunnelAdmin({ user: 'admin' })],
+    [
+      'setTunnelSetup',
+      () => setTunnelSetup({ case: '2', address: 'https://board.example.com', at: '2026-11-28T00:00:00.000Z' }),
+    ],
+    ['setTunnelOn', () => setTunnelOn(true)],
+    ['editSettings', () => editSettings({ language: 'ru' })],
+    ['editMokupilot', () => editMokupilot({ mode: 'local' })],
+    ['editPresence', () => editPresence({ on: true, mode: 'auto' })],
+    ['editTodos', () => editTodos({ mode: 'agents' })],
+    ['editThreads', () => editThreads({ mode: 'agents' })],
+    ['editFeatures', () => editFeatures({ watches: true })],
+    ['editAutoUpdate', () => editAutoUpdate({ on: true })],
+    ['editHousekeeping', () => editHousekeeping({ memory: { on: true } })],
+    ['joinTeam', () => joinTeam({ hub: 'ws://127.0.0.1:7443', name: 'me' })],
+    ['leaveTeam', () => leaveTeam()],
+    ['editTeamServices', () => editTeamServices(() => ({ ok: true, services: [] }))],
+    ['editBackup', () => editBackup({ folder: backupDir })],
+    ['addTimeProjects', () => addTimeProjects('a', ['X'])],
+    ['editWake', () => editWake({ on: true })],
+    ['takeOverWake', () => takeOverWake({ enabled: true })],
+    ['editCategories', () => editCategories({ op: 'create', id: 'acme', title: 'Acme' })],
+    ['editProfiles', () => editProfiles({ op: 'update', id: 'default', title: 'Mine' }, { home })],
+    [
+      'editNodes',
+      () =>
+        editNodes(n => {
+          n.x = 1
+          return true
+        }),
+    ],
+    [
+      'editNodesAdding',
+      () =>
+        editNodesAdding(n => {
+          n.x = 1
+          return true
+        }),
+    ],
+    ['editNodeSlice', () => editNodeSlice(r => ({ ...r, node: { id: 'n1', port: 1 } }))],
+    ['editCalendarSettings', () => editCalendarSettings({ op: 'on', on: true })],
+  ]
+
+  // 1. Broken JSON and non-object JSON: every writer refuses with the parse error and leaves the file byte for byte.
+  for (const [label, broken, errPattern] of [
+    ['syntax error', '{"language": "en",', /JSON Parse error|Unexpected/],
+    ['array root', '[1, 2, 3]', /JSON root must be an object/],
+    ['string root', '"hello"', /JSON root must be an object/],
+  ] as const) {
+    const backupDir = join(home, 'backup')
+    mkdirSync(backupDir, { recursive: true })
+    mkdirSync(configDir(), { recursive: true })
+    writeFileSync(configFile(), broken)
+    for (const [name, run] of writers(backupDir)) {
+      const r = run()
+      assert.equal(r.ok, false, `${label}: ${name} must refuse`)
+      const err = r.ok ? '' : r.error
+      assert.match(err, /does not read as JSON/, `${label}: ${name} error`)
+      assert.match(err, errPattern, `${label}: ${name} parse failure`)
+      assert.equal(readFileSync(configFile(), 'utf8'), broken, `${label}: ${name} left file untouched`)
+    }
+    assert.equal(saveFoundProfiles(join(home, '.claude'), home), false, `${label}: saveFoundProfiles`)
+    assert.equal(readFileSync(configFile(), 'utf8'), broken)
+    const loaded = loadConfig()
+    assert.ok(loaded.categories.length > 0)
+    assert.equal(readFileSync(configFile(), 'utf8'), broken)
+
+    const tc = timeConfig({ zone: 'UTC' })
+    assert.ok(tc)
+    let called = false
+    assert.throws(
+      () =>
+        withNewProject(
+          tc,
+          c => {
+            called = true
+            return c
+          },
+          () => ({
+            id: 'e1',
+            client: 'a',
+            project: 'NewP',
+            description: '',
+            tags: [],
+            start: '2026-11-28T00:00:00.000Z',
+            stop: '2026-11-28T00:01:00.000Z',
+            date: '2026-11-28',
+            by: 'user',
+            at: 0,
+            changed: 0,
+            changedBy: 'user',
+            rev: 1,
+          }),
+        ),
+      (e: unknown) => e instanceof TimeError && /does not read as JSON/.test(e.message) && errPattern.test(e.message),
+    )
+    assert.equal(called, false)
+    assert.equal(readFileSync(configFile(), 'utf8'), broken)
+  }
+
+  // 2. Missing config.json: creating writers seed DEFAULT_CONFIG + their change.
+  for (const [name, check] of [
+    [
+      'setRemoteOn',
+      () => {
+        assert.deepEqual(setRemoteOn(true), { ok: true })
+        assert.deepEqual(saved().remote, { on: true })
+      },
+    ],
+    [
+      'joinTeam',
+      () => {
+        assert.deepEqual(joinTeam({ hub: 'ws://127.0.0.1:7443', name: 'me' }), { ok: true })
+        assert.deepEqual(saved().team, { hub: 'ws://127.0.0.1:7443', name: 'me' })
+      },
+    ],
+    [
+      'editWake',
+      () => {
+        assert.deepEqual(editWake({ on: true }), { ok: true })
+        assert.deepEqual(saved().wake, { enabled: true })
+      },
+    ],
+    [
+      'editCalendarSettings',
+      () => {
+        assert.deepEqual(editCalendarSettings({ op: 'on', on: true }), { ok: true })
+        assert.equal((saved().calendar as Record<string, unknown>).on, true)
+      },
+    ],
+  ] as const) {
+    isolatedHome()
+    check()
+    assert.ok(Array.isArray(saved().categories), `${name} wrote default categories`)
+  }
+
+  // 3. Valid config.json: edits succeed and keep unrelated keys.
+  isolatedHome()
+  seed({ language: 'en', keepMe: 42 })
+  assert.deepEqual(setRemoteOn(true), { ok: true })
+  assert.deepEqual(joinTeam({ hub: 'ws://127.0.0.1:7443', name: 'me' }), { ok: true })
+  assert.deepEqual(editWake({ on: true }), { ok: true })
+  assert.equal(saved().keepMe, 42)
+  assert.deepEqual(saved().team, { hub: 'ws://127.0.0.1:7443', name: 'me' })
+  assert.deepEqual(leaveTeam(), { ok: true })
+  assert.equal('team' in saved(), false)
+  assert.equal(saved().keepMe, 42)
+})
+
+const CLI_ENTRY = fileURLToPath(new URL('../../src/entrypoints/cli.ts', import.meta.url))
+
+test('CLI and web routes surface the parse failure and leave broken config.json byte for byte', async () => {
+  isolatedHome()
+  useLanguage('en')
+  const broken = '{"language":"en",'
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(configFile(), broken)
+
+  // CLI: board remote on & board tunnel off refuse non-zero with the parse failure.
+  for (const args of [
+    ['remote', 'on'],
+    ['tunnel', 'off'],
+  ]) {
+    const res = Bun.spawnSync([process.execPath, CLI_ENTRY, ...args], {
+      env: { ...process.env },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const out = `${new TextDecoder().decode(res.stdout)}\n${new TextDecoder().decode(res.stderr)}`
+    assert.notEqual(res.exitCode, 0, `board ${args.join(' ')} must fail`)
+    assert.match(out, /does not read as JSON/)
+    assert.match(out, /JSON Parse error|Unexpected/)
+    assert.equal(readFileSync(configFile(), 'utf8'), broken)
+  }
+
+  // Web routes: POST /api/settings and POST /api/wake answer 409 with the parse failure.
+  const wake = createWakeControl({ cfg: loadConfig(), starter: () => {} })
+  try {
+    const routes = [settingsRoute(), ...wakeRoutes(wake)]
+    const state: GuardState = { port: 12399, token: 't', stale: () => false }
+    for (const [path, payload] of [
+      ['/api/settings', { language: 'ru' }],
+      ['/api/wake', { op: 'on' }],
+    ] as const) {
+      const req = new Request(`http://127.0.0.1:12399${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify(payload),
+      })
+      const res = await dispatch(routes, req, new URL(req.url), path, state)
+      assert.equal(res.status, 409)
+      const body = (await res.json()) as { ok: boolean; error?: string }
+      assert.equal(body.ok, false)
+      assert.match(body.error ?? '', /does not read as JSON/)
+      assert.match(body.error ?? '', /JSON Parse error|Unexpected/)
+      assert.equal(readFileSync(configFile(), 'utf8'), broken)
+    }
+  } finally {
+    wake.stop()
+  }
+})

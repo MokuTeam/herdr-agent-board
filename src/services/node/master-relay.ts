@@ -75,6 +75,8 @@ export interface MasterRelayDeps {
   log(text: string): void
   /** How long an answer's head may take (paced tests set it). */
   headMs?: number
+  /** Head wait for slow move entries (tests set it). */
+  moveHeadMs?: number
   /** The most bytes a streamed answer keeps for a slow caller before the master waits. */
   streamQueueBytes?: number
   /**
@@ -136,7 +138,7 @@ async function bodyUpTo(req: Request, max: number): Promise<Uint8Array<ArrayBuff
 }
 
 export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
-  const headMs = deps.headMs ?? DEFAULT_HEAD_MS
+  const headMs = deps.headMs ?? knobMs('BOARD_RELAY_HEAD_MS', DEFAULT_HEAD_MS)
   const maxQueue = Math.max(64, deps.streamQueueBytes ?? DEFAULT_STREAM_QUEUE_BYTES)
   const encoder = new TextEncoder()
   const clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
@@ -361,6 +363,9 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         ...(write && bytes.byteLength > 0 && !large && { body: Buffer.from(bytes).toString('base64') }),
         ...(large && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
       }
+      const entryHeadMs = match.kind === 'table' ? match.entry.headMs : undefined
+      const waitMs =
+        entryHeadMs !== undefined ? (deps.moveHeadMs ?? knobMs('BOARD_RELAY_MOVE_HEAD_MS', entryHeadMs)) : headMs
       return new Promise<Response>(resolve => {
         const onAbort = (): void => {
           const w = waiting.get(id)
@@ -377,7 +382,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
           req.signal.removeEventListener('abort', onAbort)
           emit('close', { id })
           resolve(refused(504, write ? RELAY_ERRORS.unknown : RELAY_ERRORS.timeout))
-        }, headMs)
+        }, waitMs)
         waiting.set(id, {
           resolve,
           timer,

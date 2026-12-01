@@ -12,15 +12,21 @@ import { normalizeDeviceColor } from './device-color.ts'
 import { type DeviceMarker, deviceMarkerOf, markerConfigOf } from './device-marker.ts'
 import { type GitFacts, gitFactsOf } from './git-access.ts'
 import { isRoutableNodeAddress, plainAddress } from './mokupilot-mode.ts'
-import { DEVICE_ID, isDevice, LOCAL, matchNodeKey, parseNodeKey, resolveBoardKey, validMasterUrl } from './node-key.ts'
+import {
+  DEVICE_ID,
+  isDevice,
+  LOCAL,
+  matchNodeKey,
+  NODE_PORT,
+  parseNodeKey,
+  resolveBoardKey,
+  validMasterUrl,
+} from './node-key.ts'
 import { repoAddress } from './portable.ts'
 import { hasUnprintable } from './team.ts'
 
 // The device id and the prefixed keys live in a leaf module the page can import (core/node-key.ts).
-export { DEVICE_ID, LOCAL, matchNodeKey, parseNodeKey, resolveBoardKey, validMasterUrl }
-
-/** The node's door, on 127.0.0.1, when `node.port` and a link's `port` do not say. */
-export const NODE_PORT = 12430
+export { DEVICE_ID, LOCAL, matchNodeKey, NODE_PORT, parseNodeKey, resolveBoardKey, validMasterUrl }
 
 export type LinkConfig =
   | { kind: 'ssh'; host: string; sshPort: number; user: string; port: number }
@@ -111,6 +117,12 @@ export interface NodesConfig {
    * it runs that session itself: `<workRoot>/<host>/<path>`, as a node's own `workRoot`. Absent: `~/work`.
    */
   workRoot?: string
+  /**
+   * Checkouts of this computer by a repository's address (#988), e.g.
+   * `{ "github.com/acme/atlas": "~/Projects/atlas" }`: a device move to the master for a session
+   * that never ran here uses that checkout before other known folders or cloning under `workRoot`.
+   */
+  repos?: Record<string, string>
   /** How a card shows its machine (#789, core/device-marker.ts); absent: today's corner. */
   marker?: DeviceMarker
 }
@@ -160,7 +172,7 @@ const given = (v: unknown): boolean => v !== undefined && v !== null
 const bare = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
-const TOP_KEYS = ['id', 'order', 'whenFull', 'lanes', 'relay', 'devices', 'workRoot', 'marker']
+const TOP_KEYS = ['id', 'order', 'whenFull', 'lanes', 'relay', 'devices', 'workRoot', 'repos', 'marker']
 const DEVICE_KEYS = [
   'title',
   'color',
@@ -532,6 +544,9 @@ export function nodesConfig(raw: unknown, hostName = ''): NodesConfig | null {
   if (isText(raw.workRoot, 1024)) workRoot = raw.workRoot
   else if (given(raw.workRoot)) flag('workRoot', 'type')
 
+  const repos = given(raw.repos) ? reposOf(raw.repos) : null
+  if (given(raw.repos) && !repos) flag('repos', 'type')
+
   let marker: DeviceMarker | undefined
   if (given(raw.marker)) {
     const m = deviceMarkerOf(raw.marker)
@@ -548,6 +563,7 @@ export function nodesConfig(raw: unknown, hostName = ''): NodesConfig | null {
     devices,
     problems,
     ...(workRoot !== undefined && { workRoot }),
+    ...(repos && Object.keys(repos).length > 0 && { repos }),
     ...(marker && { marker }),
   }
 }

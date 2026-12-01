@@ -1015,4 +1015,48 @@ describe('the installer, once for each commit the board starts on (#797)', () =>
     await back().update.started()
     expect(calls).toEqual(['backup', 'installer'])
   })
+
+  test('repairAgy runs on started() even when installedCommit matches, and on Windows only once settled (#961)', async () => {
+    const { calls, deps } = steps()
+    let repairs = 0
+    const guard = (file: string): void => writeAlive(file)
+    const { fresh, old } = besidePlugin(root)
+    const record = { commit: repo.b, from: repo.a, root, old, fresh, at: 1 }
+
+    // On Windows while pending is still ready (not settled), neither installer nor repairAgy runs.
+    writePending(pendingFile(), { ...record, phase: 'ready' })
+    await make({
+      ...deps,
+      platform: 'win32',
+      guard,
+      commit: async () => repo.b,
+      repairAgy: () => void repairs++,
+    }).update.started()
+    expect(calls).toEqual([])
+    expect(repairs).toBe(0)
+
+    // Once applied and settled, both installer and repairAgy run.
+    writePending(pendingFile(), { ...record, phase: 'applied' })
+    await make({
+      ...deps,
+      platform: 'win32',
+      guard,
+      commit: async () => repo.b,
+      repairAgy: () => void repairs++,
+    }).update.started()
+    expect(calls).toEqual(['backup', 'installer'])
+    expect(repairs).toBe(1)
+
+    // On a subsequent start on the same commit, installer is skipped via installed.json,
+    // while repairAgy still runs (e.g. if the checkout moved).
+    await make({
+      ...deps,
+      platform: 'win32',
+      guard,
+      commit: async () => repo.b,
+      repairAgy: () => void repairs++,
+    }).update.started()
+    expect(calls).toEqual(['backup', 'installer'])
+    expect(repairs).toBe(2)
+  })
 })

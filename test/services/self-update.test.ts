@@ -588,3 +588,30 @@ test('archive install without canRestart skips as restart; adoption refusals ski
     expect(w.git).toEqual([])
   }
 })
+
+test('repairAgy runs on self-update completion even when installer is false or no restart was needed (#961)', async () => {
+  const w1 = world(
+    { changed: ['src/core/board.ts'] },
+    {
+      repairAgy: () => {
+        w1.events.push('repairAgy')
+      },
+    },
+  )
+  await createSelfUpdate(w1.deps).check()
+  const res1 = await createSelfUpdate(w1.deps).resume()
+  expect(res1?.outcome).toBe('updated')
+  expect(w1.events).toEqual(['fetch', 'pending', 'merge', 'restart', 'repairAgy'])
+
+  const w2 = world(
+    { changed: ['README.md'] },
+    {
+      repairAgy: () => {
+        w2.events.push('repairAgy')
+      },
+    },
+  )
+  const res2 = await createSelfUpdate(w2.deps).check()
+  expect(res2.outcome).toBe('updated')
+  expect(w2.events).toEqual(['fetch', 'pending', 'merge', 'repairAgy'])
+})

@@ -6,7 +6,9 @@ import { devicesForNode, nodeSlicesView, nodesAnswerForNode, slicesOf } from '..
 import {
   masterBulkBody,
   masterNodesBody,
+  masterScheduleBody,
   nodeBulkBody,
+  RELAY_MOVE_HEAD_MS,
   relayBodyWants,
   relayDevicesPath,
   relayMatch,
@@ -20,6 +22,7 @@ const never = () => false
 test('Team, Devices and its forms, starts and their follow-ups are in the table; Move master role and focus are not', () => {
   for (const [m, p] of [
     ['GET', '/api/team'],
+    ['GET', '/api/spend'],
     ['POST', '/api/team/send'],
     ['POST', '/api/team/draft/abc/send'],
     ['GET', '/api/team/unread'],
@@ -35,6 +38,7 @@ test('Team, Devices and its forms, starts and their follow-ups are in the table;
     ['POST', '/api/move'],
     ['POST', '/api/sleep'],
     ['POST', '/api/archive'],
+    ['POST', '/api/schedule'],
   ] as const)
     expect([m, p, relayTablePath(m, p)]).toEqual([m, p, true])
   for (const [m, p] of [
@@ -45,7 +49,20 @@ test('Team, Devices and its forms, starts and their follow-ups are in the table;
     ['GET', '/api/teams'],
   ] as const)
     expect([m, p, relayTablePath(m, p)]).toEqual([m, p, false])
-  expect(relayMatch('POST', '/api/move', never)).toMatchObject({ kind: 'table', entry: { when: 'device' } })
+  expect(relayMatch('POST', '/api/move', never)).toMatchObject({
+    kind: 'table',
+    entry: { when: 'device', headMs: RELAY_MOVE_HEAD_MS },
+  })
+  expect(RELAY_MOVE_HEAD_MS).toBe(30 * 60_000)
+  for (const [m, p] of [
+    ['GET', '/api/threads'],
+    ['POST', '/api/sleep'],
+    ['POST', '/api/archive'],
+    ['POST', '/api/launch'],
+  ] as const) {
+    const matched = relayMatch(m, p, never)
+    expect(matched?.kind === 'table' && matched.entry.headMs).toBeUndefined()
+  }
   expect(relayMatch('POST', '/api/sleep', never)).toMatchObject({ kind: 'table', entry: { when: 'foreign' } })
 })
 
@@ -56,12 +73,20 @@ test("a body-gated path goes up only for a move to another device or another mac
   expect(relayBodyWants('device', '/api/move', { targets: ['@cleo:k1'], device: 'local' }, 'ben')).toBe(true)
   expect(relayBodyWants('device', '/api/move', { targets: ['@ben:k1'], device: 'local' }, 'ben')).toBe(false)
   expect(relayBodyWants('device', '/api/move', { targets: ['a'], profile: 'work' }, 'ben')).toBe(false)
+  expect(relayBodyWants('device', '/api/move', { targets: ['@ben:k1'], profile: 'work' }, 'ben')).toBe(false)
+  expect(relayBodyWants('device', '/api/move', { targets: ['@cleo:k1'], profile: 'work' }, 'ben')).toBe(true)
+  expect(relayBodyWants('device', '/api/move', { targets: ['a', '@cleo:k1'], profile: 'work' }, 'ben')).toBe(true)
   expect(relayBodyWants('foreign', '/api/sleep', { targets: ['@cleo:k1'] }, 'ben')).toBe(true)
   expect(relayBodyWants('foreign', '/api/sleep', { targets: ['@ben:k1', 'p1'] }, 'ben')).toBe(false)
   expect(relayBodyWants('foreign', '/api/archive', { op: 'archive', keys: ['@cleo:k1'] }, 'ben')).toBe(true)
   expect(relayBodyWants('foreign', '/api/archive', { op: 'archive', targets: ['@cleo:k1'] }, 'ben')).toBe(false)
   expect(relayBodyWants('foreign', '/api/sleep', null, 'ben')).toBe(false)
   expect(relayBodyWants('foreign', '/api/sleep', ['@cleo:k1'], 'ben')).toBe(false)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: '@cleo:e1' }, 'ben')).toBe(true)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: '@ben:e1' }, 'ben')).toBe(false)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel', id: 'e1' }, 'ben')).toBe(false)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@cleo:k1' }, 'ben')).toBe(true)
+  expect(relayBodyWants('foreign', '/api/schedule', { op: 'cancel-all', key: '@ben:k1' }, 'ben')).toBe(false)
 })
 
 test('a node names its own sessions by prefixed key and its own device by id; the master strips its own', () => {
@@ -89,6 +114,13 @@ test('a node names its own sessions by prefixed key and its own device by id; th
   expect(masterBulkBody('/api/sleep', { targets: ['@ben:k2'] }, 'atlas')).toEqual({ targets: ['@ben:k2'] })
   expect(masterBulkBody('/api/sleep', 'odd', 'atlas')).toBe('odd')
   expect(masterBulkBody('/api/threads', { targets: ['@atlas:k1'] }, 'atlas')).toEqual({ targets: ['@atlas:k1'] })
+  expect(masterScheduleBody({ op: 'cancel', id: '@atlas:e1' }, 'atlas')).toEqual({ op: 'cancel', id: 'e1' })
+  expect(masterScheduleBody({ op: 'cancel', id: '@ben:e1' }, 'atlas')).toEqual({ op: 'cancel', id: '@ben:e1' })
+  expect(masterScheduleBody({ op: 'cancel-all', key: '@atlas:k1' }, 'atlas')).toEqual({ op: 'cancel-all', key: 'k1' })
+  expect(masterScheduleBody({ op: 'cancel-all', key: '@ben:k1' }, 'atlas')).toEqual({
+    op: 'cancel-all',
+    key: '@ben:k1',
+  })
 })
 
 test("Team for a relayed owner: all of it but the passkey's window and its list's changes; Devices' paths", () => {

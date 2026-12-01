@@ -32,7 +32,13 @@
 //   board schedule --move <id>   moves an entry parked with an archived session to this session
 //                            (or --session's), into the schedule as Return would put it back
 //   board unschedule <id|all>    removes an entry, a parked one too (all: every entry of this session)
-//   board call-report --session <id> --file <report.md> [--report-id <stable-id>]
+//   board call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy]
+//                            tells the source session a fork of it went into a MokuPilot call, sets
+//                            its card waiting on the call, and waits until it is free (waking it)
+//   board call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy]
+//                            closes a MokuPilot call that ended without a report, clears that call's
+//                            wait on the card, and queues one short line once (idempotent by call-id)
+//   board call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy]
 //                            a MokuPilot call's results (services/mokupilot.ts) for the
 //                            session it was a fork of: the board types them in once the session
 //                            is free, for its information, waking it if it sleeps
@@ -150,7 +156,10 @@ import { homedir, hostname, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import {
+  callEndIdentity,
+  callStartIdentity,
   enqueueReport,
+  findCallStartByCallId,
   getReceipt,
   type Receipt,
   readReport,
@@ -193,6 +202,13 @@ import { peekAgySleepers, peekPiSleepers, wakeCodexFile } from '../adapters/wake
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { formatListLines } from '../core/board-list.ts'
 import { withBoardPaths } from '../core/board-paths.ts'
+import {
+  CALL_ID_RE,
+  type CallHarness,
+  parseCallEndInput,
+  parseCallStartInput,
+  parseHarnessFlag,
+} from '../core/call-start.ts'
 import { categoryFor, categoryInfo, itemLane } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
@@ -208,9 +224,10 @@ import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { agyCommand, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
+import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
-import { isNodeOnly, type NodesConfig, nodeConfig, nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import { isNodeOnly, LOCAL, type NodesConfig, nodeConfig, nodeKey, nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
@@ -228,7 +245,7 @@ import {
   stamp,
   waitsPart,
 } from '../core/schedule-cli.ts'
-import { MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
+import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
@@ -251,6 +268,13 @@ import {
   profileDoubt,
 } from '../services/archive.ts'
 import { collect } from '../services/board.ts'
+import {
+  clearCallStartWaitForSession,
+  enqueueCallEnd,
+  enqueueCallStart,
+  findCardCallWaitByCallId,
+  formatCallStartReceiptJson,
+} from '../services/call-start.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
@@ -259,7 +283,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] | move <id|name|pane>... --device <id|local> [--dry-run] | fork [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-report --session <id> --file <report.md> [--report-id <stable-id>] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -1590,33 +1614,66 @@ async function main(): Promise<void> {
     return
   }
   if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
-    const id = words[0].toLowerCase()
-    // Not in the schedule: one parked with an archived session goes from its record.
-    const removed = removeEntry(id)
-    const held = removed ? null : heldEntry(id)
-    const e = removed ?? (held && dropHeld(held.record.key, id)[0])
-    // A watch (#486), whether watches are on or not: removing one runs nothing.
-    const watch = e ? null : removeWatch(id)
-    if (watch)
-      return console.log(
-        `ok · removed watch ${watch.id}${watch.name ? ` (${watch.name})` : ''}: ${clip(watch.probe.cmd)}`,
-      )
-    if (!e && nodeConfig(cfg.node)) {
+    const rawId = words[0]
+    const node = nodeConfig(cfg.node)
+    const selfId = node ? node.id : (masterNodes()?.id ?? '')
+    const at = parseNodeKey(rawId)
+    if (!at || at.device === selfId) {
+      const id = (at ? at.key : rawId).toLowerCase()
+      // Not in the schedule: one parked with an archived session goes from its record.
+      const removed = removeEntry(id)
+      const held = removed ? null : heldEntry(id)
+      const e = removed ?? (held && dropHeld(held.record.key, id)[0])
+      // A watch (#486), whether watches are on or not: removing one runs nothing.
+      const watch = e ? null : removeWatch(id)
+      if (watch)
+        return console.log(
+          `ok · removed watch ${watch.id}${watch.name ? ` (${watch.name})` : ''}: ${clip(watch.probe.cmd)}`,
+        )
+      if (e)
+        return console.log(
+          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(e.text)}`,
+        )
+    }
+    if (at && at.device !== selfId) {
+      await cancelRemoteSchedule(rawId, at.device, rawId)
+      return
+    }
+    if (!node && masterNodes()) {
+      const body = cfg.web === false ? null : await boardAnswer()
+      const schedules = body && Array.isArray(body.schedules) ? body.schedules : []
+      const want = rawId.toLowerCase()
+      const remoteMatches = schedules.filter((e): e is Record<string, unknown> => {
+        if (!isRecord(e) || typeof e.id !== 'string') return false
+        const parsed = parseNodeKey(e.id)
+        return !!parsed && parsed.key.toLowerCase() === want
+      })
+      if (remoteMatches.length > 1) {
+        const list = remoteMatches.map(e => String(e.id)).join(', ')
+        throw new Error(`"${rawId}" fits ${remoteMatches.length} schedule entries (${list}); give its full id`)
+      }
+      const hit = remoteMatches[0]
+      if (hit && typeof hit.id === 'string') {
+        const dev = parseNodeKey(hit.id)?.device ?? ''
+        await cancelRemoteSchedule(hit.id, dev, hit.id)
+        return
+      }
+    }
+    if (node) {
       const caller = await nodeCaller()
       const { forwardNodeCall } = await import('./node-call.ts')
       process.exitCode = await forwardNodeCall({
         cmd: 'unschedule',
-        argv: [words[0]],
+        argv: [rawId],
         session: caller?.key ?? null,
         port: cfg.port,
       })
       return
     }
-    if (!e) throw new Error(`no entry "${words[0]}"; see board schedule`)
-    return console.log(
-      `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(e.text)}`,
-    )
+    throw new Error(`no entry "${rawId}"; see board schedule`)
   }
+  if (cmd === 'call-start') return callStart()
+  if (cmd === 'call-end') return callEnd()
   if (cmd === 'call-report') return callReport()
   if (cmd === 'remote') return remote()
   if (cmd === 'tunnel') return tunnel()
@@ -1642,6 +1699,7 @@ async function main(): Promise<void> {
   if (cmd === 'sleep') return sleep()
   if (cmd === 'move') return move()
   if (cmd === 'fork') return fork()
+  if (cmd === 'handoff') return handoff()
   if (cmd === 'resume')
     return flagWords.includes('--pi')
       ? resumePi()
@@ -1692,6 +1750,40 @@ async function main(): Promise<void> {
         port: cfg.port,
       })
       return
+    }
+  }
+
+  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined) {
+    const node = nodeConfig(cfg.node)
+    if (node) {
+      const trimmed = target.trim()
+      const at = parseNodeKey(trimmed)
+      if (at && at.device !== node.id) {
+        if (UUID.test(at.key) || at.key.startsWith('pane-')) {
+          return cancelAllRemoteSchedule(trimmed, at.device)
+        }
+        const look = await foreignBoardLookup(node.id)
+        const m = look.match(trimmed)
+        if (m && 'error' in m) throw new Error(m.error)
+        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? at.device)
+        throw new Error(`no session "${target}" on the board`)
+      }
+      const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+      const localMatches = matchLocalItems(localItems, trimmed, node.id, parseTo)
+      const archivedMatch = localMatches.length
+        ? undefined
+        : listArchive().find(x =>
+            [x.name, x.autoName, x.pane, x.session, x.key].some(
+              v => v && v.toLowerCase() === (at ? at.key : trimmed).toLowerCase(),
+            ),
+          )
+      if (!localMatches.length && !archivedMatch) {
+        const look = await foreignBoardLookup(node.id)
+        const m = look.match(trimmed)
+        if (m && 'error' in m) throw new Error(m.error)
+        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? '')
+        throw new Error(`no session "${target}" on the board or in its archive`)
+      }
     }
   }
 
@@ -1746,7 +1838,17 @@ async function main(): Promise<void> {
         )
       }
       // Back at work: whatever it waited for has arrived, whatever it asked is settled.
-      writeCard(s.key, { doing: text, wait: '', waitSince: '', ask: '', askSince: '', result: '', by: 'agent' })
+      writeCard(s.key, {
+        doing: text,
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: '',
+        by: 'agent',
+      })
       ended = await endWatch(s)
       break
     case 'wait': {
@@ -1765,7 +1867,7 @@ async function main(): Promise<void> {
             flagWords,
             after: dashes < 0 ? [] : argv.slice(dashes + 1),
             now,
-            setWait: wait => writeCard(s.key, { wait, waitSince: now, by: 'agent' }),
+            setWait: wait => writeCard(s.key, { wait, waitSince: now, callWait: '', callWaits: '', by: 'agent' }),
             note: schedulerNote,
             alsoEnd: await takenOver(s),
           }),
@@ -1776,7 +1878,7 @@ async function main(): Promise<void> {
         await postRemoteSession(s.key, 'card', { wait: text, by: 'agent' }, s.device, s.name ?? s.key)
         return console.log(`ok · ${remoteLine({ ...s.remoteItem, wait: text }, s.cwd)} (on node ${s.device})`)
       }
-      writeCard(s.key, { wait: text, waitSince: now, by: 'agent' })
+      writeCard(s.key, { wait: text, waitSince: now, callWait: '', callWaits: '', by: 'agent' })
       ended = await endWatch(s)
       // Watches off (#486): --probe is words of the text, as before; said only where it was given.
       if (!watchesConfig(gate.watches) && flagWords.includes('--probe'))
@@ -1833,7 +1935,17 @@ async function main(): Promise<void> {
           `ok · ${remoteLine({ ...s.remoteItem, doing: '', wait: '', ask: '', result: text }, s.cwd)} (on node ${s.device})`,
         )
       }
-      writeCard(s.key, { doing: '', wait: '', waitSince: '', ask: '', askSince: '', result: text, by: 'agent' })
+      writeCard(s.key, {
+        doing: '',
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: text,
+        by: 'agent',
+      })
       ended = await endWatch(s)
       break
     case 'clear':
@@ -1844,7 +1956,16 @@ async function main(): Promise<void> {
           `ok · ${remoteLine({ ...s.remoteItem, doing: '', wait: '', ask: '', result: '' }, s.cwd)} (on node ${s.device})`,
         )
       }
-      writeCard(s.key, { doing: '', wait: '', waitSince: '', ask: '', askSince: '', result: '' })
+      writeCard(s.key, {
+        doing: '',
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: '',
+      })
       ended = await endWatch(s)
       break
     case 'favorite': {
@@ -1902,6 +2023,7 @@ async function main(): Promise<void> {
     case 'unschedule': {
       // An id is removed above, whoever set it; here only "all" of this session's, parked ones too.
       if (words[0]?.toLowerCase() !== 'all') throw new Error('usage: board unschedule <id|all>')
+      if (s.device) return cancelAllRemoteSchedule(s.key, s.device)
       const mine = listEntries().filter(e => e.key === s.key)
       for (const e of mine) removeEntry(e.id)
       const n = mine.length + dropHeld(s.key).length + endWatches(s.key, await takenOver(s)).length
@@ -2142,6 +2264,72 @@ async function fork(): Promise<void> {
 }
 
 /**
+ * `board handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"]`:
+ * continues a session in another agent or Claude profile with a bounded handoff of its context,
+ * moves its card thread, lane and time, and archives the old session with a link.
+ */
+async function handoff(): Promise<void> {
+  const { handoffTargetSpec, parseHandoffArgs, parseHandoffTarget } = await import('../core/handoff.ts')
+  const parsed = parseHandoffArgs(words, target)
+  if (!parsed.ok) throw new Error(parsed.error)
+  const valid = parseHandoffTarget(parsed.toRaw)
+  if (!valid.ok) throw new Error(valid.error)
+  const wantedSession = parsed.session
+  const node = nodeConfig(cfg.node)
+  const { foreignTargets } = await import('./node-remote-cli.ts')
+  const up =
+    node && wantedSession && !foreignTargets([wantedSession], node.id)
+      ? (await foreignTargetsUp([wantedSession], node.id))[0]
+      : wantedSession
+  const key = node && up && foreignTargets([up], node.id) ? up : undefined
+  let s: { key: string; name?: string | undefined }
+  if (key) s = { key, name: wantedSession || key }
+  else if (!node && wantedSession && masterNodes()) {
+    const hit = await resolveMasterSession(wantedSession)
+    s = hit.kind === 'remote' || hit.kind === 'local' ? { key: hit.key, name: hit.name } : await resolveSession()
+  } else if (wantedSession && !target) {
+    const tLower = wantedSession.toLowerCase()
+    const hit = (await collect(deps)).find(i =>
+      [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === tLower),
+    )
+    if (!hit) throw new Error(`no session "${wantedSession}" on the board`)
+    s = { key: hit.key, name: hit.name }
+  } else {
+    s = await resolveSession()
+  }
+  if (cfg.web === false) throw new Error('board handoff goes through the web board, and config.json turns it off')
+  const to = handoffTargetSpec(valid.target)
+  const res = await fetch(`http://127.0.0.1:${cfg.port ?? 12422}/api/session/${encodeURIComponent(s.key)}/handoff`, {
+    method: 'POST',
+    headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      to,
+      ...(forkName && { name: forkName }),
+      ...(parsed.note && { note: parsed.note }),
+      by: 'agent',
+    }),
+    signal: AbortSignal.timeout(150_000),
+  }).catch(() => null)
+  if (!res) throw new Error('the web board does not answer, and board handoff goes through it (board doctor)')
+  const body: unknown = await res.json().catch(() => null)
+  if (!isRecord(body) || body.ok !== true)
+    throw new Error(String((isRecord(body) && body.error) || `the web board answered ${res.status}`))
+  const oldLabel = s.name || s.key.slice(0, 8)
+  const newKey = String(body.key ?? '')
+  const newName = String(body.name ?? oldLabel)
+  const threadsMoved = Number(body.threadsMoved) || 0
+  const timeMoved = Number(body.timeMoved) || 0
+  const movedParts = [
+    body.archived ? 'archived' : body.archiveError ? `not archived (${String(body.archiveError)})` : '',
+    threadsMoved ? `${threadsMoved} thread${threadsMoved === 1 ? '' : 's'}` : '',
+    timeMoved ? `${timeMoved} time entr${timeMoved === 1 ? 'y' : 'ies'}` : '',
+  ].filter(Boolean)
+  console.log(
+    `ok · handed off ${oldLabel} to "${newName}" (${to}, ${newKey})${movedParts.length ? ` · ${movedParts.join(', ')}` : ''}`,
+  )
+}
+
+/**
  * `board resume <session id> [--profile <id>]`: the session resumed in this terminal, in its own
  * profile (core/resume.ts resumePlan), with Claude in the foreground; exits with Claude's code.
  * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
@@ -2287,6 +2475,98 @@ async function resumeFolder(session: string, dir: string): Promise<string | null
   }
 }
 
+const HEX_PREFIX = /^[0-9a-f]{8,}$/i
+
+/** Local session matching for `archive`, `sleep`, and `unschedule all` (zero master calls when matched locally). */
+function matchLocalItems(
+  items: readonly Item[],
+  rawTarget: string,
+  selfId: string,
+  parseToFn: (s: string) => { to: string; ref: string },
+): Item[] {
+  const trimmed = rawTarget.trim()
+  if (!trimmed) return []
+  const at = parseNodeKey(trimmed)
+  if (at && (!selfId || at.device !== selfId)) return []
+  const unwrapped = at ? at.key : trimmed
+  const want = unwrapped.toLowerCase()
+  const is = (i: Item, fields: readonly ('key' | 'session' | 'pane' | 'name' | 'autoName')[]): boolean =>
+    fields.some(f => {
+      const v = i[f]
+      return !!v && String(v).toLowerCase() === want
+    })
+  const exact = items.filter(i => is(i, ['key', 'session', 'pane']))
+  if (exact.length) return exact
+  const byExactName = items.filter(i => is(i, ['name', 'autoName']))
+  if (byExactName.length) return byExactName
+  const { to, ref } = parseToFn(unwrapped)
+  if (to) {
+    const wanted = cleanName(to).toLowerCase()
+    const byName = items.filter(i =>
+      [i.name, i.autoName].some(n => !!n && (n.toLowerCase() === to || cleanName(n).toLowerCase() === wanted)),
+    )
+    if (ref.length >= 8) return byName.filter(i => (i.session ?? i.key).toLowerCase().startsWith(ref))
+    if (byName.length) return byName
+  }
+  if (HEX_PREFIX.test(want)) {
+    return items.filter(i => {
+      const id = (i.session ?? i.key).toLowerCase()
+      return id.startsWith(want) || i.key.toLowerCase().startsWith(want)
+    })
+  }
+  return []
+}
+
+async function cancelRemoteSchedule(id: string, device: string, displayId: string): Promise<void> {
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const r = await boardCall(cfg.port, '/api/schedule', {
+    method: 'POST',
+    body: { op: 'cancel', id },
+  })
+  if (!r) throw new Error(NO_BOARD)
+  const plain = relayLine(r)
+  if (plain) throw new Error(plain)
+  if (r.status === 404) throw new Error(`no entry "${displayId}"; see board schedule`)
+  if (r.body.ok !== true) {
+    const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
+    throw new Error(nodeErrorLine(rawErr, device))
+  }
+  if (r.body.watch === true) {
+    const name = typeof r.body.name === 'string' && r.body.name ? ` (${r.body.name})` : ''
+    const cmd = typeof r.body.cmd === 'string' ? r.body.cmd : ''
+    console.log(`ok · removed watch ${displayId}${name}: ${clip(cmd)}`)
+    return
+  }
+  const when =
+    typeof r.body.cron === 'string' && r.body.cron
+      ? `every "${r.body.cron}"`
+      : typeof r.body.next === 'number'
+        ? stamp(r.body.next, zone)
+        : ''
+  const name = typeof r.body.name === 'string' && r.body.name ? r.body.name : ''
+  const parked = r.body.parked === true ? 'parked in the archive' : ''
+  const meta = [when, name, parked].filter(Boolean).join(', ')
+  const textVal = typeof r.body.text === 'string' ? clip(r.body.text) : ''
+  console.log(`ok · removed ${displayId}${meta ? ` (${meta})` : ''}${textVal ? `: ${textVal}` : ''}`)
+}
+
+async function cancelAllRemoteSchedule(key: string, device: string): Promise<void> {
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const r = await boardCall(cfg.port, '/api/schedule', {
+    method: 'POST',
+    body: { op: 'cancel-all', key },
+  })
+  if (!r) throw new Error(NO_BOARD)
+  const plain = relayLine(r)
+  if (plain) throw new Error(plain)
+  if (r.body.ok !== true) {
+    const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
+    throw new Error(nodeErrorLine(rawErr, device))
+  }
+  const n = typeof r.body.removed === 'number' ? r.body.removed : 0
+  console.log(`ok · removed ${n} ${n === 1 ? 'entry' : 'entries'}`)
+}
+
 /**
  * `board archive --session <id|name|pane>`: another session off the board, by the same rules as
  * the web board's "Archive" (free: no turn, no dialog, no text in its input box, no background
@@ -2294,7 +2574,7 @@ async function resumeFolder(session: string, dir: string): Promise<string | null
  * closed right away rather than after the page's undo time. The user brings it back from the
  * board's archive. In English for agents, whatever language the board speaks.
  */
-async function archiveRemote(key: string, name: string, device: string): Promise<void> {
+async function archiveViaBoard(key: string, fallbackName: string, device: string): Promise<void> {
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, '/api/archive', {
     method: 'POST',
@@ -2303,20 +2583,24 @@ async function archiveRemote(key: string, name: string, device: string): Promise
   })
   if (!r) throw new Error(NO_BOARD)
   const plain = relayLine(r)
-  if (plain) throw new Error(`${name} stays on the board: ${plain}`)
+  if (plain) throw new Error(`${fallbackName} stays on the board: ${plain}`)
   const failed = Array.isArray(r.body.failed) ? r.body.failed.filter(isRecord) : []
   if (r.body.ok !== true || failed.length) {
-    const rawErr = String(failed[0]?.error ?? r.body.error ?? `HTTP ${r.status}`)
-    throw new Error(`${name} stays on the board: ${nodeErrorLine(rawErr, device)}`)
+    const f = failed[0]
+    const who = typeof f?.name === 'string' && f.name ? f.name : fallbackName
+    const rawErr = String(f?.error ?? r.body.error ?? `HTTP ${r.status}`)
+    const msg = nodeErrorLine(rawErr, device)
+    const lower = `${msg.charAt(0).toLowerCase()}${msg.slice(1)}`
+    throw new Error(`${who} stays on the board: ${lower}`)
   }
   const doneList = Array.isArray(r.body.done) ? r.body.done.filter(isRecord) : []
   const d = doneList[0]
-  const who = typeof d?.name === 'string' && d.name ? d.name : name
+  const who = typeof d?.name === 'string' && d.name ? d.name : fallbackName
   const heldCount = typeof d?.held === 'number' ? d.held : 0
   const held = heldCount ? ` · ${heldCount} schedule ${heldCount === 1 ? 'entry waits' : 'entries wait'} with it` : ''
   const state = d?.closed === false ? 'its pane closes in a moment' : 'its pane is closed'
   console.log(
-    `ok · archived ${who} (on node ${device}): ${state}; the user can bring it back from the board's archive (Archive on the toolbar)${held}`,
+    `ok · archived ${who}: ${state}; the user can bring it back from the board's archive (Archive on the toolbar)${held}`,
   )
 }
 
@@ -2325,35 +2609,39 @@ async function archive(): Promise<void> {
     throw new Error(
       'usage: board archive --session <id|name|pane>: the session to take off the board (one you started, or one the user asked you to)',
     )
-  // On a node (#786), another machine's session by its key: archived there, through the master.
+  const trimmed = target.trim()
   const node = nodeConfig(cfg.node)
-  if (node && (await import('./node-remote-cli.ts')).foreignTargets([target], node.id)) return archiveUp(target)
+  if (node) {
+    const at = parseNodeKey(trimmed)
+    if (at && at.device !== node.id) {
+      if (UUID.test(at.key) || at.key.startsWith('pane-')) return archiveViaBoard(trimmed, trimmed, at.device)
+      const look = await foreignBoardLookup(node.id)
+      const m = look.match(trimmed)
+      if (m && 'error' in m) throw new Error(m.error)
+      if (m) return archiveViaBoard(m.key, look.nameOf(m.key) ?? trimmed, parseNodeKey(m.key)?.device ?? at.device)
+      throw new Error(`no session "${target}" on the board`)
+    }
+  }
   let localKey: string | undefined
   if (!node && masterNodes()) {
     const hit = await resolveMasterSession(target)
-    if (hit.kind === 'remote') return archiveRemote(hit.key, hit.name, hit.device)
+    if (hit.kind === 'remote') return archiveViaBoard(hit.key, hit.name, hit.device)
     if (hit.kind === 'local') localKey = hit.key
   }
   // Its helpers too: one with helpers at work stays, as on the web board.
-  const items = await collect(deps, { helpers: true })
-  const want = target.toLowerCase()
-  const is = (i: Item, fields: readonly ('key' | 'session' | 'pane' | 'name' | 'autoName')[]): boolean =>
-    fields.some(f => {
-      const v = i[f]
-      return !!v && String(v).toLowerCase() === want
-    })
-  // An id or a pane says which one exactly; a name may fit several, and then none is taken.
+  const [{ parseTo }, items] = await Promise.all([import('../core/agent-send.ts'), collect(deps, { helpers: true })])
   let found = localKey ? items.filter(i => i.key === localKey) : []
-  if (!found.length) found = items.filter(i => is(i, ['key', 'session', 'pane']))
-  if (!found.length) found = items.filter(i => is(i, ['name', 'autoName']))
+  if (!found.length) found = matchLocalItems(items, trimmed, node?.id ?? '', parseTo)
   if (found.length > 1)
     throw new Error(
       `"${target}" fits ${found.length} sessions on the board (${found.map(i => `${i.name} in ${i.pane}`).join(', ')}); give its session id or pane`,
     )
-  // On a node (#798), none of this computer's: another machine's by its id or name, through the master.
+  // On a node (#798, #997), none of this computer's: another machine's session board-wide, through the master.
   if (!found.length && node) {
-    const up = await foreignTargetUp(target, node.id)
-    if (up) return archiveUp(up)
+    const look = await foreignBoardLookup(node.id)
+    const m = look.match(trimmed)
+    if (m && 'error' in m) throw new Error(m.error)
+    if (m) return archiveViaBoard(m.key, look.nameOf(m.key) ?? trimmed, parseNodeKey(m.key)?.device ?? '')
   }
   const item = found[0]
   if (!item) throw new Error(`no session "${target}" on the board`)
@@ -2388,27 +2676,34 @@ async function archive(): Promise<void> {
 }
 
 /**
- * On a node (#798): the sessions of other machines as the master's `board agents --json` lists them,
- * asked once as this session through the uplink, as a lookup of a target by its id or name that
- * gives its key in this node's terms (`@<device>:<key>`), null when none fits. null instead of the
- * lookup when this is no session (the uplink asks as one). The master not answering is its own
- * error, never "no session".
+ * On a node (#798, #994, #997): the sessions of other machines as the master's `board agents --json`
+ * lists them, asked once through the uplink (as `fromKey`, or as the owner when outside a session),
+ * returning the master's id, a per-target matcher that preserves ambiguity errors, and view name lookup.
+ * The master not answering is its own error, never "no session".
  */
-async function foreignLookup(self: string): Promise<((target: string) => string | null) | null> {
-  const from = await ownSession().catch(() => null)
-  if (!from?.key) return null
-  const [{ callBoard }, { boardCall, foreignMatch }] = await Promise.all([
+async function foreignBoardLookup(
+  self: string,
+  fromKey?: string,
+): Promise<{
+  masterId: string
+  match: (target: string) => { key: string } | { error: string } | null
+  nameOf: (key: string) => string | null
+}> {
+  const key = fromKey ?? (await ownSession().catch(() => null))?.key ?? ''
+  const [{ callBoard, callBoardAsOwner }, { boardCall, foreignMatch, foreignViewName }] = await Promise.all([
     import('./node-call.ts'),
     import('./node-remote-cli.ts'),
   ])
   const asked = "the board's computer could not be asked for other machines' sessions"
-  const answer = await callBoard(cfg.port)({
-    cmd: 'agents',
-    argv: ['--json'],
-    session: from.key,
-    lane: null,
-    files: [],
-  })
+  const answer = key
+    ? await callBoard(cfg.port)({
+        cmd: 'agents',
+        argv: ['--json'],
+        session: key,
+        lane: null,
+        files: [],
+      })
+    : await callBoardAsOwner(cfg.port)({ cmd: 'agents', argv: ['--json'] })
   if (!answer) throw new Error(`${asked}: ${NO_BOARD}`)
   if (answer.state !== 'answered') throw new Error(`${asked}: it is not reachable from here now`)
   if (answer.code !== 0) throw new Error(`${asked}: ${answer.err.join('; ') || `exit ${answer.code}`}`)
@@ -2421,17 +2716,29 @@ async function foreignLookup(self: string): Promise<((target: string) => string 
   // The master's own sessions go by its id, which this node's payload carries (core/board-slices.ts).
   const relayed = (await boardCall(cfg.port, '/api/board', { ms: 5000 }))?.body.relayedDevices
   const masterId = isRecord(relayed) && typeof relayed.master === 'string' ? relayed.master : ''
-  return target => {
-    const m = foreignMatch(views, target, self, masterId)
-    if (m && 'error' in m) throw new Error(m.error)
-    return m?.key ?? null
+  return {
+    masterId,
+    match: target => foreignMatch(views, target, self, masterId),
+    nameOf: resolvedKey => foreignViewName(views, resolvedKey, masterId),
   }
 }
 
-/** One target of another machine's (#798), as foreignLookup finds it; null when none is or this is no session. */
-async function foreignTargetUp(target: string, self: string): Promise<string | null> {
-  const look = await foreignLookup(self)
-  return look ? look(target) : null
+/**
+ * On a node (#798): the sessions of other machines as the master's `board agents --json` lists them,
+ * asked once as this session through the uplink, as a lookup of a target by its id or name that
+ * gives its key in this node's terms (`@<device>:<key>`), null when none fits. null instead of the
+ * lookup when this is no session (the uplink asks as one). The master not answering is its own
+ * error, never "no session".
+ */
+async function foreignLookup(self: string): Promise<((target: string) => string | null) | null> {
+  const from = await ownSession().catch(() => null)
+  if (!from?.key) return null
+  const { match } = await foreignBoardLookup(self, from.key)
+  return target => {
+    const m = match(target)
+    if (m && 'error' in m) throw new Error(m.error)
+    return m?.key ?? null
+  }
 }
 
 /**
@@ -2451,35 +2758,6 @@ async function foreignTargetsUp(targets: readonly string[], self: string): Promi
   const look = await foreignLookup(self)
   if (!look) return [...targets]
   return targets.map(t => (unknown.includes(t) ? (look(t) ?? t) : t))
-}
-
-/** `board archive` of another machine's session from a node (#786): through the master, which hands it on. */
-async function archiveUp(key: string): Promise<void> {
-  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
-  const r = await boardCall(cfg.port, '/api/archive', { method: 'POST', body: { op: 'archive', keys: [key] } })
-  if (!r) throw new Error(NO_BOARD)
-  const plain = relayLine(r)
-  if (plain) throw new Error(`${key} stays on the board: ${plain}`)
-  const failed = Array.isArray(r.body.failed) ? r.body.failed.filter(isRecord) : []
-  if (r.body.ok !== true || failed.length)
-    throw new Error(`${key} stays on the board: ${String(failed[0]?.error ?? r.body.error ?? r.status)}`)
-  console.log(`ok · archived ${key}: the user can bring it back from the board's archive (Archive on the toolbar)`)
-}
-
-/** `board sleep` naming another machine's sessions from a node (#786): through the master, which hands each to its machine. */
-async function sleepUp(targets: string[]): Promise<void> {
-  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
-  const r = await boardCall(cfg.port, '/api/sleep', {
-    method: 'POST',
-    body: { targets, ...(whenFree && { whenFree: true }) },
-  })
-  if (!r) throw new Error(NO_BOARD)
-  const plain = relayLine(r)
-  if (plain) throw new Error(`${plain}; nothing was put to sleep`)
-  const results = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as SleepOutcome[]
-  if (!results.length) throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
-  const asleep = results.filter(o => o.result === 'asleep').length
-  console.log([`ok · ${asleep} put to sleep of ${results.length}`, ...results.map(sleepLine)].join('\n'))
 }
 
 // What holds a session up, for `board sleep`'s lines.
@@ -2514,6 +2792,30 @@ function sleepLine(o: SleepOutcome): string {
   return `${who}: kept up, ${held}`
 }
 
+async function printSleepResults(
+  results: SleepOutcome[],
+  { whenFree, self: withSelf, from }: { whenFree: boolean; self: boolean; from: SessionRef | null },
+): Promise<void> {
+  // A session two targets name counts once.
+  const each = [...new Map(results.map(o => [o.key ?? o.target, o.result])).values()]
+  const count = (result: SleepOutcome['result']): number => each.filter(r => r === result).length
+  const kept = count('kept')
+  const head = [
+    `${count('asleep')} put to sleep`,
+    count('already') && `${count('already')} asleep already`,
+    count('scheduled') && `${count('scheduled')} once free`,
+    kept && `${kept} kept up`,
+  ]
+  // Held for what passes: --when-free would have them sleep once it is over.
+  const hint =
+    !whenFree && results.some(o => o.result === 'kept' && ['busy', 'dialog', 'draft', 'tasks'].includes(o.why ?? ''))
+      ? ' · with --when-free the busy ones go to sleep once they are free'
+      : ''
+  const note = count('scheduled') ? await schedulerNote() : ''
+  const nudge = withSelf && from ? await caseNudge(from.key) : ''
+  console.log([`ok · ${head.filter(Boolean).join(', ')}${hint}${note}${nudge}`, ...results.map(sleepLine)].join('\n'))
+}
+
 /**
  * `board sleep <id|name|pane>... [--when-free] [--self]`: several sessions put to sleep at once
  * (services/sleep.ts), for a session that coordinates others; a line for each. `--self` adds the
@@ -2528,14 +2830,150 @@ async function sleep(): Promise<void> {
     throw new Error(
       'usage: board sleep <id|name|pane>... [--when-free] [--self]: the sessions to put to sleep (a name with spaces in quotes; --self: this one, once its turn is over)',
     )
-  // On a node (#786), another machine's sessions by their keys: put to sleep there, through the master.
+  // On a node (#786, #798, #997), resolve each target board-wide; local-only keeps today's path.
   const node = nodeConfig(cfg.node)
-  if (node && !self) {
-    const { foreignTargets } = await import('./node-remote-cli.ts')
-    if (foreignTargets(targets, node.id)) return sleepUp(targets)
-    // A bare id or name of another machine's session (#798): found through the master, put to sleep there.
-    const up = await foreignTargetsUp(targets, node.id)
-    if (foreignTargets(up, node.id)) return sleepUp(up)
+  if (node && targets.length) {
+    const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+    const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
+    type NodeSleepHit =
+      | { kind: 'local'; resolved: string }
+      | { kind: 'foreign'; key: string }
+      | { kind: 'ambiguous'; error: string }
+      | { kind: 'none' }
+    const hits = new Map<string, NodeSleepHit>()
+    const unknown: string[] = []
+    for (const t of uniqueAsked) {
+      const at = parseNodeKey(t)
+      if (at && at.device !== node.id) {
+        if (UUID.test(at.key) || at.key.startsWith('pane-')) hits.set(t, { kind: 'foreign', key: t })
+        else unknown.push(t)
+        continue
+      }
+      const fits = matchLocalItems(localItems, t, node.id, parseTo)
+      if (fits.length === 1 && fits[0]) hits.set(t, { kind: 'local', resolved: fits[0].key })
+      else if (fits.length > 1) hits.set(t, { kind: 'local', resolved: at ? at.key : t })
+      else unknown.push(t)
+    }
+    let masterId = ''
+    if (unknown.length) {
+      const look = await foreignBoardLookup(node.id)
+      masterId = look.masterId
+      for (const t of unknown) {
+        const m = look.match(t)
+        if (m && 'error' in m) hits.set(t, { kind: 'ambiguous', error: m.error })
+        else if (m) hits.set(t, { kind: 'foreign', key: m.key })
+        else hits.set(t, { kind: 'none' })
+      }
+    }
+    const hasForeignOrAmbiguous = uniqueAsked.some(t => {
+      const k = hits.get(t)?.kind
+      return k === 'foreign' || k === 'ambiguous'
+    })
+    if (hasForeignOrAmbiguous) {
+      const localEntries: { asked: string; resolved: string }[] = []
+      const foreignKeys: string[] = []
+      for (const t of uniqueAsked) {
+        const hit = hits.get(t)
+        if (hit?.kind === 'foreign') foreignKeys.push(hit.key)
+        else if (hit?.kind === 'local') localEntries.push({ asked: t, resolved: hit.resolved })
+        else if (hit?.kind === 'none') localEntries.push({ asked: t, resolved: t })
+      }
+      if (localEntries.length || self) {
+        const up = await wakeAnswers(deps)
+        if (!up.ok) throw new Error(`putting sessions to sleep needs ${wakeMissing(up)}; nothing was put to sleep`)
+      }
+      const from = await ownSession()
+      if (self && !from)
+        throw new Error(
+          'board sleep --self is for the session running it, and this is none: run it from a Claude session in herdr; nothing was put to sleep',
+        )
+      const foreignByKey = new Map<string, SleepOutcome>()
+      if (foreignKeys.length) {
+        const dedupedForeign = [...new Set(foreignKeys)]
+        const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+        const r = await boardCall(cfg.port, '/api/sleep', {
+          method: 'POST',
+          body: { targets: dedupedForeign, ...(whenFree && { whenFree: true }) },
+          ms: 60_000,
+        })
+        if (!r) throw new Error(NO_BOARD)
+        const plain = relayLine(r)
+        if (plain) throw new Error(`${plain}; nothing was put to sleep`)
+        const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as SleepOutcome[]
+        if (!got.length) throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
+        for (const o of got) {
+          const at = parseNodeKey(o.target) ?? (o.key ? parseNodeKey(o.key) : null)
+          let fixed: SleepOutcome =
+            o.why === 'error' && o.detail && at ? { ...o, detail: nodeErrorLine(o.detail, at.device) } : o
+          if (fixed.id && !parseNodeKey(fixed.id) && masterId) {
+            fixed = { ...fixed, id: nodeKey(masterId, fixed.id) }
+          }
+          if (o.key) foreignByKey.set(o.key, fixed)
+          if (o.target) foreignByKey.set(o.target, fixed)
+          if (masterId) {
+            if (o.target && !parseNodeKey(o.target)) foreignByKey.set(nodeKey(masterId, o.target), fixed)
+            if (o.key && !parseNodeKey(o.key)) foreignByKey.set(nodeKey(masterId, o.key), fixed)
+          }
+        }
+        if (
+          dedupedForeign.length === 1 &&
+          got.length === 1 &&
+          dedupedForeign[0] &&
+          !foreignByKey.has(dedupedForeign[0])
+        ) {
+          const only = [...foreignByKey.values()][0]
+          if (only) foreignByKey.set(dedupedForeign[0], only)
+        }
+      }
+      let others = localEntries
+      let me: Item[] = []
+      if (self && from) {
+        me = sessionsFor(localItems, from.key)
+        if (!me.length)
+          throw new Error(
+            `board sleep --self: this session (${from.key}) is not on the board; nothing was put to sleep`,
+          )
+        others = localEntries.filter(({ resolved }) => {
+          const fits = sessionsFor(localItems, resolved)
+          return !(fits.length === 1 && me.some(m => m.key === fits[0]?.key))
+        })
+      }
+      const localOutcomes = others.length
+        ? await sleepMany(
+            deps,
+            localItems,
+            others.map(e => e.resolved),
+            { whenFree, by: 'agent', ...(from && { from }) },
+          )
+        : []
+      const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
+      const selfOutcomes =
+        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent' }) : []
+      const results: SleepOutcome[] = [
+        ...uniqueAsked.flatMap((t): SleepOutcome[] => {
+          const hit = hits.get(t)
+          if (hit?.kind === 'ambiguous') return [{ target: t, result: 'kept', why: 'ambiguous', detail: hit.error }]
+          if (hit?.kind === 'foreign') {
+            const bare = parseNodeKey(hit.key)
+            const o =
+              foreignByKey.get(hit.key) ??
+              (masterId && bare?.device === masterId ? foreignByKey.get(bare.key) : undefined)
+            return [o ? { ...o, target: t } : { target: t, result: 'kept', why: 'error', detail: 'no answer' }]
+          }
+          const resolved = hit?.kind === 'local' ? hit.resolved : t
+          if (!others.some(e => e.resolved === resolved)) return []
+          const o = localByResolved.get(resolved)
+          return [o ? { ...o, target: t } : { target: t, result: 'kept', why: 'unknown' }]
+        }),
+        ...selfOutcomes,
+      ]
+      return printSleepResults(results, { whenFree, self, from })
+    }
+    targets = uniqueAsked.map(t => {
+      if (sessionsFor(localItems, t).length) return t
+      const h = hits.get(t)
+      return h?.kind === 'local' ? h.resolved : t
+    })
   }
   if (!node && masterNodes() && targets.length) {
     const asked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
@@ -2623,26 +3061,7 @@ async function sleep(): Promise<void> {
         }),
         ...selfOutcomes,
       ]
-      const each = [...new Map(results.map(o => [o.key ?? o.target, o.result])).values()]
-      const count = (result: SleepOutcome['result']): number => each.filter(r => r === result).length
-      const kept = count('kept')
-      const head = [
-        `${count('asleep')} put to sleep`,
-        count('already') && `${count('already')} asleep already`,
-        count('scheduled') && `${count('scheduled')} once free`,
-        kept && `${kept} kept up`,
-      ]
-      const hint =
-        !whenFree &&
-        results.some(o => o.result === 'kept' && ['busy', 'dialog', 'draft', 'tasks'].includes(o.why ?? ''))
-          ? ' · with --when-free the busy ones go to sleep once they are free'
-          : ''
-      const note = count('scheduled') ? await schedulerNote() : ''
-      const nudge = self && from ? await caseNudge(from.key) : ''
-      console.log(
-        [`ok · ${head.filter(Boolean).join(', ')}${hint}${note}${nudge}`, ...results.map(sleepLine)].join('\n'),
-      )
-      return
+      return printSleepResults(results, { whenFree, self, from })
     }
     targets = targets.map(t => {
       const hit = matches.get(t.trim())
@@ -2657,6 +3076,15 @@ async function sleep(): Promise<void> {
       'board sleep --self is for the session running it, and this is none: run it from a Claude session in herdr; nothing was put to sleep',
     )
   const items = await collect(deps)
+  if (targets.length) {
+    const { parseTo } = await import('../core/agent-send.ts')
+    const selfId = node?.id ?? masterNodes()?.id ?? ''
+    targets = targets.map(t => {
+      if (sessionsFor(items, t).length) return t
+      const fits = matchLocalItems(items, t, selfId, parseTo)
+      return fits.length === 1 && fits[0] ? fits[0].key : t
+    })
+  }
   let others = targets
   if (self && from) {
     const me = sessionsFor(items, from.key)
@@ -2673,24 +3101,7 @@ async function sleep(): Promise<void> {
     // Itself last, so the others go first; its entry is its own, set by no other session.
     ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []),
   ]
-  // A session two targets name counts once.
-  const each = [...new Map(results.map(o => [o.key ?? o.target, o.result])).values()]
-  const count = (result: SleepOutcome['result']): number => each.filter(r => r === result).length
-  const kept = count('kept')
-  const head = [
-    `${count('asleep')} put to sleep`,
-    count('already') && `${count('already')} asleep already`,
-    count('scheduled') && `${count('scheduled')} once free`,
-    kept && `${kept} kept up`,
-  ]
-  // Held for what passes: --when-free would have them sleep once it is over.
-  const hint =
-    !whenFree && results.some(o => o.result === 'kept' && ['busy', 'dialog', 'draft', 'tasks'].includes(o.why ?? ''))
-      ? ' · with --when-free the busy ones go to sleep once they are free'
-      : ''
-  const note = count('scheduled') ? await schedulerNote() : ''
-  const nudge = self && from ? await caseNudge(from.key) : ''
-  console.log([`ok · ${head.filter(Boolean).join(', ')}${hint}${note}${nudge}`, ...results.map(sleepLine)].join('\n'))
+  return printSleepResults(results, { whenFree, self, from })
 }
 
 /** One session's line for `board move`: who, then moved, moved once free, or refused and why. */
@@ -2715,8 +3126,14 @@ function planLines(o: Record<string, unknown>, where: string): string {
   const kb = (n: unknown): string => `${Math.max(1, Math.round(Number(n) / 1024))} KB`
   const changes = (Array.isArray(p.changes) ? p.changes : []).filter(isRecord)
   const deleted = Array.isArray(p.deleted) ? p.deleted.map(String) : []
+  const entries = typeof p.entries === 'number' && p.entries > 0 ? p.entries : 0
+  const watches = typeof p.watches === 'number' && p.watches > 0 ? p.watches : 0
+  const schedParts: string[] = []
+  if (entries > 0) schedParts.push(`${entries} schedule entr${entries === 1 ? 'y' : 'ies'}`)
+  if (watches > 0) schedParts.push(`${watches} watch${watches === 1 ? '' : 'es'}`)
+  const sched = schedParts.length ? `; ${schedParts.join(', ')}` : ''
   return [
-    `${who}: would move to ${where}, into ${String(p.cwd)} (${String(p.address)} at ${String(p.branch)}); ${String(p.files)} file(s) of its own, ${kb(p.bytes)}`,
+    `${who}: would move to ${where}, into ${String(p.cwd)} (${String(p.address)} at ${String(p.branch)}); ${String(p.files)} file(s) of its own, ${kb(p.bytes)}${sched}`,
     changes.length || deleted.length
       ? `  with ${changes.length + deleted.length} uncommitted change(s):`
       : '  nothing uncommitted goes with it',
@@ -2730,12 +3147,38 @@ function planLines(o: Record<string, unknown>, where: string): string {
  * the running board, which must be the master (services/nodes/move-device.ts); a line for each. A
  * session at work is refused, never waited for: its conversation must be whole before it is copied.
  */
-async function moveDevice(targets: string[], device: string, dryRun: boolean): Promise<void> {
+async function moveDevice(
+  targets: string[],
+  device: string,
+  dryRun: boolean,
+  nodeId: string | null = null,
+  asJson = false,
+  askedMap?: ReadonlyMap<string, string>,
+  preRefused: readonly Record<string, unknown>[] = [],
+): Promise<void> {
   if (whenFree)
     throw new Error(
       '--when-free is for a move to another profile; a move to another device takes a session that is free',
     )
+  const where = device === 'local' ? 'this computer' : device
+  if (!targets.length && preRefused.length) {
+    if (asJson) return console.log(JSON.stringify({ ok: true, results: preRefused }))
+    const lines = preRefused.map(o => {
+      const who = typeof o.name === 'string' && o.name ? o.name : `"${String(o.target)}"`
+      return `${who}: refused, ${String(o.why ?? '')}`
+    })
+    return console.log([`ok · 0 moved to ${where}, ${preRefused.length} refused`, ...lines].join('\n'))
+  }
   const webPort = Number(cfg.port) || 12422
+  const remoteCli = nodeId !== null ? await import('./node-remote-cli.ts') : null
+  let refs: ReturnType<NonNullable<typeof remoteCli>['snapshotMoveTargets']> = []
+  if (remoteCli && !dryRun) {
+    const before = await remoteCli.boardCall(webPort, '/api/board', { ms: 5000 })
+    refs = remoteCli.snapshotMoveTargets(
+      targets,
+      before?.status === 200 ? remoteCli.boardItemsOf(before.body.items) : [],
+    )
+  }
   let res: Response
   try {
     res = await fetch(`http://127.0.0.1:${webPort}/api/move`, {
@@ -2749,11 +3192,93 @@ async function moveDevice(targets: string[], device: string, dryRun: boolean): P
     throw new Error(NO_BOARD)
   }
   const r: unknown = await res.json().catch(() => null)
-  if (!res.ok || !isRecord(r) || !Array.isArray(r.results))
+  const restoreAsked = (o: Record<string, unknown>): Record<string, unknown> => {
+    const t = typeof o.target === 'string' ? askedMap?.get(o.target) : undefined
+    return t ? { ...o, target: t } : o
+  }
+  if (!res.ok || !isRecord(r) || !Array.isArray(r.results)) {
+    if (remoteCli && isRecord(r) && r.error === RELAY_ERRORS.unknown) {
+      if (dryRun) {
+        throw new Error('the link to the master went before the dry-run answer came back: nothing was moved; try again')
+      }
+      const verifyDevice = nodeId && device === nodeId ? 'local' : device
+      const verified = await remoteCli.verifyDeviceMoveOnNode({ port: webPort, refs, device: verifyDevice })
+      if (!verified.reachable) {
+        throw new Error(
+          `the relay answer was lost and the master could not be reached to check whether the move to ${where} went through`,
+        )
+      }
+      const place = (d: string | undefined): string => (d === 'local' ? 'this computer' : (d ?? 'its source'))
+      if (asJson) {
+        const jsonResults = [
+          ...preRefused,
+          ...verified.outcomes.map(o => {
+            const targetName = askedMap?.get(o.target) ?? o.target
+            if (o.status === 'moved') {
+              const notes = ['relay answer lost', ...(o.oldCardStays ? [`old card still on ${place(o.stillOn)}`] : [])]
+              return {
+                target: targetName,
+                ...(o.name && { name: o.name }),
+                result: 'moved',
+                ...(o.newKey && { newKey: o.newKey }),
+                notes,
+              }
+            }
+            return {
+              target: targetName,
+              ...(o.name && { name: o.name }),
+              result: 'refused',
+              why:
+                o.status === 'not-moved'
+                  ? `not moved (still on ${place(o.stillOn)}; relay answer was lost)`
+                  : `outcome unknown (not found on ${where} or its source; relay answer was lost)`,
+            }
+          }),
+        ]
+        const moved = verified.outcomes.filter(o => o.status === 'moved').length
+        const notMoved = verified.outcomes.length - moved + preRefused.length
+        console.log(JSON.stringify({ ok: notMoved === 0 && moved > 0, results: jsonResults }))
+        if (!(notMoved === 0 && moved > 0)) process.exitCode = 1
+        return
+      }
+      const lines = [
+        ...preRefused.map(o => {
+          const who = typeof o.name === 'string' && o.name ? o.name : `"${String(o.target)}"`
+          return `${who}: refused, ${String(o.why ?? '')}`
+        }),
+        ...verified.outcomes.map(o => {
+          const targetName = askedMap?.get(o.target) ?? o.target
+          const who = o.name ? o.name : `"${targetName}"`
+          if (o.status === 'moved') {
+            const extra = o.oldCardStays ? ` · old card still on ${place(o.stillOn)}` : ''
+            return `${who}: moved to ${where}${o.newKey ? ` (${o.newKey})` : ''} · relay answer lost; verified on ${where}${extra}`
+          }
+          if (o.status === 'not-moved') {
+            return `${who}: not moved (still on ${place(o.stillOn)}; relay answer was lost)`
+          }
+          return `${who}: outcome unknown (not found on ${where} or its source; relay answer was lost)`
+        }),
+      ]
+      const moved = verified.outcomes.filter(o => o.status === 'moved').length
+      const notMoved = verified.outcomes.length - moved + preRefused.length
+      if (notMoved === 0 && moved > 0) {
+        console.log([`ok · ${moved} moved to ${where}`, ...lines].join('\n'))
+        return
+      }
+      if (moved === 0) throw new Error(lines.join('\n'))
+      console.log([`partial · ${moved} moved to ${where}, ${notMoved} not moved`, ...lines].join('\n'))
+      process.exitCode = 1
+      return
+    }
+    if (remoteCli && isRecord(r)) {
+      const plain = remoteCli.relayLine({ status: res.status, body: r })
+      if (plain) throw new Error(plain)
+    }
     throw new Error(`the board said ${res.status}${isRecord(r) && r.error ? `: ${String(r.error)}` : ''}`)
-  const results = r.results.filter(isRecord)
+  }
+  const results = [...preRefused, ...r.results.filter(isRecord).map(restoreAsked)]
+  if (asJson) return console.log(JSON.stringify({ ok: true, results }))
   const moved = results.filter(o => o.result === 'moved').length
-  const where = device === 'local' ? 'this computer' : device
   if (dryRun) return console.log(results.map(o => planLines(o, where)).join('\n'))
   const lines = results.map(o => {
     const who = typeof o.name === 'string' && o.name ? o.name : `"${String(o.target)}"`
@@ -2771,7 +3296,8 @@ async function moveDevice(targets: string[], device: string, dryRun: boolean): P
  * Claude profile, keeping their conversation (services/move.ts); a line for each. In English for
  * agents, whatever language the board speaks.
  */
-async function printMoveResults(results: MoveOutcome[], profile: string): Promise<void> {
+async function printMoveResults(results: MoveOutcome[], profile: string, asJson = false): Promise<void> {
+  if (asJson) return console.log(JSON.stringify({ ok: true, results }))
   const count = (result: MoveOutcome['result']): number => results.filter(o => o.result === result).length
   const head = [
     `${count('moved')} moved to ${profile}`,
@@ -2782,95 +3308,313 @@ async function printMoveResults(results: MoveOutcome[], profile: string): Promis
   console.log([`ok · ${head.filter(Boolean).join(', ')}${note}`, ...results.map(o => moveLine(o, profile))].join('\n'))
 }
 
-async function move(): Promise<void> {
-  const asked = parseMoveAny([...rest, ...(target ? [target] : [])])
-  const node = nodeConfig(cfg.node)
-  if (asked.device !== undefined) {
-    // On a node (#798): a bare id or name of another machine's session goes by its key, which the relay takes up.
-    let targets = asked.targets
-    if (node) targets = await foreignTargetsUp(asked.targets, node.id)
-    else if (masterNodes()) {
-      targets = await Promise.all(
-        asked.targets.map(async t => {
-          const hit = await matchMasterSession(t)
-          return hit.kind === 'local' || hit.kind === 'remote' ? hit.key : t
-        }),
-      )
+type LocalMoveMatch = { kind: 'local'; resolved: string } | { kind: 'ambiguous'; error: string }
+
+function matchLocalMoveTarget(
+  items: readonly Item[],
+  rawTarget: string,
+  selfId: string,
+  parseToFn: (s: string) => { to: string; ref: string },
+): LocalMoveMatch | null {
+  const trimmed = rawTarget.trim()
+  if (!trimmed) return null
+  const at = parseNodeKey(trimmed)
+  if (at && at.device !== selfId) return null
+  const unwrapped = at ? at.key : trimmed
+  const fits = sessionsFor(items, unwrapped)
+  if (fits.length === 1 && fits[0]) return { kind: 'local', resolved: fits[0].key }
+  if (fits.length > 1) return { kind: 'local', resolved: unwrapped }
+  const { to, ref } = parseToFn(unwrapped)
+  if (to) {
+    const wanted = cleanName(to).toLowerCase()
+    const byName = items.filter(i =>
+      [i.name, i.autoName].some(n => !!n && (n.toLowerCase() === to || cleanName(n).toLowerCase() === wanted)),
+    )
+    if (ref.length >= 8) {
+      const byRef = byName.filter(i => (i.session ?? i.key).toLowerCase().startsWith(ref))
+      if (byRef.length === 1 && byRef[0]) return { kind: 'local', resolved: byRef[0].key }
+      if (byRef.length > 1) {
+        const several = byRef.map(i => `${i.name} in ${i.pane ?? '?'}`).join(', ')
+        return { kind: 'ambiguous', error: `fits several sessions (${several}); give its session id or pane` }
+      }
+      // Do not fall back to byName when a ref was given, so a remote session with that ref can still match.
+      return null
     }
-    return moveDevice(targets, asked.device, asked.dryRun)
+    if (byName.length === 1 && byName[0]) return { kind: 'local', resolved: byName[0].key }
+    if (byName.length > 1) return { kind: 'local', resolved: unwrapped }
   }
-  let { targets } = asked
-  const { profile } = asked
-  if (!node && masterNodes()) {
-    const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
-    const matches = new Map<string, MasterHit>()
-    for (const t of uniqueAsked) matches.set(t, await matchMasterSession(t))
-    const hasRemoteOrAmbiguous = uniqueAsked.some(t => {
-      const k = matches.get(t)?.kind
-      return k === 'remote' || k === 'ambiguous'
-    })
-    if (hasRemoteOrAmbiguous) {
-      const remoteKeyOf = new Map<string, string>()
-      const localEntries: { asked: string; resolved: string }[] = []
-      for (const t of uniqueAsked) {
-        const hit = matches.get(t)
-        if (hit?.kind === 'remote') remoteKeyOf.set(t, hit.key)
-        else if (hit?.kind === 'local') localEntries.push({ asked: t, resolved: hit.key })
-        else if (hit?.kind === 'none') localEntries.push({ asked: t, resolved: t })
-      }
-      const remoteByKey = new Map<string, MoveOutcome>()
-      if (remoteKeyOf.size) {
-        const remoteKeys = [...new Set(remoteKeyOf.values())]
-        const { boardCall, relayLine } = await import('./node-remote-cli.ts')
-        const r = await boardCall(cfg.port, '/api/move', {
-          method: 'POST',
-          body: { targets: remoteKeys, profile, ...(whenFree && { whenFree: true }) },
-          ms: 5 * 60_000,
+  return null
+}
+
+async function move(): Promise<void> {
+  const asJsonFlag = flagWords.includes('--json')
+  try {
+    const asked = parseMoveAny([...rest, ...(target ? [target] : [])])
+    const asJson = asked.json === true
+    const node = nodeConfig(cfg.node)
+    if (asked.device !== undefined) {
+      let targets = asked.targets
+      const askedMap = new Map<string, string>()
+      const preRefused: Record<string, unknown>[] = []
+      if (node) {
+        const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+        const uniqueAsked = [...new Set(asked.targets.map(s => s.trim()).filter(Boolean))]
+        const resolved = new Map<string, string>()
+        const unknown: string[] = []
+        for (const t of uniqueAsked) {
+          const at = parseNodeKey(t)
+          if (at && at.device !== node.id) {
+            resolved.set(t, t)
+            continue
+          }
+          const localHit = matchLocalMoveTarget(localItems, t, node.id, parseTo)
+          if (localHit?.kind === 'local') resolved.set(t, localHit.resolved)
+          else if (localHit?.kind === 'ambiguous')
+            preRefused.push({ target: t, result: 'refused', why: localHit.error })
+          else unknown.push(t)
+        }
+        if (unknown.length) {
+          const look = await foreignBoardLookup(node.id)
+          for (const t of unknown) {
+            const m = look.match(t)
+            if (m && 'error' in m) preRefused.push({ target: t, result: 'refused', why: m.error })
+            else if (m) {
+              resolved.set(t, m.key)
+              if (m.key !== t) askedMap.set(m.key, t)
+            } else resolved.set(t, t)
+          }
+        }
+        targets = uniqueAsked.flatMap(t => {
+          const r = resolved.get(t)
+          return r !== undefined ? [r] : []
         })
-        if (!r) throw new Error(NO_BOARD)
-        const plain = relayLine(r)
-        if (plain) throw new Error(`${plain}; nothing was moved`)
-        const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as MoveOutcome[]
-        if (!got.length) throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
-        for (const o of got) {
-          const at = parseNodeKey(o.target)
-          const fixed: MoveOutcome = o.why && at ? { ...o, why: nodeErrorLine(o.why, at.device) } : o
-          remoteByKey.set(o.key ?? o.target, fixed)
+      } else if (masterNodes()) {
+        targets = await Promise.all(
+          asked.targets.map(async t => {
+            const hit = await matchMasterSession(t)
+            if (hit.kind === 'local' || hit.kind === 'remote') {
+              if (hit.key !== t) askedMap.set(hit.key, t)
+              return hit.key
+            }
+            return t
+          }),
+        )
+      }
+      return await moveDevice(targets, asked.device, asked.dryRun, node?.id ?? null, asJson, askedMap, preRefused)
+    }
+    let { targets } = asked
+    const { profile } = asked
+    if (node) {
+      const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+      const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
+      type NodeHit =
+        | { kind: 'local'; resolved: string }
+        | { kind: 'foreign'; key: string }
+        | { kind: 'ambiguous'; error: string }
+        | { kind: 'none' }
+      const hits = new Map<string, NodeHit>()
+      const unknown: string[] = []
+      for (const t of uniqueAsked) {
+        const at = parseNodeKey(t)
+        if (at && at.device !== node.id) {
+          hits.set(t, { kind: 'foreign', key: t })
+          continue
+        }
+        const localHit = matchLocalMoveTarget(localItems, t, node.id, parseTo)
+        if (localHit) hits.set(t, localHit)
+        else unknown.push(t)
+      }
+      let masterId = ''
+      if (unknown.length) {
+        const look = await foreignBoardLookup(node.id)
+        masterId = look.masterId
+        for (const t of unknown) {
+          const m = look.match(t)
+          if (m && 'error' in m) hits.set(t, { kind: 'ambiguous', error: m.error })
+          else if (m) hits.set(t, { kind: 'foreign', key: m.key })
+          else hits.set(t, { kind: 'none' })
         }
       }
-      const from = localEntries.length ? await ownSession() : null
-      const items = localEntries.length ? await collect(deps) : []
-      const localOutcomes = localEntries.length
-        ? await moveMany(
-            deps,
-            items,
-            localEntries.map(e => e.resolved),
-            { profile, whenFree, by: 'agent', ...(from && { from }) },
-          )
-        : []
-      const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
-      const results: MoveOutcome[] = uniqueAsked.map((t): MoveOutcome => {
-        const hit = matches.get(t)
-        if (hit?.kind === 'ambiguous') return { target: t, result: 'refused', why: hit.error }
-        if (hit?.kind === 'remote') {
-          const o = remoteByKey.get(hit.key)
-          return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no answer' }
+      const needsRelayOrRefusal = uniqueAsked.some(t => {
+        const k = hits.get(t)?.kind
+        return k === 'foreign' || k === 'ambiguous'
+      })
+      if (needsRelayOrRefusal) {
+        const foreignKeys = [
+          ...new Set(
+            uniqueAsked.flatMap(t => {
+              const h = hits.get(t)
+              return h?.kind === 'foreign' ? [h.key] : []
+            }),
+          ),
+        ]
+        const foreignByKey = new Map<string, MoveOutcome>()
+        if (foreignKeys.length) {
+          const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+          const r = await boardCall(cfg.port, '/api/move', {
+            method: 'POST',
+            body: { targets: foreignKeys, profile, ...(whenFree && { whenFree: true }) },
+            ms: 30 * 60_000,
+          })
+          if (!r) throw new Error(NO_BOARD)
+          const plain = relayLine(r)
+          if (r.body.error === RELAY_ERRORS.unknown) {
+            throw new Error(
+              `${plain ?? 'the link to the master went before its answer came back'}; the session may have moved to ${profile}, check with board agents`,
+            )
+          }
+          if (plain) throw new Error(`${plain}; nothing was moved`)
+          const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as MoveOutcome[]
+          if (!got.length)
+            throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
+          for (const o of got) {
+            const at = parseNodeKey(o.target) ?? (o.key ? parseNodeKey(o.key) : null)
+            const fixed: MoveOutcome = o.why && at ? { ...o, why: nodeErrorLine(o.why, at.device) } : o
+            if (o.key) foreignByKey.set(o.key, fixed)
+            if (o.target) foreignByKey.set(o.target, fixed)
+            if (masterId) {
+              if (o.target && !parseNodeKey(o.target)) foreignByKey.set(nodeKey(masterId, o.target), fixed)
+              if (o.key && !parseNodeKey(o.key)) foreignByKey.set(nodeKey(masterId, o.key), fixed)
+            }
+          }
         }
-        const resolved = hit?.kind === 'local' ? hit.key : t
+        const localEntries = uniqueAsked.flatMap(t => {
+          const h = hits.get(t)
+          return h?.kind === 'local' ? [{ asked: t, resolved: h.resolved }] : []
+        })
+        const from = localEntries.length ? await ownSession() : null
+        const localOutcomes = localEntries.length
+          ? await moveMany(
+              deps,
+              localItems,
+              localEntries.map(e => e.resolved),
+              { profile, whenFree, by: 'agent', ...(from && { from }) },
+            )
+          : []
+        const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
+        const results: MoveOutcome[] = uniqueAsked.map((t): MoveOutcome => {
+          const hit = hits.get(t)
+          if (hit?.kind === 'ambiguous') return { target: t, result: 'refused', why: hit.error }
+          if (hit?.kind === 'foreign') {
+            const bare = parseNodeKey(hit.key)
+            const o =
+              foreignByKey.get(hit.key) ??
+              (masterId && bare?.device === masterId ? foreignByKey.get(bare.key) : undefined)
+            return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no answer' }
+          }
+          if (hit?.kind === 'local') {
+            const o = localByResolved.get(hit.resolved)
+            return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no such session on the board' }
+          }
+          return { target: t, result: 'refused', why: 'no such session on the board' }
+        })
+        return await printMoveResults(results, profile, asJson)
+      }
+      // Every target is local (or none anywhere): keep today's local path with no master call.
+      const localTargets = uniqueAsked.map(t => {
+        const h = hits.get(t)
+        return h?.kind === 'local' ? h.resolved : t
+      })
+      const from = await ownSession()
+      const results = await moveMany(deps, localItems, localTargets, {
+        profile,
+        whenFree,
+        by: 'agent',
+        ...(from && { from }),
+      })
+      const localByResolved = new Map(results.map(o => [o.target, o]))
+      const mapped: MoveOutcome[] = uniqueAsked.map(t => {
+        const h = hits.get(t)
+        const resolved = h?.kind === 'local' ? h.resolved : t
         const o = localByResolved.get(resolved)
         return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no such session on the board' }
       })
-      return printMoveResults(results, profile)
+      return await printMoveResults(mapped, profile, asJson)
     }
-    targets = targets.map(t => {
-      const hit = matches.get(t.trim())
-      return hit?.kind === 'local' ? hit.key : t
-    })
+    if (!node && masterNodes()) {
+      const uniqueAsked = [...new Set(targets.map(s => s.trim()).filter(Boolean))]
+      const matches = new Map<string, MasterHit>()
+      for (const t of uniqueAsked) matches.set(t, await matchMasterSession(t))
+      const hasRemoteOrAmbiguous = uniqueAsked.some(t => {
+        const k = matches.get(t)?.kind
+        return k === 'remote' || k === 'ambiguous'
+      })
+      if (hasRemoteOrAmbiguous) {
+        const remoteKeyOf = new Map<string, string>()
+        const localEntries: { asked: string; resolved: string }[] = []
+        for (const t of uniqueAsked) {
+          const hit = matches.get(t)
+          if (hit?.kind === 'remote') remoteKeyOf.set(t, hit.key)
+          else if (hit?.kind === 'local') localEntries.push({ asked: t, resolved: hit.key })
+          else if (hit?.kind === 'none') localEntries.push({ asked: t, resolved: t })
+        }
+        const remoteByKey = new Map<string, MoveOutcome>()
+        if (remoteKeyOf.size) {
+          const remoteKeys = [...new Set(remoteKeyOf.values())]
+          const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+          const r = await boardCall(cfg.port, '/api/move', {
+            method: 'POST',
+            body: { targets: remoteKeys, profile, ...(whenFree && { whenFree: true }) },
+            ms: 5 * 60_000,
+          })
+          if (!r) throw new Error(NO_BOARD)
+          const plain = relayLine(r)
+          if (r.body.error === RELAY_ERRORS.unknown) {
+            throw new Error(
+              `${plain ?? 'the link to the master went before its answer came back'}; the session may have moved to ${profile}, check with board agents`,
+            )
+          }
+          if (plain) throw new Error(`${plain}; nothing was moved`)
+          const got = (Array.isArray(r.body.results) ? r.body.results.filter(isRecord) : []) as unknown as MoveOutcome[]
+          if (!got.length)
+            throw new Error(`the board said ${r.status}${r.body.error ? `: ${String(r.body.error)}` : ''}`)
+          for (const o of got) {
+            const at = parseNodeKey(o.target)
+            const fixed: MoveOutcome = o.why && at ? { ...o, why: nodeErrorLine(o.why, at.device) } : o
+            remoteByKey.set(o.key ?? o.target, fixed)
+          }
+        }
+        const from = localEntries.length ? await ownSession() : null
+        const items = localEntries.length ? await collect(deps) : []
+        const localOutcomes = localEntries.length
+          ? await moveMany(
+              deps,
+              items,
+              localEntries.map(e => e.resolved),
+              { profile, whenFree, by: 'agent', ...(from && { from }) },
+            )
+          : []
+        const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
+        const results: MoveOutcome[] = uniqueAsked.map((t): MoveOutcome => {
+          const hit = matches.get(t)
+          if (hit?.kind === 'ambiguous') return { target: t, result: 'refused', why: hit.error }
+          if (hit?.kind === 'remote') {
+            const o = remoteByKey.get(hit.key)
+            return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no answer' }
+          }
+          const resolved = hit?.kind === 'local' ? hit.key : t
+          const o = localByResolved.get(resolved)
+          return o ? { ...o, target: t } : { target: t, result: 'refused', why: 'no such session on the board' }
+        })
+        return await printMoveResults(results, profile, asJson)
+      }
+      targets = targets.map(t => {
+        const hit = matches.get(t.trim())
+        return hit?.kind === 'local' ? hit.key : t
+      })
+    }
+    const from = await ownSession()
+    const items = await collect(deps)
+    const results = await moveMany(deps, items, targets, { profile, whenFree, by: 'agent', ...(from && { from }) })
+    return await printMoveResults(results, profile, asJson)
+  } catch (err) {
+    if (asJsonFlag) {
+      console.log(JSON.stringify({ ok: false, error: messageOf(err) }))
+      process.exitCode = 1
+      return
+    }
+    throw err
   }
-  const from = await ownSession()
-  const items = await collect(deps)
-  const results = await moveMany(deps, items, targets, { profile, whenFree, by: 'agent', ...(from && { from }) })
-  return printMoveResults(results, profile)
 }
 
 /**
@@ -3856,7 +4600,22 @@ async function timeCommand(): Promise<void> {
 
 async function spendCommand(): Promise<void> {
   const { spendCmd } = await import('./spend-cli.ts')
-  process.exitCode = await spendCmd(rest, { cfg, deps })
+  const isNode = nodeConfig(cfg.node) !== null
+  const nodes = isNode ? null : masterNodes()
+  const hasRemote = !!nodes?.order.some(id => id !== LOCAL && !!nodes.devices[id]?.link && !nodes.devices[id]?.revoked)
+  const role = isNode ? 'node' : hasRemote ? 'master' : 'single'
+  if (role === 'single') {
+    process.exitCode = await spendCmd(rest, { cfg, deps })
+    return
+  }
+  const fetchBoard =
+    cfg.web === false
+      ? async () => null
+      : async (path: string) => {
+          const { boardCall } = await import('./node-remote-cli.ts')
+          return boardCall(cfg.port, path, { ms: 35_000 })
+        }
+  process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard })
 }
 
 /** `board journal …` (#489, entrypoints/journal-cli.ts): what changed on the board since the owner left. */
@@ -4468,6 +5227,318 @@ async function tunnelTest(webPort: number, origin: string): Promise<void> {
   if (steps.some(step => step.ok === false)) process.exitCode = 1
 }
 
+function flagValue(flag: string): string | null {
+  const idx = flagWords.indexOf(flag)
+  if (idx < 0) return null
+  const value = flagWords[idx + 1]
+  if (value === undefined || value.startsWith('--')) throw new Error(`missing ${flag.slice(2)}`)
+  return value
+}
+
+/**
+ * Resolve a `call-start` / `call-report` `--session` target when this board is a master or node,
+ * returning remote target info when the session runs on another device. Plain standalone boards
+ * return `null` immediately with no extra lookups.
+ */
+async function resolveRemoteCallTarget(
+  rawTarget: string,
+): Promise<{ key: string; device: string; name: string } | null> {
+  if (!nodeConfig(cfg.node) && masterNodes()) {
+    const hit = await matchMasterSession(rawTarget)
+    if (hit.kind === 'remote') return { key: hit.key, device: hit.device, name: hit.name }
+    if (hit.kind === 'ambiguous') throw new Error(hit.error)
+    if (hit.kind === 'local') return null
+    const at = parseNodeKey(rawTarget)
+    if (at && at.device !== masterNodes()?.id) throw new Error(`no session "${rawTarget}" on the board`)
+    return null
+  }
+  const node = nodeConfig(cfg.node)
+  if (!node) return null
+  const at = parseNodeKey(rawTarget)
+  if (at && at.device !== node.id) return { key: rawTarget, device: at.device, name: rawTarget }
+  const bare = (at ? at.key : rawTarget).toLowerCase()
+  const localItems = await collect(deps).catch((): Item[] => [])
+  const isLocal =
+    localItems.some(i => [i.key, i.session].some(v => v && v.toLowerCase() === bare)) ||
+    liveSessions().has(at ? at.key : rawTarget)
+  if (isLocal) return null
+  if (cfg.web !== false) {
+    try {
+      const look = await foreignBoardLookup(node.id)
+      const m = look.match(rawTarget)
+      if (m && 'error' in m) throw new Error(m.error)
+      if (m) {
+        return {
+          key: m.key,
+          device: parseNodeKey(m.key)?.device ?? '',
+          name: look.nameOf(m.key) || rawTarget,
+        }
+      }
+    } catch (err) {
+      if (at) throw err
+      if (err instanceof Error && /fits \d+ sessions/.test(err.message)) throw err
+    }
+  }
+  return null
+}
+
+async function resolveLocalCallSession(
+  session: string,
+  harness?: CallHarness | null,
+): Promise<{ item: Item | null; name: string; cwd?: string }> {
+  let item: Item | null = null
+  try {
+    item = (await collect(deps)).find(i => i.key === session || i.session === session) ?? null
+  } catch {}
+  if (harness === 'agy') {
+    const agyItem = item && isAgyItem(item) ? item : null
+    const name = agyItem?.name ?? item?.name ?? deps.agy.sessionTitle(session) ?? ''
+    const cwd = agyItem?.cwd || item?.cwd || deps.agy.sessionCwd(session) || undefined
+    return { item: agyItem ?? item, name, ...(cwd && { cwd }) }
+  }
+  const claudeName =
+    item?.name ?? deps.homes.liveSessions(deps.profiles().list.map(p => p.dir)).get(session)?.session.name ?? ''
+  if (harness !== 'claude' && !item && !claudeName && deps.agy.hasConversation(session)) {
+    const cwd = deps.agy.sessionCwd(session) || undefined
+    return { item: null, name: deps.agy.sessionTitle(session) || '', ...(cwd && { cwd }) }
+  }
+  const cwd = item?.cwd || undefined
+  return { item, name: claudeName, ...(cwd && { cwd }) }
+}
+
+/**
+ * Resolve `board call-end --call-id <id>` on a master across remote nodes when `--session` is omitted
+ * and no local receipt or card wait carries `callId`. Plain standalone and node boards skip this.
+ */
+async function tryRemoteCallEnd(
+  callId: string,
+  payload: Record<string, unknown>,
+  statusOnly: boolean,
+): Promise<Record<string, unknown> | null> {
+  if (nodeConfig(cfg.node) || !masterNodes() || cfg.web === false) return null
+  const board = await boardAnswer()
+  if (!board || !Array.isArray(board.items)) return null
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const remoteItems: { key: string; name: string; matchedWait: boolean }[] = []
+  for (const raw of board.items) {
+    if (!isRecord(raw) || typeof raw.key !== 'string') continue
+    const at = parseNodeKey(raw.key)
+    if (!at) continue
+    const matchedWait = Array.isArray(raw.callIds) && raw.callIds.includes(callId)
+    remoteItems.push({
+      key: raw.key,
+      name: typeof raw.name === 'string' && raw.name ? raw.name : raw.key,
+      matchedWait,
+    })
+  }
+  remoteItems.sort((a, b) => Number(b.matchedWait) - Number(a.matchedWait))
+  for (const entry of remoteItems) {
+    const r = await boardCall(cfg.port, `/api/session/${encodeURIComponent(entry.key)}/callend`, {
+      method: 'POST',
+      body: statusOnly ? { status: true, callId } : entry.matchedWait ? payload : { ...payload, onlyIfKnown: true },
+    })
+    if (!r) continue
+    if (entry.matchedWait) {
+      const plain = relayLine(r)
+      if (plain) throw new Error(`${entry.name}: ${plain}`)
+      if (r.body.ok !== true) {
+        const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
+        throw new Error(`${entry.name}: ${rawErr}`)
+      }
+      return { ...r.body, _remoteName: entry.name, _remoteDevice: parseNodeKey(entry.key)?.device ?? '' }
+    }
+    if (r.status === 200 && r.body.ok === true && (r.body.found === true || isRecord(r.body.receipt))) {
+      return { ...r.body, _remoteName: entry.name, _remoteDevice: parseNodeKey(entry.key)?.device ?? '' }
+    }
+  }
+  return null
+}
+
+/**
+ * Notify the source session that a fork of it went into a MokuPilot call (#1008): queued as a
+ * schedule entry of kind 'call-start', due now and sent once free (waking if asleep), and sets the
+ * card waiting on the call until the matching `call-report` or `call-end` clears it.
+ */
+async function callStart(): Promise<void> {
+  const usage =
+    'usage: board call-start --session <session id> [--fork <fork session id>] [--title "<title>"] --start <ISO time> [--call-id <stable-id>] [--harness claude|agy]'
+  const parsedKey = target ? parseNodeKey(target) : null
+  const session = parsedKey ? parsedKey.key : target
+  if (!target || !session || !UUID.test(session)) throw new Error(`${usage}; the session id is a UUID`)
+  const callId = flagValue('--call-id') ?? undefined
+  if (flagWords.includes('--status')) {
+    if (!callId) throw new Error('--status requires --call-id')
+    callStartIdentity(session, callId)
+    const remote = await resolveRemoteCallTarget(target)
+    if (remote) {
+      const r = await postRemoteSession(remote.key, 'callstart', { status: true, callId }, remote.device, remote.name)
+      if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
+      return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
+    }
+    const receipt = getReceipt(session, callId, 'start')
+    if (!receipt) throw new Error('no receipt for this session and call-id')
+    return printCallStartReceipt(formatCallStartReceiptJson(receipt))
+  }
+  const fork = flagValue('--fork') ?? undefined
+  const title = flagValue('--title') ?? undefined
+  const start = flagValue('--start')
+  const harness = flagValue('--harness') ?? undefined
+  if (!start) throw new Error(usage)
+  const parsed = parseCallStartInput({ session, fork, title, start, callId, harness })
+  if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
+  const remote = await resolveRemoteCallTarget(target)
+  if (remote) {
+    const res = await postRemoteSession(
+      remote.key,
+      'callstart',
+      {
+        ...(parsed.fork !== undefined && { fork: parsed.fork }),
+        ...(parsed.title !== undefined && { title: parsed.title }),
+        start: parsed.start,
+        ...(parsed.callId && { callId: parsed.callId }),
+        ...(parsed.harness && { harness: parsed.harness }),
+      },
+      remote.device,
+      remote.name,
+    )
+    if (parsed.callId && isRecord(res.receipt)) {
+      return printCallStartReceipt({
+        ...(res.receipt as Parameters<typeof printCallStartReceipt>[0]),
+        ...(typeof res.updated === 'boolean' && { updated: res.updated }),
+      })
+    }
+    return console.log(
+      `ok · call start ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
+    )
+  }
+  const resolved = await resolveLocalCallSession(session, parsed.harness)
+  const r = enqueueCallStart(parsed, { ...resolved, zone })
+  if (r.receipt) return printCallStartReceipt(formatCallStartReceiptJson(r.receipt, r.updated))
+  console.log(
+    `ok · call start ${r.id} for ${resolved.name || session.slice(0, 8)}, typed in once the session is free · cancel: board unschedule ${r.id}${await schedulerNote()}`,
+  )
+}
+
+/**
+ * Close a MokuPilot call that ended without producing a report (#1008): clears that call's wait
+ * on the card and queues one short end line once (idempotent by `--call-id`).
+ */
+async function callEnd(): Promise<void> {
+  const usage =
+    'usage: board call-end --call-id <stable-id> [--session <session id>] [--reason discarded|no-report] [--harness claude|agy]'
+  const parsedKey = target ? parseNodeKey(target) : null
+  const explicitSession = parsedKey ? parsedKey.key : target
+  const callId = flagValue('--call-id') ?? undefined
+  const reason = flagValue('--reason') ?? undefined
+  const harness = flagValue('--harness') ?? undefined
+  const parsed = parseCallEndInput({
+    ...(explicitSession !== undefined && { session: explicitSession }),
+    ...(callId !== undefined && { callId }),
+    ...(reason !== undefined && { reason }),
+    ...(harness !== undefined && { harness }),
+  })
+  if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
+  const statusOnly = flagWords.includes('--status')
+
+  if (target && explicitSession) {
+    if (statusOnly) {
+      callEndIdentity(explicitSession, parsed.callId)
+      const remote = await resolveRemoteCallTarget(target)
+      if (remote) {
+        const r = await postRemoteSession(
+          remote.key,
+          'callend',
+          { status: true, callId: parsed.callId },
+          remote.device,
+          remote.name,
+        )
+        if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
+        return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
+      }
+      const receipt = getReceipt(explicitSession, parsed.callId, 'end')
+      if (!receipt) throw new Error('no receipt for this session and call-id')
+      return printCallStartReceipt(formatCallStartReceiptJson(receipt))
+    }
+    const remote = await resolveRemoteCallTarget(target)
+    if (remote) {
+      const res = await postRemoteSession(
+        remote.key,
+        'callend',
+        {
+          callId: parsed.callId,
+          ...(parsed.reason && { reason: parsed.reason }),
+          ...(parsed.harness && { harness: parsed.harness }),
+        },
+        remote.device,
+        remote.name,
+      )
+      if (isRecord(res.receipt)) {
+        return printCallStartReceipt(res.receipt as Parameters<typeof printCallStartReceipt>[0])
+      }
+      return console.log(
+        `ok · call end ${String(res.id)} for ${remote.name || explicitSession.slice(0, 8)} (on node ${remote.device})`,
+      )
+    }
+    const resolved = await resolveLocalCallSession(explicitSession, parsed.harness)
+    const r = enqueueCallEnd({ ...parsed, session: explicitSession }, resolved)
+    return printCallStartReceipt(formatCallStartReceiptJson(r.receipt))
+  }
+
+  // --session omitted: resolve locally from start receipts or active card callWaits, then master remote sessions.
+  const startHit = findCallStartByCallId(parsed.callId)
+  if (startHit && 'ambiguous' in startHit) {
+    throw new Error(
+      `call-id "${parsed.callId}" matches multiple sessions (${startHit.ambiguous.join(', ')}); pass --session`,
+    )
+  }
+  const cardHits = findCardCallWaitByCallId(parsed.callId)
+  if (!startHit && cardHits.length > 1) {
+    throw new Error(
+      `call-id "${parsed.callId}" matches multiple cards (${cardHits.map(h => h.cardKey).join(', ')}); pass --session`,
+    )
+  }
+  let localSession = startHit?.receipt.session
+  let matchedCardItem: Item | null = null
+  const firstHit = cardHits[0]
+  if (!localSession && firstHit) {
+    try {
+      matchedCardItem = (await collect(deps)).find(i => i.key === firstHit.cardKey) ?? null
+    } catch {}
+    localSession = matchedCardItem?.session ?? firstHit.cardKey
+  }
+  if (localSession) {
+    if (statusOnly) {
+      const receipt = getReceipt(localSession, parsed.callId, 'end')
+      if (!receipt) throw new Error('no receipt for this call-id')
+      return printCallStartReceipt(formatCallStartReceiptJson(receipt))
+    }
+    const resolved = await resolveLocalCallSession(localSession, parsed.harness)
+    const item = resolved.item ?? matchedCardItem
+    const r = enqueueCallEnd({ ...parsed, session: localSession }, { ...resolved, item })
+    return printCallStartReceipt(formatCallStartReceiptJson(r.receipt))
+  }
+  const remoteHit = await tryRemoteCallEnd(
+    parsed.callId,
+    {
+      callId: parsed.callId,
+      ...(parsed.reason && { reason: parsed.reason }),
+      ...(parsed.harness && { harness: parsed.harness }),
+    },
+    statusOnly,
+  )
+  if (remoteHit) {
+    if (isRecord(remoteHit.receipt)) {
+      return printCallStartReceipt(remoteHit.receipt as Parameters<typeof printCallStartReceipt>[0])
+    }
+    return console.log(`ok · call end ${String(remoteHit.id)} for ${String(remoteHit._remoteName || parsed.callId)}`)
+  }
+  throw new Error(
+    statusOnly
+      ? 'no receipt for this call-id'
+      : `no active or started call with call-id "${parsed.callId}"; pass --session to target a session directly`,
+  )
+}
+
 /**
  * A MokuPilot call's results for the session it was a fork of (MokuPilot runs this once its
  * protocol is ready, from outside any pane): queued as a schedule entry of kind 'call', due now
@@ -4478,15 +5549,39 @@ async function tunnelTest(webPort: number, origin: string): Promise<void> {
  * that receipt, not another entry; --status shows the receipt.
  */
 async function callReport(): Promise<void> {
-  const usage = 'usage: board call-report --session <Claude session id> --file <report.md>'
-  if (!target || !UUID.test(target)) throw new Error(`${usage}; the session id is a UUID`)
-  const session = target
+  const usage =
+    'usage: board call-report --session <session id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy]'
+  const parsedKey = target ? parseNodeKey(target) : null
+  const session = parsedKey ? parsedKey.key : target
+  if (!target || !session || !UUID.test(session)) throw new Error(`${usage}; the session id is a UUID`)
   const ri = flagWords.indexOf('--report-id')
   const reportId = ri >= 0 ? flagWords[ri + 1] : null
   if (ri >= 0 && (!reportId || reportId.startsWith('--'))) throw new Error('missing report-id')
   if (reportId) reportIdentity(session, reportId)
+  const callIdRaw = flagValue('--call-id')
+  if (callIdRaw !== null && !CALL_ID_RE.test(callIdRaw)) throw new Error(`bad call-id "${callIdRaw}"`)
+  const callId = callIdRaw ?? undefined
+  const harnessRaw = flagValue('--harness')
+  let harness: CallHarness | undefined
+  if (harnessRaw !== null) {
+    const h = parseHarnessFlag(harnessRaw)
+    if (h && typeof h === 'object' && 'error' in h) throw new Error(h.error)
+    harness = h ?? undefined
+  }
   if (flagWords.includes('--status')) {
     if (!reportId) throw new Error('--status requires --report-id')
+    const remote = await resolveRemoteCallTarget(target)
+    if (remote) {
+      const r = await postRemoteSession(
+        remote.key,
+        'callreport',
+        { status: true, reportId },
+        remote.device,
+        remote.name,
+      )
+      if (!isRecord(r.receipt)) throw new Error('no receipt for this session and report-id')
+      return printReceipt(r.receipt as Receipt)
+    }
     const receipt = getReceipt(session, reportId)
     if (!receipt) throw new Error('no receipt for this session and report-id')
     return printReceipt(receipt)
@@ -4506,27 +5601,42 @@ async function callReport(): Promise<void> {
     .replace(/\r\n?/g, '\n')
     .trim()
   if (!report) throw new Error(`the report ${file} is empty`)
+  const remote = await resolveRemoteCallTarget(target)
+  if (remote) {
+    const res = await postRemoteSession(
+      remote.key,
+      'callreport',
+      {
+        report,
+        ...(reportId && { reportId }),
+        ...(callId && { callId }),
+        ...(harness && { harness }),
+      },
+      remote.device,
+      remote.name,
+    )
+    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as Receipt)
+    return console.log(
+      `ok · call report ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
+    )
+  }
   const contentHash = reportHash(report)
   if (report.length > MAX_REPORT) {
     const note = `\n\n[the report goes on; all of it: ${file}]`
     report = `${report.slice(0, MAX_REPORT - note.length).trimEnd()}${note}`
   }
   // The board's own idea of the session, when herdr answers: its name for the schedule, and its
-  // pane and folder, which find it again after /clear.
-  let item: Item | null = null
-  try {
-    item = (await collect(deps)).find(i => i.key === session || i.session === session) ?? null
-  } catch {}
-  // Else its name in Claude's registry. MokuPilot runs this from its own env, so not only this
-  // env's profile: the session may run in any profile listed, a hidden one too.
-  const name =
-    item?.name ?? deps.homes.liveSessions(deps.profiles().list.map(p => p.dir)).get(session)?.session.name ?? ''
+  // pane and folder, which find it again after /clear. Also falls back to agy conversations.
+  const resolved = await resolveLocalCallSession(session, harness)
+  const item = resolved.item
+  const name = resolved.name
   const now = Date.now()
   const fields: NewEntry = {
     key: reportId ? session.toLowerCase() : (item?.key ?? session),
     name,
     ...(item?.pane && { pane: item.pane }),
-    ...(item?.cwd && { cwd: item.cwd }),
+    ...((item?.cwd ?? resolved.cwd) && { cwd: item?.cwd ?? resolved.cwd }),
+    ...(harness && { harness }),
     kind: 'call',
     idle: true,
     text: report,
@@ -4540,9 +5650,11 @@ async function callReport(): Promise<void> {
       findEntry: key => listEntries().find(e => isRecord(e.receipt) && e.receipt.key === key),
       createEntry: receipt => addEntry({ ...fields, receipt }),
     })
+    if (!receipt.reused) clearCallStartWaitForSession(session, item?.key, callId)
     return printReceipt(receipt)
   }
   const e = addEntry(fields)
+  clearCallStartWaitForSession(session, item?.key, callId)
   console.log(
     `ok · call report ${e.id} for ${name || session.slice(0, 8)}, typed in once the session is free · cancel: board unschedule ${e.id}${await schedulerNote()}`,
   )
@@ -4618,6 +5730,28 @@ function printReceipt(receipt: Receipt): void {
       entryId: receipt.entryId,
       state: receipt.state,
       reused: !!receipt.reused,
+    }),
+  )
+  if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
+}
+
+/** A retry-safe call-start/end receipt, as JSON; delivery under way or not known exits with 2: do not replay. */
+function printCallStartReceipt(receipt: {
+  callId: string
+  session: string
+  entryId: string
+  state: string
+  reused?: boolean
+  updated?: boolean
+}): void {
+  console.log(
+    JSON.stringify({
+      callId: receipt.callId,
+      session: receipt.session,
+      entryId: receipt.entryId,
+      state: receipt.state,
+      reused: !!receipt.reused,
+      ...(receipt.updated !== undefined && { updated: receipt.updated }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2

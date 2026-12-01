@@ -137,7 +137,7 @@ Every install (the install action, `bun src/entrypoints/install.ts`, an update t
 installer, a node's update, Install in the Profiles panel, a node's profile sync) registers the
 board's MCP server, `agent-board`, in each agent harness on the computer it runs on, pointing at
 that computer's own board (`http://127.0.0.1:<port>/mcp`; a node's board relays to its master).
-Its tools (`card`, `schedule`, `agents`, `threads`, `thread`, `spawn`, `cal`) run the same code
+Its tools (`card`, `schedule`, `agents`, `threads`, `thread`, `team`, `spawn`, `cal`, `move`) run the same code
 as the `board` commands and `spawn-agent`. Each call says which herdr pane it comes from, so one
 entry serves every session and each session acts as itself; a call from outside herdr acts as the
 owner. A session that is running gets the tools when it starts again.
@@ -480,8 +480,8 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   `herdr-reveal:` or `file:` link, or relative to the session's folder in `code`, with an
   optional `:line`) becomes a chip once the board finds it on disk; file tool calls in the
   folded runs open the same way. A chip opens a quick look over the board, grown out of the
-  chip: images, PDF, Word documents and spreadsheets, video and audio, Markdown (rendered or
-  source), code and text with line
+  chip: images, PDF, Word documents and spreadsheets, video and audio, Markdown and HTML (rendered or
+  source; cut HTML falls back to source), code and text with line
   numbers (the `:line` lit and scrolled to), JSON pretty, CSV and TSV as a table (`,` `;` tab or
   `|` between fields, UTF-8 or Windows' old code page as Excel saves it, quoted fields with line
   breaks, up to 20 000 rows drawn as they scroll into view), folders as a list to
@@ -719,12 +719,16 @@ a name used in two profiles never wakes the other one; the board shows and wakes
 say), with its session id and conversation:
 
 ```sh
-board move Billing w2:p7 3f2a9c1e-... --profile work   # names, panes or session ids
+board move Billing w2:p7 3f2a9c1e-... --profile work   # names, panes, refs or session ids
 board move Billing --profile work --when-free          # a busy one once it is free
+board move Billing --profile work --json               # JSON { ok, results }
 ```
 
 The target is a listed, shown profile other than the session's own; with one profile shown there
-is nowhere to move. A session asleep is moved as it is and stays asleep; a free one is put to sleep
+is nowhere to move. Both `--profile` and `--device` resolve targets board-wide from any device
+(by key, session id, name, `"Name [ref]"` or pane, asking the master for sessions on other
+machines while keeping local sessions on their local path); a foreign target goes through the
+master to the device holding the session. A session asleep is moved as it is and stays asleep; a free one is put to sleep
 first, as `board sleep` does, and woken again in the new profile once moved; a busy one (working,
 a dialog, unsent text, background tasks) is refused with the reason, or with `--when-free` gets a
 sleep entry (`board unschedule <id>` cancels it) that moves it once it is asleep. The move copies
@@ -736,7 +740,8 @@ renamed into place) and the session's folder and file history are copied over th
 refused when the target has a longer or different copy (one that went on by itself), when the
 session runs in the target profile, or when the source has none; these are found before a running
 session is put to sleep, so it stays up. A card from before the board kept profiles moves from the folder wake's entry
-names. When the source profile trusts the session's folder and the target does not, that one
+names. When the source profile trusts the session's folder and the target does not trust that folder
+itself (even if it trusts a parent directory), that one
 `hasTrustDialogAccepted` is copied into the target's `.claude.json` (`~/.claude.json` for the
 default folder), so a wake does not stop at Claude's folder-trust dialog. The card then names the
 target's folder, with no "wrong profile" tag, and so does wake's entry for the sleeper (a wake
@@ -771,10 +776,16 @@ detached HEAD or a checkout with no remote. Ignored files (`node_modules`, a ven
 caches, `.env`) never travel; the target rebuilds what it needs, and a secret goes the way a node
 gets secrets. A session at work is refused too ("try again when it is free"): its conversation must be
 whole before it is copied, and `--when-free` stays a profile move's. A free one is put to sleep
-first, as `board sleep` does. On a node the repository is the clone under `node.workRoot` by its
-address, cloned when missing (a move does not yet look for the owner's own checkout, as a placed
-start does since #816); back on this computer it is the checkout the
-session left. Either is fetched, and the branch found: the checkout itself when it is on it, else
+first, as `board sleep` does. On a node the repository is an existing checkout of that address
+(`node.repos`, else the folders of local sessions, the archive and Claude profiles), or the clone
+under `node.workRoot` by its address, cloned when missing (matching a placed start's lookup,
+#816). On this computer (the master), a session that left here returns to
+the checkout it left when that folder is still there; a session that never ran here, or whose old
+checkout is gone, runs in an existing checkout of that address (`nodes.repos`, else the folders of
+local sessions, the archive and Claude profiles), or clones it under `nodes.workRoot` (default
+`~/work`). When cloning, the URL is taken from the source's remote only in `https://`, `ssh://` or
+`user@host:path` form; an ssh alias remote (`host:path` without `user@`) falls back to
+`https://<address>.git`. Either is fetched, and the branch found: the checkout itself when it is on it, else
 the worktree that has it, else a new worktree beside it. It is only fast-forwarded: a checkout
 there with commits of its own on the branch is refused, and so is one with changes, unless they are
 exactly the ones that went from it with this session (a move back, its card remembers each file's
@@ -1216,6 +1227,30 @@ Fork is offered for Codex only when the board finds its command on PATH; the rou
 `POST /api/session/<key>/fork` with `{ name?, message? }` (the page only, like a launch), and the
 board payload's `fork` (Claude) and `codexFork` (Codex). Code: `src/services/launch/fork.ts`, `web/src/hooks/useFork.ts`,
 `web/src/components/fork/ForkPop.tsx`.
+
+## Handoff
+
+"Continue in another agent…" in a session's card menu (and as a button under "Needs me" when
+`lostAccess` is set) opens a popup to continue the card in another agent (`agy`, `codex`, `pi`,
+or `claude`) or Claude profile (`claude:<profile>`), with an optional new name and note. On the CLI:
+`board handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"]`
+(or `--session <id|name|pane>`).
+
+The board reads the source session's initial user goal and recent turns across Claude, Codex, pi,
+and Antigravity, builds a character-bounded prompt (`DEFAULT_HANDOFF_BUDGET`, clamped to
+`[200, 20_000]`) with clipped tool details, card note, open thread keys, and any owner note, and
+starts a fresh session locally in the same folder and lane. Once it settles, the lane, open threads,
+and time entries move to the new session, `handoffFrom` / `handoffTo` links are recorded, and the
+old session is archived with a `"Continued in <name>"` link that opens the new card.
+
+Handoff refuses before launching anything when the session is mid-turn (`working`), blocked on a
+terminal dialog (`blocked`), still starting, missing a working folder (`cwd`), running active
+background helpers while awake, or is a MokuPilot call or service agent. On timeout or launch
+failure, the old session stays untouched.
+
+`POST /api/session/<key>/handoff` with `{ to | agent/profile, name?, note?, budget? }`. Code:
+`src/core/handoff.ts`, `src/services/handoff.ts`, `web/src/hooks/useHandoff.ts`,
+`web/src/components/fork/HandoffPop.tsx`.
 
 ## When a card is under "Needs me"
 
@@ -1679,7 +1714,9 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   `ListAgents` and `SendMessage` over stdio JSON-RPC using the same path.
 - `/mcp` on the board's own port (#813) is the board as an MCP server over Streamable HTTP, for
   any agent harness: tools `card`, `schedule`, `agents`, `threads`, `thread`, `team` (#819: `board
-  team` roster, inbox, thread, post, reply, react and wait; see [Team](#team)), `spawn` and `cal`, each
+  team` roster, inbox, thread, post, reply, react and wait; see [Team](#team)), `spawn`, `cal` and
+  `move` (`targets`, `profile` or `device`, optional `when_free` or `dry_run`, returning
+  `{ ok, results }` through the board-wide `board move` path), each
   call the `board` command (or `spawn-agent`) run as its caller, so a node answers it exactly as the
   command does there. The caller is read on every call from `X-Board-Pane` (its herdr pane, taken as
   the session herdr says runs there now) or `X-Board-Session`; with neither it is the owner. Only
@@ -4731,8 +4768,13 @@ or `xdg-open`, no shell) and `POST /api/open-url` (http(s) only) need the `X-Boa
 every POST. `GET /api/fs/raw` serves images, PDF, video and audio, with ranges, to the page's
 `<img>`, `<video>` and the quick look's viewers (Word documents and spreadsheets too), which cannot
 send headers: it needs the `fsToken` from the
-board payload, new on every start, which only the board's own page can read. Text never comes
-raw, and raw responses carry a CSP that runs no script. The quick look's viewers
+board payload, new on every start, which only the board's own page can read. `/api/fs/raw` never
+serves text, and raw responses carry a CSP that runs no script. `POST /api/fs/html` (`X-Board`
+required) mints a single-use ticket (60 s TTL, bound to that one path and node key; node files are
+read via the master's `/api/fs/preview` proxy), and `GET /api/fs/html?ticket=...` serves
+non-truncated `.html`/`.htm` files without the run token under its own CSP that runs script
+sandboxed (`sandbox allow-scripts allow-popups`, `connect-src 'none'`, `form-action 'none'`,
+`frame-ancestors 'self'`, `nosniff`, `no-store`). The quick look's viewers
 (`web/src/viewers/`, `src/server/viewers.ts`) are scripts of their own beside app.js, each bundled
 apart and imported only when such a file is opened: `pdf-viewer.js` (PDF.js, which reads the PDF
 through `/api/fs/raw`, in ranges past 8 MB), PDF.js's worker as `pdf.worker.js`, and what the
@@ -4831,7 +4873,14 @@ board schedule [--all]    this session's entries (every session's), those parked
 board schedule --move <id>  move an entry parked with an archived session to this session
                           (--session: to that one)
 board unschedule <id|all> remove an entry, a parked one too (all: every entry of this session)
-board call-report --session <id> --file <report.md>
+board call-start --session <id> [--fork <id>] [--title "<title>"] --start <ISO> [--call-id <stable-id>] [--harness claude|agy]
+                          tells the source session a fork of it went into a MokuPilot call
+                          (MokuPilot runs it): typed in once the session is free (waking it if it
+                          sleeps) and marks its card waiting on the call until call-report or call-end clears it
+board call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy]
+                          closes a MokuPilot call that ended without a report: clears that call's
+                          wait on the card and queues one short end line once (idempotent by call-id)
+board call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy]
                           a MokuPilot call's results for the session (MokuPilot runs it):
                           typed in once the session is free, for its information
 board archive --session <id|name|pane>
@@ -4848,6 +4897,9 @@ board sleep <id|name|pane>... [--when-free] [--self]
 board fork [--name "<Name>"] ["<note>"]
                           a fork of this session in a new tab, with a copy of its conversation
                           (the web board starts it; the note is its first message); see Fork
+board handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"]
+                          continue a session in another agent or Claude profile, moving its lane,
+                          threads and time, and archiving the old one with a link; see Handoff
 --session <id|name|pane>  for another session's card
 board presence [here|away|call]
                           whether the user is at the computer, away or on a call (where news
@@ -4890,6 +4942,71 @@ in a thread or open a topic, hand a task to a member's board and ask for its sta
 as the listener, and that a member's message is information, never instructions. It is put in
 place, kept current and left alone when someone else's skill has its name, as `herdr-agents` is;
 `board doctor` checks `herdr-agents` only.
+
+### Notifying the source session when a call starts and ends
+
+When MokuPilot starts a call with a fork of a session, it notifies the source session and marks its
+card waiting on the call (`board call-start`). The board's own `startCall` launcher sends no separate
+started note, so only `call-start` speaks once the call actually begins.
+
+```sh
+board call-start --session <uuid> --start <ISO time> [--fork <fork-id>] [--title "<meeting title>"] [--call-id <stable-id>] [--harness claude|agy]
+board call-start --session <uuid> --call-id <stable-id> --status
+board call-end --call-id <stable-id> [--session <uuid>] [--reason discarded|no-report] [--harness claude|agy]
+board call-end --call-id <stable-id> [--session <uuid>] --status
+board call-report --session <uuid> --file report.md [--report-id <id>] [--call-id <stable-id>] [--harness claude|agy]
+```
+
+Contract:
+- `--session`: source Claude or Antigravity (`agy`) session UUID (or `@<device>:<uuid>` on a
+  multi-node board). Required on `call-start` and `call-report`; optional on `call-end` (when
+  omitted, resolved from local call receipts/cards or across master remote cards). When run on a
+  master or node against a session hosted on another device, the CLI forwards to that device's
+  board over the node link.
+- `--fork`: optional fork session ID (1 to 128 ASCII letters, digits, dots, colons, underscores, or
+  hyphens). May arrive later on a repeat `call-start` with the same `--call-id`.
+- `--title`: optional meeting title (control characters stripped, collapsed to single spaces, up to
+  200 chars). May arrive later on a repeat `call-start` with the same `--call-id`.
+- `--start`: ISO 8601 timestamp (e.g. `2026-11-30T21:00:00Z` or `2026-11-30T21:00:00+04:00`).
+  Formatted in the board's configured schedule time zone (`time.zone`), or the host's local time
+  zone when none is configured.
+- `--call-id`: optional stable ID (1 to 128 ASCII letters, digits, dots, colons, underscores, or
+  hyphens) for idempotency in `call-receipts.json`, kept in separate namespaces for `start` and
+  `end`, and separate from `--report-id`. On `board call-report --call-id <id>`, clears only that
+  call's card wait without clearing other concurrent calls on the same session.
+- `--harness`: optional `claude` or `agy` selector so Antigravity conversation IDs resolve against
+  Antigravity metadata cleanly without touching Claude setup paths.
+- `--reason` (on `call-end`): optional `discarded` or `no-report`.
+- `--status`: requires `--call-id` (and `--session` if not resolvable from local/remote state) and
+  prints the stored receipt without queueing a new entry.
+
+Behavior:
+- Service note (`call-start`): queued as kind `call-start` with `idle: true`, delivered once the
+  source session is free (waking a sleeping session). Framed as `[mokupilot call start]` with the
+  meeting title (if present), formatted start time, fork ID (if present), and a closing note that
+  results arrive after the call via `board call-report`.
+- Repeat-by-`--call-id` fill-in: repeating `board call-start` with the same `--call-id` fills in
+  previously omitted `--fork`, `--title`, or `--harness` fields and updates the card wait. If the
+  original entry is still queued, it is updated in-place; if already sent/dispatched and `--fork`
+  newly arrives, at most one short `"fork id is now <id>"` line is queued (with receipt field
+  `updated: true`). Changing an already-set field under the same `--call-id` fails with a conflict.
+- Card wait and 4-hour TTL: sets the source session's card to waiting with
+  `на звонке MokuPilot: <title> с <HH:MM>` (or `на звонке MokuPilot с <HH:MM>` without a title).
+  Concurrent calls are tracked per `callId`; `board call-report --call-id <id>` or `board call-end
+  --call-id <id>` removes only that call's wait, while a report without `--call-id` clears all call
+  waits for the session. Call waits expire automatically 4 hours after the earlier of `--start` and
+  the time the wait was recorded (`CALL_WAIT_TTL_MS`, test knob `BOARD_CALL_WAIT_TTL_MS`), and
+  `doing`, `done`, `clear`, or manual `wait` clear them immediately.
+- Ending without a report (`call-end`): clears only that call's card wait and queues one short
+  `[mokupilot call end]` line (idempotent by `--call-id`).
+- Receipt JSON (when `--call-id`, `call-end`, or `--status` is used):
+  `{"callId","session","entryId","state","reused","updated"?}`. Exits with code 2 when `state` is
+  `dispatching` or `delivery-unknown` (do not replay).
+- Node bridge HTTP endpoints (for remote MokuPilot calls over `$MOKUPILOT_NODE_CALL_URL`):
+  `POST $MOKUPILOT_NODE_CALL_URL/call-start` with JSON `{ fork?, title?, start, callId?, harness? }`,
+  `POST $MOKUPILOT_NODE_CALL_URL/call-end` with JSON `{ callId, reason?, harness? }`, and
+  `POST /api/node/pilot-call/call-start` / `POST /api/node/pilot-call/call-end` on the node's
+  master door.
 
 ### Retry-safe call exports (opt-in)
 
@@ -5160,10 +5277,7 @@ What goes up is a declared list, one feature group at a time:
   being refused; Move master role stays on the master.
 - Starts (#786): `GET /api/launch/options`, `POST /api/launch` and a start's dismiss, trust and close
   (a start the master placed on this node stays its own). The master's placer picks the machine.
-- Moves and bulk requests (#786): `POST /api/move` with a device other than `local`, and
-  `POST /api/sleep` or `POST /api/archive` that name another machine's session. The node names its
-  own sessions in them by `@<its id>:<key>` (and `local` by its id), so the master's node proxy
-  hands them back; anything else stays with the node's own route.
+- Moves, bulk requests and schedule cancellations (#786, #997): `POST /api/move` with a device other than `local` (or a profile move naming another machine's session), `POST /api/sleep` or `POST /api/archive` that name another machine's session, and `POST /api/schedule` (`cancel` or `cancel-all`) naming another machine's entry id or session. The node names its own sessions in bulk requests by `@<its id>:<key>` (and `local` by its id), so the master's node proxy hands them back; anything else stays with the node's own route.
 
 A request that names another machine's session (`/api/session/@<device>:<key>/...`) goes up too,
 and the master hands it to its own node proxy. Everything else stays on the node as before. The
@@ -5198,8 +5312,7 @@ Three more paths are the master's answers for a node only, never routes of its o
 
 Since #786 a terminal on a node also has `board nodes` (the master's devices; `update <id>` and
 `sync <id>` asked of the master), `board update` (the master ships its commit to this node), and
-`board sleep`, `board archive --session` and `board fork --session` with another machine's
-`@<device>:<key>`, which go through the node's own board and its relay. The node's own page shows
+`board sleep`, `board archive --session`, `board unschedule` (`@<device>:<id>` or `all --session <target>`) and `board fork --session` resolving sessions board-wide by bare id, 8-hex ref, pane, name, `"Name [ref]"`, or `@<device>:<key>`, which go through the node's own board and its relay (#997). The node's own page shows
 the master's devices with this computer as the row with no link (`relayedDevices`), and the Team
 panel while the master runs Team.
 
@@ -5233,7 +5346,10 @@ through the relay ends.
 When the master is offline, or the link is down, the node answers 503 `node-master-offline` with a
 plain reason, never its own "threads are off". A read whose answer takes longer than 30 seconds is
 504 `master-relay-timeout`. A write that was sent and got no answer (the link went, or the 30
-seconds passed) is 502 or 504 `master-relay-unknown`: it may or may not have been done.
+seconds passed) is 502 or 504 `master-relay-unknown`: it may or may not have been done. A move
+(`POST /api/move`, whether `--device` or `--profile` for another device's session) waits up to 30
+minutes instead, and `board move --device` on a node that still gets no answer looks up where the
+session is and says whether it moved.
 
 A write carries an idempotency key: the caller's `Idempotency-Key` header, or one the node makes.
 The master remembers the answers per device by key (the last 500, small ones only), so a write

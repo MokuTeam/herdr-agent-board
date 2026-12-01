@@ -27,6 +27,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { cleanupAgyClone, cloneAgyConversation } from '../../adapters/agy-fork.ts'
+import { defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { noDaemonArgs } from '../../adapters/codex-flags.ts'
 import { codexHomeOf, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
 import { herdr, tabCreateRoot } from '../../adapters/herdr.ts'
@@ -110,6 +112,7 @@ export interface LaunchContext {
   readonly resume: string | null
   /** The id of the session whose conversation it starts with (a fork), null for none. */
   readonly fork: string | null
+  readonly agyFork?: true
   readonly pane: string | null
   /**
    * The board knows the session only by `sessionGiven` (a verifier, #492): the launcher starts Claude
@@ -247,10 +250,12 @@ export function launcherFor(
     fork = false,
     mark = false,
     codexFork,
+    agyFork,
     codex = false,
-  }: { resume?: boolean; fork?: boolean; mark?: boolean; codexFork?: true; codex?: boolean } = {},
+  }: { resume?: boolean; fork?: boolean; mark?: boolean; codexFork?: true; agyFork?: true; codex?: boolean } = {},
 ): Launcher {
   if (codexFork && fork) return herdrLauncher({ agent: 'codex' }, true)
+  if (agyFork && fork) return spawnAgentLauncher(spec ?? {}, mark)
   if (codex)
     return herdrLauncher({ agent: 'codex', ...(spec?.timeoutSec !== undefined && { timeoutSec: spec.timeoutSec }) })
   const takes = (key: 'resume' | 'fork') => usesPlaceholder(spec?.command, key)
@@ -462,8 +467,21 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
             : [...(l.profileCommand ?? claudeCommand(spec.claude, spec.args)), ...l.profileArgs]
       if (l.exactSession && (other || choosesSession(line))) throw new LaunchError(t('verify.err.launcher'), 'launcher')
       // Codex picks its own session id: the board has none to give it.
+      // Antigravity clones the conversation DB upfront so its card and --conversation id exist immediately.
       let sessionId: string | null = l.resume
-      if (!l.resume && !codex && (l.fork || !choosesSession(line))) {
+      let preClonedAgy = false
+      if (isAgy && l.fork) {
+        if (choosesSession(line)) throw new LaunchError(t('fork.err.agyLauncher'), 'launcher')
+        const cloned = cloneAgyConversation(l.fork)
+        if (!cloned.ok) {
+          if (cloned.code === 'no-db')
+            throw new LaunchError(t('fork.err.noTranscript', { session: l.fork }), 'launcher')
+          throw new LaunchError(t('fork.err.agyClone', { session: l.fork, why: cloned.error }), 'launcher')
+        }
+        sessionId = cloned.id
+        preClonedAgy = true
+        on.session(sessionId)
+      } else if (!l.resume && !codex && (l.fork || !choosesSession(line))) {
         sessionId = l.sessionGiven ?? randomUUID()
         on.session(sessionId)
       }
@@ -471,30 +489,48 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
       const args = [SPAWN_AGENT, '--name', l.name, '--cwd', l.cwd, '--label', l.label]
       args.push('--timeout-sec', String(readySec), ...where)
       // The profile: the env as herdr makes it, or the folder the board checked.
-      // Codex has no Claude profile: it gets neither (spawn-agent refuses them).
-      if (!codex) args.push(...(l.configDir === null ? ['--keep-env'] : ['--config-dir', l.configDir]))
+      // Codex and Antigravity forks have no Claude profile: they get neither.
+      if (!codex && !(isAgy && l.fork))
+        args.push(...(l.configDir === null ? ['--keep-env'] : ['--config-dir', l.configDir]))
       if (other) args.push('--agent', l.agent)
       if (l.trust && isAgy) args.push('--trust')
       args.push(...modelArgs(l.model))
       if (codex && l.effort) args.push('--effort', l.effort)
-      return runLauncher(l, on, {
-        command: messageFile => ({
-          file: process.execPath,
-          args: [
-            ...args,
-            ...(messageFile ? ['--brief-file', messageFile] : []),
-            ...(l.fork ? ['--fork', l.fork] : []),
-            ...(l.resume ? ['--resume', l.resume] : sessionId ? ['--session-id', sessionId] : []),
-          ],
-        }),
-        messageFile: true,
-        step: 'agent',
-        timeout: (readySec + 60) * 1000,
-        sessionId,
-        builtin: true,
-        // With `nodes` (`mark`) spawn-agent run by the board never asks the board back (#505), whatever its arguments.
-        env: mark ? { [LAUNCHER_CHILD]: '1' } : undefined,
-      })
+      let openedPane: string | null = l.pane
+      const wrappedEvents: LaunchEvents = {
+        ...on,
+        pane: (p, term) => {
+          openedPane = p
+          on.pane(p, term)
+        },
+      }
+      try {
+        return await runLauncher(l, wrappedEvents, {
+          command: messageFile => ({
+            file: process.execPath,
+            args: [
+              ...args,
+              ...(messageFile ? ['--brief-file', messageFile] : []),
+              ...(l.fork ? ['--fork', l.fork] : []),
+              ...(l.resume
+                ? ['--resume', l.resume]
+                : sessionId && (isAgy ? !!l.fork : true)
+                  ? ['--session-id', sessionId]
+                  : []),
+            ],
+          }),
+          messageFile: true,
+          step: 'agent',
+          timeout: (readySec + 60) * 1000,
+          sessionId,
+          builtin: true,
+          // With `nodes` (`mark`) spawn-agent run by the board never asks the board back (#505), whatever its arguments.
+          env: mark ? { [LAUNCHER_CHILD]: '1' } : undefined,
+        })
+      } catch (err) {
+        if (preClonedAgy && sessionId && !openedPane) cleanupAgyClone(defaultAgyRoot(), sessionId)
+        throw err
+      }
     },
   }
 }

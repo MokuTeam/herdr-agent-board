@@ -133,6 +133,11 @@ export function filesApi(t: () => Translator) {
     async preview(path: string, key?: string | null): Promise<Preview> {
       return previewOf(await filesPost('/api/fs/preview', { ...nodeField(key), path }, t()))
     },
+    /** Single-use ticket for rendering an HTML file in the quick look iframe (`GET /api/fs/html?ticket=...`). */
+    async htmlTicket(path: string, key?: string | null): Promise<string | null> {
+      const r = await filesPost('/api/fs/html', { ...nodeField(key), path }, t())
+      return str(r.ticket) ?? null
+    },
     /** Opens with the system (`open`) or shows in its folder (`reveal`); the error, if any. */
     async open(path: string, how: 'open' | 'reveal', key?: string | null): Promise<string | null> {
       const r = await filesPost('/api/fs/open', { ...nodeField(key), path, how }, t())

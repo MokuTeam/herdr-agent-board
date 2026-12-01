@@ -5,7 +5,7 @@
 // `--session` names; the answer goes back as one line. No tool of its own: the tools, their rules
 // and who may do what are the board's, as for every other caller.
 
-import { PANE_HEADER, SESSION_HEADER } from '../core/mcp-register.ts'
+import { PANE_HEADER, SESSION_HEADER, WORKSPACE_HEADER } from '../core/mcp-register.ts'
 
 type Env = Record<string, string | undefined>
 
@@ -19,10 +19,15 @@ export interface HttpRelayOptions {
   timeoutMs?: number
 }
 
-/** The caller's header: the session `--session` names, else the herdr pane this runs in, else none (the owner). */
+/** The caller's headers: the herdr pane when running in one, else session and workspace from env (or --session), else none (the owner). */
 export function httpRelayHeaders(env: Env, session?: string): Record<string, string> {
-  if (session) return { [SESSION_HEADER]: session }
-  return env.HERDR_PANE_ID ? { [PANE_HEADER]: env.HERDR_PANE_ID } : {}
+  if (!session && env.HERDR_PANE_ID) return { [PANE_HEADER]: env.HERDR_PANE_ID }
+  const ws = env.HERDR_WORKSPACE_ID?.trim()
+  const workspace = ws ? { [WORKSPACE_HEADER]: ws } : {}
+  if (session) return { [SESSION_HEADER]: session, ...workspace }
+  const sid = (env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CODEX_THREAD_ID)?.trim()
+  if (sid) return { [SESSION_HEADER]: sid, ...workspace }
+  return workspace
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

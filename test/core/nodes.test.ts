@@ -301,6 +301,24 @@ describe('nodesConfig', () => {
     assert.deepEqual(conf({ relay: 'x' }).problems, [{ key: 'relay', why: 'type' }])
     assert.deepEqual(conf({ relay: { user: 'm' } }).problems, [{ key: 'relay.host', why: 'required' }])
   })
+
+  test('nodes.repos (#988): valid map kept, absent/empty omitted, bad entries flagged', () => {
+    const withRepos = conf({ repos: { 'github.com/acme/atlas': '~/Projects/atlas' } })
+    assert.deepEqual(withRepos.problems, [])
+    assert.deepEqual({ ...withRepos.repos }, { 'github.com/acme/atlas': '~/Projects/atlas' })
+
+    for (const raw of [{}, { repos: null }, { repos: {} }]) {
+      const c = conf(raw)
+      assert.deepEqual(c.problems, [])
+      assert.equal(c.repos, undefined)
+    }
+
+    for (const repos of [[], 'x', { 'https://github.com/a/b': '/x' }, { 'github.com/a/b': '' }, { '../x': '/x' }]) {
+      const c = conf({ repos })
+      assert.equal(c.repos, undefined, JSON.stringify(repos))
+      assert.deepEqual(c.problems, [{ key: 'repos', why: 'type' }], JSON.stringify(repos))
+    }
+  })
 })
 
 describe('nodesConfig on what JSON.parse makes', () => {

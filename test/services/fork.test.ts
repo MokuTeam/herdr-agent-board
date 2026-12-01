@@ -1,6 +1,9 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { clearAgyForkCache, probeAgyForkSync } from '../../src/adapters/agy-fork.ts'
 import { commandArgs } from '../../src/core/launch/launcher-command.ts'
 import { canFork } from '../../src/services/launch/fork.ts'
 import { launcherFor } from '../../src/services/launch/launcher.ts'
@@ -12,6 +15,9 @@ test('the launcher of a fork: spawn-agent, a launch.command only with {fork}, la
   assert.equal(launcherFor(undefined, { fork: true }).kind, 'builtin')
   assert.equal(launcherFor({ command: ['pwsh', '-File', 'start.ps1', '{name}'] }, { fork: true }).kind, 'builtin')
   assert.equal(launcherFor({ command: ['pwsh', '-File', 'start.ps1', '{fork}'] }, { fork: true }).kind, 'command')
+  // Antigravity forks always use spawn-agent regardless of launch.agent / launch.command.
+  assert.equal(launcherFor({ agent: 'claude' }, { fork: true, agyFork: true }).kind, 'builtin')
+  assert.equal(launcherFor({ command: ['pwsh', '{fork}'] }, { fork: true, agyFork: true }).kind, 'builtin')
   assert.deepEqual(commandArgs(['pwsh', '-File', 'start.ps1', ['-Fork', '{fork}']], { fork: S }).args, [
     '-File',
     'start.ps1',
@@ -24,6 +30,30 @@ test('the launcher of a fork: spawn-agent, a launch.command only with {fork}, la
   assert.equal(launcherFor({ command: ['pwsh', '{name}'] }).kind, 'command')
   assert.equal(launcherFor({ command: ['pwsh', '{name}'] }, { resume: true }).kind, 'builtin')
   assert.equal(launcherFor({ command: ['pwsh', '{resume}'] }, { resume: true }).kind, 'command')
+})
+
+test('probeAgyForkSync requires agy >= 1.5.18 and no session-picking launch.agy', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-service-fork-'))
+  try {
+    const binDir = join(dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const fakeAgy = join(binDir, 'agy')
+    writeFileSync(fakeAgy, '#!/bin/sh\necho "1.5.18"\n')
+    chmodSync(fakeAgy, 0o755)
+    clearAgyForkCache()
+    assert.equal(probeAgyForkSync(undefined, { env: { PATH: binDir }, home: dir, platform: 'linux' }).ok, true)
+    assert.equal(
+      probeAgyForkSync({ agy: ['agy', '--conversation', S] }, { env: { PATH: binDir }, home: dir, platform: 'linux' })
+        .ok,
+      false,
+    )
+    clearAgyForkCache()
+    writeFileSync(fakeAgy, '#!/bin/sh\necho "1.5.17"\n')
+    assert.equal(probeAgyForkSync(undefined, { env: { PATH: binDir }, home: dir, platform: 'linux' }).ok, false)
+  } finally {
+    clearAgyForkCache()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('the board offers a fork where its launcher can make one', () => {

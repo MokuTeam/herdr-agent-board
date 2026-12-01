@@ -131,6 +131,8 @@ export interface BoardPayload {
   fork?: boolean
   /** Codex forks use herdr's Codex launcher independently of the configured Claude launcher. */
   codexFork?: boolean
+  /** Antigravity CLI forks use on-disk cloning and `agy --conversation` when `agy >= 1.5.18` is available. */
+  agyFork?: boolean
   /** Whether the board can ask a session a side question here (services/aside.ts: /btw typed into the session). */
   aside?: boolean
   /** What of the board is not set up on this computer (core/setup.ts); null before the first check. */
@@ -292,6 +294,8 @@ export interface BoardDevice extends DeviceView {
   lanes?: DeviceLane[]
   /** MokuPilot status on this device (#956); absent from a node older than that. */
   mokupilotStatus?: MokupilotStatus
+  /** Whether Antigravity CLI forks are available on this device (#960); absent when no agy session can fork there. */
+  agyFork?: boolean
   /** The thresholds placement holds it to; null until the board writes them from its first status. */
   maxSessions: number | null
   minFreeMemMb: number | null

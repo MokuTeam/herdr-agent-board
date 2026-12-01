@@ -53,13 +53,15 @@ test('--trust goes with a placed Claude or Antigravity start (#798, #898); with 
   expect('trust' in launchBody(opts(), facts)).toBe(false)
 })
 
-test('the caller is found by its Claude id, else by its pane, never among a node’s items', () => {
+test('the caller is found by its session id (including headless day cards), else by its pane, never among a node’s items', () => {
   const items = [
     { key: '@server-1:x', session: 'x', pane: 'wA:p1', device: 'server-1' },
     { key: 'pane-wA:p1', session: null, pane: 'wA:p1' },
     { key: SID, session: SID, pane: 'wA:p2' },
+    { key: 'day-1', session: 'day-1', pane: null, day: true, workspace: '' },
   ] as unknown as Item[]
   expect(callerOf(items, { CLAUDE_CODE_SESSION_ID: SID })?.key).toBe(SID)
+  expect(callerOf(items, { CLAUDE_CODE_SESSION_ID: 'day-1', HERDR_PANE_ID: '' })?.key).toBe('day-1')
   expect(callerOf(items, { HERDR_PANE_ID: 'wA:p1' })?.key).toBe('pane-wA:p1')
   expect(callerOf(items, { CLAUDE_CODE_SESSION_ID: 'other', HERDR_PANE_ID: 'wA:p9' })).toBeUndefined()
 })

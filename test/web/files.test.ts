@@ -11,6 +11,7 @@ import {
   excerptOf,
   FRESH_MS,
   fileName,
+  htmlUrl,
   iconName,
   inCheckout,
   inFolder,
@@ -44,11 +45,14 @@ describe('icons', () => {
 
   test('kinds by name for the changed files: the extension, case aside; text for the rest', () => {
     expect(kindOfName('docs/README.MD')).toBe('markdown')
+    expect(kindOfName('report.html')).toBe('html')
+    expect(kindOfName('INDEX.HTM')).toBe('html')
     expect(kindOfName('data.tsv')).toBe('csv')
     expect(kindOfName('logo.svg')).toBe('image')
     expect(kindOfName('src/app.ts')).toBe('text')
     expect(kindOfName('Makefile')).toBe('text')
     expect(kindOfName('a.constructor')).toBe('text')
+    expect(iconName('html')).toBe('text')
   })
 })
 
@@ -60,6 +64,8 @@ describe('paths, either separator', () => {
       '/api/fs/raw?key=%40win-node%3As1&path=C%3A%5Ca%20b%5Cx.png&t=tok%261',
     )
     expect(rawUrl('/a/x.png', 'tok', 'local-session')).toBe('/api/fs/raw?path=%2Fa%2Fx.png&t=tok')
+    expect(htmlUrl('abc+1/2')).toBe('/api/fs/html?ticket=abc%2B1%2F2')
+    expect(htmlUrl('t1')).not.toContain('tok')
   })
 
   test('a file name', () => {
@@ -119,6 +125,7 @@ describe('the quick look', () => {
   test('its body class goes by what it shows', () => {
     expect(bodyClass({ dir: true, kind: 'dir' })).toBe('ql-body k-dir')
     expect(bodyClass({ kind: 'markdown' })).toBe('ql-body k-markdown')
+    expect(bodyClass({ kind: 'html' })).toBe('ql-body k-html')
     expect(bodyClass({})).toBe('ql-body k-undefined')
   })
 

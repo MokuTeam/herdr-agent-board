@@ -60,6 +60,8 @@ function makeBridge(over: Partial<Parameters<typeof createNodePilotBridge>[0]> =
     close: () => ({ status: 404, body: { ok: false } }),
     uploadFiles: () => ({ status: 404, body: { ok: false } }),
     deliverReport: async () => ({ status: 404, body: { ok: false } }),
+    deliverCallStart: async () => ({ status: 404, body: { ok: false } }),
+    deliverCallEnd: async () => ({ status: 404, body: { ok: false } }),
     closeAll: () => {},
   }
   const bridge = createNodePilotBridge({
@@ -445,6 +447,8 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       close: () => ({ status: 200, body: { ok: true } }),
       uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
       closeAll: () => {},
     }
 
@@ -743,6 +747,8 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       close: () => ({ status: 200, body: { ok: true } }),
       uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
       closeAll: () => {},
     }
     const cfg = {
@@ -860,6 +866,8 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
       close: () => ({ status: 200, body: { ok: true } }),
       uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
       closeAll: () => {},
     }
 
@@ -1029,5 +1037,33 @@ describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, 
     await new Promise(r => setTimeout(r, 40))
     expect(responses.get('req-sess-after')?.status).toBe(200)
     expect(responses.get('req-s2-end')?.status).toBe(200)
+  })
+
+  test('node pilot bridge forwards deliverCallEnd over bridge req stream', async () => {
+    const bridge = makeBridge()
+    const streamRes = bridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const s = await readBridgeReqs(streamRes)
+    const callP = bridge.deliverCallEnd(
+      {
+        id: 'local-grant-1',
+        token: 'tok',
+        remoteGrantId: 'grant12345',
+        expiresAt: Date.now() + 60_000,
+      },
+      { callId: 'c1', reason: 'discarded', harness: 'agy' },
+    )
+    const req = await s.nextReq()
+    expect(req.op).toBe('call-end')
+    expect(req.grantId).toBe('grant12345')
+    expect(JSON.parse(req.body ?? '{}')).toEqual({ callId: 'c1', reason: 'discarded', harness: 'agy' })
+    bridge.respond(req.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, id: 'ce-1' }),
+    })
+    const res = await callP
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, id: 'ce-1' })
+    await s.reader.cancel()
   })
 })

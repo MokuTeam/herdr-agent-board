@@ -404,6 +404,10 @@ describe('MokuPilot with a master on another device (#700)', () => {
       masterCfg: {
         mokupilot: { mode: 'auto' },
       },
+      // Pre-create ~/.meeting-copilot so callAgentsGate does not cache mokupilotHere()=false for 60s before step 4.
+      nodeSetup: (_id, box) => {
+        mkdirSync(join(box.env.HOME ?? box.dir, '.meeting-copilot', 'call-agents'), { recursive: true })
+      },
       nodeCfg: id => (id === 'server-2' ? { node: { pilotBridge: false } } : {}),
       deviceCfg: id => (id === 'server-2' ? { pilotBridge: false } : {}),
       masterEnv: { CLAUDE_BIN: fakeClaude },

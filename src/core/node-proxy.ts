@@ -138,7 +138,13 @@ export function inAskedOrder<T extends Record<string, unknown>>(
 }
 
 /** What of a request goes on to a node: never a cookie, the caller's Authorization, Origin or a hop header. */
-export const FORWARDED_REQUEST_HEADERS: readonly string[] = ['content-type', 'x-filename', 'range', 'accept']
+export const FORWARDED_REQUEST_HEADERS: readonly string[] = [
+  'content-type',
+  'x-filename',
+  'range',
+  'accept',
+  'x-term-order',
+]
 
 /** What of a node's answer comes back: what the page reads of it, never a cookie or a hop header. */
 export const FORWARDED_ANSWER_HEADERS: readonly string[] = [
@@ -147,6 +153,8 @@ export const FORWARDED_ANSWER_HEADERS: readonly string[] = [
   'content-range',
   'accept-ranges',
   'cache-control',
+  'x-accel-buffering',
+  'x-term-order',
   'content-security-policy',
   'x-content-type-options',
   'retry-after',

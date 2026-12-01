@@ -33,6 +33,8 @@ export interface NodePart {
   lanes?: DeviceLane[]
   /** MokuPilot status on this node (#956). */
   mokupilotStatus?: MokupilotStatus
+  /** Whether Antigravity CLI forks are available on this node (#960). */
+  agyFork?: true
 }
 
 /** The longest strings kept, as long as the board's own items carry. */
@@ -378,6 +380,7 @@ const ITEM: Record<string, Check> = {
   doingAt: orNull(num),
   wait: str(LEN.text),
   waitSince: orNull(num),
+  callIds: list(str(LEN.id), 20),
   result: str(LEN.text),
   title: str(LEN.text),
   prompt: str(LEN.text),
@@ -603,5 +606,6 @@ export function nodePart(
     ...(machine && { machine }),
     ...(lanes && lanes.length > 0 && { lanes }),
     ...(mokupilotStatus && { mokupilotStatus }),
+    ...(raw.agyFork === true && { agyFork: true as const }),
   }
 }

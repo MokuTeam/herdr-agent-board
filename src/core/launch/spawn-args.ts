@@ -287,7 +287,6 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     throw new Error('--workdesk-worker requires a new work session')
   if (pi && (resume !== undefined || fork !== undefined))
     throw new Error('--agent pi starts a new session: give it no --resume or --fork')
-  if (agy && fork !== undefined) throw new Error('--agent agy does not support --fork')
   if (thread && (resume !== undefined || fork !== undefined || pi || agy || codex || workdeskWorker))
     throw new Error(
       '--thread starts a fresh Claude session: give it no --resume, --fork, --agent pi/agy/codex or --workdesk-worker',

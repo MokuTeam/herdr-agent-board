@@ -5,10 +5,13 @@ import { writeCard } from '../../src/adapters/cards.ts'
 import { createCodexHome } from '../../src/adapters/codex-home.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { clearSpendCache } from '../../src/adapters/spend-reader.ts'
+import { nodesConfig } from '../../src/core/nodes.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
+import type { SpendReport } from '../../src/core/spend.ts'
 import type { Config, Item } from '../../src/core/types.ts'
-import { collectSpend, sessionSpend } from '../../src/services/spend.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
+import { collectBoardSpend, collectSpend, sessionSpend } from '../../src/services/spend.ts'
 import { isolatedHome } from '../support/env.ts'
 
 afterEach(() => {
@@ -205,5 +208,170 @@ describe('spend service', () => {
     expect(
       await sessionSpend(deps, { ...base, agent: 'agy', session: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }),
     ).toBeNull()
+  })
+
+  test('collectSpend tags card.moved.to unless modified after move, and collectBoardSpend merges online/offline/old/timeout nodes', async () => {
+    const dir = isolatedHome()
+    const home = join(dir, 'home')
+    const claudeRoot = join(home, '.claude')
+    const atlasDir = join(home, 'atlas')
+    mkdirSync(atlasDir, { recursive: true })
+    const cProj = join(claudeRoot, 'projects', projectFolderName(atlasDir))
+    mkdirSync(cProj, { recursive: true })
+
+    const movedId = '66666666-6666-4666-8666-666666666666'
+    const resumedId = '77777777-7777-4777-8777-777777777777'
+    const movedFile = join(cProj, `${movedId}.jsonl`)
+    const resumedFile = join(cProj, `${resumedId}.jsonl`)
+
+    writeFileSync(
+      movedFile,
+      `${JSON.stringify({
+        type: 'assistant',
+        cwd: atlasDir,
+        timestamp: '2026-11-23T10:00:00Z',
+        message: { id: 'mv1', usage: { input_tokens: 100, output_tokens: 50 } },
+      })}\n`,
+    )
+    const moveAt = Date.now()
+    utimesSync(movedFile, new Date(moveAt), new Date(moveAt))
+    writeCard(movedId, { name: 'moved-sess', category: 'atlas', moved: { to: 'server-1', at: moveAt } })
+
+    writeFileSync(
+      resumedFile,
+      `${JSON.stringify({
+        type: 'assistant',
+        cwd: atlasDir,
+        timestamp: '2026-11-23T10:05:00Z',
+        message: { id: 'rs1', usage: { input_tokens: 200, output_tokens: 50 } },
+      })}\n`,
+    )
+    const oldMoveAt = Date.now() - 60_000
+    writeCard(resumedId, { name: 'resumed-sess', category: 'atlas', moved: { to: 'server-1', at: oldMoveAt } })
+
+    const cfg = cfgOf(home)
+    const profiles = profileSet(
+      [{ id: 'default', title: 'Default', dir: claudeRoot, hidden: false, color: 'cyan' }],
+      claudeRoot,
+    )
+    const deps = {
+      profiles: () => profiles,
+      homes: createProfileHomes(),
+      codex: createCodexHome(join(home, 'no-codex')),
+    }
+
+    // Without nodes: unchanged single-machine report (no devices array and no movedTo)
+    const single = await collectBoardSpend({
+      cfg,
+      deps,
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      codexRoots: [],
+      piRoots: [],
+    })
+    expect('devices' in single).toBe(false)
+    expect(single.sessions.every(s => !('movedTo' in s))).toBe(true)
+
+    // With includeMoved: true (used internally for multi-device merge): tags movedId, skips resumedId
+    const withMoved = await collectSpend({
+      cfg,
+      deps,
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      codexRoots: [],
+      piRoots: [],
+      includeMoved: true,
+    })
+    expect(withMoved.sessions.find(s => s.key === movedId)?.movedTo).toBe('server-1')
+    expect(withMoved.sessions.find(s => s.key === resumedId)?.movedTo).toBeUndefined()
+
+    const conf = nodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1', 'server-2', 'server-3', 'server-4'],
+        devices: {
+          local: { title: 'Laptop' },
+          'server-1': { title: 'Server 1', link: { kind: 'direct', url: 'http://127.0.0.1:1' } },
+          'server-2': { title: 'Server 2', link: { kind: 'direct', url: 'http://127.0.0.1:2' } },
+          'server-3': { title: 'Server 3', link: { kind: 'direct', url: 'http://127.0.0.1:3' } },
+          'server-4': { title: 'Server 4', link: { kind: 'direct', url: 'http://127.0.0.1:4' } },
+        },
+      },
+      'laptop',
+    )
+    if (!conf) throw new Error('expected valid nodesConfig')
+
+    const s1Report: SpendReport = {
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      total: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, total: 600, responses: 2 },
+      lanes: [],
+      days: [],
+      sessions: [
+        {
+          key: movedId,
+          name: 'moved-sess',
+          lane: 'atlas',
+          agent: 'claude',
+          counts: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, total: 600, responses: 2 },
+          byDay: {
+            '2026-11-23': { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, total: 600, responses: 2 },
+          },
+        },
+      ],
+    }
+
+    const fakeLinks: Record<string, Link> = {
+      'server-1': {
+        state: () => ({ state: 'online', since: 1, heardAt: 1 }),
+        fetch: async (path: string) => {
+          expect(path).toContain('local=1')
+          expect(path).toContain('moved=1')
+          return Response.json(s1Report)
+        },
+      } as unknown as Link,
+      'server-2': {
+        state: () => ({ state: 'offline', since: 1, reason: 'down', detail: 'down' }),
+        fetch: async () => new Response('offline', { status: 503 }),
+      } as unknown as Link,
+      'server-3': {
+        state: () => ({ state: 'online', since: 1, heardAt: 1 }),
+        fetch: async () => Response.json({ error: 'not found' }, { status: 404 }),
+      } as unknown as Link,
+      'server-4': {
+        state: () => ({ state: 'online', since: 1, heardAt: 1 }),
+        fetch: async (_path: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+          }),
+      } as unknown as Link,
+    }
+
+    const merged = await collectBoardSpend({
+      cfg,
+      deps,
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      codexRoots: [],
+      piRoots: [],
+      nodeTimeoutMs: 25,
+      nodes: { conf, links: { link: id => fakeLinks[id] ?? null } },
+    })
+
+    // movedId counted once (on server-1: 600), resumedId counted on laptop (250); movedTo stripped
+    expect(merged.total.total).toBe(850)
+    expect(merged.sessions.every(s => !('movedTo' in s))).toBe(true)
+    expect(merged.devices?.map(d => [d.id, d.status, d.counts?.total, d.detail])).toEqual([
+      ['laptop', 'ok', 250, undefined],
+      ['server-1', 'ok', 600, undefined],
+      ['server-2', 'offline', undefined, undefined],
+      ['server-3', 'old', undefined, undefined],
+      ['server-4', 'error', undefined, 'timeout'],
+    ])
   })
 })

@@ -26,9 +26,10 @@ const EXT = {
   video: 'mp4 webm m4v mov ogv',
   audio: 'mp3 wav ogg oga m4a flac aac opus',
   markdown: 'md markdown mdx',
+  html: 'html htm',
   json: 'json jsonc webmanifest',
   csv: 'csv tsv',
-  text: 'txt log text ini cfg conf toml yaml yml xml html htm css scss less js mjs cjs jsx ts tsx mts cts vue svelte py rb go rs java kt kts swift c h cc cpp hpp cs fs vb php pl lua r sql sh bash zsh fish ps1 psm1 psd1 bat cmd gradle properties env gitignore gitattributes editorconfig dockerfile makefile lock jsonl ndjson diff patch srt vtt rst tex bib graphql proto',
+  text: 'txt log text ini cfg conf toml yaml yml xml css scss less js mjs cjs jsx ts tsx mts cts vue svelte py rb go rs java kt kts swift c h cc cpp hpp cs fs vb php pl lua r sql sh bash zsh fish ps1 psm1 psd1 bat cmd gradle properties env gitignore gitattributes editorconfig dockerfile makefile lock jsonl ndjson diff patch srt vtt rst tex bib graphql proto',
 }
 const KIND_OF = new Map<string, string>(
   Object.entries(EXT).flatMap(([kind, list]) => list.split(' ').map((e): [string, string] => [e, kind])),
@@ -106,7 +107,7 @@ export const isForeignPath = (path: string, platform: string = process.platform)
 
 const isPosixPath = (path: string): boolean => path.startsWith('/') && !path.startsWith('//')
 
-/** What a file is by its name: image, pdf, video, audio, markdown, json, csv, text, or file (unknown). */
+/** What a file is by its name: image, pdf, video, audio, markdown, html, json, csv, text, or file (unknown). */
 export function kindOf(path: string): string {
   const e = ext(path)
   const known = KIND_OF.get(e)
@@ -328,7 +329,7 @@ export function parseCsv(text: string, sep = ',', maxRows = CSV_ROWS): string[][
 /**
  * A preview of a file or folder for the board's quick look:
  *   folder: entries (folders first), each { name, dir, size, mtime, kind }
- *   markdown, json, csv, text: the text (cut at TEXT_LIMIT bytes / LINE_LIMIT lines), csv also rows
+ *   markdown, html, json, csv, text: the text (cut at TEXT_LIMIT bytes / LINE_LIMIT lines), csv also rows
  *   image, pdf, video, audio: metadata; the bytes come from /api/fs/raw
  *   file: metadata only (binary or unknown)
  */

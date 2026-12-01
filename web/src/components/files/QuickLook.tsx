@@ -1,8 +1,8 @@
 // The quick look over the board (the old page's files.js root): its head with the kind's icon,
-// the name, the folders above to walk to and the tools (preview or source for Markdown, open with
-// the system, read the changes again, show in its folder, copy the path), what it shows, and a
-// footer of what it is, with the scale of an image or a PDF's pages and a button in to 100% or
-// back to fit. It lives in <body> itself, beside the page (hooks/useModalFocus.ts); its motion,
+// the name, the folders above to walk to and the tools (preview or source for Markdown and HTML,
+// open with the system, read the changes again, show in its folder, copy the path), what it shows,
+// and a footer of what it is, with the scale of an image or a PDF's pages and a button in to 100%
+// or back to fit. It lives in <body> itself, beside the page (hooks/useModalFocus.ts); its motion,
 // focus, keys and zoom are hooks/useQuickLook.ts's.
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -25,6 +25,7 @@ import {
 import { type PathMap, remoteTools } from '../../models/local-paths.ts'
 import {
   type FileLook,
+  hasViewMode,
   idOf,
   isChangesLook,
   isFileLook,
@@ -98,6 +99,9 @@ const NOTHING_ZOOMED = new Store(NO_ZOOM)
 
 const showsMarkdown = (view: LookView): boolean =>
   !view.hidden && !view.loading && view.top?.kind !== 'history' && view.data?.kind === 'markdown'
+
+const showsMode = (view: LookView): boolean =>
+  !view.hidden && !view.loading && view.top?.kind !== 'history' && hasViewMode(view.data)
 
 function bodyClassOf(view: LookView): string {
   if (view.hidden) return 'ql-body'
@@ -181,7 +185,7 @@ export function QuickLookView({
             <Crumbs head={head} drawn={view.drawn} onGo={on.go} />
           </div>
           <div className="ql-tools">
-            <div className="ql-mode" hidden={!showsMarkdown(view)}>
+            <div className="ql-mode" hidden={!showsMode(view)}>
               {(['view', 'source'] as const).map(mode => (
                 <button
                   key={mode}
@@ -360,6 +364,7 @@ function LookBody({ view, token, onImage, onImageGone, onPages, onZoomable, onZo
       key={idOf(d)}
       data={d}
       mode={view.mode}
+      htmlTicket={view.htmlTicket}
       token={token}
       sessionKey={nodeKey}
       onGo={on.go}

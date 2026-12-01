@@ -176,6 +176,26 @@ describe('a node’s spawn-agent asks its master (#760)', () => {
     expect(logs[0]).toContain('this session is not on the board')
   })
 
+  test('a headless day session (no pane, card on the board) is recognised for both --device local and without --device', async () => {
+    const dayCard = {
+      key: CALLER,
+      session: CALLER,
+      pane: null,
+      day: true,
+      workspace: '',
+      name: 'Day',
+      category: 'atlas',
+    }
+    const line = `pane=@server-2:w5:p1 name=Atlas worker agent=atlas device=server-2 session=${SID}`
+    for (const extra of [[], ['--device', 'local']] as const) {
+      const { d, calls } = deps(answered(0, [line]), { items: [dayCard] })
+      d.env = { CLAUDE_CODE_SESSION_ID: CALLER, HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: 'w12' }
+      expect(await askMaster(opts(folder(), ...extra), node, d)).toBe(line)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.session).toBe(CALLER)
+    }
+  })
+
   test('--trust goes up in the call as trust: true; a start without it sends a call with no trust key (#798)', async () => {
     const cwd = folder()
     const line = `pane=@server-2:w5:p1 name=Atlas worker agent=atlas device=server-2 session=${SID}`

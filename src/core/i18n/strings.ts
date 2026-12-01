@@ -17,6 +17,7 @@ import { DECISION_STRINGS } from './decision-strings.ts'
 import { DESIGN_STRINGS } from './design-strings.ts'
 import { FEATURE_STRINGS } from './feature-strings.ts'
 import { FORK_STRINGS } from './fork-strings.ts'
+import { HANDOFF_STRINGS } from './handoff-strings.ts'
 import { HELPER_STRINGS } from './helper-strings.ts'
 import { JOURNAL_STRINGS } from './journal-strings.ts'
 import { LAUNCH_STRINGS } from './launch-strings.ts'
@@ -378,8 +379,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.cat.other': '{title} is the fallback lane and stays',
     'err.language': 'Unknown language {lang}',
     'err.foldWaiting': 'Unknown way to fold {mode}',
-    'err.configUnreadable':
-      'config.json does not read as JSON (a comma too many, say): fix it by hand first. Nothing was changed.',
+    'err.configUnreadable': 'config.json does not read as JSON ({why}): fix it by hand first. Nothing was changed.',
     'err.configBusy':
       'config.json is being changed by another process, or one stopped while changing it: try again in a moment (a lock left behind goes after 30 seconds).',
     'err.fs.missing': 'Not found: {path}',
@@ -1148,7 +1148,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.language': 'Нет языка {lang}',
     'err.foldWaiting': 'Нет такого способа сворачивать: {mode}',
     'err.configUnreadable':
-      'config.json не читается как JSON (например, лишняя запятая): сначала поправьте его вручную. Ничего не изменено.',
+      'config.json не читается как JSON ({why}): сначала поправьте его вручную. Ничего не изменено.',
     'err.configBusy':
       'config.json сейчас меняет другой процесс, или он остановился посреди изменения: попробуйте чуть позже (оставленная блокировка снимается через 30 секунд).',
     'err.fs.missing': 'Не найдено: {path}',
@@ -1606,6 +1606,7 @@ for (const code of Object.keys(REMOTE_STRINGS) as Lang[]) Object.assign(STRINGS[
 for (const code of Object.keys(ARCHIVE_STRINGS) as Lang[]) Object.assign(STRINGS[code], ARCHIVE_STRINGS[code])
 // And a fork of a session.
 for (const code of Object.keys(FORK_STRINGS) as Lang[]) Object.assign(STRINGS[code], FORK_STRINGS[code])
+for (const code of Object.keys(HANDOFF_STRINGS) as Lang[]) Object.assign(STRINGS[code], HANDOFF_STRINGS[code])
 // And Stop and Send now on a working session (#330).
 for (const code of Object.keys(TURN_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_STRINGS[code])
 // And a side question to a session.

@@ -27,8 +27,9 @@ import type { Config } from '../core/types.ts'
 import { WAKE_SHIPPED, wakeConfig } from '../core/wake/config.ts'
 import { wakeState } from '../core/wake/status.ts'
 import { skillIn } from './agents-skill.ts'
+import { inspectConfigFile } from './config-file.ts'
 import { herdrHookOf, readSettings } from './hook-settings.ts'
-import { ROOT } from './paths.ts'
+import { PLUGIN_ID, ROOT } from './paths.ts'
 import { findProfileDirs, inheritedProfileDir } from './profiles.ts'
 import { toastAppState } from './toast-app.ts'
 import { oldRouterAt, wakeAlive } from './wake-api.ts'
@@ -423,6 +424,16 @@ export async function gatherFacts(
   // it (none shown, in a hand-edited config.json: ~/.claude's, as before).
   const first = profiles[0] ?? settingsIn(defaultProfileDir(home, platform))
   const configFile = herdrConfigFile(env, home, platform)
+  const path = pathOf(platform)
+  const boardCfgFile = path.join(
+    env.APPDATA || path.join(home, '.config'),
+    'herdr',
+    'plugins',
+    'config',
+    PLUGIN_ID,
+    'config.json',
+  )
+  const boardCfg = inspectConfigFile(boardCfgFile)
   const wakeUrl = typeof cfg?.wakeUrl === 'string' && cfg.wakeUrl ? cfg.wakeUrl : null
   const wakeNew = await wakeFacts(cfg, probeMs)
   let storage: SetupFacts['cardStore']
@@ -434,6 +445,7 @@ export async function gatherFacts(
   return {
     platform,
     root,
+    ...(boardCfg.kind === 'invalid' && { configFile: boardCfgFile, configError: boardCfg.error }),
     cardStore: storage,
     node: process.versions.node ?? '',
     binDir: pathOf(platform).join(home, '.local', 'bin'),

@@ -6,15 +6,22 @@ import {
   changePathOk,
   entriesToCarry,
   type FolderFacts,
+  isCarriedDuplicate,
+  isMasterMoveEntry,
   MAX_CHANGE_BYTES,
   MAX_CHANGES,
   type MovePack,
+  masterEntriesToRekey,
   movePackOf,
   moveWhyText,
   packFolder,
   parseMoveAny,
   profileOn,
+  rekeyMovedEntry,
+  rekeyMovedWatch,
 } from '../../src/core/move-device.ts'
+import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import type { WatchEntry } from '../../src/core/watches.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SHA = 'a'.repeat(64)
@@ -35,6 +42,17 @@ test('board move takes --device or --profile, never both, and checks the device 
     '--dry-run is for a move to another device',
   )
   expect(parseMoveAny(['atlas', '--profile', 'work'])).toEqual({ targets: ['atlas'], profile: 'work' })
+  expect(parseMoveAny(['--json', '--profile', 'work', '--', 'Atlas [1a2b3c4d]', 'Проба 50%'])).toEqual({
+    targets: ['Atlas [1a2b3c4d]', 'Проба 50%'],
+    profile: 'work',
+    json: true,
+  })
+  expect(parseMoveAny(['--device', 'server-1', '--dry-run', '--json', '--', '--leading-dash'])).toEqual({
+    targets: ['--leading-dash'],
+    device: 'server-1',
+    dryRun: true,
+    json: true,
+  })
   expect(() => parseMoveAny(['atlas', '--device', 'server-1', '--profile', 'work'])).toThrow('not both')
   expect(() => parseMoveAny(['atlas', '--device', 'Server 1'])).toThrow('not a device id')
   expect(() => parseMoveAny(['atlas', '--device'])).toThrow('needs a device id')
@@ -183,7 +201,7 @@ test('a pack that came over a link is checked field by field, never trusted as a
   expect(withFile({ kind: 'change', path: 'big', size: MAX_CHANGE_BYTES + 1, sha256: SHA })).toBe('files')
 })
 
-test("only a session's reminders travel: a restart, a sleep or a call report is this board's own", () => {
+test("only a session's reminders travel: a restart, a sleep, a call report, or master-db-bound entries stay behind", () => {
   const entries = [
     { id: 'r1', key: S, text: 'look again', next: 5, name: 'Atlas', by: 'agent', cron: '0 9 * * *', pane: 'w1:p1' },
     { id: 'r2', key: S, text: '', next: 6, kind: 'restart' },
@@ -191,11 +209,191 @@ test("only a session's reminders travel: a restart, a sleep or a call report is 
     { id: 'r4', key: S, text: 'report', next: 8, kind: 'call', receipt: {} },
     { id: 'r5', key: 'other', text: 'not mine', next: 9 },
     { id: 'r6', key: S, text: 'wait for it', next: 10, noWake: true, idle: true },
+    { id: 'r7', key: S, text: 'choose option', next: 11, decision: 'd1' },
+    {
+      id: 'r8',
+      key: S,
+      text: 'owner post',
+      next: 12,
+      ownerPosts: [{ thread: 't1', key: 'a-1', target: { key: S, name: 'Atlas' } }],
+    },
   ]
   expect(entriesToCarry(entries, S)).toEqual([
     { id: 'r1', text: 'look again', next: 5, cron: '0 9 * * *', name: 'Atlas', by: 'agent' },
     { id: 'r6', text: 'wait for it', next: 10, noWake: true, idle: true },
   ])
+})
+
+test('masterEntriesToRekey filters master-held entries for the session and deduplicates pack entries', () => {
+  const oldKey = `@server-1:${S}`
+  const entries: ScheduleEntry[] = [
+    { id: 'e1', key: oldKey, text: 'plain reminder', next: 1 },
+    { id: 'e2', key: oldKey, text: 'held telegram', next: 2, kind: 'telegram' },
+    { id: 'e3', key: oldKey, text: 'same in pack', next: 3 },
+    { id: 'e4', key: oldKey, text: 'different text collision', next: 4 },
+    { id: 'e5', key: oldKey, text: '', next: 5, kind: 'restart' },
+    { id: 'e6', key: oldKey, text: '', next: 6, kind: 'sleep' },
+    { id: 'e7', key: oldKey, text: 'call', next: 7, kind: 'call', receipt: {} },
+    { id: 'e8', key: oldKey, text: 'verify', next: 8, kind: 'verify' },
+    { id: 'e9', key: oldKey, text: 'resume', next: 9, kind: 'turn-resume' },
+    { id: 'e10', key: '@server-2:other', text: 'other session', next: 10 },
+  ]
+  expect(entries.filter(e => isMasterMoveEntry(e, oldKey)).map(e => e.id)).toEqual(['e1', 'e2', 'e3', 'e4'])
+  const carried = [
+    { id: 'e3', text: 'same in pack' },
+    { id: 'e4', text: 'original text' },
+  ]
+  expect(isCarriedDuplicate({ id: 'e4', text: 'different text collision' }, carried, false)).toBe(false)
+  expect(isCarriedDuplicate({ id: 'e4', text: 'different text collision' }, carried, true)).toBe(true)
+  expect(masterEntriesToRekey(entries, oldKey, carried, false).map(e => e.id)).toEqual(['e1', 'e2', 'e4'])
+  expect(masterEntriesToRekey(entries, oldKey, carried, true).map(e => e.id)).toEqual(['e1', 'e2'])
+})
+
+test('rekeyMovedEntry updates session keys, strips stale device fields, and preserves synthetic/other refs', () => {
+  const oldKey = `@laptop:${S}`
+  const newKey = S
+  const selfEntry: ScheduleEntry = {
+    id: 'm1',
+    key: oldKey,
+    name: 'OldName',
+    text: 'ping',
+    next: 100,
+    pane: 'w1:p5',
+    cwd: '/laptop/repo',
+    why: 'node-offline',
+    tried: 50,
+    waited: 10,
+    gone: 1,
+    pendingSince: 20,
+    from: { key: oldKey, name: 'OldName' },
+    movedFrom: { key: oldKey, name: 'OldName' },
+    cron: '0 * * * *',
+    idle: true,
+  }
+  const rekeyed = rekeyMovedEntry(selfEntry, oldKey, newKey, { name: 'Atlas' })
+  expect(rekeyed).toEqual({
+    id: 'm1',
+    key: newKey,
+    name: 'Atlas',
+    text: 'ping',
+    next: 100,
+    from: { key: newKey, name: 'Atlas' },
+    movedFrom: { key: newKey, name: 'OldName' },
+    cron: '0 * * * *',
+    idle: true,
+  })
+
+  const synthEntry: ScheduleEntry = {
+    id: 'm2',
+    key: oldKey,
+    text: 'thread note',
+    next: 200,
+    from: { key: 'threads', name: 'threads' },
+  }
+  expect(rekeyMovedEntry(synthEntry, oldKey, newKey)?.from).toEqual({ key: 'threads', name: 'threads' })
+
+  const peerEntry: ScheduleEntry = {
+    id: 'm3',
+    key: oldKey,
+    text: 'from peer',
+    next: 300,
+    from: { key: '@server-2:peer', name: 'Peer' },
+  }
+  expect(rekeyMovedEntry(peerEntry, oldKey, newKey)?.from).toEqual({ key: '@server-2:peer', name: 'Peer' })
+
+  expect(rekeyMovedEntry({ id: 'm4', key: 'other', text: 'x', next: 1 }, oldKey, newKey)).toBeUndefined()
+  expect(rekeyMovedEntry(selfEntry, oldKey, oldKey)).toBeUndefined()
+})
+
+test('rekeyMovedWatch updates key, name, cwd and clears stale pane and goneSince', () => {
+  const oldKey = `@laptop:${S}`
+  const watch: WatchEntry = {
+    id: 'w1',
+    kind: 'watch',
+    key: oldKey,
+    name: 'OldName',
+    text: 'CI build',
+    next: 500,
+    pane: 'w1:p2',
+    cwd: '/laptop/repo',
+    goneSince: 400,
+    from: { key: oldKey, name: 'OldName' },
+    movedFrom: { key: oldKey, name: 'OldName' },
+    probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+  }
+  expect(rekeyMovedWatch(watch, oldKey, S, { name: 'Atlas', cwd: '/master/repo' })).toEqual({
+    id: 'w1',
+    kind: 'watch',
+    key: S,
+    name: 'Atlas',
+    text: 'CI build',
+    next: 500,
+    cwd: '/master/repo',
+    from: { key: S, name: 'Atlas' },
+    movedFrom: { key: S, name: 'OldName' },
+    probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+  })
+  expect(rekeyMovedWatch(watch, 'other', S)).toBeUndefined()
+  expect(rekeyMovedWatch(watch, oldKey, oldKey)).toBeUndefined()
+})
+
+test('rekeyMovedWatch preserves probe command/timing and all non-rekey fields across variants', () => {
+  const oldKey = `@server-1:${S}`
+  const newKey = `@server-2:${S}`
+  const probe = { cmd: 'gh run view 42 --json status', everyMs: 300_000, timeoutMs: 15_000, silenceMs: 86_400_000 }
+  const watch: WatchEntry = {
+    id: 'w2',
+    kind: 'watch',
+    key: oldKey,
+    name: 'Old',
+    text: 'wait ci',
+    next: 999,
+    created: 111,
+    pane: 'w2:p1',
+    cwd: '/node/repo',
+    by: 'agent',
+    from: { key: 'watch', name: 'watch' },
+    movedFrom: { key: 'earlier', name: 'Earlier' },
+    probe,
+    checks: 5,
+    lastCheck: 888,
+    errors: 2,
+    lastError: 'exit 2',
+    errorsTold: true,
+    firstDone: true,
+    silenceTold: false,
+    goneSince: 777,
+    claim: { pid: 99, at: 890 },
+  }
+  const next = rekeyMovedWatch(watch, oldKey, newKey, {
+    name: 'New',
+    probe: { cmd: 'evil', everyMs: 1, timeoutMs: 1, silenceMs: 1 },
+    text: 'changed',
+    next: 1,
+    checks: 0,
+  } as unknown as { name?: string; cwd?: string })
+  expect(next).toEqual({
+    id: 'w2',
+    kind: 'watch',
+    key: newKey,
+    name: 'New',
+    text: 'wait ci',
+    next: 999,
+    created: 111,
+    cwd: '/node/repo',
+    by: 'agent',
+    from: { key: 'watch', name: 'watch' },
+    movedFrom: { key: 'earlier', name: 'Earlier' },
+    probe,
+    checks: 5,
+    lastCheck: 888,
+    errors: 2,
+    lastError: 'exit 2',
+    errorsTold: true,
+    firstDone: true,
+    silenceTold: false,
+    claim: { pid: 99, at: 890 },
+  })
 })
 
 test("the profile there goes by each device's map of the master's ids", () => {

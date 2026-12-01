@@ -2,17 +2,27 @@
 // services/answer.ts, its card). A session that is gone is a 404 whatever is asked of it, before
 // any guard; what else no route here answers goes on to the page's files and the 405 (main's chain).
 import { randomUUID } from 'node:crypto'
-import { type CardPatch, writeCard } from '../../adapters/cards.ts'
+import {
+  callEndIdentity,
+  callStartIdentity,
+  enqueueReport,
+  getReceipt,
+  reportHash,
+  reportIdentity,
+} from '../../adapters/call-receipts.ts'
+import { type CardPatch, readCard, writeCard } from '../../adapters/cards.ts'
 import { windowsChildTranscript } from '../../adapters/claude-windows-transcript.ts'
 import { checkoutChanges, isCheckout } from '../../adapters/git.ts'
 import { helpersOf } from '../../adapters/helpers.ts'
 import { herdrText } from '../../adapters/herdr.ts'
+import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { askRestart, endWatches } from '../../adapters/schedule-store.ts'
+import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
+import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
 import { isCodexItem } from '../../core/codex.ts'
 import { limitText, MAX_COMPACT_NOTE, noteText, parseCompactLimit } from '../../core/compact.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
@@ -25,10 +35,13 @@ import { modelFamily } from '../../core/model-check.ts'
 import type { Viewer } from '../../core/mokupilot-mode.ts'
 import { nodeConfig } from '../../core/nodes.ts'
 import { isPiItem } from '../../core/pi.ts'
+import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
+import { MAX_REPORT } from '../../core/schedule-rules.ts'
 import type { ConversationTurn } from '../../core/transcript.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
+import { scheduleZone } from '../../core/when.ts'
 import {
   checkWake,
   focus,
@@ -49,7 +62,14 @@ import {
 import { askArchive, undoMs } from '../../services/archive.ts'
 import { askAside } from '../../services/aside.ts'
 import { collect } from '../../services/board.ts'
+import {
+  clearCallStartWaitForSession,
+  enqueueCallEnd,
+  enqueueCallStart,
+  formatCallStartReceiptJson,
+} from '../../services/call-start.ts'
 import type { Deps } from '../../services/deps.ts'
+import { handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
@@ -64,8 +84,8 @@ type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 
 export interface SessionApp {
   deps: Deps
-  /** The board's launches, for a fork of a session (services/launch/fork.ts). */
-  launches?: Pick<Launches, 'start' | 'list'>
+  /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
+  launches?: Pick<Launches, 'start' | 'list' | 'state'>
   find(key: string): Item | undefined
   /** The board's items, for the sessions on the other end of a message. */
   items(): Item[]
@@ -76,6 +96,10 @@ export interface SessionApp {
   answering: Set<string>
   /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
   nodeAddresses?: () => readonly string[]
+  /** Move open threads and time entries from old key to new key on handoff (#634). */
+  rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
+  /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
+  openThreads?(key: string): string[]
 }
 
 const changed = (item: Item): Result => ({ ok: false, error: t('err.sessionChanged', { name: item.name }) })
@@ -284,7 +308,9 @@ function card(deps: Deps, item: Item, body: Body): Result {
   if (typeof body.wait === 'string')
     Object.assign(
       patch,
-      body.wait.trim() ? { wait: body.wait.trim(), waitSince: Date.now() } : { wait: '', waitSince: '' },
+      body.wait.trim()
+        ? { wait: body.wait.trim(), waitSince: Date.now(), callWait: '', callWaits: '' }
+        : { wait: '', waitSince: '', callWait: '', callWaits: '' },
       { by },
     )
   if (typeof body.ask === 'string')
@@ -295,7 +321,17 @@ function card(deps: Deps, item: Item, body: Body): Result {
     )
   if (typeof body.doing === 'string') {
     if (by === 'agent')
-      Object.assign(patch, { doing: body.doing.trim(), wait: '', waitSince: '', ask: '', askSince: '', result: '', by })
+      Object.assign(patch, {
+        doing: body.doing.trim(),
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: '',
+        by,
+      })
     else patch.doing = body.doing.trim()
   }
   if (body.done === true)
@@ -303,6 +339,8 @@ function card(deps: Deps, item: Item, body: Body): Result {
       doing: '',
       wait: '',
       waitSince: '',
+      callWait: '',
+      callWaits: '',
       ask: '',
       askSince: '',
       result: typeof body.result === 'string' ? body.result.trim() : '',
@@ -330,17 +368,27 @@ function card(deps: Deps, item: Item, body: Body): Result {
   if (typeof body.column === 'string') {
     if (body.column === item.auto) Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     else if (isPin(body.column))
-      Object.assign(patch, { pin: body.column, pinAt: Date.now(), pinBusy: busy(item.status) ? 1 : '' })
+      Object.assign(patch, {
+        pin: body.column,
+        pinAt: Date.now(),
+        pinBusy: busy(item.status) ? 1 : '',
+        ...(body.column !== 'me' && item.attention === 'question' && item.question && { dismissed: item.question }),
+      })
     else return { ok: false, error: t('err.pinWork', { col: t('q', { s: t('col.work') }) }) }
   }
   const unpin = { pin: '', pinAt: '', pinBusy: '' }
-  if (body.clear) Object.assign(patch, { doing: '', wait: '', waitSince: '', ask: '', askSince: '', result: '' }, unpin)
+  if (body.clear)
+    Object.assign(
+      patch,
+      { doing: '', wait: '', waitSince: '', callWait: '', callWaits: '', ask: '', askSince: '', result: '' },
+      unpin,
+    )
   // "No reply needed": drop the agent's ask, and stop reading its last question as one.
   if (body.dismiss)
     Object.assign(
       patch,
       { ask: '', askSince: '', dismissed: item.attention === 'question' ? item.question : '' },
-      unpin,
+      item.pin === 'me' ? unpin : {},
     )
   writeCard(item.key, patch)
   if (
@@ -391,6 +439,7 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
   'archive',
   'mokupilot',
   'fork',
+  'handoff',
   'stop',
   'sendnow',
 ])
@@ -468,6 +517,179 @@ async function act(
       return app.launches
         ? forkSession(deps, { launches: app.launches, items: app.items }, item, await body())
         : { ok: false, error: `unknown action ${action}` }
+    // Continue a card in another agent or profile with a bounded handoff (#634).
+    case 'handoff':
+      return app.launches
+        ? handoffSession(
+            deps,
+            {
+              launches: app.launches,
+              items: app.items,
+              refresh: app.refresh,
+              rekeyCardState: app.rekeyCardState,
+              openThreads: app.openThreads,
+            },
+            item,
+            await body(),
+          )
+        : { ok: false, error: `unknown action ${action}` }
+    case 'callstart': {
+      const b = await body()
+      const session = (typeof item.session === 'string' && item.session) || item.key
+      if (b.status === true) {
+        const callId = typeof b.callId === 'string' ? b.callId : ''
+        if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        try {
+          callStartIdentity(session, callId)
+        } catch (err) {
+          return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
+        }
+        const receipt = getReceipt(session, callId, 'start')
+        if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
+        return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
+      }
+      const parsed = parseCallStartInput({
+        session,
+        fork: b.fork,
+        title: b.title,
+        start: b.start,
+        callId: b.callId,
+        harness: b.harness,
+      })
+      if ('error' in parsed) return { ok: false, code: 'file', error: parsed.error }
+      const effectiveZone = scheduleZone(deps.cfg.time) ?? (typeof b.zone === 'string' && b.zone ? b.zone : undefined)
+      try {
+        const r = enqueueCallStart(parsed, { item, name: item.name, zone: effectiveZone })
+        return {
+          ok: true,
+          id: r.id,
+          name: r.name,
+          ...(r.receipt && { receipt: formatCallStartReceiptJson(r.receipt, r.updated) }),
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    case 'callend': {
+      const b = await body()
+      const session = (typeof item.session === 'string' && item.session) || item.key
+      if (b.status === true) {
+        const callId = typeof b.callId === 'string' ? b.callId : ''
+        if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        try {
+          callEndIdentity(session, callId)
+        } catch (err) {
+          return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
+        }
+        const receipt = getReceipt(session, callId, 'end')
+        if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
+        return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
+      }
+      const parsed = parseCallEndInput({
+        session,
+        callId: b.callId,
+        reason: b.reason,
+        harness: b.harness,
+      })
+      if ('error' in parsed) return { ok: false, code: 'file', error: parsed.error }
+      if (b.onlyIfKnown === true) {
+        const hasReceipt = !!getReceipt(session, parsed.callId, 'start')
+        const hasWait = cardCallWaitsOf(readCard(item.key)).some(w => w.callId === parsed.callId)
+        if (!hasReceipt && !hasWait) return { ok: true, found: false }
+      }
+      try {
+        const r = enqueueCallEnd({ ...parsed, session }, { item, name: item.name })
+        return {
+          ok: true,
+          found: true,
+          id: r.id,
+          name: r.name,
+          receipt: formatCallStartReceiptJson(r.receipt),
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    case 'callreport': {
+      const b = await body()
+      const session = (typeof item.session === 'string' && item.session) || item.key
+      if (b.status === true) {
+        const reportId = typeof b.reportId === 'string' ? b.reportId : ''
+        if (!reportId) return { ok: false, code: 'file', error: '--status requires --report-id' }
+        try {
+          reportIdentity(session, reportId)
+        } catch (err) {
+          return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
+        }
+        const receipt = getReceipt(session, reportId)
+        if (!receipt) return { ok: false, error: 'no receipt for this session and report-id' }
+        return {
+          ok: true,
+          receipt: {
+            reportId: receipt.reportId,
+            session: receipt.session,
+            entryId: receipt.entryId,
+            state: receipt.state,
+            reused: false,
+          },
+        }
+      }
+      const parsed = parseReportRequest({
+        session,
+        report: b.report,
+        reportId: b.reportId,
+        callId: b.callId,
+        harness: b.harness,
+      })
+      if ('error' in parsed) return { ok: false, code: 'file', error: parsed.error }
+      let report = parsed.report
+      const contentHash = reportHash(report)
+      if (report.length > MAX_REPORT) {
+        const note = '\n\n[the report was truncated to fit the board limit]'
+        report = `${report.slice(0, MAX_REPORT - note.length).trimEnd()}${note}`
+      }
+      const now = Date.now()
+      const fields: NewEntry = {
+        key: parsed.reportId ? session.toLowerCase() : item.key,
+        name: item.name,
+        ...(item.pane && { pane: item.pane }),
+        ...(item.cwd && { cwd: item.cwd }),
+        ...(parsed.harness && { harness: parsed.harness }),
+        kind: 'call',
+        idle: true,
+        text: report,
+        at: now,
+        next: now,
+        by: 'mokupilot',
+      }
+      try {
+        if (parsed.reportId) {
+          const identity = reportIdentity(session, parsed.reportId, contentHash)
+          const receipt = enqueueReport(identity, {
+            findEntry: key => listEntries().find(e => isRecord(e.receipt) && e.receipt.key === key),
+            createEntry: r => addEntry({ ...fields, receipt: r }),
+          })
+          if (!receipt.reused) clearCallStartWaitForSession(session, item.key, parsed.callId)
+          return {
+            ok: true,
+            id: receipt.entryId,
+            name: item.name,
+            receipt: {
+              reportId: receipt.reportId,
+              session: receipt.session,
+              entryId: receipt.entryId,
+              state: receipt.state,
+              reused: !!receipt.reused,
+            },
+          }
+        }
+        const entry = addEntry(fields)
+        clearCallStartWaitForSession(session, item.key, parsed.callId)
+        return { ok: true, id: entry.id, name: item.name }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     default:
       return { ok: false, error: `unknown action ${action}` }
   }
@@ -557,7 +779,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     // launch, only from this page.
     {
       method: 'POST',
-      path: /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|stop|sendnow)$/,
+      path: /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$/,
       guard: ['board-header', 'origin', 'fresh-data'],
       handle: action,
     },
