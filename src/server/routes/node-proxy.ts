@@ -314,10 +314,18 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         req,
       )
     }
+    const termOrder = p.area === 'term' ? req.headers.get('x-term-order') : null
     const init: RequestInit =
       req.method === 'GET'
         ? { method: 'GET', headers: pickHeaders(req.headers, FORWARDED_REQUEST_HEADERS) }
-        : jsonInit(await ctx.rawBody())
+        : {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(termOrder && { 'x-term-order': termOrder }),
+            },
+            body: JSON.stringify(await ctx.rawBody()),
+          }
     // This board's file token is never sent on: the node has a token of its own.
     return forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
   }

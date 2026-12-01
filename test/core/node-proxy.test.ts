@@ -187,20 +187,32 @@ test('nodeQuery and pickHeaders: what the node reads, nothing else', () => {
     ['content-type', 'text/plain'],
     ['range', 'bytes=0-1'],
   ])
+  expect([
+    ...pickHeaders(new Headers({ 'x-term-order': 'c1:2', cookie: 'a=b' }), ['content-type', 'x-term-order']),
+  ]).toEqual([['x-term-order', 'c1:2']])
 })
 
 describe('answerHeaders: a node answer never runs as a page of the master', () => {
   const of = (h: Record<string, string>) => Object.fromEntries(answerHeaders(new Headers(h)))
   test('JSON and an event stream as they are, never sniffed; no cookie or hop header', () => {
-    expect(of({ 'content-type': 'application/json; charset=utf-8', 'set-cookie': 'a=b', connection: 'close' })).toEqual(
-      {
+    expect(
+      of({
         'content-type': 'application/json; charset=utf-8',
-        'x-content-type-options': 'nosniff',
-      },
-    )
-    expect(of({ 'content-type': 'text/event-stream', 'cache-control': 'no-store' })).toEqual({
+        'x-term-order': 'c1:2',
+        'set-cookie': 'a=b',
+        connection: 'close',
+      }),
+    ).toEqual({
+      'content-type': 'application/json; charset=utf-8',
+      'x-term-order': 'c1:2',
+      'x-content-type-options': 'nosniff',
+    })
+    expect(
+      of({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' }),
+    ).toEqual({
       'content-type': 'text/event-stream',
-      'cache-control': 'no-store',
+      'cache-control': 'no-cache, no-transform',
+      'x-accel-buffering': 'no',
       'x-content-type-options': 'nosniff',
     })
   })

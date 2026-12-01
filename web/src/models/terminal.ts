@@ -19,6 +19,10 @@ export const MAX_PASTE = MAX_TEXT
 // (longer than the server types for one: services/terminals.ts).
 export const MAX_PENDING = 400
 export const INPUT_TIMEOUT = 8000
+// Pipelining: allow up to MAX_IN_FLIGHT concurrent input POSTs (ordered by x-term-order) after a
+// short coalescing window so fast typing doesn't stall behind an in-flight round trip.
+export const MAX_IN_FLIGHT = 3
+export const PIPELINE_DELAY_MS = 25
 // The row of keys a phone's keyboard does not have.
 export const KEY_ROW: readonly { key: string; label: string; aria?: string }[] = [
   { key: 'esc', label: 'Esc' },

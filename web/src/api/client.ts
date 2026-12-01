@@ -145,7 +145,7 @@ export const postJson = (path: string, body: unknown, init: RequestInit = {}): P
   fetch(path, {
     ...init,
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...BOARD_HEADER },
+    headers: { ...(isReply(init.headers) ? init.headers : {}), 'content-type': 'application/json', ...BOARD_HEADER },
     body: JSON.stringify(body),
   })
 
