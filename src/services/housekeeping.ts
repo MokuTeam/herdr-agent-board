@@ -16,14 +16,18 @@ import {
 } from '../adapters/housekeeping-browser.ts'
 import { pace } from '../adapters/pacing.ts'
 import { addEntry } from '../adapters/schedule-store.ts'
-import { type SysLoad, sysLoad } from '../adapters/sysload.ts'
+import { cgroupMemory, type SysLoad, sysLoad } from '../adapters/sysload.ts'
 import {
+  bindingMemory,
+  type CgroupMemory,
   formatMb,
+  formatMemoryHeadroom,
   formatSleptNotice,
   type HousekeepingConfig,
   type HousekeepingDryRun,
   type HousekeepingLogEntry,
   housekeepingConfig,
+  type MemoryBound,
   planMemoryGuard,
   planTabSweep,
 } from '../core/housekeeping.ts'
@@ -41,6 +45,8 @@ export interface HousekeepingView {
   lastTabsAt: number | null
   lastMemAvailableMb: number | null
   lastMemTotalMb: number | null
+  lastMemBound?: MemoryBound | null
+  lastSliceLimitMb?: number | null
   log: HousekeepingLogEntry[]
 }
 
@@ -69,6 +75,7 @@ export interface HousekeepingOptions {
   timers?: boolean
   clock?: Clock
   load?: () => Promise<SysLoad>
+  cgroup?: () => Promise<CgroupMemory | null>
   sleep?: (deps: Deps, items: readonly Item[], targets: readonly string[]) => Promise<SleepOutcome[]>
   sendNotice?: (title: string, body: string) => Promise<void>
   /** Queue a reminder onto a local session card (e.g. MokuPilot day session / away channel). */
@@ -116,6 +123,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   const clock = o.clock ?? realClock
   const armTimers = o.timers !== false
   const load = o.load ?? sysLoad
+  const readCgroup = o.cgroup ?? (o.load ? async () => null : () => cgroupMemory())
   const sleep = o.sleep ?? ((deps, items, targets) => sleepMany(deps, items, targets, { by: 'housekeeping' }))
   const sendDesktopNotice = o.sendNotice ?? ((title, body) => notify(title, body).catch(() => {}))
   const deliverToSession =
@@ -152,8 +160,15 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   let lastTabsAt: number | null = null
   let lastMemAvailableMb: number | null = null
   let lastMemTotalMb: number | null = null
+  let lastMemBound: MemoryBound | null = null
+  let lastSliceLimitMb: number | null = null
   let nextEntryId = 1
   const entries: HousekeepingLogEntry[] = []
+
+  const sampleMemory = async () => {
+    const [hw, slice] = await Promise.all([load(), readCgroup()])
+    return { hw, reading: bindingMemory(hw.memAvailableMb, slice) }
+  }
 
   const cfgNow = (): HousekeepingConfig => housekeepingConfig(o.deps.cfg.housekeeping)
 
@@ -206,11 +221,13 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     if (!force && !cfg.memory.on) return
     memBusy = true
     try {
-      const hw = await load()
+      const { hw, reading } = await sampleMemory()
       const now = clock.now()
       lastMemoryAt = now
-      lastMemAvailableMb = hw.memAvailableMb
+      lastMemAvailableMb = reading.availableMb
       lastMemTotalMb = hw.memTotalMb
+      lastMemBound = reading.bound
+      lastSliceLimitMb = reading.slice?.limitMb ?? null
       const wakeExclude = wakeConfig(o.deps.cfg.wake).reaper.exclude
       const plan = planMemoryGuard({
         memAvailableMb: hw.memAvailableMb,
@@ -218,21 +235,23 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         cpus: hw.cpus,
         cfg: cfg.memory,
         placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
+        slice: reading.slice,
         items: o.items(),
         wakeExclude,
         warned,
         now,
       })
 
+      const headroom = formatMemoryHeadroom(plan.memAvailableMb, plan.bound, plan.slice?.limitMb)
       if (plan.recovered) {
         warned = false
-        record('memory-recover', `memory recovered on ${host} (${formatMb(hw.memAvailableMb ?? 0)} available)`)
+        record('memory-recover', `memory recovered on ${host} (${headroom})`)
         return
       }
 
       if (plan.level === 'warn' && plan.shouldWarn) {
         warned = true
-        const msg = `Low memory on ${host}: ${formatMb(hw.memAvailableMb ?? 0)} available (warning below ${formatMb(plan.thresholds.warnMb)})`
+        const msg = `Low memory on ${host}: ${headroom} (warning below ${formatMb(plan.thresholds.warnMb)})`
         record('memory-warn', msg)
         await notifyOwner('Housekeeping: low memory', msg, cfg, now)
         return
@@ -243,31 +262,32 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       // Below action threshold: put idle sessions to sleep one by one (longest idle first) via the
       // existing safe sleep path until available memory is back above the action threshold, capping
       // actual sleeps (not skipped/'kept' outcomes) at `maxSleepPerRound`.
-      const beforeAvail = hw.memAvailableMb ?? 0
+      const beforeAvail = plan.memAvailableMb ?? 0
       const slept: string[] = []
-      let afterAvail: number | null = beforeAvail
+      let after = reading
 
       for (const candidate of plan.candidates) {
         if (closed || slept.length >= cfg.memory.maxSleepPerRound) break
         const outcomes = await sleep(o.deps, o.items(), [candidate.key])
         if (outcomes[0]?.result === 'asleep') {
           slept.push(candidate.name)
-          const check = await load()
-          lastMemAvailableMb = check.memAvailableMb
-          afterAvail = check.memAvailableMb
-          if (afterAvail !== null && afterAvail >= plan.thresholds.actionMb) break
+          after = (await sampleMemory()).reading
+          lastMemAvailableMb = after.availableMb
+          lastMemBound = after.bound
+          lastSliceLimitMb = after.slice?.limitMb ?? null
+          if (after.availableMb !== null && after.availableMb >= plan.thresholds.actionMb) break
         }
       }
 
       if (slept.length) {
-        const freedMb = afterAvail !== null ? Math.max(0, afterAvail - beforeAvail) : 0
-        const summary = formatSleptNotice(slept, freedMb, afterAvail)
-        warned = afterAvail === null || afterAvail < plan.thresholds.warnMb
+        const freedMb = after.availableMb !== null ? Math.max(0, after.availableMb - beforeAvail) : 0
+        const summary = formatSleptNotice(slept, freedMb, after.availableMb, after.bound, after.slice?.limitMb)
+        warned = after.availableMb === null || after.availableMb < plan.thresholds.warnMb
         record('memory-sleep', `${host}: ${summary}`)
         await notifyOwner('Housekeeping: slept idle sessions', `${host}: ${summary}`, cfg, now)
       } else if (plan.shouldWarn) {
         warned = true
-        const msg = `Low memory on ${host}: ${formatMb(beforeAvail)} available (action < ${formatMb(plan.thresholds.actionMb)}), no eligible idle sessions to sleep`
+        const msg = `Low memory on ${host}: ${headroom} (action < ${formatMb(plan.thresholds.actionMb)}), no eligible idle sessions to sleep`
         record('memory-warn', msg)
         await notifyOwner('Housekeeping: low memory', msg, cfg, now)
       }
@@ -338,8 +358,8 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   async function dryRun(): Promise<HousekeepingDryRun> {
     const cfg = cfgNow()
     const now = clock.now()
-    const [hw, browser] = await Promise.all([
-      load(),
+    const [{ hw, reading }, browser] = await Promise.all([
+      sampleMemory(),
       inspect({
         mokutabPort: cfg.tabs.mokutabPort,
         configuredProfiles: cfg.tabs.profiles,
@@ -360,6 +380,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       cpus: hw.cpus,
       cfg: cfg.memory,
       placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
+      slice: reading.slice,
       items: o.items(),
       wakeExclude,
       warned,
@@ -430,6 +451,8 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       lastTabsAt,
       lastMemAvailableMb,
       lastMemTotalMb,
+      ...(lastMemBound && { lastMemBound }),
+      ...(lastSliceLimitMb !== null && { lastSliceLimitMb }),
       log: [...entries],
     }),
     close() {

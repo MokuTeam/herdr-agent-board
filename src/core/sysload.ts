@@ -31,6 +31,44 @@ export function bytesToMb(bytes: number): number | null {
   return Number.isFinite(bytes) && bytes >= 0 ? Math.floor(bytes / MB) : null
 }
 
+export interface CgroupMemory {
+  limitMb: number
+  headroomMb: number
+}
+
+function cgroupBytes(s: string | null | undefined): number | null {
+  const t = typeof s === 'string' ? s.trim() : ''
+  if (!/^\d+$/.test(t)) return null
+  const n = Number(t)
+  return Number.isSafeInteger(n) ? n : null
+}
+
+/** Cgroup v2 ancestor relative paths from /proc/self/cgroup, deepest to root. */
+export function cgroupV2Ancestors(procCgroup: string): string[] {
+  const line = procCgroup.split(/\r?\n/).find(l => l.startsWith('0::'))
+  if (!line) return []
+  const p = line.slice(3).trim()
+  if (!p.startsWith('/')) return []
+  const segs = p.split('/').filter(Boolean)
+  if (segs.some(s => s === '.' || s === '..')) return []
+  const out: string[] = []
+  for (let i = segs.length; i >= 0; i--) out.push(segs.slice(0, i).join('/'))
+  return out
+}
+
+/** Cgroup v2 memory limit (memory.high, else memory.max) and headroom in MB; null if unlimited. */
+export function parseCgroupMemory(
+  high: string | null | undefined,
+  max: string | null | undefined,
+  current: string | null | undefined,
+): CgroupMemory | null {
+  const limit = cgroupBytes(high) ?? cgroupBytes(max)
+  if (limit === null) return null
+  const cur = cgroupBytes(current)
+  if (cur === null) return null
+  return { limitMb: Math.floor(limit / MB), headroomMb: Math.max(0, Math.floor((limit - cur) / MB)) }
+}
+
 /**
  * The load averages of 1, 5 and 15 minutes, rounded to two places; null on Windows, which has none
  * (Node gives zeros there).

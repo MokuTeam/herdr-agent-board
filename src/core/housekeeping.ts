@@ -2,8 +2,12 @@
 // leftover browser tabs. Pure rules only — no I/O, off by default (absent or invalid config fails
 // closed). Safe rules are binding: never kill a process, never touch working/blocked/day/keep-awake
 // sessions, never close leased/pinned/last/beforeunload/recent tabs, and log URL hosts only.
+import type { CgroupMemory } from './sysload.ts'
 import type { Item } from './types.ts'
 import { matchesAny } from './wake/reaper.ts'
+
+export type { CgroupMemory }
+export type MemoryBound = 'host' | 'slice'
 
 export interface MemoryGuardConfig {
   on: boolean
@@ -77,6 +81,8 @@ export interface MemoryPlan {
   level: 'unknown' | 'ok' | 'warn' | 'action'
   memAvailableMb: number | null
   memTotalMb: number
+  bound?: MemoryBound | null
+  slice?: CgroupMemory | null
   thresholds: MemoryThresholds
   shouldWarn: boolean
   recovered: boolean
@@ -232,12 +238,25 @@ export function resolveMemoryThresholds(
  * - Never sessions matching the keep-awake list (`wakeExclude` + `cfg.exclude`).
  * - Sorted longest-idle first.
  */
+export function bindingMemory(
+  hostAvailMb: number | null,
+  slice?: CgroupMemory | null,
+): { availableMb: number | null; bound: MemoryBound | null; slice: CgroupMemory | null } {
+  const host = typeof hostAvailMb === 'number' && Number.isFinite(hostAvailMb) ? hostAvailMb : null
+  const s = slice && Number.isFinite(slice.limitMb) && Number.isFinite(slice.headroomMb) ? slice : null
+  if (s !== null && (host === null || s.headroomMb < host)) {
+    return { availableMb: s.headroomMb, bound: 'slice', slice: s }
+  }
+  return { availableMb: host, bound: host !== null ? 'host' : null, slice: s }
+}
+
 export function planMemoryGuard(input: {
   memAvailableMb: number | null
   memTotalMb: number
   cpus: number
   cfg: MemoryGuardConfig
   placerMinFreeMb?: number | null
+  slice?: CgroupMemory | null
   items: readonly Item[]
   wakeExclude?: readonly string[]
   warned: boolean
@@ -318,11 +337,14 @@ export function planMemoryGuard(input: {
     return ka - kb || a.name.localeCompare(b.name)
   })
 
-  if (input.memAvailableMb === null || !Number.isFinite(input.memAvailableMb)) {
+  const reading = bindingMemory(input.memAvailableMb, input.slice)
+  const extra = { ...(reading.bound && { bound: reading.bound }), ...(reading.slice && { slice: reading.slice }) }
+  if (reading.availableMb === null) {
     return {
       level: 'unknown',
       memAvailableMb: null,
       memTotalMb: input.memTotalMb,
+      ...extra,
       thresholds,
       shouldWarn: false,
       recovered: false,
@@ -332,12 +354,13 @@ export function planMemoryGuard(input: {
   }
 
   const level: MemoryPlan['level'] =
-    input.memAvailableMb < thresholds.actionMb ? 'action' : input.memAvailableMb < thresholds.warnMb ? 'warn' : 'ok'
+    reading.availableMb < thresholds.actionMb ? 'action' : reading.availableMb < thresholds.warnMb ? 'warn' : 'ok'
 
   return {
     level,
-    memAvailableMb: input.memAvailableMb,
+    memAvailableMb: reading.availableMb,
     memTotalMb: input.memTotalMb,
+    ...extra,
     thresholds,
     shouldWarn: level !== 'ok' && !input.warned,
     recovered: level === 'ok' && input.warned,
@@ -352,17 +375,33 @@ export function formatMb(mb: number): string {
   return n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${n} MB`
 }
 
+/** Format binding memory headroom, naming slice vs host when a cgroup limit is active. */
+export function formatMemoryHeadroom(
+  availMb: number | null,
+  bound?: MemoryBound | null,
+  sliceLimitMb?: number | null,
+): string {
+  if (availMb === null || !Number.isFinite(availMb)) return 'unknown'
+  const hasSlice = typeof sliceLimitMb === 'number' && Number.isFinite(sliceLimitMb)
+  if (bound === 'slice' && hasSlice) return `slice headroom ${formatMb(availMb)} of ${formatMb(sliceLimitMb)}`
+  return `${hasSlice ? 'host ' : ''}${formatMb(availMb)} available`
+}
+
 /** Human-readable summary after putting idle sessions to sleep under memory pressure. */
 export function formatSleptNotice(
   sleptNames: readonly string[],
   freedMb: number,
   afterAvailMb?: number | null,
+  bound?: MemoryBound | null,
+  sliceLimitMb?: number | null,
 ): string {
   if (!sleptNames.length) return ''
   const names = sleptNames.join(', ')
   const freed = freedMb > 0 ? ` to free ${formatMb(freedMb)}` : ''
   const after =
-    typeof afterAvailMb === 'number' && Number.isFinite(afterAvailMb) ? ` (${formatMb(afterAvailMb)} available)` : ''
+    typeof afterAvailMb === 'number' && Number.isFinite(afterAvailMb)
+      ? ` (${formatMemoryHeadroom(afterAvailMb, bound, sliceLimitMb)})`
+      : ''
   return `slept ${names}${freed}${after}`
 }
 
@@ -479,9 +518,12 @@ export function planTabSweep(input: {
 export function formatDryRun(report: HousekeepingDryRun): string[] {
   const lines: string[] = []
   const m = report.memory
-  const avail = m.memAvailableMb === null ? 'unknown' : formatMb(m.memAvailableMb)
+  const headroom =
+    m.bound === 'slice' && m.slice
+      ? formatMemoryHeadroom(m.memAvailableMb, m.bound, m.slice.limitMb)
+      : `${m.memAvailableMb === null ? 'unknown available' : formatMemoryHeadroom(m.memAvailableMb, m.bound, m.slice?.limitMb)} / ${formatMb(m.memTotalMb)} total`
   lines.push(
-    `memory guard (${report.config.memory.on ? 'on' : 'off'}): ${avail} available / ${formatMb(m.memTotalMb)} total · warn < ${formatMb(m.thresholds.warnMb)} · action < ${formatMb(m.thresholds.actionMb)} · state: ${m.level}`,
+    `memory guard (${report.config.memory.on ? 'on' : 'off'}): ${headroom} · warn < ${formatMb(m.thresholds.warnMb)} · action < ${formatMb(m.thresholds.actionMb)} · state: ${m.level}`,
   )
   if (m.level === 'action') {
     if (m.candidates.length) {

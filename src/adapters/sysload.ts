@@ -4,7 +4,16 @@
 // for a status asked every 30 s.
 import { readFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg, totalmem } from 'node:os'
-import { bytesToMb, loadOf, meminfoAvailableMb, vmStatAvailableMb } from '../core/sysload.ts'
+import { join } from 'node:path'
+import {
+  bytesToMb,
+  type CgroupMemory,
+  cgroupV2Ancestors,
+  loadOf,
+  meminfoAvailableMb,
+  parseCgroupMemory,
+  vmStatAvailableMb,
+} from '../core/sysload.ts'
 
 export interface SysLoad {
   cpus: number
@@ -47,4 +56,26 @@ export async function sysLoad(platform: string = process.platform): Promise<SysL
     memAvailableMb: await memAvailableMb(platform),
     load: loadOf(platform, loadavg()),
   }
+}
+
+/** Nearest ancestor cgroup v2 memory ceiling and headroom in MB on Linux; null elsewhere or if unlimited. */
+export async function cgroupMemory(
+  platform: string = process.platform,
+  opts?: { procCgroup?: string; cgroupRoot?: string },
+): Promise<CgroupMemory | null> {
+  if (platform !== 'linux') return null
+  const proc = await readFile(opts?.procCgroup ?? '/proc/self/cgroup', 'utf8').catch(() => null)
+  if (proc === null) return null
+  const root = opts?.cgroupRoot ?? '/sys/fs/cgroup'
+  for (const rel of cgroupV2Ancestors(proc)) {
+    const dir = rel ? join(root, rel) : root
+    const [high, max] = await Promise.all([
+      readFile(join(dir, 'memory.high'), 'utf8').catch(() => null),
+      readFile(join(dir, 'memory.max'), 'utf8').catch(() => null),
+    ])
+    if (parseCgroupMemory(high, max, '0') === null) continue
+    const cur = await readFile(join(dir, 'memory.current'), 'utf8').catch(() => null)
+    return parseCgroupMemory(high, max, cur)
+  }
+  return null
 }
