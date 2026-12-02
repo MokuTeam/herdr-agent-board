@@ -22,7 +22,7 @@ export function housekeepingRoutes(app: HousekeepingApp): Route[] {
         const raw = await ctx.rawBody()
         const b = isRecord(raw) ? raw : {}
         if (b.op === 'settings') {
-          const r = editHousekeeping({ memory: b.memory, tabs: b.tabs })
+          const r = editHousekeeping({ memory: b.memory, tabs: b.tabs, claudeTmp: b.claudeTmp })
           if (r.ok) {
             app.housekeeping.sync(loadConfig().housekeeping)
             app.changed()

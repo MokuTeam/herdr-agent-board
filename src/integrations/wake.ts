@@ -224,6 +224,7 @@ export function withFileSleepers(provider: SleepProvider, sessionsFile: string):
       const listed = new Set(list.map(s => s.session))
       return [...list, ...fileSleepers(sessionsFile).filter(s => !listed.has(s.session))]
     },
+    ...(provider.sleepersOk && { sleepersOk: () => provider.sleepersOk?.() ?? true }),
     forget: () => provider.forget(),
     wake: item => provider.wake(item),
     sleep: item => provider.sleep(item),
