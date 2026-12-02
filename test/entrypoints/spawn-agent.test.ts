@@ -11,6 +11,7 @@ import { profileReport, profileTag, sessionProfile } from '../../src/core/profil
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { isolatedHome } from '../support/env.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
@@ -1500,6 +1501,7 @@ test.each(['claude', 'codex'])(
         },
         owner,
         Date.now(),
+        workdeskThreads,
       )
       const env = {
         HERDR_PANE_ID: masterPane,

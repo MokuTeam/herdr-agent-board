@@ -255,6 +255,14 @@ test('the brief: head, state, sessions with ids and folders, reminders, files, l
   assert.ok(text.length <= CASE_BRIEF_MAX)
 })
 
+test('the brief shows acceptance criteria when verification is off', () => {
+  const criteria = ['Check the saved state', 'Check the exact recipient']
+  const h = head({ verify: { accept: criteria, on: false, fails: 0, last: null, run: null } })
+  const brief = caseBriefText({ head: h, entries: [], sessions: [], now: NOW })
+  assert.ok(brief.includes('Acceptance criteria:\n- Check the saved state\n- Check the exact recipient'))
+  assert.ok(!caseBriefText({ head: head(), entries: [], sessions: [], now: NOW }).includes('Acceptance criteria:'))
+})
+
 test('the brief stays inside 6,000 characters with a long feed, entries cut to 300, files and links ten at most', () => {
   n = 0
   const feed = Array.from({ length: 200 }, (_, i) =>

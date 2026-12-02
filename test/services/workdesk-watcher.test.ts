@@ -14,7 +14,7 @@ import { holdsDone, newThread } from '../../src/services/work-threads.ts'
 import { createWorkdeskWatcher } from '../../src/services/workdesk-watcher.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
-import { literal, mcp, rows, task, untrusted } from '../support/workdesk-fixture.ts'
+import { literal, mcp, rows, task, untrusted, workdeskThreads } from '../support/workdesk-fixture.ts'
 
 function master(name: string, key: string, agent: 'claude' | 'codex', category = 'board'): Item {
   return {
@@ -76,7 +76,7 @@ test('parallel polls and restart route only eligible cards, resolve both masters
     conflict: 3,
   })
   const cfg = normalizeConfig({
-    threads: { verify: { lanes: ['board', 'control'] } },
+    threads: { cases: true, verify: { lanes: ['board', 'control'] } },
     workdesk: { ...fake.config, verifyProjects: [' unknown PROJECT '] },
   })
   const start = () => {
@@ -158,8 +158,9 @@ test('parallel polls and restart route only eligible cards, resolve both masters
     expect(await threadCmd(['brief', thread.key], cli)).toBe(0)
     expect(output.at(-1)).toContain('Acceptance criteria:\n- Observe the one thread\n- Check the wake')
     expect(output.at(-1)).toContain(progress)
-    expect(await threadCmd(['brief', vanilla.key, '--json'], cli)).toBe(1)
-    expect(await threadCmd(['post', vanilla.key, '--state', progress, '--json'], cli)).toBe(1)
+    const casesOff = { ...cli, cfg: { ...cfg, threads: true } }
+    expect(await threadCmd(['brief', thread.key, '--json'], casesOff)).toBe(1)
+    expect(await threadCmd(['post', thread.key, '--state', progress, '--json'], casesOff)).toBe(1)
     const args = spawnArgs(['--thread', thread.key, '--cwd', process.cwd()])
     if ('help' in args) throw new Error('unexpected spawn help')
     const spawn = await prepareCaseStart(args, {
@@ -171,34 +172,6 @@ test('parallel polls and restart route only eligible cards, resolve both masters
   } finally {
     db.close()
   }
-})
-
-test('a stale claim revision leaves the handoff reserved without a wake', async () => {
-  const fake = mcp(isolatedHome())
-  const target = testMasters[0]
-  if (!target) throw new Error('missing test master')
-  const raw = { ...task(17), assignment_id: '60ad2369-4292-443c-852f-fa8b45468d66', revision: 3 }
-  fake.write({ tasks: [raw], claimRevision: 2 })
-  const cfg = normalizeConfig({ threads: true, workdesk: fake.config })
-  const watcher = createWorkdeskWatcher({
-    cfg,
-    items: () => [target],
-    onChange: () => {},
-    log: () => {},
-    streamDriven: () => true,
-  })
-  onTestFinished(() => watcher.stop())
-  watcher.configChanged()
-  const signal = new AbortController().signal
-  await expect(watcher.reconcile(signal)).rejects.toThrow()
-  expect(watcher.view()?.problem).toBe('claim')
-  expect(rows()).toHaveLength(0)
-  expect(listEntries()).toHaveLength(0)
-
-  fake.write({ tasks: [{ ...raw, executor: target.name, status: 'doing' }] })
-  await watcher.reconcile(signal)
-  expect(rows()).toHaveLength(1)
-  expect(listEntries()).toHaveLength(1)
 })
 
 test('restart during thread creation rolls back assignment and retries with the exact SID and one wake', () => {
@@ -220,7 +193,9 @@ test('restart during thread creation rolls back assignment and retries with the 
   db.db.exec(`CREATE TEMP TRIGGER interrupt_handoff BEFORE UPDATE OF thread_id ON workdesk_handoffs
     BEGIN SELECT RAISE(ABORT, 'interrupted before assignment commit'); END;`)
   try {
-    expect(() => store.handoff(card, target, Date.now())).toThrow('interrupted before assignment commit')
+    expect(() => store.handoff(card, target, Date.now(), workdeskThreads)).toThrow(
+      'interrupted before assignment commit',
+    )
     expect(store.find(card.id)?.thread_id).toBeNull()
     expect(rows()).toHaveLength(0)
     expect(listEntries()).toHaveLength(0)
@@ -233,11 +208,11 @@ test('restart during thread creation rolls back assignment and retries with the 
   try {
     const restarted = workdeskStore(reopened)
     // A replacement session with the same name must not receive the handoff.
-    restarted.handoff(card, { ...target, key: 'pane-replacement' }, Date.now())
+    restarted.handoff(card, { ...target, key: 'pane-replacement' }, Date.now(), workdeskThreads)
     expect(rows()).toHaveLength(0)
-    restarted.handoff(card, target, Date.now())
+    restarted.handoff(card, target, Date.now(), workdeskThreads)
     restarted.release(undefined, Date.now())
-    restarted.handoff(card, target, Date.now())
+    restarted.handoff(card, target, Date.now(), workdeskThreads)
     restarted.release(undefined, Date.now())
     expect(rows()).toHaveLength(1)
     const id = restarted.find(card.id)?.thread_id ?? ''
@@ -262,6 +237,87 @@ test('restart during thread creation rolls back assignment and retries with the 
   }
 })
 
+test('handoff preserves criteria at the limit and marks long or excess criteria explicitly', () => {
+  isolatedHome()
+  const db = openDb()
+  if (!db) throw new Error('missing db')
+  const target = { key: 'pane-p1', name: 'Board-codex-master', lane: 'board' }
+  const store = workdeskStore(db)
+  const handoff = (id: number, acceptance: string) => {
+    const card = {
+      ...task(id),
+      acceptance,
+      executor_model: 'codex' as const,
+      status: 'doing' as const,
+      executor: target.name,
+    }
+    store.reserve(id, target)
+    store.handoff(card, target, Date.now(), workdeskThreads)
+    const thread = getThread(db, store.find(id)?.thread_id ?? '')
+    if (!thread) throw new Error('missing thread')
+    return thread
+  }
+  try {
+    const full = ['a'.repeat(200), ...Array.from({ length: 9 }, (_, i) => `criterion ${i + 2}`)]
+    expect(handoff(13, full.join('\n')).verify?.accept).toEqual(full)
+    const overflow = handoff(14, ['b'.repeat(201), ...full, 'criterion 12'].join('\n'))
+    expect(overflow.verify?.accept).toEqual([
+      `${'b'.repeat(199)}…`,
+      ...full.slice(0, 8),
+      `3 more acceptance criteria omitted. See the Workdesk card. ${task(14).url}`,
+    ])
+    const note = entriesOf(db, overflow.id)[1]
+    expect(note?.text).toContain('Shortened acceptance criteria: 1 (marked …)')
+    expect(note?.links).toEqual([{ url: task(14).url }])
+    expect(JSON.parse(note?.text.split('\n\n').at(-1) ?? '')).not.toHaveProperty('acceptance')
+  } finally {
+    db.close()
+  }
+})
+
+test('handoff retries preserve an existing dialogue binding and schedule one wake', () => {
+  isolatedHome()
+  const db = openDb()
+  if (!db) throw new Error('missing db')
+  const sid = '79be4797-6712-4f60-90ce-05a38e1f48eb'
+  const target = { key: sid, sid, name: 'Board-codex-master', lane: 'board' }
+  const assignment = { id: '60ad2369-4292-443c-852f-fa8b45468d66', revision: 3 }
+  const card = {
+    ...task(15),
+    executor_model: 'codex' as const,
+    status: 'doing' as const,
+    executor: target.name,
+    assignment,
+  }
+  const store = workdeskStore(db)
+  try {
+    store.reserve(card.id, target)
+    db.db
+      .query('INSERT INTO workdesk_dialog_bindings VALUES (?, ?, ?, ?, ?, ?)')
+      .run(card.id, assignment.id, target.name, 'existing-thread', sid, 2)
+    for (let i = 0; i < 2; i++) {
+      store.handoff(card, target, Date.now(), workdeskThreads)
+      store.release(undefined, Date.now())
+    }
+    const thread = store.find(card.id)?.thread_id
+    expect(thread).toBeTruthy()
+    expect(rows()).toHaveLength(1)
+    expect(listEntries()).toEqual([expect.objectContaining({ key: sid, workdeskThread: thread })])
+    expect(db.db.query('SELECT * FROM workdesk_dialog_bindings').all()).toEqual([
+      {
+        task_id: card.id,
+        assignment_id: assignment.id,
+        executor: target.name,
+        thread_id: 'existing-thread',
+        sid,
+        revision: 2,
+      },
+    ])
+  } finally {
+    db.close()
+  }
+})
+
 test('after a crash between thread, schedule reservation and activation, restart reuses the parked entry and a deleted thread stays deleted', () => {
   isolatedHome()
   const db = openDb()
@@ -270,7 +326,7 @@ test('after a crash between thread, schedule reservation and activation, restart
   const store = workdeskStore(db)
   const card = { ...task(10), executor_model: 'codex' as const, status: 'doing' as const, executor: target.name }
   store.reserve(card.id, target)
-  store.handoff(card, target, Date.now())
+  store.handoff(card, target, Date.now(), workdeskThreads)
   // A process stopped after the schedule file was written, before SQLite committed its ID.
   const interrupted: BoardDb = {
     ...db,
@@ -313,7 +369,7 @@ test('after a crash between thread, schedule reservation and activation, restart
       sql.query('DELETE FROM threads WHERE id = ?').run(original)
     })
     expect(restarted.reserve(card.id, target)).toBeNull()
-    restarted.handoff(card, target, Date.now())
+    restarted.handoff(card, target, Date.now(), workdeskThreads)
     restarted.release(undefined, Date.now())
     expect(getThread(reopened, original)).toBeNull()
     expect(rows()).toHaveLength(0)

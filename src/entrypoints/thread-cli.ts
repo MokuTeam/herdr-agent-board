@@ -53,15 +53,7 @@ import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import { parseTaskFile, TaskFileError } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
-import {
-  caseBriefText,
-  caseHeadLines,
-  caseSessionViews,
-  isCase,
-  isExternalCase,
-  sameRef,
-  sameRefNote,
-} from '../core/work-cases.ts'
+import { caseBriefText, caseHeadLines, caseSessionViews, isCase, sameRef, sameRefNote } from '../core/work-cases.ts'
 import {
   isOpen,
   isSession,
@@ -430,8 +422,7 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     // and the node's board passes the reveal on to the master's page in it (#841).
     if (nodeConfig(ctx.cfg.node) && sub === 'open') return await openOnNode(args, ctx, out, json)
     if (nodeConfig(ctx.cfg.node)) return await forward(sub, args, ctx, out, json)
-    const caseState = !cfg?.cases && (sub === 'post' || sub === 'done') && flags.includes('--state')
-    const a = parseArgs(sub, args, !!cfg?.cases || caseState, { decisions: !!ctx.decisions, verify: !!cfg?.verify })
+    const a = parseArgs(sub, args, !!cfg?.cases, { decisions: !!ctx.decisions, verify: !!cfg?.verify })
     const base = `http://127.0.0.1:${typeof ctx.cfg.port === 'number' ? ctx.cfg.port : 12422}/`
 
     // How MokuPilot finds the board (9.1): its address and whether threads are on, on or off.
@@ -635,17 +626,6 @@ class Run {
     return findThread(this.db, word, this.ctx.lane)
   }
 
-  externalCase(word: string | undefined): ThreadHead | null {
-    if (!word) return null
-    try {
-      const head = this.thread(word)
-      return isExternalCase(head) ? head : null
-    } catch (error) {
-      if (!(error instanceof ThreadError)) throw error
-      return null
-    }
-  }
-
   /** The session running it, for what only a session has (watches, changes). */
   session(): { key: string; name: string } {
     const p = this.ctx.actor
@@ -745,8 +725,6 @@ class Run {
         const note = sub === 'done' && a.one('--summary') === undefined ? '' : text
         const waiting = a.one('--waiting')
         const state = a.one('--state')
-        if (state !== undefined && !this.cfg.cases && !isExternalCase(head))
-          throw new Usage(`board thread ${sub} does not take --state (put -- before text that starts with --)`)
         const needPrev = settle || head.status === 'owner' || status === 'done' || status === 'dropped'
         const prevEntries = needPrev ? entriesOf(this.db, head.id) : []
         const prevAsk = needPrev ? openAsk(head, prevEntries) : null
@@ -877,6 +855,8 @@ class Run {
       case 'show':
         return this.show()
       case 'brief':
+        // Case files (#488); off, no such command, as before.
+        if (!this.cfg.cases) throw new Usage(`no command "board thread ${sub}"`)
         return this.brief()
       case 'list':
         return this.list()
@@ -942,8 +922,7 @@ class Run {
 
   /** `brief <key>` (#488): the case for a fresh session, without a model (core/work-cases.ts caseBriefText). */
   async brief(): Promise<void> {
-    const head = this.cfg.cases ? this.thread(this.a.words[0]) : this.externalCase(this.a.words[0])
-    if (!head) throw new Usage('no command "board thread brief"')
+    const head = this.thread(this.a.words[0])
     if (this.a.words.length > 1) throw new Usage('usage: board thread brief <key>')
     const c = await readCase(this.db, head, this.ctx.cases ?? {})
     const parent = head.parent ? getThread(this.db, head.parent) : null
@@ -991,9 +970,7 @@ class Run {
     // Case files (#488): a case's reference, state and sessions in the head, while they are on; a
     // thread that is no case is shown as before, and nobody is asked where its sessions are.
     const c =
-      (this.cfg.cases || isExternalCase(head)) && isCase(head)
-        ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false })
-        : null
+      this.cfg.cases && isCase(head) ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false }) : null
     if (this.json) {
       this.out(
         JSON.stringify({

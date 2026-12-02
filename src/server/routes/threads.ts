@@ -36,7 +36,7 @@ import { t } from '../../core/lang.ts'
 import { OWNER as OWNER_WATCH } from '../../core/owner-watch.ts'
 import { type OwnerAction, unlocks } from '../../core/team-confirm.ts'
 import type { Config } from '../../core/types.ts'
-import { caseSessions, caseSessionViews, isCase, isExternalCase, type SessionLive } from '../../core/work-cases.ts'
+import { caseSessions, caseSessionViews, isCase, type SessionLive } from '../../core/work-cases.ts'
 import {
   afterN,
   isOpen,
@@ -318,8 +318,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         earlier: all.length - entries.length,
         ask: openAsk(head, all)?.id ?? null,
         // Case files (#488): one rule with `show`, sessions only for a thread that is a case.
-        ...((threadsConfig(app.cfg.threads)?.cases || isExternalCase(head)) &&
-          isCase(head) && { case: caseView(head, all) }),
+        ...(threadsConfig(app.cfg.threads)?.cases && isCase(head) && { case: caseView(head, all) }),
       }
       return json(200, { ok: true, rev: threadsRev(db), ...view })
     })

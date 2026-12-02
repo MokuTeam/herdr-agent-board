@@ -105,12 +105,6 @@ export function sameRefNote(same: readonly { key: string; title: string }[] | un
 /** A thread is a case once it has a reference or a state. */
 export const isCase = (h: Pick<ThreadHead, 'ref' | 'state'>): boolean => !!(h.ref || h.state)
 
-/** An integration can enable case files for the threads it creates. */
-export function isExternalCase(h: Pick<ThreadHead, 'origin'>): boolean {
-  const origin = h.origin
-  return !!origin && typeof origin === 'object' && 'externalCase' in origin && origin.externalCase === true
-}
-
 /** An entry that carries nothing but case fields: it stays on this board (private), shared thread or not. */
 export function caseOnly(e: {
   text?: string

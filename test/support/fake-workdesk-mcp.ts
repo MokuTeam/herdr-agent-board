@@ -9,7 +9,6 @@ type State = {
   includeKey?: boolean
   missing?: boolean
   dropClaim?: number
-  claimRevision?: number
   conflict?: number
   topology?: boolean
   workerActivity?: boolean
@@ -134,13 +133,5 @@ for await (const line of createInterface({ input: process.stdin })) {
   const task = updated.tasks.find(task => task.id === task_id)
   if (task_id === updated.dropClaim && state.tasks.some(t => t.id === task_id && t.executor === null)) process.exit(1)
   if (task?.executor !== executor) send(id, response({ code: 'conflict', status: 409 }, true))
-  else
-    send(
-      id,
-      response({
-        ...task,
-        ...(updated.claimRevision !== undefined && { revision: updated.claimRevision }),
-        replayed: state.tasks.some(t => t.id === task_id && t.executor === executor),
-      }),
-    )
+  else send(id, response({ ...task, replayed: state.tasks.some(t => t.id === task_id && t.executor === executor) }))
 }

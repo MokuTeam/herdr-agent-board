@@ -8,6 +8,7 @@ import { workerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { nodeKey } from '../../src/core/nodes.ts'
 import { nodePair, type PairNode, showPanes } from '../support/node-pair.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
+import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 const master = '018f5280-4ef2-42e8-9b0f-4517daaf0d36'
 const worker = '019474a6-a64c-76f9-8fe2-951c9a0786ea'
@@ -58,6 +59,7 @@ test('a Workdesk roster write binds to the authenticated node, unique fresh SID 
           },
           target,
           Date.now(),
+          workdeskThreads,
         )
       } finally {
         db.close()

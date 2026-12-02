@@ -20,7 +20,7 @@ import {
   transcript,
 } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
-import { mcp, task } from '../support/workdesk-fixture.ts'
+import { mcp, task, workdeskThreads } from '../support/workdesk-fixture.ts'
 
 const worker = '019474a6-a64c-76f9-8fe2-951c9a0786ea'
 const label = 'BOARD-24 · Worker с пробелами %'
@@ -59,6 +59,7 @@ for (const scenario of ['finish', 'wake', 'ambiguous after wake'] as const) {
             { ...task(24), key: 'BOARD-24', status: 'doing', executor: owner.name, executor_model: 'codex' },
             owner,
             Date.now(),
+            workdeskThreads,
           )
           changeWorkerRoster(db, owner.key, { op: 'link', worker: nodeKey('server-1', worker) })
         } finally {

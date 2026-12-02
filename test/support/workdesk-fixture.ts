@@ -2,7 +2,10 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { dbFile, openDb } from '../../src/adapters/db.ts'
+import type { ThreadsConfig } from '../../src/core/work-threads.ts'
 import type { WorkdeskTask } from '../../src/core/workdesk.ts'
+
+export const workdeskThreads: ThreadsConfig = { agents: true, gapSec: 60, share: true }
 
 const adapter = fileURLToPath(new URL('../support/fake-workdesk-mcp.ts', import.meta.url))
 export const literal = 'path with spaces Тест % ; $(exit 17)'

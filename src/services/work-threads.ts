@@ -55,7 +55,7 @@ import { MAX_TEXT, type ScheduleEntry } from '../core/schedule-rules.ts'
 import { agentBoardOf, isMirrored } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
 import { safeName } from '../core/upload-name.ts'
-import { cleanRef, cleanState, isExternalCase, REF_MAX, STATE_LINES, STATE_MAX, sameRef } from '../core/work-cases.ts'
+import { cleanRef, cleanState, REF_MAX, STATE_LINES, STATE_MAX, sameRef } from '../core/work-cases.ts'
 import {
   ACCEPT_LINE_MAX,
   ACCEPT_MAX,
@@ -266,29 +266,33 @@ interface NewThreadInput {
 
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
 export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
+  if (input.ref !== undefined) casesOn(ctx)
+  if (input.accept?.length && !ctx.cfg.verify) verifyOff()
   const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
   const { id, ref, lane } = done.head
   const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
   return { ...done, ...tellWatchers(ctx, [done.head]), ...(same && { sameRef: same }) }
 }
 
-/** Create and assign inside the caller's transaction. The caller handles delivery after commit. */
+/**
+ * Create and assign inside the caller's transaction. References and criteria can be imported
+ * independently of the case and verifier settings. The caller handles delivery after commit.
+ */
 export function newThreadIn(
   tx: Tx,
   ctx: ThreadsCtx,
-  input: NewThreadInput & { externalCase?: true; note?: { text: string; links: readonly string[] } },
+  input: NewThreadInput & { note?: { text: string; links: readonly string[] } },
 ): Pick<Written, 'head' | 'entry'> {
   mayWrite(ctx)
   const lane = String(input.lane ?? '').toLowerCase()
   if (!LANE.test(lane)) throw new ThreadError('lane', `"${input.lane}" is not a lane id (letters, digits, - and _)`)
   const title = titleOf(input.title)
   if (input.parent) parentFor(ctx, input.parent)
-  if (input.ref !== undefined && !input.externalCase) casesOn(ctx)
   const ref = input.ref !== undefined ? refOf(input.ref) : undefined
   const status: ThreadStatus = input.doing || input.to ? 'doing' : 'next'
   // A lane in verify.lanes: its new threads ask for verification, which only the owner turns off.
-  const byLane = !input.externalCase && !!ctx.cfg.verify?.lanes.includes(lane)
-  if ((input.verify || (!input.externalCase && input.accept?.length)) && !ctx.cfg.verify) verifyOff()
+  const byLane = !!ctx.cfg.verify?.lanes.includes(lane)
+  if (input.verify && !ctx.cfg.verify) verifyOff()
   const accept = acceptLines(input.accept ?? [], 0)
   const made = createThread(tx, {
     lane,
@@ -299,7 +303,6 @@ export function newThreadIn(
     assignee: input.to ?? null,
     parent: input.parent?.id ?? null,
     ...(ref && { ref }),
-    ...(input.externalCase && { origin: { externalCase: true } }),
     ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
     ...(input.laneDefault && { laneDefault: true }),
   })
@@ -460,7 +463,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   if (input.status !== undefined) set.status = input.status
   if (input.summary !== undefined) set.summary = lineOf(input.summary, SUMMARY_MAX, 'summary')
   if (input.state !== undefined) {
-    if (!isExternalCase(head)) casesOn(ctx)
+    casesOn(ctx)
     set.state = caseStateOf(input.state)
   }
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()

@@ -390,13 +390,13 @@ for (const scenario of ['finish', 'sleep', 'Codex master', 'ambiguous after wake
       import { changeWorkerRoster } from './src/adapters/workdesk-worker-store.ts'
       import { createBoardEvents } from './src/services/board-events.ts'
       import { normalizeConfig } from './src/core/categories.ts'
-      import { task } from './test/support/workdesk-fixture.ts'
+      import { task, workdeskThreads } from './test/support/workdesk-fixture.ts'
       const [master, worker, reason, cfg] = ${JSON.stringify([SID, worker, reason, { workdesk }])}
       const db = openDb()
       const owner = { key: master, sid: master, name: 'Report', lane: 'board' }
       const store = workdeskStore(db)
       store.reserve(24, owner)
-      store.handoff({ ...task(24), key: 'BOARD-24', status: 'doing', executor: owner.name, executor_model: 'codex' }, owner, Date.now())
+      store.handoff({ ...task(24), key: 'BOARD-24', status: 'doing', executor: owner.name, executor_model: 'codex' }, owner, Date.now(), workdeskThreads)
       changeWorkerRoster(db, master, { op: 'link', worker })
       db.close()
       const deps = { cfg: normalizeConfig(cfg), log: console.error }

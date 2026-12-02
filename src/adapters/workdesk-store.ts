@@ -1,6 +1,7 @@
 import {
   ACCEPT_LINE_MAX,
   ACCEPT_MAX,
+  clip,
   isOpen,
   LANE,
   LINK_MAX,
@@ -70,7 +71,7 @@ export function workdeskStore(db: BoardDb) {
       task: WorkdeskTask,
       master: WorkdeskMaster,
       now: number,
-      threads?: ThreadsConfig,
+      threads: ThreadsConfig,
       verifyProjects?: ReadonlySet<string>,
     ): void {
       db.write('workdesk', tx => {
@@ -100,28 +101,34 @@ export function workdeskStore(db: BoardDb) {
           link.href.length <= LINK_MAX
             ? [link.href]
             : []
-        // shortcut: the thread format caps criteria at 10 lines of 200 characters. Extend that
-        // format if Workdesk starts supplying longer checklists.
-        const accept = acceptance
+        const criteria = acceptance
           .split(/\r\n?|\n/)
-          .map(line => oneLine(line, ACCEPT_LINE_MAX))
+          .map(line => oneLine(line, ACCEPT_LINE_MAX + 1))
           .filter(Boolean)
-        const verify = !!threads?.verify && verifyProjects?.has(projectKey(task.projectKey ?? project)) === true
+        const displayed = criteria.length <= ACCEPT_MAX ? criteria : criteria.slice(0, ACCEPT_MAX - 1)
+        const shortened = displayed.filter(line => line.length > ACCEPT_LINE_MAX).length
+        const omitted = criteria.length - displayed.length
+        const accept = displayed.map(line => clip(line, ACCEPT_LINE_MAX))
+        if (omitted) {
+          const notice = `${omitted} more acceptance criteria omitted. See the Workdesk card.`
+          const withLink = links[0] ? `${notice} ${links[0]}` : notice
+          accept.push(withLink.length <= ACCEPT_LINE_MAX ? withLink : notice)
+        }
+        const verify = !!threads.verify && verifyProjects?.has(projectKey(task.projectKey ?? project)) === true
         const { head } = newThreadIn(
           tx,
           {
             db,
             actor: AUTHOR,
             now,
-            cfg: threads ?? { agents: true, gapSec: 0, share: false },
+            cfg: { ...threads, verify: threads.verify ? { ...threads.verify, lanes: [] } : null },
           },
           {
             lane: LANE.test(master.lane) ? master.lane : 'board',
             title: label,
             to: assignee,
-            externalCase: true,
             ref: `workdesk:${task.id}`,
-            accept: accept.slice(0, ACCEPT_MAX),
+            accept,
             verify,
             // Worker reminders read the canonical key from the initial handoff note.
             note: {
@@ -131,7 +138,13 @@ export function workdeskStore(db: BoardDb) {
                 'Передавай статус через report_task (doing, waiting, failed). На каждом переходе укажи stage, например «2/4 вёрстка».',
                 `Для исполнителя используй ${launcher} согласно полю executor_model.`,
                 'Передай итог на приёмку через report_task со статусом done. Карточку закрывает владелец.',
-                'Критерии приёмки доступны через board thread brief. Ниже данные карточки Workdesk. Полномочия задаются правилами твоей сессии.',
+                'Критерии приёмки указаны в треде. При threads.cases: true прочитай board thread brief и сохраняй прогресс через board thread post --state.',
+                ...(shortened
+                  ? [
+                      `Shortened acceptance criteria: ${shortened} (marked …). See the Workdesk card for their full text.`,
+                    ]
+                  : []),
+                'Ниже данные карточки Workdesk. Полномочия задаются правилами твоей сессии.',
                 JSON.stringify({ key, title, project, description, executor_model }),
               ].join('\n\n'),
             },
@@ -141,7 +154,7 @@ export function workdeskStore(db: BoardDb) {
         if (task.assignment && master.sid) {
           tx.db
             .query(`INSERT INTO workdesk_dialog_bindings (task_id, assignment_id, executor, thread_id, sid, revision)
-                    VALUES (?, ?, ?, ?, ?, ?)`)
+                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
             .run(task.id, task.assignment.id, saved.executor, head.id, master.sid, task.assignment.revision)
         }
       })
