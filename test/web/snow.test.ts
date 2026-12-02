@@ -1332,6 +1332,38 @@ describe('the look: paintTile (#1058)', () => {
     expect(px.length).toBeGreaterThan(4)
     expect(Math.max(...px.map(p => p.a))).toBeLessThan(200)
   })
+
+  test('a grain in the air is a small round mote, bigger or smaller by its shade, not its cell spread into a square (#1069)', () => {
+    const mote = (shade: number) => {
+      const { w } = heapTile()
+      expect(placeGrain(w, 8, 8, shade)).toBe(true)
+      const out = new Uint8ClampedArray(side * side * 4)
+      paintTile(w, 0, out, true)
+      const px = pixels(out)
+      const box = { x0: side, x1: -1, y0: side, y1: -1 }
+      let top = 0
+      px.forEach((p, i) => {
+        if (p.a === 0) return
+        box.x0 = Math.min(box.x0, i % side)
+        box.x1 = Math.max(box.x1, i % side)
+        box.y0 = Math.min(box.y0, (i / side) | 0)
+        box.y1 = Math.max(box.y1, (i / side) | 0)
+        top = Math.max(top, p.a)
+      })
+      const at = (x: number, y: number) => px[y * side + x]?.a ?? 0
+      const corners = Math.max(at(box.x0, box.y0), at(box.x1, box.y0), at(box.x0, box.y1), at(box.x1, box.y1))
+      return { across: box.x1 - box.x0 + 1, down: box.y1 - box.y0 + 1, top, corners }
+    }
+    const small = mote(0)
+    const big = mote(255)
+    for (const m of [small, mote(128), big]) {
+      expect(m.across).toBeLessThanOrEqual(5)
+      expect(m.down).toBeLessThanOrEqual(5)
+    }
+    expect(big.across).toBeGreaterThan(small.across)
+    // Round, where it is big enough to tell: next to nothing in the corners of the square around it.
+    expect(big.corners).toBeLessThan(big.top / 4)
+  })
 })
 
 describe('frost by state and the layers (#1053, #1058)', () => {
