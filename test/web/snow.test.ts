@@ -105,6 +105,8 @@ describe('area scaling, 3 depth layers, and caps (#1053)', () => {
     expect(near.depth).toBeGreaterThan(mid.depth)
     expect(far.radius).toBeLessThan(mid.radius)
     expect(mid.radius).toBeLessThan(near.radius)
+    expect(near.radius).toBeGreaterThanOrEqual(3.2)
+    expect(near.radius).toBeLessThanOrEqual(5.0)
     expect(far.vy).toBeLessThan(mid.vy)
     expect(mid.vy).toBeLessThan(near.vy)
     expect(far.opacity).toBeLessThan(mid.opacity)
@@ -260,7 +262,9 @@ describe('landing, state rules, shake-off, done cap, and bottom fade (#1053)', (
     const d1Pile = world.piles.get('d1')
     expect(d1Pile?.isDoneCap).toBe(true)
     expect(d1Pile?.glint).toBeUndefined()
-    expect(Math.max(...(d1Pile?.bins ?? []))).toBeCloseTo(DONE_CAP_HEIGHT, 1)
+    const d1Max = Math.max(...(d1Pile?.bins ?? []))
+    expect(d1Max).toBeGreaterThanOrEqual(DONE_CAP_HEIGHT * 0.7)
+    expect(d1Max).toBeLessThanOrEqual(DONE_CAP_HEIGHT)
 
     // Done cap does not melt.
     const peakBefore = Math.max(...(d1Pile?.bins ?? []))

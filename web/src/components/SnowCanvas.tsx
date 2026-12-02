@@ -84,7 +84,7 @@ type SpriteTriple = readonly [HTMLCanvasElement | null, HTMLCanvasElement | null
 
 function makeLayerSprite(dark: boolean, layer: FlakeLayer): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null
-  const size = 24
+  const size = 40
   const off = document.createElement('canvas')
   off.width = size
   off.height = size
@@ -92,36 +92,46 @@ function makeLayerSprite(dark: boolean, layer: FlakeLayer): HTMLCanvasElement | 
   if (!ctx) return null
 
   const c = size * 0.5
-  const outer = c * 0.72
-  const innerStop = layer === 0 ? 0.25 : layer === 1 ? 0.42 : 0.55
+  const outer = size * 0.35
+  const coreStop = layer === 0 ? 0.32 : layer === 1 ? 0.46 : 0.56
+  const midStop = layer === 0 ? 0.68 : layer === 1 ? 0.74 : 0.78
 
-  const body = document.createElement('canvas')
-  body.width = size
-  body.height = size
-  const bctx = body.getContext('2d')
-  if (!bctx) return null
-
-  const grad = bctx.createRadialGradient(c, c, 0, c, c, outer)
   if (dark) {
+    const grad = ctx.createRadialGradient(c, c, 0, c, c, outer)
     grad.addColorStop(0, 'rgba(255, 255, 255, 1)')
-    grad.addColorStop(innerStop, 'rgba(255, 255, 255, 0.88)')
-    grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
-  } else {
-    grad.addColorStop(0, 'rgba(150, 165, 184, 0.96)')
-    grad.addColorStop(innerStop, 'rgba(162, 176, 194, 0.76)')
-    grad.addColorStop(1, 'rgba(174, 188, 204, 0)')
+    grad.addColorStop(coreStop, 'rgba(255, 255, 255, 0.96)')
+    grad.addColorStop(midStop, 'rgba(246, 250, 255, 0.56)')
+    grad.addColorStop(1, 'rgba(240, 246, 255, 0)')
+    ctx.fillStyle = grad
+    ctx.beginPath()
+    ctx.arc(c, c, outer, 0, Math.PI * 2)
+    ctx.fill()
+    return off
   }
-  bctx.fillStyle = grad
-  bctx.beginPath()
-  bctx.arc(c, c, outer, 0, Math.PI * 2)
-  bctx.fill()
 
-  if (!dark) {
-    ctx.shadowColor = 'rgba(72, 86, 104, 0.22)'
-    ctx.shadowBlur = 1.4
-    ctx.shadowOffsetY = 0.9
-  }
-  ctx.drawImage(body, 0, 0)
+  // Light theme: smaller bottom-shifted cool crescent beneath an upward-shifted bright white snow disc
+  // so no dark outline ring appears along the top or side edges.
+  const shadowY = c + 1.8
+  const shadowR = outer * 0.94
+  const sgrad = ctx.createRadialGradient(c, shadowY, 0, c, shadowY, shadowR)
+  sgrad.addColorStop(0, 'rgba(104, 134, 174, 0.4)')
+  sgrad.addColorStop(0.62, 'rgba(116, 146, 184, 0.28)')
+  sgrad.addColorStop(1, 'rgba(130, 158, 194, 0)')
+  ctx.fillStyle = sgrad
+  ctx.beginPath()
+  ctx.arc(c, shadowY, shadowR, 0, Math.PI * 2)
+  ctx.fill()
+
+  const snowY = c - 0.8
+  const grad = ctx.createRadialGradient(c, snowY, 0, c, snowY, outer)
+  grad.addColorStop(0, 'rgba(255, 255, 255, 1)')
+  grad.addColorStop(coreStop, 'rgba(248, 252, 255, 0.96)')
+  grad.addColorStop(midStop, 'rgba(224, 236, 252, 0.68)')
+  grad.addColorStop(1, 'rgba(212, 228, 248, 0)')
+  ctx.fillStyle = grad
+  ctx.beginPath()
+  ctx.arc(c, snowY, outer, 0, Math.PI * 2)
+  ctx.fill()
   return off
 }
 
@@ -151,8 +161,8 @@ function traceDoneCapPath(ctx: CanvasRenderingContext2D, rect: CardRect, bins: r
   const innerLeft = rect.left + CARD_EDGE_INSET
   const innerWidth = Math.max(1, rect.width - CARD_EDGE_INSET * 2)
   const pts: { x: number; y: number }[] = [
-    { x: rect.left - 1.5, y: rect.top + 2.4 },
-    { x: rect.left + 2.5, y: rect.top - 0.6 },
+    { x: rect.left - 2.6, y: rect.top + 3.4 },
+    { x: rect.left + 1.5, y: rect.top - 1.2 },
   ]
   for (let i = 0; i < n; i++) {
     pts.push({
@@ -160,14 +170,14 @@ function traceDoneCapPath(ctx: CanvasRenderingContext2D, rect: CardRect, bins: r
       y: rect.top - (bins[i] ?? 0),
     })
   }
-  pts.push({ x: rect.right - 2.5, y: rect.top - 0.6 })
-  pts.push({ x: rect.right + 1.5, y: rect.top + 2.4 })
+  pts.push({ x: rect.right - 1.5, y: rect.top - 1.2 })
+  pts.push({ x: rect.right + 2.6, y: rect.top + 3.4 })
 
   ctx.beginPath()
   traceSmoothCurve(ctx, pts)
-  ctx.quadraticCurveTo(rect.right - 1, rect.top + 3.0, rect.right - 6, rect.top + 1.0)
-  ctx.lineTo(rect.left + 6, rect.top + 1.0)
-  ctx.quadraticCurveTo(rect.left + 1, rect.top + 3.0, rect.left - 1.5, rect.top + 2.4)
+  ctx.quadraticCurveTo(rect.right - 0.5, rect.top + 4.4, rect.right - 7, rect.top + 1.8)
+  ctx.lineTo(rect.left + 7, rect.top + 1.8)
+  ctx.quadraticCurveTo(rect.left + 0.5, rect.top + 4.4, rect.left - 2.6, rect.top + 3.4)
   ctx.closePath()
 }
 
@@ -191,27 +201,28 @@ function drawPile(
 
   const innerLeft = rect.left + CARD_EDGE_INSET
   const innerWidth = Math.max(1, rect.width - CARD_EDGE_INSET * 2)
-  const baseY = rect.top + 0.8
+  const baseY = rect.top + 1.1
 
   ctx.save()
   ctx.globalAlpha = masterAlpha
 
   if (pile.isDoneCap) {
     traceDoneCapPath(ctx, rect, bins)
-    const grad = ctx.createLinearGradient(0, rect.top - maxH, 0, rect.top + 2.6)
+    const grad = ctx.createLinearGradient(0, rect.top - maxH, 0, rect.top + 3.5)
     if (dark) {
-      grad.addColorStop(0, 'rgba(246, 250, 255, 0.86)')
-      grad.addColorStop(1, 'rgba(208, 222, 242, 0.56)')
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.22)'
-      ctx.shadowBlur = 2
-      ctx.shadowOffsetY = 1
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.96)')
+      grad.addColorStop(0.55, 'rgba(238, 244, 252, 0.92)')
+      grad.addColorStop(1, 'rgba(196, 212, 234, 0.82)')
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.42)'
+      ctx.shadowBlur = 4
+      ctx.shadowOffsetY = 2
     } else {
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)')
-      grad.addColorStop(0.65, 'rgba(226, 236, 248, 0.86)')
-      grad.addColorStop(1, 'rgba(192, 206, 224, 0.72)')
-      ctx.shadowColor = 'rgba(72, 92, 118, 0.18)'
-      ctx.shadowBlur = 2.5
-      ctx.shadowOffsetY = 1
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.99)')
+      grad.addColorStop(0.58, 'rgba(244, 249, 255, 0.97)')
+      grad.addColorStop(1, 'rgba(206, 220, 238, 0.92)')
+      ctx.shadowColor = 'rgba(74, 96, 128, 0.3)'
+      ctx.shadowBlur = 4
+      ctx.shadowOffsetY = 1.5
     }
     ctx.fillStyle = grad
     ctx.fill()
@@ -237,22 +248,6 @@ function drawPile(
       }
     }
 
-    ctx.shadowBlur = 0
-    ctx.shadowOffsetY = 0
-    const crestPts: { x: number; y: number }[] = [
-      { x: rect.left - 1.2, y: rect.top + 2.2 },
-      { x: rect.left + 2.5, y: rect.top - 0.6 },
-    ]
-    for (let i = 0; i < n; i++) {
-      crestPts.push({ x: innerLeft + ((i + 0.5) / n) * innerWidth, y: rect.top - (bins[i] ?? 0) })
-    }
-    crestPts.push({ x: rect.right - 2.5, y: rect.top - 0.6 })
-    crestPts.push({ x: rect.right + 1.2, y: rect.top + 2.2 })
-    ctx.beginPath()
-    traceSmoothCurve(ctx, crestPts)
-    ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.72)' : 'rgba(146, 164, 186, 0.48)'
-    ctx.lineWidth = 0.8
-    ctx.stroke()
     ctx.restore()
     return
   }
@@ -272,25 +267,22 @@ function drawPile(
 
   const grad = ctx.createLinearGradient(0, rect.top - maxH, 0, baseY)
   if (dark) {
-    grad.addColorStop(0, 'rgba(242, 247, 255, 0.72)')
-    grad.addColorStop(1, 'rgba(214, 226, 244, 0.36)')
-  } else {
     grad.addColorStop(0, 'rgba(252, 254, 255, 0.88)')
-    grad.addColorStop(1, 'rgba(196, 208, 222, 0.6)')
-    ctx.shadowColor = 'rgba(78, 96, 118, 0.16)'
-    ctx.shadowBlur = 2
-    ctx.shadowOffsetY = 1
+    grad.addColorStop(0.6, 'rgba(232, 240, 252, 0.78)')
+    grad.addColorStop(1, 'rgba(190, 206, 228, 0.58)')
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.32)'
+    ctx.shadowBlur = 3
+    ctx.shadowOffsetY = 1.5
+  } else {
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.97)')
+    grad.addColorStop(0.6, 'rgba(240, 247, 255, 0.92)')
+    grad.addColorStop(1, 'rgba(202, 218, 236, 0.82)')
+    ctx.shadowColor = 'rgba(74, 96, 128, 0.24)'
+    ctx.shadowBlur = 3
+    ctx.shadowOffsetY = 1.2
   }
   ctx.fillStyle = grad
   ctx.fill()
-
-  ctx.shadowBlur = 0
-  ctx.shadowOffsetY = 0
-  ctx.beginPath()
-  traceSmoothCurve(ctx, pts)
-  ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.55)' : 'rgba(146, 162, 182, 0.45)'
-  ctx.lineWidth = dark ? 0.65 : 0.75
-  ctx.stroke()
   ctx.restore()
 }
 
@@ -304,12 +296,12 @@ function drawFlake(
   dark: boolean,
 ): void {
   if (alpha <= 0.01) return
-  ctx.globalAlpha = alpha
+  ctx.globalAlpha = dark ? alpha : Math.min(0.96, alpha ** 0.72)
   if (sprite) {
-    const d = radius * 2.5
+    const d = radius * 2.86
     ctx.drawImage(sprite, x - d * 0.5, y - d * 0.5, d, d)
   } else {
-    ctx.fillStyle = dark ? '#ffffff' : '#96a5b8'
+    ctx.fillStyle = dark ? '#ffffff' : '#eef4fc'
     ctx.beginPath()
     ctx.arc(x, y, radius, 0, Math.PI * 2)
     ctx.fill()
@@ -415,6 +407,7 @@ export function SnowCanvas() {
     let lastFrameAt = 0
     let lastInputAt = performance.now()
     let measureQueued = false
+    let flipTimer: ReturnType<typeof setTimeout> | undefined
     let disposed = false
 
     const drawStatic = () => {
@@ -450,6 +443,10 @@ export function SnowCanvas() {
         rects.push({ id, left: r.left, right: r.right, top: r.top, width: r.width, col })
       }
       syncCardRects(world, rects, toolbarBottom, { x: window.scrollX || 0, y: window.scrollY || 0 }, { reducedMotion })
+      if (document.querySelector('#board .card.moving')) {
+        clearTimeout(flipTimer)
+        flipTimer = setTimeout(scheduleMeasure, 100)
+      }
       if (reducedMotion) {
         drawStatic()
       } else if (rafId === 0 && world.fade <= 0.001) {
@@ -463,7 +460,12 @@ export function SnowCanvas() {
       measureQueued = true
       queueMicrotask(measureCards)
     }
-    measureTriggerRef.current = scheduleMeasure
+    const scheduleSettleMeasure = () => {
+      scheduleMeasure()
+      clearTimeout(flipTimer)
+      flipTimer = setTimeout(scheduleMeasure, 420)
+    }
+    measureTriggerRef.current = scheduleSettleMeasure
 
     const tick = (now: number) => {
       rafId = 0
@@ -606,6 +608,7 @@ export function SnowCanvas() {
       measureTriggerRef.current = null
       ensureRunningRef.current = null
       stopLoop()
+      clearTimeout(flipTimer)
       clearInterval(idleCheck)
       observer.disconnect()
       schemeMql?.removeEventListener?.('change', refreshTheme)

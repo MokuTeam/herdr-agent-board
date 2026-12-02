@@ -7,15 +7,15 @@ export const MAX_FLAKES = 72
 export const MAX_BURST_FLAKES = 48
 export const IDLE_TIMEOUT_MS = 3 * 60 * 1000
 export const PILE_BINS = 16
-export const MAX_PILE_HEIGHT = 5.5
-export const DONE_CAP_HEIGHT = 7.5
-export const EDGE_SPILL_HEIGHT = 1.6
+export const MAX_PILE_HEIGHT = 6.5
+export const DONE_CAP_HEIGHT = 9.5
+export const EDGE_SPILL_HEIGHT = 2.8
 export const MAX_SLOPE = 0.9
 export const CARD_EDGE_INSET = 6
 export const LAND_DEPTH_MIN = 0.35
 export const BOTTOM_FADE_PX = 90
 export const MELT_RATE = 0.008
-export const WORK_MELT_RATE = 2.2
+export const WORK_MELT_RATE = 1.6
 export const MOVE_SHAKE_THRESHOLD = 12
 export const GLINT_DURATION = 1.0
 export const FADE_IN_SEC = 0.85
@@ -160,23 +160,23 @@ export function spawnFlake(
   if (pick < 0.42) {
     layer = 0
     depth = 0.15 + rand() * 0.15
-    radius = 1.0 + rand() * 0.65
+    radius = 1.0 + rand() * 0.7
     vy = 11 + rand() * 5
-    opacity = 0.22 + rand() * 0.12
+    opacity = 0.22 + rand() * 0.14
     driftAmp = 4 + rand() * 4
   } else if (pick < 0.78) {
     layer = 1
     depth = 0.48 + rand() * 0.2
-    radius = 1.8 + rand() * 0.8
-    vy = 18 + rand() * 8
-    opacity = 0.42 + rand() * 0.16
+    radius = 2.0 + rand() * 1.1
+    vy = 19 + rand() * 8
+    opacity = 0.5 + rand() * 0.18
     driftAmp = 7 + rand() * 6
   } else {
     layer = 2
     depth = 0.8 + rand() * 0.2
-    radius = 2.7 + rand() * 0.9
-    vy = 27 + rand() * 11
-    opacity = 0.58 + rand() * 0.18
+    radius = 3.2 + rand() * 1.8
+    vy = 28 + rand() * 11
+    opacity = 0.74 + rand() * 0.18
     driftAmp = 9 + rand() * 7
   }
 
@@ -222,12 +222,18 @@ export function createSnowWorld(
   }
 }
 
-/** Builds a full, smooth settled snow cap for a `done` card. */
+/** Builds a full, uneven rounded settled snow mound for a `done` card. */
 export function createDoneCap(id: string, withGlint: boolean): CardPile {
+  const r = seededRand(hashString(id))
+  const p1 = r() * Math.PI * 2
+  const p2 = r() * Math.PI * 2
   const bins = new Array<number>(PILE_BINS)
   for (let i = 0; i < PILE_BINS; i++) {
     const t = (i + 0.5) / PILE_BINS
-    bins[i] = Math.sin(t * Math.PI) ** 0.72 * DONE_CAP_HEIGHT
+    const env = Math.sin(t * Math.PI) ** 0.55
+    const bumps = 1.3 * Math.sin(t * Math.PI * 3 + p1) + 0.85 * Math.sin(t * Math.PI * 5 + p2)
+    const raw = env * (DONE_CAP_HEIGHT * 0.78) + bumps * Math.sin(t * Math.PI) ** 0.7
+    bins[i] = Math.max(1.8 * env, Math.min(DONE_CAP_HEIGHT, raw))
   }
   return {
     id,
@@ -560,7 +566,7 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
             pile = { id: rect.id, bins: new Array<number>(PILE_BINS).fill(0) }
             world.piles.set(rect.id, pile)
           }
-          const deposit = 0.65 + f.radius * 0.22
+          const deposit = 1.45 + f.radius * 0.45
           const { spilledLeft, spilledRight } = depositOnCard(pile, rect, f.x, deposit)
           if (spilledLeft > 0) {
             spilled.push(

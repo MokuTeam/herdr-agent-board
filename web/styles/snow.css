@@ -1,37 +1,35 @@
 /* Winter frost by session state (#1053): gated behind :root[data-snow="1"] so turning snow off
-   leaves every card unchanged. Lives under card content (z-index: 0 vs 1) with a prerendered
-   SVG rime grain and edge/corner masks, using zero per-frame JS. Slow freeze, faster melt. */
+   leaves every card unchanged. Uses delicate prerendered SVG fractal-noise rime textures clipped
+   strictly to card corners and outer edges so the card centre stays clean and legible, with zero
+   per-frame JS. */
 
 :root {
-  --snow-rime-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.88 0 0 0 0 0.94 0 0 0 0 1 0 0 0 0.22 0'/%3E%3C/filter%3E%3Crect width='96' height='96' filter='url(%23n)'/%3E%3C/svg%3E");
-  --snow-corner-tint: rgba(206, 224, 244, 0.42);
-  --snow-edge-tint: rgba(196, 218, 242, 0.48);
-  --snow-glaze: rgba(214, 232, 250, 0.26);
-  --snow-rime-edge: rgba(142, 174, 212, 0.34);
-  --snow-ice-ring: rgba(132, 168, 210, 0.46);
-  --snow-frost-shadow: inset 0 0 12px rgba(176, 204, 236, 0.28);
+  --snow-rime-crystal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.14' numOctaves='4' seed='11' stitchTiles='stitch' result='n'/%3E%3CfeComponentTransfer in='n' result='c'%3E%3CfeFuncA type='linear' slope='2.2' intercept='-0.82'/%3E%3C/feComponentTransfer%3E%3CfeFlood flood-color='%2388add6' flood-opacity='0.34' result='col'/%3E%3CfeComposite in='col' in2='c' operator='in'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23f)'/%3E%3C/svg%3E");
+  --snow-rime-fine: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.42' numOctaves='3' seed='3' stitchTiles='stitch' result='n'/%3E%3CfeComponentTransfer in='n' result='c'%3E%3CfeFuncA type='linear' slope='2.4' intercept='-1.02'/%3E%3C/feComponentTransfer%3E%3CfeFlood flood-color='%236c92c0' flood-opacity='0.26' result='col'/%3E%3CfeComposite in='col' in2='c' operator='in'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)'/%3E%3C/svg%3E");
+  --snow-glaze: rgba(226, 239, 252, 0.24);
+  --snow-rime-edge: rgba(132, 166, 206, 0.28);
+  --snow-ice-ring: rgba(122, 160, 206, 0.44);
+  --snow-frost-edge-glow: rgba(178, 206, 238, 0.2);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --snow-rime-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.92 0 0 0 0 0.96 0 0 0 0 1 0 0 0 0.16 0'/%3E%3C/filter%3E%3Crect width='96' height='96' filter='url(%23n)'/%3E%3C/svg%3E");
-    --snow-corner-tint: rgba(210, 232, 255, 0.14);
-    --snow-edge-tint: rgba(198, 224, 255, 0.17);
-    --snow-glaze: rgba(190, 220, 255, 0.1);
-    --snow-rime-edge: rgba(210, 232, 255, 0.22);
-    --snow-ice-ring: rgba(200, 226, 255, 0.3);
-    --snow-frost-shadow: inset 0 0 14px rgba(190, 222, 255, 0.14);
+    --snow-rime-crystal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.14' numOctaves='4' seed='11' stitchTiles='stitch' result='n'/%3E%3CfeComponentTransfer in='n' result='c'%3E%3CfeFuncA type='linear' slope='2.2' intercept='-0.8'/%3E%3C/feComponentTransfer%3E%3CfeFlood flood-color='%23e8f2ff' flood-opacity='0.2' result='col'/%3E%3CfeComposite in='col' in2='c' operator='in'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23f)'/%3E%3C/svg%3E");
+    --snow-rime-fine: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.42' numOctaves='3' seed='3' stitchTiles='stitch' result='n'/%3E%3CfeComponentTransfer in='n' result='c'%3E%3CfeFuncA type='linear' slope='2.4' intercept='-1.0'/%3E%3C/feComponentTransfer%3E%3CfeFlood flood-color='%23ffffff' flood-opacity='0.18' result='col'/%3E%3CfeComposite in='col' in2='c' operator='in'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)'/%3E%3C/svg%3E");
+    --snow-glaze: rgba(206, 228, 255, 0.055);
+    --snow-rime-edge: rgba(214, 232, 255, 0.16);
+    --snow-ice-ring: rgba(224, 240, 255, 0.26);
+    --snow-frost-edge-glow: rgba(210, 232, 255, 0.1);
   }
 }
 
 :root[data-theme="dark"] {
-  --snow-rime-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.92 0 0 0 0 0.96 0 0 0 0 1 0 0 0 0.16 0'/%3E%3C/filter%3E%3Crect width='96' height='96' filter='url(%23n)'/%3E%3C/svg%3E");
-  --snow-corner-tint: rgba(210, 232, 255, 0.14);
-  --snow-edge-tint: rgba(198, 224, 255, 0.17);
-  --snow-glaze: rgba(190, 220, 255, 0.1);
-  --snow-rime-edge: rgba(210, 232, 255, 0.22);
-  --snow-ice-ring: rgba(200, 226, 255, 0.3);
-  --snow-frost-shadow: inset 0 0 14px rgba(190, 222, 255, 0.14);
+  --snow-rime-crystal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.14' numOctaves='4' seed='11' stitchTiles='stitch' result='n'/%3E%3CfeComponentTransfer in='n' result='c'%3E%3CfeFuncA type='linear' slope='2.2' intercept='-0.8'/%3E%3C/feComponentTransfer%3E%3CfeFlood flood-color='%23e8f2ff' flood-opacity='0.2' result='col'/%3E%3CfeComposite in='col' in2='c' operator='in'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23f)'/%3E%3C/svg%3E");
+  --snow-rime-fine: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.42' numOctaves='3' seed='3' stitchTiles='stitch' result='n'/%3E%3CfeComponentTransfer in='n' result='c'%3E%3CfeFuncA type='linear' slope='2.4' intercept='-1.0'/%3E%3C/feComponentTransfer%3E%3CfeFlood flood-color='%23ffffff' flood-opacity='0.18' result='col'/%3E%3CfeComposite in='col' in2='c' operator='in'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)'/%3E%3C/svg%3E");
+  --snow-glaze: rgba(206, 228, 255, 0.055);
+  --snow-rime-edge: rgba(214, 232, 255, 0.16);
+  --snow-ice-ring: rgba(224, 240, 255, 0.26);
+  --snow-frost-edge-glow: rgba(210, 232, 255, 0.1);
 }
 
 :root[data-snow="1"] .card {
@@ -62,67 +60,82 @@
   transition: opacity 1.8s ease-out, box-shadow 1.8s ease-out;
 }
 
-/* Working and Done stay free of frost on the card body; transitioning here melts quickly. */
+/* Working and Done stay clean on the body; transitioning here melts quickly. */
 :root[data-snow="1"] .card[data-col="work"]::before,
 :root[data-snow="1"] .card[data-col="done"]::before {
   opacity: 0;
   transition: opacity 1.8s ease-out, box-shadow 1.8s ease-out;
 }
 
-/* Needs user: faint crystalline rime creeping softly from the corners. */
+/* Needs user: delicate crystalline rime strictly in the four corners; centre and edges clean. */
 :root[data-snow="1"] .card[data-col="me"]::before {
   opacity: 1;
-  background-image:
-    radial-gradient(circle at 0% 0%, var(--snow-corner-tint) 0%, transparent 34%),
-    radial-gradient(circle at 100% 0%, var(--snow-corner-tint) 0%, transparent 34%),
-    radial-gradient(circle at 0% 100%, var(--snow-corner-tint) 0%, transparent 34%),
-    radial-gradient(circle at 100% 100%, var(--snow-corner-tint) 0%, transparent 34%),
-    var(--snow-rime-grain);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 96px 96px;
+  background-image: var(--snow-rime-fine), var(--snow-rime-crystal);
+  background-size: 120px 120px, 160px 160px;
   -webkit-mask-image:
-    radial-gradient(circle at 0% 0%, #000 0%, transparent 48%),
-    radial-gradient(circle at 100% 0%, #000 0%, transparent 48%),
-    radial-gradient(circle at 0% 100%, #000 0%, transparent 48%),
-    radial-gradient(circle at 100% 100%, #000 0%, transparent 48%);
+    radial-gradient(ellipse 46px 26px at 0% 0%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%),
+    radial-gradient(ellipse 46px 26px at 100% 0%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%),
+    radial-gradient(ellipse 46px 26px at 0% 100%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%),
+    radial-gradient(ellipse 46px 26px at 100% 100%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%);
   mask-image:
-    radial-gradient(circle at 0% 0%, #000 0%, transparent 48%),
-    radial-gradient(circle at 100% 0%, #000 0%, transparent 48%),
-    radial-gradient(circle at 0% 100%, #000 0%, transparent 48%),
-    radial-gradient(circle at 100% 100%, #000 0%, transparent 48%);
+    radial-gradient(ellipse 46px 26px at 0% 0%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%),
+    radial-gradient(ellipse 46px 26px at 100% 0%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%),
+    radial-gradient(ellipse 46px 26px at 0% 100%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%),
+    radial-gradient(ellipse 46px 26px at 100% 100%, #000 0%, rgba(0, 0, 0, 0.45) 48%, transparent 100%);
   transition: opacity 4.5s ease-in-out, box-shadow 4.5s ease-in-out;
 }
 
-/* Waiting on someone else: hoarfrost along edges and corners with a cool crystalline tint. */
+/* Waiting on someone else: light crystalline hoarfrost creeping along outer edges and corners; clean centre. */
 :root[data-snow="1"] .card[data-col="ext"]::before {
   opacity: 1;
-  background-image:
-    linear-gradient(to bottom, var(--snow-edge-tint) 0%, transparent 18px),
-    linear-gradient(to top, var(--snow-edge-tint) 0%, transparent 16px),
-    linear-gradient(to right, var(--snow-edge-tint) 0%, transparent 20px),
-    linear-gradient(to left, var(--snow-edge-tint) 0%, transparent 20px),
-    radial-gradient(circle at 0% 0%, var(--snow-corner-tint) 0%, transparent 42%),
-    radial-gradient(circle at 100% 0%, var(--snow-corner-tint) 0%, transparent 42%),
-    radial-gradient(circle at 0% 100%, var(--snow-corner-tint) 0%, transparent 42%),
-    radial-gradient(circle at 100% 100%, var(--snow-corner-tint) 0%, transparent 42%),
-    var(--snow-rime-grain);
-  background-size:
-    100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 96px 96px;
+  background-image: var(--snow-rime-fine), var(--snow-rime-crystal);
+  background-size: 120px 120px, 160px 160px;
+  -webkit-mask-image:
+    linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.45) 5px, transparent 11px),
+    linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.45) 5px, transparent 11px),
+    linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.45) 6px, transparent 13px),
+    linear-gradient(to left, #000 0%, rgba(0, 0, 0, 0.45) 6px, transparent 13px),
+    radial-gradient(ellipse 58px 32px at 0% 0%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%),
+    radial-gradient(ellipse 58px 32px at 100% 0%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%),
+    radial-gradient(ellipse 58px 32px at 0% 100%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%),
+    radial-gradient(ellipse 58px 32px at 100% 100%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%);
+  mask-image:
+    linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.45) 5px, transparent 11px),
+    linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.45) 5px, transparent 11px),
+    linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.45) 6px, transparent 13px),
+    linear-gradient(to left, #000 0%, rgba(0, 0, 0, 0.45) 6px, transparent 13px),
+    radial-gradient(ellipse 58px 32px at 0% 0%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%),
+    radial-gradient(ellipse 58px 32px at 100% 0%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%),
+    radial-gradient(ellipse 58px 32px at 0% 100%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%),
+    radial-gradient(ellipse 58px 32px at 100% 100%, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%);
   box-shadow: inset 0 0 0 1px var(--snow-rime-edge);
   transition: opacity 5.0s ease-in-out, box-shadow 5.0s ease-in-out;
 }
 
-/* Idle: frozen over with an even icy glaze and richer edge rime under card text. */
+/* Idle: denser crystalline rime along edges/corners plus a subtle translucent icy glaze over the body. */
 :root[data-snow="1"] .card[data-col="idle"]::before {
   opacity: 1;
-  background-image:
-    linear-gradient(155deg, var(--snow-glaze) 0%, transparent 48%, var(--snow-glaze) 100%),
-    linear-gradient(to bottom, var(--snow-edge-tint) 0%, transparent 22px),
-    linear-gradient(to top, var(--snow-edge-tint) 0%, transparent 20px),
-    linear-gradient(to right, var(--snow-edge-tint) 0%, transparent 22px),
-    linear-gradient(to left, var(--snow-edge-tint) 0%, transparent 22px),
-    var(--snow-rime-grain);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 96px 96px;
-  box-shadow: inset 0 0 0 1px var(--snow-ice-ring), var(--snow-frost-shadow);
+  background-image: var(--snow-rime-fine), var(--snow-rime-crystal), linear-gradient(155deg, var(--snow-glaze), var(--snow-glaze));
+  background-size: 120px 120px, 160px 160px, 100% 100%;
+  -webkit-mask-image:
+    linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.7) 8px, rgba(0, 0, 0, 0.25) 16px),
+    linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.7) 8px, rgba(0, 0, 0, 0.25) 16px),
+    linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.7) 9px, rgba(0, 0, 0, 0.25) 18px),
+    linear-gradient(to left, #000 0%, rgba(0, 0, 0, 0.7) 9px, rgba(0, 0, 0, 0.25) 18px),
+    radial-gradient(ellipse 72px 38px at 0% 0%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%),
+    radial-gradient(ellipse 72px 38px at 100% 0%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%),
+    radial-gradient(ellipse 72px 38px at 0% 100%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%),
+    radial-gradient(ellipse 72px 38px at 100% 100%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%);
+  mask-image:
+    linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.7) 8px, rgba(0, 0, 0, 0.25) 16px),
+    linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.7) 8px, rgba(0, 0, 0, 0.25) 16px),
+    linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.7) 9px, rgba(0, 0, 0, 0.25) 18px),
+    linear-gradient(to left, #000 0%, rgba(0, 0, 0, 0.7) 9px, rgba(0, 0, 0, 0.25) 18px),
+    radial-gradient(ellipse 72px 38px at 0% 0%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%),
+    radial-gradient(ellipse 72px 38px at 100% 0%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%),
+    radial-gradient(ellipse 72px 38px at 0% 100%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%),
+    radial-gradient(ellipse 72px 38px at 100% 100%, #000 0%, rgba(0, 0, 0, 0.72) 52%, transparent 100%);
+  box-shadow: inset 0 0 0 1px var(--snow-ice-ring), inset 0 0 10px var(--snow-frost-edge-glow);
   transition: opacity 5.5s ease-in-out, box-shadow 5.5s ease-in-out;
 }
 
