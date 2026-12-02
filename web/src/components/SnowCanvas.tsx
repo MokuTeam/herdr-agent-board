@@ -8,8 +8,9 @@
 //
 // The cards are measured when layout changes (the page or a column changes size, the board
 // draws anew), never on a scroll and never in a frame: a frame reads one number, how far the
-// page is scrolled, to tell what lies under a flake. Frames run only while the tab is visible
-// and somebody was here in the last three minutes; with reduced motion there are none.
+// page is scrolled, to tell what lies under a flake. Frames run only while the tab is visible,
+// somebody was here in the last three minutes and the computer keeps up with them (#1065); with
+// reduced motion there are none.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -33,7 +34,9 @@ import {
   resizeGrid,
   resolveSnowEnabled,
   SCALE,
+  SLOW_REST_MS,
   SNOW_KEY,
+  type SnowPace,
   type SnowWorld,
   seedStaticSnow,
   shouldAnimateSnow,
@@ -42,7 +45,9 @@ import {
   stepSnow,
   syncCards,
   TILE,
+  TILE_BUDGET_MS,
   TILES_PER_FRAME,
+  tooSlow,
 } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { storage } from '../state/storage.ts'
@@ -52,6 +57,12 @@ import { Store, useStore } from '../state/store.ts'
 const RELAYOUT_MS = 160
 /** Grains still in the air when the window goes idle get this long to land. */
 const LAND_MS = 4000
+/**
+ * The snow is drawn 30 times a second, whatever the screen's rate: the fastest flake falls 39 px a
+ * second, and each drawing has the browser put the whole window together again (#1065). A little
+ * under two 60 Hz frames, so every second one draws.
+ */
+const DRAW_FRAME_MS = 1000 / 30 - 3
 
 const snowRev = new Store(0)
 
@@ -286,6 +297,7 @@ export function SnowCanvas() {
     const heapCtx = heapCanvas.getContext('2d')
     if (!ctx || !heapCtx) return
     const page = anchor.parentElement ?? document.body
+    const root = document.documentElement
 
     let dpr = Math.min(window.devicePixelRatio || 1, 2)
     const width = window.innerWidth || 0
@@ -302,6 +314,11 @@ export function SnowCanvas() {
     let dark = isDarkTheme()
     let sprites = makeFlakeSprites(dark)
     let rafId = 0
+    let drainId = 0
+    let lastDrawAt = 0
+    const pace: SnowPace = { avg: 0, n: 0 }
+    // Too slow to keep falling (tooSlow): no snow until then.
+    let restUntil = 0
     let lastFrameAt = 0
     let lastInputAt = performance.now()
     let lastAwakeAt = lastInputAt
@@ -312,12 +329,16 @@ export function SnowCanvas() {
     let disposed = false
     let brushAt: { x: number; y: number } | undefined
 
-    /** The tiles that changed, at most `most` of them: painted by the model, put on the layer. */
+    /**
+     * The tiles that changed: painted by the model, put on the layer. With `most`, at most that many
+     * and for no longer than a frame can spare; the rest are drawn in the frames after it.
+     */
     const drawHeaps = (most?: number) => {
       if (world.wiped) {
         heapCtx.clearRect(0, 0, heapCanvas.width, heapCanvas.height)
         world.wiped = false
       }
+      const until = performance.now() + TILE_BUDGET_MS
       drainDirty(
         world,
         t => {
@@ -325,7 +346,19 @@ export function SnowCanvas() {
           heapCtx.putImageData(tile, (t % world.tilesX) * TILE * SCALE, ((t / world.tilesX) | 0) * TILE * SCALE)
         },
         most,
+        most === undefined ? undefined : () => performance.now() >= until,
       )
+    }
+
+    /** With no frame loop running, what changed is still drawn a frame's share at a time, not all in one task. */
+    const drawSoon = () => {
+      if (disposed || rafId !== 0 || drainId !== 0) return
+      drainId = requestAnimationFrame(() => {
+        drainId = 0
+        if (disposed || rafId !== 0) return
+        drawHeaps(TILES_PER_FRAME)
+        if (world.dirtyLen > 0 || world.wiped) drawSoon()
+      })
     }
 
     const measure = (settled = false) => {
@@ -347,15 +380,18 @@ export function SnowCanvas() {
         canvas.height = Math.max(1, Math.floor(nextH * dpr))
       }
 
-      const scrollX = window.scrollX || 0
-      const scrollY = window.scrollY || 0
-      const pageRect = page.getBoundingClientRect()
-      origin.x = pageRect.left + scrollX
-      origin.y = pageRect.top + scrollY
+      // The layer starts where it lies in the page, over the board and under the toolbar: when the
+      // toolbar folds or a banner comes, it moves with the cards and no heap has to (#1065).
+      // Found the way the cards are, by the layout alone: a scroll the browser makes while the
+      // toolbar folds (scroll anchoring) is then in neither, and no card seems to have moved.
+      const at = placeOf(anchor)
+      origin.x = at.left
+      origin.y = at.top
       world.toolbarBottom = document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? 0
-      // As long as the page, and down to the window's bottom when the page is shorter: that is the floor.
-      const layerW = pageRect.width
-      const layerH = Math.max(pageRect.height, nextH - origin.y)
+      // Down to the page's end, and to the window's bottom when the page is shorter: that is the floor.
+      const layerW = anchor.offsetWidth
+      const pageEnd = placeOf(page).top + page.offsetHeight
+      const layerH = Math.max(pageEnd, nextH) - origin.y
 
       if (!settled && world.cols !== 0 && Math.min(MAX_COLS, Math.ceil(layerW / CELL)) !== world.cols) {
         // The page is changing width: the heaps step aside and come back where the cards end up.
@@ -405,7 +441,7 @@ export function SnowCanvas() {
       syncCards(world, rects, { seed: sized === 'reset' || !hadCards })
       if (rects.length) hadCards = true
       if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
-      if (rafId === 0) drawHeaps()
+      drawSoon()
       if (enabledRef.current) heaps.classList.remove('away')
 
       // A card that grows moves the ones under it without the page changing size: its column does.
@@ -431,6 +467,7 @@ export function SnowCanvas() {
       const isEnabled = enabledRef.current
       const awake =
         isEnabled &&
+        now >= restUntil &&
         shouldAnimateSnow({ enabled: true, hidden: document.hidden, idleMs: now - lastInputAt, reducedMotion })
       if (awake) lastAwakeAt = now
       const dt = lastFrameAt ? (now - lastFrameAt) / 1000 : 1 / 60
@@ -441,9 +478,12 @@ export function SnowCanvas() {
       if (!awake && world.fade <= 0.001 && (!isEnabled || world.nextLen === 0 || now - lastAwakeAt > LAND_MS)) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx.clearRect(0, 0, world.width, world.height)
+        // No flakes, no layer over the window for the browser to put together.
+        canvas.hidden = true
         lastFrameAt = 0
-        // The last frame for now: whatever is still waiting to be drawn is drawn.
-        drawHeaps()
+        lastDrawAt = 0
+        // The last frame for now: whatever is still waiting to be drawn is drawn in the frames after it.
+        drawSoon()
         if (!isEnabled) setFadingOut(false)
         return
       }
@@ -452,8 +492,19 @@ export function SnowCanvas() {
       world.viewX = (window.scrollX || 0) - origin.x
       world.viewY = (window.scrollY || 0) - origin.y
       stepSnow(world, dt)
-      drawFlakes(ctx, world, sprites, dark, dpr, smoothFade(world.fade))
-      drawHeaps(TILES_PER_FRAME)
+      const due = now - lastDrawAt >= DRAW_FRAME_MS
+      if (due) {
+        if (lastDrawAt !== 0 && tooSlow(pace, now - lastDrawAt)) {
+          // Heaps and frost go with the flakes (styles/snow.css): the board is drawn as without snow.
+          restUntil = now + SLOW_REST_MS
+          root.dataset.snowRest = '1'
+        }
+        lastDrawAt = now
+        drawFlakes(ctx, world, sprites, dark, dpr, smoothFade(world.fade))
+      }
+      // The heaps in the same frames as the flakes. A heap in flight is drawn in every frame (its
+      // tiles do not wait), and so is a board that changed all over, until it is drawn.
+      drawHeaps(due || world.dirtyLen > TILES_PER_FRAME ? TILES_PER_FRAME : 0)
       rafId = requestAnimationFrame(tick)
     }
 
@@ -471,6 +522,9 @@ export function SnowCanvas() {
         setFadingOut(false)
         return
       }
+      if (isEnabled && now < restUntil) return
+      delete root.dataset.snowRest
+      canvas.hidden = false
       lastFrameAt = 0
       rafId = requestAnimationFrame(tick)
     }
@@ -482,6 +536,7 @@ export function SnowCanvas() {
         rafId = 0
       }
       lastFrameAt = 0
+      lastDrawAt = 0
     }
 
     const onInput = (e: Event) => {
@@ -527,7 +582,7 @@ export function SnowCanvas() {
       world.wiped = true
       markAllDirty(world)
       if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
-      if (rafId === 0) drawHeaps()
+      drawSoon()
     }
 
     const layoutResize = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleMeasure) : null
@@ -564,6 +619,8 @@ export function SnowCanvas() {
       measureTriggerRef.current = null
       ensureRunningRef.current = null
       stopLoop()
+      if (drainId !== 0) cancelAnimationFrame(drainId)
+      delete root.dataset.snowRest
       clearTimeout(relayoutTimer)
       clearInterval(idleCheck)
       observer.disconnect()

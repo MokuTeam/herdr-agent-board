@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
-import { SNOW_KEY } from '../../web/src/models/snow.ts'
+import { SLOW_AFTER, SNOW_KEY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board } from './support/board.tsx'
 
@@ -47,6 +47,23 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   const saved = new Map<string, PropertyDescriptor | undefined>()
   const counts = { rect: 0, offset: 0, frames: 0, scrollListeners: 0 }
   const restore: (() => void)[] = []
+  // The frames asked for and not yet run, the tiles put on the heap layer, and what a test moves.
+  const pending = new Map<number, FrameRequestCallback>()
+  const seen = { puts: 0 }
+  const page = { fold: 0, shift: 0, reducedMotion: false }
+  let clock = performance.now()
+
+  /** Runs the frames asked for, `n` times over, `stepMs` apart. */
+  async function frames(n: number, stepMs = 1000 / 60): Promise<void> {
+    await act(async () => {
+      for (let i = 0; i < n; i++) {
+        clock += stepMs
+        const run = [...pending.values()]
+        pending.clear()
+        for (const frame of run) frame(clock)
+      }
+    })
+  }
 
   beforeAll(() => {
     const w = win as unknown as Record<string, unknown>
@@ -67,12 +84,25 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         disconnect() {}
       },
     )
-    own('requestAnimationFrame', () => {
+    own('requestAnimationFrame', (frame: FrameRequestCallback) => {
       counts.frames++
+      pending.set(counts.frames, frame)
       return counts.frames
     })
-    own('cancelAnimationFrame', () => {})
-    own('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+    own('cancelAnimationFrame', (id: number) => {
+      pending.delete(id)
+    })
+    const matchMedia = (query: string) => ({
+      matches: page.reducedMotion && query.includes('reduced-motion'),
+      addEventListener() {},
+      removeEventListener() {},
+    })
+    own('matchMedia', matchMedia)
+    // The component asks the window for it, and jsdom has none.
+    w.matchMedia = matchMedia
+    restore.push(() => {
+      delete w.matchMedia
+    })
     // A listener on the page's scroll goes on the window or the document (React keeps its own on its root).
     for (const target of [win, win.document] as { addEventListener: typeof win.addEventListener }[]) {
       const add = target.addEventListener
@@ -88,12 +118,16 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     own('removeEventListener', win.removeEventListener.bind(win))
 
     // jsdom lays nothing out: the page and its two cards get a place, and every read of it is counted.
+    // The toolbar folds by `page.fold` px, and all under it moves up by as much, as in the page;
+    // `page.shift` moves the cards alone.
     const place = (el: Element): { left: number; top: number; width: number; height: number } => {
       if (el.classList.contains('card')) {
-        return { left: 40, top: el.getAttribute('data-key') === 'a' ? 120 : 300, width: 260, height: 140 }
+        const top = (el.getAttribute('data-key') === 'a' ? 120 : 300) - page.fold + page.shift
+        return { left: 40, top, width: 260, height: 140 }
       }
-      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
-      return { left: 0, top: 0, width: 1000, height: 900 }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 - page.fold }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48 - page.fold, width: 1000, height: 0 }
+      return { left: 0, top: 0, width: 1000, height: 900 - page.fold }
     }
     const proto = win.HTMLElement.prototype
     const rect = win.Element.prototype.getBoundingClientRect
@@ -137,6 +171,11 @@ describe('SnowCanvas and scrolling (#1058)', () => {
             return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
           }
           if (key === 'createRadialGradient') return () => ({ addColorStop() {} })
+          if (key === 'putImageData') {
+            return () => {
+              seen.puts++
+            }
+          }
           return () => {}
         },
         set: () => true,
@@ -159,6 +198,8 @@ describe('SnowCanvas and scrolling (#1058)', () => {
 
   async function mount(): Promise<{ settle: () => Promise<void>; unmount: () => Promise<void> }> {
     win.localStorage.setItem(SNOW_KEY, '1')
+    pending.clear()
+    seen.puts = 0
     const { createRoot } = await import('react-dom/client')
     const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
     const host = win.document.getElementById('snow')
@@ -218,6 +259,79 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       g.scrollY = 0
       await unmount()
     }
+  })
+
+  test('the toolbar folds on a scroll: the layer lies under it and moves with the cards, so no heap is drawn anew (#1065)', async () => {
+    // Reduced motion: no snow falls, so the only tiles drawn are those a measure changed.
+    page.reducedMotion = true
+    const { settle, unmount } = await mount()
+    try {
+      await frames(60)
+      expect(seen.puts).toBeGreaterThan(0)
+      expect(pending.size).toBe(0)
+      const drawn = seen.puts
+      for (const fold of [9, 18, 27, 36, 0]) {
+        page.fold = fold
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        await frames(10)
+      }
+      expect(seen.puts).toBe(drawn)
+      // The counter does see a heap that moves: a card 40 px lower takes its heap along.
+      page.shift = 40
+      win.dispatchEvent(new win.Event('resize'))
+      await settle()
+      await frames(10)
+      expect(seen.puts).toBeGreaterThan(drawn)
+    } finally {
+      page.fold = 0
+      page.shift = 0
+      page.reducedMotion = false
+      await unmount()
+    }
+  })
+
+  test('a board that changed all over is drawn a share a frame, not in one task (#1065)', async () => {
+    page.reducedMotion = true
+    const { unmount } = await mount()
+    try {
+      // The first measure asked for a frame and drew nothing itself.
+      expect(seen.puts).toBe(0)
+      expect(pending.size).toBe(1)
+      await frames(60)
+      expect(seen.puts).toBeGreaterThan(0)
+      expect(pending.size).toBe(0)
+    } finally {
+      page.reducedMotion = false
+      await unmount()
+    }
+  })
+
+  test('a computer too slow for the snow: it rests, heaps and frost with it, and the canvas over the window is put away (#1065)', async () => {
+    const { unmount } = await mount()
+    const root = win.document.documentElement
+    try {
+      const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+      // Four seconds at 60 frames a second: the snow is drawn in every second one and keeps up.
+      await frames(240)
+      expect(root.hasAttribute('data-snow-rest')).toBe(false)
+      expect(flakes?.hidden).toBe(false)
+      expect(pending.size).toBe(1)
+      // 20 frames a second.
+      await frames(SLOW_AFTER, 50)
+      expect(root.getAttribute('data-snow-rest')).toBe('1')
+      // The flakes fade out, what is in the air lands, the last tiles are drawn, and no frame is asked for.
+      await frames(400, 50)
+      expect(flakes?.hidden).toBe(true)
+      expect(pending.size).toBe(0)
+      // Somebody at the board does not wake it before its rest is over.
+      win.dispatchEvent(new win.Event('pointerdown'))
+      expect(pending.size).toBe(0)
+      expect(root.getAttribute('data-snow-rest')).toBe('1')
+    } finally {
+      await unmount()
+    }
+    expect(root.hasAttribute('data-snow-rest')).toBe(false)
   })
 
   test('the heaps are a layer of the page, only the flakes are a canvas over the window', async () => {

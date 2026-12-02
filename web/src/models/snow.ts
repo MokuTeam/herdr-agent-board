@@ -47,6 +47,8 @@ export const MAX_TICKS_PER_STEP = 3
 export const BUSY_GRAINS = 3000
 /** Tiles a frame draws at most; the rest of what changed is drawn in the frames after it. */
 export const TILES_PER_FRAME = 160
+/** And the time a frame gives them, ms: a tile costs a slow computer more, and a frame is 16 ms on any (#1065). */
+export const TILE_BUDGET_MS = 4
 /** A ledge stops short of the card's rounded corners, px. */
 export const CARD_EDGE_INSET = 5
 export const MIN_LEDGE_COLS = 8
@@ -258,6 +260,36 @@ export function resolveSnowEnabled(
 }
 
 /** Whether the rAF animation loop should stay active right now. */
+/**
+ * Drawings further apart than SLOW_FRAME_MS on average (22 a second, of the 30 asked for) for
+ * SLOW_AFTER of them running: the computer cannot keep the snow falling beside the board (a
+ * window drawn without a graphics card, say). The snow then rests where it lies for SLOW_REST_MS.
+ */
+export const SLOW_FRAME_MS = 45
+export const SLOW_AFTER = 90
+export const SLOW_REST_MS = 5 * 60_000
+
+export interface SnowPace {
+  /** The running average of the gaps between drawings, ms. */
+  avg: number
+  /** How many gaps it has seen since it began anew. */
+  n: number
+}
+
+/**
+ * One more gap between two drawings. True when the snow has been too slow for too long; the
+ * count then begins anew. A gap of over a second is a tab put aside or a computer asleep, not a
+ * frame rate, and one long gap counts as a tenth of a second at most.
+ */
+export function tooSlow(pace: SnowPace, gapMs: number): boolean {
+  if (gapMs > 1000) return false
+  const gap = Math.min(gapMs, 100)
+  pace.avg = pace.n === 0 ? gap : pace.avg + (gap - pace.avg) * 0.05
+  if (++pace.n <= SLOW_AFTER || pace.avg <= SLOW_FRAME_MS) return false
+  pace.n = 0
+  return true
+}
+
 export function shouldAnimateSnow(state: SnowPauseState): boolean {
   return state.enabled && !state.hidden && !state.reducedMotion && state.idleMs < (state.idleLimitMs ?? IDLE_TIMEOUT_MS)
 }
@@ -600,16 +632,24 @@ export function markAllDirty(w: SnowWorld): void {
 /**
  * The tiles that changed since the last call, handed to `paint` one by one: at most `most` of
  * them, the oldest first, and the rest wait for the next call, so one frame never pays for a whole
- * board that changed at once. The tiles of a heap in flight do not wait: drawn in two frames, the
- * heap would be in two places.
+ * board that changed at once. `spent` says the frame's time for tiles is up (asked after each tile,
+ * so one is always drawn): the rest wait then too. The tiles of a heap in flight do not wait: drawn
+ * in two frames, the heap would be in two places.
  */
-export function drainDirty(w: SnowWorld, paint: (tile: number) => void, most = Number.POSITIVE_INFINITY): number {
+export function drainDirty(
+  w: SnowWorld,
+  paint: (tile: number) => void,
+  most = Number.POSITIVE_INFINITY,
+  spent?: () => boolean,
+): number {
   const { dirty, tileDirty } = w
   let painted = 0
   let kept = 0
+  let room = true
   for (let i = 0; i < w.dirtyLen; i++) {
     const t = dirty[i] as number
-    if (painted < most || tileDirty[t] === URGENT) {
+    if (room && (painted >= most || (painted > 0 && spent?.()))) room = false
+    if (room || tileDirty[t] === URGENT) {
       tileDirty[t] = 0
       paint(t)
       painted++
@@ -1254,7 +1294,8 @@ const rowOf = (w: SnowWorld, px: number): number => Math.max(2, Math.min(w.rows 
  * rides with it (in step with its FLIP when it is in flight); one that changed column, or is
  * gone, lets its heap pour; one that arrives starts bare. `seed`: new cards start with a settled
  * heap (the first sync, and a layout laid out anew). Many cards changing at once is a new layout:
- * the heaps are put where the cards are, as full as they were.
+ * the heaps are put where the cards are, as full as they were. So are the heaps of many cards
+ * pushed up or down at once (a lane above them grew): they do not ride.
  */
 export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { seed?: boolean | undefined }): void {
   if (w.cols === 0 || w.rows < 8) return
@@ -1275,6 +1316,13 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       slide: w.still ? 0 : (r.slide ?? 0),
     })
   }
+
+  // Many cards in flight at once is a layout that moved, not a card: their heaps are put where
+  // the cards land and none rides. A heap in flight is drawn anew every frame, and a frame has
+  // no time for a board of them (#1065).
+  let flying = 0
+  for (const want of wanted.values()) if (Math.abs(want.lift) > 0.75) flying++
+  if (flying > MASS_LIMIT) for (const want of wanted.values()) want.lift = 0
 
   // Heaps in flight are held in their boxes: their pictures come off while the ledges change.
   hideRiders(w)
@@ -1317,13 +1365,17 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       l.cap = heapCap(l.x1 - l.x0, l.col, l.salt, l.low)
       l.capMax = Math.max(l.capMax, HEAP_CAP[l.col])
     }
+    const lift = Math.abs(want.lift) > 0.75 ? want.lift : 0
+    // A pixel from where its heap was put is the same place. Layout hands out whole pixels, and
+    // a toolbar folding above the cards moves them by fractions of one, rounded up for one card
+    // and down for the next: every frame of the fold would pick half the heaps up (#1065).
+    if (l.solid && lift === 0 && Math.abs(want.top - l.top) <= 1) continue
     l.top = want.top
     if (!l.solid && !l.box) {
       // Not landed yet: it lands where its card is now.
       l.row = rowOf(w, want.top)
       continue
     }
-    const lift = Math.abs(want.lift) > 0.75 ? want.lift : 0
     if (l.solid && (lift !== 0 || rowOf(w, want.top) !== l.row)) pickUp(w, l)
     if (!l.box) continue
     l.rideFrom = lift
@@ -1746,6 +1798,8 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   const y0 = ty * TILE
 
   // Which cells are heap (a grain that lies on something, beside another) and which a grain on its own.
+  let anyHeap = false
+  let anyAir = false
   for (let fy = 0; fy < FIELD_H; fy++) {
     const y = y0 + fy - RIM_UP
     for (let bx = 0; bx < BODY_W; bx++) {
@@ -1781,10 +1835,18 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       }
       body[fy * BODY_W + bx] = inHeap
       air[fy * BODY_W + bx] = alone
+      if (inHeap > 0) anyHeap = true
+      if (alone > 0) anyAir = true
     }
   }
+  // A tile beside one with snow often has none in reach of its own: nothing to smooth or shade.
+  if (!anyHeap && !anyAir) {
+    out.fill(0)
+    return
+  }
   // What is in the air, spread over its neighbours: powder, not pixels.
-  for (let fy = 1; fy < FIELD_H - 1; fy++) {
+  if (!anyAir) loose.fill(0)
+  for (let fy = 1; anyAir && fy < FIELD_H - 1; fy++) {
     for (let hx = 0; hx < FIELD_W; hx++) {
       const c = fy * BODY_W + hx + SMOOTH
       loose[fy * FIELD_W + hx] =
@@ -1803,7 +1865,8 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   }
   // The heap's cells smoothed along the ledge.
   const norm = (SMOOTH + 1) * (SMOOTH + 1)
-  for (let fy = 0; fy < FIELD_H; fy++) {
+  if (!anyHeap) heap.fill(0)
+  for (let fy = 0; anyHeap && fy < FIELD_H; fy++) {
     for (let hx = 0; hx < FIELD_W; hx++) {
       const centre = fy * BODY_W + hx + SMOOTH
       let sum = (SMOOTH + 1) * (body[centre] as number)
