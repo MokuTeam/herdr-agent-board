@@ -26,6 +26,7 @@ export interface ConnectionOptions {
    * too: right after an update, that is how a new board most likely looks to the old page.
    */
   reload?: () => void
+  streamError?: () => void
   data: (value: BoardMessage) => void
   connected: (value: boolean) => void
 }
@@ -40,6 +41,7 @@ export function boardConnection({
   snapshot,
   readable = () => true,
   reload,
+  streamError,
   data,
   connected,
 }: ConnectionOptions) {
@@ -79,6 +81,7 @@ export function boardConnection({
     stream.onerror = () => {
       if (current === epoch) {
         transportReady = false
+        streamError?.()
         connected(false)
       }
     }

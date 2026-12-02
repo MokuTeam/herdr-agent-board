@@ -370,6 +370,46 @@ const PAYLOAD = {
   stale: false,
 }
 
+test('an events outage records one observed HTTP status and a deliberate close is silent', async () => {
+  const t = fakeClock()
+  const logs: string[] = []
+  let attempts = 0
+  let upstreamDown = true
+  const link = linkTo(device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }), {
+    token: () => 'T'.repeat(43),
+    clock: t.clock,
+    random: () => 0.5,
+    log: line => logs.push(line),
+    fetch: async url => {
+      if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
+      if (!url.endsWith('/api/events')) return Response.json({})
+      attempts++
+      if (upstreamDown) return new Response('private response body', { status: 502 })
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(PAYLOAD)}\n\n`))
+          },
+        }),
+      )
+    },
+  })
+  await until(
+    () => attempts,
+    n => n === 1,
+  )
+  await t.advance(1000)
+  expect(attempts).toBeGreaterThan(1)
+  expect(logs).toEqual(['/api/events disconnect source=node at=1970-01-01T00:16:40.000Z status=502 node=server-1'])
+  upstreamDown = false
+  const nextAt = link.state().nextAt
+  expect(nextAt).toBeDefined()
+  await t.advance((nextAt ?? t.clock.now()) - t.clock.now())
+  expect(link.state().state).toBe('online')
+  await link.close()
+  expect(logs.filter(line => line.startsWith('/api/events disconnect '))).toHaveLength(1)
+})
+
 test('the backoff grows while the node cannot be reached, and starts over once a stream lasted a minute', async () => {
   const t = fakeClock()
   let up = false
