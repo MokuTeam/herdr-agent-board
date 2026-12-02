@@ -101,6 +101,7 @@ describe('install: the settings it writes', () => {
       'SessionStart',
       'UserPromptSubmit',
       'Stop',
+      'StopFailure',
       'PreToolUse',
     ])
   })
@@ -125,6 +126,7 @@ describe('install: the settings it writes', () => {
         SessionStart: [ourHook],
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
+        StopFailure: [ourHook],
         PreToolUse: [ourAsk],
       })
     // Notifications going in: the board's entry in its place.
@@ -133,6 +135,7 @@ describe('install: the settings it writes', () => {
     assert.deepEqual(on.settings.hooks, {
       SessionStart: [ourHook],
       Stop: [ourHook, { hooks: [notify] }],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk, { matcher: 'AskUserQuestion', hooks: [notify] }],
       UserPromptSubmit: [ourHook],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
@@ -612,7 +615,10 @@ describe('doctor', () => {
     const checks = checkSetup(facts({ settings: {} }))
     const summary = setupSummary(checks)
     assert.equal(summary.todo, todo(checks).length)
-    assert.match(summary.sig, /^hooks:error:Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop\|/)
+    assert.match(
+      summary.sig,
+      /^hooks:error:Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop, StopFailure\|/,
+    )
     assert.match(report(checks), /things need a look\.$/)
     // The list in Russian: its own titles, the same problems; the English summary stays as it was
     // (a sig made from the Russian list would differ, so a language switch would look like news).
@@ -675,12 +681,12 @@ describe('the checks per profile', () => {
       'toast',
     ])
     expect(checks.find(c => c.id === 'hooks:work')).toMatchObject({
-      title: 'Work: Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop',
+      title: 'Work: Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop, StopFailure',
       code: 'herdr plugin action invoke agent-board.install',
     })
     expect(checks.find(c => c.id === 'hooks:default')).toMatchObject({
       title: 'Private: Claude Code hooks',
-      detail: 'SessionStart, UserPromptSubmit, Stop in C:\\Users\\u\\.claude\\settings.json',
+      detail: 'SessionStart, UserPromptSubmit, Stop, StopFailure in C:\\Users\\u\\.claude\\settings.json',
     })
     expect(checks.find(c => c.id === 'statusline:work')).toMatchObject({ level: 'warn', title: 'Work: No status line' })
     expect(checks.find(c => c.id === 'statusline:default')).toMatchObject({
@@ -700,7 +706,7 @@ describe('the checks per profile', () => {
     // In Russian: the profile's name, then the check.
     const ru = checkSetup({ ...FACTS, profiles: [privateOk, workWithoutHooks] }, translator('ru'))
     expect(ru.find(c => c.id === 'hooks:work')?.title).toBe(
-      'Work: Нет хуков Claude Code: SessionStart, UserPromptSubmit, Stop',
+      'Work: Нет хуков Claude Code: SessionStart, UserPromptSubmit, Stop, StopFailure',
     )
   })
 

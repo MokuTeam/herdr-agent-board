@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   if (event === 'Stop' || event === 'StopFailure') {
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
-      await threadTurn(cfg, (await boardKeyOf(pane, sid)) ?? sid, 'stop', pane).catch(() => {})
+      await threadTurn((await boardKeyOf(pane, sid)) ?? sid, 'stop').catch(() => {})
     }
     return
   }
@@ -156,7 +156,7 @@ async function main(): Promise<void> {
   if (event === 'UserPromptSubmit') {
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
-      await threadTurn(cfg, boardKey ?? sid, 'start', pane).catch(() => {})
+      await threadTurn(boardKey ?? sid, 'start').catch(() => {})
     }
   }
   const boardCard = boardKey ? readCard(boardKey) : card

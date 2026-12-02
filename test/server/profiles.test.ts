@@ -621,7 +621,9 @@ test('the board sends every profile with its usage, sessions, hooks and folder, 
   const herdrs = { hooks: [{ type: 'command', command: `powershell -File "${script}" session` }] }
   writeFileSync(
     join(work, 'settings.json'),
-    JSON.stringify({ hooks: { SessionStart: [ours, herdrs], UserPromptSubmit: [ours], Stop: [ours] } }),
+    JSON.stringify({
+      hooks: { SessionStart: [ours, herdrs], UserPromptSubmit: [ours], Stop: [ours], StopFailure: [ours] },
+    }),
   )
   // The status line's readings, each profile's in its own file; work's usagebar cache too, which its
   // status line's reading beats.

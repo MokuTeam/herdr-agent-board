@@ -659,7 +659,7 @@ export function createBoardState({
   const lostAccess = createLostAccessMonitor({
     log,
     onFailedTurn: (item, at) =>
-      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(cfg, item.key, 'stop', item.pane, at),
+      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(item.key, 'stop', at),
   })
   async function warnWrongProfiles(): Promise<void> {
     const wrong = items.filter(i => i.profileWanted && !warned.has(i.key))

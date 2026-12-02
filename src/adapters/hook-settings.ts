@@ -7,7 +7,7 @@
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  BOARD_EVENTS,
+  CLAUDE_BOARD_EVENTS,
   commandsOf,
   type InstallPaths,
   normPath,
@@ -78,12 +78,7 @@ export function readSettings(dir: string): SettingsRead {
 export function installInto(
   dir: string,
   paths: InstallPaths & { wakeHook: string },
-  {
-    toast,
-    create = false,
-    wake = false,
-    stopFailure = false,
-  }: { toast?: boolean | undefined; create?: boolean; wake?: boolean; stopFailure?: boolean } = {},
+  { toast, create = false, wake = false }: { toast?: boolean | undefined; create?: boolean; wake?: boolean } = {},
 ): InstallOutcome {
   const file = join(dir, 'settings.json')
   const failed = (error: string): InstallOutcome => ({ file, ok: false, error, statusLineSet: false, toast: false })
@@ -91,7 +86,7 @@ export function installInto(
   const read = readSettings(dir)
   if (read.error) return failed(`${file} is ${read.error}`)
   try {
-    const plan = planSettings(read.text === null ? undefined : read.settings, paths, { toast, wake, stopFailure })
+    const plan = planSettings(read.text === null ? undefined : read.settings, paths, { toast, wake })
     if (read.text !== null) copyFileSync(file, `${file}.bak-agent-board`)
     mkdirSync(dir, { recursive: true })
     writeFileSync(file, `${JSON.stringify(plan.settings, null, 2)}\n`)
@@ -209,7 +204,7 @@ export function hooksInstalled(dir: string, files: Pick<InstallPaths, 'hook' | '
   // As the setup check has it (core/setup.ts): the board's hook, running this copy's file.
   const ours = ourCommands(files)
   const here = normPath(files.hook)
-  const installed = BOARD_EVENTS.every(event =>
+  const installed = CLAUDE_BOARD_EVENTS.every(event =>
     commandsOf(settings, event).some(c => ours.hook(c.command) && normPath(c.command).includes(here)),
   )
   seen.set(file, { mtimeMs, hook: files.hook, installed })

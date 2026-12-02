@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { CardStore } from './card-store.ts'
 import { translator } from './i18n/translator.ts'
 import {
-  BOARD_EVENTS,
+  CLAUDE_BOARD_EVENTS,
   commandsOf,
   normPath,
   ourCommands,
@@ -405,7 +405,7 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
       )
       return
     }
-    const per = BOARD_EVENTS.map(event => {
+    const per = CLAUDE_BOARD_EVENTS.map(event => {
       const hooks = commandsOf(s.settings, event).filter(c => ours.hook(c.command))
       const here = (c: { command: string }): boolean => normPath(c.command).includes(normPath(f.hook))
       return { event, here: hooks.some(here), other: hooks.find(c => !here(c))?.command }
@@ -430,7 +430,7 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
         'hooks',
         'ok',
         t('setup.hooks.ok'),
-        t('setup.hooks.okDetail', { events: BOARD_EVENTS.join(', '), file: s.settingsFile }),
+        t('setup.hooks.okDetail', { events: CLAUDE_BOARD_EVENTS.join(', '), file: s.settingsFile }),
       )
     else if (missing.every(p => p.other))
       own('hooks', 'warn', t('setup.hooks.stale'), missing[0]?.other ?? '', t('setup.runInstall'), INSTALL)

@@ -288,6 +288,12 @@ export interface ListFilter {
   ids?: readonly string[]
 }
 
+const SESSION_ASSIGNEE = "json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?"
+
+export function hasDoingThread(db: BoardDb, assignee: string): boolean {
+  return !!db.db.query(`SELECT 1 FROM threads WHERE status = 'doing' AND ${SESSION_ASSIGNEE} LIMIT 1`).get(assignee)
+}
+
 /** Heads, the newest change first. */
 export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
   const where: string[] = []
@@ -301,7 +307,7 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
     params.push(f.status)
   } else if (!f.closed) where.push("status NOT IN ('done', 'dropped')")
   if (f.assignee !== undefined) {
-    where.push("json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?")
+    where.push(SESSION_ASSIGNEE)
     params.push(f.assignee)
   }
   if (f.ids) {

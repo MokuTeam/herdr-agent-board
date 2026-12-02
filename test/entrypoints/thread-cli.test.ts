@@ -4,7 +4,7 @@
 // test against the fake herdr sends (test/services/thread-events.test.ts).
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
@@ -14,6 +14,7 @@ import { appendEntry, findThread } from '../../src/adapters/work-thread-store.ts
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { beginThreadTurn, stopThreadTurn } from '../../src/services/thread-stop.ts'
 import { isolatedHome } from '../support/env.ts'
 import { root, sandbox } from '../support/sandbox.ts'
 
@@ -722,7 +723,7 @@ test.each([
       ? 'codex'
       : scenario === 'pi bridge missing report'
         ? 'pi'
-        : scenario === 'agy missing report'
+        : scenario.startsWith('agy ')
           ? 'agy'
           : null
   const assignee = harness === 'pi' ? mapper : worker
@@ -864,4 +865,44 @@ test.each([
     await hook('Stop')
     expect(reminders()).toHaveLength(1)
   }
+})
+
+test('thread Stop · begin leaves turn state alone without an exact doing assignment', async () => {
+  const { run } = setUp()
+  const turns = join(stateDir(), 'thread-turns')
+  expect((await run(master, ['new', '--lane', 'atlas', 'Unassigned work'])).code).toBe(0)
+  beginThreadTurn(worker.key)
+  expect(existsSync(turns)).toBe(false)
+})
+
+test('thread Stop · stop leaves turn state alone after the only doing thread closes', async () => {
+  const { run } = setUp()
+  const turns = join(stateDir(), 'thread-turns')
+  const assign = { findSession: async () => worker }
+  expect((await run(master, ['new', '--to', 'worker', 'Assigned work'], assign)).code).toBe(0)
+  beginThreadTurn(worker.key)
+  const [file] = readdirSync(turns)
+  assert.ok(file)
+  const snapshot = readFileSync(join(turns, file), 'utf8')
+  expect((await run(master, ['post', 'atlas-1', '--status', 'done'])).code).toBe(0)
+  expect(stopThreadTurn(worker.key)).toBe(false)
+  expect(readFileSync(join(turns, file), 'utf8')).toBe(snapshot)
+})
+
+test('thread Stop · a later eligible turn prunes closed thread marks and keeps open ones', async () => {
+  const { run, json } = setUp()
+  const assign = { findSession: async () => worker }
+  for (const title of ['Will close', 'Still open'])
+    expect((await run(master, ['new', '--to', 'worker', title], assign)).code).toBe(0)
+  beginThreadTurn(worker.key, 1000)
+  expect(stopThreadTurn(worker.key)).toBe(true)
+  const turns = join(stateDir(), 'thread-turns')
+  const [file] = readdirSync(turns)
+  assert.ok(file)
+  const state = () => JSON.parse(readFileSync(join(turns, file), 'utf8'))
+  expect(state().sent).toHaveLength(2)
+  expect((await run(master, ['post', 'atlas-1', '--status', 'done'])).code).toBe(0)
+  const open = await json(master, ['show', 'atlas-2'])
+  beginThreadTurn(worker.key, 2000)
+  expect(state().sent).toEqual([open.thread.id])
 })

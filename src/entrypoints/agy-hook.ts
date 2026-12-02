@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   }
 
   if (event === 'Stop') {
-    if (rawConfig && agent.session === sid) await threadTurn(rawConfig, sid, 'stop', pane).catch(() => {})
+    if (rawConfig && agent.session === sid) await threadTurn(sid, 'stop').catch(() => {})
     return emit(null)
   }
 
@@ -88,8 +88,7 @@ async function main(): Promise<void> {
     (steps !== null ? card?.agyTurnSteps !== steps : typeof input.invocationNum !== 'number' || invNum <= 1)
   if (steps !== null && card?.agyTurnSteps !== steps) patch.agyTurnSteps = steps
 
-  if (isNewTurn && rawConfig && trackTurn && agent.session === sid)
-    await threadTurn(rawConfig, sid, 'start', pane).catch(() => {})
+  if (isNewTurn && rawConfig && trackTurn && agent.session === sid) await threadTurn(sid, 'start').catch(() => {})
   if (isNewTurn && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     if (!isNotice(input.lastUserInput)) Object.assign(patch, { ask: '', askSince: '' })

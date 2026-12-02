@@ -52,7 +52,13 @@ describe('planSettings', () => {
     const { settings, replaced, statusLineSet } = planSettings(before, paths)
     assert.deepEqual(settings, {
       model: 'opus',
-      hooks: { SessionStart: [ourHook], UserPromptSubmit: [ourHook], Stop: [ourHook], PreToolUse: [ourAsk] },
+      hooks: {
+        SessionStart: [ourHook],
+        UserPromptSubmit: [ourHook],
+        Stop: [ourHook],
+        StopFailure: [ourHook],
+        PreToolUse: [ourAsk],
+      },
       statusLine: ourStatusLine,
     })
     assert.deepEqual(replaced, [mainHook, mainHook, mainStatusLine])
@@ -65,7 +71,13 @@ describe('planSettings', () => {
     const before = { hooks: { SessionStart: [own], Stop: [own] }, statusLine: ownLine }
     const { settings, replaced, statusLineSet } = planSettings(structuredClone(before), paths)
     assert.deepEqual(settings, {
-      hooks: { SessionStart: [own, ourHook], Stop: [own, ourHook], UserPromptSubmit: [ourHook], PreToolUse: [ourAsk] },
+      hooks: {
+        SessionStart: [own, ourHook],
+        Stop: [own, ourHook],
+        StopFailure: [ourHook],
+        UserPromptSubmit: [ourHook],
+        PreToolUse: [ourAsk],
+      },
       statusLine: ownLine,
     })
     assert.deepEqual(replaced, [])
@@ -97,6 +109,7 @@ describe('planSettings', () => {
       SessionStart: [{ hooks: [{ type: 'command', command: 'echo hi' }] }, ourHook],
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
   })
@@ -111,6 +124,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       PreToolUse: [guard, ourAsk, toast],
       Stop: [ourHook, { hooks: [notify] }],
+      StopFailure: [ourHook],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
     })
     // main's hook under PreToolUse, or ours from another copy: one entry of ours, this copy's.
@@ -164,7 +178,13 @@ describe('planSettings', () => {
   test('no settings.json yet: hooks and status line from nothing', () => {
     const { settings, replaced, statusLineSet } = planSettings(undefined, paths)
     assert.deepEqual(settings, {
-      hooks: { SessionStart: [ourHook], UserPromptSubmit: [ourHook], Stop: [ourHook], PreToolUse: [ourAsk] },
+      hooks: {
+        SessionStart: [ourHook],
+        UserPromptSubmit: [ourHook],
+        Stop: [ourHook],
+        StopFailure: [ourHook],
+        PreToolUse: [ourAsk],
+      },
       statusLine: ourStatusLine,
     })
     assert.deepEqual(replaced, [])
@@ -176,7 +196,7 @@ describe('planSettings', () => {
     const first = planSettings({ hooks: { SessionStart: [own] } }, paths).settings
     const second = planSettings(first, paths)
     assert.deepEqual(second.settings, first)
-    assert.deepEqual(second.replaced, [hookCommand, hookCommand, hookCommand, hookCommand, statusCommand])
+    assert.deepEqual(second.replaced, [hookCommand, hookCommand, hookCommand, hookCommand, hookCommand, statusCommand])
     assert.equal(second.statusLineSet, true)
   })
 
@@ -197,12 +217,14 @@ describe('planSettings', () => {
         SessionStart: [ourHook],
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
+        StopFailure: [ourHook],
         PreToolUse: [ourAsk],
       })
     assert.deepEqual(planSettings({ hooks: { SessionStart: {}, PreToolUse: 5 } }, paths).settings.hooks, {
       SessionStart: [ourHook],
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
   })
@@ -214,6 +236,7 @@ describe('planSettings', () => {
       SessionStart: [...odd, ourHook],
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
   })
@@ -224,6 +247,7 @@ describe('planSettings', () => {
       SessionStart: [ourHook],
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
     assert.equal(quote('C:\\Program Files\\Bun\\bun.exe'), '"C:/Program Files/Bun/bun.exe"')

@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
+import type { BoardDb } from '../adapters/db.ts'
 import { isRecord, updateJson } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
-import { entriesAfter, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
-import { EVENT_FROM, isSession } from '../core/work-threads.ts'
+import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
+import { EVENT_FROM, isOpen, isSession } from '../core/work-threads.ts'
 import { withThreadsDb } from './work-threads.ts'
 
 type Turn = { since: number; at: number }
@@ -21,45 +22,55 @@ const isState = (v: unknown): v is State =>
 const turnsDir = () => join(stateDir(), 'thread-turns')
 const turnFile = (assignee: string) => join(turnsDir(), `${createHash('sha256').update(assignee).digest('hex')}.json`)
 
-/** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string, at = Date.now()): void {
-  mkdirSync(turnsDir(), { recursive: true })
-  updateJson(
-    turnFile(assignee),
-    state =>
-      state?.turn && state.turn.at >= at
-        ? undefined
-        : {
-            sent: state?.sent ?? [],
-            cursor: state?.cursor ?? 0,
-            turn: { since: withThreadsDb(false, db => (db ? threadsRev(db) : 0)), at },
-          },
-    isState,
-  )
+function openSent(db: BoardDb, sent: readonly string[]): string[] {
+  return sent.filter(id => {
+    const head = getThread(db, id)
+    return head && isOpen(head.status)
+  })
 }
 
-export function hasThreadWait(assignee: string): boolean {
+/** Use the local entry sequence so a report in the same millisecond still counts. */
+export function beginThreadTurn(assignee: string, at = Date.now()): void {
+  withThreadsDb(false, db => {
+    if (!db || !hasDoingThread(db, assignee)) return
+    mkdirSync(turnsDir(), { recursive: true })
+    updateJson(
+      turnFile(assignee),
+      state =>
+        state?.turn && state.turn.at >= at
+          ? undefined
+          : {
+              sent: openSent(db, state?.sent ?? []),
+              cursor: state?.cursor ?? 0,
+              turn: { since: threadsRev(db), at },
+            },
+      isState,
+    )
+  })
+}
+
+function hasThreadWait(assignee: string): boolean {
   const card = readCard(assignee)
   return !!(card?.wait || card?.ask || listEntries().some(entry => entry.key === assignee))
 }
 
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
-export function stopThreadTurn(assignee: string, failedAt?: number, waiting = false): boolean {
-  const file = turnFile(assignee)
-  if (!existsSync(file)) return false
-  let scheduled = false
-  updateJson(
-    file,
-    state => {
-      const turn = state?.turn
-      if (!state || !turn || (failedAt !== undefined && failedAt < turn.at)) return
+export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
+  return withThreadsDb(false, db => {
+    if (!db || !hasDoingThread(db, assignee)) return false
+    const file = turnFile(assignee)
+    if (!existsSync(file)) return false
+    let scheduled = false
+    updateJson(
+      file,
+      state => {
+        const turn = state?.turn
+        if (!state || !turn || (failedAt !== undefined && failedAt < turn.at)) return
 
-      // The turn file lock also serializes Stop with the lost-access fallback.
-      const sent = new Set(state.sent)
-      let cursor = state.cursor
-      const retry = withThreadsDb(false, db => {
-        if (!db) return false
-        return db.db.transaction(() => {
+        // The turn file lock also serializes Stop with the lost-access fallback.
+        const sent = new Set(openSent(db, state.sent))
+        let cursor = state.cursor
+        const retry = db.db.transaction(() => {
           let retry = false
           const reported = new Set<string>()
           const since = sent.size ? Math.min(turn.since, cursor) : turn.since
@@ -69,7 +80,7 @@ export function stopThreadTurn(assignee: string, failedAt?: number, waiting = fa
             sent.delete(entry.thread)
             if (entry.seq > turn.since) reported.add(entry.thread)
           }
-          if (waiting || hasThreadWait(assignee)) return false
+          if (hasThreadWait(assignee)) return false
 
           const now = Date.now()
           for (const head of listThreads(db, { status: 'doing', assignee })) {
@@ -105,10 +116,10 @@ export function stopThreadTurn(assignee: string, failedAt?: number, waiting = fa
           }
           return retry
         })()
-      })
-      return sent.size || retry ? { sent: [...sent], cursor, ...(retry && { turn }) } : null
-    },
-    isState,
-  )
-  return scheduled
+        return sent.size || retry ? { sent: [...sent], cursor, ...(retry && { turn }) } : null
+      },
+      isState,
+    )
+    return scheduled
+  })
 }

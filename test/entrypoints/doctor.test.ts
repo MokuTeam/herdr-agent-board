@@ -29,13 +29,13 @@ test('board doctor: what is missing, what it costs and how to fix it, in the boa
   assert.equal(en.code, 0, en.stderr)
   // The sandbox's PATH has Bun's folder only, not ~/.local/bin.
   assert.match(en.stdout, /^!! board command is not on PATH$/m)
-  assert.match(en.stdout, /^!! Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop$/m)
+  assert.match(en.stdout, /^!! Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop, StopFailure$/m)
   assert.match(en.stdout, /^ {5}herdr plugin action invoke agent-board\.install$/m)
   assert.match(en.stdout, /^- {2}Sleep and wake is off$/m)
   assert.match(en.stdout, /\d+ things need a look\.\n$/)
   const box2 = await sandbox()
   const ru = await doctor(box2, 'ru')
-  assert.match(ru.stdout, /^!! Нет хуков Claude Code: SessionStart, UserPromptSubmit, Stop$/m)
+  assert.match(ru.stdout, /^!! Нет хуков Claude Code: SessionStart, UserPromptSubmit, Stop, StopFailure$/m)
   assert.match(ru.stdout, /требуют внимания\.\n$/)
 }, 20_000)
 

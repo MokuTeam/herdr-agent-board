@@ -32,6 +32,7 @@ const OUR_TOAST = /agent-board.*[\\/]toast\.ps1/
 const OUR_MAC_TOAST = /agent-board.*[\\/](toast\.ps1|entrypoints[\\/]toast\.ts)/
 const MAC_TOAST_FILE = /[\\/]entrypoints[\\/]toast\.ts$/
 export const BOARD_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const
+export const CLAUDE_BOARD_EVENTS = [...BOARD_EVENTS, 'StopFailure'] as const
 /**
  * The board's hook on a question form, before its dialog opens: the event and its matcher. It
  * keeps the questions Claude Code holds back from the transcript (core/held-question.ts).
@@ -208,11 +209,7 @@ export interface SettingsPlan {
 export function planSettings(
   settings: unknown,
   paths: InstallPaths & { wakeHook: string },
-  {
-    toast,
-    wake = false,
-    stopFailure = false,
-  }: { toast?: boolean | undefined; wake?: boolean; stopFailure?: boolean } = {},
+  { toast, wake = false }: { toast?: boolean | undefined; wake?: boolean } = {},
 ): SettingsPlan & { oldWake: boolean } {
   if (settings !== undefined && !isRecord(settings))
     throw new Error('settings.json is not a JSON object; left as it was')
@@ -222,8 +219,7 @@ export function planSettings(
   const ours = ourCommands(paths)
   const replaced: string[] = []
   const hook = { hooks: [{ type: 'command', command: bunCommand(paths.bun, paths.hook), timeout: 10 }] }
-  for (const event of BOARD_EVENTS) hooks[event] = withOurHook(hooks[event], hook, ours.hook, replaced)
-  if (stopFailure) hooks.StopFailure = withOurHook(hooks.StopFailure, hook, ours.hook, replaced)
+  for (const event of CLAUDE_BOARD_EVENTS) hooks[event] = withOurHook(hooks[event], hook, ours.hook, replaced)
   const [asked, matcher] = QUESTION_HOOK
   hooks[asked] = withOurHook(hooks[asked], { matcher, ...hook }, ours.hook, replaced)
   // Desktop notifications: Windows PowerShell or, on macOS, entrypoints/toast.ts shows them, in the

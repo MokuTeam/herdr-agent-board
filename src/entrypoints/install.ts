@@ -311,9 +311,6 @@ function installShims(): void {
   console.log(`commands: board, spawn-agent in ${paths.binDir} (+ .cmd for PowerShell)`)
 }
 
-const threadSettings = readConfigFile()
-const stopFailure = !!threadSettings?.node || !!threadsConfig(threadSettings?.threads)
-
 // Every profile's settings.json first: one that does not parse, or is not an object, stops the
 // install before anything is written anywhere; that file and everything else stay as they were.
 for (const profile of profiles) {
@@ -323,7 +320,7 @@ for (const profile of profiles) {
     process.exit(1)
   }
   try {
-    planSettings(read.text === null ? undefined : read.settings, paths, { toast, wake, stopFailure })
+    planSettings(read.text === null ? undefined : read.settings, paths, { toast, wake })
   } catch (err) {
     console.error(`agent-board install: ${profiles.length > 1 ? `${read.file}: ` : ''}${messageOf(err)}`)
     process.exit(1)
@@ -375,10 +372,10 @@ try {
           : `skill: ${skill.file}`,
       )
     }
-    const out = installInto(profile.dir, paths, { toast, create, wake, stopFailure })
+    const out = installInto(profile.dir, paths, { toast, create, wake })
     if (!out.ok) throw new Error(out.error)
     console.log(
-      `hooks: SessionStart, UserPromptSubmit, Stop${stopFailure ? ', StopFailure' : ''}, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`,
+      `hooks: SessionStart, UserPromptSubmit, Stop, StopFailure, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`,
     )
     console.log(
       out.statusLineSet ? `status line: ${paths.statusline}` : `status line in ${out.file}: left as it was (not ours)`,
