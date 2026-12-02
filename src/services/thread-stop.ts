@@ -49,13 +49,13 @@ export function beginThreadTurn(assignee: string, at = Date.now()): void {
   })
 }
 
-function hasThreadWait(assignee: string): boolean {
+export function hasThreadWait(assignee: string): boolean {
   const card = readCard(assignee)
   return !!(card?.wait || card?.ask || listEntries().some(entry => entry.key === assignee))
 }
 
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
-export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
+export function stopThreadTurn(assignee: string, failedAt?: number, waiting = false): boolean {
   return withThreadsDb(false, db => {
     if (!db || !hasDoingThread(db, assignee)) return false
     const file = turnFile(assignee)
@@ -80,7 +80,7 @@ export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
             sent.delete(entry.thread)
             if (entry.seq > turn.since) reported.add(entry.thread)
           }
-          if (hasThreadWait(assignee)) return false
+          if (waiting || hasThreadWait(assignee)) return false
 
           const now = Date.now()
           for (const head of listThreads(db, { status: 'doing', assignee })) {

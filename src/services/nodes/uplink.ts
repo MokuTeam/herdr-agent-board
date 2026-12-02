@@ -534,6 +534,28 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       }
     }
     const sub = call.argv[0] ?? 'help'
+    if (sub === 'turn') {
+      const [, phase, stamp, wait] = call.argv
+      const at = Number(stamp)
+      if (
+        call.session.startsWith('@') ||
+        call.files.length ||
+        call.argv.length !== 5 ||
+        (phase !== 'start' && phase !== 'stop') ||
+        !/^\d{1,15}$/.test(stamp ?? '') ||
+        at <= 0 ||
+        (wait !== '0' && wait !== '1')
+      )
+        return refused('invalid thread turn')
+      const who = sessionOf(id, call.session)
+      if (!who) return refused('not a session of the node')
+      if (threadsConfig(o.cfg.threads)) {
+        const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
+        if (phase === 'start') beginThreadTurn(who.key, at)
+        else stopThreadTurn(who.key, at, wait === '1')
+      }
+      return { code: 0, out: [], err: [] }
+    }
     const not = Object.hasOwn(NOT_FROM_NODE, sub) ? NOT_FROM_NODE[sub] : undefined
     if (not) return refused(not)
     const who = sessionOf(id, call.session)

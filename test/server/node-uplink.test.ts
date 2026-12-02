@@ -26,7 +26,7 @@ import { startHarness } from '../hub/harness.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { tool } from '../support/mcp-client.ts'
 import { type FakePane, nodeBoard, nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { SCREEN } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
@@ -1084,3 +1084,101 @@ test('#912 node CLI board agents, board send, board list, thread, and schedule m
   expect(schedOut.code, schedOut.stderr).toBe(0)
   expect(schedOut.stdout).toContain('master held')
 }, 90_000)
+
+test('thread turn routes by authenticated device even when two nodes share a native SID', async () => {
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: true },
+    panes: (id, box) =>
+      pane(box).map(p => ({
+        ...p,
+        agent_status: id === 'server-2' ? 'working' : 'idle',
+      })),
+    masterPanes: () => [],
+  })
+  const [node, other] = pair.nodes
+  if (!node || !other) throw new Error('need both nodes')
+  nodeConfigFile(node)
+  nodeConfigFile(other)
+  writeConfig(pair.master.box, { language: 'en', port: portOf(pair.master.url), threads: true })
+  for (const n of [node, other]) {
+    herdrOf(
+      n.box,
+      pane(n.box).map(p => ({ ...p, agent_status: n === other ? 'working' : 'idle' })),
+    )
+    await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+    expect((await cli(n.box, ['cat', 'atlas', '--session', S])).code).toBe(0)
+  }
+  await cardLane(pair.master.url, 'atlas')
+  const made = await cli(other.box, ['--session', S, 'thread', 'new', '--lane', 'atlas', '--to', K, 'Build'])
+  expect(made.code, made.stderr).toBe(0)
+  async function turn(n: PairNode, phase: string, session = S, wait = '0') {
+    return call(n, { cmd: 'thread', argv: ['turn', phase, String(Date.now()), wait, 'p1'], session })
+  }
+  expect(await turn(other, 'start', K)).toMatchObject({ state: 'answered', code: 126 })
+  expect(await turn(node, 'start', 'wrong-sid')).toMatchObject({ state: 'answered', code: 126 })
+  async function hook(node: PairNode, event: 'UserPromptSubmit' | 'Stop' | 'StopFailure') {
+    const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/hook.ts')], {
+      env: { ...node.box.env, HERDR_PANE_ID: 'p1', PI_CODING_AGENT: '' },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          hook_event_name: event,
+          session_id: S,
+          cwd: node.box.dir,
+          prompt: 'Build',
+          ...(event === 'StopFailure' && { error: 'server_error' }),
+        }),
+      ),
+      stdout: 'ignore',
+    })
+    expect(await proc.exited).toBe(0)
+  }
+  const reminders = () => {
+    const dir = join(stateFolder(pair.master.box), 'schedule')
+    return existsSync(dir)
+      ? readdirSync(dir)
+          .filter(n => n.endsWith('.json'))
+          .flatMap(n => {
+            const row = JSON.parse(readFileSync(join(dir, n), 'utf8'))
+            return row.by === 'thread-stop' ? [row] : []
+          })
+      : []
+  }
+  expect(await turn(other, 'start')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(other, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(reminders()).toHaveLength(0)
+  await waitFor('threads feature flag', async () => {
+    const path = join(stateFolder(node.box), 'node', 'master-flags.json')
+    return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).on.includes('threads')
+  })
+  await hook(node, 'UserPromptSubmit')
+  expect((await cli(node.box, ['--session', S, 'wait', 'CI'])).code).toBe(0)
+  await hook(node, 'Stop')
+  expect(reminders()).toHaveLength(0)
+  expect((await cli(node.box, ['--session', S, 'doing', 'Build'])).code).toBe(0)
+  await hook(node, 'UserPromptSubmit')
+  await hook(node, 'StopFailure')
+  expect(reminders()).toMatchObject([{ key: `@${other.id}:${S}`, text: 'atlas-1 still doing, no report this turn.' }])
+  expect(existsSync(join(stateFolder(node.box), 'thread-turns'))).toBe(false)
+  expect((await thread(pair.master.url, 'atlas-1'))?.head.status).toBe('doing')
+  const [queued] = reminders()
+  rmSync(join(stateFolder(pair.master.box), 'schedule', `${queued.id}.json`))
+  pair.master.proc.kill()
+  await pair.master.proc.exited
+  const restarted = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+  const ready = () =>
+    fetch(`${restarted.url}/api/nodes`)
+      .then(r => r.json())
+      .then((data: { devices: { id: string; link: { state: string } }[] }) =>
+        data.devices.some(d => d.id === node.id && d.link.state === 'online'),
+      )
+  await waitFor('uplink after restart', ready)
+  expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(reminders()).toHaveLength(0)
+  expect((await cli(node.box, ['--session', S, 'thread', 'post', 'atlas-1', '--summary', 'Progress'])).code).toBe(0)
+  expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(reminders()).toHaveLength(1)
+}, 60_000)

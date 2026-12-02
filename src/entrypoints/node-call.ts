@@ -61,7 +61,7 @@ const refusedConnection = (err: unknown): boolean =>
 
 /** `POST /api/node/call` on this computer's board; null when no board answers there. */
 export const callBoard =
-  (port: unknown) =>
+  (port: unknown, timeout?: number) =>
   async (body: NodeCall): Promise<NodeCallAnswer> => {
     try {
       const res = await fetch(`http://127.0.0.1:${typeof port === 'number' ? port : 12422}/api/node/call`, {
@@ -69,7 +69,7 @@ export const callBoard =
         headers: { 'content-type': 'application/json', 'x-board': '1' },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(
-          body.cmd === 'agents' ? AGENTS_WAIT_MS : body.cmd === 'spawn' ? SPAWN_WAIT_MS : CALL_WAIT_MS,
+          timeout ?? (body.cmd === 'agents' ? AGENTS_WAIT_MS : body.cmd === 'spawn' ? SPAWN_WAIT_MS : CALL_WAIT_MS),
         ),
       })
       if (!res.ok) {
