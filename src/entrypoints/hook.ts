@@ -114,6 +114,14 @@ async function main(): Promise<void> {
     if (asking) writeCard(sid, { asking })
     return
   }
+  if (event === 'Stop') {
+    const cfg = readConfigFile()
+    if (cfg && threadsConfig(cfg.threads) && !cfg.node) {
+      const { stopThreadTurn } = await import('../services/thread-stop.ts')
+      stopThreadTurn(sid, (await boardKeyOf(pane, sid)) ?? sid)
+    }
+    return
+  }
   const card = readCard(sid)
   // What changes on the card, written at once. First the session's folder and its profile, where
   // the card says otherwise.
@@ -145,6 +153,13 @@ async function main(): Promise<void> {
   // pi's card is told the profile too: the folder this Claude runs in is the account pi's turn
   // goes to, whichever of the bridge's providers it took.
   const boardKey = event === 'UserPromptSubmit' ? await boardKeyOf(pane, sid) : null
+  if (event === 'UserPromptSubmit') {
+    const cfg = readConfigFile()
+    if (cfg && threadsConfig(cfg.threads) && !cfg.node) {
+      const { beginThreadTurn } = await import('../services/thread-stop.ts')
+      beginThreadTurn(sid, boardKey ?? sid)
+    }
+  }
   const boardCard = boardKey ? readCard(boardKey) : card
   // Decisions (#487): the decision the ask carries is closed first, the owner's answer or withdrawn,
   // from the cards as read: the board, seeing a card without it, would take it for one left behind.

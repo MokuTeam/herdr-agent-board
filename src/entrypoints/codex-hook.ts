@@ -19,14 +19,26 @@ async function main(): Promise<void> {
   const input: unknown = JSON.parse((await readStdin()) || '{}')
   if (!isRecord(input)) return
   const event = input.hook_event_name
-  if (event !== 'SessionStart' && event !== 'UserPromptSubmit') return
+  if (event !== 'SessionStart' && event !== 'UserPromptSubmit' && event !== 'Stop') return
   const sid = input.session_id
   const pane = process.env.HERDR_PANE_ID
   if (!pane || typeof sid !== 'string' || !isCodexSession(sid)) return
   const own = process.env.CODEX_THREAD_ID
   if (own && own !== sid) return
+  const raw = event !== 'SessionStart' ? readConfigFile() : null
+  const trackTurn = raw && threadsConfig(raw.threads) && !raw.node
+  if (event === 'Stop' && !trackTurn) return
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== CODEX_AGENT || agent.session !== sid) return
+  if (event === 'Stop') {
+    const { stopThreadTurn } = await import('../services/thread-stop.ts')
+    stopThreadTurn(sid, sid)
+    return
+  }
+  if (trackTurn) {
+    const { beginThreadTurn } = await import('../services/thread-stop.ts')
+    beginThreadTurn(sid, sid)
+  }
   const card = readCard(sid)
   const patch: CardPatch = {}
   const parentClaude = process.env.CLAUDE_CODE_SESSION_ID || false

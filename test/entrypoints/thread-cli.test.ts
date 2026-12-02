@@ -7,12 +7,13 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
-import { stateDir } from '../../src/adapters/paths.ts'
+import { configDir, stateDir } from '../../src/adapters/paths.ts'
 import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { isolatedHome } from '../support/env.ts'
+import { root, sandbox } from '../support/sandbox.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
 const master: Party = { kind: 'session', key: '11111111-1111-4111-8111-111111111111', name: 'master' }
@@ -688,4 +689,85 @@ test('threads follow the assignee unless the lane was set explicitly (#903)', as
   }
   const legacyAfter = await json(master, ['set', legacyKey, '--assignee', 'worker'], opts)
   expect(legacyAfter.thread.lane).toBe('personal')
+})
+
+const worker = { kind: 'session', key: '22222222-2222-4222-8222-222222222222', name: 'worker' } as const satisfies Party
+
+test.each([
+  ['missing report', [], true],
+  ['Codex missing report', [], true],
+  ['pi bridge missing report', [], true],
+  ['old report', [], true],
+  ['done', ['--status', 'done'], false],
+  ['waiting', ['--waiting', 'CI'], false],
+  ['report', ['--state', 'Checked the input'], false],
+  ['foreign report', ['--summary', 'Master checked the input'], true],
+  ['foreign assignment', [], false],
+] as const)('thread Stop · %s', async (scenario, post, expected) => {
+  const harness = scenario === 'Codex missing report' ? 'codex' : scenario === 'pi bridge missing report' ? 'pi' : null
+  const assignee = harness === 'pi' ? mapper : worker
+  const box = harness ? await sandbox() : null
+  box?.state({ 'agent get w1:p2': { result: { agent: { agent: harness, agent_session: { value: assignee.key } } } } })
+  const { dir, run, json } = setUp({ threads: { cases: true } })
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
+  const made = await run(
+    master,
+    ['new', '--to', scenario === 'foreign assignment' ? 'atlas-mapper' : 'worker', 'Map prices'],
+    {
+      findSession: async name => (name === 'worker' ? assignee : (sessions[name] ?? null)),
+    },
+  )
+  expect(made.code).toBe(0)
+  async function hook(event: string) {
+    const proc = Bun.spawn(
+      [process.execPath, join(root, harness === 'codex' ? 'src/entrypoints/codex-hook.ts' : 'src/entrypoints/hook.ts')],
+      {
+        env: {
+          ...process.env,
+          HERDR_PANE_ID: 'w1:p2',
+          PI_CODING_AGENT: harness === 'pi' ? '1' : '',
+          CODEX_THREAD_ID: worker.key,
+          ...(box && {
+            HERDR_BIN_PATH: box.env.HERDR_BIN_PATH,
+            FAKE_HERDR_STATE: box.env.FAKE_HERDR_STATE,
+            FAKE_HERDR_LOG: box.env.FAKE_HERDR_LOG,
+          }),
+        },
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            hook_event_name: event,
+            session_id: worker.key,
+            cwd: dir,
+            prompt: 'Continue',
+          }),
+        ),
+        stdout: 'ignore',
+        stderr: 'inherit',
+      },
+    )
+    expect(await proc.exited).toBe(0)
+  }
+  if (scenario === 'old report')
+    expect((await run(worker, ['post', 'atlas-1', '--summary', 'Started earlier'])).code).toBe(0)
+  await hook('UserPromptSubmit')
+  if (post.length)
+    expect((await run(scenario === 'foreign report' ? master : worker, ['post', 'atlas-1', ...post])).code).toBe(0)
+  const before = await json(master, ['show', 'atlas-1'])
+  const reminders = () => listEntries().filter(e => e.by === 'thread-stop')
+  await Promise.all([hook('Stop'), hook('Stop')])
+  expect(reminders()).toHaveLength(expected ? 1 : 0)
+  expect(await json(master, ['show', 'atlas-1'])).toEqual(before)
+  if (expected) {
+    const [entry] = reminders()
+    assert.ok(entry)
+    expect(entry.key).toBe(master.key)
+    expect(entry.text).toContain('atlas-1')
+    removeEntry(entry.id)
+    await hook('Stop')
+    expect(reminders()).toHaveLength(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(1)
+  }
 })

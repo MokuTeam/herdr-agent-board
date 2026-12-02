@@ -267,7 +267,7 @@ if (args.includes('--codex')) {
     }
     installCodexHooks(plan)
     installShims()
-    console.log(`Codex hooks: SessionStart, UserPromptSubmit -> ${script} in ${plan.file}`)
+    console.log(`Codex hooks: SessionStart, UserPromptSubmit, Stop -> ${script} in ${plan.file}`)
     if (mcpOn()) {
       const mcp = editCodexToml(join(dir, 'config.toml'), boardMcpUrl(loadConfig().port))
       if (mcp.action !== 'same') console.log(registeredLine(mcp))
@@ -374,7 +374,9 @@ try {
     }
     const out = installInto(profile.dir, paths, { toast, create, wake })
     if (!out.ok) throw new Error(out.error)
-    console.log(`hooks: SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`)
+    console.log(
+      `hooks: SessionStart, UserPromptSubmit, Stop, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`,
+    )
     console.log(
       out.statusLineSet ? `status line: ${paths.statusline}` : `status line in ${out.file}: left as it was (not ours)`,
     )

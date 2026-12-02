@@ -23,7 +23,7 @@ test('Codex install preserves herdr, other hooks and unknown fields, and is idem
   expect(next.description).toBe('mine')
   const hooks = next.hooks as Record<string, unknown[]>
   expect(hooks.SessionStart?.[0]).toEqual(input.hooks.SessionStart[0])
-  expect(hooks.Stop).toEqual(input.hooks.Stop)
+  expect(hooks.Stop).toEqual([...input.hooks.Stop, hooks.UserPromptSubmit?.[0]])
   expect(hooks.UserPromptSubmit).toHaveLength(1)
   expect(hooks.UserPromptSubmit).toMatchObject([
     {

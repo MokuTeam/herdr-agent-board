@@ -31,7 +31,7 @@ const OUR_TOAST = /agent-board.*[\\/]toast\.ps1/
 // in a settings.json copied from a Mac, is left alone as before.
 const OUR_MAC_TOAST = /agent-board.*[\\/](toast\.ps1|entrypoints[\\/]toast\.ts)/
 const MAC_TOAST_FILE = /[\\/]entrypoints[\\/]toast\.ts$/
-export const BOARD_EVENTS = ['SessionStart', 'UserPromptSubmit'] as const
+export const BOARD_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const
 /**
  * The board's hook on a question form, before its dialog opens: the event and its matcher. It
  * keeps the questions Claude Code holds back from the transcript (core/held-question.ts).
