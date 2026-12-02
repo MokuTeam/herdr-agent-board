@@ -1745,12 +1745,24 @@ const RIM_UP = 3
 const BODY_W = TILE + 2 * SMOOTH + 2
 const FIELD_W = TILE + 2
 const FIELD_H = TILE + RIM_UP + 2
-/** How much a grain in the air shows: one is a faint mote, many together a cloud of powder. */
-const POWDER = 2.3
+/**
+ * A grain in the air is a round mote, not its cell: from 2 * MOTE_MIN canvas px across to
+ * 2 * (MOTE_MIN + MOTE_VAR), and up to MOTE_SHIFT px off the middle of its cell, both by its own
+ * shade, so it keeps them as it falls. A mote reaches no further than the cells around its own.
+ */
+const MOTE_MIN = 0.8
+const MOTE_VAR = 1
+const MOTE_SHIFT = 0.6
+/** How much one mote shows at its middle; where they overlap they add up to a cloud of powder. */
+const MOTE_ALPHA = 0.74
 const body = new Float32Array(BODY_W * FIELD_H)
 const air = new Float32Array(BODY_W * FIELD_H)
+const airShade = new Uint8Array(BODY_W * FIELD_H)
 const heap = new Float32Array(FIELD_W * FIELD_H)
-const loose = new Float32Array(FIELD_W * FIELD_H)
+/** The motes in reach of one cell: where each is (canvas px from the cell's corner) and its radius. */
+const moteX = new Float32Array(9)
+const moteY = new Float32Array(9)
+const moteR = new Float32Array(9)
 
 /** How much of its cell a grain fills: no two quite the same, and a melting one shrinks. */
 function fills(k: number, shade: number): number {
@@ -1786,7 +1798,8 @@ function ramp(v: number, low: number, high: number): number {
  * One tile as RGBA (TILE * SCALE pixels a side, straight alpha) into `out`. A heap is drawn as a
  * surface, not as cells: the grains that lie in it are smoothed along the ledge and cut where the
  * heap thins out, so a slope is a line and not steps. A grain on its own (falling, or the first
- * on a ledge) is a faint mote, and many of them falling together are a cloud of powder. No two grains are quite the same white, a heap is brightest at its
+ * on a ledge) is a small round mote, no two the same size, and many of them falling together are
+ * a cloud of powder (#1069). No two grains are quite the same white, a heap is brightest at its
  * crest, and it casts a soft shadow on the card under it.
  */
 export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, dark: boolean): void {
@@ -1840,7 +1853,10 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
                 (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under))))
           const o = fills(k, shade[from] as number)
           if (settled) inHeap = o
-          else if (from === i) alone = o
+          else if (from === i) {
+            alone = o
+            airShade[fy * BODY_W + bx] = shade[i] as number
+          }
         }
       }
       body[fy * BODY_W + bx] = inHeap
@@ -1853,25 +1869,6 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   if (!anyHeap && !anyAir) {
     out.fill(0)
     return
-  }
-  // What is in the air, spread over its neighbours: powder, not pixels.
-  if (!anyAir) loose.fill(0)
-  for (let fy = 1; anyAir && fy < FIELD_H - 1; fy++) {
-    for (let hx = 0; hx < FIELD_W; hx++) {
-      const c = fy * BODY_W + hx + SMOOTH
-      loose[fy * FIELD_W + hx] =
-        0.25 * (air[c] as number) +
-        0.125 *
-          ((air[c - 1] as number) +
-            (air[c + 1] as number) +
-            (air[c - BODY_W] as number) +
-            (air[c + BODY_W] as number)) +
-        0.0625 *
-          ((air[c - BODY_W - 1] as number) +
-            (air[c - BODY_W + 1] as number) +
-            (air[c + BODY_W - 1] as number) +
-            (air[c + BODY_W + 1] as number))
-    }
   }
   // The heap's cells smoothed along the ledge.
   const norm = (SMOOTH + 1) * (SMOOTH + 1)
@@ -1899,10 +1896,25 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       for (let r = at - 3 * FIELD_W; r <= at + FIELD_W; r += FIELD_W) {
         any += (heap[r - 1] as number) + (heap[r] as number) + (heap[r + 1] as number)
       }
-      for (let r = at - FIELD_W; r <= at + FIELD_W; r += FIELD_W) {
-        any += (loose[r - 1] as number) + (loose[r] as number) + (loose[r + 1] as number)
+      // The motes that reach this cell: its own and those of the eight cells around it.
+      let motes = 0
+      if (anyAir) {
+        const c = (cy + RIM_UP) * BODY_W + cx + SMOOTH + 1
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const m = c + dy * BODY_W + dx
+            const fill = air[m] as number
+            if (fill === 0) continue
+            const s = airShade[m] as number
+            moteX[motes] = (dx + 0.5) * SCALE + ((s & 7) / 3.5 - 1) * MOTE_SHIFT
+            moteY[motes] = (dy + 0.5) * SCALE + (((s >> 3) & 7) / 3.5 - 1) * MOTE_SHIFT
+            // A melting grain fills less of its cell: its mote shrinks with it.
+            moteR[motes] = (MOTE_MIN + (MOTE_VAR * (s >> 5)) / 7) * Math.min(1, fill / 0.84)
+            motes++
+          }
+        }
       }
-      if (any === 0) continue
+      if (any === 0 && motes === 0) continue
       const o = (cy * SCALE * TILE * SCALE + cx * SCALE) * 4
       let grit = 0
       let onEdge = false
@@ -1924,7 +1936,18 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
           const up1 = between(heap, at - FIELD_W, side, row)
           const up2 = between(heap, at - 2 * FIELD_W, side, row)
           const inHeap = ramp(here, 0.36, 0.64)
-          const alone = Math.min(0.94, POWDER * between(loose, at, side, row))
+          let alone = 0
+          if (motes > 0) {
+            let clear = 1
+            for (let m = 0; m < motes; m++) {
+              const mx = px + 0.5 - (moteX[m] as number)
+              const my = py + 0.5 - (moteY[m] as number)
+              // A pixel's width of soft rim around each mote.
+              const cover = (moteR[m] as number) + 0.5 - Math.sqrt(mx * mx + my * my)
+              if (cover > 0) clear *= 1 - MOTE_ALPHA * Math.min(1, cover)
+            }
+            alone = Math.min(0.94, 1 - clear)
+          }
           let alpha = alone
           let r = P.loose[0]
           let g = P.loose[1]
