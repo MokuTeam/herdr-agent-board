@@ -13,6 +13,7 @@
 // reduced motion there are none.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
 import {
   BRUSH_RADIUS_PX,
   brushSnow,
@@ -227,6 +228,124 @@ function flight(el: HTMLElement): { slide: number; lift: number } {
   return { slide: m.m41, lift: m.m42 }
 }
 
+/** The stylesheet's rule of each state of frost: the one that names it in --snow-frost (styles/snow.css). */
+function frostRules(): Map<FrostKind, CSSStyleDeclaration> {
+  const found = new Map<FrostKind, CSSStyleDeclaration>()
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList
+    try {
+      rules = sheet.cssRules
+    } catch {
+      // A stylesheet of another origin is not ours to read.
+      continue
+    }
+    for (const rule of Array.from(rules)) {
+      const style = (rule as Partial<CSSStyleRule>).style
+      const kind = style?.getPropertyValue('--snow-frost').trim() as FrostKind | undefined
+      if (style && kind && FROST_KINDS.includes(kind)) found.set(kind, style)
+    }
+  }
+  return found
+}
+
+/**
+ * The frost of every state, drawn into pictures and written into the stylesheet's rules
+ * (styles/snow.css says why not through a variable): the filter and the masks run here, a few
+ * small pictures a state, and never for a card (#1067). They are drawn for the theme, the screen's
+ * density and the width of a card, so a card copies them pixel for pixel (models/frost.ts), and
+ * again when one of the three changes: at once for the theme, and for a width once it has held
+ * still. All the states change hands together. A state whose pictures cannot be drawn keeps those
+ * it has, or stays without crystals; the ring around the card stays.
+ */
+function frostPainter(): { fit(cardWidth?: number): void; stop(): void } {
+  const rules = frostRules()
+  // The pictures in the rules, to let go of when others take their place.
+  const drawn = new Map<FrostKind, string[]>()
+  let live = true
+  let width = 0
+  let wanted = ''
+  let have = ''
+  let run = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const bitmap = async ({ width, height, svg }: FrostPicture): Promise<string> => {
+    const img = new Image()
+    await new Promise((loaded, failed) => {
+      img.onload = loaded
+      img.onerror = failed
+      img.src = `data:image/svg+xml,${encodeURIComponent(svg)}`
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('no canvas')
+    ctx.drawImage(img, 0, 0, width, height)
+    const blob = await new Promise<Blob | null>(done => canvas.toBlob(done))
+    if (!blob) throw new Error('no picture')
+    return URL.createObjectURL(blob)
+  }
+
+  const letGo = (urls: readonly string[] = []) => {
+    for (const url of urls) URL.revokeObjectURL(url)
+  }
+
+  const draw = async (theme: FrostTheme, density: number, cardWidth: number): Promise<void> => {
+    const mine = ++run
+    const fresh = new Map<FrostKind, string[]>()
+    for (const kind of rules.keys()) {
+      const urls: string[] = []
+      try {
+        for (const picture of frostPictures(kind, theme, density, cardWidth)) urls.push(await bitmap(picture))
+        fresh.set(kind, urls)
+      } catch {
+        letGo(urls)
+      }
+      if (!live || mine !== run) break
+    }
+    // Put away meanwhile, or the card's width moved on: these are nobody's.
+    if (!live || mine !== run) {
+      for (const urls of fresh.values()) letGo(urls)
+      return
+    }
+    for (const [kind, urls] of fresh) {
+      rules.get(kind)?.setProperty('background-image', urls.map(url => `url("${url}")`).join(', '))
+      letGo(drawn.get(kind))
+      drawn.set(kind, urls)
+    }
+  }
+
+  return {
+    fit(cardWidth) {
+      if (cardWidth) width = cardWidth
+      if (!live || rules.size === 0 || width === 0) return
+      const theme: FrostTheme = isDarkTheme() ? 'dark' : 'light'
+      const density = window.devicePixelRatio || 1
+      const next = `${theme} ${density} ${width}`
+      if (next === wanted) return
+      wanted = next
+      clearTimeout(timer)
+      if (next === have) return
+      // The first pictures and another theme's at once; another width's when the window has
+      // stopped being dragged.
+      timer = setTimeout(
+        () => {
+          have = next
+          void draw(theme, density, width)
+        },
+        have && cardWidth ? RELAYOUT_MS : 0,
+      )
+    },
+    stop() {
+      live = false
+      clearTimeout(timer)
+      for (const style of rules.values()) style.removeProperty('background-image')
+      for (const urls of drawn.values()) letGo(urls)
+      drawn.clear()
+    },
+  }
+}
+
 function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
   for (const cls of Array.from(el.classList)) {
     if (cls.startsWith('snow-from-')) el.classList.remove(cls)
@@ -300,6 +419,7 @@ export function SnowCanvas() {
     if (!ctx || !heapCtx) return
     const page = anchor.parentElement ?? document.body
     const root = document.documentElement
+    const frost = frostPainter()
 
     let dpr = Math.min(window.devicePixelRatio || 1, 2)
     const width = window.innerWidth || 0
@@ -419,6 +539,7 @@ export function SnowCanvas() {
       heaps.style.height = `${layerH}px`
 
       const rects: CardRect[] = []
+      let frostLead: HTMLElement | undefined
       const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
       for (let i = 0; i < cards.length; i++) {
         const el = cards[i]
@@ -428,6 +549,7 @@ export function SnowCanvas() {
         const width = el.offsetWidth
         const height = el.offsetHeight
         if (width < 20 || height < 10) continue
+        if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) frostLead = el
         const at = placeOf(el)
         const { slide, lift } = flight(el)
         rects.push({
@@ -441,6 +563,11 @@ export function SnowCanvas() {
           lift,
         })
       }
+      // The frost is drawn for the width of an idle card, as its pictures span it (models/frost.ts):
+      // the width it is laid out at, whatever a press or a flight does to it.
+      // shortcut: one width for the board, a card of another width stretches the pictures a
+      // little; draw them a width when the columns stop being equally wide.
+      if (frostLead) frost.fit(frostLead.clientWidth)
       // With no frames running, what changed is simply there: nothing pours while nobody looks.
       world.still = reducedMotion || rafId === 0
       syncCards(world, rects, { seed: sized === 'reset' || !hadCards })
@@ -586,6 +713,7 @@ export function SnowCanvas() {
       const nextDark = isDarkTheme()
       if (nextDark === dark) return
       dark = nextDark
+      frost.fit()
       sprites = makeFlakeSprites(dark)
       world.wiped = true
       markAllDirty(world)
@@ -627,6 +755,7 @@ export function SnowCanvas() {
       measureTriggerRef.current = null
       ensureRunningRef.current = null
       stopLoop()
+      frost.stop()
       if (drainId !== 0) cancelAnimationFrame(drainId)
       delete root.dataset.snowRest
       clearTimeout(relayoutTimer)
