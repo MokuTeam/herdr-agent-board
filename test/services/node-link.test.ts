@@ -15,7 +15,7 @@ import { createLink, type Link, type LinkDeps } from '../../src/services/nodes/l
 import { sshPipeDeps } from '../../src/services/nodes/links.ts'
 import { type Clock, realClock } from '../../src/services/tunnel.ts'
 import { useFakeSsh } from '../support/fake-ssh-bin.ts'
-import { DEAD_MS, nodeBoard, type PairNode } from '../support/node-pair.ts'
+import { DEAD_MS, nodeBoard, type PairNode, showPanes } from '../support/node-pair.ts'
 
 const TIMES = { deadMs: DEAD_MS, statusMs: 300, pace: 0.02 }
 
@@ -79,6 +79,40 @@ describe('a direct link to a node board', () => {
     const res = await link.fetch('/api/board', { headers: { origin: 'http://evil.example' } })
     expect(res.status).toBe(200)
     expect(((await res.json()) as { items: { key: string }[] }).items.map(i => i.key)).toContain('s-server-1')
+  }, 30_000)
+
+  test("a change on the node reaches the master as a patch through the node's door (#1075)", async () => {
+    const node = await nodeBoard('server-1')
+    const link = linkTo(device('server-1', direct(node)), { token: () => node.token })
+    await until(
+      () => keys(link),
+      k => k.includes('s-server-1'),
+      10_000,
+    )
+    const ac = new AbortController()
+    onTestFinished(() => ac.abort())
+    const res = await fetch(`http://127.0.0.1:${node.doorPort}/api/events?delta=1`, {
+      headers: { authorization: `Bearer ${node.token}` },
+      signal: ac.signal,
+    })
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+    let text = ''
+    const read = async (mark: string): Promise<void> => {
+      while (!text.includes(mark)) text += new TextDecoder().decode((await reader.read()).value)
+    }
+    await read('\n\n')
+    showPanes(node.box, [
+      { pane_id: 'p1', agent: 'claude', agent_session: { value: 's-server-1' }, agent_status: 'idle' },
+      { pane_id: 'p2', agent: 'claude', agent_session: { value: 's-new' }, agent_status: 'idle' },
+    ])
+    node.proc.send('refresh')
+    await read('event: patch\ndata: {')
+    await until(
+      () => keys(link),
+      k => k.includes('s-new') && k.includes('s-server-1'),
+      10_000,
+    )
+    expect(node.proxy.streams()).toBe(1)
   }, 30_000)
 
   test('silence past the limit marks it offline and the last payload stays; it comes back on one stream', async () => {

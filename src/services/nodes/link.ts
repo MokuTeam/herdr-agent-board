@@ -587,6 +587,8 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     let refusedOne = false
     /** The payload as this stream has it, which its next patch changes. */
     let whole: unknown = null
+    /** At least the size of `whole`: patches add to it, and past the limit it is measured. */
+    let size = 0
     try {
       for (;;) {
         const next = await reader.read()
@@ -621,6 +623,9 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
             if (!value) return log('a change that does not fit the payload before it: the stream dropped')
           }
           whole = value
+          size = e.name ? size + e.data.length : e.data.length
+          if (size > MOST_EVENT_CHARS) size = JSON.stringify(whole).length
+          if (size > MOST_EVENT_CHARS) return log('a payload grown larger than the board takes: the stream dropped')
           if (isBoardPayload(value)) took(value)
           else if (!refusedOne) {
             refusedOne = true
