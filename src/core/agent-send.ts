@@ -18,6 +18,7 @@
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
 import { parseNodeKey } from './node-key.ts'
 import { cleanName, cleanText, MAX_TEXT } from './schedule-rules.ts'
+import { MAX_UPLOAD } from './upload-name.ts'
 
 export interface Target {
   key: string
@@ -265,7 +266,10 @@ export function parseTo(named: string): { to: string; ref: string } {
  * none of the name's cards (the sender ran /clear since, and has a new id) gives way to the name
  * when only one card has it.
  */
-export function matching(targets: readonly Target[], named: string): Target[] {
+export function matching<T extends Pick<Target, 'key' | 'names'> & { session?: string | null }>(
+  targets: readonly T[],
+  named: string,
+): T[] {
   const { to, ref } = parseTo(named)
   if (!to) return []
   const exact = targets.filter(t => t.key.toLowerCase() === to || t.session?.toLowerCase() === to)
@@ -274,7 +278,11 @@ export function matching(targets: readonly Target[], named: string): Target[] {
   const wanted = nameKey(to)
   const byName = targets.filter(t => t.names.some(n => nameKey(n) === wanted))
   if (ref.length < 8) return byName
-  const byRef = byName.filter(t => idOf(t.key, t.session).toLowerCase().startsWith(ref))
+  const byRef = byName.filter(t =>
+    idOf(t.key, t.session ?? null)
+      .toLowerCase()
+      .startsWith(ref),
+  )
   return byRef.length || byName.length !== 1 ? byRef : byName
 }
 
@@ -386,8 +394,61 @@ export interface SendAsk {
   now: number
 }
 
+/** Parsed arguments of `board send` (#619, #1035). */
+export function parseSendArgs(
+  argv: readonly string[],
+): { to: string; message: string; files: string[] } | { error: string } {
+  const files: string[] = []
+  const positional: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string
+    if (a === '--') {
+      positional.push(...argv.slice(i + 1))
+      break
+    }
+    if (a === '--file') {
+      const p = argv[i + 1]
+      if (!p?.trim()) return { error: '--file needs a path' }
+      files.push(p)
+      i++
+      continue
+    }
+    positional.push(a)
+  }
+  const [to = '', ...more] = positional
+  const message = more.join(' ').trim()
+  if (!to.trim() || !message) return { error: 'usage: board send <name|key> "<text>" [--file <path>]...' }
+  return { to, message, files }
+}
+
+/** Appends delivered file or folder paths to a session message (#1035). */
+export function appendSendFiles(message: string, paths: readonly string[], slot?: string): string {
+  if (!paths.length) return message
+  const full = `${message}\n\n${paths.length === 1 ? 'File' : 'Files'}:\n${paths.join('\n')}`
+  if (slot && cleanText(full, Number.POSITIVE_INFINITY).length > MAX_TEXT)
+    return `${message}\n\n${paths.length === 1 ? 'File (in folder)' : `Files (${paths.length} in folder)`}:\n${slot}`
+  return full
+}
+
+const SEND_FILE_RESERVE = 256
+
+/** Refuses messages too long to fit even a delivered folder path before bytes move (#1035). */
+export function checkSendFilesMessage(message: unknown): string | null {
+  const m = messageText(message)
+  if ('error' in m) return `not sent: ${m.error}`
+  if (m.text.length + SEND_FILE_RESERVE > MAX_TEXT)
+    return `not sent: ${m.text.length} characters leaves no room for attached file paths (at most ${MAX_TEXT - SEND_FILE_RESERVE} with --file)`
+  return null
+}
+
+/** Error when `board send --file` exceeds the 30 MB upload limit (#1035). */
+export const sendTooBig = (bytes: number): string =>
+  `files total ${Math.ceil(bytes / 1048576)} MB; ${MAX_UPLOAD >> 20} MB at most per send (use git or a shared place)`
+
 /** `board send`'s entry and the line it prints, or why it sends nothing. */
-export function planSend(a: SendAsk): { error: string } | { entry: ReturnType<typeof messageEntry>; line: string } {
+export function planSend(
+  a: SendAsk,
+): { error: string } | { target: Target; entry: ReturnType<typeof messageEntry>; line: string } {
   const at = parseNodeKey(a.to.trim())
   const targetRef = at && a.own && at.device === a.own ? at.key : a.to
   const fits = matching(a.targets, targetRef)
@@ -408,6 +469,7 @@ export function planSend(a: SendAsk): { error: string } | { entry: ReturnType<ty
   const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''
   const entry = messageEntry(target, m.text, { key: a.from.key, name: a.from.name, device: fromDevice }, a.now)
   return {
+    target,
     entry,
     line:
       `ok · queued for ${labelOf(target)} ${whereOf(target, a.own)}: the board types it in once it is free, waking ` +

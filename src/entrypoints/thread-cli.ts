@@ -71,6 +71,8 @@ import {
   sharingOf,
   showText,
   THREAD_KEY,
+  type ThreadEntry,
+  type ThreadFile,
   type ThreadHead,
   type ThreadsConfig,
   threadLink,
@@ -349,6 +351,8 @@ export interface ThreadCmdContext {
   callOwner?: (body: OwnerCallBody) => Promise<NodeCallAnswer>
   /** Case files (#488): what the board knows of sessions now, and their reminders; asked only for a case's sessions. */
   cases?: CaseResolvers
+  /** On a node (#1035): fetches a thread file into the node's uploads and returns its local path. */
+  resolveFile?: (file: ThreadFile, masterPath: string) => Promise<string>
 }
 
 /**
@@ -920,12 +924,25 @@ class Run {
     }
   }
 
+  async resolveFiles(entries: readonly ThreadEntry[]): Promise<(f: ThreadFile) => string> {
+    const map = new Map<string, string>()
+    if (this.ctx.resolveFile) {
+      for (const e of entries) {
+        for (const f of e.files ?? []) {
+          if (!map.has(f.ref)) map.set(f.ref, await this.ctx.resolveFile(f, filePath(f.ref, this.ctx.state)))
+        }
+      }
+    }
+    return f => map.get(f.ref) ?? filePath(f.ref, this.ctx.state)
+  }
+
   /** `brief <key>` (#488): the case for a fresh session, without a model (core/work-cases.ts caseBriefText). */
   async brief(): Promise<void> {
     const head = this.thread(this.a.words[0])
     if (this.a.words.length > 1) throw new Usage('usage: board thread brief <key>')
     const c = await readCase(this.db, head, this.ctx.cases ?? {})
     const parent = head.parent ? getThread(this.db, head.parent) : null
+    const fileAt = await this.resolveFiles(c.entries)
     const text = caseBriefText({
       head,
       entries: c.entries,
@@ -934,7 +951,7 @@ class Run {
       reminders: c.reminders,
       link: threadLink(this.base, head.key),
       now: this.now,
-      fileAt: f => filePath(f.ref, this.ctx.state),
+      fileAt,
       keyOfId: id => getThread(this.db, id)?.key ?? id.slice(0, 8),
       parentKey: parent?.key ?? null,
     })
@@ -971,6 +988,7 @@ class Run {
     // thread that is no case is shown as before, and nobody is asked where its sessions are.
     const c =
       this.cfg.cases && isCase(head) ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false }) : null
+    const fileAt = await this.resolveFiles(entries)
     if (this.json) {
       this.out(
         JSON.stringify({
@@ -984,7 +1002,7 @@ class Run {
           children: kids.map(k => ({ key: k.key, status: k.status, title: k.title })),
           entries: entries.map(e => ({
             ...e,
-            ...(e.files && { files: e.files.map(f => ({ ...f, path: filePath(f.ref, this.ctx.state) })) }),
+            ...(e.files && { files: e.files.map(f => ({ ...f, path: fileAt(f) })) }),
           })),
           earlier: Math.max(0, total - entries.length),
         }),
@@ -999,7 +1017,7 @@ class Run {
         children: { done: kids.filter(k => k.status === 'done').length, all: kids.length },
         earlier: Math.max(0, total - entries.length),
         keyOfId: id => getThread(this.db, id)?.key ?? id.slice(0, 8),
-        fileAt: f => filePath(f.ref, this.ctx.state),
+        fileAt,
         full,
         ...(sharingOf(head) && { shared: true }),
         ...(c && { caseLines: caseHeadLines(head, c.sessions, c.live, this.now) }),

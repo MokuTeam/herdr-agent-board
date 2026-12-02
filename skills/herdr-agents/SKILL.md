@@ -50,6 +50,7 @@ Prefer the `agent-board` MCP server's `agents` tool (`op: "list"` to see all ses
 
 - The board's install registers the `agent-board` MCP server in every agent here (Claude Code, Codex, agy, pi): its tools `card`, `schedule`, `agents`, `threads`, `thread`, `team`, `spawn`, `move` and `cal` are the primary way to talk to the board as your own session. Use `board` / `spawn-agent` as fallback when MCP is not connected, inside shell probes/scripts, or for CLI-only commands (`sleep`, `restart`, `archive`, `doctor`, `secret`, `todo`).
 - Fallback tools and commands: in Claude Code, `ListAgents` and `SendMessage` also reach sessions through the board; from any shell, `board agents` and `board send "<name|key>" "<text>"` do the same.
+- Pass files or folders with `files` (or `board send <name|key> "<text>" --file <path>`, repeatable, 30 MB total), not as bare paths.
 - Use `agents` (`op: "tail"`, `to`, optional `turns`; fallback: `board tail "<name|key>" [-n N]`) to see what a session is doing or waiting on before messaging it.
 - A session that sits idle for an hour is put to sleep (herdr-wake, if installed): its pane stays, marked 💤. It is still the same session. `agents` (`op: "list"`) lists the sleeping ones too, and sending a message (`agents` `op: "send"`, or `SendMessage`) wakes it first (10 to 30 seconds), then delivers. Do not reroute its work or call it gone.
 - Waking without a message: `curl -s -X POST http://127.0.0.1:12421/wake -d '{"target":"<name>"}'` (herdr-wake's API; `GET /sleeping` lists who sleeps).

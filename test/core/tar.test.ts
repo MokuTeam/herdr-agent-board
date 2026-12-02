@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readTar, safeTarPath, type TarRead } from '../../src/core/tar.ts'
+import { readTar, safeTarPath, type TarRead, writeTar } from '../../src/core/tar.ts'
 import { paxData, pluginRepo, tarOf } from '../support/plugin-tar.ts'
 import { root } from '../support/sandbox.ts'
 
@@ -118,5 +118,41 @@ describe('the path rule', () => {
     expect(safeTarPath('./src//a.ts')).toBe('src/a.ts')
     expect(safeTarPath('src/')).toBe('src')
     for (const bad of ['', '/', '..', 'a/../..', '/a', 'C:a', 'a\\b', 'a\0b']) expect(safeTarPath(bad)).toBeNull()
+  })
+})
+
+describe('writeTar', () => {
+  test('round-trips files, modes, nested and empty folders, long >100-byte and UTF-8 paths', () => {
+    const longPath = `${'dir/'.repeat(30)}file-name.txt`
+    const utf8Path = 'папка/файл-тест.md'
+    const enc = new TextEncoder()
+    const bytes = writeTar([
+      { kind: 'folder', path: 'sub' },
+      { kind: 'folder', path: 'sub/empty' },
+      { kind: 'file', path: 'sub/run.sh', mode: 0o755, data: enc.encode('#!/bin/sh\n') },
+      { kind: 'file', path: 'note.txt', mode: 0o644, data: enc.encode('hello') },
+      { kind: 'file', path: longPath, mode: 0o644, data: enc.encode('long') },
+      { kind: 'file', path: utf8Path, mode: 0o644, data: enc.encode('utf8') },
+    ])
+    const parsed = read(bytes)
+    expect(
+      parsed.entries.map(e => ({ kind: e.kind, path: e.path, mode: e.kind === 'file' ? e.mode : undefined })),
+    ).toEqual([
+      { kind: 'folder', path: 'sub', mode: undefined },
+      { kind: 'folder', path: 'sub/empty', mode: undefined },
+      { kind: 'file', path: 'sub/run.sh', mode: 0o755 },
+      { kind: 'file', path: 'note.txt', mode: 0o644 },
+      { kind: 'file', path: longPath, mode: 0o644 },
+      { kind: 'file', path: utf8Path, mode: 0o644 },
+    ])
+    const f = parsed.entries.find(e => e.path === utf8Path)
+    expect(f?.kind === 'file' && new TextDecoder().decode(f.data)).toBe('utf8')
+  })
+
+  test('packs empty directory cleanly and rejects invalid paths', () => {
+    expect(read(writeTar([]))).toEqual({ entries: [], comment: null })
+    expect(() => writeTar([{ kind: 'file', path: '../escape.txt', mode: 0o644, data: new Uint8Array([1]) }])).toThrow(
+      'invalid tar path',
+    )
   })
 })

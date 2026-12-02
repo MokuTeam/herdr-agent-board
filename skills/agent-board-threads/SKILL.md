@@ -41,7 +41,7 @@ Your brief names a key ("work in thread atlas-13"). Report there, not to whoever
 
 ## Reading a long thread
 
-`board thread show <key> --full` prints every entry whole (CLI only). Do not run it in a long-lived session: send a fork or a subagent to run it (and to read the files it lists by path) and bring back the few lines you need. A file is listed as its name, size and path, never its content.
+`board thread show <key> --full` prints every entry whole (CLI only). Do not run it in a long-lived session: send a fork or a subagent to run it (and to read the files it lists by path) and bring back the few lines you need. A file is listed as its name, size and path, never its content. On a node, `board thread show` caches attached files locally under uploads and prints those local paths. When sending files directly to another session, pass them with `files` or `board send --file`, not as bare paths.
 
 ## Watching
 

@@ -1,11 +1,12 @@
 // Files and screenshots sent to sessions from the board; the message carries their paths. They
 // live in uploads/<day>/ and go after keepUploadsDays.
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { dirname, extname, join } from 'node:path'
 import { uploadsDir } from '../adapters/paths.ts'
 import { t } from '../core/lang.ts'
+import { readTar } from '../core/tar.ts'
 import { MAX_UPLOAD, safeName } from '../core/upload-name.ts'
 import { json, type Route } from './http.ts'
 
@@ -20,8 +21,102 @@ const IMAGE_TYPES: Record<string, string> = {
 export { MAX_UPLOAD, safeName }
 
 export type UploadResult =
-  | { ok: true; path: string; name: string; size: number; url: string }
-  | { ok: false; error: string }
+  | { ok: true; path: string; name: string; size: number; url: string; paths?: string[] }
+  | { ok: false; error: string; status?: number }
+
+const SHA256_RE = /^[0-9a-f]{64}$/
+const cachedFileName = (sha256: string, name: string): string => `${sha256.slice(0, 32)}-${safeName(name).slice(-60)}`
+const uploadHit = (path: string, day: string, name: string, size: number): UploadResult => ({
+  ok: true,
+  path,
+  name,
+  size,
+  url: `/uploads/${day}/${encodeURIComponent(name)}`,
+})
+
+function findCachedUpload(file: string, today: string): UploadResult | null {
+  try {
+    for (const day of readdirSync(uploadsDir())
+      .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort()
+      .reverse()) {
+      const p = join(uploadsDir(), day, file)
+      try {
+        const st = statSync(p)
+        if (!st.isFile()) continue
+        if (day === today) return uploadHit(p, today, file, st.size)
+        const todayDir = join(uploadsDir(), today)
+        const todayPath = join(todayDir, file)
+        mkdirSync(todayDir, { recursive: true })
+        copyFileSync(p, todayPath)
+        return uploadHit(todayPath, today, file, st.size)
+      } catch {}
+    }
+  } catch {}
+  return null
+}
+
+function writeSafe(dir: string, file: string, bytes: Uint8Array, day: string): UploadResult {
+  const path = join(dir, file)
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path, bytes)
+    return uploadHit(path, day, file, bytes.length)
+  } catch (err) {
+    try {
+      unlinkSync(path)
+    } catch {}
+    return { ok: false, error: err instanceof Error ? err.message : String(err), status: 500 }
+  }
+}
+
+/** Stores `bytes` under today's uploads folder (or unpacks a tar archive / deduplicates by sha256). */
+export function storeUploadBytes(
+  bytes: Uint8Array,
+  name: string,
+  o: { unique?: boolean; unpack?: boolean; sha256?: string } = {},
+): UploadResult {
+  if (bytes.length > MAX_UPLOAD) return { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }), status: 413 }
+  const now = new Date()
+  const day = now.toISOString().slice(0, 10)
+  const stamp = now.toTimeString().slice(0, 8).replace(/:/g, '')
+  const dir = join(uploadsDir(), day)
+  if (o.unpack) {
+    const parsed = readTar(bytes)
+    if ('error' in parsed) return { ok: false, error: parsed.error, status: 400 }
+    if (process.platform === 'win32' && parsed.entries.some(e => /[<>:"|?*]/.test(e.path)))
+      return { ok: false, error: 'archive path contains characters not allowed on Windows', status: 400 }
+    const slot = join(dir, `${stamp}-${randomUUID().slice(0, 8)}`)
+    try {
+      mkdirSync(slot, { recursive: true })
+      for (const e of parsed.entries) {
+        const target = join(slot, ...e.path.split('/'))
+        if (e.kind === 'folder') mkdirSync(target, { recursive: true })
+        else {
+          mkdirSync(dirname(target), { recursive: true })
+          writeFileSync(target, e.data, { mode: e.mode })
+        }
+      }
+      const paths = [...new Set(parsed.entries.map(e => e.path.split('/')[0]).filter((s): s is string => !!s))].map(n =>
+        join(slot, n),
+      )
+      return { ok: true, path: slot, paths, name: safeName(name), size: bytes.length, url: '' }
+    } catch (err) {
+      rmSync(slot, { recursive: true, force: true })
+      return { ok: false, error: err instanceof Error ? err.message : String(err), status: 500 }
+    }
+  }
+  if (o.sha256) {
+    if (!SHA256_RE.test(o.sha256)) return { ok: false, error: 'invalid sha256', status: 400 }
+    if (createHash('sha256').update(bytes).digest('hex') !== o.sha256)
+      return { ok: false, error: 'sha256 mismatch', status: 400 }
+    const file = cachedFileName(o.sha256, name)
+    return findCachedUpload(file, day) ?? writeSafe(dir, file, bytes, day)
+  }
+  let file = o.unique ? safeName(`${stamp}-${randomUUID()}-${safeName(name).slice(-70)}`) : `${stamp}-${safeName(name)}`
+  if (!o.unique && existsSync(join(dir, file))) file = `${stamp}-${randomUUID().slice(0, 8)}-${safeName(name)}`
+  return writeSafe(dir, file, bytes, day)
+}
 
 /** Day folders of uploads older than `days` go; the sessions have read them by then. */
 export function pruneUploads(days: number): void {
@@ -37,36 +132,25 @@ export function pruneUploads(days: number): void {
 }
 
 /** Stores the request's body as `<time>-<safe name>` under today's folder; over 30 MB is refused. */
-export async function receiveUpload(req: Request, name: string, unique = false): Promise<UploadResult> {
-  const now = new Date()
-  const day = now.toISOString().slice(0, 10)
-  const stamp = now.toTimeString().slice(0, 8).replace(/:/g, '')
-  const dir = join(uploadsDir(), day)
-  mkdirSync(dir, { recursive: true })
-  const file = unique ? safeName(`${stamp}-${randomUUID()}-${safeName(name).slice(-70)}`) : `${stamp}-${safeName(name)}`
-  const path = join(dir, file)
-  // Held in memory (30 MB at most) and written once: a refused or broken upload leaves no file.
+export async function receiveUpload(
+  req: Request,
+  name: string,
+  unique = false,
+  opts: { unpack?: boolean; sha256?: string } = {},
+): Promise<UploadResult> {
   const chunks: Uint8Array[] = []
   let size = 0
   try {
     if (req.body)
       for await (const chunk of req.body) {
         size += chunk.byteLength
-        if (size > MAX_UPLOAD) return { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }) }
+        if (size > MAX_UPLOAD) return { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }), status: 413 }
         chunks.push(chunk)
       }
   } catch {
-    return { ok: false, error: t('err.upload.broken') }
+    return { ok: false, error: t('err.upload.broken'), status: 400 }
   }
-  try {
-    writeFileSync(path, Buffer.concat(chunks))
-  } catch (err) {
-    try {
-      unlinkSync(path)
-    } catch {}
-    return { ok: false, error: err instanceof Error ? err.message : String(err) }
-  }
-  return { ok: true, path, name: file, size, url: `/uploads/${day}/${encodeURIComponent(file)}` }
+  return storeUploadBytes(Buffer.concat(chunks), name, { unique, ...opts })
 }
 
 export function uploadRoutes(): Route[] {
@@ -76,8 +160,18 @@ export function uploadRoutes(): Route[] {
       path: '/api/upload',
       guard: ['board-header'],
       async handle(req) {
-        const r = await receiveUpload(req, decodeURIComponent(req.headers.get('x-filename') ?? 'file'))
-        return json(r.ok ? 200 : 413, r)
+        const unpackRaw = req.headers.get('x-unpack')
+        if (unpackRaw !== null && unpackRaw !== 'tar') return json(400, { ok: false, error: 'unsupported unpack' })
+        const unpack = unpackRaw === 'tar'
+        const sha256 = req.headers.get('x-sha256') ?? undefined
+        if (unpack && sha256) return json(400, { ok: false, error: 'bad upload headers' })
+        const r = await receiveUpload(req, decodeURIComponent(req.headers.get('x-filename') ?? 'file'), false, {
+          ...(unpack && { unpack: true }),
+          ...(sha256 && { sha256 }),
+        })
+        if (r.ok) return json(200, r)
+        const { status = 413, ...body } = r
+        return json(status, body)
       },
     },
     {
