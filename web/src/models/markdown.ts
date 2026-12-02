@@ -39,10 +39,12 @@ export function looksLikePath(text: unknown): boolean {
   return /^[\w@-][\w.@-]*\.[A-Za-z][A-Za-z0-9]{0,7}(:\d+(:\d+)?)?$/.test(s)
 }
 
-// A path in running text: Windows, UNC or home ones, or POSIX ones of two parts or more; it ends
-// at a space (a path with spaces needs `code` or a link). \u0000 marks text already done.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: \u0000 marks finished HTML (inline's keep)
-const TEXT_PATH = /(^|[\s([{«])((?:[A-Za-z]:[\\/]|\\\\|~[\\/])[^\s<>"'|?*\u0000]+|\/(?:[\w.@-]+\/)+[\w.@-]+\/?)/g
+// A path in running text: Windows, UNC or home ones, POSIX ones of two parts or more, or a
+// file:// URL of either (file:///C:/x, file:///a, %-escapes kept for the server to decode); it
+// ends at a space (a path with spaces needs `code` or a link). \u0000 marks text already done.
+const TEXT_PATH =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: \u0000 marks finished HTML (inline's keep)
+  /(^|[\s([{«])((?:file:\/\/\/(?=[A-Za-z]:))?(?:[A-Za-z]:[\\/]|\\\\|~[\\/])[^\s<>"'|?*\u0000]+|file:\/\/\/(?:[\w.@%-]+\/)*[\w.@%-]+\/?|\/(?:[\w.@-]+\/)+[\w.@-]+\/?)/g
 
 function emphasis(s: string): string {
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w])__([^_]+)__(?!\w)/g, '$1<b>$2</b>')
