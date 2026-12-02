@@ -492,7 +492,7 @@ function wipe(w: SnowWorld): void {
 /**
  * Fits the grid to the layer (CSS px). 'reset': another width, so the grid is new and empty (how
  * full each heap was is kept for the next syncCards); 'grown': the same cells in a longer or
- * shorter array, to be drawn again; 'same': at most the floor moved with the page's bottom.
+ * shorter array, with pending dirty tiles kept; 'same': at most the floor moved with the page's bottom.
  */
 export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'same' | 'grown' | 'reset' {
   const cols = Math.max(0, Math.min(MAX_COLS, Math.ceil(widthPx / CELL)))
@@ -555,8 +555,10 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
     w.capRows = capRows
     w.tilesY = tilesY
     w.tileGrains = tileGrains
-    w.tileDirty = new Uint8Array(w.tilesX * tilesY)
-    w.dirtyLen = 0
+    const tileDirty = new Uint8Array(w.tilesX * tilesY)
+    tileDirty.set(w.tileDirty.subarray(0, Math.min(tileDirty.length, w.tileDirty.length)))
+    w.tileDirty = tileDirty
+    w.dirtyLen = within(w.dirty, w.dirtyLen, tileDirty.length)
     // Nothing on the rows that went is still falling or melting.
     w.nextLen = within(w.next, w.nextLen, kind.length)
     w.fadingLen = within(w.fading, w.fadingLen, kind.length)

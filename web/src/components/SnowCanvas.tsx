@@ -67,6 +67,42 @@ const LAND_MS = 4000
  */
 const DRAW_FRAME_MS = 1000 / 30 - 3
 
+/** Tile side in CSS/canvas px, tile rows per heap strip (1280 px), and overlap pad rows clipped to avoid zoom seams. */
+const TILE_PX = TILE * SCALE
+const STRIP_TILES = 40
+const STRIP_PX = STRIP_TILES * TILE_PX
+const STRIP_PAD = 20
+const STRIP_VIS_MARGIN = 128
+const STRIP_WARM_DRAWS = 5
+
+function releaseCanvas(c: HTMLCanvasElement): void {
+  c.width = 0
+  c.height = 0
+  c.hidden = true
+}
+
+function releaseSprites(sprites: SpriteTriple): void {
+  for (const s of sprites) {
+    if (s) {
+      s.width = 0
+      s.height = 0
+    }
+  }
+}
+
+function stripHasNearGrains(world: SnowWorld, stripIndex: number): boolean {
+  const { tilesX, tilesY, tileGrains } = world
+  if (tilesX === 0 || tilesY === 0) return false
+  const ty0 = Math.max(0, stripIndex * STRIP_TILES - 1)
+  const ty1 = Math.min(tilesY - 1, (stripIndex + 1) * STRIP_TILES)
+  const start = ty0 * tilesX
+  const end = (ty1 + 1) * tilesX
+  for (let i = start; i < end; i++) {
+    if ((tileGrains[i] as number) > 0) return true
+  }
+  return false
+}
+
 const snowRev = new Store(0)
 
 function prefersReducedMotion(): boolean {
@@ -276,22 +312,27 @@ function frostPainter(): { fit(cardWidth?: number): void; stop(): void } {
   let run = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  const bitmap = async ({ width, height, svg }: FrostPicture): Promise<string> => {
+  const bitmap = async (scratch: HTMLCanvasElement, { width, height, svg }: FrostPicture): Promise<string> => {
     const img = new Image()
-    await new Promise((loaded, failed) => {
-      img.onload = loaded
-      img.onerror = failed
-      img.src = `data:image/svg+xml,${encodeURIComponent(svg)}`
-    })
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('no canvas')
-    ctx.drawImage(img, 0, 0, width, height)
-    const blob = await new Promise<Blob | null>(done => canvas.toBlob(done))
-    if (!blob) throw new Error('no picture')
-    return URL.createObjectURL(blob)
+    try {
+      await new Promise((loaded, failed) => {
+        img.onload = loaded
+        img.onerror = failed
+        img.src = `data:image/svg+xml,${encodeURIComponent(svg)}`
+      })
+      scratch.width = width
+      scratch.height = height
+      const ctx = scratch.getContext('2d')
+      if (!ctx) throw new Error('no canvas')
+      ctx.clearRect(0, 0, width, height)
+      ctx.drawImage(img, 0, 0, width, height)
+      const blob = await new Promise<Blob | null>(done => scratch.toBlob(done))
+      if (!blob) throw new Error('no picture')
+      return URL.createObjectURL(blob)
+    } finally {
+      img.onload = null
+      img.onerror = null
+    }
   }
 
   const letGo = (urls: readonly string[] = []) => {
@@ -301,15 +342,23 @@ function frostPainter(): { fit(cardWidth?: number): void; stop(): void } {
   const draw = async (theme: FrostTheme, density: number, cardWidth: number): Promise<void> => {
     const mine = ++run
     const fresh = new Map<FrostKind, string[]>()
-    for (const kind of rules.keys()) {
-      const urls: string[] = []
-      try {
-        for (const picture of frostPictures(kind, theme, density, cardWidth)) urls.push(await bitmap(picture))
-        fresh.set(kind, urls)
-      } catch {
-        letGo(urls)
+    const scratch = document.createElement('canvas')
+    try {
+      for (const kind of rules.keys()) {
+        const urls: string[] = []
+        try {
+          for (const picture of frostPictures(kind, theme, density, cardWidth)) {
+            urls.push(await bitmap(scratch, picture))
+          }
+          fresh.set(kind, urls)
+        } catch {
+          letGo(urls)
+        }
+        if (!live || mine !== run) break
       }
-      if (!live || mine !== run) break
+    } finally {
+      scratch.width = 0
+      scratch.height = 0
     }
     // Put away meanwhile, or the card's width moved on: these are nobody's.
     if (!live || mine !== run) {
@@ -377,13 +426,26 @@ function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
   }
 }
 
+interface HeapStrip {
+  canvas: HTMLCanvasElement
+  ctx: CanvasRenderingContext2D | null
+  topPx: number
+  padTop: number
+  padBottom: number
+  wantW: number
+  wantH: number
+  allocW: number
+  allocH: number
+  warmLeft: number
+  inView: boolean
+}
+
 export function SnowCanvas() {
   const enabled = useSnowEnabled()
   const reducedMotion = useReducedMotion()
   const { data, ui, dropped } = useBoardContext()
   const anchorRef = useRef<HTMLDivElement>(null)
   const heapsRef = useRef<HTMLDivElement>(null)
-  const heapCanvasRef = useRef<HTMLCanvasElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const measureTriggerRef = useRef<(() => void) | null>(null)
   const ensureRunningRef = useRef<(() => void) | null>(null)
@@ -419,12 +481,10 @@ export function SnowCanvas() {
     if (!mounted) return
     const anchor = anchorRef.current
     const heaps = heapsRef.current
-    const heapCanvas = heapCanvasRef.current
     const canvas = canvasRef.current
-    if (!anchor || !heaps || !heapCanvas || !canvas) return
+    if (!anchor || !heaps || !canvas) return
     const ctx = canvas.getContext('2d')
-    const heapCtx = heapCanvas.getContext('2d')
-    if (!ctx || !heapCtx) return
+    if (!ctx) return
     const page = anchor.parentElement ?? document.body
     const root = document.documentElement
     const frost = frostPainter()
@@ -432,14 +492,93 @@ export function SnowCanvas() {
     let dpr = Math.min(window.devicePixelRatio || 1, 2)
     const width = window.innerWidth || 0
     const height = window.innerHeight || 0
-    canvas.width = Math.max(1, Math.floor(width * dpr))
-    canvas.height = Math.max(1, Math.floor(height * dpr))
-
     const world = createSnowWorld(width, height, { prefill: !reducedMotion })
     if (reducedMotion) seedStaticSnow(world)
-    const tile = heapCtx.createImageData(TILE * SCALE, TILE * SCALE)
-    // Where the page's corner is in the document: what a scroll does not change.
+
     const origin = { x: 0, y: 0 }
+    const strips: HeapStrip[] = []
+    const stripObserver =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(
+            entries => {
+              for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i]
+                if (!entry) continue
+                const s = strips.find(strip => strip.canvas === entry.target)
+                if (!s) continue
+                s.inView = entry.isIntersecting
+                if (s.warmLeft === 0) {
+                  const op = s.inView ? '' : '0'
+                  if (s.canvas.style.opacity !== op) s.canvas.style.opacity = op
+                }
+              }
+            },
+            { rootMargin: `${STRIP_VIS_MARGIN}px 0px` },
+          )
+        : null
+    const syncStripVisibility = (stepWarm = false) => {
+      if (!stripObserver) return
+      const viewTop = world.viewY - STRIP_VIS_MARGIN
+      const viewBot = world.viewY + world.height + STRIP_VIS_MARGIN
+      for (let i = 0; i < strips.length; i++) {
+        const s = strips[i]
+        if (!s) continue
+        s.inView = s.topPx + s.wantH > viewTop && s.topPx < viewBot
+        if (stepWarm && s.allocW > 0 && s.warmLeft > 0) s.warmLeft--
+        const op = s.warmLeft === 0 && !s.inView ? '0' : ''
+        if (s.canvas.style.opacity !== op) s.canvas.style.opacity = op
+      }
+    }
+    const releaseStrip = (s: HeapStrip) => {
+      releaseCanvas(s.canvas)
+      s.allocW = 0
+      s.allocH = 0
+      s.warmLeft = 0
+      if (s.canvas.style.opacity !== '') s.canvas.style.opacity = ''
+    }
+    const createStrip = (): HeapStrip => {
+      const c = document.createElement('canvas')
+      c.hidden = true
+      c.width = 0
+      c.height = 0
+      heaps.appendChild(c)
+      stripObserver?.observe(c)
+      return {
+        canvas: c,
+        ctx: c.getContext('2d'),
+        topPx: -1,
+        padTop: 0,
+        padBottom: 0,
+        wantW: 0,
+        wantH: 0,
+        allocW: 0,
+        allocH: 0,
+        warmLeft: 0,
+        inView: true,
+      }
+    }
+    const baseStrip = createStrip()
+    strips.push(baseStrip)
+    if (!baseStrip.ctx) return
+    const tile = baseStrip.ctx.createImageData(TILE_PX, TILE_PX)
+
+    const ensureFlakesSize = () => {
+      dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const w = Math.max(1, Math.floor(world.width * dpr))
+      const h = Math.max(1, Math.floor(world.height * dpr))
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w
+        canvas.height = h
+      }
+    }
+    const releaseFlakes = () => {
+      releaseCanvas(canvas)
+    }
+
+    if (document.hidden) releaseFlakes()
+    else ensureFlakesSize()
+
+    // Where the page's corner is in the document: what a scroll does not change.
     const watched = new WeakSet<Element>()
     let dark = isDarkTheme()
     let sprites = makeFlakeSprites(dark)
@@ -460,25 +599,159 @@ export function SnowCanvas() {
     let disposed = false
     let brushAt: { x: number; y: number } | undefined
 
+    const clearStrips = () => {
+      for (const s of strips) {
+        if (s.allocW > 0 || !s.canvas.hidden) releaseStrip(s)
+      }
+    }
+
+    const syncStrips = (wantW: number, needed: number) => {
+      const keepDom = Math.max(1, needed)
+      while (strips.length < keepDom) strips.push(createStrip())
+      while (strips.length > keepDom) {
+        const drop = strips.pop()
+        if (drop) {
+          stripObserver?.unobserve(drop.canvas)
+          releaseCanvas(drop.canvas)
+          drop.canvas.remove()
+        }
+      }
+      for (let i = 0; i < strips.length; i++) {
+        const s = strips[i]
+        if (!s) continue
+        if (i < needed) {
+          const padTop = i > 0 ? STRIP_PAD : 0
+          const padBottom = STRIP_PAD
+          const topPx = i * STRIP_PX - padTop
+          const wantH = STRIP_PX + padTop + padBottom
+          if (s.topPx !== topPx || s.padTop !== padTop || s.padBottom !== padBottom) {
+            s.topPx = topPx
+            s.padTop = padTop
+            s.padBottom = padBottom
+            s.canvas.style.top = `${topPx}px`
+            s.canvas.style.clipPath = `inset(${padTop}px 0px ${padBottom}px 0px)`
+          }
+          if (s.wantW !== wantW || s.wantH !== wantH) {
+            s.wantW = wantW
+            s.wantH = wantH
+            s.canvas.style.width = `${wantW}px`
+            s.canvas.style.height = `${wantH}px`
+            if (s.allocW > 0 && (s.allocW !== wantW || s.allocH !== wantH)) releaseStrip(s)
+          }
+        } else {
+          s.wantW = 0
+          s.wantH = 0
+          if (s.allocW > 0 || !s.canvas.hidden) releaseStrip(s)
+        }
+      }
+      syncStripVisibility()
+    }
+
+    const allocateStrip = (idx: number) => {
+      const s = strips[idx]
+      if (s?.allocW !== 0 || s.wantW <= 0 || s.wantH <= 0) return
+      s.canvas.width = s.wantW
+      s.canvas.height = s.wantH
+      s.canvas.hidden = false
+      s.allocW = s.wantW
+      s.allocH = s.wantH
+      s.warmLeft = STRIP_WARM_DRAWS
+      if (s.canvas.style.opacity !== '') s.canvas.style.opacity = ''
+      const prev = idx > 0 ? strips[idx - 1] : undefined
+      if (prev && prev.allocW === s.allocW && s.padTop > 0) {
+        s.ctx?.drawImage(
+          prev.canvas,
+          0,
+          prev.padTop + STRIP_PX - s.padTop,
+          s.allocW,
+          s.padTop,
+          0,
+          0,
+          s.allocW,
+          s.padTop,
+        )
+      }
+      const next = idx + 1 < strips.length ? strips[idx + 1] : undefined
+      if (next && next.allocW === s.allocW && s.padBottom > 0) {
+        s.ctx?.drawImage(
+          next.canvas,
+          0,
+          next.padTop,
+          s.allocW,
+          s.padBottom,
+          0,
+          s.padTop + STRIP_PX,
+          s.allocW,
+          s.padBottom,
+        )
+      }
+    }
+
+    const paintTileToStrip = (t: number, touched?: Set<number>) => {
+      const tx = t % world.tilesX
+      const ty = (t / world.tilesX) | 0
+      const sIdx = (ty / STRIP_TILES) | 0
+      const strip = strips[sIdx]
+      if (!strip || strip.wantW <= 0 || strip.wantH <= 0) return
+      const localRow = ty - sIdx * STRIP_TILES
+      const localY = strip.padTop + localRow * TILE_PX
+      if (localY >= strip.padTop + STRIP_PX) return
+      const hasPixels = paintTile(world, t, tile.data, dark)
+      if (strip.allocW === 0) {
+        if (!hasPixels) return
+        allocateStrip(sIdx)
+      }
+      strip.ctx?.putImageData(tile, tx * TILE_PX, localY)
+      if (localRow === 0 && sIdx > 0) {
+        const prev = strips[sIdx - 1]
+        if (prev && prev.allocW > 0 && prev.padBottom > 0) {
+          prev.ctx?.putImageData(tile, tx * TILE_PX, prev.padTop + STRIP_PX, 0, 0, TILE_PX, prev.padBottom)
+        }
+      } else if (localRow === STRIP_TILES - 1 && sIdx + 1 < strips.length) {
+        const next = strips[sIdx + 1]
+        if (next && next.allocW > 0 && next.padTop > 0) {
+          const dirtyY = TILE_PX - next.padTop
+          next.ctx?.putImageData(tile, tx * TILE_PX, -dirtyY, 0, dirtyY, TILE_PX, next.padTop)
+        }
+      }
+      touched?.add(sIdx)
+    }
+
+    const releaseEmptyTouched = (touched: Set<number>) => {
+      for (const sIdx of touched) {
+        const strip = strips[sIdx]
+        if (strip && strip.allocW > 0 && !stripHasNearGrains(world, sIdx)) {
+          releaseStrip(strip)
+          const prev = sIdx > 0 ? strips[sIdx - 1] : undefined
+          if (prev && prev.allocW > 0 && prev.padBottom > 0) {
+            prev.ctx?.clearRect(0, prev.padTop + STRIP_PX, prev.allocW, prev.padBottom)
+          }
+          const next = sIdx + 1 < strips.length ? strips[sIdx + 1] : undefined
+          if (next && next.allocW > 0 && next.padTop > 0) {
+            next.ctx?.clearRect(0, 0, next.allocW, next.padTop)
+          }
+        }
+      }
+    }
+
     /**
-     * The tiles that changed: painted by the model, put on the layer. With `most`, at most that many
-     * and for no longer than a frame can spare; the rest are drawn in the frames after it.
+     * The tiles that changed: painted by the model, put on their strip canvas. With `most`, at most
+     * that many and for no longer than a frame can spare; the rest are drawn in the frames after it.
      */
     const drawHeaps = (most?: number, frameMs = 0) => {
       if (world.wiped) {
-        heapCtx.clearRect(0, 0, heapCanvas.width, heapCanvas.height)
+        clearStrips()
         world.wiped = false
       }
+      const touched = new Set<number>()
       const until = performance.now() + tileBudget(frameMs)
       drainDirty(
         world,
-        t => {
-          paintTile(world, t, tile.data, dark)
-          heapCtx.putImageData(tile, (t % world.tilesX) * TILE * SCALE, ((t / world.tilesX) | 0) * TILE * SCALE)
-        },
+        t => paintTileToStrip(t, touched),
         most,
         most === undefined ? undefined : () => performance.now() >= until,
       )
+      releaseEmptyTouched(touched)
     }
 
     /** With no frame loop running, what changed is still drawn a frame's share at a time, not all in one task. */
@@ -509,8 +782,7 @@ export function SnowCanvas() {
         dpr = nextDpr
         world.width = nextW
         world.height = nextH
-        canvas.width = Math.max(1, Math.floor(nextW * dpr))
-        canvas.height = Math.max(1, Math.floor(nextH * dpr))
+        if (!canvas.hidden || reducedMotion) ensureFlakesSize()
       }
 
       // The layer starts where it lies in the page, over the board and under the toolbar: when the
@@ -535,14 +807,17 @@ export function SnowCanvas() {
       }
 
       const sized = resizeGrid(world, layerW, layerH)
-      if (heapCanvas.width !== world.cols * SCALE || heapCanvas.height !== world.capRows * SCALE) {
-        heapCanvas.width = world.cols * SCALE
-        heapCanvas.height = world.capRows * SCALE
-        heapCanvas.style.width = `${world.cols * CELL}px`
-        heapCanvas.style.height = `${world.capRows * CELL}px`
-        world.wiped = true
-        markAllDirty(world)
-      }
+      world.viewX = (window.scrollX || 0) - origin.x
+      world.viewY = (window.scrollY || 0) - origin.y
+      const heapW = world.cols * SCALE
+      const neededStrips =
+        world.cols > 0 && world.rows > 0
+          ? Math.min(
+              Math.ceil((world.rows * SCALE + 2 * SCALE) / STRIP_PX),
+              Math.ceil((world.capRows * SCALE) / STRIP_PX),
+            )
+          : 0
+      syncStrips(heapW, neededStrips)
       heaps.style.width = `${layerW}px`
       heaps.style.height = `${layerH}px`
 
@@ -576,12 +851,16 @@ export function SnowCanvas() {
       // shortcut: one width for the board, a card of another width stretches the pictures a
       // little; draw them a width when the columns stop being equally wide.
       if (frostLead) frost.fit(frostLead.clientWidth)
-      // With no frames running, what changed is simply there: nothing pours while nobody looks.
+      // With no frames running, what changed is simply there: nothing pours.
       world.still = reducedMotion || rafId === 0
       syncCards(world, rects, { seed: sized === 'reset' || !hadCards })
       if (rects.length) hadCards = true
-      if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
-      drawSoon()
+      if (reducedMotion) {
+        ensureFlakesSize()
+        canvas.hidden = false
+        drawFlakes(ctx, world, sprites, dark, dpr, 1)
+      }
+      if (world.dirtyLen > 0 || world.wiped) drawSoon()
       if (enabledRef.current) heaps.classList.remove('away')
 
       // A card that grows moves the ones under it without the page changing size: its column does.
@@ -617,10 +896,15 @@ export function SnowCanvas() {
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
 
       if (!awake && world.fade <= 0.001 && (!isEnabled || world.nextLen === 0 || now - lastAwakeAt > LAND_MS)) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-        ctx.clearRect(0, 0, world.width, world.height)
-        // No flakes, no layer over the window for the browser to put together.
-        canvas.hidden = true
+        if (!isEnabled || document.hidden) {
+          releaseFlakes()
+        } else {
+          // Keep the flake canvas backing store across slow-computer rest and idle pause so waking
+          // does not reallocate Chrome's 3-buffer canvas ring and add long Commit tasks.
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+          ctx.clearRect(0, 0, world.width, world.height)
+          canvas.hidden = true
+        }
         lastFrameAt = 0
         lastDrawAt = 0
         // The last frame for now: whatever is still waiting to be drawn is drawn in the frames after it.
@@ -641,8 +925,10 @@ export function SnowCanvas() {
         root.dataset.snowRest = '1'
       }
       const due = now - lastDrawAt >= DRAW_FRAME_MS
+      syncStripVisibility(due)
       if (due) {
         lastDrawAt = now
+        ensureFlakesSize()
         drawFlakes(ctx, world, sprites, dark, dpr, smoothFade(world.fade))
       }
       // The heaps in the same frames as the flakes. A heap in flight is drawn in every frame (its
@@ -667,6 +953,7 @@ export function SnowCanvas() {
       }
       if (isEnabled && now < restUntil) return
       delete root.dataset.snowRest
+      ensureFlakesSize()
       canvas.hidden = false
       lastFrameAt = 0
       rafId = requestAnimationFrame(tick)
@@ -710,9 +997,15 @@ export function SnowCanvas() {
     const onVisibility = () => {
       if (document.hidden) {
         stopLoop()
+        releaseFlakes()
       } else {
         lastInputAt = performance.now()
         if (stale) scheduleMeasure()
+        if (reducedMotion) {
+          ensureFlakesSize()
+          canvas.hidden = false
+          drawFlakes(ctx, world, sprites, dark, dpr, 1)
+        }
         ensureRunning()
       }
     }
@@ -722,10 +1015,16 @@ export function SnowCanvas() {
       if (nextDark === dark) return
       dark = nextDark
       frost.fit()
+      const prevSprites = sprites
       sprites = makeFlakeSprites(dark)
+      releaseSprites(prevSprites)
       world.wiped = true
       markAllDirty(world)
-      if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
+      if (reducedMotion && !document.hidden) {
+        ensureFlakesSize()
+        canvas.hidden = false
+        drawFlakes(ctx, world, sprites, dark, dpr, 1)
+      }
       drawSoon()
     }
 
@@ -764,6 +1063,12 @@ export function SnowCanvas() {
       ensureRunningRef.current = null
       stopLoop()
       frost.stop()
+      releaseFlakes()
+      clearStrips()
+      stripObserver?.disconnect()
+      for (const s of strips) s.canvas.remove()
+      strips.length = 0
+      releaseSprites(sprites)
       if (drainId !== 0) cancelAnimationFrame(drainId)
       delete root.dataset.snowRest
       clearTimeout(relayoutTimer)
@@ -828,9 +1133,7 @@ export function SnowCanvas() {
 
   return (
     <div ref={anchorRef} className="snow-layer" aria-hidden="true">
-      <div ref={heapsRef} className="snow-heaps away">
-        <canvas ref={heapCanvasRef} />
-      </div>
+      <div ref={heapsRef} className="snow-heaps away" />
       <canvas ref={canvasRef} className="snow-canvas" />
     </div>
   )

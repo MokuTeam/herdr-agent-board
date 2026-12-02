@@ -764,6 +764,38 @@ describe('heaps and the layout (#1058)', () => {
     }
   })
 
+  test('resizeGrid across a capacity step keeps moved floor tiles on shrink and queued tiles on growth (#1068)', () => {
+    const w = createSnowWorld(1000, 3000, { prefill: false })
+    resizeGrid(w, 1000, 3000)
+    syncCards(w, [card('a', 40, 120, 'done', 270)], { seed: true })
+    drainDirty(w, () => {})
+    expect(w.dirtyLen).toBe(0)
+
+    // Shrink across capRows (3000 -> 900 px): moved floor tiles must stay dirty so the new floor is drawn.
+    expect(resizeGrid(w, 1000, 900)).toBe('grown')
+    expect(w.floor).not.toBeNull()
+    const floorTileRow = Math.floor((w.floor?.row ?? 0) / TILE)
+    const afterShrink: number[] = []
+    drainDirty(w, t => afterShrink.push(t))
+    const shrunkRows = new Set(afterShrink.map(t => (t / w.tilesX) | 0))
+    expect(shrunkRows.has(floorTileRow)).toBe(true)
+
+    // Grow across capRows (900 -> 3000 px) before draining: queued card heap tiles must not be dropped.
+    const w2 = createSnowWorld(1000, 900, { prefill: false })
+    resizeGrid(w2, 1000, 900)
+    syncCards(w2, [card('a', 40, 120, 'done', 270)], { seed: true })
+    const queuedTopTiles = new Set<number>()
+    for (let i = 0; i < w2.dirtyLen; i++) {
+      const t = w2.dirty[i] as number
+      if (((t / w2.tilesX) | 0) <= Math.floor(120 / CELL / TILE)) queuedTopTiles.add(t)
+    }
+    expect(queuedTopTiles.size).toBeGreaterThan(0)
+    expect(resizeGrid(w2, 1000, 3000)).toBe('grown')
+    const afterGrow = new Set<number>()
+    drainDirty(w2, t => afterGrow.add(t))
+    for (const t of queuedTopTiles) expect(afterGrow.has(t)).toBe(true)
+  })
+
   test('another width and back: the heaps come back as full as they were, not thinner each time', () => {
     const { w, rand } = grid(800, 600)
     const narrow = [card('a', 40, 200), card('b', 420, 200, 'idle')]

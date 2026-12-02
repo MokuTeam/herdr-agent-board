@@ -51,8 +51,9 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   const restore: (() => void)[] = []
   // The frames asked for and not yet run, the tiles put on the heap layer, and what a test moves.
   const pending = new Map<number, FrameRequestCallback>()
-  const seen = { puts: 0 }
-  const page = { fold: 0, shift: 0, reducedMotion: false }
+  const seen = { puts: 0, gapPuts: 0 }
+  const putsByCanvas = new WeakMap<HTMLCanvasElement, number>()
+  const page = { fold: 0, shift: 0, height: 900, reducedMotion: false }
   let clock = performance.now()
 
   /** Runs the frames asked for, `n` times over, `stepMs` apart. */
@@ -129,7 +130,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       }
       if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 - page.fold }
       if (el.classList.contains('snow-layer')) return { left: 0, top: 48 - page.fold, width: 1000, height: 0 }
-      return { left: 0, top: 0, width: 1000, height: 900 - page.fold }
+      return { left: 0, top: 0, width: 1000, height: page.height - page.fold }
     }
     const proto = win.HTMLElement.prototype
     const rect = win.Element.prototype.getBoundingClientRect
@@ -165,27 +166,35 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       delete (proto as unknown as Record<string, unknown>).offsetParent
     })
 
-    // A canvas that takes every call and draws nothing.
-    const ctx: unknown = new Proxy(
-      {},
-      {
-        get: (_t, key) => {
-          if (key === 'createImageData') {
-            return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
-          }
-          if (key === 'createRadialGradient') return () => ({ addColorStop() {} })
-          if (key === 'putImageData') {
-            return () => {
-              seen.puts++
-            }
-          }
-          return () => {}
-        },
-        set: () => true,
-      },
-    )
+    const ctxByCanvas = new WeakMap<HTMLCanvasElement, unknown>()
     const getContext = win.HTMLCanvasElement.prototype.getContext
-    win.HTMLCanvasElement.prototype.getContext = (() => ctx) as typeof getContext
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      let c = ctxByCanvas.get(this)
+      if (!c) {
+        c = new Proxy(
+          {},
+          {
+            get: (_t, key) => {
+              if (key === 'createImageData') {
+                return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+              }
+              if (key === 'createRadialGradient') return () => ({ addColorStop() {} })
+              if (key === 'putImageData') {
+                return (_data: unknown, _dx: number, dy: number) => {
+                  seen.puts++
+                  if (dy === 128 || dy === 160) seen.gapPuts++
+                  putsByCanvas.set(this, (putsByCanvas.get(this) ?? 0) + 1)
+                }
+              }
+              return () => {}
+            },
+            set: () => true,
+          },
+        )
+        ctxByCanvas.set(this, c)
+      }
+      return c
+    } as typeof getContext
     restore.push(() => {
       win.HTMLCanvasElement.prototype.getContext = getContext
     })
@@ -203,6 +212,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     win.localStorage.setItem(SNOW_KEY, '1')
     pending.clear()
     seen.puts = 0
+    seen.gapPuts = 0
     const { createRoot } = await import('react-dom/client')
     const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
     const host = win.document.getElementById('snow')
@@ -609,6 +619,438 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(frost.gone.toSorted()).toEqual(frost.made.toSorted())
     } finally {
       frost.undo()
+    }
+  })
+
+  test('flakes canvas keeps capped screen DPR on dense screens alongside frost pictures (#1068)', async () => {
+    const frost = frostPage()
+    const screen = win as unknown as { devicePixelRatio: number }
+    screen.devicePixelRatio = 2
+    try {
+      const { settle, unmount } = await mount()
+      let flakes: HTMLCanvasElement | null = null
+      try {
+        await settle()
+        flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        expect(flakes?.width).toBe(2048)
+        expect(flakes?.height).toBe(1536)
+        const sizes = frost.sizes()
+        expect(sizes.slice(0, 4)).toEqual(['92x52', '92x52', '92x52', '92x52'])
+        expect(sizes.slice(8, 10)).toEqual(['520x48', '520x48'])
+
+        screen.devicePixelRatio = 3
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        expect(flakes?.width).toBe(2048)
+        expect(flakes?.height).toBe(1536)
+      } finally {
+        await unmount()
+      }
+      expect(flakes?.width).toBe(0)
+      expect(flakes?.height).toBe(0)
+      expect(flakes?.hidden).toBe(true)
+    } finally {
+      screen.devicePixelRatio = 1
+      frost.undo()
+    }
+  })
+
+  test('heaps use padded horizontal strip canvases sized to active rows and keep empty strips unallocated (#1068)', async () => {
+    page.height = 4000
+    page.shift = 1040
+    try {
+      const { unmount } = await mount()
+      try {
+        await frames(10)
+        const strips = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        // 4000 - 48 = 3952 px -> 4 horizontal strips of 1280 px with 20 px clipped overlap pads
+        expect(strips.length).toBe(4)
+        expect(strips.map(s => s.style.top)).toEqual(['0px', '1260px', '2540px', '3820px'])
+        expect(strips[0]?.style.clipPath).toBe('inset(0px 0px 20px 0px)')
+        expect(strips[1]?.style.clipPath).toBe('inset(20px 0px 20px 0px)')
+        // Strip 0 holds card 'a', strip 1 holds shifted card 'b' (and mirrors the 1280 px seam), strip 3 holds the floor; strip 2 stays 0x0.
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[0]?.height).toBe(1300)
+        expect(strips[0]?.hidden).toBe(false)
+        expect(strips[1]?.width).toBe(1000)
+        expect(strips[1]?.height).toBe(1320)
+        expect(strips[1]?.hidden).toBe(false)
+        expect(strips[2]?.width).toBe(0)
+        expect(strips[2]?.height).toBe(0)
+        expect(strips[2]?.hidden).toBe(true)
+        expect(strips[3]?.width).toBe(1000)
+        expect(strips[3]?.height).toBe(1320)
+        expect(strips[3]?.hidden).toBe(false)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      page.height = 900
+      page.shift = 0
+    }
+  })
+
+  test('resting on a slow computer hides flakes, measures changes during rest, and wakes without handler paint (#1068)', async () => {
+    const realNow = performance.now
+    const savedClock = clock
+    clock += 10_000
+    performance.now = () => clock
+    page.height = 3000
+    try {
+      const { settle, unmount } = await mount()
+      const root = win.document.documentElement
+      try {
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        await frames(40)
+        expect(flakes?.width).toBe(1024)
+        const strips = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(strips.length).toBe(3)
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[2]?.width).toBe(1000)
+
+        await frames(SLOW_AFTER, 50)
+        expect(root.getAttribute('data-snow-rest')).toBe('1')
+        for (let i = 0; i < 400 && pending.size > 0; i++) await frames(1, 50)
+        expect(flakes?.width).toBe(1024)
+        expect(flakes?.height).toBe(768)
+        expect(flakes?.hidden).toBe(true)
+        // Strips stay allocated across rest so board changes draw out of sight before wake.
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[0]?.hidden).toBe(false)
+        expect(strips[2]?.width).toBe(1000)
+        expect(strips[2]?.hidden).toBe(false)
+
+        // Move cards while resting: measure + drawSoon paint the updated strips before wake.
+        const putsBeforeChange = seen.puts
+        page.shift = 120
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        await frames(30)
+        expect(seen.puts).toBeGreaterThan(putsBeforeChange)
+
+        // Advance past SLOW_REST_MS (5 min) and wake on user input.
+        clock += 6 * 60_000
+        const putsBeforeWake = seen.puts
+        win.dispatchEvent(new win.Event('pointerdown'))
+        expect(root.hasAttribute('data-snow-rest')).toBe(false)
+        expect(seen.puts).toBe(putsBeforeWake)
+        expect(flakes?.hidden).toBe(false)
+        await frames(10)
+        expect(flakes?.hidden).toBe(false)
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[2]?.width).toBe(1000)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      page.height = 900
+      page.shift = 0
+      clock = savedClock
+      performance.now = realNow
+    }
+  })
+
+  test('hiding the tab releases flakes while keeping strips instant without scroll listeners (#1068)', async () => {
+    let hidden = false
+    const desc = Object.getOwnPropertyDescriptor(win.document, 'hidden')
+    Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+    page.height = 3000
+    try {
+      const listenersBefore = counts.scrollListeners
+      const { unmount } = await mount()
+      try {
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        await frames(40)
+        expect(flakes?.width).toBe(1024)
+        const strips = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[2]?.width).toBe(1000)
+
+        hidden = true
+        win.document.dispatchEvent(new win.Event('visibilitychange'))
+        expect(flakes?.width).toBe(0)
+        expect(flakes?.height).toBe(0)
+        expect(flakes?.hidden).toBe(true)
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[0]?.hidden).toBe(false)
+        expect(strips[2]?.width).toBe(1000)
+        expect(strips[2]?.hidden).toBe(false)
+        expect(pending.size).toBe(0)
+
+        hidden = false
+        const putsBefore = seen.puts
+        win.document.dispatchEvent(new win.Event('visibilitychange'))
+        expect(seen.puts).toBe(putsBefore)
+        expect(counts.scrollListeners).toBe(listenersBefore)
+        expect(strips[0]?.width).toBe(1000)
+        expect(strips[2]?.width).toBe(1000)
+        await frames(40)
+        expect(flakes?.width).toBe(1024)
+        expect(flakes?.height).toBe(768)
+        expect(flakes?.hidden).toBe(false)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      page.height = 900
+      if (desc) Object.defineProperty(win.document, 'hidden', desc)
+      else delete (win.document as unknown as Record<string, unknown>).hidden
+    }
+  })
+
+  test('hiding the tab right after rest wake before the first frame does not strand data-snow-rest (#1068)', async () => {
+    const realNow = performance.now
+    const savedClock = clock
+    clock += 10_000
+    performance.now = () => clock
+    let hidden = false
+    const desc = Object.getOwnPropertyDescriptor(win.document, 'hidden')
+    Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+    try {
+      const { unmount } = await mount()
+      const root = win.document.documentElement
+      try {
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        await frames(10)
+        await frames(SLOW_AFTER, 50)
+        for (let i = 0; i < 400 && pending.size > 0; i++) await frames(1, 50)
+        expect(root.getAttribute('data-snow-rest')).toBe('1')
+
+        // Wake via pointerdown, then hide the tab before any animation frame runs, then return.
+        clock += 6 * 60_000
+        win.dispatchEvent(new win.Event('pointerdown'))
+        hidden = true
+        win.document.dispatchEvent(new win.Event('visibilitychange'))
+        hidden = false
+        win.document.dispatchEvent(new win.Event('visibilitychange'))
+        await frames(5)
+
+        expect(root.hasAttribute('data-snow-rest')).toBe(false)
+        expect(win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')[0]?.hidden).toBe(false)
+        expect(flakes?.hidden).toBe(false)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      clock = savedClock
+      performance.now = realNow
+      if (desc) Object.defineProperty(win.document, 'hidden', desc)
+      else delete (win.document as unknown as Record<string, unknown>).hidden
+    }
+  })
+
+  test('page height changes keep existing bottom strip allocated and do not repaint earlier strips (#1068)', async () => {
+    page.height = 2600
+    page.reducedMotion = true
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await frames(60)
+        const stripsBefore = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(stripsBefore).toHaveLength(2)
+        expect(stripsBefore[1]?.width).toBe(1000)
+        expect(stripsBefore[1]?.hidden).toBe(false)
+        const topStrip = stripsBefore[0]
+        if (!topStrip) throw new Error('missing top strip')
+        const topPutsBefore = putsByCanvas.get(topStrip) ?? 0
+        expect(topPutsBefore).toBeGreaterThan(0)
+
+        // First grow across the 2560 px strip boundary (+70 px), then within strip 2 (+70 px, +70 px).
+        page.height = 2670
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        // Before any frame runs, the existing bottom strip must stay allocated (no blank blink).
+        expect(stripsBefore[1]?.width).toBe(1000)
+        expect(stripsBefore[1]?.height).toBe(1320)
+        expect(stripsBefore[1]?.hidden).toBe(false)
+        await frames(60)
+        const strips3 = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(strips3.length).toBe(3)
+        expect(strips3[2]?.width).toBe(1000)
+        expect(strips3[2]?.hidden).toBe(false)
+
+        for (const nextH of [2740, 2810]) {
+          page.height = nextH
+          win.dispatchEvent(new win.Event('resize'))
+          await settle()
+          expect(strips3[2]?.width).toBe(1000)
+          expect(strips3[2]?.height).toBe(1320)
+          expect(strips3[2]?.hidden).toBe(false)
+          await frames(60)
+        }
+        // Earlier strips on the page received zero extra putImageData calls.
+        expect(putsByCanvas.get(topStrip) ?? 0).toBe(topPutsBefore)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      page.height = 900
+      page.reducedMotion = false
+    }
+  })
+
+  test('cards removed while resting settle immediately without pouring (#1068)', async () => {
+    const realNow = performance.now
+    const savedClock = clock
+    clock += 10_000
+    performance.now = () => clock
+    const cardA = win.document.querySelector<HTMLElement>('.card[data-key="a"]')
+    const col = cardA?.parentElement
+    const nextSibling = cardA?.nextSibling ?? null
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await frames(10)
+        await frames(SLOW_AFTER, 50)
+        for (let i = 0; i < 400 && pending.size > 0; i++) await frames(1, 50)
+        expect(win.document.documentElement.getAttribute('data-snow-rest')).toBe('1')
+
+        // Remove card 'a' while resting: with no loop running (rafId === 0), measure runs with world.still = true.
+        const gapPutsBeforeRemove = seen.gapPuts
+        cardA?.remove()
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        await frames(25)
+
+        clock += 6 * 60_000
+        win.dispatchEvent(new win.Event('pointerdown'))
+        await settle()
+        const cardB = win.document.querySelector<HTMLElement>('.card[data-key="b"]')
+        expect(cardB).not.toBeNull()
+        await frames(25)
+        expect(seen.gapPuts - gapPutsBeforeRemove).toBeLessThanOrEqual(4)
+        const strips = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(strips[0]?.hidden).toBe(false)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      clock = savedClock
+      performance.now = realNow
+      if (cardA && col && !cardA.isConnected) col.insertBefore(cardA, nextSibling)
+    }
+  })
+
+  test('page shrink and growth across capacity steps keep floor and queued card heaps drawn (#1068)', async () => {
+    page.height = 4000
+    page.reducedMotion = true
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await frames(80)
+        const stripsTall = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(stripsTall.length).toBe(4)
+
+        // Shrink across a capacity step (4000 -> 1600 px): floor moves to ~1552 px (strip 1) and must be drawn.
+        page.height = 1600
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        const stripsShort = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(stripsShort.length).toBe(2)
+        const strip1 = stripsShort[1]
+        if (!strip1) throw new Error('missing strip 1 after shrink')
+        const putsBeforeShrinkDrain = putsByCanvas.get(strip1) ?? 0
+        await frames(60)
+        expect(strip1.width).toBe(1000)
+        expect(strip1.hidden).toBe(false)
+        expect(putsByCanvas.get(strip1) ?? 0).toBeGreaterThan(putsBeforeShrinkDrain)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      page.height = 900
+      page.reducedMotion = false
+    }
+
+    // Grow across a capacity step (900 -> 4000 px) before the first drain: card heaps queued at 900 must still paint.
+    page.height = 900
+    page.reducedMotion = true
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        page.height = 4000
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        await frames(80)
+        const strips = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        const strip0 = strips[0]
+        if (!strip0) throw new Error('missing strip 0 after growth')
+        expect(strip0.width).toBe(1000)
+        expect(strip0.hidden).toBe(false)
+        expect(putsByCanvas.get(strip0) ?? 0).toBeGreaterThan(0)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      page.height = 900
+      page.reducedMotion = false
+    }
+  })
+
+  test('offscreen strips hide via opacity after warm-up without scroll listeners or repaint (#1068)', async () => {
+    const realNow = performance.now
+    const savedClock = clock
+    clock += 10_000
+    performance.now = () => clock
+    const prevIO = Object.getOwnPropertyDescriptor(g, 'IntersectionObserver')
+    type IOCb = (entries: { target: Element; isIntersecting: boolean }[]) => void
+    const ioState: { cb?: IOCb } = {}
+    const observed = new Set<Element>()
+    Object.defineProperty(g, 'IntersectionObserver', {
+      configurable: true,
+      writable: true,
+      value: class {
+        constructor(cb: IOCb) {
+          ioState.cb = cb
+        }
+        observe(el: Element) {
+          observed.add(el)
+        }
+        unobserve(el: Element) {
+          observed.delete(el)
+        }
+        disconnect() {
+          observed.clear()
+        }
+      },
+    })
+    page.height = 4000
+    try {
+      const listenersBefore = counts.scrollListeners
+      const { settle, unmount } = await mount()
+      try {
+        await settle()
+        await frames(20, 40)
+        const strips = [...win.document.querySelectorAll<HTMLCanvasElement>('.snow-heaps > canvas')]
+        expect(strips.length).toBe(4)
+        const firstStrip = strips[0]
+        const lastStrip = strips[3]
+        if (!firstStrip || !lastStrip) throw new Error('missing expected strips')
+        expect(counts.scrollListeners).toBe(listenersBefore)
+        expect(firstStrip.style.opacity).toBe('')
+        expect(lastStrip.style.opacity).toBe('0')
+        expect(lastStrip.width).toBe(1000)
+
+        const putsBefore = seen.puts
+        g.scrollY = 3400
+        ioState.cb?.([
+          { target: firstStrip, isIntersecting: false },
+          { target: lastStrip, isIntersecting: true },
+        ])
+        expect(firstStrip.style.opacity).toBe('0')
+        expect(lastStrip.style.opacity).toBe('')
+        expect(seen.puts).toBe(putsBefore)
+        expect(counts.scrollListeners).toBe(listenersBefore)
+      } finally {
+        await unmount()
+      }
+    } finally {
+      g.scrollY = 0
+      page.height = 900
+      clock = savedClock
+      performance.now = realNow
+      if (prevIO) Object.defineProperty(g, 'IntersectionObserver', prevIO)
+      else delete g.IntersectionObserver
     }
   })
 
