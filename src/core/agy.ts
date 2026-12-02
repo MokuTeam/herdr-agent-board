@@ -474,8 +474,10 @@ export function parseAgyTail(lines: readonly string[]): TranscriptInfo {
  * The last turns of an Antigravity transcript for the session sheet, without thinking or
  * system metadata wrappers; messages whole, within the thread's budget (fitThread).
  */
-export function parseAgyConversation(lines: readonly string[], limit = 40): ConversationTurn[] {
-  return fitThread(readTranscript(lines).conversation.slice(-limit))
+export function parseAgyConversation(lines: readonly string[], limit = 40, textOnly = false): ConversationTurn[] {
+  const conv = readTranscript(lines).conversation
+  const kept = textOnly ? conv.filter(t => t.role === 'user' || t.role === 'assistant') : conv
+  return fitThread(kept.slice(-limit))
 }
 
 /**

@@ -135,8 +135,20 @@ describe('the tools', () => {
       'anna [1a2b3c4d]',
       '-- hi',
     ])
+    expect(toolRun('agents', { op: 'tail', to: 'anna [1a2b3c4d]' }).argv).toEqual(['tail', '--', 'anna [1a2b3c4d]'])
+    expect(toolRun('agents', { op: 'tail', to: 'anna', turns: 4 }).argv).toEqual(['tail', '-n', '4', '--', 'anna'])
+    expect(toolRun('agents', { op: 'tail', to: 'anna', lines: 3 }).argv).toEqual(['tail', '-n', '3', '--', 'anna'])
     expect(bad('agents', { op: 'send', to: '--session', message: 'x' })).toMatch(/to/)
     expect(bad('agents', { op: 'send', to: 'ben' })).toMatch(/send needs message/)
+    expect(bad('agents', { op: 'tail', to: '--session' })).toMatch(/to/)
+    expect(bad('agents', { op: 'tail' })).toMatch(/tail needs to/)
+    expect(bad('agents', { op: 'tail', to: 'anna', turns: 0 })).toMatch(/turns is 1 to/)
+    expect(bad('agents', { op: 'tail', to: 'anna', turns: 61 })).toMatch(/turns is 1 to/)
+    expect(bad('agents', { op: 'tail', to: 'anna', turns: 2, lines: 3 })).toBe('turns or lines, not both')
+    expect(bad('agents', { op: 'nope' })).toBe('op is list, send or tail')
+    const agentsTool = HTTP_TOOLS.find(t => t.name === 'agents')
+    expect(agentsTool?.description).toContain('tail')
+    expect(agentsTool?.inputSchema.properties.op.enum).toEqual(['list', 'send', 'tail'])
     expect(toolRun('threads', { op: 'show', key: 'atlas-12', last: 3 }).argv).toEqual([
       'thread',
       'show',

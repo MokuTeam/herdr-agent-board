@@ -349,7 +349,7 @@ export function piSessionCwd(firstLine: string): string {
  * budget (fitThread). Thinking, the system prompt and what extensions put into the context are left
  * out.
  */
-export function parsePiConversation(lines: readonly string[], limit = 40): ConversationTurn[] {
+export function parsePiConversation(lines: readonly string[], limit = 40, textOnly = false): ConversationTurn[] {
   const newest: ConversationTurn[] = [] // newest first while the branch is walked back
   const done = new Set<string>() // tool calls with a result: results come after their call
   walkBranch(
@@ -392,7 +392,9 @@ export function parsePiConversation(lines: readonly string[], limit = 40): Conve
         }
       }
     },
-    () => newest.filter(t => t.role !== 'tool').length >= limit,
+    () =>
+      newest.filter(t => (textOnly ? t.role === 'user' || t.role === 'assistant' : t.role !== 'tool')).length >= limit,
   )
-  return fitThread(newest.slice(0, limit).reverse())
+  const kept = textOnly ? newest.filter(t => t.role === 'user' || t.role === 'assistant') : newest
+  return fitThread(kept.slice(0, limit).reverse())
 }

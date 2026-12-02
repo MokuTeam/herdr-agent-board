@@ -25,7 +25,7 @@ export interface AgyHome {
   conversationDbPath(session: string | null): string | null
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
-  sessionThread(session: string, limit?: number): SessionThread
+  sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
   sessionTitle(session: string | null): string
   sessionCwd(session: string | null): string
   /** Source conversation UUID from `parent_references` when this conversation is a fork, else null. */
@@ -384,16 +384,19 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return (transcriptInfo(session)?.bgTasks?.length ?? 0) > 0
   }
 
-  function sessionThread(session: string, limit = 40): SessionThread {
+  function sessionThread(session: string, limit = 40, opts?: { textOnly?: boolean }): SessionThread {
     if (!session || !isAgySession(session)) return { conversation: [], queued: [] }
     const file = transcriptFile(session)
     const st = statOf(file)
     if (!st?.isFile()) return { conversation: [], queued: [] }
+    const textOnly = opts?.textOnly === true
+    const need = textOnly ? limit : limit / 3
     try {
-      let conversation = parseAgyConversation([], limit)
+      let conversation = parseAgyConversation([], limit, textOnly)
       for (const bytes of THREAD_WINDOWS) {
-        conversation = parseAgyConversation(readTail(file, st.size, bytes).split('\n'), limit)
-        if (conversation.filter(t => t.role !== 'tool').length >= limit / 3 || bytes >= st.size) break
+        conversation = parseAgyConversation(readTail(file, st.size, bytes).split('\n'), limit, textOnly)
+        const count = textOnly ? conversation.length : conversation.filter(t => t.role !== 'tool').length
+        if (count >= need || bytes >= st.size) break
       }
       return { conversation, queued: [] }
     } catch {

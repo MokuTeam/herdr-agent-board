@@ -38,6 +38,7 @@ import { isPiItem } from '../../core/pi.ts'
 import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
+import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { ConversationTurn } from '../../core/transcript.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
@@ -137,7 +138,14 @@ function byBoard(item: Item, conv: ConversationTurn[]): ConversationTurn[] {
   )
 }
 
-async function detail(app: SessionApp, item: Item) {
+function tailLimit(params?: URLSearchParams): number | undefined {
+  const raw = params?.get('tail') ?? ''
+  if (!/^\d+$/.test(raw)) return undefined
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n >= 1 ? Math.min(n, MAX_TAIL_TURNS) : undefined
+}
+
+async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
   const { transcript: savedTranscript, claudeRoot, alive, since, pipe, apiError, ...shown } = item
   const transcript =
@@ -148,15 +156,22 @@ async function detail(app: SessionApp, item: Item) {
           return deps.homes.liveSessions([profiles.inheritedDir, ...profiles.list.map(profile => profile.dir)])
         })
       : null)
+  const tail = tailLimit(params)
+  const limit = tail ?? 60
+  const textOnly = tail !== undefined
+  const textOpts = textOnly ? { textOnly: true } : undefined
   // queued: the user's messages Claude has not taken in yet (queueWindow).
   // A pi session's turns are in its session file, its key.
   const thread = isAgyItem(item)
-    ? deps.agy.sessionThread(item.session ?? '', 60)
+    ? deps.agy.sessionThread(item.session ?? '', limit, textOpts)
     : isCodexItem(item)
-      ? deps.codex.sessionThread(item.session ?? '', 60)
+      ? deps.codex.sessionThread(item.session ?? '', limit, textOpts)
       : isPiItem(item)
-        ? deps.pi.sessionThread(item.session ?? '', 60)
-        : deps.claude.sessionThread(transcript ?? '', 60, queueWindow(deps, item), { compactions: !!item.compact })
+        ? deps.pi.sessionThread(item.session ?? '', limit, textOpts)
+        : deps.claude.sessionThread(transcript ?? '', limit, queueWindow(deps, item), {
+            compactions: !!item.compact,
+            ...(textOnly && { textOnly: true }),
+          })
   const conversation = byBoard(item, withSessions(app.items(), thread.conversation))
   // helpers: every subagent, fork, workflow agent and teammate, newest first (adapters/helpers.ts).
   const own = isAgyItem(item)
@@ -771,7 +786,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'GET',
       path: /^\/api\/session\/([^/]+)$/,
-      handle: withItem(async item => json(200, await detail(app, item))),
+      handle: withItem(async (item, _req, ctx) => json(200, await detail(app, item, ctx.url.searchParams))),
     },
     helperRoute(app),
     // Answering a dialog presses keys in a session, and so do Stop and Send now (#330), an archive

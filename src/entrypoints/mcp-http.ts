@@ -20,6 +20,7 @@ import { uploadsCheck } from '../adapters/own-files.ts'
 import { audit } from '../adapters/team-store.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
+import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import {
   Bad,
   jsonRpcServer,
@@ -115,13 +116,15 @@ export const HTTP_TOOLS = [
   {
     name: 'agents',
     description:
-      'The sessions on the board (every agent kind, running and sleeping, on every device): list, or send one a message, typed in once it is free; the reply comes back as a board reminder.',
+      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in once it is free; the reply comes back as a board reminder.',
     inputSchema: {
       type: 'object',
       properties: {
-        op: { type: 'string', enum: ['list', 'send'] },
-        to: { type: 'string', description: 'send: a name, "Name [ref]" or key from list' },
+        op: { type: 'string', enum: ['list', 'send', 'tail'] },
+        to: { type: 'string', description: 'send, tail: a name, "Name [ref]" or key from list' },
         message: { type: 'string', description: 'send: the text' },
+        turns: { type: 'integer', minimum: 1, maximum: MAX_TAIL_TURNS, description: 'tail: last N turns (default 6)' },
+        lines: { type: 'integer', minimum: 1, maximum: MAX_TAIL_TURNS, description: 'tail: alias for turns' },
       },
       required: ['op'],
       additionalProperties: false,
@@ -301,7 +304,15 @@ function agentsArgv(a: Record<string, unknown>): string[] {
     const to = need(targetWord(a.to, 'to'), 'send needs to: a session name or key')
     return ['send', '--', to, need(textOf(a.message, 'message'), 'send needs message: the text to send')]
   }
-  throw new Bad('op is list or send')
+  if (a.op === 'tail') {
+    const to = need(targetWord(a.to, 'to'), 'tail needs to: a session name or key')
+    if (a.turns !== undefined && a.lines !== undefined) throw new Bad('turns or lines, not both')
+    const n = a.turns ?? a.lines
+    if (n !== undefined && (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > MAX_TAIL_TURNS))
+      throw new Bad(`turns is 1 to ${MAX_TAIL_TURNS}`)
+    return ['tail', ...(n !== undefined ? ['-n', String(n)] : []), '--', to]
+  }
+  throw new Bad('op is list, send or tail')
 }
 
 /**

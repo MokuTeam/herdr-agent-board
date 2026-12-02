@@ -176,10 +176,12 @@ function readThread(
   // Screenshots and big tool results can fill megabytes: read further back when the window held few turns.
   let items: ConversationTurn[] = []
   let text = ''
+  const need = opts.textOnly ? limit : limit / 3
   for (const bytes of [2 << 20, 8 << 20]) {
     text = readTail(path, st.size, bytes)
     items = parseConversation(text.split('\n'), Number.POSITIVE_INFINITY, opts)
-    if (items.filter(i => i.role !== 'tool').length >= limit / 3 || bytes >= st.size) break
+    const count = opts.textOnly ? items.length : items.filter(i => i.role !== 'tool').length
+    if (count >= need || bytes >= st.size) break
   }
   return { items: fitThread(items.slice(-limit)), text }
 }
