@@ -100,6 +100,8 @@ export function boardConnection({
     }
     stream.onmessage = event => {
       if (current !== epoch) return
+      // A message that gives no board leaves nothing to patch.
+      whole = null
       try {
         const value: unknown = JSON.parse(event.data)
         if (isBoard(value)) take(value)
@@ -107,10 +109,13 @@ export function boardConnection({
     }
     stream.addEventListener('patch', event => {
       if (current !== epoch) return
+      let value: BoardMessage | null = null
       try {
-        const value = applyBoardPatch(whole, JSON.parse(event.data))
-        // Out of step with the board: a new stream starts with it whole.
-        if (!value) return resume()
+        value = applyBoardPatch(whole, JSON.parse(event.data))
+      } catch {}
+      // Out of step with the board: a new stream starts with it whole.
+      if (!value) return resume()
+      try {
         take(value)
       } catch {}
     })

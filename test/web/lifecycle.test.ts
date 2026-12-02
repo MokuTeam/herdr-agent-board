@@ -451,8 +451,14 @@ test('a patch changes the board its own stream gave; one that does not fit opens
   assert.equal(streams[1]?.closed, true)
   assert.equal(streams.length, 3)
   assert.equal(received.length, 4)
+  // After a message that gave no board, the next patch has nothing to change either.
+  streams[2]?.onmessage?.(message({ items: [], tag: 'again' }))
+  streams[2]?.onmessage?.(new MessageEvent('message', { data: '{broken' }))
+  streams[2]?.patch({ set: { tag: 'onto what was before' } })
+  assert.equal(streams.length, 4)
+  assert.equal(received.length, 5)
   // A patch late from a stream already closed changes nothing and opens nothing.
   streams[0]?.patch({ order: ['gone'] })
-  assert.equal(streams.length, 3)
+  assert.equal(streams.length, 4)
   connection.suspend()
 })
