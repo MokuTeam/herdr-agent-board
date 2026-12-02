@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import type { ThreadHead } from '../core/work-threads.ts'
 import type { WorkdeskEvent } from '../core/workdesk-events.ts'
 import { type BoardDb, openDb, type Tx } from './db.ts'
 import { MIGRATIONS } from './db-schema.ts'
@@ -37,8 +38,17 @@ type BoardEventType =
   | 'task.stage_overdue'
   | 'service.unavailable'
   | 'service.recovered'
+  | 'thread.changed'
 
-type Metadata = {
+type ThreadChange = {
+  thread_id: string
+  key: string
+  ref: string | null
+  rev: number
+  changed: Partial<Pick<ThreadHead, 'status' | 'summary'> & { state: NonNullable<ThreadHead['state']> | null }>
+  at: number
+}
+type Metadata = Partial<ThreadChange> & {
   session_id?: string
   board_task_id?: number
   source_event_id?: number
@@ -132,6 +142,25 @@ export function boardEventStore(db: BoardDb) {
   }
   return {
     read,
+    publishThreadChanges(content: BoardDb) {
+      const rows = content.db
+        .query<{ seq: number; at: number; metadata: string }, [number]>(
+          'SELECT seq, at, metadata FROM thread_event_outbox ORDER BY seq LIMIT ?',
+        )
+        .all(EVENT_BATCH)
+      const last = rows.at(-1)
+      if (!last) return
+      const key = 'thread_outbox'
+      db.write('board-events', tx => {
+        const cursor = number(key)
+        if (last.seq <= cursor) return
+        for (const row of rows)
+          if (row.seq > cursor) event(tx, 'thread.changed', row.at, JSON.parse(row.metadata) as ThreadChange)
+        set(tx, key, last.seq)
+      })
+      // A retry after the feed commit sees the saved cursor and only cleans up the outbox.
+      content.write('board-events', tx => tx.db.query('DELETE FROM thread_event_outbox WHERE seq <= ?').run(last.seq))
+    },
     replayFloor: () => number('replay_floor'),
     readerCursor: () => number('reader_ack'),
     highWater: () =>

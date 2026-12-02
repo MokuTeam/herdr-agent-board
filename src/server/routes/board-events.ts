@@ -33,9 +33,11 @@ export function boardEventRoutes(events: BoardEvents): Route[] {
           req,
           cursor,
           position => {
-            if (!events.enabled() || position < store.replayFloor() || position > store.highWater())
+            if (!events.enabled()) throw new Error('Board event stream must reconnect')
+            const current = events.store()
+            if (position < current.replayFloor() || position > current.highWater())
               throw new Error('Board event stream must reconnect')
-            return store.read(position)
+            return current.read(position)
           },
           events.listen,
         )

@@ -274,6 +274,31 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE threads ADD COLUMN verify TEXT;
     `,
   },
+  {
+    version: 10,
+    store: 'threads',
+    // The thread change and this event commit together, before the event gets its public feed ID.
+    sql: `
+      CREATE TABLE thread_event_outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, metadata TEXT NOT NULL
+      ) STRICT;
+      CREATE TRIGGER thread_changed AFTER UPDATE OF status, summary, state ON threads
+      WHEN OLD.status IS NOT NEW.status OR OLD.summary IS NOT NEW.summary OR OLD.state IS NOT NEW.state
+      BEGIN
+        INSERT INTO thread_event_outbox (at, metadata) VALUES (
+          NEW.updated_at,
+          json_object('thread_id', NEW.id, 'key', NEW.key, 'ref', NEW.ref, 'rev', NEW.rev, 'at', NEW.updated_at,
+            'changed', json_remove(
+              json_object('status', NEW.status, 'summary', NEW.summary, 'state', json(NEW.state)),
+              CASE WHEN OLD.status IS NEW.status THEN '$.status' ELSE '$._' END,
+              CASE WHEN OLD.summary IS NEW.summary THEN '$.summary' ELSE '$._' END,
+              CASE WHEN OLD.state IS NEW.state THEN '$.state' ELSE '$._' END
+            )
+          )
+        );
+      END;
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

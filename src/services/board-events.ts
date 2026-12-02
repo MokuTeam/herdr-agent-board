@@ -4,7 +4,7 @@ import {
   type SessionObservation,
   type StageObservation,
 } from '../adapters/board-event-store.ts'
-import type { BoardDb } from '../adapters/db.ts'
+import { type BoardDb, openDb } from '../adapters/db.ts'
 import { type HerdrSnapshot, nativeBoardSid } from '../adapters/herdr.ts'
 import type { Item } from '../core/types.ts'
 import { object } from '../core/workdesk.ts'
@@ -41,6 +41,7 @@ export function sessionObservations(snapshot: HerdrSnapshot, items: readonly Ite
 
 export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
   let db: BoardDb | null = null
+  let content: BoardDb | null = null
   let stageTimer: ReturnType<typeof setTimeout> | undefined
   let stopping = false
   let dispatch: Promise<void> | undefined
@@ -58,7 +59,14 @@ export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
     if (stopping) throw new Error('Board events stopped')
     db ??= openBoardEventDb()
     if (!db) throw new Error('Board event store unavailable')
-    return boardEventStore(db)
+    const journal = boardEventStore(db)
+    if (enabled()) {
+      safe(() => {
+        content ??= openDb({ create: false })
+        if (content && !content.newer) journal.publishThreadChanges(content)
+      })
+    }
+    return journal
   }
   const notify = () => {
     for (const listener of listeners) listener()
@@ -204,6 +212,8 @@ export function createBoardEvents(deps: Deps, deliver: typeof send = send) {
       listeners.clear()
       db?.close()
       db = null
+      content?.close()
+      content = null
     },
   }
 }

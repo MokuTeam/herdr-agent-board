@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { boardEventStore, openBoardEventDb } from '../../src/adapters/board-event-store.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import type { HerdrPane, HerdrSnapshot } from '../../src/adapters/herdr.ts'
+import { appendEntry, createThread } from '../../src/adapters/work-thread-store.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
 import { changeWorkerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { normalizeConfig } from '../../src/core/categories.ts'
@@ -233,6 +234,61 @@ test('local coordinator API uses event IDs for live delivery, restart replay, an
     const ack = await route(service, '/ack', { method: 'POST', headers, body: '{"through":1}' })
     expect(await ack.json()).toEqual({ ok: true })
     expect((await route(service, '/ack', { method: 'POST', headers, body: '{"through":10}' })).status).toBe(400)
+    const db = openDb()
+    if (!db) throw new Error('thread database unavailable')
+    try {
+      const author = { kind: 'session' as const, key: 'pane-1', name: 'Исполнитель %' }
+      const { head } = db.write('test', tx =>
+        createThread(tx, { lane: 'board', title: 'Case', status: 'doing', ref: 'Case 10 %', author, at }),
+      )
+      const post = (status: 'doing' | 'done', summary: string, time: number, rollback = false) =>
+        db.write('test', tx => {
+          const result = appendEntry(tx, head.id, {
+            type: 'note',
+            author,
+            at: time,
+            text: 'private post body',
+            files: [{ name: 'private.txt', ref: 'private/path', size: 10 }],
+            set: { status, summary },
+          })
+          if (rollback) throw new Error('rollback')
+          return result.head
+        })
+      expect(() => post('done', 'rolled back', at + 1, true)).toThrow('rollback')
+      post('doing', head.summary, at + 2)
+      const posted = post('doing', 'new summary', at + 3)
+      db.write('test', tx =>
+        appendEntry(tx, head.id, { type: 'note', author, at: at + 4, set: { state: 'reviewed', status: 'done' } }),
+      )
+      const changes = service.store().read(1)
+      expect(changes).toEqual([
+        {
+          id: 2,
+          type: 'thread.changed',
+          created_at: at + 3,
+          thread_id: head.id,
+          key: head.key,
+          ref: head.ref ?? null,
+          rev: posted.rev,
+          changed: { summary: 'new summary' },
+          at: at + 3,
+        },
+        {
+          id: 3,
+          type: 'thread.changed',
+          created_at: at + 4,
+          thread_id: head.id,
+          key: head.key,
+          ref: head.ref ?? null,
+          rev: posted.rev + 1,
+          changed: { status: 'done', state: { text: 'reviewed', at: at + 4, by: author } },
+          at: at + 4,
+        },
+      ])
+      expect((await route(service, '/ack', { method: 'POST', headers, body: '{"through":2}' })).status).toBe(200)
+    } finally {
+      db.close()
+    }
   } finally {
     await reader.cancel()
     await service.stop()
@@ -240,18 +296,21 @@ test('local coordinator API uses event IDs for live delivery, restart replay, an
   const next = createBoardEvents(deps)
   try {
     next.observe(snapshot(live(worker, 'p1')), [item(worker, 'p1')], at + 1)
-    const response = await route(next, '', { headers: { ...headers, 'Last-Event-ID': '1' } })
+    const response = await route(next, '', { headers: { ...headers, 'Last-Event-ID': '2' } })
     const replay = response.body?.getReader()
     if (!replay) throw new Error('missing replay')
     try {
       await replay.read()
-      expect(decoder.decode((await replay.read()).value)).toContain('id: 2\nevent: session.free\n')
+      const tail = decoder.decode((await replay.read()).value)
+      expect(tail).toContain('id: 3\nevent: thread.changed\n')
+      expect(tail).toContain('id: 4\nevent: session.free\n')
+      expect(tail).not.toContain('id: 2\n')
     } finally {
       await replay.cancel()
     }
     const reset = await route(next, '?since=42', { headers })
     expect(reset.status).toBe(409)
-    expect(await reset.json()).toEqual({ error: 'cursor_reset', high_water: 2, reset_cursor: 0 })
+    expect(await reset.json()).toEqual({ error: 'cursor_reset', high_water: 4, reset_cursor: 0 })
   } finally {
     await next.stop()
   }

@@ -413,6 +413,8 @@ export function replaceContents(live: BoardDb, from: string, by: string, note: s
         }[]
       ).map(r => r.name)
       for (const name of tables) {
+        // Preserve pending live events and their sequence when restoring older thread content.
+        if (name === 'thread_event_outbox') continue
         const columns = (db.query(`PRAGMA main.table_info(${q(name)})`).all() as { name: string }[])
           .map(c => q(c.name))
           .join(', ')
