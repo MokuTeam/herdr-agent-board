@@ -1,13 +1,12 @@
-// Full-viewport snowfall overlay (pointer-events: none): 3 depth-layered soft round sprites,
-// fade-in/out, thin translucent card-top snowdrifts, shake-off burst on card move, done snow cap
-// with soft corner overhangs and one-time glint, zero per-frame layout reads, and automatic pause
-// on hidden tabs, idle windows, or prefers-reduced-motion.
+// Full-viewport falling-sand snowfall overlay (pointer-events: none): 3 depth-layered airborne
+// flake sprites that turn into granular snow on impact, chunked cellular sand simulation rendered
+// via one offscreen ImageData putImageData + one scaled drawImage per frame, CSS frost by card
+// state, zero per-frame layout reads, and automatic pause on hidden, idle, or reduced-motion.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  CARD_EDGE_INSET,
+  brushSnow,
   type CardCol,
-  type CardPile,
   type CardRect,
   createSnowWorld,
   FADE_IN_SEC,
@@ -16,6 +15,8 @@ import {
   flakeOpacity,
   frostTransitionFrom,
   IDLE_TIMEOUT_MS,
+  renderGridToImageData,
+  resizeSnowWorld,
   resolveSnowEnabled,
   SNOW_KEY,
   type SnowWorld,
@@ -110,9 +111,8 @@ function makeLayerSprite(dark: boolean, layer: FlakeLayer): HTMLCanvasElement | 
     return off
   }
 
-  // Light theme: smaller outer fraction (0.30) gives ample canvas padding for a soft cool downward
-  // shadow crescent underneath an upward-shifted bright white snow disc so it reads on #fff / #f5f5f5
-  // without a hard ring outline.
+  // Light theme: cool downward shadow crescent under an upward-shifted white disc so flakes read
+  // clearly on #fff / #f5f5f5 without a hard outline.
   const outer = size * 0.3
   const shadowY = c + 3.0
   const shadowR = outer * 1.16
@@ -143,166 +143,6 @@ function makeFlakeSprites(dark: boolean): SpriteTriple {
   return [makeLayerSprite(dark, 0), makeLayerSprite(dark, 1), makeLayerSprite(dark, 2)]
 }
 
-function traceSmoothCurve(ctx: CanvasRenderingContext2D, pts: readonly { x: number; y: number }[]): void {
-  if (pts.length < 2) return
-  const first = pts[0]
-  if (!first) return
-  ctx.moveTo(first.x, first.y)
-  for (let i = 1; i < pts.length - 1; i++) {
-    const cur = pts[i]
-    const next = pts[i + 1]
-    if (!cur || !next) continue
-    const midX = (cur.x + next.x) * 0.5
-    const midY = (cur.y + next.y) * 0.5
-    ctx.quadraticCurveTo(cur.x, cur.y, midX, midY)
-  }
-  const last = pts[pts.length - 1]
-  if (last) ctx.lineTo(last.x, last.y)
-}
-
-function traceDoneCapPath(ctx: CanvasRenderingContext2D, rect: CardRect, bins: readonly number[]): void {
-  const n = bins.length
-  const innerLeft = rect.left + CARD_EDGE_INSET
-  const innerWidth = Math.max(1, rect.width - CARD_EDGE_INSET * 2)
-  const pts: { x: number; y: number }[] = [
-    { x: rect.left - 3.0, y: rect.top + 4.4 },
-    { x: rect.left + 1.5, y: rect.top - 1.4 },
-  ]
-  for (let i = 0; i < n; i++) {
-    pts.push({
-      x: innerLeft + ((i + 0.5) / n) * innerWidth,
-      y: rect.top - (bins[i] ?? 0),
-    })
-  }
-  pts.push({ x: rect.right - 1.5, y: rect.top - 1.4 })
-  pts.push({ x: rect.right + 3.0, y: rect.top + 4.4 })
-
-  ctx.beginPath()
-  traceSmoothCurve(ctx, pts)
-  ctx.quadraticCurveTo(rect.right - 0.5, rect.top + 5.2, rect.right - 7, rect.top + 2.2)
-  ctx.lineTo(rect.left + 7, rect.top + 2.2)
-  ctx.quadraticCurveTo(rect.left + 0.5, rect.top + 5.2, rect.left - 3.0, rect.top + 4.4)
-  ctx.closePath()
-}
-
-function drawPile(
-  ctx: CanvasRenderingContext2D,
-  rect: CardRect,
-  pile: CardPile,
-  dark: boolean,
-  masterAlpha: number,
-): void {
-  const bins = pile.bins
-  const n = bins.length
-  if (n === 0 || masterAlpha <= 0.01) return
-
-  let maxH = 0
-  for (let i = 0; i < n; i++) {
-    const h = bins[i] ?? 0
-    if (h > maxH) maxH = h
-  }
-  if (maxH < 0.2) return
-
-  const innerLeft = rect.left + CARD_EDGE_INSET
-  const innerWidth = Math.max(1, rect.width - CARD_EDGE_INSET * 2)
-  const baseY = rect.top + 1.1
-
-  ctx.save()
-  ctx.globalAlpha = masterAlpha
-
-  if (pile.isDoneCap) {
-    traceDoneCapPath(ctx, rect, bins)
-    if (dark) {
-      const grad = ctx.createLinearGradient(0, rect.top - maxH, 0, rect.top + 4)
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.96)')
-      grad.addColorStop(0.55, 'rgba(238, 244, 252, 0.92)')
-      grad.addColorStop(1, 'rgba(196, 212, 234, 0.82)')
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.42)'
-      ctx.shadowBlur = 4
-      ctx.shadowOffsetY = 2
-      ctx.fillStyle = grad
-      ctx.fill()
-    } else {
-      // Soft ambient halo beneath the upper rim so pure white snow reads cleanly on #f6f6f4 without an outline.
-      ctx.save()
-      ctx.shadowColor = 'rgba(72, 104, 148, 0.44)'
-      ctx.shadowBlur = 4
-      ctx.shadowOffsetY = 0.8
-      ctx.fillStyle = 'rgba(216, 232, 252, 0.72)'
-      ctx.fill()
-      ctx.restore()
-
-      const grad = ctx.createLinearGradient(0, rect.top - maxH, 0, rect.top + 4)
-      grad.addColorStop(0, 'rgba(255, 255, 255, 1)')
-      grad.addColorStop(0.5, 'rgba(240, 248, 255, 0.98)')
-      grad.addColorStop(0.84, 'rgba(198, 220, 244, 0.96)')
-      grad.addColorStop(1, 'rgba(168, 198, 232, 0.94)')
-      ctx.shadowColor = 'rgba(62, 92, 134, 0.48)'
-      ctx.shadowBlur = 6
-      ctx.shadowOffsetY = 2.6
-      ctx.fillStyle = grad
-      ctx.fill()
-    }
-
-    // One-time quiet diagonal glint sweeping across the cap when entering done.
-    if (pile.glint && pile.glint.duration > 0) {
-      const p = Math.max(0, Math.min(1, pile.glint.elapsed / pile.glint.duration))
-      const envelope = Math.sin(p * Math.PI)
-      if (envelope > 0.01) {
-        ctx.save()
-        ctx.shadowBlur = 0
-        ctx.shadowOffsetY = 0
-        traceDoneCapPath(ctx, rect, bins)
-        ctx.clip()
-        const sweepX = rect.left - 36 + p * (rect.width + 72)
-        const glintGrad = ctx.createLinearGradient(sweepX - 22, rect.top - maxH, sweepX + 22, rect.top + 4)
-        glintGrad.addColorStop(0, 'rgba(255, 255, 255, 0)')
-        glintGrad.addColorStop(0.5, `rgba(255, 255, 255, ${(0.55 * envelope).toFixed(3)})`)
-        glintGrad.addColorStop(1, 'rgba(255, 255, 255, 0)')
-        ctx.fillStyle = glintGrad
-        ctx.fillRect(rect.left - 4, rect.top - maxH - 2, rect.width + 8, maxH + 8)
-        ctx.restore()
-      }
-    }
-
-    ctx.restore()
-    return
-  }
-
-  const pts: { x: number; y: number }[] = [{ x: rect.left + 3, y: baseY }]
-  for (let i = 0; i < n; i++) {
-    pts.push({
-      x: innerLeft + ((i + 0.5) / n) * innerWidth,
-      y: rect.top - (bins[i] ?? 0),
-    })
-  }
-  pts.push({ x: rect.right - 3, y: baseY })
-
-  ctx.beginPath()
-  traceSmoothCurve(ctx, pts)
-  ctx.closePath()
-
-  const grad = ctx.createLinearGradient(0, rect.top - maxH, 0, baseY)
-  if (dark) {
-    grad.addColorStop(0, 'rgba(252, 254, 255, 0.88)')
-    grad.addColorStop(0.6, 'rgba(232, 240, 252, 0.78)')
-    grad.addColorStop(1, 'rgba(190, 206, 228, 0.58)')
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.32)'
-    ctx.shadowBlur = 3
-    ctx.shadowOffsetY = 1.5
-  } else {
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)')
-    grad.addColorStop(0.55, 'rgba(236, 245, 255, 0.94)')
-    grad.addColorStop(1, 'rgba(192, 214, 238, 0.88)')
-    ctx.shadowColor = 'rgba(72, 100, 140, 0.34)'
-    ctx.shadowBlur = 4
-    ctx.shadowOffsetY = 1.8
-  }
-  ctx.fillStyle = grad
-  ctx.fill()
-  ctx.restore()
-}
-
 function drawFlake(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -326,10 +166,35 @@ function drawFlake(
   ctx.globalAlpha = 1
 }
 
+interface GridBuffer {
+  canvas: HTMLCanvasElement
+  ctx: CanvasRenderingContext2D
+  imageData: ImageData
+  cols: number
+  rows: number
+}
+
+function syncGridBuffer(world: SnowWorld, existing: GridBuffer | null): GridBuffer | null {
+  const cols = world.grid.cols
+  const rows = world.grid.rows
+  if (cols <= 0 || rows <= 0 || typeof document === 'undefined') return null
+  if (existing && existing.cols === cols && existing.rows === rows) return existing
+
+  const canvas = existing?.canvas ?? document.createElement('canvas')
+  canvas.width = cols
+  canvas.height = rows
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const imageData = ctx.createImageData(cols, rows)
+  world.grid.renderFullDirty = true
+  return { canvas, ctx, imageData, cols, rows }
+}
+
 function renderWorld(
   ctx: CanvasRenderingContext2D,
   world: SnowWorld,
   sprites: SpriteTriple,
+  gridBuf: GridBuffer | null,
   dark: boolean,
   dpr: number,
   masterAlpha: number,
@@ -338,7 +203,7 @@ function renderWorld(
   ctx.clearRect(0, 0, world.width, world.height)
   if (masterAlpha <= 0.01) return
 
-  // Layer 0 (far) behind card piles for subtle depth.
+  // Layer 0 (far) behind settled granular heaps.
   for (let i = 0; i < world.flakes.length; i++) {
     const f = world.flakes[i]
     if (!f) continue
@@ -346,28 +211,24 @@ function renderWorld(
     drawFlake(ctx, f.x, f.y, f.radius, flakeOpacity(f, world.height) * masterAlpha, sprites[0], dark)
   }
 
-  for (let i = 0; i < world.rects.length; i++) {
-    const rect = world.rects[i]
-    if (!rect || rect.top < world.toolbarBottom || rect.top > world.height + 16) continue
-    const pile = world.piles.get(rect.id)
-    if (pile) drawPile(ctx, rect, pile, dark, masterAlpha)
+  // Granular heaps: one ImageData putImageData (only when dirty) + one scaled drawImage.
+  if (gridBuf && world.grid.cols > 0 && world.grid.rows > 0) {
+    if (renderGridToImageData(world, gridBuf.imageData.data, dark)) {
+      gridBuf.ctx.putImageData(gridBuf.imageData, 0, 0)
+    }
+    ctx.save()
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
+    ctx.globalAlpha = masterAlpha
+    ctx.drawImage(gridBuf.canvas, 0, 0, world.width, world.height)
+    ctx.restore()
   }
 
-  // Layers 1 and 2 (mid and near) in front of card piles.
+  // Layers 1 and 2 (mid and near) in front of heaps.
   for (let i = 0; i < world.flakes.length; i++) {
     const f = world.flakes[i]
-    if (!f) continue
-    if (f.layer === 0) continue
+    if (!f || f.layer === 0) continue
     drawFlake(ctx, f.x, f.y, f.radius, flakeOpacity(f, world.height) * masterAlpha, sprites[f.layer], dark)
-  }
-
-  // Short-lived burst flakes shaken loose when cards move.
-  for (let i = 0; i < world.burstFlakes.length; i++) {
-    const b = world.burstFlakes[i]
-    if (!b) continue
-    const lifeFade = Math.max(0, 1 - (b.life ?? 0) / Math.max(0.01, b.maxLife ?? 1))
-    const alpha = flakeOpacity(b, world.height) * lifeFade * masterAlpha
-    drawFlake(ctx, b.x, b.y, b.radius, alpha, sprites[b.layer], dark)
   }
 }
 
@@ -442,18 +303,20 @@ export function SnowCanvas() {
     canvas.height = Math.max(1, Math.floor(height * dpr))
 
     const world = createSnowWorld(width, height, { prefill: !reducedMotion })
+    let gridBuf = syncGridBuffer(world, null)
     let dark = isDarkTheme()
     let sprites = makeFlakeSprites(dark)
     let rafId = 0
     let lastFrameAt = 0
     let lastInputAt = performance.now()
+    let lastPointer: { x: number; y: number; t: number } | null = null
     let measureQueued = false
     let flipTimer: ReturnType<typeof setTimeout> | undefined
     let disposed = false
 
     const drawStatic = () => {
       seedStaticSnow(world)
-      renderWorld(ctx, world, sprites, dark, dpr, 1)
+      renderWorld(ctx, world, sprites, gridBuf, dark, dpr, 1)
     }
 
     const measureCards = () => {
@@ -464,10 +327,12 @@ export function SnowCanvas() {
       const nextH = window.innerHeight || 0
       if (nextDpr !== dpr || nextW !== world.width || nextH !== world.height) {
         dpr = nextDpr
-        world.width = nextW
-        world.height = nextH
         canvas.width = Math.max(1, Math.floor(nextW * dpr))
         canvas.height = Math.max(1, Math.floor(nextH * dpr))
+        if (nextW !== world.width || nextH !== world.height) {
+          resizeSnowWorld(world, nextW, nextH)
+          gridBuf = syncGridBuffer(world, gridBuf)
+        }
       }
 
       const toolbarBottom = document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? 0
@@ -537,7 +402,7 @@ export function SnowCanvas() {
       }
 
       stepSnow(world, dt)
-      renderWorld(ctx, world, sprites, dark, dpr, smoothFade(world.fade))
+      renderWorld(ctx, world, sprites, gridBuf, dark, dpr, smoothFade(world.fade))
       rafId = requestAnimationFrame(tick)
     }
 
@@ -570,7 +435,16 @@ export function SnowCanvas() {
 
     const onInput = (e: Event) => {
       const now = performance.now()
-      if (e.type === 'pointermove' && rafId !== 0 && now - lastInputAt < 1000) return
+      if (e.type === 'pointermove' && e instanceof PointerEvent) {
+        if (enabledRef.current && !reducedMotion && rafId !== 0 && lastPointer) {
+          const dtSec = Math.max(0.004, (now - lastPointer.t) / 1000)
+          const vx = (e.clientX - lastPointer.x) / dtSec
+          const vy = (e.clientY - lastPointer.y) / dtSec
+          brushSnow(world, e.clientX, e.clientY, vx, vy)
+        }
+        lastPointer = { x: e.clientX, y: e.clientY, t: now }
+        if (rafId !== 0 && now - lastInputAt < 1000) return
+      }
       lastInputAt = now
       ensureRunning()
     }
@@ -607,8 +481,9 @@ export function SnowCanvas() {
       if (nextDark === dark) return
       dark = nextDark
       sprites = makeFlakeSprites(dark)
+      world.grid.renderFullDirty = true
       if (reducedMotion) {
-        renderWorld(ctx, world, sprites, dark, dpr, 1)
+        renderWorld(ctx, world, sprites, gridBuf, dark, dpr, 1)
       } else if (rafId === 0 && world.fade <= 0.001) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx.clearRect(0, 0, world.width, world.height)
