@@ -48,6 +48,7 @@ describe('/api/housekeeping route', () => {
       log: () => {},
       claudeTmpRoots: [claudeTmpRoot],
       platform: 'linux',
+      startProfile: async ({ name }) => ({ started: name === 'bb', reason: 'error', detail: 'unknown' }) as const,
       clock: {
         now: () => 1_780_000_000_000,
         setTimeout,
@@ -131,6 +132,28 @@ describe('/api/housekeeping route', () => {
     })
     expect((await call('POST', { op: 'settings', claudeTmp: { maxAgeDays: 0 } })).status).toBe(400)
     expect((await call('POST', { op: 'settings', claudeTmp: { on: false, maxAgeDays: null } })).status).toBe(200)
+
+    // Profile idle close settings + start-profile op.
+    const profSet = await call('POST', {
+      op: 'settings',
+      profiles: { on: true, idleMinutes: 45, users: { pf: ['powerfactors'] } },
+    })
+    expect(profSet.status).toBe(200)
+    expect(
+      (
+        profSet.body.view as {
+          config: { profiles: { on: boolean; idleMinutes: number; users: Record<string, string[]> } }
+        }
+      ).config.profiles,
+    ).toMatchObject({
+      on: true,
+      idleMinutes: 45,
+      users: { pf: ['powerfactors'] },
+    })
+    const started = await call('POST', { op: 'start-profile', profile: 'bb' })
+    expect(started.status).toBe(200)
+    expect(started.body.ok).toBe(true)
+    expect((await call('POST', { op: 'start-profile' })).status).toBe(400)
 
     // Unknown op -> 400.
     expect((await call('POST', { op: 'bogus' })).status).toBe(400)

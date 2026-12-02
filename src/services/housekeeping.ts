@@ -14,10 +14,21 @@ import { herdr, notify } from '../adapters/herdr.ts'
 import {
   type BrowserInspection,
   closeBrowserTabSafely,
+  closeProfileViaCdp,
+  type DiscoveredProfile,
+  discoverBrowserProfiles,
+  housekeepingProfilesFile,
   housekeepingTabsFile,
+  inspectBrowserLeases,
   inspectBrowsers,
+  type ProfileCloseOutcome,
+  type ProfileStartOutcome,
+  readProfileState,
   readTabSeen,
+  startBrowserProfile,
   type TabCloseOutcome,
+  updateProfileSeen,
+  updateProfileState,
   updateTabSeen,
 } from '../adapters/housekeeping-browser.ts'
 import { pace } from '../adapters/pacing.ts'
@@ -30,16 +41,19 @@ import {
   CLAUDE_TMP_INTERVAL_MIN,
   type ClaudeTmpSweepPlan,
   formatMb,
+  formatMemoryActionNotice,
   formatMemoryHeadroom,
-  formatSleptNotice,
   type HousekeepingConfig,
   type HousekeepingDryRun,
   type HousekeepingLogEntry,
   housekeepingConfig,
   type MemoryBound,
+  PROFILE_LEASE_POLL_SEC,
   planClaudeTmpSweep,
   planMemoryGuard,
+  planProfileIdleClose,
   planTabSweep,
+  profileHeldByAwakeSession,
 } from '../core/housekeeping.ts'
 import { nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import { SESSION_ID } from '../core/resume.ts'
@@ -56,6 +70,7 @@ export interface HousekeepingView {
   warned: boolean
   lastMemoryAt: number | null
   lastTabsAt: number | null
+  lastProfilesAt: number | null
   lastClaudeTmpAt?: number | null
   lastMemAvailableMb: number | null
   lastMemTotalMb: number | null
@@ -66,7 +81,7 @@ export interface HousekeepingView {
 
 export interface Housekeeping {
   /**
-   * Reload timers when config.json changes (zero timers when both switches are off).
+   * Reload timers when config.json changes (zero timers when all switches are off).
    * Pass `next` after writing config.json directly so `sync()` and `view()` see the update at once
    * without waiting for the config watcher debounce.
    */
@@ -75,9 +90,17 @@ export interface Housekeeping {
   checkMemory(force?: boolean): Promise<void>
   /** Run one browser-tab sweep now (no-op unless `force` or `config.tabs.on`). */
   sweepTabs(force?: boolean): Promise<void>
+  /** Run one idle-browser-profile sweep now (no-op unless `force` or `config.profiles.on`). */
+  sweepProfiles(force?: boolean): Promise<void>
+  /** Start a stopped managed browser profile on demand (or no-op if already running). */
+  ensureProfile(name: string): Promise<ProfileStartOutcome>
+  /** Start any stopped managed browser profile now held by an awake session. */
+  ensureActiveProfiles(): Promise<void>
+  /** Poll active mokutab leases so short-lived leases between sweeps move the profile idle clock. */
+  pollProfileLeases(force?: boolean): Promise<void>
   /** Run one Claude temp dir sweep now (no-op unless `force` or `config.claudeTmp.on`). */
   sweepClaudeTmp(force?: boolean): Promise<void>
-  /** Read-only dry run of memory guard, tab sweep, and Claude temp dir sweep (never sleeps or deletes anything). */
+  /** Read-only dry run of memory guard, tab sweep, idle profile close, and Claude temp dir sweep (never sleeps or deletes anything). */
   dryRun(): Promise<HousekeepingDryRun>
   view(): HousekeepingView
   close(): void
@@ -102,8 +125,15 @@ export interface HousekeepingOptions {
     mokutabPort: number
     configuredProfiles: HousekeepingConfig['tabs']['profiles']
   }) => Promise<BrowserInspection>
+  inspectLeases?: (opts: {
+    mokutabPort: number
+  }) => Promise<{ reachable: boolean; leasesKnown: boolean; leases: import('../core/housekeeping.ts').TabLeaseInfo[] }>
   closeTab?: (opts: { cdpPort?: number; url: string }) => Promise<TabCloseOutcome>
+  closeProfile?: (opts: { name: string; cdpPort: number }) => Promise<ProfileCloseOutcome>
+  startProfile?: (opts: { name: string; cdpPort?: number }) => Promise<ProfileStartOutcome>
+  discoverProfiles?: () => DiscoveredProfile[]
   seenFile?: string
+  profileStateFile?: string
   hostName?: string
   stale?: () => boolean
   oldWakePlugin?: () => Promise<boolean>
@@ -163,26 +193,55 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       })
     })
   const inspect = o.inspect ?? (opts => inspectBrowsers(opts))
+  const inspectLeases =
+    o.inspectLeases ??
+    (o.inspect
+      ? async (opts: { mokutabPort: number }) => {
+          const r = await o.inspect?.({
+            mokutabPort: opts.mokutabPort,
+            configuredProfiles: cfgNow().tabs.profiles,
+          })
+          return { reachable: r?.reachable ?? false, leasesKnown: r?.leasesKnown ?? false, leases: r?.leases ?? [] }
+        }
+      : (opts: { mokutabPort: number }) => inspectBrowserLeases(opts))
   const closeTab = o.closeTab ?? closeBrowserTabSafely
+  const closeProfile = o.closeProfile ?? (opts => closeProfileViaCdp(opts.cdpPort, { profileName: opts.name }))
+  const startProfile =
+    o.startProfile ??
+    (opts =>
+      startBrowserProfile({
+        name: opts.name,
+        ...(opts.cdpPort !== undefined && { cdpPort: opts.cdpPort }),
+        log: o.log,
+      }))
+  const discoverProfiles = o.discoverProfiles ?? (() => discoverBrowserProfiles())
   const seenFile = o.seenFile ?? housekeepingTabsFile()
+  const profileStateFile = o.profileStateFile ?? housekeepingProfilesFile()
   const host = o.hostName ?? hostname()
   const checkOldWakePlugin = o.oldWakePlugin ?? (() => oldPluginInstalled({ herdr }).catch(() => true))
 
   let memTimer: unknown = null
   let tabTimer: unknown = null
+  let profileTimer: unknown = null
+  let leaseTimer: unknown = null
   let tmpTimer: unknown = null
   let tmpFirstTimer: unknown = null
   let memIntervalMs = 0
   let tabIntervalMs = 0
+  let profileIntervalMs = 0
+  let leaseIntervalMs = 0
   let tmpIntervalMs = 0
   let memBusy = false
   let tabBusy = false
+  let profileBusy = false
+  let leaseBusy = false
   let tmpBusy = false
   let closed = false
 
   let warned = false
   let lastMemoryAt: number | null = null
   let lastTabsAt: number | null = null
+  let lastProfilesAt: number | null = null
   let lastClaudeTmpAt: number | null = null
   let lastMemAvailableMb: number | null = null
   let lastMemTotalMb: number | null = null
@@ -190,6 +249,31 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   let lastSliceLimitMb: number | null = null
   let nextEntryId = 1
   const entries: HousekeepingLogEntry[] = []
+  let stoppedSeeded = false
+  const stoppedNames = new Set<string>()
+  const stoppingTimeout = new Set<string>()
+  const knownProfiles = new Set<string>()
+  const activeMem = new Map<string, number>()
+  const activeDiskAt = new Map<string, number>()
+  let prevLeased = new Set<string>()
+  const startingNames = new Set<string>()
+  const startingInFlight = new Map<string, Promise<ProfileStartOutcome>>()
+  const startFailures = new Map<string, number>()
+  const startBackoffUntil = new Map<string, number>()
+
+  function seedStoppedNames(): void {
+    if (stoppedSeeded) return
+    stoppedSeeded = true
+    const st = readProfileState(profileStateFile)
+    for (const name of Object.keys(st.stopped)) stoppedNames.add(name)
+    for (const name of [...Object.keys(st.seen), ...Object.keys(st.started), ...Object.keys(st.active)]) {
+      knownProfiles.add(name)
+    }
+    for (const [name, ts] of Object.entries(st.active)) {
+      activeMem.set(name, Math.max(activeMem.get(name) ?? 0, ts))
+      activeDiskAt.set(name, Math.max(activeDiskAt.get(name) ?? 0, ts))
+    }
+  }
 
   const sampleMemory = async () => {
     const [hw, slice] = await Promise.all([load(), readCgroup()])
@@ -241,6 +325,326 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     }
   }
 
+  function profileMeta(cfg: HousekeepingConfig): Map<string, { cdpPort?: number; users?: string[] }> {
+    const map = new Map<string, { cdpPort?: number; users?: string[] }>()
+    for (const d of discoverProfiles()) {
+      map.set(d.name, {
+        ...(d.cdpPort !== undefined && { cdpPort: d.cdpPort }),
+        ...(d.users && { users: d.users }),
+      })
+    }
+    for (const [name, list] of Object.entries(cfg.profiles.users)) {
+      const prev = map.get(name)
+      const users = [...new Set([...(prev?.users ?? []), ...list])]
+      map.set(name, {
+        ...(prev?.cdpPort !== undefined && { cdpPort: prev.cdpPort }),
+        ...(users.length > 0 && { users }),
+      })
+    }
+    return map
+  }
+
+  async function ensureProfile(name: string): Promise<ProfileStartOutcome> {
+    const clean = name.trim()
+    const inFlight = startingInFlight.get(clean)
+    if (inFlight) return inFlight
+
+    const run = (async (): Promise<ProfileStartOutcome> => {
+      startingNames.add(clean)
+      try {
+        const meta = profileMeta(cfgNow()).get(clean)
+        let outcome: ProfileStartOutcome
+        try {
+          outcome = await startProfile({
+            name: clean,
+            ...(meta?.cdpPort !== undefined && { cdpPort: meta.cdpPort }),
+          })
+        } catch (err) {
+          outcome = {
+            started: false,
+            reason: 'error',
+            detail: err instanceof Error ? err.message : String(err),
+          }
+        }
+        if (!outcome.started && outcome.reason === 'already-running' && stoppingTimeout.has(clean)) {
+          // Chrome was still listening right after Browser.close timed out; keep stoppedNames
+          // intact and re-check shortly in case it finishes exiting.
+          startBackoffUntil.set(clean, clock.now() + 10_000)
+          return outcome
+        }
+        if (outcome.started || outcome.reason === 'already-running') {
+          startFailures.delete(clean)
+          startBackoffUntil.delete(clean)
+          stoppingTimeout.delete(clean)
+          stoppedNames.delete(clean)
+          knownProfiles.add(clean)
+          activeMem.delete(clean)
+          activeDiskAt.delete(clean)
+          const startedAt = clock.now()
+          updateProfileState(st => {
+            const stopped = { ...st.stopped }
+            const active = { ...st.active }
+            delete stopped[clean]
+            delete active[clean]
+            return { ...st, stopped, active, started: { ...st.started, [clean]: startedAt } }
+          }, profileStateFile)
+          if (outcome.started) record('profile-start', `started browser profile ${clean} on use`)
+        } else {
+          const fails = (startFailures.get(clean) ?? 0) + 1
+          startFailures.set(clean, fails)
+          startBackoffUntil.set(clean, clock.now() + Math.min(15 * 60_000, 30_000 * 2 ** (fails - 1)))
+          o.log(`housekeeping profile start ${clean}: ${outcome.reason}${outcome.detail ? ` (${outcome.detail})` : ''}`)
+        }
+        return outcome
+      } finally {
+        startingNames.delete(clean)
+        startingInFlight.delete(clean)
+      }
+    })()
+
+    startingInFlight.set(clean, run)
+    return run
+  }
+
+  async function ensureActiveProfiles(): Promise<void> {
+    const cfg = cfgNow()
+    if (closed || !cfg.profiles.on) return
+    seedStoppedNames()
+    const now = clock.now()
+    const items = o.items()
+    const meta = profileMeta(cfg)
+    const names = new Set([...stoppedNames, ...meta.keys(), ...knownProfiles])
+    const toPersist = new Map<string, number>()
+
+    for (const name of names) {
+      if (closed) break
+      const held = profileHeldByAwakeSession(name, meta.get(name)?.users, items)
+      if (stoppedNames.has(name)) {
+        if (held && !startingNames.has(name) && now >= (startBackoffUntil.get(name) ?? 0)) {
+          await ensureProfile(name)
+        }
+        continue
+      }
+      if (held) {
+        activeMem.set(name, Math.max(activeMem.get(name) ?? 0, now))
+        const diskAt = activeDiskAt.get(name) ?? 0
+        if (diskAt === 0 || now - diskAt >= 30_000) toPersist.set(name, activeMem.get(name) as number)
+      } else {
+        const memAt = activeMem.get(name) ?? 0
+        const diskAt = activeDiskAt.get(name) ?? 0
+        if (memAt > diskAt) toPersist.set(name, memAt)
+      }
+    }
+
+    if (toPersist.size > 0 && !closed) {
+      const updated = updateProfileState(st => {
+        const active = { ...st.active }
+        for (const [name, ts] of toPersist) {
+          active[name] = Math.max(active[name] ?? 0, ts)
+        }
+        return { ...st, active }
+      }, profileStateFile)
+      for (const name of toPersist.keys()) {
+        if (updated.active[name] !== undefined) activeDiskAt.set(name, updated.active[name])
+      }
+    }
+  }
+
+  async function pollProfileLeases(force = false): Promise<void> {
+    if (closed || leaseBusy) return
+    const cfg = cfgNow()
+    if (!force && !cfg.profiles.on) return
+    leaseBusy = true
+    try {
+      seedStoppedNames()
+      const res = await inspectLeases({ mokutabPort: cfg.tabs.mokutabPort })
+      if (closed || !res.reachable || !res.leasesKnown) return
+      const now = clock.now()
+      const items = o.items()
+      const meta = profileMeta(cfg)
+      const leased = new Set(res.leases.map(l => l.profile))
+      const toPersist = new Map<string, number>()
+
+      const activeNames = new Set(leased)
+      for (const name of new Set([...meta.keys(), ...knownProfiles])) {
+        if (stoppedNames.has(name)) continue
+        if (profileHeldByAwakeSession(name, meta.get(name)?.users, items)) activeNames.add(name)
+      }
+
+      for (const name of activeNames) {
+        knownProfiles.add(name)
+        activeMem.set(name, Math.max(activeMem.get(name) ?? 0, now))
+        const diskAt = activeDiskAt.get(name) ?? 0
+        if (diskAt === 0 || now - diskAt >= 30_000) toPersist.set(name, activeMem.get(name) as number)
+      }
+      for (const name of new Set([...prevLeased, ...activeMem.keys()])) {
+        if (activeNames.has(name)) continue
+        const memAt = activeMem.get(name) ?? 0
+        const diskAt = activeDiskAt.get(name) ?? 0
+        if (memAt > diskAt) toPersist.set(name, memAt)
+      }
+      prevLeased = leased
+
+      if (toPersist.size > 0 && !closed) {
+        const updated = updateProfileState(st => {
+          const active = { ...st.active }
+          for (const [name, ts] of toPersist) {
+            active[name] = Math.max(active[name] ?? 0, ts)
+          }
+          return { ...st, active }
+        }, profileStateFile)
+        for (const name of toPersist.keys()) {
+          if (updated.active[name] !== undefined) activeDiskAt.set(name, updated.active[name])
+        }
+      }
+    } catch (err) {
+      o.log(`housekeeping leases: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      leaseBusy = false
+    }
+  }
+
+  async function closeEligibleIdleProfiles(
+    cfg: HousekeepingConfig,
+    opts?: {
+      logEach?: boolean
+      stopAfterAvailCheck?: () => Promise<boolean>
+    },
+  ): Promise<{ closed: string[] }> {
+    const closedList: string[] = []
+    const attempted = new Set<string>()
+    let loggedSkip = false
+
+    for (;;) {
+      if (closed) break
+      const browser = await inspect({
+        mokutabPort: cfg.tabs.mokutabPort,
+        configuredProfiles: cfg.tabs.profiles,
+      })
+      const now = clock.now()
+      const seenAt = readTabSeen(seenFile)
+
+      if (!browser.reachable) {
+        if (opts?.logEach && !loggedSkip) {
+          loggedSkip = true
+          record('profile-skip', `profiles: skipped (${browser.note || 'mokutab-bridge unreachable'})`)
+        }
+        break
+      }
+
+      const items = o.items()
+      const leasedProfiles = new Set(browser.leases.map(l => l.profile))
+      const activeNow = new Set<string>()
+      for (const p of browser.profiles) {
+        knownProfiles.add(p.name)
+        const users = [...new Set([...(p.users ?? []), ...(cfg.profiles.users[p.name] ?? [])])]
+        if (leasedProfiles.has(p.name) || profileHeldByAwakeSession(p.name, users, items)) {
+          activeNow.add(p.name)
+          activeMem.set(p.name, Math.max(activeMem.get(p.name) ?? 0, now))
+        }
+      }
+
+      const settledAfterTimeout: string[] = []
+      const profileState = updateProfileState(st => {
+        const active = { ...st.active }
+        const stopped = { ...st.stopped }
+        for (const [name, ts] of activeMem) {
+          if (ts > (active[name] ?? 0)) active[name] = ts
+        }
+        for (const name of activeNow) {
+          active[name] = Math.max(active[name] ?? 0, now)
+        }
+        for (const p of browser.profiles) {
+          if (stoppingTimeout.has(p.name) && now - (stopped[p.name] ?? now) >= 60_000) {
+            settledAfterTimeout.push(p.name)
+            delete stopped[p.name]
+          }
+        }
+        return { ...st, seen: updateProfileSeen(st.seen, browser.profiles, now, true), active, stopped }
+      }, profileStateFile)
+      for (const name of settledAfterTimeout) {
+        stoppingTimeout.delete(name)
+        stoppedNames.delete(name)
+      }
+      for (const [name, ts] of Object.entries(profileState.active)) {
+        activeDiskAt.set(name, Math.max(activeDiskAt.get(name) ?? 0, ts))
+      }
+
+      const plan = planProfileIdleClose({
+        profiles: browser.profiles.map(p => ({
+          name: p.name,
+          ...(p.cdpPort !== undefined && { cdpPort: p.cdpPort }),
+          managed: p.managed === true,
+          tabs: p.tabs,
+          ...(p.error !== undefined && { error: p.error }),
+          ...(p.users && { users: p.users }),
+        })),
+        leases: browser.leases,
+        leasesKnown: browser.leasesKnown,
+        items,
+        cfg: cfg.profiles,
+        seenAt,
+        profileSeenAt: profileState.seen,
+        startedAt: profileState.started,
+        activeAt: profileState.active,
+        now,
+      })
+
+      if (plan.skippedReason) {
+        if (opts?.logEach && !loggedSkip) {
+          loggedSkip = true
+          record('profile-skip', `profiles: skipped (${plan.skippedReason})`)
+        }
+        break
+      }
+
+      const candidate = plan.close.find(c => !attempted.has(c.profile))
+      if (!candidate) break
+      attempted.add(candidate.profile)
+
+      const res = await closeProfile({ name: candidate.profile, cdpPort: candidate.cdpPort })
+      if (res.closed) {
+        closedList.push(candidate.profile)
+        const closedAt = clock.now()
+        stoppingTimeout.delete(candidate.profile)
+        stoppedNames.add(candidate.profile)
+        activeMem.delete(candidate.profile)
+        activeDiskAt.delete(candidate.profile)
+        updateProfileState(st => {
+          const started = { ...st.started }
+          const seen = { ...st.seen }
+          const active = { ...st.active }
+          delete started[candidate.profile]
+          delete seen[candidate.profile]
+          delete active[candidate.profile]
+          return { seen, started, active, stopped: { ...st.stopped, [candidate.profile]: closedAt } }
+        }, profileStateFile)
+        if (opts?.logEach) {
+          record('profile-close', `stopped idle browser profile ${candidate.profile} (${candidate.idleMin}m idle)`)
+        }
+        if (opts?.stopAfterAvailCheck && (await opts.stopAfterAvailCheck())) break
+      } else if (res.reason === 'timeout') {
+        // Browser.close was accepted and only waiting for process exit timed out: mark stopped so
+        // an awake user session will bring the profile back if it finishes exiting.
+        const stoppedAt = clock.now()
+        stoppedNames.add(candidate.profile)
+        stoppingTimeout.add(candidate.profile)
+        updateProfileState(
+          st => ({ ...st, stopped: { ...st.stopped, [candidate.profile]: stoppedAt } }),
+          profileStateFile,
+        )
+        if (opts?.logEach) {
+          const extra = res.detail ? `: ${res.detail}` : ''
+          record('profile-skip', `kept browser profile ${candidate.profile} (${res.reason}${extra})`)
+        }
+      } else if (res.reason !== 'not-running' && opts?.logEach) {
+        const extra = res.detail ? `: ${res.detail}` : ''
+        record('profile-skip', `kept browser profile ${candidate.profile} (${res.reason}${extra})`)
+      }
+    }
+    return { closed: closedList }
+  }
+
   async function checkMemory(force = false): Promise<void> {
     if (closed || memBusy) return
     const cfg = cfgNow()
@@ -285,32 +689,60 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
 
       if (plan.level !== 'action') return
 
-      // Below action threshold: put idle sessions to sleep one by one (longest idle first) via the
-      // existing safe sleep path until available memory is back above the action threshold, capping
-      // actual sleeps (not skipped/'kept' outcomes) at `maxSleepPerRound`.
+      // Below action threshold: stop idle managed browser profiles first (when profiles.on is set),
+      // then put idle sessions to sleep one by one (longest idle first) until binding available
+      // memory is back above the action threshold.
       const beforeAvail = plan.memAvailableMb ?? 0
-      const slept: string[] = []
+      let closedProfiles: string[] = []
       let after = reading
 
-      for (const candidate of plan.candidates) {
-        if (closed || slept.length >= cfg.memory.maxSleepPerRound) break
-        const outcomes = await sleep(o.deps, o.items(), [candidate.key])
-        if (outcomes[0]?.result === 'asleep') {
-          slept.push(candidate.name)
-          after = (await sampleMemory()).reading
-          lastMemAvailableMb = after.availableMb
-          lastMemBound = after.bound
-          lastSliceLimitMb = after.slice?.limitMb ?? null
-          if (after.availableMb !== null && after.availableMb >= plan.thresholds.actionMb) break
+      if (cfg.profiles.on) {
+        seedStoppedNames()
+        const profOutcome = await closeEligibleIdleProfiles(cfg, {
+          stopAfterAvailCheck: async () => {
+            after = (await sampleMemory()).reading
+            lastMemAvailableMb = after.availableMb
+            lastMemBound = after.bound
+            lastSliceLimitMb = after.slice?.limitMb ?? null
+            return after.availableMb !== null && after.availableMb >= plan.thresholds.actionMb
+          },
+        }).catch(err => {
+          o.log(`housekeeping memory profiles: ${err instanceof Error ? err.message : String(err)}`)
+          return { closed: [] as string[] }
+        })
+        closedProfiles = profOutcome.closed
+      }
+
+      const slept: string[] = []
+      if (after.availableMb === null || after.availableMb < plan.thresholds.actionMb) {
+        for (const candidate of plan.candidates) {
+          if (closed || slept.length >= cfg.memory.maxSleepPerRound) break
+          const outcomes = await sleep(o.deps, o.items(), [candidate.key])
+          if (outcomes[0]?.result === 'asleep') {
+            slept.push(candidate.name)
+            after = (await sampleMemory()).reading
+            lastMemAvailableMb = after.availableMb
+            lastMemBound = after.bound
+            lastSliceLimitMb = after.slice?.limitMb ?? null
+            if (after.availableMb !== null && after.availableMb >= plan.thresholds.actionMb) break
+          }
         }
       }
 
-      if (slept.length) {
+      if (closedProfiles.length || slept.length) {
         const freedMb = after.availableMb !== null ? Math.max(0, after.availableMb - beforeAvail) : 0
-        const summary = formatSleptNotice(slept, freedMb, after.availableMb, after.bound, after.slice?.limitMb)
+        const summary = formatMemoryActionNotice(
+          closedProfiles,
+          slept,
+          freedMb,
+          after.availableMb,
+          after.bound,
+          after.slice?.limitMb,
+        )
         warned = after.availableMb === null || after.availableMb < plan.thresholds.warnMb
-        record('memory-sleep', `${host}: ${summary}`)
-        await notifyOwner('Housekeeping: slept idle sessions', `${host}: ${summary}`, cfg, now)
+        record(slept.length ? 'memory-sleep' : 'profile-close', `${host}: ${summary}`)
+        const title = slept.length ? 'Housekeeping: slept idle sessions' : 'Housekeeping: stopped idle browser profiles'
+        await notifyOwner(title, `${host}: ${summary}`, cfg, now)
       } else if (plan.shouldWarn) {
         warned = true
         const msg = `Low memory on ${host}: ${headroom} (action < ${formatMb(plan.thresholds.actionMb)}), no eligible idle sessions to sleep`
@@ -471,6 +903,23 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     }
   }
 
+  async function sweepProfiles(force = false): Promise<void> {
+    if (closed || profileBusy) return
+    const cfg = cfgNow()
+    if (!force && !cfg.profiles.on) return
+    profileBusy = true
+    try {
+      seedStoppedNames()
+      await ensureActiveProfiles()
+      lastProfilesAt = clock.now()
+      await closeEligibleIdleProfiles(cfg, { logEach: true })
+    } catch (err) {
+      o.log(`housekeeping profiles: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      profileBusy = false
+    }
+  }
+
   async function dryRun(): Promise<HousekeepingDryRun> {
     const cfg = cfgNow()
     const now = clock.now()
@@ -489,6 +938,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         }),
       ),
     ])
+    const items = o.items()
     const wakeExclude = wakeConfig(o.deps.cfg.wake).reaper.exclude
     const memory = planMemoryGuard({
       memAvailableMb: hw.memAvailableMb,
@@ -497,7 +947,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       cfg: cfg.memory,
       placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
       slice: reading.slice,
-      items: o.items(),
+      items,
       wakeExclude,
       warned,
       now,
@@ -517,6 +967,33 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
             now,
           }),
     )
+    const profState = readProfileState(profileStateFile)
+    const profileSeenAt = updateProfileSeen(profState.seen, browser.profiles, now, browser.reachable)
+    const activeAt: Record<string, number> = { ...profState.active }
+    for (const [name, ts] of activeMem) {
+      if (ts > (activeAt[name] ?? 0)) activeAt[name] = ts
+    }
+    const profilePlan = browser.reachable
+      ? planProfileIdleClose({
+          profiles: browser.profiles.map(p => ({
+            name: p.name,
+            ...(p.cdpPort !== undefined && { cdpPort: p.cdpPort }),
+            managed: p.managed === true,
+            tabs: p.tabs,
+            ...(p.error !== undefined && { error: p.error }),
+            ...(p.users && { users: p.users }),
+          })),
+          leases: browser.leases,
+          leasesKnown: browser.leasesKnown,
+          items,
+          cfg: cfg.profiles,
+          seenAt,
+          profileSeenAt,
+          startedAt: profState.started,
+          activeAt,
+          now,
+        })
+      : { skippedReason: 'unreachable' as const, close: [], kept: [] }
     const claudeTmp = await planClaudeTmp(now, cfg)
     return {
       at: now,
@@ -526,14 +1003,17 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         profiles,
         ...(browser.note && { note: browser.note }),
       },
+      profiles: profilePlan,
       claudeTmp,
     }
   }
 
   function sync(...args: [] | [Config['housekeeping']]): void {
     if (args.length > 0) o.deps.cfg.housekeeping = args[0]
-    if (closed || !armTimers) return
+    if (closed) return
     const cfg = cfgNow()
+    if (cfg.profiles.on) seedStoppedNames()
+    if (!armTimers) return
     const wantMemMs = cfg.memory.on ? Math.max(20, Math.round(cfg.memory.intervalSec * 1000 * pace())) : 0
     if (wantMemMs !== memIntervalMs) {
       if (memTimer !== null) {
@@ -552,6 +1032,28 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       }
       tabIntervalMs = wantTabMs
       if (wantTabMs > 0) tabTimer = clock.setInterval(() => void sweepTabs(), wantTabMs)
+    }
+
+    const wantProfMs = cfg.profiles.on ? Math.max(20, Math.round(cfg.profiles.intervalMin * 60_000 * pace())) : 0
+    if (wantProfMs !== profileIntervalMs) {
+      if (profileTimer !== null) {
+        clock.clearInterval(profileTimer)
+        profileTimer = null
+      }
+      profileIntervalMs = wantProfMs
+      if (wantProfMs > 0) profileTimer = clock.setInterval(() => void sweepProfiles(), wantProfMs)
+    }
+
+    // shortcut: polls mokutab leases every 60s when profiles.on is true (a lease shorter than one
+    // poll interval can still be missed; upgrade to a bridge push event if mokutab adds one).
+    const wantLeaseMs = cfg.profiles.on ? Math.max(20, Math.round(PROFILE_LEASE_POLL_SEC * 1000 * pace())) : 0
+    if (wantLeaseMs !== leaseIntervalMs) {
+      if (leaseTimer !== null) {
+        clock.clearInterval(leaseTimer)
+        leaseTimer = null
+      }
+      leaseIntervalMs = wantLeaseMs
+      if (wantLeaseMs > 0) leaseTimer = clock.setInterval(() => void pollProfileLeases(), wantLeaseMs)
     }
 
     const tmpPlatformOk = (o.platform ?? process.platform) !== 'win32'
@@ -584,6 +1086,10 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     sync,
     checkMemory,
     sweepTabs,
+    sweepProfiles,
+    ensureProfile,
+    ensureActiveProfiles,
+    pollProfileLeases,
     sweepClaudeTmp,
     dryRun,
     view: () => ({
@@ -591,6 +1097,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       warned,
       lastMemoryAt,
       lastTabsAt,
+      lastProfilesAt,
       lastClaudeTmpAt,
       lastMemAvailableMb,
       lastMemTotalMb,
@@ -607,6 +1114,14 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       if (tabTimer !== null) {
         clock.clearInterval(tabTimer)
         tabTimer = null
+      }
+      if (profileTimer !== null) {
+        clock.clearInterval(profileTimer)
+        profileTimer = null
+      }
+      if (leaseTimer !== null) {
+        clock.clearInterval(leaseTimer)
+        leaseTimer = null
       }
       if (tmpTimer !== null) {
         clock.clearInterval(tmpTimer)

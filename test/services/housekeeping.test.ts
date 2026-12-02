@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { editHousekeeping, loadConfig } from '../../src/adapters/config-file.ts'
-import { discoverBrowserProfiles } from '../../src/adapters/housekeeping-browser.ts'
+import { discoverBrowserProfiles, readProfileState } from '../../src/adapters/housekeeping-browser.ts'
+import { pace } from '../../src/adapters/pacing.ts'
 import type { Item } from '../../src/core/types.ts'
 import { createHerdrWake } from '../../src/integrations/herdr-wake.ts'
 import type { Deps } from '../../src/services/deps.ts'
@@ -359,12 +360,14 @@ describe('createHousekeeping', () => {
       editHousekeeping({
         memory: { on: true, warnMb: 3500, actionMb: 2500 },
         tabs: { on: true, idleMinutes: 90 },
+        profiles: { on: true, idleMinutes: 45, users: { pf: ['powerfactors'], bsd: ['centium', 'avid'] } },
         claudeTmp: { on: true, maxAgeDays: 5 },
       }).ok,
     ).toBe(true)
     expect(loadConfig().housekeeping).toEqual({
       memory: { on: true, warnMb: 3500, actionMb: 2500 },
       tabs: { on: true, idleMinutes: 90 },
+      profiles: { on: true, idleMinutes: 45, users: { pf: ['powerfactors'], bsd: ['centium', 'avid'] } },
       claudeTmp: { on: true, maxAgeDays: 5 },
     })
     expect(editHousekeeping({ claudeTmp: { maxAgeDays: 0 } }).ok).toBe(false)
@@ -373,6 +376,7 @@ describe('createHousekeeping', () => {
       editHousekeeping({
         memory: { on: false, warnMb: null, actionMb: null },
         tabs: { on: false, idleMinutes: null },
+        profiles: { on: false, idleMinutes: null, users: null },
         claudeTmp: { on: false, maxAgeDays: null },
       }).ok,
     ).toBe(true)
@@ -650,4 +654,832 @@ describe('createHousekeeping', () => {
     expect(existsSync(dirB)).toBe(true)
     hk.close()
   }, 20_000)
+
+  test('discoverBrowserProfiles parses optional USERS without altering profiles that omit it', () => {
+    const home = makeDir('hk-lanes-')
+    const profDir = join(home, 'browser', 'profiles')
+    mkdirSync(profDir, { recursive: true })
+    writeFileSync(
+      join(profDir, 'bsd.env'),
+      "PROFILE=bsd\nCDP_PORT=9223\nUSERS='centium,avid,work'\nLANES=ignored\nSESSIONS=ignored\n",
+    )
+    expect(discoverBrowserProfiles(home)).toEqual([{ name: 'bsd', cdpPort: 9223, users: ['centium', 'avid', 'work'] }])
+  })
+
+  test('idle profile sweep stops idle managed profiles cleanly, keeps leased/awake ones, and restarts on next use', async () => {
+    const dir = makeDir('hk-prof-')
+    const seenFile = join(dir, 'tabs-seen.json')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    let now = NOW
+    const closedProfiles: string[] = []
+    const startedProfiles: string[] = []
+    let awakeUser = false
+    let pfRunning = true
+    let bbRunning = true
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            profiles: { on: true, idleMinutes: 60 },
+          },
+        },
+      } as unknown as Deps,
+      items: () => [
+        item('bb-session', { category: 'bb', status: awakeUser ? 'idle' : 'sleeping', sleeping: !awakeUser }),
+      ],
+      log: () => {},
+      seenFile,
+      profileStateFile,
+      discoverProfiles: () => [
+        { name: 'pf', cdpPort: 9225 },
+        { name: 'bb', cdpPort: 9224 },
+      ],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 8000, load: [0.1, 0.1, 0.1] }),
+      inspect: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: [{ profile: 'pf', tabId: 1 }],
+        profiles: [
+          ...(pfRunning
+            ? [
+                {
+                  name: 'pf',
+                  cdpPort: 9225,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 1,
+                      windowId: 1,
+                      url: 'https://leased.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: now - 120 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+          ...(bbRunning
+            ? [
+                {
+                  name: 'bb',
+                  cdpPort: 9224,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 2,
+                      windowId: 1,
+                      url: 'https://mail.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: now - 120 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      }),
+      closeProfile: async ({ name }) => {
+        closedProfiles.push(name)
+        if (name === 'bb') bbRunning = false
+        if (name === 'pf') pfRunning = false
+        return { closed: true, method: 'cdp' }
+      },
+      startProfile: async ({ name }) => {
+        startedProfiles.push(name)
+        if (name === 'bb') bbRunning = true
+        return { started: true }
+      },
+    })
+
+    // First sweep: pf is leased (kept), bb has no lease and no awake session -> bb is closed cleanly!
+    await hk.sweepProfiles()
+    expect(closedProfiles).toEqual(['bb'])
+    expect(bbRunning).toBe(false)
+    expect(pfRunning).toBe(true)
+
+    // Session wakes up holding bb -> ensureActiveProfiles restarts bb on next use!
+    awakeUser = true
+    await hk.ensureActiveProfiles()
+    expect(startedProfiles).toEqual(['bb'])
+    expect(bbRunning).toBe(true)
+
+    // While awakeUser is true, bb is never closed even with old tab lastAccessed.
+    await hk.sweepProfiles()
+    expect(closedProfiles).toEqual(['bb'])
+
+    // Even if user goes back to sleep immediately after restart, startedAt protects bb until idleMinutes pass.
+    awakeUser = false
+    await hk.sweepProfiles()
+    expect(closedProfiles).toEqual(['bb'])
+
+    // Explicit ensureProfile starts a stopped profile on demand.
+    now += 90 * MIN
+    await hk.sweepProfiles()
+    expect(closedProfiles).toEqual(['bb', 'bb'])
+    expect(bbRunning).toBe(false)
+    expect(await hk.ensureProfile('bb')).toEqual({ started: true })
+    expect(bbRunning).toBe(true)
+
+    hk.close()
+  })
+
+  test('mid-sweep lease aborts remaining close, concurrent ensureProfile preserves state, multi-user profiles stay/restart, and failed start backs off', async () => {
+    const dir = makeDir('hk-prof-races-')
+    const seenFile = join(dir, 'tabs-seen.json')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    let now = NOW
+    const closedProfiles: string[] = []
+    const startedProfiles: string[] = []
+    const leases: { profile: string; tabId: number }[] = []
+    let awakeAvid = false
+    let failStart = false
+    let pfRunning = true
+    let legacyRunning = true
+    let bsdRunning = true
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            profiles: {
+              on: true,
+              idleMinutes: 60,
+              users: {
+                bsd: ['centium', 'avid', 'work'],
+                legacy: ['centium', 'avid'],
+              },
+            },
+          },
+        },
+      } as unknown as Deps,
+      items: () => [
+        item('avid-session', { category: 'avid', status: awakeAvid ? 'idle' : 'sleeping', sleeping: !awakeAvid }),
+      ],
+      log: () => {},
+      seenFile,
+      profileStateFile,
+      discoverProfiles: () => [
+        { name: 'pf', cdpPort: 9225 },
+        { name: 'legacy', cdpPort: 9226 },
+        { name: 'bsd', cdpPort: 9223 },
+      ],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 8000, load: [0.1, 0.1, 0.1] }),
+      inspect: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: [...leases],
+        profiles: [
+          ...(pfRunning
+            ? [
+                {
+                  name: 'pf',
+                  cdpPort: 9225,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 1,
+                      windowId: 1,
+                      url: 'https://pf.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: now - 180 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+          ...(legacyRunning
+            ? [
+                {
+                  name: 'legacy',
+                  cdpPort: 9226,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 2,
+                      windowId: 1,
+                      url: 'https://leg.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: now - 120 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+          ...(bsdRunning
+            ? [
+                {
+                  name: 'bsd',
+                  cdpPort: 9223,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 3,
+                      windowId: 1,
+                      url: 'https://ns.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: now - 90 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      }),
+      closeProfile: async ({ name }) => {
+        closedProfiles.push(name)
+        if (name === 'pf') {
+          pfRunning = false
+          // A lease is acquired on legacy and bsd is started on demand while pf is closing!
+          leases.push({ profile: 'legacy', tabId: 2 })
+          await hk.ensureProfile('bsd')
+        }
+        if (name === 'legacy') legacyRunning = false
+        if (name === 'bsd') bsdRunning = false
+        return { closed: true, method: 'cdp' }
+      },
+      startProfile: async ({ name }) => {
+        startedProfiles.push(name)
+        if (failStart) return { started: false, reason: 'error', detail: 'systemd down' }
+        if (name === 'legacy') legacyRunning = true
+        if (name === 'bsd') bsdRunning = true
+        return { started: true }
+      },
+    })
+
+    // 1. Mid-sweep lease on legacy stops legacy from closing; ensureProfile('bsd') during pf close keeps bsd started!
+    await hk.sweepProfiles()
+    expect(closedProfiles).toEqual(['pf'])
+    expect(legacyRunning).toBe(true)
+    expect(startedProfiles).toEqual(['bsd'])
+
+    // 2. Clear lease and close legacy and bsd; then awake avid restarts BOTH multi-consumer profiles!
+    leases.length = 0
+    now += 90 * MIN
+    await hk.sweepProfiles()
+    expect(legacyRunning).toBe(false)
+    expect(bsdRunning).toBe(false)
+
+    // Failing start backs off across repeated ensureActiveProfiles() calls until clock advances.
+    awakeAvid = true
+    failStart = true
+    startedProfiles.length = 0
+    await hk.ensureActiveProfiles()
+    await hk.ensureActiveProfiles()
+    await hk.ensureActiveProfiles()
+    // legacy held a lease at NOW, so both bsd (started at NOW) and legacy became idle at NOW and
+    // closed in alphabetical tie-break order (bsd, then legacy).
+    expect(startedProfiles).toEqual(['bsd', 'legacy'])
+
+    // After backoff expires and start succeeds, both multi-consumer profiles start.
+    now += 60_000
+    failStart = false
+    await hk.ensureActiveProfiles()
+    expect(startedProfiles).toEqual(['bsd', 'legacy', 'bsd', 'legacy'])
+    expect(legacyRunning).toBe(true)
+    expect(bsdRunning).toBe(true)
+
+    hk.close()
+  })
+
+  test('memory guard with cgroup slice headroom stops idle managed profiles first before sleeping sessions', async () => {
+    const dir = makeDir('hk-mem-slice-prof-')
+    let sliceCurrentMb = 11_300
+    const sliceLimitMb = 11_500
+    const running = new Set(['pf', 'legacy'])
+    const closedProfiles: string[] = []
+    const sleptTargets: string[] = []
+    const notices: [string, string][] = []
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            memory: { on: true, warnMb: 1500, actionMb: 500 },
+            profiles: { on: true, idleMinutes: 60 },
+          },
+        },
+      } as unknown as Deps,
+      items: () => [item('anna', { status: 'idle', category: 'other', activity: NOW - 120 * MIN })],
+      log: () => {},
+      seenFile: join(dir, 'tabs-seen.json'),
+      profileStateFile: join(dir, 'profiles-state.json'),
+      hostName: 'server-2',
+      clock: {
+        now: () => NOW,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      },
+      // Host still has 4 GB free, but cgroup slice headroom is only 200 MB < actionMb (500 MB).
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 4000, load: [0.3, 0.3, 0.3] }),
+      cgroup: async () => ({
+        limitKind: 'high',
+        limitMb: sliceLimitMb,
+        currentMb: sliceCurrentMb,
+        headroomMb: sliceLimitMb - sliceCurrentMb,
+      }),
+      inspect: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: [],
+        profiles: [
+          ...(running.has('pf')
+            ? [
+                {
+                  name: 'pf',
+                  cdpPort: 9225,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 1,
+                      windowId: 1,
+                      url: 'https://idle.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: NOW - 120 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+          ...(running.has('legacy')
+            ? [
+                {
+                  name: 'legacy',
+                  cdpPort: 9226,
+                  managed: true,
+                  tabs: [
+                    {
+                      tabId: 2,
+                      windowId: 1,
+                      url: 'https://idle2.example.com',
+                      pinned: false,
+                      active: true,
+                      lastAccessed: NOW - 90 * MIN,
+                    },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      }),
+      closeProfile: async ({ name }) => {
+        closedProfiles.push(name)
+        running.delete(name)
+        sliceCurrentMb -= 400
+        return { closed: true, method: 'cdp' }
+      },
+      sleep: async (_deps, _items, targets) => {
+        sleptTargets.push(targets[0] as string)
+        sliceCurrentMb -= 400
+        return [{ target: targets[0] as string, result: 'asleep' }]
+      },
+      sendNotice: async (title, body) => {
+        notices.push([title, body])
+      },
+    })
+
+    // Stopping pf frees 400 MB -> slice headroom 600 MB >= 500 MB actionMb, so legacy and anna are untouched!
+    await hk.checkMemory()
+    expect(closedProfiles).toEqual(['pf'])
+    expect(sleptTargets).toEqual([])
+    expect(notices[0]?.[1]).toContain('closed idle profiles pf')
+    expect(notices[0]?.[1]).toContain('slice headroom')
+    hk.close()
+  })
+
+  test('throwing startProfile is caught in ensureProfile and respects backoff across ensureActiveProfiles calls', async () => {
+    const dir = makeDir('hk-throw-start-')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    writeFileSync(profileStateFile, JSON.stringify({ seen: {}, started: {}, stopped: { pf: NOW - 10 * MIN } }))
+    let now = NOW
+    let attempts = 0
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            profiles: { on: true, users: { pf: ['powerfactors'] } },
+          },
+        },
+      } as unknown as Deps,
+      items: () => [item('pf-session', { category: 'powerfactors', status: 'idle', sleeping: false })],
+      log: () => {},
+      seenFile: join(dir, 'tabs-seen.json'),
+      profileStateFile,
+      discoverProfiles: () => [{ name: 'pf', cdpPort: 9225 }],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      },
+      startProfile: async () => {
+        attempts++
+        throw new Error('EACCES: permission denied')
+      },
+    })
+
+    const out = await hk.ensureProfile('pf')
+    expect(out).toEqual({ started: false, reason: 'error', detail: 'EACCES: permission denied' })
+    expect(attempts).toBe(1)
+
+    // Subsequent refresh ticks must not retry during backoff (30s).
+    await hk.ensureActiveProfiles()
+    await hk.ensureActiveProfiles()
+    expect(attempts).toBe(1)
+
+    // Once backoff expires, it retries once and catches again cleanly.
+    now += 31_000
+    await hk.ensureActiveProfiles()
+    expect(attempts).toBe(2)
+
+    hk.close()
+  })
+
+  test('idle clock starts when last lease or awake session ends (stale tabs and pinned-only)', async () => {
+    const dir = makeDir('hk-idle-clock-')
+    const seenFile = join(dir, 'tabs-seen.json')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    let now = NOW
+    let leased = true
+    let awakeUser = true
+    const closedProfiles: string[] = []
+    const closedMemProfiles: string[] = []
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            memory: { on: true, actionMb: 4000, warnMb: 5000 },
+            profiles: { on: true, idleMinutes: 60, users: { bsd: ['centium'] } },
+          },
+        },
+      } as unknown as Deps,
+      items: () =>
+        awakeUser ? [item('centium-worker', { category: 'centium', status: 'idle', sleeping: false })] : [],
+      log: () => {},
+      seenFile,
+      profileStateFile,
+      discoverProfiles: () => [
+        { name: 'pf', cdpPort: 9225 },
+        { name: 'pinned', cdpPort: 9226 },
+        { name: 'bsd', cdpPort: 9227, users: ['centium'] },
+      ],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 2000, load: [0.5, 0.5, 0.5] }),
+      inspect: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: leased
+          ? [
+              { profile: 'pf', tabId: 1 },
+              { profile: 'pinned', tabId: 2 },
+            ]
+          : [],
+        profiles: [
+          {
+            name: 'pf',
+            cdpPort: 9225,
+            managed: true,
+            tabs: [
+              {
+                tabId: 1,
+                windowId: 1,
+                url: 'https://stale.example.com',
+                pinned: false,
+                active: true,
+                lastAccessed: NOW - 120 * MIN,
+              },
+            ],
+          },
+          {
+            name: 'pinned',
+            cdpPort: 9226,
+            managed: true,
+            tabs: [
+              {
+                tabId: 2,
+                windowId: 1,
+                url: 'https://app.example.com',
+                pinned: true,
+                active: true,
+                lastAccessed: null,
+              },
+            ],
+          },
+          {
+            name: 'bsd',
+            cdpPort: 9227,
+            managed: true,
+            users: ['centium'],
+            tabs: [
+              {
+                tabId: 3,
+                windowId: 1,
+                url: 'https://old.example.com',
+                pinned: false,
+                active: true,
+                lastAccessed: NOW - 120 * MIN,
+              },
+            ],
+          },
+        ].filter(p => !closedProfiles.includes(p.name)),
+      }),
+      closeProfile: async ({ name }) => {
+        closedProfiles.push(name)
+        closedMemProfiles.push(name)
+        return { closed: true, method: 'cdp' }
+      },
+      sleep: async () => [],
+      sendNotice: async () => {},
+    })
+
+    // 5h of sweeps while pf & pinned are leased and bsd has an awake user (recorded via both
+    // sweepProfiles and item refreshes). Nothing closes while held.
+    for (let h = 0; h < 5; h++) {
+      now += 60 * MIN
+      await hk.ensureActiveProfiles()
+      await hk.sweepProfiles()
+    }
+    expect(closedProfiles).toEqual([])
+
+    // Release lease and put bsd user to sleep, then run refresh + sweep + memory guard 1 min later:
+    // idle clock started on release/sleep, so nothing closes at +1m despite ancient tab timestamps.
+    now += 1 * MIN
+    leased = false
+    awakeUser = false
+    await hk.ensureActiveProfiles()
+    await hk.sweepProfiles()
+    await hk.checkMemory()
+    expect(closedProfiles).toEqual([])
+    expect(closedMemProfiles).toEqual([])
+
+    // Still under 60m after release (+59m total -> 58m since last held): still kept.
+    now += 58 * MIN
+    await hk.sweepProfiles()
+    expect(closedProfiles).toEqual([])
+
+    // Past 60m after release (+1m total -> 60m since release): all three close cleanly.
+    now += 1 * MIN
+    await hk.sweepProfiles()
+    expect(closedProfiles.sort()).toEqual(['bsd', 'pf', 'pinned'])
+
+    hk.close()
+  })
+
+  test('closeProfile timeout keeps stopped mark on already-running while exiting, then restarts once stopped', async () => {
+    const dir = makeDir('hk-close-timeout-')
+    const seenFile = join(dir, 'tabs-seen.json')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    let now = NOW
+    let awakeUser = false
+    let startMode: 'already-running' | 'started' = 'already-running'
+    const started: string[] = []
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            profiles: { on: true, idleMinutes: 60, users: { pf: ['powerfactors'] } },
+          },
+        },
+      } as unknown as Deps,
+      items: () => (awakeUser ? [item('pf-user', { category: 'powerfactors', status: 'idle', sleeping: false })] : []),
+      log: () => {},
+      seenFile,
+      profileStateFile,
+      discoverProfiles: () => [{ name: 'pf', cdpPort: 9225, users: ['powerfactors'] }],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      },
+      inspect: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: [],
+        profiles: [
+          {
+            name: 'pf',
+            cdpPort: 9225,
+            managed: true,
+            users: ['powerfactors'],
+            tabs: [
+              {
+                tabId: 1,
+                windowId: 1,
+                url: 'https://idle.example.com',
+                pinned: false,
+                active: true,
+                lastAccessed: NOW - 120 * MIN,
+              },
+            ],
+          },
+        ],
+      }),
+      closeProfile: async () => ({
+        closed: false,
+        reason: 'timeout',
+        detail: 'browser process still exiting after Browser.close',
+      }),
+      startProfile: async ({ name }) => {
+        started.push(`${name}:${startMode}`)
+        return startMode === 'already-running' ? { started: false, reason: 'already-running' } : { started: true }
+      },
+    })
+
+    await hk.sweepProfiles()
+    expect(readProfileState(profileStateFile).stopped.pf).toBe(NOW)
+
+    // User wakes while Chrome is still shutting down -> already-running must NOT clear stopped mark.
+    awakeUser = true
+    now += 5_000
+    await hk.ensureActiveProfiles()
+    expect(started).toEqual(['pf:already-running'])
+    expect(readProfileState(profileStateFile).stopped.pf).toBe(NOW)
+
+    // Once Chrome finishes exiting and re-check backoff passes, ensureActiveProfiles restarts it cleanly.
+    startMode = 'started'
+    now += 11_000
+    await hk.ensureActiveProfiles()
+    expect(started).toEqual(['pf:already-running', 'pf:started'])
+    expect(readProfileState(profileStateFile).stopped.pf).toBeUndefined()
+
+    hk.close()
+  })
+
+  test('short-lived lease between 15m sweeps moves idle clock via 60s poll timer (stale tab and empty profile)', async () => {
+    const dir = makeDir('hk-lease-between-sweeps-')
+    const seenFile = join(dir, 'tabs-seen.json')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    let now = NOW
+    const intervals: { id: number; ms: number; fn: () => void }[] = []
+    let nextTimerId = 1
+    let leased = false
+    let inspectCalls = 0
+    let leasePollCalls = 0
+    const closedProfiles: string[] = []
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            profiles: { on: true, idleMinutes: 60, intervalMin: 15 },
+          },
+        },
+      } as unknown as Deps,
+      items: () => [],
+      log: () => {},
+      seenFile,
+      profileStateFile,
+      discoverProfiles: () => [
+        { name: 'pf', cdpPort: 9225 },
+        { name: 'empty', cdpPort: 9226 },
+      ],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: (fn, ms) => {
+          const id = nextTimerId++
+          intervals.push({ id, ms, fn })
+          return id
+        },
+        clearInterval: () => {},
+      },
+      inspectLeases: async () => {
+        leasePollCalls++
+        return {
+          reachable: true,
+          leasesKnown: true,
+          leases: leased
+            ? [
+                { profile: 'pf', tabId: 1 },
+                { profile: 'empty', tabId: 2 },
+              ]
+            : [],
+        }
+      },
+      inspect: async () => {
+        inspectCalls++
+        return {
+          reachable: true,
+          leasesKnown: true,
+          leases: leased
+            ? [
+                { profile: 'pf', tabId: 1 },
+                { profile: 'empty', tabId: 2 },
+              ]
+            : [],
+          profiles: [
+            {
+              name: 'pf',
+              cdpPort: 9225,
+              managed: true,
+              tabs: [
+                {
+                  tabId: 1,
+                  windowId: 1,
+                  url: 'https://work.example.com',
+                  pinned: false,
+                  active: true,
+                  lastAccessed: NOW,
+                },
+              ],
+            },
+            {
+              name: 'empty',
+              cdpPort: 9226,
+              managed: true,
+              tabs: [],
+            },
+          ].filter(p => !closedProfiles.includes(p.name)),
+        }
+      },
+      closeProfile: async ({ name }) => {
+        closedProfiles.push(name)
+        return { closed: true, method: 'cdp' }
+      },
+    })
+
+    const leasePoll = intervals.find(t => t.ms === Math.max(20, Math.round(60_000 * pace())))
+    const sweepTimer = intervals.find(t => t.ms === Math.max(20, Math.round(15 * 60_000 * pace())))
+    expect(leasePoll).toBeDefined()
+    expect(sweepTimer).toBeDefined()
+    const runPoll = async () => {
+      leasePoll?.fn()
+      await new Promise(r => setTimeout(r, 15))
+    }
+    const runSweep = async () => {
+      sweepTimer?.fn()
+      await new Promise(r => setTimeout(r, 15))
+    }
+
+    // Sweeps at 0m, 15m, 30m, 45m: neither profile hits 60m yet.
+    await runSweep()
+    now = NOW + 45 * MIN
+    await runSweep()
+    expect(closedProfiles).toEqual([])
+    const sweepsBeforePoll = inspectCalls
+
+    // A short lease starts at minute 46 and ends at minute 59 (entirely between the 45m and 60m sweeps).
+    now = NOW + 46 * MIN
+    leased = true
+    await runPoll()
+    now = NOW + 59 * MIN
+    await runPoll()
+    leased = false
+    await runPoll()
+    expect(inspectCalls).toBe(sweepsBeforePoll)
+    expect(leasePollCalls).toBe(3)
+
+    // Minute 60 sweep (1 minute after release): without lease polling both would be 60m idle and close.
+    // With activeAt = 59m, both remain kept at 1m idle.
+    now = NOW + 60 * MIN
+    await runSweep()
+    expect(closedProfiles).toEqual([])
+
+    // Minute 105 (46m after release): still kept.
+    now = NOW + 105 * MIN
+    await runSweep()
+    expect(closedProfiles).toEqual([])
+
+    // Minute 120 (61m after release): both close cleanly.
+    now = NOW + 120 * MIN
+    await runSweep()
+    expect(closedProfiles.sort()).toEqual(['empty', 'pf'])
+
+    hk.close()
+  })
 })

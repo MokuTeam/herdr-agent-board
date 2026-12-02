@@ -532,16 +532,23 @@ export function editAutoUpdate(body: unknown): EditResult {
 }
 
 /**
- * Node housekeeping (#652, core/housekeeping.ts), from Settings → Housekeeping…:
- * `{ memory?: { on?, warnMb?, actionMb?, exclude? }, tabs?: { on?, idleMinutes?, intervalMin?, mokutabPort? }, claudeTmp?: { on?, maxAgeDays? } }`.
+ * Node housekeeping (#652, #1043, #1048, core/housekeeping.ts), from Settings -> Housekeeping...:
+ * `{ memory?: { on?, warnMb?, actionMb?, exclude? }, tabs?: { on?, idleMinutes?, intervalMin?, mokutabPort? }, profiles?: { on?, idleMinutes?, intervalMin?, exclude?, users? }, claudeTmp?: { on?, maxAgeDays? } }`.
  * Off by default; a value of the wrong type refuses the whole edit and writes nothing.
  */
 export function editHousekeeping(body: unknown): EditResult {
   const b: Raw = isRecord(body) ? body : {}
   const memIn = b.memory === undefined ? null : isRecord(b.memory) ? b.memory : false
   const tabsIn = b.tabs === undefined ? null : isRecord(b.tabs) ? b.tabs : false
+  const profIn = b.profiles === undefined ? null : isRecord(b.profiles) ? b.profiles : false
   const tmpIn = b.claudeTmp === undefined ? null : isRecord(b.claudeTmp) ? b.claudeTmp : false
-  if (memIn === false || tabsIn === false || tmpIn === false || (!memIn && !tabsIn && !tmpIn))
+  if (
+    memIn === false ||
+    tabsIn === false ||
+    profIn === false ||
+    tmpIn === false ||
+    (!memIn && !tabsIn && !profIn && !tmpIn)
+  )
     return { ok: false, error: 'housekeeping: invalid settings' }
   const optInt = (v: unknown, min: number, max: number): boolean =>
     v === undefined || v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
@@ -566,6 +573,27 @@ export function editHousekeeping(body: unknown): EditResult {
       !optInt(tabsIn.mokutabPort, 1, 65535)
     )
       return { ok: false, error: 'housekeeping: invalid tab sweep settings' }
+  }
+  if (profIn) {
+    const validUsers = (v: unknown): boolean => {
+      if (v === undefined || v === null) return true
+      if (!isRecord(v)) return false
+      return Object.entries(v).every(
+        ([k, val]) =>
+          k.trim().length > 0 &&
+          k.trim().length <= 64 &&
+          (val === null || (Array.isArray(val) && val.every(x => typeof x === 'string'))),
+      )
+    }
+    if (
+      (profIn.on !== undefined && typeof profIn.on !== 'boolean') ||
+      !optInt(profIn.idleMinutes, 5, 10_080) ||
+      !optInt(profIn.intervalMin, 5, 1440) ||
+      (profIn.exclude !== undefined &&
+        (!Array.isArray(profIn.exclude) || !profIn.exclude.every(x => typeof x === 'string'))) ||
+      !validUsers(profIn.users)
+    )
+      return { ok: false, error: 'housekeeping: invalid browser profile settings' }
   }
   if (tmpIn) {
     if ((tmpIn.on !== undefined && typeof tmpIn.on !== 'boolean') || !optInt(tmpIn.maxAgeDays, 1, 365))
@@ -611,6 +639,42 @@ export function editHousekeeping(body: unknown): EditResult {
       else if (typeof tabsIn.mokutabPort === 'number') tb.mokutabPort = tabsIn.mokutabPort
       if (Object.keys(tb).length) prev.tabs = tb
       else delete prev.tabs
+    }
+    if (profIn) {
+      const pf: Raw = isRecord(prev.profiles) ? { ...prev.profiles } : {}
+      if (typeof profIn.on === 'boolean') {
+        if (profIn.on) pf.on = true
+        else delete pf.on
+      }
+      if (profIn.idleMinutes === null) delete pf.idleMinutes
+      else if (typeof profIn.idleMinutes === 'number') pf.idleMinutes = profIn.idleMinutes
+      if (profIn.intervalMin === null) delete pf.intervalMin
+      else if (typeof profIn.intervalMin === 'number') pf.intervalMin = profIn.intervalMin
+      if (Array.isArray(profIn.exclude)) {
+        const clean = profIn.exclude.map(x => String(x).trim()).filter(Boolean)
+        if (clean.length) pf.exclude = clean
+        else delete pf.exclude
+      }
+      if (profIn.users === null) {
+        delete pf.users
+      } else if (isRecord(profIn.users)) {
+        const users: Raw = isRecord(pf.users) ? { ...pf.users } : {}
+        for (const [k, rawList] of Object.entries(profIn.users)) {
+          const key = k.trim()
+          if (!key) continue
+          if (rawList === null) {
+            delete users[key]
+          } else if (Array.isArray(rawList)) {
+            const clean = [...new Set(rawList.map(x => String(x).trim()).filter(Boolean))]
+            if (clean.length) users[key] = clean
+            else delete users[key]
+          }
+        }
+        if (Object.keys(users).length) pf.users = users
+        else delete pf.users
+      }
+      if (Object.keys(pf).length) prev.profiles = pf
+      else delete prev.profiles
     }
     if (tmpIn) {
       const ct: Raw = isRecord(prev.claudeTmp) ? { ...prev.claudeTmp } : {}

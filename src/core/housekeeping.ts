@@ -36,6 +36,18 @@ export interface ClaudeTmpSweepConfig {
   maxAgeDays: number
 }
 
+export interface ProfileIdleConfig {
+  on: boolean
+  /** Minimum idle time before a managed profile is eligible to stop, in minutes (default 60). */
+  idleMinutes: number
+  /** Sweep interval in minutes (default 15). */
+  intervalMin: number
+  /** Profile names or /regex/ patterns never stopped automatically. */
+  exclude: string[]
+  /** Optional map of browser profile name to lane/Claude profile/session patterns that hold it. */
+  users: Record<string, string[]>
+}
+
 export interface TabSweepConfig {
   on: boolean
   /** Minimum idle time before a tab is eligible to close, in minutes (default 120 = 2 hours). */
@@ -51,6 +63,7 @@ export interface TabSweepConfig {
 export interface HousekeepingConfig {
   memory: MemoryGuardConfig
   tabs: TabSweepConfig
+  profiles: ProfileIdleConfig
   claudeTmp: ClaudeTmpSweepConfig
 }
 
@@ -171,10 +184,46 @@ export interface ClaudeTmpSweepPlan {
   kept: ClaudeTmpKept[]
 }
 
+export interface ProfileIdleCandidate {
+  profile: string
+  cdpPort: number
+  idleMin: number
+}
+
+export type ProfileKeepReason =
+  | 'leases-unknown'
+  | 'query-failed'
+  | 'no-cdp-port'
+  | 'not-managed'
+  | 'excluded'
+  | 'leased'
+  | 'awake-session'
+  | 'recent'
+
+export interface ProfileIdleKept {
+  profile: string
+  reason: ProfileKeepReason
+}
+
+export interface ProfileIdlePlan {
+  skippedReason?: 'leases-unknown' | 'unreachable'
+  close: ProfileIdleCandidate[]
+  kept: ProfileIdleKept[]
+}
+
 export interface HousekeepingLogEntry {
   id?: number
   at: number
-  kind: 'memory-warn' | 'memory-sleep' | 'memory-recover' | 'tab-close' | 'tab-skip' | 'tmp-remove'
+  kind:
+    | 'memory-warn'
+    | 'memory-sleep'
+    | 'memory-recover'
+    | 'tab-close'
+    | 'tab-skip'
+    | 'profile-close'
+    | 'profile-skip'
+    | 'profile-start'
+    | 'tmp-remove'
   text: string
 }
 
@@ -186,6 +235,7 @@ export interface HousekeepingDryRun {
     profiles: TabSweepPlan[]
     note?: string
   }
+  profiles?: ProfileIdlePlan
   claudeTmp?: ClaudeTmpSweepPlan
 }
 
@@ -193,6 +243,9 @@ export const DEFAULT_MEMORY_INTERVAL_SEC = 60
 export const DEFAULT_MAX_SLEEP_PER_ROUND = 4
 export const DEFAULT_TAB_IDLE_MIN = 120
 export const DEFAULT_TAB_INTERVAL_MIN = 30
+export const DEFAULT_PROFILE_IDLE_MIN = 60
+export const DEFAULT_PROFILE_INTERVAL_MIN = 15
+export const PROFILE_LEASE_POLL_SEC = 60
 export const DEFAULT_MOKUTAB_PORT = 12306
 export const DEFAULT_CLAUDE_TMP_MAX_AGE_DAYS = 3
 export const CLAUDE_TMP_INTERVAL_MIN = 360
@@ -206,6 +259,19 @@ const intIn = (v: unknown, min: number, max: number): number | null =>
 
 const stringList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()) : []
+
+function profileUsersOf(v: unknown): Record<string, string[]> {
+  const r = record(v)
+  if (!r) return {}
+  const out: Record<string, string[]> = {}
+  for (const [k, raw] of Object.entries(r)) {
+    const key = k.trim()
+    if (!key || key.length > 64) continue
+    const list = [...new Set(stringList(raw))]
+    if (list.length > 0) out[key] = list
+  }
+  return out
+}
 
 function profilesOf(v: unknown): BrowserProfileConfig[] {
   if (!Array.isArray(v)) return []
@@ -224,12 +290,13 @@ function profilesOf(v: unknown): BrowserProfileConfig[] {
 
 /**
  * Parse config.json's `housekeeping` section. Off by default: absent, `false`, or malformed fails
- * closed with both memory guard and tab sweep off.
+ * closed with memory guard, tab sweep, and idle profile close off.
  */
 export function housekeepingConfig(raw: unknown): HousekeepingConfig {
   const root = record(raw)
   const mem = record(root?.memory)
   const tabs = record(root?.tabs)
+  const prof = record(root?.profiles)
   const claudeTmp = record(root?.claudeTmp)
   const notifyRaw = typeof mem?.notifyTo === 'string' ? mem.notifyTo.trim() : ''
   return {
@@ -248,6 +315,13 @@ export function housekeepingConfig(raw: unknown): HousekeepingConfig {
       intervalMin: intIn(tabs?.intervalMin, 5, 1440) ?? DEFAULT_TAB_INTERVAL_MIN,
       mokutabPort: intIn(tabs?.mokutabPort, 1, 65535) ?? DEFAULT_MOKUTAB_PORT,
       profiles: profilesOf(tabs?.profiles),
+    },
+    profiles: {
+      on: prof?.on === true,
+      idleMinutes: intIn(prof?.idleMinutes, 5, 10_080) ?? DEFAULT_PROFILE_IDLE_MIN,
+      intervalMin: intIn(prof?.intervalMin, 5, 1440) ?? DEFAULT_PROFILE_INTERVAL_MIN,
+      exclude: stringList(prof?.exclude),
+      users: profileUsersOf(prof?.users),
     },
     claudeTmp: {
       on: claudeTmp?.on === true,
@@ -454,6 +528,26 @@ export function formatSleptNotice(
   return `slept ${names}${freed}${after}`
 }
 
+/** Human-readable summary after stopping idle browser profiles and/or putting idle sessions to sleep. */
+export function formatMemoryActionNotice(
+  closedProfiles: readonly string[],
+  sleptNames: readonly string[],
+  freedMb: number,
+  afterAvailMb?: number | null,
+  bound?: MemoryBound | null,
+  sliceLimitMb?: number | null,
+): string {
+  if (!closedProfiles.length) return formatSleptNotice(sleptNames, freedMb, afterAvailMb, bound, sliceLimitMb)
+  const parts = [`closed idle profiles ${closedProfiles.join(', ')}`]
+  if (sleptNames.length) parts.push(`slept ${sleptNames.join(', ')}`)
+  const freed = freedMb > 0 ? ` to free ${formatMb(freedMb)}` : ''
+  const after =
+    typeof afterAvailMb === 'number' && Number.isFinite(afterAvailMb)
+      ? ` (${formatMemoryHeadroom(afterAvailMb, bound, sliceLimitMb)})`
+      : ''
+  return `${parts.join('; ')}${freed}${after}`
+}
+
 /** Extract host only for safe logging (never logs path, query, fragment or credentials). */
 export function tabHost(url: string): string {
   try {
@@ -617,6 +711,139 @@ export function planClaudeTmpSweep(input: {
   return { roots, remove, kept }
 }
 
+/**
+ * Whether an awake local session on the board holds `profileName` (by lane `category`,
+ * Claude `profile`, or configured `users` patterns). Sleeping, remote, and service items do not
+ * hold a local browser profile open.
+ */
+export function profileHeldByAwakeSession(
+  profileName: string,
+  users: readonly string[] | undefined,
+  items: readonly Item[],
+): boolean {
+  const low = profileName.toLowerCase()
+  for (const item of items) {
+    if (item.sleeping || item.device || item.service) continue
+    if (item.category.toLowerCase() === low) return true
+    if (typeof item.profile === 'string' && item.profile.toLowerCase() === low) return true
+    if (
+      users?.length &&
+      matchesAny(users, [
+        item.name,
+        item.autoName,
+        item.category,
+        item.profile,
+        item.workspace,
+        item.cwd,
+        item.key,
+        item.session,
+      ])
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Plan which managed browser profiles are idle and safe to stop cleanly. Binding safe rules:
+ * - Fail closed: never stop any profile when mokutab lease information is unavailable.
+ * - Never stop unmanaged profiles, excluded profiles, or profiles without a known CDP port.
+ * - Never stop a profile holding a mokutab lease or an awake local session.
+ * - Measure idle time from non-pinned tab use, recent profile start time, and `activeAt` (last
+ *   observed lease or awake user session), falling back to `profileSeenAt` when a profile has
+ *   only pinned tabs or no tabs. Note: `Browser.close` does not check `beforeunload`.
+ * - Ordered longest-idle first.
+ */
+export function planProfileIdleClose(input: {
+  profiles: readonly {
+    name: string
+    cdpPort?: number
+    managed: boolean
+    tabs: readonly BrowserTabInfo[]
+    error?: boolean
+    users?: readonly string[]
+  }[]
+  leases: readonly TabLeaseInfo[]
+  leasesKnown: boolean
+  items: readonly Item[]
+  cfg: ProfileIdleConfig
+  seenAt: Readonly<Record<string, number>>
+  profileSeenAt?: Readonly<Record<string, number>>
+  startedAt?: Readonly<Record<string, number>>
+  activeAt?: Readonly<Record<string, number>>
+  heldProfiles?: ReadonlySet<string>
+  now?: number
+}): ProfileIdlePlan {
+  const now = input.now ?? Date.now()
+  const maxIdleMs = input.cfg.idleMinutes * 60_000
+  const close: ProfileIdleCandidate[] = []
+  const kept: ProfileIdleKept[] = []
+
+  if (!input.leasesKnown) {
+    for (const p of input.profiles) kept.push({ profile: p.name, reason: 'leases-unknown' })
+    return { skippedReason: 'leases-unknown', close, kept }
+  }
+
+  const leasedProfiles = new Set(input.leases.map(l => l.profile))
+
+  for (const p of input.profiles) {
+    if (!p.managed) {
+      kept.push({ profile: p.name, reason: 'not-managed' })
+      continue
+    }
+    if (p.error) {
+      kept.push({ profile: p.name, reason: 'query-failed' })
+      continue
+    }
+    if (!p.cdpPort) {
+      kept.push({ profile: p.name, reason: 'no-cdp-port' })
+      continue
+    }
+    if (matchesAny(input.cfg.exclude, [p.name])) {
+      kept.push({ profile: p.name, reason: 'excluded' })
+      continue
+    }
+    if (leasedProfiles.has(p.name)) {
+      kept.push({ profile: p.name, reason: 'leased' })
+      continue
+    }
+    const users = [...new Set([...(p.users ?? []), ...(input.cfg.users[p.name] ?? [])])]
+    if (input.heldProfiles?.has(p.name) || profileHeldByAwakeSession(p.name, users, input.items)) {
+      kept.push({ profile: p.name, reason: 'awake-session' })
+      continue
+    }
+
+    const nonPinned = p.tabs.filter(t => !t.pinned)
+    const started = input.startedAt?.[p.name] ?? 0
+    const active = input.activeAt?.[p.name] ?? 0
+    let lastUsedAt = Math.max(started, active)
+    if (nonPinned.length > 0) {
+      for (const t of nonPinned) {
+        const touchedAt = t.lastAccessed ?? input.seenAt[tabSeenKey(p.name, t.tabId)] ?? now
+        if (touchedAt > lastUsedAt) lastUsedAt = touchedAt
+      }
+    } else {
+      const seen = input.profileSeenAt?.[p.name] ?? now
+      if (seen > lastUsedAt) lastUsedAt = seen
+    }
+
+    const idleMs = Math.max(0, now - lastUsedAt)
+    if (idleMs < maxIdleMs) {
+      kept.push({ profile: p.name, reason: 'recent' })
+      continue
+    }
+    close.push({
+      profile: p.name,
+      cdpPort: p.cdpPort,
+      idleMin: Math.round(idleMs / 60_000),
+    })
+  }
+
+  close.sort((a, b) => b.idleMin - a.idleMin || a.profile.localeCompare(b.profile))
+  return { close, kept }
+}
+
 /** Human-readable lines for `board housekeeping --dry-run`. */
 export function formatDryRun(report: HousekeepingDryRun): string[] {
   const lines: string[] = []
@@ -660,7 +887,25 @@ export function formatDryRun(report: HousekeepingDryRun): string[] {
     const closeDesc = p.close.length ? p.close.map(c => `${c.host} (${c.idleMin}m idle)`).join(', ') : 'none'
     lines.push(`  profile ${p.profile}: would close ${p.close.length} (${closeDesc}); keeping ${p.kept.length}`)
   }
-
+  if (report.profiles) {
+    lines.push(
+      `browser profiles (${report.config.profiles.on ? 'on' : 'off'}): idle >= ${report.config.profiles.idleMinutes} min · every ${report.config.profiles.intervalMin} min`,
+    )
+    if (report.profiles.skippedReason) {
+      lines.push(`  skipped (${report.profiles.skippedReason})`)
+    } else if (!report.profiles.close.length && !report.profiles.kept.length) {
+      lines.push('  no browser profiles inspected')
+    } else {
+      if (report.profiles.close.length) {
+        lines.push(`  would close: ${report.profiles.close.map(c => `${c.profile} (${c.idleMin}m idle)`).join(', ')}`)
+      } else {
+        lines.push('  would close: none')
+      }
+      if (report.profiles.kept.length) {
+        lines.push(`  keeping: ${report.profiles.kept.map(k => `${k.profile} (${k.reason})`).join(', ')}`)
+      }
+    }
+  }
   if (report.claudeTmp && report.claudeTmp.skippedReason !== 'unsupported-platform') {
     const c = report.config.claudeTmp
     const t = report.claudeTmp
