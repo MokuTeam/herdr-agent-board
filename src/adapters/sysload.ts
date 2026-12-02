@@ -74,8 +74,11 @@ export async function cgroupMemory(
       readFile(join(dir, 'memory.max'), 'utf8').catch(() => null),
     ])
     if (parseCgroupMemory(high, max, '0') === null) continue
-    const cur = await readFile(join(dir, 'memory.current'), 'utf8').catch(() => null)
-    return parseCgroupMemory(high, max, cur)
+    const [cur, stat] = await Promise.all([
+      readFile(join(dir, 'memory.current'), 'utf8').catch(() => null),
+      readFile(join(dir, 'memory.stat'), 'utf8').catch(() => null),
+    ])
+    return parseCgroupMemory(high, max, cur, stat)
   }
   return null
 }

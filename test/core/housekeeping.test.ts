@@ -113,8 +113,8 @@ describe('planMemoryGuard (binding safe rules)', () => {
 
     expect(plan.level).toBe('action')
     expect(plan.shouldWarn).toBe(true)
-    // Eligible idle sessions ordered longest idle first; unknown idle time goes last.
-    expect(plan.candidates.map(c => c.name)).toEqual(['anna', 'ben', 'cara'])
+    // Eligible idle sessions ordered longest idle first; one with no known idle time is not eligible.
+    expect(plan.candidates.map(c => c.name)).toEqual(['anna', 'ben'])
     expect(plan.skipped.map(s => [s.name, s.reason])).toEqual([
       ['working-1', 'working'],
       ['dialog-1', 'dialog'],
@@ -127,7 +127,73 @@ describe('planMemoryGuard (binding safe rules)', () => {
       ['Agent-board Master', 'keep-awake'],
       ['keep-important', 'keep-awake'],
       ['no-pane', 'no-session'],
+      ['cara', 'recent'],
     ])
+  })
+
+  test('minimum idle: 10 minutes by default, so a session between two turns is never slept', () => {
+    const plan = (memory: object) =>
+      planMemoryGuard({
+        memAvailableMb: 1800,
+        memTotalMb: 16_000,
+        cpus: 8,
+        cfg: housekeepingConfig({ memory: { on: true, actionMb: 2500, ...memory } }).memory,
+        warned: false,
+        now: NOW,
+        items: [
+          item('between', { activity: NOW - 1 * MIN }),
+          item('almost', { activity: NOW - 10 * MIN + 1000 }),
+          item('ten', { activity: NOW - 10 * MIN }),
+          item('unknown', { activity: 0 }),
+          item('woken', { activity: NOW - 90 * MIN, since: NOW - 2 * MIN }),
+        ],
+      })
+    expect(plan({}).candidates.map(c => c.name)).toEqual(['ten'])
+    expect(plan({}).skipped.map(s => [s.name, s.reason])).toEqual([
+      ['between', 'recent'],
+      ['almost', 'recent'],
+      ['unknown', 'recent'],
+      ['woken', 'recent'],
+    ])
+    expect(plan({ minIdleMin: 1 }).candidates.map(c => c.name)).toEqual(['ten', 'almost', 'woken', 'between'])
+    // 0 turns the rule off; unknown idle time then goes last.
+    expect(plan({ minIdleMin: 0 }).candidates.map(c => c.name)).toEqual([
+      'ten',
+      'almost',
+      'woken',
+      'between',
+      'unknown',
+    ])
+    expect(housekeepingConfig({ memory: { minIdleMin: -1 } }).memory.minIdleMin).toBe(10)
+  })
+
+  test('never sleeps a session the threads hold, and none when the threads cannot be read', () => {
+    const input = {
+      memAvailableMb: 1800,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      warned: false,
+      now: NOW,
+      items: [item('worker'), item('proposer'), item('pane-1', { session: 'run-id' }), item('free')],
+    }
+    const plan = planMemoryGuard({
+      ...input,
+      holds: new Map([
+        ['worker', 'thread-doing'],
+        ['proposer', 'thread-verify'],
+        ['run-id', 'verifier'],
+      ] as const),
+    })
+    expect(plan.candidates.map(c => c.name)).toEqual(['free'])
+    expect(plan.skipped.map(s => [s.name, s.reason])).toEqual([
+      ['worker', 'thread-doing'],
+      ['proposer', 'thread-verify'],
+      ['pane-1', 'verifier'],
+    ])
+    const blind = planMemoryGuard({ ...input, holds: null })
+    expect(blind.candidates).toEqual([])
+    expect(blind.skipped.map(s => s.reason)).toEqual(Array(4).fill('threads-unknown'))
   })
 
   test('warning fires once until recovery; null memAvailableMb stays unknown (never 0)', () => {
