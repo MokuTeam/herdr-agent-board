@@ -9,7 +9,7 @@ import { type WorkdeskTask, workdeskTask } from '../../src/core/workdesk.ts'
 import { type FakePane, nodePair } from '../support/node-pair.ts'
 import { root, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
-import { mcp } from '../support/workdesk-fixture.ts'
+import { mcp, workdeskThreads } from '../support/workdesk-fixture.ts'
 
 const master = '018f5280-4ef2-42e8-9b0f-4517daaf0d36'
 const worker = '019474a6-a64c-76f9-8fe2-951c9a0786ea'
@@ -110,7 +110,7 @@ test('node worker spawn reaches Workdesk MCP and clears its activity on stale or
           const sid = remote ? master : local
           const holder = { key: remote ? nodeKey('server-1', sid) : sid, sid, name: row.executor, lane: 'board' }
           store.reserve(row.id, holder)
-          store.handoff(row, holder, Date.now())
+          store.handoff(row, holder, Date.now(), workdeskThreads)
           if (remote) remoteTask = row
           else {
             localTask = row

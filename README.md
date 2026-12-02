@@ -2978,6 +2978,13 @@ thread for the Workdesk ID and uses the regular reminder and wake path to tell i
 The thread includes the card's executor model. The master uses Codex by default or Claude Opus
 when selected, reports each stage to Workdesk, and sends the result for the owner's acceptance.
 
+Each new handoff has a stable `workdesk:<task ID>` reference. Read its normalized
+acceptance criteria in the thread. Enable `threads.cases` to read them with
+`board thread brief <key>` and save progress with `board thread post <key> --state "…"`. Board verification is off for these handoffs by default,
+including on lanes with automatic verification. To opt in, enable the board's verifier and add
+canonical project keys (or project names for older Workdesk versions) to
+`workdesk.verifyProjects`, for example `["BOARD"]`. Workdesk still owns acceptance and closure.
+
 For a master with connected Board nodes, set `workdesk.routeNodeMasters` to `true` on the master
 and run the Workdesk watcher there. The watcher also looks for the named project master on online
 nodes, keeps the thread in the master's database, and delivers its reminder over the node link.

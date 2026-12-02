@@ -13,7 +13,7 @@ import { createBoardEvents, sessionObservations } from '../../src/services/board
 import type { Deps } from '../../src/services/deps.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
-import { task } from '../support/workdesk-fixture.ts'
+import { task, workdeskThreads } from '../support/workdesk-fixture.ts'
 
 const coordinator = '725b4602-d3d6-43ee-b7fc-b26fc0a3e7e5'
 const worker = '71a1f5bf-3102-7e90-bef9-9662c3db0a7c'
@@ -302,6 +302,7 @@ test('Workdesk workers remind their exact master for the exact card among severa
       { ...task(id), key, status: 'doing', executor: owner.name, executor_model: 'codex' },
       owner,
       Date.now(),
+      workdeskThreads,
     )
   }
   addHandoff(18)

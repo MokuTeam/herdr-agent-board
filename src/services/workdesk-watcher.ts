@@ -302,7 +302,8 @@ export function createWorkdeskWatcher({
                   continue
                 }
                 signal.throwIfAborted()
-                if (!threadsConfig(cfg.threads)) {
+                const handoffThreads = threadsConfig(cfg.threads)
+                if (!handoffThreads) {
                   problem ??= 'threads'
                   return
                 }
@@ -322,6 +323,8 @@ export function createWorkdeskWatcher({
                   claimed.key || !task.key ? claimed : { ...claimed, key: task.key, url: task.url },
                   master,
                   Date.now(),
+                  handoffThreads,
+                  active.verifyProjects,
                 )
                 observedTasks?.set(claimed.id, claimed)
               }

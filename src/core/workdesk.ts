@@ -22,6 +22,7 @@ export type WorkdeskMcpConfig = {
 
 export type WorkdeskConfig = WorkdeskMcpConfig & {
   masters: Map<string, string>
+  verifyProjects?: ReadonlySet<string>
   fallback: string
   routeNodeMasters?: true
   onlyTaskId?: number
@@ -65,8 +66,9 @@ export function workdeskConfig(raw: unknown): WorkdeskConfig | null {
   const config = object(raw)
   const mcp = workdeskMcpConfig(raw)
   if (!config || !mcp) return null
-  const { masters = {}, fallback = 'Coordinator-backup', onlyTaskId } = config
+  const { masters = {}, fallback = 'Coordinator-backup', onlyTaskId, verifyProjects = [] } = config
   if (!localWord(fallback) || (onlyTaskId !== undefined && !validTaskId(onlyTaskId))) return null
+  if (!Array.isArray(verifyProjects) || !verifyProjects.every(localWord)) return null
   const routes = object(masters)
   if (!routes) return null
   const mapping = new Map<string, string>()
@@ -78,6 +80,7 @@ export function workdeskConfig(raw: unknown): WorkdeskConfig | null {
   return {
     ...mcp,
     masters: mapping,
+    ...(verifyProjects.length && { verifyProjects: new Set(verifyProjects.map(projectKey)) }),
     fallback: fallback.trim(),
     ...(config.routeNodeMasters === true && { routeNodeMasters: true }),
     ...(onlyTaskId !== undefined && { onlyTaskId }),

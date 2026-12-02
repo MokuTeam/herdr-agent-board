@@ -187,7 +187,10 @@ test('subscribe before W1 snapshot, persist v2 notices, replay gaps and duplicat
       try {
         const notices = entriesOf(db, first.id).slice(1)
         expect(notices.some(entry => entry.text?.includes('обновление диалога'))).toBe(true)
-        expect(entriesOf(db, replacement.id)).toHaveLength(2)
+        const replacementEntries = entriesOf(db, replacement.id)
+        expect(replacementEntries).toHaveLength(3)
+        expect(replacementEntries[1]?.text).toContain('Claim подтверждён')
+        expect(replacementEntries[2]?.set?.accept).toBe(task(2).acceptance)
         expect(workdeskDialogStore(db, () => [item]).cursor()).toBe(28)
         expect(fake.calls('read_owner_messages')).toEqual([])
         expect(fake.calls('ack_owner_messages')).toEqual([])

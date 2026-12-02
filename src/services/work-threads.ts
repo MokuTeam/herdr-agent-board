@@ -251,66 +251,83 @@ const sessionWatch = (p: Party, target: string, what: WatchWhat): Omit<Watch, 's
 
 // ------------------------------------------------------------------ writes
 
-/** `board thread new`: a thread in `lane`, `next` unless it is given to someone or started. */
-export function newThread(
+interface NewThreadInput {
+  lane: string
+  title: string
+  parent?: ThreadHead | null
+  to?: Party | null
+  doing?: boolean
+  ref?: string
+  verify?: boolean
+  accept?: readonly string[]
+  /** Lane was only the creator's default (#903). */
+  laneDefault?: boolean
+}
+
+/** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
+export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
+  if (input.ref !== undefined) casesOn(ctx)
+  if (input.accept?.length && !ctx.cfg.verify) verifyOff()
+  const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
+  const { id, ref, lane } = done.head
+  const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
+  return { ...done, ...tellWatchers(ctx, [done.head]), ...(same && { sameRef: same }) }
+}
+
+/**
+ * Create and assign inside the caller's transaction. References and criteria can be imported
+ * independently of the case and verifier settings. The caller handles delivery after commit.
+ */
+export function newThreadIn(
+  tx: Tx,
   ctx: ThreadsCtx,
-  input: {
-    lane: string
-    title: string
-    parent?: ThreadHead | null
-    to?: Party | null
-    doing?: boolean
-    /** A case's outside reference (#488): cases on only. */
-    ref?: string
-    /** Verified done (#492): the thread asks for it, and its acceptance lines. */
-    verify?: boolean
-    accept?: readonly string[]
-    /** Lane was only the creator's default (not given by --lane or --to) (#903). */
-    laneDefault?: boolean
-  },
-): Written {
+  input: NewThreadInput & { note?: { text: string; links: readonly string[] } },
+): Pick<Written, 'head' | 'entry'> {
   mayWrite(ctx)
   const lane = String(input.lane ?? '').toLowerCase()
   if (!LANE.test(lane)) throw new ThreadError('lane', `"${input.lane}" is not a lane id (letters, digits, - and _)`)
   const title = titleOf(input.title)
   if (input.parent) parentFor(ctx, input.parent)
-  if (input.ref !== undefined) casesOn(ctx)
   const ref = input.ref !== undefined ? refOf(input.ref) : undefined
-  const same = ref ? sameRefOpen(ctx, ref, lane) : undefined
   const status: ThreadStatus = input.doing || input.to ? 'doing' : 'next'
   // A lane in verify.lanes: its new threads ask for verification, which only the owner turns off.
   const byLane = !!ctx.cfg.verify?.lanes.includes(lane)
-  if ((input.verify || input.accept?.length) && !ctx.cfg.verify) verifyOff()
+  if (input.verify && !ctx.cfg.verify) verifyOff()
   const accept = acceptLines(input.accept ?? [], 0)
-  const done = ctx.db.write(byOf(ctx.actor), tx => {
-    const made = createThread(tx, {
-      lane,
-      title,
-      status,
-      author: ctx.actor,
-      at: ctx.now,
-      assignee: input.to ?? null,
-      parent: input.parent?.id ?? null,
-      ...(ref && { ref }),
-      ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
-      ...(input.laneDefault && { laneDefault: true }),
-    })
-    // Acceptance lines given with it: an entry each, by its creator (#492).
-    for (const line of accept)
-      made.head = appendEntry(tx, made.head.id, {
-        at: ctx.now,
-        author: ctx.actor,
-        type: 'note',
-        set: { accept: line },
-      }).head
-    // The creator hears how it goes; the assignee hears the owner's answers to its questions.
-    const own = sessionWatch(ctx.actor, made.head.id, 'status')
-    if (own) putWatch(tx, own, ctx.now, true)
-    const theirs = input.to && sessionWatch(input.to, made.head.id, 'answers')
-    if (theirs) putWatch(tx, theirs, ctx.now, true)
-    return made
+  const made = createThread(tx, {
+    lane,
+    title,
+    status,
+    author: ctx.actor,
+    at: ctx.now,
+    assignee: input.to ?? null,
+    parent: input.parent?.id ?? null,
+    ...(ref && { ref }),
+    ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
+    ...(input.laneDefault && { laneDefault: true }),
   })
-  return { ...done, ...tellWatchers(ctx, [done.head]), ...(same && { sameRef: same }) }
+  if (input.note)
+    made.head = appendEntry(tx, made.head.id, {
+      at: ctx.now,
+      author: ctx.actor,
+      type: 'note',
+      text: input.note.text,
+      links: input.note.links.map(linkOf),
+    }).head
+  // Acceptance lines given with it: an entry each, by its creator (#492).
+  for (const line of accept)
+    made.head = appendEntry(tx, made.head.id, {
+      at: ctx.now,
+      author: ctx.actor,
+      type: 'note',
+      set: { accept: line },
+    }).head
+  // The creator hears how it goes; the assignee hears the owner's answers to its questions.
+  const own = sessionWatch(ctx.actor, made.head.id, 'status')
+  if (own) putWatch(tx, own, ctx.now, true)
+  const theirs = input.to && sessionWatch(input.to, made.head.id, 'answers')
+  if (theirs) putWatch(tx, theirs, ctx.now, true)
+  return made
 }
 
 export interface PostInput {
