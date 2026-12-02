@@ -98,7 +98,7 @@ export function workdeskStore(db: BoardDb) {
           !link.username &&
           !link.password &&
           link.href.length <= LINK_MAX
-            ? [{ url: link.href }]
+            ? [link.href]
             : []
         // shortcut: the thread format caps criteria at 10 lines of 200 characters. Extend that
         // format if Workdesk starts supplying longer checklists.

@@ -276,7 +276,7 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
 export function newThreadIn(
   tx: Tx,
   ctx: ThreadsCtx,
-  input: NewThreadInput & { externalCase?: true; note?: { text: string; links: ThreadLink[] } },
+  input: NewThreadInput & { externalCase?: true; note?: { text: string; links: readonly string[] } },
 ): Pick<Written, 'head' | 'entry'> {
   mayWrite(ctx)
   const lane = String(input.lane ?? '').toLowerCase()
@@ -309,7 +309,7 @@ export function newThreadIn(
       author: ctx.actor,
       type: 'note',
       text: input.note.text,
-      links: input.note.links.map(link => linkOf(link.url)),
+      links: input.note.links.map(linkOf),
     }).head
   // Acceptance lines given with it: an entry each, by its creator (#492).
   for (const line of accept)

@@ -356,7 +356,7 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
     expect(
       rows().map(row => {
         expect(JSON.parse(row.assignee)).toMatchObject({ key: target.key, name: target.name })
-        const text = entriesOf(db, row.id).at(-1)?.text ?? ''
+        const text = entriesOf(db, row.id)[1]?.text ?? ''
         const data = JSON.parse(text.split('\n\n').at(-1) ?? '')
         const launcher =
           data.executor_model === 'claude-opus'
