@@ -302,14 +302,18 @@ export function createWorkdeskWatcher({
                   continue
                 }
                 signal.throwIfAborted()
-                if (!threadsConfig(cfg.threads)) {
+                const handoffThreads = threadsConfig(cfg.threads)
+                if (!handoffThreads) {
                   problem ??= 'threads'
                   return
                 }
                 if (
                   !claimed ||
                   claimed.id !== task.id ||
-                  (task.assignment && claimed.assignment?.id !== task.assignment.id) ||
+                  (task.assignment &&
+                    (!claimed.assignment ||
+                      claimed.assignment.id !== task.assignment.id ||
+                      claimed.assignment.revision < task.assignment.revision)) ||
                   (task.key && claimed.key && claimed.key !== task.key) ||
                   claimed.executor !== master.name ||
                   claimed.status === 'queued'
@@ -322,6 +326,8 @@ export function createWorkdeskWatcher({
                   claimed.key || !task.key ? claimed : { ...claimed, key: task.key, url: task.url },
                   master,
                   Date.now(),
+                  handoffThreads,
+                  active.verifyProjects,
                 )
                 observedTasks?.set(claimed.id, claimed)
               }

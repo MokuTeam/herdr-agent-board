@@ -12,7 +12,7 @@ import { findThread, getThread, ThreadError } from '../../adapters/work-thread-s
 import type { SpawnOptions } from '../../core/launch/spawn-args.ts'
 import { isMirrored } from '../../core/thread-import.ts'
 import type { Config } from '../../core/types.ts'
-import { caseBriefText, caseSessions, freeName } from '../../core/work-cases.ts'
+import { caseBriefText, caseSessions, freeName, isExternalCase } from '../../core/work-cases.ts'
 import { isOpen, type Party, partyName, threadLink, threadsConfig } from '../../core/work-threads.ts'
 import { type CaseResolvers, holderFolder, readCase } from '../work-cases.ts'
 import { filePath, setFields } from '../work-threads.ts'
@@ -61,13 +61,14 @@ export async function prepareCaseStart(
 ): Promise<CaseStart> {
   const word = o.thread ?? ''
   const cfg = threadsConfig(deps.cfg.threads)
-  if (!cfg?.cases) throw new Error('--thread needs case files: "threads": { "cases": true } in config.json')
+  const casesOff = '--thread needs case files: "threads": { "cases": true } in config.json'
+  if (!cfg) throw new Error(casesOff)
   if (deps.actor.kind === 'session' && !cfg.agents)
     throw new Error("threads are the owner's on this board: agents do not write to them")
   const now = deps.now ?? Date.now()
   const base = `http://127.0.0.1:${typeof deps.cfg.port === 'number' ? deps.cfg.port : 12422}/`
   const db = openDb({ create: false })
-  if (!db) throw new Error(`no thread "${word}" on this board: it has no threads yet`)
+  if (!db) throw new Error(cfg.cases ? `no thread "${word}" on this board: it has no threads yet` : casesOff)
   let brief: string
   let cwd = o.cwd
   const notes: string[] = []
@@ -81,8 +82,9 @@ export async function prepareCaseStart(
     try {
       head = findThread(db, word, null, true)
     } catch (err) {
-      throw new Error(err instanceof ThreadError ? err.message : String(err))
+      throw new Error(cfg.cases ? (err instanceof ThreadError ? err.message : String(err)) : casesOff)
     }
+    if (!cfg.cases && !isExternalCase(head)) throw new Error(casesOff)
     key = head.key
     if (isMirrored(head)) throw new Error(`${key} is a copy of a pi task board: start its work there`)
     if (!isOpen(head.status)) notes.push(`is ${head.status}: the session starts on it all the same`)

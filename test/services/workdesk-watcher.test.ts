@@ -5,7 +5,12 @@ import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, getThread } from '../../src/adapters/work-thread-store.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
 import { normalizeConfig } from '../../src/core/categories.ts'
+import { parseArgs as spawnArgs } from '../../src/core/launch/spawn-args.ts'
 import type { Item } from '../../src/core/types.ts'
+import { threadsConfig } from '../../src/core/work-threads.ts'
+import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { prepareCaseStart } from '../../src/services/launch/case-start.ts'
+import { holdsDone, newThread } from '../../src/services/work-threads.ts'
 import { createWorkdeskWatcher } from '../../src/services/workdesk-watcher.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
@@ -62,7 +67,7 @@ test('parallel polls and restart route only eligible cards, resolve both masters
   const fake = mcp(isolatedHome())
   fake.write({
     tasks: [
-      task(1),
+      { ...task(1), acceptance: '  Observe  the one thread \r\n\r\n Check the wake  ' },
       task(2, 'Unknown Project'),
       task(3),
       { ...task(4), status: 'doing', executor: 'Board-codex-master' },
@@ -70,7 +75,10 @@ test('parallel polls and restart route only eligible cards, resolve both masters
     dropClaim: 1,
     conflict: 3,
   })
-  const cfg = normalizeConfig({ threads: true, workdesk: fake.config })
+  const cfg = normalizeConfig({
+    threads: { verify: { lanes: ['board', 'control'] } },
+    workdesk: { ...fake.config, verifyProjects: [' unknown PROJECT '] },
+  })
   const start = () => {
     const watcher = createWorkdeskWatcher({ cfg, items: () => testMasters, onChange: () => {}, log: () => {} })
     watcher.configChanged()
@@ -110,9 +118,147 @@ test('parallel polls and restart route only eligible cards, resolve both masters
     const note = entriesOf(db, thread.id).at(-1)
     expect(note?.text).toContain('укажи stage')
     expect(JSON.parse(note?.text.split('\n\n').at(-1) ?? '')).toMatchObject({ description: untrusted })
+    expect(JSON.parse(note?.text.split('\n\n').at(-1) ?? '')).not.toHaveProperty('acceptance')
+    expect(getThread(db, thread.id)).toMatchObject({
+      ref: 'workdesk:1',
+      status: 'doing',
+      verify: { on: false, accept: ['Observe the one thread', 'Check the wake'] },
+    })
     expect(note?.links).toEqual([{ url: task(1).url }])
+    const ordinary = rows().find(row => row.lane === 'control')
+    const on = ordinary && getThread(db, ordinary.id)
+    const off = getThread(db, thread.id)
+    const policy = threadsConfig(cfg.threads)
+    if (!on || !off || !policy || on.assignee?.kind !== 'session') throw new Error('incomplete handoff')
+    expect(on.verify).toMatchObject({ on: true, accept: ['Observe the one thread'] })
+    const ctx = { cfg: policy, actor: on.assignee }
+    expect(on.verify?.lane).toBeUndefined()
+    expect(holdsDone(ctx, off, { status: 'done' })).toBe(false)
+    expect(holdsDone(ctx, on, { status: 'done' })).toBe(true)
+    const vanilla = newThread(
+      { db, cfg: policy, now: Date.now(), actor: { kind: 'owner' } },
+      {
+        lane: 'board',
+        title: 'Ordinary thread',
+      },
+    ).head
+    expect(vanilla.verify).toMatchObject({ on: true, lane: true })
+
+    const output: string[] = []
+    const cli = {
+      db,
+      cfg,
+      actor: off.assignee ?? { kind: 'owner' as const },
+      lane: thread.lane,
+      findSession: async () => null,
+      out: (line: string) => output.push(line),
+    }
+    const progress = 'Check staging after restart'
+    expect(await threadCmd(['post', thread.key, '--state', progress], cli)).toBe(0)
+    expect(await threadCmd(['brief', thread.key], cli)).toBe(0)
+    expect(output.at(-1)).toContain('Acceptance criteria:\n- Observe the one thread\n- Check the wake')
+    expect(output.at(-1)).toContain(progress)
+    expect(await threadCmd(['brief', vanilla.key, '--json'], cli)).toBe(1)
+    expect(await threadCmd(['post', vanilla.key, '--state', progress, '--json'], cli)).toBe(1)
+    const args = spawnArgs(['--thread', thread.key, '--cwd', process.cwd()])
+    if ('help' in args) throw new Error('unexpected spawn help')
+    const spawn = await prepareCaseStart(args, {
+      cfg,
+      actor: cli.actor,
+      resolvers: {},
+    })
+    expect(spawn.options.brief).toContain(progress)
   } finally {
     db.close()
+  }
+})
+
+test('a stale claim revision leaves the handoff reserved without a wake', async () => {
+  const fake = mcp(isolatedHome())
+  const target = testMasters[0]
+  if (!target) throw new Error('missing test master')
+  const raw = { ...task(17), assignment_id: '60ad2369-4292-443c-852f-fa8b45468d66', revision: 3 }
+  fake.write({ tasks: [raw], claimRevision: 2 })
+  const cfg = normalizeConfig({ threads: true, workdesk: fake.config })
+  const watcher = createWorkdeskWatcher({
+    cfg,
+    items: () => [target],
+    onChange: () => {},
+    log: () => {},
+    streamDriven: () => true,
+  })
+  onTestFinished(() => watcher.stop())
+  watcher.configChanged()
+  const signal = new AbortController().signal
+  await expect(watcher.reconcile(signal)).rejects.toThrow()
+  expect(watcher.view()?.problem).toBe('claim')
+  expect(rows()).toHaveLength(0)
+  expect(listEntries()).toHaveLength(0)
+
+  fake.write({ tasks: [{ ...raw, executor: target.name, status: 'doing' }] })
+  await watcher.reconcile(signal)
+  expect(rows()).toHaveLength(1)
+  expect(listEntries()).toHaveLength(1)
+})
+
+test('restart during thread creation rolls back assignment and retries with the exact SID and one wake', () => {
+  isolatedHome()
+  const db = openDb()
+  if (!db) throw new Error('missing db')
+  const sid = '79be4797-6712-4f60-90ce-05a38e1f48eb'
+  const target = { key: `@laptop:${sid}`, sid, name: 'Board мастер %', lane: 'board' }
+  const assignment = { id: '60ad2369-4292-443c-852f-fa8b45468d66', revision: 3 }
+  const card = {
+    ...task(12),
+    executor_model: 'codex' as const,
+    status: 'doing' as const,
+    executor: target.name,
+    assignment,
+  }
+  const store = workdeskStore(db)
+  store.reserve(card.id, target)
+  db.db.exec(`CREATE TEMP TRIGGER interrupt_handoff BEFORE UPDATE OF thread_id ON workdesk_handoffs
+    BEGIN SELECT RAISE(ABORT, 'interrupted before assignment commit'); END;`)
+  try {
+    expect(() => store.handoff(card, target, Date.now())).toThrow('interrupted before assignment commit')
+    expect(store.find(card.id)?.thread_id).toBeNull()
+    expect(rows()).toHaveLength(0)
+    expect(listEntries()).toHaveLength(0)
+  } finally {
+    db.close()
+  }
+
+  const reopened = openDb()
+  if (!reopened) throw new Error('missing persisted reservation')
+  try {
+    const restarted = workdeskStore(reopened)
+    // A replacement session with the same name must not receive the handoff.
+    restarted.handoff(card, { ...target, key: 'pane-replacement' }, Date.now())
+    expect(rows()).toHaveLength(0)
+    restarted.handoff(card, target, Date.now())
+    restarted.release(undefined, Date.now())
+    restarted.handoff(card, target, Date.now())
+    restarted.release(undefined, Date.now())
+    expect(rows()).toHaveLength(1)
+    const id = restarted.find(card.id)?.thread_id ?? ''
+    expect(getThread(reopened, id)).toMatchObject({
+      ref: 'workdesk:12',
+      assignee: { kind: 'session', key: target.key, name: target.name },
+      verify: { on: false, accept: [card.acceptance] },
+    })
+    expect(reopened.db.query('SELECT * FROM workdesk_dialog_bindings').all()).toEqual([
+      {
+        task_id: card.id,
+        assignment_id: assignment.id,
+        revision: assignment.revision,
+        executor: target.name,
+        thread_id: id,
+        sid,
+      },
+    ])
+    expect(listEntries()).toEqual([expect.objectContaining({ key: target.key, workdeskThread: id })])
+  } finally {
+    reopened.close()
   }
 })
 
