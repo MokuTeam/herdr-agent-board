@@ -22,6 +22,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-outbox.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { packSendBundle } from '../../adapters/send-files.ts'
 import { SPAWN_FOLLOW_MAX_SEC } from '../../core/launch/spawn-node.ts'
 import {
   fileTooBig,
@@ -133,6 +134,22 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
 
   /** The files a call names, copied and registered by their number; or why not, in the words a local post uses. */
   function register(id: string, paths: string[], cmd: string): { files: OutboxCall['files'] } | { error: string } {
+    if (cmd === 'send') {
+      if (!paths.length) return { files: [] }
+      const packed = packSendBundle(paths)
+      if ('error' in packed) return { error: packed.error }
+      return {
+        files: [
+          {
+            n: 0,
+            name: 'send.tar',
+            size: packed.bytes.length,
+            sha256: createHash('sha256').update(packed.bytes).digest('hex'),
+            path: outbox.copy(id, 0, packed.bytes),
+          },
+        ],
+      }
+    }
     if (paths.length > FILES_MAX) return { error: `${paths.length} files; ${FILES_MAX} at most` }
     const files: OutboxCall['files'] = []
     for (const [n, path] of paths.entries()) {

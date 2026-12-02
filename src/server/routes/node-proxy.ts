@@ -539,7 +539,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         if (size > MAX_UPLOAD) return json(413, { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }) })
         chunks.push(chunk)
       }
-    const headers = pickHeaders(req.headers, ['x-filename'])
+    const headers = pickHeaders(req.headers, ['x-filename', 'x-unpack', 'x-sha256'])
     headers.set('content-type', 'application/octet-stream')
     const res = await forward(
       at.device,
@@ -551,7 +551,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     const answer = await answerOf(res)
     if (!isRecord(answer)) return json(res.status, { ok: false, error: `HTTP ${res.status}` })
     // Its link on this board's page: through here, to the node's file.
-    if (typeof answer.url === 'string') answer.url = `${answer.url}?key=${encodeURIComponent(key)}`
+    if (typeof answer.url === 'string' && answer.url) answer.url = `${answer.url}?key=${encodeURIComponent(key)}`
     return json(res.status, answer)
   }
 

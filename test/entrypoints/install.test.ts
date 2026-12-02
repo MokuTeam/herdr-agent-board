@@ -357,6 +357,7 @@ test('the skill install copies is upstream’s, word for word, but for what `boa
   // and two lines of their own.
   // #814: the board's MCP server in every agent, a line of its own.
   // #911: MCP tools first, the `board` / `spawn-agent` commands as fallback.
+  // #1035: pass files or folders with `files` / `board send --file`, not as bare paths.
   const ours = read(root, 'skills', 'herdr-agents', 'SKILL.md')
     .replace(' [--device <id|local>]', '')
     .replace(' -Device`)', '`)')
@@ -368,6 +369,7 @@ test('the skill install copies is upstream’s, word for word, but for what `boa
     .replace(/- Where the board has other devices, [^\n]*\n/, '')
     .replace(/- A line ending in `device=<device> session=<id>` means [^\n]*\n/, '')
     .replace(/- Fallback tools and commands: in Claude Code, [^\n]*\n/, '')
+    .replace(/- Pass files or folders with `files`[^\n]*\n/, '')
     .replace(/- The board's install registers the `agent-board` MCP server [^\n]*\n/, '')
     .replace(
       "The agent-board hook told you at the start how to keep your card current. Prefer the `agent-board` MCP server's `card` tool (`op`: `cat`, `doing`, `ask`, `wait`, `done`), or fall back to `board` (`board cat`, `doing`, `ask`, `wait`, `done`) if the MCP server is unavailable.",

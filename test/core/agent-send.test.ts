@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { packSendBundle } from '../../src/adapters/send-files.ts'
 import {
   agentViewsOf,
+  appendSendFiles,
+  checkSendFilesMessage,
   formatAgentLines,
   isOtherAgent,
   labelOf,
@@ -8,11 +14,14 @@ import {
   messageEntry,
   offlineDevices,
   ownDeviceOf,
+  parseSendArgs,
   planSend,
   resolveTarget,
+  sendTooBig,
   targetsOf,
 } from '../../src/core/agent-send.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { readTar } from '../../src/core/tar.ts'
 
 // Who a message through the board (#619) can go to, and what the receiver is told.
 const A = 'aaaaaaaa-1111-4111-8111-111111111111'
@@ -449,4 +458,72 @@ test('#997 resolveTarget matches 8+ hex refs, remote panes, @device:<ref|pane>, 
   const views = agentViewsOf(targets)
   expect(views.find(v => v.key === `@laptop:${B}`)).toMatchObject({ pane: 'wZ:p1', session: B })
   expect(views.find(v => v.key === '@server-2:pane-w2:p5')).toMatchObject({ pane: 'w2:p5', session: C })
+})
+
+test('#1035 parseSendArgs, appendSendFiles, and sendTooBig handle repeatable --file and -- separator', () => {
+  expect(parseSendArgs(['anna', 'hello', '--file', '/a.txt', '--file', '/b'])).toEqual({
+    to: 'anna',
+    message: 'hello',
+    files: ['/a.txt', '/b'],
+  })
+  expect(parseSendArgs(['--file', '/a.txt', '--', 'anna [1a2b3c4d]', '--leading-dash'])).toEqual({
+    to: 'anna [1a2b3c4d]',
+    message: '--leading-dash',
+    files: ['/a.txt'],
+  })
+  expect(parseSendArgs(['anna', 'hi', '--file'])).toEqual({ error: '--file needs a path' })
+  expect(parseSendArgs(['anna'])).toEqual({ error: 'usage: board send <name|key> "<text>" [--file <path>]...' })
+  expect(appendSendFiles('hello', [])).toBe('hello')
+  expect(appendSendFiles('hello', ['/x'])).toBe('hello\n\nFile:\n/x')
+  expect(appendSendFiles('hello', ['/x', '/y'])).toBe('hello\n\nFiles:\n/x\n/y')
+  expect(sendTooBig(31 << 20)).toContain('30 MB at most per send')
+})
+
+test('#1035 packSendBundle handles unreadable/missing files, maxEntries, symlinks, and duplicate names', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-send-'))
+  try {
+    expect(packSendBundle([join(dir, 'missing.txt')])).toEqual({ error: `${join(dir, 'missing.txt')}: no such file` })
+    const d1 = join(dir, 'd1')
+    const d2 = join(dir, 'd2')
+    mkdirSync(d1)
+    mkdirSync(d2)
+    writeFileSync(join(d1, 'a.txt'), 'one')
+    writeFileSync(join(d2, 'a.txt'), 'two')
+    expect('bytes' in packSendBundle([join(d1, 'a.txt'), join(d2, 'a.txt')])).toBe(true)
+    expect(packSendBundle([d1, join(d2, 'a.txt')], { maxEntries: 2 })).toEqual({ error: 'more than 2 entries' })
+    symlinkSync(join(d1, 'a.txt'), join(d1, 'link.txt'))
+    expect(packSendBundle([d1])).toEqual({ error: `${join(d1, 'link.txt')}: symlinks inside a directory are not sent` })
+
+    // Two identical 120-char names and two 130-char names sharing a 120-char suffix pack distinctly without looping.
+    const long120 = `${'a'.repeat(116)}.txt`
+    const long130A = `x123456789_${'b'.repeat(115)}.txt`
+    const long130B = `y987654321_${'b'.repeat(115)}.txt`
+    const d3 = join(dir, 'd3')
+    const d4 = join(dir, 'd4')
+    mkdirSync(d3)
+    mkdirSync(d4)
+    writeFileSync(join(d3, long120), 'first-120')
+    writeFileSync(join(d4, long120), 'second-120')
+    writeFileSync(join(d3, long130A), 'first-130')
+    writeFileSync(join(d4, long130B), 'second-130')
+    const packedLong = packSendBundle([join(d3, long120), join(d4, long120), join(d3, long130A), join(d4, long130B)])
+    if ('error' in packedLong) throw new Error(packedLong.error)
+    const parsedLong = readTar(packedLong.bytes)
+    if ('error' in parsedLong) throw new Error(parsedLong.error)
+    expect(parsedLong.entries.map(e => e.path)).toHaveLength(4)
+    expect(new Set(parsedLong.entries.map(e => e.path)).size).toBe(4)
+
+    // appendSendFiles collapses many paths into the slot folder when full list exceeds MAX_TEXT.
+    const many = Array.from(
+      { length: 25 },
+      (_, i) => `/uploads/2026-12-02/slot-1/file-${String(i).padStart(2, '0')}-${'x'.repeat(60)}.txt`,
+    )
+    const collapsed = appendSendFiles('see attached', many, '/uploads/2026-12-02/slot-1')
+    expect(collapsed).toBe('see attached\n\nFiles (25 in folder):\n/uploads/2026-12-02/slot-1')
+    expect(collapsed.length).toBeLessThanOrEqual(2000)
+    expect(checkSendFilesMessage('hello')).toBeNull()
+    expect(checkSendFilesMessage('x'.repeat(1950))).toContain('leaves no room for attached file paths')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

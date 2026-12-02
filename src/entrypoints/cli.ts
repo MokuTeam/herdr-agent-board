@@ -200,6 +200,7 @@ import {
   schedulerRuns as schedulerRunsNow,
 } from '../adapters/schedule-store.ts'
 import { peekAgySleepers, peekPiSleepers, wakeCodexFile } from '../adapters/wake-files.ts'
+import type { AgentView } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { formatListLines } from '../core/board-list.ts'
 import { withBoardPaths } from '../core/board-paths.ts'
@@ -284,7 +285,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -910,23 +911,61 @@ async function boardProfiles(): Promise<ProfileSet> {
   return isRecord(own) && typeof own.dir === 'string' ? profileSet(set.list, own.dir) : set
 }
 
-/** Shared implementation of `board send` (#619) and MCP `SendMessage` (#628). */
+/** Shared implementation of `board send` (#619, #1035) and MCP `SendMessage` (#628). */
 async function runSend(
   to: string,
   message: string,
-  { fresh = false, config = cfg }: { fresh?: boolean; config?: typeof cfg } = {},
+  { files = [], fresh = false, config = cfg }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg } = {},
 ): Promise<{ code: number; out: string[]; err: string[] }> {
-  if (!to.trim() || !message.trim()) return { code: 1, out: [], err: ['usage: board send <name|key> "<text>"'] }
+  if (!to.trim() || !message.trim())
+    return { code: 1, out: [], err: ['usage: board send <name|key> "<text>" [--file <path>]...'] }
   const s = await resolveSession()
   const { nodeConfig } = await import('../core/nodes.ts')
-  if (nodeConfig(config.node)) {
+  const node = nodeConfig(config.node)
+  if (node) {
     const { callBoard } = await import('./node-call.ts')
+    let argv: string[] = [to, message]
+    let absFiles: string[] = []
+    if (files.length) {
+      const [{ statSendFiles }, A] = await Promise.all([
+        import('../adapters/send-files.ts'),
+        import('../core/agent-send.ts'),
+      ])
+      const stated = statSendFiles(files)
+      if ('error' in stated) return { code: 1, out: [], err: [stated.error] }
+      const checked = await callBoard(config.port)({
+        cmd: 'agents',
+        argv: ['--json'],
+        session: s.key,
+        lane: null,
+        files: [],
+      })
+      let sameDevice = false
+      if (checked?.state === 'answered' && checked.code === 0) {
+        try {
+          const hits = A.matching(JSON.parse(checked.out.join('\n')) as AgentView[], to).filter(
+            t => !t.self && t.key !== `@${node.id}:${s.key}`,
+          )
+          sameDevice = hits.length === 1 && hits[0]?.device === node.id
+        } catch {}
+      }
+      const paths = stated.items.map(i => i.abs)
+      if (sameDevice) {
+        argv = ['--', to, A.appendSendFiles(message, paths)]
+      } else {
+        const msgErr = A.checkSendFilesMessage(message)
+        if (msgErr) return { code: 1, out: [], err: [msgErr] }
+        absFiles = paths
+        argv = [...absFiles.flatMap(f => ['--file', f]), '--', to, message]
+      }
+    }
     const answer = await callBoard(config.port)({
+      ...(absFiles.length && { id: randomUUID() }),
       cmd: 'send',
-      argv: [to, message],
+      argv,
       session: s.key,
       lane: null,
-      files: [],
+      files: absFiles,
     })
     if (!answer) return { code: 1, out: [], err: ['the board does not run on this computer: nothing was sent'] }
     // Not reachable, or no answer in time: the master may have queued it all the same.
@@ -945,15 +984,41 @@ async function runSend(
   const A = await import('../core/agent-send.ts')
   const own = A.ownDeviceOf(body)
   const targets = A.targetsOf(body.items, own)
-  const plan = A.planSend({
-    targets,
-    to,
-    message,
-    from: { key: s.key, name: targets.find(t => t.key === s.key)?.name ?? s.name ?? '', device: null },
-    own,
-    now: Date.now(),
-  })
+  const from = { key: s.key, name: targets.find(t => t.key === s.key)?.name ?? s.name ?? '', device: null }
+  const now = Date.now()
+  const make = (msg: string) => A.planSend({ targets, to, message: msg, from, own, now })
+  let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
+  if (files.length) {
+    const { packSendBundle, postUpload, statSendFiles } = await import('../adapters/send-files.ts')
+    let delivered: string[]
+    let slot = ''
+    if (plan.target.device === null) {
+      const stated = statSendFiles(files)
+      if ('error' in stated) return { code: 1, out: [], err: [stated.error] }
+      delivered = stated.items.map(i => i.abs)
+    } else {
+      if (A.offlineDevices(body).has(plan.target.device))
+        return { code: 1, out: [], err: [`node ${plan.target.device} is offline: files could not be delivered`] }
+      const msgErr = A.checkSendFilesMessage(message)
+      if (msgErr) return { code: 1, out: [], err: [msgErr] }
+      const packed = packSendBundle(files)
+      if ('error' in packed) return { code: 1, out: [], err: [packed.error] }
+      const port = typeof config.port === 'number' ? config.port : 12422
+      const pushed = await postUpload(
+        fetch,
+        `http://127.0.0.1:${port}/api/upload?key=${encodeURIComponent(plan.target.key)}`,
+        'send.tar',
+        packed.bytes,
+        { 'x-unpack': 'tar' },
+      )
+      if (!pushed.ok) return { code: 1, out: [], err: [pushed.error] }
+      slot = pushed.path
+      delivered = pushed.paths ?? [pushed.path]
+    }
+    plan = make(A.appendSendFiles(message, delivered, slot || undefined))
+    if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
+  }
   addEntry(plan.entry)
   const note = (await schedulerRuns(config, async () => body))
     ? ''
@@ -962,17 +1027,17 @@ async function runSend(
 }
 
 /**
- * `board send <name|key> "<text>"` (#619, core/agent-send.ts): a message to a session on the board,
- * this computer's or a node's, typed in once it is free and waking it first if it sleeps; the answer
- * comes back the same way. A name two sessions share takes the ref the list shows ("Name [1a2b3c4d]").
- * On a node it goes to the master, which holds the board (services/nodes/uplink.ts), and is not kept
- * when the master is not there.
+ * `board send <name|key> "<text>" [--file <path>]...` (#619, #1035, core/agent-send.ts): a message
+ * to a session on the board, this computer's or a node's, typed in once it is free and waking it
+ * first if it sleeps; the answer comes back the same way. A name two sessions share takes the ref
+ * the list shows ("Name [1a2b3c4d]"). On a node it goes to the master, which holds the board
+ * (services/nodes/uplink.ts), and is not kept when the master is not there.
  */
 async function sendCmd(): Promise<void> {
-  const [to = '', ...more] = words
-  const message = more.join(' ').trim()
-  if (!to.trim() || !message) throw new Error('usage: board send <name|key> "<text>"')
-  const r = await runSend(to, message)
+  const { parseSendArgs } = await import('../core/agent-send.ts')
+  const parsed = parseSendArgs(rest)
+  if ('error' in parsed) throw new Error(parsed.error)
+  const r = await runSend(parsed.to, parsed.message, { files: parsed.files })
   for (const l of r.out) console.log(l)
   if (r.code !== 0) {
     // Preserve direct CLI error format (`board: ...`) for local errors, while keeping master lines verbatim.

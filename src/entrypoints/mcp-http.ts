@@ -123,6 +123,11 @@ export const HTTP_TOOLS = [
         op: { type: 'string', enum: ['list', 'send', 'tail'] },
         to: { type: 'string', description: 'send, tail: a name, "Name [ref]" or key from list' },
         message: { type: 'string', description: 'send: the text' },
+        files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'send: file or folder paths to deliver (30 MB total)',
+        },
         turns: { type: 'integer', minimum: 1, maximum: MAX_TAIL_TURNS, description: 'tail: last N turns (default 6)' },
         lines: { type: 'integer', minimum: 1, maximum: MAX_TAIL_TURNS, description: 'tail: alias for turns' },
       },
@@ -302,7 +307,16 @@ function agentsArgv(a: Record<string, unknown>): string[] {
   if (a.op === 'list') return ['agents']
   if (a.op === 'send') {
     const to = need(targetWord(a.to, 'to'), 'send needs to: a session name or key')
-    return ['send', '--', to, need(textOf(a.message, 'message'), 'send needs message: the text to send')]
+    const files = a.files === undefined ? [] : a.files
+    if (!Array.isArray(files) || !files.every(f => typeof f === 'string' && f.trim() !== ''))
+      throw new Bad('files must be paths')
+    return [
+      'send',
+      ...files.flatMap(f => ['--file', f as string]),
+      '--',
+      to,
+      need(textOf(a.message, 'message'), 'send needs message: the text to send'),
+    ]
   }
   if (a.op === 'tail') {
     const to = need(targetWord(a.to, 'to'), 'tail needs to: a session name or key')
@@ -475,6 +489,11 @@ export function createHttpMcp(o: { version: string; run: Runner }): HttpMcp {
               if (name === 'card' && args.op === 'cat' && textOf(args.text))
                 throw new Bad('Owner services can select a lane by id only')
               if (name === 'spawn' && args.trust === true) throw new Bad('Folder trust requires the owner')
+              if (name === 'agents' && args.op === 'send' && Array.isArray(args.files) && args.files.length > 0) {
+                const uploaded = uploadsCheck()
+                if (!args.files.every(f => typeof f === 'string' && uploaded(f)))
+                  throw new Bad('Owner services can attach files from board uploads only')
+              }
               if (name === 'thread') {
                 if (args.op === 'post') flagValue(args.summary, 'summary')
                 if (args.op === 'set') flagValue(args.title, 'title')

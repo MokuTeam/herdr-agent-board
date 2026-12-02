@@ -24,7 +24,7 @@
 //   wait for them.
 // Made by server/app.ts only once config.json has `nodes`.
 import { createHash } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
@@ -33,6 +33,7 @@ import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.t
 import { pace } from '../../adapters/pacing.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
+import { postUpload } from '../../adapters/send-files.ts'
 import { formatListLines } from '../../core/board-list.ts'
 import { categoryInfo, itemLane } from '../../core/categories.ts'
 import {
@@ -84,12 +85,13 @@ import { teamConfig } from '../../core/team.ts'
 import { serviceAgents } from '../../core/team-services.ts'
 import type { Actor } from '../../core/time.ts'
 import type { Config, Item } from '../../core/types.ts'
-import { safeName } from '../../core/upload-name.ts'
+import { MAX_UPLOAD, safeName } from '../../core/upload-name.ts'
 import { scheduleZone } from '../../core/when.ts'
-import { FILE_MAX_BYTES, FILES_MAX, type Party, threadsConfig } from '../../core/work-threads.ts'
+import { FILE_MAX_BYTES, FILES_MAX, type Party, type ThreadFile, threadsConfig } from '../../core/work-threads.ts'
 import type { CalCmdContext } from '../../entrypoints/cal-cli.ts'
 import type { ThreadCmdContext } from '../../entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../entrypoints/time-cli.ts'
+import { storeUploadBytes } from '../../server/uploads.ts'
 import type { Known } from '../case-sessions.ts'
 import type { CaseResolvers } from '../work-cases.ts'
 import type { NodeLinks } from './links.ts'
@@ -230,6 +232,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   const following = new Map<string, { ac: AbortController; done: Promise<void> }>()
   /** Per device and session, its calls one after another. */
   const chains = new Map<string, Promise<void>>()
+  const threadFileCache = new Map<string, { day: string; path: string }>()
   let closed = false
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
@@ -355,17 +358,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     }
   }
 
-  /**
-   * The file `f` of the call, from the node, checked, under `folder`: its path there, why not, or null
-   * when the link could not bring it (the node away, an answer of its that is not the file's), to
-   * be tried again with the call.
-   */
-  async function pull(
+  async function pullBytes(
     id: string,
     callId: string,
     f: UplinkFile,
-    folder: string,
-  ): Promise<string | { error: string } | null> {
+    maxBytes = FILE_MAX_BYTES,
+  ): Promise<Uint8Array | { error: string } | null> {
     const link = o.links.link(id)
     if (!link) return null
     let res: Response
@@ -389,7 +387,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     try {
       for await (const chunk of res.body) {
         size += chunk.length
-        if (size > f.size || size > FILE_MAX_BYTES) return { error: `${f.name}: larger than the node said` }
+        if (size > f.size || size > maxBytes) return { error: `${f.name}: larger than the node said` }
         chunks.push(chunk)
       }
     } catch (err) {
@@ -400,10 +398,61 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const bytes = Buffer.concat(chunks)
     if (bytes.length !== f.size || createHash('sha256').update(bytes).digest('hex') !== f.sha256)
       return { error: `${f.name}: not the file the node named` }
+    return bytes
+  }
+
+  /**
+   * The file `f` of the call, from the node, checked, under `folder`: its path there, why not, or null
+   * when the link could not bring it (the node away, an answer of its that is not the file's), to
+   * be tried again with the call.
+   */
+  async function pull(
+    id: string,
+    callId: string,
+    f: UplinkFile,
+    folder: string,
+  ): Promise<string | { error: string } | null> {
+    const bytes = await pullBytes(id, callId, f, FILE_MAX_BYTES)
+    if (bytes === null || !(bytes instanceof Uint8Array)) return bytes
     mkdirSync(folder, { recursive: true })
     const path = join(folder, safeName(f.name))
     writeFileSync(path, bytes)
     return path
+  }
+
+  async function pushThreadFile(device: string, file: ThreadFile, masterPath: string, ms = FILE_MS): Promise<string> {
+    let bytes: Buffer
+    try {
+      bytes = readFileSync(masterPath)
+    } catch {
+      return masterPath
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const today = new Date().toISOString().slice(0, 10)
+    const key = `${device}\0${sha256}\0${safeName(file.name)}`
+    const cached = threadFileCache.get(key)
+    if (cached?.day === today) return cached.path
+    const link = o.links.link(device)
+    if (link?.state().state !== 'online') return masterPath
+    const fetchNode = (p: string, init: RequestInit) => link.fetch(p, init)
+    const pushed = await postUpload(fetchNode, '/api/upload', file.name, bytes, { 'x-sha256': sha256 }, ms)
+    if (pushed.ok && pushed.path) {
+      if (threadFileCache.size >= 500) threadFileCache.clear()
+      threadFileCache.set(key, { day: today, path: pushed.path })
+      return pushed.path
+    }
+    if (!pushed.ok) o.log(`node ${device}: thread file ${file.name}: ${pushed.error}`)
+    return masterPath
+  }
+
+  const threadFileResolver = (device: string) => {
+    const deadline = Date.now() + 6_000
+    return (file: ThreadFile, masterPath: string) => {
+      const left = deadline - Date.now()
+      return left < 500
+        ? Promise.resolve(masterPath)
+        : pushThreadFile(device, file, masterPath, Math.min(FILE_MS, left))
+    }
   }
 
   /** The web port of this master board. */
@@ -614,6 +663,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         out: l => out.push(l),
         err: l => err.push(l),
         sendOut: (thread, entry) => sendOut(thread, entry),
+        ...((sub === 'show' || sub === 'brief') && {
+          resolveFile: threadFileResolver(id),
+        }),
         ...(verdictSelf && { self: verdictSelf }),
         ...(cases && { cases }),
       })
@@ -719,11 +771,11 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   }
 
   /**
-   * `board send <name|key> "<text>"` in a session of the node (#619, core/agent-send.ts): queued here
-   * for the card it names, signed with the node's session. Any machine's session of the board, as from
-   * this computer (#772): the scheduler sends it through the target's node as any entry for its key.
+   * `board send <name|key> "<text>" [--file <path>]...` in a session of the node (#619, #1035):
+   * queued here for the card it names, signed with the node's session. On another device, files
+   * travel through the master to the target's uploads; on the same device no bytes travel.
    */
-  async function sendFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
+  async function sendFrom(id: string, call: UplinkCall): Promise<UplinkResult | null> {
     let key: string
     try {
       key = nodeKey(id, call.session)
@@ -731,18 +783,49 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       return refused('not a session of the node')
     }
     const item = o.find(key)
-    const [to = '', ...words] = call.argv
-    const { planSend, targetsOf } = await import('../../core/agent-send.ts')
+    const { appendSendFiles, checkSendFilesMessage, parseSendArgs, planSend, sendTooBig, targetsOf } = await import(
+      '../../core/agent-send.ts'
+    )
+    const parsed = parseSendArgs(call.argv)
+    if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const plan = planSend({
-      targets: targetsOf(visibleItems(), own),
-      to,
-      message: words.join(' '),
-      from: { key, name: item?.name || item?.autoName || '', device: id },
-      own,
-      now: Date.now(),
-    })
+    const targets = targetsOf(visibleItems(), own)
+    const from = { key, name: item?.name || item?.autoName || '', device: id }
+    const now = Date.now()
+    const make = (msg: string) => planSend({ targets, to: parsed.to, message: msg, from, own, now })
+    let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
+    if (parsed.files.length) {
+      if (plan.target.device === id) {
+        plan = make(appendSendFiles(parsed.message, parsed.files))
+      } else {
+        const msgErr = checkSendFilesMessage(parsed.message)
+        if (msgErr) return failed(msgErr)
+        const [f] = call.files
+        if (call.files.length !== 1 || !f) return failed('files do not match the call')
+        if (f.size > MAX_UPLOAD) return failed(sendTooBig(f.size))
+        const targetLink = plan.target.device !== null ? o.links.link(plan.target.device) : null
+        if (plan.target.device !== null && targetLink?.state().state !== 'online')
+          return failed(`node ${plan.target.device} is offline: files could not be delivered`)
+        const bytes = await pullBytes(id, call.id, f, MAX_UPLOAD)
+        if (bytes === null) return null
+        if (!(bytes instanceof Uint8Array)) return failed(bytes.error)
+        const res = targetLink
+          ? await postUpload(
+              (p, init) => targetLink.fetch(p, init),
+              '/api/upload',
+              'send.tar',
+              bytes,
+              { 'x-unpack': 'tar' },
+              FILE_MS,
+            )
+          : storeUploadBytes(bytes, 'send.tar', { unpack: true })
+        if (!res.ok) return failed(res.error)
+        plan = make(appendSendFiles(parsed.message, res.paths ?? [res.path], res.path))
+        if ('error' in plan && !targetLink) rmSync(res.path, { recursive: true, force: true })
+      }
+      if ('error' in plan) return failed(plan.error)
+    }
     try {
       const { addEntry } = await import('../../adapters/schedule-store.ts')
       addEntry(plan.entry)
@@ -1307,6 +1390,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             findSession: async word => findSession(word),
             out: l => out.push(l),
             err: l => err.push(l),
+            ...((sub === 'show' || sub === 'brief') && {
+              resolveFile: (file, masterPath) => pushThreadFile(id, file, masterPath),
+            }),
             ...(cases && { cases }),
           })
           return fit({ code, out, err })

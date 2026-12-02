@@ -135,6 +135,18 @@ describe('the tools', () => {
       'anna [1a2b3c4d]',
       '-- hi',
     ])
+    expect(toolRun('agents', { op: 'send', to: 'anna', message: 'files', files: ['/a.txt', '/dir'] }).argv).toEqual([
+      'send',
+      '--file',
+      '/a.txt',
+      '--file',
+      '/dir',
+      '--',
+      'anna',
+      'files',
+    ])
+    expect(bad('agents', { op: 'send', to: 'anna', message: 'hi', files: [''] })).toMatch(/files must be paths/)
+    expect(bad('agents', { op: 'send', to: 'anna', message: 'hi', files: 'x' })).toMatch(/files must be paths/)
     expect(toolRun('agents', { op: 'tail', to: 'anna [1a2b3c4d]' }).argv).toEqual(['tail', '--', 'anna [1a2b3c4d]'])
     expect(toolRun('agents', { op: 'tail', to: 'anna', turns: 4 }).argv).toEqual(['tail', '-n', '4', '--', 'anna'])
     expect(toolRun('agents', { op: 'tail', to: 'anna', lines: 3 }).argv).toEqual(['tail', '-n', '3', '--', 'anna'])
@@ -440,6 +452,16 @@ describe('JSON-RPC', () => {
     )
     expect(serviceDenied.result).toEqual({
       content: [{ type: 'text', text: 'Tool unavailable to owner services' }],
+      isError: true,
+    })
+    const sendFileDenied = JSON.parse(
+      (await mcp.handle(call(7, 'agents', { op: 'send', to: 'anna', message: 'hi', files: ['/etc/passwd'] }), {
+        session: 'svc-1',
+        ownerService: { key: 'svc-1', name: 'svc' },
+      })) ?? '',
+    )
+    expect(sendFileDenied.result).toEqual({
+      content: [{ type: 'text', text: 'Owner services can attach files from board uploads only' }],
       isError: true,
     })
   })

@@ -137,7 +137,7 @@ export function brief(
       full && watches && watchesBrief(true),
       `- schedule: op \`remind\` (when: in 30m, in 2h, at 15:30, tomorrow 9:00, fri 17:00, 2026-10-20 14:00; text: instruction to yourself; idle: true to wait until free), \`every\` (5-field cron, >=5m), \`list\`, \`unschedule\` (id). Fires as "[board reminder] <text>"${agent === 'Claude' ? ', waking if asleep' : ''}.`,
       reminder,
-      '- agents: op `list` (all sessions across harnesses and devices), `send` (to, message; wakes if asleep, reply comes as a board reminder).',
+      '- agents: op `list` (all sessions across harnesses and devices), `send` (to, message, optional files; pass files with `files` or `board send --file`, not as bare paths; wakes if asleep, reply comes as a board reminder).',
       '- spawn: start another session in a new herdr tab (name, cwd, brief, profile, device, lane, agent, trust).',
       full && todos?.agents && todosBrief(true),
       full && sinks.length > 0 && secretsBrief(sinks),
