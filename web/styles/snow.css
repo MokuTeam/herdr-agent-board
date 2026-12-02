@@ -246,13 +246,18 @@
 }
 
 /* The two layers of the snow itself (components/SnowCanvas.tsx). The heaps lie in the page and
-   scroll with it: a box of no height at the page's top holds them, so no card moves for it. The
-   flakes are fixed to the window. Neither takes a click. */
+   scroll with it: a box of no height over the board, under the toolbar, holds them, so no card
+   moves for it and a toolbar that folds moves the heaps with the cards. The flakes are fixed to
+   the window. Neither takes a click. */
 .snow-layer { position: relative; z-index: 15; height: 0; pointer-events: none; user-select: none; }
 .snow-heaps { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; opacity: 1; transition: opacity 500ms ease; }
 .snow-heaps.away { opacity: 0; transition-duration: 140ms; }
 .snow-heaps > canvas { display: block; }
 .snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+/* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
+   either, so the board is drawn as it is without snow (#1065). */
+:root[data-snow-rest] .snow-heaps { opacity: 0; }
+:root[data-snow="1"][data-snow-rest] .card::before { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .snow-heaps { transition: none; }

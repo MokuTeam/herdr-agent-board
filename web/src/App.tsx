@@ -498,7 +498,6 @@ export function App() {
         systemAlert={systemAlert}
       />
       <div className="page">
-        <SnowCanvas />
         <Toolbar
           limitsAnchor={limitsAnchor}
           onNewSession={from => newSession(laneContext(ui.filter), from)}
@@ -527,6 +526,7 @@ export function App() {
           railAlert={railAlert}
         />
         <AwayStrip journal={journal} />
+        <SnowCanvas />
         <Board
           onNewSession={newSession}
           onLaneHead={openCategories}

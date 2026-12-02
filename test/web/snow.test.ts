@@ -27,6 +27,7 @@ import {
   LEDGE,
   type Ledge,
   LOW_CAP,
+  MASS_LIMIT,
   MAX_CELLS,
   MAX_DT,
   MAX_FLAKES,
@@ -38,6 +39,8 @@ import {
   resizeGrid,
   resolveSnowEnabled,
   SCALE,
+  SLOW_AFTER,
+  SLOW_FRAME_MS,
   SNOW_KEY,
   type SnowWorld,
   seedStaticSnow,
@@ -48,8 +51,11 @@ import {
   stepSnow,
   syncCards,
   TILE,
+  TILE_BUDGET_MS,
   targetFlakeCount,
   tickGrid,
+  tileBudget,
+  tooSlow,
 } from '../../web/src/models/snow.ts'
 
 function seqRand(values: readonly number[]): () => number {
@@ -184,6 +190,25 @@ describe('snow defaults and pause rules (#1053)', () => {
       false,
     )
     expect(shouldAnimateSnow({ enabled: true, hidden: false, idleMs: 0, reducedMotion: true })).toBe(false)
+  })
+
+  test('tooSlow: 30 drawings a second never trip it, 20 a second do after SLOW_AFTER of them, a tab put aside does not count (#1065)', () => {
+    // A steady pace with a stumble now and then is not a slow computer.
+    const fine = { avg: 0, n: 0 }
+    for (let i = 0; i < 2000; i++) expect(tooSlow(fine, i % 50 === 49 ? 90 : 1000 / 30)).toBe(false)
+    expect(fine.avg).toBeLessThan(SLOW_FRAME_MS)
+    expect(tooSlow(fine, 900)).toBe(false)
+
+    const slow = { avg: 0, n: 0 }
+    let at = 0
+    for (let i = 1; i <= SLOW_AFTER * 2 && !at; i++) if (tooSlow(slow, 50)) at = i
+    expect(at).toBe(SLOW_AFTER + 1)
+    // It begins anew: the next rest is as long in coming.
+    expect(slow.n).toBe(0)
+
+    // Minutes between two drawings are a tab put aside or a computer asleep.
+    const away = { avg: 0, n: 0 }
+    for (let i = 0; i < 600; i++) expect(tooSlow(away, i % 3 === 0 ? 60_000 : 1000 / 30)).toBe(false)
   })
 
   test('stepFade and smoothFade ease in on start and out on pause', () => {
@@ -543,6 +568,72 @@ describe('the grain model: a falling-sand grid (#1058)', () => {
     markAllDirty(w)
     markAllDirty(w)
     expect(w.dirtyLen).toBe(all)
+  })
+
+  test('tileBudget: a share of the frame, 4 ms on a 60 Hz screen and under a millisecond at 340 Hz (#1065)', () => {
+    expect(tileBudget(1000 / 60)).toBe(TILE_BUDGET_MS)
+    expect(tileBudget(1000 / 30)).toBe(TILE_BUDGET_MS)
+    // No frame before this one to tell by.
+    expect(tileBudget(0)).toBe(TILE_BUDGET_MS)
+    expect(tileBudget(1000 / 120)).toBeCloseTo(2.08, 2)
+    const fast = 1000 / 340
+    expect(tileBudget(fast)).toBeLessThan(fast / 2)
+    expect(tileBudget(fast)).toBeGreaterThan(0.5)
+  })
+
+  test('a frame out of time draws the tile it is on and no more, the rest wait their turn (#1065)', () => {
+    const { w, rand } = grid(1500, 900)
+    syncCards(
+      w,
+      Array.from({ length: 8 }, (_, i) => card(`c${i}`, 20 + (i % 4) * 300, 100 + ((i / 4) | 0) * 300, 'done', 270)),
+      { seed: true },
+    )
+    rest(w, rand)
+    drainDirty(w, () => {})
+    markAllDirty(w)
+    const all = w.dirtyLen
+    expect(all).toBeGreaterThan(40)
+    // Out of time before the first tile: one is drawn all the same, so the layer always gets on.
+    expect(
+      drainDirty(
+        w,
+        () => {},
+        160,
+        () => true,
+      ),
+    ).toBe(1)
+    expect(w.dirtyLen).toBe(all - 1)
+    // Out of time after five.
+    let n = 0
+    expect(
+      drainDirty(
+        w,
+        () => n++,
+        160,
+        () => n >= 5,
+      ),
+    ).toBe(5)
+    expect(w.dirtyLen).toBe(all - 6)
+    // No share at all: nothing is drawn, whatever the clock says.
+    expect(
+      drainDirty(
+        w,
+        () => {},
+        0,
+        () => false,
+      ),
+    ).toBe(0)
+    // With time to spare the share is the limit, as before.
+    expect(
+      drainDirty(
+        w,
+        () => {},
+        16,
+        () => false,
+      ),
+    ).toBe(16)
+    expect(drainDirty(w, () => {})).toBe(all - 22)
+    expect(w.dirtyLen).toBe(0)
   })
 
   test('fine snow builds a heap on a bare card in view, up to its shape and no further', () => {
@@ -1009,6 +1100,59 @@ describe('heaps and the layout (#1058)', () => {
     const moved = onLedge(w, ledgeOf(w, 'c5'))
     expect(moved).toBeGreaterThan(heap * 0.7)
     expect(moved).toBeLessThan(heap * 1.3)
+  })
+
+  test('cards a pixel from where their heaps were put (a toolbar folding above, rounded) keep them: nothing is drawn anew (#1065)', () => {
+    const { w, rand } = grid(700, 500)
+    // Odd tops: one pixel down is the next row of the grid.
+    const at = (dy: number) => [card('a', 100, 101 + dy), card('b', 400, 181 + dy, 'idle')]
+    syncCards(w, at(0), { seed: true })
+    rest(w, rand)
+    drainDirty(w, () => {})
+    const cells = w.kind.slice()
+    const row = ledgeOf(w, 'a').row
+    for (const dy of [1, 0, -1, 1, 0]) {
+      syncCards(w, at(dy))
+      expect(w.dirtyLen).toBe(0)
+      expect(w.riders.length).toBe(0)
+    }
+    expect(w.kind).toEqual(cells)
+    expect(ledgeOf(w, 'a').row).toBe(row)
+    // Two pixels are a move: the heap goes with its card.
+    syncCards(w, at(2))
+    rest(w, rand)
+    expect(ledgeOf(w, 'a').row).toBe(row + 1)
+    expect(w.dirtyLen).toBeGreaterThan(0)
+  })
+
+  test('many cards pushed down at once do not ride: their heaps are put where the cards land (#1065)', () => {
+    const { w, rand } = grid(1500, 1300)
+    const n = MASS_LIMIT + 2
+    const cards = (dy: number, lift: number): CardRect[] =>
+      Array.from({ length: n }, (_, i) => ({
+        ...card(`c${i}`, 20 + (i % 5) * 290, 100 + ((i / 5) | 0) * 300 + dy, 'done', 270),
+        lift,
+      }))
+    syncCards(w, cards(0, 0), { seed: true })
+    rest(w, rand)
+    const before = Array.from({ length: n }, (_, i) => onLedge(w, ledgeOf(w, `c${i}`)))
+    expect(Math.min(...before)).toBeGreaterThan(20)
+    // A lane above grew by 60 px: every card is laid out 60 px lower and still drawn where it was.
+    syncCards(w, cards(60, -60))
+    expect(w.riders.length).toBe(0)
+    for (let i = 0; i < n; i++) {
+      const l = ledgeOf(w, `c${i}`)
+      expect(l.solid).toBe(true)
+      expect(l.row).toBe(Math.floor((100 + ((i / 5) | 0) * 300 + 60) / CELL))
+      expect(onLedge(w, l)).toBe(before[i] as number)
+    }
+    // A few cards on their way still carry their heaps.
+    const few = cards(60, 0).map((c, i) => (i < 2 ? { ...c, top: c.top + 40, lift: -40 } : c))
+    syncCards(w, few)
+    expect(w.riders.length).toBe(2)
+    for (let i = 0; i < 120; i++) stepSnow(w, 1 / 60, rand)
+    expect(w.riders.length).toBe(0)
+    expect(onLedge(w, ledgeOf(w, 'c0'))).toBe(before[0] as number)
   })
 
   test('reduced motion: heaps are simply there, the same every time, and a moved card takes its heap at once', () => {
