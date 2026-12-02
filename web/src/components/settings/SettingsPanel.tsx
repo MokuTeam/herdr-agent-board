@@ -629,9 +629,7 @@ export function SettingsPanel({
                       <option value="off">{t('set.compact.off')}</option>
                       {compactChoices.map(at => (
                         <option key={at} value={at}>
-                          {at.endsWith('%')
-                            ? t('set.compact.share', { share: at })
-                            : t('set.compact.tokens', { tokens: at })}
+                          {t('set.compact.tokens', { tokens: at })}
                         </option>
                       ))}
                     </select>

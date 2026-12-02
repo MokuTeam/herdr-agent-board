@@ -39,7 +39,8 @@ export const DESIGN_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'set.lang.note': 'Interface language for every board',
     'set.presence.note': 'Track whether you are at the computer, away, or on a call',
     'set.presence.idleLabel': 'Auto-away after',
-    'set.compact.note': 'Default context limit before sessions compact automatically',
+    'set.compact.note':
+      'Sets CLAUDE_CODE_AUTO_COMPACT_WINDOW for new and resumed Claude sessions (off uses profile settings.json)',
     'set.todos.note': 'Track pinned tasks and agent checklists',
     'set.threads.note': 'Shared task timelines across sessions and teammates',
     'set.threads.shareLabel': 'Share over Team',
@@ -98,7 +99,8 @@ export const DESIGN_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'set.lang.note': 'Язык интерфейса для всех досок',
     'set.presence.note': 'Отслеживать, на месте вы, отошли или на звонке',
     'set.presence.idleLabel': 'Авто-отход через',
-    'set.compact.note': 'Порог контекста по умолчанию для автосжатия',
+    'set.compact.note':
+      'Задаёт CLAUDE_CODE_AUTO_COMPACT_WINDOW для новых и возобновлённых сессий Claude (выкл.: из settings.json профиля)',
     'set.todos.note': 'Закреплённые задачи и списки агентов',
     'set.threads.note': 'Общие ветки задач между сессиями и командой',
     'set.threads.shareLabel': 'Делиться в Команде',

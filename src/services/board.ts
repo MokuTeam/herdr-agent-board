@@ -523,10 +523,8 @@ export async function collect(
     const fresh = !base.since || (modelAt ?? 0) >= base.since
     const modelWrong =
       models && fresh ? modelCheck({ ...base, name, category, model: context.model }, card, models) : null
-    // Auto-compact (#378): a Claude session in a pane of its own, only where it or Settings has a
-    // limit, instructions or a run to show.
-    const compact =
-      base.agent === 'claude' && !base.day && !call ? compactView(card, cfg.compact, context.contextSize) : null
+    // Auto-compact (#1052): a Claude session in a pane of its own, only where it or Settings has a limit.
+    const compact = base.agent === 'claude' && !base.day && !call ? compactView(card, cfg.compact) : null
     const transcriptPath = agy ? deps.agy.transcriptPath(base.session) : path
     let own: HelperSummary | null = null
     if (helpers && agy && base.session) {

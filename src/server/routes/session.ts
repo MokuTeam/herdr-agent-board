@@ -24,7 +24,7 @@ import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
 import { isCodexItem } from '../../core/codex.ts'
-import { limitText, MAX_COMPACT_NOTE, noteText, parseCompactLimit } from '../../core/compact.ts'
+import { limitText, parseCompactLimit } from '../../core/compact.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
@@ -39,7 +39,6 @@ import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
-import type { ConversationTurn } from '../../core/transcript.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
 import { scheduleZone } from '../../core/when.ts'
@@ -129,15 +128,6 @@ function queueOf(deps: Deps, item: Item): QueuedPrompt[] {
   return deps.claude.sessionThread(item.transcript ?? '', 60, queueWindow(deps, item)).queued
 }
 
-/** The compactions the board's auto-compact made (#378, their times on the card) marked as the board's in the conversation. */
-function byBoard(item: Item, conv: ConversationTurn[]): ConversationTurn[] {
-  const times = new Set(item.compact?.done ?? [])
-  if (!times.size) return conv
-  return conv.map(m =>
-    m.role === 'notice' && m.kind === 'compact' && times.has(m.at) ? { ...m, by: 'board' as const } : m,
-  )
-}
-
 function tailLimit(params?: URLSearchParams): number | undefined {
   const raw = params?.get('tail') ?? ''
   if (!/^\d+$/.test(raw)) return undefined
@@ -172,7 +162,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
             compactions: !!item.compact,
             ...(textOnly && { textOnly: true }),
           })
-  const conversation = byBoard(item, withSessions(app.items(), thread.conversation))
+  const conversation = withSessions(app.items(), thread.conversation)
   // helpers: every subagent, fork, workflow agent and teammate, newest first (adapters/helpers.ts).
   const own = isAgyItem(item)
     ? deps.agy.sessionHelpers(item.session)
@@ -366,17 +356,12 @@ function card(deps: Deps, item: Item, body: Body): Result {
   // "This model is fine here" (#429): the family it runs now, so another one warns again; false takes it back.
   if (body.modelOk === true) patch.modelOk = modelFamily(item.model) ?? ''
   else if (body.modelOk === false) patch.modelOk = ''
-  // Auto-compact (#378): its own limit ('' or null: Settings' default applies) and instructions.
+  // Auto-compact (#1052): its own limit ('' or null: Settings' default applies).
   if (body.compactAt !== undefined) {
     const raw = body.compactAt
     const limit = raw === '' || raw === null ? null : parseCompactLimit(raw)
     if (raw !== '' && raw !== null && !limit) return { ok: false, error: t('err.compactAt', { value: String(raw) }) }
     patch.compactAt = limit ? limitText(limit) : ''
-  }
-  if (typeof body.compactNote === 'string') {
-    if (body.compactNote.trim().length > MAX_COMPACT_NOTE)
-      return { ok: false, error: t('err.compactNote', { max: MAX_COMPACT_NOTE }) }
-    patch.compactNote = noteText(body.compactNote)
   }
   // A card dragged to another column stays there until the session works again; dropped
   // back where the board would put it by itself, it is unpinned.

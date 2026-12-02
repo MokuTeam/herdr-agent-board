@@ -1,9 +1,9 @@
-// Auto-compact on the page (#378): Settings' default in the gear's menu, the sheet's line for the
-// board's last /compact, and the compaction's line in the conversation.
+// Auto-compact on the page (#1052): Settings' default in the gear's menu, the sheet's
+// placeholder, and the compaction's line in the conversation.
 import { expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { compactNotice } from '../../src/core/notices.ts'
-import { compactPlaceholder, compactRunText, offersCompact } from '../../web/src/models/compact.ts'
+import { compactPlaceholder, offersCompact } from '../../web/src/models/compact.ts'
 import { noticeLine } from '../../web/src/models/notice.ts'
 import { settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
 
@@ -20,7 +20,7 @@ const now = {
 }
 const entry = (items: ReturnType<typeof settingsMenu>, id: string) => items.find(i => 'id' in i && i.id === id)
 
-test("Settings → Auto-compact: off or a default limit, the board's own checked; none from an older board", () => {
+test("Settings → Auto-compact: profile default or a token limit, the board's own checked; none from an older board", () => {
   expect(entry(settingsMenu(now), 'compact')).toBeUndefined()
   const off = entry(settingsMenu({ ...now, compact: '' }), 'compact') as unknown as {
     submenu: Record<string, unknown>[]
@@ -32,8 +32,6 @@ test("Settings → Auto-compact: off or a default limit, the board's own checked
     'compact:300k',
     'compact:400k',
     'compact:500k',
-    'compact:50%',
-    'compact:75%',
   ])
   // A limit config.json or the CLI holds that the menu does not offer: shown too, checked.
   const own = entry(settingsMenu({ ...now, t: ru, compact: '350k' }), 'compact') as unknown as {
@@ -44,38 +42,16 @@ test("Settings → Auto-compact: off or a default limit, the board's own checked
   expect(own.submenu.at(-1)).toEqual({ id: 'compact:350k', label: 'На 350k токенов', checked: true })
   expect(entry(settingsMenu({ ...now, compact: '', canEdit: false }), 'compact')).toMatchObject({ disabled: true })
   expect(settingPicked('compact:off')).toEqual({ kind: 'compact', value: '' })
-  expect(settingPicked('compact:60%')).toEqual({ kind: 'compact', value: '60%' })
+  expect(settingPicked('compact:300k')).toEqual({ kind: 'compact', value: '300k' })
 })
 
-test("the sheet: a Claude session's card offers it; its empty field says what applies; the last run in words", () => {
+test("the sheet: a Claude session's card offers it; its empty field says what applies", () => {
   expect(offersCompact({ agent: 'claude' }, true)).toBe(true)
   expect(offersCompact({ agent: 'claude' }, false)).toBe(false)
   expect(offersCompact({ agent: 'pi' }, true)).toBe(false)
   expect(offersCompact({ agent: 'claude', day: true }, true)).toBe(false)
-  expect(compactPlaceholder(undefined, '', en)).toBe('Off: 300k, 60% or never')
-  expect(compactPlaceholder(undefined, '400k', en)).toBe('Default: 400k (300k, 60% or never)')
-  const at = new Date(2026, 10, 12, 14, 5).getTime()
-  const done = {
-    state: 'done' as const,
-    at: at - 60_000,
-    from: 612_000,
-    limit: 300_000,
-    setting: '300k',
-    to: 48_000,
-    doneAt: at,
-  }
-  expect(compactRunText(done, en, at).text).toMatch(/^\d{1,2}:05( PM)?: 612k → 48k$/)
-  const high = compactRunText({ ...done, to: 320_000, hold: true }, ru, at)
-  expect(high.held).toBe(true)
-  expect(high.text).toMatch(/: 612k → 320k, всё ещё выше 300k: пауза$/)
-  expect(high.hint).toBe('Нового /compact не будет, пока контекст не станет меньше 300k или не сменится порог')
-  expect(compactRunText({ ...done, state: 'failed', hold: true }, en, at).text).toMatch(
-    /^\/compact typed .+ at 612k, no compaction followed: paused$/,
-  )
-  // Armed again since: no longer paused.
-  const free = compactRunText({ ...done, state: 'failed' }, en, at)
-  expect(free.text).toMatch(/no compaction followed$/)
-  expect(free.held).toBe(false)
+  expect(compactPlaceholder(undefined, '', en)).toBe('Profile default: 300k or never (applies on next start/wake)')
+  expect(compactPlaceholder(undefined, '400k', en)).toBe('Default: 400k (tokens, e.g. 300k, or never; next start/wake)')
 })
 
 test('the conversation: who compacted it and what it left', () => {
@@ -88,7 +64,7 @@ test('the conversation: who compacted it and what it left', () => {
   const manual = boundary('manual')
   if (!manual) throw new Error('no notice')
   expect(noticeLine(manual, en)).toEqual({ text: 'Compacted: 612k → 48k', sub: '', tone: 'info' })
-  expect(noticeLine({ ...manual, by: 'board' }, ru).text).toBe('Сжато доской: 612k → 48k')
+  expect(noticeLine(manual, ru).text).toBe('Сжато: 612k → 48k')
   const auto = boundary('auto')
   if (!auto) throw new Error('no notice')
   expect(noticeLine(auto, en).text).toBe('Compacted by Claude Code: 612k → 48k')

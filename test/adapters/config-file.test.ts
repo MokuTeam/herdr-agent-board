@@ -192,15 +192,15 @@ test('editSettings keeps how sessions asleep in "Waiting" fold; refuses a way it
   assert.equal(saved().foldWaiting, 'over')
 })
 
-test("editSettings keeps auto-compact's default (#378): a limit or off, its instructions kept; never refused", () => {
+test("editSettings keeps auto-compact's default (#1052): a token limit or off; percentages, never and small limits refused", () => {
   isolatedHome()
   seed({ language: 'en', compact: { note: 'keep the plan' } })
   assert.deepEqual(editSettings({ compactAt: '300K' }), { ok: true })
   assert.deepEqual(saved().compact, { note: 'keep the plan', at: '300k' })
-  assert.deepEqual(editSettings({ compactAt: '60%' }), { ok: true })
-  assert.deepEqual(saved().compact, { note: 'keep the plan', at: '60%' })
-  for (const bad of ['never', 'soon', '5k', 7]) assert.equal(editSettings({ compactAt: bad }).ok, false)
-  assert.deepEqual(saved().compact, { note: 'keep the plan', at: '60%' })
+  assert.deepEqual(editSettings({ compactAt: '400k' }), { ok: true })
+  assert.deepEqual(saved().compact, { note: 'keep the plan', at: '400k' })
+  for (const bad of ['never', 'soon', '60%', '50k', '5k', 7]) assert.equal(editSettings({ compactAt: bad }).ok, false)
+  assert.deepEqual(saved().compact, { note: 'keep the plan', at: '400k' })
   assert.deepEqual(editSettings({ compactAt: '' }), { ok: true })
   assert.deepEqual(saved().compact, { note: 'keep the plan' })
   // Off with no instructions: the key goes, config.json as it was before.

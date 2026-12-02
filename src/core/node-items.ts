@@ -209,31 +209,14 @@ const call = shape(
   },
   ['phase', 'since', 'parent', 'helpers', 'tasks'],
 )
-const compactRun = shape(
-  {
-    state: oneOf('sent', 'done', 'failed'),
-    at: num,
-    from: num,
-    limit: num,
-    setting: str(32),
-    to: num,
-    doneAt: num,
-    measured: yes,
-    hold: yes,
-  },
-  ['state', 'at', 'from', 'limit', 'setting'],
-)
 const compact = shape(
   {
     own: str(32),
-    note: str(LEN.text),
     limit: str(32),
     source: oneOf('session', 'default', 'never', 'off'),
     tokens: orNull(num),
-    run: orNull(compactRun),
-    done: list(num, 20),
   },
-  ['own', 'note', 'limit', 'source', 'tokens', 'run'],
+  ['own', 'limit', 'source', 'tokens'],
 )
 const todo = shape(
   {

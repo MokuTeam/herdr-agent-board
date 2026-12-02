@@ -37,6 +37,7 @@ import { launchDir, ROOT } from '../../adapters/paths.ts'
 import { runTree } from '../../adapters/process.ts'
 import { forgetProfilePane, recordProfilePane } from '../../adapters/profile-panes.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
+import { COMPACT_WINDOW_ENV } from '../../core/compact.ts'
 import { t } from '../../core/lang.ts'
 import { AGY_AGENT, agyCommand, CLAUDE_AGENT, codexCommand, piCommand } from '../../core/launch/agents.ts'
 import {
@@ -121,6 +122,8 @@ export interface LaunchContext {
   readonly exactSession?: boolean
   /** spawn-agent --trust (#798, #898): answer the folder-trust dialog for this folder. */
   readonly trust?: boolean
+  /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in tokens for Claude launches, null/undefined when unset. */
+  readonly compactWindow?: number | null
 }
 
 /** What a launcher tells the board while it works, so the card can show it and go to it. */
@@ -169,12 +172,20 @@ const codeOf = (err: unknown): string | undefined =>
 type Env = Readonly<Record<string, string>>
 
 /**
- * CLAUDE_CONFIG_DIR for what the board opens or runs for a launch: none when it keeps the env it
- * inherited. On a node, the env file's variables beside it (they never name CLAUDE_CONFIG_DIR).
+ * CLAUDE_CONFIG_DIR and CLAUDE_CODE_AUTO_COMPACT_WINDOW for what the board opens or runs for a
+ * launch: none when it keeps the env it inherited and has no compact window. On a node, the env
+ * file's variables beside it (they never name CLAUDE_CONFIG_DIR).
  */
-function profileEnv(l: Pick<LaunchContext, 'configDir' | 'nodeEnv'>): Env | undefined {
-  const own = l.configDir === null ? undefined : { CLAUDE_CONFIG_DIR: l.configDir }
-  return l.nodeEnv && Object.keys(l.nodeEnv).length ? { ...l.nodeEnv, ...own } : own
+export function profileEnv(
+  l: Pick<LaunchContext, 'configDir' | 'nodeEnv' | 'compactWindow'> & { agent?: string },
+): Env | undefined {
+  const own: Record<string, string> = {}
+  if (l.configDir !== null) own.CLAUDE_CONFIG_DIR = l.configDir
+  if (l.agent === CLAUDE_AGENT && l.compactWindow != null) own[COMPACT_WINDOW_ENV] = String(l.compactWindow)
+  const hasOwn = Object.keys(own).length > 0
+  const hasNode = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
+  if (!hasOwn && !hasNode) return undefined
+  return { ...l.nodeEnv, ...own }
 }
 
 /**
@@ -212,7 +223,7 @@ function codexEnv(l: CodexLaunch): Env | undefined {
  * not take --env (older than 0.9.5) fails the launch saying so, before any Claude runs.
  */
 export async function openInProfile<T>(
-  l: Pick<LaunchContext, 'configDir' | 'nodeEnv'> & CodexLaunch,
+  l: Pick<LaunchContext, 'configDir' | 'nodeEnv' | 'compactWindow'> & { agent?: string } & CodexLaunch,
   open: (env: Env | undefined) => Promise<T>,
 ): Promise<T> {
   const codex = codexEnv(l)
@@ -223,6 +234,8 @@ export async function openInProfile<T>(
       throw new LaunchError(t('launch.err.codexEnv', { dir: codex.CODEX_HOME ?? '' }), 'launcher')
     if (l.configDir !== null && envRejected(err))
       throw new LaunchError(t('launch.err.env', { dir: l.configDir }), 'launcher')
+    if (!codex && l.configDir === null && l.compactWindow != null && envRejected(err))
+      return await open(l.nodeEnv && Object.keys(l.nodeEnv).length ? l.nodeEnv : undefined)
     throw withoutValues(err, l.nodeEnv)
   }
 }

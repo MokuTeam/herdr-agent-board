@@ -15,6 +15,7 @@
 // same source with a newer --seq and no command leaves the command as it is.
 //
 // Pure: the hook and `board resume` read the env, the card and the files, and hand them in.
+import { COMPACT_WINDOW_ENV, compactWindowTokens } from './compact.ts'
 import { commandsOf } from './install-plan.ts'
 import { sameDir } from './launch/names.ts'
 import { choosesSession, claudeCommand } from './launch/spawn-args.ts'
@@ -155,10 +156,12 @@ export interface ResumeInput {
   session: string
   /** The profile the report named. */
   profile?: string
-  /** The session's card: the folder its hooks reported decides. */
-  card: Pick<Card, 'profileDir'> | null
+  /** The session's card: the folder its hooks reported decides, and its compact limit. */
+  card: Pick<Card, 'profileDir' | 'compactAt'> | null
   profiles: readonly Profile[]
   launch: LaunchSpec | undefined
+  /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
+  compact?: unknown
   /** The env `board resume` runs in: the restored pane's shell's. */
   env: Env
   home: string
@@ -184,11 +187,19 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   if (choosesSession(program))
     throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot resume ${o.session}`)
   const argv = [...program, '--resume', o.session]
-  if (!dir || sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir))
-    return { argv, env: o.env, dir }
+  const compactTokens = compactWindowTokens(o.card, o.compact)
+  const dropCompact = compactTokens === null && Object.hasOwn(o.env, COMPACT_WINDOW_ENV)
+  const dirChanged = !!dir && !sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir)
+  if (!dirChanged && compactTokens === null && !dropCompact) return { argv, env: o.env, dir }
   const env: Env = { ...o.env }
-  if (sameDir(dir, defaultProfileDir(o.home, platform))) delete env.CLAUDE_CONFIG_DIR
-  else env.CLAUDE_CONFIG_DIR = dir
+  if (dirChanged && dir) {
+    if (sameDir(dir, defaultProfileDir(o.home, platform))) delete env.CLAUDE_CONFIG_DIR
+    else env.CLAUDE_CONFIG_DIR = dir
+  }
+  // A pane opened with --env keeps CLAUDE_CODE_AUTO_COMPACT_WINDOW in its shell across sleep/wake;
+  // deleting it when unset or "never" drops the old limit so profile settings.json applies.
+  if (compactTokens !== null) env[COMPACT_WINDOW_ENV] = String(compactTokens)
+  else delete env[COMPACT_WINDOW_ENV]
   return { argv, env, dir }
 }
 

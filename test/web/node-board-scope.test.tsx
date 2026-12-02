@@ -153,7 +153,7 @@ async function show(data: BoardPayload, lang = 'en'): Promise<Shown> {
 }
 
 const NODE: Partial<BoardPayload> = {
-  compactDefault: '75%',
+  compactDefault: '400k',
   teamRev: 1,
   nodeMaster: { nodeId: 'server-1', name: 'atlas', url: null, online: true },
   masterFlags: { master: 'atlas', at: NOW, on: ['todos'], todos: { agents: true } },
@@ -196,13 +196,13 @@ test("The whole board: the master's values, its writes up the relay, Owner servi
   // A change goes to the master's settings, never this board's.
   await act(async () => {
     if (!compact) return
-    compact.value = '50%'
+    compact.value = '400k'
     compact.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
   })
   expect(calls.find(c => c.method === 'POST')).toEqual({
     url: '/api/master/settings',
     method: 'POST',
-    body: { compactAt: '50%' },
+    body: { compactAt: '400k' },
   })
   expect(calls.some(c => c.url === '/api/settings')).toBe(false)
   const integrations = await s.tab(3)
@@ -231,7 +231,7 @@ test('The whole board while the master is away: the panel says so, and shows non
 })
 
 test('a board without nodes, and a node page from away: no switch', async () => {
-  const standalone = await show(payload({ compactDefault: '75%' }))
+  const standalone = await show(payload({ compactDefault: '400k' }))
   expect(switchOf(standalone.host)).toBeNull()
   await standalone.done()
   dom.window.document.documentElement.setAttribute('data-remote', '')

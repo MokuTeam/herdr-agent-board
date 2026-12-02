@@ -2,22 +2,15 @@
 // pills): what it does and what it waits for when they say something (Enter saves a field,
 // Escape puts it back), its reminders, and the sessions it works with. Opened, the empty fields
 // are one quiet Add row, so they do not cost two rows until they are asked for. A field being
-// edited keeps what is typed while the board moves on. A Claude session's auto-compact (#378):
-// its own limit and what its summary keeps, with the board's last /compact, shown while the card
-// is open or once anything is set (models/compact.ts).
+// edited keeps what is typed while the board moves on. A Claude session's auto-compact (#1052):
+// its own token limit (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`), shown while the card is open or once
+// anything is set (models/compact.ts).
 import { type KeyboardEvent, useState } from 'react'
 import type { Item } from '../../../../src/core/types.ts'
 import { useSessionActions } from '../../hooks/useSessionActions.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { cardBgTask, cardChecklist, plain } from '../../models/card.ts'
-import {
-  compactLabel,
-  compactNotePlaceholder,
-  compactPlaceholder,
-  compactRunText,
-  offersCompact,
-  windowUnknown,
-} from '../../models/compact.ts'
+import { compactLabel, compactPlaceholder, offersCompact } from '../../models/compact.ts'
 import { doingLabel, type FieldEdit, type FieldScene, liveEdit, typing } from '../../models/sheet.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { RelationsRow } from '../helpers/RelationsRow.tsx'
@@ -100,54 +93,25 @@ export function SheetCard({ item, open, disabled, schedule, onSession }: SheetCa
 }
 
 /**
- * Auto-compact (#378): the session's own limit (empty: Settings' default, shown as the
- * placeholder), what its summary keeps once a limit applies, and the board's last /compact.
+ * Auto-compact (#1052): the session's own limit (empty: Settings' default, shown as the
+ * placeholder).
  */
 function CompactRows({ item, open, disabled }: Pick<SheetCardProps, 'item' | 'open' | 'disabled'>) {
   const t = useT()
-  const { data, now } = useBoardContext()
+  const { data } = useBoardContext()
   const view = item.compact
   if (!offersCompact(item, open)) return null
-  // The last run, else why a share does nothing yet.
-  const run = view?.run
-    ? compactRunText(view.run, t, now)
-    : windowUnknown(view)
-      ? { text: t('compact.noWindow'), held: false, hint: '' }
-      : null
-  const showNote = !!view?.note || (open && !!view?.limit)
   return (
-    <>
-      <div className="row compact-row">
-        <span className="row-label">{compactLabel(t)}</span>
-        <CardField
-          item={item}
-          field="compactAt"
-          saved={view?.own ?? ''}
-          placeholder={compactPlaceholder(view, data?.compactDefault ?? '', t)}
-          disabled={disabled}
-        />
-      </div>
-      {showNote && (
-        <div className="row compact-row">
-          <span className="row-label">{t('compact.keeps')}</span>
-          <CardField
-            item={item}
-            field="compactNote"
-            saved={view?.note ?? ''}
-            placeholder={compactNotePlaceholder(view, t)}
-            disabled={disabled}
-          />
-        </div>
-      )}
-      {run && (
-        <div className="row compact-row">
-          <span className="row-label">{t('compact.last')}</span>
-          <span className={`row-value compact-run${run.held ? ' held' : ''}`} title={run.hint || undefined}>
-            {run.text}
-          </span>
-        </div>
-      )}
-    </>
+    <div className="row compact-row">
+      <span className="row-label">{compactLabel(t)}</span>
+      <CardField
+        item={item}
+        field="compactAt"
+        saved={view?.own ?? ''}
+        placeholder={compactPlaceholder(view, data?.compactDefault ?? '', t)}
+        disabled={disabled}
+      />
+    </div>
   )
 }
 
@@ -225,7 +189,7 @@ function Reminders({ item, disabled, schedule = {} }: Pick<SheetCardProps, 'item
 
 interface CardFieldProps {
   item: Item
-  field: 'doing' | 'wait' | 'compactAt' | 'compactNote'
+  field: 'doing' | 'wait' | 'compactAt'
   /** What the card holds for the field, when it is not the item's own field of that name. */
   saved?: string
   placeholder: string

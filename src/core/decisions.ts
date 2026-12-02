@@ -171,7 +171,7 @@ export const DECISIONS_FROM = { key: 'decisions', name: 'decisions' } as const
 // Prompts no person typed that the hook still counts as the user's on main (it clears the ask):
 // another session's message, a teammate's, an agent's. A Telegram message (<channel>) is the owner's.
 const PEER_TAG = /^\s*<(?:task-notification|cross-session-message|agent-message|teammate-message)\b/
-// A slash command: the board's own /compact (services/compactor.ts) or one the owner typed; neither
+// A slash command (such as /compact or /clear) typed into the session; it never
 // answers a question (an option never starts with /, core/decisions.ts askSpec).
 const SLASH = /^\s*\//
 

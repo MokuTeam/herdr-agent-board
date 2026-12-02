@@ -60,6 +60,7 @@ import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { isSidebarPane } from '../../core/board-pane.ts'
 import { categoryFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
+import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
 import {
   agyTrustDialog,
   importsDialog,
@@ -408,6 +409,7 @@ export async function spawnAgent(
     home = homedir(),
     ticketNames = false,
     nodeEnv,
+    compact,
     onAgent,
     processTable,
   }: {
@@ -421,6 +423,8 @@ export async function spawnAgent(
     profiles?: Profile[]
     /** Configured categories from config.json (#903): used to check whether `--cwd` matches a lane. */
     categories?: readonly Category[]
+    /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
+    compact?: unknown
     /** Tests: the spawning session's folder when its card has no explicit category. */
     callerCwd?: string
     /** True when started by the board's own launcher (the launcher already set the card's lane). */
@@ -453,6 +457,9 @@ export async function spawnAgent(
   const isCodex = o.agent === CODEX_AGENT
   const isAgy = o.agent === AGY_AGENT
   const isAgyFork = isAgy && !!o.fork
+  const isClaude = !isCodex && !isAgy && o.agent !== PI_AGENT
+  const compactCard = isClaude ? (o.resume ? readCard(o.resume) : o.sessionId ? readCard(o.sessionId) : null) : null
+  const compactTokens = isClaude ? compactWindowTokens(compactCard, compact) : null
   // Codex and Antigravity forks have no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
   if (isCodex && o.pane && codexHome)
     throw new Error('--pane keeps the env the pane has, so it cannot get CODEX_HOME: leave out --pane to get a new tab')
@@ -581,21 +588,15 @@ export async function spawnAgent(
     if (p.tab) await herdr(['tab', 'rename', p.tab, label]).catch(() => {})
   } else {
     let opened: Awaited<ReturnType<typeof tabCreateRoot>>
-    const own =
-      configDir !== null
-        ? { CLAUDE_CONFIG_DIR: configDir }
-        : isCodex && codexHome
-          ? { CODEX_HOME: codexHome }
-          : undefined
+    const own: Record<string, string> = {}
+    if (configDir !== null) own.CLAUDE_CONFIG_DIR = configDir
+    else if (isCodex && codexHome) own.CODEX_HOME = codexHome
+    if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
+    const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
     try {
-      opened = await tabCreateRoot(
-        workspace ?? '',
-        cwd,
-        label,
-        vars && Object.keys(vars).length ? { ...vars, ...own } : own,
-      )
+      opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
       if (isCodex && codexHome && envRejected(err))
         throw new Error(
@@ -605,10 +606,15 @@ export async function spawnAgent(
         throw new Error(
           'herdr cannot set CLAUDE_CONFIG_DIR for the new tab (--env needs herdr 0.9.5 or newer): nothing was started',
         )
-      // herdr's words may quote an --env argument: none of the env file's values goes on.
-      const values = Object.values(vars ?? {}).filter(Boolean)
-      if (values.length && err instanceof Error) err.message = scrub(err.message, values)
-      throw err
+      if (configDir === null && !(isCodex && codexHome) && compactTokens !== null && envRejected(err)) {
+        log('herdr does not take --env; starting without CLAUDE_CODE_AUTO_COMPACT_WINDOW')
+        opened = await tabCreateRoot(workspace ?? '', cwd, label, vars && Object.keys(vars).length ? vars : undefined)
+      } else {
+        // herdr's words may quote an --env argument: none of the env file's values goes on.
+        const values = Object.values(vars ?? {}).filter(Boolean)
+        if (values.length && err instanceof Error) err.message = scrub(err.message, values)
+        throw err
+      }
     }
     pane = opened.pane
     createdTab = { pane: opened.pane, terminal: opened.terminal, workspace: workspace ?? '' }

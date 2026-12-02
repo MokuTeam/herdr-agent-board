@@ -145,7 +145,7 @@ export interface BoardPayload {
   claudeProgram?: string
   /** How a session asleep in "Waiting" folds (core/fold-mode.ts); a board before the setting sent none. */
   foldWaiting?: FoldMode
-  /** Auto-compact's default limit as written (#378, core/compact.ts: `300k`, `60%`), '' for off; a board before it sent none. */
+  /** Auto-compact's default limit as written (#1052, core/compact.ts: `300k`, `400k`), '' for off (profile default); a board before it sent none. */
   compactDefault?: string
   /** Continue mid-turn Claude sessions after a restart (#633): absent when on (the default), false when off. */
   turnResume?: false
