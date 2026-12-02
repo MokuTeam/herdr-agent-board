@@ -6,7 +6,7 @@
 // wrappers hold Linux paths, so the file does not run on Windows.
 import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -163,5 +163,258 @@ test.skipIf(process.platform === 'win32')(
       encoding: 'utf8',
     })
     assert.equal(emptyRes.status, 0, emptyRes.stderr)
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'chrome-session-restore.mjs, profile_env USERS validation, and rendered chrome-profile launcher',
+  () => {
+    const n = node()
+    const bDir = n.env.B as string
+    const runtime = Bun.which('node') ?? process.execPath
+    const restoreScript = join(bDir, 'bin', 'chrome-session-restore.mjs')
+    mkdirSync(join(bDir, 'bin'), { recursive: true })
+    mkdirSync(join(bDir, 'profiles'), { recursive: true })
+    writeFileSync(restoreScript, fn(n, 'chrome_session_restore_script', []))
+
+    // 1. Missing Preferences -> creates Default/Preferences with session.restore_on_startup = 1.
+    const profDir = join(n.root, 'prof1')
+    const prefsFile = join(profDir, 'Default', 'Preferences')
+    let r = spawnSync(runtime, [restoreScript, profDir], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(JSON.parse(readFileSync(prefsFile, 'utf8')).session.restore_on_startup, 1)
+
+    // 2. Existing Preferences -> preserves unrelated keys and merges session.restore_on_startup = 1.
+    writeFileSync(prefsFile, JSON.stringify({ profile: { name: 'bb' }, session: { custom: 'yes' } }))
+    r = spawnSync(runtime, [restoreScript, profDir], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    const merged = JSON.parse(readFileSync(prefsFile, 'utf8'))
+    assert.equal(merged.profile.name, 'bb')
+    assert.equal(merged.session.custom, 'yes')
+    assert.equal(merged.session.restore_on_startup, 1)
+
+    // 3. Corrupt / truncated Preferences -> left byte-for-byte untouched and logged to stderr.
+    const broken = '{"extensions":{"settings":{"a":1}'
+    writeFileSync(prefsFile, broken)
+    r = spawnSync(runtime, [restoreScript, profDir], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(readFileSync(prefsFile, 'utf8'), broken)
+    assert.ok(r.stderr.includes('unparseable'))
+
+    // 4. Failed write (unwritable Default dir) -> logs to stderr and exits 0.
+    if (process.getuid?.() !== 0) {
+      const badWriteProf = join(n.root, 'prof-bad-write')
+      const badDefault = join(badWriteProf, 'Default')
+      mkdirSync(badDefault, { recursive: true })
+      chmodSync(badDefault, 0o500)
+      try {
+        r = spawnSync(runtime, [restoreScript, badWriteProf], { encoding: 'utf8' })
+        assert.equal(r.status, 0, r.stderr)
+        assert.ok(r.stderr.includes('could not write'), r.stderr)
+      } finally {
+        chmodSync(badDefault, 0o755)
+      }
+    }
+
+    // 5. profile_env rejects regex/shell metacharacters and writes quoted plain USERS=[a-z0-9_-].
+    for (const badUsers of ['/^(pf|powerfactors)$/', '/pf|powerfactors/', 'a;b', 'bad name', 'UPPER']) {
+      const bad = spawnSync(bash, ['-c', `. "$0"; profile_env "$@"`, SCRIPT, 'bsd', '50', '9223', '12306', badUsers], {
+        env: n.env,
+        encoding: 'utf8',
+      })
+      assert.notEqual(bad.status, 0)
+      assert.ok(bad.stderr.includes('invalid USERS'))
+    }
+    const withUsers = fn(n, 'profile_env', ['bsd', '50', '9223', '12306', 'centium,avid,work'])
+    assert.ok(withUsers.includes('PROFILE=bsd\n'))
+    assert.ok(withUsers.includes("USERS='centium,avid,work'\n"))
+    const noUsers = fn(n, 'profile_env', ['bb', '51', '9224', '12306', ''])
+    assert.ok(!noUsers.includes('USERS='))
+
+    // 5b. write_profile_env refuses invalid USERS without emptying or rewriting an existing .env.
+    const pfEnvPath = join(bDir, 'profiles', 'pf.env')
+    const originalPfEnv = 'PROFILE=pf\nDISPLAY_NUM=52\nCDP_PORT=9225\nMOKUTAB_PORT=12306\n'
+    writeFileSync(pfEnvPath, originalPfEnv)
+    for (const badUsers of ['PowerFactors', '/^(pf|powerfactors)$/', 'bad;user']) {
+      const wrBad = spawnSync(
+        bash,
+        [
+          '-euo',
+          'pipefail',
+          '-c',
+          '. "$0"; put() { cat >"$1"; }; write_profile_env "$1" pf 52 9225 12306 "$2"',
+          SCRIPT,
+          pfEnvPath,
+          badUsers,
+        ],
+        { env: n.env, encoding: 'utf8' },
+      )
+      assert.notEqual(wrBad.status, 0)
+      assert.ok(wrBad.stderr.includes('invalid USERS'))
+      assert.equal(readFileSync(pfEnvPath, 'utf8'), originalPfEnv)
+    }
+    const wrGood = spawnSync(
+      bash,
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        '. "$0"; put() { cat >"$1"; }; write_profile_env "$1" pf 52 9225 12306 "$2"',
+        SCRIPT,
+        pfEnvPath,
+        'pf,workato',
+      ],
+      { env: n.env, encoding: 'utf8' },
+    )
+    assert.equal(wrGood.status, 0, wrGood.stderr)
+    assert.ok(readFileSync(pfEnvPath, 'utf8').includes("USERS='pf,workato'\n"))
+
+    // 6. Rendered chrome-profile launcher sources the profile .env, runs chrome-session-restore.mjs,
+    //    and launches chrome with --restore-last-session.
+    const fakeChromeDir = join(n.root, 'fake-chrome')
+    mkdirSync(fakeChromeDir, { recursive: true })
+    const argsLog = join(n.root, 'chrome-args.txt')
+    writeFileSync(join(fakeChromeDir, 'chrome'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsLog}"\n`)
+    chmodSync(join(fakeChromeDir, 'chrome'), 0o755)
+    writeFileSync(join(bDir, 'profiles', 'bsd.env'), withUsers)
+    const launcherPath = join(bDir, 'bin', 'chrome-profile')
+    const launcher = spawnSync(bash, ['-c', `. "$0"; chrome_profile_script`, SCRIPT], {
+      env: { ...n.env, NODE_BIN: runtime, CHROME_DIR: fakeChromeDir },
+      encoding: 'utf8',
+    })
+    assert.equal(launcher.status, 0, launcher.stderr)
+    writeFileSync(launcherPath, launcher.stdout)
+    chmodSync(launcherPath, 0o755)
+
+    const launchRes = spawnSync(sh, [launcherPath, 'bsd'], { encoding: 'utf8' })
+    assert.equal(launchRes.status, 0, launchRes.stderr)
+    const launchedArgs = readFileSync(argsLog, 'utf8')
+    assert.ok(launchedArgs.includes('--restore-last-session'))
+    assert.ok(launchedArgs.includes(`--user-data-dir=${join(bDir, 'profiles', 'bsd')}`))
+    assert.equal(
+      JSON.parse(readFileSync(join(bDir, 'profiles', 'bsd', 'Default', 'Preferences'), 'utf8')).session
+        .restore_on_startup,
+      1,
+    )
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'open-in-chrome.mjs starts a stopped profile unit on demand and opens the target URL',
+  async () => {
+    const n = node()
+    const bDir = n.env.B as string
+    const runtime = Bun.which('node') ?? process.execPath
+    const openScript = join(bDir, 'bin', 'open-in-chrome.mjs')
+    mkdirSync(join(bDir, 'bin'), { recursive: true })
+    mkdirSync(join(bDir, 'profiles'), { recursive: true })
+    writeFileSync(openScript, fn(n, 'open_in_chrome_script', []))
+
+    const startedFlag = join(n.root, 'systemctl-started')
+    const systemctlArgs = join(n.root, 'systemctl-args.txt')
+    const binDir = join(n.root, 'bin')
+    writeFileSync(
+      join(binDir, 'systemctl'),
+      `#!/bin/sh\nprintf '%s\\n' "$*" > "${systemctlArgs}"\ntouch "${startedFlag}"\n`,
+    )
+    chmodSync(join(binDir, 'systemctl'), 0o755)
+
+    let openedUrl = ''
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req, server) {
+        const url = new URL(req.url)
+        if (url.pathname === '/json/version') {
+          if (!existsSync(startedFlag)) return new Response('down', { status: 503 })
+          return Response.json({ webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}/devtools/browser/open` })
+        }
+        if (url.pathname === '/devtools/browser/open' && server.upgrade(req)) return undefined
+        return new Response('not found', { status: 404 })
+      },
+      websocket: {
+        message(ws, message) {
+          const msg = JSON.parse(String(message)) as { id?: number; method?: string; params?: { url?: string } }
+          if (msg.method === 'Target.createTarget') {
+            openedUrl = msg.params?.url ?? ''
+            ws.send(JSON.stringify({ id: msg.id, result: { targetId: 't1' } }))
+          }
+        },
+      },
+    })
+    try {
+      const cdpPort = String(srv.port)
+      writeFileSync(join(bDir, 'profiles', 'bb.env'), fn(n, 'profile_env', ['bb', '51', cdpPort, '12306', '']))
+      const res = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn(runtime, [openScript, 'https://example.com/login'], {
+          env: { ...process.env, PATH: n.env.PATH, AGENT_BROWSER_CDP: cdpPort, AGENT_BROWSER_DIR: bDir },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        })
+        let stderr = ''
+        child.stderr.on('data', d => {
+          stderr += String(d)
+        })
+        child.on('error', reject)
+        child.on('close', status => resolve({ status, stderr }))
+      })
+      assert.equal(res.status, 0, res.stderr)
+      assert.equal(readFileSync(systemctlArgs, 'utf8').trim(), '--user start agent-board-chrome@bb.service')
+      assert.equal(openedUrl, 'https://example.com/login')
+    } finally {
+      srv.stop(true)
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'chrome_close_script stops a profile via CDP Browser.close and waits until CDP exits',
+  async () => {
+    const n = node()
+    const closeScript = join(n.root, 'chrome-close.mjs')
+    writeFileSync(closeScript, fn(n, 'chrome_close_script', []))
+
+    let closed = false
+    let gotMethod = ''
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req, server) {
+        const url = new URL(req.url)
+        if (url.pathname === '/json/version') {
+          if (closed) return new Response('gone', { status: 503 })
+          return Response.json({ webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}/devtools/browser/1` })
+        }
+        if (url.pathname === '/devtools/browser/1' && server.upgrade(req)) return undefined
+        return new Response('not found', { status: 404 })
+      },
+      websocket: {
+        message(ws, message) {
+          const msg = JSON.parse(String(message)) as { id?: number; method?: string }
+          gotMethod = msg.method ?? ''
+          if (msg.method === 'Browser.close') {
+            closed = true
+            ws.send(JSON.stringify({ id: msg.id, result: {} }))
+            ws.close(1000, 'bye')
+          }
+        },
+      },
+    })
+    try {
+      const runtime = Bun.which('node') ?? process.execPath
+      const res = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn(runtime, [closeScript, String(srv.port), '2000'], { stdio: ['ignore', 'ignore', 'pipe'] })
+        let stderr = ''
+        child.stderr.on('data', d => {
+          stderr += String(d)
+        })
+        child.on('error', reject)
+        child.on('close', status => resolve({ status, stderr }))
+      })
+      assert.equal(res.status, 0, res.stderr)
+      assert.equal(gotMethod, 'Browser.close')
+      assert.equal(closed, true)
+    } finally {
+      srv.stop(true)
+    }
   },
 )

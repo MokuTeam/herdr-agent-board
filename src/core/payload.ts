@@ -41,10 +41,11 @@ export type DeviceLane = Pick<BoardCategory, 'id' | 'title' | 'color'>
 /** A color the category editor offers. */
 export type Swatch = { name: string; hex: string }
 
-/** Node housekeeping switches as the board has them (#652, #682): absent while both are off. */
+/** Node housekeeping switches as the board has them (#652, #682, #1043): absent while all are off. */
 export interface HousekeepingPayload {
   memory: boolean
   tabs: boolean
+  profiles?: boolean
 }
 
 export type { AgyLimitWindow, BoardAgyLimits }

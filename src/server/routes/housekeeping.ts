@@ -22,7 +22,7 @@ export function housekeepingRoutes(app: HousekeepingApp): Route[] {
         const raw = await ctx.rawBody()
         const b = isRecord(raw) ? raw : {}
         if (b.op === 'settings') {
-          const r = editHousekeeping({ memory: b.memory, tabs: b.tabs, claudeTmp: b.claudeTmp })
+          const r = editHousekeeping({ memory: b.memory, tabs: b.tabs, profiles: b.profiles, claudeTmp: b.claudeTmp })
           if (r.ok) {
             app.housekeeping.sync(loadConfig().housekeeping)
             app.changed()
@@ -32,6 +32,18 @@ export function housekeepingRoutes(app: HousekeepingApp): Route[] {
         if (b.op === 'dry-run') {
           const report = await app.housekeeping.dryRun()
           return json(200, { ok: true, report, view: app.housekeeping.view() })
+        }
+        if (b.op === 'start-profile') {
+          const name = typeof b.profile === 'string' ? b.profile.trim() : ''
+          if (!name) return json(400, { ok: false, error: 'housekeeping: missing profile name' })
+          const outcome = await app.housekeeping.ensureProfile(name)
+          const ok = outcome.started || outcome.reason === 'already-running'
+          return json(ok ? 200 : 400, {
+            ok,
+            outcome,
+            ...(ok ? {} : { error: outcome.detail || outcome.reason }),
+            view: app.housekeeping.view(),
+          })
         }
         return json(400, { ok: false, error: 'housekeeping: unknown op' })
       },

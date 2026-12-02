@@ -1466,9 +1466,13 @@ export async function startServer({
       log(`owner watch: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
+  let onItemsRefreshed: (() => void) | null = null
   const refresh = (): void => {
     piTasks.tick()
-    void board.refresh().then(ownerTick)
+    void board.refresh().then(() => {
+      ownerTick()
+      onItemsRefreshed?.()
+    })
   }
   // After Install from the Profiles panel, and the install a show runs: the panel's note and "Setup
   // incomplete" follow at once, not at the next refresh and the next check in up to 10 minutes;
@@ -1497,6 +1501,9 @@ export async function startServer({
       })
     },
   })
+  onItemsRefreshed = () => {
+    void housekeeping.ensureActiveProfiles().catch(err => log(`housekeeping active profiles: ${messageOf(err)}`))
+  }
 
   const mokupilotLauncher = createNodeMokupilotLaunch({
     cfg,
@@ -3322,6 +3329,7 @@ export async function startServer({
     housekeeping.sync()
     await board.refresh()
     ownerTick()
+    onItemsRefreshed?.()
   }
 
   async function reloadLiveConfig(): Promise<void> {

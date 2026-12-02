@@ -558,10 +558,18 @@ export function createBoardState({
       spawnLimits: spawnLimitsOf(cfg.spawnLimits),
       // Continue after restart (#633): absent while on (default), false while off.
       ...(!turnResumeConfig(cfg.turnResume).on && { turnResume: false as const }),
-      // Node housekeeping (#652, #682): absent while both memory guard and tab sweep are off.
+      // Node housekeeping (#652, #682, #1043): absent while memory guard, tab sweep, and profile idle close are off.
       ...(() => {
         const hk = housekeepingConfig(cfg.housekeeping)
-        return hk.memory.on || hk.tabs.on ? { housekeeping: { memory: hk.memory.on, tabs: hk.tabs.on } } : {}
+        return hk.memory.on || hk.tabs.on || hk.profiles.on
+          ? {
+              housekeeping: {
+                memory: hk.memory.on,
+                tabs: hk.tabs.on,
+                ...(hk.profiles.on && { profiles: true }),
+              },
+            }
+          : {}
       })(),
       // remote: only while the remote mode is on; a board without it sends none.
       ...remoteOf(remote),

@@ -4,11 +4,14 @@ import { describe, expect, test } from 'bun:test'
 import {
   formatDryRun,
   formatMb,
+  formatMemoryActionNotice,
   formatSleptNotice,
   housekeepingConfig,
   planClaudeTmpSweep,
   planMemoryGuard,
+  planProfileIdleClose,
   planTabSweep,
+  profileHeldByAwakeSession,
   resolveMemoryThresholds,
   tabHost,
 } from '../../src/core/housekeeping.ts'
@@ -39,14 +42,17 @@ const item = (key: string, over: Partial<Item> = {}): Item =>
 
 describe('housekeepingConfig & thresholds', () => {
   test('off by default; absent, false, or malformed fails closed', () => {
-    for (const raw of [undefined, null, false, true, 'on', 42, [], { memory: 'yes', tabs: 1 }]) {
+    for (const raw of [undefined, null, false, true, 'on', 42, [], { memory: 'yes', tabs: 1, profiles: 1 }]) {
       const cfg = housekeepingConfig(raw)
       expect(cfg.memory.on).toBe(false)
       expect(cfg.tabs.on).toBe(false)
+      expect(cfg.profiles.on).toBe(false)
       expect(cfg.claudeTmp.on).toBe(false)
       expect(cfg.memory.intervalSec).toBe(60)
       expect(cfg.tabs.idleMinutes).toBe(120)
       expect(cfg.tabs.intervalMin).toBe(30)
+      expect(cfg.profiles.idleMinutes).toBe(60)
+      expect(cfg.profiles.intervalMin).toBe(15)
       expect(cfg.claudeTmp.maxAgeDays).toBe(3)
     }
   })
@@ -455,5 +461,284 @@ describe('planClaudeTmpSweep (#1048)', () => {
       claudeTmp: plan,
     }).join('\n')
     expect(winLines).not.toContain('claude temp dirs')
+  })
+})
+
+describe('planProfileIdleClose (binding safe rules)', () => {
+  const profCfg = housekeepingConfig({
+    profiles: {
+      on: true,
+      idleMinutes: 60,
+      exclude: ['/^keep-/'],
+      users: {
+        pf: ['powerfactors'],
+        legacy: ['centium', 'avid'],
+      },
+    },
+  }).profiles
+
+  test('closes managed idle profiles longest-idle first, never leased/awake/recent/unmanaged', () => {
+    const plan = planProfileIdleClose({
+      now: NOW,
+      cfg: profCfg,
+      leasesKnown: true,
+      leases: [{ profile: 'leased', tabId: 1 }],
+      seenAt: {},
+      profileSeenAt: {
+        'pinned-idle': NOW - 90 * MIN,
+      },
+      startedAt: {
+        'just-started': NOW - 10 * MIN,
+      },
+      items: [
+        item('awake-bb', { category: 'bb', status: 'idle', sleeping: false }),
+        item('sleeping-pf', { category: 'powerfactors', status: 'sleeping', sleeping: true }),
+        item('awake-pat', { category: 'centium', name: 'Centium Worker', status: 'working', sleeping: false }),
+      ],
+      profiles: [
+        {
+          name: 'pf',
+          cdpPort: 9225,
+          managed: true,
+          tabs: [
+            {
+              tabId: 1,
+              windowId: 1,
+              url: 'https://a.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 120 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'legacy',
+          cdpPort: 9226,
+          managed: true,
+          tabs: [
+            {
+              tabId: 2,
+              windowId: 1,
+              url: 'https://b.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 80 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'work',
+          cdpPort: 9231,
+          managed: true,
+          tabs: [
+            {
+              tabId: 7,
+              windowId: 1,
+              url: 'https://w.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 80 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'pinned-idle',
+          cdpPort: 9227,
+          managed: true,
+          tabs: [
+            {
+              tabId: 3,
+              windowId: 1,
+              url: 'https://pin.example.com',
+              pinned: true,
+              active: true,
+              lastAccessed: NOW - 5 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'leased',
+          cdpPort: 9228,
+          managed: true,
+          tabs: [
+            {
+              tabId: 4,
+              windowId: 1,
+              url: 'https://l.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 200 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'bb',
+          cdpPort: 9224,
+          managed: true,
+          tabs: [
+            {
+              tabId: 5,
+              windowId: 1,
+              url: 'https://mail.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 200 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'bsd',
+          cdpPort: 9223,
+          managed: true,
+          users: ['centium', 'avid', 'work'],
+          tabs: [
+            {
+              tabId: 6,
+              windowId: 1,
+              url: 'https://ns.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 200 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'recent',
+          cdpPort: 9229,
+          managed: true,
+          tabs: [
+            {
+              tabId: 8,
+              windowId: 1,
+              url: 'https://r.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 15 * MIN,
+            },
+          ],
+        },
+        {
+          name: 'just-started',
+          cdpPort: 9230,
+          managed: true,
+          tabs: [
+            {
+              tabId: 9,
+              windowId: 1,
+              url: 'https://old-restored.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 200 * MIN,
+            },
+          ],
+        },
+        { name: 'keep-me', cdpPort: 9233, managed: true, tabs: [] },
+        { name: 'laptop', cdpPort: 9234, managed: false, tabs: [] },
+        { name: 'no-port', managed: true, tabs: [] },
+      ],
+    })
+
+    // pf has only a sleeping powerfactors user -> eligible; legacy & bsd both have awake centium -> kept.
+    expect(plan.close.map(c => c.profile)).toEqual(['pf', 'pinned-idle', 'work'])
+    expect(plan.kept).toEqual([
+      { profile: 'legacy', reason: 'awake-session' },
+      { profile: 'leased', reason: 'leased' },
+      { profile: 'bb', reason: 'awake-session' },
+      { profile: 'bsd', reason: 'awake-session' },
+      { profile: 'recent', reason: 'recent' },
+      { profile: 'just-started', reason: 'recent' },
+      { profile: 'keep-me', reason: 'excluded' },
+      { profile: 'laptop', reason: 'not-managed' },
+      { profile: 'no-port', reason: 'no-cdp-port' },
+    ])
+    expect(
+      profileHeldByAwakeSession('legacy', ['centium', 'avid'], [item('s', { category: 'centium', sleeping: true })]),
+    ).toBe(false)
+    expect(
+      profileHeldByAwakeSession('legacy', ['centium', 'avid'], [item('s', { category: 'avid', sleeping: false })]),
+    ).toBe(true)
+    expect(formatMemoryActionNotice(['pf', 'legacy'], [], 800, 3200)).toBe(
+      'closed idle profiles pf, legacy to free 800 MB (3.1 GB available)',
+    )
+    expect(formatMemoryActionNotice(['pf'], ['anna'], 800, 3200)).toBe(
+      'closed idle profiles pf; slept anna to free 800 MB (3.1 GB available)',
+    )
+    expect(formatMemoryActionNotice(['pf'], ['anna'], 800, 1200, 'slice', 11500)).toBe(
+      'closed idle profiles pf; slept anna to free 800 MB (slice headroom 1.2 GB of 11.2 GB)',
+    )
+  })
+
+  test('fails closed when leasesKnown is false', () => {
+    const plan = planProfileIdleClose({
+      now: NOW,
+      cfg: profCfg,
+      leasesKnown: false,
+      leases: [],
+      seenAt: {},
+      items: [],
+      profiles: [{ name: 'pf', cdpPort: 9225, managed: true, tabs: [] }],
+    })
+    expect(plan.skippedReason).toBe('leases-unknown')
+    expect(plan.close).toEqual([])
+    expect(plan.kept).toEqual([{ profile: 'pf', reason: 'leases-unknown' }])
+  })
+
+  test('respects activeAt in both non-pinned and pinned-only branches', () => {
+    const recentActive = { pf: NOW - 1 * MIN, 'pinned-idle': NOW - 1 * MIN }
+    const staleProfiles = [
+      {
+        name: 'pf',
+        cdpPort: 9225,
+        managed: true,
+        tabs: [
+          {
+            tabId: 1,
+            windowId: 1,
+            url: 'https://stale.example.com',
+            pinned: false,
+            active: true,
+            lastAccessed: NOW - 180 * MIN,
+          },
+        ],
+      },
+      {
+        name: 'pinned-idle',
+        cdpPort: 9226,
+        managed: true,
+        tabs: [
+          { tabId: 2, windowId: 1, url: 'https://app.example.com', pinned: true, active: true, lastAccessed: null },
+        ],
+      },
+    ]
+
+    const keptPlan = planProfileIdleClose({
+      now: NOW,
+      cfg: profCfg,
+      leasesKnown: true,
+      leases: [],
+      seenAt: {},
+      profileSeenAt: { 'pinned-idle': NOW - 180 * MIN },
+      activeAt: recentActive,
+      items: [],
+      profiles: staleProfiles,
+    })
+    expect(keptPlan.close).toEqual([])
+    expect(keptPlan.kept).toEqual([
+      { profile: 'pf', reason: 'recent' },
+      { profile: 'pinned-idle', reason: 'recent' },
+    ])
+
+    const closePlan = planProfileIdleClose({
+      now: NOW + 59 * MIN,
+      cfg: profCfg,
+      leasesKnown: true,
+      leases: [],
+      seenAt: {},
+      profileSeenAt: { 'pinned-idle': NOW - 180 * MIN },
+      activeAt: recentActive,
+      items: [],
+      profiles: staleProfiles,
+    })
+    expect(closePlan.close.map(c => c.profile)).toEqual(['pf', 'pinned-idle'])
   })
 })

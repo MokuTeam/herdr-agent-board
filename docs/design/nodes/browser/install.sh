@@ -20,10 +20,12 @@ CFT_VERSION=${CFT_VERSION:-155.0.8059.39}
 # A Chrome for Testing already on the machine (its chrome-linux64 folder) is copied; without one the same
 # version is downloaded.
 CFT_FROM=${CFT_FROM:-}
-# name:display:cdp port[:copy of]. VNC is 5900+display, noVNC 6030+display. The first profile is the one a
-# CLI's browser login opens in (BROWSER). A fourth field makes a new profile as a copy of that one, logins
-# included: a profile per client for Workato, which keeps the client workspace in the profile's cookie.
-# A node passes its own list, the same one on every run: "work:50:9223 personal:51:9224 client-a:52:9225:personal".
+# name:display:cdp port[:copy of][:users]. VNC is 5900+display, noVNC 6030+display. The first profile is
+# the one a CLI's browser login opens in (BROWSER). A fourth field makes a new profile as a copy of that
+# one, logins included: a profile per client for Workato, which keeps the client workspace in the cookie.
+# An optional fifth field sets USERS= (comma-separated plain names matching [a-z0-9_-]) so
+# idle profile housekeeping keeps the profile up while any of its users is awake.
+# A node passes its own list, the same one on every run: "work:50:9223::centium personal:51:9224".
 PROFILES=${PROFILES:-"work:50:9223 personal:51:9224"}
 # One mokutab bridge for every profile: each extension joins it under its profile name, as on a laptop.
 # 12306 is mokutab's default; give another one where something else holds it (server-1: 12307).
@@ -75,6 +77,219 @@ fix_bridge_scripts() {
   done
 }
 
+profile_env() {
+  local p=$1 disp=$2 cdp=$3 moku=$4 users=${5:-}
+  if [ -n "$users" ] && ! printf '%s\n' "$users" | grep -Eq '^[a-z0-9_-]+(,[a-z0-9_-]+)*$'; then
+    printf 'profile %s: invalid USERS %s (expected comma-separated names matching [a-z0-9_-])\n' "$p" "$users" >&2
+    return 1
+  fi
+  cat <<EOF
+PROFILE=$p
+DISPLAY_NUM=$disp
+CDP_PORT=$cdp
+MOKUTAB_PORT=$moku
+VNC_PORT=$((5900 + disp))
+NOVNC_PORT=$((6030 + disp))
+EOF
+  [ -z "$users" ] || printf "USERS='%s'\n" "$users"
+}
+
+write_profile_env() {
+  local dest=$1 p=$2 disp=$3 cdp=$4 moku=$5 users=${6:-} content
+  content=$(profile_env "$p" "$disp" "$cdp" "$moku" "$users") || return 1
+  printf '%s\n' "$content" | put "$dest" 0644
+}
+
+chrome_session_restore_script() {
+  cat <<'EOF'
+// chrome-session-restore.mjs <profileDir>: ensures Default/Preferences has session.restore_on_startup = 1
+// before Chrome launches so session cookies and open tabs survive a clean stop and restart.
+// Never overwrites an existing Preferences file that cannot be read or parsed.
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const profileDir = process.argv[2]
+if (!profileDir) { console.error('usage: chrome-session-restore.mjs <profileDir>'); process.exit(1) }
+const defaultDir = join(profileDir, 'Default')
+const prefsFile = join(defaultDir, 'Preferences')
+let raw
+let missing = false
+try {
+  raw = readFileSync(prefsFile, 'utf8')
+} catch (err) {
+  if (err && err.code === 'ENOENT') {
+    missing = true
+  } else {
+    console.error('chrome-session-restore: could not read ' + prefsFile + ': ' + (err?.message || err))
+    process.exit(0)
+  }
+}
+let prefs = {}
+if (!missing) {
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      console.error('chrome-session-restore: leaving invalid Preferences untouched: ' + prefsFile)
+      process.exit(0)
+    }
+    prefs = parsed
+  } catch (err) {
+    console.error('chrome-session-restore: leaving unparseable Preferences untouched: ' + prefsFile)
+    process.exit(0)
+  }
+}
+if (prefs.session && typeof prefs.session === 'object' && !Array.isArray(prefs.session) && prefs.session.restore_on_startup === 1) {
+  process.exit(0)
+}
+const session = prefs.session && typeof prefs.session === 'object' && !Array.isArray(prefs.session) ? { ...prefs.session } : {}
+session.restore_on_startup = 1
+const tmp = prefsFile + '.tmp.' + process.pid
+try {
+  mkdirSync(defaultDir, { recursive: true })
+  writeFileSync(tmp, JSON.stringify({ ...prefs, session }))
+  renameSync(tmp, prefsFile)
+} catch (err) {
+  try { unlinkSync(tmp) } catch {}
+  console.error('chrome-session-restore: could not write ' + prefsFile + ': ' + (err?.message || err))
+  process.exit(0)
+}
+EOF
+}
+
+chrome_close_script() {
+  cat <<'EOF'
+// chrome-close.mjs <cdpPort> [timeoutMs=15000]: asks Chrome to exit cleanly via CDP Browser.close
+// and waits for the CDP port to stop listening. Never kills Chrome so cookies and sessions flush.
+const cdp = process.argv[2]
+const timeoutMs = Number(process.argv[3] || 15000)
+if (!cdp) { console.error('usage: chrome-close.mjs <cdpPort> [timeoutMs]'); process.exit(1) }
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const fetchVersion = async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:' + cdp + '/json/version', { signal: AbortSignal.timeout(1500) })
+    if (!res.ok) return null
+    return await res.json()
+  } catch { return null }
+}
+const v = await fetchVersion()
+if (!v?.webSocketDebuggerUrl) process.exit(0)
+await new Promise((resolve, reject) => {
+  let settled = false
+  let sent = false
+  const finish = err => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    try { ws.close() } catch {}
+    if (err) reject(err)
+    else resolve()
+  }
+  const ws = new WebSocket(v.webSocketDebuggerUrl)
+  const timer = setTimeout(() => finish(new Error('CDP Browser.close timeout')), Math.min(timeoutMs, 5000))
+  ws.onopen = () => {
+    sent = true
+    ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+  }
+  ws.onmessage = m => {
+    try {
+      const d = JSON.parse(String(m.data))
+      if (d.id === 1) {
+        if (d.error) finish(new Error(d.error.message || 'Browser.close error'))
+        else finish()
+      }
+    } catch {}
+  }
+  ws.onclose = () => { if (sent) finish(); else finish(new Error('CDP closed before Browser.close')) }
+  ws.onerror = () => { if (sent) finish(); else finish(new Error('CDP websocket error')) }
+})
+const deadline = Date.now() + timeoutMs
+while (Date.now() < deadline) {
+  if (!(await fetchVersion())) process.exit(0)
+  await sleep(250)
+}
+if (!(await fetchVersion())) process.exit(0)
+console.error('chrome still listening on CDP ' + cdp + ' after Browser.close')
+process.exit(1)
+EOF
+}
+
+chrome_profile_script() {
+  local node_bin=${NODE_BIN:-node}
+  local chrome_dir=${CHROME_DIR:-$B/chrome/cft-${CFT_VERSION:-155.0.8059.39}/chrome-linux64}
+  cat <<EOF
+#!/bin/sh
+# chrome-profile <name>: the profile's Chrome on its own display, CDP on 127.0.0.1.
+set -e
+. "$B/profiles/\$1.env"
+"$node_bin" "$B/bin/chrome-session-restore.mjs" "$B/profiles/\$1"
+export DISPLAY=":\$DISPLAY_NUM"
+exec "$chrome_dir/chrome" \\
+  --user-data-dir="$B/profiles/\$1" \\
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port="\$CDP_PORT" \\
+  --load-extension="$B/extensions/mokutab,$B/extensions/mokubot" \\
+  --disable-features=DisableLoadExtensionCommandLineSwitch \\
+  --restore-last-session \\
+  --no-first-run --no-default-browser-check --password-store=basic \\
+  --disable-dev-shm-usage --window-position=0,0 --window-size=1920,1080 --start-maximized
+EOF
+}
+
+open_in_chrome_script() {
+  cat <<EOF
+// open-in-chrome.mjs <url>: opens the URL as a new tab in the browser profile named by
+// AGENT_BROWSER_CDP (default 9223, the first profile). If that profile is stopped, starts its
+// systemd unit first so session restore brings back its logins before opening the tab.
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const url = process.argv[2]
+const port = process.env.AGENT_BROWSER_CDP || '9223'
+const browserDir = process.env.AGENT_BROWSER_DIR || '$B'
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const fetchVersion = async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:' + port + '/json/version', { signal: AbortSignal.timeout(1500) })
+    if (!res.ok) return null
+    return await res.json()
+  } catch { return null }
+}
+const findProfile = () => {
+  if (process.env.AGENT_BROWSER_PROFILE) return process.env.AGENT_BROWSER_PROFILE
+  const dir = join(browserDir, 'profiles')
+  try {
+    for (const f of readdirSync(dir).filter(x => x.endsWith('.env')).sort()) {
+      const kv = new Map()
+      for (const line of readFileSync(join(dir, f), 'utf8').split(/\\r?\\n/)) {
+        const m = /^\\s*([A-Z0-9_]+)\\s*=\\s*(.+?)\\s*$/.exec(line)
+        if (m?.[1] && m[2]) kv.set(m[1], m[2].replace(/^["']|["']$/g, ''))
+      }
+      if (kv.get('CDP_PORT') === String(port)) return kv.get('PROFILE') || f.slice(0, -4)
+    }
+  } catch {}
+  return ''
+}
+
+let v = await fetchVersion()
+if (!v?.webSocketDebuggerUrl) {
+  const profile = findProfile()
+  if (/^[A-Za-z0-9._-]+$/.test(profile)) {
+    execFileSync('systemctl', ['--user', 'start', 'agent-board-chrome@' + profile + '.service'], { stdio: 'inherit' })
+    const deadline = Date.now() + 30000
+    while (Date.now() < deadline && !v?.webSocketDebuggerUrl) {
+      await sleep(250)
+      v = await fetchVersion()
+    }
+  }
+}
+if (!v?.webSocketDebuggerUrl) { console.error('no CDP on ' + port); process.exit(1) }
+const ws = new WebSocket(v.webSocketDebuggerUrl)
+await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no })
+await new Promise(r => { ws.onmessage = r; ws.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url } })) })
+ws.close()
+EOF
+}
+
 # Sourced with INSTALL_SH_FUNCTIONS_ONLY=1 (the repository's tests), the script stops after its functions.
 if [ "${INSTALL_SH_FUNCTIONS_ONLY:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 
@@ -83,6 +298,10 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 NAMES=$(for s in $PROFILES; do echo "${s%%:*}"; done)
 [ -n "$DEFAULT_PROFILE" ] || DEFAULT_PROFILE=$(printf '%s\n' "$NAMES" | head -n 1)
 printf '%s\n' "$NAMES" | grep -qxF -- "$DEFAULT_PROFILE" || { echo "DEFAULT_PROFILE $DEFAULT_PROFILE is not in PROFILES"; exit 1; }
+for spec in $PROFILES; do
+  IFS=: read -r P DISP CDP FROM USERS _ <<<"$spec"
+  profile_env "$P" "$DISP" "$CDP" "$MOKUTAB_PORT" "$USERS" >/dev/null
+done
 
 id "$NODE_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$NODE_USER"
 NODE_UID=$(id -u "$NODE_USER")
@@ -214,7 +433,7 @@ fix_bridge_scripts "$PKG"
 printf '%s\n' "$NODE_BIN" | put "$PKG/dist/node_path.txt" 0644
 FIRST=""
 for spec in $PROFILES; do
-  IFS=: read -r P DISP CDP FROM _ <<<"$spec"
+  IFS=: read -r P DISP CDP FROM USERS _ <<<"$spec"
   [ -n "$FIRST" ] || FIRST=$CDP
   # Copied once, while the source Chrome is stopped (the restart below brings it back). The cookies stay
   # readable in the copy because every profile keeps them under --password-store=basic.
@@ -246,31 +465,13 @@ for spec in $PROFILES; do
   "allowed_origins": ["chrome-extension://$MOKUTAB_EXTENSION_ID/"]
 }
 EOF
-  put "$B/profiles/$P.env" 0644 <<EOF
-PROFILE=$P
-DISPLAY_NUM=$DISP
-CDP_PORT=$CDP
-MOKUTAB_PORT=$MOKUTAB_PORT
-VNC_PORT=$((5900 + DISP))
-NOVNC_PORT=$((6030 + DISP))
-EOF
+  write_profile_env "$B/profiles/$P.env" "$P" "$DISP" "$CDP" "$MOKUTAB_PORT" "$USERS"
 done
 
 say "helper scripts"
-put "$B/bin/chrome-profile" 0755 <<EOF
-#!/bin/sh
-# chrome-profile <name>: the profile's Chrome on its own display, CDP on 127.0.0.1.
-set -e
-. "$B/profiles/\$1.env"
-export DISPLAY=":\$DISPLAY_NUM"
-exec "$CHROME_DIR/chrome" \\
-  --user-data-dir="$B/profiles/\$1" \\
-  --remote-debugging-address=127.0.0.1 --remote-debugging-port="\$CDP_PORT" \\
-  --load-extension="$B/extensions/mokutab,$B/extensions/mokubot" \\
-  --disable-features=DisableLoadExtensionCommandLineSwitch \\
-  --no-first-run --no-default-browser-check --password-store=basic \\
-  --disable-dev-shm-usage --window-position=0,0 --window-size=1920,1080 --start-maximized
-EOF
+chrome_session_restore_script | put "$B/bin/chrome-session-restore.mjs" 0644
+chrome_close_script | put "$B/bin/chrome-close.mjs" 0644
+chrome_profile_script | put "$B/bin/chrome-profile" 0755
 
 put "$B/bin/mokutab-seed-port.mjs" 0644 <<'EOF'
 // mokutab-seed-port.mjs <cdp port> <bridge port> <extension id> <profile name>: points the profile's
@@ -308,17 +509,7 @@ console.log('mokutab', out.result?.result?.value ?? JSON.stringify(out.result?.e
 ws.close()
 EOF
 
-put "$B/bin/open-in-chrome.mjs" 0644 <<'EOF'
-// open-in-chrome.mjs <url>: opens the URL as a new tab in the browser profile named by
-// AGENT_BROWSER_CDP (default 9223, the first profile). Used as BROWSER, so a CLI's browser login lands there.
-const url = process.argv[2]
-const port = process.env.AGENT_BROWSER_CDP || '9223'
-const v = await (await fetch('http://127.0.0.1:' + port + '/json/version')).json()
-const ws = new WebSocket(v.webSocketDebuggerUrl)
-await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no })
-await new Promise(r => { ws.onmessage = r; ws.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url } })) })
-ws.close()
-EOF
+open_in_chrome_script | put "$B/bin/open-in-chrome.mjs" 0644
 put "$B/bin/open-in-chrome" 0755 <<EOF
 #!/bin/sh
 # BROWSER for the node's sessions: a CLI's browser login opens as a tab in the first profile.
@@ -391,6 +582,8 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStartPre=/bin/sh -c 'for i in \$(seq 50); do [ -e /tmp/.X11-unix/X\$DISPLAY_NUM ] && exit 0; sleep 0.2; done; exit 1'
 ExecStart=%h/browser/bin/chrome-profile %i
 ExecStartPost=-$NODE_BIN %h/browser/bin/mokutab-seed-port.mjs \${CDP_PORT} \${MOKUTAB_PORT} $MOKUTAB_EXTENSION_ID \${PROFILE}
+ExecStop=-$NODE_BIN %h/browser/bin/chrome-close.mjs \${CDP_PORT}
+TimeoutStopSec=25
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=120

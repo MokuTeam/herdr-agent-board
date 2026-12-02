@@ -36,6 +36,7 @@ describe('Settings → Housekeeping… (#652)', () => {
           warned: false,
           lastMemoryAt: null,
           lastTabsAt: null,
+          lastProfilesAt: null,
           lastMemAvailableMb: 7200,
           lastMemTotalMb: 16_000,
           log: [{ at: Date.now(), kind: 'tab-close', text: 'closed idle tab in bsd (host: example.com, 140m idle)' }],

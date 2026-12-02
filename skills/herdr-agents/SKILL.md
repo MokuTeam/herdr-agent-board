@@ -136,6 +136,7 @@ Symptoms: a server listed as failed or disconnected, its tools gone, or calls fa
 - Restart yourself: `board restart "MCP <server> dropped; I was <doing what>, next: <what>"`, then end your turn. On start Claude Code connects every MCP server again; that is the reliable way back.
 - After the restart, check that its tools are there (`ToolSearch` with the server's name). One that is still connecting can take a few seconds more; one that fails again is broken on its side, not in this session: say so to the user.
 - Do not try to drive the `/mcp` menu yourself: your terminal is busy with you, and keys typed into a menu land in the wrong place easily.
+- If a managed Chrome profile on a node was stopped while idle and `mokutab` says it is disconnected, start it on demand with `board housekeeping start-profile <name>`.
 - Without herdr-wake (`board restart` says so): ask the user to run `/mcp` in your session and Reconnect the server (on the web board: your card, "Terminal", then "Claude"). Meanwhile carry on with what does not need it, and `card` `op: "wait"` (or `board wait` if `agent-board` itself dropped).
 
 ## Do not

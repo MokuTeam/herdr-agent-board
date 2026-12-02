@@ -285,7 +285,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -1604,16 +1604,49 @@ async function main(): Promise<void> {
   if (cmd === 'update') return isNodeOnly(cfg) ? updateFromMaster() : selfUpdateNow()
 
   if (cmd === 'housekeeping') {
-    const usageErr = 'usage: board housekeeping --dry-run [--json] | board housekeeping status [--json]'
-    const allowed = new Set(['--dry-run', 'dry-run', 'status', '--json'])
-    if (rest.some(a => !allowed.has(a))) throw new Error(usageErr)
+    const usageErr =
+      'usage: board housekeeping --dry-run [--json] | board housekeeping status [--json] | board housekeeping start-profile <name> [--json]'
     const asJson = rest.includes('--json')
-    const wantStatus = rest.includes('status')
-    const wantDryRun = rest.includes('--dry-run') || rest.includes('dry-run')
-    if (wantStatus && wantDryRun) throw new Error(usageErr)
+    const args = rest.filter(a => a !== '--json')
     const { formatDryRun, formatMb, formatMemoryHeadroom } = await import('../core/housekeeping.ts')
     const port = Number(cfg.port) || 12422
     const url = `http://127.0.0.1:${port}/api/housekeeping`
+
+    if (args[0] === 'start-profile') {
+      const name = args[1]?.trim()
+      if (!name || args.length !== 2) throw new Error(usageErr)
+      const live = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({ op: 'start-profile', profile: name }),
+        signal: AbortSignal.timeout(35_000),
+      }).catch(() => null)
+      let ok: boolean
+      let detail = ''
+      let outcome: unknown
+      if (live) {
+        const body = (await live.json()) as { ok?: boolean; error?: string; outcome?: unknown }
+        ok = live.ok && body.ok === true
+        detail = body.error ?? ''
+        outcome = body.outcome
+      } else {
+        const { startBrowserProfile } = await import('../adapters/housekeeping-browser.ts')
+        const res = await startBrowserProfile({ name })
+        ok = res.started || res.reason === 'already-running'
+        detail = res.started ? '' : res.detail || res.reason
+        outcome = res
+      }
+      if (asJson) console.log(JSON.stringify({ ok, profile: name, outcome }, null, 2))
+      else if (ok) console.log(`ok · ${name}`)
+      if (!ok) throw new Error(detail || `could not start browser profile ${name}`)
+      return
+    }
+
+    const allowed = new Set(['--dry-run', 'dry-run', 'status'])
+    if (args.some(a => !allowed.has(a))) throw new Error(usageErr)
+    const wantStatus = args.includes('status')
+    const wantDryRun = args.includes('--dry-run') || args.includes('dry-run')
+    if (wantStatus && wantDryRun) throw new Error(usageErr)
     if (wantStatus) {
       const res = await fetch(url, { signal: AbortSignal.timeout(5000) }).catch(() => null)
       if (!res?.ok) throw new Error('the board is not running on this computer')
@@ -1623,6 +1656,7 @@ async function main(): Promise<void> {
       } else {
         const mem = view.config.memory
         const tabs = view.config.tabs
+        const prof = view.config.profiles
         const avail = view.lastMemAvailableMb !== null ? formatMb(view.lastMemAvailableMb) : 'unknown'
         const last =
           view.lastMemBound === 'slice' && view.lastMemAvailableMb !== null && view.lastSliceLimitMb != null
@@ -1633,6 +1667,9 @@ async function main(): Promise<void> {
         )
         console.log(
           `browser tabs: ${tabs.on ? 'on' : 'off'} (idle >= ${tabs.idleMinutes} min, every ${tabs.intervalMin} min)`,
+        )
+        console.log(
+          `browser profiles: ${prof.on ? 'on' : 'off'} (idle >= ${prof.idleMinutes} min, every ${prof.intervalMin} min)`,
         )
         const tmp = view.config.claudeTmp
         if (tmp && process.platform !== 'win32') {

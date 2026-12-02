@@ -49,6 +49,14 @@ describe('createBoardState housekeeping payload (#682)', () => {
       cfg.housekeeping = { memory: { on: true }, tabs: { on: true } }
       state.publish()
       expect((JSON.parse(state.payload()) as BoardPayload).housekeeping).toEqual({ memory: true, tabs: true })
+
+      cfg.housekeeping = { profiles: { on: true } }
+      state.publish()
+      expect((JSON.parse(state.payload()) as BoardPayload).housekeeping).toEqual({
+        memory: false,
+        tabs: false,
+        profiles: true,
+      })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

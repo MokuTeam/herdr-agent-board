@@ -42,7 +42,12 @@ that lets Chrome's sandbox use user namespaces (Ubuntu 23.10 and later forbid th
 | `client-a` (an example: a copy of `personal` for one Workato workspace) | :52 | 127.0.0.1:9225 | 5952 | 127.0.0.1:6082 |
 
 The profiles are a setting: a node's own list goes in `PROFILES` when the script runs
-(`PROFILES="work:50:9223 personal:51:9224 client-a:52:9225:personal"`), and a later run needs the same list.
+(`PROFILES="work:50:9223::centium,avid personal:51:9224 client-a:52:9225:personal:powerfactors"`),
+and a later run needs the same list. An optional fifth field sets `USERS=` in
+`~/browser/profiles/<name>.env` (comma-separated plain lane/profile names matching `[a-z0-9_-]`) so
+idle profile housekeeping knows which awake sessions hold a shared profile and when to restart it.
+Re-running `install.sh` updates every node profile's `chrome-profile` launcher, `open-in-chrome.mjs`,
+and `ExecStop` regardless of whether `housekeeping.profiles.on` is enabled.
 
 - Chrome for Testing 155 is copied from `CFT_FROM` when that names one already on the machine
   (`CFT_FROM=/opt/<somewhere>/cft-155.0.8059.39/chrome-linux64`), else the same version is downloaded; it lives in `~/browser/chrome/`. Profiles are in `~/browser/profiles/<name>/`
@@ -94,6 +99,16 @@ such as `client-b:53:9226:personal`, and one script run.
 
 Units: `agent-board-xvfb@<name>`, `agent-board-chrome@<name>`, `agent-board-mokubot-mcp`, enabled;
 `agent-board-vnc@<name>` and `agent-board-novnc@<name>`, on demand.
+
+Profiles launch with session restore enabled (`session.restore_on_startup = 1` in `Default/Preferences`
+and `--restore-last-session`) so session cookies and open tabs survive a stop and restart. When
+`housekeeping.profiles.on` is enabled (`config.json` `housekeeping.profiles`: `on`, `idleMinutes`
+default 60, `intervalMin` default 15, `exclude`, and `users` mapping profile names to session/lane
+lists), housekeeping closes an idle profile cleanly via CDP `Browser.close` (no lease, no awake user)
+and `Restart=on-failure` keeps it stopped until the next use (`open-in-chrome`,
+`board housekeeping start-profile <name>`, or when any awake session listed in `USERS` or
+`housekeeping.profiles.users` holds the profile). Note that `Browser.close` does not check `beforeunload`,
+so unsaved form input in open tabs can be lost on idle close.
 
 ## The node's sessions find the servers under their usual names
 
