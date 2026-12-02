@@ -26,6 +26,7 @@ import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
 import { SetupPop } from './components/SetupPop.tsx'
 import { SidePanels } from './components/SidePanels.tsx'
+import { SnowCanvas } from './components/SnowCanvas.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import { Toolbar } from './components/Toolbar.tsx'
@@ -538,6 +539,7 @@ export function App() {
           archive={archive}
           onHandoff={handoff.show}
         />
+        <SnowCanvas />
       </div>
       <SidePanels
         categories={{ open: categories, focus: lane, onClose: () => setCategories(false), onOpen: openCategories }}

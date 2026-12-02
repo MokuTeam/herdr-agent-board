@@ -52,6 +52,7 @@ import { storage } from '../../state/storage.ts'
 import { classNames } from '../class-names.ts'
 import { ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
+import { setSnowEnabled, useSnowEnabled } from '../SnowCanvas.tsx'
 import { OwnerServices } from './OwnerServices.tsx'
 import { Segmented } from './Segmented.tsx'
 import { VerifySettings } from './VerifySettings.tsx'
@@ -163,6 +164,7 @@ export function SettingsPanel({
   const t = useT()
   const { choose } = useLanguage()
   const { data, ui, canEdit, dispatch, toast, now } = useBoardContext()
+  const snowOn = useSnowEnabled()
   const place = usePanelPlace()
   const [ownerServicesOpen, showOwnerServices] = useState(false)
   const [section, setSection] = useState<SettingsSection>('display')
@@ -515,6 +517,13 @@ export function SettingsPanel({
                     label={t('tb.sleepersTitle')}
                     onToggle={() => dispatch({ type: 'toggleSleepers' })}
                   />
+                </div>
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.snow')}</b>
+                    <small>{t('set.snow.note')}</small>
+                  </div>
+                  <Switch checked={snowOn} label={t('set.snow')} onToggle={() => setSnowEnabled(!snowOn)} />
                 </div>
                 {view?.foldWaiting && (
                   <div className="set-row">
