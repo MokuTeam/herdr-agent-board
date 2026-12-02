@@ -259,10 +259,9 @@ export function resolveSnowEnabled(
   return isWinterMonth(opts?.now) && !(opts?.reducedMotion ?? false)
 }
 
-/** Whether the rAF animation loop should stay active right now. */
 /**
- * Drawings further apart than SLOW_FRAME_MS on average (22 a second, of the 30 asked for) for
- * SLOW_AFTER of them running: the computer cannot keep the snow falling beside the board (a
+ * The screen's frames further apart than SLOW_FRAME_MS on average (22 a second) for SLOW_AFTER
+ * of them running: the computer cannot keep the snow falling beside the board (a
  * window drawn without a graphics card, say). The snow then rests where it lies for SLOW_REST_MS.
  */
 export const SLOW_FRAME_MS = 45
@@ -270,14 +269,14 @@ export const SLOW_AFTER = 90
 export const SLOW_REST_MS = 5 * 60_000
 
 export interface SnowPace {
-  /** The running average of the gaps between drawings, ms. */
+  /** The running average of the gaps between frames, ms. */
   avg: number
   /** How many gaps it has seen since it began anew. */
   n: number
 }
 
 /**
- * One more gap between two drawings. True when the snow has been too slow for too long; the
+ * One more gap between two frames. True when the snow has been too slow for too long; the
  * count then begins anew. A gap of over a second is a tab put aside or a computer asleep, not a
  * frame rate, and one long gap counts as a tenth of a second at most.
  */
@@ -290,6 +289,7 @@ export function tooSlow(pace: SnowPace, gapMs: number): boolean {
   return true
 }
 
+/** Whether the rAF animation loop should stay active right now. */
 export function shouldAnimateSnow(state: SnowPauseState): boolean {
   return state.enabled && !state.hidden && !state.reducedMotion && state.idleMs < (state.idleLimitMs ?? IDLE_TIMEOUT_MS)
 }

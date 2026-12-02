@@ -61,6 +61,8 @@ const LAND_MS = 4000
  * The snow is drawn 30 times a second, whatever the screen's rate: the fastest flake falls 39 px a
  * second, and each drawing has the browser put the whole window together again (#1065). A little
  * under two 60 Hz frames, so every second one draws.
+ * shortcut: a screen slower than 60 Hz also draws in every second frame (20 a second at 40 Hz);
+ * pace the drawings by the screen's own frame when somebody with such a screen minds.
  */
 const DRAW_FRAME_MS = 1000 / 30 - 3
 
@@ -470,7 +472,8 @@ export function SnowCanvas() {
         now >= restUntil &&
         shouldAnimateSnow({ enabled: true, hidden: document.hidden, idleMs: now - lastInputAt, reducedMotion })
       if (awake) lastAwakeAt = now
-      const dt = lastFrameAt ? (now - lastFrameAt) / 1000 : 1 / 60
+      const gap = lastFrameAt ? now - lastFrameAt : 0
+      const dt = gap ? gap / 1000 : 1 / 60
       lastFrameAt = now
 
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
@@ -492,13 +495,15 @@ export function SnowCanvas() {
       world.viewX = (window.scrollX || 0) - origin.x
       world.viewY = (window.scrollY || 0) - origin.y
       stepSnow(world, dt)
+      // The screen's frames tell a computer that cannot keep up, not the drawings: on a 40 Hz screen
+      // every second frame comes 50 ms after the last on any computer.
+      if (gap !== 0 && tooSlow(pace, gap)) {
+        // Heaps and frost go with the flakes (styles/snow.css): the board is drawn as without snow.
+        restUntil = now + SLOW_REST_MS
+        root.dataset.snowRest = '1'
+      }
       const due = now - lastDrawAt >= DRAW_FRAME_MS
       if (due) {
-        if (lastDrawAt !== 0 && tooSlow(pace, now - lastDrawAt)) {
-          // Heaps and frost go with the flakes (styles/snow.css): the board is drawn as without snow.
-          restUntil = now + SLOW_REST_MS
-          root.dataset.snowRest = '1'
-        }
         lastDrawAt = now
         drawFlakes(ctx, world, sprites, dark, dpr, smoothFade(world.fade))
       }

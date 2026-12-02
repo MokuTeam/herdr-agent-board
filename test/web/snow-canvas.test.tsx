@@ -334,6 +334,17 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     expect(root.hasAttribute('data-snow-rest')).toBe(false)
   })
 
+  test('a 40 Hz screen keeps its snow: its frames say the computer keeps up, though the drawings are 50 ms apart (#1065)', async () => {
+    const { unmount } = await mount()
+    try {
+      await frames(400, 25)
+      expect(win.document.documentElement.hasAttribute('data-snow-rest')).toBe(false)
+      expect(pending.size).toBe(1)
+    } finally {
+      await unmount()
+    }
+  })
+
   test('the heaps are a layer of the page, only the flakes are a canvas over the window', async () => {
     const { unmount } = await mount()
     try {
