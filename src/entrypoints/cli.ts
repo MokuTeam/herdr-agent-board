@@ -1546,7 +1546,7 @@ async function main(): Promise<void> {
     const wantStatus = rest.includes('status')
     const wantDryRun = rest.includes('--dry-run') || rest.includes('dry-run')
     if (wantStatus && wantDryRun) throw new Error(usageErr)
-    const { formatDryRun, formatMb } = await import('../core/housekeeping.ts')
+    const { formatDryRun, formatMb, formatMemoryHeadroom } = await import('../core/housekeeping.ts')
     const port = Number(cfg.port) || 12422
     const url = `http://127.0.0.1:${port}/api/housekeeping`
     if (wantStatus) {
@@ -1559,8 +1559,12 @@ async function main(): Promise<void> {
         const mem = view.config.memory
         const tabs = view.config.tabs
         const avail = view.lastMemAvailableMb !== null ? formatMb(view.lastMemAvailableMb) : 'unknown'
+        const last =
+          view.lastMemBound === 'slice' && view.lastMemAvailableMb !== null && view.lastSliceLimitMb != null
+            ? `last: ${formatMemoryHeadroom(view.lastMemAvailableMb, view.lastMemBound, view.lastSliceLimitMb)}`
+            : `last available: ${view.lastSliceLimitMb != null && view.lastMemAvailableMb !== null ? `host ${avail}` : avail}`
         console.log(
-          `memory guard: ${mem.on ? 'on' : 'off'} (warn: ${mem.warnMb ? formatMb(mem.warnMb) : 'auto'}, action: ${mem.actionMb ? formatMb(mem.actionMb) : 'auto'}, last available: ${avail})`,
+          `memory guard: ${mem.on ? 'on' : 'off'} (warn: ${mem.warnMb ? formatMb(mem.warnMb) : 'auto'}, action: ${mem.actionMb ? formatMb(mem.actionMb) : 'auto'}, ${last})`,
         )
         console.log(
           `browser tabs: ${tabs.on ? 'on' : 'off'} (idle >= ${tabs.idleMinutes} min, every ${tabs.intervalMin} min)`,

@@ -182,6 +182,65 @@ describe('createHousekeeping', () => {
     hk.close()
   })
 
+  test('slice headroom binds when host MemAvailable is higher, names slice headroom, and stays unchanged without a limit', async () => {
+    let headroomMb = 100
+    const notices: string[] = []
+    const sleptTargets: string[] = []
+    let items: Item[] = []
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: { housekeeping: { memory: { on: true, warnMb: 3500, actionMb: 2500, maxSleepPerRound: 2 } } },
+      } as unknown as Deps,
+      items: () => items,
+      log: () => {},
+      hostName: 'server-2',
+      clock: { now: () => NOW, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {} },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 3686, load: [0.4, 0.4, 0.4] }),
+      cgroup: async () => ({ limitMb: 11_776, headroomMb }),
+      sleep: async (_deps, _items, targets): Promise<SleepOutcome[]> => {
+        const target = targets[0] as string
+        sleptTargets.push(target)
+        headroomMb += 2500
+        return [{ target, result: 'asleep' }]
+      },
+      sendNotice: async (_title, body) => {
+        notices.push(body)
+      },
+    })
+
+    // Host has 3.6 GB, slice headroom is 100 MB (11.4 GB of 11.5 GB) -> action level, message names slice headroom.
+    await hk.checkMemory()
+    expect(notices[0]).toContain('slice headroom 100 MB of 11.5 GB')
+    expect(hk.view().lastMemBound).toBe('slice')
+    expect(hk.view().lastSliceLimitMb).toBe(11_776)
+
+    // With an eligible idle session, sleeps it and checks slice headroom (not host 3.6 GB) in the loop.
+    items = [item('anna', { status: 'idle', activity: NOW - 120 * MIN })]
+    await hk.checkMemory()
+    expect(sleptTargets).toEqual(['anna'])
+    expect(notices[1]).toContain('slice headroom 2.5 GB of 11.5 GB')
+    hk.close()
+
+    // No cgroup limit with host 3.6 GB -> ok, no notices.
+    const noLimitNotices: string[] = []
+    const hkNoLimit = createHousekeeping({
+      deps: { cfg: { housekeeping: { memory: { on: true, warnMb: 3500, actionMb: 2500 } } } } as unknown as Deps,
+      items: () => items,
+      log: () => {},
+      clock: { now: () => NOW, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {} },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 3686, load: [0.4, 0.4, 0.4] }),
+      cgroup: async () => null,
+      sendNotice: async (_t, b) => {
+        noLimitNotices.push(b)
+      },
+    })
+    await hkNoLimit.checkMemory()
+    expect(noLimitNotices).toEqual([])
+    expect(hkNoLimit.view().lastMemBound).toBe('host')
+    hkNoLimit.close()
+  })
+
   test('tab sweep closes only eligible tabs, keeps beforeunload/error tabs with logs, logs host only, and dryRun touches nothing', async () => {
     const dir = makeDir()
     const seenFile = join(dir, 'tabs-seen.json')

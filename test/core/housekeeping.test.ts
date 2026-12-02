@@ -140,6 +140,69 @@ describe('planMemoryGuard (binding safe rules)', () => {
     expect(formatMb(450)).toBe('450 MB')
     expect(formatSleptNotice(['anna', 'ben'], 1126, 3200)).toBe('slept anna, ben to free 1.1 GB (3.1 GB available)')
   })
+
+  test('uses binding headroom min(host, slice) and names which one bound', () => {
+    const slice = { limitMb: 11_776, headroomMb: 100 }
+    const sliceBound = planMemoryGuard({
+      memAvailableMb: 3686,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      slice,
+      items: [],
+      warned: false,
+    })
+    expect(sliceBound.level).toBe('action')
+    expect(sliceBound.bound).toBe('slice')
+    expect(sliceBound.memAvailableMb).toBe(100)
+    const sliceLine = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig({ memory: { on: true } }),
+      memory: sliceBound,
+      tabs: { profiles: [] },
+    })[0]
+    expect(sliceLine).toContain('slice headroom 100 MB of 11.5 GB')
+
+    const noLimit = planMemoryGuard({
+      memAvailableMb: 3686,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      slice: null,
+      items: [],
+      warned: false,
+    })
+    expect(noLimit.level).toBe('ok')
+    expect(noLimit.bound).toBe('host')
+    const noLimitLine = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig({ memory: { on: true } }),
+      memory: noLimit,
+      tabs: { profiles: [] },
+    })[0]
+    expect(noLimitLine).toContain('3.6 GB available / 15.6 GB total')
+    expect(noLimitLine).not.toContain('slice headroom')
+
+    const hostBound = planMemoryGuard({
+      memAvailableMb: 1800,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      slice: { limitMb: 11_776, headroomMb: 4000 },
+      items: [],
+      warned: false,
+    })
+    expect(hostBound.level).toBe('action')
+    expect(hostBound.bound).toBe('host')
+    expect(hostBound.memAvailableMb).toBe(1800)
+    const hostLine = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig({ memory: { on: true } }),
+      memory: hostBound,
+      tabs: { profiles: [] },
+    })[0]
+    expect(hostLine).toContain('host 1.8 GB available / 15.6 GB total')
+  })
 })
 
 describe('planTabSweep (binding safe rules & host-only logging)', () => {
