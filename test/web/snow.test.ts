@@ -3,43 +3,142 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   BOTTOM_FADE_PX,
-  CARD_EDGE_INSET,
+  brushSnow,
+  type CardCol,
+  type CardRect,
+  CELL,
+  cellAt,
   createSnowWorld,
-  DONE_CAP_HEIGHT,
-  depositOnCard,
-  EDGE_SPILL_HEIGHT,
+  drainDirty,
+  EMPTY,
   FADE_IN_SEC,
   FADE_OUT_SEC,
+  type Flake,
   flakeOpacity,
   frostTransitionFrom,
-  GLINT_DURATION,
+  GRAIN,
+  grainsBusy,
+  HEAP_CAP,
+  heapCap,
+  heapHeight,
   IDLE_TIMEOUT_MS,
   isWinterMonth,
   LAND_DEPTH_MIN,
-  MAX_BURST_FLAKES,
+  LEDGE,
+  type Ledge,
+  LOW_CAP,
+  MAX_CELLS,
   MAX_DT,
   MAX_FLAKES,
-  MAX_PILE_HEIGHT,
-  MAX_SLOPE,
-  MOVE_SHAKE_THRESHOLD,
-  PILE_BINS,
-  relaxPile,
+  MAX_ROWS,
+  markAllDirty,
+  paintTile,
+  placeGrain,
+  ROW_SLACK,
+  resizeGrid,
   resolveSnowEnabled,
+  SCALE,
   SNOW_KEY,
+  type SnowWorld,
   seedStaticSnow,
   shouldAnimateSnow,
   smoothFade,
   spawnFlake,
   stepFade,
   stepSnow,
-  syncCardRects,
+  syncCards,
+  TILE,
   targetFlakeCount,
+  tickGrid,
 } from '../../web/src/models/snow.ts'
 
 function seqRand(values: readonly number[]): () => number {
   let i = 0
   return () => values[i++ % values.length] ?? 0.5
 }
+
+/** The same numbers every run: what a heap looks like must not depend on the day. */
+function lcg(seed = 7): () => number {
+  let s = seed >>> 0
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    return s / 0x100000000
+  }
+}
+
+/** A grid with no window over it: no flakes and no fine snow, only what the test puts there. */
+function grid(widthPx = 600, heightPx = 400, opts?: { maxGrains?: number }): { w: SnowWorld; rand: () => number } {
+  const rand = lcg()
+  const w = createSnowWorld(0, 0, { rand, prefill: false, ...opts })
+  resizeGrid(w, widthPx, heightPx)
+  // The first sync lays the floor.
+  syncCards(w, [], { seed: true })
+  return { w, rand }
+}
+
+const card = (id: string, left: number, top: number, col: CardCol = 'done', width = 240, height = 120): CardRect => ({
+  id,
+  left,
+  top,
+  width,
+  height,
+  col,
+})
+
+function ledgeOf(w: SnowWorld, id: string): Ledge {
+  const l = w.ledges.get(id)
+  if (!l) throw new Error(`no ledge ${id}`)
+  return l
+}
+
+function ticks(w: SnowWorld, rand: () => number, n: number): void {
+  for (let i = 0; i < n; i++) tickGrid(w, rand)
+}
+
+/** Runs the grid until nothing moves, melts, pours or rides. Returns the ticks it took. */
+function rest(w: SnowWorld, rand: () => number, max = 6000): number {
+  let n = 0
+  while (grainsBusy(w) && n < max) {
+    tickGrid(w, rand)
+    n++
+  }
+  return n
+}
+
+const heights = (w: SnowWorld, l: Ledge): number[] =>
+  Array.from({ length: l.x1 - l.x0 }, (_, i) => heapHeight(w, l, l.x0 + i))
+
+const onLedge = (w: SnowWorld, l: Ledge): number => heights(w, l).reduce((a, b) => a + b, 0)
+
+/** Grains in a rectangle of cells, x1 and y1 not included. */
+function snowIn(w: SnowWorld, x0: number, y0: number, x1: number, y1: number): number {
+  let n = 0
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (cellAt(w, x, y) === GRAIN) n++
+  return n
+}
+
+/** The column of a ledge where its heap may stand highest. */
+function crest(l: Ledge): number {
+  let best = 0
+  for (let i = 1; i < l.cap.length; i++) if ((l.cap[i] as number) > (l.cap[best] as number)) best = i
+  return l.x0 + best
+}
+
+const flake = (f: Partial<Flake>): Flake => ({
+  x: 0,
+  y: 0,
+  radius: 4,
+  depth: 0.9,
+  layer: 2,
+  vy: 30,
+  vx: 0,
+  driftAmp: 0,
+  driftFreq: 1,
+  phase: 0,
+  opacity: 0.8,
+  seed: 1,
+  ...f,
+})
 
 describe('snow defaults and pause rules (#1053)', () => {
   test('isWinterMonth is true for Dec, Jan, Feb and false for Mar..Nov', () => {
@@ -85,7 +184,7 @@ describe('snow defaults and pause rules (#1053)', () => {
   })
 })
 
-describe('area scaling, 3 depth layers, and caps (#1053)', () => {
+describe('flakes: area scaling, 3 depth layers, caps (#1053)', () => {
   test('targetFlakeCount scales by viewport area (40-72 on desktop) and obeys caps', () => {
     expect(targetFlakeCount(0, 900)).toBe(0)
     expect(targetFlakeCount(1440, 0)).toBe(0)
@@ -116,232 +215,23 @@ describe('area scaling, 3 depth layers, and caps (#1053)', () => {
     expect(mid.opacity).toBeLessThan(near.opacity)
   })
 
-  test('stepSnow never exceeds maxFlakes even under heavy spawning and card edge spills', () => {
-    const world = createSnowWorld(1600, 900, { maxFlakes: 40, rand: seqRand([0.75, 0.2, 0.6, 0.4, 0.9]) })
-    const rect = { id: 'card-a', left: 100, right: 300, top: 250, width: 200, col: 'ext' as const }
-    syncCardRects(world, [rect], 60)
-    world.piles.set('card-a', { id: 'card-a', bins: new Array<number>(PILE_BINS).fill(EDGE_SPILL_HEIGHT + 2) })
-
-    for (let i = 0; i < 400; i++) {
-      stepSnow(world, 0.033, seqRand([0.8, 0.15, 0.5, 0.9, 0.3]))
-      expect(world.flakes.length).toBeLessThanOrEqual(40)
-    }
-  })
-
   test('stepSnow clamps huge dt to MAX_DT so flakes do not teleport', () => {
-    const world = createSnowWorld(800, 600, { prefill: false })
-    world.flakes.push({
-      x: 400,
-      y: 100,
-      radius: 2,
-      depth: 0.5,
-      layer: 1,
-      vy: 40,
-      vx: 0,
-      driftAmp: 0,
-      driftFreq: 1,
-      phase: 0,
-      opacity: 0.5,
-    })
+    const world = createSnowWorld(800, 600, { prefill: false, maxFlakes: 1 })
+    world.flakes.push(flake({ x: 400, y: 100, depth: 0.5, layer: 1, vy: 40, radius: 2 }))
     stepSnow(world, 60, () => 0.5)
     expect(world.flakes[0]?.y).toBeCloseTo(100 + 40 * MAX_DT, 4)
   })
-})
 
-describe('landing, state rules, shake-off, done cap, and bottom fade (#1053)', () => {
-  test('interactive flake lands on non-work card top; far layer and work cards stay clean', () => {
-    const workRect = { id: 'c-work', left: 100, right: 300, top: 200, width: 200, col: 'work' as const }
-    const extRect = { id: 'c-ext', left: 400, right: 600, top: 200, width: 200, col: 'ext' as const }
-    const world = createSnowWorld(800, 600, { prefill: false, toolbarBottom: 80 })
-    syncCardRects(world, [workRect, extRect], 80)
-
-    // Working card ignores landing flakes.
-    world.flakes = [
-      {
-        x: 200,
-        y: 199,
-        radius: 2.8,
-        depth: 0.85,
-        layer: 2,
-        vy: 60,
-        vx: 0,
-        driftAmp: 0,
-        driftFreq: 1,
-        phase: 0,
-        opacity: 0.7,
-      },
-    ]
-    stepSnow(world, 0.04, () => 0.5)
-    expect(world.piles.has('c-work')).toBe(false)
-
-    // Far layer flake passes through waiting card.
-    world.flakes = [
-      {
-        x: 500,
-        y: 199,
-        radius: 1.3,
-        depth: 0.2,
-        layer: 0,
-        vy: 60,
-        vx: 0,
-        driftAmp: 0,
-        driftFreq: 1,
-        phase: 0,
-        opacity: 0.3,
-      },
-    ]
-    stepSnow(world, 0.04, () => 0.5)
-    expect(world.piles.has('c-ext')).toBe(false)
-
-    // Near flake lands on waiting card.
-    world.flakes = [
-      {
-        x: 500,
-        y: 199,
-        radius: 2.8,
-        depth: 0.85,
-        layer: 2,
-        vy: 60,
-        vx: 0,
-        driftAmp: 0,
-        driftFreq: 1,
-        phase: 0,
-        opacity: 0.7,
-      },
-    ]
-    stepSnow(world, 0.04, () => 0.5)
-    const pile = world.piles.get('c-ext')
-    expect(pile).toBeDefined()
-    expect(Math.max(...(pile?.bins ?? []))).toBeGreaterThan(0)
-  })
-
-  test('moving into work melts existing pile rapidly', () => {
-    const rect = { id: 'c1', left: 100, right: 300, top: 200, width: 200, col: 'ext' as const }
-    const world = createSnowWorld(800, 600, { prefill: false })
-    syncCardRects(world, [rect], 0)
-    world.piles.set('c1', { id: 'c1', bins: new Array<number>(PILE_BINS).fill(2.0) })
-
-    syncCardRects(world, [{ ...rect, col: 'work' }], 0)
-    for (let i = 0; i < 25; i++) stepSnow(world, 0.05, () => 0.5)
-    expect(world.piles.has('c1')).toBe(false)
-  })
-
-  test('card movement shakes pile off into falling burstFlakes, while pure scroll keeps pile', () => {
-    const rect = { id: 'mover', left: 100, right: 300, top: 220, width: 200, col: 'ext' as const }
-    const world = createSnowWorld(800, 600, { prefill: false })
-    syncCardRects(world, [rect], 0, { x: 0, y: 0 })
-    world.piles.set('mover', { id: 'mover', bins: new Array<number>(PILE_BINS).fill(3.5) })
-
-    // Pure scroll shifts viewport top by -120 while scroll.y increases by +120: no shake-off.
-    syncCardRects(world, [{ ...rect, top: 100 }], 0, { x: 0, y: 120 })
-    expect(world.piles.has('mover')).toBe(true)
-    expect(world.burstFlakes.length).toBe(0)
-
-    // Real move >= MOVE_SHAKE_THRESHOLD shakes pile loose into burstFlakes at previous rect top.
-    syncCardRects(
-      world,
-      [{ ...rect, left: 420, right: 620, top: 100 + MOVE_SHAKE_THRESHOLD + 20 }],
-      0,
-      { x: 0, y: 120 },
-      { rand: () => 0.5 },
-    )
-    expect(world.piles.has('mover')).toBe(false)
-    expect(world.burstFlakes.length).toBeGreaterThanOrEqual(6)
-    expect(world.burstFlakes.length).toBeLessThanOrEqual(MAX_BURST_FLAKES)
-    expect(world.burstFlakes[0]?.y).toBeLessThan(105)
-
-    // Burst flakes fall and expire cleanly.
-    for (let i = 0; i < 40; i++) stepSnow(world, 0.05, () => 0.5)
-    expect(world.burstFlakes.length).toBe(0)
-  })
-
-  test('done cards get full non-melting snow cap and a one-time glint when entering done', () => {
-    const world = createSnowWorld(800, 600, { prefill: false })
-    const initialDone = { id: 'd1', left: 500, right: 700, top: 200, width: 200, col: 'done' as const }
-    const active = { id: 'a1', left: 100, right: 300, top: 200, width: 200, col: 'work' as const }
-
-    // Initial done card gets settled cap without glint.
-    syncCardRects(world, [initialDone, active], 0)
-    const d1Pile = world.piles.get('d1')
-    expect(d1Pile?.isDoneCap).toBe(true)
-    expect(d1Pile?.glint).toBeUndefined()
-    const d1Max = Math.max(...(d1Pile?.bins ?? []))
-    expect(d1Max).toBeGreaterThanOrEqual(DONE_CAP_HEIGHT * 0.7)
-    expect(d1Max).toBeLessThanOrEqual(DONE_CAP_HEIGHT)
-
-    // Done cap does not melt.
-    const peakBefore = Math.max(...(d1Pile?.bins ?? []))
-    for (let i = 0; i < 20; i++) stepSnow(world, 0.05, () => 0.5)
-    expect(Math.max(...(world.piles.get('d1')?.bins ?? []))).toBeCloseTo(peakBefore, 5)
-
-    // Transitioning into done adds cap + one-time ~1s glint (skipped with reducedMotion).
-    syncCardRects(world, [initialDone, { ...active, col: 'done' }], 0, { x: 0, y: 0 }, { reducedMotion: false })
-    const a1Pile = world.piles.get('a1')
-    expect(a1Pile?.isDoneCap).toBe(true)
-    expect(a1Pile?.glint?.duration).toBe(GLINT_DURATION)
-    for (let i = 0; i < 22; i++) stepSnow(world, 0.05, () => 0.5)
-    expect(world.piles.get('a1')?.glint).toBeUndefined()
-
-    // Reduced motion skips glint on entering done.
-    const rmCard = { id: 'r1', left: 100, right: 300, top: 320, width: 200, col: 'ext' as const }
-    syncCardRects(world, [rmCard], 0, { x: 0, y: 0 }, { reducedMotion: true })
-    syncCardRects(world, [{ ...rmCard, col: 'done' }], 0, { x: 0, y: 0 }, { reducedMotion: true })
-    expect(world.piles.get('r1')?.isDoneCap).toBe(true)
-    expect(world.piles.get('r1')?.glint).toBeUndefined()
-  })
-
-  test('depositOnCard caps height at MAX_PILE_HEIGHT, smooths slopes, and spills off edges', () => {
-    const rect = { id: 'c2', left: 100, right: 300, top: 200, width: 200, col: 'ext' as const }
-    const pile = { id: 'c2', bins: new Array<number>(PILE_BINS).fill(0) }
-
-    for (let i = 0; i < 40; i++) depositOnCard(pile, rect, 200, 0.8)
-    expect(Math.max(...pile.bins)).toBeLessThanOrEqual(MAX_PILE_HEIGHT)
-    for (let i = 0; i < pile.bins.length - 1; i++) {
-      expect(Math.abs((pile.bins[i] ?? 0) - (pile.bins[i + 1] ?? 0))).toBeLessThanOrEqual(MAX_SLOPE + 1.5)
+  test('stepSnow never holds more flakes than maxFlakes', () => {
+    const rand = lcg(3)
+    const world = createSnowWorld(1440, 900, { rand, maxFlakes: 20 })
+    resizeGrid(world, 1440, 900)
+    syncCards(world, [card('a', 100, 200), card('b', 400, 300, 'idle')], { seed: true })
+    for (let i = 0; i < 1200; i++) {
+      stepSnow(world, 1 / 60, rand)
+      expect(world.flakes.length).toBeLessThanOrEqual(20)
     }
-
-    const edgePile = { id: 'c2', bins: new Array<number>(PILE_BINS).fill(0) }
-    let totalSpilledLeft = 0
-    for (let i = 0; i < 12; i++) {
-      totalSpilledLeft += depositOnCard(edgePile, rect, rect.left + CARD_EDGE_INSET + 1, 1.0).spilledLeft
-    }
-    expect(totalSpilledLeft).toBeGreaterThan(0)
-
-    const rightBins = new Array<number>(PILE_BINS).fill(0)
-    rightBins[PILE_BINS - 2] = EDGE_SPILL_HEIGHT + 1
-    rightBins[PILE_BINS - 1] = EDGE_SPILL_HEIGHT + 2
-    expect(relaxPile(rightBins).spilledRight).toBeGreaterThan(0)
-  })
-
-  test('stepSnow spawns an outward-drifting spill flake when an edge overflows', () => {
-    const rect = { id: 'edge-card', left: 100, right: 300, top: 200, width: 200, col: 'ext' as const }
-    const world = createSnowWorld(800, 600, { prefill: false, maxFlakes: 40 })
-    syncCardRects(world, [rect], 0)
-    const bins = new Array<number>(PILE_BINS).fill(0)
-    bins[0] = EDGE_SPILL_HEIGHT + 1
-    bins[1] = EDGE_SPILL_HEIGHT + 1
-    world.piles.set('edge-card', { id: 'edge-card', bins })
-
-    world.flakes = [
-      {
-        x: rect.left + CARD_EDGE_INSET + 1,
-        y: rect.top - 3,
-        radius: 3,
-        depth: 0.85,
-        layer: 2,
-        vy: 80,
-        vx: 0,
-        driftAmp: 0,
-        driftFreq: 1,
-        phase: 0,
-        opacity: 0.7,
-      },
-    ]
-    stepSnow(world, 0.05, () => 0.5)
-    const spill = world.flakes.find(f => f.spilledFrom === 'edge-card')
-    expect(spill).toBeDefined()
-    expect(spill?.x).toBeLessThan(rect.left)
-    expect(spill?.vx).toBeLessThan(0)
+    expect(world.flakes.length).toBeGreaterThan(10)
   })
 
   test('flakeOpacity fades softly near bottom and reaches zero at viewport bottom', () => {
@@ -353,112 +243,528 @@ describe('landing, state rules, shake-off, done cap, and bottom fade (#1053)', (
     expect(flakeOpacity({ y: h + 15, opacity: 0.8 }, h)).toBe(0)
   })
 
-  test('seedStaticSnow leaves work clean, gives done full cap, and caps within limits', () => {
-    const world = createSnowWorld(1200, 800, { prefill: false, toolbarBottom: 60 })
-    syncCardRects(
-      world,
-      [
-        { id: 'working', left: 50, right: 250, top: 180, width: 200, col: 'work' },
-        { id: 'waiting', left: 300, right: 500, top: 180, width: 200, col: 'ext' },
-        { id: 'finished', left: 550, right: 750, top: 180, width: 200, col: 'done' },
-        { id: 'above', left: 50, right: 250, top: 30, width: 200, col: 'idle' },
-      ],
-      60,
-    )
-    seedStaticSnow(world, () => 0.5)
-    expect(world.flakes.length).toBeGreaterThan(0)
-    expect(world.flakes.length).toBeLessThanOrEqual(MAX_FLAKES)
-    expect(world.piles.has('working')).toBe(false)
-    expect(world.piles.has('waiting')).toBe(true)
-    expect(world.piles.get('finished')?.isDoneCap).toBe(true)
-    expect(world.piles.has('above')).toBe(false)
+  test('with the floor in view a flake does not fade out above it', () => {
+    expect(flakeOpacity({ y: 900 - BOTTOM_FADE_PX / 2, opacity: 0.8 }, 900, false)).toBeCloseTo(0.8, 4)
   })
 
-  test('seedStaticSnow preserves identical flake positions and deterministic caps across updates', () => {
-    const world = createSnowWorld(1440, 900, { prefill: false, toolbarBottom: 60 })
-    const rects = [
-      { id: 'c-me', left: 100, right: 350, top: 200, width: 250, col: 'me' as const },
-      { id: 'c-ext', left: 400, right: 650, top: 200, width: 250, col: 'ext' as const },
-    ]
-    syncCardRects(world, rects, 60, { x: 0, y: 0 }, { reducedMotion: true })
-    seedStaticSnow(world)
-    const firstFlakes = world.flakes.map(f => ({ x: f.x, y: f.y, radius: f.radius }))
-    const firstBins = [...(world.piles.get('c-ext')?.bins ?? [])]
-
-    // Repeated sync + seedStaticSnow (board update / scroll) keeps static snow completely stable.
-    syncCardRects(
-      world,
-      rects.map(r => ({ ...r, top: 180 })),
-      60,
-      { x: 0, y: 20 },
-      { reducedMotion: true },
-    )
-    seedStaticSnow(world)
-    expect(world.flakes.map(f => ({ x: f.x, y: f.y, radius: f.radius }))).toEqual(firstFlakes)
-    expect(world.piles.get('c-ext')?.bins).toEqual(firstBins)
-  })
-
-  test('realistic 3-minute simulation at 250px card width produces real edge spill flakes', () => {
-    let lcg = 42
-    const prng = () => {
-      lcg = (lcg * 1664525 + 1013904223) >>> 0
-      return lcg / 0x100000000
-    }
-    const world = createSnowWorld(1440, 900, { toolbarBottom: 60, rand: prng })
-    const cards = Array.from({ length: 5 }, (_, i) => ({
-      id: `card-${i}`,
-      left: 60 + i * 270,
-      right: 60 + i * 270 + 250,
-      top: 220,
-      width: 250,
-      col: 'ext' as const,
-    }))
-    syncCardRects(world, cards, 60)
-
-    let spillCount = 0
-    for (let step = 0; step < 3600; step++) {
-      stepSnow(world, 0.05, prng)
-      for (const f of world.flakes) {
-        if (f.spilledFrom !== undefined) spillCount++
+  test('a near flake lands on a card as grains, a far one falls past it', () => {
+    const lands = (depth: number, seed: number): number => {
+      const rand = lcg(seed)
+      const w = createSnowWorld(600, 400, { rand, prefill: false, maxFlakes: 1 })
+      resizeGrid(w, 600, 400)
+      syncCards(w, [], { seed: true })
+      syncCards(w, [card('a', 100, 200)])
+      const l = ledgeOf(w, 'a')
+      w.flakes.push(flake({ x: crest(l) * CELL + 1, y: 200 - 6, depth, layer: depth > 0.7 ? 2 : 0, seed }))
+      let landed = 0
+      for (let i = 0; i < 30 && landed === 0; i++) {
+        stepSnow(w, 1 / 60, rand)
+        // The flake that landed is gone: another starts above the window.
+        if ((w.flakes[0]?.y ?? 0) < 0) landed = 1
       }
+      return landed
     }
-    expect(spillCount).toBeGreaterThan(0)
+    let near = 0
+    let far = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      near += lands(0.9, seed)
+      far += lands(LAND_DEPTH_MIN - 0.1, seed)
+    }
+    // A done card takes most of the near flakes and lets the rest pass, as flakes at other depths would.
+    expect(near).toBeGreaterThan(14)
+    expect(near).toBeLessThan(38)
+    expect(far).toBe(0)
+  })
+})
+
+describe('the grain model: a falling-sand grid (#1058)', () => {
+  test('a grain falls until something holds it, then sleeps', () => {
+    const { w, rand } = grid()
+    syncCards(w, [card('a', 100, 200)])
+    const l = ledgeOf(w, 'a')
+    const x = crest(l)
+    expect(cellAt(w, x, l.row)).toBe(LEDGE)
+    expect(onLedge(w, l)).toBe(0)
+    expect(placeGrain(w, x, l.row - 40)).toBe(true)
+    expect(w.nextLen).toBe(1)
+    ticks(w, rand, 4)
+    // Still in the air, lower than it started and above the ledge.
+    expect(snowIn(w, l.x0, l.row - 39, l.x1, l.row - 1)).toBe(1)
+    expect(onLedge(w, l)).toBe(0)
+    rest(w, rand)
+    expect(onLedge(w, l)).toBe(1)
+    expect(w.nextLen).toBe(0)
   })
 
-  test('done cap and glint survive FLIP transitions, two-measure moves, and resizes in done', () => {
-    const world = createSnowWorld(1440, 900, { prefill: false })
-    const startRect = { id: 'alpha', left: 40, right: 290, top: 180, width: 250, col: 'work' as const }
-    syncCardRects(world, [startRect], 60)
-
-    // 1. Entering done while FLIP .moving is active queues glint until the settled measure.
-    syncCardRects(world, [{ ...startRect, left: 700, right: 950, col: 'done', moving: true }], 60)
-    expect(world.piles.has('alpha')).toBe(false)
-
-    syncCardRects(world, [{ ...startRect, left: 760, right: 1010, col: 'done', moving: false }], 60)
-    const settled = world.piles.get('alpha')
-    expect(settled?.isDoneCap).toBe(true)
-    expect(settled?.glint?.duration).toBe(GLINT_DURATION)
-    expect(Math.max(...(settled?.bins ?? []))).toBeGreaterThan(MAX_PILE_HEIGHT * 1.8)
-
-    // Let glint finish, then shift the done card (sibling insert / resize): cap rebuilds without re-glinting.
-    for (let i = 0; i < 24; i++) stepSnow(world, 0.05, () => 0.5)
-    expect(world.piles.get('alpha')?.glint).toBeUndefined()
-    syncCardRects(world, [{ ...startRect, left: 600, right: 850, top: 280, col: 'done', moving: false }], 60)
-    const shifted = world.piles.get('alpha')
-    expect(shifted?.isDoneCap).toBe(true)
-    expect(shifted?.glint).toBeUndefined()
-    expect(world.burstFlakes.length).toBeGreaterThanOrEqual(6)
-
-    // 2. Synthetic two-measure move without .moving (col switches first, coordinates move second) also keeps cap + glint.
-    const w2 = createSnowWorld(1440, 900, { prefill: false })
-    const beta = { id: 'beta', left: 40, right: 290, top: 180, width: 250, col: 'ext' as const }
-    syncCardRects(w2, [beta], 60)
-    syncCardRects(w2, [{ ...beta, col: 'done' }], 60)
-    syncCardRects(w2, [{ ...beta, left: 760, right: 1010, col: 'done' }], 60)
-    expect(w2.piles.get('beta')?.isDoneCap).toBe(true)
-    expect(w2.piles.get('beta')?.glint?.duration).toBe(GLINT_DURATION)
+  test('grains poured in one column slide down the sides into a heap with slopes', () => {
+    const { w, rand } = grid(600, 400)
+    syncCards(w, [card('a', 60, 200, 'done', 480)])
+    const l = ledgeOf(w, 'a')
+    const x = (l.x0 + l.x1) >> 1
+    let poured = 0
+    for (let i = 0; i < 2400 && poured < 260; i++) {
+      if (i % 2 === 0 && placeGrain(w, x, l.row - 60)) poured++
+      tickGrid(w, rand)
+    }
+    rest(w, rand)
+    const h = heights(w, l)
+    const peak = Math.max(...h)
+    const wide = h.filter(v => v > 0).length
+    // Not a tower and not a film: a heap wider than it is high.
+    expect(peak).toBeGreaterThan(5)
+    expect(peak).toBeLessThan(40)
+    expect(wide).toBeGreaterThan(peak * 1.5)
+    // The angle of repose: no step between neighbours is a cliff.
+    let cliff = 0
+    for (let i = 1; i < h.length; i++) cliff = Math.max(cliff, Math.abs((h[i] as number) - (h[i - 1] as number)))
+    expect(cliff).toBeLessThanOrEqual(3)
+    // Highest where it was poured, lower towards both sides.
+    const mid = x - l.x0
+    expect(h[mid] as number).toBeGreaterThanOrEqual(peak - 3)
+    expect(h[mid - 30] as number).toBeLessThan(peak)
+    expect(h[mid + 30] as number).toBeLessThan(peak)
+    // And not the same slope on both sides: grains choose.
+    expect(h.slice(0, mid).reverse()).not.toEqual(h.slice(mid + 1, 2 * mid + 1))
   })
 
+  test('a heap at the edge of a card spills over it and falls to what is below', () => {
+    const { w, rand } = grid(600, 400)
+    syncCards(w, [card('a', 100, 150, 'done', 200)])
+    const l = ledgeOf(w, 'a')
+    const floor = w.floor
+    if (!floor) throw new Error('no floor')
+    const beyond = () => snowIn(w, l.x1, l.row - 10, l.x1 + 40, floor.row)
+    const before = beyond()
+    let inAir = 0
+    for (let i = 0; i < 1500; i++) {
+      if (i < 600 && i % 3 === 0) placeGrain(w, l.x1 - 3, l.row - 30)
+      tickGrid(w, rand)
+      // On their way down past the card's side, between its edge and the floor.
+      inAir = Math.max(inAir, snowIn(w, l.x1, l.row + 2, l.x1 + 40, floor.row - 12))
+    }
+    rest(w, rand)
+    expect(inAir).toBeGreaterThan(0)
+    expect(beyond()).toBeGreaterThan(before + 20)
+    // What stayed lies inside the card's edge, lower towards it.
+    expect(heapHeight(w, l, l.x1 - 1)).toBeLessThanOrEqual(2)
+  })
+
+  test('a card that leaves its column lets its heap go: it pours, part settles on the card below', () => {
+    const { w, rand } = grid(700, 500)
+    syncCards(w, [card('a', 100, 100), card('b', 100, 260)], { seed: true })
+    rest(w, rand)
+    const a = ledgeOf(w, 'a')
+    const b = ledgeOf(w, 'b')
+    const floor = w.floor
+    if (!floor) throw new Error('no floor')
+    const heap = onLedge(w, a)
+    const below = onLedge(w, b)
+    const ground = snowIn(w, a.x0, floor.row - 24, a.x1, floor.row)
+    expect(heap).toBeGreaterThan(200)
+    const total = w.grains
+
+    syncCards(w, [card('a', 400, 100), card('b', 100, 260)])
+    // The ledge comes apart cell by cell, so the heap pours instead of dropping as a block.
+    ticks(w, rand, 2)
+    expect(w.crumbling.length).toBe(1)
+    expect(snowIn(w, a.x0, a.row - 12, a.x1, a.row)).toBeGreaterThan(heap / 2)
+    let falling = 0
+    for (let i = 0; i < 40; i++) {
+      tickGrid(w, rand)
+      falling = Math.max(falling, snowIn(w, a.x0, a.row + 2, a.x1, b.row - 14))
+    }
+    expect(falling).toBeGreaterThan(heap / 4)
+    rest(w, rand)
+    // Nothing is left where the card was.
+    for (let x = a.x0; x < a.x1; x++) expect(cellAt(w, x, a.row)).toBe(EMPTY)
+    expect(snowIn(w, a.x0, a.row - 14, a.x1, a.row + 4)).toBe(0)
+    // Part of it lies on the card below, part fell past it to the floor, none was made up.
+    expect(onLedge(w, b)).toBeGreaterThan(below + heap / 8)
+    expect(snowIn(w, a.x0, floor.row - 24, a.x1, floor.row)).toBeGreaterThan(ground + heap / 8)
+    expect(w.grains).toBeLessThanOrEqual(total)
+    // The card's new place starts bare.
+    expect(onLedge(w, ledgeOf(w, 'a'))).toBe(0)
+    expect(ledgeOf(w, 'a').x0).toBe(a.x0 + 150)
+  })
+
+  test('a card pushed down in its own column carries its heap along its flight', () => {
+    const { w, rand } = grid(700, 500)
+    syncCards(w, [card('a', 100, 100)], { seed: true })
+    rest(w, rand)
+    const l = ledgeOf(w, 'a')
+    const shape = heights(w, l)
+    const total = w.grains
+    const row = l.row
+    // The page says: its place is 60px lower, and it is drawn 60px above that for now.
+    syncCards(w, [{ ...card('a', 100, 160), lift: -60 }])
+    expect(l.row).toBe(row)
+    expect(w.riders).toEqual([l])
+    stepSnow(w, 1 / 60, rand)
+    stepSnow(w, 1 / 60, rand)
+    stepSnow(w, 1 / 60, rand)
+    stepSnow(w, 1 / 60, rand)
+    // On its way: neither where it was nor where it will be.
+    expect(l.row).toBeGreaterThan(row)
+    expect(l.row).toBeLessThan(row + 30)
+    expect(heights(w, l)).toEqual(shape)
+    for (let i = 0; i < 90; i++) stepSnow(w, 1 / 60, rand)
+    expect(l.row).toBe(row + 30)
+    expect(w.riders).toEqual([])
+    expect(heights(w, l)).toEqual(shape)
+    expect(w.grains).toBe(total)
+    expect(w.crumbling).toEqual([])
+    // Nothing stayed behind.
+    expect(snowIn(w, l.x0, row - 14, l.x1, row + 1)).toBe(0)
+  })
+
+  test('the heap of a card that starts work melts away, a done card keeps its own', () => {
+    const { w, rand } = grid(700, 500)
+    syncCards(w, [card('a', 100, 100), card('d', 400, 100)], { seed: true })
+    rest(w, rand)
+    const a = ledgeOf(w, 'a')
+    const d = ledgeOf(w, 'd')
+    const start = onLedge(w, a)
+    const kept = onLedge(w, d)
+    expect(start).toBeGreaterThan(200)
+    syncCards(w, [card('a', 100, 100, 'work'), card('d', 400, 100)])
+    ticks(w, rand, 600)
+    const soon = onLedge(w, a)
+    // Slowly: ten seconds in, most of it is still there.
+    expect(soon).toBeLessThan(start)
+    expect(soon).toBeGreaterThan(start / 2)
+    ticks(w, rand, 30_000)
+    expect(onLedge(w, a)).toBeLessThan(start / 10)
+    expect(onLedge(w, d)).toBe(kept)
+  })
+
+  test('a card seeded at work is bare, done holds the fullest heap', () => {
+    const { w } = grid(1500, 400)
+    const cols: CardCol[] = ['work', 'me', 'ext', 'idle', 'done']
+    syncCards(
+      w,
+      cols.map((col, i) => card(col, 20 + i * 290, 150, col, 270)),
+      { seed: true },
+    )
+    const sum = (col: CardCol) => onLedge(w, ledgeOf(w, col))
+    expect(sum('work')).toBe(0)
+    expect(sum('me')).toBeGreaterThan(0)
+    expect(sum('ext')).toBeGreaterThan(0)
+    expect(sum('idle')).toBeGreaterThan(Math.max(sum('me'), sum('ext')))
+    expect(sum('done')).toBeGreaterThan(sum('idle'))
+    // Seeded heaps are at rest: nothing to simulate until something happens.
+    expect(w.nextLen).toBe(0)
+  })
+
+  test('the grain cap holds: seeding scales down, placing stops, a long snowfall stays under it', () => {
+    const w = createSnowWorld(0, 0, { prefill: false, maxGrains: 2500 })
+    resizeGrid(w, 1500, 400)
+    syncCards(
+      w,
+      Array.from({ length: 5 }, (_, i) => card(`c${i}`, 20 + i * 290, 150, 'done', 270)),
+      { seed: true },
+    )
+    // Floor and five full heaps would be about twice that: every heap is a little lower instead.
+    expect(w.grains).toBeLessThanOrEqual(2500 * 0.8)
+    expect(w.grains).toBeGreaterThan(300)
+    let placed = 0
+    for (let y = 2; y < 12; y++) for (let x = 0; x < w.cols; x++) if (placeGrain(w, x, y)) placed++
+    expect(placed).toBeGreaterThan(400)
+    expect(w.grains).toBe(2500)
+    expect(placeGrain(w, 3, 9)).toBe(false)
+
+    const rand = lcg(11)
+    const live = createSnowWorld(900, 500, { rand, maxGrains: 400 })
+    resizeGrid(live, 900, 500)
+    syncCards(live, [card('a', 40, 120, 'done', 380), card('b', 460, 200, 'idle', 380)], { seed: true })
+    let most = 0
+    for (let i = 0; i < 60 * 90; i++) {
+      stepSnow(live, 1 / 60, rand)
+      most = Math.max(most, live.grains)
+    }
+    expect(most).toBeLessThanOrEqual(400)
+    expect(most).toBeGreaterThan(200)
+  })
+
+  test('settled snow sleeps: no active grains, no tiles to draw, and a scroll changes neither', () => {
+    const { w, rand } = grid(700, 500)
+    syncCards(w, [card('a', 100, 100), card('b', 400, 180, 'idle')], { seed: true })
+    rest(w, rand)
+    drainDirty(w, () => {})
+    for (let i = 0; i < 200; i++) stepSnow(w, 1 / 60, rand)
+    expect(w.nextLen).toBe(0)
+    expect(w.dirtyLen).toBe(0)
+    // The page scrolled: the grid is in content coordinates and has nothing to do.
+    const cells = w.kind.slice()
+    w.viewY = 240
+    w.viewX = 12
+    for (let i = 0; i < 60; i++) stepSnow(w, 1 / 60, rand)
+    expect(w.nextLen).toBe(0)
+    expect(w.dirtyLen).toBe(0)
+    expect(w.kind).toEqual(cells)
+    expect(drainDirty(w, () => {})).toBe(0)
+  })
+
+  test('a frame draws at most its share of the tiles that changed, the rest wait their turn', () => {
+    const { w, rand } = grid(1500, 900)
+    syncCards(
+      w,
+      Array.from({ length: 8 }, (_, i) => card(`c${i}`, 20 + (i % 4) * 300, 100 + ((i / 4) | 0) * 300, 'done', 270)),
+      { seed: true },
+    )
+    rest(w, rand)
+    drainDirty(w, () => {})
+    markAllDirty(w)
+    const all = w.dirtyLen
+    expect(all).toBeGreaterThan(40)
+    const first: number[] = []
+    expect(drainDirty(w, t => first.push(t), 16)).toBe(16)
+    expect(w.dirtyLen).toBe(all - 16)
+    const later: number[] = []
+    expect(drainDirty(w, t => later.push(t))).toBe(all - 16)
+    expect(w.dirtyLen).toBe(0)
+    expect(new Set([...first, ...later]).size).toBe(all)
+    // A tile that changes again while it waits is still drawn once.
+    markAllDirty(w)
+    markAllDirty(w)
+    expect(w.dirtyLen).toBe(all)
+  })
+
+  test('fine snow builds a heap on a bare card in view, up to its shape and no further', () => {
+    const rand = lcg(5)
+    const w = createSnowWorld(700, 500, { rand, prefill: false, maxFlakes: 0 })
+    resizeGrid(w, 700, 500)
+    syncCards(w, [], { seed: true })
+    syncCards(w, [card('a', 100, 100), card('w', 400, 100, 'work'), card('far', 100, 100 + 2000)])
+    const a = ledgeOf(w, 'a')
+    for (let i = 0; i < 60 * 60; i++) stepSnow(w, 1 / 60, rand)
+    const minute = onLedge(w, a)
+    expect(minute).toBeGreaterThan(40)
+    // A working card stays bare.
+    expect(onLedge(w, ledgeOf(w, 'w'))).toBeLessThan(6)
+    for (let i = 0; i < 60 * 60 * 14; i++) stepSnow(w, 1 / 60, rand)
+    const full = onLedge(w, a)
+    const shape = Array.from(a.cap).reduce((s, v) => s + v, 0)
+    expect(full).toBeGreaterThan(minute * 2)
+    expect(full).toBeLessThanOrEqual(shape * 1.1)
+    expect(full).toBeGreaterThan(shape * 0.6)
+    const h = heights(w, a)
+    for (let i = 0; i < h.length; i++) expect(h[i] as number).toBeLessThanOrEqual((a.cap[i] as number) + 2)
+  })
+
+  test('the pointer ploughs a heap: snow piles up ahead of it and falls off the edge of the card', () => {
+    const { w, rand } = grid(700, 500)
+    syncCards(w, [card('a', 100, 150)], { seed: true })
+    rest(w, rand)
+    const l = ledgeOf(w, 'a')
+    const floor = w.floor
+    if (!floor) throw new Error('no floor')
+    const x = crest(l)
+    const before = heapHeight(w, l, x)
+    const total = w.grains
+    expect(before).toBeGreaterThan(3)
+    const moved = brushSnow(w, x * CELL, (l.row - 2) * CELL, 9, 1)
+    expect(moved).toBeGreaterThan(3)
+    // Pushed, not removed: the same grains, ahead of the pointer.
+    expect(w.grains).toBe(total)
+    expect(heapHeight(w, l, x)).toBeLessThan(before)
+    expect(w.nextLen).toBeGreaterThan(0)
+
+    const onCard = onLedge(w, l)
+    const side = () => snowIn(w, l.x1, l.row - 30, l.x1 + 40, floor.row)
+    const fell = side()
+    for (let px = l.x0 * CELL; px <= l.x1 * CELL + 12; px += 3) {
+      brushSnow(w, px, (l.row - 2) * CELL, 9, 1)
+      tickGrid(w, rand)
+    }
+    rest(w, rand)
+    expect(onLedge(w, l)).toBeLessThan(onCard)
+    expect(side()).toBeGreaterThan(fell + 10)
+    // A pointer that only passes by, with no heap under it, moves nothing.
+    expect(brushSnow(w, 20, 20, 9, 1)).toBe(0)
+  })
+})
+
+describe('heaps and the layout (#1058)', () => {
+  test('heapCap: done is the highest, the ends taper to the edge, low cards get a thin heap', () => {
+    const max = (cap: Uint8Array) => Math.max(...cap)
+    const done = heapCap(130, 'done', 1234)
+    expect(max(done)).toBeGreaterThanOrEqual(HEAP_CAP.done - 1)
+    expect(max(done)).toBeLessThanOrEqual(HEAP_CAP.done)
+    expect(max(heapCap(130, 'idle', 1234))).toBeLessThan(max(done))
+    expect(max(heapCap(130, 'me', 1234))).toBeLessThan(max(heapCap(130, 'idle', 1234)))
+    for (let salt = 1; salt < 40; salt++) {
+      const cap = heapCap(130, 'done', salt * 7919)
+      for (let i = 0; i < 6; i++) {
+        expect(cap[i] as number).toBeLessThanOrEqual(i + 1)
+        expect(cap[cap.length - 1 - i] as number).toBeLessThanOrEqual(i + 1)
+      }
+      // Neighbours never differ by more than a grain: a shape snow can lie in.
+      for (let i = 1; i < cap.length; i++)
+        expect(Math.abs((cap[i] as number) - (cap[i - 1] as number))).toBeLessThanOrEqual(1)
+    }
+    expect(max(heapCap(130, 'done', 1234, true))).toBeLessThanOrEqual(LOW_CAP)
+    expect(heapCap(130, 'done', 1234)).toEqual(done)
+    expect(heapCap(130, 'done', 99)).not.toEqual(done)
+    // The floor has no bare stretch.
+    expect(Math.min(...heapCap(400, 'floor', 5))).toBeGreaterThanOrEqual(1)
+  })
+
+  test('resizeGrid: the same width keeps every grain, another width lays the heaps out anew', () => {
+    const { w, rand } = grid(700, 500)
+    const cards = [card('a', 100, 100), card('b', 400, 180, 'idle')]
+    syncCards(w, cards, { seed: true })
+    rest(w, rand)
+    const cells = w.kind.slice()
+    const heap = onLedge(w, ledgeOf(w, 'a'))
+    expect(resizeGrid(w, 700, 500)).toBe('same')
+    expect(w.kind).toEqual(cells)
+    // The page grew a little: the floor moved, the heaps did not.
+    expect(resizeGrid(w, 700, 560)).toBe('same')
+    expect(heights(w, ledgeOf(w, 'a')).reduce((s, v) => s + v, 0)).toBe(heap)
+    expect(w.floor?.row).toBe(560 / CELL - 1)
+
+    expect(resizeGrid(w, 900, 560)).toBe('reset')
+    expect(w.grains).toBe(0)
+    expect(w.wiped).toBe(true)
+    syncCards(w, [card('a', 130, 100, 'done', 300), card('b', 520, 180, 'idle', 300)], { seed: true })
+    // About as full as it was, on a wider card.
+    const again = onLedge(w, ledgeOf(w, 'a'))
+    expect(again).toBeGreaterThan(heap * 0.7)
+    expect(w.nextLen).toBe(0)
+  })
+
+  test('a very long page gets a grid no larger than MAX_CELLS allows', () => {
+    const w = createSnowWorld(0, 0, { prefill: false })
+    resizeGrid(w, 1440, 40_000)
+    expect(w.rows).toBeLessThanOrEqual(MAX_ROWS)
+    expect(w.kind.length).toBeLessThanOrEqual(MAX_CELLS + w.cols * ROW_SLACK)
+    // Its floor is out of reach: no floor heap half way down the page.
+    expect(w.floor).toBeNull()
+  })
+
+  test('a layout change of many cards at once is a new layout: nothing pours', () => {
+    const { w, rand } = grid(1500, 900)
+    const at = (dx: number) =>
+      Array.from({ length: 12 }, (_, i) =>
+        card(`c${i}`, 20 + (i % 4) * 300 + dx, 100 + ((i / 4) | 0) * 200, 'done', 270),
+      )
+    syncCards(w, at(0), { seed: true })
+    rest(w, rand)
+    const heap = onLedge(w, ledgeOf(w, 'c5'))
+    syncCards(w, at(40))
+    expect(w.crumbling).toEqual([])
+    expect(w.nextLen).toBe(0)
+    const moved = onLedge(w, ledgeOf(w, 'c5'))
+    expect(moved).toBeGreaterThan(heap * 0.7)
+    expect(moved).toBeLessThan(heap * 1.3)
+  })
+
+  test('reduced motion: heaps are simply there, the same every time, and a moved card takes its heap at once', () => {
+    const make = () => {
+      const w = createSnowWorld(800, 600, { prefill: false })
+      seedStaticSnow(w)
+      resizeGrid(w, 800, 600)
+      syncCards(w, [card('a', 100, 150), card('w', 420, 150, 'work')], { seed: true })
+      return w
+    }
+    const w = make()
+    expect(w.still).toBe(true)
+    expect(w.flakes.length).toBeGreaterThan(0)
+    expect(w.flakes.length).toBeLessThanOrEqual(32)
+    const flakes = JSON.stringify(w.flakes)
+    seedStaticSnow(w)
+    expect(JSON.stringify(w.flakes)).toBe(flakes)
+    const a = ledgeOf(w, 'a')
+    const heap = onLedge(w, a)
+    expect(heap).toBeGreaterThan(200)
+    expect(onLedge(w, ledgeOf(w, 'w'))).toBe(0)
+    expect(grainsBusy(w)).toBe(false)
+    expect(heights(make(), ledgeOf(make(), 'a'))).toEqual(heights(w, a))
+
+    // The card moved to another column and down: no pour, no ride, the heap is where the card is.
+    syncCards(w, [{ ...card('a', 420, 300), lift: -150, slide: -320 }, card('w', 100, 150, 'work')])
+    expect(grainsBusy(w)).toBe(false)
+    expect(snowIn(w, a.x0, a.row - 14, a.x1, a.row)).toBe(0)
+    const moved = ledgeOf(w, 'a')
+    expect(moved.row).toBe(300 / CELL)
+    expect(onLedge(w, moved)).toBeGreaterThan(heap * 0.7)
+  })
+})
+
+describe('the look: paintTile (#1058)', () => {
+  const side = TILE * SCALE
+  const pixels = (out: Uint8ClampedArray) =>
+    Array.from({ length: side * side }, (_, i) => ({
+      r: out[i * 4] as number,
+      g: out[i * 4 + 1] as number,
+      b: out[i * 4 + 2] as number,
+      a: out[i * 4 + 3] as number,
+      y: (i / side) | 0,
+    }))
+
+  function heapTile(): { w: SnowWorld; tile: number; ledgeY: number } {
+    const { w, rand } = grid(700, 500)
+    // The ledge on the 7th row of its tile: heap above it and card under it in one tile.
+    syncCards(w, [card('a', 100, (TILE * 6 + 7) * CELL)], { seed: true })
+    rest(w, rand)
+    const l = ledgeOf(w, 'a')
+    const x = crest(l)
+    return { w, tile: (l.row >> 4) * w.tilesX + (x >> 4), ledgeY: (l.row % TILE) * SCALE }
+  }
+
+  test('a heap is opaque white with texture, soft at its edge, in both themes', () => {
+    const { w, tile, ledgeY } = heapTile()
+    for (const dark of [true, false]) {
+      const out = new Uint8ClampedArray(side * side * 4)
+      paintTile(w, tile, out, dark)
+      const px = pixels(out)
+      const body = px.filter(p => p.a === 255 && p.y < ledgeY)
+      expect(body.length).toBeGreaterThan(40)
+      for (const p of body) {
+        expect(p.r).toBeGreaterThan(190)
+        expect(p.b).toBeGreaterThanOrEqual(p.r)
+      }
+      // Texture: not one flat white.
+      expect(new Set(body.map(p => `${p.r},${p.g},${p.b}`)).size).toBeGreaterThan(8)
+      // A soft edge, not a staircase of full pixels.
+      expect(px.filter(p => p.a > 20 && p.a < 235).length).toBeGreaterThan(10)
+    }
+  })
+
+  test('under a heap lies a soft shadow: dark on the dark theme, faint and cool on the light one', () => {
+    const { w, tile, ledgeY } = heapTile()
+    const shadow = (dark: boolean) => {
+      const out = new Uint8ClampedArray(side * side * 4)
+      paintTile(w, tile, out, dark)
+      return pixels(out).filter(p => p.y >= ledgeY + SCALE && p.a > 0)
+    }
+    const dark = shadow(true)
+    const light = shadow(false)
+    expect(dark.length).toBeGreaterThan(10)
+    expect(light.length).toBeGreaterThan(10)
+    for (const p of dark) expect(p.r + p.g + p.b).toBeLessThan(160)
+    for (const p of light) {
+      expect(p.b).toBeGreaterThan(p.r + 20)
+      expect(p.a).toBeLessThan(120)
+    }
+    // It ends a few pixels under the card's edge.
+    expect(Math.max(...light.map(p => p.y))).toBeLessThanOrEqual(ledgeY + 4 * SCALE)
+  })
+
+  test('a tile with no snow near it is transparent, and a grain in the air is a faint mote', () => {
+    const { w } = heapTile()
+    const out = new Uint8ClampedArray(side * side * 4).fill(9)
+    paintTile(w, 0, out, true)
+    expect(out.every(v => v === 0)).toBe(true)
+    expect(placeGrain(w, 8, 8)).toBe(true)
+    paintTile(w, 0, out, true)
+    const px = pixels(out).filter(p => p.a > 0)
+    expect(px.length).toBeGreaterThan(4)
+    expect(Math.max(...px.map(p => p.a))).toBeLessThan(200)
+  })
+})
+
+describe('frost by state and the layers (#1053, #1058)', () => {
   test('frostTransitionFrom tracks column changes and clears initial or unchanged states', () => {
     expect(frostTransitionFrom(undefined, 'ext')).toBeUndefined()
     expect(frostTransitionFrom('ext', 'ext')).toBeUndefined()
@@ -467,12 +773,25 @@ describe('landing, state rules, shake-off, done cap, and bottom fade (#1053)', (
     expect(frostTransitionFrom('me', 'idle')).toBe('me')
   })
 
-  test('snow stylesheet keeps child layout intact (z-index: -1) and animates frost across remounts', () => {
+  test('the stylesheet: frost stays behind card content, the heap layer takes no room and no clicks', () => {
     const css = readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8')
     expect(css).toContain('z-index: -1;')
     expect(css).not.toContain('.card > :not(')
     expect(css).toContain('.snow-from-ext')
     expect(css).toContain('@keyframes snow-melt-ext')
     expect(css).toContain('@keyframes snow-freeze-ext')
+    const rule = (selector: string): string => {
+      const at = css.indexOf(`\n${selector} {`)
+      if (at < 0) throw new Error(`no rule ${selector}`)
+      return css.slice(at, css.indexOf('}', at))
+    }
+    // A zero-height anchor at the top of the page: no card moves when snow is switched on.
+    expect(rule('.snow-layer')).toContain('height: 0;')
+    expect(rule('.snow-layer')).toContain('pointer-events: none;')
+    // The heaps are laid out in the page and scroll with it; only the flakes are fixed to the window.
+    expect(rule('.snow-heaps')).toContain('position: absolute;')
+    expect(rule('.snow-heaps')).toContain('overflow: hidden;')
+    expect(rule('.snow-canvas')).toContain('position: fixed;')
+    expect(rule('.snow-heaps')).not.toContain('fixed')
   })
 })

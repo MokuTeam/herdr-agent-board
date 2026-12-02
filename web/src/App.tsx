@@ -498,6 +498,7 @@ export function App() {
         systemAlert={systemAlert}
       />
       <div className="page">
+        <SnowCanvas />
         <Toolbar
           limitsAnchor={limitsAnchor}
           onNewSession={from => newSession(laneContext(ui.filter), from)}
@@ -539,7 +540,6 @@ export function App() {
           archive={archive}
           onHandoff={handoff.show}
         />
-        <SnowCanvas />
       </div>
       <SidePanels
         categories={{ open: categories, focus: lane, onClose: () => setCategories(false), onOpen: openCategories }}
