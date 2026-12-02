@@ -1,6 +1,8 @@
 // The snow layers and the page (#1058): the heaps are laid out in the page and scroll with it, so a
 // scroll must cost the snow nothing: no measure, no frame asked for, no listener at all.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { SLOW_AFTER, SNOW_KEY } from '../../web/src/models/snow.ts'
@@ -143,6 +145,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       ['offsetLeft', (el: Element) => place(el).left],
       ['offsetTop', (el: Element) => place(el).top],
       ['offsetWidth', (el: Element) => place(el).width],
+      ['clientWidth', (el: Element) => place(el).width],
       ['offsetHeight', (el: Element) => place(el).height],
     ] as const) {
       const was = Object.getOwnPropertyDescriptor(proto, name)
@@ -389,6 +392,257 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(win.document.documentElement.getAttribute('data-snow')).not.toBeNull()
     } finally {
       await unmount()
+    }
+  })
+
+  /**
+   * The page with the snow's own stylesheet in it, and a browser that draws: an Image that loads
+   * what it is given (or fails to), a canvas that becomes a blob, addresses that are made and let go.
+   */
+  function frostPage(opts: { stylesheet?: boolean; draws?: boolean; held?: boolean } = {}) {
+    const style = win.document.createElement('style')
+    if (opts.stylesheet !== false) {
+      style.textContent = readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8')
+    }
+    win.document.head.append(style)
+    const asked: string[] = []
+    const made: string[] = []
+    const gone: string[] = []
+    // Pictures that wait for the test to let them load.
+    const waiting: (() => void)[] = []
+    let held = opts.held === true
+    const image = Object.getOwnPropertyDescriptor(g, 'Image')
+    const { createObjectURL, revokeObjectURL } = URL
+    const toBlob = win.HTMLCanvasElement.prototype.toBlob
+    g.Image = class {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(url: string) {
+        asked.push(decodeURIComponent(url.slice(url.indexOf(',') + 1)))
+        const load = () => (opts.draws === false ? this.onerror?.() : this.onload?.())
+        if (held) waiting.push(load)
+        else queueMicrotask(load)
+      }
+    }
+    // A picture's address ends in the pixels of the canvas it was drawn on.
+    const pixels = new WeakMap<Blob, string>()
+    win.HTMLCanvasElement.prototype.toBlob = function (this: HTMLCanvasElement, done: (blob: Blob | null) => void) {
+      const blob = new Blob(['frost'])
+      pixels.set(blob, `${this.width}x${this.height}`)
+      done(blob)
+    }
+    URL.createObjectURL = (blob: Blob) => {
+      made.push(`blob:frost-${made.length + 1}-${pixels.get(blob)}`)
+      return made[made.length - 1] ?? ''
+    }
+    URL.revokeObjectURL = (url: string) => {
+      gone.push(url)
+    }
+    return {
+      asked,
+      made,
+      gone,
+      /** Lets the pictures that wait load, and those after them. */
+      release() {
+        held = false
+        for (const load of waiting.splice(0)) load()
+      },
+      /** The pictures each state's rule holds now. */
+      rules(): Record<string, string[]> {
+        const held: Record<string, string[]> = {}
+        for (const rule of Array.from(style.sheet?.cssRules ?? [])) {
+          const decl = (rule as CSSStyleRule).style
+          const kind = decl?.getPropertyValue('--snow-frost').trim()
+          if (kind)
+            held[kind] = [...decl.getPropertyValue('background-image').matchAll(/url\("([^"]+)"\)/g)].map(
+              m => m[1] ?? '',
+            )
+        }
+        return held
+      },
+      /** The pixels of the pictures asked for, in the order they were. */
+      sizes: (from = 0): string[] =>
+        asked.slice(from).map(
+          svg =>
+            svg
+              .match(/^<svg[^>]* width="(\d+)" height="(\d+)"/)
+              ?.slice(1)
+              .join('x') ?? '',
+        ),
+      undo() {
+        style.remove()
+        if (image) Object.defineProperty(g, 'Image', image)
+        else delete g.Image
+        URL.createObjectURL = createObjectURL
+        URL.revokeObjectURL = revokeObjectURL
+        win.HTMLCanvasElement.prototype.toBlob = toBlob
+      },
+    }
+  }
+
+  const wait = (ms: number): Promise<void> =>
+    act(async () => {
+      await new Promise(r => setTimeout(r, ms))
+    })
+
+  test("each state's frost is drawn into pictures, as many pixels wide as a card, and written into its rule (#1067)", async () => {
+    const frost = frostPage()
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await settle()
+        const rules = frost.rules()
+        expect(Object.keys(rules)).toEqual(['me', 'ext', 'idle', 'idle-compact'])
+        // Four pictures a state, each its own, in the order the stylesheet lays them.
+        expect(Object.values(rules).flat()).toEqual(frost.made)
+        expect(frost.made).toHaveLength(16)
+        // The corners and the edge tiles keep their px; the idle frost spans the 260 px of a card here.
+        const sizes = frost.sizes()
+        expect(sizes.slice(0, 4)).toEqual(['46x26', '46x26', '46x26', '46x26'])
+        expect(sizes.slice(4, 8)).toEqual(['320x11', '320x11', '12x128', '12x128'])
+        expect(sizes.slice(8, 12)).toEqual(['260x24', '260x24', '68x104', '68x104'])
+        expect(sizes.slice(12, 14)).toEqual(['260x11', '260x11'])
+        // The crystals of the light theme.
+        expect(frost.asked.every(svg => svg.includes('feTurbulence') && svg.includes('#5a88c4'))).toBe(true)
+        expect(frost.gone).toEqual([])
+      } finally {
+        await unmount()
+      }
+      // Snow off: the rules are as the stylesheet has them, and every picture is let go.
+      expect(Object.values(frost.rules()).flat()).toEqual([])
+      expect(frost.gone.toSorted()).toEqual(frost.made.toSorted())
+    } finally {
+      frost.undo()
+    }
+  })
+
+  test('a denser screen, then the other theme: the pictures are drawn anew once the page holds still, and the old ones let go (#1067)', async () => {
+    const frost = frostPage()
+    // The component asks the window how dense the screen is.
+    const screen = win as unknown as { devicePixelRatio: number }
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await settle()
+        const first = [...frost.made]
+        expect(first).toHaveLength(16)
+        screen.devicePixelRatio = 2
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        // Not at once: a window being dragged would have them drawn at every width on its way.
+        expect(frost.made).toHaveLength(16)
+        await wait(230)
+        expect(frost.made).toHaveLength(32)
+        const dense = frost.sizes(16)
+        expect(dense.slice(0, 4)).toEqual(['92x52', '92x52', '92x52', '92x52'])
+        expect(dense.slice(4, 6)).toEqual(['640x22', '640x22'])
+        // The card is 520 pixels wide now.
+        expect(dense.slice(8, 10)).toEqual(['520x48', '520x48'])
+        expect(Object.values(frost.rules()).flat()).toEqual(frost.made.slice(16))
+        expect(frost.gone.toSorted()).toEqual(first.toSorted())
+
+        // The other theme does not wait: a card would wear the wrong one's crystals meanwhile.
+        win.document.documentElement.dataset.theme = 'dark'
+        await settle()
+        expect(frost.made).toHaveLength(48)
+        expect(frost.asked.slice(32).every(svg => svg.includes('#e8f2ff') && !svg.includes('#5a88c4'))).toBe(true)
+        expect(frost.sizes(32)).toEqual(dense)
+        expect(Object.values(frost.rules()).flat()).toEqual(frost.made.slice(32))
+      } finally {
+        screen.devicePixelRatio = 1
+        delete win.document.documentElement.dataset.theme
+        await unmount()
+      }
+      expect(frost.gone.toSorted()).toEqual(frost.made.toSorted())
+    } finally {
+      frost.undo()
+    }
+  })
+
+  test('pictures half drawn when the snow is put away are let go, and no rule gets them (#1067)', async () => {
+    const frost = frostPage({ held: true })
+    try {
+      const { settle, unmount } = await mount()
+      await settle()
+      // The first picture is asked for and has not loaded.
+      expect(frost.asked).toHaveLength(1)
+      await unmount()
+      frost.release()
+      await settle()
+      expect(frost.made.length).toBeGreaterThan(0)
+      expect(frost.gone.toSorted()).toEqual(frost.made.toSorted())
+      expect(Object.values(frost.rules()).flat()).toEqual([])
+      // It stopped at the state it was drawing.
+      expect(frost.asked).toHaveLength(4)
+    } finally {
+      frost.undo()
+    }
+  })
+
+  test('a width that moves on while the pictures are drawn: only the last ones reach the rules (#1067)', async () => {
+    const frost = frostPage({ held: true })
+    const screen = win as unknown as { devicePixelRatio: number }
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await settle()
+        expect(frost.asked).toHaveLength(1)
+        // Drawn once already, so the next ones wait for the page to hold still; the first never load in time.
+        screen.devicePixelRatio = 2
+        win.dispatchEvent(new win.Event('resize'))
+        await wait(230)
+        frost.release()
+        await wait(30)
+        const held = Object.values(frost.rules()).flat()
+        expect(held).toHaveLength(16)
+        // What the rules hold is the denser screen's: the first state's corners have four pixels a px.
+        expect(held.slice(0, 4).map(url => url.split('-').pop())).toEqual(['92x52', '92x52', '92x52', '92x52'])
+        expect(held.slice(8, 10).map(url => url.split('-').pop())).toEqual(['520x48', '520x48'])
+        // The state the first run was at when it was overtaken is let go, and nothing else of it was drawn.
+        const overtaken = frost.made.filter(url => !held.includes(url))
+        expect(overtaken.map(url => url.split('-').pop())).toEqual(['46x26', '46x26', '46x26', '46x26'])
+        expect(frost.gone.toSorted()).toEqual(overtaken.toSorted())
+      } finally {
+        screen.devicePixelRatio = 1
+        await unmount()
+      }
+      expect(frost.gone.toSorted()).toEqual(frost.made.toSorted())
+    } finally {
+      frost.undo()
+    }
+  })
+
+  test('a browser that cannot draw the pictures, a page without the stylesheet: the cards stay as written and nothing is left behind (#1067)', async () => {
+    const blind = frostPage({ draws: false })
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await settle()
+        // It tried each state once, and gave each up at its first picture.
+        expect(blind.asked).toHaveLength(4)
+        expect(blind.made).toEqual([])
+        expect(Object.values(blind.rules()).flat()).toEqual([])
+        expect(win.document.querySelector('.snow-layer')).not.toBeNull()
+      } finally {
+        await unmount()
+      }
+    } finally {
+      blind.undo()
+    }
+    const bare = frostPage({ stylesheet: false })
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        await settle()
+        win.dispatchEvent(new win.Event('resize'))
+        await wait(230)
+        expect(bare.asked).toEqual([])
+        expect(bare.made).toEqual([])
+      } finally {
+        await unmount()
+      }
+    } finally {
+      bare.undo()
     }
   })
 })
