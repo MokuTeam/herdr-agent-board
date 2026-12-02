@@ -20,6 +20,7 @@ export function prepScript(R: string, script: string): string {
     .replaceAll('/run/systemd/', `${R}/run/systemd/`)
     .replaceAll('/run/user/', `${R}/run/user/`)
     .replaceAll('/proc/meminfo', `${R}/proc/meminfo`)
+    .replaceAll('/proc/mounts', `${R}/proc/mounts`)
     .replaceAll('/var/tmp/', `${R}/var/tmp/`)
     .replaceAll('/run/agent-board-node.lock', `${R}/run/agent-board-node.lock`)
     .replaceAll('/run/agent-board-relay.lock', `${R}/run/agent-board-relay.lock`)

@@ -50,6 +50,11 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       "config.json gets node with its id and port; masters.json gets this board, by its token's hash only.",
     'node.step.install': "The board's install",
     'node.stepWhy.install': 'Its hooks, commands and skills for the node user.',
+    'node.step.tmpdir': 'Keep temp files off /tmp',
+    'node.stepWhy.tmpdir':
+      'Creates ~/.cache/tmp (mode 700) and points herdr.service at it via TMPDIR, so temp files stay on disk instead of RAM.',
+    'node.step.tmp-mount': 'Mask tmp.mount',
+    'node.stepWhy.tmp-mount': '/tmp is tmpfs (RAM); masking tmp.mount moves /tmp to disk at the next reboot.',
     'node.step.unit': 'Start herdr as a service',
     'node.stepWhy.unit': "A user unit that restarts it on failure; herdr's startup opens the board and wake.",
     'node.step.link': 'Make the link user agent-board-link',
@@ -60,6 +65,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.undoWhy.check': 'Root, and sshd as it is.',
     'node.undo.unit': 'Stop herdr and remove its unit',
     'node.undoWhy.unit': 'The sessions on the node end.',
+    'node.undo.tmpdir': 'Remove the TMPDIR drop-in',
+    'node.undoWhy.tmpdir': 'Removes herdr.service.d/tmpdir.conf and ~/.cache/tmp if empty.',
+    'node.undo.tmp-mount': 'Unmask tmp.mount',
+    'node.undoWhy.tmp-mount': 'Restores systemd tmp.mount (takes effect at the next reboot).',
     'node.undo.linger': 'Turn lingering off',
     'node.undoWhy.linger': "The node user's systemd no longer starts at boot.",
     'node.undo.fence': "Take the link user's fence out of sshd",
@@ -86,6 +95,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.plan.packages': 'Packages: {list}.',
     'node.plan.noGh':
       "gh is not installed: {os}'s own repositories have no gh this board can use (2.17 or later). Agents there can push but cannot open pull requests until it is installed.",
+    'node.plan.tmpMount':
+      '/tmp is tmpfs (in RAM): tmp.mount is masked so /tmp moves to disk; applies at the next reboot.',
     'node.plan.untouched': 'Nothing of what runs here is changed: {list}.',
     'node.warn.listenUnknown': 'The board could not see what listens on this server (no ss).',
     'node.warn.packagesStay': 'Undo leaves the packages installed.',
@@ -595,6 +606,12 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'В config.json добавляется node с id и портом; в masters.json эта доска, только с хешем токена.',
     'node.step.install': 'Установка доски',
     'node.stepWhy.install': 'Её хуки, команды и скиллы для пользователя узла.',
+    'node.step.tmpdir': 'Увести временные файлы с /tmp',
+    'node.stepWhy.tmpdir':
+      'Создаёт ~/.cache/tmp (права 700) и задаёт TMPDIR для herdr.service, чтобы временные файлы лежали на диске, а не в памяти.',
+    'node.step.tmp-mount': 'Замаскировать tmp.mount',
+    'node.stepWhy.tmp-mount':
+      '/tmp смонтирован в памяти (tmpfs); маскирование tmp.mount переведёт /tmp на диск после следующей перезагрузки.',
     'node.step.unit': 'Запустить herdr как службу',
     'node.stepWhy.unit':
       'Пользовательский unit, который перезапускает его при сбое; при старте herdr открывает доску и wake.',
@@ -606,6 +623,10 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.undoWhy.check': 'Root и sshd как есть.',
     'node.undo.unit': 'Остановить herdr и убрать его unit',
     'node.undoWhy.unit': 'Сессии на узле завершатся.',
+    'node.undo.tmpdir': 'Убрать drop-in для TMPDIR',
+    'node.undoWhy.tmpdir': 'Удаляет herdr.service.d/tmpdir.conf и ~/.cache/tmp, если папка пуста.',
+    'node.undo.tmp-mount': 'Размаскировать tmp.mount',
+    'node.undoWhy.tmp-mount': 'Возвращает systemd tmp.mount (применится после следующей перезагрузки).',
     'node.undo.linger': 'Выключить lingering',
     'node.undoWhy.linger': 'systemd пользователя узла больше не стартует при загрузке.',
     'node.undo.fence': 'Убрать ограду пользователя связи из sshd',
@@ -633,6 +654,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.plan.packages': 'Пакеты: {list}.',
     'node.plan.noGh':
       'gh не ставится: в собственных репозиториях {os} нет подходящего gh (2.17 или новее). Агенты там пушат, но не могут открыть pull request, пока его не поставят.',
+    'node.plan.tmpMount':
+      '/tmp в памяти (tmpfs): tmp.mount маскируется, чтобы /tmp перешёл на диск; применится после следующей перезагрузки.',
     'node.plan.untouched': 'Ничего из того, что здесь работает, не меняется: {list}.',
     'node.warn.listenUnknown': 'Доска не увидела, что слушает порты на этом сервере (нет ss).',
     'node.warn.packagesStay': 'Undo оставляет пакеты установленными.',

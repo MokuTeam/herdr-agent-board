@@ -8,7 +8,7 @@ import { nodePlan, nodeRunScript, nodeUndoPlan, readNodeRun } from '../../src/co
 import { exists, sh } from '../support/fake-root.ts'
 import { nodeServer, stepsOf } from '../support/node-root.ts'
 
-const MAKES = ['user', 'slice', 'linger', 'unit', 'link']
+const MAKES = ['user', 'slice', 'linger', 'tmpdir', 'unit', 'link']
 const TUNNEL_DROP_IN = "# agent-board: the tunnel's fence\nMatch User agent-board-tunnel\n    ForceCommand /bin/false\n"
 
 /** A server with things of others' beside the board's: a user, a unit, the tunnel's drop-in. */
@@ -35,6 +35,7 @@ test.skipIf(!sh)(
       'user agent-board',
       'slice',
       'linger',
+      'tmpdir',
       'unit',
       'user agent-board-link',
       'keysdir',
@@ -48,6 +49,7 @@ test.skipIf(!sh)(
     expect(stepsOf(run)).toEqual([
       'check ok',
       'unit ok',
+      'tmpdir ok',
       'linger ok',
       'fence ok',
       'keys ok',
@@ -147,6 +149,46 @@ test.skipIf(!sh)(
     expect(s.root.passwd()).toContain('agent-board:x:1001')
     expect(s.root.home()).toEqual({ '/home/agent-board/.bashrc': '# mine\n' })
     expect(exists(s.root.path('/etc/systemd/system/user-1001.slice.d/50-agent-board-node.conf'))).toBe(false)
+  },
+  120_000,
+)
+
+test.skipIf(!sh)(
+  'Undo removes TMPDIR drop-in, ~/.cache/tmp and unmasks tmp.mount when recorded; pre-existing user keeps home',
+  () => {
+    const s = nodeServer({ tmpTmpfs: true })
+    expect(s.apply({ only: ['user', 'slice', 'linger', 'tmpdir', 'tmp-mount', 'unit'] }).result).toBe('applied')
+    expect(exists(s.root.path('/state/masked-tmp.mount'))).toBe(true)
+    expect(exists(s.root.path('/home/agent-board/.config/systemd/user/herdr.service.d/tmpdir.conf'))).toBe(true)
+    expect(exists(s.root.path('/home/agent-board/.cache/tmp'))).toBe(true)
+    const run = s.undo(false)
+    expect(run.result).toBe('undone')
+    expect(stepsOf(run)).toEqual([
+      'check ok',
+      'unit ok',
+      'tmpdir ok',
+      'linger ok',
+      'slice ok',
+      'tmp-mount ok',
+      'user ok',
+    ])
+    expect(s.root.log().split('\n')).toContain('systemctl unmask tmp.mount')
+    expect(exists(s.root.path('/state/masked-tmp.mount'))).toBe(false)
+    expect(exists(s.root.path('/home/agent-board'))).toBe(false)
+
+    // Pre-existing user: Undo leaves user and home, removes drop-in and empty ~/.cache/tmp
+    const s2 = nodeServer()
+    mkdirSync(s2.root.path('/home/agent-board'), { recursive: true })
+    writeFileSync(s2.root.path('/home/agent-board/.bashrc'), '# mine\n')
+    writeFileSync(
+      s2.root.path('/state/passwd'),
+      `${s2.root.passwd()}agent-board:x:1001:1001:agent-board node:${s2.root.R}/home/agent-board:/bin/bash\n`,
+    )
+    expect(s2.apply({ only: ['user', 'tmpdir'] }).result).toBe('applied')
+    expect(s2.undo(false).result).toBe('undone')
+    expect(s2.root.home()).toEqual({ '/home/agent-board/.bashrc': '# mine\n' })
+    expect(exists(s2.root.path('/home/agent-board/.cache/tmp'))).toBe(false)
+    expect(exists(s2.root.path('/home/agent-board/.config/systemd/user/herdr.service.d/tmpdir.conf'))).toBe(false)
   },
   120_000,
 )
