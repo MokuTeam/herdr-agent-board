@@ -47,8 +47,18 @@ export const MAX_TICKS_PER_STEP = 3
 export const BUSY_GRAINS = 3000
 /** Tiles a frame draws at most; the rest of what changed is drawn in the frames after it. */
 export const TILES_PER_FRAME = 160
-/** And the time a frame gives them, ms: a tile costs a slow computer more, and a frame is 16 ms on any (#1065). */
+/**
+ * And the time a frame gives them: TILE_SHARE of the screen's frame, TILE_BUDGET_MS at most. A
+ * tile costs a slow computer more, and a frame is 16 ms on a 60 Hz screen and under 3 ms on a
+ * 340 Hz one, where 4 ms of tiles in every frame would leave the page nothing (#1065).
+ */
 export const TILE_BUDGET_MS = 4
+export const TILE_SHARE = 0.25
+
+/** The time one frame gives the heaps' tiles, ms. `frameMs`: since the frame before it, 0 when there was none. */
+export function tileBudget(frameMs: number): number {
+  return frameMs > 0 ? Math.min(TILE_BUDGET_MS, frameMs * TILE_SHARE) : TILE_BUDGET_MS
+}
 /** A ledge stops short of the card's rounded corners, px. */
 export const CARD_EDGE_INSET = 5
 export const MIN_LEDGE_COLS = 8

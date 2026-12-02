@@ -51,8 +51,10 @@ import {
   stepSnow,
   syncCards,
   TILE,
+  TILE_BUDGET_MS,
   targetFlakeCount,
   tickGrid,
+  tileBudget,
   tooSlow,
 } from '../../web/src/models/snow.ts'
 
@@ -566,6 +568,17 @@ describe('the grain model: a falling-sand grid (#1058)', () => {
     markAllDirty(w)
     markAllDirty(w)
     expect(w.dirtyLen).toBe(all)
+  })
+
+  test('tileBudget: a share of the frame, 4 ms on a 60 Hz screen and under a millisecond at 340 Hz (#1065)', () => {
+    expect(tileBudget(1000 / 60)).toBe(TILE_BUDGET_MS)
+    expect(tileBudget(1000 / 30)).toBe(TILE_BUDGET_MS)
+    // No frame before this one to tell by.
+    expect(tileBudget(0)).toBe(TILE_BUDGET_MS)
+    expect(tileBudget(1000 / 120)).toBeCloseTo(2.08, 2)
+    const fast = 1000 / 340
+    expect(tileBudget(fast)).toBeLessThan(fast / 2)
+    expect(tileBudget(fast)).toBeGreaterThan(0.5)
   })
 
   test('a frame out of time draws the tile it is on and no more, the rest wait their turn (#1065)', () => {
