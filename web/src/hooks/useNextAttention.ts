@@ -10,11 +10,11 @@ export function useNextAttention(): () => void {
   const t = useT()
   const { ui, dispatch, toast } = useBoardContext()
   const { visible, categoryOf } = useBoardView()
-  const { filter, open, viewed } = ui
+  const { filter, open, viewed, lastAttention } = ui
   return useCallback(() => {
     const shown = visible.filter(it => !it.launchOnly && laneShown(filter, categoryOf(it)))
-    const key = nextAttention(shown, open, viewed)
-    if (key) dispatch({ type: 'open', key })
+    const key = nextAttention(shown, open, viewed, lastAttention ?? null)
+    if (key) dispatch({ type: 'open', key, attention: true })
     else toast(t('attention.none'))
-  }, [t, visible, categoryOf, filter, open, viewed, dispatch, toast])
+  }, [t, visible, categoryOf, filter, open, viewed, lastAttention, dispatch, toast])
 }
