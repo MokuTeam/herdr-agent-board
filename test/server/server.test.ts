@@ -2,6 +2,8 @@ import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { applyBoardPatch } from '../../src/core/board-patch.ts'
+import { type StreamEvent, takeEvents } from '../../src/core/event-stream.ts'
 import { logged, serveBoard } from '../support/board-server.ts'
 import { sandbox, until } from '../support/sandbox.ts'
 
@@ -102,3 +104,57 @@ test('GET and SSE expose initial, failed, successful, stale and recovered snapsh
   controller.abort()
   await reading
 }, 20_000)
+
+test('/api/events?delta=1 sends the board whole, then what changed; without it every board whole', async () => {
+  const box = await sandbox()
+  const pane = (n: number, status: string) => ({
+    pane_id: `p${n}`,
+    agent: 'claude',
+    agent_session: { value: `s${n}` },
+    agent_status: status,
+  })
+  const snapshot = (status: string) => ({
+    'api snapshot': { result: { snapshot: { panes: [pane(1, 'idle'), pane(2, status)], tabs: [], workspaces: [] } } },
+  })
+  box.state(snapshot('idle'))
+  const { url, proc } = await serveBoard(box)
+  const follow = async (path: string) => {
+    const controller = new AbortController()
+    const stream = await fetch(`${url}${path}`, { signal: controller.signal })
+    const reader = (stream.body as ReadableStream<Uint8Array>).getReader()
+    const decoder = new TextDecoder()
+    const events: StreamEvent[] = []
+    let text = ''
+    const reading = (async () => {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        const taken = takeEvents(text + decoder.decode(value, { stream: true }))
+        text = taken.rest
+        events.push(...taken.events.filter(e => !e.name || e.name === 'patch'))
+      }
+    })().catch(() => {})
+    onTestFinished(async () => {
+      controller.abort()
+      await reading
+    })
+    return events
+  }
+  await until(async () => ((await (await fetch(`${url}/api/board`)).json()) as Board).items.length === 2)
+  const whole = await follow('/api/events')
+  const patched = await follow('/api/events?delta=1')
+  await until(() => whole.length === 1 && patched.length === 1)
+  box.state(snapshot('working'))
+  proc.send('refresh')
+  await until(() => whole.length === 2 && patched.length === 2)
+  assert.deepEqual(
+    [whole.map(e => e.name), patched.map(e => e.name)],
+    [
+      ['', ''],
+      ['', 'patch'],
+    ],
+  )
+  const [first, change] = patched.map(e => JSON.parse(e.data))
+  assert.deepEqual(applyBoardPatch(first, change), JSON.parse(whole[1]?.data ?? ''))
+  assert.ok((patched[1]?.data.length ?? 0) < (whole[1]?.data.length ?? 0) / 2)
+})

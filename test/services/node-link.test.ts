@@ -378,7 +378,7 @@ test('the backoff grows while the node cannot be reached, and starts over once a
   const fetch = async (url: string): Promise<Response> => {
     if (!up) throw new Error('connection refused')
     if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
-    if (url.endsWith('/api/events'))
+    if (url.endsWith('/api/events?delta=1'))
       return new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
@@ -452,6 +452,55 @@ test('the node forgetting this master ends the stream as refused (token)', async
   expect(l.payload()).toEqual(PAYLOAD as never)
 })
 
+test('patches change the payload the stream gave; one that does not fit drops the stream for a whole one (#1075)', async () => {
+  const t = fakeClock()
+  const enc = new TextEncoder()
+  let stream: ReadableStreamDefaultController<Uint8Array> | null = null
+  const asked: string[] = []
+  const fetch = async (url: string): Promise<Response> => {
+    if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
+    if (!url.includes('/api/events')) return new Response('', { status: 404 })
+    asked.push(url)
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          stream = c
+          c.enqueue(enc.encode(`data: ${JSON.stringify(PAYLOAD)}\n\n`))
+        },
+      }),
+    )
+  }
+  const logs: string[] = []
+  const l = linkTo(
+    device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }),
+    { token: () => 'T'.repeat(43), clock: t.clock, fetch, random: () => 0.5, log: x => void logs.push(x) },
+    { deadMs: 900_000, statusMs: 900_000, pace: 1 },
+  )
+  const told: unknown[] = []
+  l.onPayload(p => told.push([p.version, p.stale]))
+  const say = async (patch: unknown): Promise<void> => {
+    ;(stream as ReadableStreamDefaultController<Uint8Array> | null)?.enqueue(
+      enc.encode(`event: patch\ndata: ${JSON.stringify(patch)}\n\n`),
+    )
+    await t.advance(0)
+  }
+  await t.advance(0)
+  expect(asked).toEqual(['http://127.0.0.1:9/api/events?delta=1'])
+  await say({ set: { stale: true } })
+  await say({ set: { version: '2' } })
+  expect(told).toEqual([
+    ['1', false],
+    ['1', true],
+    ['2', true],
+  ])
+  await say({ order: ['nobody'] })
+  expect(logs.some(x => x.includes('does not fit'))).toBe(true)
+  expect(l.payload()?.version).toBe('2')
+  await t.advance((l.state().nextAt ?? 0) - t.clock.now())
+  expect(asked).toHaveLength(2)
+  expect(told.at(-1)).toEqual(['1', false])
+})
+
 test("a door whose node.api is not this board's: refused (api)", async () => {
   const t = fakeClock()
   const l = linkTo(device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }), {
@@ -506,7 +555,7 @@ test('a status tells the listeners only when its shown figures moved, not on eve
   const fetch = async (url: string): Promise<Response> => {
     if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
     if (url.endsWith('/api/node/status')) return Response.json(said[Math.min(polls++, said.length - 1)])
-    if (url.endsWith('/api/events'))
+    if (url.endsWith('/api/events?delta=1'))
       return new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
@@ -638,7 +687,7 @@ test('writes carry X-Board, every request the bearer and the Host of the door ov
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
     seen.push({ url, headers: new Headers(init.headers) })
     if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
-    if (url.endsWith('/api/events'))
+    if (url.endsWith('/api/events?delta=1'))
       return new Response(
         new ReadableStream<Uint8Array>({
           start(c) {

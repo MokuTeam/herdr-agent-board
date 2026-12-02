@@ -4739,6 +4739,11 @@ A failed refresh keeps the last snapshot and marks it stale; the indicator turns
 Herdr data can be collected again. Opening the SSE connection alone does not mark data live.
 SSE sends the board again only when it changed (stale included); GET always has the latest
 `lastSuccessfulRefreshAt`.
+Each event is the whole board. With `/api/events?delta=1` only the first one is: after it come
+`patch` events with the fields and cards that changed (`src/core/board-patch.ts`), the whole
+board again when that is no longer, and a new connection starts whole. The web page and a master
+reading a node ask for patches; a board from before them ignores the query and sends everything
+whole.
 
 Claude usage (`src/entrypoints/statusline.ts`, `src/adapters/claude-home.ts`): the install action sets Claude Code's status line
 to the board's own command when there is none (a status line someone else set stays). Claude runs it
