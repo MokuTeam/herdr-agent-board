@@ -198,7 +198,6 @@ import { createBoardEvents } from '../services/board-events.ts'
 import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
-import { startCompactor } from '../services/compactor.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
 import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
 import type { Deps } from '../services/deps.ts'
@@ -3226,8 +3225,6 @@ export async function startServer({
   workdesk.configChanged()
   workdeskDialog.configChanged()
   void configureWorkdeskStream()
-  // Auto-compact (#378) beside it, for the same reason: one board types /compact.
-  const compactor = startCompactor({ deps, onChange: refresh })
   // Shells a board before this one opened and that are gone by now are forgotten.
   if (terminalOn(cfg)) void terminals.prune()
   setup.start()
@@ -3363,7 +3360,6 @@ export async function startServer({
       nsNotify.stop()
       journal.stop()
       turnResume.stop()
-      compactor.stop()
       backups.stop()
       wake.stop()
       presence.stop()

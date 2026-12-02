@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { writeCard } from '../../adapters/cards.ts'
+import { readCard, writeCard } from '../../adapters/cards.ts'
 import { SLOW, statOf, within } from '../../adapters/folders.ts'
 import { gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
 import {
@@ -33,8 +33,10 @@ import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
+import { compactWindowTokens } from '../../core/compact.ts'
 import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { launcherError } from '../../core/launch/launcher-command.ts'
 import {
   baseName,
@@ -62,6 +64,8 @@ export interface Launch extends LaunchRequest {
   id: string
   /** On a node, its profile's env file (#507, launcher.ts LaunchContext). */
   nodeEnv?: Readonly<Record<string, string>> | null
+  /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in tokens for Claude launches, null when unset. */
+  compactWindow?: number | null
   /** The id of the session it resumes (Return, from the archive), null for a new one. */
   resume: string | null
   /** The id of the session whose conversation it starts with (a fork), null for none. */
@@ -233,6 +237,8 @@ export function launchRunner({
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
     l.nodeEnv = readNodeEnv(l.profile, deps.log)
+    const compactCard = l.resume ? readCard(l.resume) : l.sessionGiven ? readCard(l.sessionGiven) : null
+    l.compactWindow = l.agent === CLAUDE_AGENT ? compactWindowTokens(compactCard, deps.cfg.compact) : null
     // A resumed one has its id and its card already; the card is told the profile it is meant to
     // run in, as for any start.
     if (l.resume) {
@@ -327,7 +333,8 @@ export function launchRunner({
   async function openLaunchTab(l: Launch, ws: HerdrWorktree, spareRootTab: boolean): Promise<void> {
     l.rootTab = ws.alreadyOpen ? null : ws.tab
     const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
-    if (l.configDir === null && !vars && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
+    const hasCompact = l.agent === CLAUDE_AGENT && l.compactWindow != null
+    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
       if (ws.pane) notePane(l, ws.pane, ws.terminal)

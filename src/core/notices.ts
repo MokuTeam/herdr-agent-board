@@ -77,8 +77,7 @@ export interface CallNotice {
 
 /**
  * A compaction in the conversation (#378): its compact_boundary line, with Claude Code's own counts
- * before and after it. `by: 'board'` when the board's auto-compact typed the /compact (the session
- * route marks it from the card's run).
+ * before and after it.
  */
 export interface CompactNotice {
   kind: 'compact'
@@ -86,11 +85,10 @@ export interface CompactNotice {
   name: ''
   note: ''
   detail: ''
-  /** manual (a /compact) or auto (Claude Code's own, near the window's end); '' when not said. */
+  /** manual (a /compact) or auto (Claude Code's own); '' when not said. */
   trigger: string
   pre: number | null
   post: number | null
-  by?: 'board'
 }
 
 export type Notice = TaskNotice | ReminderNotice | CallNotice | CompactNotice

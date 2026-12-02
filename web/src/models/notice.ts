@@ -23,8 +23,7 @@ export interface NoticeLine {
 export function noticeLine(n: Notice, t: Translator): NoticeLine {
   // A compaction (#378): who did it, and what it left.
   if (isCompact(n)) {
-    const who =
-      n.by === 'board' ? 'compact.noticeBoard' : n.trigger === 'auto' ? 'compact.noticeAuto' : 'compact.notice'
+    const who = n.trigger === 'auto' ? 'compact.noticeAuto' : 'compact.notice'
     const sizes = n.pre && n.post ? `${tokens(n.pre)} → ${tokens(n.post)}` : n.post ? `→ ${tokens(n.post)}` : ''
     return { text: sizes ? `${t(who)}: ${sizes}` : t(who), sub: '', tone: 'info' }
   }

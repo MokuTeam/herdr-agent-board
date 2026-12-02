@@ -127,6 +127,7 @@ async function startHere(
     log: msg => console.error(`spawn-agent: ${msg}`),
     profiles: loadProfiles({ home }),
     categories: cfg.categories,
+    compact: cfg.compact,
     launcherChild,
     env: process.env,
     home,

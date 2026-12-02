@@ -1,5 +1,5 @@
-// `board compact` (#378): a session's auto-compact limit and instructions on its card, set, shown
-// and cleared from the CLI; Settings' default shown where the session has none of its own.
+// `board compact` (#1052): a session's auto-compact token limit on its card, set, shown and
+// cleared from the CLI; Settings' default shown where the session has none of its own.
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -30,43 +30,51 @@ async function compact(box: Sandbox, ...args: string[]) {
   return { code: await proc.exited, out: `${out}${err}`.trim() }
 }
 
-test('board compact sets, shows and clears the limit; instructions too; never beats the default', async () => {
+test('board compact sets, shows and clears the limit; never beats the default', async () => {
   const box = await sandbox()
   config(box)
   expect(await compact(box)).toEqual({
     code: 0,
-    out: 'compact: off (no limit for this session, no default in Settings) · set one: board compact --at 300k',
+    out: 'compact: off (uses profile settings.json) · set one: board compact --at 300k',
   })
-  const set = await compact(box, '--at', '300K', '--note', 'keep the ticket list and the open questions')
+  const set = await compact(box, '--at', '300K')
   expect(set).toEqual({
     code: 0,
-    out: "ok · compact: 300k, this session's own · keeps: keep the ticket list and the open questions",
+    out: "ok · compact: 300k, this session's own (CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000) · applies on next start or wake",
   })
-  expect(cardOf(box)).toMatchObject({ compactAt: '300k', compactNote: 'keep the ticket list and the open questions' })
-  expect((await compact(box, '--at', '60%')).out).toBe(
-    "ok · compact: 60%, this session's own · keeps: keep the ticket list and the open questions",
-  )
-  expect((await compact(box, '--note', 'none')).out).toBe("ok · compact: 60%, this session's own")
-  expect(cardOf(box)?.compactNote).toBeUndefined()
+  expect(cardOf(box)).toMatchObject({ compactAt: '300k' })
+  expect(await compact(box)).toEqual({
+    code: 0,
+    out: "compact: 300k, this session's own (CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000)",
+  })
 
   // Settings' default: shown while the session has none of its own; its own never beats it.
-  config(box, { compact: { at: '400k', note: 'keep the plan' } })
+  config(box, { compact: { at: '400k' } })
   expect((await compact(box, '--clear')).out).toBe(
-    "ok · compact: 400k, Settings' default · keeps (Settings): keep the plan",
+    "ok · compact: 400k, Settings' default (CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000) · applies on next start or wake",
   )
   expect(cardOf(box)?.compactAt).toBeUndefined()
-  expect((await compact(box, '--at', 'never')).out).toBe("ok · compact: never, this session's own")
+  expect((await compact(box, '--at', 'never')).out).toBe(
+    "ok · compact: never, this session's own (uses profile settings.json) · applies on next start or wake",
+  )
   expect(cardOf(box)?.compactAt).toBe('never')
 })
 
-test('board compact refuses what is no limit, a stray word, and --clear with a value; the card stays as it was', async () => {
+test('board compact refuses percentages, small limits, --note, stray words, and --clear with --at; card stays unchanged', async () => {
   const box = await sandbox()
   config(box)
   await compact(box, '--at', '200k')
+
+  const pct = await compact(box, '--at', '60%')
+  expect(pct.code).not.toBe(0)
+  expect(pct.out).toContain('percentage')
+  expect(pct.out).toContain('usage: board compact')
+
   for (const args of [
-    ['--at', '5k'],
+    ['--at', '50k'],
     ['--at', 'soon'],
     ['--at', '120%'],
+    ['--note', 'keep the plan'],
     ['now'],
     ['--clear', '--at', '300k'],
     ['--at'],
@@ -76,8 +84,4 @@ test('board compact refuses what is no limit, a stray word, and --clear with a v
     expect(r.out).toContain('usage: board compact')
   }
   expect(cardOf(box)?.compactAt).toBe('200k')
-  const long = await compact(box, '--note', 'x'.repeat(501))
-  expect(long.code).not.toBe(0)
-  expect(long.out).toContain('longer than 500 characters')
-  expect(cardOf(box)?.compactNote).toBeUndefined()
 })

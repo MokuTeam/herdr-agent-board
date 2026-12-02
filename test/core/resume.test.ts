@@ -316,3 +316,123 @@ test('after a herdr restart, a session in ~/.claude comes back through launch.cl
   // A path, as herdr-wake did not take one: herdr resumes with its own claude, as before.
   for (const path of ['./claude-tg', 'C:\\bin\\claude-tg', '~/bin/claude-tg']) expect(tg(path)).toBeNull()
 })
+
+test('board resume sets CLAUDE_CODE_AUTO_COMPACT_WINDOW from card compactAt or config compact.at', () => {
+  const baseEnv = { PATH: 'C:\\bin' }
+  const cardOnly = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir, compactAt: '300k' },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: baseEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(cardOnly.env).toEqual({ PATH: 'C:\\bin', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' })
+
+  const byDefault = resumePlan({
+    session: SID,
+    card: { profileDir: WORK.dir },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: baseEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(byDefault.env).toEqual({
+    PATH: 'C:\\bin',
+    CLAUDE_CONFIG_DIR: WORK.dir,
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000',
+  })
+
+  const neverCard = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir, compactAt: 'never' },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: baseEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(neverCard.env).toBe(baseEnv)
+
+  const neither = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir },
+    profiles: LIST,
+    launch: undefined,
+    env: baseEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(neither.env).toBe(baseEnv)
+})
+
+test('board resume drops stale CLAUDE_CODE_AUTO_COMPACT_WINDOW after never or clear', () => {
+  const paneEnv = { PATH: 'C:\\bin', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }
+
+  const neverWithDefault = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir, compactAt: 'never' },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: paneEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(neverWithDefault.env).toEqual({ PATH: 'C:\\bin' })
+  expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in neverWithDefault.env).toBe(false)
+
+  const clearedWithoutDefault = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir },
+    profiles: LIST,
+    launch: undefined,
+    env: paneEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(clearedWithoutDefault.env).toEqual({ PATH: 'C:\\bin' })
+  expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in clearedWithoutDefault.env).toBe(false)
+
+  const clearedWithDefault = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: paneEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(clearedWithDefault.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('400000')
+
+  const changedCard = resumePlan({
+    session: SID,
+    card: { profileDir: DEFAULT.dir, compactAt: '500k' },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: paneEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(changedCard.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('500000')
+
+  const workNever = resumePlan({
+    session: SID,
+    card: { profileDir: WORK.dir, compactAt: 'never' },
+    profiles: LIST,
+    launch: undefined,
+    compact: { at: '400k' },
+    env: paneEnv,
+    home: H,
+    platform: 'win32',
+  })
+  expect(workNever.env).toEqual({ PATH: 'C:\\bin', CLAUDE_CONFIG_DIR: WORK.dir })
+  expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in workNever.env).toBe(false)
+})

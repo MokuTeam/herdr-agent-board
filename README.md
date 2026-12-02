@@ -1943,44 +1943,28 @@ agent cannot reconnect from inside its own turn (`/mcp` is a menu in its own ter
 
 ## Auto-compact
 
-A session that runs for days (a monitor, a day orchestrator, a master) grows to 400k or 600k
-tokens of context. The board can compact it by itself once its context reaches a limit you set,
-by typing `/compact` into it between turns. Claude Code's own auto-compact near the end of the
-window stays as it is: this one runs earlier and on purpose.
+The board drives Claude Code's native auto-compact window (`CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens>`)
+when starting or resuming a Claude session (`spawn-agent`, the board's launcher, and `board resume`
+on wake or after a herdr restart). Nothing runs in the background and nothing types `/compact` into
+sessions.
 
-- Off unless set. A session's own limit goes on its card: "Compact at" in the sheet (open the
-  card's details), or `board compact --at 300k` from the session (`--session <id|name|pane>` for
-  another one). A limit is tokens (`300k`, `1.2m`, at least 10k) or a share of the session's
-  window (`60%`, 5% to 95%, read from the status line's window size). Set it well above what a fresh
-  session carries anyway (its system prompt and tools, often 20k to 90k): the sheet shows what each
-  compaction left. Settings → Auto-compact sets
-  a default for every Claude session without a limit of its own (config.json
-  `"compact": { "at": "400k" }`); `never` on a session keeps its full history whatever the default.
-  `board compact --clear`, or emptying the field, puts the session back on the default.
-- What the summary must keep: "Keep" in the sheet, or `board compact --note "<text>"` (`--note
-  none` drops it). It goes after the command, `/compact <text>`; config.json's `compact.note` is
-  the default's.
-- The board's compactor (`src/services/compactor.ts`) looks every 30 seconds and types `/compact`
-  only when the session is free between turns: never during a turn, over a terminal dialog, into
-  a question waiting on you (`board ask`, a question it ended its turn with, also on a card you
-  dragged to another column), over text you started typing in its input box, or into a sleeping
-  session (it is never woken for it; a sleeper does not grow, and is looked at again once it wakes
-  and goes idle). Only Claude Code sessions in a pane of their own.
-- Once at the limit, one `/compact`, never history trimmed bit by bit (the prompt cache is rebuilt
-  once). What a compaction left is the context of the first request after it, the system prompt and
-  tools included (Claude Code's own count of the summary leaves them out). At or above the limit, or
-  after a `/compact` that no compaction followed within 10 minutes (30 while the session works on
-  it), auto-compact pauses for that session: no second `/compact` until its context is below the
-  limit again (your own `/compact`, Claude Code's, a `/clear`) or its limit changes. One that no
-  compaction followed is tried again after six hours.
-- The card says it: "Compacted" in the sheet with the time and the sizes, `14:05: 612k → 48k`, in
-  orange with "paused" while it holds. The session's conversation gets a line of its own for each
-  compaction, "Compacted by the board: 612k → 48k" for the board's. `board compact` prints the
-  limit in force, where it comes from, and the last run; the board's log has each step.
-- The limit, the instructions and the last run live on the session's card, so they survive a
-  board restart, sleep and wake, and a resume under the same session id. A `/compact` typed just
-  before the board restarted is not typed again by the next one.
-- With no limit on any card and no default, the compactor asks herdr nothing.
+- Off unless set: with no limit on the card and no default in Settings, nothing is passed and Claude
+  Code uses the profile's `settings.json`.
+- A session's own limit goes on its card: "Compact at" in the sheet (open the card's details), or
+  `board compact --at 300k` from the session (`--session <id|name|pane>` for another one). Only
+  token limits (`300k`, `1.2m`, `250000`, at least `100k`) are accepted; percentage limits are
+  refused with a clear error.
+- Settings -> Auto-compact sets a default for every Claude session without a limit of its own
+  (config.json `"compact": { "at": "400k" }`). Setting `never` on a session passes nothing so the
+  profile's `settings.json` applies, overriding Settings' default; `board compact --clear`, or
+  emptying the field, puts the session back on Settings' default.
+- Changes apply on the next start, wake, or `board resume`. On resume after `board compact --at
+  never`, or after `--clear` with no Settings default, `board resume` unsets any stale
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` left in the pane's shell so the profile's `settings.json` takes
+  over.
+- `board compact` prints the active limit, where it comes from, and the exact
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens>` value (or that profile `settings.json` applies).
+- Claude Code only: pi, Codex, and Antigravity sessions ignore the setting.
 
 ## Several to sleep at once
 
@@ -2915,7 +2899,7 @@ default gave it, or the question was withdrawn, and when): the session's sheet l
 `board decisions --done` the recent ones. Only what you type counts as your answer: a board
 reminder, a restart's note, a Team notice, a task notification or Code Mode's background result
 leaves the question open, and a prompt that clears the card's question as before without being yours
-(another session's message, a teammate's, a slash command such as the board's own `/compact`)
+(another session's message, a teammate's, a slash command such as `/compact`)
 records it as withdrawn. The page's Dismiss, the terminal board and a Codex session's hook clear the
 question as before; the record calls it withdrawn once the web board next tidies up, so only while
 the web board runs.
