@@ -71,3 +71,48 @@ test('a live client gets the headers, each payload as one data event, and commen
     server.stop(true)
   }
 })
+
+test('a client that asked for changes gets the payload whole, then patches; the others get what they got', async () => {
+  let payload = ''
+  const events = createBroadcaster(() => payload, {
+    patch: (prev, next) => (next === 'whole' ? null : `${prev}>${next}`),
+  })
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', idleTimeout: 0, fetch: req => events.response(req) })
+  const texts = ['', '', '']
+  const readers: Awaited<ReturnType<typeof open>>['reader'][] = []
+  const connect = async (i: number, query: string): Promise<void> => {
+    const { reader } = await open(`http://127.0.0.1:${server.port}/${query}`)
+    readers[i] = reader
+  }
+  const read = async (i: number, end: string): Promise<string> => {
+    while (!texts[i]?.endsWith(end)) texts[i] += decoder.decode((await readers[i]?.read())?.value, { stream: true })
+    return texts[i] as string
+  }
+  try {
+    // Before the first payload there is nothing to patch.
+    await connect(0, '?delta=1')
+    await connect(1, '')
+    await until(() => events.size() === 2)
+    payload = 'one'
+    events.send(payload)
+    // One that comes between two payloads starts from the payload as it is then.
+    payload = 'one, newer'
+    await connect(2, '?delta=1')
+    await until(() => events.size() === 3)
+    events.send('two')
+    events.send('whole')
+    events.send('three')
+    const start = 'retry: 2000\ndata: \n\ndata: one\n\n'
+    expect(await read(0, 'whole>three\n\n')).toBe(
+      `${start}event: patch\ndata: one>two\n\ndata: whole\n\nevent: patch\ndata: whole>three\n\n`,
+    )
+    expect(await read(1, 'data: three\n\n')).toBe(`${start}data: two\n\ndata: whole\n\ndata: three\n\n`)
+    expect(await read(2, 'whole>three\n\n')).toBe(
+      'retry: 2000\ndata: one, newer\n\nevent: patch\ndata: one, newer>two\n\ndata: whole\n\nevent: patch\ndata: whole>three\n\n',
+    )
+  } finally {
+    for (const reader of readers) await reader?.cancel()
+    events.close()
+    server.stop(true)
+  }
+})

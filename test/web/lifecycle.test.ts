@@ -14,17 +14,24 @@ import {
 } from '../../web/src/models/lifecycle.ts'
 import { oldSource } from './support/old-app.ts'
 
-type FakeStream = BoardStream & { closed: boolean }
+type FakeStream = BoardStream & { closed: boolean; patch(value: unknown): void }
 
-const stream = (): FakeStream => ({
-  closed: false,
-  onopen: null,
-  onerror: null,
-  onmessage: null,
-  close() {
-    this.closed = true
-  },
-})
+const stream = (): FakeStream => {
+  const patches: ((event: MessageEvent) => void)[] = []
+  return {
+    closed: false,
+    onopen: null,
+    onerror: null,
+    onmessage: null,
+    addEventListener: (_type, listener) => void patches.push(listener),
+    patch(value) {
+      for (const listener of patches) listener(new MessageEvent('patch', { data: JSON.stringify(value) }))
+    },
+    close() {
+      this.closed = true
+    },
+  }
+}
 const message = (value: unknown) => new MessageEvent('message', { data: JSON.stringify(value) })
 const event = (type: string) => new Event(type)
 
@@ -411,4 +418,47 @@ test("the page's layers close in upstream's order: the terminal window before th
   topLayer(layers())?.close()
   topLayer(layers())?.close()
   assert.deepEqual(closed, ['terminal', 'helpers'])
+})
+
+test('a patch changes the board its own stream gave; one that does not fit opens a new stream', async () => {
+  const streams: FakeStream[] = []
+  const requests: ((value: unknown) => void)[] = []
+  const received: unknown[] = []
+  const connection = boardConnection({
+    source() {
+      const s = stream()
+      streams.push(s)
+      return s
+    },
+    snapshot: () => new Promise(resolve => requests.push(resolve)),
+    data: d => received.push([d.tag, d.items]),
+    connected: () => {},
+  })
+  connection.resume()
+  streams[0]?.onmessage?.(message({ items: [{ key: 'a', n: 1 }], tag: 'whole' }))
+  streams[0]?.patch({ set: { tag: 'patched' }, cards: [{ key: 'a', set: { n: 2 } }] })
+  streams[0]?.patch({ cards: [{ key: 'b', set: { key: 'b' } }], order: ['b', 'a'] })
+  assert.deepEqual(received, [
+    ['whole', [{ key: 'a', n: 1 }]],
+    ['patched', [{ key: 'a', n: 2 }]],
+    ['patched', [{ key: 'b' }, { key: 'a', n: 2 }]],
+  ])
+  // The snapshot is no base: a stream that gave no board yet takes no patch.
+  connection.resume()
+  requests[1]?.({ items: [], tag: 'got' })
+  await Promise.resolve()
+  streams[1]?.patch({ set: { tag: 'onto the snapshot' } })
+  assert.equal(streams[1]?.closed, true)
+  assert.equal(streams.length, 3)
+  assert.equal(received.length, 4)
+  // After a message that gave no board, the next patch has nothing to change either.
+  streams[2]?.onmessage?.(message({ items: [], tag: 'again' }))
+  streams[2]?.onmessage?.(new MessageEvent('message', { data: '{broken' }))
+  streams[2]?.patch({ set: { tag: 'onto what was before' } })
+  assert.equal(streams.length, 4)
+  assert.equal(received.length, 5)
+  // A patch late from a stream already closed changes nothing and opens nothing.
+  streams[0]?.patch({ order: ['gone'] })
+  assert.equal(streams.length, 4)
+  connection.suspend()
 })

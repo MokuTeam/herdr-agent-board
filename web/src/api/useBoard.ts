@@ -63,7 +63,8 @@ export function useBoard(): LiveBoard {
     let latest: BoardPayload | null = null
     const connection = boardConnection({
       source: () => {
-        const stream = new EventSource('/api/events')
+        // The board whole first, then what changes in it (#1075).
+        const stream = new EventSource('/api/events?delta=1')
         // A notification clicked while this page is open (entrypoints/web-open.ts through /api/reveal).
         listenForReveals(stream, () => latest, setReveal)
         listenForCalOpens(stream, setCalOpen)

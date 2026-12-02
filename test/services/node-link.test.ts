@@ -15,7 +15,7 @@ import { createLink, type Link, type LinkDeps } from '../../src/services/nodes/l
 import { sshPipeDeps } from '../../src/services/nodes/links.ts'
 import { type Clock, realClock } from '../../src/services/tunnel.ts'
 import { useFakeSsh } from '../support/fake-ssh-bin.ts'
-import { DEAD_MS, nodeBoard, type PairNode } from '../support/node-pair.ts'
+import { DEAD_MS, nodeBoard, type PairNode, showPanes } from '../support/node-pair.ts'
 
 const TIMES = { deadMs: DEAD_MS, statusMs: 300, pace: 0.02 }
 
@@ -79,6 +79,40 @@ describe('a direct link to a node board', () => {
     const res = await link.fetch('/api/board', { headers: { origin: 'http://evil.example' } })
     expect(res.status).toBe(200)
     expect(((await res.json()) as { items: { key: string }[] }).items.map(i => i.key)).toContain('s-server-1')
+  }, 30_000)
+
+  test("a change on the node reaches the master as a patch through the node's door (#1075)", async () => {
+    const node = await nodeBoard('server-1')
+    const link = linkTo(device('server-1', direct(node)), { token: () => node.token })
+    await until(
+      () => keys(link),
+      k => k.includes('s-server-1'),
+      10_000,
+    )
+    const ac = new AbortController()
+    onTestFinished(() => ac.abort())
+    const res = await fetch(`http://127.0.0.1:${node.doorPort}/api/events?delta=1`, {
+      headers: { authorization: `Bearer ${node.token}` },
+      signal: ac.signal,
+    })
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+    let text = ''
+    const read = async (mark: string): Promise<void> => {
+      while (!text.includes(mark)) text += new TextDecoder().decode((await reader.read()).value)
+    }
+    await read('\n\n')
+    showPanes(node.box, [
+      { pane_id: 'p1', agent: 'claude', agent_session: { value: 's-server-1' }, agent_status: 'idle' },
+      { pane_id: 'p2', agent: 'claude', agent_session: { value: 's-new' }, agent_status: 'idle' },
+    ])
+    node.proc.send('refresh')
+    await read('event: patch\ndata: {')
+    await until(
+      () => keys(link),
+      k => k.includes('s-new') && k.includes('s-server-1'),
+      10_000,
+    )
+    expect(node.proxy.streams()).toBe(1)
   }, 30_000)
 
   test('silence past the limit marks it offline and the last payload stays; it comes back on one stream', async () => {
@@ -378,7 +412,7 @@ test('the backoff grows while the node cannot be reached, and starts over once a
   const fetch = async (url: string): Promise<Response> => {
     if (!up) throw new Error('connection refused')
     if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
-    if (url.endsWith('/api/events'))
+    if (url.endsWith('/api/events?delta=1'))
       return new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
@@ -452,6 +486,55 @@ test('the node forgetting this master ends the stream as refused (token)', async
   expect(l.payload()).toEqual(PAYLOAD as never)
 })
 
+test('patches change the payload the stream gave; one that does not fit drops the stream for a whole one (#1075)', async () => {
+  const t = fakeClock()
+  const enc = new TextEncoder()
+  let stream: ReadableStreamDefaultController<Uint8Array> | null = null
+  const asked: string[] = []
+  const fetch = async (url: string): Promise<Response> => {
+    if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
+    if (!url.includes('/api/events')) return new Response('', { status: 404 })
+    asked.push(url)
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          stream = c
+          c.enqueue(enc.encode(`data: ${JSON.stringify(PAYLOAD)}\n\n`))
+        },
+      }),
+    )
+  }
+  const logs: string[] = []
+  const l = linkTo(
+    device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }),
+    { token: () => 'T'.repeat(43), clock: t.clock, fetch, random: () => 0.5, log: x => void logs.push(x) },
+    { deadMs: 900_000, statusMs: 900_000, pace: 1 },
+  )
+  const told: unknown[] = []
+  l.onPayload(p => told.push([p.version, p.stale]))
+  const say = async (patch: unknown): Promise<void> => {
+    ;(stream as ReadableStreamDefaultController<Uint8Array> | null)?.enqueue(
+      enc.encode(`event: patch\ndata: ${JSON.stringify(patch)}\n\n`),
+    )
+    await t.advance(0)
+  }
+  await t.advance(0)
+  expect(asked).toEqual(['http://127.0.0.1:9/api/events?delta=1'])
+  await say({ set: { stale: true } })
+  await say({ set: { version: '2' } })
+  expect(told).toEqual([
+    ['1', false],
+    ['1', true],
+    ['2', true],
+  ])
+  await say({ order: ['nobody'] })
+  expect(logs.some(x => x.includes('does not fit'))).toBe(true)
+  expect(l.payload()?.version).toBe('2')
+  await t.advance((l.state().nextAt ?? 0) - t.clock.now())
+  expect(asked).toHaveLength(2)
+  expect(told.at(-1)).toEqual(['1', false])
+})
+
 test("a door whose node.api is not this board's: refused (api)", async () => {
   const t = fakeClock()
   const l = linkTo(device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }), {
@@ -506,7 +589,7 @@ test('a status tells the listeners only when its shown figures moved, not on eve
   const fetch = async (url: string): Promise<Response> => {
     if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
     if (url.endsWith('/api/node/status')) return Response.json(said[Math.min(polls++, said.length - 1)])
-    if (url.endsWith('/api/events'))
+    if (url.endsWith('/api/events?delta=1'))
       return new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
@@ -638,7 +721,7 @@ test('writes carry X-Board, every request the bearer and the Host of the door ov
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
     seen.push({ url, headers: new Headers(init.headers) })
     if (url.endsWith('/api/hello')) return Response.json({ node: { api: 1, id: 'server-1' } })
-    if (url.endsWith('/api/events'))
+    if (url.endsWith('/api/events?delta=1'))
       return new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
