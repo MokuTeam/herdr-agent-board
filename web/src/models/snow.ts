@@ -9,7 +9,9 @@
 // else rests. Only grains that may still move are visited: one that comes to rest leaves the
 // list, and a neighbour that moves away puts it back. A card's top edge is a ledge of solid
 // cells; a card that goes elsewhere takes its ledge apart cell by cell and its heap pours down,
-// one that is only pushed up or down its column carries its heap along. What a card let go falls
+// one that is only pushed up or down its column carries its heap along. A ledge's cells are its
+// card's own: a heap in flight is held out of the grid, in the ledge's box, with only a picture of
+// it on the grid, so cards that pass each other can take nothing from one another. What a card let go falls
 // in front of the cards under it and part of it settles on each. A heap grows from the flakes
 // that land on it and from fine snow, up to a shape of its own (heapCap), and no further.
 //
@@ -105,6 +107,11 @@ const FADE_FIRST = 3
 const FADE_LAST = 8
 /** A grain let go by a card that left: it falls in front of the cards under it, and only some of it settles on each. */
 const DRIFTER = 9
+/**
+ * A grain of a heap that is in flight with its card: only its picture. The heap itself is in the
+ * ledge's box, out of the grid, so nothing that happens to these cells can lose it.
+ */
+const CARRIED = 10
 const QUEUED = 0x80
 const KIND = 0x7f
 const GRAIN_Q = GRAIN | QUEUED
@@ -158,7 +165,12 @@ export interface Ledge {
   cap: Uint8Array
   capMax: number
   salt: number
+  /** At rest: its cells (`row`, `x0` to `x1`) are LEDGE in the grid, and they are its own whatever else passes. */
   solid: boolean
+  /** In flight with its card: the heap it carries. The grid has only a picture of it, and no cell of the ledge. */
+  box: Box | null
+  /** The row that picture is drawn at, -1 while there is none. */
+  shown: number
   /** Seconds until an arriving card's ledge turns solid. */
   wait: number
   /** A ride in flight: the offset it started from, px, and the time since. */
@@ -447,6 +459,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
   const most = Math.min(MAX_ROWS, cols > 0 ? Math.floor(MAX_CELLS / cols) - ROW_SLACK : 0)
   const rows = Math.max(0, Math.min(most, asked))
   const floored = asked <= most && rows > 8
+  hideRiders(w)
   if (cols !== w.cols) {
     const kept = heapFills(w)
     w.cols = cols
@@ -468,7 +481,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
   // A page that got shorter: the floor comes up with its heap before the rows under it go.
   if (floored && w.floor?.solid && w.floor.row > rows - 1) {
     w.floor.top = (rows - 1) * CELL
-    shiftBoxes(w, [{ ledge: w.floor, to: rows - 1 }])
+    moveNow(w, w.floor, rows - 1)
   }
   if (rows > w.capRows || spareRows(rows) < w.capRows - 2 * ROW_SLACK) {
     const capRows = spareRows(rows)
@@ -477,7 +490,8 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
     // next syncCards lays it on its card again, wherever that card is by then.
     let fills: Map<string, number> | undefined
     for (const l of [...w.ledges.values()]) {
-      if (l.row < capRows) continue
+      // A heap in flight is in its box: the rows that go take nothing of it.
+      if (l.row < capRows || l.box) continue
       if (l.solid) {
         fills ??= heapFills(w)
         w.kept.set(l.id, fills.get(l.id) ?? 0)
@@ -524,9 +538,11 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
     stampLedge(w, w.floor)
   } else if (floor.row !== rows - 1) {
     floor.top = (rows - 1) * CELL
-    shiftBoxes(w, [{ ledge: floor, to: rows - 1 }])
+    moveNow(w, floor, rows - 1)
   }
   // Cards under the old floor may have ledges below the new one, and the other way round: the next sync sorts them.
+  restampAll(w)
+  showRiders(w)
   indexLedges(w)
   return result
 }
@@ -540,9 +556,15 @@ function markDirty(w: SnowWorld, x: number, y: number): void {
   markRect(w, x, y, x, y)
 }
 
-function markTile(w: SnowWorld, t: number): void {
-  if (w.tileDirty[t]) return
-  w.tileDirty[t] = 1
+/** A dirty tile that is drawn in the next frame whatever the frame's share of tiles. */
+const URGENT = 2
+
+function markTile(w: SnowWorld, t: number, urgent = false): void {
+  if (w.tileDirty[t]) {
+    if (urgent) w.tileDirty[t] = URGENT
+    return
+  }
+  w.tileDirty[t] = urgent ? URGENT : 1
   if (w.dirtyLen === w.dirty.length) {
     const more = new Int32Array(w.dirty.length * 2)
     more.set(w.dirty)
@@ -551,12 +573,12 @@ function markTile(w: SnowWorld, t: number): void {
   w.dirty[w.dirtyLen++] = t
 }
 
-function markRect(w: SnowWorld, x0: number, y0: number, x1: number, y1: number): void {
+function markRect(w: SnowWorld, x0: number, y0: number, x1: number, y1: number, urgent = false): void {
   const tx0 = Math.max(0, (x0 - REACH_X) >> TILE_SHIFT)
   const tx1 = Math.min(w.tilesX - 1, (x1 + REACH_X) >> TILE_SHIFT)
   const ty0 = Math.max(0, (y0 - REACH_UP) >> TILE_SHIFT)
   const ty1 = Math.min(w.tilesY - 1, (y1 + REACH_DOWN) >> TILE_SHIFT)
-  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) markTile(w, ty * w.tilesX + tx)
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) markTile(w, ty * w.tilesX + tx, urgent)
 }
 
 /**
@@ -578,18 +600,23 @@ export function markAllDirty(w: SnowWorld): void {
 /**
  * The tiles that changed since the last call, handed to `paint` one by one: at most `most` of
  * them, the oldest first, and the rest wait for the next call, so one frame never pays for a whole
- * board that changed at once.
+ * board that changed at once. The tiles of a heap in flight do not wait: drawn in two frames, the
+ * heap would be in two places.
  */
 export function drainDirty(w: SnowWorld, paint: (tile: number) => void, most = Number.POSITIVE_INFINITY): number {
-  const n = Math.min(w.dirtyLen, most)
-  for (let i = 0; i < n; i++) {
-    const t = w.dirty[i] as number
-    w.tileDirty[t] = 0
-    paint(t)
+  const { dirty, tileDirty } = w
+  let painted = 0
+  let kept = 0
+  for (let i = 0; i < w.dirtyLen; i++) {
+    const t = dirty[i] as number
+    if (painted < most || tileDirty[t] === URGENT) {
+      tileDirty[t] = 0
+      paint(t)
+      painted++
+    } else dirty[kept++] = t
   }
-  if (n < w.dirtyLen) w.dirty.copyWithin(0, n, w.dirtyLen)
-  w.dirtyLen -= n
-  return n
+  w.dirtyLen = kept
+  return painted
 }
 
 function queue(w: SnowWorld, i: number): void {
@@ -855,7 +882,24 @@ function makeLedge(id: string, col: LedgeCol, low: boolean, x0: number, x1: numb
   const cap = heapCap(x1 - x0, col, salt, low)
   let capMax = 1
   for (let i = 0; i < cap.length; i++) capMax = Math.max(capMax, cap[i] as number)
-  return { id, col, low, x0, x1, row, top, cap, capMax, salt, solid: false, wait: 0, rideFrom: 0, rideT: 0 }
+  return {
+    id,
+    col,
+    low,
+    x0,
+    x1,
+    row,
+    top,
+    cap,
+    capMax,
+    salt,
+    solid: false,
+    box: null,
+    shown: -1,
+    wait: 0,
+    rideFrom: 0,
+    rideT: 0,
+  }
 }
 
 function stampLedge(w: SnowWorld, l: Ledge): void {
@@ -878,18 +922,21 @@ interface Box {
 
 const boxTop = (l: Ledge): number => Math.max(0, l.row - l.capMax - BOX_HEADROOM)
 
-/** Takes a ledge and the heap that stands on it out of the grid. What falls past stays where it is. */
+/**
+ * Takes a ledge at rest and the heap that stands on it out of the grid: every column of the ledge,
+ * whatever its cell holds by now. What falls past stays where it is.
+ */
 function liftBox(w: SnowWorld, l: Ledge): Box {
   const { kind, shade, cols } = w
   const top = boxTop(l)
   const width = l.x1 - l.x0
   const height = l.row - top + 1
   const box: Box = { height, kind: new Uint8Array(width * height), shade: new Uint8Array(width * height) }
+  if (!l.solid) return box
   for (let x = l.x0; x < l.x1; x++) {
     const base = l.row * cols + x
-    if (kind[base] !== LEDGE || !l.solid) continue
-    box.kind[(height - 1) * width + (x - l.x0)] = LEDGE
-    kind[base] = EMPTY
+    // Its own cell. Where another ledge at rest holds the same one, restampAll puts it back.
+    if (kind[base] === LEDGE) kind[base] = EMPTY
     let y = l.row - 1
     for (; y >= top; y--) {
       const i = y * cols + x
@@ -902,48 +949,143 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
     // What stood higher than the box comes down after it.
     if (y >= 0) queue(w, y * cols + x)
   }
-  markRect(w, l.x0, top, l.x1, l.row)
+  markRect(w, l.x0, top, l.x1, l.row, true)
   return box
 }
 
-/** Puts a lifted heap back with its ledge on `l.row`. */
-function dropBox(w: SnowWorld, l: Ledge, box: Box): void {
+/**
+ * Puts a lifted heap into the grid over `l.row`, in the cells that are free: nothing that lies
+ * there is lost to it. `loose`: the card is gone, the heap is let go as it is.
+ */
+function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
+  const { kind, cols } = w
+  const width = l.x1 - l.x0
+  const top = l.row - box.height + 1
+  // From the bottom up, so each grain knows whether it stands on something.
+  for (let by = box.height - 2; by >= 0; by--) {
+    const y = top + by
+    if (y < 0 || y >= w.capRows) continue
+    for (let x = l.x0; x < l.x1; x++) {
+      const b = by * width + (x - l.x0)
+      if (box.kind[b] !== GRAIN) continue
+      const i = y * cols + x
+      if (kind[i] !== EMPTY) continue
+      putSnow(w, i, x, y, box.shade[b] as number)
+      if (loose) kind[i] = DRIFTER
+      if (loose || i + cols >= kind.length || kind[i + cols] === EMPTY) queue(w, i)
+    }
+  }
+  markRect(w, l.x0, Math.max(0, top), l.x1, l.row, true)
+}
+
+/** A ledge at rest starts its flight: its heap goes into its box, its cells out of the grid. */
+function pickUp(w: SnowWorld, l: Ledge): void {
+  if (!l.solid) return
+  l.box = liftBox(w, l)
+  l.solid = false
+}
+
+/** The flight is over: the ledge is solid where its card rests, and its heap stands on it again. */
+function land(w: SnowWorld, l: Ledge): void {
+  const box = l.box
+  l.box = null
+  l.rideFrom = 0
+  l.row = rowOf(w, l.top)
+  stampLedge(w, l)
+  if (box) placeBox(w, l, box, false)
+}
+
+/** The picture of a heap in flight, at `l.row`: in free cells only, so it hides nothing and breaks nothing. */
+function showBox(w: SnowWorld, l: Ledge): void {
+  const box = l.box
+  if (!box || l.shown >= 0) return
   const { kind, cols } = w
   const width = l.x1 - l.x0
   const top = l.row - box.height + 1
   for (let by = 0; by < box.height; by++) {
     const y = top + by
     if (y < 0 || y >= w.capRows) continue
+    // The last row is the ledge's: snow lies over the card's edge where a grain stands on it.
+    const from: number = by === box.height - 1 ? by - 1 : by
+    if (from < 0) continue
     for (let x = l.x0; x < l.x1; x++) {
-      const b = by * width + (x - l.x0)
-      const k = box.kind[b] as number
-      if (k === EMPTY) continue
+      const b = from * width + (x - l.x0)
+      if (box.kind[b] !== GRAIN) continue
       const i = y * cols + x
-      const there = (kind[i] as number) & KIND
-      if (k === LEDGE) {
-        if (there >= GRAIN) takeSnow(w, i, x, y)
-        kind[i] = LEDGE
-      } else if (there !== LEDGE) {
-        if (there >= GRAIN) takeSnow(w, i, x, y)
-        putSnow(w, i, x, y, box.shade[b] as number)
-      }
+      if (kind[i] !== EMPTY) continue
+      putSnow(w, i, x, y, box.shade[b] as number)
+      kind[i] = CARRIED
     }
   }
-  markRect(w, l.x0, Math.max(0, top), l.x1, l.row)
+  l.shown = l.row
+  markRect(w, l.x0, Math.max(0, top), l.x1, l.row, true)
 }
 
-/** Heaps that move with their cards: all lifted first, then all put down, so none lands on another in passing. */
-function shiftBoxes(w: SnowWorld, moves: { ledge: Ledge; to: number }[]): void {
-  const boxes = moves.map(m => liftBox(w, m.ledge))
-  for (let i = 0; i < moves.length; i++) {
-    const m = moves[i] as { ledge: Ledge; to: number }
-    m.ledge.row = m.to
-    dropBox(w, m.ledge, boxes[i] as Box)
+/** Takes the picture of a heap in flight off the grid. A grain that came to rest on it falls on. */
+function hideBox(w: SnowWorld, l: Ledge): void {
+  const box = l.box
+  if (!box || l.shown < 0) return
+  const { kind, cols } = w
+  const top = l.shown - box.height + 1
+  for (let y = Math.max(0, top); y <= l.shown && y < w.capRows; y++) {
+    for (let x = l.x0; x < l.x1; x++) {
+      const i = y * cols + x
+      if (kind[i] !== CARRIED) continue
+      takeSnow(w, i, x, y)
+      if (y > 0) queue(w, i - cols)
+    }
   }
+  markRect(w, l.x0, Math.max(0, top), l.x1, l.shown, true)
+  l.shown = -1
+}
+
+function hideRiders(w: SnowWorld): void {
+  for (const l of w.riders) hideBox(w, l)
+}
+
+function showRiders(w: SnowWorld): void {
+  for (const l of w.riders) showBox(w, l)
+}
+
+/**
+ * Every ledge at rest has all of its cells, whatever was lifted, moved or taken apart around it:
+ * the cells are the card's, and this is where that is made true again.
+ */
+function restampAll(w: SnowWorld): void {
+  const { kind, cols } = w
+  const stamp = (l: Ledge): void => {
+    if (!l.solid || l.row < 0 || l.row >= w.capRows) return
+    const base = l.row * cols
+    let changed = false
+    for (let x = l.x0; x < l.x1; x++) {
+      const i = base + x
+      if (kind[i] === LEDGE) continue
+      if (((kind[i] as number) & KIND) >= GRAIN) takeSnow(w, i, x, l.row)
+      kind[i] = LEDGE
+      changed = true
+    }
+    if (changed) markRect(w, l.x0, l.row, l.x1, l.row)
+  }
+  for (const l of w.ledges.values()) stamp(l)
+  if (w.floor) stamp(w.floor)
+}
+
+/** A ledge at rest moved to another row with its heap, at once. */
+function moveNow(w: SnowWorld, l: Ledge, to: number): void {
+  const box = liftBox(w, l)
+  l.row = to
+  stampLedge(w, l)
+  placeBox(w, l, box, false)
 }
 
 /** A ledge whose card is gone: its heap goes with it at once (`now`), or it comes apart and the heap pours. */
 function dropLedge(w: SnowWorld, l: Ledge, now: boolean): void {
+  if (l.box) {
+    // In flight: what it carries falls from where it is drawn.
+    if (!now) placeBox(w, l, l.box, true)
+    l.box = null
+    return
+  }
   if (!l.solid) return
   if (now) {
     liftBox(w, l)
@@ -966,9 +1108,11 @@ function crumble(w: SnowWorld, rand: () => number): void {
       const i = c.cells[j] as number
       c.cells[j] = c.cells[--c.left] as number
       if (kind[i] !== LEDGE) continue
-      kind[i] = EMPTY
       const y = (i / cols) | 0
       const x = i - y * cols
+      // A card that came to rest here since holds this cell now, and what stands on it.
+      if (ledgeAt(w, x, y)) continue
+      kind[i] = EMPTY
       // What stood on it is let go.
       let stack = 0
       for (let up = i - cols; up >= 0 && stack < MAX_STACK && ((kind[up] as number) & KIND) >= GRAIN; up -= cols) {
@@ -1012,6 +1156,12 @@ function capSum(l: Ledge): number {
 export function heapFills(w: SnowWorld): Map<string, number> {
   const fills = new Map<string, number>()
   const measure = (l: Ledge): void => {
+    if (l.box) {
+      let n = 0
+      for (let b = 0; b < l.box.kind.length; b++) if (l.box.kind[b] === GRAIN) n++
+      fills.set(l.id, Math.min(1, n / Math.max(1, capSum(l))))
+      return
+    }
     if (!l.solid) return
     let n = 0
     for (let y = boxTop(l); y < l.row; y++) {
@@ -1126,6 +1276,8 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
     })
   }
 
+  // Heaps in flight are held in their boxes: their pictures come off while the ledges change.
+  hideRiders(w)
   const gone: Ledge[] = []
   const stays: { ledge: Ledge; want: Want }[] = []
   let moved = 0
@@ -1156,7 +1308,8 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
     w.ledges.delete(l.id)
   }
 
-  const moves: { ledge: Ledge; to: number }[] = []
+  // Every heap that moves is taken up before any is put down, so none lands on another in passing.
+  const landing: Ledge[] = []
   for (const { ledge: l, want } of stays) {
     if (want.col !== l.col || want.low !== l.low) {
       l.col = want.col
@@ -1165,14 +1318,20 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       l.capMax = Math.max(l.capMax, HEAP_CAP[l.col])
     }
     l.top = want.top
-    l.rideFrom = Math.abs(want.lift) > 0.75 ? want.lift : 0
+    if (!l.solid && !l.box) {
+      // Not landed yet: it lands where its card is now.
+      l.row = rowOf(w, want.top)
+      continue
+    }
+    const lift = Math.abs(want.lift) > 0.75 ? want.lift : 0
+    if (l.solid && (lift !== 0 || rowOf(w, want.top) !== l.row)) pickUp(w, l)
+    if (!l.box) continue
+    l.rideFrom = lift
     l.rideT = 0
-    if (!l.solid) continue
-    const to = rowOf(w, want.top + l.rideFrom)
-    if (to !== l.row) moves.push({ ledge: l, to })
+    if (lift === 0) landing.push(l)
+    else l.row = rowOf(w, want.top + lift)
   }
-  if (moves.length) shiftBoxes(w, moves)
-  w.riders = stays.filter(s => s.ledge.solid && s.ledge.rideFrom !== 0).map(s => s.ledge)
+  for (const l of landing) land(w, l)
 
   const fresh: Want[] = []
   for (const want of wanted.values()) if (!w.ledges.has(want.id)) fresh.push(want)
@@ -1187,10 +1346,9 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       stampLedge(w, l)
       seedLedge(w, l, fillFor(l, was))
       if (Math.abs(want.lift) > 0.75) {
+        pickUp(w, l)
         l.rideFrom = want.lift
-        const from = rowOf(w, want.top + want.lift)
-        if (from !== l.row) shiftBoxes(w, [{ ledge: l, to: from }])
-        w.riders.push(l)
+        l.row = rowOf(w, want.top + want.lift)
       }
       continue
     }
@@ -1198,7 +1356,8 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
     else stampLedge(w, l)
     made.push(l)
   }
-  w.arriving = [...w.ledges.values()].filter(l => !l.solid)
+  w.riders = [...w.ledges.values()].filter(l => l.box)
+  w.arriving = [...w.ledges.values()].filter(l => !l.solid && !l.box)
 
   if (seeded) {
     if (w.floor && !w.floor.solid) {
@@ -1219,6 +1378,8 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
     for (let i = 0; i < made.length; i++) seedLedge(w, made[i] as Ledge, (fills[i] as number) * scale)
   }
   w.kept.clear()
+  restampAll(w)
+  showRiders(w)
   indexLedges(w)
 }
 
@@ -1238,24 +1399,43 @@ function stepLedges(w: SnowWorld, dt: number): void {
   if (!w.riders.length) return
   // The card's own spring, critically damped: where it is drawn now, without asking the page.
   const omega = (2 * Math.PI) / RIDE_RESPONSE
-  const moves: { ledge: Ledge; to: number }[] = []
+  const next: number[] = []
+  let changed = false
   let kept = 0
   for (const l of w.riders) {
-    if (w.ledges.get(l.id) !== l || !l.solid) continue
+    if (w.ledges.get(l.id) !== l || !l.box) {
+      changed = true
+      continue
+    }
     l.rideT += dt
-    let offset = l.rideFrom * (1 + omega * l.rideT) * Math.exp(-omega * l.rideT)
-    if (Math.abs(offset) < 0.75) {
-      offset = 0
-      l.rideFrom = 0
-    } else w.riders[kept++] = l
-    const to = rowOf(w, l.top + offset)
-    if (to !== l.row) moves.push({ ledge: l, to })
+    const offset = l.rideFrom * (1 + omega * l.rideT) * Math.exp(-omega * l.rideT)
+    // -1: the flight is over, it lands.
+    const to = Math.abs(offset) < 0.75 ? -1 : rowOf(w, l.top + offset)
+    if (to !== l.row) changed = true
+    next[kept] = to
+    w.riders[kept++] = l
   }
   w.riders.length = kept
-  if (moves.length) {
-    shiftBoxes(w, moves)
-    indexLedges(w)
+  if (!changed) return
+  // All the pictures off, then every heap where it is now: one in flight as a picture, one that landed for good.
+  let landed = false
+  for (const l of w.riders) hideBox(w, l)
+  kept = 0
+  for (let j = 0; j < next.length && j < w.riders.length; j++) {
+    const l = w.riders[j] as Ledge
+    const to = next[j] as number
+    if (to < 0) {
+      land(w, l)
+      landed = true
+    } else {
+      l.row = to
+      w.riders[kept++] = l
+    }
   }
+  w.riders.length = kept
+  if (landed) restampAll(w)
+  showRiders(w)
+  if (landed) indexLedges(w)
 }
 
 /** Heaps wear down to their shape, a working card's melts away, fine snow settles: a few grains at a time. */
@@ -1513,7 +1693,7 @@ const loose = new Float32Array(FIELD_W * FIELD_H)
 /** How much of its cell a grain fills: no two quite the same, and a melting one shrinks. */
 function fills(k: number, shade: number): number {
   const size = 0.84 + 0.16 * ((shade >> 5) / 7)
-  return k === GRAIN || k === DRIFTER ? size : (size * (FADE_LAST + 1 - k)) / (FADE_LAST - GRAIN + 1)
+  return k === GRAIN || k === DRIFTER || k === CARRIED ? size : (size * (FADE_LAST + 1 - k)) / (FADE_LAST - GRAIN + 1)
 }
 
 /** Whether the grain at `i` has another to its left or right. */
@@ -1587,12 +1767,13 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
           const under = from + cols
           const lies = under >= kind.length || kind[under] !== EMPTY
           const settled =
-            lies &&
-            k !== DRIFTER &&
-            (under >= kind.length ||
-              kind[under] === LEDGE ||
-              beside(kind, cols, from) ||
-              (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under)))
+            k === CARRIED ||
+            (lies &&
+              k !== DRIFTER &&
+              (under >= kind.length ||
+                kind[under] === LEDGE ||
+                beside(kind, cols, from) ||
+                (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under))))
           const o = fills(k, shade[from] as number)
           if (settled) inHeap = o
           else if (from === i) alone = o

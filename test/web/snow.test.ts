@@ -835,6 +835,156 @@ describe('heaps and the layout (#1058)', () => {
     expect(w.grains).toBe(onLedge(w, w.floor as Ledge))
   })
 
+  describe("a ledge is its card's own", () => {
+    /** Cells of a ledge at rest that are not LEDGE in the grid: there must be none. */
+    const holes = (w: SnowWorld, l: Ledge): number => {
+      let n = 0
+      for (let x = l.x0; x < l.x1; x++) if (cellAt(w, x, l.row) !== LEDGE) n++
+      return n
+    }
+    /** A column of cards one under another, in this order: where each one's top is. */
+    const stack = (order: string[], height: Record<string, number>): Record<string, number> => {
+      const at: Record<string, number> = {}
+      let y = 100
+      for (const id of order) {
+        at[id] = y
+        y += (height[id] as number) + 14
+      }
+      return at
+    }
+    /** Where a card is drawn now: a FLIP starts from there (the lift is that, less its new place). */
+    const drawnAt = (w: SnowWorld, id: string): number => {
+      const l = ledgeOf(w, id)
+      return l.box ? l.row * CELL : l.top
+    }
+
+    test('a re-sort: a card moves up one place past the one above it, and both keep ledge and heap', () => {
+      const w = createSnowWorld(0, 0, { prefill: false })
+      resizeGrid(w, 1440, 900)
+      const h = { k0: 104, k1: 78, k2: 154, k3: 143 }
+      const col = (at: Record<string, number>, from?: Record<string, number>): CardRect[] =>
+        Object.keys(at).map(id => ({
+          ...card(id, 20, at[id] as number, 'done', 270, h[id as keyof typeof h]),
+          lift: from ? (from[id] as number) - (at[id] as number) : 0,
+        }))
+      const a = stack(['k0', 'k1', 'k2', 'k3'], h)
+      const b = stack(['k0', 'k2', 'k1', 'k3'], h)
+      syncCards(w, col(a), { seed: true })
+      const before = Object.keys(a).map(id => onLedge(w, ledgeOf(w, id)))
+      syncCards(w, col(b, a))
+      for (let i = 0; i < 120 * 60; i++) stepSnow(w, 1 / 120)
+      Object.keys(a).forEach((id, n) => {
+        const l = ledgeOf(w, id)
+        expect(l.solid).toBe(true)
+        expect(l.row).toBe(Math.floor((b[id] as number) / CELL))
+        expect(holes(w, l)).toBe(0)
+        expect(onLedge(w, l)).toBeGreaterThan((before[n] as number) * 0.9)
+        expect(onLedge(w, l)).toBeLessThan((before[n] as number) * 1.1)
+      })
+      expect(grainsBusy(w)).toBe(false)
+    })
+
+    test('a new card in the place of one that left: the ledge that comes apart does not take the new one with it', () => {
+      const { w, rand } = grid(1440, 900)
+      syncCards(w, [card('old', 20, 300, 'done', 270)], { seed: true })
+      const heap = onLedge(w, ledgeOf(w, 'old'))
+      expect(heap).toBeGreaterThan(200)
+      // A takeover or a filter: no flight, the new card is simply there.
+      syncCards(w, [card('new', 20, 300, 'done', 270)])
+      for (let i = 0; i < 600; i++) stepSnow(w, 1 / 60, rand)
+      const l = ledgeOf(w, 'new')
+      expect(holes(w, l)).toBe(0)
+      // The snow that lay there lies there still, worn down to the new card's own shape.
+      expect(onLedge(w, l)).toBeGreaterThan(heap * 0.6)
+      expect(w.crumbling).toEqual([])
+      // And it holds what falls on it: nothing gets through to the card.
+      for (let x = l.x0; x < l.x1; x += 3) placeGrain(w, x, l.row - 40)
+      rest(w, rand)
+      expect(snowIn(w, l.x0, l.row + 1, l.x1, l.row + 50)).toBe(0)
+      expect(onLedge(w, l)).toBeGreaterThan(heap * 0.6)
+    })
+
+    test('a card measured again before it lands gets its ledge where it is by then', () => {
+      const { w, rand } = grid(1440, 900)
+      syncCards(w, [card('a', 20, 500, 'done', 270)], { seed: true })
+      // It flies in from another column, and the column is laid out again while it does.
+      syncCards(w, [card('a', 20, 500, 'done', 270), { ...card('n', 400, 100, 'idle', 270), slide: -380 }])
+      expect(ledgeOf(w, 'n').solid).toBe(false)
+      stepSnow(w, 1 / 60, rand)
+      syncCards(w, [card('a', 20, 500, 'done', 270), card('n', 400, 400, 'idle', 270)])
+      for (let i = 0; i < 600; i++) stepSnow(w, 1 / 60, rand)
+      const l = ledgeOf(w, 'n')
+      expect(l.solid).toBe(true)
+      expect(l.row).toBe(400 / CELL)
+      expect(holes(w, l)).toBe(0)
+      expect(snowIn(w, 200, 100 / CELL, 340, 100 / CELL + 1)).toBe(0)
+      expect(cellAt(w, 210, 100 / CELL)).toBe(EMPTY)
+    })
+
+    test('cards jumping places, 400 times over at 30 to 144 frames a second: no ledge is lost, no heap either', () => {
+      const pick = lcg(11)
+      const states: CardCol[] = ['done', 'idle', 'ext', 'me']
+      let lostLedges = 0
+      let lostHeaps = 0
+      let hung = 0
+      for (let trial = 0; trial < 400; trial++) {
+        const rand = lcg(trial + 1)
+        const w = createSnowWorld(0, 0, { rand, prefill: false })
+        resizeGrid(w, 600, 1300)
+        const fps = [30, 60, 120, 144][trial % 4] as number
+        const n = 3 + ((pick() * 5) | 0)
+        const ids = Array.from({ length: n }, (_, i) => `k${i}`)
+        const height: Record<string, number> = {}
+        const state: Record<string, CardCol> = {}
+        for (const id of ids) {
+          height[id] = 60 + ((pick() * 110) | 0)
+          state[id] = states[(pick() * states.length) | 0] as CardCol
+        }
+        let order = ids.slice()
+        let at = stack(order, height)
+        const rects = (lift: (id: string) => number): CardRect[] =>
+          order.map(id => ({ ...card(id, 20, at[id] as number, state[id], 270, height[id]), lift: lift(id) }))
+        syncCards(
+          w,
+          rects(() => 0),
+          { seed: true },
+        )
+        const before: Record<string, number> = {}
+        for (const id of ids) before[id] = onLedge(w, ledgeOf(w, id))
+        // One to three jumps, the later ones while the cards of the one before are still in flight.
+        const jumps = 1 + ((pick() * 3) | 0)
+        for (let j = 0; j < jumps; j++) {
+          const who = order[(pick() * n) | 0] as string
+          const to = (pick() * n) | 0
+          order = order.filter(id => id !== who)
+          order.splice(to, 0, who)
+          at = stack(order, height)
+          syncCards(
+            w,
+            rects(id => drawnAt(w, id) - (at[id] as number)),
+          )
+          const frames = j === jumps - 1 ? fps * 2 : 1 + ((pick() * fps * 0.3) | 0)
+          for (let i = 0; i < frames; i++) stepSnow(w, 1 / fps, rand)
+        }
+        for (const id of ids) {
+          const l = ledgeOf(w, id)
+          if (!l.solid || l.box || holes(w, l) > 0 || l.row !== Math.floor((at[id] as number) / CELL)) lostLedges++
+          const now = onLedge(w, l)
+          if (now < (before[id] as number) * 0.85 || now > (before[id] as number) * 1.15 + 2) lostHeaps++
+        }
+        if (holes(w, w.floor as Ledge) > 0) lostLedges++
+        if (w.riders.length || w.arriving.length) hung++
+        for (let y = 0; y < w.rows; y++) {
+          // No picture of a heap in flight is left on the grid: every cell is snow at rest, ledge or nothing.
+          for (let x = 0; x < w.cols; x += 7) if (((w.kind[y * w.cols + x] as number) & 0x7f) === 10) hung++
+        }
+      }
+      expect(lostLedges).toBe(0)
+      expect(lostHeaps).toBe(0)
+      expect(hung).toBe(0)
+    })
+  })
+
   test('a very long page gets a grid no larger than MAX_CELLS allows', () => {
     const w = createSnowWorld(0, 0, { prefill: false })
     resizeGrid(w, 1440, 40_000)
