@@ -203,7 +203,7 @@ if (args.includes('--agy')) {
       ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
     ].map(s => ({ ...s, text: readText(s.from) }))
     writeAgySkills(dir, agySkills)
-    console.log(`Antigravity CLI hooks: SessionStart, PreInvocation -> ${script} in ${plan.file}`)
+    console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
     if (mcpOn()) console.log(`Antigravity CLI MCP: the board's tools -> ${paths.cli} mcp --http in ${mcpPlan.file}`)
     console.log(
       settingsPlan.statusLineSet
@@ -312,7 +312,7 @@ function installShims(): void {
 }
 
 const threadSettings = readConfigFile()
-const stopFailure = !threadSettings?.node && !!threadsConfig(threadSettings?.threads)
+const stopFailure = !!threadSettings?.node || !!threadsConfig(threadSettings?.threads)
 
 // Every profile's settings.json first: one that does not parse, or is not an object, stops the
 // install before anything is written anywhere; that file and everything else stay as they were.
@@ -420,7 +420,7 @@ try {
     try {
       const plan = agyHooksPlan(dir, script)
       installAgyHooks(plan)
-      console.log(`Antigravity CLI hooks: SessionStart, PreInvocation -> ${script} in ${plan.file}`)
+      console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
       if (Bun.which('bun') === null)
         console.log('Antigravity CLI hooks: warning: bun is not on PATH; add Bun to PATH before starting agy.')
     } catch (err) {

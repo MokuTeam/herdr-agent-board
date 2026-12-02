@@ -699,6 +699,9 @@ test.each([
   ['missing report', [], true],
   ['Codex missing report', [], true],
   ['pi bridge missing report', [], true],
+  ['agy missing report', [], true],
+  ['agy API failure', [], true],
+  ['agy token limit', [], true],
   ['old report', [], true],
   ['done', ['--status', 'done'], false],
   ['waiting', ['--waiting', 'CI'], false],
@@ -708,11 +711,20 @@ test.each([
   ['card wait', [], false],
   ['card ask', [], false],
   ['reminder', [], false],
+  ['turn-resume reminder', [], false],
   ['self assignment', [], false],
   ['active verify', [], false],
+  ['held verify', [], false],
   ['API failure', [], true],
 ] as const)('thread Stop · %s', async (scenario, post, expected) => {
-  const harness = scenario === 'Codex missing report' ? 'codex' : scenario === 'pi bridge missing report' ? 'pi' : null
+  const harness =
+    scenario === 'Codex missing report'
+      ? 'codex'
+      : scenario === 'pi bridge missing report'
+        ? 'pi'
+        : scenario === 'agy missing report'
+          ? 'agy'
+          : null
   const assignee = harness === 'pi' ? mapper : worker
   const box = harness ? await sandbox() : null
   box?.state({ 'agent get w1:p2': { result: { agent: { agent: harness, agent_session: { value: assignee.key } } } } })
@@ -729,7 +741,13 @@ test.each([
   expect(made.code).toBe(0)
   async function hook(event: string) {
     const proc = Bun.spawn(
-      [process.execPath, join(root, harness === 'codex' ? 'src/entrypoints/codex-hook.ts' : 'src/entrypoints/hook.ts')],
+      [
+        process.execPath,
+        join(
+          root,
+          harness === 'codex' || harness === 'agy' ? `src/entrypoints/${harness}-hook.ts` : 'src/entrypoints/hook.ts',
+        ),
+      ],
       {
         env: {
           ...process.env,
@@ -743,13 +761,31 @@ test.each([
           }),
         },
         stdin: new TextEncoder().encode(
-          JSON.stringify({
-            hook_event_name: event,
-            session_id: worker.key,
-            cwd: dir,
-            prompt: 'Continue',
-            ...(event === 'StopFailure' && { error: 'server_error' }),
-          }),
+          JSON.stringify(
+            harness === 'agy'
+              ? {
+                  hookEventName: event === 'UserPromptSubmit' ? 'PreInvocation' : 'Stop',
+                  conversationId: worker.key,
+                  cwd: dir,
+                  invocationNum: 1,
+                  ...(event !== 'UserPromptSubmit' && {
+                    terminationReason:
+                      scenario === 'agy API failure'
+                        ? 'ERROR'
+                        : scenario === 'agy token limit'
+                          ? 'MAX_TOKEN_BUDGET_EXCEEDED'
+                          : 'NO_TOOL_CALL',
+                    fullyIdle: true,
+                  }),
+                }
+              : {
+                  hook_event_name: event,
+                  session_id: worker.key,
+                  cwd: dir,
+                  prompt: 'Continue',
+                  ...(event === 'StopFailure' && { error: 'server_error' }),
+                },
+          ),
         ),
         stdout: 'ignore',
         stderr: 'inherit',
@@ -764,8 +800,16 @@ test.each([
     expect((await run(scenario === 'foreign report' ? master : worker, ['post', 'atlas-1', ...post])).code).toBe(0)
   if (scenario === 'card wait') writeCard(worker.key, { wait: 'CI' })
   if (scenario === 'card ask') writeCard(worker.key, { ask: 'Approve?' })
-  if (scenario === 'reminder') addEntry({ key: worker.key, text: 'Check CI', next: Date.now() + 60_000 })
-  if (scenario === 'active verify') {
+  const reminder =
+    scenario === 'reminder' || scenario === 'turn-resume reminder'
+      ? addEntry({
+          key: worker.key,
+          ...(scenario === 'turn-resume reminder' && { kind: 'turn-resume' }),
+          text: 'Check CI',
+          next: Date.now() + 60_000,
+        })
+      : null
+  if (scenario === 'active verify' || scenario === 'held verify') {
     const db = openDb({ create: false })
     assert.ok(db)
     try {
@@ -779,7 +823,9 @@ test.each([
           set: {
             status: 'done',
             hold: true,
-            verifier: { key: mapper.key, name: mapper.name, at: NOW, until: NOW + 60_000 },
+            ...(scenario === 'active verify' && {
+              verifier: { key: mapper.key, name: mapper.name, at: NOW, until: NOW + 60_000 },
+            }),
           },
         }),
       )
@@ -793,6 +839,15 @@ test.each([
   await Promise.all([hook(stop), hook(stop)])
   expect(reminders()).toHaveLength(expected ? 1 : 0)
   expect(await json(master, ['show', 'atlas-1'])).toEqual(before)
+  const verify = scenario === 'active verify' || scenario === 'held verify'
+  if (scenario === 'card wait' || scenario === 'card ask' || reminder || verify) {
+    writeCard(worker.key, { wait: '', ask: '' })
+    if (reminder) removeEntry(reminder.id)
+    if (verify) expect((await run(master, ['post', 'atlas-1', '--status', 'doing'])).code).toBe(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(1)
+  }
   if (expected) {
     const [entry] = reminders()
     assert.ok(entry)

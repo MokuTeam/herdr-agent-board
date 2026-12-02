@@ -22,6 +22,7 @@ import { teamConfig } from '../core/team.ts'
 import { todosConfig, todosNews } from '../core/todos.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { threadsConfig } from '../core/work-threads.ts'
+import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
 function emit(context: string | null): void {
   if (context) {
@@ -40,13 +41,16 @@ async function main(): Promise<void> {
   const input: unknown = JSON.parse(raw || '{}')
   if (!isRecord(input)) return emit(null)
   const event = input.hookEventName
-  if (event !== 'SessionStart' && event !== 'PreInvocation') return emit(null)
+  if (event !== 'SessionStart' && event !== 'PreInvocation' && event !== 'Stop') return emit(null)
   const sid = input.conversationId
   const pane = process.env.HERDR_PANE_ID
   if (!pane || typeof sid !== 'string' || !isAgySession(sid)) return emit(null)
   const own = process.env.ANTIGRAVITY_CONVERSATION_ID
   if (own && own !== sid) return emit(null)
 
+  const rawConfig = readConfigFile()
+  const trackTurn = rawConfig && threadTurnsEnabled(rawConfig)
+  if (event === 'Stop' && !trackTurn) return emit(null)
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== AGY_AGENT) return emit(null)
   // If herdr already knows the pane's conversation id, only that root conversation may write its card.
@@ -66,6 +70,11 @@ async function main(): Promise<void> {
     await reportAgySession(pane, sid, transcript).catch(() => {})
   }
 
+  if (event === 'Stop') {
+    if (rawConfig && agent.session === sid) await threadTurn(rawConfig, sid, 'stop', pane).catch(() => {})
+    return emit(null)
+  }
+
   const card = readCard(sid)
   const patch: CardPatch = {}
   const parentClaude = process.env.CLAUDE_CODE_SESSION_ID || false
@@ -79,6 +88,8 @@ async function main(): Promise<void> {
     (steps !== null ? card?.agyTurnSteps !== steps : typeof input.invocationNum !== 'number' || invNum <= 1)
   if (steps !== null && card?.agyTurnSteps !== steps) patch.agyTurnSteps = steps
 
+  if (isNewTurn && rawConfig && trackTurn && agent.session === sid)
+    await threadTurn(rawConfig, sid, 'start', pane).catch(() => {})
   if (isNewTurn && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     if (!isNotice(input.lastUserInput)) Object.assign(patch, { ask: '', askSince: '' })

@@ -77,7 +77,7 @@ async function installShown(profile: Profile): Promise<InstallResult> {
   // Wake's hooks too while config.json says wake is on, as the install action reads it (#119).
   const raw = readConfigFile()
   const wake = wakeSwitch({ exists: existsSync(configFile()), raw })
-  const stopFailure = !raw?.node && !!threadsConfig(raw?.threads)
+  const stopFailure = !!raw?.node || !!threadsConfig(raw?.threads)
   const out = installInto(profile.dir, paths, { wake, stopFailure })
   if (!out.ok) return { ok: false, error: out.error }
   // The board's MCP server in the profile's user scope (#814), as the install action puts it; a

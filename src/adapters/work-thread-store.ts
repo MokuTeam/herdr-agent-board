@@ -281,6 +281,7 @@ function sameKey(db: BoardDb, key: string, exact = false): ThreadHead | null {
 export interface ListFilter {
   lane?: string
   status?: ThreadStatus
+  assignee?: string
   /** Done and dropped ones too. */
   closed?: boolean
   /** Only these ids. */
@@ -299,6 +300,10 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
     where.push('status = ?')
     params.push(f.status)
   } else if (!f.closed) where.push("status NOT IN ('done', 'dropped')")
+  if (f.assignee !== undefined) {
+    where.push("json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?")
+    params.push(f.assignee)
+  }
   if (f.ids) {
     if (!f.ids.length) return []
     where.push(`id IN (${f.ids.map(() => '?').join(', ')})`)

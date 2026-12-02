@@ -45,6 +45,7 @@ import { todosConfig, todosNews } from '../core/todos.ts'
 import type { Config } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { threadsConfig } from '../core/work-threads.ts'
+import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
@@ -116,9 +117,8 @@ async function main(): Promise<void> {
   }
   if (event === 'Stop' || event === 'StopFailure') {
     const cfg = readConfigFile()
-    if (cfg && threadsConfig(cfg.threads) && !cfg.node) {
-      const { stopThreadTurn } = await import('../services/thread-stop.ts')
-      stopThreadTurn((await boardKeyOf(pane, sid)) ?? sid)
+    if (cfg && threadTurnsEnabled(cfg)) {
+      await threadTurn(cfg, (await boardKeyOf(pane, sid)) ?? sid, 'stop', pane).catch(() => {})
     }
     return
   }
@@ -155,9 +155,8 @@ async function main(): Promise<void> {
   const boardKey = event === 'UserPromptSubmit' ? await boardKeyOf(pane, sid) : null
   if (event === 'UserPromptSubmit') {
     const cfg = readConfigFile()
-    if (cfg && threadsConfig(cfg.threads) && !cfg.node) {
-      const { beginThreadTurn } = await import('../services/thread-stop.ts')
-      beginThreadTurn(boardKey ?? sid)
+    if (cfg && threadTurnsEnabled(cfg)) {
+      await threadTurn(cfg, boardKey ?? sid, 'start', pane).catch(() => {})
     }
   }
   const boardCard = boardKey ? readCard(boardKey) : card

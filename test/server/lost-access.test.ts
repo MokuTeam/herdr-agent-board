@@ -33,12 +33,13 @@ function writeClaudeLine(file: string, entry: Record<string, unknown>): void {
 
 const notified = (box: Sandbox): string[][] => box.calls().filter(c => c[0] === 'notification' && c[1] === 'show')
 
-test.each([[false], [true]] as const)(
-  'Claude usage limit notifies parent and desktop once, with threads=%s',
-  usageLimit,
-)
+test.each([
+  [false, false],
+  [true, false],
+  [true, true],
+] as const)('Claude provider failure lifecycle, threads=%s generic=%s', usageLimit)
 
-async function usageLimit(threads: boolean) {
+async function usageLimit(threads: boolean, generic: boolean) {
   const box = await sandbox()
   const home = box.env.HOME as string
   const claudeDir = join(home, '.claude')
@@ -125,26 +126,37 @@ async function usageLimit(threads: boolean) {
       message: {
         role: 'assistant',
         model: '<synthetic>',
-        content: [{ type: 'text', text: "You've hit your limit · resets 6pm (UTC)" }],
+        content: [
+          {
+            type: 'text',
+            text: generic ? 'API Error: 400 Fixture provider failure.' : "You've hit your limit · resets 6pm (UTC)",
+          },
+        ],
       },
     }
     writeClaudeLine(childFile, { ...limit, timestamp: new Date(Date.now() - 60_000).toISOString() })
 
     items = await refreshBoard(url, proc)
     const child = items.find(i => i.key === CLAUDE_CHILD)
-    expect(child?.column).toBe('me')
-    expect(child?.attention).toBe('access')
-    expect(child?.question).toMatch(/^limit until /)
-    expect(notified(box)).toHaveLength(1)
+    if (generic) {
+      expect(child?.lostAccess).toBeUndefined()
+      expect(notified(box)).toHaveLength(0)
+    } else {
+      expect(child?.column).toBe('me')
+      expect(child?.attention).toBe('access')
+      expect(child?.question).toMatch(/^limit until /)
+      expect(notified(box)).toHaveLength(1)
+    }
 
     // Parent received one scheduled notice.
     const sched = (await (await fetch(`${url}/api/board`)).json()) as {
       schedules: { key: string; text: string; by?: string }[]
     }
-    expect(sched.schedules.filter(s => s.key === CLAUDE_PARENT && s.by === 'lost-access')).toHaveLength(1)
-    expect(sched.schedules.find(s => s.key === CLAUDE_PARENT && s.by === 'lost-access')?.text).toMatch(
-      /^ben lost access: limit until /,
-    )
+    expect(sched.schedules.filter(s => s.key === CLAUDE_PARENT && s.by === 'lost-access')).toHaveLength(generic ? 0 : 1)
+    if (!generic)
+      expect(sched.schedules.find(s => s.key === CLAUDE_PARENT && s.by === 'lost-access')?.text).toMatch(
+        /^ben lost access: limit until /,
+      )
 
     const threadReminders = () =>
       fetch(`${url}/api/board`)
@@ -163,7 +175,7 @@ async function usageLimit(threads: boolean) {
 
     // Second refresh does NOT repeat notifications.
     await refreshBoard(url, proc)
-    expect(notified(box)).toHaveLength(1)
+    expect(notified(box)).toHaveLength(generic ? 0 : 1)
     expect(await threadReminders()).toHaveLength(threads ? 1 : 0)
 
     // Next successful turn clears the card back to idle.

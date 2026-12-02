@@ -117,7 +117,7 @@ export function isRememberedCall(cmd: string, argv: readonly string[]): boolean 
   if (isKeptCall(cmd, argv)) return true
   const sub = argv[0] ?? ''
   // A thread ask with options (#781), not kept (isKeptCall): sent again, still one decision.
-  if (cmd === 'thread' || cmd === 'threads') return sub === 'verdict' || sub === 'ask'
+  if (cmd === 'thread' || cmd === 'threads') return sub === 'verdict' || sub === 'ask' || sub === 'turn'
   if (cmd === 'send' || cmd === 'away' || cmd === 'remind' || cmd === 'every' || cmd === 'unschedule') return true
   // spawn-agent's start (#760): a call sent again on a new stream must not start a second session.
   if (cmd === 'spawn' || cmd === 'workdesk') return true

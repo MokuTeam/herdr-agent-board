@@ -59,10 +59,10 @@ import { turnResumeConfig } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
 import type { WakeView } from '../core/wake/view.ts'
 import { watchesConfig } from '../core/watches.ts'
-import { threadsConfig } from '../core/work-threads.ts'
 import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
+import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { collect } from '../services/board.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
@@ -71,7 +71,6 @@ import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
 import { hooksInPlace } from '../services/profiles.ts'
 import { type Terminals, terminalOn } from '../services/terminals.ts'
-import { stopThreadTurn } from '../services/thread-stop.ts'
 import type { TurnResumeService } from '../services/turn-resume.ts'
 
 export interface BoardState {
@@ -411,8 +410,9 @@ export function createBoardState({
     // process and its pipe.
     // Tasks (#202) only while config.json turns them on: off, the page sees none.
     const todos = todosConfig(cfg.todos)
-    const mine = items.map(({ transcript, claudeRoot, alive, since, pipe, apiError, todos: own, ...rest }) =>
-      launches.decorate(todos && own ? { ...rest, todos: own } : rest),
+    const mine = items.map(
+      ({ transcript, claudeRoot, alive, since, pipe, apiError, apiErrorAt, todos: own, ...rest }) =>
+        launches.decorate(todos && own ? { ...rest, todos: own } : rest),
     )
     // A node's own cards show its questions with options as its master holds them (#784).
     const fromMaster = masterDecisions?.() ?? null
@@ -658,8 +658,8 @@ export function createBoardState({
   const warned = new Set<string>()
   const lostAccess = createLostAccessMonitor({
     log,
-    onLostTurn: (item, at) =>
-      !cfg.node && !!threadsConfig(cfg.threads) && !parseNodeKey(item.key) && stopThreadTurn(item.key, at),
+    onFailedTurn: (item, at) =>
+      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(cfg, item.key, 'stop', item.pane, at),
   })
   async function warnWrongProfiles(): Promise<void> {
     const wrong = items.filter(i => i.profileWanted && !warned.has(i.key))

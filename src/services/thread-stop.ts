@@ -22,21 +22,29 @@ const turnsDir = () => join(stateDir(), 'thread-turns')
 const turnFile = (assignee: string) => join(turnsDir(), `${createHash('sha256').update(assignee).digest('hex')}.json`)
 
 /** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string): void {
+export function beginThreadTurn(assignee: string, at = Date.now()): void {
   mkdirSync(turnsDir(), { recursive: true })
   updateJson(
     turnFile(assignee),
-    state => ({
-      sent: state?.sent ?? [],
-      cursor: state?.cursor ?? 0,
-      turn: { since: withThreadsDb(false, db => (db ? threadsRev(db) : 0)), at: Date.now() },
-    }),
+    state =>
+      state?.turn && state.turn.at >= at
+        ? undefined
+        : {
+            sent: state?.sent ?? [],
+            cursor: state?.cursor ?? 0,
+            turn: { since: withThreadsDb(false, db => (db ? threadsRev(db) : 0)), at },
+          },
     isState,
   )
 }
 
+export function hasThreadWait(assignee: string): boolean {
+  const card = readCard(assignee)
+  return !!(card?.wait || card?.ask || listEntries().some(entry => entry.key === assignee))
+}
+
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
-export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
+export function stopThreadTurn(assignee: string, failedAt?: number, waiting = false): boolean {
   const file = turnFile(assignee)
   if (!existsSync(file)) return false
   let scheduled = false
@@ -48,8 +56,6 @@ export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
 
       // The turn file lock also serializes Stop with the lost-access fallback.
       const sent = new Set(state.sent)
-      const card = readCard(assignee)
-      const waits = card?.wait || card?.ask || listEntries().some(entry => entry.key === assignee && !entry.kind)
       let cursor = state.cursor
       const retry = withThreadsDb(false, db => {
         if (!db) return false
@@ -63,15 +69,15 @@ export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
             sent.delete(entry.thread)
             if (entry.seq > turn.since) reported.add(entry.thread)
           }
-          if (waits) return false
+          if (waiting || hasThreadWait(assignee)) return false
 
           const now = Date.now()
-          for (const head of listThreads(db, { status: 'doing' })) {
+          for (const head of listThreads(db, { status: 'doing', assignee })) {
             const holder = head.createdBy
             if (
-              !isSession(head.assignee, assignee) ||
               holder.kind !== 'session' ||
               holder.key === assignee ||
+              head.proposed?.verify ||
               head.verify?.run ||
               reported.has(head.id) ||
               sent.has(head.id)

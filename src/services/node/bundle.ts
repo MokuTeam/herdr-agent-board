@@ -402,7 +402,7 @@ export function nodeBundleDeps(o: {
       const paths = { bun: process.execPath, ...files, binDir: join(homedir(), '.local', 'bin') }
       const raw = readConfigFile()
       const wake = wakeSwitch({ exists: existsSync(configFile()), raw })
-      const out = installInto(dir, paths, { wake })
+      const out = installInto(dir, paths, { wake, stopFailure: true })
       // The board's MCP server in the profile's user scope (#814), pointing at this node's own board.
       const id = o.profiles().find(p => p.dir === dir)?.id ?? dir
       if (out.ok && !boardMcpOff(raw))

@@ -20,6 +20,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
+import { agentGet } from '../../adapters/herdr.ts'
 import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-outbox.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { SPAWN_FOLLOW_MAX_SEC } from '../../core/launch/spawn-node.ts'
@@ -176,6 +177,17 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         if (!isText(self.why) || !self.why) return bad('self')
         validatedSelf = { why: self.why }
       }
+    }
+    if (cmd === 'thread' && argv[0] === 'turn') {
+      const pane = argv[4]
+      if (session.startsWith('@') || argv.length !== 5 || !pane || pane.length > 256)
+        return { status: 200, body: answered({ code: 126, out: [], err: ['invalid thread turn session'] }) }
+      const agent = await agentGet(pane, 1500).catch(() => null)
+      if (!agent?.kind || agent.session !== session)
+        return {
+          status: 200,
+          body: answered({ code: 126, out: [], err: ['thread turn does not match the pane session'] }),
+        }
     }
     // Kept or not by what the command is, not by what the caller says.
     const keep = isKeptCall(cmd, argv)
