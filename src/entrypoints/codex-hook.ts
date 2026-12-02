@@ -32,11 +32,11 @@ async function main(): Promise<void> {
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== CODEX_AGENT || agent.session !== sid) return
   if (event === 'Stop') {
-    if (raw) await threadTurn(sid, 'stop', Date.now(), {}).catch(() => {})
+    if (raw) await threadTurn(raw, sid, 'stop', pane, Date.now(), {}).catch(() => {})
     return
   }
   if (raw && trackTurn && event === 'UserPromptSubmit')
-    await threadTurn(sid, 'start', Date.now(), { prompt: typeof input.prompt === 'string' ? input.prompt : '' }).catch(
+    await threadTurn(raw, sid, 'start', pane, Date.now(), { prompt: typeof input.prompt === 'string' ? input.prompt : '' }).catch(
       () => {},
     )
   const card = readCard(sid)

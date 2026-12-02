@@ -58,7 +58,7 @@ export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?:
   })
 }
 
-function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
+export function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
   const card = readCard(assignee)
   return !!(
     card?.wait ||
@@ -68,7 +68,7 @@ function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
 }
 
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
-export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex = false): boolean {
+export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex = false, remoteWaiting = false): boolean {
   return withThreadsDb(false, db => {
     if (!db || !hasDoingThread(db, assignee)) return false
     const file = turnFile(assignee)
@@ -101,7 +101,7 @@ export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex 
               if (nativeCodex && entry.set?.state) checkpoints.set(entry.thread, entry)
             }
           }
-          if (hasThreadWait(assignee, turn.continuation)) return false
+          if (remoteWaiting || hasThreadWait(assignee, turn.continuation)) return false
 
           const now = Date.now()
           for (const head of listThreads(db, { status: 'doing', assignee })) {
