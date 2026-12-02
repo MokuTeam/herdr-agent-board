@@ -31,15 +31,20 @@
   isolation: isolate;
 }
 
+/* border-radius uses the token instead of inherit so transform animations on .card stay on Blink's
+   independent-property fast path; content is set only on states that actually draw or melt frost. */
 :root[data-snow="1"] .card::before {
-  content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
-  border-radius: inherit;
+  border-radius: var(--r-md, var(--radius));
   background-repeat: no-repeat;
   pointer-events: none;
   opacity: 0;
+}
+
+:root[data-snow="1"][data-look="terminal"] .card::before {
+  border-radius: var(--radius);
 }
 
 /* Working and Done stay clean on the body once settled. */
@@ -52,6 +57,7 @@
 :root[data-snow="1"] .card[data-col="me"]::before,
 :root[data-snow="1"] .card[data-col="work"].snow-from-me::before,
 :root[data-snow="1"] .card[data-col="done"].snow-from-me::before {
+  content: "";
   --snow-frost: me;
   opacity: 0.85;
   background-position: left top, right top, left bottom, right bottom;
@@ -63,6 +69,7 @@
 :root[data-snow="1"] .card[data-col="ext"]::before,
 :root[data-snow="1"] .card[data-col="work"].snow-from-ext::before,
 :root[data-snow="1"] .card[data-col="done"].snow-from-ext::before {
+  content: "";
   --snow-frost: ext;
   opacity: 0.92;
   background-position: top, bottom, left, right;
@@ -77,6 +84,7 @@
 :root[data-snow="1"] .card[data-col="idle"]::before,
 :root[data-snow="1"] .card[data-col="work"].snow-from-idle::before,
 :root[data-snow="1"] .card[data-col="done"].snow-from-idle::before {
+  content: "";
   --snow-frost: idle;
   opacity: 1;
   background-position: top, bottom, left, right;

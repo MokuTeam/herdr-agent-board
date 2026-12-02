@@ -646,3 +646,75 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 })
+
+describe('snow cost optimizations (#1072)', () => {
+  test('flight reads inline translate3d transforms without calling getComputedStyle and falls back otherwise', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div class="card"></div></body></html>', {
+      url: 'http://localhost/',
+    })
+    const card = dom.window.document.querySelector<HTMLElement>('.card')
+    if (!card) throw new Error('missing card')
+
+    const g = globalThis as Record<string, unknown>
+    const prevComputed = Object.getOwnPropertyDescriptor(g, 'getComputedStyle')
+    const prevMatrix = Object.getOwnPropertyDescriptor(g, 'DOMMatrixReadOnly')
+    let computedCalls = 0
+    Object.defineProperty(g, 'getComputedStyle', {
+      configurable: true,
+      writable: true,
+      value: (el: HTMLElement) => {
+        computedCalls++
+        return { transform: el.dataset.computedTransform ?? 'none' }
+      },
+    })
+    Object.defineProperty(g, 'DOMMatrixReadOnly', {
+      configurable: true,
+      writable: true,
+      value: class {
+        m41 = 0
+        m42 = 0
+        constructor(value: string) {
+          const m = value.match(/matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+),\s*([-\d.]+)\)/)
+          if (m) {
+            this.m41 = Number(m[1])
+            this.m42 = Number(m[2])
+          }
+        }
+      },
+    })
+
+    try {
+      const { flight } = await import('../../web/src/components/SnowCanvas.tsx')
+
+      // Not moving: returns zero without calling getComputedStyle.
+      card.style.transform = 'translate3d(40px, -20px, 0px)'
+      expect(flight(card)).toEqual({ slide: 0, lift: 0 })
+      expect(computedCalls).toBe(0)
+
+      // Inline translate3d while moving: hits fast path with zero getComputedStyle calls.
+      card.classList.add('moving')
+      expect(flight(card)).toEqual({ slide: 40, lift: -20 })
+      expect(computedCalls).toBe(0)
+
+      card.style.transform = 'translate3d(-12.5px, 3e1px, 0px)'
+      expect(flight(card)).toEqual({ slide: -12.5, lift: 30 })
+      expect(computedCalls).toBe(0)
+
+      // Non-translate3d transform falls back to getComputedStyle + DOMMatrixReadOnly.
+      card.style.transform = 'scale(1.02)'
+      card.dataset.computedTransform = 'matrix(1, 0, 0, 1, 18, -9)'
+      expect(flight(card)).toEqual({ slide: 18, lift: -9 })
+      expect(computedCalls).toBe(1)
+
+      card.style.transform = ''
+      card.dataset.computedTransform = 'none'
+      expect(flight(card)).toEqual({ slide: 0, lift: 0 })
+      expect(computedCalls).toBe(2)
+    } finally {
+      if (prevComputed) Object.defineProperty(g, 'getComputedStyle', prevComputed)
+      else delete g.getComputedStyle
+      if (prevMatrix) Object.defineProperty(g, 'DOMMatrixReadOnly', prevMatrix)
+      else delete g.DOMMatrixReadOnly
+    }
+  })
+})
