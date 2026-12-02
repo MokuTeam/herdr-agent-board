@@ -4,15 +4,19 @@
 // test against the fake herdr sends (test/services/thread-events.test.ts).
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
-import { stateDir } from '../../src/adapters/paths.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { configDir, stateDir } from '../../src/adapters/paths.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { appendEntry, findThread } from '../../src/adapters/work-thread-store.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { beginThreadTurn, stopThreadTurn } from '../../src/services/thread-stop.ts'
 import { isolatedHome } from '../support/env.ts'
+import { root, sandbox } from '../support/sandbox.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
 const master: Party = { kind: 'session', key: '11111111-1111-4111-8111-111111111111', name: 'master' }
@@ -688,4 +692,217 @@ test('threads follow the assignee unless the lane was set explicitly (#903)', as
   }
   const legacyAfter = await json(master, ['set', legacyKey, '--assignee', 'worker'], opts)
   expect(legacyAfter.thread.lane).toBe('personal')
+})
+
+const worker = { kind: 'session', key: '22222222-2222-4222-8222-222222222222', name: 'worker' } as const satisfies Party
+
+test.each([
+  ['missing report', [], true],
+  ['Codex missing report', [], true],
+  ['pi bridge missing report', [], true],
+  ['agy missing report', [], true],
+  ['agy API failure', [], true],
+  ['agy token limit', [], true],
+  ['old report', [], true],
+  ['done', ['--status', 'done'], false],
+  ['waiting', ['--waiting', 'CI'], false],
+  ['report', ['--state', 'Checked the input'], false],
+  ['foreign report', ['--summary', 'Master checked the input'], true],
+  ['foreign assignment', [], false],
+  ['card wait', [], false],
+  ['card ask', [], false],
+  ['reminder', [], false],
+  ['turn-resume reminder', [], false],
+  ['self assignment', [], false],
+  ['active verify', [], false],
+  ['held verify', [], false],
+  ['API failure', [], true],
+] as const)('thread Stop · %s', async (scenario, post, expected) => {
+  const harness =
+    scenario === 'Codex missing report'
+      ? 'codex'
+      : scenario === 'pi bridge missing report'
+        ? 'pi'
+        : scenario.startsWith('agy ')
+          ? 'agy'
+          : null
+  const assignee = harness === 'pi' ? mapper : worker
+  const box = harness ? await sandbox() : null
+  box?.state({ 'agent get w1:p2': { result: { agent: { agent: harness, agent_session: { value: assignee.key } } } } })
+  const { dir, run, json } = setUp({ threads: { cases: true } })
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
+  const made = await run(
+    scenario === 'self assignment' ? worker : master,
+    ['new', '--to', scenario === 'foreign assignment' ? 'atlas-mapper' : 'worker', 'Map prices'],
+    {
+      findSession: async name => (name === 'worker' ? assignee : (sessions[name] ?? null)),
+    },
+  )
+  expect(made.code).toBe(0)
+  async function hook(event: string) {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        join(
+          root,
+          harness === 'codex' || harness === 'agy' ? `src/entrypoints/${harness}-hook.ts` : 'src/entrypoints/hook.ts',
+        ),
+      ],
+      {
+        env: {
+          ...process.env,
+          HERDR_PANE_ID: 'w1:p2',
+          PI_CODING_AGENT: harness === 'pi' ? '1' : '',
+          CODEX_THREAD_ID: worker.key,
+          ...(box && {
+            HERDR_BIN_PATH: box.env.HERDR_BIN_PATH,
+            FAKE_HERDR_STATE: box.env.FAKE_HERDR_STATE,
+            FAKE_HERDR_LOG: box.env.FAKE_HERDR_LOG,
+          }),
+        },
+        stdin: new TextEncoder().encode(
+          JSON.stringify(
+            harness === 'agy'
+              ? {
+                  hookEventName: event === 'UserPromptSubmit' ? 'PreInvocation' : 'Stop',
+                  conversationId: worker.key,
+                  cwd: dir,
+                  invocationNum: 1,
+                  ...(event !== 'UserPromptSubmit' && {
+                    terminationReason:
+                      scenario === 'agy API failure'
+                        ? 'ERROR'
+                        : scenario === 'agy token limit'
+                          ? 'MAX_TOKEN_BUDGET_EXCEEDED'
+                          : 'NO_TOOL_CALL',
+                    fullyIdle: true,
+                  }),
+                }
+              : {
+                  hook_event_name: event,
+                  session_id: worker.key,
+                  cwd: dir,
+                  prompt: 'Continue',
+                  ...(event === 'StopFailure' && { error: 'server_error' }),
+                },
+          ),
+        ),
+        stdout: 'ignore',
+        stderr: 'inherit',
+      },
+    )
+    expect(await proc.exited).toBe(0)
+  }
+  if (scenario === 'old report')
+    expect((await run(worker, ['post', 'atlas-1', '--summary', 'Started earlier'])).code).toBe(0)
+  await hook('UserPromptSubmit')
+  if (post.length)
+    expect((await run(scenario === 'foreign report' ? master : worker, ['post', 'atlas-1', ...post])).code).toBe(0)
+  if (scenario === 'card wait') writeCard(worker.key, { wait: 'CI' })
+  if (scenario === 'card ask') writeCard(worker.key, { ask: 'Approve?' })
+  const reminder =
+    scenario === 'reminder' || scenario === 'turn-resume reminder'
+      ? addEntry({
+          key: worker.key,
+          ...(scenario === 'turn-resume reminder' && { kind: 'turn-resume' }),
+          text: 'Check CI',
+          next: Date.now() + 60_000,
+        })
+      : null
+  if (scenario === 'active verify' || scenario === 'held verify') {
+    const db = openDb({ create: false })
+    assert.ok(db)
+    try {
+      const head = findThread(db, 'atlas-1', 'atlas')
+      assert.ok(head)
+      db.write('verifier', tx =>
+        appendEntry(tx, head.id, {
+          at: NOW,
+          author: master,
+          type: 'system',
+          set: {
+            status: 'done',
+            hold: true,
+            ...(scenario === 'active verify' && {
+              verifier: { key: mapper.key, name: mapper.name, at: NOW, until: NOW + 60_000 },
+            }),
+          },
+        }),
+      )
+    } finally {
+      db.close()
+    }
+  }
+  const before = await json(master, ['show', 'atlas-1'])
+  const reminders = () => listEntries().filter(e => e.by === 'thread-stop')
+  const stop = scenario === 'API failure' ? 'StopFailure' : 'Stop'
+  await Promise.all([hook(stop), hook(stop)])
+  expect(reminders()).toHaveLength(expected ? 1 : 0)
+  expect(await json(master, ['show', 'atlas-1'])).toEqual(before)
+  const verify = scenario === 'active verify' || scenario === 'held verify'
+  if (scenario === 'card wait' || scenario === 'card ask' || reminder || verify) {
+    writeCard(worker.key, { wait: '', ask: '' })
+    if (reminder) removeEntry(reminder.id)
+    if (verify) expect((await run(master, ['post', 'atlas-1', '--status', 'doing'])).code).toBe(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(1)
+  }
+  if (expected) {
+    const [entry] = reminders()
+    assert.ok(entry)
+    expect(entry.key).toBe(master.key)
+    expect(promptOf(entry, entry.next)).toStartWith('[board reminder from threads] atlas-1 still doing')
+    removeEntry(entry.id)
+    await hook('Stop')
+    expect(reminders()).toHaveLength(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(0)
+    expect((await run(assignee, ['post', 'atlas-1', '--summary', 'Made progress'])).code).toBe(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(1)
+  }
+})
+
+test('thread Stop · begin leaves turn state alone without an exact doing assignment', async () => {
+  const { run } = setUp()
+  const turns = join(stateDir(), 'thread-turns')
+  expect((await run(master, ['new', '--lane', 'atlas', 'Unassigned work'])).code).toBe(0)
+  beginThreadTurn(worker.key)
+  expect(existsSync(turns)).toBe(false)
+})
+
+test('thread Stop · stop leaves turn state alone after the only doing thread closes', async () => {
+  const { run } = setUp()
+  const turns = join(stateDir(), 'thread-turns')
+  const assign = { findSession: async () => worker }
+  expect((await run(master, ['new', '--to', 'worker', 'Assigned work'], assign)).code).toBe(0)
+  beginThreadTurn(worker.key)
+  const [file] = readdirSync(turns)
+  assert.ok(file)
+  const snapshot = readFileSync(join(turns, file), 'utf8')
+  expect((await run(master, ['post', 'atlas-1', '--status', 'done'])).code).toBe(0)
+  expect(stopThreadTurn(worker.key)).toBe(false)
+  expect(readFileSync(join(turns, file), 'utf8')).toBe(snapshot)
+})
+
+test('thread Stop · a later eligible turn prunes closed thread marks and keeps open ones', async () => {
+  const { run, json } = setUp()
+  const assign = { findSession: async () => worker }
+  for (const title of ['Will close', 'Still open'])
+    expect((await run(master, ['new', '--to', 'worker', title], assign)).code).toBe(0)
+  beginThreadTurn(worker.key, 1000)
+  expect(stopThreadTurn(worker.key)).toBe(true)
+  const turns = join(stateDir(), 'thread-turns')
+  const [file] = readdirSync(turns)
+  assert.ok(file)
+  const state = () => JSON.parse(readFileSync(join(turns, file), 'utf8'))
+  expect(state().sent).toHaveLength(2)
+  expect((await run(master, ['post', 'atlas-1', '--status', 'done'])).code).toBe(0)
+  const open = await json(master, ['show', 'atlas-2'])
+  beginThreadTurn(worker.key, 2000)
+  expect(state().sent).toEqual([open.thread.id])
 })

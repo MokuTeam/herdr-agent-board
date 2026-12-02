@@ -325,6 +325,7 @@ export interface TranscriptInfo {
   replied?: boolean
   /** lastText is Claude Code's own API error message (isApiErrorMessage on its line, #489). */
   apiError?: boolean
+  apiErrorAt?: number
   /** The newest turn ended in a lost-access error (usage limit, logged out, expired login) with no success after (#632). */
   lostAccess?: LostAccess
   /** The time of its newest user or assistant line. */
@@ -386,6 +387,8 @@ export interface Item {
   lastText?: string
   /** Its last words are Claude Code's own API error message (isApiErrorMessage, #489); absent otherwise. Kept off the payload. */
   apiError?: true
+  /** The timestamp of that API error, for the end-of-turn observer. Kept off the payload. */
+  apiErrorAt?: number
   /** Lost-access state from the session's transcript (#632); cleared on the next successful turn. */
   lostAccess?: LostAccess
   /** The time of its transcript's newest user or assistant line (#321), else null. */

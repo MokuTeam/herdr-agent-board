@@ -586,6 +586,7 @@ export async function collect(
           }),
       // its last words are an API error (#489, the away journal's "stopped on an error"); off the payload
       ...(info.apiError && { apiError: true as const }),
+      ...(info.apiErrorAt && info.apiErrorAt >= floorAt && { apiErrorAt: info.apiErrorAt }),
       ...(lostAccess && { lostAccess }),
       ...context,
       tool,

@@ -281,10 +281,17 @@ function sameKey(db: BoardDb, key: string, exact = false): ThreadHead | null {
 export interface ListFilter {
   lane?: string
   status?: ThreadStatus
+  assignee?: string
   /** Done and dropped ones too. */
   closed?: boolean
   /** Only these ids. */
   ids?: readonly string[]
+}
+
+const SESSION_ASSIGNEE = "json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?"
+
+export function hasDoingThread(db: BoardDb, assignee: string): boolean {
+  return !!db.db.query(`SELECT 1 FROM threads WHERE status = 'doing' AND ${SESSION_ASSIGNEE} LIMIT 1`).get(assignee)
 }
 
 /** Heads, the newest change first. */
@@ -299,6 +306,10 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
     where.push('status = ?')
     params.push(f.status)
   } else if (!f.closed) where.push("status NOT IN ('done', 'dropped')")
+  if (f.assignee !== undefined) {
+    where.push(SESSION_ASSIGNEE)
+    params.push(f.assignee)
+  }
   if (f.ids) {
     if (!f.ids.length) return []
     where.push(`id IN (${f.ids.map(() => '?').join(', ')})`)

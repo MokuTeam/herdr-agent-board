@@ -36,7 +36,8 @@ test('--agy installs hooks, skills, shims and herdr integration, preserving herd
     expect(parsed.herdr?.PreInvocation?.[0]?.command).toBe('herdr-state')
     expect(parsed['agent-board']?.SessionStart).toHaveLength(1)
     expect(parsed['agent-board']?.PreInvocation).toHaveLength(1)
-    expect(text.match(/agy-hook\.ts/g)).toHaveLength(2)
+    expect(parsed['agent-board']?.Stop).toEqual(parsed['agent-board']?.PreInvocation)
+    expect(text.match(/agy-hook\.ts/g)).toHaveLength(3)
     expect(readFileSync(`${file}.bak-agent-board`, 'utf8')).toBe(before)
 
     const mcp = JSON.parse(readFileSync(mcpFile, 'utf8')) as {

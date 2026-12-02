@@ -45,6 +45,7 @@ import { todosConfig, todosNews } from '../core/todos.ts'
 import type { Config } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { threadsConfig } from '../core/work-threads.ts'
+import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
@@ -114,6 +115,13 @@ async function main(): Promise<void> {
     if (asking) writeCard(sid, { asking })
     return
   }
+  if (event === 'Stop' || event === 'StopFailure') {
+    const cfg = readConfigFile()
+    if (cfg && threadTurnsEnabled(cfg)) {
+      await threadTurn((await boardKeyOf(pane, sid)) ?? sid, 'stop').catch(() => {})
+    }
+    return
+  }
   const card = readCard(sid)
   // What changes on the card, written at once. First the session's folder and its profile, where
   // the card says otherwise.
@@ -145,6 +153,12 @@ async function main(): Promise<void> {
   // pi's card is told the profile too: the folder this Claude runs in is the account pi's turn
   // goes to, whichever of the bridge's providers it took.
   const boardKey = event === 'UserPromptSubmit' ? await boardKeyOf(pane, sid) : null
+  if (event === 'UserPromptSubmit') {
+    const cfg = readConfigFile()
+    if (cfg && threadTurnsEnabled(cfg)) {
+      await threadTurn(boardKey ?? sid, 'start').catch(() => {})
+    }
+  }
   const boardCard = boardKey ? readCard(boardKey) : card
   // Decisions (#487): the decision the ask carries is closed first, the owner's answer or withdrawn,
   // from the cards as read: the board, seeing a card without it, would take it for one left behind.

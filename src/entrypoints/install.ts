@@ -203,7 +203,7 @@ if (args.includes('--agy')) {
       ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
     ].map(s => ({ ...s, text: readText(s.from) }))
     writeAgySkills(dir, agySkills)
-    console.log(`Antigravity CLI hooks: SessionStart, PreInvocation -> ${script} in ${plan.file}`)
+    console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
     if (mcpOn()) console.log(`Antigravity CLI MCP: the board's tools -> ${paths.cli} mcp --http in ${mcpPlan.file}`)
     console.log(
       settingsPlan.statusLineSet
@@ -267,7 +267,7 @@ if (args.includes('--codex')) {
     }
     installCodexHooks(plan)
     installShims()
-    console.log(`Codex hooks: SessionStart, UserPromptSubmit -> ${script} in ${plan.file}`)
+    console.log(`Codex hooks: SessionStart, UserPromptSubmit, Stop -> ${script} in ${plan.file}`)
     if (mcpOn()) {
       const mcp = editCodexToml(join(dir, 'config.toml'), boardMcpUrl(loadConfig().port))
       if (mcp.action !== 'same') console.log(registeredLine(mcp))
@@ -374,7 +374,9 @@ try {
     }
     const out = installInto(profile.dir, paths, { toast, create, wake })
     if (!out.ok) throw new Error(out.error)
-    console.log(`hooks: SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`)
+    console.log(
+      `hooks: SessionStart, UserPromptSubmit, Stop, StopFailure, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`,
+    )
     console.log(
       out.statusLineSet ? `status line: ${paths.statusline}` : `status line in ${out.file}: left as it was (not ours)`,
     )
@@ -415,7 +417,7 @@ try {
     try {
       const plan = agyHooksPlan(dir, script)
       installAgyHooks(plan)
-      console.log(`Antigravity CLI hooks: SessionStart, PreInvocation -> ${script} in ${plan.file}`)
+      console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
       if (Bun.which('bun') === null)
         console.log('Antigravity CLI hooks: warning: bun is not on PATH; add Bun to PATH before starting agy.')
     } catch (err) {

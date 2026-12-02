@@ -1,14 +1,14 @@
 // Antigravity CLI hooks live in `~/.gemini/config/hooks.json`, MCP in `~/.gemini/config/mcp_config.json`,
 // and statusLine in `~/.gemini/antigravity-cli/settings.json`.
 // Each top-level hook key is a named hook group (e.g. `"herdr"`, `"agent-board"`), and
-// `SessionStart` / `PreInvocation` are flat arrays of command handler objects.
+// `SessionStart` / `PreInvocation` / `Stop` are flat arrays of command handler objects.
 import { normPath, quote } from './install-plan.ts'
 import { stdioMcpEntry } from './mcp-register.ts'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 export const AGY_HOOK_KEY = 'agent-board'
-export const AGY_HOOK_EVENTS = ['SessionStart', 'PreInvocation'] as const
+export const AGY_HOOK_EVENTS = ['SessionStart', 'PreInvocation', 'Stop'] as const
 export const AGY_MCP_KEY = 'agent-board'
 
 // An argv marker survives a moved checkout without adding non-schema fields to hooks.json.
@@ -71,7 +71,7 @@ function isOurHandler(entry: unknown, ours: (cmd: string) => boolean): boolean {
 
 /**
  * Plan the next `~/.gemini/config/hooks.json` with agent-board's `SessionStart` and
- * `PreInvocation` hooks under the `"agent-board"` key, preserving `"herdr"` and every
+ * `PreInvocation` and `Stop` hooks under the `"agent-board"` key, preserving `"herdr"` and every
  * other user or plugin hook untouched.
  */
 export function planAgyHooks(settings: unknown, script: string): Record<string, unknown> {

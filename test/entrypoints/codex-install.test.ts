@@ -37,7 +37,7 @@ test('--codex installs only Codex hooks and commands, preserving herdr and the o
     expect(result.stdout).toContain('review and trust these hooks in /hooks')
     const text = readFileSync(file, 'utf8')
     expect(text).toContain('herdr-state')
-    expect(text.match(/codex-hook\.ts/g)).toHaveLength(2)
+    expect(text.match(/codex-hook\.ts/g)).toHaveLength(3)
     expect(readFileSync(`${file}.bak-agent-board`, 'utf8')).toBe(before)
     if (n === 0) {
       // herdr's real installer appends its own hook after ours.
@@ -129,7 +129,7 @@ test('--codex --codex-home puts hooks, links and skills in the dedicated folder 
     const result = await run()
     expect(result.code).toBe(0)
     expect(result.stderr).toBe('')
-    expect(readFileSync(join(dir, 'hooks.json'), 'utf8').match(/codex-hook\.ts/g)).toHaveLength(2)
+    expect(readFileSync(join(dir, 'hooks.json'), 'utf8').match(/codex-hook\.ts/g)).toHaveLength(3)
     // Named in Codex's /hooks instead of "Unnamed hook", once each however often it runs.
     expect(readFileSync(join(dir, 'hooks.json'), 'utf8').match(/"statusMessage"/g)).toHaveLength(2)
     expect(readFileSync(join(dir, 'auth.json'), 'utf8')).toBe('{"t":1}')

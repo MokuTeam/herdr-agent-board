@@ -74,6 +74,8 @@ test('install: settings.json backed up and rewritten with the Bun path, shims in
     hooks: {
       SessionStart: [own, ours],
       UserPromptSubmit: [ours],
+      Stop: [ours],
+      StopFailure: [ours],
       PreToolUse: [{ matcher: 'AskUserQuestion', ...ours }],
     },
     statusLine: { type: 'command', command: command('statusline.ts') },
@@ -126,6 +128,8 @@ test('install: "hooks" that is not an object is replaced with the board’s, as 
   assert.deepEqual(after.hooks, {
     SessionStart: [ours],
     UserPromptSubmit: [ours],
+    Stop: [ours],
+    StopFailure: [ours],
     PreToolUse: [{ matcher: 'AskUserQuestion', ...ours }],
   })
   assert.equal(readFileSync(join(claude, 'settings.json.bak-agent-board'), 'utf8'), original)
@@ -162,7 +166,10 @@ test('install in a sandbox: the commands, the hooks once, a backup, and notifica
   assert.ok(existsSync(`${settingsFile}.bak-agent-board`))
   const after = JSON.parse(readFileSync(settingsFile, 'utf8'))
   assert.equal(after.hooks.SessionStart.length, 1)
-  assert.deepEqual(after.hooks.Stop, [{ hooks: [{ type: 'command', command: 'theirs' }] }])
+  assert.deepEqual(after.hooks.Stop, [
+    { hooks: [{ type: 'command', command: 'theirs' }] },
+    after.hooks.UserPromptSubmit[0],
+  ])
   assert.match(first.out, /commands: board, spawn-agent/)
   assert.match(first.out, /Sleep and wake is off/) // and how to turn it on, from the check
   assert.match(first.out, /things? need/)
@@ -170,7 +177,7 @@ test('install in a sandbox: the commands, the hooks once, a backup, and notifica
   assert.equal(second.code, 0, second.out)
   const again = JSON.parse(readFileSync(settingsFile, 'utf8'))
   assert.equal(again.hooks.SessionStart.length, 1)
-  assert.equal(again.hooks.Stop.length, windows ? 2 : 1)
+  assert.equal(again.hooks.Stop.length, windows ? 3 : 2)
   // Someone else's command of that name is left alone.
   writeFileSync(join(home, '.local', 'bin', 'spawn-agent'), '#!/bin/sh\necho mine\n')
   assert.match((await run()).out, /skipped .*spawn-agent: exists and is not ours/)
@@ -245,7 +252,7 @@ test('install writes into every shown profile and touches no hidden one', async 
     expect(read(home, p, 'skills', 'herdr-agents', 'SKILL.md')).toBe(skill)
     expect(read(home, p, 'skills', 'agent-board-team', 'SKILL.md')).toBe(teamSkill)
     expect(stdout).toContain(
-      `skill: ${join(home, p, 'skills', 'herdr-agents', 'SKILL.md')}\nskill: ${join(home, p, 'skills', 'agent-board-team', 'SKILL.md')}\nhooks: SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion) -> ${entry('hook.ts')} in ${join(home, p, 'settings.json')}\nstatus line: ${entry('statusline.ts')}\n`,
+      `skill: ${join(home, p, 'skills', 'herdr-agents', 'SKILL.md')}\nskill: ${join(home, p, 'skills', 'agent-board-team', 'SKILL.md')}\nhooks: SessionStart, UserPromptSubmit, Stop, StopFailure, PreToolUse (AskUserQuestion) -> ${entry('hook.ts')} in ${join(home, p, 'settings.json')}\nstatus line: ${entry('statusline.ts')}\n`,
     )
   }
   expect(read(home, '.claude-gamedev', 'settings.json')).toBe(before)
@@ -705,12 +712,15 @@ test('install copies the threads skill (#379) only while config.json turns threa
   assert.equal(off.code, 0, off.stdout + off.stderr)
   assert.equal(existsSync(threadsSkill), false)
   assert.doesNotMatch(off.stdout, /agent-board-threads/)
+  const settings = () => JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))
+  expect(settings().hooks.StopFailure).toEqual(settings().hooks.Stop)
   writeFileSync(
     join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board', 'config.json'),
     JSON.stringify({ language: 'en', wakeUrl: '', wake: false, threads: true }),
   )
   const on = await install(box)
   assert.equal(on.code, 0, on.stdout + on.stderr)
+  expect(settings().hooks.StopFailure).toEqual(settings().hooks.Stop)
   assert.equal(
     readFileSync(threadsSkill, 'utf8'),
     readFileSync(join(root, 'skills', 'agent-board-threads', 'SKILL.md'), 'utf8'),

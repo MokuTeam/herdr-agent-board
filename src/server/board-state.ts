@@ -62,6 +62,7 @@ import { watchesConfig } from '../core/watches.ts'
 import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
+import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { collect } from '../services/board.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
@@ -409,8 +410,9 @@ export function createBoardState({
     // process and its pipe.
     // Tasks (#202) only while config.json turns them on: off, the page sees none.
     const todos = todosConfig(cfg.todos)
-    const mine = items.map(({ transcript, claudeRoot, alive, since, pipe, apiError, todos: own, ...rest }) =>
-      launches.decorate(todos && own ? { ...rest, todos: own } : rest),
+    const mine = items.map(
+      ({ transcript, claudeRoot, alive, since, pipe, apiError, apiErrorAt, todos: own, ...rest }) =>
+        launches.decorate(todos && own ? { ...rest, todos: own } : rest),
     )
     // A node's own cards show its questions with options as its master holds them (#784).
     const fromMaster = masterDecisions?.() ?? null
@@ -654,7 +656,11 @@ export function createBoardState({
   // A session whose hooks report another profile than its start asked for gets a herdr notification,
   // once in this process; its card's red tag stays. A notification that fails is logged.
   const warned = new Set<string>()
-  const lostAccess = createLostAccessMonitor({ log })
+  const lostAccess = createLostAccessMonitor({
+    log,
+    onFailedTurn: (item, at) =>
+      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(item.key, 'stop', at),
+  })
   async function warnWrongProfiles(): Promise<void> {
     const wrong = items.filter(i => i.profileWanted && !warned.has(i.key))
     if (!wrong.length) return
