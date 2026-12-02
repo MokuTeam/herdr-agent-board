@@ -17,6 +17,7 @@
 //   board favorite [off]     keeps the session in sight: first in its column, whole however long
 //                            it idles or sleeps, left out of a tidy-up (off: back among the others)
 //   board list               every session on the board, one line each
+//   board tail <name|key> [-n <N>]   card status line and last N user/assistant turns of a session
 //   board cats               the known categories
 //   board remind <when> <text>   the board types "[board reminder] <text>" into the session then,
 //                            waking it if it sleeps (when: in 30m, at 15:30, tomorrow 9:00, ...)
@@ -283,7 +284,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|60%|never>] [--note "<what to keep>" | --note none] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -1034,6 +1035,59 @@ async function agentsCmd(): Promise<void> {
   process.exitCode = r.code
 }
 
+/** `board tail <name|key> [-n <N>]` (#765): card status line and last N user/assistant turns via GET /api/session/<key>. */
+async function tailCmd(): Promise<void> {
+  const [{ formatTail, parseTailArgs }, A, { boardCall, relayLine }] = await Promise.all([
+    import('../core/tail.ts'),
+    import('../core/agent-send.ts'),
+    import('./node-remote-cli.ts'),
+  ])
+  const parsed = parseTailArgs(rest)
+  if ('error' in parsed) throw new Error(parsed.error)
+  const body = cfg.web === false ? null : await boardAnswer()
+  if (!body) throw new Error(NO_BOARD)
+  const resolveLocal = (items: unknown, own: string) =>
+    A.resolveTarget(A.targetsOf(items, own), parsed.to, own) ??
+    A.resolveTarget(A.targetsOf(items, own, { includePaneless: true }), parsed.to, own)
+  let key = ''
+  let device: string | undefined
+  const node = nodeConfig(cfg.node)
+  if (!node) {
+    const own = A.ownDeviceOf(body) || masterNodes()?.id || ''
+    const hit = resolveLocal(body.items, own)
+    if (!hit) throw new Error(`no session "${parsed.to}" on the board`)
+    if ('error' in hit) throw new Error(hit.error)
+    key = hit.target.key
+    device = hit.target.device ?? undefined
+  } else {
+    const at = parseNodeKey(parsed.to)
+    const hit = resolveLocal(body.items, node.id)
+    if (hit && 'error' in hit) throw new Error(hit.error)
+    const { ref } = A.parseTo(at ? at.key : parsed.to)
+    if (hit && (ref.length < 8 || (hit.target.session ?? hit.target.key).toLowerCase().startsWith(ref))) {
+      key = hit.target.key
+      device = hit.target.device ?? undefined
+    } else {
+      const look = await foreignBoardLookup(node.id, (await nodeCaller())?.key)
+      const m = look.match(parsed.to)
+      if (m && 'error' in m) throw new Error(m.error)
+      if (!m) throw new Error(`no session "${parsed.to}" on the board`)
+      key = m.key
+      device = parseNodeKey(m.key)?.device
+    }
+  }
+  const r = await boardCall(cfg.port, `/api/session/${encodeURIComponent(key)}?tail=${parsed.turns}`, { ms: 15_000 })
+  if (!r) throw new Error(NO_BOARD)
+  if (r.status !== 200) {
+    const relayed = relayLine(r)
+    if (relayed) throw new Error(relayed)
+    const err = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
+    const dev = typeof r.body.device === 'string' && r.body.device ? r.body.device : (device ?? '')
+    throw new Error(nodeErrorLine(err, dev))
+  }
+  console.log(formatTail(r.body, { turns: parsed.turns, ...(device && { device }) }))
+}
+
 /** A note for the agent when no board with the scheduler runs to send it. */
 async function schedulerNote(): Promise<string> {
   if (await schedulerRuns()) return ''
@@ -1687,6 +1741,7 @@ async function main(): Promise<void> {
   if (cmd === 'thread') return threadCommand()
   if (cmd === 'send') return sendCmd()
   if (cmd === 'agents') return agentsCmd()
+  if (cmd === 'tail') return tailCmd()
   if (cmd === 'workdesk') {
     if (target !== undefined) throw new Error('Workdesk workers uses the calling master session')
     const { workdeskWorkerCommand } = await import('../services/workdesk-workers.ts')

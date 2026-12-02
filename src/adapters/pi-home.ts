@@ -12,7 +12,7 @@ export interface PiHome {
   /** What the end of the session file says (core/pi.ts parsePiTail); null when there is no file. */
   transcriptInfo(file: string | null): PiInfo | null
   /** The session's last `limit` turns; pi keeps no queue the board can read. */
-  sessionThread(file: string, limit?: number): SessionThread
+  sessionThread(file: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
 }
 
 const statOf = (file: string) => {
@@ -43,13 +43,16 @@ export function createPiHome(): PiHome {
     return info
   }
 
-  function sessionThread(file: string, limit = 40): SessionThread {
+  function sessionThread(file: string, limit = 40, opts?: { textOnly?: boolean }): SessionThread {
     const st = statOf(file)
     if (!st?.isFile()) return { conversation: [], queued: [] }
-    let conversation = parsePiConversation([], limit)
+    const textOnly = opts?.textOnly === true
+    const need = textOnly ? limit : limit / 3
+    let conversation = parsePiConversation([], limit, textOnly)
     for (const bytes of [2 << 20, 8 << 20]) {
-      conversation = parsePiConversation(readTail(file, st.size, bytes).split('\n'), limit)
-      if (conversation.filter(i => i.role !== 'tool').length >= limit / 3 || bytes >= st.size) break
+      conversation = parsePiConversation(readTail(file, st.size, bytes).split('\n'), limit, textOnly)
+      const count = textOnly ? conversation.length : conversation.filter(i => i.role !== 'tool').length
+      if (count >= need || bytes >= st.size) break
     }
     return { conversation, queued: [] }
   }

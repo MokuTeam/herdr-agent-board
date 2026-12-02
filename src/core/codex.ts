@@ -240,8 +240,10 @@ export function parseCodexTail(lines: readonly string[]): TranscriptInfo {
  * The last turns of a rollout, without its duplicate events or internal context; messages whole,
  * within the thread's budget (fitThread).
  */
-export function parseCodexConversation(lines: readonly string[], limit = 40): ConversationTurn[] {
-  return fitThread(readRollout(lines).conversation.slice(-limit))
+export function parseCodexConversation(lines: readonly string[], limit = 40, textOnly = false): ConversationTurn[] {
+  const conv = readRollout(lines).conversation
+  const kept = textOnly ? conv.filter(t => t.role === 'user' || t.role === 'assistant') : conv
+  return fitThread(kept.slice(-limit))
 }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

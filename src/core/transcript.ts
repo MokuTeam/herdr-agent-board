@@ -543,6 +543,8 @@ export interface ConversationOptions {
    * conversation says when it was compacted and what that left. Off, the conversation is as before.
    */
   compactions?: boolean
+  /** Return only user/assistant text turns before applying `limit` (#765). */
+  textOnly?: boolean
 }
 
 /** What tells one notice from another: the copy a queued notice leaves when it is sent again matches. */
@@ -588,7 +590,7 @@ function askAnswers(ask: readonly { question: string }[], result: unknown): stri
 export function parseConversation(
   lines: string[],
   limit = 40,
-  { sidechain = false, compactions = false }: ConversationOptions = {},
+  { sidechain = false, compactions = false, textOnly = false }: ConversationOptions = {},
 ): ConversationTurn[] {
   const items: ConversationTurn[] = []
   const tools = new Map<string, ToolTurn>() // tool_use id -> item
@@ -756,5 +758,6 @@ export function parseConversation(
       }
     }
   }
-  return items.slice(-limit)
+  const out = textOnly ? items.filter(i => i.role === 'user' || i.role === 'assistant') : items
+  return out.slice(-limit)
 }

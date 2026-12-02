@@ -68,6 +68,8 @@ Your brief names a key (`atlas-13`). Report there, not in a message back:
 
 Prefer the `agent-board` MCP server's `agents` tool (`op: "list"`, `op: "send"` with `to` and `message`; fallback: `board --session <sid> agents` / `board --session <sid> send`). When you need to type directly into a pane's terminal (only for a session you coordinate or when the user asked):
 
+Use `agents` (`op: "tail"`, `to`, optional `turns`; fallback: `board --session <sid> tail "<name|key>" [-n N]`) to see what a session is doing or waiting on before messaging it.
+
 ```bash
 herdr agent list
 herdr agent prompt <pane or name> "<text>"
