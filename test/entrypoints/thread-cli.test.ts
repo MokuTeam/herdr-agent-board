@@ -6,9 +6,11 @@ import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { configDir, stateDir } from '../../src/adapters/paths.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { appendEntry, findThread } from '../../src/adapters/work-thread-store.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
@@ -703,6 +705,12 @@ test.each([
   ['report', ['--state', 'Checked the input'], false],
   ['foreign report', ['--summary', 'Master checked the input'], true],
   ['foreign assignment', [], false],
+  ['card wait', [], false],
+  ['card ask', [], false],
+  ['reminder', [], false],
+  ['self assignment', [], false],
+  ['active verify', [], false],
+  ['API failure', [], true],
 ] as const)('thread Stop · %s', async (scenario, post, expected) => {
   const harness = scenario === 'Codex missing report' ? 'codex' : scenario === 'pi bridge missing report' ? 'pi' : null
   const assignee = harness === 'pi' ? mapper : worker
@@ -712,7 +720,7 @@ test.each([
   mkdirSync(configDir(), { recursive: true })
   writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
   const made = await run(
-    master,
+    scenario === 'self assignment' ? worker : master,
     ['new', '--to', scenario === 'foreign assignment' ? 'atlas-mapper' : 'worker', 'Map prices'],
     {
       findSession: async name => (name === 'worker' ? assignee : (sessions[name] ?? null)),
@@ -740,6 +748,7 @@ test.each([
             session_id: worker.key,
             cwd: dir,
             prompt: 'Continue',
+            ...(event === 'StopFailure' && { error: 'server_error' }),
           }),
         ),
         stdout: 'ignore',
@@ -753,19 +762,49 @@ test.each([
   await hook('UserPromptSubmit')
   if (post.length)
     expect((await run(scenario === 'foreign report' ? master : worker, ['post', 'atlas-1', ...post])).code).toBe(0)
+  if (scenario === 'card wait') writeCard(worker.key, { wait: 'CI' })
+  if (scenario === 'card ask') writeCard(worker.key, { ask: 'Approve?' })
+  if (scenario === 'reminder') addEntry({ key: worker.key, text: 'Check CI', next: Date.now() + 60_000 })
+  if (scenario === 'active verify') {
+    const db = openDb({ create: false })
+    assert.ok(db)
+    try {
+      const head = findThread(db, 'atlas-1', 'atlas')
+      assert.ok(head)
+      db.write('verifier', tx =>
+        appendEntry(tx, head.id, {
+          at: NOW,
+          author: master,
+          type: 'system',
+          set: {
+            status: 'done',
+            hold: true,
+            verifier: { key: mapper.key, name: mapper.name, at: NOW, until: NOW + 60_000 },
+          },
+        }),
+      )
+    } finally {
+      db.close()
+    }
+  }
   const before = await json(master, ['show', 'atlas-1'])
   const reminders = () => listEntries().filter(e => e.by === 'thread-stop')
-  await Promise.all([hook('Stop'), hook('Stop')])
+  const stop = scenario === 'API failure' ? 'StopFailure' : 'Stop'
+  await Promise.all([hook(stop), hook(stop)])
   expect(reminders()).toHaveLength(expected ? 1 : 0)
   expect(await json(master, ['show', 'atlas-1'])).toEqual(before)
   if (expected) {
     const [entry] = reminders()
     assert.ok(entry)
     expect(entry.key).toBe(master.key)
-    expect(entry.text).toContain('atlas-1')
+    expect(promptOf(entry, entry.next)).toStartWith('[board reminder from threads] atlas-1 still doing')
     removeEntry(entry.id)
     await hook('Stop')
     expect(reminders()).toHaveLength(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(0)
+    expect((await run(assignee, ['post', 'atlas-1', '--summary', 'Made progress'])).code).toBe(0)
     await hook('UserPromptSubmit')
     await hook('Stop')
     expect(reminders()).toHaveLength(1)

@@ -710,12 +710,15 @@ test('install copies the threads skill (#379) only while config.json turns threa
   assert.equal(off.code, 0, off.stdout + off.stderr)
   assert.equal(existsSync(threadsSkill), false)
   assert.doesNotMatch(off.stdout, /agent-board-threads/)
+  const settings = () => JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))
+  expect(settings().hooks.StopFailure).toBeUndefined()
   writeFileSync(
     join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board', 'config.json'),
     JSON.stringify({ language: 'en', wakeUrl: '', wake: false, threads: true }),
   )
   const on = await install(box)
   assert.equal(on.code, 0, on.stdout + on.stderr)
+  expect(settings().hooks.StopFailure).toEqual(settings().hooks.Stop)
   assert.equal(
     readFileSync(threadsSkill, 'utf8'),
     readFileSync(join(root, 'skills', 'agent-board-threads', 'SKILL.md'), 'utf8'),

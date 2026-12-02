@@ -1,79 +1,108 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { readCard } from '../adapters/cards.ts'
 import { isRecord, updateJson } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
-import { addEntry } from '../adapters/schedule-store.ts'
+import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
-import { isSession } from '../core/work-threads.ts'
+import { EVENT_FROM, isSession } from '../core/work-threads.ts'
 import { withThreadsDb } from './work-threads.ts'
 
-type Turn = { assignee: string; since: number; queued?: string[] }
-const isTurn = (value: unknown): value is Turn =>
-  isRecord(value) &&
-  typeof value.assignee === 'string' &&
-  typeof value.since === 'number' &&
-  (value.queued === undefined || (Array.isArray(value.queued) && value.queued.every(id => typeof id === 'string')))
+type Turn = { since: number; at: number }
+type State = { turn?: Turn; cursor: number; sent: string[] }
+const isState = (v: unknown): v is State =>
+  isRecord(v) &&
+  typeof v.cursor === 'number' &&
+  Array.isArray(v.sent) &&
+  v.sent.every(id => typeof id === 'string') &&
+  (v.turn === undefined || (isRecord(v.turn) && typeof v.turn.since === 'number' && typeof v.turn.at === 'number'))
 
 const turnsDir = () => join(stateDir(), 'thread-turns')
-const turnFile = (sid: string) => join(turnsDir(), `${createHash('sha256').update(sid).digest('hex')}.json`)
+const turnFile = (assignee: string) => join(turnsDir(), `${createHash('sha256').update(assignee).digest('hex')}.json`)
 
 /** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(sid: string, assignee: string): void {
+export function beginThreadTurn(assignee: string): void {
   mkdirSync(turnsDir(), { recursive: true })
-  updateJson(turnFile(sid), () => ({ assignee, since: withThreadsDb(false, db => (db ? threadsRev(db) : 0)) }), isTurn)
+  updateJson(
+    turnFile(assignee),
+    state => ({
+      sent: state?.sent ?? [],
+      cursor: state?.cursor ?? 0,
+      turn: { since: withThreadsDb(false, db => (db ? threadsRev(db) : 0)), at: Date.now() },
+    }),
+    isState,
+  )
 }
 
-export function stopThreadTurn(sid: string, assignee: string): void {
-  const file = turnFile(sid)
-  if (!existsSync(file)) return
+/** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
+export function stopThreadTurn(assignee: string, failedAt?: number): boolean {
+  const file = turnFile(assignee)
+  if (!existsSync(file)) return false
+  let scheduled = false
   updateJson(
     file,
-    turn => {
-      if (turn?.assignee !== assignee) return
+    state => {
+      const turn = state?.turn
+      if (!state || !turn || (failedAt !== undefined && failedAt < turn.at)) return
 
-      // The turn file lock serializes duplicate Stop calls even after the scheduler takes the reminder.
-      const queued = new Set(turn.queued)
-      let retry = false
-      withThreadsDb(false, db => {
-        if (!db) return
-        const reported = new Set(
-          entriesAfter(db, turn.since)
-            .filter(entry => entry.type !== 'system' && isSession(entry.author, assignee))
-            .map(entry => entry.thread),
-        )
-        const now = Date.now()
-        for (const head of listThreads(db, { status: 'doing' })) {
-          const holder = head.createdBy
-          if (
-            !isSession(head.assignee, assignee) ||
-            holder.kind !== 'session' ||
-            holder.key === assignee ||
-            reported.has(head.id) ||
-            queued.has(head.id)
-          )
-            continue
-          // shortcut: a process killed between enqueue and saving the turn can repeat a reminder;
-          // use an outbox in the same store if crash-safe delivery becomes necessary.
-          try {
-            addEntry({
-              key: holder.key,
-              name: holder.name,
-              text: `${head.key}: the assignee stopped without posting a thread update.`,
-              at: now,
-              next: now,
-              idle: true,
-              by: 'thread-stop',
-              from: { key: 'thread-stop', name: 'thread stop' },
-            })
-            queued.add(head.id)
-          } catch {
-            retry = true
+      // The turn file lock also serializes Stop with the lost-access fallback.
+      const sent = new Set(state.sent)
+      const card = readCard(assignee)
+      const waits = card?.wait || card?.ask || listEntries().some(entry => entry.key === assignee && !entry.kind)
+      let cursor = state.cursor
+      const retry = withThreadsDb(false, db => {
+        if (!db) return false
+        return db.db.transaction(() => {
+          let retry = false
+          const reported = new Set<string>()
+          const since = sent.size ? Math.min(turn.since, cursor) : turn.since
+          cursor = threadsRev(db)
+          for (const entry of entriesAfter(db, since, cursor)) {
+            if (entry.type === 'system' || !isSession(entry.author, assignee)) continue
+            sent.delete(entry.thread)
+            if (entry.seq > turn.since) reported.add(entry.thread)
           }
-        }
+          if (waits) return false
+
+          const now = Date.now()
+          for (const head of listThreads(db, { status: 'doing' })) {
+            const holder = head.createdBy
+            if (
+              !isSession(head.assignee, assignee) ||
+              holder.kind !== 'session' ||
+              holder.key === assignee ||
+              head.verify?.run ||
+              reported.has(head.id) ||
+              sent.has(head.id)
+            )
+              continue
+            // shortcut: a process killed between enqueue and saving the turn can repeat a reminder.
+            // Use an outbox in the same store if crash-safe delivery becomes necessary.
+            try {
+              addEntry({
+                key: holder.key,
+                name: holder.name,
+                text: `${head.key} still doing, no report this turn.`,
+                at: now,
+                next: now,
+                idle: true,
+                noWake: true,
+                by: 'thread-stop',
+                from: { ...EVENT_FROM },
+              })
+              sent.add(head.id)
+              scheduled = true
+            } catch {
+              retry = true
+            }
+          }
+          return retry
+        })()
       })
-      return retry ? { ...turn, queued: [...queued] } : null
+      return sent.size || retry ? { sent: [...sent], cursor, ...(retry && { turn }) } : null
     },
-    isTurn,
+    isState,
   )
+  return scheduled
 }

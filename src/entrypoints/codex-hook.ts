@@ -32,12 +32,12 @@ async function main(): Promise<void> {
   if (agent?.kind !== CODEX_AGENT || agent.session !== sid) return
   if (event === 'Stop') {
     const { stopThreadTurn } = await import('../services/thread-stop.ts')
-    stopThreadTurn(sid, sid)
+    stopThreadTurn(sid)
     return
   }
   if (trackTurn) {
     const { beginThreadTurn } = await import('../services/thread-stop.ts')
-    beginThreadTurn(sid, sid)
+    beginThreadTurn(sid)
   }
   const card = readCard(sid)
   const patch: CardPatch = {}

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
@@ -32,7 +33,12 @@ function writeClaudeLine(file: string, entry: Record<string, unknown>): void {
 
 const notified = (box: Sandbox): string[][] => box.calls().filter(c => c[0] === 'notification' && c[1] === 'show')
 
-test('Claude session lost access shows on card once, notifies parent and desktop once, and clears on recovery', async () => {
+test.each([[false], [true]] as const)(
+  'Claude usage limit notifies parent and desktop once, with threads=%s',
+  usageLimit,
+)
+
+async function usageLimit(threads: boolean) {
   const box = await sandbox()
   const home = box.env.HOME as string
   const claudeDir = join(home, '.claude')
@@ -78,23 +84,51 @@ test('Claude session lost access shows on card once, notifies parent and desktop
     'notification show': { result: null },
   })
 
-  const { url, proc } = await serveBoard(box, { language: 'en' })
+  async function hook(event: 'UserPromptSubmit' | 'Stop') {
+    const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/hook.ts')], {
+      env: { ...box.env, HERDR_PANE_ID: 'w1:p2' },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          hook_event_name: event,
+          session_id: CLAUDE_CHILD,
+          cwd: box.dir,
+          prompt: 'Run tests',
+        }),
+      ),
+      stdout: 'ignore',
+    })
+    expect(await proc.exited).toBe(0)
+  }
+
+  const { url, proc } = await serveBoard(box, { language: 'en', ...(threads && { threads: true }) })
   try {
     let items = await refreshBoard(url, proc)
     expect(items.find(i => i.key === CLAUDE_CHILD)?.column).toBe('idle')
     expect(notified(box)).toEqual([])
 
-    // Child hits usage limit with reset time.
-    writeClaudeLine(childFile, {
+    if (threads) {
+      const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
+      mkdirSync(config, { recursive: true })
+      writeFileSync(join(config, 'config.json'), JSON.stringify({ threads: true }))
+      const result = await box.run('cli', {
+        args: ['--session', CLAUDE_PARENT, 'thread', 'new', '--lane', 'atlas', '--to', CLAUDE_CHILD, 'Run tests'],
+      }).exited
+      assert.equal(result.code, 0, result.stderr)
+      expect(result.stdout).toContain('atlas-1')
+      await hook('UserPromptSubmit')
+    }
+
+    // Child hits usage limit with reset time, before any Stop hook has run.
+    const limit = {
       type: 'assistant',
-      timestamp: '2026-11-23T14:02:00.000Z',
       isApiErrorMessage: true,
       message: {
         role: 'assistant',
         model: '<synthetic>',
         content: [{ type: 'text', text: "You've hit your limit · resets 6pm (UTC)" }],
       },
-    })
+    }
+    writeClaudeLine(childFile, { ...limit, timestamp: new Date(Date.now() - 60_000).toISOString() })
 
     items = await refreshBoard(url, proc)
     const child = items.find(i => i.key === CLAUDE_CHILD)
@@ -112,14 +146,30 @@ test('Claude session lost access shows on card once, notifies parent and desktop
       /^ben lost access: limit until /,
     )
 
+    const threadReminders = () =>
+      fetch(`${url}/api/board`)
+        .then(r => r.json())
+        .then((body: typeof sched) => body.schedules.filter(s => s.key === CLAUDE_PARENT && s.by === 'thread-stop'))
+    // An old transcript error must not consume the new prompt. A fresh error in the same incident can.
+    expect(await threadReminders()).toHaveLength(0)
+    if (threads) {
+      writeClaudeLine(childFile, { ...limit, timestamp: new Date().toISOString() })
+      await refreshBoard(url, proc)
+      const reminders = await threadReminders()
+      expect(reminders).toHaveLength(1)
+      expect(reminders[0]?.text).toBe('atlas-1 still doing, no report this turn.')
+      await hook('Stop')
+    }
+
     // Second refresh does NOT repeat notifications.
     await refreshBoard(url, proc)
     expect(notified(box)).toHaveLength(1)
+    expect(await threadReminders()).toHaveLength(threads ? 1 : 0)
 
     // Next successful turn clears the card back to idle.
     writeClaudeLine(childFile, {
       type: 'assistant',
-      timestamp: '2026-11-23T18:05:00.000Z',
+      timestamp: new Date().toISOString(),
       message: { role: 'assistant', model: 'claude-opus-4-6', content: [{ type: 'text', text: 'All tests pass.' }] },
     })
     items = await refreshBoard(url, proc)
@@ -131,7 +181,7 @@ test('Claude session lost access shows on card once, notifies parent and desktop
     proc.kill()
     await proc.exited
   }
-})
+}
 
 test('multi-profile 401 names the profile; single-profile omits it; transient 529 and agy stay unchanged', async () => {
   const box = await sandbox()

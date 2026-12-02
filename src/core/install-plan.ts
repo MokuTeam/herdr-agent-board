@@ -208,7 +208,11 @@ export interface SettingsPlan {
 export function planSettings(
   settings: unknown,
   paths: InstallPaths & { wakeHook: string },
-  { toast, wake = false }: { toast?: boolean | undefined; wake?: boolean } = {},
+  {
+    toast,
+    wake = false,
+    stopFailure = false,
+  }: { toast?: boolean | undefined; wake?: boolean; stopFailure?: boolean } = {},
 ): SettingsPlan & { oldWake: boolean } {
   if (settings !== undefined && !isRecord(settings))
     throw new Error('settings.json is not a JSON object; left as it was')
@@ -219,6 +223,7 @@ export function planSettings(
   const replaced: string[] = []
   const hook = { hooks: [{ type: 'command', command: bunCommand(paths.bun, paths.hook), timeout: 10 }] }
   for (const event of BOARD_EVENTS) hooks[event] = withOurHook(hooks[event], hook, ours.hook, replaced)
+  if (stopFailure) hooks.StopFailure = withOurHook(hooks.StopFailure, hook, ours.hook, replaced)
   const [asked, matcher] = QUESTION_HOOK
   hooks[asked] = withOurHook(hooks[asked], { matcher, ...hook }, ours.hook, replaced)
   // Desktop notifications: Windows PowerShell or, on macOS, entrypoints/toast.ts shows them, in the

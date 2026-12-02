@@ -114,11 +114,11 @@ async function main(): Promise<void> {
     if (asking) writeCard(sid, { asking })
     return
   }
-  if (event === 'Stop') {
+  if (event === 'Stop' || event === 'StopFailure') {
     const cfg = readConfigFile()
     if (cfg && threadsConfig(cfg.threads) && !cfg.node) {
       const { stopThreadTurn } = await import('../services/thread-stop.ts')
-      stopThreadTurn(sid, (await boardKeyOf(pane, sid)) ?? sid)
+      stopThreadTurn((await boardKeyOf(pane, sid)) ?? sid)
     }
     return
   }
@@ -157,7 +157,7 @@ async function main(): Promise<void> {
     const cfg = readConfigFile()
     if (cfg && threadsConfig(cfg.threads) && !cfg.node) {
       const { beginThreadTurn } = await import('../services/thread-stop.ts')
-      beginThreadTurn(sid, boardKey ?? sid)
+      beginThreadTurn(boardKey ?? sid)
     }
   }
   const boardCard = boardKey ? readCard(boardKey) : card

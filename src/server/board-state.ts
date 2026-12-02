@@ -59,6 +59,7 @@ import { turnResumeConfig } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
 import type { WakeView } from '../core/wake/view.ts'
 import { watchesConfig } from '../core/watches.ts'
+import { threadsConfig } from '../core/work-threads.ts'
 import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
@@ -70,6 +71,7 @@ import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
 import { hooksInPlace } from '../services/profiles.ts'
 import { type Terminals, terminalOn } from '../services/terminals.ts'
+import { stopThreadTurn } from '../services/thread-stop.ts'
 import type { TurnResumeService } from '../services/turn-resume.ts'
 
 export interface BoardState {
@@ -654,7 +656,11 @@ export function createBoardState({
   // A session whose hooks report another profile than its start asked for gets a herdr notification,
   // once in this process; its card's red tag stays. A notification that fails is logged.
   const warned = new Set<string>()
-  const lostAccess = createLostAccessMonitor({ log })
+  const lostAccess = createLostAccessMonitor({
+    log,
+    onLostTurn: (item, at) =>
+      !cfg.node && !!threadsConfig(cfg.threads) && !parseNodeKey(item.key) && stopThreadTurn(item.key, at),
+  })
   async function warnWrongProfiles(): Promise<void> {
     const wrong = items.filter(i => i.profileWanted && !warned.has(i.key))
     if (!wrong.length) return

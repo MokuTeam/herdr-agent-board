@@ -34,6 +34,7 @@ export interface LostAccessOptions {
   ) => void
   cards?: () => ReadonlyMap<string, Card>
   file?: string
+  onLostTurn?: (item: Item, accessAt: number) => boolean
 }
 
 const isState = (v: unknown): v is Record<string, string> =>
@@ -100,8 +101,19 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
         }
       }
 
-      const fresh = items.filter(i => i.lostAccess && !active.has(i.key))
       let scheduled = false
+      const fresh = items.filter(item => {
+        if (!item.lostAccess) return false
+        // The turn marker, unlike the notification incident, resets on each new prompt.
+        if (!item.sleeping && opts.onLostTurn) {
+          try {
+            if (opts.onLostTurn(item, item.lostAccess.at)) scheduled = true
+          } catch (err) {
+            opts.log(`lost access thread reminder: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        return !active.has(item.key)
+      })
       if (fresh.length) {
         let cardsMap: ReadonlyMap<string, Card> | null = null
         const getCards = (): ReadonlyMap<string, Card> => (cardsMap ??= loadCards())

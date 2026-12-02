@@ -75,8 +75,10 @@ async function installShown(profile: Profile): Promise<InstallResult> {
     binDir: join(homedir(), '.local', 'bin'),
   }
   // Wake's hooks too while config.json says wake is on, as the install action reads it (#119).
-  const wake = wakeSwitch({ exists: existsSync(configFile()), raw: readConfigFile() })
-  const out = installInto(profile.dir, paths, { wake })
+  const raw = readConfigFile()
+  const wake = wakeSwitch({ exists: existsSync(configFile()), raw })
+  const stopFailure = !raw?.node && !!threadsConfig(raw?.threads)
+  const out = installInto(profile.dir, paths, { wake, stopFailure })
   if (!out.ok) return { ok: false, error: out.error }
   // The board's MCP server in the profile's user scope (#814), as the install action puts it; a
   // .claude.json it cannot change is no reason to refuse the rest, and the next install says why.

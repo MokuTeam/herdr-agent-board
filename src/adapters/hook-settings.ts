@@ -78,7 +78,12 @@ export function readSettings(dir: string): SettingsRead {
 export function installInto(
   dir: string,
   paths: InstallPaths & { wakeHook: string },
-  { toast, create = false, wake = false }: { toast?: boolean | undefined; create?: boolean; wake?: boolean } = {},
+  {
+    toast,
+    create = false,
+    wake = false,
+    stopFailure = false,
+  }: { toast?: boolean | undefined; create?: boolean; wake?: boolean; stopFailure?: boolean } = {},
 ): InstallOutcome {
   const file = join(dir, 'settings.json')
   const failed = (error: string): InstallOutcome => ({ file, ok: false, error, statusLineSet: false, toast: false })
@@ -86,7 +91,7 @@ export function installInto(
   const read = readSettings(dir)
   if (read.error) return failed(`${file} is ${read.error}`)
   try {
-    const plan = planSettings(read.text === null ? undefined : read.settings, paths, { toast, wake })
+    const plan = planSettings(read.text === null ? undefined : read.settings, paths, { toast, wake, stopFailure })
     if (read.text !== null) copyFileSync(file, `${file}.bak-agent-board`)
     mkdirSync(dir, { recursive: true })
     writeFileSync(file, `${JSON.stringify(plan.settings, null, 2)}\n`)
