@@ -1,19 +1,29 @@
-// Pure snowfall model: flake spawning, soft wind/drift physics, card-top pile accumulation,
-// edge spilling, bottom fading, and pause/default rules. Zero DOM or browser globals so all
-// simulation rules can be unit-tested directly in Bun.
+// Pure snowfall model: 3-layer area-scaled flakes, soft wind/drift physics, fade-in/out,
+// card-top pile accumulation, shake-off burst on card move, done snow cap with one-time glint,
+// edge spilling, bottom fading, and pause/default rules. Zero DOM or browser globals.
 
 export const SNOW_KEY = 'board.snow'
-export const MAX_FLAKES = 120
+export const MAX_FLAKES = 72
+export const MAX_BURST_FLAKES = 48
 export const IDLE_TIMEOUT_MS = 3 * 60 * 1000
-export const PILE_BINS = 24
-export const MAX_PILE_HEIGHT = 11
-export const EDGE_SPILL_HEIGHT = 3.5
-export const MAX_SLOPE = 1.35
+export const PILE_BINS = 16
+export const MAX_PILE_HEIGHT = 5.5
+export const DONE_CAP_HEIGHT = 7.5
+export const EDGE_SPILL_HEIGHT = 1.6
+export const MAX_SLOPE = 0.9
 export const CARD_EDGE_INSET = 6
 export const LAND_DEPTH_MIN = 0.35
 export const BOTTOM_FADE_PX = 90
-export const MELT_RATE = 0.045
+export const MELT_RATE = 0.008
+export const WORK_MELT_RATE = 2.2
+export const MOVE_SHAKE_THRESHOLD = 12
+export const GLINT_DURATION = 1.0
+export const FADE_IN_SEC = 0.85
+export const FADE_OUT_SEC = 0.75
 export const MAX_DT = 0.05
+
+export type CardCol = 'work' | 'me' | 'ext' | 'done' | 'idle'
+export type FlakeLayer = 0 | 1 | 2
 
 export interface CardRect {
   id: string
@@ -21,6 +31,7 @@ export interface CardRect {
   right: number
   top: number
   width: number
+  col?: CardCol | undefined
 }
 
 export interface Flake {
@@ -28,6 +39,7 @@ export interface Flake {
   y: number
   radius: number
   depth: number
+  layer: FlakeLayer
   vy: number
   vx: number
   driftAmp: number
@@ -36,11 +48,21 @@ export interface Flake {
   opacity: number
   spilledFrom?: string | undefined
   ignoreUntilY?: number | undefined
+  life?: number | undefined
+  maxLife?: number | undefined
 }
 
 export interface CardPile {
   id: string
   bins: number[]
+  isDoneCap?: boolean | undefined
+  glint?: { elapsed: number; duration: number } | undefined
+}
+
+export interface DocCardState {
+  docLeft: number
+  docTop: number
+  rect: CardRect
 }
 
 export interface SnowWorld {
@@ -48,9 +70,14 @@ export interface SnowWorld {
   height: number
   toolbarBottom: number
   time: number
+  fade: number
   flakes: Flake[]
+  burstFlakes: Flake[]
   piles: Map<string, CardPile>
   rects: CardRect[]
+  knownCols: Map<string, CardCol>
+  docCoords: Map<string, DocCardState>
+  staticSize?: { width: number; height: number } | undefined
   maxFlakes: number
 }
 
@@ -62,7 +89,7 @@ export interface SnowPauseState {
   reducedMotion: boolean
 }
 
-/** True during meteorological/calendar winter months: December (11), January (0), February (1). */
+/** True during winter months: December (11), January (0), February (1). */
 export function isWinterMonth(date: Date = new Date()): boolean {
   const month = date.getMonth()
   return month === 11 || month === 0 || month === 1
@@ -86,10 +113,34 @@ export function shouldAnimateSnow(state: SnowPauseState): boolean {
   return state.enabled && !state.hidden && !state.reducedMotion && state.idleMs < (state.idleLimitMs ?? IDLE_TIMEOUT_MS)
 }
 
-/** Viewport-scaled flake target, strictly capped at `cap` (default MAX_FLAKES). */
-export function targetFlakeCount(viewportWidth: number, cap: number = MAX_FLAKES): number {
-  if (viewportWidth <= 0 || cap <= 0) return 0
-  return Math.min(cap, Math.max(24, Math.round(viewportWidth / 16)))
+/** Smoothly advances linear fade progress toward `target` (0..1). */
+export function stepFade(
+  current: number,
+  target: number,
+  dt: number,
+  fadeInSec: number = FADE_IN_SEC,
+  fadeOutSec: number = FADE_OUT_SEC,
+): number {
+  if (dt <= 0) return current
+  if (current < target) return Math.min(target, current + dt / Math.max(0.01, fadeInSec))
+  if (current > target) return Math.max(target, current - dt / Math.max(0.01, fadeOutSec))
+  return current
+}
+
+/** Smoothstep easing for fade-in and fade-out opacity. */
+export function smoothFade(t: number): number {
+  const c = Math.max(0, Math.min(1, t))
+  return c * c * (3 - 2 * c)
+}
+
+/** Area-scaled flake count (~40-70 on desktop screens, capped at MAX_FLAKES). */
+export function targetFlakeCount(
+  viewportWidth: number,
+  viewportHeight: number = 900,
+  cap: number = MAX_FLAKES,
+): number {
+  if (viewportWidth <= 0 || viewportHeight <= 0 || cap <= 0) return 0
+  return Math.min(cap, Math.max(16, Math.round((viewportWidth * viewportHeight) / 24_000)))
 }
 
 export function spawnFlake(
@@ -98,16 +149,42 @@ export function spawnFlake(
   opts?: { fromTop?: boolean | undefined; rand?: (() => number) | undefined },
 ): Flake {
   const rand = opts?.rand ?? Math.random
-  const depth = rand()
-  const radius = 1.1 + depth * 2.7
-  const vy = 14 + depth * 36 + rand() * 6
-  const driftAmp = 6 + (1 - Math.abs(depth - 0.5)) * 14
-  const driftFreq = 0.45 + rand() * 0.75
+  const pick = rand()
+  let layer: FlakeLayer
+  let depth: number
+  let radius: number
+  let vy: number
+  let opacity: number
+  let driftAmp: number
+
+  if (pick < 0.42) {
+    layer = 0
+    depth = 0.15 + rand() * 0.15
+    radius = 1.0 + rand() * 0.65
+    vy = 11 + rand() * 5
+    opacity = 0.22 + rand() * 0.12
+    driftAmp = 4 + rand() * 4
+  } else if (pick < 0.78) {
+    layer = 1
+    depth = 0.48 + rand() * 0.2
+    radius = 1.8 + rand() * 0.8
+    vy = 18 + rand() * 8
+    opacity = 0.42 + rand() * 0.16
+    driftAmp = 7 + rand() * 6
+  } else {
+    layer = 2
+    depth = 0.8 + rand() * 0.2
+    radius = 2.7 + rand() * 0.9
+    vy = 27 + rand() * 11
+    opacity = 0.58 + rand() * 0.18
+    driftAmp = 9 + rand() * 7
+  }
+
+  const driftFreq = 0.35 + rand() * 0.5
   const phase = rand() * Math.PI * 2
-  const opacity = 0.3 + depth * 0.55
   const x = rand() * Math.max(1, width)
   const y = opts?.fromTop === false ? rand() * Math.max(1, height) : -radius * 2 - rand() * 24
-  return { x, y, radius, depth, vy, vx: 0, driftAmp, driftFreq, phase, opacity }
+  return { x, y, radius, depth, layer, vy, vx: 0, driftAmp, driftFreq, phase, opacity }
 }
 
 export function createSnowWorld(
@@ -123,7 +200,7 @@ export function createSnowWorld(
   const maxFlakes = Math.max(0, Math.min(MAX_FLAKES, opts?.maxFlakes ?? MAX_FLAKES))
   const flakes: Flake[] = []
   if (opts?.prefill !== false && width > 0 && height > 0) {
-    const target = targetFlakeCount(width, maxFlakes)
+    const target = targetFlakeCount(width, height, maxFlakes)
     const initial = Math.min(target, Math.round(target * 0.65))
     for (let i = 0; i < initial; i++) {
       flakes.push(spawnFlake(width, height, { fromTop: false, rand: opts?.rand }))
@@ -134,20 +211,138 @@ export function createSnowWorld(
     height,
     toolbarBottom: opts?.toolbarBottom ?? 0,
     time: 0,
+    fade: 0,
     flakes,
+    burstFlakes: [],
     piles: new Map(),
     rects: [],
+    knownCols: new Map(),
+    docCoords: new Map(),
     maxFlakes,
   }
 }
 
-/** Replaces cached card rects and prunes piles for cards no longer on screen. */
-export function syncCardRects(world: SnowWorld, rects: readonly CardRect[], toolbarBottom?: number): void {
+/** Builds a full, smooth settled snow cap for a `done` card. */
+export function createDoneCap(id: string, withGlint: boolean): CardPile {
+  const bins = new Array<number>(PILE_BINS)
+  for (let i = 0; i < PILE_BINS; i++) {
+    const t = (i + 0.5) / PILE_BINS
+    bins[i] = Math.sin(t * Math.PI) ** 0.72 * DONE_CAP_HEIGHT
+  }
+  return {
+    id,
+    bins,
+    isDoneCap: true,
+    ...(withGlint ? { glint: { elapsed: 0, duration: GLINT_DURATION } } : {}),
+  }
+}
+
+function shakeOffPile(world: SnowWorld, prevRect: CardRect, pile: CardPile, rand: () => number): void {
+  if (pile.bins.length === 0) return
+  let sum = 0
+  let maxH = 0
+  for (let i = 0; i < pile.bins.length; i++) {
+    const h = pile.bins[i] ?? 0
+    sum += h
+    if (h > maxH) maxH = h
+  }
+  if (maxH < 0.35) return
+  const avgH = sum / pile.bins.length
+  const count = Math.max(6, Math.min(16, Math.round(6 + (avgH / DONE_CAP_HEIGHT) * 14)))
+  const span = Math.max(1, prevRect.width - CARD_EDGE_INSET * 2)
+
+  for (let i = 0; i < count; i++) {
+    const t = (i + 0.5) / count
+    const binIdx = Math.min(pile.bins.length - 1, Math.floor(t * pile.bins.length))
+    const binH = pile.bins[binIdx] ?? 1
+    const radius = 1.3 + rand() * 1.5
+    const layer: FlakeLayer = radius > 2.2 ? 2 : 1
+    world.burstFlakes.push({
+      x: prevRect.left + CARD_EDGE_INSET + t * span + (rand() - 0.5) * 8,
+      y: prevRect.top - binH * 0.45,
+      radius,
+      depth: layer === 2 ? 0.85 : 0.55,
+      layer,
+      vy: 24 + rand() * 38,
+      vx: (rand() - 0.5) * 52,
+      driftAmp: 3,
+      driftFreq: 0.7 + rand() * 0.5,
+      phase: rand() * Math.PI * 2,
+      opacity: 0.65,
+      spilledFrom: prevRect.id,
+      ignoreUntilY: prevRect.top + 18,
+      life: 0,
+      maxLife: 0.85 + rand() * 0.55,
+    })
+  }
+  if (world.burstFlakes.length > MAX_BURST_FLAKES) {
+    world.burstFlakes.splice(0, world.burstFlakes.length - MAX_BURST_FLAKES)
+  }
+}
+
+/**
+ * Replaces cached card rects, shakes loose piles when a card moves in document coordinates,
+ * seeds settled snow caps for `done` cards (with a one-time glint on entry), and prunes gone cards.
+ */
+export function syncCardRects(
+  world: SnowWorld,
+  rects: readonly CardRect[],
+  toolbarBottom?: number,
+  scroll: { x: number; y: number } = { x: 0, y: 0 },
+  opts?: { reducedMotion?: boolean | undefined; rand?: (() => number) | undefined },
+): void {
+  const rand = opts?.rand ?? Math.random
   world.rects = rects.map(r => ({ ...r }))
   if (toolbarBottom !== undefined) world.toolbarBottom = toolbarBottom
-  const alive = new Set(rects.map(r => r.id))
+  const alive = new Set<string>()
+
+  for (const rect of rects) {
+    alive.add(rect.id)
+    const col: CardCol = rect.col ?? 'idle'
+    const docLeft = rect.left + scroll.x
+    const docTop = rect.top + scroll.y
+    const prevDoc = world.docCoords.get(rect.id)
+    const prevCol = world.knownCols.get(rect.id)
+
+    const moved =
+      prevDoc !== undefined &&
+      (Math.abs(docLeft - prevDoc.docLeft) >= MOVE_SHAKE_THRESHOLD ||
+        Math.abs(docTop - prevDoc.docTop) >= MOVE_SHAKE_THRESHOLD)
+
+    if (moved) {
+      const existingPile = world.piles.get(rect.id)
+      if (existingPile) {
+        shakeOffPile(world, prevDoc.rect, existingPile, rand)
+        world.piles.delete(rect.id)
+      }
+    }
+
+    if (col === 'done') {
+      if (prevCol !== undefined && prevCol !== 'done') {
+        world.piles.set(rect.id, createDoneCap(rect.id, !opts?.reducedMotion))
+      } else if (prevCol === undefined && !world.piles.has(rect.id)) {
+        world.piles.set(rect.id, createDoneCap(rect.id, false))
+      }
+    } else if (prevCol === 'done') {
+      const existing = world.piles.get(rect.id)
+      if (existing) {
+        existing.isDoneCap = false
+        existing.glint = undefined
+      }
+    }
+
+    world.docCoords.set(rect.id, { docLeft, docTop, rect: { ...rect } })
+    world.knownCols.set(rect.id, col)
+  }
+
   for (const id of world.piles.keys()) {
     if (!alive.has(id)) world.piles.delete(id)
+  }
+  for (const id of world.docCoords.keys()) {
+    if (!alive.has(id)) world.docCoords.delete(id)
+  }
+  for (const id of world.knownCols.keys()) {
+    if (!alive.has(id)) world.knownCols.delete(id)
   }
 }
 
@@ -216,13 +411,13 @@ export function relaxPile(
 
   const first = bins[0] ?? 0
   if (first > EDGE_SPILL_HEIGHT) {
-    const spill = Math.min(1.4, first - EDGE_SPILL_HEIGHT * 0.75)
+    const spill = Math.min(1.1, first - EDGE_SPILL_HEIGHT * 0.75)
     bins[0] = first - spill
     spilledLeft += spill
   }
   const last = bins[n - 1] ?? 0
   if (last > EDGE_SPILL_HEIGHT) {
-    const spill = Math.min(1.4, last - EDGE_SPILL_HEIGHT * 0.75)
+    const spill = Math.min(1.1, last - EDGE_SPILL_HEIGHT * 0.75)
     bins[n - 1] = last - spill
     spilledRight += spill
   }
@@ -281,27 +476,28 @@ function makeSpillFlake(
   return {
     x,
     y,
-    radius: 1.6 + rand() * 1.1,
+    radius: 1.5 + rand() * 0.9,
     depth: 0.65,
-    vy: 22 + rand() * 16,
+    layer: 1,
+    vy: 20 + rand() * 14,
     vx,
     driftAmp: 4,
-    driftFreq: 0.8 + rand() * 0.5,
+    driftFreq: 0.7 + rand() * 0.4,
     phase: rand() * Math.PI * 2,
-    opacity: 0.72,
+    opacity: 0.56,
     spilledFrom: cardId,
     ignoreUntilY,
   }
 }
 
-/** Advances all snowflakes, card landings, edge spills, and gentle pile melting by `dtSeconds`. */
+/** Advances snowflakes, card landings, edge spills, shake-off bursts, glint timers, and melting. */
 export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number = Math.random): void {
   const dt = Math.min(Math.max(dtSeconds, 0), MAX_DT)
   if (dt === 0 || world.width <= 0 || world.height <= 0) return
 
   world.time += dt
-  const wind = Math.sin(world.time * 0.14) * 7 + Math.sin(world.time * 0.053) * 4
-  const target = targetFlakeCount(world.width, world.maxFlakes)
+  const wind = Math.sin(world.time * 0.11) * 5.5 + Math.sin(world.time * 0.043) * 3
+  const target = targetFlakeCount(world.width, world.height, world.maxFlakes)
 
   if (world.flakes.length > world.maxFlakes) {
     world.flakes.length = world.maxFlakes
@@ -324,7 +520,7 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
     const prevY = f.y
     f.vx *= vxDamp
     const sway = Math.sin(world.time * f.driftFreq + f.phase) * f.driftAmp
-    f.x += (wind * (0.4 + f.depth * 0.6) + sway + f.vx) * dt
+    f.x += (wind * (0.35 + f.depth * 0.65) + sway + f.vx) * dt
     f.y += f.vy * dt
 
     if (f.x < -12) f.x = world.width + 12
@@ -340,7 +536,9 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
       for (let r = 0; r < world.rects.length; r++) {
         const rect = world.rects[r]
         if (!rect) continue
+        const col = rect.col ?? 'idle'
         if (
+          col === 'work' ||
           rect.width < CARD_EDGE_INSET * 2 + 8 ||
           rect.top < world.toolbarBottom ||
           rect.top > world.height ||
@@ -354,18 +552,22 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
         const existingH = binHeightAt(pile, rect, f.x)
         const surfaceY = rect.top - existingH * 0.72
         if (prevY <= surfaceY + 2 && f.y >= surfaceY) {
+          if (pile?.isDoneCap) {
+            landed = true
+            break
+          }
           if (!pile) {
             pile = { id: rect.id, bins: new Array<number>(PILE_BINS).fill(0) }
             world.piles.set(rect.id, pile)
           }
-          const deposit = 0.55 + f.radius * 0.14
+          const deposit = 0.65 + f.radius * 0.22
           const { spilledLeft, spilledRight } = depositOnCard(pile, rect, f.x, deposit)
           if (spilledLeft > 0) {
             spilled.push(
               makeSpillFlake(
                 rect.left - 1,
-                rect.top - Math.max(1, pile.bins[0] ?? 0) * 0.4,
-                -(14 + rand() * 14),
+                rect.top - Math.max(0.8, pile.bins[0] ?? 0) * 0.4,
+                -(12 + rand() * 12),
                 rect.id,
                 rect.top + 10,
                 rand,
@@ -376,8 +578,8 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
             spilled.push(
               makeSpillFlake(
                 rect.right + 1,
-                rect.top - Math.max(1, pile.bins[pile.bins.length - 1] ?? 0) * 0.4,
-                14 + rand() * 14,
+                rect.top - Math.max(0.8, pile.bins[pile.bins.length - 1] ?? 0) * 0.4,
+                12 + rand() * 12,
                 rect.id,
                 rect.top + 10,
                 rand,
@@ -405,8 +607,37 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
   }
   world.flakes = kept
 
-  const melt = MELT_RATE * dt
+  const burstDrag = Math.exp(-1.8 * dt)
+  const keptBurst: Flake[] = []
+  for (let i = 0; i < world.burstFlakes.length; i++) {
+    const b = world.burstFlakes[i]
+    if (!b) continue
+    b.vy += 55 * dt
+    b.vx *= burstDrag
+    b.x += b.vx * dt
+    b.y += b.vy * dt
+    b.life = (b.life ?? 0) + dt
+    if (b.life < (b.maxLife ?? 1) && b.y <= world.height + 10) {
+      keptBurst.push(b)
+    }
+  }
+  world.burstFlakes = keptBurst
+
+  const colById = new Map<string, CardCol>()
+  for (let i = 0; i < world.rects.length; i++) {
+    const r = world.rects[i]
+    if (r) colById.set(r.id, r.col ?? 'idle')
+  }
+
   for (const [id, pile] of world.piles) {
+    if (pile.glint) {
+      pile.glint.elapsed += dt
+      if (pile.glint.elapsed >= pile.glint.duration) pile.glint = undefined
+    }
+    const col = colById.get(id) ?? world.knownCols.get(id) ?? 'idle'
+    if (col === 'done' && pile.isDoneCap) continue
+
+    const melt = (col === 'work' ? WORK_MELT_RATE : MELT_RATE) * dt
     let alive = false
     for (let b = 0; b < pile.bins.length; b++) {
       const next = Math.max(0, (pile.bins[b] ?? 0) - melt)
@@ -417,24 +648,72 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
   }
 }
 
-/** Populates calm static flakes and soft card caps when explicitly enabled under reduced motion. */
-export function seedStaticSnow(world: SnowWorld, rand: () => number = Math.random): void {
-  world.flakes = []
-  world.piles.clear()
-  if (world.width <= 0 || world.height <= 0 || world.maxFlakes <= 0) return
+function seededRand(seed: number): () => number {
+  let state = seed >>> 0 || 1
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0
+    return state / 0x100000000
+  }
+}
 
-  const staticCount = Math.min(world.maxFlakes, 40)
-  for (let i = 0; i < staticCount; i++) {
-    world.flakes.push(spawnFlake(world.width, world.height, { fromTop: false, rand }))
+function hashString(text: string): number {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
+}
+
+/**
+ * Populates calm static flakes and soft card caps when explicitly enabled under reduced motion.
+ * Keeps already-seeded flakes stable across board updates/scrolls so static snow never jumps.
+ */
+export function seedStaticSnow(world: SnowWorld, rand?: () => number): void {
+  world.burstFlakes = []
+  world.piles.clear()
+  world.fade = 1
+  if (world.width <= 0 || world.height <= 0 || world.maxFlakes <= 0) {
+    world.flakes = []
+    world.staticSize = undefined
+    return
+  }
+
+  if (
+    rand ||
+    world.flakes.length === 0 ||
+    world.staticSize?.width !== world.width ||
+    world.staticSize?.height !== world.height
+  ) {
+    const flakeRand = rand ?? seededRand(1053)
+    world.flakes = []
+    const staticCount = Math.min(world.maxFlakes, 32)
+    for (let i = 0; i < staticCount; i++) {
+      world.flakes.push(spawnFlake(world.width, world.height, { fromTop: false, rand: flakeRand }))
+    }
+    world.staticSize = { width: world.width, height: world.height }
   }
 
   for (const rect of world.rects) {
-    if (rect.width < CARD_EDGE_INSET * 2 + 8 || rect.top < world.toolbarBottom || rect.top > world.height) continue
+    const col = rect.col ?? 'idle'
+    if (
+      col === 'work' ||
+      rect.width < CARD_EDGE_INSET * 2 + 8 ||
+      rect.top < world.toolbarBottom ||
+      rect.top > world.height
+    ) {
+      continue
+    }
+    if (col === 'done') {
+      world.piles.set(rect.id, createDoneCap(rect.id, false))
+      continue
+    }
+    const capRand = rand ?? seededRand(hashString(rect.id))
     const bins = new Array<number>(PILE_BINS)
     for (let i = 0; i < PILE_BINS; i++) {
       const t = i / (PILE_BINS - 1)
       const dome = Math.sin(t * Math.PI)
-      bins[i] = 1.2 + dome * (2.1 + rand() * 0.9)
+      bins[i] = 0.8 + dome * (1.4 + capRand() * 0.8)
     }
     relaxPile(bins)
     world.piles.set(rect.id, { id: rect.id, bins })

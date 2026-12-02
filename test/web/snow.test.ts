@@ -3,22 +3,31 @@ import {
   BOTTOM_FADE_PX,
   CARD_EDGE_INSET,
   createSnowWorld,
+  DONE_CAP_HEIGHT,
   depositOnCard,
   EDGE_SPILL_HEIGHT,
+  FADE_IN_SEC,
+  FADE_OUT_SEC,
   flakeOpacity,
+  GLINT_DURATION,
   IDLE_TIMEOUT_MS,
   isWinterMonth,
   LAND_DEPTH_MIN,
+  MAX_BURST_FLAKES,
   MAX_DT,
   MAX_FLAKES,
   MAX_PILE_HEIGHT,
   MAX_SLOPE,
+  MOVE_SHAKE_THRESHOLD,
   PILE_BINS,
   relaxPile,
   resolveSnowEnabled,
   SNOW_KEY,
   seedStaticSnow,
   shouldAnimateSnow,
+  smoothFade,
+  spawnFlake,
+  stepFade,
   stepSnow,
   syncCardRects,
   targetFlakeCount,
@@ -58,20 +67,53 @@ describe('snow defaults and pause rules (#1053)', () => {
     )
     expect(shouldAnimateSnow({ enabled: true, hidden: false, idleMs: 0, reducedMotion: true })).toBe(false)
   })
+
+  test('stepFade and smoothFade ease in on start and out on pause', () => {
+    let f = 0
+    f = stepFade(f, 1, FADE_IN_SEC / 2)
+    expect(f).toBeCloseTo(0.5, 4)
+    expect(smoothFade(f)).toBeCloseTo(0.5, 4)
+    f = stepFade(f, 1, FADE_IN_SEC)
+    expect(f).toBe(1)
+    f = stepFade(f, 0, FADE_OUT_SEC / 2)
+    expect(f).toBeCloseTo(0.5, 4)
+    f = stepFade(f, 0, FADE_OUT_SEC)
+    expect(f).toBe(0)
+  })
 })
 
-describe('spawn caps and simulation stability (#1053)', () => {
-  test('targetFlakeCount scales with width and strictly obeys MAX_FLAKES', () => {
-    expect(targetFlakeCount(0)).toBe(0)
+describe('area scaling, 3 depth layers, and caps (#1053)', () => {
+  test('targetFlakeCount scales by viewport area (40-72 on desktop) and obeys caps', () => {
+    expect(targetFlakeCount(0, 900)).toBe(0)
     expect(targetFlakeCount(1440, 0)).toBe(0)
-    expect(targetFlakeCount(320)).toBe(24)
-    expect(targetFlakeCount(1440)).toBe(90)
-    expect(targetFlakeCount(3840)).toBe(MAX_FLAKES)
+    expect(targetFlakeCount(1440, 900, 0)).toBe(0)
+    expect(targetFlakeCount(390, 844)).toBe(16)
+    expect(targetFlakeCount(1280, 800)).toBe(43)
+    expect(targetFlakeCount(1440, 900)).toBe(54)
+    expect(targetFlakeCount(1920, 1080)).toBe(72)
+    expect(targetFlakeCount(3840, 2160)).toBe(MAX_FLAKES)
+  })
+
+  test('spawnFlake correlates size, speed, and opacity across 3 depth layers', () => {
+    const far = spawnFlake(1440, 900, { rand: seqRand([0.1, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]) })
+    const mid = spawnFlake(1440, 900, { rand: seqRand([0.55, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]) })
+    const near = spawnFlake(1440, 900, { rand: seqRand([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]) })
+
+    expect([far.layer, mid.layer, near.layer]).toEqual([0, 1, 2])
+    expect(far.depth).toBeLessThan(LAND_DEPTH_MIN)
+    expect(mid.depth).toBeGreaterThanOrEqual(LAND_DEPTH_MIN)
+    expect(near.depth).toBeGreaterThan(mid.depth)
+    expect(far.radius).toBeLessThan(mid.radius)
+    expect(mid.radius).toBeLessThan(near.radius)
+    expect(far.vy).toBeLessThan(mid.vy)
+    expect(mid.vy).toBeLessThan(near.vy)
+    expect(far.opacity).toBeLessThan(mid.opacity)
+    expect(mid.opacity).toBeLessThan(near.opacity)
   })
 
   test('stepSnow never exceeds maxFlakes even under heavy spawning and card edge spills', () => {
     const world = createSnowWorld(1600, 900, { maxFlakes: 40, rand: seqRand([0.75, 0.2, 0.6, 0.4, 0.9]) })
-    const rect = { id: 'card-a', left: 100, right: 300, top: 250, width: 200 }
+    const rect = { id: 'card-a', left: 100, right: 300, top: 250, width: 200, col: 'ext' as const }
     syncCardRects(world, [rect], 60)
     world.piles.set('card-a', { id: 'card-a', bins: new Array<number>(PILE_BINS).fill(EDGE_SPILL_HEIGHT + 2) })
 
@@ -88,73 +130,34 @@ describe('spawn caps and simulation stability (#1053)', () => {
       y: 100,
       radius: 2,
       depth: 0.5,
+      layer: 1,
       vy: 40,
       vx: 0,
       driftAmp: 0,
       driftFreq: 1,
       phase: 0,
-      opacity: 0.6,
+      opacity: 0.5,
     })
     stepSnow(world, 60, () => 0.5)
     expect(world.flakes[0]?.y).toBeCloseTo(100 + 40 * MAX_DT, 4)
   })
 })
 
-describe('landing, piling, edge spill, and bottom fade (#1053)', () => {
-  test('interactive flake lands on visible card top inside inset; far parallax flake passes through', () => {
-    const rect = { id: 'c1', left: 100, right: 300, top: 200, width: 200 }
+describe('landing, state rules, shake-off, done cap, and bottom fade (#1053)', () => {
+  test('interactive flake lands on non-work card top; far layer and work cards stay clean', () => {
+    const workRect = { id: 'c-work', left: 100, right: 300, top: 200, width: 200, col: 'work' as const }
+    const extRect = { id: 'c-ext', left: 400, right: 600, top: 200, width: 200, col: 'ext' as const }
     const world = createSnowWorld(800, 600, { prefill: false, toolbarBottom: 80 })
-    syncCardRects(world, [rect], 80)
+    syncCardRects(world, [workRect, extRect], 80)
 
-    // Far background flake passes through without depositing.
-    world.flakes = [
-      {
-        x: 200,
-        y: 199,
-        radius: 1.3,
-        depth: LAND_DEPTH_MIN - 0.1,
-        vy: 60,
-        vx: 0,
-        driftAmp: 0,
-        driftFreq: 1,
-        phase: 0,
-        opacity: 0.35,
-      },
-    ]
-    stepSnow(world, 0.04, () => 0.5)
-    expect(world.piles.has('c1')).toBe(false)
-
-    // Foreground flake lands on c1 and builds a pile.
+    // Working card ignores landing flakes.
     world.flakes = [
       {
         x: 200,
         y: 199,
         radius: 2.8,
-        depth: 0.75,
-        vy: 60,
-        vx: 0,
-        driftAmp: 0,
-        driftFreq: 1,
-        phase: 0,
-        opacity: 0.75,
-      },
-    ]
-    stepSnow(world, 0.04, () => 0.5)
-    const pile = world.piles.get('c1')
-    expect(pile).toBeDefined()
-    expect(Math.max(...(pile?.bins ?? []))).toBeGreaterThan(0)
-  })
-
-  test('cards scrolled above toolbarBottom do not catch snow', () => {
-    const aboveToolbar = { id: 'hidden-card', left: 100, right: 300, top: 40, width: 200 }
-    const world = createSnowWorld(800, 600, { prefill: false, toolbarBottom: 80 })
-    syncCardRects(world, [aboveToolbar], 80)
-    world.flakes = [
-      {
-        x: 200,
-        y: 39,
-        radius: 2.5,
-        depth: 0.7,
+        depth: 0.85,
+        layer: 2,
         vy: 60,
         vx: 0,
         driftAmp: 0,
@@ -164,24 +167,136 @@ describe('landing, piling, edge spill, and bottom fade (#1053)', () => {
       },
     ]
     stepSnow(world, 0.04, () => 0.5)
-    expect(world.piles.has('hidden-card')).toBe(false)
+    expect(world.piles.has('c-work')).toBe(false)
+
+    // Far layer flake passes through waiting card.
+    world.flakes = [
+      {
+        x: 500,
+        y: 199,
+        radius: 1.3,
+        depth: 0.2,
+        layer: 0,
+        vy: 60,
+        vx: 0,
+        driftAmp: 0,
+        driftFreq: 1,
+        phase: 0,
+        opacity: 0.3,
+      },
+    ]
+    stepSnow(world, 0.04, () => 0.5)
+    expect(world.piles.has('c-ext')).toBe(false)
+
+    // Near flake lands on waiting card.
+    world.flakes = [
+      {
+        x: 500,
+        y: 199,
+        radius: 2.8,
+        depth: 0.85,
+        layer: 2,
+        vy: 60,
+        vx: 0,
+        driftAmp: 0,
+        driftFreq: 1,
+        phase: 0,
+        opacity: 0.7,
+      },
+    ]
+    stepSnow(world, 0.04, () => 0.5)
+    const pile = world.piles.get('c-ext')
+    expect(pile).toBeDefined()
+    expect(Math.max(...(pile?.bins ?? []))).toBeGreaterThan(0)
+  })
+
+  test('moving into work melts existing pile rapidly', () => {
+    const rect = { id: 'c1', left: 100, right: 300, top: 200, width: 200, col: 'ext' as const }
+    const world = createSnowWorld(800, 600, { prefill: false })
+    syncCardRects(world, [rect], 0)
+    world.piles.set('c1', { id: 'c1', bins: new Array<number>(PILE_BINS).fill(2.0) })
+
+    syncCardRects(world, [{ ...rect, col: 'work' }], 0)
+    for (let i = 0; i < 25; i++) stepSnow(world, 0.05, () => 0.5)
+    expect(world.piles.has('c1')).toBe(false)
+  })
+
+  test('card movement shakes pile off into falling burstFlakes, while pure scroll keeps pile', () => {
+    const rect = { id: 'mover', left: 100, right: 300, top: 220, width: 200, col: 'ext' as const }
+    const world = createSnowWorld(800, 600, { prefill: false })
+    syncCardRects(world, [rect], 0, { x: 0, y: 0 })
+    world.piles.set('mover', { id: 'mover', bins: new Array<number>(PILE_BINS).fill(3.5) })
+
+    // Pure scroll shifts viewport top by -120 while scroll.y increases by +120: no shake-off.
+    syncCardRects(world, [{ ...rect, top: 100 }], 0, { x: 0, y: 120 })
+    expect(world.piles.has('mover')).toBe(true)
+    expect(world.burstFlakes.length).toBe(0)
+
+    // Real move >= MOVE_SHAKE_THRESHOLD shakes pile loose into burstFlakes at previous rect top.
+    syncCardRects(
+      world,
+      [{ ...rect, left: 420, right: 620, top: 100 + MOVE_SHAKE_THRESHOLD + 20 }],
+      0,
+      { x: 0, y: 120 },
+      { rand: () => 0.5 },
+    )
+    expect(world.piles.has('mover')).toBe(false)
+    expect(world.burstFlakes.length).toBeGreaterThanOrEqual(6)
+    expect(world.burstFlakes.length).toBeLessThanOrEqual(MAX_BURST_FLAKES)
+    expect(world.burstFlakes[0]?.y).toBeLessThan(105)
+
+    // Burst flakes fall and expire cleanly.
+    for (let i = 0; i < 40; i++) stepSnow(world, 0.05, () => 0.5)
+    expect(world.burstFlakes.length).toBe(0)
+  })
+
+  test('done cards get full non-melting snow cap and a one-time glint when entering done', () => {
+    const world = createSnowWorld(800, 600, { prefill: false })
+    const initialDone = { id: 'd1', left: 500, right: 700, top: 200, width: 200, col: 'done' as const }
+    const active = { id: 'a1', left: 100, right: 300, top: 200, width: 200, col: 'work' as const }
+
+    // Initial done card gets settled cap without glint.
+    syncCardRects(world, [initialDone, active], 0)
+    const d1Pile = world.piles.get('d1')
+    expect(d1Pile?.isDoneCap).toBe(true)
+    expect(d1Pile?.glint).toBeUndefined()
+    expect(Math.max(...(d1Pile?.bins ?? []))).toBeCloseTo(DONE_CAP_HEIGHT, 1)
+
+    // Done cap does not melt.
+    const peakBefore = Math.max(...(d1Pile?.bins ?? []))
+    for (let i = 0; i < 20; i++) stepSnow(world, 0.05, () => 0.5)
+    expect(Math.max(...(world.piles.get('d1')?.bins ?? []))).toBeCloseTo(peakBefore, 5)
+
+    // Transitioning into done adds cap + one-time ~1s glint (skipped with reducedMotion).
+    syncCardRects(world, [initialDone, { ...active, col: 'done' }], 0, { x: 0, y: 0 }, { reducedMotion: false })
+    const a1Pile = world.piles.get('a1')
+    expect(a1Pile?.isDoneCap).toBe(true)
+    expect(a1Pile?.glint?.duration).toBe(GLINT_DURATION)
+    for (let i = 0; i < 22; i++) stepSnow(world, 0.05, () => 0.5)
+    expect(world.piles.get('a1')?.glint).toBeUndefined()
+
+    // Reduced motion skips glint on entering done.
+    const rmCard = { id: 'r1', left: 100, right: 300, top: 320, width: 200, col: 'ext' as const }
+    syncCardRects(world, [rmCard], 0, { x: 0, y: 0 }, { reducedMotion: true })
+    syncCardRects(world, [{ ...rmCard, col: 'done' }], 0, { x: 0, y: 0 }, { reducedMotion: true })
+    expect(world.piles.get('r1')?.isDoneCap).toBe(true)
+    expect(world.piles.get('r1')?.glint).toBeUndefined()
   })
 
   test('depositOnCard caps height at MAX_PILE_HEIGHT, smooths slopes, and spills off edges', () => {
-    const rect = { id: 'c2', left: 100, right: 300, top: 200, width: 200 }
+    const rect = { id: 'c2', left: 100, right: 300, top: 200, width: 200, col: 'ext' as const }
     const pile = { id: 'c2', bins: new Array<number>(PILE_BINS).fill(0) }
 
-    for (let i = 0; i < 40; i++) depositOnCard(pile, rect, 200, 1.0)
+    for (let i = 0; i < 40; i++) depositOnCard(pile, rect, 200, 0.8)
     expect(Math.max(...pile.bins)).toBeLessThanOrEqual(MAX_PILE_HEIGHT)
     for (let i = 0; i < pile.bins.length - 1; i++) {
       expect(Math.abs((pile.bins[i] ?? 0) - (pile.bins[i + 1] ?? 0))).toBeLessThanOrEqual(MAX_SLOPE + 1.5)
     }
 
-    // Depositing right near the left edge past EDGE_SPILL_HEIGHT spills left.
     const edgePile = { id: 'c2', bins: new Array<number>(PILE_BINS).fill(0) }
     let totalSpilledLeft = 0
     for (let i = 0; i < 12; i++) {
-      totalSpilledLeft += depositOnCard(edgePile, rect, rect.left + CARD_EDGE_INSET + 1, 1.2).spilledLeft
+      totalSpilledLeft += depositOnCard(edgePile, rect, rect.left + CARD_EDGE_INSET + 1, 1.0).spilledLeft
     }
     expect(totalSpilledLeft).toBeGreaterThan(0)
 
@@ -192,7 +307,7 @@ describe('landing, piling, edge spill, and bottom fade (#1053)', () => {
   })
 
   test('stepSnow spawns an outward-drifting spill flake when an edge overflows', () => {
-    const rect = { id: 'edge-card', left: 100, right: 300, top: 200, width: 200 }
+    const rect = { id: 'edge-card', left: 100, right: 300, top: 200, width: 200, col: 'ext' as const }
     const world = createSnowWorld(800, 600, { prefill: false, maxFlakes: 40 })
     syncCardRects(world, [rect], 0)
     const bins = new Array<number>(PILE_BINS).fill(0)
@@ -200,22 +315,21 @@ describe('landing, piling, edge spill, and bottom fade (#1053)', () => {
     bins[1] = EDGE_SPILL_HEIGHT + 1
     world.piles.set('edge-card', { id: 'edge-card', bins })
 
-    // Place flake just above the left edge bin so it lands and triggers a left spill.
     world.flakes = [
       {
         x: rect.left + CARD_EDGE_INSET + 1,
         y: rect.top - 3,
         radius: 3,
-        depth: 0.8,
+        depth: 0.85,
+        layer: 2,
         vy: 80,
         vx: 0,
         driftAmp: 0,
         driftFreq: 1,
         phase: 0,
-        opacity: 0.8,
+        opacity: 0.7,
       },
     ]
-    // Freeze target spawns by matching maxFlakes = 2? No, target for 800px is 50; spill flakes still carry spilledFrom.
     stepSnow(world, 0.05, () => 0.5)
     const spill = world.flakes.find(f => f.spilledFrom === 'edge-card')
     expect(spill).toBeDefined()
@@ -232,30 +346,75 @@ describe('landing, piling, edge spill, and bottom fade (#1053)', () => {
     expect(flakeOpacity({ y: h + 15, opacity: 0.8 }, h)).toBe(0)
   })
 
-  test('syncCardRects keeps existing piles for live cards and prunes removed cards', () => {
-    const world = createSnowWorld(800, 600, { prefill: false })
-    world.piles.set('keep', { id: 'keep', bins: [2, 3, 2] })
-    world.piles.set('gone', { id: 'gone', bins: [4, 4, 4] })
-    syncCardRects(world, [{ id: 'keep', left: 20, right: 220, top: 180, width: 200 }], 50)
-    expect(world.piles.has('keep')).toBe(true)
-    expect(world.piles.has('gone')).toBe(false)
-    expect(world.toolbarBottom).toBe(50)
-  })
-
-  test('seedStaticSnow builds calm flakes and caps within limits', () => {
+  test('seedStaticSnow leaves work clean, gives done full cap, and caps within limits', () => {
     const world = createSnowWorld(1200, 800, { prefill: false, toolbarBottom: 60 })
     syncCardRects(
       world,
       [
-        { id: 'visible', left: 50, right: 250, top: 180, width: 200 },
-        { id: 'above', left: 50, right: 250, top: 30, width: 200 },
+        { id: 'working', left: 50, right: 250, top: 180, width: 200, col: 'work' },
+        { id: 'waiting', left: 300, right: 500, top: 180, width: 200, col: 'ext' },
+        { id: 'finished', left: 550, right: 750, top: 180, width: 200, col: 'done' },
+        { id: 'above', left: 50, right: 250, top: 30, width: 200, col: 'idle' },
       ],
       60,
     )
     seedStaticSnow(world, () => 0.5)
     expect(world.flakes.length).toBeGreaterThan(0)
     expect(world.flakes.length).toBeLessThanOrEqual(MAX_FLAKES)
-    expect(world.piles.has('visible')).toBe(true)
+    expect(world.piles.has('working')).toBe(false)
+    expect(world.piles.has('waiting')).toBe(true)
+    expect(world.piles.get('finished')?.isDoneCap).toBe(true)
     expect(world.piles.has('above')).toBe(false)
+  })
+
+  test('seedStaticSnow preserves identical flake positions and deterministic caps across updates', () => {
+    const world = createSnowWorld(1440, 900, { prefill: false, toolbarBottom: 60 })
+    const rects = [
+      { id: 'c-me', left: 100, right: 350, top: 200, width: 250, col: 'me' as const },
+      { id: 'c-ext', left: 400, right: 650, top: 200, width: 250, col: 'ext' as const },
+    ]
+    syncCardRects(world, rects, 60, { x: 0, y: 0 }, { reducedMotion: true })
+    seedStaticSnow(world)
+    const firstFlakes = world.flakes.map(f => ({ x: f.x, y: f.y, radius: f.radius }))
+    const firstBins = [...(world.piles.get('c-ext')?.bins ?? [])]
+
+    // Repeated sync + seedStaticSnow (board update / scroll) keeps static snow completely stable.
+    syncCardRects(
+      world,
+      rects.map(r => ({ ...r, top: 180 })),
+      60,
+      { x: 0, y: 20 },
+      { reducedMotion: true },
+    )
+    seedStaticSnow(world)
+    expect(world.flakes.map(f => ({ x: f.x, y: f.y, radius: f.radius }))).toEqual(firstFlakes)
+    expect(world.piles.get('c-ext')?.bins).toEqual(firstBins)
+  })
+
+  test('realistic 3-minute simulation at 250px card width produces real edge spill flakes', () => {
+    let lcg = 42
+    const prng = () => {
+      lcg = (lcg * 1664525 + 1013904223) >>> 0
+      return lcg / 0x100000000
+    }
+    const world = createSnowWorld(1440, 900, { toolbarBottom: 60, rand: prng })
+    const cards = Array.from({ length: 5 }, (_, i) => ({
+      id: `card-${i}`,
+      left: 60 + i * 270,
+      right: 60 + i * 270 + 250,
+      top: 220,
+      width: 250,
+      col: 'ext' as const,
+    }))
+    syncCardRects(world, cards, 60)
+
+    let spillCount = 0
+    for (let step = 0; step < 3600; step++) {
+      stepSnow(world, 0.05, prng)
+      for (const f of world.flakes) {
+        if (f.spilledFrom !== undefined) spillCount++
+      }
+    }
+    expect(spillCount).toBeGreaterThan(0)
   })
 })
