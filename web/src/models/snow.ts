@@ -7,9 +7,9 @@ export const MAX_FLAKES = 72
 export const MAX_BURST_FLAKES = 48
 export const IDLE_TIMEOUT_MS = 3 * 60 * 1000
 export const PILE_BINS = 16
-export const MAX_PILE_HEIGHT = 6.5
-export const DONE_CAP_HEIGHT = 9.5
-export const EDGE_SPILL_HEIGHT = 2.8
+export const MAX_PILE_HEIGHT = 4.2
+export const DONE_CAP_HEIGHT = 12.0
+export const EDGE_SPILL_HEIGHT = 1.8
 export const MAX_SLOPE = 0.9
 export const CARD_EDGE_INSET = 6
 export const LAND_DEPTH_MIN = 0.35
@@ -32,6 +32,7 @@ export interface CardRect {
   top: number
   width: number
   col?: CardCol | undefined
+  moving?: boolean | undefined
 }
 
 export interface Flake {
@@ -77,6 +78,7 @@ export interface SnowWorld {
   rects: CardRect[]
   knownCols: Map<string, CardCol>
   docCoords: Map<string, DocCardState>
+  pendingDoneGlint: Set<string>
   staticSize?: { width: number; height: number } | undefined
   maxFlakes: number
 }
@@ -218,8 +220,14 @@ export function createSnowWorld(
     rects: [],
     knownCols: new Map(),
     docCoords: new Map(),
+    pendingDoneGlint: new Set(),
     maxFlakes,
   }
+}
+
+/** Previous board column when a card transitions into a new column, else undefined. */
+export function frostTransitionFrom(prevCol: CardCol | undefined, nextCol: CardCol): CardCol | undefined {
+  return prevCol !== undefined && prevCol !== nextCol ? prevCol : undefined
 }
 
 /** Builds a full, uneven rounded settled snow mound for a `done` card. */
@@ -230,10 +238,10 @@ export function createDoneCap(id: string, withGlint: boolean): CardPile {
   const bins = new Array<number>(PILE_BINS)
   for (let i = 0; i < PILE_BINS; i++) {
     const t = (i + 0.5) / PILE_BINS
-    const env = Math.sin(t * Math.PI) ** 0.55
-    const bumps = 1.3 * Math.sin(t * Math.PI * 3 + p1) + 0.85 * Math.sin(t * Math.PI * 5 + p2)
-    const raw = env * (DONE_CAP_HEIGHT * 0.78) + bumps * Math.sin(t * Math.PI) ** 0.7
-    bins[i] = Math.max(1.8 * env, Math.min(DONE_CAP_HEIGHT, raw))
+    const env = Math.sin(t * Math.PI) ** 0.5
+    const bumps = 1.65 * Math.sin(t * Math.PI * 3 + p1) + 1.05 * Math.sin(t * Math.PI * 5 + p2)
+    const raw = env * (DONE_CAP_HEIGHT * 0.84) + bumps * Math.sin(t * Math.PI) ** 0.7
+    bins[i] = Math.max(2.4 * env, Math.min(DONE_CAP_HEIGHT, raw))
   }
   return {
     id,
@@ -315,19 +323,32 @@ export function syncCardRects(
       (Math.abs(docLeft - prevDoc.docLeft) >= MOVE_SHAKE_THRESHOLD ||
         Math.abs(docTop - prevDoc.docTop) >= MOVE_SHAKE_THRESHOLD)
 
+    const enteredDone = prevCol !== undefined && prevCol !== 'done' && col === 'done'
+    if (enteredDone && !opts?.reducedMotion) {
+      world.pendingDoneGlint.add(rect.id)
+    } else if (col !== 'done') {
+      world.pendingDoneGlint.delete(rect.id)
+    }
+
     if (moved) {
       const existingPile = world.piles.get(rect.id)
       if (existingPile) {
+        if (col === 'done' && existingPile.glint && existingPile.glint.elapsed < 0.35 && !opts?.reducedMotion) {
+          world.pendingDoneGlint.add(rect.id)
+        }
         shakeOffPile(world, prevDoc.rect, existingPile, rand)
         world.piles.delete(rect.id)
       }
     }
 
     if (col === 'done') {
-      if (prevCol !== undefined && prevCol !== 'done') {
-        world.piles.set(rect.id, createDoneCap(rect.id, !opts?.reducedMotion))
-      } else if (prevCol === undefined && !world.piles.has(rect.id)) {
-        world.piles.set(rect.id, createDoneCap(rect.id, false))
+      if (!rect.moving) {
+        const curPile = world.piles.get(rect.id)
+        if (!curPile?.isDoneCap) {
+          const withGlint = world.pendingDoneGlint.has(rect.id) && !opts?.reducedMotion
+          world.piles.set(rect.id, createDoneCap(rect.id, withGlint))
+          world.pendingDoneGlint.delete(rect.id)
+        }
       }
     } else if (prevCol === 'done') {
       const existing = world.piles.get(rect.id)
@@ -349,6 +370,9 @@ export function syncCardRects(
   }
   for (const id of world.knownCols.keys()) {
     if (!alive.has(id)) world.knownCols.delete(id)
+  }
+  for (const id of world.pendingDoneGlint) {
+    if (!alive.has(id)) world.pendingDoneGlint.delete(id)
   }
 }
 
@@ -566,7 +590,7 @@ export function stepSnow(world: SnowWorld, dtSeconds: number, rand: () => number
             pile = { id: rect.id, bins: new Array<number>(PILE_BINS).fill(0) }
             world.piles.set(rect.id, pile)
           }
-          const deposit = 1.45 + f.radius * 0.45
+          const deposit = 0.95 + f.radius * 0.3
           const { spilledLeft, spilledRight } = depositOnCard(pile, rect, f.x, deposit)
           if (spilledLeft > 0) {
             spilled.push(

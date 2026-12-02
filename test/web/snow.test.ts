@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   BOTTOM_FADE_PX,
   CARD_EDGE_INSET,
@@ -9,6 +11,7 @@ import {
   FADE_IN_SEC,
   FADE_OUT_SEC,
   flakeOpacity,
+  frostTransitionFrom,
   GLINT_DURATION,
   IDLE_TIMEOUT_MS,
   isWinterMonth,
@@ -420,5 +423,56 @@ describe('landing, state rules, shake-off, done cap, and bottom fade (#1053)', (
       }
     }
     expect(spillCount).toBeGreaterThan(0)
+  })
+
+  test('done cap and glint survive FLIP transitions, two-measure moves, and resizes in done', () => {
+    const world = createSnowWorld(1440, 900, { prefill: false })
+    const startRect = { id: 'alpha', left: 40, right: 290, top: 180, width: 250, col: 'work' as const }
+    syncCardRects(world, [startRect], 60)
+
+    // 1. Entering done while FLIP .moving is active queues glint until the settled measure.
+    syncCardRects(world, [{ ...startRect, left: 700, right: 950, col: 'done', moving: true }], 60)
+    expect(world.piles.has('alpha')).toBe(false)
+
+    syncCardRects(world, [{ ...startRect, left: 760, right: 1010, col: 'done', moving: false }], 60)
+    const settled = world.piles.get('alpha')
+    expect(settled?.isDoneCap).toBe(true)
+    expect(settled?.glint?.duration).toBe(GLINT_DURATION)
+    expect(Math.max(...(settled?.bins ?? []))).toBeGreaterThan(MAX_PILE_HEIGHT * 1.8)
+
+    // Let glint finish, then shift the done card (sibling insert / resize): cap rebuilds without re-glinting.
+    for (let i = 0; i < 24; i++) stepSnow(world, 0.05, () => 0.5)
+    expect(world.piles.get('alpha')?.glint).toBeUndefined()
+    syncCardRects(world, [{ ...startRect, left: 600, right: 850, top: 280, col: 'done', moving: false }], 60)
+    const shifted = world.piles.get('alpha')
+    expect(shifted?.isDoneCap).toBe(true)
+    expect(shifted?.glint).toBeUndefined()
+    expect(world.burstFlakes.length).toBeGreaterThanOrEqual(6)
+
+    // 2. Synthetic two-measure move without .moving (col switches first, coordinates move second) also keeps cap + glint.
+    const w2 = createSnowWorld(1440, 900, { prefill: false })
+    const beta = { id: 'beta', left: 40, right: 290, top: 180, width: 250, col: 'ext' as const }
+    syncCardRects(w2, [beta], 60)
+    syncCardRects(w2, [{ ...beta, col: 'done' }], 60)
+    syncCardRects(w2, [{ ...beta, left: 760, right: 1010, col: 'done' }], 60)
+    expect(w2.piles.get('beta')?.isDoneCap).toBe(true)
+    expect(w2.piles.get('beta')?.glint?.duration).toBe(GLINT_DURATION)
+  })
+
+  test('frostTransitionFrom tracks column changes and clears initial or unchanged states', () => {
+    expect(frostTransitionFrom(undefined, 'ext')).toBeUndefined()
+    expect(frostTransitionFrom('ext', 'ext')).toBeUndefined()
+    expect(frostTransitionFrom('ext', 'work')).toBe('ext')
+    expect(frostTransitionFrom('work', 'idle')).toBe('work')
+    expect(frostTransitionFrom('me', 'idle')).toBe('me')
+  })
+
+  test('snow stylesheet keeps child layout intact (z-index: -1) and animates frost across remounts', () => {
+    const css = readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8')
+    expect(css).toContain('z-index: -1;')
+    expect(css).not.toContain('.card > :not(')
+    expect(css).toContain('.snow-from-ext')
+    expect(css).toContain('@keyframes snow-melt-ext')
+    expect(css).toContain('@keyframes snow-freeze-ext')
   })
 })
