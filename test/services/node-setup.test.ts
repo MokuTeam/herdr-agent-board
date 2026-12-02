@@ -374,6 +374,7 @@ describe('Look', () => {
       'plugin',
       'config',
       'install',
+      'tmpdir',
       'unit',
       'link',
       'hello',
