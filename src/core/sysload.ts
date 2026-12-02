@@ -56,17 +56,24 @@ export function cgroupV2Ancestors(procCgroup: string): string[] {
   return out
 }
 
-/** Cgroup v2 memory limit (memory.high, else memory.max) and headroom in MB; null if unlimited. */
+/**
+ * Cgroup v2 memory limit (memory.high, else memory.max) and headroom in MB; null if unlimited.
+ * memory.current counts the page cache too: `inactive_file` of memory.stat is what the kernel
+ * reclaims first, so it is not counted as used. Without it (unreadable), all of current is.
+ */
 export function parseCgroupMemory(
   high: string | null | undefined,
   max: string | null | undefined,
   current: string | null | undefined,
+  stat?: string | null,
 ): CgroupMemory | null {
   const limit = cgroupBytes(high) ?? cgroupBytes(max)
   if (limit === null) return null
   const cur = cgroupBytes(current)
   if (cur === null) return null
-  return { limitMb: Math.floor(limit / MB), headroomMb: Math.max(0, Math.floor((limit - cur) / MB)) }
+  const inactive = cgroupBytes(/^inactive_file (\d+)$/m.exec(stat ?? '')?.[1]) ?? 0
+  const used = Math.max(0, cur - inactive)
+  return { limitMb: Math.floor(limit / MB), headroomMb: Math.max(0, Math.floor((limit - used) / MB)) }
 }
 
 /**

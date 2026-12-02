@@ -34,6 +34,7 @@ import {
 import { pace } from '../adapters/pacing.ts'
 import { addEntry } from '../adapters/schedule-store.ts'
 import { cgroupMemory, type SysLoad, sysLoad } from '../adapters/sysload.ts'
+import { heldThreads, listThreads, verifyingThreads } from '../adapters/work-thread-store.ts'
 import {
   bindingMemory,
   type CgroupMemory,
@@ -54,16 +55,19 @@ import {
   planProfileIdleClose,
   planTabSweep,
   profileHeldByAwakeSession,
+  type ThreadHold,
 } from '../core/housekeeping.ts'
 import { nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import type { Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
+import { threadsConfig } from '../core/work-threads.ts'
 import type { Deps } from './deps.ts'
 import { type SleepOutcome, sleepMany } from './sleep.ts'
 import { type Clock, realClock } from './tunnel.ts'
 import { oldPluginInstalled } from './wake/start.ts'
+import { withThreadsDb } from './work-threads.ts'
 
 export interface HousekeepingView {
   config: HousekeepingConfig
@@ -155,6 +159,32 @@ function placerMinFreeOf(cfg: Config): number | null {
   const local = n?.devices.local
   if (local && typeof local.minFreeMemMb === 'number') return local.minFreeMemMb
   return null
+}
+
+/**
+ * The sessions this board's threads keep the memory guard off, by card key: the holder of a thread
+ * in doing or of a done held for verification (and who proposed it), and a verifier running. Empty
+ * while threads are off; null when they could not be read.
+ */
+// shortcut: a node's sessions hold threads at its master, so a node's guard has only minIdleMin for
+// them; send the holders down with the master's flags if a node's guard sleeps one.
+function threadHoldsOf(cfg: Config, log: (text: string) => void): Map<string, ThreadHold> | null {
+  const holds = new Map<string, ThreadHold>()
+  if (!threadsConfig(cfg.threads)) return holds
+  try {
+    withThreadsDb(false, db => {
+      if (!db) return
+      for (const h of listThreads(db, { status: 'doing' }))
+        if (h.assignee?.kind === 'session') holds.set(h.assignee.key, 'thread-doing')
+      for (const h of heldThreads(db))
+        for (const p of [h.assignee, h.proposed?.by]) if (p?.kind === 'session') holds.set(p.key, 'thread-verify')
+      for (const h of verifyingThreads(db)) if (h.verify?.run) holds.set(h.verify.run.key, 'verifier')
+    })
+  } catch (err) {
+    log(`housekeeping threads: ${err instanceof Error ? err.message : String(err)}`)
+    return null
+  }
+  return holds
 }
 
 function matchNotifyItem(items: readonly Item[], target: string): Item | undefined {
@@ -659,18 +689,21 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       lastMemBound = reading.bound
       lastSliceLimitMb = reading.slice?.limitMb ?? null
       const wakeExclude = wakeConfig(o.deps.cfg.wake).reaper.exclude
-      const plan = planMemoryGuard({
-        memAvailableMb: hw.memAvailableMb,
-        memTotalMb: hw.memTotalMb,
-        cpus: hw.cpus,
-        cfg: cfg.memory,
-        placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
-        slice: reading.slice,
-        items: o.items(),
-        wakeExclude,
-        warned,
-        now,
-      })
+      const planAt = (at: number) =>
+        planMemoryGuard({
+          memAvailableMb: hw.memAvailableMb,
+          memTotalMb: hw.memTotalMb,
+          cpus: hw.cpus,
+          cfg: cfg.memory,
+          placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
+          slice: reading.slice,
+          items: o.items(),
+          wakeExclude,
+          holds: threadHoldsOf(o.deps.cfg, o.log),
+          warned,
+          now: at,
+        })
+      const plan = planAt(now)
 
       const headroom = formatMemoryHeadroom(plan.memAvailableMb, plan.bound, plan.slice?.limitMb)
       if (plan.recovered) {
@@ -717,6 +750,8 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       if (after.availableMb === null || after.availableMb < plan.thresholds.actionMb) {
         for (const candidate of plan.candidates) {
           if (closed || slept.length >= cfg.memory.maxSleepPerRound) break
+          // Closing profiles and the sleeps before take time: it may have worked or taken a thread since.
+          if (!planAt(clock.now()).candidates.some(c => c.key === candidate.key)) continue
           const outcomes = await sleep(o.deps, o.items(), [candidate.key])
           if (outcomes[0]?.result === 'asleep') {
             slept.push(candidate.name)
@@ -949,6 +984,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       slice: reading.slice,
       items,
       wakeExclude,
+      holds: threadHoldsOf(o.deps.cfg, o.log),
       warned,
       now,
     })

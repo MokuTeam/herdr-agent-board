@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { editHousekeeping, loadConfig } from '../../src/adapters/config-file.ts'
+import { dbFile, openDb } from '../../src/adapters/db.ts'
 import { discoverBrowserProfiles, readProfileState } from '../../src/adapters/housekeeping-browser.ts'
 import { pace } from '../../src/adapters/pacing.ts'
+import { appendEntry, createThread } from '../../src/adapters/work-thread-store.ts'
 import type { Item } from '../../src/core/types.ts'
 import { createHerdrWake } from '../../src/integrations/herdr-wake.ts'
 import type { Deps } from '../../src/services/deps.ts'
@@ -250,6 +252,84 @@ describe('createHousekeeping', () => {
     expect(noLimitNotices).toEqual([])
     expect(hkNoLimit.view().lastMemBound).toBe('host')
     hkNoLimit.close()
+  })
+
+  test('memory guard reads the threads: holders of doing and held dones and running verifiers stay awake', async () => {
+    isolatedHome()
+    const me = (key: string) => ({ kind: 'session' as const, key, name: key })
+    const db = openDb({ create: true })
+    if (!db) throw new Error('no db')
+    db.write('test', tx => {
+      const make = (status: 'next' | 'doing' | 'waiting', who: string) =>
+        createThread(tx, { lane: 'atlas', title: who, status, author: me('lead'), assignee: me(who), at: NOW }).head
+      make('doing', 'anna')
+      make('waiting', 'dora')
+      const held = make('next', 'ben')
+      appendEntry(tx, held.id, { at: NOW, author: me('cara'), type: 'note', set: { status: 'done', hold: true } })
+      appendEntry(tx, held.id, {
+        at: NOW,
+        author: me('vera'),
+        type: 'system',
+        set: { verifier: { key: 'vera', name: 'verify-atlas-3', at: NOW, until: NOW + 30 * MIN } },
+      })
+    })
+    db.close()
+
+    const guard = (threads: boolean) =>
+      createHousekeeping({
+        deps: { cfg: { ...(threads && { threads: true }), housekeeping: { memory: { on: true } } } } as unknown as Deps,
+        items: () => ['anna', 'ben', 'cara', 'vera', 'dora'].map(k => item(k)),
+        log: () => {},
+        claudeTmpRoots: [],
+        timers: false,
+        load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 1000, load: [0, 0, 0] }),
+        inspect: async () => ({ reachable: false, leasesKnown: false, leases: [], profiles: [] }),
+      })
+    const plan = async (threads: boolean) => {
+      const hk = guard(threads)
+      const { memory } = await hk.dryRun()
+      hk.close()
+      return memory
+    }
+
+    const on = await plan(true)
+    expect(on.candidates.map(c => c.name)).toEqual(['dora'])
+    expect(on.skipped.map(s => [s.name, s.reason])).toEqual([
+      ['anna', 'thread-doing'],
+      ['ben', 'thread-verify'],
+      ['cara', 'thread-verify'],
+      ['vera', 'verifier'],
+    ])
+    // The round that sleeps keeps the same holders, and looks again before each sleep.
+    const ago = (min: number) => ({ activity: NOW - min * MIN })
+    let items = [item('anna'), item('vera'), item('dora', ago(120)), item('erik', ago(90)), item('finn', ago(60))]
+    const slept: string[] = []
+    const round = createHousekeeping({
+      deps: { cfg: { threads: true, housekeeping: { memory: { on: true } } } } as unknown as Deps,
+      items: () => items,
+      log: () => {},
+      claudeTmpRoots: [],
+      timers: false,
+      clock: { now: () => NOW, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {} },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 1000, load: [0, 0, 0] }),
+      sendNotice: async () => {},
+      sleep: async (_deps, _items, targets): Promise<SleepOutcome[]> => {
+        const target = targets[0] as string
+        slept.push(target)
+        // erik takes a turn while dora is put to sleep.
+        items = items.map(i => (i.key === 'erik' ? { ...i, activity: NOW } : i))
+        return [{ target, result: 'asleep' }]
+      },
+    })
+    await round.checkMemory()
+    round.close()
+    expect(slept).toEqual(['dora', 'finn'])
+    // Threads off: nothing is read, as before.
+    expect((await plan(false)).candidates).toHaveLength(5)
+    // A database that cannot be read protects everyone.
+    writeFileSync(dbFile(), 'not a database, '.repeat(300))
+    for (const tail of ['-wal', '-shm']) rmSync(dbFile() + tail, { force: true })
+    expect((await plan(true)).candidates).toEqual([])
   })
 
   test('tab sweep closes only eligible tabs, keeps beforeunload/error tabs with logs, logs host only, and dryRun touches nothing', async () => {

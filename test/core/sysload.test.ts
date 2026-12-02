@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cgroupMemory } from '../../src/adapters/sysload.ts'
+import { housekeepingConfig, planMemoryGuard } from '../../src/core/housekeeping.ts'
 import {
   bytesToMb,
   cgroupV2Ancestors,
@@ -123,5 +124,42 @@ describe('cgroup v2 memory', () => {
 
     expect(await cgroupMemory('win32', { procCgroup: procFile, cgroupRoot: root })).toBeNull()
     expect(await cgroupMemory('darwin', { procCgroup: procFile, cgroupRoot: root })).toBeNull()
+  })
+
+  test('reclaimable page cache (inactive_file) is not used memory: 13.9 GB current under a 13.7 GB high is ok', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cg-test-'))
+    dirs.push(root)
+    const procFile = join(root, 'proc-cgroup')
+    writeFileSync(procFile, '0::/herdr.slice\n')
+    const slice = join(root, 'herdr.slice')
+    mkdirSync(slice)
+    const gb = (n: number): string => `${Math.round(n * 1024 ** 3)}\n`
+    writeFileSync(join(slice, 'memory.high'), gb(13.7))
+    writeFileSync(join(slice, 'memory.current'), gb(13.9))
+    const read = () => cgroupMemory('linux', { procCgroup: procFile, cgroupRoot: root })
+
+    // Without memory.stat all of current counts, and nothing is left.
+    expect((await read())?.headroomMb).toBe(0)
+
+    writeFileSync(
+      join(slice, 'memory.stat'),
+      `anon ${gb(5.8)}file ${gb(7)}active_file ${gb(1.3)}inactive_file ${gb(5.7)}`,
+    )
+    const got = await read()
+    expect(got).toEqual({ limitMb: 14028, headroomMb: 5632 })
+    const plan = planMemoryGuard({
+      memAvailableMb: 8192,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg: housekeepingConfig({ memory: { on: true } }).memory,
+      slice: got,
+      items: [],
+      warned: false,
+    })
+    expect([plan.bound, plan.level]).toEqual(['slice', 'ok'])
+
+    // Headroom never passes the limit, whatever the two files say between two reads.
+    writeFileSync(join(slice, 'memory.current'), gb(1))
+    expect((await read())?.headroomMb).toBe(14028)
   })
 })

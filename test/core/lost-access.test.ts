@@ -324,6 +324,7 @@ describe('board routing, node serialization, and guards', () => {
         warnMb: 2000,
         actionMb: 1000,
         maxSleepPerRound: 2,
+        minIdleMin: 10,
         exclude: [],
         notifyTo: null,
       },

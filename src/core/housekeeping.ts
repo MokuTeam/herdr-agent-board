@@ -1,7 +1,8 @@
 // Node housekeeping (#652): a memory guard that safely puts idle sessions to sleep, and a sweep of
 // leftover browser tabs. Pure rules only — no I/O, off by default (absent or invalid config fails
 // closed). Safe rules are binding: never kill a process, never touch working/blocked/day/keep-awake
-// sessions, never close leased/pinned/last/beforeunload/recent tabs, and log URL hosts only.
+// sessions, thread holders, running verifiers or the just-idle, never close
+// leased/pinned/last/beforeunload/recent tabs, and log URL hosts only.
 import type { CgroupMemory } from './sysload.ts'
 import type { Item } from './types.ts'
 import { matchesAny } from './wake/reaper.ts'
@@ -23,6 +24,8 @@ export interface MemoryGuardConfig {
   intervalSec: number
   /** Maximum idle sessions to put to sleep in a single round (default 4). */
   maxSleepPerRound: number
+  /** Minimum idle time before a session may be put to sleep, in minutes (default 10). */
+  minIdleMin: number
 }
 
 export interface BrowserProfileConfig {
@@ -82,6 +85,9 @@ export interface MemoryCandidate {
   idleMin: number | null
 }
 
+/** Why the board's threads keep a session awake: it holds a thread, or it is a verifier running. */
+export type ThreadHold = 'thread-doing' | 'thread-verify' | 'verifier'
+
 export interface MemorySkipped {
   key: string
   name: string
@@ -95,6 +101,9 @@ export interface MemorySkipped {
     | 'waiting-on-owner'
     | 'keep-awake'
     | 'no-session'
+    | 'recent'
+    | ThreadHold
+    | 'threads-unknown'
 }
 
 export interface MemoryPlan {
@@ -241,6 +250,7 @@ export interface HousekeepingDryRun {
 
 export const DEFAULT_MEMORY_INTERVAL_SEC = 60
 export const DEFAULT_MAX_SLEEP_PER_ROUND = 4
+export const DEFAULT_MEMORY_MIN_IDLE_MIN = 10
 export const DEFAULT_TAB_IDLE_MIN = 120
 export const DEFAULT_TAB_INTERVAL_MIN = 30
 export const DEFAULT_PROFILE_IDLE_MIN = 60
@@ -308,6 +318,7 @@ export function housekeepingConfig(raw: unknown): HousekeepingConfig {
       notifyTo: notifyRaw ? notifyRaw.slice(0, 120) : null,
       intervalSec: intIn(mem?.intervalSec, 15, 3600) ?? DEFAULT_MEMORY_INTERVAL_SEC,
       maxSleepPerRound: intIn(mem?.maxSleepPerRound, 1, 20) ?? DEFAULT_MAX_SLEEP_PER_ROUND,
+      minIdleMin: intIn(mem?.minIdleMin, 0, 1440) ?? DEFAULT_MEMORY_MIN_IDLE_MIN,
     },
     tabs: {
       on: tabs?.on === true,
@@ -359,6 +370,9 @@ export function resolveMemoryThresholds(
  *   helpers, not waiting on an owner ask/decision).
  * - Never the owner's day master (`item.day === true`).
  * - Never sessions matching the keep-awake list (`wakeExclude` + `cfg.exclude`).
+ * - Never a session the threads hold (`holds`, by card key or session id; null: the threads could
+ *   not be read, so no session is a candidate).
+ * - Never a session idle for less than `cfg.minIdleMin`, or for a time not known.
  * - Sorted longest-idle first.
  */
 export function bindingMemory(
@@ -382,6 +396,7 @@ export function planMemoryGuard(input: {
   slice?: CgroupMemory | null
   items: readonly Item[]
   wakeExclude?: readonly string[]
+  holds?: ReadonlyMap<string, ThreadHold> | null
   warned: boolean
   now?: number
 }): MemoryPlan {
@@ -439,8 +454,22 @@ export function planMemoryGuard(input: {
       skipped.push({ key: item.key, name, reason: 'no-session' })
       continue
     }
-    const rawAt = item.activity || item.lastAt || 0
+    if (input.holds === null) {
+      skipped.push({ key: item.key, name, reason: 'threads-unknown' })
+      continue
+    }
+    const hold = input.holds?.get(item.key) ?? input.holds?.get(item.session)
+    if (hold) {
+      skipped.push({ key: item.key, name, reason: hold })
+      continue
+    }
+    // A process just started (a woken session) is not idle since its old transcript.
+    const rawAt = Math.max(item.activity || item.lastAt || 0, item.since ?? 0)
     const idleAt = typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt > 0 ? rawAt : 0
+    if (input.cfg.minIdleMin > 0 && (!idleAt || now - idleAt < input.cfg.minIdleMin * 60_000)) {
+      skipped.push({ key: item.key, name, reason: 'recent' })
+      continue
+    }
     const idleMin = idleAt > 0 ? Math.max(0, Math.round((now - idleAt) / 60_000)) : null
     candidates.push({
       key: item.key,
