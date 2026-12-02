@@ -115,7 +115,7 @@ test('parallel polls and restart route only eligible cards, resolve both masters
   try {
     const thread = rows().find(row => row.lane === 'board')
     if (!thread) throw new Error('missing Workdesk thread')
-    const note = entriesOf(db, thread.id).at(-1)
+    const note = entriesOf(db, thread.id)[1]
     expect(note?.text).toContain('укажи stage')
     expect(JSON.parse(note?.text.split('\n\n').at(-1) ?? '')).toMatchObject({ description: untrusted })
     expect(JSON.parse(note?.text.split('\n\n').at(-1) ?? '')).not.toHaveProperty('acceptance')

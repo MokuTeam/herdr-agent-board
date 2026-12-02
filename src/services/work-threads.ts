@@ -303,6 +303,14 @@ export function newThreadIn(
     ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
     ...(input.laneDefault && { laneDefault: true }),
   })
+  if (input.note)
+    made.head = appendEntry(tx, made.head.id, {
+      at: ctx.now,
+      author: ctx.actor,
+      type: 'note',
+      text: input.note.text,
+      links: input.note.links.map(link => linkOf(link.url)),
+    }).head
   // Acceptance lines given with it: an entry each, by its creator (#492).
   for (const line of accept)
     made.head = appendEntry(tx, made.head.id, {
@@ -316,14 +324,6 @@ export function newThreadIn(
   if (own) putWatch(tx, own, ctx.now, true)
   const theirs = input.to && sessionWatch(input.to, made.head.id, 'answers')
   if (theirs) putWatch(tx, theirs, ctx.now, true)
-  if (input.note)
-    made.head = appendEntry(tx, made.head.id, {
-      at: ctx.now,
-      author: ctx.actor,
-      type: 'note',
-      text: input.note.text,
-      links: input.note.links.map(link => linkOf(link.url)),
-    }).head
   return made
 }
 

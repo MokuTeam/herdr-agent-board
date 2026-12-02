@@ -123,6 +123,7 @@ export function workdeskStore(db: BoardDb) {
             ref: `workdesk:${task.id}`,
             accept: accept.slice(0, ACCEPT_MAX),
             verify,
+            // Worker reminders read the canonical key from the initial handoff note.
             note: {
               links,
               text: [
