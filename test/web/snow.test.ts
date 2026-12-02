@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { JSDOM } from 'jsdom'
+import { FROST_KINDS, FROST_SHAPES, frostPictures } from '../../web/src/models/frost.ts'
 import {
   BOTTOM_FADE_PX,
   brushSnow,
@@ -1379,7 +1381,7 @@ describe('the look: paintTile (#1058)', () => {
   })
 })
 
-describe('frost by state and the layers (#1053, #1058)', () => {
+describe('frost by state and the layers (#1053, #1058, #1067)', () => {
   test('frostTransitionFrom tracks column changes and clears initial or unchanged states', () => {
     expect(frostTransitionFrom(undefined, 'ext')).toBeUndefined()
     expect(frostTransitionFrom('ext', 'ext')).toBeUndefined()
@@ -1408,5 +1410,113 @@ describe('frost by state and the layers (#1053, #1058)', () => {
     expect(rule('.snow-heaps')).toContain('overflow: hidden;')
     expect(rule('.snow-canvas')).toContain('position: fixed;')
     expect(rule('.snow-heaps')).not.toContain('fixed')
+  })
+
+  test('the stylesheet: a card pays for no filter, no mask and no picture of its own (#1067)', () => {
+    const css = readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    )
+    for (const costly of ['mask', 'filter', 'feTurbulence', 'blur']) expect(css).not.toContain(costly)
+    // A picture that reaches a card through a variable is painted again each time the card's style
+    // is worked out, every frame of a move: SnowCanvas writes the pictures into the rules itself.
+    expect(css).not.toContain('url(')
+    expect(css).not.toContain('background-image')
+    // Each state names its frost once, in the rule that lays its pictures.
+    const rule = (kind: string): string => {
+      const at = css.indexOf(`--snow-frost: ${kind};`)
+      if (at < 0) throw new Error(`no frost rule ${kind}`)
+      return css.slice(css.lastIndexOf('}', at), css.indexOf('}', at))
+    }
+    for (const kind of FROST_KINDS) expect(css.split(`--snow-frost: ${kind};`)).toHaveLength(2)
+    // Laid at the size they are drawn for, so a card copies them pixel for pixel.
+    const share = (kind: 'idle' | 'idle-compact'): string =>
+      `${Math.round((FROST_SHAPES[kind].cornerW / FROST_SHAPES[kind].w) * 1000) / 10}% auto`
+    const { me, ext } = FROST_SHAPES
+    expect(rule('me')).toContain(`background-size: ${me.cornerW}px ${me.cornerH}px;`)
+    expect(rule('ext')).toContain(
+      `background-size: auto ${ext.cornerH}px, auto ${ext.cornerH}px, ${ext.cornerW}px auto, ${ext.cornerW}px auto;`,
+    )
+    expect(rule('ext')).toContain('background-repeat: repeat-x, repeat-x, repeat-y, repeat-y;')
+    const idle = FROST_SHAPES.idle
+    expect(rule('idle')).toContain(
+      `background-size: 100% ${idle.cornerH}px, 100% ${idle.cornerH}px, ${share('idle')}, ${share('idle')};`,
+    )
+    expect(rule('idle')).toContain('background-repeat: no-repeat, no-repeat, repeat-y, repeat-y;')
+    const compact = FROST_SHAPES['idle-compact']
+    expect(rule('idle-compact')).toContain(
+      `background-size: 100% ${compact.cornerH}px, 100% ${compact.cornerH}px, ${share('idle-compact')}, ${share('idle-compact')};`,
+    )
+    // The melt and the freeze still fade the whole frost.
+    for (const kind of ['me', 'ext', 'idle']) {
+      expect(css).toContain(`@keyframes snow-melt-${kind}`)
+      expect(css).toContain(`@keyframes snow-freeze-${kind}`)
+    }
+  })
+
+  test('frostPictures: four corners for a frost of fans, top, bottom and two sides for a frost of bands (#1067)', () => {
+    const size = (kind: (typeof FROST_KINDS)[number], density = 1, cardWidth = 0): string[] =>
+      frostPictures(kind, 'light', density, cardWidth).map(p => `${p.width}x${p.height}`)
+    // Corners and edge tiles keep their px whatever the card, and have a pixel for each on a denser screen.
+    expect(size('me')).toEqual(['46x26', '46x26', '46x26', '46x26'])
+    expect(size('me', 1.5, 354)).toEqual(['69x39', '69x39', '69x39', '69x39'])
+    expect(size('ext', 1, 354)).toEqual(['320x11', '320x11', '12x128', '12x128'])
+    expect(size('ext', 2, 708)).toEqual(['640x22', '640x22', '24x256', '24x256'])
+    // The idle frost spans the card: all of its width on top and at the bottom, a share of it at the sides.
+    expect(size('idle', 1, 354)).toEqual(['354x24', '354x24', '92x142', '92x142'])
+    expect(size('idle', 2, 354)).toEqual(['708x48', '708x48', '184x283', '184x283'])
+    expect(size('idle-compact', 1, 354)).toEqual(['354x11', '354x11', '64x142', '64x142'])
+    // A card as wide as a narrow window: more frost at its sides, as there was, and no more over its text.
+    expect(size('idle', 1, 900)).toEqual(['900x24', '900x24', '234x360', '234x360'])
+    expect(size('idle-compact', 1, 900).slice(0, 2)).toEqual(['900x11', '900x11'])
+    // No card measured yet: as for one 320 px wide.
+    expect(size('idle').slice(0, 2)).toEqual(['320x24', '320x24'])
+    // What the stylesheet lays them at.
+    expect(FROST_SHAPES.idle.cornerW / FROST_SHAPES.idle.w).toBeCloseTo(0.26, 10)
+    expect(FROST_SHAPES['idle-compact'].cornerW / FROST_SHAPES['idle-compact'].w).toBeCloseTo(0.18, 10)
+  })
+
+  test('frostPictures: the crystals of the theme, cut by the bands of the state, in a document a browser can read (#1067)', () => {
+    const [top, , left] = frostPictures('idle', 'light', 1, 354)
+    if (!top || !left) throw new Error('pictures')
+    expect(top.svg).toStartWith('<svg xmlns="http://www.w3.org/2000/svg" width="354" height="24" viewBox="0 0 320 ')
+    expect(top.svg).toContain('feTurbulence')
+    expect(top.svg).toContain('#5a88c4')
+    expect(top.svg).not.toContain('#e8f2ff')
+    expect(frostPictures('idle', 'dark', 1, 354)[0]?.svg).toContain('#e8f2ff')
+    // The top holds the band along it and the fans, and leaves the side bands to the side pictures.
+    expect(top.svg).toContain('id="ends"')
+    expect(top.svg).toContain('id="fan"')
+    expect(top.svg).toContain('mask="url(#open)"')
+    expect(top.svg).not.toContain('id="sides"')
+    expect(left.svg).toContain('id="sides"')
+    expect(left.svg).not.toContain('id="ends"')
+    expect(left.svg).not.toContain('id="fan"')
+    expect(left.svg).not.toContain('url(#open)')
+    // The light inside the edge is the idle frost's alone.
+    expect(top.svg).toContain('id="glow"')
+    expect(left.svg).toContain('id="glow"')
+    const [rime] = frostPictures('ext', 'light', 2)
+    const [feather] = frostPictures('me', 'dark')
+    if (!rime || !feather) throw new Error('pictures')
+    expect(rime.svg).not.toContain('id="glow"')
+    // A tile that repeats along the card: nothing is cut out of it for the sides.
+    expect(rime.svg).not.toContain('url(#open)')
+    expect(feather.svg).toContain('id="fan"')
+    expect(feather.svg).not.toContain('id="ends"')
+    // Every picture is a document that parses, and what it points at is in it.
+    for (const kind of FROST_KINDS) {
+      for (const theme of ['light', 'dark'] as const) {
+        for (const { svg } of frostPictures(kind, theme, 2, 417)) {
+          const doc = new JSDOM(svg, { contentType: 'image/svg+xml' }).window.document
+          expect(doc.documentElement.localName).toBe('svg')
+          const ids = [...doc.querySelectorAll('[id]')].map(el => el.id)
+          expect(new Set(ids).size).toBe(ids.length)
+          const pointed = [...svg.matchAll(/url\(#([\w-]+)\)/g)].map(m => m[1] ?? '')
+          expect(pointed.length).toBeGreaterThan(2)
+          for (const id of pointed) expect(ids).toContain(id)
+        }
+      }
+    }
   })
 })

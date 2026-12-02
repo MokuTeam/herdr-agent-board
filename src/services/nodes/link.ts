@@ -8,8 +8,10 @@
 // - fetch(): a request to the node with its bearer token, X-Board: 1 on writes and no Origin; over
 //   ssh with the door's own Host, which it checks. Only while the door was found to be this
 //   device's: 503 node-offline before that and while refused.
-// - The payload stream: `GET /api/events`, its unnamed data lines read as the page reads them
-//   (core/payload-check.ts). Every byte, pings too, says the node is there.
+// - The payload stream: `GET /api/events?delta=1`, its unnamed data lines and `patch` events
+//   (core/board-patch.ts) read as the page reads them (core/payload-check.ts). A node from before
+//   patches ignores the query and sends each payload whole. Every byte, pings too, says the node
+//   is there.
 // - Offline: no byte for 90 s (BOARD_NODE_DEAD_MS in tests). A silent stream is then dropped; the
 //   last payload stays.
 // - Again after a drop with the tunnel's backoff (core/tunnel.ts backoffMs), which starts over once
@@ -23,6 +25,7 @@
 import { createHash } from 'node:crypto'
 import { createPinnedFetch, isCertError, type PinnedFetch } from '../../adapters/door-cert.ts'
 import type { PidRecord, SshChild } from '../../adapters/ssh.ts'
+import { applyBoardPatch } from '../../core/board-patch.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { MASTER_BOARD_URL_HEADER, NODE_API } from '../../core/node-door.ts'
 import {
@@ -582,6 +585,10 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     const decoder = new TextDecoder()
     let rest = ''
     let refusedOne = false
+    /** The payload as this stream has it, which its next patch changes. */
+    let whole: unknown = null
+    /** At least the size of `whole`: patches add to it, and past the limit it is measured. */
+    let size = 0
     try {
       for (;;) {
         const next = await reader.read()
@@ -603,13 +610,22 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
             refuse('token', 'the node forgot this master')
             return
           }
-          if (e.name) continue
+          if (e.name && e.name !== 'patch') continue
           let value: unknown
           try {
             value = JSON.parse(e.data)
           } catch {
             value = null
           }
+          if (e.name) {
+            value = applyBoardPatch(whole, value)
+            // Out of step with the node: the next stream starts with its payload whole.
+            if (!value) return log('a change that does not fit the payload before it: the stream dropped')
+          }
+          whole = value
+          size = e.name ? size + e.data.length : e.data.length
+          if (size > MOST_EVENT_CHARS) size = JSON.stringify(whole).length
+          if (size > MOST_EVENT_CHARS) return log('a payload grown larger than the board takes: the stream dropped')
           if (isBoardPayload(value)) took(value)
           else if (!refusedOne) {
             refusedOne = true
@@ -660,7 +676,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     try {
       res = await call(
         o,
-        '/api/events',
+        '/api/events?delta=1',
         { ...(deps.boardUrl && { headers: boardUrlHeader() }), signal: held.ac.signal },
         token,
       )

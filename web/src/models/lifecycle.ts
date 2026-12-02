@@ -1,11 +1,15 @@
 // The board's live connection and the Back button over open dialogs, without the DOM: the page
 // hands in the event source, the snapshot request and the history object.
 
+import { applyBoardPatch } from '../../../src/core/board-patch.ts'
+
 /** What `boardConnection` needs of an EventSource. */
 export interface BoardStream {
   onopen: ((event: Event) => void) | null
   onerror: ((event: Event) => void) | null
   onmessage: ((event: MessageEvent) => void) | null
+  /** What changed since the board before, from a stream asked for with `?delta=1`. */
+  addEventListener(type: 'patch', listener: (event: MessageEvent) => void): void
   close(): void
 }
 
@@ -82,20 +86,39 @@ export function boardConnection({
         connected(false)
       }
     }
+    // The board as this stream has it, which its next patch changes; the snapshot is none of it.
+    let whole: BoardMessage | null = null
+    const take = (value: BoardMessage) => {
+      whole = value
+      if (updated(value)) return reload?.()
+      if (!readable(value)) return connected(false)
+      eventReceived = true
+      hasSnapshot = true
+      transportReady = true
+      data(value)
+      connected(true)
+    }
     stream.onmessage = event => {
       if (current !== epoch) return
+      // A message that gives no board leaves nothing to patch.
+      whole = null
       try {
         const value: unknown = JSON.parse(event.data)
-        if (!isBoard(value)) return
-        if (updated(value)) return reload?.()
-        if (!readable(value)) return connected(false)
-        eventReceived = true
-        hasSnapshot = true
-        transportReady = true
-        data(value)
-        connected(true)
+        if (isBoard(value)) take(value)
       } catch {}
     }
+    stream.addEventListener('patch', event => {
+      if (current !== epoch) return
+      let value: BoardMessage | null = null
+      try {
+        value = applyBoardPatch(whole, JSON.parse(event.data))
+      } catch {}
+      // Out of step with the board: a new stream starts with it whole.
+      if (!value) return resume()
+      try {
+        take(value)
+      } catch {}
+    })
     snapshot(controller.signal)
       .then(value => {
         if (current !== epoch || eventReceived || !isBoard(value)) return

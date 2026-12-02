@@ -101,6 +101,7 @@ import {
 import { rekeyTimeSession } from '../adapters/time-store.ts'
 import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
+import { boardPatcher } from '../core/board-patch.ts'
 import {
   nodeSlicesView,
   nodesAnswerForNode,
@@ -661,6 +662,8 @@ export async function startServer({
   const events = createBroadcaster(() => board.payload(), {
     pingMs: knobMs('BOARD_EVENTS_PING_MS', 20_000),
     greet: () => reveals.greet() + eventsShown.greet() + teamShown.greet() + threadShown.greet(),
+    // The page and a master reading this node ask for what changed only (#1075).
+    patch: boardPatcher(),
   })
   // GET /api/threads/events (#392): its own stream, made on its first client. The routes use the
   // connection the payload keeps.
