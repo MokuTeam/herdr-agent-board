@@ -6,6 +6,7 @@ import {
   formatMb,
   formatSleptNotice,
   housekeepingConfig,
+  planClaudeTmpSweep,
   planMemoryGuard,
   planTabSweep,
   resolveMemoryThresholds,
@@ -42,9 +43,11 @@ describe('housekeepingConfig & thresholds', () => {
       const cfg = housekeepingConfig(raw)
       expect(cfg.memory.on).toBe(false)
       expect(cfg.tabs.on).toBe(false)
+      expect(cfg.claudeTmp.on).toBe(false)
       expect(cfg.memory.intervalSec).toBe(60)
       expect(cfg.tabs.idleMinutes).toBe(120)
       expect(cfg.tabs.intervalMin).toBe(30)
+      expect(cfg.claudeTmp.maxAgeDays).toBe(3)
     }
   })
 
@@ -366,5 +369,91 @@ describe('planTabSweep (binding safe rules & host-only logging)', () => {
 
   test('/api/housekeeping is strictly local-only', () => {
     expect(localOnly('/api/housekeeping')).toBe(true)
+  })
+})
+
+describe('planClaudeTmpSweep (#1048)', () => {
+  const DAY = 86_400_000
+  const S_BOARD = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  const S_LIVE = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const S_RECENT = '11111111-1111-4111-8111-111111111111'
+  const S_OLD1 = '22222222-2222-4222-8222-222222222222'
+  const S_OLD2 = '33333333-3333-4333-8333-333333333333'
+
+  test('removes only unknown dirs untouched for maxAgeDays and preserves on-board, live, and recent dirs', () => {
+    const plan = planClaudeTmpSweep({
+      roots: ['/tmp/claude-1001', '/home/user/.cache/tmp/claude-1001'],
+      now: NOW,
+      maxAgeDays: 3,
+      boardSessions: new Set([S_BOARD]),
+      liveSessions: new Set([S_LIVE]),
+      entries: [
+        { root: '/tmp/claude-1001', project: '-proj-a', sessionId: S_BOARD, lastTouchedAt: NOW - 10 * DAY },
+        { root: '/tmp/claude-1001', project: '-proj-a', sessionId: S_LIVE, lastTouchedAt: NOW - 10 * DAY },
+        { root: '/tmp/claude-1001', project: '-proj-b', sessionId: S_RECENT, lastTouchedAt: NOW - 2 * DAY },
+        {
+          root: '/home/user/.cache/tmp/claude-1001',
+          project: '-proj-b',
+          sessionId: S_OLD2,
+          lastTouchedAt: NOW - 4 * DAY,
+        },
+        { root: '/tmp/claude-1001', project: '-proj-c', sessionId: S_OLD1, lastTouchedAt: NOW - 7 * DAY },
+      ],
+    })
+
+    expect(plan.remove).toEqual([
+      { root: '/tmp/claude-1001', project: '-proj-c', sessionId: S_OLD1, ageDays: 7 },
+      { root: '/home/user/.cache/tmp/claude-1001', project: '-proj-b', sessionId: S_OLD2, ageDays: 4 },
+    ])
+    expect(plan.kept).toEqual([
+      { project: '-proj-a', sessionId: S_BOARD, reason: 'on-board' },
+      { project: '-proj-a', sessionId: S_LIVE, reason: 'live' },
+      { project: '-proj-b', sessionId: S_RECENT, reason: 'recent' },
+    ])
+
+    const lines = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig(undefined),
+      memory: planMemoryGuard({
+        memAvailableMb: 6000,
+        memTotalMb: 16_000,
+        cpus: 8,
+        cfg: housekeepingConfig(undefined).memory,
+        items: [],
+        warned: false,
+      }),
+      tabs: { profiles: [] },
+      claudeTmp: plan,
+    }).join('\n')
+    expect(lines).toContain(
+      'claude temp dirs (off): older than 3d · /tmp/claude-1001, /home/user/.cache/tmp/claude-1001',
+    )
+    expect(lines).toContain(`would remove 2 (-proj-c/${S_OLD1} (7d old), -proj-b/${S_OLD2} (4d old)); keeping 3`)
+  })
+
+  test('reports skippedReason and omits claudeTmp lines on unsupported-platform (Windows)', () => {
+    const plan = planClaudeTmpSweep({
+      roots: [],
+      entries: [],
+      boardSessions: new Set(),
+      maxAgeDays: 3,
+      skippedReason: 'unsupported-platform',
+    })
+    expect(plan).toEqual({ roots: [], skippedReason: 'unsupported-platform', remove: [], kept: [] })
+    const winLines = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig(undefined),
+      memory: planMemoryGuard({
+        memAvailableMb: 6000,
+        memTotalMb: 16_000,
+        cpus: 8,
+        cfg: housekeepingConfig(undefined).memory,
+        items: [],
+        warned: false,
+      }),
+      tabs: { profiles: [] },
+      claudeTmp: plan,
+    }).join('\n')
+    expect(winLines).not.toContain('claude temp dirs')
   })
 })

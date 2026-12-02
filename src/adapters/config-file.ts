@@ -533,14 +533,15 @@ export function editAutoUpdate(body: unknown): EditResult {
 
 /**
  * Node housekeeping (#652, core/housekeeping.ts), from Settings → Housekeeping…:
- * `{ memory?: { on?, warnMb?, actionMb?, exclude? }, tabs?: { on?, idleMinutes?, intervalMin?, mokutabPort? } }`.
+ * `{ memory?: { on?, warnMb?, actionMb?, exclude? }, tabs?: { on?, idleMinutes?, intervalMin?, mokutabPort? }, claudeTmp?: { on?, maxAgeDays? } }`.
  * Off by default; a value of the wrong type refuses the whole edit and writes nothing.
  */
 export function editHousekeeping(body: unknown): EditResult {
   const b: Raw = isRecord(body) ? body : {}
   const memIn = b.memory === undefined ? null : isRecord(b.memory) ? b.memory : false
   const tabsIn = b.tabs === undefined ? null : isRecord(b.tabs) ? b.tabs : false
-  if (memIn === false || tabsIn === false || (!memIn && !tabsIn))
+  const tmpIn = b.claudeTmp === undefined ? null : isRecord(b.claudeTmp) ? b.claudeTmp : false
+  if (memIn === false || tabsIn === false || tmpIn === false || (!memIn && !tabsIn && !tmpIn))
     return { ok: false, error: 'housekeeping: invalid settings' }
   const optInt = (v: unknown, min: number, max: number): boolean =>
     v === undefined || v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
@@ -565,6 +566,10 @@ export function editHousekeeping(body: unknown): EditResult {
       !optInt(tabsIn.mokutabPort, 1, 65535)
     )
       return { ok: false, error: 'housekeeping: invalid tab sweep settings' }
+  }
+  if (tmpIn) {
+    if ((tmpIn.on !== undefined && typeof tmpIn.on !== 'boolean') || !optInt(tmpIn.maxAgeDays, 1, 365))
+      return { ok: false, error: 'housekeeping: invalid claude temp sweep settings' }
   }
   return editConfig(raw => {
     const prev: Raw = isRecord(raw.housekeeping) ? structuredClone(raw.housekeeping) : {}
@@ -606,6 +611,17 @@ export function editHousekeeping(body: unknown): EditResult {
       else if (typeof tabsIn.mokutabPort === 'number') tb.mokutabPort = tabsIn.mokutabPort
       if (Object.keys(tb).length) prev.tabs = tb
       else delete prev.tabs
+    }
+    if (tmpIn) {
+      const ct: Raw = isRecord(prev.claudeTmp) ? { ...prev.claudeTmp } : {}
+      if (typeof tmpIn.on === 'boolean') {
+        if (tmpIn.on) ct.on = true
+        else delete ct.on
+      }
+      if (tmpIn.maxAgeDays === null) delete ct.maxAgeDays
+      else if (typeof tmpIn.maxAgeDays === 'number') ct.maxAgeDays = tmpIn.maxAgeDays
+      if (Object.keys(ct).length) prev.claudeTmp = ct
+      else delete prev.claudeTmp
     }
     if (Object.keys(prev).length) raw.housekeeping = prev
     else delete raw.housekeeping

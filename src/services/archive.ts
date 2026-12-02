@@ -39,6 +39,7 @@ import {
 } from '../adapters/archive-store.ts'
 import { readCard } from '../adapters/cards.ts'
 import { transcriptCwd } from '../adapters/claude-home.ts'
+import { liveClaudeSessions, removeSessionTempDir, resolveClaudeTempRoots } from '../adapters/claude-tmp.ts'
 import { agentGet, herdr, workspaceList } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { pause } from '../adapters/pacing.ts'
@@ -54,6 +55,7 @@ import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
 import { launchTarget, type ProfileSet, sessionProfile } from '../core/profiles.ts'
+import { SESSION_ID } from '../core/resume.ts'
 import { cleanName, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
 import { TURN_RESUME_KIND } from '../core/turn-resume.ts'
 import type { Config, Item, Translator } from '../core/types.ts'
@@ -455,6 +457,7 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
       if (!notFound(err)) return retry(r, messageOf(err), log, zone)
     }
   }
+  await cleanupArchivedClaudeTemp(deps, r, !!pane, log)
   update(key, rec => {
     const { claim: c, tries, ...rest } = rec
     return { ...rest, state: 'archived', closedAt: Date.now() }
@@ -462,6 +465,39 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   logArchive({ key, name: r.name, at: Date.now(), result: 'closed' })
   log(`archive ${r.name}: closed ${pane ? r.pane : '(its pane was gone already)'}`)
   return 'closed'
+}
+
+/** Remove an archived Claude session's temp directory if the session is no longer live. */
+async function cleanupArchivedClaudeTemp(deps: Deps, r: ArchiveRecord, closedPane: boolean, log: Log): Promise<void> {
+  if (process.platform === 'win32' || (r.agent && r.agent !== 'claude')) return
+  if (!r.session || !SESSION_ID.test(r.session)) return
+  try {
+    let live = liveClaudeSessions(deps)
+    if (live === null) {
+      log(`archive ${r.name}: kept claude temp dir (could not read live sessions)`)
+      return
+    }
+    if (closedPane && live.has(r.session.toLowerCase())) {
+      await pause(300)
+      live = liveClaudeSessions(deps)
+    }
+    if (live === null || live.has(r.session.toLowerCase())) {
+      log(`archive ${r.name}: kept claude temp dir (session still live)`)
+      return
+    }
+    const roots = resolveClaudeTempRoots(deps, r.profileFolder ? { extraProfileDirs: [r.profileFolder] } : undefined)
+    const res = removeSessionTempDir({
+      sessionId: r.session,
+      cwd: r.cwd,
+      liveSessions: live,
+      roots,
+    })
+    if (res.removed) {
+      log(`archive ${r.name}: removed claude temp dir${res.removedProjectDir ? ' and empty project dir' : ''}`)
+    }
+  } catch (err) {
+    log(`archive ${r.name}: claude temp cleanup failed: ${messageOf(err)}`)
+  }
 }
 
 /** herdr failed: tried again on the next tick, CLOSE_TRIES times in all, then called off. */

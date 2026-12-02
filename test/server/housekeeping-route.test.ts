@@ -1,7 +1,8 @@
 // Settings → Housekeeping… route tests (#652): local-only enforcement, X-Board guard,
 // immediate fresh view & timer sync on POST settings, read-only dry-run, and error validation.
-import { describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { configFile } from '../../src/adapters/config-file.ts'
 import type { Config } from '../../src/core/types.ts'
@@ -14,6 +15,11 @@ import { isolatedHome } from '../support/env.ts'
 
 const STATE = { port: 12422, token: '', stale: () => false }
 const readRawConfig = (): Record<string, unknown> => JSON.parse(readFileSync(configFile(), 'utf8'))
+
+const dirs: string[] = []
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop() as string, { recursive: true, force: true })
+})
 
 function freshConfig(raw: Record<string, unknown>): void {
   isolatedHome()
@@ -28,6 +34,10 @@ describe('/api/housekeeping route', () => {
     }
 
     freshConfig({ language: 'en' })
+    const tmpBase = mkdtempSync(join(tmpdir(), 'hk-route-tmp-'))
+    dirs.push(tmpBase)
+    const claudeTmpRoot = join(tmpBase, 'claude-1001')
+    mkdirSync(claudeTmpRoot, { recursive: true })
     const cfg: Config = { language: 'en' } as Config
     let intervals = 0
     let clears = 0
@@ -36,6 +46,8 @@ describe('/api/housekeeping route', () => {
       deps: { cfg } as unknown as Deps,
       items: () => [],
       log: () => {},
+      claudeTmpRoots: [claudeTmpRoot],
+      platform: 'linux',
       clock: {
         now: () => 1_780_000_000_000,
         setTimeout,
@@ -106,6 +118,19 @@ describe('/api/housekeeping route', () => {
     expect(dry.status).toBe(200)
     expect(dry.body.ok).toBe(true)
     expect((dry.body.report as { memory: { level: string } }).memory.level).toBe('ok')
+    expect((dry.body.report as { claudeTmp: { roots: string[] } }).claudeTmp.roots).toEqual([claudeTmpRoot])
+
+    // Enable and disable claudeTmp settings.
+    const tmpOn = await call('POST', { op: 'settings', claudeTmp: { on: true, maxAgeDays: 5 } })
+    expect(tmpOn.status).toBe(200)
+    expect(
+      (tmpOn.body.view as { config: { claudeTmp: { on: boolean; maxAgeDays: number } } }).config.claudeTmp,
+    ).toMatchObject({
+      on: true,
+      maxAgeDays: 5,
+    })
+    expect((await call('POST', { op: 'settings', claudeTmp: { maxAgeDays: 0 } })).status).toBe(400)
+    expect((await call('POST', { op: 'settings', claudeTmp: { on: false, maxAgeDays: null } })).status).toBe(200)
 
     // Unknown op -> 400.
     expect((await call('POST', { op: 'bogus' })).status).toBe(400)

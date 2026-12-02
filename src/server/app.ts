@@ -1482,6 +1482,7 @@ export async function startServer({
   const housekeeping = createHousekeeping({
     deps,
     items: board.items,
+    stale: board.stale,
     log,
     async notifyRemote(target, text) {
       if (!nodeUplink) return

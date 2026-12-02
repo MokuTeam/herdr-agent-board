@@ -34,6 +34,8 @@ export type SleepResult = { ok: true } | { ok: false; error: string }
 export interface SleepProvider {
   /** Sessions put to sleep; `[]` on error, timeout (2 s) or no url. Cached for 5 s. */
   sleepers(): Promise<SleepingSession[]>
+  /** Whether the last sleepers() fetch succeeded (or wake url is unset). */
+  sleepersOk?(): boolean
   /** After a wake or sleep: the next sleepers() reads again. */
   forget(): void
   /** Wake a session (takes 10 to 30 s). */
@@ -73,7 +75,7 @@ export function createHerdrWake(
   now: () => number = Date.now,
   who: WakeName = 'herdr-wake',
 ): SleepProvider {
-  let cache: { at: number; list: SleepingSession[] } = { at: 0, list: [] }
+  let cache: { at: number; list: SleepingSession[]; ok: boolean } = { at: 0, list: [], ok: true }
 
   const post = async (path: string, item: Item, timeoutMs: number): Promise<Record<string, unknown>> => {
     const codex = who === 'wake' && isCodexItem(item)
@@ -97,13 +99,22 @@ export function createHerdrWake(
       if (!url) return []
       if (now() - cache.at < CACHE_MS) return cache.list
       let list: unknown = []
+      let ok = false
       try {
         const res = await fetchFn(`${url}/sleeping`, { signal: AbortSignal.timeout(SLEEPERS_TIMEOUT_MS) })
-        if (res.ok) list = await res.json()
+        if (res.ok) {
+          const body: unknown = await res.json()
+          if (Array.isArray(body)) {
+            list = body
+            ok = true
+          }
+        }
       } catch {}
-      cache = { at: now(), list: Array.isArray(list) ? list.filter(isObject) : [] }
+      cache = { at: now(), list: Array.isArray(list) ? list.filter(isObject) : [], ok }
       return cache.list
     },
+
+    sleepersOk: () => !url || (cache.at > 0 && cache.ok),
 
     forget() {
       cache.at = 0

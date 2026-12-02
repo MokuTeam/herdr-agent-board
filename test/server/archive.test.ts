@@ -1811,3 +1811,102 @@ test('#807 archive list, move, Return and kept-on-board compute repeating next r
     await kill(b4)
   }
 }, 60_000)
+
+if (process.platform !== 'win32') {
+  test('archiving a Claude session removes its temp dir and empty project dir without touching siblings or refused sessions', async () => {
+    const uid = process.getuid?.()
+    if (uid === undefined) return
+
+    const makeTmpDir = (base: string, cwd: string, sid: string) => {
+      const root = join(base, `claude-${uid}`)
+      const proj = join(root, projectFolderName(cwd))
+      const dir = join(proj, sid)
+      mkdirSync(join(dir, 'tasks'), { recursive: true })
+      writeFileSync(join(dir, 'tasks', 'log.txt'), 'temp output')
+      return { root, proj, dir }
+    }
+
+    // 1. Sibling session temp dir and project dir stay intact when only S is archived.
+    const box1 = await sandbox()
+    const dir1 = project(box1)
+    const tS1 = makeTmpDir(box1.dir, dir1, S)
+    const tOther1 = makeTmpDir(box1.dir, dir1, OTHER)
+    herdrWith(box1, dir1)
+    const out1 = await box1.run('cli', { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } })
+      .exited
+    assert.equal(out1.code, 0, `${out1.stdout}${out1.stderr}`)
+    assert.equal(existsSync(tS1.dir), false)
+    assert.equal(existsSync(tOther1.dir), true)
+    assert.equal(existsSync(tS1.proj), true)
+
+    // 2. When S is the only session in that encoded-cwd folder, the project dir is removed too, keeping claude-<uid>.
+    const box2 = await sandbox()
+    const dir2 = project(box2)
+    const tS2 = makeTmpDir(box2.dir, dir2, S)
+    herdrWith(box2, dir2)
+    const out2 = await box2.run('cli', { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } })
+      .exited
+    assert.equal(out2.code, 0, `${out2.stdout}${out2.stderr}`)
+    assert.equal(existsSync(tS2.dir), false)
+    assert.equal(existsSync(tS2.proj), false)
+    assert.equal(existsSync(tS2.root), true)
+
+    // 3. When archiving is refused (working), S's temp dir is NOT removed.
+    const box3 = await sandbox()
+    const dir3 = project(box3)
+    const tS3 = makeTmpDir(box3.dir, dir3, S)
+    herdrWith(box3, dir3, { status: 'working' })
+    const out3 = await box3.run('cli', { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } })
+      .exited
+    assert.equal(out3.code, 1)
+    assert.equal(existsSync(tS3.dir), true)
+
+    // 4. Live guard on archive path: if S is still alive in sessions/<pid>.json after pane close, archive keeps its temp dir.
+    const box4 = await sandbox()
+    const dir4 = project(box4)
+    const tS4 = makeTmpDir(box4.dir, dir4, S)
+    mkdirSync(join(box4.env.HOME as string, '.claude', 'sessions'), { recursive: true })
+    writeFileSync(
+      join(box4.env.HOME as string, '.claude', 'sessions', `${process.pid}.json`),
+      JSON.stringify({ sessionId: S, kind: 'interactive', pid: process.pid, status: 'idle' }),
+    )
+    herdrWith(box4, dir4)
+    const out4 = await box4.run(
+      'cli',
+      { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } },
+      { BOARD_TEST_PACE: '0.02' },
+    ).exited
+    assert.equal(out4.code, 0, `${out4.stdout}${out4.stderr}`)
+    assert.equal(record(box4)?.state, 'archived')
+    assert.equal(existsSync(tS4.dir), true)
+
+    // 5. Board server TMPDIR differs from session settings.json env.TMPDIR: archiving via POST /api/archive removes both.
+    const box5 = await sandbox()
+    const boardTmp = join(box5.dir, 'board-tmp')
+    const sessionTmp = join(box5.dir, 'session-tmp')
+    mkdirSync(boardTmp, { recursive: true })
+    mkdirSync(sessionTmp, { recursive: true })
+    const dir5 = project(box5)
+    mkdirSync(join(box5.env.HOME as string, '.claude'), { recursive: true })
+    writeFileSync(
+      join(box5.env.HOME as string, '.claude', 'settings.json'),
+      JSON.stringify({ env: { TMPDIR: sessionTmp } }),
+    )
+    const tBoard5 = makeTmpDir(boardTmp, dir5, S)
+    const tSession5 = makeTmpDir(sessionTmp, dir5, S)
+    herdrWith(box5, dir5)
+    const b5 = await board(box5, {}, { TMPDIR: boardTmp, TMP: boardTmp, TEMP: boardTmp })
+    try {
+      const res5 = await b5.post('/api/archive', { op: 'archive', keys: [S], immediate: true })
+      assert.equal(res5.status, 200, JSON.stringify(res5.body))
+      assert.equal(record(box5)?.state, 'archived')
+      assert.equal(existsSync(tBoard5.dir), false)
+      assert.equal(existsSync(tBoard5.proj), false)
+      assert.equal(existsSync(tSession5.dir), false)
+      assert.equal(existsSync(tSession5.proj), false)
+    } finally {
+      b5.proc.kill()
+      await b5.proc.exited
+    }
+  }, 60_000)
+}

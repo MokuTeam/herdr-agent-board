@@ -1634,6 +1634,12 @@ async function main(): Promise<void> {
         console.log(
           `browser tabs: ${tabs.on ? 'on' : 'off'} (idle >= ${tabs.idleMinutes} min, every ${tabs.intervalMin} min)`,
         )
+        const tmp = view.config.claudeTmp
+        if (tmp && process.platform !== 'win32') {
+          console.log(
+            `claude temp dirs: ${tmp.on ? 'on' : 'off'} (older than ${tmp.maxAgeDays}d${view.lastClaudeTmpAt ? `, last sweep: ${new Date(view.lastClaudeTmpAt).toISOString()}` : ''})`,
+          )
+        }
         if (view.log.length) {
           console.log('recent:')
           for (const entry of view.log.slice(0, 5)) {
@@ -1656,8 +1662,18 @@ async function main(): Promise<void> {
       report = body.report
     } else {
       const { createHousekeeping } = await import('../services/housekeeping.ts')
-      const items = await collect(deps).catch(() => [])
-      const hk = createHousekeeping({ deps, items: () => items, log: () => {}, timers: false })
+      let collectOk = true
+      const items = await collect(deps).catch(() => {
+        collectOk = false
+        return []
+      })
+      const hk = createHousekeeping({
+        deps,
+        items: () => items,
+        stale: () => !collectOk,
+        log: () => {},
+        timers: false,
+      })
       try {
         report = await hk.dryRun()
       } finally {

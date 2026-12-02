@@ -4,7 +4,13 @@
 // - Never touches working/blocked/day/keep-awake sessions.
 // - Never closes pinned, leased, last-in-window, recent, or beforeunload tabs; logs URL host only.
 import { hostname } from 'node:os'
-import { notify } from '../adapters/herdr.ts'
+import {
+  liveClaudeSessions,
+  removeClaudeTempEntry,
+  resolveClaudeTempRoots,
+  scanClaudeTempDirs,
+} from '../adapters/claude-tmp.ts'
+import { herdr, notify } from '../adapters/herdr.ts'
 import {
   type BrowserInspection,
   closeBrowserTabSafely,
@@ -20,6 +26,9 @@ import { cgroupMemory, type SysLoad, sysLoad } from '../adapters/sysload.ts'
 import {
   bindingMemory,
   type CgroupMemory,
+  CLAUDE_TMP_FIRST_DELAY_MS,
+  CLAUDE_TMP_INTERVAL_MIN,
+  type ClaudeTmpSweepPlan,
   formatMb,
   formatMemoryHeadroom,
   formatSleptNotice,
@@ -28,21 +37,26 @@ import {
   type HousekeepingLogEntry,
   housekeepingConfig,
   type MemoryBound,
+  planClaudeTmpSweep,
   planMemoryGuard,
   planTabSweep,
 } from '../core/housekeeping.ts'
 import { nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import { SESSION_ID } from '../core/resume.ts'
 import type { Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
+import { wakeOffByKey } from '../core/wake/mode.ts'
 import type { Deps } from './deps.ts'
 import { type SleepOutcome, sleepMany } from './sleep.ts'
 import { type Clock, realClock } from './tunnel.ts'
+import { oldPluginInstalled } from './wake/start.ts'
 
 export interface HousekeepingView {
   config: HousekeepingConfig
   warned: boolean
   lastMemoryAt: number | null
   lastTabsAt: number | null
+  lastClaudeTmpAt?: number | null
   lastMemAvailableMb: number | null
   lastMemTotalMb: number | null
   lastMemBound?: MemoryBound | null
@@ -61,7 +75,9 @@ export interface Housekeeping {
   checkMemory(force?: boolean): Promise<void>
   /** Run one browser-tab sweep now (no-op unless `force` or `config.tabs.on`). */
   sweepTabs(force?: boolean): Promise<void>
-  /** Read-only dry run of both memory guard and tab sweep (never sleeps or closes anything). */
+  /** Run one Claude temp dir sweep now (no-op unless `force` or `config.claudeTmp.on`). */
+  sweepClaudeTmp(force?: boolean): Promise<void>
+  /** Read-only dry run of memory guard, tab sweep, and Claude temp dir sweep (never sleeps or deletes anything). */
   dryRun(): Promise<HousekeepingDryRun>
   view(): HousekeepingView
   close(): void
@@ -89,6 +105,10 @@ export interface HousekeepingOptions {
   closeTab?: (opts: { cdpPort?: number; url: string }) => Promise<TabCloseOutcome>
   seenFile?: string
   hostName?: string
+  stale?: () => boolean
+  oldWakePlugin?: () => Promise<boolean>
+  claudeTmpRoots?: readonly string[] | null
+  platform?: string
 }
 
 const LOG_MAX = 40
@@ -146,18 +166,24 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   const closeTab = o.closeTab ?? closeBrowserTabSafely
   const seenFile = o.seenFile ?? housekeepingTabsFile()
   const host = o.hostName ?? hostname()
+  const checkOldWakePlugin = o.oldWakePlugin ?? (() => oldPluginInstalled({ herdr }).catch(() => true))
 
   let memTimer: unknown = null
   let tabTimer: unknown = null
+  let tmpTimer: unknown = null
+  let tmpFirstTimer: unknown = null
   let memIntervalMs = 0
   let tabIntervalMs = 0
+  let tmpIntervalMs = 0
   let memBusy = false
   let tabBusy = false
+  let tmpBusy = false
   let closed = false
 
   let warned = false
   let lastMemoryAt: number | null = null
   let lastTabsAt: number | null = null
+  let lastClaudeTmpAt: number | null = null
   let lastMemAvailableMb: number | null = null
   let lastMemTotalMb: number | null = null
   let lastMemBound: MemoryBound | null = null
@@ -355,6 +381,96 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     }
   }
 
+  function boardSessionIds(): Set<string> {
+    const ids = new Set<string>()
+    for (const item of o.items()) {
+      if (item.session) ids.add(item.session.toLowerCase())
+      if (SESSION_ID.test(item.key)) ids.add(item.key.toLowerCase())
+    }
+    return ids
+  }
+
+  async function claudeTmpSkipReason(): Promise<'stale-board' | 'wake-unknown' | null> {
+    if (o.stale?.()) return 'stale-board'
+    if (o.deps.wake?.sleepersOk && !o.deps.wake.sleepersOk()) {
+      if (!wakeOffByKey(o.deps.cfg) || (await checkOldWakePlugin())) return 'wake-unknown'
+    }
+    return null
+  }
+
+  async function planClaudeTmp(now: number, cfg: HousekeepingConfig): Promise<ClaudeTmpSweepPlan> {
+    const skip = (skippedReason: NonNullable<ClaudeTmpSweepPlan['skippedReason']>): ClaudeTmpSweepPlan =>
+      planClaudeTmpSweep({
+        roots: [],
+        entries: [],
+        boardSessions: new Set(),
+        maxAgeDays: cfg.claudeTmp.maxAgeDays,
+        now,
+        skippedReason,
+      })
+    const platform = o.platform ?? process.platform
+    if (platform === 'win32') return skip('unsupported-platform')
+    const pre = await claudeTmpSkipReason()
+    if (pre) return skip(pre)
+    if (liveClaudeSessions(o.deps) === null) return skip('live-unknown')
+    const roots = o.claudeTmpRoots !== undefined ? o.claudeTmpRoots : resolveClaudeTempRoots(o.deps, { platform })
+    const cutoffMs = now - cfg.claudeTmp.maxAgeDays * 86_400_000
+    const scan = await scanClaudeTempDirs({ roots, platform, cutoffMs })
+    const post = await claudeTmpSkipReason()
+    if (post) return skip(post)
+    const live = liveClaudeSessions(o.deps)
+    if (live === null) return skip('live-unknown')
+    return planClaudeTmpSweep({
+      roots: scan.roots,
+      entries: scan.entries,
+      boardSessions: boardSessionIds(),
+      liveSessions: live,
+      maxAgeDays: cfg.claudeTmp.maxAgeDays,
+      now,
+      ...(scan.skippedReason && { skippedReason: scan.skippedReason }),
+    })
+  }
+
+  async function sweepClaudeTmp(force = false): Promise<void> {
+    if (closed || tmpBusy) return
+    const cfg = cfgNow()
+    if (!force && !cfg.claudeTmp.on) return
+    if ((o.platform ?? process.platform) === 'win32') return
+    tmpBusy = true
+    try {
+      const now = clock.now()
+      lastClaudeTmpAt = now
+      const plan = await planClaudeTmp(now, cfg)
+      if (plan.skippedReason) return
+      let removed = 0
+      for (const cand of plan.remove) {
+        if (closed) break
+        if (await claudeTmpSkipReason()) break
+        const liveNow = liveClaudeSessions(o.deps)
+        if (liveNow === null) break
+        if (boardSessionIds().has(cand.sessionId.toLowerCase())) continue
+        const res = removeClaudeTempEntry({
+          root: cand.root,
+          project: cand.project,
+          sessionId: cand.sessionId,
+          liveSessions: liveNow,
+          ...(o.platform !== undefined && { platform: o.platform }),
+        })
+        if (res.removed) removed++
+      }
+      if (removed > 0) {
+        record(
+          'tmp-remove',
+          `removed ${removed} stale Claude temp ${removed === 1 ? 'dir' : 'dirs'} (older than ${cfg.claudeTmp.maxAgeDays}d)`,
+        )
+      }
+    } catch (err) {
+      o.log(`housekeeping claudeTmp: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      tmpBusy = false
+    }
+  }
+
   async function dryRun(): Promise<HousekeepingDryRun> {
     const cfg = cfgNow()
     const now = clock.now()
@@ -401,6 +517,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
             now,
           }),
     )
+    const claudeTmp = await planClaudeTmp(now, cfg)
     return {
       at: now,
       config: cfg,
@@ -409,6 +526,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         profiles,
         ...(browser.note && { note: browser.note }),
       },
+      claudeTmp,
     }
   }
 
@@ -435,6 +553,29 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       tabIntervalMs = wantTabMs
       if (wantTabMs > 0) tabTimer = clock.setInterval(() => void sweepTabs(), wantTabMs)
     }
+
+    const tmpPlatformOk = (o.platform ?? process.platform) !== 'win32'
+    const wantTmpMs =
+      cfg.claudeTmp.on && tmpPlatformOk ? Math.max(20, Math.round(CLAUDE_TMP_INTERVAL_MIN * 60_000 * pace())) : 0
+    if (wantTmpMs !== tmpIntervalMs) {
+      if (tmpTimer !== null) {
+        clock.clearInterval(tmpTimer)
+        tmpTimer = null
+      }
+      if (tmpFirstTimer !== null) {
+        clock.clearTimeout(tmpFirstTimer)
+        tmpFirstTimer = null
+      }
+      tmpIntervalMs = wantTmpMs
+      if (wantTmpMs > 0) {
+        tmpTimer = clock.setInterval(() => void sweepClaudeTmp(), wantTmpMs)
+        const firstDelay = Math.max(20, Math.round(CLAUDE_TMP_FIRST_DELAY_MS * pace()))
+        tmpFirstTimer = clock.setTimeout(() => {
+          tmpFirstTimer = null
+          void sweepClaudeTmp()
+        }, firstDelay)
+      }
+    }
   }
 
   sync()
@@ -443,12 +584,14 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     sync,
     checkMemory,
     sweepTabs,
+    sweepClaudeTmp,
     dryRun,
     view: () => ({
       config: cfgNow(),
       warned,
       lastMemoryAt,
       lastTabsAt,
+      lastClaudeTmpAt,
       lastMemAvailableMb,
       lastMemTotalMb,
       ...(lastMemBound && { lastMemBound }),
@@ -464,6 +607,14 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       if (tabTimer !== null) {
         clock.clearInterval(tabTimer)
         tabTimer = null
+      }
+      if (tmpTimer !== null) {
+        clock.clearInterval(tmpTimer)
+        tmpTimer = null
+      }
+      if (tmpFirstTimer !== null) {
+        clock.clearTimeout(tmpFirstTimer)
+        tmpFirstTimer = null
       }
     },
   }

@@ -30,6 +30,12 @@ export interface BrowserProfileConfig {
   cdpPort?: number
 }
 
+export interface ClaudeTmpSweepConfig {
+  on: boolean
+  /** Minimum days since last touch before an unknown session temp dir is removed (default 3). */
+  maxAgeDays: number
+}
+
 export interface TabSweepConfig {
   on: boolean
   /** Minimum idle time before a tab is eligible to close, in minutes (default 120 = 2 hours). */
@@ -45,6 +51,7 @@ export interface TabSweepConfig {
 export interface HousekeepingConfig {
   memory: MemoryGuardConfig
   tabs: TabSweepConfig
+  claudeTmp: ClaudeTmpSweepConfig
 }
 
 export interface MemoryThresholds {
@@ -131,10 +138,43 @@ export interface TabSweepPlan {
   kept: TabKept[]
 }
 
+export interface ClaudeTmpDirEntry {
+  root: string
+  project: string
+  sessionId: string
+  lastTouchedAt: number
+}
+
+export interface ClaudeTmpRemoveCandidate {
+  root: string
+  project: string
+  sessionId: string
+  ageDays: number
+}
+
+export interface ClaudeTmpKept {
+  project: string
+  sessionId: string
+  reason: 'on-board' | 'live' | 'recent'
+}
+
+export interface ClaudeTmpSweepPlan {
+  roots: string[]
+  skippedReason?:
+    | 'unsupported-platform'
+    | 'missing-root'
+    | 'scan-failed'
+    | 'stale-board'
+    | 'live-unknown'
+    | 'wake-unknown'
+  remove: ClaudeTmpRemoveCandidate[]
+  kept: ClaudeTmpKept[]
+}
+
 export interface HousekeepingLogEntry {
   id?: number
   at: number
-  kind: 'memory-warn' | 'memory-sleep' | 'memory-recover' | 'tab-close' | 'tab-skip'
+  kind: 'memory-warn' | 'memory-sleep' | 'memory-recover' | 'tab-close' | 'tab-skip' | 'tmp-remove'
   text: string
 }
 
@@ -146,6 +186,7 @@ export interface HousekeepingDryRun {
     profiles: TabSweepPlan[]
     note?: string
   }
+  claudeTmp?: ClaudeTmpSweepPlan
 }
 
 export const DEFAULT_MEMORY_INTERVAL_SEC = 60
@@ -153,6 +194,9 @@ export const DEFAULT_MAX_SLEEP_PER_ROUND = 4
 export const DEFAULT_TAB_IDLE_MIN = 120
 export const DEFAULT_TAB_INTERVAL_MIN = 30
 export const DEFAULT_MOKUTAB_PORT = 12306
+export const DEFAULT_CLAUDE_TMP_MAX_AGE_DAYS = 3
+export const CLAUDE_TMP_INTERVAL_MIN = 360
+export const CLAUDE_TMP_FIRST_DELAY_MS = 5 * 60_000
 
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -186,6 +230,7 @@ export function housekeepingConfig(raw: unknown): HousekeepingConfig {
   const root = record(raw)
   const mem = record(root?.memory)
   const tabs = record(root?.tabs)
+  const claudeTmp = record(root?.claudeTmp)
   const notifyRaw = typeof mem?.notifyTo === 'string' ? mem.notifyTo.trim() : ''
   return {
     memory: {
@@ -203,6 +248,10 @@ export function housekeepingConfig(raw: unknown): HousekeepingConfig {
       intervalMin: intIn(tabs?.intervalMin, 5, 1440) ?? DEFAULT_TAB_INTERVAL_MIN,
       mokutabPort: intIn(tabs?.mokutabPort, 1, 65535) ?? DEFAULT_MOKUTAB_PORT,
       profiles: profilesOf(tabs?.profiles),
+    },
+    claudeTmp: {
+      on: claudeTmp?.on === true,
+      maxAgeDays: intIn(claudeTmp?.maxAgeDays, 1, 365) ?? DEFAULT_CLAUDE_TMP_MAX_AGE_DAYS,
     },
   }
 }
@@ -514,6 +563,60 @@ export function planTabSweep(input: {
   return { profile: input.profile, close, kept }
 }
 
+const DAY_MS = 86_400_000
+
+/**
+ * Plan which Claude session temp dirs are safe to remove: never removes a live session, a session
+ * still on the board, or a dir touched within `maxAgeDays` days. Ordered oldest-touched first.
+ */
+export function planClaudeTmpSweep(input: {
+  roots: readonly string[]
+  entries: readonly ClaudeTmpDirEntry[]
+  boardSessions: ReadonlySet<string>
+  liveSessions?: ReadonlySet<string>
+  maxAgeDays: number
+  now?: number
+  skippedReason?: ClaudeTmpSweepPlan['skippedReason']
+}): ClaudeTmpSweepPlan {
+  const roots = [...input.roots]
+  if (input.skippedReason) {
+    return { roots, skippedReason: input.skippedReason, remove: [], kept: [] }
+  }
+  const now = input.now ?? Date.now()
+  const maxAgeMs = input.maxAgeDays * DAY_MS
+  const board = new Set([...input.boardSessions].map(s => s.toLowerCase()))
+  const live = new Set([...(input.liveSessions ?? [])].map(s => s.toLowerCase()))
+  const ordered = [...input.entries].sort(
+    (a, b) =>
+      a.lastTouchedAt - b.lastTouchedAt || a.sessionId.localeCompare(b.sessionId) || a.root.localeCompare(b.root),
+  )
+  const remove: ClaudeTmpRemoveCandidate[] = []
+  const kept: ClaudeTmpKept[] = []
+  for (const e of ordered) {
+    const id = e.sessionId.toLowerCase()
+    if (live.has(id)) {
+      kept.push({ project: e.project, sessionId: e.sessionId, reason: 'live' })
+      continue
+    }
+    if (board.has(id)) {
+      kept.push({ project: e.project, sessionId: e.sessionId, reason: 'on-board' })
+      continue
+    }
+    const ageMs = Math.max(0, now - e.lastTouchedAt)
+    if (ageMs < maxAgeMs) {
+      kept.push({ project: e.project, sessionId: e.sessionId, reason: 'recent' })
+      continue
+    }
+    remove.push({
+      root: e.root,
+      project: e.project,
+      sessionId: e.sessionId,
+      ageDays: Math.floor(ageMs / DAY_MS),
+    })
+  }
+  return { roots, remove, kept }
+}
+
 /** Human-readable lines for `board housekeeping --dry-run`. */
 export function formatDryRun(report: HousekeepingDryRun): string[] {
   const lines: string[] = []
@@ -556,6 +659,22 @@ export function formatDryRun(report: HousekeepingDryRun): string[] {
     }
     const closeDesc = p.close.length ? p.close.map(c => `${c.host} (${c.idleMin}m idle)`).join(', ') : 'none'
     lines.push(`  profile ${p.profile}: would close ${p.close.length} (${closeDesc}); keeping ${p.kept.length}`)
+  }
+
+  if (report.claudeTmp && report.claudeTmp.skippedReason !== 'unsupported-platform') {
+    const c = report.config.claudeTmp
+    const t = report.claudeTmp
+    lines.push(
+      `claude temp dirs (${c.on ? 'on' : 'off'}): older than ${c.maxAgeDays}d${t.roots.length ? ` · ${t.roots.join(', ')}` : ''}`,
+    )
+    if (t.skippedReason) {
+      lines.push(`  skipped (${t.skippedReason})`)
+    } else {
+      const shown = t.remove.slice(0, 10).map(r => `${r.project}/${r.sessionId} (${r.ageDays}d old)`)
+      const extra = t.remove.length > 10 ? `, +${t.remove.length - 10} more` : ''
+      const desc = t.remove.length ? `${shown.join(', ')}${extra}` : 'none'
+      lines.push(`  would remove ${t.remove.length} (${desc}); keeping ${t.kept.length}`)
+    }
   }
   return lines
 }
