@@ -307,6 +307,40 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  test('a frame gives the tiles a share of its own time: 4 ms at 60 Hz, under a millisecond of a 340 Hz frame (#1065)', async () => {
+    const realNow = performance.now
+    // Each tile drawn costs half a millisecond of this clock.
+    performance.now = () => 1000 + seen.puts * 0.5
+    const perFrame = async (stepMs: number): Promise<number[]> => {
+      page.reducedMotion = true
+      const { unmount } = await mount()
+      const drawn: number[] = []
+      try {
+        for (let i = 0; i < 400 && pending.size > 0; i++) {
+          const before = seen.puts
+          await frames(1, stepMs)
+          drawn.push(seen.puts - before)
+        }
+      } finally {
+        page.reducedMotion = false
+        await unmount()
+      }
+      return drawn
+    }
+    try {
+      // The first frame has none before it to tell its length by; the last draws what is left.
+      const sixty = (await perFrame(1000 / 60)).slice(1, -1)
+      expect(sixty.length).toBeGreaterThan(2)
+      expect(Math.min(...sixty)).toBeGreaterThanOrEqual(8)
+      const fast = (await perFrame(1000 / 340)).slice(1, -1)
+      expect(fast.length).toBeGreaterThan(sixty.length)
+      // Two tiles are a millisecond of a 2.9 ms frame.
+      expect(Math.max(...fast)).toBeLessThanOrEqual(2)
+    } finally {
+      performance.now = realNow
+    }
+  })
+
   test('a computer too slow for the snow: it rests, heaps and frost with it, and the canvas over the window is put away (#1065)', async () => {
     const { unmount } = await mount()
     const root = win.document.documentElement

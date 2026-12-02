@@ -45,8 +45,8 @@ import {
   stepSnow,
   syncCards,
   TILE,
-  TILE_BUDGET_MS,
   TILES_PER_FRAME,
+  tileBudget,
   tooSlow,
 } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -317,6 +317,7 @@ export function SnowCanvas() {
     let sprites = makeFlakeSprites(dark)
     let rafId = 0
     let drainId = 0
+    let drainAt = 0
     let lastDrawAt = 0
     const pace: SnowPace = { avg: 0, n: 0 }
     // Too slow to keep falling (tooSlow): no snow until then.
@@ -335,12 +336,12 @@ export function SnowCanvas() {
      * The tiles that changed: painted by the model, put on the layer. With `most`, at most that many
      * and for no longer than a frame can spare; the rest are drawn in the frames after it.
      */
-    const drawHeaps = (most?: number) => {
+    const drawHeaps = (most?: number, frameMs = 0) => {
       if (world.wiped) {
         heapCtx.clearRect(0, 0, heapCanvas.width, heapCanvas.height)
         world.wiped = false
       }
-      const until = performance.now() + TILE_BUDGET_MS
+      const until = performance.now() + tileBudget(frameMs)
       drainDirty(
         world,
         t => {
@@ -355,11 +356,13 @@ export function SnowCanvas() {
     /** With no frame loop running, what changed is still drawn a frame's share at a time, not all in one task. */
     const drawSoon = () => {
       if (disposed || rafId !== 0 || drainId !== 0) return
-      drainId = requestAnimationFrame(() => {
+      drainId = requestAnimationFrame(now => {
         drainId = 0
         if (disposed || rafId !== 0) return
-        drawHeaps(TILES_PER_FRAME)
+        drawHeaps(TILES_PER_FRAME, drainAt === 0 ? 0 : now - drainAt)
+        drainAt = now
         if (world.dirtyLen > 0 || world.wiped) drawSoon()
+        else drainAt = 0
       })
     }
 
@@ -509,7 +512,7 @@ export function SnowCanvas() {
       }
       // The heaps in the same frames as the flakes. A heap in flight is drawn in every frame (its
       // tiles do not wait), and so is a board that changed all over, until it is drawn.
-      drawHeaps(due || world.dirtyLen > TILES_PER_FRAME ? TILES_PER_FRAME : 0)
+      drawHeaps(due || world.dirtyLen > TILES_PER_FRAME ? TILES_PER_FRAME : 0, gap)
       rafId = requestAnimationFrame(tick)
     }
 
