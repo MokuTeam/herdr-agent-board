@@ -9,11 +9,16 @@ export function threadTurnsEnabled(cfg: Settings | null): boolean {
 }
 
 /** The local hook supplies its own session key. */
-export async function threadTurn(assignee: string, phase: 'start' | 'stop', at = Date.now()): Promise<boolean> {
+export async function threadTurn(
+  assignee: string,
+  phase: 'start' | 'stop',
+  at = Date.now(),
+  codex?: { prompt?: string },
+): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (phase === 'start') {
-    beginThreadTurn(assignee, at)
+    beginThreadTurn(assignee, at, codex ? (codex.prompt ?? '') : undefined)
     return false
   }
-  return stopThreadTurn(assignee, at)
+  return stopThreadTurn(assignee, at, !!codex)
 }

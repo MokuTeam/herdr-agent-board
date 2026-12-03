@@ -121,6 +121,22 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       ref: 'none',
       state: 'json-state',
       verify: 'json-verify',
+      continue_local: 'none',
+    },
+  },
+  thread_continuations: {
+    columns: {
+      thread: 'none',
+      rev: 'none',
+      // Exact native Codex SID, not a master-relative board key.
+      sid: 'none',
+      checkpoint: 'none',
+      reserved_at: 'none',
+      depth: 'none',
+      created_at: 'none',
+      phase: 'none',
+      prompt: 'none',
+      notice: 'none',
     },
   },
   thread_entries: {

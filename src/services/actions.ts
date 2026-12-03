@@ -705,6 +705,7 @@ export async function send(
     look = false,
     anyway = false,
     verifyDelivery = false,
+    permitCodexDelivery,
   }: {
     free?: boolean
     draft?: boolean
@@ -714,6 +715,7 @@ export async function send(
     look?: boolean
     anyway?: boolean
     verifyDelivery?: boolean
+    permitCodexDelivery?: () => boolean
   } = {},
 ): Promise<ActionResult> {
   const text = String(message ?? '').trim()
@@ -841,7 +843,8 @@ export async function send(
       if (after) return after
     }
     if (probe) return { ok: true }
-    if (verifyDelivery && isCodexItem(item)) return await submitCodexReminder(deps, item, pane, text, free)
+    if (verifyDelivery && isCodexItem(item))
+      return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])

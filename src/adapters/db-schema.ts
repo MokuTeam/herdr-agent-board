@@ -274,6 +274,32 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE threads ADD COLUMN verify TEXT;
     `,
   },
+  {
+    version: 10,
+    store: 'threads',
+    sql: `
+      ALTER TABLE threads ADD COLUMN continue_local INTEGER;
+      CREATE TABLE thread_continuations (
+        thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        rev INTEGER NOT NULL,
+        sid TEXT NOT NULL,
+        checkpoint TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        phase TEXT NOT NULL CHECK (phase IN ('pending', 'queued', 'dispatching', 'started', 'missed', 'cancelled')),
+        prompt TEXT,
+        notice TEXT
+      ) STRICT;
+    `,
+  },
+  {
+    version: 11,
+    store: 'threads',
+    sql: `
+      ALTER TABLE thread_continuations ADD COLUMN reserved_at INTEGER;
+      ALTER TABLE thread_continuations ADD COLUMN depth INTEGER NOT NULL DEFAULT 1;
+      UPDATE thread_continuations SET reserved_at = created_at WHERE phase = 'dispatching';
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

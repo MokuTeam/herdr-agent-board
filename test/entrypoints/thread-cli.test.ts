@@ -11,9 +11,18 @@ import { openDb } from '../../src/adapters/db.ts'
 import { configDir, stateDir } from '../../src/adapters/paths.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, findThread } from '../../src/adapters/work-thread-store.ts'
+import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { defaultDeps } from '../../src/services/deps.ts'
+import {
+  CONTINUATION_KIND,
+  continuationPrompt,
+  continuationReady,
+  recoverContinuations,
+  retireContinuation,
+} from '../../src/services/thread-continuation.ts'
 import { beginThreadTurn, stopThreadTurn } from '../../src/services/thread-stop.ts'
 import { isolatedHome } from '../support/env.ts'
 import { root, sandbox } from '../support/sandbox.ts'
@@ -34,6 +43,7 @@ function setUp(o: { threads?: unknown } = { threads: true }) {
       actor,
       lane: 'atlas',
       findSession: async w => sessions[w] ?? null,
+      sessionAgent: async key => (key === worker.key ? 'codex' : null),
       setAsk: q => asks.push({ key: actor.kind === 'session' ? actor.key : 'owner', q }),
       out: l => out.push(l),
       err: l => err.push(l),
@@ -905,4 +915,210 @@ test('thread Stop · a later eligible turn prunes closed thread marks and keeps 
   const open = await json(master, ['show', 'atlas-2'])
   beginThreadTurn(worker.key, 2000)
   expect(state().sent).toEqual([open.thread.id])
+})
+
+test.each([
+  ['fresh checkpoint', 'queued'],
+  ['native receipt after interrupted dispatch', 'queued'],
+  ['opt-out', undefined],
+  ['off by default', undefined],
+  ['wrong writer', undefined],
+  ['wrong assignee', undefined],
+  ['old checkpoint', undefined],
+  ['closed', undefined],
+  ['owner stop', undefined],
+  ['wait', undefined],
+  ['ask', undefined],
+  ['pending reminder', undefined],
+  ['new native turn supersedes a pending checkpoint', undefined],
+] as const)('local continuation · %s', async (scenario, expected) => {
+  const { run } = setUp({ threads: { cases: true } })
+  expect(
+    (
+      await run(master, ['new', '--to', 'worker', 'Check the synthetic queue'], {
+        findSession: async () => worker,
+      })
+    ).code,
+  ).toBe(0)
+  expect((await run(worker, ['set', 'atlas-1', '--continue', 'on'])).err).toContain('only its creator or the owner')
+  if (scenario !== 'off by default') {
+    expect((await run(master, ['set', 'atlas-1', '--continue', 'on'])).code).toBe(0)
+  }
+  if (scenario === 'opt-out')
+    expect((await run({ kind: 'owner' }, ['set', 'atlas-1', '--continue', 'off'])).code).toBe(0)
+  if (scenario === 'old checkpoint') expect((await run(worker, ['post', 'atlas-1', '--state', 'SYN-010'])).code).toBe(0)
+  beginThreadTurn(worker.key, Date.now(), 'human input')
+  if (scenario !== 'old checkpoint') {
+    const post = [
+      'post',
+      'atlas-1',
+      '--state',
+      scenario === 'owner stop' ? 'OWNER_STOP\nSYN-010' : 'SYN-010',
+      ...(scenario === 'closed' ? ['--status', 'done'] : []),
+    ]
+    expect((await run(scenario === 'wrong writer' ? master : worker, post)).code).toBe(0)
+  }
+  if (scenario === 'wait') writeCard(worker.key, { wait: 'CI' })
+  if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
+  if (scenario === 'pending reminder') addEntry({ key: worker.key, text: 'backup', next: Date.now() + 60_000 })
+  const target = scenario === 'wrong assignee' ? master : worker
+  stopThreadTurn(target.key, Date.now(), true)
+  stopThreadTurn(target.key, Date.now(), true)
+  if (scenario === 'new native turn supersedes a pending checkpoint')
+    beginThreadTurn(worker.key, Date.now() + 1, 'another native user input')
+  const rollout = join(stateDir(), 'codex-rollout.jsonl')
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  deps.codex = {
+    ...deps.codex,
+    transcriptPath: session => (session === worker.key && existsSync(rollout) ? rollout : null),
+  }
+  const entries = listEntries()
+  recoverContinuations(deps, entries, Date.now())
+  recoverContinuations(deps, listEntries(), Date.now())
+  const continuation = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  expect(continuation).toHaveLength(expected ? 1 : 0)
+  if (!expected) {
+    if (scenario === 'old checkpoint')
+      expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
+    return
+  }
+  const [entry] = continuation
+  assert.ok(entry)
+  expect(entry.key).toBe(worker.key)
+  expect(entry.idle).toBe(true)
+  expect(entry.from).toEqual({ key: master.key, name: master.name })
+  expect(continuationReady(entry, listEntries(), continuationPrompt(entry))).toBe(true)
+  expect(continuationReady(entry, listEntries(), continuationPrompt(entry))).toBe(false)
+  expect(retireContinuation(entry)).toBe(true)
+  expect(listEntries().some(e => e.id === entry.id)).toBe(true)
+  const accepted = scenario === 'native receipt after interrupted dispatch'
+  if (accepted)
+    writeFileSync(
+      rollout,
+      `${[
+        { type: 'session_meta', payload: { id: worker.key } },
+        { type: 'event_msg', timestamp: new Date().toISOString(), payload: { type: 'task_started' } },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: continuationPrompt(entry) }],
+          },
+        },
+      ]
+        .map(row => JSON.stringify(row))
+        .join('\n')}\n`,
+    )
+  recoverContinuations(deps, listEntries(), Date.now() + 31_000)
+  recoverContinuations(deps, listEntries(), Date.now() + 32_000)
+  expect(retireContinuation(entry)).toBe(true)
+  expect(listEntries().some(e => e.id === entry.id)).toBe(false)
+  const thread = await run(master, ['show', 'atlas-1'])
+  expect(thread.out.match(/no native start/g) ?? []).toHaveLength(accepted ? 0 : 1)
+  expect(listEntries().filter(e => e.key === master.key && e.text.includes('no native start'))).toHaveLength(
+    accepted ? 0 : 1,
+  )
+})
+
+test('local continuation · native chain uses exact receipt independently of creator name and caps once', async () => {
+  const { run } = setUp({ threads: { cases: true } })
+  const creator: Party = { ...master, name: 'Owner ]\nwith a new line' }
+  assert.equal(
+    (
+      await run(creator, ['new', '--continue', '--to', 'worker', 'Chain'], {
+        findSession: async () => worker,
+      })
+    ).code,
+    0,
+  )
+  beginThreadTurn(worker.key, Date.now(), 'human brief')
+  const post = (n: number) => run(worker, ['post', 'atlas-1', '--state', `checkpoint ${n}`])
+  expect((await post(0)).code).toBe(0)
+  stopThreadTurn(worker.key, Date.now(), true)
+
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  let last: ScheduleEntry | undefined
+  for (let hop = 1; hop <= 20; hop++) {
+    // All state is rediscovered from disk just as it is after a scheduler restart.
+    recoverContinuations(deps, listEntries(), Date.now())
+    if (last) expect(retireContinuation(last)).toBe(true)
+    const entries = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+    expect(entries).toHaveLength(1)
+    const [entry] = entries
+    assert.ok(entry)
+    const prompt = continuationPrompt(entry)
+    expect(prompt).not.toContain('\n')
+    expect(continuationReady(entry, listEntries(), prompt)).toBe(true)
+    beginThreadTurn(worker.key, Date.now(), prompt)
+    expect((await post(hop)).code).toBe(0)
+    expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(true)
+    expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(false)
+    last = entry
+  }
+  assert.ok(last)
+  recoverContinuations(deps, listEntries(), Date.now())
+  expect(retireContinuation(last)).toBe(true)
+  recoverContinuations(deps, listEntries(), Date.now())
+  expect(listEntries().filter(e => e.kind === CONTINUATION_KIND)).toHaveLength(0)
+  expect(
+    listEntries().filter(e => e.key === creator.key && e.text.includes('20 consecutive continuations')),
+  ).toHaveLength(1)
+  expect((await run(master, ['show', 'atlas-1'])).out.match(/20 consecutive continuations/g)).toHaveLength(1)
+  beginThreadTurn(worker.key, Date.now(), 'owner explicitly resumes')
+  expect((await post(21)).code).toBe(0)
+  expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(true)
+  recoverContinuations(deps, listEntries(), Date.now())
+  expect(listEntries().filter(e => e.kind === CONTINUATION_KIND)).toHaveLength(1)
+})
+
+test('local continuation · queue promotion does not hide a prior reservation from a fresh native input', async () => {
+  const { run } = setUp({ threads: { cases: true } })
+  expect(
+    (
+      await run(master, ['new', '--continue', '--to', 'worker', 'A staged continuation'], {
+        findSession: async () => worker,
+      })
+    ).code,
+  ).toBe(0)
+  beginThreadTurn(worker.key, Date.now(), 'human brief')
+  expect((await run(worker, ['post', 'atlas-1', '--state', 'cursor'])).code).toBe(0)
+  expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(true)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  const at = Date.now() - 10_000
+  db.db.query('UPDATE thread_continuations SET created_at = ?').run(at - 1)
+  recoverContinuations(defaultDeps(DEFAULT_CONFIG), listEntries(), Date.now())
+  const [entry] = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  assert.ok(entry)
+  expect(db.db.query('SELECT created_at, reserved_at FROM thread_continuations').get()).toEqual({
+    created_at: at - 1,
+    reserved_at: null,
+  })
+  beginThreadTurn(worker.key, at, 'another native user input')
+  expect(retireContinuation(entry)).toBe(true)
+  expect(listEntries().some(e => e.id === entry.id)).toBe(false)
+  db.close()
+})
+
+test('thread Stop · ordinary #1039 report and native prompt without pending work survive a SQLite writer', async () => {
+  const { run } = setUp({ threads: { cases: true } })
+  expect(
+    (
+      await run(master, ['new', '--to', 'worker', 'Normal thread'], {
+        findSession: async () => worker,
+      })
+    ).code,
+  ).toBe(0)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  db.db.exec('BEGIN IMMEDIATE')
+  try {
+    beginThreadTurn(worker.key, Date.now(), 'human brief')
+    expect(stopThreadTurn(worker.key)).toBe(true)
+    expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
+  } finally {
+    db.db.exec('ROLLBACK')
+    db.close()
+  }
 })
