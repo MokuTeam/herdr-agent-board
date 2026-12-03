@@ -160,7 +160,7 @@ try {
     // On its way out, wake counts as off for the engine: its reaper starts no other sleep.
     settings: () => (leaving ? { ...settings(), enabled: false } : settings()),
     sessionsFile: wakeSessionsFile(),
-    workspaceRoute: (session, cwd) => wakeWorkspaceRoute(cfg, session, cwd, log),
+    workspaceRoute: (session, cwd, sleptAt) => wakeWorkspaceRoute(cfg, session, cwd, log, sleptAt),
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),

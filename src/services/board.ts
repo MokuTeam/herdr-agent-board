@@ -553,7 +553,8 @@ export async function collect(
       .map(w => w.callId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0)
 
-    const wakeWorkspaceError = base.sleeping ? card.wakeWorkspaceError : undefined
+    const wakeWorkspaceError =
+      base.sleeping && card.wakeWorkspaceErrorAt === base.activity ? card.wakeWorkspaceError : undefined
     items.push({
       ...base,
       ...(moved && { movedTo: moved.to, ...(moved.at !== null && { movedAt: moved.at }) }),
@@ -567,7 +568,7 @@ export async function collect(
       doing,
       // A card written before doingAt (#321): its last change, the latest the doing can be from.
       doingAt: card.doing ? (card.doingAt ?? card.updatedAt ?? null) : doing && call ? call.updated : null,
-      wait: [card.wait, wakeWorkspaceError].filter(Boolean).join('\n'),
+      wait: wakeWorkspaceError ? [card.wait, wakeWorkspaceError].filter(Boolean).join('\n') : (card.wait ?? ''),
       ...(wakeWorkspaceError && { wakeWorkspaceError }),
       waitSince: card.waitSince ?? null,
       ...(callIds.length && { callIds }),

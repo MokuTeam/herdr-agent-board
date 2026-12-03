@@ -114,6 +114,7 @@ import { itemLane } from '../core/categories.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { journalConfig } from '../core/journal.ts'
 import { t } from '../core/lang.ts'
+import { laneWorkspaces } from '../core/launch/lane-workspaces.ts'
 import {
   BOARD_SLICES_PATH,
   BULK_FIELD,
@@ -2278,6 +2279,7 @@ export async function startServer({
       node: () => nodeConfig(cfg.node),
       // The MokuTab functions folder's stamp (#864): one look at the folder, nothing without it.
       functions: () => ownFunctions().stamp(),
+      laneWorkspaceRouting: () => laneWorkspaces(cfg.laneWorkspaces).size > 0,
       items: board.items,
       launches: () => launches.list(),
       profiles: () => shownProfiles(deps.profiles().list),
@@ -2411,6 +2413,7 @@ export async function startServer({
       profiles: () => deps.profiles(),
       workspaces: () => workspaceList(8000),
       laneWorkspaces: () => cfg.laneWorkspaces,
+      linkedWorkspaces: () => cfg.launch?.linkedWorkspaces === true,
       // A start by a repository's address runs in a checkout this computer already has (#816).
       known: () =>
         knownFolders({
@@ -2959,6 +2962,7 @@ export async function startServer({
       frozen: () => handoverFrozen,
       // spawn-agent on a node (#760): placed by this board as one of its own starts.
       spawn: {
+        routedNode: id => nodeLinks?.link(id)?.view().status?.laneWorkspaceRouting === true,
         start: (body, options) => {
           const masterId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
           return launches.start(

@@ -235,13 +235,14 @@ export function launchRunner({
   const agentSlug = (l: Launch): string => (l.ticketNames ? ticketSlugName(l.name) : slugName(l.name))
 
   async function runLaunch(l: Launch): Promise<void> {
+    const linked = deps.cfg.launch?.linkedWorkspaces === true
     const map = laneWorkspaces(deps.cfg.laneWorkspaces)
     const explicitWorkspace = map.size > 0 && !l.workspaceFallback && !!l.workspaceId
     if (explicitWorkspace) {
       const spaces = await workspaceList()
       if (!spaces.some(w => w.id === l.workspaceId)) throw new LaunchError(t('launch.err.workspace'), 'other')
     } else if (map.size && l.workspaceFallback) {
-      if (l.worktree) {
+      if (l.worktree && linked) {
         l.workspaceId = ''
         l.workspaceLabel ||= l.name.slice(0, 40)
         l.newWorkspace = true
@@ -269,7 +270,6 @@ export function launchRunner({
       writeCard(l.resume, { profileWant: l.profile, ...(l.model && { modelWant: l.model }) })
       l.carded = l.resume
     }
-    const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
     if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, explicitWorkspace)
     if (l.newWorkspace) {

@@ -62,6 +62,7 @@ export interface StatusSources {
   updates?: () => 'git' | 'archive'
   /** The MokuTab functions folder's stamp (#864, services/node/fn-sync.ts); undefined without the folder. */
   functions?: () => string | undefined
+  laneWorkspaceRouting?: () => boolean
   platform?: string
   arch?: string
   home?: string
@@ -174,6 +175,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         // Its own profiles (#802): the master starts here without a bundle. Absent: as before.
         ...(node.ownProfiles && { ownProfiles: true as const }),
         ...(functions && { functions }),
+        ...(src.laneWorkspaceRouting?.() && { laneWorkspaceRouting: true as const }),
         at: (src.now ?? Date.now)(),
       }
     },

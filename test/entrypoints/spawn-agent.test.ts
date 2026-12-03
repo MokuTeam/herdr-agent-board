@@ -158,6 +158,18 @@ test('spawn-agent starts Claude in a new tab, names it in herdr and Claude, send
   )
 }, 30_000)
 
+test('#1081 an empty map adds no herdr calls to spawn-agent', async () => {
+  const box = await sandbox()
+  box.state(STATE)
+  boardConfig(box, { laneWorkspaces: {} })
+  const result = await runSpawn(box, ['--name', 'Acme invoices', '--cwd', box.dir, '--lane', 'work'], {
+    HERDR_WORKSPACE_ID: 'wA',
+  })
+  expect(result.code).toBe(0)
+  expect(box.calls().some(a => a[0] === 'workspace')).toBe(false)
+  expect(callList(box)[0]).toContain('tab create --workspace wA ')
+}, 30_000)
+
 test('#1081 spawn-agent routes a lane by native workspace ID and honors an explicit ID', async () => {
   for (const [explicit, expected] of [
     [[], 'wB'],

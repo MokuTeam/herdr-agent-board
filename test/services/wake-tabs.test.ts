@@ -3,7 +3,6 @@
 // over, so an id whose label changed is another workspace.
 import { expect, test } from 'bun:test'
 import {
-  noWakeWorkspace,
   openTab,
   type TabOps,
   type TabPlace,
@@ -99,6 +98,19 @@ test('#1081 a valid historical workspace takes priority over the mapping', async
   expect(o.calls).toEqual([['tab', 'w5', TREE, '1']])
 })
 
+test('#1081 a surviving label cannot outrank the native map after the historical ID is gone', async () => {
+  const o = ops()
+  const former = { ...place, workspaceLabel: 'Shared' }
+  const snap = {
+    workspaces: [
+      { workspace_id: 'w1', label: 'Shared' },
+      { workspace_id: 'w2', label: 'Shared' },
+    ],
+  }
+  expect(await openTab(o.tabs, former, snap, routing('w2').route)).toBe('w2:new')
+  expect(o.calls).toEqual([['tab', 'w2', TREE, '1']])
+})
+
 test('#1081 stale mappings use the Board pane workspace then the first workspace, without creating', async () => {
   const snap = {
     workspaces: [...gone.workspaces, { workspace_id: 'w2', label: 'Other' }],
@@ -118,7 +130,7 @@ test('#1081 stale mappings use the Board pane workspace then the first workspace
   const o = ops()
   const { route, errors } = routing('stale')
   expect(await openTab(o.tabs, place, { workspaces: [] }, route)).toBeNull()
-  expect(errors).toEqual([noWakeWorkspace.error])
+  expect(errors).toEqual(['This herdr session has no existing workspace.'])
   expect(o.calls).toEqual([])
 })
 

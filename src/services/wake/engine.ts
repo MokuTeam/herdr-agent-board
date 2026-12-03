@@ -120,7 +120,7 @@ export interface WakeEngineDeps {
   profiles(): ProfileSet
   /** Live: read again at each use. */
   settings(): WakeConfig
-  workspaceRoute?(session: string, cwd: string): WakeWorkspaceRoute | undefined
+  workspaceRoute?(session: string, cwd: string, sleptAt?: number): WakeWorkspaceRoute | undefined
   sessionsFile: string
   /** adapters/resume-report.ts boardOnPath */
   boardOnPath(): boolean
@@ -1061,7 +1061,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const outcome = await wakePi(piOps, s, snap, {
       ...timing,
       timeoutMs,
-      route: () => deps.workspaceRoute?.(s.session, s.cwd),
+      route: () => deps.workspaceRoute?.(s.session, s.cwd, s.slept_at),
     })
     if (!outcome.ok) return { ok: false, error: outcome.error }
     if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
@@ -1193,7 +1193,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const outcome = await wakeAgy(agyOps, s, snap, {
       ...timing,
       timeoutMs,
-      route: () => deps.workspaceRoute?.(s.session, s.cwd),
+      route: () => deps.workspaceRoute?.(s.session, s.cwd, s.slept_at),
     })
     if (!outcome.ok) return { ok: false, error: outcome.error }
     if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
@@ -1280,7 +1280,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const outcome = await wakeAgy(codexIO(), s, snap, {
         ...timing,
         timeoutMs: deps.settings().wakeTimeoutSec * 1000,
-        route: () => deps.workspaceRoute?.(s.session, s.cwd),
+        route: () => deps.workspaceRoute?.(s.session, s.cwd, s.slept_at),
       })
       if (!outcome.ok) return { ok: false, error: outcome.error }
       delete codexes[s.session]
@@ -1529,7 +1529,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       platform,
       timing,
       snapshot: snapshotNow,
-      route: () => deps.workspaceRoute?.(entry.session, entry.cwd ?? ''),
+      route: () => deps.workspaceRoute?.(entry.session, entry.cwd ?? '', entry.slept_at),
       onOpened(pane) {
         const { [key]: _gone, ...rest } = sessions
         sessions = { ...rest, [pane]: asleep }
@@ -1769,6 +1769,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const entry = sessions[pane]
         // A sleeper whose pane wake closed (#204), under its session id: it wakes in a new tab.
         if (isFreed(entry)) return wakeFreed(pane, deps.profiles())
+        // A sender may retry the freed SID after the routed tab was opened but before Claude was ready.
+        if (!entry && SESSION_ID.test(pane)) {
+          const rebound = Object.values(sessions).find(e => e.session === pane)
+          if (rebound && deps.workspaceRoute?.(pane, rebound.cwd ?? '', rebound.slept_at))
+            return wakeFreed(pane, deps.profiles())
+        }
         // Its pane given back by a look a moment ago, after the router picked it (#243): the same.
         const moved = entry
           ? undefined

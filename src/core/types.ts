@@ -54,6 +54,8 @@ export interface Card {
   doingAt?: number
   wait?: string
   wakeWorkspaceError?: string
+  wakeWorkspaceErrorAt?: number
+  wakeWorkspacePane?: { pane: string; terminal: string; sleptAt: number }
   waitSince?: number
   /** Active MokuPilot call-start wait marker (#1008), cleared by matching call-report or card change. */
   callWait?: CardCallWait

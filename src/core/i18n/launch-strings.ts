@@ -106,6 +106,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.cwdSlow': 'It did not answer in time (an offline share?): {path}',
     'launch.err.workspace': 'Unknown workspace',
     'launch.err.workspaceName': 'Name the new workspace',
+    'launch.err.workspaceRequired':
+      'No existing herdr workspace for lane {lane}. Pass --workspace or add a valid laneWorkspaces entry.',
     'launch.err.message': 'The first message is longer than {n} characters',
     'launch.err.branchEmpty': 'Name the branch',
     'launch.err.branch': 'Not a branch name git takes: letters, digits, . _ / -',
@@ -298,6 +300,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.cwdSlow': 'Не ответила вовремя (сетевая папка недоступна?): {path}',
     'launch.err.workspace': 'Неизвестный workspace',
     'launch.err.workspaceName': 'Назови новый workspace',
+    'launch.err.workspaceRequired':
+      'Для lane {lane} нет существующего workspace herdr. Укажи --workspace или исправь запись в laneWorkspaces.',
     'launch.err.message': 'Первое сообщение длиннее {n} символов',
     'launch.err.branchEmpty': 'Назови ветку',
     'launch.err.branch': 'git не примет такое имя ветки: буквы, цифры, . _ / -',

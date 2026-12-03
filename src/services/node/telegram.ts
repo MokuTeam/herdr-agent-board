@@ -126,7 +126,14 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
               platform,
               timing,
               reuseLive: true,
-              route: () => wakeWorkspaceRoute(deps.cfg, t.session ?? '', sessions[t.pane]?.cwd ?? '', deps.log),
+              route: () =>
+                wakeWorkspaceRoute(
+                  deps.cfg,
+                  t.session ?? '',
+                  sessions[t.pane]?.cwd ?? '',
+                  deps.log,
+                  sessions[t.pane]?.slept_at,
+                ),
               onAwake: async (pane, wasFreed) => {
                 if (!wasFreed) await herdr.rename(pane, null).catch(() => {})
               },

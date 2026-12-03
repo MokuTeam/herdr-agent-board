@@ -219,40 +219,43 @@ export async function wakeClaudeEntry(
     }
     const was = entry.freed
     const name = entry.name || entry.title || ''
-    const openedPane = await openTab(
-      opts.tabs,
-      {
-        ...(was.workspace !== undefined && { workspace: was.workspace }),
-        ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
-        cwd: entry.cwd ?? '',
-        label: name || 'claude',
-        ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
-        ...(was.worktree && { worktree: was.worktree }),
-      },
-      snap,
-      route,
-    )
-    if (!openedPane) return noWakeWorkspace
-    const bind = (pane: string): void => {
-      opts.onOpened?.(pane)
-      try {
-        opts.follow.paneOpened(entry.session, pane)
-      } catch (err) {
-        opts.timing?.log?.(`could not update the schedule: ${err instanceof Error ? err.message : String(err)}`)
-      }
+    const pending = route?.pendingPane?.(snap)
+    const openedPane =
+      pending ??
+      (await openTab(
+        opts.tabs,
+        {
+          ...(was.workspace !== undefined && { workspace: was.workspace }),
+          ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
+          cwd: entry.cwd ?? '',
+          label: name || 'claude',
+          ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
+          ...(was.worktree && { worktree: was.worktree }),
+        },
+        snap,
+        route,
+      ))
+    if (!openedPane) return noWakeWorkspace()
+    if (!pending && route?.rememberPane && !opts.onOpened) {
+      const terminal = (await opts.herdr.pane(openedPane).catch(() => null))?.terminal_id
+      if (terminal) route.rememberPane(openedPane, terminal)
     }
-    if (!route) bind(openedPane)
+    opts.onOpened?.(openedPane)
+    try {
+      opts.follow.paneOpened(entry.session, openedPane)
+    } catch (err) {
+      opts.timing?.log?.(`could not update the schedule: ${err instanceof Error ? err.message : String(err)}`)
+    }
     const woke = await wakeInPane(
       opts.herdr,
       { pane: openedPane, session: entry.session, profile },
-      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: true },
+      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: !pending },
     )
     if (!woke.ok) {
       await opts.herdr.rename(openedPane, `💤 ${name}`).catch(() => {})
       return woke
     }
     const finalPane = woke.pane ?? openedPane
-    if (route) bind(finalPane)
     await opts.onAwake?.(finalPane, true)
     return { ok: true, pane: finalPane }
   }

@@ -9,6 +9,7 @@ import { readCard, writeCard } from '../../adapters/cards.ts'
 import { tabCreateRoot, tabRename, workspaceCreate, worktreeOpen } from '../../adapters/herdr.ts'
 import { boardPaneNow } from '../../adapters/wake-files.ts'
 import { categoryFor } from '../../core/categories.ts'
+import { t } from '../../core/lang.ts'
 import { laneWorkspaces, mappedWorkspace } from '../../core/launch/lane-workspaces.ts'
 import type { Config } from '../../core/types.ts'
 import type { FreedWorktree } from '../../core/wake/freed.ts'
@@ -49,7 +50,7 @@ export interface TabPlace {
 /** herdr's workspaces, the fields read here. */
 export interface TabSnapshot {
   workspaces: { workspace_id: string; label?: string }[]
-  panes?: { pane_id: string; workspace_id?: string; tab_id?: string }[]
+  panes?: { pane_id: string; workspace_id?: string; tab_id?: string; terminal_id?: string }[]
   tabs?: { tab_id: string; workspace_id: string }[]
 }
 
@@ -59,13 +60,16 @@ export interface WakeWorkspaceRoute {
   boardPane(): string | null
   log(message: string): void
   reportError?(error: string): void
+  pendingPane?(snapshot: TabSnapshot): string | undefined
+  rememberPane?(pane: string, terminal: string): void
 }
 
-export const noWakeWorkspace = {
-  ok: false,
-  why: 'workspace',
-  error: 'Cannot wake: this herdr session has no existing workspace.',
-} as const
+export const noWakeWorkspace = () =>
+  ({
+    ok: false,
+    why: 'workspace',
+    error: t('err.wake.workspace'),
+  }) as const
 
 /** Evaluated only when a sleeper needs a new tab; an empty map needs no card or Board-pane lookup. */
 export function wakeWorkspaceRoute(
@@ -73,6 +77,7 @@ export function wakeWorkspaceRoute(
   session: string,
   cwd: string,
   log: (message: string) => void,
+  sleptAt?: number,
 ): WakeWorkspaceRoute | undefined {
   const map = laneWorkspaces(cfg.laneWorkspaces)
   if (!map.size) return undefined
@@ -83,10 +88,28 @@ export function wakeWorkspaceRoute(
     lane,
     boardPane: boardPaneNow,
     log,
-    reportError(error) {
-      if ((card?.wakeWorkspaceError ?? '') === error) return
+    pendingPane(snapshot) {
+      const pending = card?.wakeWorkspacePane
+      if (!pending || pending.sleptAt !== sleptAt) return undefined
+      return snapshot.panes?.find(p => p.pane_id === pending.pane && p.terminal_id === pending.terminal)?.pane_id
+    },
+    rememberPane(pane, terminal) {
+      if (!sleptAt) return
       try {
-        writeCard(session, { wakeWorkspaceError: error })
+        writeCard(session, { wakeWorkspacePane: { pane, terminal, sleptAt } })
+      } catch (err) {
+        log(`could not record the wake tab: ${String(err)}`)
+      }
+    },
+    reportError(error) {
+      if (
+        !sleptAt ||
+        (card?.wakeWorkspaceErrorAt === sleptAt && card.wakeWorkspaceError === error) ||
+        (!error && !card?.wakeWorkspaceError)
+      )
+        return
+      try {
+        writeCard(session, { wakeWorkspaceError: error, wakeWorkspaceErrorAt: error ? sleptAt : '' })
       } catch (err) {
         log(`could not record wake workspace error: ${String(err)}`)
       }
@@ -99,9 +122,15 @@ export function wakeWorkspaceRoute(
  * either is not known: herdr gives an id out again after it starts over), else one of that label;
  * none: a new one.
  */
-export function workspaceFor(snap: TabSnapshot, s: Pick<TabPlace, 'workspace' | 'workspaceLabel'>): string | null {
+function historicalId(snap: TabSnapshot, s: Pick<TabPlace, 'workspace' | 'workspaceLabel'>): string | null {
   const byId = snap.workspaces.find(w => w.workspace_id === s.workspace)
   if (byId && (!s.workspaceLabel || !byId.label || byId.label === s.workspaceLabel)) return byId.workspace_id
+  return null
+}
+
+export function workspaceFor(snap: TabSnapshot, s: Pick<TabPlace, 'workspace' | 'workspaceLabel'>): string | null {
+  const id = historicalId(snap, s)
+  if (id) return id
   const byLabel = s.workspaceLabel ? snap.workspaces.find(w => w.label === s.workspaceLabel) : undefined
   return byLabel?.workspace_id ?? null
 }
@@ -114,10 +143,13 @@ export async function openTab(
   route?: WakeWorkspaceRoute,
 ): Promise<string | null> {
   const cwd = place.cwd && ops.exists(place.cwd) ? place.cwd : ops.home
-  let workspace = workspaceFor(snap, place)
+  let workspace = historicalId(snap, place)
   if (route?.map.size) {
     workspace ??=
       mappedWorkspace(route.map, route.lane, snap.workspaces, w => w.workspace_id, route.log)?.workspace_id ?? null
+  }
+  workspace ??= workspaceFor(snap, place)
+  if (route?.map.size) {
     if (!workspace) {
       const boardPane = route.boardPane()
       const board = snap.panes?.find(p => p.pane_id === boardPane)
@@ -125,7 +157,7 @@ export async function openTab(
       workspace =
         snap.workspaces.find(w => w.workspace_id === id)?.workspace_id ?? snap.workspaces[0]?.workspace_id ?? null
     }
-    route.reportError?.(workspace ? '' : noWakeWorkspace.error)
+    route.reportError?.(workspace ? '' : noWakeWorkspace().error)
     if (!workspace) return null
   }
   if (workspace) return ops.newTab(workspace, cwd, place.tabLabel || place.label)

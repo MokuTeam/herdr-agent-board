@@ -130,13 +130,21 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     folderLane: categoryFor(cfg, cwd),
     callerLane: itemLane(caller, cfg),
   })
+  const routed =
+    laneWorkspaces(cfg.laneWorkspaces).size > 0 ||
+    (Array.isArray(first.devices) &&
+      first.devices.some(
+        d =>
+          isRecord(d) && (!device || d.id === device) && isRecord(d.status) && d.status.laneWorkspaceRouting === true,
+      ))
   const body = launchBody(device === undefined ? o : { ...o, device }, {
     // A folder this computer lacks may be the pinned device's, as that device writes it.
     cwd,
     message,
     workspace: {
       id: workspace,
-      ...(!o.workspace && { fallback: true, ...(caller?.workspace && { label: caller.workspace }) }),
+      ...(!o.workspace && caller?.workspace && { label: caller.workspace }),
+      ...(!o.workspace && routed && { fallback: true }),
     },
     ...(category && { category }),
     ...(profile && { profile }),

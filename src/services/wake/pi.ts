@@ -266,7 +266,7 @@ export async function wakePi(
       snap,
       route,
     )
-    if (!fresh) return noWakeWorkspace
+    if (!fresh) return noWakeWorkspace()
     c.log(`waking ${label} (pi) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
     await withPane(fresh, () => ops.herdr.run(fresh, line))
     pane = fresh

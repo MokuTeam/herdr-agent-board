@@ -552,7 +552,76 @@ test('#1081 the Board honors explicit IDs, routes defaults by ID, and refuses im
   )
   assert.equal(stale.state, 'failed')
   assert.match(stale.error, /lane other.*--workspace.*laneWorkspaces/)
-  assert.ok(!box.calls().some(a => a[0] === 'workspace' && a[1] === 'create'))
+  assert.ok(
+    !box
+      .calls()
+      .some(
+        a =>
+          (a[0] === 'workspace' && a[1] === 'create') ||
+          (a[0] === 'worktree' && (a[1] === 'open' || a[1] === 'create')),
+      ),
+  )
+}, 30_000)
+
+test('#1081 non-linked worktrees use the map, the existing default, or refuse before opening a Space', async () => {
+  const { box, started, launched } = await boardServer(
+    { ...VIA_HERDR, laneWorkspaces: { acme: 'wB' } },
+    { PATH: process.env.PATH ?? '' },
+  )
+  const repo = join(box.dir, 'repo')
+  mkdirSync(repo)
+  writeFileSync(join(repo, 'a.txt'), 'a')
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, stdio: 'pipe' })
+  git('init', '-q', '-b', 'main')
+  git('add', '.')
+  git('commit', '-q', '-m', 'init')
+  for (const [category, expected] of [
+    ['acme', 'wB'],
+    ['other', 'wA'],
+  ] as const) {
+    const launch = await launched(
+      await started({
+        name: category,
+        cwd: repo,
+        category,
+        workspace: { id: 'wA', fallback: true },
+        worktree: { branch: category },
+      }),
+    )
+    assert.equal(launch.state, 'done', launch.error)
+    assert.equal(launch.workspaceId, expected)
+    assert.ok(existsSync(join(box.dir, `repo-${category}`, 'a.txt')))
+  }
+  const refused = await launched(
+    await started({
+      name: 'Refused',
+      cwd: repo,
+      category: 'other',
+      workspace: { create: 'Missing', fallback: true },
+      worktree: { branch: 'refused' },
+    }),
+  )
+  assert.equal(refused.state, 'failed')
+  assert.match(refused.error, /lane other.*--workspace.*laneWorkspaces/)
+  assert.ok(!existsSync(join(box.dir, 'repo-refused')))
+  assert.ok(
+    !box
+      .calls()
+      .some(
+        a =>
+          (a[0] === 'workspace' && a[1] === 'create') ||
+          (a[0] === 'worktree' && (a[1] === 'open' || a[1] === 'create')),
+      ),
+  )
+}, 30_000)
+
+test('#1081 an empty map starts the Board launch without listing workspaces', async () => {
+  const { box, started, launched } = await boardServer({ ...VIA_HERDR, laneWorkspaces: {} })
+  const launch = await launched(await started({ name: 'Acme', cwd: box.dir, workspace: { id: 'wA' } }))
+  assert.equal(launch.state, 'done', launch.error)
+  assert.equal(launch.workspaceId, 'wA')
+  assert.ok(!box.calls().some(a => a[0] === 'workspace'))
 }, 30_000)
 
 test('#1081 explicit Space is kept for a new worktree, and isolation otherwise precedes the map', async () => {

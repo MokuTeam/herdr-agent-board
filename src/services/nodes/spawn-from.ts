@@ -19,6 +19,7 @@ import { pause } from '../../adapters/pacing.ts'
 import { categoryFor, resolveSpawnLane } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
+import { laneWorkspaces } from '../../core/launch/lane-workspaces.ts'
 import { type Followed, outcomeOf } from '../../core/launch/spawn-board.ts'
 import { SPAWN_FOLLOW_MAX_SEC, SPAWN_NOT_STARTED, spawnCallOf } from '../../core/launch/spawn-node.ts'
 import type { UplinkCall, UplinkResult } from '../../core/node-uplink.ts'
@@ -40,6 +41,7 @@ export interface SpawnFromDeps {
   online(device: string): boolean
   /** herdr's workspaces on this computer, for the caller's workspace by its label. */
   workspaces(): Promise<{ id: string; label: string | undefined }[]>
+  routedNode?(device: string): boolean
   /** herdr's name for the agent in a pane of this computer. */
   herdrName(pane: string): Promise<string>
   /**
@@ -153,7 +155,11 @@ export async function spawnFrom(
     cwd: req.cwd,
     ...(req.label?.trim() && { label: req.label.trim() }),
     message: req.message,
-    workspace: { ...workspace, fallback: true },
+    workspace:
+      laneWorkspaces(d.cfg.laneWorkspaces).size ||
+      (pin ? d.routedNode?.(pin) : nodes.order.some(id => d.routedNode?.(id)))
+        ? { ...workspace, fallback: true }
+        : workspace,
     ...(category && { category }),
     ...(profile !== undefined && { profile }),
     ...(parent && { parent }),

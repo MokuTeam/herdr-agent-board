@@ -105,6 +105,7 @@ export interface NodeLaunchDeps {
   /** herdr's workspaces here, for the master's workspace by its label. */
   workspaces: () => Promise<{ id: string; label: string | undefined }[]>
   laneWorkspaces?: () => unknown
+  linkedWorkspaces?: () => boolean
   memAvailableMb?: () => Promise<number | null>
   repo?: RepoOps
   /** Folders this computer already works in, most telling first (#816; services/node/checkout.ts). */
@@ -300,7 +301,7 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
       label = basename(cwd)
     }
     const workspaceLabel = (r.workspace || label || r.name).slice(0, 40)
-    const isolated = routed && !explicitId && !!r.source.worktree && !worktree
+    const isolated = routed && d.linkedWorkspaces?.() && !explicitId && !!r.source.worktree && !worktree
     const fallback = routed && !explicitId && (!r.newWorkspace || !!r.workspaceFallback) && !isolated
     const workspace = explicitId
       ? { id: explicitId, label: workspaceLabel }

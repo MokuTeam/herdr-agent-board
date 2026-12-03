@@ -354,7 +354,7 @@ export async function wakeAgy(
       snap,
       route,
     )
-    if (!fresh) return noWakeWorkspace
+    if (!fresh) return noWakeWorkspace()
     c.log(`waking ${label} (${kind}) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
     await withPane(fresh, async () => {
       if (!ops.codex) return ops.herdr.run(fresh, line)

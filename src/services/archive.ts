@@ -53,6 +53,7 @@ import { categoryInfo } from '../core/categories.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
 import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
+import { laneWorkspaces } from '../core/launch/lane-workspaces.ts'
 import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
 import { launchTarget, type ProfileSet, sessionProfile } from '../core/profiles.ts'
 import { SESSION_ID } from '../core/resume.ts'
@@ -856,7 +857,11 @@ export async function bringBack(deps: Deps, app: ReturnApp, key: string): Promis
       name,
       cwd,
       category,
-      workspace: { ...workspace, fallback: true },
+      workspace:
+        laneWorkspaces(cfg.laneWorkspaces).size &&
+        !('id' in workspace && workspace.id === rec.workspaceId && workspace.label === rec.workspace)
+          ? { ...workspace, fallback: true }
+          : workspace,
       ...profileBody,
       ...(isAgy && { agent: AGY_AGENT }),
       ...(isCodex && { agent: CODEX_AGENT }),
