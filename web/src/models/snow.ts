@@ -1224,20 +1224,27 @@ export function heapFills(w: SnowWorld): Map<string, number> {
   return fills
 }
 
-/** How high a settled heap of `fill` stands in each column of a ledge: the same for the same card every time. */
-function seedShape(l: Ledge, fill: number): Uint8Array {
+function fillHeights(l: Ledge, fill: number, heights: Uint8Array, jitter?: Float32Array): Uint8Array {
   const width = l.x1 - l.x0
-  const heights = new Uint8Array(width)
-  if (fill <= 0) return heights
+  if (fill <= 0) {
+    heights.fill(0)
+    return heights
+  }
   for (let i = 0; i < width; i++) {
     const cap = l.cap[i] as number
     // A heap that is not full lies in drifts on its mounds: the dips between them go bare first.
     const drift = Math.max(0, cap - (1 - fill) * l.capMax)
-    const level = (0.6 * drift + 0.4 * cap * fill) * (0.8 + 0.4 * unit(mix(l.salt, i + 7)))
+    const j = jitter ? (jitter[i] as number) : 0.8 + 0.4 * unit(mix(l.salt, i + 7))
+    const level = (0.6 * drift + 0.4 * cap * fill) * j
     heights[i] = level < BARE_BELOW ? 0 : Math.min(cap, Math.round(level))
   }
   relax(heights)
   return heights
+}
+
+/** How high a settled heap of `fill` stands in each column of a ledge: the same for the same card every time. */
+function seedShape(l: Ledge, fill: number): Uint8Array {
+  return fillHeights(l, fill, new Uint8Array(l.x1 - l.x0))
 }
 
 /**
@@ -1248,10 +1255,14 @@ function seedShape(l: Ledge, fill: number): Uint8Array {
 function fillFor(l: Ledge, share: number): number {
   const want = share * capSum(l)
   if (want < 1) return 0
+  const width = l.x1 - l.x0
+  const heights = new Uint8Array(width)
+  const jitter = new Float32Array(width)
+  for (let i = 0; i < width; i++) jitter[i] = 0.8 + 0.4 * unit(mix(l.salt, i + 7))
   const held = (fill: number): number => {
-    const h = seedShape(l, fill)
+    fillHeights(l, fill, heights, jitter)
     let n = 0
-    for (let i = 0; i < h.length; i++) n += h[i] as number
+    for (let i = 0; i < width; i++) n += heights[i] as number
     return n
   }
   if (held(1) <= want) return 1
@@ -1758,6 +1769,7 @@ const MOTE_ALPHA = 0.74
 const body = new Float32Array(BODY_W * FIELD_H)
 const air = new Float32Array(BODY_W * FIELD_H)
 const airShade = new Uint8Array(BODY_W * FIELD_H)
+const rowHasHeap = new Uint8Array(FIELD_H)
 const heap = new Float32Array(FIELD_W * FIELD_H)
 /** The motes in reach of one cell: where each is (canvas px from the cell's corner) and its radius. */
 const moteX = new Float32Array(9)
@@ -1795,14 +1807,15 @@ function ramp(v: number, low: number, high: number): number {
 }
 
 /**
- * One tile as RGBA (TILE * SCALE pixels a side, straight alpha) into `out`. A heap is drawn as a
- * surface, not as cells: the grains that lie in it are smoothed along the ledge and cut where the
- * heap thins out, so a slope is a line and not steps. A grain on its own (falling, or the first
- * on a ledge) is a small round mote, no two the same size, and many of them falling together are
- * a cloud of powder (#1069). No two grains are quite the same white, a heap is brightest at its
- * crest, and it casts a soft shadow on the card under it.
+ * One tile as RGBA (TILE * SCALE pixels a side, straight alpha) into `out`. Returns true when at
+ * least one pixel has non-zero alpha, false when the tile is completely transparent. A heap is
+ * drawn as a surface, not as cells: the grains that lie in it are smoothed along the ledge and cut
+ * where the heap thins out, so a slope is a line and not steps. A grain on its own (falling, or
+ * the first on a ledge) is a small round mote, no two the same size, and many of them falling
+ * together are a cloud of powder (#1069). No two grains are quite the same white, a heap is
+ * brightest at its crest, and it casts a soft shadow on the card under it.
  */
-export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, dark: boolean): void {
+export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, dark: boolean): boolean {
   const { kind, shade, cols, tilesX, tileGrains } = w
   const rows = w.capRows
   const tx = tile % tilesX
@@ -1814,7 +1827,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   }
   if (near === 0) {
     out.fill(0)
-    return
+    return false
   }
   const P = dark ? DARK : LIGHT
   const x0 = tx * TILE
@@ -1825,6 +1838,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   let anyAir = false
   for (let fy = 0; fy < FIELD_H; fy++) {
     const y = y0 + fy - RIM_UP
+    let rowHeap = 0
     for (let bx = 0; bx < BODY_W; bx++) {
       const x = x0 + bx - SMOOTH - 1
       let inHeap = 0
@@ -1861,19 +1875,27 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       }
       body[fy * BODY_W + bx] = inHeap
       air[fy * BODY_W + bx] = alone
-      if (inHeap > 0) anyHeap = true
+      if (inHeap > 0) {
+        anyHeap = true
+        rowHeap = 1
+      }
       if (alone > 0) anyAir = true
     }
+    rowHasHeap[fy] = rowHeap
   }
   // A tile beside one with snow often has none in reach of its own: nothing to smooth or shade.
   if (!anyHeap && !anyAir) {
     out.fill(0)
-    return
+    return false
   }
   // The heap's cells smoothed along the ledge.
   const norm = (SMOOTH + 1) * (SMOOTH + 1)
   if (!anyHeap) heap.fill(0)
   for (let fy = 0; anyHeap && fy < FIELD_H; fy++) {
+    if (!rowHasHeap[fy]) {
+      heap.fill(0, fy * FIELD_W, (fy + 1) * FIELD_W)
+      continue
+    }
     for (let hx = 0; hx < FIELD_W; hx++) {
       const centre = fy * BODY_W + hx + SMOOTH
       let sum = (SMOOTH + 1) * (body[centre] as number)
@@ -1886,6 +1908,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
 
   const line = TILE * SCALE * 4
   out.fill(0)
+  let wrote = false
   for (let cy = 0; cy < TILE; cy++) {
     const y = y0 + cy
     for (let cx = 0; cx < TILE; cx++) {
@@ -1893,8 +1916,10 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       const at = (cy + RIM_UP) * FIELD_W + cx + 1
       // Most cells of a tile have no snow anywhere near them: nothing to work out.
       let any = 0
-      for (let r = at - 3 * FIELD_W; r <= at + FIELD_W; r += FIELD_W) {
-        any += (heap[r - 1] as number) + (heap[r] as number) + (heap[r + 1] as number)
+      if (anyHeap) {
+        for (let r = at - 3 * FIELD_W; r <= at + FIELD_W; r += FIELD_W) {
+          any += (heap[r - 1] as number) + (heap[r] as number) + (heap[r + 1] as number)
+        }
       }
       // The motes that reach this cell: its own and those of the eight cells around it.
       let motes = 0
@@ -1918,7 +1943,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       const o = (cy * SCALE * TILE * SCALE + cx * SCALE) * 4
       let grit = 0
       let onEdge = false
-      if (x < cols && y < rows) {
+      if (anyHeap && x < cols && y < rows) {
         const i = y * cols + x
         const k = (kind[i] as number) & KIND
         if (k >= GRAIN) grit = (shade[i] as number) & 31
@@ -1932,10 +1957,6 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
         for (let px = 0; px < SCALE; px++) {
           const side = px === 0 ? -1 : 1
           const p = o + py * line + px * 4
-          const here = between(heap, at, side, row)
-          const up1 = between(heap, at - FIELD_W, side, row)
-          const up2 = between(heap, at - 2 * FIELD_W, side, row)
-          const inHeap = ramp(here, 0.36, 0.64)
           let alone = 0
           if (motes > 0) {
             let clear = 1
@@ -1948,6 +1969,20 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
             }
             alone = Math.min(0.94, 1 - clear)
           }
+          if (!anyHeap) {
+            if (alone > 0) {
+              out[p] = P.loose[0]
+              out[p + 1] = P.loose[1]
+              out[p + 2] = P.loose[2]
+              out[p + 3] = alone * 255
+              if (out[p + 3]) wrote = true
+            }
+            continue
+          }
+          const here = between(heap, at, side, row)
+          const up1 = between(heap, at - FIELD_W, side, row)
+          const up2 = between(heap, at - 2 * FIELD_W, side, row)
+          const inHeap = ramp(here, 0.36, 0.64)
           let alpha = alone
           let r = P.loose[0]
           let g = P.loose[1]
@@ -1975,6 +2010,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
             out[p + 1] = g
             out[p + 2] = b
             out[p + 3] = alpha * 255
+            if (out[p + 3]) wrote = true
             continue
           }
           const both = alpha + cast
@@ -1982,10 +2018,12 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
           out[p + 1] = (g * alpha + P.shadow[1] * cast) / both
           out[p + 2] = (b * alpha + P.shadow[2] * cast) / both
           out[p + 3] = both * 255
+          if (out[p + 3]) wrote = true
         }
       }
     }
   }
+  return wrote
 }
 
 // ------------------------------------------------------------------ reduced motion

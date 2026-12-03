@@ -1339,13 +1339,19 @@ describe('the look: paintTile (#1058)', () => {
   test('a tile with no snow near it is transparent, and a grain in the air is a faint mote', () => {
     const { w } = heapTile()
     const out = new Uint8ClampedArray(side * side * 4).fill(9)
-    paintTile(w, 0, out, true)
+    expect(paintTile(w, 0, out, true)).toBe(false)
     expect(out.every(v => v === 0)).toBe(true)
     expect(placeGrain(w, 8, 8)).toBe(true)
-    paintTile(w, 0, out, true)
+    expect(paintTile(w, 0, out, true)).toBe(true)
     const px = pixels(out).filter(p => p.a > 0)
     expect(px.length).toBeGreaterThan(4)
     expect(Math.max(...px.map(p => p.a))).toBeLessThan(200)
+  })
+
+  test('paintTile returns true when a tile contains a heap (#1072)', () => {
+    const { w, tile } = heapTile()
+    const out = new Uint8ClampedArray(side * side * 4)
+    expect(paintTile(w, tile, out, false)).toBe(true)
   })
 
   test('a grain in the air is a small round mote, bigger or smaller by its shade, not its cell spread into a square (#1069)', () => {
@@ -1447,6 +1453,20 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
     expect(rule('idle-compact')).toContain(
       `background-size: 100% ${compact.cornerH}px, 100% ${compact.cornerH}px, ${share('idle-compact')}, ${share('idle-compact')};`,
     )
+    const selectorRule = (selector: string): string => {
+      const at = css.indexOf(`\n${selector} {`)
+      if (at < 0) throw new Error(`no selector ${selector}`)
+      return css.slice(at, css.indexOf('}', at))
+    }
+    // Settled work/done cards must neither inherit border-radius nor create a ::before pseudo-element (#1072).
+    const beforeBase = selectorRule(':root[data-snow="1"] .card::before')
+    expect(beforeBase).not.toContain('border-radius: inherit')
+    expect(beforeBase).toContain('border-radius: var(--r-md, var(--radius));')
+    expect(beforeBase).not.toContain('content:')
+    expect(selectorRule(':root[data-snow="1"][data-look="terminal"] .card::before')).toContain(
+      'border-radius: var(--radius);',
+    )
+    for (const kind of ['me', 'ext', 'idle']) expect(rule(kind)).toContain('content: ""')
     // The melt and the freeze still fade the whole frost.
     for (const kind of ['me', 'ext', 'idle']) {
       expect(css).toContain(`@keyframes snow-melt-${kind}`)

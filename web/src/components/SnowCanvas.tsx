@@ -221,9 +221,17 @@ function placeOf(el: HTMLElement): { left: number; top: number } {
   return { left, top }
 }
 
+const TRANSLATE3D_PX = /^translate3d\(([-\d.eE+]+)px,\s*([-\d.eE+]+)px,/
+
 /** How far from its place a card in flight is drawn (hooks/useFlip.ts moves it with a transform). */
-function flight(el: HTMLElement): { slide: number; lift: number } {
-  if (!el.classList.contains('moving') || typeof DOMMatrixReadOnly !== 'function') return { slide: 0, lift: 0 }
+export function flight(el: HTMLElement): { slide: number; lift: number } {
+  if (!el.classList.contains('moving')) return { slide: 0, lift: 0 }
+  const inline = el.style.transform
+  if (inline) {
+    const match = TRANSLATE3D_PX.exec(inline)
+    if (match) return { slide: Number(match[1]), lift: Number(match[2]) }
+  }
+  if (typeof DOMMatrixReadOnly !== 'function') return { slide: 0, lift: 0 }
   const m = new DOMMatrixReadOnly(getComputedStyle(el).transform)
   return { slide: m.m41, lift: m.m42 }
 }
