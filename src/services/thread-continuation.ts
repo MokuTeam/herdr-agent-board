@@ -62,6 +62,17 @@ function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
   )
 }
 
+/** A fresh native input already took the holder forward, even if that turn later hits an unjournaled limit. */
+export function supersedeContinuations(db: BoardDb, sid: string, at: number): void {
+  if (db.newer) return
+  db.db
+    .query(`
+    UPDATE thread_continuations SET phase = 'cancelled'
+    WHERE sid = ? AND created_at <= ? AND phase IN ('pending', 'queued')
+  `)
+    .run(sid, at)
+}
+
 /** Same revision remains consumed when Stop repeats, even if its scheduler file already went away. */
 export function reserveContinuation(db: BoardDb, head: ThreadHead, written: ThreadEntry, sid: string): boolean {
   if (!isCodexSession(sid) || !allowed(head, sid) || !written.set?.state || !isSession(written.author, sid))

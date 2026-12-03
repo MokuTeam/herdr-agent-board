@@ -930,6 +930,7 @@ test.each([
   ['ask', undefined],
   ['pending reminder', undefined],
   ['continuation turn', undefined],
+  ['new native turn supersedes a pending checkpoint', undefined],
 ] as const)('local continuation · %s', async (scenario, expected) => {
   const { run } = setUp({ threads: { cases: true } })
   expect(
@@ -963,6 +964,8 @@ test.each([
   const target = scenario === 'wrong assignee' ? master : worker
   stopThreadTurn(target.key, Date.now(), true)
   stopThreadTurn(target.key, Date.now(), true)
+  if (scenario === 'new native turn supersedes a pending checkpoint')
+    beginThreadTurn(worker.key, Date.now() + 1, false, true)
   const rollout = join(stateDir(), 'codex-rollout.jsonl')
   const deps = defaultDeps(DEFAULT_CONFIG)
   deps.codex = {

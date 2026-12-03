@@ -8,7 +8,7 @@ import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
 import { EVENT_FROM, isOpen, isSession } from '../core/work-threads.ts'
-import { reserveContinuation } from './thread-continuation.ts'
+import { reserveContinuation, supersedeContinuations } from './thread-continuation.ts'
 import { withThreadsDb } from './work-threads.ts'
 
 type Turn = { since: number; at: number; continuation?: boolean }
@@ -31,20 +31,21 @@ function openSent(db: BoardDb, sent: readonly string[]): string[] {
 }
 
 /** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string, at = Date.now(), continuation = false): void {
+export function beginThreadTurn(assignee: string, at = Date.now(), continuation = false, nativeCodex = false): void {
   withThreadsDb(false, db => {
     if (!db || !hasDoingThread(db, assignee)) return
     mkdirSync(turnsDir(), { recursive: true })
     updateJson(
       turnFile(assignee),
-      state =>
-        state?.turn && state.turn.at >= at
-          ? undefined
-          : {
-              sent: openSent(db, state?.sent ?? []),
-              cursor: state?.cursor ?? 0,
-              turn: { since: threadsRev(db), at, ...(continuation && { continuation }) },
-            },
+      state => {
+        if (state?.turn && state.turn.at >= at) return undefined
+        if (nativeCodex && !continuation) supersedeContinuations(db, assignee, at)
+        return {
+          sent: openSent(db, state?.sent ?? []),
+          cursor: state?.cursor ?? 0,
+          turn: { since: threadsRev(db), at, ...(continuation && { continuation }) },
+        }
+      },
       isState,
     )
   })

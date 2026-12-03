@@ -17,7 +17,7 @@ export async function threadTurn(
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (phase === 'start') {
-    beginThreadTurn(assignee, at, codex?.continuation)
+    beginThreadTurn(assignee, at, codex?.continuation, !!codex)
     return false
   }
   return stopThreadTurn(assignee, at, !!codex)
