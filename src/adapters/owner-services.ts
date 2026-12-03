@@ -2,7 +2,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { isOwnerServiceKey, OWNER_SERVICE_PREFIX, type OwnerService } from '../core/owner-services.ts'
+import {
+  isAttachmentThread,
+  isOwnerServiceKey,
+  OWNER_SERVICE_PREFIX,
+  type OwnerService,
+} from '../core/owner-services.ts'
 import { validName } from '../core/team.ts'
 import { MAX_SERVICES } from '../core/team-services.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
@@ -24,17 +29,24 @@ const stored = (value: unknown): value is Stored[] =>
       typeof s.key === 'string' &&
       isOwnerServiceKey(s.key) &&
       validName(s.name) &&
-      typeof s.hash === 'string',
+      typeof s.hash === 'string' &&
+      (s.attachmentThreads === undefined ||
+        (Array.isArray(s.attachmentThreads) && s.attachmentThreads.every(isAttachmentThread))),
   )
 
 const read = () => readJson(file(), stored) ?? []
-export const ownerServices = (): OwnerService[] => read().map(({ key, name }) => ({ key, name }))
+const identityOf = ({ key, name, attachmentThreads }: Stored): OwnerService => ({
+  key,
+  name,
+  ...(attachmentThreads && { attachmentThreads }),
+})
+export const ownerServices = (): OwnerService[] => read().map(identityOf)
 
 export function authenticateOwnerService(token: string): OwnerService | null {
   if (!tokenShape.test(token)) return null
   const digest = hash(token)
   const service = read().find(s => s.hash === digest)
-  return service ? { key: service.key, name: service.name } : null
+  return service ? identityOf(service) : null
 }
 
 export function ownerServiceNameError(services: readonly OwnerService[], name: string): string | null {
@@ -77,4 +89,23 @@ export function revokeOwnerService(key: string): boolean {
   if (!removed) return false
   audit('owner-service', null, { op: 'revoke', key, name: removed.name })
   return true
+}
+
+export function setAttachmentGrant(key: string, thread: string, allow: boolean): boolean {
+  let found = false
+  updateJson(
+    file(),
+    current => {
+      const service = current?.find(s => s.key === key)
+      if (!service) return undefined
+      found = true
+      const threads = service.attachmentThreads ?? []
+      service.attachmentThreads = allow ? [...new Set([...threads, thread])] : threads.filter(t => t !== thread)
+      return current
+    },
+    stored,
+    { mode: 0o600 },
+  )
+  if (found) audit('owner-service', null, { op: allow ? 'attachment-grant' : 'attachment-remove', key, thread })
+  return found
 }

@@ -46,7 +46,7 @@ import { writeCard } from '../../adapters/cards.ts'
 import { editTeamServices } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
-import { addOwnerService } from '../../adapters/owner-services.ts'
+import { addOwnerService, ownerServices, setAttachmentGrant } from '../../adapters/owner-services.ts'
 import { uploadsDir } from '../../adapters/paths.ts'
 import {
   audit,
@@ -489,6 +489,11 @@ export function teamRoutes(
       if (body.ok) ownerServicesChanged?.()
       return { status: body.ok ? 200 : 400, body }
     }
+    if (a.kind === 'owner-service-attachment-grant') {
+      if (!setAttachmentGrant(a.key, a.thread, true)) return { status: 404, body: { ok: false, error: 'service' } }
+      ownerServicesChanged?.()
+      return { status: 200, body: { ok: true } }
+    }
     if (a.kind === 'service-add') return editServices({ add: { name: a.name, lane: a.lane } })
     // A passkey added or removed: the confirmation did it.
     return { status: 200, body: { ok: true } }
@@ -586,6 +591,8 @@ export function teamRoutes(
       }
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
+    if (a.kind === 'owner-service-attachment-grant')
+      return { kind: a.kind, name: ownerServices().find(s => s.key === a.key)?.name ?? a.key, thread: a.thread }
     if (a.kind === 'service-add')
       return { kind: a.kind, name: a.name, lane: categoryInfo(lanes(), a.lane).title || a.lane }
     if (a.kind === 'passkey-remove')

@@ -272,6 +272,7 @@ import { createSelfUpdate } from '../services/self-update.ts'
 import { createServerSetup } from '../services/server-setup.ts'
 import { createSetupChecks } from '../services/setup-check.ts'
 import { sleepMany } from '../services/sleep.ts'
+import { readTeamAttachment } from '../services/team-attachment-read.ts'
 import { createTeamConfirm } from '../services/team-confirm.ts'
 import { createTeam } from '../services/team-hub.ts'
 import { createTeamNotify, type TeamNotify } from '../services/team-notify.ts'
@@ -1814,6 +1815,7 @@ export async function startServer({
       ownerServicesEnabled: () => !isNodeOnly(cfg),
       mcp: createHttpMcp({
         version: PLUGIN_VERSION || 'dev',
+        readAttachment: request => readTeamAttachment(team, request),
         run: childRunner({
           root: ROOT,
           env: () => process.env,

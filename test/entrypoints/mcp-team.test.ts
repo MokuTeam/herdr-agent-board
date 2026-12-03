@@ -3,7 +3,7 @@
 // or an agent wrote (the text, a thread or message ref, a peer's name, an emoji) goes after the `--`,
 // where the command reads plain words only; a value that would read as a flag before it is refused.
 import { describe, expect, test } from 'bun:test'
-import { HTTP_TOOLS, toolRun } from '../../src/entrypoints/mcp-http.ts'
+import { createHttpMcp, HTTP_TOOLS, toolRun } from '../../src/entrypoints/mcp-http.ts'
 
 const argv = (args: Record<string, unknown>): string[] => toolRun('team', args).argv
 const bad = (args: Record<string, unknown>): string => {
@@ -28,6 +28,7 @@ describe('team (#819)', () => {
       'react',
       'wait',
       'agents',
+      'file',
     ])
     expect(toolRun('team', { op: 'roster' }).program).toBe('board')
   })
@@ -107,5 +108,27 @@ describe('team (#819)', () => {
     expect(bad({ op: 'wait', timeout: 600 })).toContain('timeout')
     expect(bad({ op: 'wait', timeout: 1.5 })).toContain('timeout')
     expect(bad({ op: 'join' })).toContain('op is')
+  })
+})
+
+test('Team file denies a caller without a grant before invoking the runner', async () => {
+  const mcp = createHttpMcp({
+    version: 'test',
+    run: async () => {
+      throw new Error('unexpected board command')
+    },
+  })
+  const answer = await mcp.handle(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'team', arguments: { op: 'file', thread: 'team/general' } },
+    }),
+    { session: 'owner' },
+  )
+  expect(JSON.parse(answer ?? '').result).toEqual({
+    isError: true,
+    content: [{ type: 'text', text: 'not found' }],
   })
 })

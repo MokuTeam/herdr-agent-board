@@ -181,6 +181,21 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+#### Read an incoming Team MP3
+
+An owner grants access to one service and one exact Team thread. On the board's owner page, the
+local `POST /api/owner-services` action `{ "op": "attachment-grant", "key": "…", "thread": "team/…" }`
+opens the standard passkey confirmation. The thread key is the full key from Team, including
+its scope. The service list includes the granted thread keys. To remove one, use the same endpoint
+with `op: "attachment-remove"`. Revoking a service removes its grants with it.
+
+Call `team` with `op: "file"`, the exact `thread` key, the incoming message ID as both `line`
+and `attachment`, and an integer byte `offset` (start at zero). The result text contains JSON
+with `size`, `sha256` (hex, of the plaintext), `mime`, `offset`, and `bytes_b64`. Advance the
+offset by the decoded length and verify the assembled digest. Each response holds up to 188 KiB.
+The file limit is 10 MiB. Access requires a grant on every call. Older files received before Board
+stored the verified digest return `verified digest unavailable`.
+
 ## Codex
 
 For panes herdr reports as `codex`, the board reads the rollout in

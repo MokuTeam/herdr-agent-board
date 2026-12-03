@@ -456,6 +456,7 @@ export interface TeamService {
   threads(): ThreadView[]
   /** One thread's lines by its key; empty while off or for no thread. */
   threadLines(key: string): ThreadLine[]
+  incomingAttachment(key: string, line: string): InFile | undefined
   /** Each thread's latest message, by its key (#370); empty while off. */
   lasts?(): Record<string, ThreadLast>
   /** What this board calls a peer: its roster's name, its pins', else the short fingerprint (#216). */
@@ -2134,6 +2135,8 @@ export function createTeam({
         .sort((a, b) => b.lastAt - a.lastAt)
     },
     threadLines: key => (config() ? threadLines(key) : []),
+    incomingAttachment: (key, line) =>
+      config() ? threadItems(key)?.incoming.find(([, i]) => i.id === line && !i.held)?.[1].file : undefined,
     lasts() {
       if (!config()) return {}
       const best = new Map<string, { id: string; last: ThreadLast }>()

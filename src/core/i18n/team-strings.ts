@@ -169,6 +169,7 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.revoke': 'Revoke',
     'ownerServices.passkey': 'Add a passkey',
     'ownerServices.passkeyNeeded': 'Adding an owner service requires your passkey.',
+    'ownerServices.attachmentGrant': 'Allow {name} to read MP3 attachments in this Team thread',
     'ownerServices.confirm': 'Add the owner service {name}',
     'ownerServices.scope': 'Allows board-wide MCP actions, including starting and messaging sessions.',
     'ownerServices.token': 'Copy this token now. Send it as the X-Board-Owner-Service header on requests to /mcp.',
@@ -452,6 +453,7 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.revoke': 'Отозвать',
     'ownerServices.passkey': 'Добавить ключ доступа',
     'ownerServices.passkeyNeeded': 'Для добавления сервиса подтвердите действие ключом доступа.',
+    'ownerServices.attachmentGrant': 'Разрешить сервису {name} читать MP3-вложения в этой теме Team',
     'ownerServices.confirm': 'Добавить сервис владельца {name}',
     'ownerServices.scope': 'Разрешает действия через MCP по всей доске, включая запуск сессий и отправку им сообщений.',
     'ownerServices.token':

@@ -146,6 +146,7 @@ export async function ensureBoxKey(): Promise<BoxKeyPair> {
 export interface InFile {
   state: 'pending' | 'ready' | 'failed'
   ref?: FileRef
+  plaintextSha256?: string
   name?: string
   type?: string
   size?: number

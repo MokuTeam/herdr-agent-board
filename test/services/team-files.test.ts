@@ -5,6 +5,7 @@
 // fetched, checked and kept with the uploads, and the hub forgets it. A box key that changes waits
 // for Trust; limits and an older hub are refused with their codes; an agent's file is a draft.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
@@ -236,6 +237,7 @@ describe('a file that comes in', () => {
     const f = readInbox(w.ben.key.pub)[0]?.file
     expect(f).toMatchObject({ state: 'ready', name: 'spec.txt', size: bytes.length })
     expect(f?.ref).toBeUndefined()
+    expect(f?.plaintextSha256).toBe(createHash('sha256').update(bytes).digest('hex'))
     expect(readFileSync(f?.path as string, 'utf8')).toBe('zebra-marker-7731 spec')
     expect(f?.url).toMatch(/^\/uploads\/\d{4}-\d{2}-\d{2}\/\d{6}-[0-9a-f]{8}-spec\.txt$/)
     await until(() => h.db.blob(blob)?.state === 'gone', 'the hub forgot it', 5000)
