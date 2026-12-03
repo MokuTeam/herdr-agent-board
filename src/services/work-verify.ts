@@ -372,7 +372,7 @@ export function createVerifier(host: VerifyHost): Verifier {
       name,
       cwd: worker.cwd,
       category,
-      workspace,
+      workspace: { ...workspace, fallback: true },
       message,
       ...(v.model && { model: v.model }),
       ...(!parent && localProfile && { profile: localProfile }),

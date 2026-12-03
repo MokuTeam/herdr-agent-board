@@ -108,7 +108,7 @@ export async function forkSession(deps: Deps, app: ForkApp, item: Item, body: un
   const name = String(b.name ?? '').trim() || forkName(item.name, t('fork.mark'))
   const message = typeof b.message === 'string' ? b.message : ''
   const started = await app.launches.start(
-    { name, cwd, category: item.category, workspace, message, parent: item.key },
+    { name, cwd, category: item.category, workspace: { ...workspace, fallback: true }, message, parent: item.key },
     items,
     { fork: item.session, ...(codex && { codexFork: true }), ...(agy && { agyFork: true }) },
   )

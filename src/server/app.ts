@@ -2410,6 +2410,7 @@ export async function startServer({
       launch: id => launches.list().find(l => l.id === id),
       profiles: () => deps.profiles(),
       workspaces: () => workspaceList(8000),
+      laneWorkspaces: () => cfg.laneWorkspaces,
       // A start by a repository's address runs in a checkout this computer already has (#816).
       known: () =>
         knownFolders({

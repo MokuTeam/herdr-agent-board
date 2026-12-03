@@ -53,6 +53,7 @@ export interface Card {
   /** When `doing` was last written (#321): a recap newer than it takes the card's line. */
   doingAt?: number
   wait?: string
+  wakeWorkspaceError?: string
   waitSince?: number
   /** Active MokuPilot call-start wait marker (#1008), cleared by matching call-report or card change. */
   callWait?: CardCallWait
@@ -196,6 +197,7 @@ export interface LaunchView {
   category: string
   workspace: string
   workspaceId: string | null
+  workspaceFallback?: true
   state: LaunchState
   step: LaunchStep
   error: string
@@ -223,6 +225,8 @@ export interface LaunchView {
 }
 
 export interface Config {
+  /** This device's lane IDs mapped to native herdr workspace IDs. */
+  laneWorkspaces?: unknown
   language: string
   categories: Category[]
   placement: 'workspace' | 'tab' | 'overlay'
@@ -372,6 +376,7 @@ export interface Item {
   /** When `doing` was written (#321), else null. */
   doingAt?: number | null
   wait?: string
+  wakeWorkspaceError?: string
   waitSince?: number | null
   /** Active MokuPilot call IDs waiting on this session (#1008), for one-step call-end resolution. */
   callIds?: string[]

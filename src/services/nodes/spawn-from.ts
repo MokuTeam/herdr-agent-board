@@ -153,7 +153,7 @@ export async function spawnFrom(
     cwd: req.cwd,
     ...(req.label?.trim() && { label: req.label.trim() }),
     message: req.message,
-    workspace,
+    workspace: { ...workspace, fallback: true },
     ...(category && { category }),
     ...(profile !== undefined && { profile }),
     ...(parent && { parent }),

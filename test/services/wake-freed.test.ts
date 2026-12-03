@@ -5,6 +5,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readCard } from '../../src/adapters/cards.ts'
 import type { MemRow } from '../../src/adapters/pane-facts.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
@@ -12,7 +13,8 @@ import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import type { WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
-import type { TabOps } from '../../src/services/wake/tabs.ts'
+import { noWakeWorkspace, type TabOps, wakeWorkspaceRoute } from '../../src/services/wake/tabs.ts'
+import { notWoken } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
@@ -313,6 +315,46 @@ test('its workspace gone too: a new workspace of its label, its tab under the ol
 
   expect(await engine.wake(SID)).toMatchObject({ ok: true, pane: 'w9:new1' })
   expect(w.opened).toEqual([['workspace', PROJECT, 'Solo work', 'main']])
+})
+
+test('#1081 wake keeps the sleeper and its binding until a new launch succeeds', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: work => ({
+      [SID]: {
+        session: SID,
+        name: 'Solo',
+        cwd: PROJECT,
+        seen_at: at,
+        slept_at: at,
+        profileDir: work,
+        freed: { pane: 'w5:p1', workspace: 'w5', topic: 'topic:Solo', at },
+      },
+    }),
+  })
+  const staleMap = { laneWorkspaces: { other: 'w5' }, categories: [] }
+  w.deps.workspaceRoute = (session, cwd) => wakeWorkspaceRoute(staleMap, session, cwd, w.deps.log)
+  w.io.workspaces.length = 0
+  const engine = createWakeEngine(w.deps)
+  const saved = readSessions(w.file)
+  expect(await engine.wakePane(SID)).toEqual(noWakeWorkspace)
+  expect(notWoken(SID, noWakeWorkspace, 'Solo', w.deps.log)).toEqual({ retry: 60, note: noWakeWorkspace.error })
+  expect(readCard(SID)?.wakeWorkspaceError).toBe(noWakeWorkspace.error)
+  expect(readSessions(w.file)).toEqual(saved)
+  expect(w.opened).toEqual([])
+  expect(w.follows).toEqual([])
+
+  w.io.workspaces.push({ workspace_id: 'w1', label: 'Main' })
+  expect(await engine.wakePane(SID)).toMatchObject({ ok: false })
+  expect(readSessions(w.file)).toEqual(saved)
+  expect(w.follows).toEqual([])
+  startsOnRun(w.io, w.work, { id: SID, name: 'Solo', n: 1 })
+  expect(await engine.wakePane(SID)).toEqual({ ok: true, pane: 'w1:new2' })
+  expect(w.follows).toEqual([['opened', SID, 'w1:new2']])
+  expect(w.opened).toEqual([
+    ['tab', 'w1', PROJECT, 'Solo'],
+    ['tab', 'w1', PROJECT, 'Solo'],
+  ])
 })
 
 test('not up in time: it sleeps on in the new pane, 💤, woken there next time', async () => {

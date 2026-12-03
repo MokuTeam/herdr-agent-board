@@ -54,7 +54,7 @@ import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
 import { PROFILE_NOT_PLAIN, type WakeOutcome, wakeInPane } from './wake/pane-ops.ts'
 import { defaultPiOps, readPiTail, wakePi } from './wake/pi.ts'
-import { defaultTabOps, openTab } from './wake/tabs.ts'
+import { defaultTabOps, noWakeWorkspace, openTab, wakeWorkspaceRoute } from './wake/tabs.ts'
 
 /**
  * `busy` (plus `dialog` or `draft`) says send refused because the session is occupied, not broken.
@@ -125,6 +125,7 @@ async function wakeAgyHere(deps: Deps, item: Item): Promise<ActionResult> {
       await snapshot(),
       {
         timeoutMs,
+        route: () => wakeWorkspaceRoute(deps.cfg, sleeper.session, sleeper.cwd, deps.log),
         log: text => deps.log(`wake: ${text}`),
       },
     )
@@ -159,6 +160,7 @@ async function wakePiHere(deps: Deps, item: Item): Promise<ActionResult> {
   try {
     const outcome = await wakePi(defaultPiOps(cliWakeHerdr), sleeper, await snapshot(), {
       timeoutMs,
+      route: () => wakeWorkspaceRoute(deps.cfg, sleeper.session, sleeper.cwd, deps.log),
       log: text => deps.log(`wake: ${text}`),
     })
     if (!outcome.ok) return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
@@ -255,13 +257,15 @@ async function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Pro
   const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
   let outcome: WakeOutcome
   let pane = item.pane ?? ''
+  let routed = false
   try {
     if (freed) {
       const snap = await snapshot()
       // Up already (woken by hand, or by wake meanwhile): there.
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === item.session)
       if (up) return { ok: true, pane: up.pane_id }
-      pane = await openTab(
+      const route = wakeWorkspaceRoute(deps.cfg, item.session ?? '', item.cwd, deps.log)
+      const opened = await openTab(
         defaultTabOps(path => existsSync(path)),
         {
           ...(freed.workspace !== undefined && { workspace: freed.workspace }),
@@ -272,11 +276,15 @@ async function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Pro
           ...(freed.worktree && { worktree: freed.worktree }),
         },
         snap,
+        route,
       )
+      if (!opened) return { ok: false, error: noWakeWorkspace.error }
+      pane = opened
+      routed = !!route
       deps.log(
         `wake: ${item.name} wakes in a new tab, ${pane}: its pane ${freed.pane} was closed when it went to sleep`,
       )
-      followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
+      if (!routed) followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
     }
     const target = { pane, session: item.session ?? '', profile }
     outcome = await wakeInPane(cliWakeHerdr, target, {
@@ -292,6 +300,7 @@ async function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Pro
     return { ok: false, herdrDown: true, error: t('err.wake', { name: item.name, why: messageOf(err) }) }
   }
   if (!outcome.ok) return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
+  if (routed) followed(deps, () => followFiles.paneOpened(item.session ?? '', outcome.pane ?? pane))
   if (!freed) await cliWakeHerdr.rename(pane, null).catch(() => {})
   deps.log(`wake: woke ${item.name} in ${pane} from the board`)
   return freed ? { ok: true, pane } : { ok: true }

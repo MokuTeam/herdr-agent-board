@@ -263,7 +263,7 @@ test('the board starts one verifier for a held done, with the brief, model, fold
     cwd: s.folder,
     category: 'atlas',
     model: 'opus',
-    workspace: { id: 'wP', label: 'Atlas' },
+    workspace: { id: 'wP', label: 'Atlas', fallback: true },
   })
   const brief = String(body.message)
   assert.match(brief, /^\[board verify\] You are the verifier of thread atlas-1/)

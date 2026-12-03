@@ -856,7 +856,7 @@ export async function bringBack(deps: Deps, app: ReturnApp, key: string): Promis
       name,
       cwd,
       category,
-      workspace,
+      workspace: { ...workspace, fallback: true },
       ...profileBody,
       ...(isAgy && { agent: AGY_AGENT }),
       ...(isCodex && { agent: CODEX_AGENT }),

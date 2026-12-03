@@ -286,7 +286,7 @@ export const draftOf = (f: LaunchFields, category: string, label: string, agent?
 })
 
 /** The workspace a start goes to: the picked one (by id, with its label), or a new one. */
-export type StartWorkspace = { id: string; label: string } | { create: string }
+export type StartWorkspace = ({ id: string; label: string } | { create: string }) & { fallback?: true }
 
 /**
  * POST /api/launch's body. `profile`: the Claude profile it starts in, `parent`: the key of the
@@ -361,6 +361,7 @@ export function startedLaunch(id: string, body: StartBody, now: number): LaunchV
     category: body.category,
     workspace: 'id' in ws ? ws.label : ws.create,
     workspaceId: null,
+    ...(ws.fallback && { workspaceFallback: true as const }),
     newWorkspace: !('id' in ws),
     message: body.message,
     worktree: body.worktree ?? null,

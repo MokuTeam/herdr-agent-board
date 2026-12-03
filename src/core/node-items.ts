@@ -300,6 +300,7 @@ const LAUNCH: Record<string, Check> = {
   category: str(LEN.lane),
   workspace: str(LEN.name),
   workspaceId: orNull(str(LEN.id)),
+  workspaceFallback: yes,
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
   step: oneOf(
     'prepare',
@@ -362,6 +363,7 @@ const ITEM: Record<string, Check> = {
   doing: str(LEN.text),
   doingAt: orNull(num),
   wait: str(LEN.text),
+  wakeWorkspaceError: str(LEN.text),
   waitSince: orNull(num),
   callIds: list(str(LEN.id), 20),
   result: str(LEN.text),

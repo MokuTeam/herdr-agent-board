@@ -27,12 +27,12 @@ import { clearKeyFor, plainProfile, wakeLine } from '../../core/wake/rules.ts'
 import { isChannelsWarning, isExitTasksDialog, isTrustDialog } from '../../core/wake/screens.ts'
 import { isFreed, type WakeEntry } from '../../core/wake/sessions.ts'
 import type { Follow } from './follow.ts'
-import { openTab, type TabOps } from './tabs.ts'
+import { noWakeWorkspace, openTab, type TabOps, type WakeWorkspaceRoute } from './tabs.ts'
 
 /** Woken, with the pane it woke in when that is another than the one asked for (a new tab, #204). */
 export type WakeOutcome =
   | { ok: true; pane?: string; already?: true }
-  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line'; error: string }
+  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line' | 'workspace'; error: string }
 
 /** The clock and the log, for tests; the real ones by default. */
 export interface Timing {
@@ -190,6 +190,7 @@ export interface WakeClaudeEntryOpts {
   snapshot?: () => Promise<HerdrSnapshot>
   onOpened?: (pane: string) => void
   onAwake?: (pane: string, wasFreed: boolean) => Promise<void> | void
+  route?: () => WakeWorkspaceRoute | undefined
 }
 
 /**
@@ -211,7 +212,8 @@ export async function wakeClaudeEntry(
     const found = lineFor(entry.session, profile)
     if ('error' in found) return { ok: false, why: 'line', error: found.error }
     const snap = await (opts.snapshot ? opts.snapshot() : opts.herdr.snapshot())
-    if (opts.reuseLive) {
+    const route = opts.route?.()
+    if (opts.reuseLive || route) {
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === entry.session)
       if (up) return { ok: true, pane: up.pane_id, already: true }
     }
@@ -228,13 +230,18 @@ export async function wakeClaudeEntry(
         ...(was.worktree && { worktree: was.worktree }),
       },
       snap,
+      route,
     )
-    opts.onOpened?.(openedPane)
-    try {
-      opts.follow.paneOpened(entry.session, openedPane)
-    } catch (err) {
-      opts.timing?.log?.(`could not update the schedule: ${err instanceof Error ? err.message : String(err)}`)
+    if (!openedPane) return noWakeWorkspace
+    const bind = (pane: string): void => {
+      opts.onOpened?.(pane)
+      try {
+        opts.follow.paneOpened(entry.session, pane)
+      } catch (err) {
+        opts.timing?.log?.(`could not update the schedule: ${err instanceof Error ? err.message : String(err)}`)
+      }
     }
+    if (!route) bind(openedPane)
     const woke = await wakeInPane(
       opts.herdr,
       { pane: openedPane, session: entry.session, profile },
@@ -245,6 +252,7 @@ export async function wakeClaudeEntry(
       return woke
     }
     const finalPane = woke.pane ?? openedPane
+    if (route) bind(finalPane)
     await opts.onAwake?.(finalPane, true)
     return { ok: true, pane: finalPane }
   }

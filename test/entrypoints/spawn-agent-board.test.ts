@@ -155,7 +155,7 @@ test('with nodes and the board up, the start is the board’s: posted as an agen
     cwd: dir,
     label: 'Invoices',
     message: 'Check the invoices.\nThen report.',
-    workspace: { id: 'wA', label: 'Acme' },
+    workspace: { id: 'wA', label: 'Acme', fallback: true },
     category: 'acme',
     profile: 'default',
     parent: CALLER,

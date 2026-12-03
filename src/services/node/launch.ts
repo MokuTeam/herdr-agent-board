@@ -31,6 +31,7 @@ import { memAvailableMb } from '../../adapters/sysload.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { type GitIdentity, identityOf } from '../../core/git-access.ts'
+import { laneWorkspaces, WORKSPACE_ID } from '../../core/launch/lane-workspaces.ts'
 import { checkBranch } from '../../core/launch/names.ts'
 import type { NodeConfig } from '../../core/nodes.ts'
 import type { NodeTurn } from '../../core/placement.ts'
@@ -66,6 +67,7 @@ export interface NodeLaunchRequest {
   workspaceId?: string
   /** True when the modal explicitly asked to create a new workspace (#948). */
   newWorkspace?: boolean
+  workspaceFallback?: true
   /** True when `id` must be used as the exact Claude session id (a verifier, #675). */
   exactSession?: boolean
   /** spawn-agent --trust (#798): this board answers Claude's folder-trust dialog for the folder. */
@@ -102,6 +104,7 @@ export interface NodeLaunchDeps {
   profiles: () => ProfileSet
   /** herdr's workspaces here, for the master's workspace by its label. */
   workspaces: () => Promise<{ id: string; label: string | undefined }[]>
+  laneWorkspaces?: () => unknown
   memAvailableMb?: () => Promise<number | null>
   repo?: RepoOps
   /** Folders this computer already works in, most telling first (#816; services/node/checkout.ts). */
@@ -115,7 +118,6 @@ export interface NodeLaunchDeps {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const WORKSPACE_ID = /^[A-Za-z0-9][\w:-]{0,39}$/
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
 function worktreeOf(v: unknown): { branch: string } | null | undefined {
@@ -147,6 +149,8 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
   if (b.exactSession !== undefined && typeof b.exactSession !== 'boolean') return { field: 'exactSession' }
   if (b.trust !== undefined && typeof b.trust !== 'boolean') return { field: 'trust' }
   if (b.newWorkspace !== undefined && typeof b.newWorkspace !== 'boolean') return { field: 'newWorkspace' }
+  if (b.workspaceFallback !== undefined && typeof b.workspaceFallback !== 'boolean')
+    return { field: 'workspaceFallback' }
   if (b.workspaceId !== undefined && b.workspaceId !== null) {
     if (typeof b.workspaceId !== 'string' || (b.workspaceId !== '' && !WORKSPACE_ID.test(b.workspaceId)))
       return { field: 'workspaceId' }
@@ -187,6 +191,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     workspace: str(b.workspace).trim(),
     ...(workspaceId && { workspaceId }),
     ...(b.newWorkspace === true && { newWorkspace: true }),
+    ...(b.workspaceFallback === true && { workspaceFallback: true as const }),
     ...(by && { by }),
     ...(b.exactSession === true && { exactSession: true }),
     ...(b.trust === true && { trust: true }),
@@ -269,6 +274,13 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
       if (!profile) return turn('profile', 'missing')
       if (loggedIn(profile.dir, platform, d.exists ?? existsSync) === false) return turn('profile', 'login')
     }
+    const routed = laneWorkspaces(d.laneWorkspaces?.()).size > 0
+    const explicitId = routed && !r.workspaceFallback ? r.workspaceId : undefined
+    if (explicitId) {
+      const spaces = await d.workspaces().catch(() => [])
+      if (!spaces.some(w => w.id === explicitId))
+        return { status: 400, body: { error: 'launch', field: 'workspace', detail: `Unknown workspace ${explicitId}` } }
+    }
     let cwd: string
     let label: string
     let worktree = r.source.worktree
@@ -287,7 +299,12 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
       cwd = r.source.cwd
       label = basename(cwd)
     }
-    const workspace = await workspaceFor((r.workspace || label || r.name).slice(0, 40), r.workspaceId, r.newWorkspace)
+    const workspaceLabel = (r.workspace || label || r.name).slice(0, 40)
+    const isolated = routed && !explicitId && !!r.source.worktree && !worktree
+    const fallback = routed && !explicitId && (!r.newWorkspace || !!r.workspaceFallback) && !isolated
+    const workspace = explicitId
+      ? { id: explicitId, label: workspaceLabel }
+      : await workspaceFor(workspaceLabel, r.workspaceId, r.newWorkspace || isolated)
     mkdirSync(dir, { recursive: true })
     replaceFile(recordOf(r.id), JSON.stringify({ id: r.id }))
     let started: StartResult
@@ -297,7 +314,7 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           name: r.name,
           cwd,
           category: r.category,
-          workspace,
+          workspace: fallback ? { ...workspace, fallback: true } : workspace,
           message: r.message,
           worktree,
           ...(needsClaudeProfile ? { profile: r.profile } : profile ? { profile: profile.id } : {}),

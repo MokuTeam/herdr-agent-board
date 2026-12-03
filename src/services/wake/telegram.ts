@@ -207,6 +207,9 @@ export function notWoken(
       return TRUST
     case 'blocked':
       return BLOCKED
+    case 'workspace':
+      log(`cannot wake the session in ${pane}: ${woke.error}`)
+      return { retry: 60, note: woke.error }
     case 'line':
       log(`cannot wake the session in ${pane}: ${woke.error}`)
       return missing(topic)

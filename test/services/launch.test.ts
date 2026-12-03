@@ -522,6 +522,70 @@ const recordedPanes = (box: Sandbox) =>
     : null
 const launcher = fileURLToPath(new URL('../support/fake-launcher.ts', import.meta.url))
 
+test('#1081 the Board honors explicit IDs, routes defaults by ID, and refuses implicit creation', async () => {
+  const { box, started, launched } = await boardServer({ ...VIA_HERDR, laneWorkspaces: { acme: 'wB', other: 'gone' } })
+  box.state({
+    ...HERDR,
+    'workspace list': {
+      result: {
+        workspaces: [
+          { workspace_id: 'wA', label: 'Alpha' },
+          { workspace_id: 'wB', label: 'Alpha' },
+        ],
+      },
+    },
+  })
+  const start = { name: 'Acme', cwd: box.dir, category: 'acme' }
+  for (const [fallback, expected] of [
+    [true, 'wB'],
+    [false, 'wA'],
+  ] as const) {
+    const launch = await launched(await started({ ...start, workspace: { id: 'wA', fallback } }))
+    assert.equal(launch.state, 'done', launch.error)
+    assert.equal(launch.workspaceId, expected)
+  }
+  const explicit = await launched(await started({ ...start, workspace: { id: 'gone' } }))
+  assert.equal(explicit.state, 'failed')
+  assert.match(explicit.error, /Unknown workspace/i)
+  const stale = await launched(
+    await started({ ...start, category: 'other', workspace: { create: 'Missing', fallback: true } }),
+  )
+  assert.equal(stale.state, 'failed')
+  assert.match(stale.error, /lane other.*--workspace.*laneWorkspaces/)
+  assert.ok(!box.calls().some(a => a[0] === 'workspace' && a[1] === 'create'))
+}, 30_000)
+
+test('#1081 explicit Space is kept for a new worktree, and isolation otherwise precedes the map', async () => {
+  const { box, started, launched } = await boardServer(
+    { ...LINKED, laneWorkspaces: { acme: 'wB' } },
+    { PATH: process.env.PATH ?? '' },
+  )
+  const repo = join(box.dir, 'repo')
+  mkdirSync(repo)
+  writeFileSync(join(repo, 'a.txt'), 'a')
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, stdio: 'pipe' })
+  git('init', '-q', '-b', 'main')
+  git('add', '.')
+  git('commit', '-q', '-m', 'init')
+
+  const start = { name: 'Acme', cwd: repo, category: 'acme' }
+  const explicit = await launched(
+    await started({ ...start, workspace: { id: 'wA' }, worktree: { branch: 'explicit' } }),
+  )
+  assert.equal(explicit.state, 'done', explicit.error)
+  assert.equal(explicit.workspaceId, 'wA')
+  assert.ok(existsSync(join(box.dir, 'repo-wt', 'explicit', 'a.txt')))
+  assert.ok(!box.calls().some(a => ['worktree', 'workspace'].includes(a[0] ?? '') && a[1] === 'create'))
+
+  const isolated = await launched(
+    await started({ ...start, workspace: { id: 'wA', fallback: true }, worktree: { branch: 'isolated' } }),
+  )
+  assert.equal(isolated.state, 'done', isolated.error)
+  assert.equal(isolated.workspaceId, 'wN')
+  assert.ok(box.calls().some(a => a[0] === 'worktree' && a[1] === 'create'))
+}, 30_000)
+
 test('a new session through herdr (launch.agent): a tab in the chosen workspace, Claude with its id, named, briefed, in its lane', async () => {
   const { box, post, launched, board, url } = await boardServer(VIA_HERDR)
   const dir = join(box.dir, 'Alpha project')

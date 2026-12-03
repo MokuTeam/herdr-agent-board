@@ -584,3 +584,31 @@ test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude prof
   assert.deepEqual(starts[1]?.body.workspace, { create: 'atlas' })
   assert.equal(starts[1]?.body.agent, 'agy')
 })
+
+test('#1081 the node keeps native explicit IDs separate from the label-based fallback', async () => {
+  const root = tmp()
+  const { deps, starts } = nodeWith(root, {
+    laneWorkspaces: () => ({ atlas: 'w9' }),
+    workspaces: async () => [
+      { id: 'w7', label: 'atlas' },
+      { id: 'w9', label: 'atlas' },
+    ],
+  })
+  const launch = createNodeLaunch(deps)
+  const request = {
+    name: 'job',
+    category: 'atlas',
+    agent: 'codex',
+    workspace: 'atlas',
+    source: { kind: 'path', cwd: root },
+  }
+  assert.equal((await launch.answer({ ...request, id: ID, workspaceId: 'stale' })).status, 400)
+  assert.equal(starts.length, 0)
+  assert.equal((await launch.answer({ ...request, id: ID, workspaceId: 'w9' })).status, 202)
+  assert.deepEqual(starts[0]?.body.workspace, { id: 'w9', label: 'atlas' })
+  assert.equal(
+    (await launch.answer({ ...request, id: OTHER, workspaceId: 'stale', workspaceFallback: true })).status,
+    202,
+  )
+  assert.deepEqual(starts[1]?.body.workspace, { id: 'w7', label: 'atlas', fallback: true })
+})

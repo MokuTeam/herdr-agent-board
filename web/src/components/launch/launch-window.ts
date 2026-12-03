@@ -180,6 +180,7 @@ interface Opening {
   retry: LaunchView | null
   category: string
   workspace: WorkspaceWant | null
+  workspaceExplicit: boolean
   sending: boolean
   /** Selected device in multi-node setups; null on single-machine boards. */
   device: string | null
@@ -359,6 +360,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
       retry: ctx.retry ?? null,
       category: 'other',
       workspace: null,
+      workspaceExplicit: false,
       sending: false,
       device,
       optionsSeq: 0,
@@ -408,13 +410,15 @@ export function launchWindow(deps: LaunchWindowDeps) {
   // ---------------------------------------------------------------- values
   const catTitle = (id: string) => d().categories.find(c => c.id === id)?.title ?? id
   const labelOf = (id: string) => view.get().workspaces.find(w => w.id === id)?.label ?? ''
-  const draftForm = () =>
-    draftOf(
+  const draftForm = () => ({
+    ...draftOf(
       fields(),
       s?.category ?? 'other',
       labelOf(view.get().fields.workspace),
       s?.agentSet && s.agent !== null ? s.agent : undefined,
-    )
+    ),
+    ...(s?.workspaceExplicit && { workspaceExplicit: true as const }),
+  })
 
   function fill(ctx: LaunchContext): void {
     if (!s) return
@@ -425,6 +429,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
     const lanes = start.lanes.map(catTitle).join(', ')
     patch({ lanesNote: lanes ? t()('launch.lanesNote', { lanes, lane: catTitle(start.category) }) : '' })
     s.workspace = start.workspace
+    s.workspaceExplicit = ctx.retry ? !ctx.retry.workspaceFallback : !!(ctx.newWorkspace || draft?.workspaceExplicit)
     folder.setText(start.cwd)
     setFields({ name: start.name, message: start.message, wt: start.wt, branch: start.branch, model: start.model })
     s.profile = startingProfile(s)
@@ -691,6 +696,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
       takesModel: options.takesModel,
     })
     const effort = view.get().model.effort
+    if (options.laneWorkspaceRouting && !st.workspaceExplicit) body.workspace.fallback = true
     if (st.agent === 'codex' && effort && view.get().model.efforts?.includes(effort)) Object.assign(body, { effort })
     const draftVersion = drafts.write(st.draftKey, draftForm())
     st.sending = true
@@ -781,6 +787,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
       folder.closeBrowse()
       s.workspace = null
       s.set.workspace = false
+      s.workspaceExplicit = false
       if (s.set.cwd && cwd().trim()) {
         folder.checkFolder()
       } else {
@@ -838,6 +845,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
     workspace(value: string): void {
       if (!s) return
       s.set.workspace = true
+      s.workspaceExplicit = true
       setFields({ workspace: value })
       const create = !value
       s.workspace = create ? { create: view.get().fields.newWorkspace } : { id: value }
@@ -858,6 +866,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
       if (!s) return
       setFields({ newWorkspace: value })
       s.set.workspace = true
+      s.workspaceExplicit = true
       s.set.newWorkspace = true
       s.workspace = { create: value }
     },
