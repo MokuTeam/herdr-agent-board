@@ -291,6 +291,15 @@ export const MIGRATIONS: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    version: 11,
+    store: 'threads',
+    sql: `
+      ALTER TABLE thread_continuations ADD COLUMN reserved_at INTEGER;
+      ALTER TABLE thread_continuations ADD COLUMN depth INTEGER NOT NULL DEFAULT 1;
+      UPDATE thread_continuations SET reserved_at = created_at WHERE phase = 'dispatching';
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

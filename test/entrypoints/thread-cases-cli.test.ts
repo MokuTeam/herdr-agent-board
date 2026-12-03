@@ -18,7 +18,7 @@ const anna: Party = { kind: 'session', key: '0f8fad5b-d9cb-469f-a165-70867728950
 const ben: Party = { kind: 'session', key: 'pane-wA:p3', name: 'ben cooper' }
 const cleo: Party = { kind: 'session', key: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'клео 100%' }
 const owner: Party = { kind: 'owner' }
-const sessions: Record<string, Party> = { anna, 'ben cooper': ben, cleo }
+const sessions: Record<string, Party> = { anna, 'ben cooper': ben, cleo, 'клео 100%': cleo }
 const keyOf = (p: Party): string => (p.kind === 'session' ? p.key : '')
 const CASES = { cases: true }
 
@@ -32,6 +32,7 @@ function setUp(threads: unknown = CASES, over: Partial<ThreadCmdContext> = {}) {
       actor,
       lane: 'atlas',
       findSession: async w => sessions[w] ?? null,
+      sessionAgent: async key => (key === keyOf(cleo) ? 'codex' : 'claude'),
       out: l => out.push(l),
       err: l => err.push(l),
       now: NOW,
@@ -122,7 +123,12 @@ test('case files expose --continue independently of verification', async () => {
   const { run, json } = setUp()
   const help = (await run(anna, ['--help'])).out
   assert.match(help, /^board thread set <key> --continue on\|off/m)
-  await run(anna, ['new', 'Import mapping'])
+  assert.match((await run(anna, ['new', '--continue', '--to', 'anna', 'Unsupported'])).err, /local Codex/)
+  assert.match((await run(anna, ['new', '--continue', 'Unassigned'])).err, /local Codex/)
+  assert.equal((await run(anna, ['new', '--continue', '--to', 'клео 100%', 'Import mapping'])).code, 0)
+  assert.equal((await json(anna, ['show', 'atlas-1'])).thread.continueLocal, true)
+  assert.equal((await run(anna, ['new', '--to', 'anna', 'Other harness'])).code, 0)
+  assert.match((await run(anna, ['set', 'atlas-2', '--continue', 'on'])).err, /local Codex/)
   assert.equal(
     (await run(anna, ['set', 'atlas-1'])).err,
     'nothing to set: --title, --assignee, --lane, --parent, --ref or --continue',

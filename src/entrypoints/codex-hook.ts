@@ -14,7 +14,6 @@ import { briefFlags, staleFlagsLine } from '../core/master-flags.ts'
 import { isNotice } from '../core/notices.ts'
 import { teamConfig } from '../core/team.ts'
 import { threadsConfig } from '../core/work-threads.ts'
-import { isContinuationPrompt } from '../services/thread-continuation.ts'
 import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
 async function main(): Promise<void> {
@@ -37,7 +36,9 @@ async function main(): Promise<void> {
     return
   }
   if (raw && trackTurn && event === 'UserPromptSubmit')
-    await threadTurn(sid, 'start', Date.now(), { continuation: isContinuationPrompt(input.prompt) }).catch(() => {})
+    await threadTurn(sid, 'start', Date.now(), { prompt: typeof input.prompt === 'string' ? input.prompt : '' }).catch(
+      () => {},
+    )
   const card = readCard(sid)
   const patch: CardPatch = {}
   const parentClaude = process.env.CLAUDE_CODE_SESSION_ID || false

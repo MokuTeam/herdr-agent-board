@@ -262,7 +262,13 @@ export function startScheduler({
       const woken = new Set(wokenDevices)
       wokenDevices.clear()
       const all = listEntries()
-      if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) recoverContinuations(deps, all, now)
+      if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) {
+        try {
+          recoverContinuations(deps, all, now)
+        } catch (err) {
+          log(`thread continuation recovery: ${messageOf(err)}`)
+        }
+      }
       heldDevices.clear()
       for (const e of all) {
         if (e.why !== NODE_OFFLINE_WHY) continue
@@ -375,8 +381,13 @@ export function startScheduler({
       for (const entry of due) {
         if (!workdeskDue(entry)) continue
         const continuation = entry.kind === CONTINUATION_KIND
-        if (continuation && retireContinuation(entry)) continue
-        if (entry.kind === CONTINUATION_NOTICE && !continuationNoticeReady(entry)) continue
+        try {
+          if (continuation && retireContinuation(entry)) continue
+          if (entry.kind === CONTINUATION_NOTICE && !continuationNoticeReady(entry)) continue
+        } catch (err) {
+          log(`thread continuation ${entry.id}: ${messageOf(err)}`)
+          continue
+        }
         if (delivered.get(entry.id) === entry.next) {
           finish(entry)
           continue

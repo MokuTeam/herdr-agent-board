@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { openDb } from '../../src/adapters/db.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -104,6 +105,20 @@ describe('startScheduler', () => {
     await until(() => prompts(box).length === 1 && runs(box).length === 1)
     assert.deepEqual(prompts(box), ['[board reminder] check the CI run'])
     assert.equal(read(box, 'aaaaa1'), null)
+    assert.equal(runs(box)[0]?.result, 'sent')
+  })
+
+  test('continuation recovery failure leaves an ordinary reminder deliverable', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'aaaaa7', text: 'ordinary reminder', next: Date.now() - 1000 })
+    const db = openDb({ path: join(dirOf(box), '..', 'board.db') })
+    assert.ok(db)
+    db.db.exec('DROP TABLE thread_continuations')
+    db.close()
+    await scheduler(box, { threads: true })
+    await until(() => prompts(box).length === 1 && runs(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] ordinary reminder'])
     assert.equal(runs(box)[0]?.result, 'sent')
   })
 

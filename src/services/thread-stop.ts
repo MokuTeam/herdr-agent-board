@@ -8,10 +8,16 @@ import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
 import { EVENT_FROM, isOpen, isSession } from '../core/work-threads.ts'
-import { reserveContinuation, supersedeContinuations } from './thread-continuation.ts'
+import {
+  type ContinuationTurn,
+  continuationForPrompt,
+  isContinuationForTurn,
+  reserveContinuation,
+  supersedeContinuations,
+} from './thread-continuation.ts'
 import { withThreadsDb } from './work-threads.ts'
 
-type Turn = { since: number; at: number; continuation?: boolean }
+type Turn = { since: number; at: number; continuation?: ContinuationTurn }
 type State = { turn?: Turn; cursor: number; sent: string[] }
 const isState = (v: unknown): v is State =>
   isRecord(v) &&
@@ -31,7 +37,7 @@ function openSent(db: BoardDb, sent: readonly string[]): string[] {
 }
 
 /** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string, at = Date.now(), continuation = false, nativeCodex = false): void {
+export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?: string): void {
   withThreadsDb(false, db => {
     if (!db || !hasDoingThread(db, assignee)) return
     mkdirSync(turnsDir(), { recursive: true })
@@ -39,7 +45,8 @@ export function beginThreadTurn(assignee: string, at = Date.now(), continuation 
       turnFile(assignee),
       state => {
         if (state?.turn && state.turn.at >= at) return undefined
-        if (nativeCodex && !continuation) supersedeContinuations(db, assignee, at)
+        const continuation = codexPrompt === undefined ? undefined : continuationForPrompt(db, assignee, codexPrompt)
+        if (codexPrompt !== undefined && !continuation) supersedeContinuations(db, assignee, at)
         return {
           sent: openSent(db, state?.sent ?? []),
           cursor: state?.cursor ?? 0,
@@ -51,9 +58,13 @@ export function beginThreadTurn(assignee: string, at = Date.now(), continuation 
   })
 }
 
-function hasThreadWait(assignee: string): boolean {
+function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
   const card = readCard(assignee)
-  return !!(card?.wait || card?.ask || listEntries().some(entry => entry.key === assignee))
+  return !!(
+    card?.wait ||
+    card?.ask ||
+    listEntries().some(entry => entry.key === assignee && !isContinuationForTurn(entry, from))
+  )
 }
 
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
@@ -72,70 +83,74 @@ export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex 
         // The turn file lock also serializes Stop with the lost-access fallback.
         const sent = new Set(openSent(db, state.sent))
         let cursor = state.cursor
-        const retry = db.db
-          .transaction(() => {
-            let retry = false
-            const reported = new Set<string>()
-            const checkpoints = new Map<string, ReturnType<typeof entriesAfter>[number]>()
-            const since = sent.size ? Math.min(turn.since, cursor) : turn.since
-            cursor = threadsRev(db)
-            for (const entry of entriesAfter(db, since, cursor)) {
-              if (entry.type === 'system' || !isSession(entry.author, assignee)) continue
-              sent.delete(entry.thread)
-              if (entry.seq > turn.since) {
-                reported.add(entry.thread)
-                if (nativeCodex && !turn.continuation && entry.set?.state) checkpoints.set(entry.thread, entry)
-              }
+        const eligible: {
+          head: ReturnType<typeof listThreads>[number]
+          checkpoint: ReturnType<typeof entriesAfter>[number]
+        }[] = []
+        let retry = db.db.transaction(() => {
+          let retry = false
+          const reported = new Set<string>()
+          const checkpoints = new Map<string, ReturnType<typeof entriesAfter>[number]>()
+          const since = sent.size ? Math.min(turn.since, cursor) : turn.since
+          cursor = threadsRev(db)
+          for (const entry of entriesAfter(db, since, cursor)) {
+            if (entry.type === 'system' || !isSession(entry.author, assignee)) continue
+            sent.delete(entry.thread)
+            if (entry.seq > turn.since) {
+              reported.add(entry.thread)
+              if (nativeCodex && entry.set?.state) checkpoints.set(entry.thread, entry)
             }
-            if (hasThreadWait(assignee)) return false
+          }
+          if (hasThreadWait(assignee, turn.continuation)) return false
 
-            const now = Date.now()
-            // At most one continuation for this holder's Stop, even if a turn updated several threads.
-            let continued = false
-            for (const head of listThreads(db, { status: 'doing', assignee })) {
-              const checkpoint = checkpoints.get(head.id)
-              if (
-                !continued &&
-                checkpoint &&
-                checkpoint.at === head.state?.at &&
-                reserveContinuation(db, head, checkpoint, assignee)
-              ) {
-                continued = true
+          const now = Date.now()
+          for (const head of listThreads(db, { status: 'doing', assignee })) {
+            const checkpoint = checkpoints.get(head.id)
+            if (checkpoint && checkpoint.at === head.state?.at) eligible.push({ head, checkpoint })
+            const holder = head.createdBy
+            if (
+              holder.kind !== 'session' ||
+              holder.key === assignee ||
+              head.proposed?.verify ||
+              head.verify?.run ||
+              reported.has(head.id) ||
+              sent.has(head.id)
+            )
+              continue
+            // shortcut: a process killed between enqueue and saving the turn can repeat a reminder.
+            // Use an outbox in the same store if crash-safe delivery becomes necessary.
+            try {
+              addEntry({
+                key: holder.key,
+                name: holder.name,
+                text: `${head.key} still doing, no report this turn.`,
+                at: now,
+                next: now,
+                idle: true,
+                noWake: true,
+                by: 'thread-stop',
+                from: { ...EVENT_FROM },
+              })
+              sent.add(head.id)
+              scheduled = true
+            } catch {
+              retry = true
+            }
+          }
+          return retry
+        })()
+        if (eligible.length && !hasThreadWait(assignee, turn.continuation)) {
+          try {
+            for (const { head, checkpoint } of eligible) {
+              if (reserveContinuation(db, head, checkpoint, assignee, turn.continuation)) {
                 scheduled = true
-              }
-              const holder = head.createdBy
-              if (
-                holder.kind !== 'session' ||
-                holder.key === assignee ||
-                head.proposed?.verify ||
-                head.verify?.run ||
-                reported.has(head.id) ||
-                sent.has(head.id)
-              )
-                continue
-              // shortcut: a process killed between enqueue and saving the turn can repeat a reminder.
-              // Use an outbox in the same store if crash-safe delivery becomes necessary.
-              try {
-                addEntry({
-                  key: holder.key,
-                  name: holder.name,
-                  text: `${head.key} still doing, no report this turn.`,
-                  at: now,
-                  next: now,
-                  idle: true,
-                  noWake: true,
-                  by: 'thread-stop',
-                  from: { ...EVENT_FROM },
-                })
-                sent.add(head.id)
-                scheduled = true
-              } catch {
-                retry = true
+                break
               }
             }
-            return retry
-          })
-          .immediate()
+          } catch {
+            retry = true
+          }
+        }
         return sent.size || retry ? { sent: [...sent], cursor, ...(retry && { turn }) } : null
       },
       isState,

@@ -13,11 +13,11 @@ export async function threadTurn(
   assignee: string,
   phase: 'start' | 'stop',
   at = Date.now(),
-  codex?: { continuation?: boolean },
+  codex?: { prompt?: string },
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (phase === 'start') {
-    beginThreadTurn(assignee, at, codex?.continuation, !!codex)
+    beginThreadTurn(assignee, at, codex ? (codex.prompt ?? '') : undefined)
     return false
   }
   return stopThreadTurn(assignee, at, !!codex)

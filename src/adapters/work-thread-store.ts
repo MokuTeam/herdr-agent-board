@@ -688,6 +688,7 @@ export function createThread(
     ref?: string
     /** It asks for verification from the start (#492); `lane`: because its lane is in verify.lanes. */
     verify?: { on: true; lane: boolean }
+    continueLocal?: true
     /** Lane was only the creator's default (not given by --lane or --to) (#903). */
     laneDefault?: boolean
   },
@@ -722,6 +723,7 @@ export function createThread(
     ...(input.parent && { parent: input.parent }),
     ...(input.summary && { summary: input.summary }),
     ...(input.ref && { ref: input.ref }),
+    ...(input.continueLocal && { continueLocal: true }),
     ...(input.verify && { verify: true, ...(input.verify.lane && { verifyLane: true as const }) }),
   }
   const head = applyEntry(empty, {

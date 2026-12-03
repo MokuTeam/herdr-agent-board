@@ -18,6 +18,7 @@
 // place: the scheduler reads an entry before it claims it, and a text changed in between would be
 // lost as the old one went out; a removed entry's claim fails and the scheduler sends the new one.
 // One already claimed is on its way and stays; the new entry follows it.
+
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,6 +49,7 @@ import {
   watchesFor,
   watchesOf,
 } from '../adapters/work-thread-store.ts'
+import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import type { ThreadsPayload } from '../core/payload.ts'
@@ -257,6 +259,8 @@ interface NewThreadInput {
   parent?: ThreadHead | null
   to?: Party | null
   doing?: boolean
+  continueLocal?: true
+  continuationAgent?: string | null
   ref?: string
   verify?: boolean
   accept?: readonly string[]
@@ -267,6 +271,7 @@ interface NewThreadInput {
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
 export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   if (input.ref !== undefined) casesOn(ctx)
+  if (input.continueLocal) mayEnableContinuation(ctx, input.to, input.continuationAgent)
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()
   const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
   const { id, ref, lane } = done.head
@@ -303,6 +308,7 @@ export function newThreadIn(
     assignee: input.to ?? null,
     parent: input.parent?.id ?? null,
     ...(ref && { ref }),
+    ...(input.continueLocal && { continueLocal: true }),
     ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
     ...(input.laneDefault && { laneDefault: true }),
   })
@@ -609,6 +615,12 @@ function settable(ctx: Pick<ThreadsCtx, 'cfg'>): string {
   return `${flags.slice(0, -1).join(', ')} or ${flags.at(-1)}`
 }
 
+function mayEnableContinuation(ctx: ThreadsCtx, assignee: Party | null | undefined, agent?: string | null): void {
+  casesOn(ctx)
+  if (assignee?.kind !== 'session' || !isCodexSession(assignee.key) || agent !== CODEX_AGENT)
+    throw new ThreadError('unsupported_assignee', '--continue requires an assigned local Codex session')
+}
+
 /** `board thread set`: the head's own fields, as an entry with no text. */
 export function setFields(
   ctx: ThreadsCtx,
@@ -623,6 +635,7 @@ export function setFields(
     /** Verified done on or off (#492). */
     verify?: boolean
     continueLocal?: boolean
+    continuationAgent?: string | null
     /** The new assignee's lane (#903): moves the thread there when its lane was only the creator's default. */
     assigneeLane?: string | null
   },
@@ -633,6 +646,8 @@ export function setFields(
     if (ctx.actor.kind !== 'owner' && (ctx.actor.kind !== 'session' || !isSession(head.createdBy, ctx.actor.key)))
       throw new ThreadError('owner_only', `${head.key}: only its creator or the owner sets --continue`)
     if (head.scope !== 'local') throw new ThreadError('local_only', `${head.key}: --continue is for local threads`)
+    if (input.continueLocal)
+      mayEnableContinuation(ctx, input.assignee === undefined ? head.assignee : input.assignee, input.continuationAgent)
     set.continueLocal = input.continueLocal
   }
   if (input.ref !== undefined) {

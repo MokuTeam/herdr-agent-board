@@ -1,6 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { readCard } from '../adapters/cards.ts'
-import type { BoardDb } from '../adapters/db.ts'
+import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
 import { appendEntry, getThread } from '../adapters/work-thread-store.ts'
 import { codexUserEcho, isCodexSession } from '../core/codex.ts'
@@ -13,7 +13,8 @@ import { withThreadsDb } from './work-threads.ts'
 export const CONTINUATION_KIND = 'thread-continuation'
 export const CONTINUATION_NOTICE = 'thread-continuation-notice'
 const OWNER_PARTY = { kind: 'owner' } as const
-const CONTINUATION_PROMPT = /^\[board reminder from [^\]\n]+; thread continuation\] /
+const CONTINUATION_HEADER = '[board reminder; thread continuation]'
+const MAX_CHAIN = 20
 const TIMEOUT_MS = 30_000
 // shortcut: recovery scans the recent rollout tail, enlarge or index it if 2 MiB can accrue within a restart window.
 const MAX_RECEIPT_BYTES = 2 << 20
@@ -25,6 +26,8 @@ type Run = {
   sid: string
   checkpoint: string
   created_at: number
+  reserved_at: number | null
+  depth: number
   phase: Phase
   prompt: string | null
   notice: string | null
@@ -41,12 +44,23 @@ const sameRun = (entry: ScheduleEntry, run: Ref): boolean => {
   return ref?.thread === run.thread && ref.rev === run.rev
 }
 
-export const isContinuationPrompt = (prompt: unknown): boolean =>
-  typeof prompt === 'string' && CONTINUATION_PROMPT.test(prompt)
+export type ContinuationTurn = Ref
+
+export function continuationForPrompt(db: BoardDb, sid: string, prompt: string): ContinuationTurn | undefined {
+  if (!prompt.startsWith(CONTINUATION_HEADER) || db.newer) return
+  const row = db.db
+    .query('SELECT thread, rev FROM thread_continuations WHERE sid = ? AND prompt = ?')
+    .get(sid, prompt) as ContinuationTurn | null
+  return row ?? undefined
+}
 
 export function continuationPrompt(entry: ScheduleEntry): string {
-  return `[board reminder from ${(entry.from?.name || 'owner').replaceAll(']', ')')}; thread continuation] ${entry.text}`
+  const author = (entry.from?.name || 'owner').replace(/\s+/g, ' ').trim() || 'owner'
+  return `${CONTINUATION_HEADER} ${entry.text} Authorized by ${author}.`
 }
+
+export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
+  !!turn && sameRun(entry, turn)
 
 function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
   return (
@@ -62,33 +76,84 @@ function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
   )
 }
 
-/** A fresh native input already took the holder forward, even if that turn later hits an unjournaled limit. */
+/** A fresh native input disarms older unsent checkpoints, without locking the usual prompt path. */
 export function supersedeContinuations(db: BoardDb, sid: string, at: number): void {
   if (db.newer) return
-  db.db
-    .query(`
-    UPDATE thread_continuations SET phase = 'cancelled'
-    WHERE sid = ? AND created_at <= ? AND phase IN ('pending', 'queued')
-  `)
-    .run(sid, at)
+  const pending = "sid = ? AND created_at <= ? AND phase IN ('pending', 'queued')"
+  if (!db.db.query(`SELECT 1 FROM thread_continuations WHERE ${pending} LIMIT 1`).get(sid, at)) return
+  db.write('thread-continuation', tx => {
+    tx.db.query(`UPDATE thread_continuations SET phase = 'cancelled' WHERE ${pending}`).run(sid, at)
+  })
 }
 
-/** Same revision remains consumed when Stop repeats, even if its scheduler file already went away. */
-export function reserveContinuation(db: BoardDb, head: ThreadHead, written: ThreadEntry, sid: string): boolean {
-  if (!isCodexSession(sid) || !allowed(head, sid) || !written.set?.state || !isSession(written.author, sid))
-    return false
-  return (
-    db.db
-      .query(`
-    INSERT INTO thread_continuations (thread, rev, sid, checkpoint, created_at, phase)
-    VALUES (?, ?, ?, ?, ?, 'pending')
-    ON CONFLICT(thread) DO UPDATE SET rev = excluded.rev, sid = excluded.sid, checkpoint = excluded.checkpoint,
-      created_at = excluded.created_at, phase = 'pending', prompt = NULL
-    WHERE excluded.rev > thread_continuations.rev
-      AND thread_continuations.phase IN ('started', 'missed', 'cancelled') AND thread_continuations.notice IS NULL
-  `)
-      .run(head.id, written.n, sid, written.set.state, Date.now()).changes > 0
+function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: string, from?: ContinuationTurn): number {
+  const run = db.db.query('SELECT * FROM thread_continuations WHERE thread = ?').get(thread) as Run | null
+  if (
+    from &&
+    (from.thread !== thread ||
+      run?.sid !== sid ||
+      run.rev !== from.rev ||
+      (run.phase !== 'started' && run.phase !== 'dispatching'))
   )
+    return 0
+  if (
+    run &&
+    (rev <= run.rev || run.notice !== null || (!from && !['started', 'missed', 'cancelled'].includes(run.phase)))
+  )
+    return 0
+  return from && run ? run.depth + 1 : 1
+}
+
+/** A matching native Stop proves the parent started even if the scheduler has yet to reconcile that receipt. */
+export function reserveContinuation(
+  db: BoardDb,
+  head: ThreadHead,
+  written: ThreadEntry,
+  sid: string,
+  from?: ContinuationTurn,
+): boolean {
+  const checkpoint = written.set?.state
+  if (
+    db.newer ||
+    !isCodexSession(sid) ||
+    !allowed(head, sid) ||
+    !checkpoint ||
+    !isSession(written.author, sid) ||
+    !nextDepth(db, head.id, written.n, sid, from)
+  )
+    return false
+  return db.write('thread-continuation', tx => {
+    const live = getThread(db, head.id)
+    if (!allowed(live, sid) || live.state?.text !== checkpoint) return false
+    const newerState = tx.db
+      .query(
+        "SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND json_type(fields, '$.state') IS NOT NULL LIMIT 1",
+      )
+      .get(head.id, written.n)
+    if (newerState) return false
+    const depth = nextDepth(tx, head.id, written.n, sid, from)
+    if (!depth) return false
+    const capped = depth > MAX_CHAIN
+    const now = Date.now()
+    tx.db
+      .query(`
+      INSERT INTO thread_continuations (thread, rev, sid, checkpoint, created_at, depth, phase)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(thread) DO UPDATE SET rev = excluded.rev, sid = excluded.sid, checkpoint = excluded.checkpoint,
+        created_at = excluded.created_at, depth = excluded.depth, phase = excluded.phase, prompt = NULL, reserved_at = NULL
+    `)
+      .run(head.id, written.n, sid, checkpoint, now, Math.min(depth, MAX_CHAIN), capped ? 'cancelled' : 'pending')
+    if (capped)
+      recordNotice(
+        tx,
+        live,
+        sid,
+        written.n,
+        `${live.key} reached ${MAX_CHAIN} consecutive continuations. Review the saved checkpoint before continuing.`,
+        now,
+      )
+    return true
+  })
 }
 
 function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | null {
@@ -99,7 +164,7 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     head.state?.text !== run.checkpoint ||
     card?.wait ||
     card?.ask ||
-    entries.some(e => e.key === run.sid && !sameRun(e, run))
+    entries.some(e => e.key === run.sid && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev))
   )
     return null
   const later = db.db
@@ -118,10 +183,17 @@ function phase(db: Pick<BoardDb, 'db'>, run: Run, to: Phase, prompt: string | nu
   return (
     db.db
       .query(`
-    UPDATE thread_continuations SET phase = ?, prompt = ?, created_at = ?
+    UPDATE thread_continuations SET phase = ?, prompt = ?, reserved_at = ?
     WHERE thread = ? AND rev = ? AND phase = ?
   `)
-      .run(to, prompt, Date.now(), run.thread, run.rev, run.phase).changes > 0
+      .run(
+        to,
+        prompt,
+        to === 'dispatching' ? Date.now() : to === 'queued' ? null : run.reserved_at,
+        run.thread,
+        run.rev,
+        run.phase,
+      ).changes > 0
   )
 }
 
@@ -151,7 +223,7 @@ function nativeStart(deps: Deps, run: Run): boolean {
           if (row.payload?.type === 'task_started') startedAt = Date.parse(row.timestamp ?? '')
           if (row.payload?.type === 'task_complete') startedAt = Number.NaN
         }
-        if (startedAt >= run.created_at && codexUserEcho(line, prompt)) return true
+        if (startedAt >= (run.reserved_at ?? run.created_at) && codexUserEcho(line, prompt)) return true
       }
       return false
     } finally {
@@ -193,7 +265,7 @@ export function recoverContinuations(deps: Deps, entries: ScheduleEntry[], now: 
                 key: run.sid,
                 thread: run.thread,
                 stateRev: run.rev,
-                text: `${head.key} checkpoint rev ${run.rev}. Continue from the saved thread state.`,
+                text: `${head.key} checkpoint rev ${run.rev}. Read board thread brief ${head.key} and continue from its saved state.`,
                 ...(creator.kind === 'session' && { from: { key: creator.key, name: creator.name } }),
                 next: now,
                 at: now,
@@ -206,7 +278,7 @@ export function recoverContinuations(deps: Deps, entries: ScheduleEntry[], now: 
           .immediate()
       } else if (run.phase === 'dispatching') {
         if (nativeStart(deps, run)) phase(db, run, 'started')
-        else if (now - run.created_at >= TIMEOUT_MS) missed(db, run, now)
+        else if (now - (run.reserved_at ?? run.created_at) >= TIMEOUT_MS) missed(db, run, now)
       } else if (run.notice) {
         queueMissedNotice(db, run, entries, now)
       } else if (!entries.some(e => sameRun(e, run))) {
@@ -223,18 +295,14 @@ function missed(db: BoardDb, run: Run, now: number): void {
     if (!head) return
     const creator = head.createdBy.kind === 'session' ? head.createdBy.name : 'Owner'
     const text = `${creator}: no native start for ${head.key} checkpoint rev ${run.rev}.`
-    appendEntry(tx, run.thread, {
-      at: now,
-      author: OWNER_PARTY,
-      type: 'system',
-      private: true,
-      text,
-    })
-    if (head.createdBy.kind === 'session' && head.createdBy.key !== run.sid)
-      tx.db
-        .query('UPDATE thread_continuations SET notice = ? WHERE thread = ? AND rev = ?')
-        .run(text, run.thread, run.rev)
+    recordNotice(tx, head, run.sid, run.rev, text, now)
   })
+}
+
+function recordNotice(tx: Tx, head: ThreadHead, sid: string, rev: number, text: string, at: number): void {
+  appendEntry(tx, head.id, { at, author: OWNER_PARTY, type: 'system', private: true, text })
+  if (head.createdBy.kind === 'session' && head.createdBy.key !== sid)
+    tx.db.query('UPDATE thread_continuations SET notice = ? WHERE thread = ? AND rev = ?').run(text, head.id, rev)
 }
 
 function queueMissedNotice(db: BoardDb, run: Run, entries: ScheduleEntry[], now: number): void {

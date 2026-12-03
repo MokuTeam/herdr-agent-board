@@ -140,7 +140,7 @@ board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
-board thread new [--lane <id>] [--ref <ticket id or link>] "<title>"
+board thread new [--lane <id>] [--ref <ticket id or link>] [--to <local Codex> --continue] "<title>"
 board thread set <key> --ref <r|none>
 board thread set <key> --continue on|off      local Codex checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too
@@ -195,7 +195,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
 
 /** The flags case files add (#488), only while they are on: off, every command takes what it took. */
 const CASE_FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
-  new: { values: ['--ref'], bare: [] },
+  new: { values: ['--ref'], bare: ['--continue'] },
   set: { values: ['--ref', '--continue'], bare: [] },
   list: { values: ['--ref'], bare: [] },
   post: { values: ['--state'], bare: [] },
@@ -292,6 +292,7 @@ export interface ThreadCmdContext {
   /** A session on the board by its name, pane or key, for --to and --assignee; null when none is. */
   findSession: (word: string) => Promise<Party | null>
   /** A session's lane by its key (#903), used when `--to` or `--assignee` picks a session without `--lane`. */
+  sessionAgent?: (key: string) => Promise<string | null>
   sessionLane?: (key: string) => Promise<string | null> | string | null
   /** A session on the board by its key alone (an imported item's owner_id); null when none has it. */
   sessionByKey?: (key: string) => Promise<Party | null>
@@ -702,6 +703,10 @@ class Run {
           parent,
           to,
           doing: a.has('--doing'),
+          ...(a.has('--continue') && {
+            continueLocal: true,
+            continuationAgent: to?.kind === 'session' ? ((await this.ctx.sessionAgent?.(to.key)) ?? null) : null,
+          }),
           ...(laneDefault && { laneDefault: true }),
           ...(ref !== undefined && { ref }),
           ...(a.has('--verify') && { verify: true }),
@@ -847,7 +852,14 @@ class Run {
           lane === undefined && assignee?.kind === 'session' && this.ctx.sessionLane
             ? await this.ctx.sessionLane(assignee.key)
             : undefined
+        const continuationHolder = assignee === undefined ? head.assignee : assignee
         const w = setFields(this.write, head, {
+          ...(continuation === 'on' && {
+            continuationAgent:
+              continuationHolder?.kind === 'session'
+                ? ((await this.ctx.sessionAgent?.(continuationHolder.key)) ?? null)
+                : null,
+          }),
           ...(ref !== undefined && { ref: ref.trim().toLowerCase() === 'none' ? null : ref }),
           ...(verify !== undefined && { verify: verify === 'on' }),
           ...(continuation !== undefined && { continueLocal: continuation === 'on' }),

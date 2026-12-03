@@ -5021,6 +5021,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return { kind: 'session', key: word, name: at.key.slice(0, 8) }
       return null
     },
+    sessionAgent: async key => (await sessions()).find(i => i.key === key && i.session === key)?.agent ?? null,
     sessionLane: async key => {
       if (foundLanes.has(key)) return foundLanes.get(key) ?? null
       return itemLane({ category: readCard(key)?.category, categorySet: true })
