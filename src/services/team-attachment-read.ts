@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import { lstat, open, realpath } from 'node:fs/promises'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import type { TeamService } from './team-hub.ts'
 
@@ -33,11 +32,11 @@ function isMp3(bytes: Buffer): boolean {
 }
 
 export async function readTeamAttachment(
-  team: Pick<TeamService, 'view' | 'threads' | 'incomingAttachment'>,
+  team: Pick<TeamService, 'incomingAttachment'>,
   request: TeamAttachmentRequest,
+  log: (message: string) => void,
 ) {
   const { thread, line, attachment, offset } = request
-  if (!team.view() || !team.threads().some(t => t.key === thread)) return 'not found'
   // Team has at most one attachment per message. Its public reference is that message's exact id.
   if (attachment !== line) return 'not found'
   const file = team.incomingAttachment(thread, line)
@@ -48,10 +47,22 @@ export async function readTeamAttachment(
   if (typeof file.size !== 'number' || !Number.isSafeInteger(file.size) || file.size < 0) return 'hash'
   if (file.size > MAX_BYTES) return 'file too large'
 
+  const logFailure = (err: unknown): void => {
+    const code = (err as { code?: unknown } | null)?.code
+    // Raw system messages can include the file path. Log only the reason code or error class.
+    const reason =
+      typeof code === 'string' && /^[A-Z][A-Z_0-9]{1,39}$/.test(code)
+        ? code
+        : err instanceof RangeError
+          ? 'range or allocation error'
+          : 'unexpected error'
+    log(`team: attachment read failed (${reason})`)
+  }
   try {
-    if (!uploadsCheck()(file.path)) return 'not found'
+    const inUploads = uploadsCheck(process.platform, logFailure)
+    if (!inUploads(file.path) || (await lstat(file.path)).isSymbolicLink()) return 'not found'
     const path = await realpath(file.path)
-    if (!uploadsCheck()(path)) return 'not found'
+    if (!inUploads(path)) return 'not found'
     const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const handle = await open(path, flags)
     try {
@@ -69,7 +80,7 @@ export async function readTeamAttachment(
       }
       if (length !== file.size) return 'hash'
       const plaintext = bytes.subarray(0, length)
-      const sha256 = createHash('sha256').update(plaintext).digest('hex')
+      const sha256 = Buffer.from(await crypto.subtle.digest('SHA-256', plaintext)).toString('hex')
       if (sha256 !== file.plaintextSha256) return 'hash'
       if (!isMp3(plaintext)) return 'unsupported type'
       return {
@@ -82,7 +93,8 @@ export async function readTeamAttachment(
     } finally {
       await handle.close()
     }
-  } catch {
+  } catch (err) {
+    logFailure(err)
     return 'not found'
   }
 }

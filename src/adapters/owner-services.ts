@@ -14,8 +14,9 @@ import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 import { audit } from './team-store.ts'
 
-interface Stored extends OwnerService {
+interface Stored extends Omit<OwnerService, 'attachmentThreads'> {
   hash: string
+  attachmentThreads?: unknown
 }
 
 const file = () => join(stateDir(), 'owner-services.json')
@@ -29,16 +30,16 @@ const stored = (value: unknown): value is Stored[] =>
       typeof s.key === 'string' &&
       isOwnerServiceKey(s.key) &&
       validName(s.name) &&
-      typeof s.hash === 'string' &&
-      (s.attachmentThreads === undefined ||
-        (Array.isArray(s.attachmentThreads) && s.attachmentThreads.every(isAttachmentThread))),
+      typeof s.hash === 'string',
   )
 
 const read = () => readJson(file(), stored) ?? []
+const grantsOf = (s: Stored): string[] =>
+  Array.isArray(s.attachmentThreads) ? s.attachmentThreads.filter(isAttachmentThread) : []
 const identityOf = ({ key, name, attachmentThreads }: Stored): OwnerService => ({
   key,
   name,
-  ...(attachmentThreads && { attachmentThreads }),
+  ...(Array.isArray(attachmentThreads) && { attachmentThreads: attachmentThreads.filter(isAttachmentThread) }),
 })
 export const ownerServices = (): OwnerService[] => read().map(identityOf)
 
@@ -49,7 +50,7 @@ export function authenticateOwnerService(token: string): OwnerService | null {
   return service ? identityOf(service) : null
 }
 
-export function ownerServiceNameError(services: readonly OwnerService[], name: string): string | null {
+export function ownerServiceNameError(services: readonly Pick<OwnerService, 'name'>[], name: string): string | null {
   if (services.some(s => s.name.toLowerCase() === name.toLowerCase())) return 'taken'
   return services.length >= MAX_SERVICES ? 'full' : null
 }
@@ -76,7 +77,7 @@ export function addOwnerService(name: string) {
 
 export function revokeOwnerService(key: string): boolean {
   mkdirSync(stateDir(), { recursive: true })
-  let removed: OwnerService | undefined
+  let removed: Stored | undefined
   updateJson(
     file(),
     current => {
@@ -93,19 +94,42 @@ export function revokeOwnerService(key: string): boolean {
 
 export function setAttachmentGrant(key: string, thread: string, allow: boolean): boolean {
   let found = false
+  let changed = false
   updateJson(
     file(),
     current => {
       const service = current?.find(s => s.key === key)
       if (!service) return undefined
       found = true
-      const threads = service.attachmentThreads ?? []
-      service.attachmentThreads = allow ? [...new Set([...threads, thread])] : threads.filter(t => t !== thread)
+      const threads = grantsOf(service)
+      if (threads.includes(thread) === allow) return undefined
+      changed = true
+      service.attachmentThreads = allow ? [...threads, thread] : threads.filter(t => t !== thread)
       return current
     },
     stored,
     { mode: 0o600 },
   )
-  if (found) audit('owner-service', null, { op: allow ? 'attachment-grant' : 'attachment-remove', key, thread })
+  if (changed) audit('owner-service', null, { op: allow ? 'attachment-grant' : 'attachment-remove', key, thread })
   return found
+}
+
+/** Remove every service's grant before a channel is purged or archived. */
+export function dropAttachmentGrants(thread: string): void {
+  const keys: string[] = []
+  updateJson(
+    file(),
+    current => {
+      for (const service of current ?? []) {
+        const threads = grantsOf(service)
+        if (!threads.includes(thread)) continue
+        service.attachmentThreads = threads.filter(t => t !== thread)
+        keys.push(service.key)
+      }
+      return keys.length ? current : undefined
+    },
+    stored,
+    { mode: 0o600 },
+  )
+  for (const key of keys) audit('owner-service', null, { op: 'attachment-remove', key, thread })
 }

@@ -490,6 +490,9 @@ export function teamRoutes(
       return { status: body.ok ? 200 : 400, body }
     }
     if (a.kind === 'owner-service-attachment-grant') {
+      const thread = readThreads()[a.thread]
+      if (!thread || thread.archived || thread.createdAt !== a.createdAt)
+        return { status: 404, body: { ok: false, error: 'thread' } }
       if (!setAttachmentGrant(a.key, a.thread, true)) return { status: 404, body: { ok: false, error: 'service' } }
       ownerServicesChanged?.()
       return { status: 200, body: { ok: true } }
@@ -592,7 +595,12 @@ export function teamRoutes(
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
     if (a.kind === 'owner-service-attachment-grant')
-      return { kind: a.kind, name: ownerServices().find(s => s.key === a.key)?.name ?? a.key, thread: a.thread }
+      return {
+        kind: a.kind,
+        name: ownerServices().find(s => s.key === a.key)?.name ?? a.key,
+        thread: a.thread,
+        title: readThreads()[a.thread]?.title ?? null,
+      }
     if (a.kind === 'service-add')
       return { kind: a.kind, name: a.name, lane: categoryInfo(lanes(), a.lane).title || a.lane }
     if (a.kind === 'passkey-remove')

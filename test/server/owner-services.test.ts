@@ -104,6 +104,11 @@ test('a passkey issues an isolated MCP identity with attribution, spawn limits a
 
   const headers = { [header]: token }
   const teamThread = 'team/general'
+  const teamThreadsFile = join(storage, 'team-threads.json')
+  const threadRecord = { scope: 'team', id: 'general', title: 'Inbox', createdAt: 1 }
+  const writeThreads = (threads: Record<string, object>) =>
+    writeFileSync(teamThreadsFile, JSON.stringify({ v: 1, threads }))
+  writeThreads({ [teamThread]: threadRecord })
   const line = 'fdba4f0e-d594-437d-b97f-1e18f5138165'
   const fileArgs = { op: 'file', thread: teamThread, line, attachment: line, offset: 0 }
   const denied = { error: true, text: 'not found' }
@@ -118,12 +123,19 @@ test('a passkey issues an isolated MCP identity with attribution, spawn limits a
     kind: 'owner-service-attachment-grant',
     name,
     thread: teamThread,
+    title: 'Inbox',
   })
   expect(granted.status).toBe(200)
   expect(await list()).toEqual({ services: [{ ...service, attachmentThreads: [teamThread] }], hasPasskey: true })
   expect((await post(url, path, { ...grant, op: 'attachment-remove' })).status).toBe(200)
   expect(await list()).toEqual({ services: [{ ...service, attachmentThreads: [] }], hasPasskey: true })
   expect(await tool(url, 'team', fileArgs, headers)).toEqual(denied)
+  const staleGrant = await post(url, path, grant)
+  expect(staleGrant.status).toBe(428)
+  writeThreads({ [teamThread]: { ...threadRecord, createdAt: 2 } })
+  expect(
+    (await answer(((await staleGrant.json()) as Reply).id, { kind: 'owner-service-attachment-grant' })).status,
+  ).toBe(404)
   const grantAgain = await post(url, path, grant)
   expect(
     (await answer(((await grantAgain.json()) as Reply).id, { kind: 'owner-service-attachment-grant' })).status,
@@ -295,9 +307,23 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
     key: 'owner-service-00000000-0000-4000-8000-000000000001',
     name: 'Fixture',
     hash: digest(token).digest('base64url'),
-    attachmentThreads: [threadA],
+    attachmentThreads: ['invalid/key', 1, threadA],
   }
-  writeFileSync(join(storage, 'owner-services.json'), JSON.stringify([service]))
+  const otherToken = `bos_${'b'.repeat(43)}`
+  const otherService = {
+    key: 'owner-service-00000000-0000-4000-8000-000000000002',
+    name: 'Other fixture',
+    hash: digest(otherToken).digest('base64url'),
+    attachmentThreads: 'invalid',
+  }
+  writeFileSync(join(storage, 'owner-services.json'), JSON.stringify([service, otherService]))
+  expect(await fetch(url + path).then(r => r.json())).toEqual({
+    services: [
+      { key: service.key, name: service.name, attachmentThreads: [threadA] },
+      { key: otherService.key, name: otherService.name },
+    ],
+    hasPasskey: false,
+  })
   const grantWithoutPasskey = await post(url, path, {
     op: 'attachment-grant',
     key: service.key,
@@ -308,6 +334,7 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
   const headers = { [header]: token }
   const request = { op: 'file', thread: threadA, line: lineA, attachment: lineA, offset: 0 }
   const call = (overrides = {}) => tool(url, 'team', { ...request, ...overrides }, headers)
+  expect(await tool(url, 'team', request, { [header]: otherToken })).toEqual({ error: true, text: 'not found' })
   const ok = await call()
   expect(ok.error).toBe(false)
   expect(JSON.parse(ok.text)).toEqual({
@@ -324,6 +351,29 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
     { line: lineHeld, attachment: lineHeld },
   ])
     expect(await call(reference)).toEqual({ error: true, text: 'not found' })
-  expect((await post(url, path, { op: 'attachment-remove', key: service.key, thread: threadA })).status).toBe(200)
+  expect((await call({ offset: 1 })).error).toBe(false)
+  const audit = () =>
+    readFileSync(join(storage, 'team-audit.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line))
+  const reads = audit().filter(entry => entry.op === 'attachment-read')
+  expect(reads).toEqual([
+    {
+      at: expect.any(Number),
+      action: 'owner-service',
+      peer: null,
+      op: 'attachment-read',
+      key: service.key,
+      by: 'service Fixture',
+      thread: threadA,
+      line: lineA,
+      size: fixture.length,
+    },
+  ])
+  const remove = { op: 'attachment-remove', key: service.key, thread: threadA }
+  expect((await post(url, path, remove)).status).toBe(200)
+  expect((await post(url, path, remove)).status).toBe(200)
+  expect(audit().filter(entry => entry.op === 'attachment-remove')).toHaveLength(1)
   expect(await call()).toEqual({ error: true, text: 'not found' })
 })

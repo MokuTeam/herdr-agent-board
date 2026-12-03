@@ -122,7 +122,13 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
     case 'owner-service-attachment-grant':
       return {
         title: t('ownerServices.attachmentGrant', { name: String(a.name ?? '') }),
-        items: [String(a.thread ?? '')],
+        items: [
+          typeof a.title === 'string' && a.title
+            ? t('team.confirm.thread', { title: a.title })
+            : t('ownerServices.attachmentUntitled'),
+          t('ownerServices.attachmentScope'),
+          String(a.thread ?? ''),
+        ],
       }
     case 'service-add':
       return {

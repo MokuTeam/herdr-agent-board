@@ -484,6 +484,7 @@ export function createHttpMcp(o: {
   run: Runner
   readAttachment?: (request: TeamAttachmentRequest) => ReturnType<typeof readTeamAttachment>
 }): HttpMcp {
+  const attachmentReads = new Set<string>()
   return {
     handle(text, caller) {
       return jsonRpcServer({
@@ -493,20 +494,37 @@ export function createHttpMcp(o: {
           if (name === 'team' && args.op === 'file') {
             const fail = (text: string): ToolAnswer => ({ isError: true, content: [{ type: 'text', text }] })
             const { thread, line, attachment, offset } = args
-            if (
-              typeof thread !== 'string' ||
-              !caller?.ownerService?.attachmentThreads?.includes(thread) ||
-              !o.readAttachment
-            )
+            const service = caller?.ownerService
+            if (typeof thread !== 'string' || !service?.attachmentThreads?.includes(thread) || !o.readAttachment)
               return fail('not found')
             if (Object.keys(args).some(key => !['op', 'thread', 'line', 'attachment', 'offset'].includes(key)))
               return fail('not found')
             if (!isMessageId(line) || !isMessageId(attachment)) return fail('not found')
             if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return fail('invalid offset')
-            const fragment = await o.readAttachment({ thread, line, attachment, offset })
-            return typeof fragment === 'string'
-              ? fail(fragment)
-              : { content: [{ type: 'text', text: JSON.stringify(fragment) }] }
+            // One in-flight verification per service, with a board-wide cap on 10 MiB buffers.
+            if (attachmentReads.has(service.key) || attachmentReads.size >= 4) return fail('attachment read busy')
+            attachmentReads.add(service.key)
+            try {
+              const fragment = await o.readAttachment({ thread, line, attachment, offset })
+              if (typeof fragment === 'string') return fail(fragment)
+              if (offset === 0) {
+                try {
+                  audit('owner-service', null, {
+                    op: 'attachment-read',
+                    key: service.key,
+                    by: ownerServiceBy(service.name),
+                    thread,
+                    line,
+                    size: fragment.size,
+                  })
+                } catch {
+                  return fail('attachment audit unavailable')
+                }
+              }
+              return { content: [{ type: 'text', text: JSON.stringify(fragment) }] }
+            } finally {
+              attachmentReads.delete(service.key)
+            }
           }
           let run: BoardRun
           try {

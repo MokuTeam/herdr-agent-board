@@ -1815,7 +1815,7 @@ export async function startServer({
       ownerServicesEnabled: () => !isNodeOnly(cfg),
       mcp: createHttpMcp({
         version: PLUGIN_VERSION || 'dev',
-        readAttachment: request => readTeamAttachment(team, request),
+        readAttachment: request => readTeamAttachment(team, request, log),
         run: childRunner({
           root: ROOT,
           env: () => process.env,

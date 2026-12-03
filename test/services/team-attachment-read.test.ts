@@ -1,16 +1,18 @@
-import { expect, mock, test } from 'bun:test'
+import { expect, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { uploadsDir } from '../../src/adapters/paths.ts'
 import type { InFile } from '../../src/adapters/team-store.ts'
 import { createHttpMcp } from '../../src/entrypoints/mcp-http.ts'
 import { readTeamAttachment } from '../../src/services/team-attachment-read.ts'
-import type { TeamService } from '../../src/services/team-hub.ts'
 import { isolatedHome } from '../support/env.ts'
 
 test('Team file uses an exact grant and visible incoming line, then verifies each fragment', async () => {
-  isolatedHome()
+  const dir = isolatedHome()
+  const open = spyOn(fs, 'open')
+  onTestFinished(() => open.mockRestore())
   const thread = 'team/general'
   const other = 'team/3555dd23-c3fd-43cc-a2c6-11f600e88f26'
   const line = 'fdba4f0e-d594-437d-b97f-1e18f5138165'
@@ -23,19 +25,18 @@ test('Team file uses an exact grant and visible incoming line, then verifies eac
   mkdirSync(uploadsDir(), { recursive: true })
   writeFileSync(path, bytes)
   let file: InFile = { path, state: 'ready', size: bytes.length, plaintextSha256: sha256 }
-  const visible = mock(() => [{ key: thread }] as ReturnType<TeamService['threads']>)
   const lookup = mock((key: string, id: string) => (key === thread && id === line ? file : undefined))
-  const view = mock(() => ({}) as ReturnType<TeamService['view']>)
+  const log = mock((_message: string) => {})
   const run = mock(async () => ({ code: 0, out: ['unchanged'], err: [] }))
   const mcp = createHttpMcp({
     version: 'test',
     run,
-    readAttachment: request => readTeamAttachment({ threads: visible, incomingAttachment: lookup, view }, request),
+    readAttachment: request => readTeamAttachment({ incomingAttachment: lookup }, request, log),
   })
   const identity = { key: 'owner-service-00000000-0000-4000-8000-000000000001', name: 'fixture' }
   const ownerService = { ...identity, attachmentThreads: [thread, other] }
   const args = { op: 'file', thread, line, attachment: line, offset: 0 }
-  const call = async (input = args, service = ownerService) => {
+  const call = async (input: Record<string, unknown> = args, service = ownerService) => {
     const reply = await mcp.handle(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -51,13 +52,15 @@ test('Team file uses an exact grant and visible incoming line, then verifies eac
   const denied = failure('not found')
   expect(await call(args, { ...identity, attachmentThreads: [] })).toEqual(denied)
   expect(await call({ ...args, thread: other }, { ...identity, attachmentThreads: [thread] })).toEqual(denied)
-  expect(view).not.toHaveBeenCalled()
-  expect(visible).not.toHaveBeenCalled()
   expect(lookup).not.toHaveBeenCalled()
   expect(await call({ ...args, thread: other })).toEqual(denied)
   expect(await call({ ...args, attachment: otherLine })).toEqual(denied)
-  expect(lookup).not.toHaveBeenCalled()
   expect(await call({ ...args, line: otherLine, attachment: otherLine })).toEqual(denied)
+  expect(await call({ ...args, line: 'invalid' })).toEqual(denied)
+  for (const extra of [{ path }, { unknown: true }]) expect(await call({ ...args, ...extra })).toEqual(denied)
+  for (const offset of [-1, 1.5, '0', NaN, 2 ** 53, undefined])
+    expect(await call({ ...args, offset })).toEqual(failure('invalid offset'))
+  expect(open).not.toHaveBeenCalled()
 
   const pieces: Buffer[] = []
   for (let offset = 0; offset < bytes.length; ) {
@@ -82,6 +85,28 @@ test('Team file uses an exact grant and visible incoming line, then verifies eac
   expect(await call()).toEqual(failure('verified digest unavailable'))
   file = { ...file, plaintextSha256: sha256, size: 10 * 1024 * 1024 + 1 }
   expect(await call()).toEqual(failure('file too large'))
+  file = { path, state: 'ready', size: bytes.length, plaintextSha256: sha256 }
+  writeFileSync(path, bytes.subarray(0, -1))
+  expect(await call()).toEqual(failure('hash'))
+  writeFileSync(path, Buffer.concat([bytes, Buffer.alloc(1)]))
+  expect(await call()).toEqual(failure('hash'))
+  writeFileSync(path, bytes)
+  open.mockClear()
+  const outside = join(dir, 'outside.dat')
+  writeFileSync(outside, bytes)
+  file = { ...file, path: outside }
+  expect(await call()).toEqual(denied)
+  if (process.platform !== 'win32') {
+    const link = join(uploadsDir(), 'linked.dat')
+    symlinkSync(path, link)
+    file = { ...file, path: link }
+    expect(await call()).toEqual(denied)
+  }
+  expect(open).not.toHaveBeenCalled()
+  file = { ...file, path }
+  open.mockRejectedValueOnce(Object.assign(new Error(`EMFILE: open '${path}'`), { code: 'EMFILE' }))
+  expect(await call()).toEqual(denied)
+  expect(log.mock.calls).toEqual([['team: attachment read failed (EMFILE)']])
   const fake = Buffer.from('not MP3 despite its name')
   writeFileSync(path, fake)
   file = { ...file, name: 'fake.mp3', size: fake.length, plaintextSha256: digest(fake) }
@@ -103,4 +128,45 @@ test('Team file uses an exact grant and visible incoming line, then verifies eac
     expect((await call(input, { ...identity, attachmentThreads: [] })).content[0].text).toBe('unchanged')
   }
   expect(run.mock.calls).toHaveLength(2)
+})
+
+test('attachment backpressure bounds concurrent verification per service and board', async () => {
+  isolatedHome()
+  const thread = 'team/general'
+  const line = 'fdba4f0e-d594-437d-b97f-1e18f5138165'
+  const service = {
+    key: 'owner-service-00000000-0000-4000-8000-000000000001',
+    name: 'fixture',
+    attachmentThreads: [thread],
+  }
+  const pending = Promise.withResolvers<'hash'>()
+  const readAttachment = mock(() => pending.promise)
+  const mcp = createHttpMcp({
+    version: 'test',
+    readAttachment,
+    run: async () => {
+      throw new Error('unexpected CLI')
+    },
+  })
+  const request = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'team', arguments: { op: 'file', thread, line, attachment: line, offset: 0 } },
+  })
+  const call = (ownerService = service) => mcp.handle(request, { ownerService })
+  const first = call()
+  expect(await call()).toContain('attachment read busy')
+  expect(await call({ ...service, attachmentThreads: [] })).toContain('not found')
+  const otherService = (index: number) => ({
+    ...service,
+    key: `owner-service-00000000-0000-4000-8000-00000000000${index}`,
+  })
+  const others = [2, 3, 4].map(index => call(otherService(index)))
+  expect(await call(otherService(5))).toContain('attachment read busy')
+  expect(readAttachment).toHaveBeenCalledTimes(4)
+  pending.resolve('hash')
+  for (const result of await Promise.all([first, ...others])) expect(result).toContain('hash')
+  expect(await call()).toContain('hash')
+  expect(readAttachment).toHaveBeenCalledTimes(5)
 })

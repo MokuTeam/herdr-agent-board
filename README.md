@@ -193,8 +193,9 @@ Call `team` with `op: "file"`, the exact `thread` key, the incoming message ID a
 and `attachment`, and an integer byte `offset` (start at zero). The result text contains JSON
 with `size`, `sha256` (hex, of the plaintext), `mime`, `offset`, and `bytes_b64`. Advance the
 offset by the decoded length and verify the assembled digest. Each response holds up to 188 KiB.
-The file limit is 10 MiB. Access requires a grant on every call. Older files received before Board
-stored the verified digest return `verified digest unavailable`.
+The file limit is 10 MiB. Access requires a grant on every call. Request fragments sequentially.
+If the board returns `attachment read busy`, retry the same offset after a short delay. Files received
+before Board stored the verified digest return `verified digest unavailable`.
 
 ## Codex
 
