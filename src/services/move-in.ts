@@ -55,6 +55,7 @@ import {
 import { stateDir } from '../adapters/paths.ts'
 import { restoreEntry } from '../adapters/schedule-store.ts'
 import { sameIdentity } from '../core/git-access.ts'
+import { laneWorkspaces } from '../core/launch/lane-workspaces.ts'
 import { UNSAFE_CHARS, worktreePath } from '../core/launch/names.ts'
 import { claudeStateFile } from '../core/move.ts'
 import { MAX_PACK_FILE_BYTES, type MovePack, movePackOf } from '../core/move-device.ts'
@@ -98,6 +99,7 @@ export interface MoveInDeps {
   start(body: unknown, session: string): Promise<StartResult>
   launch(id: string): LaunchView | undefined
   workspaces(): Promise<{ id: string; label: string | undefined }[]>
+  laneWorkspaces?: () => unknown
   /** The lanes this board has: a session of a lane it lacks comes in as `other`, as from the archive. */
   lanes(): ReadonlySet<string>
   log(text: string): void
@@ -502,12 +504,13 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     const category = d.lanes().has(p.category) ? p.category : 'other'
     let started: StartResult
     try {
+      const workspace = await workspaceFor((p.workspace || p.category || p.name).slice(0, 40))
       started = await d.start(
         {
           name,
           cwd,
           category,
-          workspace: await workspaceFor((p.workspace || p.category || p.name).slice(0, 40)),
+          workspace: laneWorkspaces(d.laneWorkspaces?.()).size ? { ...workspace, fallback: true } : workspace,
           message: '',
           profile: p.profile,
         },

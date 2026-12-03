@@ -10,6 +10,7 @@
 // resumed in it, the node's card marked moved in turn. A checkout with changes is refused first,
 // with the reason, and nothing is put to sleep, copied or started.
 import { afterAll, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -103,7 +104,7 @@ async function fakeWake(cwd: () => string, asleep: () => boolean): Promise<{ url
 }
 
 /** herdr ready to resume `session` in a new tab of workspace wP "Personal", where Claude comes up idle in wP:p9. */
-function resumable(box: Sandbox, cwd: string, session = S): void {
+function resumable(box: Sandbox, cwd: string, session = S, mapped = false): void {
   const fresh = {
     pane_id: 'wP:p9',
     tab_id: 'wP:t9',
@@ -115,6 +116,7 @@ function resumable(box: Sandbox, cwd: string, session = S): void {
   }
   const shell = { pane_id: 'wP:p9', tab_id: 'wP:t9', workspace_id: 'wP', terminal_id: 'term-9', cwd }
   const workspaces = [{ workspace_id: 'wP', label: 'Personal' }]
+  if (mapped) workspaces.push({ workspace_id: 'wM', label: 'Personal' })
   box.state({
     'api snapshot': { result: { snapshot: { panes: [shell], tabs: [], workspaces } } },
     'workspace list': { result: { workspaces } },
@@ -227,6 +229,65 @@ async function pairWithSession(o: { nodeEnv?: (id: string) => Record<string, str
     },
   }
 }
+
+test.each([false, true])(
+  '#1081 move-in uses the mapped native workspace when enabled (%s)',
+  async mapped => {
+    const pair = await nodePair({
+      env: GIT_ENV,
+      nodeCfg: () => (mapped ? { laneWorkspaces: { other: 'wM' } } : {}),
+    })
+    const node = pair.nodes[0]
+    if (!node) throw new Error('no node')
+    const checkout = join(node.box.dir, 'example.com', 'anna', 'atlas')
+    mkdirSync(dirname(checkout), { recursive: true })
+    git(node.box.dir, 'clone', '--quiet', '--branch', 'feature-x', URL_, checkout)
+    resumable(node.box, join(checkout, 'web'), S, mapped)
+    const transcript = `${JSON.stringify({ type: 'user', cwd: '/old', sessionId: S, message: { role: 'user', content: 'Continue the map' } })}\n`
+    const sha256 = createHash('sha256').update(transcript).digest('hex')
+    const base = `http://127.0.0.1:${node.doorPort}/api/node/move/in`
+    const headers = { authorization: `Bearer ${node.token}`, 'x-board': '1' }
+    const upload = await fetch(`${base}/blob/${sha256}`, { method: 'PUT', headers, body: transcript })
+    expect(await upload.json()).toMatchObject({ ok: true })
+    const commit = await fetch(`${base}/commit`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        pack: {
+          v: 1,
+          session: S,
+          name: 'Atlas',
+          category: 'other',
+          profile: 'default',
+          workspace: 'Personal',
+          cwd: '/old',
+          folder: {
+            url: URL_,
+            address: 'example.com/anna/atlas',
+            branch: 'feature-x',
+            subdir: 'web',
+            head: git(checkout, 'rev-parse', 'HEAD'),
+            deleted: [],
+          },
+          files: [{ kind: 'transcript', path: '', size: Buffer.byteLength(transcript), sha256, mode: 0o644 }],
+          entries: [],
+          trusted: false,
+          from: 'laptop',
+        },
+      }),
+    })
+    expect(await commit.json()).toMatchObject({ ok: true })
+    await waitFor(
+      async () => calls(node.box).some(c => c.startsWith('tab create')),
+      () => {},
+    )
+    expect(calls(node.box)).toContain(
+      `tab create --workspace ${mapped ? 'wM' : 'wP'} --cwd ${join(checkout, 'web')} --label Atlas --no-focus`,
+    )
+    expect(calls(node.box).some(c => c.startsWith('workspace create'))).toBe(false)
+  },
+  30_000,
+)
 
 test('board move --device takes a sleeping session in a clean pushed checkout to the node, and POST /api/move brings it back', async () => {
   const { pair, cwd, nodeAsleep, close } = await pairWithSession()

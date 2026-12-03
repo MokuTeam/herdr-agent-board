@@ -22,6 +22,7 @@ import {
 import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { CLAUDE_AGENT, type LaunchAgentId } from '../core/launch/agents.ts'
+import { laneWorkspaces } from '../core/launch/lane-workspaces.ts'
 import { NAME_MAX, sessionWorkspace } from '../core/launch/names.ts'
 import { isPiItem, PI_AGENT, parsePiConversation, piSessionId } from '../core/pi.ts'
 import { shownProfiles } from '../core/profiles.ts'
@@ -256,7 +257,7 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
       name,
       cwd,
       category: item.category,
-      workspace,
+      workspace: laneWorkspaces(cfg.laneWorkspaces).size ? { ...workspace, fallback: true } : workspace,
       message: brief.text,
       agent: target.agent,
       ...profileField,

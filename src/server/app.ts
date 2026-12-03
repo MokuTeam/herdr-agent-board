@@ -1231,6 +1231,7 @@ export async function startServer({
           }),
         profiles: () => deps.profiles(),
         start: (body, session) => launches.start(body, board.items(), { resume: session }),
+        laneWorkspaces: () => cfg.laneWorkspaces,
         launch: id => launches.list().find(l => l.id === id),
         workspaces: () => workspaceList(8000),
         lanes: () => new Set([...cfg.categories.map(c => c.id), ...board.items().map(i => i.category)]),

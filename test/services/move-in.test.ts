@@ -133,6 +133,23 @@ async function pack(m: MoveIn, changes: Record<string, string>, deleted: string[
   }
 }
 
+test.each([
+  [{}, { id: 'wP', label: 'Atlas' }],
+  [{ atlas: 'wM' }, { id: 'wP', label: 'Atlas', fallback: true }],
+  [{ atlas: 'wM' }, { create: 'Atlas', fallback: true }],
+])('#1081 move-in tags its legacy workspace as a fallback only for a nonempty map (%j)', async (map, expected) => {
+  const m = moveIn({
+    laneWorkspaces: () => map,
+    workspaces: async () => [
+      ...('id' in expected ? [{ id: 'wP', label: 'Atlas' }] : []),
+      { id: 'wM', label: 'Mapped Space' },
+    ],
+  })
+  const result = await m.commit(await pack(m, {}))
+  expect(result).toMatchObject({ ok: true })
+  expect(started[0]?.body.workspace).toEqual(expected)
+})
+
 test('a resume that does not start takes the changes out again: the next try finds the checkout clean', async () => {
   const m = moveIn()
   const p = await pack(m, { 'notes/a.md': 'note\n' }, ['README.md'])
