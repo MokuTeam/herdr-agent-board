@@ -133,7 +133,6 @@ board thread share <key> <name|team|channel> [--history]
 export const VERIFY_USAGE = `verified done (#492):
 board thread new [--lane <id>] [--to <session>] --verify [--accept "<check>"]... "<title>"
 board thread post <key> --accept "<check>"
-board thread set <key> --continue on|off      local Codex checkpoint continuation, creator or owner
 board thread set <key> --verify on|off
 board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
   On a thread with --verify, a session's done is held until a verifier the board starts checks it
@@ -143,6 +142,7 @@ board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
 export const CASES_USAGE = `case files (#488):
 board thread new [--lane <id>] [--ref <ticket id or link>] "<title>"
 board thread set <key> --ref <r|none>
+board thread set <key> --continue on|off      local Codex checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too
 board thread post <key> --state "<where it stands, what is next, what it waits on>"
 board thread done <key> --state "<where it stands>" ["<summary>"]
@@ -164,7 +164,7 @@ const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[]
   done: { values: ['--summary', '--file', '--link', '--reply'], bare: ['--private'] },
   // --option, --recommend, --default-after: decisions (#487), only while they are on (parseArgs).
   ask: { values: ['--option', '--recommend', '--default-after'], bare: [] },
-  set: { values: ['--title', '--assignee', '--lane', '--parent', '--continue'], bare: [] },
+  set: { values: ['--title', '--assignee', '--lane', '--parent'], bare: [] },
   show: { values: ['--last', '--since'], bare: ['--full'] },
   list: { values: ['--lane', '--status'], bare: ['--mine', '--all', '--done'] },
   changes: { values: [], bare: ['--peek', '--all'] },
@@ -196,7 +196,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
 /** The flags case files add (#488), only while they are on: off, every command takes what it took. */
 const CASE_FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
   new: { values: ['--ref'], bare: [] },
-  set: { values: ['--ref'], bare: [] },
+  set: { values: ['--ref', '--continue'], bare: [] },
   list: { values: ['--ref'], bare: [] },
   post: { values: ['--state'], bare: [] },
   done: { values: ['--state'], bare: [] },

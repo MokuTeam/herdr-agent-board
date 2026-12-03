@@ -110,8 +110,29 @@ test('case files absent: no --ref, no --state, no brief, the usage, show and lis
     assert.deepEqual(Object.keys(j.thread).sort(), keys)
     assert.deepEqual(Object.keys((await json(anna, ['list'])).threads[0]).sort(), keys)
     const set = await run(anna, ['set', 'atlas-1'])
-    assert.match(set.err, /^nothing to set: --title, --assignee, --lane or --parent/)
+    assert.equal(set.err, 'nothing to set: --title, --assignee, --lane or --parent')
+    assert.match(
+      (await run(anna, ['set', 'atlas-1', '--continue', 'on'])).err,
+      /^board thread set does not take --continue/,
+    )
   }
+})
+
+test('case files expose --continue independently of verification', async () => {
+  const { run, json } = setUp()
+  const help = (await run(anna, ['--help'])).out
+  assert.match(help, /^board thread set <key> --continue on\|off/m)
+  await run(anna, ['new', 'Import mapping'])
+  assert.equal(
+    (await run(anna, ['set', 'atlas-1'])).err,
+    'nothing to set: --title, --assignee, --lane, --parent, --ref or --continue',
+  )
+  assert.equal((await run(anna, ['set', 'atlas-1', '--continue', 'on'])).code, 0)
+  assert.equal((await json(anna, ['show', 'atlas-1'])).thread.continueLocal, true)
+  const verifyOnly = setUp({ verify: true })
+  const verifyHelp = (await verifyOnly.run(anna, ['--help'])).out
+  assert.match(verifyHelp, /--verify on\|off/)
+  assert.doesNotMatch(verifyHelp, /--continue/)
 })
 
 test('a reference: new and set take it, a second open thread with the same one is warned about, never refused', async () => {
