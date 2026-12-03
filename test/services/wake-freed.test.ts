@@ -5,6 +5,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readCard } from '../../src/adapters/cards.ts'
 import type { MemRow } from '../../src/adapters/pane-facts.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
@@ -12,7 +13,8 @@ import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import type { WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
-import type { TabOps } from '../../src/services/wake/tabs.ts'
+import { noWakeWorkspace, type TabOps, wakeWorkspaceRoute } from '../../src/services/wake/tabs.ts'
+import { notWoken } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
@@ -313,6 +315,80 @@ test('its workspace gone too: a new workspace of its label, its tab under the ol
 
   expect(await engine.wake(SID)).toMatchObject({ ok: true, pane: 'w9:new1' })
   expect(w.opened).toEqual([['workspace', PROJECT, 'Solo work', 'main']])
+})
+
+test('#1081 wake preserves the sleeper if no Space exists and binds the opened tab before resuming', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: work => ({
+      [SID]: {
+        session: SID,
+        name: 'Solo',
+        cwd: PROJECT,
+        seen_at: at,
+        slept_at: at,
+        profileDir: work,
+        freed: { pane: 'w5:p1', workspace: 'w5', topic: 'topic:Solo', at },
+      },
+    }),
+  })
+  const staleMap = { laneWorkspaces: { other: 'w5' }, categories: [] }
+  w.deps.workspaceRoute = (session, cwd) => wakeWorkspaceRoute(staleMap, session, cwd, w.deps.log, at)
+  w.io.workspaces.length = 0
+  const engine = createWakeEngine(w.deps)
+  const saved = readSessions(w.file)
+  expect(await engine.wakePane(SID)).toEqual(noWakeWorkspace())
+  expect(notWoken(SID, noWakeWorkspace(), 'Solo', w.deps.log)).toEqual({ retry: 60, note: noWakeWorkspace().error })
+  expect(readCard(SID)?.wakeWorkspaceError).toBe(noWakeWorkspace().error)
+  expect(readSessions(w.file)).toEqual(saved)
+  expect(w.opened).toEqual([])
+  expect(w.follows).toEqual([])
+
+  w.io.workspaces.push({ workspace_id: 'w1', label: 'Main' })
+  expect(await engine.wakePane(SID)).toMatchObject({ ok: false, why: 'timeout' })
+  expect(readSessions(w.file)['w1:new1']).toMatchObject({ session: SID, slept_at: at })
+  expect(readSessions(w.file)[SID]).toBeUndefined()
+  expect(w.follows).toEqual([['opened', SID, 'w1:new1']])
+  expect(readCard(SID)?.wakeWorkspaceError).toBeUndefined()
+  startsOnRun(w.io, w.work, { id: SID, name: 'Solo', n: 1 })
+  expect(await engine.wake(SID)).toMatchObject({ ok: true, pane: 'w1:new1' })
+  expect(w.opened).toEqual([['tab', 'w1', PROJECT, 'Solo']])
+})
+
+test('#1081 a Claude trust dialog keeps the wake in the same new tab', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: work => ({
+      [SID]: {
+        session: SID,
+        name: 'Solo',
+        cwd: PROJECT,
+        seen_at: at,
+        slept_at: at,
+        profileDir: work,
+        freed: { pane: 'w5:p1', workspace: 'w5', topic: '', at },
+      },
+    }),
+  })
+  const map = { laneWorkspaces: { other: 'w1' }, categories: [] }
+  w.deps.workspaceRoute = (session, cwd) => wakeWorkspaceRoute(map, session, cwd, w.deps.log, at)
+  w.io.on(
+    argv => argv[1] === 'run' && argv[2] === 'w1:new1',
+    () => {
+      const pane = w.io.panes.find(p => p.pane_id === 'w1:new1')
+      if (!pane) throw new Error('test wake tab is missing')
+      pane.agent = 'claude'
+      pane.agent_status = 'blocked'
+      w.io.screens[pane.pane_id] = 'Yes, I trust this folder'
+      w.io.busy.add(pane.pane_id)
+    },
+  )
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.wakePane(SID)).toMatchObject({ ok: false, why: 'trust' })
+  expect(await engine.wakePane(SID)).toMatchObject({ ok: false, why: 'busy' })
+  expect(w.opened).toEqual([['tab', 'w1', PROJECT, 'Solo']])
+  expect(w.follows).toEqual([['opened', SID, 'w1:new1']])
+  expect(typed(w.io).filter(call => call[1] === 'run')).toHaveLength(1)
 })
 
 test('not up in time: it sleeps on in the new pane, 💤, woken there next time', async () => {

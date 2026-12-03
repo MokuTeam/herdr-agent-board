@@ -19,6 +19,7 @@ import { addEntry, listEntries, removeEntry, updateEntry } from '../adapters/sch
 import { readKey } from '../adapters/team-store.ts'
 import { entriesOf, getThread, heldThreads, ThreadError, verifyingThreads } from '../adapters/work-thread-store.ts'
 import { categoryInfo } from '../core/categories.ts'
+import { laneWorkspaces } from '../core/launch/lane-workspaces.ts'
 import { sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
 import { type NodeStatus, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { DEFAULT_PROFILE } from '../core/profiles.ts'
@@ -274,7 +275,7 @@ export function createVerifier(host: VerifyHost): Verifier {
         name,
         cwd: worker.cwd,
         category,
-        workspace,
+        workspace: info.status.laneWorkspaceRouting ? { ...workspace, fallback: true } : workspace,
         message,
         profile: nodeProfile,
         pin: { device },
@@ -372,7 +373,7 @@ export function createVerifier(host: VerifyHost): Verifier {
       name,
       cwd: worker.cwd,
       category,
-      workspace,
+      workspace: laneWorkspaces(host.cfg.laneWorkspaces).size ? { ...workspace, fallback: true } : workspace,
       message,
       ...(v.model && { model: v.model }),
       ...(!parent && localProfile && { profile: localProfile }),

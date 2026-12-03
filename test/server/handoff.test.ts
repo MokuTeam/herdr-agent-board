@@ -148,6 +148,7 @@ function herdrHandoff(
     nextSession?: string
     sourceRead?: string
     agentRead?: string
+    mapped?: boolean
   } = {},
 ): void {
   const srcAgent = opts.sourceAgent ?? 'claude'
@@ -175,6 +176,7 @@ function herdrHandoff(
     cwd: dir,
   }
   const workspaces = [{ workspace_id: 'wP', label: 'Personal' }]
+  if (opts.mapped) workspaces.push({ workspace_id: 'wM', label: 'Personal' })
   box.state({
     'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces } } },
     'pane list': { result: { panes: [pane] } },
@@ -513,29 +515,39 @@ test('handoff on a node executes on the node, forwards master threads into brief
   })
 }, 45_000)
 
-test('handoff on a plain board without board.db succeeds without creating board.db', async () => {
-  const box = await sandbox()
-  const binDir = join(box.dir, 'bin')
-  writeFakeAgentBin(binDir, 'agy')
-  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+test.each([false, true])(
+  '#1081 handoff on a plain board respects the workspace map when enabled (%s)',
+  async mapped => {
+    const box = await sandbox()
+    const binDir = join(box.dir, 'bin')
+    writeFakeAgentBin(binDir, 'agy')
+    box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
 
-  const dir = claudeProject(box, S)
-  herdrHandoff(box, dir, { nextAgent: 'agy' })
-  const dbPath = join(stateFolder(box), 'board.db')
-  expect(existsSync(dbPath)).toBe(false)
-
-  const b = await startBoard(box)
-  try {
-    const res = await b.post(`/api/session/${S}/handoff`, { to: 'agy' })
-    assert.equal(res.status, 200, JSON.stringify(res.body))
-    expect(String(res.body.key ?? '')).toMatch(/^[0-9a-f-]{36}$/)
-    expect(res.body).toMatchObject({ ok: true, threadsMoved: 0, timeMoved: 0, archived: true })
+    const dir = claudeProject(box, S)
+    herdrHandoff(box, dir, { nextAgent: 'agy', mapped })
+    const dbPath = join(stateFolder(box), 'board.db')
     expect(existsSync(dbPath)).toBe(false)
-  } finally {
-    b.proc.kill()
-    await b.proc.exited
-  }
-}, 30_000)
+
+    const b = await startBoard(box, mapped ? { laneWorkspaces: { personal: 'wM' } } : {})
+    try {
+      const res = await b.post(`/api/session/${S}/handoff`, { to: 'agy' })
+      assert.equal(res.status, 200, JSON.stringify(res.body))
+      expect(String(res.body.key ?? '')).toMatch(/^[0-9a-f-]{36}$/)
+      expect(res.body).toMatchObject({ ok: true, threadsMoved: 0, timeMoved: 0, archived: true })
+      const calls = box.calls()
+      expect(calls.find(args => args[0] === 'tab' && args[1] === 'create')?.slice(2, 4)).toEqual([
+        '--workspace',
+        mapped ? 'wM' : 'wP',
+      ])
+      expect(calls.some(args => args[0] === 'workspace' && args[1] === 'create')).toBe(false)
+      expect(existsSync(dbPath)).toBe(false)
+    } finally {
+      b.proc.kill()
+      await b.proc.exited
+    }
+  },
+  30_000,
+)
 
 test('handoff launches a fake pi binary as target, names it with /name, and moves card state (#984)', async () => {
   const box = await sandbox()

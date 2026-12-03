@@ -328,8 +328,20 @@ test('the sleeper survives wake restarting, herdr restarting and the computer re
 
 test('it wakes in its own pane: the prompt cleared, board resume --pi run, until pi is back on its file', async () => {
   const w = world()
+  w.deps.workspaceRoute = () => ({
+    map: new Map([['other', 'w99']]),
+    lane: 'other',
+    boardPane: () => null,
+    log: () => {
+      throw new Error('bound terminal must not look up the map')
+    },
+  })
   const engine = createWakeEngine(w.deps)
   await engine.sleep('w1:p1')
+  w.io.busy.add('w1:p1')
+  expect(await engine.wake(w.file)).toEqual({ ok: false, error: 'the bound terminal is busy' })
+  expect(w.tabs).toEqual([])
+  w.io.busy.delete('w1:p1')
   w.io.calls.length = 0
   expect(await engine.wake(w.file)).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing' })
   expect(typed(w.io)).toEqual([

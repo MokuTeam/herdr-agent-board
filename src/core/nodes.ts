@@ -733,6 +733,7 @@ export interface NodeStatus {
    * last sync asks the master for one. Absent without the folder, and from a node of an older board.
    */
   functions?: string
+  laneWorkspaceRouting?: true
   at: number
 }
 
@@ -824,6 +825,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       }),
     ...((s.updates === 'git' || s.updates === 'archive') && { updates: s.updates }),
     ...(s.ownProfiles === true && { ownProfiles: true as const }),
+    ...(s.laneWorkspaceRouting === true && { laneWorkspaceRouting: true as const }),
     ...(typeof s.functions === 'string' && /^[0-9a-f]{64}$/.test(s.functions) && { functions: s.functions }),
     at: s.at as number,
   }

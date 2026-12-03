@@ -193,6 +193,14 @@ test('#151: a sleeping Work session wakes through board resume --profile work, w
   // pane's shell would fall back to, Work is the one the session comes back in.
   expect(w.set.inheritedDir).toBe(w.claude)
   startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 1 })
+  w.deps.workspaceRoute = () => ({
+    map: new Map([['other', 'w99']]),
+    lane: 'other',
+    boardPane: () => null,
+    log: () => {
+      throw new Error('bound terminal must not look up the map')
+    },
+  })
   const engine = createWakeEngine(w.deps)
 
   expect(await engine.wake('Billing')).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing' })

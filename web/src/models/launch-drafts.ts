@@ -29,6 +29,7 @@ export function launchContext(ctx: DraftPlace, filter: LanePicks = ALL_LANES): s
 
 /** The whole form as a draft keeps it (the workspace by its label, or the name of a new one). */
 export interface LaunchDraft {
+  workspaceExplicit?: true
   name: string
   cwd: string
   category: string

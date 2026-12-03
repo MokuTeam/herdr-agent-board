@@ -221,6 +221,14 @@ function world(
 
 test('puts an idle agy session to sleep via /exit, keeps wake-agy.json, keeps /sleeping Claude-only, and wakes in its pane', async () => {
   const w = world({ reportOnWake: true })
+  w.deps.workspaceRoute = () => ({
+    map: new Map([['other', 'w99']]),
+    lane: 'other',
+    boardPane: () => null,
+    log: () => {
+      throw new Error('bound terminal must not look up the map')
+    },
+  })
   const engine = createWakeEngine(w.deps)
 
   const slept = await engine.sleep(ID)
@@ -253,6 +261,10 @@ test('puts an idle agy session to sleep via /exit, keeps wake-agy.json, keeps /s
       cwd: w.project,
     },
   ])
+
+  w.io.busy.add('w5:p9')
+  expect(await engine.wake(ID)).toEqual({ ok: false, error: 'the bound terminal is busy' })
+  w.io.busy.delete('w5:p9')
 
   // Wake in its own pane: clears prompt line, runs board resume --agy <id>, reports session UUID to herdr, clears 💤.
   const woke = await engine.wake(ID)

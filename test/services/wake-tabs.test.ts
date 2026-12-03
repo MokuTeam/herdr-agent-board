@@ -2,7 +2,13 @@
 // was, else one of its label, else a new one; herdr gives a workspace's id out again after it starts
 // over, so an id whose label changed is another workspace.
 import { expect, test } from 'bun:test'
-import { openTab, type TabOps, type TabPlace, workspaceFor } from '../../src/services/wake/tabs.ts'
+import {
+  openTab,
+  type TabOps,
+  type TabPlace,
+  type WakeWorkspaceRoute,
+  workspaceFor,
+} from '../../src/services/wake/tabs.ts'
 
 const snap = {
   workspaces: [
@@ -64,6 +70,78 @@ const place: TabPlace = {
   worktree: { root: ROOT, path: TREE },
 }
 const gone = { workspaces: [{ workspace_id: 'w1', label: 'Main' }] }
+
+function routing(id: string, board: string | null = null) {
+  const logs: string[] = []
+  const errors: string[] = []
+  const route: WakeWorkspaceRoute = {
+    map: new Map([['work', id]]),
+    lane: 'work',
+    boardPane: () => board,
+    log: message => logs.push(message),
+    reportError: error => errors.push(error),
+  }
+  return { route, logs, errors }
+}
+
+test('#1081 routes by native ID even when two workspaces have the same label', async () => {
+  const o = ops()
+  const sameLabel = { workspaces: [...gone.workspaces, { workspace_id: 'w2', label: 'Main' }] }
+  expect(await openTab(o.tabs, place, sameLabel, routing('w2').route)).toBe('w2:new')
+  expect(o.calls).toEqual([['tab', 'w2', TREE, '1']])
+})
+
+test('#1081 a valid historical workspace takes priority over the mapping', async () => {
+  const o = ops()
+  const historical = { workspaces: [...gone.workspaces, { workspace_id: 'w5', label: 'TICKET-1' }] }
+  expect(await openTab(o.tabs, place, historical, routing('w1').route)).toBe('w5:new')
+  expect(o.calls).toEqual([['tab', 'w5', TREE, '1']])
+})
+
+test('#1081 a surviving label cannot outrank the native map after the historical ID is gone', async () => {
+  const o = ops()
+  const former = { ...place, workspaceLabel: 'Shared' }
+  const snap = {
+    workspaces: [
+      { workspace_id: 'w1', label: 'Shared' },
+      { workspace_id: 'w2', label: 'Shared' },
+    ],
+  }
+  expect(await openTab(o.tabs, former, snap, routing('w2').route)).toBe('w2:new')
+  expect(o.calls).toEqual([['tab', 'w2', TREE, '1']])
+})
+
+test('#1081 stale mappings use the Board pane workspace then the first workspace, without creating', async () => {
+  const snap = {
+    workspaces: [...gone.workspaces, { workspace_id: 'w2', label: 'Other' }],
+    panes: [{ pane_id: 'board', tab_id: 't2' }],
+    tabs: [{ tab_id: 't2', workspace_id: 'w2' }],
+  }
+  for (const [pane, workspace] of [
+    ['board', 'w2'],
+    ['gone', 'w1'],
+  ] as const) {
+    const o = ops()
+    const { route, logs } = routing('stale', pane)
+    expect(await openTab(o.tabs, place, snap, route)).toBe(`${workspace}:new`)
+    expect(logs).toEqual(['lane work: mapped herdr workspace stale is missing'])
+    expect(o.calls).toEqual([['tab', workspace, TREE, '1']])
+  }
+  const o = ops()
+  const { route, errors } = routing('stale')
+  expect(await openTab(o.tabs, place, { workspaces: [] }, route)).toBeNull()
+  expect(errors).toEqual(['This herdr session has no existing workspace.'])
+  expect(o.calls).toEqual([])
+})
+
+test('#1081 an empty mapping keeps the linked-worktree fallback and its calls', async () => {
+  const o = ops()
+  const { route, logs, errors } = routing('stale')
+  expect(await openTab(o.tabs, place, gone, { ...route, map: new Map() })).toBe('w8:p1')
+  expect(o.calls).toEqual([['worktree', ROOT, TREE, 'TICKET-1', '1']])
+  expect(logs).toEqual([])
+  expect(errors).toEqual([])
+})
 
 test('#317 its workspace gone: its worktree opened again under its label, its first pane the one it wakes in', async () => {
   const o = ops()

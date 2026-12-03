@@ -27,12 +27,12 @@ import { clearKeyFor, plainProfile, wakeLine } from '../../core/wake/rules.ts'
 import { isChannelsWarning, isExitTasksDialog, isTrustDialog } from '../../core/wake/screens.ts'
 import { isFreed, type WakeEntry } from '../../core/wake/sessions.ts'
 import type { Follow } from './follow.ts'
-import { openTab, type TabOps } from './tabs.ts'
+import { noWakeWorkspace, openTab, type TabOps, type WakeWorkspaceRoute } from './tabs.ts'
 
 /** Woken, with the pane it woke in when that is another than the one asked for (a new tab, #204). */
 export type WakeOutcome =
   | { ok: true; pane?: string; already?: true }
-  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line'; error: string }
+  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line' | 'workspace'; error: string }
 
 /** The clock and the log, for tests; the real ones by default. */
 export interface Timing {
@@ -190,6 +190,7 @@ export interface WakeClaudeEntryOpts {
   snapshot?: () => Promise<HerdrSnapshot>
   onOpened?: (pane: string) => void
   onAwake?: (pane: string, wasFreed: boolean) => Promise<void> | void
+  route?: () => WakeWorkspaceRoute | undefined
 }
 
 /**
@@ -211,24 +212,34 @@ export async function wakeClaudeEntry(
     const found = lineFor(entry.session, profile)
     if ('error' in found) return { ok: false, why: 'line', error: found.error }
     const snap = await (opts.snapshot ? opts.snapshot() : opts.herdr.snapshot())
-    if (opts.reuseLive) {
+    const route = opts.route?.()
+    if (opts.reuseLive || route) {
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === entry.session)
       if (up) return { ok: true, pane: up.pane_id, already: true }
     }
     const was = entry.freed
     const name = entry.name || entry.title || ''
-    const openedPane = await openTab(
-      opts.tabs,
-      {
-        ...(was.workspace !== undefined && { workspace: was.workspace }),
-        ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
-        cwd: entry.cwd ?? '',
-        label: name || 'claude',
-        ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
-        ...(was.worktree && { worktree: was.worktree }),
-      },
-      snap,
-    )
+    const pending = route?.pendingPane?.(snap)
+    const openedPane =
+      pending ??
+      (await openTab(
+        opts.tabs,
+        {
+          ...(was.workspace !== undefined && { workspace: was.workspace }),
+          ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
+          cwd: entry.cwd ?? '',
+          label: name || 'claude',
+          ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
+          ...(was.worktree && { worktree: was.worktree }),
+        },
+        snap,
+        route,
+      ))
+    if (!openedPane) return noWakeWorkspace()
+    if (!pending && route?.rememberPane && !opts.onOpened) {
+      const terminal = (await opts.herdr.pane(openedPane).catch(() => null))?.terminal_id
+      if (terminal) route.rememberPane(openedPane, terminal)
+    }
     opts.onOpened?.(openedPane)
     try {
       opts.follow.paneOpened(entry.session, openedPane)
@@ -238,7 +249,7 @@ export async function wakeClaudeEntry(
     const woke = await wakeInPane(
       opts.herdr,
       { pane: openedPane, session: entry.session, profile },
-      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: true },
+      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: !pending },
     )
     if (!woke.ok) {
       await opts.herdr.rename(openedPane, `💤 ${name}`).catch(() => {})

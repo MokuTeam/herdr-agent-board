@@ -919,6 +919,13 @@ is the profile's default. The field shows when the launcher can pass a model on 
 `launch.agent` for Claude or pi, a `launch.command` with `{model}`; any other refuses a start that
 names one. The session sheet then says "this session only" beside the model. Ctrl+Enter starts.
 
+On a device with `"laneWorkspaces": { "acme": "w7" }` in its Board config, a launch with no explicit
+workspace or worktree uses the lane's native herdr workspace ID before trying its usual default.
+If that default would create a workspace, the launch asks you to pick one or correct the map.
+A sleeper keeps its terminal or historical workspace when available, then tries the map, the
+Board pane's workspace, and the first workspace in herdr. If there are none it stays asleep.
+Omit the map or leave it empty to keep the default behavior.
+
 The new card shows in its lane at once, under "Working" while it starts, and becomes the
 session's own card once herdr sees it. If it fails, it moves under "Needs me" with the reason
 (the folder, a dialog Claude waits on, a timeout) and what to do: retry with the same values,

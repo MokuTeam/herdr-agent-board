@@ -19,6 +19,7 @@ import {
   type LaunchAgentId,
   launchAgents,
 } from '../../core/launch/agents.ts'
+import { laneWorkspaces } from '../../core/launch/lane-workspaces.ts'
 import { failureKind } from '../../core/launch/launcher-command.ts'
 import { sameDir } from '../../core/launch/names.ts'
 import { refusalText } from '../../core/launch/place-text.ts'
@@ -47,6 +48,7 @@ export interface LaunchOptions {
   recent: string[]
   /** The setup's ticket conventions: linked workspaces, -wt/<ticket> paths, case- names. */
   linkedWorkspaces: boolean
+  laneWorkspaceRouting?: true
   /** The launcher can start a session on a model of its own: the window offers the field. */
   takesModel: boolean
   error: string
@@ -181,6 +183,7 @@ const view = (l: Launch): LaunchView => ({
   category: l.category,
   workspace: l.workspaceLabel,
   workspaceId: l.workspaceId || null,
+  ...(l.workspaceFallback && { workspaceFallback: true as const }),
   state: l.state,
   step: l.step,
   error: l.error,
@@ -550,6 +553,7 @@ export function createLaunches({
       // Of the profiles the owner shows: a hidden one's folders are not offered.
       recent: await deps.homes.recentFolders(shownProfiles(deps.profiles().list).map(p => p.dir)),
       linkedWorkspaces: cfg.launch?.linkedWorkspaces === true,
+      ...(laneWorkspaces(cfg.laneWorkspaces).size > 0 && { laneWorkspaceRouting: true as const }),
       takesModel: launcher.takesModel,
       error,
     }

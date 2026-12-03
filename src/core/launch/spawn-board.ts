@@ -41,7 +41,7 @@ export interface BoardStartFacts {
   /** The folder, absolute. */
   cwd: string
   message: string
-  workspace: { id: string; label?: string }
+  workspace: { id: string; label?: string; fallback?: true }
   /** The caller's lane; absent: the board's 'other'. */
   category?: string
   /** The profile the start is in, as spawn-agent decides it here (core/profiles.ts spawnEnv). */

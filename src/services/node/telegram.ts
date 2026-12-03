@@ -21,7 +21,7 @@ import { resolve } from '../../core/wake/route.ts'
 import type { WakeSessions } from '../../core/wake/sessions.ts'
 import { type Follow, followFiles } from '../wake/follow.ts'
 import { type Timing, wakeClaudeEntry } from '../wake/pane-ops.ts'
-import { defaultTabOps, type TabOps } from '../wake/tabs.ts'
+import { defaultTabOps, type TabOps, wakeWorkspaceRoute } from '../wake/tabs.ts'
 import { deliverTarget, routeSnapshot } from '../wake/telegram.ts'
 import type { Answer } from './bundle.ts'
 
@@ -126,6 +126,14 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
               platform,
               timing,
               reuseLive: true,
+              route: () =>
+                wakeWorkspaceRoute(
+                  deps.cfg,
+                  t.session ?? '',
+                  sessions[t.pane]?.cwd ?? '',
+                  deps.log,
+                  sessions[t.pane]?.slept_at,
+                ),
               onAwake: async (pane, wasFreed) => {
                 if (!wasFreed) await herdr.rename(pane, null).catch(() => {})
               },

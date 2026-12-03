@@ -5,7 +5,13 @@
 // repository again when it was a linked worktree's (#317), so herdr's sidebar groups it there. herdr
 // opens a tab at the end of its workspace: its CLI cannot move one back to its place.
 import { homedir } from 'node:os'
+import { readCard, writeCard } from '../../adapters/cards.ts'
 import { tabCreateRoot, tabRename, workspaceCreate, worktreeOpen } from '../../adapters/herdr.ts'
+import { boardPaneNow } from '../../adapters/wake-files.ts'
+import { categoryFor } from '../../core/categories.ts'
+import { t } from '../../core/lang.ts'
+import { laneWorkspaces, mappedWorkspace } from '../../core/launch/lane-workspaces.ts'
+import type { Config } from '../../core/types.ts'
 import type { FreedWorktree } from '../../core/wake/freed.ts'
 
 /** What opening a tab needs: herdr's new tabs and workspaces, and whether a folder is there. */
@@ -44,6 +50,71 @@ export interface TabPlace {
 /** herdr's workspaces, the fields read here. */
 export interface TabSnapshot {
   workspaces: { workspace_id: string; label?: string }[]
+  panes?: { pane_id: string; workspace_id?: string; tab_id?: string; terminal_id?: string }[]
+  tabs?: { tab_id: string; workspace_id: string }[]
+}
+
+export interface WakeWorkspaceRoute {
+  map: ReadonlyMap<string, string>
+  lane: string
+  boardPane(): string | null
+  log(message: string): void
+  reportError?(error: string): void
+  pendingPane?(snapshot: TabSnapshot): string | undefined
+  rememberPane?(pane: string, terminal: string): void
+}
+
+export const noWakeWorkspace = () =>
+  ({
+    ok: false,
+    why: 'workspace',
+    error: t('err.wake.workspace'),
+  }) as const
+
+/** Evaluated only when a sleeper needs a new tab; an empty map needs no card or Board-pane lookup. */
+export function wakeWorkspaceRoute(
+  cfg: Pick<Config, 'laneWorkspaces' | 'categories'>,
+  session: string,
+  cwd: string,
+  log: (message: string) => void,
+  sleptAt?: number,
+): WakeWorkspaceRoute | undefined {
+  const map = laneWorkspaces(cfg.laneWorkspaces)
+  if (!map.size) return undefined
+  const card = readCard(session)
+  const lane = card?.category || categoryFor(cfg, cwd) || 'other'
+  return {
+    map,
+    lane,
+    boardPane: boardPaneNow,
+    log,
+    pendingPane(snapshot) {
+      const pending = card?.wakeWorkspacePane
+      if (!pending || pending.sleptAt !== sleptAt) return undefined
+      return snapshot.panes?.find(p => p.pane_id === pending.pane && p.terminal_id === pending.terminal)?.pane_id
+    },
+    rememberPane(pane, terminal) {
+      if (!sleptAt) return
+      try {
+        writeCard(session, { wakeWorkspacePane: { pane, terminal, sleptAt } })
+      } catch (err) {
+        log(`could not record the wake tab: ${String(err)}`)
+      }
+    },
+    reportError(error) {
+      if (
+        !sleptAt ||
+        (card?.wakeWorkspaceErrorAt === sleptAt && card.wakeWorkspaceError === error) ||
+        (!error && !card?.wakeWorkspaceError)
+      )
+        return
+      try {
+        writeCard(session, { wakeWorkspaceError: error, wakeWorkspaceErrorAt: error ? sleptAt : '' })
+      } catch (err) {
+        log(`could not record wake workspace error: ${String(err)}`)
+      }
+    },
+  }
 }
 
 /**
@@ -51,17 +122,44 @@ export interface TabSnapshot {
  * either is not known: herdr gives an id out again after it starts over), else one of that label;
  * none: a new one.
  */
-export function workspaceFor(snap: TabSnapshot, s: Pick<TabPlace, 'workspace' | 'workspaceLabel'>): string | null {
+function historicalId(snap: TabSnapshot, s: Pick<TabPlace, 'workspace' | 'workspaceLabel'>): string | null {
   const byId = snap.workspaces.find(w => w.workspace_id === s.workspace)
   if (byId && (!s.workspaceLabel || !byId.label || byId.label === s.workspaceLabel)) return byId.workspace_id
+  return null
+}
+
+export function workspaceFor(snap: TabSnapshot, s: Pick<TabPlace, 'workspace' | 'workspaceLabel'>): string | null {
+  const id = historicalId(snap, s)
+  if (id) return id
   const byLabel = s.workspaceLabel ? snap.workspaces.find(w => w.label === s.workspaceLabel) : undefined
   return byLabel?.workspace_id ?? null
 }
 
 /** The new tab's pane, where the sleeper was (see the top of the file). */
-export async function openTab(ops: TabOps, place: TabPlace, snap: TabSnapshot): Promise<string> {
+export async function openTab(
+  ops: TabOps,
+  place: TabPlace,
+  snap: TabSnapshot,
+  route?: WakeWorkspaceRoute,
+): Promise<string | null> {
   const cwd = place.cwd && ops.exists(place.cwd) ? place.cwd : ops.home
-  const workspace = workspaceFor(snap, place)
+  let workspace = historicalId(snap, place)
+  if (route?.map.size) {
+    workspace ??=
+      mappedWorkspace(route.map, route.lane, snap.workspaces, w => w.workspace_id, route.log)?.workspace_id ?? null
+  }
+  workspace ??= workspaceFor(snap, place)
+  if (route?.map.size) {
+    if (!workspace) {
+      const boardPane = route.boardPane()
+      const board = snap.panes?.find(p => p.pane_id === boardPane)
+      const id = board?.workspace_id ?? snap.tabs?.find(t => t.tab_id === board?.tab_id)?.workspace_id
+      workspace =
+        snap.workspaces.find(w => w.workspace_id === id)?.workspace_id ?? snap.workspaces[0]?.workspace_id ?? null
+    }
+    route.reportError?.(workspace ? '' : noWakeWorkspace().error)
+    if (!workspace) return null
+  }
   if (workspace) return ops.newTab(workspace, cwd, place.tabLabel || place.label)
   const label = place.workspaceLabel || place.label
   // Its worktree's workspace again, while the folder is there and the session ran in it: the pane

@@ -357,11 +357,11 @@ function CardBody({ item, launch, folding }: { item: Item; launch: LaunchSlots |
       <span className="you">{t('card.you')}</span> {words.asked}
     </div>
   ) : null
-  const wait = item.column === 'ext' && (
+  const wait = (item.column === 'ext' || !!item.wakeWorkspaceError) && (
     <>
       <div className="chip">
         <ClockGlyph />
-        <span>{item.wait || t('note.parked')}</span>
+        <span>{item.wakeWorkspaceError || item.wait || t('note.parked')}</span>
       </div>
       {/* Watches (#486): how its probe stands; nothing without one. */}
       <WatchLine item={item} />

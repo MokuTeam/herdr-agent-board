@@ -110,7 +110,7 @@ import {
   withPane,
 } from './pane-ops.ts'
 import { defaultPiOps, type PiOps, putPiToSleep, wakePi } from './pi.ts'
-import type { TabOps } from './tabs.ts'
+import type { TabOps, WakeWorkspaceRoute } from './tabs.ts'
 
 export interface WakeEngineDeps {
   herdr: WakeHerdr
@@ -120,6 +120,7 @@ export interface WakeEngineDeps {
   profiles(): ProfileSet
   /** Live: read again at each use. */
   settings(): WakeConfig
+  workspaceRoute?(session: string, cwd: string, sleptAt?: number): WakeWorkspaceRoute | undefined
   sessionsFile: string
   /** adapters/resume-report.ts boardOnPath */
   boardOnPath(): boolean
@@ -1057,7 +1058,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   /** wakePi for the sleeper, forgotten once it is up (#178). */
   async function wakePiNow(s: PiSleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
-    const outcome = await wakePi(piOps, s, snap, { ...timing, timeoutMs })
+    const outcome = await wakePi(piOps, s, snap, {
+      ...timing,
+      timeoutMs,
+      route: () => deps.workspaceRoute?.(s.session, s.cwd, s.slept_at),
+    })
     if (!outcome.ok) return { ok: false, error: outcome.error }
     if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
     // Its old pane, when it woke elsewhere, keeps its label only while it is still a shell there.
@@ -1185,7 +1190,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   /** wakeAgy for the sleeper, forgotten once it is up (#631). */
   async function wakeAgyNow(s: AgySleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
-    const outcome = await wakeAgy(agyOps, s, snap, { ...timing, timeoutMs })
+    const outcome = await wakeAgy(agyOps, s, snap, {
+      ...timing,
+      timeoutMs,
+      route: () => deps.workspaceRoute?.(s.session, s.cwd, s.slept_at),
+    })
     if (!outcome.ok) return { ok: false, error: outcome.error }
     if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
     await forgetAgy(s, outcome.pane === s.pane ? null : await snapshotNow().catch(() => null), 'woke')
@@ -1268,7 +1277,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (codexGoing.has(s.session)) return { ok: false, error: `${s.name} is already changing state` }
     codexGoing.add(s.session)
     try {
-      const outcome = await wakeAgy(codexIO(), s, snap, { ...timing, timeoutMs: deps.settings().wakeTimeoutSec * 1000 })
+      const outcome = await wakeAgy(codexIO(), s, snap, {
+        ...timing,
+        timeoutMs: deps.settings().wakeTimeoutSec * 1000,
+        route: () => deps.workspaceRoute?.(s.session, s.cwd, s.slept_at),
+      })
       if (!outcome.ok) return { ok: false, error: outcome.error }
       delete codexes[s.session]
       saveCodex()
@@ -1516,6 +1529,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       platform,
       timing,
       snapshot: snapshotNow,
+      route: () => deps.workspaceRoute?.(entry.session, entry.cwd ?? '', entry.slept_at),
       onOpened(pane) {
         const { [key]: _gone, ...rest } = sessions
         sessions = { ...rest, [pane]: asleep }
@@ -1755,6 +1769,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const entry = sessions[pane]
         // A sleeper whose pane wake closed (#204), under its session id: it wakes in a new tab.
         if (isFreed(entry)) return wakeFreed(pane, deps.profiles())
+        // A sender may retry the freed SID after the routed tab was opened but before Claude was ready.
+        if (!entry && SESSION_ID.test(pane)) {
+          const rebound = Object.values(sessions).find(e => e.session === pane)
+          if (rebound && deps.workspaceRoute?.(pane, rebound.cwd ?? '', rebound.slept_at))
+            return wakeFreed(pane, deps.profiles())
+        }
         // Its pane given back by a look a moment ago, after the router picked it (#243): the same.
         const moved = entry
           ? undefined

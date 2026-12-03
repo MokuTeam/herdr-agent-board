@@ -7,7 +7,7 @@
 // of is in its own transcript, whose copied lines carry `forkedFrom` (core/links.ts).
 import { probeAgyForkSync } from '../../adapters/agy-fork.ts'
 import { transcriptCwd } from '../../adapters/claude-home.ts'
-import { workspaceList } from '../../adapters/herdr.ts'
+import { herdr, workspaceList } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
 import { isAgyItem, isAgySession } from '../../core/agy.ts'
@@ -15,6 +15,7 @@ import { MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { categoryInfo } from '../../core/categories.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { laneWorkspaces } from '../../core/launch/lane-workspaces.ts'
 import { forkName, sessionWorkspace } from '../../core/launch/names.ts'
 import { callable } from '../../core/mokupilot.ts'
 import type { Config, Item, LaunchView } from '../../core/types.ts'
@@ -97,7 +98,14 @@ export async function forkSession(deps: Deps, app: ForkApp, item: Item, body: un
   }
   const { cfg } = deps
   const items = app.items()
+  const routed = laneWorkspaces(cfg.laneWorkspaces).size > 0
+  const pane =
+    routed && item.pane
+      ? await herdr<{ pane?: { workspace_id?: string } }>(['pane', 'get', item.pane]).catch(() => null)
+      : null
+  const workspaceId = pane?.pane?.workspace_id ?? ''
   const workspace = sessionWorkspace({
+    workspaceId,
     workspace: item.workspace,
     category: item.category,
     title: categoryInfo(cfg, item.category).title,
@@ -108,7 +116,17 @@ export async function forkSession(deps: Deps, app: ForkApp, item: Item, body: un
   const name = String(b.name ?? '').trim() || forkName(item.name, t('fork.mark'))
   const message = typeof b.message === 'string' ? b.message : ''
   const started = await app.launches.start(
-    { name, cwd, category: item.category, workspace, message, parent: item.key },
+    {
+      name,
+      cwd,
+      category: item.category,
+      workspace:
+        routed && !('id' in workspace && workspace.id === workspaceId && workspace.label === item.workspace)
+          ? { ...workspace, fallback: true }
+          : workspace,
+      message,
+      parent: item.key,
+    },
     items,
     { fork: item.session, ...(codex && { codexFork: true }), ...(agy && { agyFork: true }) },
   )

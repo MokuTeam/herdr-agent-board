@@ -42,6 +42,7 @@ import { ROOT } from '../../adapters/paths.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { nodeWorkspaceIntent } from '../../core/launch/lane-workspaces.ts'
 import { checkBranch } from '../../core/launch/names.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { NODE_API } from '../../core/node-door.ts'
@@ -382,6 +383,7 @@ export function createPlacer(o: PlacerOptions): Placer {
       workspaceId: l.workspaceId,
       workspaceLabel: l.workspaceLabel,
       newWorkspace: l.newWorkspace,
+      ...(l.workspaceFallback && { workspaceFallback: true as const }),
       message: l.message,
       worktree: l.worktree,
       profile: l.profile,
@@ -534,6 +536,7 @@ export function createPlacer(o: PlacerOptions): Placer {
     const l = h.l
     const cfg = nodes()
     const profile = l.nodeProfile ? l.profile : cfg?.devices[device]?.profiles[l.profile] || l.profile
+    const routed = o.links.link(device)?.view().status?.laneWorkspaceRouting === true
     return {
       id: l.sessionGiven,
       name: l.name,
@@ -544,8 +547,7 @@ export function createPlacer(o: PlacerOptions): Placer {
       ...(l.effort && { effort: l.effort }),
       message: l.message,
       workspace: l.workspaceLabel,
-      ...(l.remote === device && l.workspaceId && { workspaceId: l.workspaceId }),
-      ...(l.remote === device && l.newWorkspace && { newWorkspace: true }),
+      ...nodeWorkspaceIntent(l, device, routed),
       // A node's own folder (#760) goes back to it as that folder, not as a clone of its repository.
       source:
         h.source?.kind === 'repo' && h.task.origin !== LOCAL && device === h.task.origin

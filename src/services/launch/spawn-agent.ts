@@ -43,7 +43,7 @@ import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
 import { noDaemonArgs } from '../../adapters/codex-flags.ts'
 import { cachedCodexModels } from '../../adapters/codex-home.ts'
-import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
+import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot, workspaceList } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
 import { pause } from '../../adapters/pacing.ts'
@@ -71,6 +71,7 @@ import {
   trustDialog,
 } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
+import { laneWorkspaces, mappedWorkspace, workspaceRequired } from '../../core/launch/lane-workspaces.ts'
 import { modelArgs } from '../../core/launch/model.ts'
 import { sameDir, slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import {
@@ -402,6 +403,7 @@ export async function spawnAgent(
     log = () => {},
     profiles,
     categories,
+    laneWorkspaces: rawLaneWorkspaces,
     callerCwd,
     launcherChild = false,
     env = process.env,
@@ -423,6 +425,7 @@ export async function spawnAgent(
     profiles?: Profile[]
     /** Configured categories from config.json (#903): used to check whether `--cwd` matches a lane. */
     categories?: readonly Category[]
+    laneWorkspaces?: unknown
     /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
     compact?: unknown
     /** Tests: the spawning session's folder when its card has no explicit category. */
@@ -452,8 +455,10 @@ export async function spawnAgent(
     isDir = statSync(cwd).isDirectory()
   } catch {}
   if (!isDir) throw new Error(`No such folder: ${cwd}`)
-  const workspace = o.workspace || env.HERDR_WORKSPACE_ID
-  if (!o.pane && !workspace) throw new Error('No herdr workspace: run it inside herdr or pass --workspace')
+  let workspace = o.workspace || env.HERDR_WORKSPACE_ID
+  const mapped = laneWorkspaces(rawLaneWorkspaces)
+  if (!mapped.size && !o.pane && !workspace)
+    throw new Error('No herdr workspace: run it inside herdr or pass --workspace')
   const isCodex = o.agent === CODEX_AGENT
   const isAgy = o.agent === AGY_AGENT
   const isAgyFork = isAgy && !!o.fork
@@ -500,6 +505,40 @@ export async function spawnAgent(
     throw new Error(
       `launch.claude picks its own session (${program.join(' ')}), so --thread cannot tell which session to give ${o.thread}`,
     )
+  // A fork is a new session: its id is the one given, else one of its own, so its card is known.
+  // So is a start on a model or lane of its own, whose card says so; not one whose line picks its session, and not non-fork agy (no --session-id flag).
+  // Codex picks its own id: none is given.
+  const boards = o.keepEnv || o.configDir !== undefined
+  const isBoardChild = boards || launcherChild
+  const folderLane = categories?.length ? categoryFor({ categories }, cwd) : null
+  let callerLane: string | null = null
+  if (!o.lane && !folderLane && !isBoardChild && !o.resume) {
+    const caller = callerParent(env)
+    if (caller) {
+      const cat = readCard(caller)?.category
+      if (typeof cat === 'string' && cat.trim()) callerLane = cat.trim().toLowerCase()
+      else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
+        const p = await paneInfo(env.HERDR_PANE_ID, 5000).catch(() => null)
+        const piCat = p?.session ? readCard(p.session)?.category : undefined
+        if (typeof piCat === 'string' && piCat.trim()) callerLane = piCat.trim().toLowerCase()
+      }
+      if (!callerLane && categories?.length) callerLane = categoryFor({ categories }, callerCwd ?? process.cwd())
+    }
+  }
+  const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
+  if (!o.pane && mapped.size && !isBoardChild) {
+    const lane = o.lane || folderLane || callerLane || 'other'
+    if (o.workspace || mapped.has(lane)) {
+      const spaces = await workspaceList()
+      if (o.workspace) {
+        if (!spaces.some(w => w.id === o.workspace)) throw new Error(`No such herdr workspace: ${o.workspace}`)
+      } else {
+        workspace = mappedWorkspace(mapped, lane, spaces, w => w.id, log)?.id ?? workspace
+      }
+    }
+    if (!workspace) throw new Error(workspaceRequired(lane))
+  }
+  if (!o.pane && !workspace) throw new Error('No herdr workspace: run it inside herdr or pass --workspace')
   let agyClonedId: string | undefined
   let agyCloneCreated = false
   if (isAgyFork && o.fork) {
@@ -528,27 +567,6 @@ export async function spawnAgent(
       agyCloneCreated = true
     }
   }
-  // A fork is a new session: its id is the one given, else one of its own, so its card is known.
-  // So is a start on a model or lane of its own, whose card says so; not one whose line picks its session, and not non-fork agy (no --session-id flag).
-  // Codex picks its own id: none is given.
-  const boards = o.keepEnv || o.configDir !== undefined
-  const isBoardChild = boards || launcherChild
-  const folderLane = categories?.length ? categoryFor({ categories }, cwd) : null
-  let callerLane: string | null = null
-  if (!o.lane && !folderLane && !isBoardChild && !o.resume) {
-    const caller = callerParent(env)
-    if (caller) {
-      const cat = readCard(caller)?.category
-      if (typeof cat === 'string' && cat.trim()) callerLane = cat.trim().toLowerCase()
-      else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
-        const p = await paneInfo(env.HERDR_PANE_ID, 5000).catch(() => null)
-        const piCat = p?.session ? readCard(p.session)?.category : undefined
-        if (typeof piCat === 'string' && piCat.trim()) callerLane = piCat.trim().toLowerCase()
-      }
-      if (!callerLane && categories?.length) callerLane = categoryFor({ categories }, callerCwd ?? process.cwd())
-    }
-  }
-  const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
   const ownId =
     !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
   const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId

@@ -18,6 +18,7 @@ import {
   type LaunchAgentId,
   piCommand,
 } from '../../core/launch/agents.ts'
+import { WORKSPACE_ID } from '../../core/launch/lane-workspaces.ts'
 import { MODEL_MAX, readModel } from '../../core/launch/model.ts'
 import { checkBranch, checkName, isAbsolutePath, NAME_MAX, UNSAFE_CHARS } from '../../core/launch/names.ts'
 import { profileCommand } from '../../core/launch/spawn-args.ts'
@@ -27,7 +28,6 @@ import { type LaunchTarget, launchTarget, type ProfileSet } from '../../core/pro
 import type { Item, Vars } from '../../core/types.ts'
 
 const MESSAGE_MAX = 20_000
-const WORKSPACE_ID = /^[A-Za-z0-9][\w:-]{0,39}$/
 const REMOTE_AGENTS: ReadonlySet<string> = new Set([CLAUDE_AGENT, PI_AGENT, AGY_AGENT, CODEX_AGENT])
 const EFFORT_WORD = /^[a-z0-9_-]{1,32}$/i
 
@@ -57,6 +57,8 @@ export interface LaunchRequest {
   workspaceId: string
   workspaceLabel: string
   newWorkspace: boolean
+  /** The caller supplied its current/default workspace as a fallback. */
+  workspaceFallback?: true
   message: string
   worktree: { branch: string } | null
   /** The id of the Claude profile it starts in, and that profile's folder. */
@@ -256,6 +258,7 @@ export async function checkRequest(
     workspaceId,
     workspaceLabel,
     newWorkspace: !workspaceId,
+    ...(ws.fallback === true && { workspaceFallback: true as const }),
     message,
     worktree,
     parent,

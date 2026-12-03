@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cloneRepo, fetchRepo, moveTo, repoIdentity, repoState, setRepoIdentity } from '../../src/adapters/node-repo.ts'
+import { nodeWorkspaceIntent } from '../../src/core/launch/lane-workspaces.ts'
 import type { NodeConfig } from '../../src/core/nodes.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import type { StartResult } from '../../src/services/launch/launches.ts'
@@ -530,11 +531,16 @@ test('an owner service start carries its attribution into the node launch pipeli
 
 test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude profile reach the node pipeline (#948)', async () => {
   const root = tmp()
+  let reads = 0
   const { deps, starts, profileDir } = nodeWith(root, {
-    workspaces: async () => [
-      { id: 'w7', label: 'atlas' },
-      { id: 'w9', label: 'NodeWork' },
-    ],
+    laneWorkspaces: () => ({}),
+    workspaces: async () => {
+      reads++
+      return [
+        { id: 'w7', label: 'atlas' },
+        { id: 'w9', label: 'NodeWork' },
+      ]
+    },
   })
   // Even without Claude credentials on the node, codex and agy start cleanly.
   rmSync(join(profileDir, '.credentials.json'))
@@ -555,6 +561,7 @@ test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude prof
     source: { kind: 'path', cwd: root, worktree: null },
   })
   assert.equal(byId.status, 202)
+  assert.equal(reads, 1)
   assert.deepEqual(starts[0]?.body, {
     name: 'codex-job',
     cwd: root,
@@ -581,6 +588,45 @@ test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude prof
     source: { kind: 'path', cwd: root, worktree: null },
   })
   assert.equal(created.status, 202)
+  assert.equal(reads, 1)
   assert.deepEqual(starts[1]?.body.workspace, { create: 'atlas' })
   assert.equal(starts[1]?.body.agent, 'agy')
+})
+
+test('#1081 the node keeps native explicit IDs separate from the label-based fallback', async () => {
+  const root = tmp()
+  const { deps, starts } = nodeWith(root, {
+    laneWorkspaces: () => ({ atlas: 'w9' }),
+    workspaces: async () => [
+      { id: 'w7', label: 'atlas' },
+      { id: 'w9', label: 'atlas' },
+    ],
+  })
+  const launch = createNodeLaunch(deps)
+  const request = {
+    name: 'job',
+    category: 'atlas',
+    agent: 'codex',
+    workspace: 'atlas',
+    source: { kind: 'path', cwd: root },
+  }
+  assert.equal((await launch.answer({ ...request, id: ID, workspaceId: 'stale' })).status, 400)
+  assert.equal(starts.length, 0)
+  assert.equal((await launch.answer({ ...request, id: ID, workspaceId: 'w9' })).status, 202)
+  assert.deepEqual(starts[0]?.body.workspace, { id: 'w9', label: 'atlas' })
+  assert.equal(
+    (await launch.answer({ ...request, id: OTHER, workspaceId: 'stale', workspaceFallback: true })).status,
+    202,
+  )
+  assert.deepEqual(starts[1]?.body.workspace, { id: 'w7', label: 'atlas', fallback: true })
+})
+
+test('#1081 explicit CLI pin survives an empty master map and only changes wire on a routed destination', () => {
+  const request = { pin: { device: 'node' }, workspaceId: 'w9', newWorkspace: false }
+  assert.deepEqual(nodeWorkspaceIntent(request, 'node', false), {})
+  assert.deepEqual(nodeWorkspaceIntent(request, 'node', true), { workspaceId: 'w9' })
+  assert.deepEqual(nodeWorkspaceIntent(request, 'other', true), {})
+  const inherited = { ...request, workspaceFallback: true as const }
+  assert.deepEqual(nodeWorkspaceIntent(inherited, 'node', false), {})
+  assert.deepEqual(nodeWorkspaceIntent(inherited, 'node', true), { workspaceFallback: true })
 })

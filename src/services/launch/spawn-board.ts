@@ -20,6 +20,7 @@ import { type Env, inheritedProfileDir } from '../../adapters/profiles.ts'
 import { categoryFor, itemLane, resolveSpawnLane } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
+import { laneWorkspaces } from '../../core/launch/lane-workspaces.ts'
 import { type SpawnOptions, spawnLine } from '../../core/launch/spawn-args.ts'
 import {
   callerOf,
@@ -99,7 +100,12 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
   const first = await board(1500)
   if (!first) return notAsked('the board does not answer on this computer, so nothing can be placed')
   // The machine named, as the board lists it: unknown, revoked or offline fails before any start.
-  const device = o.device === undefined ? undefined : pinnedDevice(first.devices, o.device)
+  const device =
+    o.device === undefined
+      ? o.workspace && laneWorkspaces(cfg.laneWorkspaces).size
+        ? LOCAL
+        : undefined
+      : pinnedDevice(first.devices, o.device)
 
   // What spawn-agent would do here: the brief, the profile (refused as it would be), the caller.
   const message =
@@ -124,11 +130,22 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     folderLane: categoryFor(cfg, cwd),
     callerLane: itemLane(caller, cfg),
   })
+  const routed =
+    laneWorkspaces(cfg.laneWorkspaces).size > 0 ||
+    (Array.isArray(first.devices) &&
+      first.devices.some(
+        d =>
+          isRecord(d) && (!device || d.id === device) && isRecord(d.status) && d.status.laneWorkspaceRouting === true,
+      ))
   const body = launchBody(device === undefined ? o : { ...o, device }, {
     // A folder this computer lacks may be the pinned device's, as that device writes it.
     cwd,
     message,
-    workspace: { id: workspace, ...(!o.workspace && caller?.workspace && { label: caller.workspace }) },
+    workspace: {
+      id: workspace,
+      ...(!o.workspace && caller?.workspace && { label: caller.workspace }),
+      ...(!o.workspace && routed && { fallback: true }),
+    },
     ...(category && { category }),
     ...(profile && { profile }),
     ...(same && caller && { parent: caller.key }),

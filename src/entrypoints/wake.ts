@@ -49,6 +49,7 @@ import { defaultDeps } from '../services/deps.ts'
 import { defaultAgyOps } from '../services/wake/agy.ts'
 import { createWakeEngine, type WakeEngine } from '../services/wake/engine.ts'
 import { PORT_TAKEN_EXIT, RESTART_EXIT } from '../services/wake/supervisor.ts'
+import { wakeWorkspaceRoute } from '../services/wake/tabs.ts'
 import { createTelegram, postMasterTelegram, type Telegram } from '../services/wake/telegram.ts'
 
 const reapDry = process.argv[2] === '--reap-dry'
@@ -159,6 +160,7 @@ try {
     // On its way out, wake counts as off for the engine: its reaper starts no other sleep.
     settings: () => (leaving ? { ...settings(), enabled: false } : settings()),
     sessionsFile: wakeSessionsFile(),
+    workspaceRoute: (session, cwd, sleptAt) => wakeWorkspaceRoute(cfg, session, cwd, log, sleptAt),
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),

@@ -54,7 +54,7 @@ import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
 import { PROFILE_NOT_PLAIN, type WakeOutcome, wakeInPane } from './wake/pane-ops.ts'
 import { defaultPiOps, readPiTail, wakePi } from './wake/pi.ts'
-import { defaultTabOps, openTab } from './wake/tabs.ts'
+import { defaultTabOps, noWakeWorkspace, openTab, wakeWorkspaceRoute } from './wake/tabs.ts'
 
 /**
  * `busy` (plus `dialog` or `draft`) says send refused because the session is occupied, not broken.
@@ -125,6 +125,7 @@ async function wakeAgyHere(deps: Deps, item: Item): Promise<ActionResult> {
       await snapshot(),
       {
         timeoutMs,
+        route: () => wakeWorkspaceRoute(deps.cfg, sleeper.session, sleeper.cwd, deps.log, sleeper.slept_at),
         log: text => deps.log(`wake: ${text}`),
       },
     )
@@ -159,6 +160,7 @@ async function wakePiHere(deps: Deps, item: Item): Promise<ActionResult> {
   try {
     const outcome = await wakePi(defaultPiOps(cliWakeHerdr), sleeper, await snapshot(), {
       timeoutMs,
+      route: () => wakeWorkspaceRoute(deps.cfg, sleeper.session, sleeper.cwd, deps.log, sleeper.slept_at),
       log: text => deps.log(`wake: ${text}`),
     })
     if (!outcome.ok) return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
@@ -234,14 +236,15 @@ function canWakeAgain(
  * next round, once it answers, forgets it as asleep.
  */
 async function wakeHere(deps: Deps, item: Item): Promise<ActionResult> {
-  const freed = !item.pane && item.session ? peekWakeSessions()[item.session]?.freed : undefined
+  const sleeper = !item.pane && item.session ? peekWakeSessions()[item.session] : undefined
+  const freed = sleeper?.freed
   if (!item.pane && !freed) return { ok: false, error: t('err.noPane') }
   if (!freed) return wakeHereIn(deps, item, null)
   // One new tab per session: a second wake while the first is on its way waits for it.
   const session = item.session ?? ''
   const under = opening.get(session)
   if (under) return under
-  const run = wakeHereIn(deps, item, freed).finally(() => opening.delete(session))
+  const run = wakeHereIn(deps, item, freed, sleeper?.slept_at).finally(() => opening.delete(session))
   opening.set(session, run)
   return run
 }
@@ -250,39 +253,52 @@ async function wakeHere(deps: Deps, item: Item): Promise<ActionResult> {
 const opening = new Map<string, Promise<ActionResult>>()
 
 /** wakeHere in the item's pane, or for one whose pane wake closed (`freed`) in a new tab. */
-async function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
+async function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null, sleptAt?: number): Promise<ActionResult> {
   const { profile } = wakeTarget(item, deps.profiles())
   const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
   let outcome: WakeOutcome
   let pane = item.pane ?? ''
+  let fresh = false
   try {
     if (freed) {
       const snap = await snapshot()
       // Up already (woken by hand, or by wake meanwhile): there.
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === item.session)
       if (up) return { ok: true, pane: up.pane_id }
-      pane = await openTab(
-        defaultTabOps(path => existsSync(path)),
-        {
-          ...(freed.workspace !== undefined && { workspace: freed.workspace }),
-          ...(freed.workspaceLabel !== undefined && { workspaceLabel: freed.workspaceLabel }),
-          cwd: item.cwd,
-          label: item.name,
-          ...(freed.tabLabel !== undefined && { tabLabel: freed.tabLabel }),
-          ...(freed.worktree && { worktree: freed.worktree }),
-        },
-        snap,
-      )
+      const route = wakeWorkspaceRoute(deps.cfg, item.session ?? '', item.cwd, deps.log, sleptAt)
+      const pending = route?.pendingPane?.(snap)
+      const opened =
+        pending ??
+        (await openTab(
+          defaultTabOps(path => existsSync(path)),
+          {
+            ...(freed.workspace !== undefined && { workspace: freed.workspace }),
+            ...(freed.workspaceLabel !== undefined && { workspaceLabel: freed.workspaceLabel }),
+            cwd: item.cwd,
+            label: item.name,
+            ...(freed.tabLabel !== undefined && { tabLabel: freed.tabLabel }),
+            ...(freed.worktree && { worktree: freed.worktree }),
+          },
+          snap,
+          route,
+        ))
+      if (!opened) return { ok: false, error: t('err.wake', { name: item.name, why: noWakeWorkspace().error }) }
+      pane = opened
+      fresh = !pending
+      if (fresh && route?.rememberPane) {
+        const terminal = (await cliWakeHerdr.pane(pane).catch(() => null))?.terminal_id
+        if (terminal) route.rememberPane(pane, terminal)
+      }
       deps.log(
         `wake: ${item.name} wakes in a new tab, ${pane}: its pane ${freed.pane} was closed when it went to sleep`,
       )
-      followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
+      if (fresh) followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
     }
     const target = { pane, session: item.session ?? '', profile }
     outcome = await wakeInPane(cliWakeHerdr, target, {
       timeoutMs,
       log: text => deps.log(`wake: ${text}`),
-      ...(freed && { fresh: true }),
+      ...(fresh && { fresh: true }),
     })
     if (!outcome.ok && outcome.why === 'busy') {
       const now = await cliWakeHerdr.pane(pane)

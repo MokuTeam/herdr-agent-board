@@ -31,7 +31,7 @@ import {
 } from '../../core/wake/pi.ts'
 import { CANNOT_WAKE, clearKeyFor } from '../../core/wake/rules.ts'
 import { atPrompt, freePane, type Timing, type WakeOutcome, waitPrompt, withPane } from './pane-ops.ts'
-import { defaultTabOps, openTab, type TabOps } from './tabs.ts'
+import { defaultTabOps, noWakeWorkspace, openTab, type TabOps, type WakeWorkspaceRoute } from './tabs.ts'
 
 /** What putting pi to sleep and waking it need besides herdr: its process, its session file, new tabs. */
 export interface PiOps extends TabOps {
@@ -228,7 +228,7 @@ export async function wakePi(
   ops: PiOps,
   sleeper: PiSleeper,
   snap: PiSnapshot,
-  o: Timing & { timeoutMs: number },
+  o: Timing & { timeoutMs: number; route?: () => WakeWorkspaceRoute | undefined },
 ): Promise<PiWakeOutcome> {
   const c = clock(o)
   const line = piWakeLine(sleeper.session)
@@ -248,6 +248,8 @@ export async function wakePi(
     })
   }
   if (!pane) {
+    const route = o.route?.()
+    if (own && route) return { ok: false, why: 'busy', error: 'the bound terminal is busy' }
     const was = sleeper.freed
     const workspace = was?.workspace ?? sleeper.workspace
     const workspaceLabel = was?.workspaceLabel ?? sleeper.workspaceLabel
@@ -262,7 +264,9 @@ export async function wakePi(
         ...(was?.worktree && { worktree: was.worktree }),
       },
       snap,
+      route,
     )
+    if (!fresh) return noWakeWorkspace()
     c.log(`waking ${label} (pi) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
     await withPane(fresh, () => ops.herdr.run(fresh, line))
     pane = fresh

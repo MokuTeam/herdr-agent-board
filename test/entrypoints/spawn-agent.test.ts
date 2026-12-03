@@ -158,6 +158,73 @@ test('spawn-agent starts Claude in a new tab, names it in herdr and Claude, send
   )
 }, 30_000)
 
+test('#1081 an empty map adds no herdr calls to spawn-agent', async () => {
+  const box = await sandbox()
+  box.state(STATE)
+  boardConfig(box, { laneWorkspaces: {} })
+  const result = await runSpawn(box, ['--name', 'Acme invoices', '--cwd', box.dir, '--lane', 'work'], {
+    HERDR_WORKSPACE_ID: 'wA',
+  })
+  expect(result.code).toBe(0)
+  expect(box.calls().some(a => a[0] === 'workspace')).toBe(false)
+  expect(callList(box)[0]).toContain('tab create --workspace wA ')
+}, 30_000)
+
+test('#1081 spawn-agent routes a lane by native workspace ID and honors an explicit ID', async () => {
+  for (const [explicit, expected] of [
+    [[], 'wB'],
+    [['--workspace', 'wA'], 'wA'],
+  ] as const) {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'workspace list': {
+        result: {
+          workspaces: [
+            { workspace_id: 'wA', label: 'Shared' },
+            { workspace_id: 'wB', label: 'Shared' },
+          ],
+        },
+      },
+    })
+    boardConfig(box, { laneWorkspaces: { work: 'wB' } })
+    const r = await runSpawn(box, ['--name', 'Acme invoices', '--cwd', box.dir, '--lane', 'work', ...explicit], {
+      HERDR_WORKSPACE_ID: 'wA',
+    })
+    expect(r.code).toBe(0)
+    expect(
+      box
+        .calls()
+        .find(a => a[0] === 'tab' && a[1] === 'create')
+        ?.slice(2, 4),
+    ).toEqual(['--workspace', expected])
+  }
+}, 30_000)
+
+test('#1081 stale CLI mapping keeps the inherited workspace, while an invalid explicit ID fails', async () => {
+  for (const explicit of [false, true]) {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'workspace list': { result: { workspaces: [{ workspace_id: 'wA' }] } },
+    })
+    boardConfig(box, { laneWorkspaces: { work: 'missing' } })
+    const args = ['--name', 'Acme invoices', '--cwd', box.dir, '--lane', 'work']
+    if (explicit) args.push('--workspace', 'missing')
+    const result = await runSpawn(box, args, { HERDR_WORKSPACE_ID: 'wA' })
+    const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
+    expect(result.code).toBe(explicit ? 1 : 0)
+    if (explicit) {
+      expect(result.stderr).toContain('No such herdr workspace: missing')
+      expect(tab).toBeUndefined()
+    } else {
+      expect(result.stderr.match(/mapped herdr workspace missing is missing/g)).toHaveLength(1)
+      expect(tab?.slice(2, 4)).toEqual(['--workspace', 'wA'])
+    }
+    expect(box.calls().some(a => a[0] === 'workspace' && a[1] === 'create')).toBe(false)
+  }
+}, 30_000)
+
 test('spawn-agent: a dialog before Claude is ready, a brief herdr calls stalled, and a folder that is not there', async () => {
   const box = await sandbox()
   box.state({

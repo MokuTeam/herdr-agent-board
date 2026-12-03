@@ -488,6 +488,18 @@ describe('the form', () => {
 })
 
 describe('starting', () => {
+  test('#1081 only the default workspace is sent as a fallback on an opted-in device', async () => {
+    const routing: Step = async side => {
+      side.server.options = { ...OPTIONS, laneWorkspaceRouting: true }
+    }
+    const open = openAndSettle({ category: 'acme' }, 'lane-new')
+    const start = [key('Enter', { ctrlKey: true }), settle]
+    const automatic = await react([routing, ...open, ...start], board)
+    expect(startBodyOf(automatic.at(-1))).toContain('"workspace":{"id":"w2","label":"Acme","fallback":true}')
+    const explicit = await react([routing, ...open, choose('workspace', 'w3'), ...start], board)
+    expect(startBodyOf(explicit.at(-1))).toContain('"workspace":{"id":"w3","label":"Ops"}')
+  })
+
   test('Ctrl+Enter starts: the body, the last workspace kept, the card drawn, the window folds into it', async () => {
     const shots = await compare([
       ...openAndSettle({ category: 'acme' }, 'lane-new'),

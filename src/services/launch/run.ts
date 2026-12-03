@@ -24,6 +24,7 @@ import {
   herdrText,
   tabCreateRoot,
   workspaceCreate,
+  workspaceList,
   workspacePanes,
   worktreeCreate,
   worktreeOpen,
@@ -37,6 +38,7 @@ import { compactWindowTokens } from '../../core/compact.ts'
 import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
+import { laneWorkspaces, mappedWorkspace, workspaceRequired } from '../../core/launch/lane-workspaces.ts'
 import { launcherError } from '../../core/launch/launcher-command.ts'
 import {
   baseName,
@@ -233,6 +235,27 @@ export function launchRunner({
   const agentSlug = (l: Launch): string => (l.ticketNames ? ticketSlugName(l.name) : slugName(l.name))
 
   async function runLaunch(l: Launch): Promise<void> {
+    const linked = deps.cfg.launch?.linkedWorkspaces === true
+    const map = laneWorkspaces(deps.cfg.laneWorkspaces)
+    const explicitWorkspace = map.size > 0 && !l.workspaceFallback && !!l.workspaceId
+    if (explicitWorkspace) {
+      const spaces = await workspaceList()
+      if (!spaces.some(w => w.id === l.workspaceId)) throw new LaunchError(t('launch.err.workspace'), 'other')
+    } else if (map.size && l.workspaceFallback) {
+      if (l.worktree && linked) {
+        l.workspaceId = ''
+        l.workspaceLabel ||= l.name.slice(0, 40)
+        l.newWorkspace = true
+      } else {
+        const spaces = await workspaceList()
+        const space =
+          mappedWorkspace(map, l.category, spaces, w => w.id, deps.log) ?? spaces.find(w => w.id === l.workspaceId)
+        if (!space) throw new LaunchError(workspaceRequired(l.category), 'other')
+        l.workspaceId = space.id
+        l.newWorkspace = false
+      }
+      delete l.workspaceFallback
+    }
     // The profile's env file (#507): each tab, workspace and launcher opened for it gets those
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
@@ -247,9 +270,8 @@ export function launchRunner({
       writeCard(l.resume, { profileWant: l.profile, ...(l.model && { modelWant: l.model }) })
       l.carded = l.resume
     }
-    const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
-    if (l.worktree) await makeWorktree(l, l.worktree.branch, linked)
+    if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, explicitWorkspace)
     if (l.newWorkspace) {
       step(l, 'workspace')
       const git = linked ? await gitInfo(l.cwd) : null
@@ -379,7 +401,7 @@ export function launchRunner({
     }
   }
 
-  async function makeWorktree(l: Launch, branch: string, linked: boolean): Promise<void> {
+  async function makeWorktree(l: Launch, branch: string, linked: boolean, explicitWorkspace: boolean): Promise<void> {
     step(l, 'worktree')
     const git = await gitInfo(l.cwd)
     if (!git) throw new LaunchError(t('launch.err.notGit', { path: l.cwd }), 'worktree')
@@ -396,27 +418,28 @@ export function launchRunner({
       const st = await statOf(inside)
       l.cwd = st && st !== SLOW && st.isDirectory() ? inside : path
     }
-    if (!linked) {
-      // As before: a plain git worktree beside the repo; the workspace is made after it.
-      if (await statOf(path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
-      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
-      if (r.code !== 0) {
-        const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
-        throw new LaunchError(t('launch.err.worktreeGit', { why }), 'worktree')
-      }
-      await into()
-      l.worktreeMade = true
-      return
-    }
     // herdr links the workspace to the repository, and one workspace per checkout: an existing
     // ticket worktree is opened again rather than made twice — only when it is the branch asked
     // for. fix/a and fix-a land in one folder, and must not take each other's branch.
     const existing = !!(await statOf(path))
     if (existing) {
+      if (!linked) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
       const at = await gitInfo(path)
       if (!at || !sameDir(at.root, path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
       if (at.branch !== branch)
         throw new LaunchError(t('launch.err.worktreeBranch', { path, branch, found: at.branch }), 'worktree')
+    }
+    if (!linked || explicitWorkspace) {
+      if (!existing) {
+        const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
+        if (r.code !== 0) {
+          const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
+          throw new LaunchError(t('launch.err.worktreeGit', { why }), 'worktree')
+        }
+      }
+      await into()
+      l.worktreeMade = true
+      return
     }
     // A new one starts from the checkout that was picked, as `git worktree add` there does (and as
     // the launch window says): its branch, or its commit when it has none. Only the folder and the

@@ -24,6 +24,7 @@ export interface LaunchOptions {
   recent: string[]
   /** The setup's ticket conventions: linked workspaces, -wt/<ticket> paths, case- names. */
   linkedWorkspaces: boolean
+  laneWorkspaceRouting?: true
   /** The launcher can start a session on a model of its own (#380): the window offers the Model field. */
   takesModel: boolean
 }
@@ -70,6 +71,7 @@ export function asOptions(value: unknown): LaunchOptions | null {
     board: text(value.board) ?? '',
     recent: strings(value.recent),
     linkedWorkspaces: value.linkedWorkspaces === true,
+    ...(value.laneWorkspaceRouting === true && { laneWorkspaceRouting: true as const }),
     takesModel: value.takesModel === true,
   }
 }
