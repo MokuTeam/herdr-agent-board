@@ -298,6 +298,13 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
     attachmentThreads: [threadA],
   }
   writeFileSync(join(storage, 'owner-services.json'), JSON.stringify([service]))
+  const grantWithoutPasskey = await post(url, path, {
+    op: 'attachment-grant',
+    key: service.key,
+    thread: threadB,
+  })
+  expect(grantWithoutPasskey.status).toBe(403)
+  expect(await grantWithoutPasskey.json()).toEqual({ ok: false, error: 'passkey' })
   const headers = { [header]: token }
   const request = { op: 'file', thread: threadA, line: lineA, attachment: lineA, offset: 0 }
   const call = (overrides = {}) => tool(url, 'team', { ...request, ...overrides }, headers)
