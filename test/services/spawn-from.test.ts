@@ -96,7 +96,7 @@ describe('a node’s start on its master (#760)', () => {
           name: 'Atlas worker',
           cwd: NODE_CWD,
           message: 'Fix the parser.',
-          workspace: { id: 'w7', label: 'Atlas' },
+          workspace: { id: 'w7', label: 'Atlas', fallback: true },
           category: 'atlas',
           profile: 'default',
           byHand: false,
@@ -228,7 +228,7 @@ test('the start is noted as taken before it is followed, never when refused; a W
   }
   await spawnFrom('laptop', who, ask({ workspace: '', cwd: 'C:\\Users\\anna\\work\\Atlas tools' }), a.d)
   expect(order.slice(0, 2)).toEqual(['taken', 'followed'])
-  expect(a.started[0]?.body.workspace).toEqual({ create: 'Atlas tools' })
+  expect(a.started[0]?.body.workspace).toEqual({ create: 'Atlas tools', fallback: true })
   const b = deps({ refuse: 'no' })
   let taken = false
   b.d.taken = () => {
