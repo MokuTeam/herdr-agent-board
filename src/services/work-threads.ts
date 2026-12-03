@@ -603,6 +603,7 @@ function settable(ctx: Pick<ThreadsCtx, 'cfg'>): string {
     '--assignee',
     '--lane',
     '--parent',
+    '--continue',
     ...(ctx.cfg.cases ? ['--ref'] : []),
     ...(ctx.cfg.verify ? ['--verify'] : []),
   ]
@@ -622,11 +623,18 @@ export function setFields(
     ref?: string | null
     /** Verified done on or off (#492). */
     verify?: boolean
+    continueLocal?: boolean
     /** The new assignee's lane (#903): moves the thread there when its lane was only the creator's default. */
     assigneeLane?: string | null
   },
 ): Written {
   const set: EntrySet = {}
+  if (input.continueLocal !== undefined) {
+    if (ctx.actor.kind !== 'owner' && (ctx.actor.kind !== 'session' || !isSession(head.createdBy, ctx.actor.key)))
+      throw new ThreadError('owner_only', `${head.key}: only its creator or the owner sets --continue`)
+    if (head.scope !== 'local') throw new ThreadError('local_only', `${head.key}: --continue is for local threads`)
+    set.continueLocal = input.continueLocal
+  }
   if (input.ref !== undefined) {
     casesOn(ctx)
     set.ref = input.ref === null ? null : refOf(input.ref)

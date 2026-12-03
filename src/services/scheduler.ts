@@ -60,7 +60,7 @@ import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } 
 import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
-import { matchNodeKey, parseNodeKey } from '../core/nodes.ts'
+import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
 import {
@@ -84,6 +84,16 @@ import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
+import {
+  CONTINUATION_KIND,
+  CONTINUATION_NOTICE,
+  continuationNoticeReady,
+  continuationPrompt,
+  continuationReady,
+  recoverContinuations,
+  retireContinuation,
+  settleContinuation,
+} from './thread-continuation.ts'
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
 import { recordOwnerPostFailure } from './work-threads.ts'
@@ -252,6 +262,7 @@ export function startScheduler({
       const woken = new Set(wokenDevices)
       wokenDevices.clear()
       const all = listEntries()
+      if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) recoverContinuations(deps, all, now)
       heldDevices.clear()
       for (const e of all) {
         if (e.why !== NODE_OFFLINE_WHY) continue
@@ -363,6 +374,9 @@ export function startScheduler({
       }
       for (const entry of due) {
         if (!workdeskDue(entry)) continue
+        const continuation = entry.kind === CONTINUATION_KIND
+        if (continuation && retireContinuation(entry)) continue
+        if (entry.kind === CONTINUATION_NOTICE && !continuationNoticeReady(entry)) continue
         if (delivered.get(entry.id) === entry.next) {
           finish(entry)
           continue
@@ -380,8 +394,8 @@ export function startScheduler({
             })
           continue
         }
-        const at = parseNodeKey(entry.key)
-        const via = at || (entry.why === 'gone' && remoteItems) ? (remote?.() ?? null) : null
+        const at = continuation ? null : parseNodeKey(entry.key)
+        const via = !continuation && (at || (entry.why === 'gone' && remoteItems)) ? (remote?.() ?? null) : null
         const retargetKey =
           !at &&
           via &&
@@ -408,7 +422,12 @@ export function startScheduler({
           dispatchRemote(entry, via, at.device)
           continue
         }
-        const { item, other } = targetOf(entry, items, profileIdOf)
+        const { item, other } = continuation
+          ? {
+              item: items.find(i => i.key === entry.key && i.session === entry.key && isCodexItem(i)),
+              other: '' as const,
+            }
+          : targetOf(entry, items, profileIdOf)
         // One-time recovery (#869): an entry held as "gone" under a node session's bare key is
         // retargeted to its full `@<node>:<key>` once, when uniquely matched on the aggregate.
         if (!item && !other && via && retargetKey) {
@@ -522,6 +541,21 @@ export function startScheduler({
     other: string,
     more: ScheduleEntry[] = [],
   ): Promise<void> {
+    const continuation = entry.kind === CONTINUATION_KIND
+    const cancelContinuation = () => {
+      settleContinuation(entry, 'cancelled')
+      removeEntry(entry.id, 'cancelled')
+    }
+    if (
+      continuation &&
+      (!threadsConfig(cfg.threads) ||
+        nodeConfig(cfg.node) ||
+        item?.status === 'blocked' ||
+        item?.lostAccess ||
+        (item?.sleeping && deps.codex.transcriptInfo(entry.key)?.lostAccess) ||
+        !continuationReady(entry, listEntries()))
+    )
+      return cancelContinuation()
     if (entry.kind === 'restart') return restart(entry, item)
     if (entry.kind === 'sleep') return sleep(entry, item)
     const receipt = entry.receipt ? verifyReport(entry) : null // Before even waking a session.
@@ -553,7 +587,7 @@ export function startScheduler({
       entry = first
       let r: Awaited<ReturnType<typeof send>> = { ok: true }
       if (item.sleeping) {
-        r = await wakeForReminder(item)
+        r = await wakeForReminder(item, continuation)
         // Cancelled while the session woke up: nothing to send.
         if (r.ok) batch = batch.filter(e => getEntry(e.id))
         const left = batch[0]
@@ -565,7 +599,7 @@ export function startScheduler({
         }
       }
       const verifyDelivery = isCodexItem(item)
-      if (r.ok && verifyDelivery && !entry.receipt) {
+      if (r.ok && verifyDelivery && !entry.receipt && !continuation) {
         batch = batch.filter(e => holdCodexDelivery(e, now))
         const left = batch[0]
         if (!left) return
@@ -595,14 +629,24 @@ export function startScheduler({
           // Woken in another pane (a pi session whose own was gone, #178): the message goes there.
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
-          const text = batch.map(e => promptOf(e, at)).join('\n')
+          const text = continuation ? continuationPrompt(entry) : batch.map(e => promptOf(e, at)).join('\n')
+          let permitted = true
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
+            ...(continuation && {
+              permitCodexDelivery: () =>
+                (permitted =
+                  !!getEntry(entry.id) &&
+                  !!threadsConfig(cfg.threads) &&
+                  !nodeConfig(cfg.node) &&
+                  continuationReady(entry, listEntries(), text)),
+            }),
             // Woken just now: herdr may name it in its pane a few seconds later (#267).
             woken: !!item.sleeping,
           })
+          if (!permitted) return cancelContinuation()
         } catch (err) {
           if (entry.receipt) settleReport(entry, 'delivery-unknown')
           throw err
@@ -618,6 +662,8 @@ export function startScheduler({
           return
         }
       }
+      if (continuation && !r.ok && !r.deliveryUnknown) settleContinuation(entry, 'retry')
+      if (continuation && !r.ok && r.deliveryUnknown) return
       if (r.ok) {
         for (const e of batch) sent(e)
         return
@@ -949,6 +995,7 @@ export function startScheduler({
     }
     const goneRuns = gone ? (Number(entry.gone) || 0) + 1 : 0
     const drop = !entry.cron || goneRuns >= GONE_RUNS
+    if (drop && entry.kind === CONTINUATION_KIND) settleContinuation(entry, 'missed')
     if (drop) removeEntry(entry.id, 'missed')
     else
       updateEntry(entry.id, e =>

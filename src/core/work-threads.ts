@@ -48,6 +48,7 @@ export interface EntrySet {
   /** Case files (#488, core/work-cases.ts): the case's outside reference (null: cleared), and where it stands. */
   ref?: string | null
   state?: string
+  continueLocal?: boolean
   /** Verification on or off (#492); `verifyLane`: turned on by `verify.lanes`. */
   verify?: boolean
   verifyLane?: true
@@ -226,6 +227,7 @@ export interface ThreadHead {
   /** Case files (#488): present only once set, so a board without them gives the heads it always gave. */
   ref?: string
   state?: CaseState
+  continueLocal?: boolean
   /** Verification (#492): absent on a thread that never had it, so such a head is as it always was. */
   verify?: VerifyHead
 }
@@ -769,6 +771,7 @@ export function applyEntry(head: ThreadHead, entry: ThreadEntry): ThreadHead {
     if (s.ref) next.ref = s.ref
     else delete next.ref
   }
+  if (s.continueLocal !== undefined) next.continueLocal = s.continueLocal
   if (s.state !== undefined) next.state = { text: s.state, at: entry.at, by: entry.author }
   const verify = foldVerify(head, next, s)
   if (verify) next.verify = verify

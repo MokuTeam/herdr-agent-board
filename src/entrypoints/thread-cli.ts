@@ -133,6 +133,7 @@ board thread share <key> <name|team|channel> [--history]
 export const VERIFY_USAGE = `verified done (#492):
 board thread new [--lane <id>] [--to <session>] --verify [--accept "<check>"]... "<title>"
 board thread post <key> --accept "<check>"
+board thread set <key> --continue on|off      local Codex checkpoint continuation, creator or owner
 board thread set <key> --verify on|off
 board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
   On a thread with --verify, a session's done is held until a verifier the board starts checks it
@@ -163,7 +164,7 @@ const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[]
   done: { values: ['--summary', '--file', '--link', '--reply'], bare: ['--private'] },
   // --option, --recommend, --default-after: decisions (#487), only while they are on (parseArgs).
   ask: { values: ['--option', '--recommend', '--default-after'], bare: [] },
-  set: { values: ['--title', '--assignee', '--lane', '--parent'], bare: [] },
+  set: { values: ['--title', '--assignee', '--lane', '--parent', '--continue'], bare: [] },
   show: { values: ['--last', '--since'], bare: ['--full'] },
   list: { values: ['--lane', '--status'], bare: ['--mine', '--all', '--done'] },
   changes: { values: [], bare: ['--peek', '--all'] },
@@ -835,6 +836,9 @@ class Run {
         const title = a.one('--title')
         const lane = a.one('--lane')
         const ref = a.one('--ref')
+        const continuation = a.one('--continue')
+        if (continuation !== undefined && continuation !== 'on' && continuation !== 'off')
+          throw new Usage('--continue is on or off')
         const verify = a.one('--verify')
         if (verify !== undefined && verify !== 'on' && verify !== 'off')
           throw new Usage(`--verify is on or off, not "${verify}"`)
@@ -846,6 +850,7 @@ class Run {
         const w = setFields(this.write, head, {
           ...(ref !== undefined && { ref: ref.trim().toLowerCase() === 'none' ? null : ref }),
           ...(verify !== undefined && { verify: verify === 'on' }),
+          ...(continuation !== undefined && { continueLocal: continuation === 'on' }),
           ...(title !== undefined && { title }),
           ...(assignee !== undefined && { assignee }),
           ...(assigneeLane && { assigneeLane }),
