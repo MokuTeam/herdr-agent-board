@@ -1,0 +1,293 @@
+// agy's conversation databases on disk (#1108, #1116, adapters/agy-conversation.ts): a conversation the
+// board writes has agy's own schema, holds exactly the rendered steps, and leaves every other file of
+// the agy home as it was. Every database here is built in a temp folder.
+import { Database } from 'bun:sqlite'
+import { describe, expect, onTestFinished, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import {
+  newAgyIds,
+  readAgyFingerprint,
+  readAgyStepRows,
+  readAgyWorkspace,
+  removeAgyConversation,
+  writeAgyConversation,
+} from '../../src/adapters/agy-conversation.ts'
+import { AGY_SCHEMA, agyGate, fingerprintProblems } from '../../src/core/agy-conversation.ts'
+import { encodeStep, plannerStep, userInputStep } from '../../src/core/agy-steps.ts'
+import { decodeFields, encodeFields, messageField, stringField, stringOf } from '../../src/core/protobuf.ts'
+import { blobName, type SessionEvent } from '../../src/core/session-log.ts'
+import { importAgy, renderAgy } from '../../src/core/session-log-agy.ts'
+
+const SRC = '4c3b2a19-0000-4000-8000-0000000000aa'
+const ids = {
+  cascade: '5d4c3b2a-0000-4000-8000-0000000000bb',
+  trajectory: '6e5d4c3b-0000-4000-8000-0000000000cc',
+  execution: '7f6e5d4c-0000-4000-8000-0000000000dd',
+}
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+const at = (s: number) => new Date(Date.parse('2026-12-04T10:00:00.000Z') + s * 1000).toISOString()
+const base = (ref: string, s: number) => ({
+  id: `claude:${SRC}:${ref}`,
+  at: at(s),
+  origin: { provider: 'claude', session: SRC, ref },
+})
+const log: SessionEvent[] = [
+  { ...base('u1', 0), kind: 'user', parts: [{ type: 'text', text: 'Show me chip.png' }] },
+  {
+    ...base('a1', 1),
+    kind: 'assistant',
+    text: '',
+    calls: [{ id: 'toolu_01', name: 'Read', input: { file_path: 'chip.png' } }],
+  },
+  {
+    ...base('r1', 2),
+    kind: 'tool_result',
+    call: 'toolu_01',
+    parts: [{ type: 'image', mime: 'image/png', blob: blobName(PNG) }],
+  },
+  { ...base('a2', 3), kind: 'assistant', text: 'A green chip.', calls: [] },
+]
+const render = () => renderAgy(log, { ...ids, blob: name => (name === blobName(PNG) ? PNG : undefined) })
+
+function tempRoot(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'board-agy-conv-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+/** An agy home with a conversation of agy's own and its conversation_summaries.db, to see they stay as they were. */
+function seedHome(root: string): () => Record<string, string> {
+  mkdirSync(join(root, 'conversations'), { recursive: true })
+  const other = join(root, 'conversations', `${SRC}.db`)
+  const db = new Database(other)
+  for (const sql of AGY_SCHEMA) db.exec(sql)
+  db.close(false)
+  const summaries = join(root, 'conversation_summaries.db')
+  const s = new Database(summaries)
+  s.exec('CREATE TABLE summaries (id text, data blob)')
+  s.query('INSERT INTO summaries VALUES (?, ?)').run(SRC, new Uint8Array([1, 2]))
+  s.close(false)
+  mkdirSync(join(root, 'brain', SRC), { recursive: true })
+  writeFileSync(join(root, 'brain', SRC, 'note.md'), 'mine')
+  const snap = () =>
+    Object.fromEntries(
+      [other, summaries, join(root, 'brain', SRC, 'note.md')].map(p => [
+        p,
+        `${statSync(p).mtimeMs}:${readFileSync(p).toString('hex')}`,
+      ]),
+    )
+  return snap
+}
+
+describe('writeAgyConversation', () => {
+  test("a new conversation with agy's schema, the rendered steps and transcript, and nothing else touched", () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const before = snap()
+    const r = render()
+    const cwd = join(root, 'my proj', 'Проект 50%')
+    const res = writeAgyConversation(root, ids, r, { cwd, now: Date.parse('2026-12-04T11:00:00.000Z') })
+    expect(res).toEqual({
+      ok: true,
+      id: ids.cascade,
+      dbPath: join(root, 'conversations', `${ids.cascade}.db`),
+      brainDir: join(root, 'brain', ids.cascade),
+    })
+    if (!res.ok) return
+    expect(snap()).toEqual(before)
+    expect(readdirSync(join(root, 'conversations')).sort()).toEqual([`${SRC}.db`, `${ids.cascade}.db`].sort())
+
+    // The file: agy's page size, WAL in its header (bytes 18 and 19), no log beside it, 0600.
+    const head = readFileSync(res.dbPath).subarray(0, 20)
+    expect([head.readUInt16BE(16), head[18], head[19]]).toEqual([32768, 2, 2])
+    if (process.platform !== 'win32') expect(statSync(res.dbPath).mode & 0o777).toBe(0o600)
+
+    const db = new Database(res.dbPath, { readonly: true })
+    const master = db.query('SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid').all() as {
+      sql: string
+    }[]
+    const counts = ['gen_metadata', 'executor_metadata', 'parent_references', 'battle_mode_infos'].map(
+      t => (db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n,
+    )
+    const meta = db.query('SELECT * FROM trajectory_meta').all()
+    const blob = db.query('SELECT id, data FROM trajectory_metadata_blob').get() as { id: string; data: Uint8Array }
+    const userVersion = (db.query('PRAGMA user_version').get() as { user_version: number }).user_version
+    db.close(false)
+    expect(master.map(m => m.sql)).toEqual([...AGY_SCHEMA])
+    expect(counts).toEqual([0, 0, 0, 0])
+    expect(userVersion).toBe(1)
+    expect(meta).toEqual([{ trajectory_id: ids.trajectory, cascade_id: ids.cascade, trajectory_type: 4, source: 17 }])
+    expect(blob.id).toBe('main')
+    expect(stringOf(decodeFields(blob.data), 7)).toBe(pathToFileURL(cwd).href)
+    expect(stringOf(decodeFields(blob.data), 6)).toBe(ids.cascade)
+
+    // The steps read back as written, and import as the events.
+    const rows = readAgyStepRows(res.dbPath)
+    expect(rows).toEqual(r.rows)
+    expect(readAgyStepRows(res.dbPath, 2).map(x => x.idx)).toEqual([2, 3])
+    expect(importAgy(ids.cascade, rows, null).events.map(e => e.kind)).toEqual([
+      'user',
+      'assistant',
+      'tool_result',
+      'assistant',
+    ])
+    expect(fingerprintProblems(readAgyFingerprint(res.dbPath))).toEqual([])
+    expect(agyGate({ version: '1.5.24', fingerprint: readAgyFingerprint(res.dbPath) }).ok).toBe(true)
+
+    // The brain folder: both transcripts with the rendered lines, the folders agy keeps.
+    const logs = join(res.brainDir, '.system_generated', 'logs')
+    const lines = `${r.transcript.join('\n')}\n`
+    expect(readFileSync(join(logs, 'transcript.jsonl'), 'utf8')).toBe(lines)
+    expect(readFileSync(join(logs, 'transcript_full.jsonl'), 'utf8')).toBe(lines)
+    expect(['.user_uploaded', 'scratch'].map(d => statSync(join(res.brainDir, d)).isDirectory())).toEqual([true, true])
+  })
+
+  test('an id already there, not an id, a relative workspace and no steps are refused without writing', () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const before = snap()
+    const r = render()
+    const taken = writeAgyConversation(root, { ...ids, cascade: SRC }, r, { cwd: root })
+    expect(taken).toEqual({ ok: false, error: `conversation ${SRC} already exists` })
+    mkdirSync(join(root, 'brain', ids.cascade))
+    expect(writeAgyConversation(root, ids, r, { cwd: root })).toEqual({
+      ok: false,
+      error: `conversation ${ids.cascade} already exists`,
+    })
+    rmSync(join(root, 'brain', ids.cascade), { recursive: true })
+    expect(writeAgyConversation(root, { ...ids, cascade: '../x' }, r, { cwd: root }).ok).toBe(false)
+    expect(writeAgyConversation(root, ids, r, { cwd: 'relative/dir' }).ok).toBe(false)
+    expect(writeAgyConversation(root, ids, { ...r, rows: [] }, { cwd: root }).ok).toBe(false)
+    expect(snap()).toEqual(before)
+    expect(readdirSync(join(root, 'conversations'))).toEqual([`${SRC}.db`])
+    expect(readdirSync(join(root, 'brain'))).toEqual([SRC])
+  })
+
+  test('a conversation that does not read back as known is removed again, and says why', () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const before = snap()
+    const step = userInputStep(0, Date.parse(at(0)), ids, 'hi')
+    const odd = { ...step, payload: [...(step.payload ?? []), messageField(300, [stringField(1, 'new')])] }
+    const r = { rows: [encodeStep(odd)], transcript: ['{}'], upTo: null, left: {} }
+    const res = writeAgyConversation(root, ids, r, { cwd: root })
+    expect(res).toEqual({
+      ok: false,
+      error: 'the conversation read back differs: 1 step(s) hold the field 14:300, which the board does not know',
+    })
+    expect(existsSync(join(root, 'conversations', `${ids.cascade}.db`))).toBe(false)
+    expect(existsSync(join(root, 'brain', ids.cascade))).toBe(false)
+    expect(readdirSync(join(root, 'conversations'))).toEqual([`${SRC}.db`])
+    expect(snap()).toEqual(before)
+  })
+
+  test('fresh ids are new conversation ids', () => {
+    const a = newAgyIds()
+    const b = newAgyIds()
+    expect(new Set([a.cascade, a.trajectory, a.execution, b.cascade]).size).toBe(4)
+  })
+})
+
+describe('readAgyFingerprint', () => {
+  test("a database that is not agy's schema names what differs", () => {
+    const root = tempRoot()
+    const path = join(root, 'x.db')
+    const db = new Database(path)
+    for (const sql of AGY_SCHEMA)
+      db.exec(
+        sql.replace(
+          '`step_format` integer NOT NULL DEFAULT 0,',
+          '`step_format` integer NOT NULL DEFAULT 0,`extra` text,',
+        ),
+      )
+    db.query('INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 999, ?)').run(encodeFields([]))
+    db.exec('PRAGMA user_version = 3')
+    db.close(false)
+    const fp = readAgyFingerprint(path)
+    expect(fp.userVersion).toBe(3)
+    expect(fp.stepTypes).toEqual([999])
+    expect(fp.tables.steps?.at(-1)).toBe('extra text 0 null 0')
+    expect(fingerprintProblems(fp)).toHaveLength(3)
+    // Reading leaves the file as it was.
+    expect(readdirSync(root)).toEqual(['x.db'])
+  })
+})
+
+test('a planner step carries a foreign call as it is', () => {
+  const step = plannerStep(0, 0, ids, '', [{ id: 'toolu_9', name: 'Bash', args: '{"command":"ls"}' }])
+  expect(importAgy(ids.cascade, [encodeStep(step)], null).events).toMatchObject([
+    { calls: [{ id: 'toolu_9', name: 'Bash', input: { command: 'ls' } }] },
+  ])
+})
+
+describe('readAgyWorkspace', () => {
+  test("the folder of a conversation the board wrote, and of one written agy's way; '' when there is none", () => {
+    const root = tempRoot()
+    const cwd = join(root, 'my proj', 'Проект 50%')
+    const res = writeAgyConversation(root, ids, render(), { cwd })
+    expect(res.ok && readAgyWorkspace(res.dbPath)).toBe(cwd)
+    // Only field 1.1, as some of agy's own blobs: still found. No blob: ''.
+    const path = join(root, 'other.db')
+    const db = new Database(path)
+    for (const sql of AGY_SCHEMA) db.exec(sql)
+    db.query("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(
+      encodeFields([messageField(1, [stringField(1, pathToFileURL(root).href)])]),
+    )
+    db.close(false)
+    expect(readAgyWorkspace(path)).toBe(root)
+    const empty = join(root, 'empty.db')
+    const e = new Database(empty)
+    for (const sql of AGY_SCHEMA) e.exec(sql)
+    e.close(false)
+    expect(readAgyWorkspace(empty)).toBe('')
+  })
+})
+
+describe('removeAgyConversation', () => {
+  test('removes what this run wrote, once, with its -wal, -shm and brain folder, and nothing else', () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const before = snap()
+    const res = writeAgyConversation(root, ids, render(), { cwd: root })
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    readAgyStepRows(res.dbPath) // a read-only open leaves -wal and -shm beside it
+    expect(existsSync(`${res.dbPath}-shm`)).toBe(true)
+    expect(removeAgyConversation(root, res)).toEqual({ ok: true })
+    expect(readdirSync(join(root, 'conversations'))).toEqual([`${SRC}.db`])
+    expect(readdirSync(join(root, 'brain'))).toEqual([SRC])
+    expect(snap()).toEqual(before)
+    expect(removeAgyConversation(root, res)).toEqual({
+      ok: false,
+      error: `conversation ${ids.cascade} was not written by the board in this run`,
+    })
+  })
+
+  test('refuses a conversation it did not write, another root, and one agy has run', () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const theirs = {
+      ok: true as const,
+      id: SRC,
+      dbPath: join(root, 'conversations', `${SRC}.db`),
+      brainDir: join(root, 'brain', SRC),
+    }
+    expect(removeAgyConversation(root, theirs).ok).toBe(false)
+    const res = writeAgyConversation(root, ids, render(), { cwd: root })
+    if (!res.ok) throw new Error(res.error)
+    expect(removeAgyConversation(tempRoot(), res).ok).toBe(false)
+    expect(removeAgyConversation(root, { ...res, brainDir: join(root, 'brain', SRC) }).ok).toBe(false)
+    const db = new Database(res.dbPath)
+    db.query('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(new Uint8Array([1]))
+    db.close(false)
+    expect(removeAgyConversation(root, res)).toEqual({
+      ok: false,
+      error: `conversation ${ids.cascade} has been run by agy (4 steps, 4 written; 1 requests)`,
+    })
+    expect(existsSync(res.dbPath)).toBe(true)
+    expect(Object.keys(snap())).toHaveLength(3)
+  })
+})

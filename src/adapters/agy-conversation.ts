@@ -1,0 +1,293 @@
+// agy's conversation databases for the session log (#1108, #1116): read the steps of a conversation
+// (read only, as agy-home does), read the fingerprint the gate checks, and write a new conversation
+// from a render: `conversations/<id>.db` made from agy's schema (core/agy-conversation.ts), never a
+// copy of another conversation, and `brain/<id>/` with the transcript.jsonl lines agy does not write
+// for steps it did not run. Only a new id is written; another conversation and conversation_summaries.db
+// are never opened for writing (agy adds its row there when it first opens the conversation). What
+// was written is read back and compared before it counts; a write that does not hold is removed.
+import { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isAgySession } from '../core/agy.ts'
+import {
+  AGY_PAGE_SIZE,
+  AGY_SCHEMA,
+  AGY_USER_VERSION,
+  type AgyFingerprint,
+  columnPrint,
+  fingerprintProblems,
+  TRAJECTORY_SOURCE,
+  TRAJECTORY_TYPE,
+  trajectoryMetadataBlob,
+  unknownLeft,
+} from '../core/agy-conversation.ts'
+import { type AgyStepRow, STEP_COLUMNS, type StepIds } from '../core/agy-steps.ts'
+import { decodeFields, messageOf, stringOf } from '../core/protobuf.ts'
+import { type AgyRender, importAgy } from '../core/session-log-agy.ts'
+import { cleanupAgyClone } from './agy-fork.ts'
+
+const SELECT_STEPS = `SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE idx >= ? ORDER BY idx`
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** The steps of the conversation database at `dbPath` from index `fromIdx` on, read only. */
+export function readAgyStepRows(dbPath: string, fromIdx = 0): AgyStepRow[] {
+  const db = new Database(dbPath, { readonly: true })
+  try {
+    return db.query(SELECT_STEPS).all(fromIdx) as AgyStepRow[]
+  } finally {
+    db.close(false)
+  }
+}
+
+function fingerprintOf(db: Database): AgyFingerprint {
+  const userVersion = (db.query('PRAGMA user_version').get() as { user_version: number }).user_version
+  const names = db
+    .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .all() as { name: string }[]
+  const tables: Record<string, string[]> = {}
+  for (const { name } of names) {
+    const cols = db.query(`PRAGMA table_info(${JSON.stringify(name)})`).all() as Parameters<typeof columnPrint>[0][]
+    tables[name] = cols.map(columnPrint)
+  }
+  const stepTypes = tables.steps
+    ? (db.query('SELECT DISTINCT step_type FROM steps ORDER BY step_type').all() as { step_type: number }[]).map(
+        r => r.step_type,
+      )
+    : []
+  return { userVersion, tables, stepTypes }
+}
+
+/** The fingerprint the gate checks of the conversation database at `dbPath`, read only. */
+export function readAgyFingerprint(dbPath: string): AgyFingerprint {
+  const db = new Database(dbPath, { readonly: true })
+  try {
+    return fingerprintOf(db)
+  } finally {
+    db.close(false)
+  }
+}
+
+/** Fresh ids for a conversation the board writes. */
+export function newAgyIds(): StepIds {
+  return { cascade: randomUUID(), trajectory: randomUUID(), execution: randomUUID() }
+}
+
+/** The conversations this process wrote, by id: the only ones removeAgyConversation removes. */
+const writtenHere = new Map<string, { dbPath: string; brainDir: string; steps: number }>()
+
+export type AgyWriteResult = { ok: true; id: string; dbPath: string; brainDir: string } | { ok: false; error: string }
+
+const same = (a: Uint8Array | null, b: Uint8Array | null): boolean =>
+  a === null || b === null ? a === b : Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0
+
+const transcriptText = (lines: readonly string[]): string => (lines.length ? `${lines.join('\n')}\n` : '')
+
+/**
+ * Write `render` as the new conversation `ids.cascade` under the agy root `root`, its workspace
+ * `cwd`: the database (0600, as agy's own), brain/<id>/.system_generated/logs/transcript.jsonl and
+ * transcript_full.jsonl, and the empty .user_uploaded and scratch folders. Refused when the id is not a
+ * new conversation id. Read back and compared before it returns ok; removed again when it does not hold.
+ */
+export function writeAgyConversation(
+  root: string,
+  ids: StepIds,
+  render: AgyRender,
+  o: { cwd: string; now?: number },
+): AgyWriteResult {
+  const id = ids.cascade
+  if (!isAgySession(id)) return { ok: false, error: `not an agy conversation id: ${id}` }
+  if (!isAbsolute(o.cwd)) return { ok: false, error: `the workspace is not an absolute path: ${o.cwd}` }
+  if (!render.rows.length) return { ok: false, error: 'there are no steps to write' }
+  const convDir = join(root, 'conversations')
+  const dbPath = join(convDir, `${id}.db`)
+  const brainDir = join(root, 'brain', id)
+  for (const p of [dbPath, `${dbPath}-wal`, brainDir])
+    if (existsSync(p)) return { ok: false, error: `conversation ${id} already exists` }
+
+  const tmp = join(convDir, `.board-${id}-${process.pid}.db.tmp`)
+  const tmpFiles = [tmp, `${tmp}-wal`, `${tmp}-shm`, `${tmp}-journal`]
+  const blob = trajectoryMetadataBlob({
+    cascade: id,
+    workspaceUri: pathToFileURL(o.cwd).href,
+    createdAt: o.now ?? Date.now(),
+    id: randomUUID(),
+  })
+  const transcript = transcriptText(render.transcript)
+  let wrote = false
+  try {
+    mkdirSync(convDir, { recursive: true, mode: 0o755 })
+    for (const f of tmpFiles) rmSync(f, { force: true })
+    const db = new Database(tmp)
+    try {
+      db.exec(`PRAGMA page_size = ${AGY_PAGE_SIZE}`)
+      db.transaction(() => {
+        for (const sql of AGY_SCHEMA) db.exec(sql)
+        db.query(
+          'INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) VALUES (?, ?, ?, ?)',
+        ).run(ids.trajectory, id, TRAJECTORY_TYPE, TRAJECTORY_SOURCE)
+        db.query("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(blob)
+        const insert = db.query(
+          `INSERT INTO steps (${STEP_COLUMNS.join(', ')}) VALUES (${STEP_COLUMNS.map(() => '?').join(', ')})`,
+        )
+        for (const row of render.rows) insert.run(...STEP_COLUMNS.map(c => row[c]))
+      })()
+      db.exec(`PRAGMA user_version = ${AGY_USER_VERSION}`)
+      db.exec('PRAGMA journal_mode = WAL')
+    } finally {
+      db.close(false)
+    }
+    // The last connection to close checkpoints the WAL and removes it: the file alone is the database.
+    if (existsSync(`${tmp}-wal`)) throw new Error('the new database kept a write-ahead log after closing')
+    chmodSync(tmp, 0o600)
+    wrote = true
+    const logs = join(brainDir, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true, mode: 0o755 })
+    mkdirSync(join(brainDir, '.user_uploaded'), { mode: 0o755 })
+    mkdirSync(join(brainDir, 'scratch'), { mode: 0o755 })
+    writeFileSync(join(logs, 'transcript.jsonl'), transcript, { mode: 0o644, flag: 'wx' })
+    writeFileSync(join(logs, 'transcript_full.jsonl'), transcript, { mode: 0o644, flag: 'wx' })
+    const problems = checkWritten(tmp, logs, ids, render, blob, transcript)
+    if (problems.length) throw new Error(`the conversation read back differs: ${problems.join('; ')}`)
+    // Last, so agy never lists a conversation that is not whole.
+    renameSync(tmp, dbPath)
+    writtenHere.set(id, { dbPath, brainDir, steps: render.rows.length })
+    return { ok: true, id, dbPath, brainDir }
+  } catch (err) {
+    for (const f of tmpFiles) rmSync(f, { force: true })
+    if (wrote) cleanupAgyClone(root, id)
+    return { ok: false, error: errorText(err) }
+  }
+}
+
+/** How the written conversation differs from what was meant to be written; empty when it does not. */
+function checkWritten(
+  dbPath: string,
+  logs: string,
+  ids: StepIds,
+  render: AgyRender,
+  blob: Uint8Array,
+  transcript: string,
+): string[] {
+  const out: string[] = []
+  if (process.platform !== 'win32' && (statSync(dbPath).mode & 0o777) !== 0o600) out.push('the database is not 0600')
+  // Not read only: a read-only connection to a WAL database leaves its -wal and -shm behind.
+  const db = new Database(dbPath)
+  let rows: AgyStepRow[]
+  try {
+    const fp = fingerprintOf(db)
+    out.push(...fingerprintProblems(fp))
+    for (const table of ['gen_metadata', 'executor_metadata', 'parent_references', 'battle_mode_infos']) {
+      const n = (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n
+      if (n) out.push(`${table} has ${n} rows`)
+    }
+    const meta = db.query('SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta').all()
+    if (
+      JSON.stringify(meta) !==
+      JSON.stringify([
+        {
+          trajectory_id: ids.trajectory,
+          cascade_id: ids.cascade,
+          trajectory_type: TRAJECTORY_TYPE,
+          source: TRAJECTORY_SOURCE,
+        },
+      ])
+    )
+      out.push('trajectory_meta differs')
+    const blobs = db.query('SELECT id, data FROM trajectory_metadata_blob').all() as { id: string; data: Uint8Array }[]
+    if (blobs.length !== 1 || blobs[0]?.id !== 'main' || !same(blobs[0].data, blob))
+      out.push('trajectory_metadata_blob differs')
+    rows = db.query(SELECT_STEPS).all(0) as AgyStepRow[]
+  } finally {
+    db.close(false)
+  }
+  if (existsSync(`${dbPath}-wal`) || existsSync(`${dbPath}-shm`)) out.push('the database kept a -wal or -shm file')
+  if (rows.length !== render.rows.length) out.push(`${rows.length} steps read back, ${render.rows.length} written`)
+  render.rows.forEach((want, i) => {
+    const got = rows[i]
+    if (
+      !got ||
+      STEP_COLUMNS.some(c =>
+        typeof want[c] === 'number'
+          ? got[c] !== want[c]
+          : !same(got[c] as Uint8Array | null, want[c] as Uint8Array | null),
+      )
+    )
+      out.push(`step ${want.idx} differs`)
+  })
+  out.push(...unknownLeft(importAgy(ids.cascade, rows, null).left))
+  for (const name of ['transcript.jsonl', 'transcript_full.jsonl'])
+    if (readFileSync(join(logs, name), 'utf8') !== transcript) out.push(`${name} differs`)
+  return out
+}
+
+/**
+ * The workspace folder of the conversation database at `dbPath`, from its trajectory_metadata_blob
+ * (field 7, else 1.1), read only; '' when it has none. For a conversation agy has not opened yet, which
+ * has no row in conversation_summaries.db for agy-home's sessionCwd to read.
+ */
+export function readAgyWorkspace(dbPath: string): string {
+  let data: Uint8Array | undefined
+  const db = new Database(dbPath, { readonly: true })
+  try {
+    data = (
+      db.query("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get() as { data: Uint8Array } | null
+    )?.data
+  } finally {
+    db.close(false)
+  }
+  if (!data) return ''
+  try {
+    const fields = decodeFields(data)
+    const uri = stringOf(fields, 7) || stringOf(messageOf(fields, 1) ?? [], 1)
+    return uri.startsWith('file://') ? fileURLToPath(uri) : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Remove a conversation writeAgyConversation wrote in this process and agy has not added to: its
+ * database with the -wal and -shm files and its brain folder. `written` is what the write returned.
+ * Refused for any other id, and when the conversation holds more steps than were written or a request
+ * agy sent (gen_metadata): agy has run it, and what it added is the user's.
+ */
+export function removeAgyConversation(
+  root: string,
+  written: AgyWriteResult,
+): { ok: true } | { ok: false; error: string } {
+  if (!written.ok) return { ok: false, error: 'nothing was written' }
+  const mine = writtenHere.get(written.id)
+  if (
+    !mine ||
+    mine.dbPath !== written.dbPath ||
+    mine.brainDir !== written.brainDir ||
+    mine.dbPath !== join(root, 'conversations', `${written.id}.db`)
+  )
+    return { ok: false, error: `conversation ${written.id} was not written by the board in this run` }
+  if (existsSync(mine.dbPath)) {
+    let steps: number
+    let requests: number
+    try {
+      const db = new Database(mine.dbPath, { readonly: true })
+      try {
+        steps = (db.query('SELECT COUNT(*) AS n FROM steps').get() as { n: number }).n
+        requests = (db.query('SELECT COUNT(*) AS n FROM gen_metadata').get() as { n: number }).n
+      } finally {
+        db.close(false)
+      }
+    } catch (err) {
+      return { ok: false, error: `conversation ${written.id} could not be read: ${errorText(err)}` }
+    }
+    if (steps !== mine.steps || requests)
+      return {
+        ok: false,
+        error: `conversation ${written.id} has been run by agy (${steps} steps, ${mine.steps} written; ${requests} requests)`,
+      }
+  }
+  cleanupAgyClone(root, written.id)
+  writtenHere.delete(written.id)
+  return { ok: true }
+}
