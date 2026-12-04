@@ -12,7 +12,7 @@ import {
   varintField as num,
   stringField as str,
 } from '../../src/core/protobuf.ts'
-import { blobName, type Origin, RewoundError, type SessionEvent } from '../../src/core/session-log.ts'
+import { blobName, isSessionEvent, type Origin, RewoundError, type SessionEvent } from '../../src/core/session-log.ts'
 import { importAgy, renderAgy, SUMMARY_PREFIX } from '../../src/core/session-log-agy.ts'
 
 const SRC = 'f7d3c2a1-0000-4000-8000-00000000000a'
@@ -322,6 +322,33 @@ describe('import what agy wrote', () => {
       'user_bytes:19.4': 1,
       empty_user_input: 1,
     })
+  })
+
+  test('a result without its call, a call without an id and an image without a type are counted, not given to the store', () => {
+    const noId = [str(2, 'run_command'), str(3, '{}')]
+    const rows = [
+      agyRow(0, STEP.GENERIC, 3, [msg(140, [msg(2, [str(1, 'background output')])])]),
+      agyRow(1, STEP.PLANNER_RESPONSE, 3, [msg(20, [msg(7, noId), num(12, 2)])]),
+      agyRow(2, STEP.PLANNER_RESPONSE, 3, [msg(20, [str(1, 'Two calls.'), msg(7, noId), msg(7, agyCall), num(12, 2)])]),
+      agyRow(3, STEP.GENERIC, 3, [msg(140, [msg(2, [str(1, 'ls'), msg(4, [bytesField(2, PNG)])])])], [msg(4, noId)]),
+      agyRow(
+        4,
+        STEP.GENERIC,
+        3,
+        [msg(140, [msg(2, [str(1, 'a.txt'), msg(4, [bytesField(2, PNG)])])])],
+        [msg(4, agyCall)],
+      ),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events.every(isSessionEvent)).toBe(true)
+    expect(res.events.map(e => [e.kind, e.origin.ref])).toEqual([
+      ['assistant', '2'],
+      ['tool_result', '4'],
+    ])
+    expect(res.events[0]).toMatchObject({ calls: [{ id: 'call_42' }] })
+    expect(res.events[1]).toMatchObject({ parts: [{ type: 'text', text: 'a.txt' }] })
+    expect(res.blobs.size).toBe(0)
+    expect(res.left).toEqual({ tool_result_without_call: 2, call_without_id: 2, media_without_mime: 1 })
   })
 
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {

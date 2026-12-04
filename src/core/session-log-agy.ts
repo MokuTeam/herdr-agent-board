@@ -115,25 +115,33 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
         else if (c.text) events.push({ ...base, kind: 'user', parts: [{ type: 'text', text: c.text }] })
         else leave(left, 'empty_user_input')
         break
-      case 'planner':
+      case 'planner': {
         if (!done && row.status !== STEP_STATUS.CANCELED) {
           skip()
           break
         }
         if (c.thinking) leave(left, 'thinking')
         if (c.signatures) leave(left, 'thought_signature', c.signatures)
-        if (!c.text && !c.calls.length) leave(left, 'empty_response')
-        else
+        // The store takes a call only with an id, a result only with its call's id.
+        const calls = c.calls.filter(k => k.id)
+        if (calls.length < c.calls.length) leave(left, 'call_without_id', c.calls.length - calls.length)
+        if (c.text || calls.length)
           events.push({
             ...base,
             kind: 'assistant',
             text: c.text,
-            calls: c.calls.map(k => ({ id: k.id, name: k.name, input: inputOf(k.args) })),
+            calls: calls.map(k => ({ id: k.id, name: k.name, input: inputOf(k.args) })),
           })
+        else if (!c.calls.length) leave(left, 'empty_response')
         break
+      }
       case 'tool': {
         if (!done && row.status !== STEP_STATUS.CANCELED && row.status !== STEP_STATUS.ERROR) {
           skip()
+          break
+        }
+        if (!c.call.id) {
+          leave(left, 'tool_result_without_call')
           break
         }
         const parts: Part[] = []
@@ -141,6 +149,10 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
         const text = c.error && !c.output.includes(c.error) ? [c.output, c.error].filter(Boolean).join('\n') : c.output
         if (text) parts.push({ type: 'text', text })
         for (const m of c.media) {
+          if (!m.mime) {
+            leave(left, 'media_without_mime')
+            continue
+          }
           const blob = blobName(m.bytes)
           blobs.set(blob, m.bytes)
           parts.push({ type: 'image', mime: m.mime, blob })
