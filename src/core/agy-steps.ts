@@ -14,7 +14,6 @@ import {
   fieldsOf,
   messageField,
   messageOf,
-  numberOf,
   stringField,
   stringOf,
   textOf,
@@ -191,10 +190,16 @@ function checkFields(fields: readonly Field[], known: Known, path: string, out: 
   }
 }
 
-/** Milliseconds of a protobuf Timestamp {1: seconds, 2: nanos}. */
+/** A varint field as the signed 64-bit integer protobuf's int64 is. */
+const int64Of = (fields: readonly Field[], n: number): number | undefined => {
+  const f = fieldOf(fields, n)
+  return f?.wire === 0 ? Number(BigInt.asIntN(64, f.value)) : undefined
+}
+
+/** Milliseconds of a protobuf Timestamp {1: seconds, 2: nanos}; it may lie outside what a Date holds. */
 function msOf(ts: readonly Field[] | undefined): number | null {
-  const s = ts ? numberOf(ts, 1) : undefined
-  return s === undefined ? null : s * 1000 + Math.floor((numberOf(ts ?? [], 2) ?? 0) / 1e6)
+  const s = ts ? int64Of(ts, 1) : undefined
+  return s === undefined ? null : s * 1000 + Math.floor((int64Of(ts ?? [], 2) ?? 0) / 1e6)
 }
 
 const callOf = (fields: readonly Field[]): AgyCall => ({

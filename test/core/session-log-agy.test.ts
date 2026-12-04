@@ -377,6 +377,22 @@ describe('import what agy wrote', () => {
     expect(first.events).toMatchObject([{ kind: 'summary', text: 'Earlier work.' }])
   })
 
+  test("a step's time out of the range of a date is counted and the time before it kept; before 1970 is read as it is", () => {
+    const at = (idx: number, seconds: bigint) => {
+      const m = encodeFields([msg(1, [num(1, seconds), num(2, 0)]), num(3, 4)])
+      const step_payload = encodeFields([num(1, STEP.USER_INPUT), num(4, 3), bytesField(5, m), msg(19, [str(2, 'hi')])])
+      return { ...agyRow(idx, STEP.USER_INPUT, 3, []), metadata: m, step_payload }
+    }
+    const res = importAgy(SRC, [at(0, -1n), at(1, 2n ** 62n), at(2, 1796400000n), at(3, -(2n ** 63n))], null)
+    expect(res.events.map(e => e.at)).toEqual([
+      '1969-12-31T23:59:59.000Z',
+      '1969-12-31T23:59:59.000Z',
+      new Date(1796400000 * 1000).toISOString(),
+      new Date(1796400000 * 1000).toISOString(),
+    ])
+    expect(res.left).toEqual({ bad_timestamp: 2 })
+  })
+
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {
     const broken = { ...agyRow(2, STEP.USER_INPUT, 3, []), step_payload: new Uint8Array([0x0a, 0x09, 1]) }
     const rows = [

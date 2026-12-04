@@ -54,6 +54,9 @@ const SYSTEM_WRAP =
 
 const iso = (ms: number): string => new Date(ms).toISOString()
 
+/** The furthest a Date reaches from 1970, in ms: a step's time beyond it is counted and the time before it kept. */
+const MAX_DATE_MS = 8.64e15
+
 /** The statuses agy 1.5.24 leaves steps in at rest (done, 5, canceled, error, 8); 2 is running, any other is taken as not settled. */
 const SETTLED: ReadonlySet<number> = new Set([STEP_STATUS.DONE, 5, STEP_STATUS.CANCELED, STEP_STATUS.ERROR, 8])
 
@@ -100,7 +103,10 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
       continue
     }
     for (const path of view.unknown) leave(left, `unknown_field:${path}`)
-    if (view.at !== null) lastAt = view.at
+    if (view.at !== null) {
+      if (Math.abs(view.at) <= MAX_DATE_MS) lastAt = view.at
+      else leave(left, 'bad_timestamp')
+    }
     const origin: Origin = { provider: AGY_PROVIDER, session, ref: String(row.idx) }
     const base = { id: eventId(origin), at: iso(lastAt), origin }
     const c = view.content
