@@ -19,44 +19,31 @@ const typing = (calls: string[][]) =>
 
 describe('sendUrgent (#1126)', () => {
   for (const input of ['', '\x1b[2mTry running the tests\x1b[0m']) {
-    test(`working Claude with ${input ? 'dim placeholder' : 'empty input'} types via pane send-text + enter`, async () => {
+    test(`working Claude with ${input ? 'dim placeholder' : 'empty input'} reuses send() and preserves newlines and tabs`, async () => {
       const box = await sandbox()
       box.state({
         'agent get': agent('working'),
         'agent read': { text: prompt(input) },
-        'pane send-text': { result: {} },
-        'pane send-keys': { result: {} },
+        'agent prompt': { result: {} },
       })
+      const multiline = '-line one\n\nFile:\n/tmp/a.txt\tinfo'
       const out = await box.run('send', {
         item,
         cfg: { language: 'en' },
-        text: '-line one\nline two\tthree',
+        text: multiline,
         opts: { urgent: true },
       }).exited
       expect(out.code).toBe(0)
       expect(JSON.parse(out.stdout)).toEqual({ ok: true })
-      expect(typing(box.calls())).toEqual([
-        ['pane', 'send-text', 'pane1', ' -line one line two three'],
-        ['pane', 'send-keys', 'pane1', 'enter'],
-      ])
+      expect(typing(box.calls())).toEqual([['agent', 'prompt', 'pane1', ` ${multiline}`]])
     })
   }
 
-  test('sleeping Claude wakes first, waits for namedAgent, then types via pane send-text + enter', async () => {
+  test('sleeping Claude falls back to queue immediately without waking or calling herdr', async () => {
     const box = await sandbox()
-    box.state({ 'agent get': { error: 'must wake first' } })
     let wakes = 0
     const server = http.createServer((_req, res) => {
       wakes++
-      box.state({
-        'agent get': {
-          seq: [{ result: { agent: { agent: 'claude', agent_status: 'idle' } } }, agent('idle'), agent('idle')],
-        },
-        'agent read': { text: prompt('') },
-        'pane send-text': { result: {} },
-        'pane send-keys': { result: {} },
-      })
-      res.setHeader('content-type', 'application/json')
       res.end('{"ok":true}')
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -65,18 +52,16 @@ describe('sendUrgent (#1126)', () => {
         language: 'en',
         wakeUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
       }
-      const out = await box.run(
-        'send',
-        { item: { ...item, sleeping: true }, cfg, text: 'wake urgent', opts: { urgent: true } },
-        { BOARD_NAMED_WAIT_MS: '2000', BOARD_TEST_PACE: '0.02' },
-      ).exited
+      const out = await box.run('send', {
+        item: { ...item, sleeping: true },
+        cfg,
+        text: 'wake urgent',
+        opts: { urgent: true },
+      }).exited
       expect(out.code).toBe(0)
-      expect(JSON.parse(out.stdout)).toEqual({ ok: true })
-      expect(wakes).toBe(1)
-      expect(typing(box.calls())).toEqual([
-        ['pane', 'send-text', 'pane1', 'wake urgent'],
-        ['pane', 'send-keys', 'pane1', 'enter'],
-      ])
+      expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, why: 'session is asleep' })
+      expect(wakes).toBe(0)
+      expect(box.calls()).toEqual([])
     } finally {
       await new Promise(resolve => server.close(resolve))
     }
@@ -93,8 +78,7 @@ describe('sendUrgent (#1126)', () => {
       box.state({
         'agent get': agent(status),
         'agent read': { text },
-        'pane send-text': { result: {} },
-        'pane send-keys': { result: {} },
+        'agent prompt': { result: {} },
       })
       const out = await box.run('send', {
         item,
@@ -113,8 +97,7 @@ describe('sendUrgent (#1126)', () => {
     box.state({
       'agent get': agent('working'),
       'agent read': { text: prompt('half written thought') },
-      'pane send-text': { result: {} },
-      'pane send-keys': { result: {} },
+      'agent prompt': { result: {} },
     })
     const out = await box.run('send', {
       item,
@@ -166,8 +149,7 @@ describe('sendUrgent (#1126)', () => {
     box.state({
       'agent get': { seq: [agent('working', 'expected'), agent('working', 'replacement')] },
       'agent read': { text: prompt('') },
-      'pane send-text': { result: {} },
-      'pane send-keys': { result: {} },
+      'agent prompt': { result: {} },
     })
     const out = await box.run('send', {
       item,
@@ -178,5 +160,35 @@ describe('sendUrgent (#1126)', () => {
     expect(out.code).toBe(0)
     expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, why: 'session changed in pane' })
     expect(typing(box.calls())).toEqual([])
+  })
+
+  test('marks deliveryUnknown only when agent prompt throws after passing all checks', async () => {
+    const beforeBox = await sandbox()
+    beforeBox.state({
+      'agent get': agent('working'),
+      'agent read': { error: 'read failed' },
+      'agent prompt': { result: {} },
+    })
+    const beforeOut = await beforeBox.run('send', {
+      item,
+      cfg: { language: 'en' },
+      text: 'urgent',
+      opts: { urgent: true },
+    }).exited
+    expect(JSON.parse(beforeOut.stdout).deliveryUnknown).toBeUndefined()
+
+    const promptBox = await sandbox()
+    promptBox.state({
+      'agent get': agent('working'),
+      'agent read': { text: prompt('') },
+      'agent prompt': { error: 'rpc timeout' },
+    })
+    const promptOut = await promptBox.run('send', {
+      item,
+      cfg: { language: 'en' },
+      text: 'urgent',
+      opts: { urgent: true },
+    }).exited
+    expect(JSON.parse(promptOut.stdout)).toMatchObject({ ok: false, deliveryUnknown: true })
   })
 })

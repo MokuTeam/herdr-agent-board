@@ -75,6 +75,7 @@ export type ActionResult =
       code?: 'stale'
       wakeBusy?: boolean
       herdrDown?: boolean
+      unsupported?: boolean
       deliveryUnknown?: true
     }
 
@@ -707,6 +708,7 @@ export async function send(
     anyway = false,
     verifyDelivery = false,
     permitCodexDelivery,
+    requireAgent,
   }: {
     free?: boolean
     draft?: boolean
@@ -717,6 +719,7 @@ export async function send(
     anyway?: boolean
     verifyDelivery?: boolean
     permitCodexDelivery?: () => boolean
+    requireAgent?: string
   } = {},
 ): Promise<ActionResult> {
   const text = String(message ?? '').trim()
@@ -756,6 +759,7 @@ export async function send(
     pane = r.pane ?? pane
   }
   if (!pane) return { ok: false, error: t('err.noPane') }
+  let prompting = false
   try {
     // Only a Claude session just woken waits for its name; pi's names its session file at once.
     const named = (item.sleeping || woken) && !isPiItem(item)
@@ -780,6 +784,13 @@ export async function send(
       }
       // herdr no longer says blocked: the usual send below.
     } else if (before) return before
+    if (requireAgent) {
+      const actualKind = agent?.kind ?? item.agent ?? null
+      if (actualKind !== requireAgent) {
+        const label = actualKind || 'unknown agent'
+        return { ok: false, unsupported: true, error: `${label} does not support mid-turn delivery` }
+      }
+    }
     if (agent?.kind === 'claude' || item.agent === 'claude') {
       // Herdr can miss a dialog (e.g. Teach auto mode). Require the visible prompt for every
       // send; recent scrollback could still contain an old input box. Only scheduled messages
@@ -848,10 +859,15 @@ export async function send(
       return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
+    prompting = true
     await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])
     return { ok: true }
   } catch (err) {
-    return { ok: false, error: t('err.send', { name: item.name, why: messageOf(err) }) }
+    return {
+      ok: false,
+      error: t('err.send', { name: item.name, why: messageOf(err) }),
+      ...(requireAgent && prompting && { deliveryUnknown: true as const }),
+    }
   }
 }
 
@@ -869,9 +885,9 @@ export type UrgentResult =
     }
 
 /**
- * Type an urgent message (`board send --now`, #1126) directly into a Claude Code pane via
- * `pane send-text` + `pane send-keys enter`, even mid-turn. Wakes sleeping sessions first.
- * Refuses (for queue fallback) on unsupported harnesses, open dialogs, or drafts in the input box.
+ * Type an urgent message (`board send --now`, #1126) into a live Claude Code pane via `send()`,
+ * even mid-turn, preserving multi-line text and file paths. Sleeping sessions, unsupported
+ * harnesses, open dialogs, and input-box drafts fall back to the normal queue.
  */
 export async function sendUrgent(deps: Deps, item: Item, message: string): Promise<UrgentResult> {
   const text = String(message ?? '').trim()
@@ -886,60 +902,25 @@ export async function sendUrgent(deps: Deps, item: Item, message: string): Promi
       unsupported: true,
     }
   }
-  let pane = item.pane
-  if (item.sleeping) {
-    const r = await wake(deps, item).finally(() => deps.wake.forget())
-    if (!r.ok) return { ok: false, error: r.error, why: r.error }
-    pane = r.pane ?? pane
-  }
-  if (!pane) return { ok: false, error: t('err.noPane'), why: 'session has no pane' }
-  let typed = false
-  try {
-    const expectedSession = item.session ?? null
-    const agent = item.sleeping ? await namedAgent(pane, expectedSession) : await agentGet(pane)
-    if (!agent || (agent.session ?? null) !== expectedSession)
-      return { ok: false, error: t('err.sessionChanged', { name: item.name }), why: 'session changed in pane' }
-    const kind = agent.kind ?? item.agent ?? null
-    if (!canSendNowAgent(kind)) {
-      const label = kind || 'unknown agent'
-      return {
-        ok: false,
-        error: `${label} does not support mid-turn delivery`,
-        why: `${label} does not support mid-turn delivery`,
-        unsupported: true,
-      }
-    }
-    if (agent.status === 'blocked')
-      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }), why: 'dialog open' }
-    const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
-    if (draft === null)
-      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }), why: 'dialog open' }
-    if (draft !== '')
-      return {
-        ok: false,
-        busy: true,
-        draft: true,
-        error: t('err.draft', { name: item.name }),
-        why: 'draft in input box',
-      }
-    const fresh = await agentGet(pane)
-    if (!fresh || (fresh.session ?? null) !== expectedSession || (fresh.kind ?? item.agent ?? null) !== kind)
-      return { ok: false, error: t('err.sessionChanged', { name: item.name }), why: 'session changed in pane' }
-    if (fresh.status === 'blocked')
-      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }), why: 'dialog open' }
-    // `pane send-text` writes literally to the PTY; line breaks could submit half the message.
-    const singleLine = text.replace(/[\r\n\t]+/g, ' ')
-    typed = true
-    await herdr(['pane', 'send-text', pane, /^-/.test(singleLine) ? ` ${singleLine}` : singleLine], 10_000)
-    await herdr(['pane', 'send-keys', pane, 'enter'], 10_000)
-    return { ok: true }
-  } catch (err) {
-    const msg = messageOf(err)
-    return {
-      ok: false,
-      error: t('err.send', { name: item.name, why: msg }),
-      why: msg,
-      ...(typed && { deliveryUnknown: true as const }),
-    }
+  if (item.sleeping) return { ok: false, error: `${item.name} is asleep`, why: 'session is asleep' }
+
+  const r = await send(deps, item, text, { free: false, draft: true, requireAgent: 'claude' })
+  if (r.ok) return { ok: true }
+  const why = r.dialog
+    ? 'dialog open'
+    : r.draft
+      ? 'draft in input box'
+      : r.error === t('err.sessionChanged', { name: item.name })
+        ? 'session changed in pane'
+        : r.error
+  return {
+    ok: false,
+    error: r.error,
+    why,
+    ...(r.busy && { busy: true }),
+    ...(r.dialog && { dialog: true }),
+    ...(r.draft && { draft: true }),
+    ...(r.unsupported && { unsupported: true }),
+    ...(r.deliveryUnknown && { deliveryUnknown: true as const }),
   }
 }

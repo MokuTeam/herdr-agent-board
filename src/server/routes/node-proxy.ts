@@ -191,6 +191,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     init: RequestInit,
     req?: Request,
     limit?: AbortSignal,
+    opts?: { markNotSent?: boolean; uncertainOnDrop?: boolean },
   ): Promise<Response> {
     const ac = new AbortController()
     const end = (): void => ac.abort()
@@ -223,13 +224,15 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         if (isRecord(said) && said.error === 'node-offline' && !('device' in said)) {
           await res.body?.cancel()
           done()
-          return offline(device)
+          return opts?.markNotSent ? json(503, { error: 'node-offline', device, notSent: true }) : offline(device)
         }
       }
       return passed(res, done)
     } catch {
       done()
-      return offline(device)
+      return opts?.uncertainOnDrop
+        ? json(503, { error: 'node-offline', device, deliveryUnknown: true })
+        : offline(device)
     }
   }
 
@@ -294,6 +297,24 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         })
       }
       return json(res.status, isRecord(answer) ? answer : { ok: false, error: `HTTP ${res.status}` })
+    }
+    if (p.area === 'session' && p.rest === '/urgent' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r)
+        return r.code === 'node-offline'
+          ? json(503, { error: 'node-offline', device: p.device, notSent: true })
+          : r.refused
+      return forward(
+        p.device,
+        r.link,
+        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+        jsonInit(await ctx.rawBody()),
+        req,
+        undefined,
+        { markNotSent: true, uncertainOnDrop: true },
+      )
     }
     const stream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
     // A terminal's other requests are POSTs, as on this board (routes/terminal.ts).
