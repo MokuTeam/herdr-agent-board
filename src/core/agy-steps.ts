@@ -371,7 +371,10 @@ const callFields = (c: AgyCall): Field[] => [stringField(1, c.id), stringField(2
 /** Media inline, as {1: mime, 2: bytes}: agy's own adds where it saved a copy (5), which its model does not need. */
 const mediaField = (n: number, m: AgyMedia): Field => messageField(n, [stringField(1, m.mime), bytesField(2, m.bytes)])
 
-/** A user's message (USER_INPUT): the text, the text again as the message's one item, and its images (19.9). */
+/**
+ * A user's message (USER_INPUT): the text, the text again as the message's one item, and its images
+ * (19.9). Images without a text are written as agy 1.5.24 writes its own: no text and no item.
+ */
 export function userInputStep(
   idx: number,
   at: number,
@@ -384,8 +387,7 @@ export function userInputStep(
     STEP.USER_INPUT,
     metaOf(idx, at, SOURCE.USER, ids),
     messageField(19, [
-      stringField(2, text),
-      messageField(3, [stringField(1, text)]),
+      ...(text || !media.length ? [stringField(2, text), messageField(3, [stringField(1, text)])] : []),
       ...media.map(m => mediaField(9, m)),
     ]),
   )

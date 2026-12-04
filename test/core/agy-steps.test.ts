@@ -267,6 +267,16 @@ describe('readStep', () => {
     const back = readStep(decodeStep(encodeStep(written)))
     expect(back.content).toEqual({ kind: 'user', text: 'Two of them.', left: [], media })
     expect(back.unknown).toEqual([])
+    // Only images: no text and no items, as agy writes its own.
+    const only = userInputStep(0, AT, ids, '', [{ mime: 'image/png', bytes: PNG }])
+    const onlyBody = decodeFields((only.payload?.find(f => f.n === 19)?.value as Uint8Array) ?? new Uint8Array())
+    expect(onlyBody.map(f => f.n)).toEqual([9])
+    expect(readStep(decodeStep(encodeStep(only))).content).toEqual({
+      kind: 'user',
+      text: '',
+      left: [],
+      media: [{ mime: 'image/png', bytes: PNG }],
+    })
     // Without images the step is what it was.
     expect(encodeStep(userInputStep(0, AT, ids, 'hi', []))).toEqual(encodeStep(userInputStep(0, AT, ids, 'hi')))
   })
