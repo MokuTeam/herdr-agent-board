@@ -1,0 +1,68 @@
+// A large file read a line at a time (#1120): a Claude Code session file reaches hundreds of
+// megabytes, and the import that reads it (core/session-log-claude.ts importClaude) runs in a
+// command's own process under a memory limit.
+import { closeSync, openSync, readSync } from 'node:fs'
+
+const CHUNK = 1 << 20
+
+/**
+ * A full collection after every this many bytes read. Measured on a 577 MB session file imported
+ * by `board switch`'s import under MemoryMax=1G (Bun 1.4.3, Linux, peak RSS): 760 to 901 MB
+ * without a collection, 299 MB with one every 16 MB, 345 to 358 MB every 32 MB, 379 MB every
+ * 64 MB, about 5.5 s each time; an eden collection every 32 MB left it at 574 MB.
+ */
+export const COLLECT_EVERY = 32 << 20
+
+/**
+ * The lines of a file, without their line breaks; the last one also when the file does not end in
+ * one. The same lines as a streaming TextDecoder split at '\n' (a byte order mark taken off the
+ * first line only, bytes that are not UTF-8 as U+FFFD), but each line is decoded once from its
+ * bytes: a line longer than a chunk is joined as bytes, not copied again as text on every chunk.
+ *
+ * For a short-lived command's process that reads a large file under a memory limit, such as an
+ * import of a session file: JSC frees the garbage of what it parses late and does not see the
+ * cgroup's limit, so the process would be killed before it collected. So this reader runs a full
+ * collection every COLLECT_EVERY bytes it reads. Never in the web board's process: a full
+ * collection stops the whole process while it runs.
+ */
+export function* fileLines(path: string, chunk = CHUNK): Generator<string> {
+  const fd = openSync(path, 'r')
+  const buf = Buffer.allocUnsafe(chunk)
+  // Each line is decoded on its own: only the file's first one may lose a byte order mark.
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  let first = true
+  const text = (bytes: Uint8Array): string => {
+    const s = decoder.decode(bytes)
+    if (!first) return s
+    first = false
+    return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s
+  }
+  // The bytes of a line begun in an earlier chunk.
+  let begun: Uint8Array[] = []
+  let read = 0
+  try {
+    for (;;) {
+      const got = readSync(fd, buf, 0, chunk, null)
+      if (!got) break
+      read += got
+      const bytes = buf.subarray(0, got)
+      let from = 0
+      for (let nl = bytes.indexOf(10); nl !== -1; nl = bytes.indexOf(10, from)) {
+        const end = bytes.subarray(from, nl)
+        from = nl + 1
+        const line = begun.length ? text(Buffer.concat([...begun, end])) : text(end)
+        begun = []
+        yield line
+        if (read >= COLLECT_EVERY) {
+          read = 0
+          Bun.gc(true)
+        }
+      }
+      // Copied: the buffer is read into again.
+      if (from < got) begun.push(Buffer.from(bytes.subarray(from)))
+    }
+    if (begun.length) yield text(Buffer.concat(begun))
+  } finally {
+    closeSync(fd)
+  }
+}
