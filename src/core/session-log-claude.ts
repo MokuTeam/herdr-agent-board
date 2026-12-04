@@ -313,8 +313,10 @@ export interface ClaudeImport {
  *   each id once), and a tool id they rewrote is mapped back in the results Claude Code added.
  * - system:local_command records (a slash command and its output) are notes: Claude Code sends them.
  *
- * `blobs`: the images the returned events name, and only those (an image before the watermark
- * is in the log already, with the events that name it).
+ * `blobs`: the images the returned events name, and only those. An image before the watermark is
+ * in the log already, with the events that name it; one no returned event holds (in a queued
+ * message that becomes a note, counted in `left`, or in a rendered record that cannot be read
+ * back) is not kept either.
  *
  * `upTo`: the last record of the chain, the watermark for the next import. Throws RewoundError
  * when `after` is no longer on the chain. Every record of the chain after the watermark that
@@ -348,6 +350,15 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   const counted: Record<string, number> = {}
   const events: SessionEvent[] = []
   const fresh = new Set<SessionEvent>()
+  // The bytes of a returned event's images, from the record that holds them: the result holds no others.
+  const keepImages = (e: SessionEvent, found: ReadonlyMap<string, Uint8Array>): void => {
+    if (e.kind !== 'user' && e.kind !== 'tool_result') return
+    for (const p of e.parts) {
+      if (p.type !== 'image') continue
+      const bytes = found.get(p.blob)
+      if (bytes) blobs.set(p.blob, bytes)
+    }
+  }
   // The chain index of the record each event came from, and the summaries whose upTo is named once
   // it is known which events are kept (a thinking-only message is not).
   const where = new Map<SessionEvent, number>()
@@ -368,13 +379,16 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
     const uuid = str(r.uuid)
     if (Number.isFinite(Date.parse(str(r.timestamp)))) at = str(r.timestamp)
     const origin: Origin = { provider: CLAUDE, session, ref: uuid }
-    // The images of a record before the watermark are not returned: the log holds them already.
-    const sink = isNew ? blobs : new Map<string, Uint8Array>()
+    // The images this record holds: those of its returned events go into the result with them.
+    const found = new Map<string, Uint8Array>()
     let n = 0
     const add = (e: EventBody): SessionEvent => {
       const ev = { id: eventId(origin, n++), at, origin, ...e } as SessionEvent
       events.push(ev)
-      if (isNew) fresh.add(ev)
+      if (isNew) {
+        fresh.add(ev)
+        keepImages(ev, found)
+      }
       where.set(ev, i)
       return ev
     }
@@ -382,10 +396,13 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
     const mark = markOf(r)
     if (mark) {
       Object.assign(ids, mark.ids)
-      const back = unrender(r, mark.events, ids, sink)
+      const back = unrender(r, mark.events, ids, found)
       for (const ev of back) {
         events.push(ev)
-        if (isNew) fresh.add(ev)
+        if (isNew) {
+          fresh.add(ev)
+          keepImages(ev, found)
+        }
         where.set(ev, i)
         if (ev.kind === 'assistant') {
           const msgId = str(rec(r.message)?.id) || uuid
@@ -465,12 +482,12 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         const parts =
           typeof c === 'string'
             ? [{ type: 'text' as const, text: c }]
-            : partsOf(list(c), sink, isNew ? counted : {}, 'tool_result')
+            : partsOf(list(c), found, isNew ? counted : {}, 'tool_result')
         const call = str(b.tool_use_id)
         add({ kind: 'tool_result', call: ids[call] ?? call, parts, ...(b.is_error === true && { error: true }) })
       }
       if (rest.length) {
-        const parts = partsOf(rest, sink, isNew ? counted : {}, 'user')
+        const parts = partsOf(rest, found, isNew ? counted : {}, 'user')
         if (parts.length) add({ kind: 'user', parts })
       }
       return
@@ -483,7 +500,7 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         const parts =
           typeof prompt === 'string'
             ? [{ type: 'text' as const, text: prompt }]
-            : partsOf(list(prompt), sink, isNew ? counted : {}, 'queued_command')
+            : partsOf(list(prompt), found, isNew ? counted : {}, 'queued_command')
         const from = str(rec(a?.origin)?.kind)
         if (!parts.length) count('attachment:queued_command:empty')
         else if (a?.isMeta === true || str(a?.commandMode) !== 'prompt' || (from && from !== 'human')) {
@@ -519,7 +536,7 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
         add({ kind: 'assistant', text: '', calls: [{ id: call, name: 'Poll', input: {} }] })
         const envelopes = list(a?.envelopes).map(e => (typeof e === 'string' ? e : JSON.stringify(e)))
         // media: per envelope, the images (and documents) it delivered.
-        const media = partsOf(list(a?.media).flatMap(list), sink, isNew ? counted : {}, 'poll_events')
+        const media = partsOf(list(a?.media).flatMap(list), found, isNew ? counted : {}, 'poll_events')
         add({ kind: 'tool_result', call, parts: [{ type: 'text', text: envelopes.join('\n') }, ...media] })
         return
       }
@@ -565,10 +582,6 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   const empty = [...fresh].filter(e => !kept(e)).length
   if (empty) leave(counted, 'assistant:thinking only', empty)
   for (const [k, v] of Object.entries(counted)) leave(left, k, v)
-  const named = new Set(
-    out.flatMap(e => ('parts' in e ? e.parts.flatMap(p => (p.type === 'image' ? [p.blob] : [])) : [])),
-  )
-  for (const blob of blobs.keys()) if (!named.has(blob)) blobs.delete(blob)
   return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
 }
 

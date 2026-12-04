@@ -213,6 +213,36 @@ describe('import', () => {
     })
   })
 
+  test('an image no returned event holds is not kept: one in a queued message that becomes a note', () => {
+    const [X, Y] = [new Uint8Array([4, 4]), new Uint8Array([5, 5])]
+    const image = (bytes: Uint8Array) => ({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: Buffer.from(bytes).toString('base64') },
+    })
+    const r = importClaude(
+      lines([
+        user('q0', null, 'go'),
+        att('q1', 'q0', {
+          type: 'queued_command',
+          prompt: [text('<task-notification>done</task-notification>'), image(X)],
+          commandMode: 'task-notification',
+          origin: { kind: 'task-notification' },
+        }),
+        att('q2', 'q1', {
+          type: 'queued_command',
+          prompt: [text('look'), image(Y)],
+          commandMode: 'prompt',
+          origin: { kind: 'human' },
+        }),
+      ]),
+      { session: SID },
+    )
+    expect(r.events.map(e => e.kind)).toEqual(['user', 'note', 'user'])
+    expect(r.events[1]).toMatchObject({ text: '<task-notification>done</task-notification>' })
+    expect([...r.blobs.keys()]).toEqual([blobName(Y)])
+    expect(r.left).toEqual({ 'queued_command:image': 1 })
+  })
+
   test('after a watermark, only the blobs the returned events name; an image on both sides is among them', () => {
     const [A, B, C] = [new Uint8Array([1, 1]), new Uint8Array([2, 2]), new Uint8Array([3, 3])]
     const image = (bytes: Uint8Array) => ({
