@@ -1,5 +1,12 @@
 // Web model and response guards for token spend (#636, #1003).
-import { addDays, formatTokens, isSpendReport, type SessionSpend, type SpendCounts } from '../../../src/core/spend.ts'
+import {
+  addDays,
+  type CardSpend,
+  formatTokens,
+  isSpendReport,
+  type SessionSpend,
+  type SpendCounts,
+} from '../../../src/core/spend.ts'
 import type { Lang, Translator } from '../../../src/core/types.ts'
 
 export { isSpendReport }
@@ -22,7 +29,7 @@ export function spendSheetLine(spend: SessionSpend, today: string, t: Translator
   return base
 }
 
-export function spendSheetTooltip(spend: SessionSpend, today: string, t: Translator): string {
+export function spendSheetTooltip(spend: CardSpend, today: string, t: Translator): string {
   const c = spend.total
   const parts = [
     `${t('spend.total')}: ${c.total.toLocaleString()}`,
@@ -34,6 +41,11 @@ export function spendSheetTooltip(spend: SessionSpend, today: string, t: Transla
   ]
   const todayCount = spend.byDay[today]?.total ?? 0
   if (todayCount > 0) parts.push(t('spend.sheetToday', { today: todayCount.toLocaleString() }))
+  // A card that followed its session to other ids (#1119): how many of its sessions the numbers cover.
+  if (spend.chain) {
+    parts.push(t('spend.chain', { n: spend.chain.sessions, counted: spend.chain.counted }))
+    if (spend.chain.agy > 0) parts.push(t('spend.chainAgy', { n: spend.chain.agy }))
+  }
   return parts.join(' · ')
 }
 

@@ -39,6 +39,11 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'spend.col.sessions': 'Sessions',
     'spend.sheetLine': 'Spend {total} · in {input} · out {output} · cache {cache}',
     'spend.sheetToday': 'today {today}',
+    'spend.chain': ['Counted {counted} of {n} session of this card', 'Counted {counted} of {n} sessions of this card'],
+    'spend.chainAgy': [
+      '{n} Antigravity session not counted: no spend for Antigravity yet',
+      '{n} Antigravity sessions not counted: no spend for Antigravity yet',
+    ],
     'spend.loading': 'Reading transcripts...',
     'spend.empty': 'No token spend in this period.',
     'spend.loadError': 'Could not load token spend: {error}',
@@ -82,6 +87,16 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'spend.col.sessions': 'Сессии',
     'spend.sheetLine': 'Расход {total} · вход {input} · выход {output} · кэш {cache}',
     'spend.sheetToday': 'сегодня {today}',
+    'spend.chain': [
+      'Учтено {counted} из {n} сессии карточки',
+      'Учтено {counted} из {n} сессий карточки',
+      'Учтено {counted} из {n} сессий карточки',
+    ],
+    'spend.chainAgy': [
+      '{n} сессия Antigravity не учтена: расход Antigravity пока не считается',
+      '{n} сессии Antigravity не учтены: расход Antigravity пока не считается',
+      '{n} сессий Antigravity не учтено: расход Antigravity пока не считается',
+    ],
     'spend.loading': 'Чтение транскриптов...',
     'spend.empty': 'За этот период расхода токенов нет.',
     'spend.loadError': 'Не удалось загрузить расход токенов: {error}',

@@ -8,7 +8,7 @@
 // ever open, the empty places of the page.
 import { Fragment, type KeyboardEvent, type MouseEvent, useRef } from 'react'
 import { bgTaskActive } from '../../../../src/core/bg-task.ts'
-import type { SessionSpend } from '../../../../src/core/spend.ts'
+import type { CardSpend } from '../../../../src/core/spend.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import type { SheetPick } from '../../hooks/useContextMenus.ts'
@@ -17,12 +17,14 @@ import { categoryInfo, catOf, colOf } from '../../models/board-view.ts'
 import { cardChecklist } from '../../models/card.ts'
 import { nodeLook } from '../../models/devices.ts'
 import { linkedSessions } from '../../models/helper-model.ts'
-import { foldLine, sheetHead, type WorkspaceFact } from '../../models/sheet.ts'
+import { providerOf } from '../../models/provider.ts'
+import { type ChainFact, foldLine, sheetHead, type WorkspaceFact } from '../../models/sheet.ts'
 import { spendSheetLine, spendSheetTooltip } from '../../models/spend.ts'
 import { COLUMN_COLORS } from '../../models/toolbar.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { DeviceFacts } from '../devices/DeviceChip.tsx'
 import { ChevronGlyph, MoonGlyph, StarGlyph, UpDownGlyph, WriteGlyph } from '../icons.tsx'
+import { ProviderMark } from '../ProviderMark.tsx'
 import { SheetThreads } from '../threads/bits.tsx'
 import type { ScheduleActions } from './ScheduleRow.tsx'
 import { SheetCard } from './SheetCard.tsx'
@@ -66,8 +68,8 @@ export interface HeadFold {
 export interface SheetHeadProps {
   item: Item | null
   missing: boolean
-  /** Token spend across this session's transcript (#636); absent or null when not read or 0. */
-  spend?: SessionSpend | null | undefined
+  /** Token spend across this session's transcript (#636), or its card's chain (#1119); absent or null when not read or 0. */
+  spend?: CardSpend | null | undefined
   /** Rename where the name is (hooks/useRenameInPlace.ts). */
   onRename?: ((name: HTMLElement) => void) | undefined
   /** Rename the session's herdr workspace where its name is; without it, the name is the line's text. */
@@ -76,16 +78,43 @@ export interface SheetHeadProps {
   fold?: HeadFold | undefined
 }
 
+/** The chain of a card's sessions (#1119): a provider's mark each, the time it began beside it. */
+function Chain({ part }: { part: ChainFact }) {
+  return (
+    <span className="sheet-chain" title={part.title}>
+      {part.chain.map((mark, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the links in their order
+        <Fragment key={i}>
+          {i > 0 && (
+            <span className="chain-arrow" aria-hidden="true">
+              →
+            </span>
+          )}
+          {providerOf({ agent: mark.agent }) ? (
+            <ProviderMark item={{ agent: mark.agent }} title={mark.title} />
+          ) : (
+            <span className="chain-name" title={mark.title}>
+              {mark.agent}
+            </span>
+          )}
+          {mark.when && <span className="chain-when">{mark.when}</span>}
+        </Fragment>
+      ))}
+    </span>
+  )
+}
+
 /** One fact of the line under the name: the workspace's name a button where it can be renamed. */
 function Fact({
   part,
   onRenameWorkspace,
 }: {
-  part: string | WorkspaceFact
+  part: string | WorkspaceFact | ChainFact
   onRenameWorkspace: ((name: HTMLElement) => void) | undefined
 }) {
   const t = useT()
   if (typeof part === 'string') return <span>{part}</span>
+  if ('chain' in part) return <Chain part={part} />
   const { before, name, after } = part
   if (!onRenameWorkspace) return <span>{`${before}${name}${after}`}</span>
   return (
