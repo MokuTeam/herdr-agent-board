@@ -398,3 +398,81 @@ test('#912 board agents without a session on a node goes via /api/node-cli, and 
     server.stop(true)
   }
 })
+
+test('#1126 board send --now delivers immediately when /urgent succeeds and falls back to queue with reason otherwise', async () => {
+  const box = await sandbox()
+  const AGY_ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
+  const urgentCalls: { path: string; body: unknown }[] = []
+  let urgentAnswer: { status: number; body: unknown } = { status: 200, body: { ok: true } }
+  const boardPayload = {
+    items: [
+      { key: ME, session: ME, agent: 'claude', name: 'Laptop Work', pane: 'w1:p1', status: 'working' },
+      { key: MON, session: MON, agent: 'claude', name: 'Monitor', pane: 'w1:p2', cwd: 'C:\\Work', status: 'working' },
+      { key: AGY_ID, session: AGY_ID, agent: 'agy', name: 'Gemini', pane: 'w1:p3', status: 'working' },
+    ],
+    devices: [{ id: 'local', link: null, status: { id: 'laptop' } }],
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (req.method === 'GET' && path === '/api/board') return Response.json(boardPayload)
+      if (req.method === 'POST' && path.endsWith('/urgent')) {
+        urgentCalls.push({ path, body: await req.json() })
+        return Response.json(urgentAnswer.body, { status: urgentAnswer.status })
+      }
+      if (req.method === 'POST' && path === '/api/node/call') {
+        urgentCalls.push({ path, body: await req.json() })
+        return Response.json({ state: 'answered', code: 0, out: ['ok · typed in now'], err: [] })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    config(box, { port: server.port, nodes: { id: 'laptop' } })
+    const ok = await send(box, ['--now', 'Monitor', 'stop tests now'])
+    expect(ok).toEqual({
+      code: 0,
+      out: 'ok · typed in now for Monitor [4f5a6b7c] on laptop; the answer comes back as a board reminder',
+    })
+    expect(urgentCalls).toHaveLength(1)
+    expect(urgentCalls[0]?.path).toBe(`/api/session/${MON}/urgent`)
+    expect(urgentCalls[0]?.body).toMatchObject({
+      text: '[board reminder from Laptop Work; answer with board send "Laptop Work [3e4f5a6b]" "<your answer>"] stop tests now',
+      session: MON,
+    })
+    expect(scheduled(box)).toEqual([])
+
+    // Refusal with dialog -> falls back to normal schedule entry with reason.
+    urgentAnswer = { status: 409, body: { ok: false, busy: true, dialog: true, why: 'dialog open' } }
+    const dialog = await send(box, ['--now', 'Monitor', 'queued dialog'])
+    expect(dialog.code).toBe(0)
+    expect(dialog.out).toContain('ok · queued for Monitor [4f5a6b7c] on laptop (queued: dialog open):')
+    expect(scheduled(box)).toMatchObject([{ key: MON, text: 'queued dialog', idle: true }])
+
+    // Older board returning 404 -> falls back cleanly.
+    urgentAnswer = { status: 404, body: { error: 'not found' } }
+    const older = await send(box, ['--now', 'Monitor', 'queued older'])
+    expect(older.code).toBe(0)
+    expect(older.out).toContain('(queued: older board does not support --now)')
+
+    // Unsupported harness (agy) -> skips HTTP /urgent and queues directly.
+    const callsBeforeAgy = urgentCalls.length
+    const agy = await send(box, ['--now', 'Gemini', 'queued agy'])
+    expect(agy.code).toBe(0)
+    expect(agy.out).toContain('(queued: agy does not support mid-turn delivery)')
+    expect(urgentCalls).toHaveLength(callsBeforeAgy)
+
+    // On a node: forwards --now via /api/node/call.
+    config(box, { port: server.port, node: { id: 'server-2', port: 12430 } })
+    const nodeRes = await send(box, ['--now', 'Monitor', 'from node'])
+    expect(nodeRes).toEqual({ code: 0, out: 'ok · typed in now' })
+    expect(urgentCalls.at(-1)).toEqual({
+      path: '/api/node/call',
+      body: { cmd: 'send', argv: ['--now', '--', 'Monitor', 'from node'], session: ME, lane: null, files: [] },
+    })
+  } finally {
+    server.stop(true)
+  }
+})

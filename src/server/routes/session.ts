@@ -48,6 +48,7 @@ import {
   NAMED_POLL_MS,
   namedWaitMs,
   send,
+  sendUrgent,
   sleepSession,
   wake,
   wakeAnswers,
@@ -254,6 +255,21 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   })
 }
 
+function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
+  const { deps } = app
+  if ((body.session ?? null) !== (item.session ?? null))
+    return Promise.resolve({ ...changed(item), why: 'session changed in pane' })
+  const text = String(body.text ?? '').trim()
+  if (!text) return Promise.resolve({ ok: false, error: t('err.emptyMessage'), why: 'empty message' })
+  return app.gate(item.key, body.requestId ?? randomUUID(), ['urgent', body.session ?? null, text], async () => {
+    const fresh = await freshItem(deps, item)
+    const moved = item.sleeping && !!item.session
+    if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved))
+      return { ...changed(item), why: 'session changed in pane' }
+    return sendUrgent(deps, fresh, text)
+  })
+}
+
 /**
  * The card's session in a new snapshot. One the card shows asleep may have just woken (by wake,
  * Telegram or by hand) in a pane herdr does not name it in yet (#267): looked for again for a few
@@ -442,6 +458,7 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
   'handoff',
   'stop',
   'sendnow',
+  'urgent',
 ])
 
 /**
@@ -476,6 +493,8 @@ async function act(
       return restart(deps, item, await body())
     case 'message':
       return message(app, item, await body())
+    case 'urgent':
+      return urgent(app, item, await body())
     case 'answer':
     case 'permit':
       return answer(app, item, action, await body())
@@ -811,7 +830,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     // Actions that go through herdr wait for a board that can reach it; card edits and the rest do not.
     {
       method: 'POST',
-      path: /^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message)$/,
+      path: /^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message|urgent)$/,
       guard: ['board-header', 'fresh-data'],
       handle: action,
     },

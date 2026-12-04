@@ -1724,6 +1724,9 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
 - `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this
   computer's or a node's, due now and typed in once it is free, waking it first if it sleeps.
+  `board send --now <name|key> "<text>"` (and MCP `agents` `send` with `now: true`, #1126) is for
+  urgent messages only: types directly into a Claude Code pane even mid-turn when no dialog or
+  draft is open, falling back to the normal queue with a reason otherwise.
   A name two sessions share takes the ref the error lists (`"Name [1a2b3c4d]"`). The receiver's
   prompt says how to answer: `board send "<sender> [<ref>]" "<answer>"`, from whichever computer
   it runs on. On a node the command goes to the master over the uplink; with the master away it

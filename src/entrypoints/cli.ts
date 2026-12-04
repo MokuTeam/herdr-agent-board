@@ -911,11 +911,16 @@ async function boardProfiles(): Promise<ProfileSet> {
   return isRecord(own) && typeof own.dir === 'string' ? profileSet(set.list, own.dir) : set
 }
 
-/** Shared implementation of `board send` (#619, #1035) and MCP `SendMessage` (#628). */
+/** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
 async function runSend(
   to: string,
   message: string,
-  { files = [], fresh = false, config = cfg }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg } = {},
+  {
+    files = [],
+    fresh = false,
+    config = cfg,
+    now: urgent = false,
+  }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg; now?: boolean } = {},
 ): Promise<{ code: number; out: string[]; err: string[] }> {
   if (!to.trim() || !message.trim())
     return { code: 1, out: [], err: ['usage: board send <name|key> "<text>" [--file <path>]...'] }
@@ -924,7 +929,7 @@ async function runSend(
   const node = nodeConfig(config.node)
   if (node) {
     const { callBoard } = await import('./node-call.ts')
-    let argv: string[] = [to, message]
+    let argv: string[] = urgent ? ['--now', '--', to, message] : [to, message]
     let absFiles: string[] = []
     if (files.length) {
       const [{ statSendFiles }, A] = await Promise.all([
@@ -951,12 +956,12 @@ async function runSend(
       }
       const paths = stated.items.map(i => i.abs)
       if (sameDevice) {
-        argv = ['--', to, A.appendSendFiles(message, paths)]
+        argv = [...(urgent ? ['--now'] : []), '--', to, A.appendSendFiles(message, paths)]
       } else {
         const msgErr = A.checkSendFilesMessage(message)
         if (msgErr) return { code: 1, out: [], err: [msgErr] }
         absFiles = paths
-        argv = [...absFiles.flatMap(f => ['--file', f]), '--', to, message]
+        argv = [...(urgent ? ['--now'] : []), ...absFiles.flatMap(f => ['--file', f]), '--', to, message]
       }
     }
     const answer = await callBoard(config.port)({
@@ -1019,6 +1024,22 @@ async function runSend(
     plan = make(A.appendSendFiles(message, delivered, slot || undefined))
     if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   }
+  if (urgent) {
+    const [{ deliverUrgent }, { promptOf }] = await Promise.all([
+      import('../adapters/send-urgent.ts'),
+      import('../core/schedule-rules.ts'),
+    ])
+    const prompt = promptOf({ ...plan.entry, id: '' }, now)
+    const port = typeof config.port === 'number' ? config.port : 12422
+    const r = await deliverUrgent({ target: plan.target, prompt, port, offline: A.offlineDevices(body) })
+    if (r.ok) return { code: 0, out: [A.typedNowLine(plan.target, own)], err: [] }
+    if (!r.queue) return { code: 1, out: [], err: [r.error] }
+    addEntry(plan.entry)
+    const note = (await schedulerRuns(config, async () => body))
+      ? ''
+      : ' · note: no board with the scheduler is running now; this goes out once one runs (late, with a note)'
+    return { code: 0, out: [`${A.queuedFallbackLine(plan.target, own, r.why)}${note}`], err: [] }
+  }
   addEntry(plan.entry)
   const note = (await schedulerRuns(config, async () => body))
     ? ''
@@ -1027,17 +1048,21 @@ async function runSend(
 }
 
 /**
- * `board send <name|key> "<text>" [--file <path>]...` (#619, #1035, core/agent-send.ts): a message
- * to a session on the board, this computer's or a node's, typed in once it is free and waking it
- * first if it sleeps; the answer comes back the same way. A name two sessions share takes the ref
- * the list shows ("Name [1a2b3c4d]"). On a node it goes to the master, which holds the board
- * (services/nodes/uplink.ts), and is not kept when the master is not there.
+ * `board send [--now] <name|key> "<text>" [--file <path>]...` (#619, #1035, #1126, core/agent-send.ts):
+ * a message to a session on the board, this computer's or a node's, typed in once it is free and
+ * waking it first if it sleeps; the answer comes back the same way. With `--now`, types directly
+ * into a Claude Code pane even mid-turn (falling back to the queue if not possible). A name two
+ * sessions share takes the ref the list shows ("Name [1a2b3c4d]"). On a node it goes to the master,
+ * which holds the board (services/nodes/uplink.ts), and is not kept when the master is not there.
  */
 async function sendCmd(): Promise<void> {
   const { parseSendArgs } = await import('../core/agent-send.ts')
   const parsed = parseSendArgs(rest)
   if ('error' in parsed) throw new Error(parsed.error)
-  const r = await runSend(parsed.to, parsed.message, { files: parsed.files })
+  const r = await runSend(parsed.to, parsed.message, {
+    files: parsed.files,
+    ...(parsed.now && { now: true }),
+  })
   for (const l of r.out) console.log(l)
   if (r.code !== 0) {
     // Preserve direct CLI error format (`board: ...`) for local errors, while keeping master lines verbatim.
@@ -4896,9 +4921,13 @@ async function mcpCommand(): Promise<void> {
           return { code: 1, out: [], err: [messageOf(e)] }
         }
       },
-      sendMessage: async (to, message) => {
+      sendMessage: async (to, message, opts) => {
         try {
-          return await runSend(to, message, { fresh: true, config: loadConfig() })
+          return await runSend(to, message, {
+            fresh: true,
+            config: loadConfig(),
+            ...(opts?.now && { now: true }),
+          })
         } catch (e) {
           return { code: 1, out: [], err: [messageOf(e)] }
         }
