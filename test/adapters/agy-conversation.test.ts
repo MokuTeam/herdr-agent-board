@@ -2,7 +2,7 @@
 // board writes has agy's own schema, holds exactly the rendered steps, and leaves every other file of
 // the agy home as it was. Every database here is built in a temp folder.
 import { Database } from 'bun:sqlite'
-import { describe, expect, onTestFinished, test } from 'bun:test'
+import { describe, expect, onTestFinished, spyOn, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,7 @@ import {
   removeAgyConversation,
   writeAgyConversation,
 } from '../../src/adapters/agy-conversation.ts'
+import * as jsonStore from '../../src/adapters/json-store.ts'
 import { AGY_SCHEMA, agyGate, fingerprintProblems } from '../../src/core/agy-conversation.ts'
 import { encodeStep, plannerStep, userInputStep } from '../../src/core/agy-steps.ts'
 import { decodeFields, encodeFields, messageField, stringField, stringOf } from '../../src/core/protobuf.ts'
@@ -145,6 +146,17 @@ describe('writeAgyConversation', () => {
     expect(readFileSync(join(logs, 'transcript.jsonl'), 'utf8')).toBe(lines)
     expect(readFileSync(join(logs, 'transcript_full.jsonl'), 'utf8')).toBe(lines)
     expect(['.user_uploaded', 'scratch'].map(d => statSync(join(res.brainDir, d)).isDirectory())).toEqual([true, true])
+  })
+
+  test('the database goes into place through renameWithRetry, as the other stores', () => {
+    const root = tempRoot()
+    const rename = spyOn(jsonStore, 'renameWithRetry')
+    onTestFinished(() => rename.mockRestore())
+    const res = writeAgyConversation(root, ids, render(), { cwd: root })
+    if (!res.ok) throw new Error(res.error)
+    expect(rename.mock.calls).toEqual([
+      [join(root, 'conversations', `.board-${ids.cascade}-${process.pid}.db.tmp`), res.dbPath],
+    ])
   })
 
   test('an id already there, not an id, a relative workspace and no steps are refused without writing', () => {

@@ -7,7 +7,7 @@
 // was written is read back and compared before it counts; a write that does not hold is removed.
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isAgySession } from '../core/agy.ts'
@@ -27,6 +27,7 @@ import { type AgyStepRow, STEP_COLUMNS, type StepIds } from '../core/agy-steps.t
 import { decodeFields, messageOf, stringOf } from '../core/protobuf.ts'
 import { type AgyRender, importAgy } from '../core/session-log-agy.ts'
 import { cleanupAgyClone } from './agy-fork.ts'
+import { renameWithRetry } from './json-store.ts'
 
 const SELECT_STEPS = `SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE idx >= ? ORDER BY idx`
 
@@ -152,7 +153,7 @@ export function writeAgyConversation(
     const problems = checkWritten(tmp, logs, ids, render, blob, transcript)
     if (problems.length) throw new Error(`the conversation read back differs: ${problems.join('; ')}`)
     // Last, so agy never lists a conversation that is not whole.
-    renameSync(tmp, dbPath)
+    renameWithRetry(tmp, dbPath)
     return { ok: true, id, dbPath, brainDir, steps: render.rows.length }
   } catch (err) {
     for (const f of tmpFiles) rmSync(f, { force: true })
