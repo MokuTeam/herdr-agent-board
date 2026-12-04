@@ -19,14 +19,19 @@ export function parseAgyVersion(raw: string): AgySemver | null {
   return [major, minor, patch]
 }
 
-/** Whether `version` is `1.5.18` or newer (where `/fork` and `parent_references` are supported). */
-export function agyVersionSupportsFork(version: AgySemver | null): boolean {
+/** Whether `version` is `min` or newer. */
+export function agyVersionAtLeast(version: AgySemver | null, min: AgySemver): boolean {
   if (!version) return false
   const [a, b, c] = version
-  const [ma, mb, mc] = MIN_AGY_FORK_VERSION
+  const [ma, mb, mc] = min
   if (a !== ma) return a > ma
   if (b !== mb) return b > mb
   return c >= mc
+}
+
+/** Whether `version` is `1.5.18` or newer (where `/fork` and `parent_references` are supported). */
+export function agyVersionSupportsFork(version: AgySemver | null): boolean {
+  return agyVersionAtLeast(version, MIN_AGY_FORK_VERSION)
 }
 
 function encodeVarint(n: number): number[] {

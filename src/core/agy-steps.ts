@@ -286,8 +286,10 @@ export interface StepIds {
 /** Who made a step (metadata field 3). */
 const SOURCE = { MODEL: 2, USER: 4, SYSTEM: 5 } as const
 
-const ts = (n: number, ms: number): Field =>
+/** A protobuf Timestamp {1: seconds, 2: nanos} of `ms`, both written as the prototype agy resumed wrote them. */
+export const timestampField = (n: number, ms: number): Field =>
   messageField(n, [varintField(1, Math.floor(ms / 1000)), varintField(2, (ms % 1000) * 1e6)])
+const ts = timestampField
 
 /** The metadata of a step the board writes: created at, source, the extra fields, finished 200 ms later, the ids, one status change to done. */
 function metaOf(idx: number, at: number, source: number, ids: StepIds, extra: Field[] = []): Field[] {
