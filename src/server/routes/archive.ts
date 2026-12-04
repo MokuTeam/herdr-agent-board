@@ -125,11 +125,16 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
               failed.push({ key, error: tr('err.gone') })
               continue
             }
+            const paneOnly = !item.session
             const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr })
             if (r.ok) {
               if (immediate) {
                 const { closed } = await closeDue(deps, { keys: [key] })
-                if (!getArchived(key)) {
+                const ok =
+                  closed > 0 ||
+                  !!getArchived(key) ||
+                  readArchiveLog(20).some(e => e.key === key && e.result === 'closed' && e.at >= r.record.archivedAt)
+                if (!ok) {
                   const kept = readArchiveLog(20).find(e => e.key === key && e.result === 'kept')
                   const detail =
                     kept?.why === 'archive.why.profile'
@@ -138,10 +143,23 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
                   const why = kept ? tr(kept.why ?? '', { why: detail }) : 'it is not in the archive'
                   failed.push({ key, name: item.name, ...(kept?.why && { why: kept.why }), error: why })
                 } else {
-                  done.push({ key, name: item.name, held: r.held, closeAt: r.record.closeAt, closed })
+                  done.push({
+                    key,
+                    name: item.name,
+                    held: r.held,
+                    closeAt: r.record.closeAt,
+                    closed,
+                    ...(paneOnly && { noReturn: true }),
+                  })
                 }
               } else {
-                done.push({ key, name: item.name, held: r.held, closeAt: r.record.closeAt })
+                done.push({
+                  key,
+                  name: item.name,
+                  held: r.held,
+                  closeAt: r.record.closeAt,
+                  ...(paneOnly && { noReturn: true }),
+                })
               }
             } else {
               failed.push({

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, sym
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { detectAgy, detectAgyBinary, hasAgyConfigDir } from '../../src/adapters/agy-hooks.ts'
-import { boardMcpRegistered, registerBoardMcp, registeredLine } from '../../src/adapters/mcp-register.ts'
+import { boardMcpRegistered, editCodexToml, registerBoardMcp, registeredLine } from '../../src/adapters/mcp-register.ts'
 import { claudeMcpEntry, stdioMcpEntry } from '../../src/core/mcp-register.ts'
 
 // Every file under a temp home of its own: no real profile, Codex, agy or pi folder is read.
@@ -114,6 +114,52 @@ describe('Claude profiles', () => {
     expect(readFileSync(file, 'utf8')).toBe('{broken')
     expect(existsSync(`${file}.bak-agent-board`)).toBe(false)
     expect(registeredLine(r as NonNullable<typeof r>)).toContain('not changed')
+  })
+})
+
+describe('existing Codex MCP settings', () => {
+  const fixture = (url: string, pane: string) =>
+    [
+      'model = "o3"',
+      '',
+      '[mcp_servers."agent-board"] # owner settings',
+      'default_tools_approval_mode = "approve"',
+      `url = '${url}' # local endpoint`,
+      `env_http_headers = { 'X-Board-Pane' = '${pane}' }`,
+      '',
+      '[mcp_servers.agent-board.tools.team]',
+      'approval_mode = "approve"',
+      '[mcp_servers.agent-board.tools.spawn]',
+      'approval_mode = "prompt"',
+      '[mcp_servers.agent-board.tools.move]',
+      'approval_mode = "approve"',
+      '',
+      '[mcp_servers.other]',
+      'url = "https://example.test/mcp"',
+    ].join('\r\n')
+
+  test('updates both managed values and preserves owner keys and tool tables', () => {
+    const file = join(homeDir(), 'config.toml')
+    const oldUrl = 'http://127.0.0.1:1/mcp'
+    const before = fixture(oldUrl, 'OLD_PANE')
+    writeFileSync(file, before)
+    expect(editCodexToml(file, URL).action).toBe('written')
+    const after = readFileSync(file, 'utf8')
+    expect(after).toBe(
+      before
+        .replace(`'${oldUrl}'`, `"${URL}"`)
+        .replace("{ 'X-Board-Pane' = 'OLD_PANE' }", '{ "X-Board-Pane" = "HERDR_PANE_ID" }'),
+    )
+    expect(readFileSync(`${file}.bak-agent-board`, 'utf8')).toBe(before)
+  })
+
+  test('same managed values leave the original text and backup untouched', () => {
+    const file = join(homeDir(), 'config.toml')
+    const before = fixture(URL, 'HERDR_PANE_ID')
+    writeFileSync(file, before)
+    expect(editCodexToml(file, URL).action).toBe('same')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(existsSync(`${file}.bak-agent-board`)).toBe(false)
   })
 })
 

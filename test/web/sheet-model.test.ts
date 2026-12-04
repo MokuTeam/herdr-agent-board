@@ -154,6 +154,15 @@ describe('the head', () => {
       archiveHidden: true,
       archiveTitle: t('archive.why.notClaude'),
     })
+    // A pane-only Claude session shows Archive with the no-return hint (or why it cannot go now).
+    expect(headButtons({ ...a, agent: 'claude', status: 'idle', session: null }, t)).toMatchObject({
+      archiveHidden: false,
+      archiveTitle: t('archive.sheetHintNoReturn'),
+    })
+    expect(headButtons({ ...a, agent: 'claude', status: 'working', session: null }, t)).toMatchObject({
+      archiveHidden: false,
+      archiveTitle: t('archive.why.working'),
+    })
     // A MokuPilot call: with MokuPilot here, for a Claude session with an id.
     expect(headButtons({ ...a, agent: 'claude' }, t, true).mokupilotHidden).toBe(false)
     expect(headButtons({ ...a, agent: 'codex' }, t, true).mokupilotHidden).toBe(true)

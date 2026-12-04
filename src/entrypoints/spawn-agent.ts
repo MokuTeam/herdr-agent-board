@@ -76,6 +76,7 @@ import {
 } from '../core/launch/spawn-args.ts'
 import type { SpawnParty } from '../core/spawn-limits.ts'
 import type { Config } from '../core/types.ts'
+import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
 
@@ -116,7 +117,12 @@ async function startHere(
     ? await (await import('../services/workdesk-workers.ts')).prepareWorkerLaunch(cfg)
     : null
   const home = homedir()
+  const { nodeConfig } = await import('../core/nodes.ts')
+  const node = nodeConfig(cfg.node)
+  const policy = node?.folders === 'strict' ? projectFolders(node, { home }) : null
+  if (o.newFolder && !policy) throw new Error('--new-folder requires node.folders = strict on this device')
   const r = await spawnAgent(o, {
+    ...(policy && { folderPolicy: policy }),
     ...(o.agent === 'pi'
       ? { pi: piCommand(launch.pi) }
       : o.agent === 'agy'

@@ -32,6 +32,7 @@ export interface LaunchContext {
 export interface LaunchFields {
   name: string
   cwd: string
+  newFolder?: boolean
   workspace: string
   newWorkspace: string
   wt: boolean
@@ -252,7 +253,7 @@ export function formProblems(
   const bad = checkName(f.name)
   if (bad) out.name = t(bad, { max: NAME_MAX })
   if (!f.cwd.trim()) out.cwd = t('launch.err.cwdEmpty')
-  else if (check && (!check.exists || !check.dir) && check.path)
+  else if (check && (!check.exists || !check.dir) && check.path && (check.exists || check.slow || !f.newFolder))
     out.cwd = t(check.slow ? 'launch.err.cwdSlow' : check.exists ? 'launch.err.cwdFile' : 'launch.err.cwdMissing', {
       path: check.path,
     })
@@ -306,6 +307,7 @@ export type StartWorkspace = { id: string; label: string } | { create: string }
 export interface StartBody {
   name: string
   cwd: string
+  newFolder?: true
   category: string
   workspace: StartWorkspace
   message: string
@@ -355,11 +357,12 @@ export function startBody(
     : { create: f.newWorkspace.trim() }
   return {
     name: f.name.trim(),
-    cwd: (s.check?.exists && s.check.input === cwd && s.check.path) || cwd,
+    cwd: (!f.newFolder && s.check?.exists && s.check.input === cwd && s.check.path) || cwd,
+    ...(f.newFolder && { newFolder: true }),
     category: s.category,
     workspace,
     message: f.message.trim(),
-    ...(s.git && f.wt ? { worktree: { branch: f.branch.trim() } } : {}),
+    ...(!f.newFolder && s.git && f.wt ? { worktree: { branch: f.branch.trim() } } : {}),
     ...(s.profile === undefined ? {} : { profile: s.profile }),
     ...(s.parent === undefined ? {} : { parent: s.parent }),
     ...(s.agent === undefined ? {} : { agent: s.agent }),

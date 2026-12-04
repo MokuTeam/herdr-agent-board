@@ -205,6 +205,7 @@ import type { Deps } from '../services/deps.ts'
 import { createHousekeeping } from '../services/housekeeping.ts'
 import { createJournal } from '../services/journal.ts'
 import { createLaunches } from '../services/launch/launches.ts'
+import { projectFolders } from '../services/launch/project-folders.ts'
 import { launchMokupilot, mokupilotCheck, mokupilotStatusCheck } from '../services/mokupilot.ts'
 import { createMoveIn, type MoveIn } from '../services/move-in.ts'
 import { createMoveOut, type MoveOut } from '../services/move-out.ts'
@@ -2989,8 +2990,14 @@ export async function startServer({
       awaitsBoard: true,
       // A node's repository a session it asked for runs in here (#760).
       checkout: async source => {
-        const got = await masterCheckouts.folderOf(nodesConfig(cfg.nodes, hostname())?.workRoot ?? '~/work', source)
-        return got.ok ? { ok: true, cwd: got.cwd } : got
+        const target = nodeConfig(cfg.node)
+        const got =
+          target?.folders === 'strict'
+            ? await masterCheckouts.folderOf(target.workRoot, source, { policy: projectFolders(target) })
+            : await masterCheckouts.folderOf(nodesConfig(cfg.nodes, hostname())?.workRoot ?? '~/work', source)
+        return got.ok
+          ? { ok: true, cwd: got.cwd, ...(got.worktreeDone && target?.folders === 'strict' && { worktreeDone: true }) }
+          : got
       },
       fillThresholds: (id, given) => {
         const r = editNodes(raw => fillThresholds(raw, id, given))

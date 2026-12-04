@@ -1,6 +1,15 @@
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, resolve } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
@@ -119,13 +128,31 @@ test('a folder as given: ~ is the home folder', () => {
 
 test('spawn-agent starts Claude in a new tab, names it in herdr and Claude, sends the brief, and says where', async () => {
   const box = await sandbox()
-  box.state(STATE)
+  const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  box.state({
+    ...STATE,
+    'pane get': {
+      seq: [
+        { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+        {
+          result: {
+            pane: {
+              pane_id: 'wA:p9',
+              tab_id: 'wA:t9',
+              agent: 'claude',
+              agent_status: 'idle',
+              agent_session: { value: sid },
+            },
+          },
+        },
+      ],
+    },
+  })
   boardConfig(box, { launch: { claude: ['claude-tg', '--model', 'opus 4'] } })
   const dir = join(box.dir, 'Acme project')
   mkdirSync(dir)
   const brief = join(box.dir, 'brief.txt')
   writeFileSync(brief, '\uFEFF-Check the invoices.\nThen report.\n')
-  const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
   const r = await runSpawn(box, [
     '-Name',
     'Acme invoices',
@@ -352,6 +379,25 @@ test('unset, ~/.claude, a trailing slash and another drive case start the child 
   await Promise.all(
     variants.map(async variant => {
       const { box, home, dir } = await profileBox({ claude: ['claude-tg', '--model', 'opus 4'] })
+      box.state({
+        ...STATE,
+        'pane get': {
+          seq: [
+            { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+            {
+              result: {
+                pane: {
+                  pane_id: 'wA:p9',
+                  tab_id: 'wA:t9',
+                  agent: 'claude',
+                  agent_status: 'idle',
+                  agent_session: { value: SID },
+                },
+              },
+            },
+          ],
+        },
+      })
       const brief = join(box.dir, 'brief.txt')
       writeFileSync(brief, '﻿-Check the invoices.\nThen report.\n')
       const own = variant(home)
@@ -553,6 +599,25 @@ test('--keep-env leaves the tab as herdr makes it, even from a work env; --confi
 
 test('--profile default starts the child as before, without --env, even from a work env', async () => {
   const { box, dir, work } = await profileBox({ claude: ['claude-tg', '--model', 'opus 4'] })
+  box.state({
+    ...STATE,
+    'pane get': {
+      seq: [
+        { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+        {
+          result: {
+            pane: {
+              pane_id: 'wA:p9',
+              tab_id: 'wA:t9',
+              agent: 'claude',
+              agent_status: 'idle',
+              agent_session: { value: SID },
+            },
+          },
+        },
+      ],
+    },
+  })
   const brief = join(box.dir, 'brief.txt')
   writeFileSync(brief, '\uFEFF-Check the invoices.\nThen report.\n')
   const r = await runSpawn(
@@ -2163,3 +2228,75 @@ test('spawn-agent inherits spawner lane when folder matches no category, respect
   assert.equal(r6.code, 0, r6.stderr)
   expect(cardOf(b6.box, SID)).toMatchObject({ key: SID, category: 'acme' })
 }, 60_000)
+
+test('spawn-agent reports a board-chosen Claude session id to herdr when pane get reports no agent_session', async () => {
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane report-agent-session': { result: null },
+  })
+  const dir = join(box.dir, 'Verify work')
+  mkdirSync(dir)
+  const r = await runSpawn(box, ['--name', 'verify-180', '--cwd', dir, '--workspace', 'wA', '--session-id', SID])
+  assert.equal(r.code, 0, r.stderr)
+  const reported = box.calls().find(c => c[0] === 'pane' && c[1] === 'report-agent-session')
+  assert.ok(reported, JSON.stringify(box.calls()))
+  assert.deepEqual(reported.slice(0, 7), [
+    'pane',
+    'report-agent-session',
+    'wA:p9',
+    '--source',
+    'herdr:claude',
+    '--agent',
+    'claude',
+  ])
+  assert.equal(reported[7], '--seq')
+  assert.ok(Number(reported[8]) > 0)
+  assert.deepEqual(reported.slice(9), ['--agent-session-id', SID])
+
+  // When launch.claude already picks its own session (--continue), --session-id is not on argv and must not be reported.
+  const box2 = await sandbox()
+  box2.state({
+    ...STATE,
+    'pane report-agent-session': { result: null },
+  })
+  boardConfig(box2, { launch: { claude: ['claude', '--continue'] } })
+  const dir2 = join(box2.dir, 'Cont work')
+  mkdirSync(dir2)
+  const r2 = await runSpawn(box2, ['--name', 'cont-1', '--cwd', dir2, '--workspace', 'wA', '--session-id', SID])
+  assert.equal(r2.code, 0, r2.stderr)
+  assert.equal(
+    box2.calls().some(c => c[0] === 'pane' && c[1] === 'report-agent-session'),
+    false,
+  )
+}, 30_000)
+
+test('#1145 direct CLI checks the canonical parent of a new project before creating a folder or opening a pane', async () => {
+  const box = await sandbox()
+  box.state(STATE)
+  const work = join(box.dir, 'Shared')
+  const outside = join(box.dir, 'Other')
+  mkdirSync(work)
+  mkdirSync(outside)
+  symlinkSync(outside, join(work, 'redirect'), process.platform === 'win32' ? 'junction' : 'dir')
+  boardConfig(box, { node: { id: 'target', workRoot: work, folders: 'strict' } })
+  const start = (cwd: string, ...args: string[]) =>
+    runSpawn(box, ['--name', 'Acme invoices', '--cwd', cwd, '--keep-env', '--workspace', 'wA', ...args])
+  const forbidden = await start(outside)
+  assert.equal(forbidden.code, 1)
+  assert.match(forbidden.stderr, /outside the configured roots/)
+  const redirected = await start(join(work, 'redirect', 'new'), '--new-folder')
+  assert.equal(redirected.code, 1)
+  assert.match(redirected.stderr, /existing allowed parent/)
+  assert.equal(existsSync(join(outside, 'new')), false)
+  const wanted = join(work, 'Local % проект')
+  const unknown = await start(wanted)
+  assert.equal(unknown.code, 1)
+  assert.equal(existsSync(wanted), false)
+  assert.deepEqual(box.calls(), [])
+  const created = await start(wanted, '--new-folder')
+  assert.equal(created.code, 0, created.stderr)
+  assert.equal(existsSync(wanted), true)
+  const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
+  assert.equal(tab?.[tab.indexOf('--cwd') + 1], realpathSync.native(wanted))
+})

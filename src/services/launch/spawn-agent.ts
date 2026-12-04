@@ -93,9 +93,11 @@ import {
   type SpawnEnv,
   spawnEnv,
 } from '../../core/profiles.ts'
+import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { Card, Category } from '../../core/types.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
+import type { projectFolders } from './project-folders.ts'
 import { renameLeft, screenNow } from './prompt.ts'
 
 /** A folder as given, absolute: ~ is the home folder, a relative one is from here. */
@@ -166,6 +168,7 @@ export async function paneInfo(pane: string, timeoutMs?: number) {
     status: stringAt(p, 'agent_status'),
     tab: stringAt(p, 'tab_id'),
     terminal: stringAt(p, 'terminal_id'),
+    cwd: stringAt(p, 'cwd'),
     session: stringAt(isRecord(p) ? p.agent_session : null, 'value'),
   }
 }
@@ -413,6 +416,7 @@ export async function spawnAgent(
     compact,
     onAgent,
     processTable,
+    folderPolicy,
   }: {
     claude?: string[]
     pi?: string[]
@@ -442,12 +446,20 @@ export async function spawnAgent(
      */
     onAgent?: (pane: string) => void
     platform?: string
+    folderPolicy?: ReturnType<typeof projectFolders>
     processTable?: (() => Promise<readonly MemRow[] | null>) | null
   } = {},
 ): Promise<SpawnResult> {
   const winPlatform = platform ?? process.platform
   const winTable = processTable === undefined ? (winPlatform === 'win32' ? memoryTable : null) : processTable
-  const cwd = absoluteDir(o.cwd)
+  const givenCwd = o.cwd.trim() ? absoluteDir(o.cwd) : ''
+  const checked = folderPolicy
+    ? o.newFolder
+      ? await folderPolicy.createProject(givenCwd)
+      : await folderPolicy.cwd(givenCwd)
+    : null
+  if (checked && !checked.ok) throw new Error(checked.why)
+  const cwd = checked?.path ?? absoluteDir(o.cwd)
   let isDir = false
   try {
     isDir = statSync(cwd).isDirectory()
@@ -582,6 +594,12 @@ export async function spawnAgent(
   let createdTab: { pane: string; terminal: string | null; workspace: string } | null = null
   if (pane) {
     const p = await paneInfo(pane)
+    if (folderPolicy) {
+      const actual = await folderPolicy.cwd(p.cwd)
+      if (!actual.ok) throw new Error(actual.why)
+      if (actual.path !== cwd)
+        throw new Error(`Project folders: pane ${pane} is in "${actual.path}". Open a new pane for "${cwd}".`)
+    }
     // Typed into a running agent, the command would go to it as a prompt.
     if (p.agent) throw new Error(`${pane} already runs ${p.agent}: --pane takes a pane at a shell prompt`)
     // herdr gives a pane's id out again after it starts over. Setting the folder takes the pane
@@ -717,6 +735,22 @@ export async function spawnAgent(
       if (tail && err instanceof Error) err.message = `${err.message}\nLast terminal output:\n${tail}`
     }
     throw err
+  }
+  const knownSession =
+    kind === 'claude'
+      ? o.resume
+        ? o.resume
+        : o.fork
+          ? sessionId
+          : sessionId && !choosesSession(program)
+            ? sessionId
+            : undefined
+      : undefined
+  if (knownSession && SESSION_ID.test(knownSession) && !session) {
+    try {
+      await herdrText(sessionReportArgs(pane, knownSession, Date.now()), 5000)
+      session = knownSession
+    } catch {}
   }
   if (kind === PI_AGENT && carded && isPiSessionFile(session))
     moveStartCard(carded, session, profile?.id, o.model, !!o.lane)

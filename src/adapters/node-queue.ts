@@ -29,7 +29,7 @@ export type NodeSource =
       worktree: { branch: string } | null
       identity?: GitIdentity
     }
-  | { kind: 'path'; cwd: string; worktree: { branch: string } | null }
+  | { kind: 'path'; cwd: string; worktree: { branch: string } | null; newFolder?: true }
 
 export interface QueueEntry {
   by?: string

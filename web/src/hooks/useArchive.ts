@@ -304,7 +304,11 @@ export function useArchive(): Archive {
       }
       const held = typeof r.held === 'number' ? r.held : 0
       const closeAt = typeof r.closeAt === 'number' ? r.closeAt : null
-      offerReturn([key], page().t(held ? 'archive.doneHeld' : 'archive.done', { name: it.name, n: held }), closeAt)
+      const msg =
+        r.noReturn === true
+          ? page().t(held ? 'archive.doneNoReturnHeld' : 'archive.doneNoReturn', { name: it.name, n: held })
+          : page().t(held ? 'archive.doneHeld' : 'archive.done', { name: it.name, n: held })
+      offerReturn([key], msg, closeAt)
     }
 
     async function archiveMany(asked: readonly string[]): Promise<void> {

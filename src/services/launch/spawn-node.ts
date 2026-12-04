@@ -119,7 +119,8 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
   const folder = isFolder(cwd)
   // No folder here and no machine named: this computer's start says what is wrong, as before.
   if (!folder && o.device === undefined) return null
-  if (!folder && o.device === node.id) throw new Error(`--device ${o.device}: no folder ${cwd} on this computer`)
+  if (!folder && o.device === node.id && !o.newFolder)
+    throw new Error(`--device ${o.device}: no folder ${cwd} on this computer`)
 
   const first = await d.board()
   if (!first) return here('the board does not answer on this computer')
@@ -135,15 +136,16 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
       : (o.brief ?? '').trim()
   const target = spawnEnv(o, inheritedProfileDir(d.env, d.home), d.profiles, d.home)
   if (!target.ok) throw new Error(profileRefusal(target))
-  const facts = folder ? await (d.facts ?? folderFacts)(cwd, message) : null
+  const facts = folder && !o.newFolder ? await (d.facts ?? folderFacts)(cwd, message) : null
   const req: SpawnCall = {
     name: o.name,
     // A folder this computer lacks is the named device's, as that device writes it.
-    cwd: folder
-      ? cwd
-      : String(o.cwd)
-          .trim()
-          .replace(/^["']|["']$/g, ''),
+    cwd:
+      folder && !o.newFolder
+        ? cwd
+        : String(o.cwd)
+            .trim()
+            .replace(/^["']|["']$/g, ''),
     message,
     timeoutSec: o.timeoutSec,
     workspace: caller.workspace || '',
@@ -155,6 +157,7 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
     ...(target.profile && { profile: target.profile.id }),
     ...(o.device !== undefined && { device: o.device }),
     ...(o.lane !== undefined && { lane: o.lane }),
+    ...(o.newFolder && { newFolder: true as const }),
     ...(o.trust && { trust: true as const }),
   }
   const argv = spawnCallArgv(req)

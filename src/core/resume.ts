@@ -95,8 +95,8 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
   return ['board', 'resume', f.session, ...(id && PLAIN.test(id) ? ['--profile', id] : [])]
 }
 
-/** The herdr command that reports `command` as the pane's resume command for the session. */
-export function reportArgs(pane: string, session: string, seq: number, command: readonly string[]): string[] {
+/** The herdr command that reports a Claude session id for `pane` (when herdr's own hook has not). */
+export function sessionReportArgs(pane: string, session: string, seq: number): string[] {
   return [
     'pane',
     'report-agent-session',
@@ -109,9 +109,12 @@ export function reportArgs(pane: string, session: string, seq: number, command: 
     String(seq),
     '--agent-session-id',
     session,
-    '--',
-    ...command,
   ]
+}
+
+/** The herdr command that reports `command` as the pane's resume command for the session. */
+export function reportArgs(pane: string, session: string, seq: number, command: readonly string[]): string[] {
+  return [...sessionReportArgs(pane, session, seq), '--', ...command]
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)

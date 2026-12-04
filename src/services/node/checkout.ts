@@ -26,13 +26,14 @@ import {
 } from '../../adapters/node-repo.ts'
 import { type GitIdentity, sameIdentity } from '../../core/git-access.ts'
 import { repoAddress } from '../../core/portable.ts'
+import type { projectFolders } from '../launch/project-folders.ts'
 import { expandHome } from './status.ts'
 
 /** The git a start needs (adapters/node-repo.ts), handed in so tests can stand in. */
 export interface RepoOps {
   clone(url: string, dir: string): Promise<RepoDone>
   fetch(dir: string): Promise<RepoDone>
-  state(dir: string, ref: string): ReturnType<typeof repoState>
+  state(dir: string, ref: string, noOptionalLocks?: boolean): ReturnType<typeof repoState>
   move(dir: string, state: RepoState): Promise<RepoDone>
   identity(dir: string): Promise<GitIdentity | null>
   setIdentity(dir: string, id: GitIdentity): Promise<RepoDone>
@@ -89,6 +90,7 @@ export interface Place {
   worktreeRoot?: string
   /** The session's name: the folder of a worktree with no branch of its own. */
   name?: string
+  policy?: ReturnType<typeof projectFolders>
 }
 
 /**
@@ -231,6 +233,30 @@ export function createCheckouts(
     })
   }
 
+  async function strictWorktree(own: string, source: RepoSource, place: Place, policy: NonNullable<Place['policy']>) {
+    const branch = source.worktree?.branch ?? null
+    const name = folderName(branch ?? place.name ?? 'task')
+    const parent = join(policy.worktree || own, basename(own))
+    let path = join(parent, name)
+    const at = branch ? await (repo.worktreeWith ?? worktreeWith)(own, branch) : null
+    if (at) {
+      const current = await policy.linkedCheckout(own, at)
+      if (!current.ok) return current
+      if (!sameFolder(current.path, path))
+        return { ok: false as const, why: `branch ${branch} is checked out at ${at}` }
+      const cwd = policy.inside(current.path, join(current.path, source.subdir))
+      return cwd.ok ? { ok: true as const, path: current.path, exists: true } : cwd
+    }
+    for (let n = 2; existsDir(path); n++) {
+      if (branch || n > 50) return { ok: false as const, why: `${path} is there already` }
+      path = join(parent, `${name}-${n}`)
+    }
+    const target = policy.worktreeDestination(path)
+    if (!target.ok) return target
+    if (within(own, target.path)) return { ok: false as const, why: `worktree folder ${target.path} is inside ${own}` }
+    return { ...target, exists: false }
+  }
+
   /**
    * A start in an owner's own checkout (#816): fetched; the checkout itself only when no worktree
    * is asked for and it is clean on the branch asked for (fast-forwarded when it is behind and has
@@ -242,6 +268,23 @@ export function createCheckouts(
   async function inOwn(own: string, workRoot: string, source: RepoSource, place: Place): Promise<Folder | null> {
     const label = basename(own)
     const subdirOf = (at: string): string => (source.subdir ? join(at, ...source.subdir.split('/')) : at)
+    const policy = place.policy
+    const requested = policy?.inside(own, subdirOf(own))
+    if (requested && !requested.ok) return requested
+    const prepared = policy ? await strictWorktree(own, source, place, policy) : null
+    if (prepared && !prepared.ok) {
+      // A verified, clean checkout can still be used when the device has no permitted place
+      // for an implicit worktree. Only an already-current branch can take this read-only path.
+      if (!source.worktree && requested?.ok) {
+        const current = await repo.state(own, source.ref, true)
+        if (current.ok) {
+          const s = current.state
+          if (s.clean && s.branch === s.ref && s.target && s.head === s.target)
+            return { ok: true, cwd: requested.path, label, own: true }
+        }
+      }
+      return prepared
+    }
     if (!(await repo.fetch(own)).ok) return null
     const st = await repo.state(own, source.ref)
     if (!st.ok || !st.state.target) return null
@@ -251,7 +294,7 @@ export function createCheckouts(
       if (!there && s.head && (await (repo.isAncestor ?? isAncestor)(own, s.head, s.target)))
         there = (await repo.move(own, s)).ok
       if (there) {
-        const cwd = subdirOf(own)
+        const cwd = requested?.path ?? subdirOf(own)
         return existsDir(cwd) ? { ok: true, cwd, label, own: true } : { ok: false, why: 'no such folder' }
       }
     }
@@ -263,7 +306,14 @@ export function createCheckouts(
     const branch = source.worktree?.branch ?? null
     let path = join(parent, folderName(branch ?? place.name ?? 'task'))
     const add = repo.addWorktree ?? addWorktreeFrom
-    if (branch) {
+    if (prepared?.ok) {
+      path = prepared.path
+      if (!prepared.exists) {
+        mkdirSync(join(path, '..'), { recursive: true })
+        const made = await add(own, path, branch, `refs/remotes/origin/${s.ref}`)
+        if (!made.ok) return { ok: false, why: `worktree: ${made.why}` }
+      }
+    } else if (branch) {
       const at = await (repo.worktreeWith ?? worktreeWith)(own, branch)
       if (at && !sameFolder(at, path)) return { ok: false, why: `branch ${branch} is checked out at ${at}` }
       if (!at) {
@@ -281,7 +331,9 @@ export function createCheckouts(
       const made = await add(own, path, null, `refs/remotes/origin/${s.ref}`)
       if (!made.ok) return { ok: false, why: `worktree: ${made.why}` }
     }
-    const cwd = subdirOf(path)
+    const verified = policy?.inside(path, subdirOf(path))
+    if (verified && !verified.ok) return verified
+    const cwd = verified?.path ?? subdirOf(path)
     if (!existsDir(cwd)) return { ok: false, why: 'no such folder' }
     return { ok: true, cwd, label, own: true, worktreeDone: true }
   }
@@ -290,6 +342,21 @@ export function createCheckouts(
   async function folderOf(workRoot: string, source: RepoSource, place: Place = {}): Promise<Folder> {
     const address = repoAddress(source.url)
     if (!address) return { ok: false, why: 'address' }
+    if (place.policy) {
+      // The registry is authoritative in strict mode. Check again inside the checkout lock so a
+      // request queued behind another launch never relies on a stale origin check.
+      const policy = place.policy
+      return oneAtATime(address.toLowerCase(), async () => {
+        const got = await policy.repository(address)
+        if (!got.ok) return got
+        return (
+          (await inOwn(got.path, workRoot, source, place)) ?? {
+            ok: false,
+            why: `could not prepare the existing checkout at ${got.path} for ${source.ref || 'its default branch'}`,
+          }
+        )
+      })
+    }
     const segments = address.split('/')
     const root = expandHome(workRoot, home())
     const checkout = join(root, ...segments)

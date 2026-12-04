@@ -46,8 +46,15 @@ function sameFolder(a: string, b: string): boolean {
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y
 }
 
-async function git(dir: string, args: string[], timeout = ASK_MS): Promise<{ ok: boolean; out: string; why: string }> {
-  const r = await run('git', ['-C', dir, ...args], { timeout, env: quiet() })
+async function git(
+  dir: string,
+  args: string[],
+  timeout = ASK_MS,
+  noOptionalLocks = false,
+): Promise<{ ok: boolean; out: string; why: string }> {
+  const env = quiet()
+  if (noOptionalLocks) env.GIT_OPTIONAL_LOCKS = '0'
+  const r = await run('git', ['-C', dir, ...args], { timeout, env })
   return { ok: r.code === 0, out: r.stdout.trim(), why: r.code === 0 ? '' : said(r) }
 }
 
@@ -82,6 +89,7 @@ export interface RepoState {
 export async function repoState(
   dir: string,
   ref: string,
+  noOptionalLocks = false,
 ): Promise<{ ok: true; state: RepoState } | { ok: false; why: string }> {
   const top = await git(dir, ['rev-parse', '--show-toplevel'])
   if (!top.ok || !sameFolder(top.out, dir)) return { ok: false, why: 'not a checkout' }
@@ -94,7 +102,7 @@ export async function repoState(
   const [branch, head, status, target] = await Promise.all([
     git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
     git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']),
-    git(dir, ['status', '--porcelain=v1', '--untracked-files=normal']),
+    git(dir, ['status', '--porcelain=v1', '--untracked-files=normal'], ASK_MS, noOptionalLocks),
     git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${want}^{commit}`]),
   ])
   if (!status.ok) return { ok: false, why: status.why }
@@ -150,6 +158,8 @@ export async function worktreeWith(dir: string, branch: string): Promise<string 
   return null
 }
 
+export const localCheckoutOrigin = (dir: string): ReturnType<typeof checkoutOrigin> => checkoutOrigin(dir, true)
+
 /**
  * A new worktree of the checkout at `dir` in `path` on `branch` (#616): the local branch when there
  * is one, else one made from `origin/<branch>` and tracking it, as `git worktree add <path> <branch>` does.
@@ -187,13 +197,16 @@ export async function moveTo(dir: string, state: RepoState): Promise<RepoDone> {
  * and branches from it, so another remote with the address asked for does not make the checkout
  * that repository's. The URL as the checkout's git config has it, before any `insteadOf`.
  */
-export async function checkoutOrigin(dir: string): Promise<{ root: string; origin: string | null } | null> {
+export async function checkoutOrigin(
+  dir: string,
+  local = false,
+): Promise<{ root: string; origin: string | null } | null> {
   const common = await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   if (!common.ok || !common.out) return null
   const at = resolve(common.out)
   if (!/(^|[\\/])\.git$/.test(at)) return null
   const root = dirname(at)
-  const url = await git(root, ['config', '--get', 'remote.origin.url'])
+  const url = await git(root, ['config', ...(local ? ['--local'] : []), '--get', 'remote.origin.url'])
   return { root, origin: url.ok && url.out ? repoAddress(url.out) : null }
 }
 

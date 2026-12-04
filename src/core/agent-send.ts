@@ -173,6 +173,9 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
   return unmoved.filter(t => !unmoved.some(o => movedAway(t, o, own, hasBoardNode)))
 }
 
+/** Harnesses known to accept typed input mid-turn (`board send --now`, #1126). */
+export const canSendNowAgent = (agent: string | null | undefined): boolean => agent === 'claude'
+
 /** A local session on this computer running an agent other than Claude Code (`agy`, `pi`, `codex`, ...). */
 export const isOtherAgent = (t: Pick<Target, 'device' | 'agent'>): boolean =>
   t.device === null && t.agent !== null && t.agent !== 'claude'
@@ -394,17 +397,22 @@ export interface SendAsk {
   now: number
 }
 
-/** Parsed arguments of `board send` (#619, #1035). */
+/** Parsed arguments of `board send` (#619, #1035, #1126). */
 export function parseSendArgs(
   argv: readonly string[],
-): { to: string; message: string; files: string[] } | { error: string } {
+): { to: string; message: string; files: string[]; now?: true } | { error: string } {
   const files: string[] = []
   const positional: string[] = []
+  let now = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string
     if (a === '--') {
       positional.push(...argv.slice(i + 1))
       break
+    }
+    if (a === '--now') {
+      now = true
+      continue
     }
     if (a === '--file') {
       const p = argv[i + 1]
@@ -418,7 +426,7 @@ export function parseSendArgs(
   const [to = '', ...more] = positional
   const message = more.join(' ').trim()
   if (!to.trim() || !message) return { error: 'usage: board send <name|key> "<text>" [--file <path>]...' }
-  return { to, message, files }
+  return { to, message, files, ...(now && { now: true }) }
 }
 
 /** Appends delivered file or folder paths to a session message (#1035). */
@@ -475,6 +483,17 @@ export function planSend(
       `ok · queued for ${labelOf(target)} ${whereOf(target, a.own)}: the board types it in once it is free, waking ` +
       'it first if it sleeps; the answer comes back as a board reminder',
   }
+}
+
+export function typedNowLine(target: Target, own: string): string {
+  return `ok · typed in now for ${labelOf(target)} ${whereOf(target, own)}; the answer comes back as a board reminder`
+}
+
+export function queuedFallbackLine(target: Target, own: string, why: string): string {
+  return (
+    `ok · queued for ${labelOf(target)} ${whereOf(target, own)} (queued: ${why}): the board types it in once it is ` +
+    'free, waking it first if it sleeps; the answer comes back as a board reminder'
+  )
 }
 
 /** The id this board's payload gives its own computer (`devices`' local entry), '' when it has none. */

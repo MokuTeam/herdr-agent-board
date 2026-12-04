@@ -26,6 +26,7 @@ import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
 import { SetupPop } from './components/SetupPop.tsx'
 import { SidePanels } from './components/SidePanels.tsx'
+import { SleighBells } from './components/SleighBells.tsx'
 import { SnowCanvas } from './components/SnowCanvas.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
@@ -527,6 +528,7 @@ export function App() {
         />
         <AwayStrip journal={journal} />
         <SnowCanvas />
+        <SleighBells />
         <Board
           onNewSession={newSession}
           onLaneHead={openCategories}

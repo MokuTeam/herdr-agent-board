@@ -9,7 +9,7 @@ import { MODEL_MAX, readModel } from './model.ts'
 import { checkName } from './names.ts'
 
 export const USAGE =
-  'spawn-agent --name <Name> --cwd <folder> [--label <tab label>] [--brief-file <file> | --brief <text>] [--workspace <herdr workspace id>] [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>] [--pane <pane id>] [--profile <id>] [--model <id or alias>] [--advisor <id or alias>] [--agent claude|pi|agy|codex] [--device <id|local>] [--lane <id>] [--trust] [--workdesk-worker] [--effort <level>] [--approval on-request|never] [--sandbox read-only|workspace-write|danger-full-access]'
+  'spawn-agent --name <Name> --cwd <folder> [--new-folder] [--label <tab label>] [--brief-file <file> | --brief <text>] [--workspace <herdr workspace id>] [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>] [--pane <pane id>] [--profile <id>] [--model <id or alias>] [--advisor <id or alias>] [--agent claude|pi|agy|codex] [--device <id|local>] [--lane <id>] [--trust] [--workdesk-worker] [--effort <level>] [--approval on-request|never] [--sandbox read-only|workspace-write|danger-full-access]'
 
 /** `spawn-agent --help`: the usage, then what is easy to get wrong. */
 export const HELP = `${USAGE}
@@ -72,6 +72,7 @@ the key (key-2 while a session has that name); --cwd to the folder of a session 
 export interface SpawnOptions {
   name: string
   cwd: string
+  newFolder?: true
   label?: string
   briefFile?: string
   brief?: string
@@ -175,6 +176,7 @@ const OPTIONS: Record<string, Key> = {
   sandbox: 'sandbox',
   trust: 'trust',
   workdeskworker: 'workdeskWorker',
+  newfolder: 'newFolder',
   thread: 'thread',
   device: 'device',
   lane: 'lane',
@@ -221,6 +223,7 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
   let keepEnv = false
   let trust = false
   let workdeskWorker = false
+  let newFolder = false
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i])
     const m = /^--?([A-Za-z][A-Za-z-]*)(?:[=:]([\s\S]*))?$/.exec(arg)
@@ -236,6 +239,11 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
       // A flag: a value given with it (--keep-env=no) would read as one it does not take.
       if (m[2] !== undefined) throw new Error(`${arg.replace(/[=:][\s\S]*$/, '')} takes no value`)
       keepEnv = true
+      continue
+    }
+    if (key === 'newFolder') {
+      if (m[2] !== undefined) throw new Error('--new-folder takes no value')
+      newFolder = true
       continue
     }
     if (key === 'workdeskWorker') {
@@ -276,6 +284,8 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     throw new Error('give --session-id or --resume, not both')
   if (out.fork !== undefined && !UUID.test(out.fork))
     throw new Error(`--fork must be a session id (a UUID), not "${out.fork}"`)
+  if (newFolder && (out.resume || out.fork || out.pane || thread))
+    throw new Error('--new-folder is for a new project session')
   if (out.fork !== undefined && out.resume !== undefined) throw new Error('give --resume or --fork, not both')
   const { label, briefFile, brief, workspace, sessionId, resume, fork, pane, profile, configDir } = out
   // A model as Claude or pi takes it; blank is none, the profile's default.
@@ -354,6 +364,7 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
   return {
     name,
     cwd: out.cwd ?? '',
+    ...(newFolder && { newFolder: true }),
     timeoutSec,
     ...(label !== undefined && { label }),
     ...(briefFile !== undefined && { briefFile }),

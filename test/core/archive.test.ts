@@ -26,10 +26,15 @@ test('what may go to the archive, and why not', () => {
   assert.equal(archiveBlock({ ...it, helpers: { running: 2 } }), 'archive.why.helpers')
   assert.equal(archiveBlock({ ...it, launch: { state: 'starting' } }), 'archive.why.starting')
   assert.equal(archiveBlock({ ...it, launchOnly: true }), 'archive.why.starting')
-  // Return resumes Claude, agy and Codex by their session id.
+  // Return resumes Claude, agy and Codex by their session id; pane-only ones close without Return.
   assert.equal(archiveBlock({ ...it, agent: 'codex' }), '')
   assert.equal(archiveBlock({ ...it, agent: 'pi' }), 'archive.why.notClaude')
-  assert.equal(archiveBlock({ ...it, session: null }), 'archive.why.notClaude')
+  assert.equal(archiveBlock({ ...it, agent: 'pi', session: null }), 'archive.why.notClaude')
+  assert.equal(archiveBlock({ ...it, session: null }), '')
+  assert.equal(archiveBlock({ ...it, session: null, status: 'working' }), 'archive.why.working')
+  assert.equal(archiveBlock({ ...it, session: null, status: 'blocked' }), 'archive.why.dialog')
+  assert.equal(archiveBlock({ ...it, session: null, pane: null }), 'archive.why.noPane')
+  assert.equal(archiveBlock({ ...it, session: null, pane: null, sleeping: true }), 'archive.why.noPane')
   assert.equal(archiveBlock({ ...it, pane: null }), 'archive.why.noPane')
   // A sleeper whose pane wake closed (#204): nothing to close, it goes.
   assert.equal(archiveBlock({ ...it, pane: null, sleeping: true, status: 'sleeping' }), '')
@@ -89,9 +94,11 @@ test('a tidy-up takes the sessions asleep in "Idle" long enough, and the archive
     tidyList(items, 7, [], now).map(i => i.key),
     ['d'],
   )
-  // A favorite stays, however long it slept (#64).
+  // A favorite stays, however long it slept (#64); a pane-only one has nothing to resume, so tidy-up skips it.
   assert.deepEqual(
-    tidyList([...items, sleeper('g', 9, { favorite: true })], 0, [], now).map(i => i.key),
+    tidyList([...items, sleeper('g', 9, { favorite: true }), { ...sleeper('h', 9), session: null }], 0, [], now).map(
+      i => i.key,
+    ),
     ['a', 'b', 'c', 'd'],
   )
 

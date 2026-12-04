@@ -315,7 +315,19 @@ test('a card’s menu is upstream’s cardMenu at #58 (Restart, Archive), case b
           ]) {
             const it = { ...idle, ...fields }
             const c = { ...fresh, ...extra, t: tr, canMutate, canEdit }
-            assert.deepEqual(upstream(cardMenu(it, c)), was(it, c))
+            const menu = cardMenu(it, c)
+            if (it.agent === 'claude' && !it.session) {
+              // #1093: pane-only Claude cards offer Archive (closes without Return), unlike upstream.
+              const arch = find(menu, 'archive')
+              assert.ok(arch)
+              if (!canMutate || extra.archiveWhy) assert.equal(arch.disabled, true)
+              assert.deepEqual(
+                upstream(menu).filter(i => isSeparator(i) || i.id !== 'archive'),
+                was(it, c),
+              )
+            } else {
+              assert.deepEqual(upstream(menu), was(it, c))
+            }
           }
 })
 

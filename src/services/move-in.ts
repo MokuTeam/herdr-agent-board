@@ -62,7 +62,8 @@ import type { NodeConfig, NodesConfig } from '../core/nodes.ts'
 import type { ProfileSet } from '../core/profiles.ts'
 import type { Card, LaunchView } from '../core/types.ts'
 import type { StartResult } from './launch/launches.ts'
-import { cloneUrl, findOwnCheckout } from './node/checkout.ts'
+import { type FolderFacts, projectFolders } from './launch/project-folders.ts'
+import { cloneUrl, findOwnCheckout, folderName } from './node/checkout.ts'
 import { expandHome, loggedIn } from './node/status.ts'
 
 /** The git a move-in needs (adapters/node-repo.ts, adapters/git.ts), handed in so tests can stand in. */
@@ -107,6 +108,7 @@ export interface MoveInDeps {
   platform?: string
   exists?: (file: string) => boolean
   isDir?: (dir: string) => boolean
+  realDir?: FolderFacts['realDir']
 }
 
 /** A refusal: `why` is one line for the owner. */
@@ -254,6 +256,38 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     return managed
   }
 
+  async function strictPlan(p: MovePack, node: NodeConfig) {
+    const policy = projectFolders(node, {
+      home,
+      platform,
+      ...(d.realDir && { realDir: d.realDir }),
+      ...(d.repo?.origin && { origin: d.repo.origin }),
+    })
+    const checkout = await policy.repository(p.folder.address)
+    if (!checkout.ok) return refuse('repo', checkout.why)
+    const root = checkout.path
+    const branch = p.folder.branch
+    const at = await repo.worktreeWith(root, branch)
+    if (at) {
+      const current = await policy.linkedCheckout(root, at)
+      if (!current.ok) return refuse('repo', current.why)
+      const cwd = policy.inside(current.path, subdirOf(p, current.path))
+      if (!cwd.ok) return refuse('repo', cwd.why)
+      return { ok: true as const, root, at: current.path, cwd: cwd.path, create: false, policy }
+    }
+    const source = policy.inside(root, subdirOf(p, root))
+    if (!source.ok) return refuse('repo', source.why)
+    const conventional = worktreePath(root, branch)
+    let target = policy.worktreeDestination(conventional)
+    if (!target.ok && policy.worktree && !exists(conventional)) {
+      target = policy.worktreeDestination(pathMod.join(policy.worktree, pathMod.basename(root), folderName(branch)))
+    }
+    if (!target.ok) return refuse('repo', target.why)
+    if (policy.contains(root, target.path)) return refuse('repo', `worktree ${target.path} is inside ${root}`)
+    if (exists(target.path)) return refuse('repo', `${target.path} is there already and is not on ${branch}`)
+    return { ok: true as const, root, at: target.path, cwd: subdirOf(p, target.path), create: true, policy }
+  }
+
   /** The checkout the repository has here, or where it would be cloned; read only. */
   async function rootOf(p: MovePack): Promise<{ ok: true; root: string; there: boolean; own?: true } | MoveInRefusal> {
     const node = d.node()
@@ -285,7 +319,10 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
    */
   function lookFolder(p: MovePack): Promise<{ ok: true; cwd: string } | MoveInRefusal> {
     return oneAtATime(p.folder.address, async () => {
-      const got = await rootOf(p)
+      const node = d.node()
+      const plan = node?.folders === 'strict' ? await strictPlan(p, node) : null
+      if (plan && !plan.ok) return plan
+      const got = plan ? { ok: true as const, root: plan.root, there: true } : await rootOf(p)
       if (!got.ok) return got
       const { root } = got
       if (!got.there) return { ok: true, cwd: subdirOf(p, root) }
@@ -297,7 +334,8 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       const target = st.state.target
       if (!target) return refuse('repo', `the remote has no branch ${branch}`)
       if (carries(p) && target !== p.folder.head) return refuse('repo', moved(p, target))
-      const at = st.state.branch === branch ? root : await repo.worktreeWith(root, branch)
+      if (plan?.create) return { ok: true, cwd: plan.cwd }
+      const at = plan?.at ?? (st.state.branch === branch ? root : await repo.worktreeWith(root, branch))
       if (!at) {
         const path = worktreePath(root, branch)
         if (exists(path)) return refuse('repo', `${path} is there already and is not on ${branch}`)
@@ -311,7 +349,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       }
       if (there.state.head !== target && !(await repo.isAncestor(at, there.state.head, target)))
         return refuse('repo', `${at} has commits of its own on ${branch}`)
-      return { ok: true, cwd: subdirOf(p, at) }
+      return { ok: true, cwd: plan?.cwd ?? subdirOf(p, at) }
     })
   }
 
@@ -327,7 +365,10 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
    * then fast-forwarded only, and on a node the source's git author set.
    */
   async function makeFolder(p: MovePack): Promise<{ ok: true; cwd: string; at: string } | MoveInRefusal> {
-    const got = await rootOf(p)
+    const node = d.node()
+    const plan = node?.folders === 'strict' ? await strictPlan(p, node) : null
+    if (plan && !plan.ok) return plan
+    const got = plan ? { ok: true as const, root: plan.root, there: true, own: true } : await rootOf(p)
     if (!got.ok) return got
     const root = got.root
     if (!got.there) {
@@ -342,10 +383,17 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     if (!st.ok) return refuse('repo', `${root}: ${st.why}`)
     if (!st.state.target) return refuse('repo', `the remote has no branch ${branch}`)
     if (carries(p) && st.state.target !== p.folder.head) return refuse('repo', moved(p, st.state.target))
-    let at = st.state.branch === branch ? root : await repo.worktreeWith(root, branch)
+    let at = plan
+      ? plan.create
+        ? null
+        : plan.at
+      : st.state.branch === branch
+        ? root
+        : await repo.worktreeWith(root, branch)
     if (!at) {
-      const path = worktreePath(root, branch)
+      const path = plan?.at ?? worktreePath(root, branch)
       if (exists(path)) return refuse('repo', `${path} is there already and is not on ${branch}`)
+      if (plan) mkdirSync(dirname(path), { recursive: true })
       const made = await repo.addWorktree(root, path, branch)
       if (!made.ok) return refuse('repo', `a worktree for ${branch} could not be made: ${made.why}`)
       at = path
@@ -366,7 +414,9 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
       if (!now.ok || now.state.head !== now.state.target)
         return refuse('repo', `${at} has commits of its own on ${branch}`)
     }
-    const cwd = subdirOf(p, at)
+    const checked = plan?.policy.inside(at, subdirOf(p, at))
+    if (checked && !checked.ok) return refuse('repo', checked.why)
+    const cwd = checked?.path ?? subdirOf(p, at)
     if (!isDir(cwd)) return refuse('repo', `no folder ${p.folder.subdir} in ${at}`)
     // On a node the author the source gives goes into the clone's own config, as for a placed
     // start (#611), never into the owner's own checkout (#816, #991).

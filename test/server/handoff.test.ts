@@ -746,3 +746,73 @@ test('handoff reads pi session transcript context as source (#984)', async () =>
     await b.proc.exited
   }
 }, 30_000)
+
+test('handoff keeps a pane-only source session open on the board', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'agy')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+  const dir = join(box.dir, 'pane-only-src')
+  mkdirSync(dir, { recursive: true })
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(
+    join(box.cards, 'pane-wP_p1.json'),
+    JSON.stringify({ key: 'pane-wP:p1', name: 'Pane only src', category: 'personal' }),
+  )
+  const pane = {
+    pane_id: 'wP:p1',
+    tab_id: 'wP:t1',
+    workspace_id: 'wP',
+    agent: 'claude',
+    agent_session: null,
+    agent_status: 'idle',
+    cwd: dir,
+    terminal_title_stripped: 'Pane only src',
+  }
+  const fresh = {
+    pane_id: 'wP:p9',
+    tab_id: 'wP:t9',
+    workspace_id: 'wP',
+    agent: 'agy',
+    agent_session: { value: NEW_CODEX },
+    agent_status: 'idle',
+    cwd: dir,
+  }
+  const workspaces = [{ workspace_id: 'wP', label: 'Personal' }]
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces } } },
+    'pane list': { result: { panes: [pane] } },
+    'pane get wP:p1': { result: { pane } },
+    'pane get wP:p9': { seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }] },
+    'agent get wP:p1': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: null } } },
+    'agent get wP:p9': {
+      result: { agent: { agent: 'agy', agent_status: 'idle', agent_session: { value: NEW_CODEX } } },
+    },
+    'agent read wP:p1': { text: CLAUDE_PROMPT },
+    'agent read wP:p9': { text: CLAUDE_PROMPT },
+    'agent read': { text: CLAUDE_PROMPT },
+    'pane read wP:p9': { text: '❯ ' },
+    'pane read': { text: '❯ ' },
+    'agent start': { result: null },
+    'tab create': { result: { tab: { tab_id: 'wP:t9' }, root_pane: { pane_id: 'wP:p9', terminal_id: 'term-9' } } },
+    'pane run': { result: null },
+    'agent list': { result: { agents: [] } },
+    'agent rename': { result: null },
+    'agent prompt': { result: null },
+    'pane close': { result: null },
+    'workspace list': { result: { workspaces } },
+  })
+  const b = await startBoard(box, {}, 'pane-wP:p1')
+  try {
+    const res = await b.post(`/api/session/${encodeURIComponent('pane-wP:p1')}/handoff`, {
+      to: 'agy',
+      name: 'From pane only',
+    })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    expect(res.body).toMatchObject({ ok: true, oldKey: 'pane-wP:p1', agent: 'agy', archived: false })
+    expect(box.calls().some(c => c[1] === 'close')).toBe(false)
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)

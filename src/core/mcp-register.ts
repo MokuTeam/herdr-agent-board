@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 // The board's MCP server in every agent harness on this computer (#814, epic #812): one entry named
 // `agent-board` that points at this board's own `/mcp` (#813), so that every session has the board's
 // tools with nothing set by hand. Each call carries who calls (the herdr pane), so one entry serves
@@ -129,13 +131,80 @@ const ARRAY_HEADER = /^\s*\[\[/
 const KEY_LINE =
   /^\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))*)\s*=/
 
+function updateCodexTable(text: string, start: number, end: number, url: string, eol: string): string | null {
+  const [header, ...fields] = codexMcpBlock(url)
+  const desired = Bun.TOML.parse(fields.join('\n')) as Rec
+  const before = Bun.TOML.parse(text) as Rec
+  const servers = before.mcp_servers
+  const current = isRecord(servers) ? servers[BOARD_MCP] : undefined
+  if (!isRecord(current)) throw new Error('config.toml has an unexpected MCP table')
+  if (Object.keys(desired).every(name => isDeepStrictEqual(current[name], desired[name]))) return null
+  const remaining = new Map(fields.map(field => [field.slice(0, field.indexOf(' ')), field]))
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const updated: string[] = []
+  for (let i = start + 1; i < end; i++) {
+    const line = lines[i] ?? ''
+    const key = KEY_LINE.exec(line)
+    if (!key) {
+      updated.push(line)
+      continue
+    }
+
+    // Parse a whole assignment before looking for the next key, including arrays and multiline strings.
+    let assignment = line
+    let parsed: Rec
+    while (true) {
+      try {
+        parsed = Bun.TOML.parse(assignment) as Rec
+        break
+      } catch (error) {
+        if (++i >= end) throw error
+        assignment += lines[i]
+      }
+    }
+    const name = Object.keys(parsed)[0] ?? ''
+    const field = remaining.get(name)
+    remaining.delete(name)
+    if (field === undefined || isDeepStrictEqual(parsed[name], desired[name])) {
+      updated.push(assignment)
+      continue
+    }
+    if (keyParts(key[1] ?? '')?.length !== 1) throw new Error(`config.toml defines ${name} another way; left as it was`)
+    // A # after a complete value starts a comment, including when a string value contains #.
+    let suffix = assignment.match(/[ \t]*(?:\r?\n)?$/)?.[0] ?? ''
+    for (const hash of assignment.matchAll(/[ \t]*#/g)) {
+      try {
+        Bun.TOML.parse(assignment.slice(0, hash.index))
+        suffix = assignment.slice(hash.index)
+        break
+      } catch {}
+    }
+    const space = assignment.slice(key[0].length).match(/^[ \t]*/)?.[0] ?? ''
+    updated.push(`${key[0]}${space}${field.slice(name.length + 3)}${suffix}`)
+  }
+  const added = [...remaining.values()]
+  const prefix = lines.slice(0, start).join('')
+  const originalHeader = end > start ? (lines[start] ?? '') : `${header}${eol}`
+  const next = prefix + originalHeader + updated.join('') + lines.slice(end).join('')
+  // Insert missing fields immediately after the table header, before any following table.
+  const insertion = prefix.length + originalHeader.length
+  const output = added.length
+    ? next.slice(0, insertion) +
+      (originalHeader.endsWith('\n') ? '' : eol) +
+      added.join(eol) +
+      eol +
+      next.slice(insertion)
+    : next
+  Object.assign(current, desired)
+  if (!isDeepStrictEqual(Bun.TOML.parse(output), before))
+    throw new Error('config.toml defines the board MCP fields another way; left as it was')
+  return output
+}
+
 /**
- * Codex's config.toml text (null when there is none) with the board's table (codexMcpBlock) in
- * place of an earlier one, or without it when `url` is null; null when nothing changes. Only the
- * board's tables (`[mcp_servers.agent-board]` and any `[mcp_servers.agent-board.<sub>]`) are
- * rewritten, where the first of them stood, or added at the end; the comments and blank lines that
- * end one stay for the table after it. The board's server defined some other way (a dotted key, an
- * inline table) throws: the file is left as it was. Line ends as the file has them.
+ * Register the board's MCP server in Codex, changing only url and env_http_headers in an
+ * existing table. An explicit removal (url null) removes the board's table and its subtables.
+ * Null means no change. Unsupported definitions, such as a dotted server key, are refused.
  */
 export function planCodexToml(text: string | null, url: string | null): string | null {
   const eol = text?.includes('\r\n') ? '\r\n' : '\n'
@@ -144,6 +213,9 @@ export function planCodexToml(text: string | null, url: string | null): string |
   let table: string[] = []
   let ours = false
   let at = -1
+  let parent = -1
+  let parentEnd = -1
+  let firstBoardTable = -1
   let block: string[] = []
   let multiline: string | null = null
   const ourName = (parts: string[] | null): boolean => !!parts && parts[0] === 'mcp_servers' && parts[1] === BOARD_MCP
@@ -157,7 +229,7 @@ export function planCodexToml(text: string | null, url: string | null): string |
     kept.push(...block.slice(end))
     block = []
   }
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (multiline) {
       ;(ours ? block : kept).push(line)
       if ((line.split(multiline).length - 1) % 2 === 1) multiline = null
@@ -165,11 +237,14 @@ export function planCodexToml(text: string | null, url: string | null): string |
     }
     const header = ARRAY_HEADER.test(line) ? null : HEADER.exec(line)
     if (header || ARRAY_HEADER.test(line)) {
+      if (parent >= 0 && parentEnd < 0) parentEnd = index
       if (ours) flush()
       const parts = header ? keyParts(header[1] ?? '') : null
       table = parts ?? []
       ours = !!header && ourName(parts)
       if (ours) {
+        if (firstBoardTable < 0) firstBoardTable = index
+        if (parts?.length === 2) parent = index
         if (at < 0) at = kept.length
         block.push(line)
         continue
@@ -194,8 +269,11 @@ export function planCodexToml(text: string | null, url: string | null): string |
     const blank = (i: number): boolean => i >= 0 && i < out.length && !out[i]?.trim()
     while (blank(at) && (at === 0 || blank(at - 1))) out.splice(at, 1)
     while (out.length && !out[out.length - 1]?.trim()) out.pop()
-  } else if (at >= 0) out = [...kept.slice(0, at), ...codexMcpBlock(url), ...kept.slice(at)]
-  else {
+  } else if (text !== null && firstBoardTable >= 0) {
+    const start = parent >= 0 ? parent : firstBoardTable
+    const end = parent < 0 ? start : parentEnd < 0 ? lines.length : parentEnd
+    return updateCodexTable(text, start, end, url, eol)
+  } else {
     out = [...kept]
     while (out.length && !out[out.length - 1]?.trim()) out.pop()
     out.push(...(out.length ? [''] : []), ...codexMcpBlock(url))

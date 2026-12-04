@@ -222,7 +222,7 @@ describe('board mcp', () => {
 
 describe('board mcp --agents (#628)', () => {
   test('exposes ListAgents and SendMessage, forwards calls, and validates arguments', async () => {
-    const sent: [string, string][] = []
+    const sent: [string, string, { now?: boolean } | undefined][] = []
     const mcp = createAgentsMcpServer({
       version: '9.9.9',
       listAgents: async () => ({
@@ -233,8 +233,8 @@ describe('board mcp --agents (#628)', () => {
         ],
         err: [],
       }),
-      sendMessage: async (to, message) => {
-        sent.push([to, message])
+      sendMessage: async (to, message, opts) => {
+        sent.push([to, message, opts])
         return { code: 0, out: [`ok · queued for ${to}`], err: [] }
       },
     })
@@ -246,6 +246,8 @@ describe('board mcp --agents (#628)', () => {
       call(4, 'SendMessage', { to: '', message: 'x' }),
       call(5, 'SendMessage', { to: 'Master', message: '   ' }),
       call(6, 'threads', { op: 'list' }),
+      call(7, 'SendMessage', { to: 'Agent-board Master', message: 'urgent!', now: true }),
+      call(8, 'SendMessage', { to: 'Agent-board Master', message: 'bad now', now: 'yes' }),
     )) as Answer[]
 
     expect(answers[0]?.result?.tools?.map(t => t.name)).toEqual(['ListAgents', 'SendMessage'])
@@ -261,10 +263,18 @@ describe('board mcp --agents (#628)', () => {
     expect(answers[2]?.result).toEqual({
       content: [{ type: 'text', text: 'ok · queued for Agent-board Master' }],
     })
-    expect(sent).toEqual([['Agent-board Master', 'hello from agy']])
+    expect(answers[6]?.result).toEqual({
+      content: [{ type: 'text', text: 'ok · queued for Agent-board Master' }],
+    })
+    expect(sent).toEqual([
+      ['Agent-board Master', 'hello from agy', undefined],
+      ['Agent-board Master', 'urgent!', { now: true }],
+    ])
     expect(answers[3]?.result?.isError).toBe(true)
     expect(answers[4]?.result?.isError).toBe(true)
     expect(answers[5]?.result?.isError).toBe(true)
     expect(answers[5]?.result?.content?.[0]?.text).toContain('ListAgents or SendMessage')
+    expect(answers[7]?.result?.isError).toBe(true)
+    expect(answers[7]?.result?.content?.[0]?.text).toBe('now must be a boolean')
   })
 })

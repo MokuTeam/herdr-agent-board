@@ -24,13 +24,14 @@ import { sameDir } from '../../core/launch/names.ts'
 import { refusalText } from '../../core/launch/place-text.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
-import { nodesConfig } from '../../core/nodes.ts'
+import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
 import { shownProfiles } from '../../core/profiles.ts'
 import type { Item, LaunchView } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
 import type { Deps } from '../deps.ts'
 import { herdrCannotResume, LaunchError, type LauncherInfo, launcherFor, removeLeftoverMessages } from './launcher.ts'
+import { projectFolders } from './project-folders.ts'
 import { checkRequest, type ParentFacts } from './request.ts'
 import { type Launch, launchRunner, newLaunch } from './run.ts'
 
@@ -45,6 +46,7 @@ export interface LaunchOptions {
   focused: string
   board: string
   recent: string[]
+  folders?: 'strict'
   /** The setup's ticket conventions: linked workspaces, -wt/<ticket> paths, case- names. */
   linkedWorkspaces: boolean
   /** The launcher can start a session on a model of its own: the window offers the field. */
@@ -181,6 +183,7 @@ const view = (l: Launch): LaunchView => ({
   fork: l.fork,
   name: l.name,
   cwd: l.cwd,
+  ...(l.newFolder && { newFolder: true }),
   category: l.category,
   workspace: l.workspaceLabel,
   workspaceId: l.workspaceId || null,
@@ -284,11 +287,18 @@ export function createLaunches({
       ...(codexFork && { codexFork }),
       ...(agyFork && { agyFork }),
     })
+    const localNode = nodeConfig(deps.cfg.node)
+    const strict = localNode?.folders === 'strict'
+    if (strict && resume && (!isRecord(body) || !String(body.cwd ?? '').trim())) {
+      const missing = await projectFolders(localNode).cwd(null)
+      if (!missing.ok) return { ok: false, field: 'cwd', error: missing.why }
+    }
     const r = await checkRequest(body, {
       // A node's start runs in its master's lane, and an agent's --lane may name any lane id (#903).
       categories: node || !byHand ? null : categories,
       ...(codexFork ? { codexFork } : agyFork ? { agyFork } : { profiles: deps.profiles() }),
       items,
+      strictFolders: strict && !resume && !fork,
       typesCommand: launcher.kind === 'builtin',
       ...(parent && { parent }),
       // A start of the server's own (a fork, a verifier) picks no agent: Claude Code's.
@@ -314,6 +324,12 @@ export function createLaunches({
         origin && { remote: origin.device, anyPin: true, ...(origin.nodeProfile && { nodeProfile: true }) }),
     })
     if (!r.ok) return r
+    if (strict && !placing) {
+      const policy = projectFolders(localNode)
+      const checked = r.launch.newFolder ? await policy.newProject(r.launch.cwd) : await policy.cwd(r.launch.cwd)
+      if (!checked.ok) return { ok: false, field: 'cwd', error: checked.why }
+      r.launch.cwd = checked.path
+    }
     // launch.agent whose arguments pick the session cannot resume one: refused before anything runs.
     if (
       resume &&
@@ -547,6 +563,10 @@ export function createLaunches({
     const cfg = deps.cfg
     const agents = launchAgents(cfg.launch, piOnPath, agyOnPath, codexOnPath)
     const launcher = launcherFor(cfg.launch)
+    const recent = await deps.homes.recentFolders(shownProfiles(deps.profiles().list).map(p => p.dir))
+    const localNode = nodeConfig(cfg.node)
+    const policy = localNode?.folders === 'strict' ? projectFolders(localNode) : null
+    const allowed = policy ? await Promise.all([...recent, ...policy.hints()].map(dir => policy.cwd(dir))) : null
     return {
       launcher: launcher.describe(),
       agents,
@@ -556,7 +576,8 @@ export function createLaunches({
       focused,
       board: (cfg.placement ?? 'workspace') === 'workspace' ? (cfg.workspace ?? 'Board') : '',
       // Of the profiles the owner shows: a hidden one's folders are not offered.
-      recent: await deps.homes.recentFolders(shownProfiles(deps.profiles().list).map(p => p.dir)),
+      recent: allowed ? [...new Set(allowed.flatMap(dir => (dir.ok ? [dir.path] : [])))] : recent,
+      ...(policy && { folders: 'strict' as const }),
       linkedWorkspaces: cfg.launch?.linkedWorkspaces === true,
       takesModel: launcher.takesModel,
       takesAdvisor: launcher.takesAdvisor,

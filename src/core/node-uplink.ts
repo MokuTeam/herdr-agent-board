@@ -150,7 +150,8 @@ export function isSlowCall(cmd: string, argv: readonly string[]): boolean {
   if (cmd === 'time') return sub === 'post' || sub === 'unpost' || sub === 'import'
   if (cmd === 'send') {
     const cut = argv.indexOf('--')
-    return (cut < 0 ? argv : argv.slice(0, cut)).includes('--file')
+    const flags = cut < 0 ? argv : argv.slice(0, cut)
+    return flags.includes('--file') || flags.includes('--now')
   }
   return false
 }
