@@ -346,6 +346,9 @@ Facts only. The node holds no thresholds and takes no placement decision; it ref
 
 - `repos` (#816): checkouts of this computer by a repository's address, as `repoAddress` gives it (the host in lower case; keys compared in lower case). A start for that address runs there first (8.4). Any key that is not an address, or a value that is not a folder, flags the whole key.
 - `worktreeRoot` (#816): where a start that cannot run in an owner's own checkout as it is gets its worktree, `<worktreeRoot>/<checkout's folder name>/<name>`. Absent: `<workRoot>/worktree`, which with `workRoot: "~"` is `~/worktree/<project>/<name>`.
+- `"folders": "strict"` (#1145) enables checks on this device for starts, moves and resumes that start a new process. Existing working paths are resolved through symlinks or Windows junctions and must be under an existing `workRoot`, an explicitly configured `worktreeRoot` or a checkout under `repos`. A mapped repository must have the recorded origin and is required even if another local checkout exists. For other repository addresses, an existing checkout at `<workRoot>/<host>/<path>` with that origin is required. Strict starts by address do not auto-clone.
+- In the launch form, **Create a new project folder** (CLI `--new-folder`) explicitly creates a directory below the existing `workRoot`. The destination checks the resolved parent and final path. Existing sessions keep running. Resume requires a known working folder on the destination. Omit `folders` for legacy behavior.
+
 
 - `nodeConfig(raw)`: no key, no door.
 - `<state>/node/masters.json` (0600): a list of `{ id, name, tokenHash, pairedAt, seenAt, via }`. One entry in stage 1; a list so that a second master can be added later without a migration (21.3).

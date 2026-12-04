@@ -145,6 +145,7 @@ export function runHere(
   args: string[],
   env?: Record<string, string | undefined>,
   cwd?: string,
+  allowCwdFallback = true,
 ): Promise<{ code: number; error: (Error & { code?: unknown }) | null }> {
   return new Promise(res => {
     const wait = (): void => {}
@@ -154,7 +155,7 @@ export function runHere(
       const done = (code: number, error: (Error & { code?: unknown }) | null = null, unstarted = false): void => {
         if (over) return
         over = true
-        if (unstarted && dir) {
+        if (unstarted && dir && allowCwdFallback) {
           start()
           return
         }

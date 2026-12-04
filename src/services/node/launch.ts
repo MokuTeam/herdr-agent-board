@@ -39,6 +39,7 @@ import type { ProfileSet } from '../../core/profiles.ts'
 import { validName } from '../../core/team.ts'
 import type { LaunchView } from '../../core/types.ts'
 import type { StartResult } from '../launch/launches.ts'
+import { type FolderFacts, projectFolders } from '../launch/project-folders.ts'
 import { createCheckouts, type RepoOps } from './checkout.ts'
 import { loggedIn } from './status.ts'
 
@@ -80,7 +81,7 @@ export interface NodeLaunchRequest {
         /** The author git gives in the master's checkout; absent when it gives none. */
         identity?: GitIdentity
       }
-    | { kind: 'path'; cwd: string; worktree: { branch: string } | null }
+    | { kind: 'path'; cwd: string; worktree: { branch: string } | null; newFolder?: true }
 }
 
 export type NodeLaunchAnswer =
@@ -112,6 +113,7 @@ export interface NodeLaunchDeps {
   home?: string
   platform?: string
   exists?: (file: string) => boolean
+  realDir?: FolderFacts['realDir']
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -170,7 +172,9 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     source = { kind: 'repo', url: s.url, ref, subdir, worktree, ...(identity && { identity }) }
   } else if (s.kind === 'path') {
     if (!text(s.cwd, 4096) || !s.cwd) return { field: 'source.cwd' }
-    source = { kind: 'path', cwd: s.cwd, worktree }
+    if (s.newFolder !== undefined && s.newFolder !== true) return { field: 'source.newFolder' }
+    if (s.newFolder === true && worktree) return { field: 'source.worktree' }
+    source = { kind: 'path', cwd: s.cwd, worktree, ...(s.newFolder === true && { newFolder: true }) }
   } else return { field: 'source.kind' }
   const str = (v: unknown): string => (typeof v === 'string' ? v : '')
   const workspaceId = str(b.workspaceId).trim()
@@ -240,6 +244,11 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
     body: detail ? { error, detail } : { error },
   })
 
+  const folderRefusal = (detail: string): NodeLaunchAnswer => ({
+    status: 400,
+    body: { error: 'launch', field: 'cwd', detail },
+  })
+
   async function workspaceFor(
     label: string,
     workspaceId?: string,
@@ -269,22 +278,37 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
       if (!profile) return turn('profile', 'missing')
       if (loggedIn(profile.dir, platform, d.exists ?? existsSync) === false) return turn('profile', 'login')
     }
+    const policy =
+      node.folders === 'strict'
+        ? projectFolders(node, {
+            ...(d.home !== undefined && { home: d.home }),
+            platform,
+            ...(d.realDir && { realDir: d.realDir }),
+            ...(d.repo?.origin && { origin: d.repo.origin }),
+          })
+        : null
     let cwd: string
     let label: string
     let worktree = r.source.worktree
+    let newFolder = false
     if (r.source.kind === 'repo') {
       const got = await checkouts.folderOf(node.workRoot, r.source, {
         ...(node.repos && { repos: node.repos }),
         ...(node.worktreeRoot && { worktreeRoot: node.worktreeRoot }),
+        ...(policy && { policy }),
         name: r.name || r.id.slice(0, 8),
       })
-      if (!got.ok) return turn('repo', got.why)
+      if (!got.ok)
+        return policy && got.why.startsWith('Project folders:') ? folderRefusal(got.why) : turn('repo', got.why)
       cwd = got.cwd
       label = got.label
       // Made in the owner's checkout already (#816): the session runs in it, the pipeline makes none.
       if (got.worktreeDone) worktree = null
     } else {
-      cwd = r.source.cwd
+      newFolder = !!policy && r.source.newFolder === true
+      const checked = policy && (newFolder ? await policy.newProject(r.source.cwd) : await policy.cwd(r.source.cwd))
+      if (checked && !checked.ok) return folderRefusal(checked.why)
+      cwd = checked?.path ?? r.source.cwd
       label = basename(cwd)
     }
     const workspace = await workspaceFor((r.workspace || label || r.name).slice(0, 40), r.workspaceId, r.newWorkspace)
@@ -294,8 +318,10 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
     try {
       started = await d.start(
         {
+          ...(policy && { policy }),
           name: r.name,
           cwd,
+          ...(newFolder && { newFolder: true }),
           category: r.category,
           workspace,
           message: r.message,

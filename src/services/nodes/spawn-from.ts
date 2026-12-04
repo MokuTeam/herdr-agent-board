@@ -116,7 +116,7 @@ export async function spawnFrom(
   const ours = asked === undefined ? null : masterProfileOf(nodes.devices[device]?.profiles, set, asked)
   const nodeProfile = asked !== undefined && ours === null
   if (nodeProfile) {
-    if (req.facts === null || (pin !== undefined && pin !== device))
+    if ((req.facts === null && !req.newFolder) || (pin !== undefined && pin !== device))
       return notStarted(
         `the profile ${asked} is ${device}'s own, which the board's computer does not have: the start can run only on ${device}`,
       )
@@ -126,7 +126,7 @@ export async function spawnFrom(
 
   // The node's folder, or (none there) one of the device pinned, or of this computer.
   if (req.facts === null && pin === undefined) return notStarted(`no folder ${req.cwd} on ${device}`)
-  if (req.facts === null && pin === device) return notStarted(`no folder ${req.cwd} on ${device}`)
+  if (req.facts === null && pin === device && !req.newFolder) return notStarted(`no folder ${req.cwd} on ${device}`)
 
   // Its workspace by label: one this computer has already, for a session that runs here.
   // The folder's last name either way a node writes it (a Windows node's path on a POSIX master).
@@ -151,6 +151,7 @@ export async function spawnFrom(
   const body = {
     name: req.name,
     cwd: req.cwd,
+    ...(req.newFolder && { newFolder: true }),
     ...(req.label?.trim() && { label: req.label.trim() }),
     message: req.message,
     workspace,
@@ -166,6 +167,7 @@ export async function spawnFrom(
   try {
     started = await d.start(body, {
       byHand: false,
+      ...(req.newFolder && pin && pin !== LOCAL && { remote: pin }),
       ...(req.facts !== null && { origin: { device, facts: req.facts, ...(nodeProfile && { nodeProfile: true }) } }),
       ...(req.trust && { trust: true }),
     })

@@ -10,6 +10,7 @@
 // keeps its name, its card and its conversation. A fork (services/launch/fork.ts) is a new session
 // that starts with a copy of another one's conversation: named and briefed as any new one.
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -49,13 +50,15 @@ import {
 } from '../../core/launch/names.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
-import { nodesConfig } from '../../core/nodes.ts'
+import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
 import type { Deps } from '../deps.ts'
+import { folderName } from '../node/checkout.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
 
@@ -234,6 +237,13 @@ export function launchRunner({
   const agentSlug = (l: Launch): string => (l.ticketNames ? ticketSlugName(l.name) : slugName(l.name))
 
   async function runLaunch(l: Launch): Promise<void> {
+    const node = nodeConfig(deps.cfg.node)
+    const policy = node?.folders === 'strict' ? projectFolders(node) : null
+    if (policy) {
+      const checked = l.newFolder ? await policy.createProject(l.cwd) : await policy.cwd(l.cwd)
+      if (!checked.ok) throw new LaunchError(checked.why, 'launcher')
+      l.cwd = checked.path
+    }
     // The profile's env file (#507): each tab, workspace and launcher opened for it gets those
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
@@ -250,7 +260,7 @@ export function launchRunner({
     }
     const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
-    if (l.worktree) await makeWorktree(l, l.worktree.branch, linked)
+    if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, policy)
     if (l.newWorkspace) {
       step(l, 'workspace')
       const git = linked ? await gitInfo(l.cwd) : null
@@ -385,7 +395,12 @@ export function launchRunner({
     }
   }
 
-  async function makeWorktree(l: Launch, branch: string, linked: boolean): Promise<void> {
+  async function makeWorktree(
+    l: Launch,
+    branch: string,
+    linked: boolean,
+    policy: ReturnType<typeof projectFolders> | null,
+  ): Promise<void> {
     step(l, 'worktree')
     const git = await gitInfo(l.cwd)
     if (!git) throw new LaunchError(t('launch.err.notGit', { path: l.cwd }), 'worktree')
@@ -393,18 +408,42 @@ export function launchRunner({
     // alias. Compare canonical paths before carrying the subfolder over.
     const below = await worktreeSubdir(git.root, l.cwd)
     const root = linked ? ((await repoRoot(git.root)) ?? git.root) : git.root
-    const path = worktreePath(root, branch, linked)
+    let path = worktreePath(root, branch, linked)
+    if (policy) {
+      const checkout = policy.existing(git.root)
+      const common = policy.existing((await repoRoot(git.root)) ?? git.root)
+      if (!checkout.ok) throw new LaunchError(checkout.why, 'worktree')
+      if (!common.ok) throw new LaunchError(common.why, 'worktree')
+      let target = policy.worktreeDestination(path)
+      // An owner's mapped checkout can be on its own volume. Keep the usual layout when it is
+      // already allowed, otherwise use the node's worktree area.
+      if (!target.ok && policy.worktree && !(await statOf(path)))
+        target = policy.worktreeDestination(join(policy.worktree, baseName(root), folderName(branch)))
+      if (!target.ok) throw new LaunchError(target.why, 'worktree')
+      path = target.path
+      if (policy.contains(common.path, path))
+        throw new LaunchError(`Project folders: worktree "${path}" would be inside "${common.path}".`, 'worktree')
+      const there = await statOf(path)
+      if (there && there !== SLOW && there.isDirectory() && below) {
+        const subdir = policy.inside(path, join(path, below))
+        if (!subdir.ok) throw new LaunchError(subdir.why, 'worktree')
+      }
+    }
     // The session works in the same place below the checkout as the folder that was picked.
     const inside = below ? join(path, below) : path
     // The session's folder once the worktree is there: below it as picked, else its root. Set only
     // then, so a launch that fails before keeps the folder a retry makes the worktree from.
     const into = async (): Promise<void> => {
       const st = await statOf(inside)
-      l.cwd = st && st !== SLOW && st.isDirectory() ? inside : path
+      const cwd = st && st !== SLOW && st.isDirectory() ? inside : path
+      const checked = policy?.inside(path, cwd)
+      if (checked && !checked.ok) throw new LaunchError(checked.why, 'worktree')
+      l.cwd = checked?.path ?? cwd
     }
     if (!linked) {
       // As before: a plain git worktree beside the repo; the workspace is made after it.
       if (await statOf(path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
+      if (policy) mkdirSync(join(path, '..'), { recursive: true })
       const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
       if (r.code !== 0) {
         const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
@@ -430,9 +469,19 @@ export function launchRunner({
     const base = git.branch && git.branch !== 'HEAD' ? git.branch : ((await headCommit(git.root)) ?? 'HEAD')
     let ws: HerdrWorktree
     try {
-      ws = existing
-        ? await worktreeOpen(root, path, ticketOf(branch))
-        : await worktreeCreate(root, branch, base, path, ticketOf(branch))
+      if (policy && !existing) {
+        mkdirSync(join(path, '..'), { recursive: true })
+        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], { timeout: 60_000 })
+        if (made.code !== 0)
+          throw new Error(
+            launcherError(made.stdout, made.stderr).message || made.error?.message || 'git worktree add failed',
+          )
+        await into()
+      }
+      ws =
+        existing || policy
+          ? await worktreeOpen(root, path, ticketOf(branch))
+          : await worktreeCreate(root, branch, base, path, ticketOf(branch))
     } catch (err) {
       throw new LaunchError(t('launch.err.worktreeGit', { why: messageOf(err) }), 'worktree')
     }

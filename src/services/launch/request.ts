@@ -53,6 +53,7 @@ export interface LaunchRequest {
   name: string
   label: string
   cwd: string
+  newFolder?: true
   category: string
   workspaceId: string
   workspaceLabel: string
@@ -143,6 +144,7 @@ export async function checkRequest(
     anyPin = false,
     codexFork,
     agyFork,
+    strictFolders = false,
   }: {
     categories?: Set<string> | null
     items?: Item[]
@@ -160,6 +162,7 @@ export async function checkRequest(
      * placer may still send the start elsewhere by the folder's checkout.
      */
     anyPin?: boolean
+    strictFolders?: boolean
   } & (
     | { codexFork: true; agyFork?: never; profiles?: never }
     | { agyFork: true; codexFork?: never; profiles?: never }
@@ -176,6 +179,7 @@ export async function checkRequest(
     pin = pinOf(b.pin)
     if (!pin) return fail('pin', 'launch.err.pin')
   }
+  const newFolder = b.newFolder === true && (strictFolders || pins)
   let cwd = ''
   let remote: string | undefined
   if (pins && forcedRemote && (anyPin || (pin && 'device' in pin && pin.device === forcedRemote))) {
@@ -207,8 +211,12 @@ export async function checkRequest(
       // A folder of the pinned node, as that node names it: taken as written, never resolved here.
       remote = pin.device
       cwd = String(b.cwd).trim()
-    } else if (!st) return fail('cwd', 'launch.err.cwdMissing', { path: cwd })
-    else if (!st.isDirectory()) return fail('cwd', 'launch.err.cwdFile', { path: cwd })
+    } else if (!st && !(newFolder && strictFolders)) return fail('cwd', 'launch.err.cwdMissing', { path: cwd })
+    else if (st && !st.isDirectory()) return fail('cwd', 'launch.err.cwdFile', { path: cwd })
+    if (!remote && newFolder && strictFolders)
+      cwd = String(b.cwd ?? '')
+        .trim()
+        .replace(/^["'`]|["'`]$/g, '')
   }
   // A lane the board has (configured, or one an agent made), or "other" when none was given.
   const category = String(b.category ?? '') || 'other'
@@ -235,6 +243,7 @@ export async function checkRequest(
   const model = read.model
   let worktree: LaunchRequest['worktree'] = null
   if (b.worktree) {
+    if (newFolder) return fail('worktree', 'launch.err.newFolderWorktree')
     const branch = String((isRecord(b.worktree) ? b.worktree.branch : undefined) ?? '').trim()
     const why = checkBranch(branch)
     if (why) return fail('worktree', why)
@@ -258,6 +267,7 @@ export async function checkRequest(
     newWorkspace: !workspaceId,
     message,
     worktree,
+    ...(newFolder && { newFolder: true as const }),
     parent,
     ...(pins && b.trust === true && { trust: true as const }),
   }
