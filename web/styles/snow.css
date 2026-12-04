@@ -13,69 +13,18 @@
 :root {
   --snow-rime-edge: rgba(110, 150, 202, 0.3);
   --snow-ice-ring: rgba(100, 144, 200, 0.44);
-  --snow-frog-skin: #46b25b;
-  --snow-frog-skin-dark: #2f8b43;
-  --snow-frog-belly: #c8ebc4;
-  --snow-frog-eye: #fffef6;
-  --snow-frog-ink: #1a281e;
-  --snow-frog-cheek: rgba(235, 118, 128, 0.55);
-  --snow-frog-scarf: #e84e3c;
-  --snow-frog-accent: #e4503a;
-  --snow-frog-shine: rgba(255, 255, 255, 0.32);
-  --snow-frog-scoop: #556478;
-  --snow-frog-chute: #435163;
-  --snow-frog-frame: #3a4554;
-  --snow-frog-cavity: #232c37;
-  --snow-frog-metal: #cad4e0;
-  --snow-frog-wheel: #2c313a;
-  --snow-frog-lamp: #ffd666;
-  --snow-frog-shadow: rgba(24, 38, 64, 0.22);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --snow-rime-edge: rgba(214, 232, 255, 0.14);
     --snow-ice-ring: rgba(224, 240, 255, 0.22);
-    --snow-frog-skin: #54c46a;
-    --snow-frog-skin-dark: #38994d;
-    --snow-frog-belly: #bce6b8;
-    --snow-frog-eye: #f8fbf6;
-    --snow-frog-ink: #111c15;
-    --snow-frog-cheek: rgba(244, 134, 144, 0.55);
-    --snow-frog-scarf: #ff5c48;
-    --snow-frog-accent: #f05a42;
-    --snow-frog-shine: rgba(255, 255, 255, 0.26);
-    --snow-frog-scoop: #78889c;
-    --snow-frog-chute: #5f6f82;
-    --snow-frog-frame: #4f5c6e;
-    --snow-frog-cavity: #161b22;
-    --snow-frog-metal: #d8e2ef;
-    --snow-frog-wheel: #272c34;
-    --snow-frog-lamp: #ffe07d;
-    --snow-frog-shadow: rgba(0, 0, 0, 0.48);
   }
 }
 
 :root[data-theme="dark"] {
   --snow-rime-edge: rgba(214, 232, 255, 0.14);
   --snow-ice-ring: rgba(224, 240, 255, 0.22);
-  --snow-frog-skin: #54c46a;
-  --snow-frog-skin-dark: #38994d;
-  --snow-frog-belly: #bce6b8;
-  --snow-frog-eye: #f8fbf6;
-  --snow-frog-ink: #111c15;
-  --snow-frog-cheek: rgba(244, 134, 144, 0.55);
-  --snow-frog-scarf: #ff5c48;
-  --snow-frog-accent: #f05a42;
-  --snow-frog-shine: rgba(255, 255, 255, 0.26);
-  --snow-frog-scoop: #78889c;
-  --snow-frog-chute: #5f6f82;
-  --snow-frog-frame: #4f5c6e;
-  --snow-frog-cavity: #161b22;
-  --snow-frog-metal: #d8e2ef;
-  --snow-frog-wheel: #272c34;
-  --snow-frog-lamp: #ffe07d;
-  --snow-frog-shadow: rgba(0, 0, 0, 0.48);
 }
 
 :root[data-snow="1"] .card {
@@ -259,26 +208,13 @@
 .snow-heaps.away { opacity: 0; transition-duration: 140ms; }
 .snow-heaps > canvas { display: block; }
 .snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
-/* Frog-on-snowblower control (#1088): sits outside aria-hidden .snow-layer at the floor's bottom corner. */
-.snow-frog-stage { position: relative; z-index: 16; height: 0; pointer-events: none; user-select: none; }
-.snow-frog-track { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; }
-.snow-frog { position: absolute; bottom: 0; left: 0; width: 68px; height: 48px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; pointer-events: auto; transform-origin: center bottom; outline: none; opacity: 0.96; transition: opacity 150ms ease; }
-.snow-frog[data-clearing="1"] { will-change: transform; }
-.snow-frog:hover { opacity: 1; }
-.snow-frog:focus-visible { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
-.snow-frog svg { display: block; width: 68px; height: 48px; fill: none; stroke: none; stroke-width: 0; overflow: visible; }
-.snow-frog-spin { transform-box: fill-box; transform-origin: center; }
 /* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
-:root[data-snow-rest] .snow-frog-stage { opacity: 0; visibility: hidden; pointer-events: none; }
-:root[data-snow-rest] .snow-frog { pointer-events: none; }
 :root[data-snow="1"][data-snow-rest] .card::before { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .snow-heaps { transition: none; }
-  .snow-frog { transition: opacity 120ms ease; }
-  .snow-frog:active { opacity: 0.78; }
   :root[data-snow="1"] .card::before {
     animation: none !important;
   }
