@@ -1,8 +1,9 @@
 import { onTestFinished } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pushEnvRestore } from './env.ts'
 import { fakeHerdrBin } from './fake-herdr-bin.ts'
 import type { RunnerMode } from './runner.ts'
 
@@ -50,7 +51,7 @@ export async function sandbox(t?: Registrar): Promise<Sandbox> {
     TMPDIR: dir,
     TMP: dir,
     TEMP: dir,
-    PATH: dirname(process.execPath),
+    PATH: `${dirname(herdr)}${delimiter}${dirname(process.execPath)}`,
     // The children keep the clock the test has. `bun test` runs in UTC whatever the machine's zone
     // is; a child with no TZ takes the system's. A folder named for today's date in a test (a
     // MokuPilot day, #349) was then another day's than the one the board looked in, between local
@@ -58,6 +59,7 @@ export async function sandbox(t?: Registrar): Promise<Sandbox> {
     TZ: Intl.DateTimeFormat().resolvedOptions().timeZone,
     ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
     HERDR_BIN_PATH: herdr,
+    HERDR_SOCKET_PATH: join(dir, 'no-herdr.sock'),
     FAKE_HERDR_STATE: join(dir, 'fake.json'),
     FAKE_HERDR_LOG: join(dir, 'calls.jsonl'),
     // Files that do not exist: a test that forgets the fake ssh (fake-ssh-bin.ts) reaches no real one.
@@ -160,6 +162,48 @@ export async function sandbox(t?: Registrar): Promise<Sandbox> {
       return spawnChild([runner, 'open', ...(background ? ['--background'] : [])])
     },
     cards: join(localState, 'herdr/plugins/agent-board/cards'),
+  }
+}
+
+/**
+ * Point this test process at `box` (for tests that run board services in-process rather than in
+ * a child): strips inherited `HERDR_*`, sets `box.env` (keeping the host's `TZ` and `TMP*` so
+ * subsequent `sandbox()` calls in the same test do not nest temp dirs), prepends the fake
+ * herdr's directory to `PATH` so bare `herdr` hits the fake too, and restores `process.env` in
+ * LIFO order once the test finishes. Not concurrency-safe.
+ */
+export function enterSandbox(box: Sandbox, extra: Record<string, string | undefined> = {}, t?: Registrar): void {
+  const saved = new Map<string, string | undefined>()
+  pushEnvRestore(() => {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }, t)
+  const remember = (k: string): void => {
+    if (!saved.has(k)) saved.set(k, process.env[k])
+  }
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith('HERDR_')) {
+      remember(k)
+      delete process.env[k]
+    }
+  }
+  for (const [k, v] of Object.entries(box.env)) {
+    if (k === 'PATH' || k === 'TZ' || k === 'TMPDIR' || k === 'TMP' || k === 'TEMP') continue
+    remember(k)
+    process.env[k] = v
+  }
+  const binDir = dirname(box.env.HERDR_BIN_PATH as string)
+  const currentPath = process.env.PATH ?? ''
+  if (currentPath.split(delimiter)[0] !== binDir) {
+    remember('PATH')
+    process.env.PATH = currentPath ? `${binDir}${delimiter}${currentPath}` : binDir
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    remember(k)
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
   }
 }
 

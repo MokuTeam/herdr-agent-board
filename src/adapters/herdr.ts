@@ -9,7 +9,8 @@ import type { AgentStatus } from '../core/types.ts'
 import { stableWorkdeskSid, workdeskAgent } from '../core/workdesk-topology.ts'
 import { isRecord } from './json-store.ts'
 
-const BIN = process.env.HERDR_BIN_PATH || 'herdr'
+/** The herdr CLI to run: HERDR_BIN_PATH (set by herdr or a test sandbox), else `herdr` from PATH. */
+export const herdrBin = (env: NodeJS.ProcessEnv = process.env): string => env.HERDR_BIN_PATH || 'herdr'
 
 export class HerdrError extends Error {
   code: string | undefined
@@ -87,7 +88,7 @@ const asString = (v: unknown): string => (typeof v === 'string' ? v : '')
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      BIN,
+      herdrBin(env),
       args,
       { encoding: 'utf8', timeout: timeoutMs ?? 0, windowsHide: true, maxBuffer: 32 << 20, ...(env && { env }) },
       (err, stdout, stderr) => {

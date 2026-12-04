@@ -10,15 +10,17 @@ import { fileURLToPath } from 'node:url'
 const herdrSource = fileURLToPath(new URL('./fake-herdr.ts', import.meta.url))
 const building = new Map<string, Promise<string>>()
 
-async function build(source: string, name: string): Promise<string> {
+async function build(source: string, name: string, fileName?: string): Promise<string> {
   const hash = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)
   const ext = process.platform === 'win32' ? '.exe' : ''
   const cache = join(tmpdir(), 'agent-board-test')
-  const target = join(cache, `${name}-${hash}${ext}`)
+  const dir = fileName ? join(cache, `${name}-${hash}`) : cache
+  const base = fileName ?? `${name}-${hash}`
+  const target = join(dir, `${base}${ext}`)
   if (existsSync(target)) return target
-  mkdirSync(cache, { recursive: true })
+  mkdirSync(dir, { recursive: true })
   // Built under a private name, then renamed: a parallel run never sees a half-written exe.
-  const part = join(cache, `${name}-${hash}.${process.pid}.${Date.now()}${ext}`)
+  const part = join(dir, `${base}.${process.pid}.${Date.now()}${ext}`)
   const proc = Bun.spawn([process.execPath, 'build', '--compile', source, '--outfile', part], {
     stdout: 'pipe',
     stderr: 'pipe',
@@ -38,12 +40,12 @@ async function build(source: string, name: string): Promise<string> {
   return target
 }
 
-/** `source` (a fake that imports nothing of the repo's: only its own text is hashed) compiled to `<name>-<hash>[.exe]`. */
-export function compileFake(source: string, name: string): Promise<string> {
-  const key = `${name}\n${source}`
+/** `source` (a fake that imports nothing of the repo's: only its own text is hashed) compiled to `<name>-<hash>[.exe]` (or `<name>-<hash>/<fileName>[.exe]`). */
+export function compileFake(source: string, name: string, fileName?: string): Promise<string> {
+  const key = `${name}\n${fileName ?? ''}\n${source}`
   let built = building.get(key)
   if (!built) {
-    built = build(source, name).catch(err => {
+    built = build(source, name, fileName).catch(err => {
       building.delete(key)
       throw err
     })
@@ -53,5 +55,5 @@ export function compileFake(source: string, name: string): Promise<string> {
 }
 
 export function fakeHerdrBin(): Promise<string> {
-  return compileFake(herdrSource, 'fake-herdr')
+  return compileFake(herdrSource, 'fake-herdr', 'herdr')
 }

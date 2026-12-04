@@ -1,30 +1,12 @@
 // A start on a board without `nodes` (#504, docs/design/nodes 17): the launch pipeline in this
 // process, against a sandbox's fake herdr, with every way a program starts and fetch spied. It runs
 // no git command and no fetch, and its tab is created with the arguments it had before the placer.
-import { afterEach, spyOn, test } from 'bun:test'
+import { spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import * as childProcess from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-
-const kept: Record<string, string | undefined> = {}
-afterEach(() => {
-  for (const [k, v] of Object.entries(kept)) {
-    if (v === undefined) delete process.env[k]
-    else process.env[k] = v
-    delete kept[k]
-  }
-})
-/** This process takes the sandbox's herdr, folders and pace, as a board started in it would. */
-function into(box: Sandbox): void {
-  const vars = { ...box.env, BOARD_TEST_PACE: '0.02' }
-  for (const [k, v] of Object.entries(vars)) {
-    if (k === 'PATH' || k === 'TZ') continue
-    if (!(k in kept)) kept[k] = process.env[k]
-    process.env[k] = v
-  }
-}
+import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const HERDR = {
@@ -44,7 +26,7 @@ const HERDR = {
 test('without nodes a start runs no git command and no fetch, and its tab is created with main’s arguments', async () => {
   const box = await sandbox()
   box.state(HERDR)
-  into(box)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
   const dir = join(box.dir, 'Gamma')
   mkdirSync(join(dir, '.git'), { recursive: true }) // a checkout's look: still nothing asks git about it
   const home = box.env.HOME ?? ''

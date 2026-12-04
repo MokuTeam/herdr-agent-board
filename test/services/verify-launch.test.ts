@@ -1,28 +1,11 @@
 // A verifier's start on a board with `nodes` (#492 on #504): the placer is skipped, and the start runs
 // on this computer, in the worker's folder, under the session id the board chose; any other new
 // start still goes to the placer. The launch pipeline in this process against a sandbox's fake herdr.
-import { afterEach, test } from 'bun:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-
-const kept: Record<string, string | undefined> = {}
-afterEach(() => {
-  for (const [k, v] of Object.entries(kept)) {
-    if (v === undefined) delete process.env[k]
-    else process.env[k] = v
-    delete kept[k]
-  }
-})
-function into(box: Sandbox): void {
-  const vars = { ...box.env, BOARD_TEST_PACE: '0.02' }
-  for (const [k, v] of Object.entries(vars)) {
-    if (k === 'PATH' || k === 'TZ') continue
-    if (!(k in kept)) kept[k] = process.env[k]
-    process.env[k] = v
-  }
-}
+import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const HERDR = {
@@ -42,7 +25,7 @@ const HERDR = {
 test('with nodes a verifier is never placed: it starts here under the board’s session id; another start goes to the placer', async () => {
   const box = await sandbox()
   box.state(HERDR)
-  into(box)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
   const dir = join(box.dir, 'Atlas work')
   mkdirSync(dir, { recursive: true })
   const home = box.env.HOME ?? ''
