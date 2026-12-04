@@ -55,6 +55,7 @@ export function launchBody(o: SpawnOptions, f: BoardStartFacts): Record<string, 
   return {
     name: o.name,
     cwd: f.cwd,
+    ...(o.newFolder && { newFolder: true }),
     ...(o.label?.trim() && { label: o.label.trim() }),
     message: f.message,
     workspace: f.workspace,

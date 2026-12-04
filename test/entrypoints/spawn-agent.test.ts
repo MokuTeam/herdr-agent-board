@@ -1,6 +1,15 @@
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, resolve } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
@@ -2201,3 +2210,33 @@ test('spawn-agent reports a board-chosen Claude session id to herdr when pane ge
     false,
   )
 }, 30_000)
+
+test('#1145 direct CLI checks the canonical parent of a new project before creating a folder or opening a pane', async () => {
+  const box = await sandbox()
+  box.state(STATE)
+  const work = join(box.dir, 'Shared')
+  const outside = join(box.dir, 'Other')
+  mkdirSync(work)
+  mkdirSync(outside)
+  symlinkSync(outside, join(work, 'redirect'), process.platform === 'win32' ? 'junction' : 'dir')
+  boardConfig(box, { node: { id: 'target', workRoot: work, folders: 'strict' } })
+  const start = (cwd: string, ...args: string[]) =>
+    runSpawn(box, ['--name', 'Acme invoices', '--cwd', cwd, '--keep-env', '--workspace', 'wA', ...args])
+  const forbidden = await start(outside)
+  assert.equal(forbidden.code, 1)
+  assert.match(forbidden.stderr, /outside the configured roots/)
+  const redirected = await start(join(work, 'redirect', 'new'), '--new-folder')
+  assert.equal(redirected.code, 1)
+  assert.match(redirected.stderr, /existing allowed parent/)
+  assert.equal(existsSync(join(outside, 'new')), false)
+  const wanted = join(work, 'Local % проект')
+  const unknown = await start(wanted)
+  assert.equal(unknown.code, 1)
+  assert.equal(existsSync(wanted), false)
+  assert.deepEqual(box.calls(), [])
+  const created = await start(wanted, '--new-folder')
+  assert.equal(created.code, 0, created.stderr)
+  assert.equal(existsSync(wanted), true)
+  const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
+  assert.equal(tab?.[tab.indexOf('--cwd') + 1], realpathSync.native(wanted))
+})

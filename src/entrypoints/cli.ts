@@ -168,7 +168,7 @@ import {
   reportIdentity,
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
-import { createClaudeHome, cwdOf } from '../adapters/claude-home.ts'
+import { createClaudeHome, cwdOf, transcriptCwd } from '../adapters/claude-home.ts'
 import { noDaemonArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
@@ -2531,6 +2531,20 @@ async function handoff(): Promise<void> {
   )
 }
 
+async function runResume(
+  file: string,
+  argv: string[],
+  env: Record<string, string | undefined>,
+  cwd: string | null | undefined,
+): ReturnType<typeof runHere> {
+  const node = nodeConfig(cfg.node)
+  if (node?.folders !== 'strict') return runHere(file, argv, env, cwd ?? undefined)
+  const { projectFolders } = await import('../services/launch/project-folders.ts')
+  const checked = await projectFolders(node).cwd(cwd)
+  if (!checked.ok) throw new Error(checked.why)
+  return runHere(file, argv, env, checked.path, false)
+}
+
 /**
  * `board resume <session id> [--profile <id>]`: the session resumed in this terminal, in its own
  * profile (core/resume.ts resumePlan), with Claude in the foreground; exits with Claude's code.
@@ -2560,7 +2574,7 @@ async function resume(): Promise<void> {
     env,
     readNodeEnv(resumeProfileId(input), msg => console.error(`board resume: ${msg}`)),
   )
-  const ran = await runHere(file, argv, env, (await resumeFolder(o.session, dir)) ?? undefined)
+  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir))
   if (ran.error) throw new Error(`${file} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2582,7 +2596,7 @@ async function resumePi(): Promise<void> {
   const [program = 'pi', ...argv] = 'argv' in plan ? plan.argv : ['pi', '--session', file]
   const env = piResumeEnv(process.env, sleeper?.account, homedir())
   const cwd = sleeper?.cwd && statSync(sleeper.cwd, { throwIfNoEntry: false })?.isDirectory() ? sleeper.cwd : undefined
-  const ran = await runHere(program, argv, env, cwd)
+  const ran = await runResume(program, argv, env, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2608,7 +2622,7 @@ async function resumeAgy(): Promise<void> {
   const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : [...fallback, '--conversation', session]
   const rawCwd = sleeper?.cwd || deps.agy.sessionCwd(session)
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
-  const ran = await runHere(program, argv, process.env, cwd)
+  const ran = await runResume(program, argv, process.env, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2628,7 +2642,7 @@ async function resumeCodex(): Promise<void> {
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
   const argv = [...options, ...(await noDaemonArgs(command)), 'resume', id.toLowerCase()]
-  const ran = await runHere(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
+  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2663,6 +2677,10 @@ async function resumeFolder(session: string, dir: string): Promise<string | null
     const transcriptHere = !!statSync(here, { throwIfNoEntry: false })?.isFile()
     // Else the first projects/*/<id>.jsonl.
     const file = transcriptHere ? null : createClaudeHome(dir).transcriptPath(session, cwd)
+    if (nodeConfig(cfg.node)?.folders === 'strict') {
+      const known = await transcriptCwd(transcriptHere ? here : file)
+      return known && resolve(known, dir) === resolve(cwd, dir) ? known : null
+    }
     const recorded = file ? await cwdOf(file) : null
     const to = resumeDir({
       cwd,

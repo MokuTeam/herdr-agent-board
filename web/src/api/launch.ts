@@ -22,6 +22,7 @@ export interface LaunchOptions {
   board: string
   /** Folders of recent Claude sessions. */
   recent: string[]
+  folders?: 'strict'
   /** The setup's ticket conventions: linked workspaces, -wt/<ticket> paths, case- names. */
   linkedWorkspaces: boolean
   /** The launcher can start a session on a model of its own (#380): the window offers the Model field. */
@@ -69,6 +70,7 @@ export function asOptions(value: unknown): LaunchOptions | null {
     focused: text(value.focused) ?? '',
     board: text(value.board) ?? '',
     recent: strings(value.recent),
+    ...(value.folders === 'strict' && { folders: 'strict' }),
     linkedWorkspaces: value.linkedWorkspaces === true,
     takesModel: value.takesModel === true,
   }

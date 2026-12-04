@@ -89,6 +89,7 @@ export interface LaunchWindowView {
   fields: Omit<LaunchFields, 'cwd'>
   workspaces: WorkspaceOption[]
   newWorkspaceHidden: boolean
+  canCreateFolder?: boolean
   cats: CategoryChip[]
   /** The device choice, only when the board has multiple devices. */
   device: DeviceRow
@@ -314,6 +315,8 @@ export function launchWindow(deps: LaunchWindowDeps) {
     if (!opts) {
       if (st.device !== null) {
         options = NO_OPTIONS
+        patch({ canCreateFolder: false })
+        setFields({ newFolder: false })
         launcher.set(NO_OPTIONS.launcher)
         followAgent()
         renderWorkspaces()
@@ -323,6 +326,8 @@ export function launchWindow(deps: LaunchWindowDeps) {
     }
     const prevAgent = st.agent
     options = opts
+    patch({ canCreateFolder: opts.folders === 'strict' })
+    if (opts.folders !== 'strict') setFields({ newFolder: false })
     launcher.set(opts.launcher)
     followAgent()
     if (st.agent !== prevAgent && view.get().fields.model) {
@@ -591,6 +596,13 @@ export function launchWindow(deps: LaunchWindowDeps) {
   }
 
   function suggestions() {
+    if (options.folders === 'strict')
+      return folderSuggestions({
+        context: { category: s?.category ?? 'other' },
+        categories: [],
+        items: [],
+        recent: options.recent,
+      })
     if (!s?.device) {
       const here = s?.ctx.item?.cwd ?? s?.ctx.cwd
       return folderSuggestions({
@@ -772,7 +784,10 @@ export function launchWindow(deps: LaunchWindowDeps) {
       const target = d().devices?.find(x => x.id === id)
       if (!target || !reachable(target)) return
       s.device = id
+      options = NO_OPTIONS
+      setFields({ newFolder: false })
       patch({
+        canCreateFolder: false,
         device: deviceRow(id, d().devices, t()),
         error: { ...view.get().error, hidden: true },
       })
@@ -860,6 +875,12 @@ export function launchWindow(deps: LaunchWindowDeps) {
       s.set.workspace = true
       s.set.newWorkspace = true
       s.workspace = { create: value }
+    },
+    newFolder(on: boolean): void {
+      if (!view.get().canCreateFolder) return
+      setFields({ newFolder: on, ...(on && { wt: false }) })
+      renderWorktree()
+      syncGo()
     },
     worktree(on: boolean): void {
       setFields({ wt: on })

@@ -30,6 +30,7 @@ export type LaunchHandlers = Pick<
   | 'submit'
   | 'name'
   | 'newWorkspace'
+  | 'newFolder'
   | 'workspace'
   | 'worktree'
   | 'branch'
@@ -48,6 +49,7 @@ export const launchHandlers = (w: LaunchWindow): LaunchHandlers => ({
   submit: w.submit,
   name: w.name,
   newWorkspace: w.newWorkspace,
+  newFolder: w.newFolder,
   workspace: w.workspace,
   worktree: w.worktree,
   branch: w.branch,
@@ -165,6 +167,19 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
             </label>
             <Note field="name" note={view.notes.name} />
             <FolderPickerView view={folder} note={view.notes.cwd} t={t} on={on.folder} />
+            {view.canCreateFolder && (
+              <label className="row">
+                <span className="row-label" />
+                <span className="row-value">
+                  <input
+                    type="checkbox"
+                    checked={f.newFolder === true}
+                    onChange={e => on.newFolder(e.currentTarget.checked)}
+                  />{' '}
+                  {t('launch.newFolder')}
+                </span>
+              </label>
+            )}
             <div className="row">
               <span className="row-label">{t('row.category')}</span>
               <div className="row-value chips launch-cats">
@@ -299,7 +314,7 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
               </div>
             </div>
             <Note field="workspace" note={view.notes.workspace} />
-            <div className="row wt-row" hidden={!view.worktree}>
+            <div className="row wt-row" hidden={!view.worktree || f.newFolder}>
               <span className="row-label">{t('launch.worktree')}</span>
               <div className="row-value wt">
                 <label className="wt-toggle">
