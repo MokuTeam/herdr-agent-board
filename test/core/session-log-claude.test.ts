@@ -1,0 +1,481 @@
+// Claude Code's session files and the session log (#1115, core/session-log-claude.ts): the importer
+// on synthetic records of every kind it meets, the renderer's file as Claude Code checks it, and a
+// round trip through both, also after Claude Code went on in the rendered file and compacted it.
+import { describe, expect, test } from 'bun:test'
+import { blobName, eventId, modelView, RewoundError, type SessionEvent } from '../../src/core/session-log.ts'
+import {
+  CLAUDE,
+  claudeToolId,
+  importClaude,
+  LOG_KEY,
+  LOG_LINE,
+  renderClaude,
+} from '../../src/core/session-log-claude.ts'
+
+type Rec = Record<string, unknown>
+const SID = 'sess-1'
+let tick = 0
+const at = () => new Date(Date.UTC(2026, 11, 4, 10, 0, tick++)).toISOString()
+const base = (uuid: string, parentUuid: string | null, extra: Rec): Rec => ({
+  parentUuid,
+  isSidechain: false,
+  userType: 'external',
+  cwd: '/w',
+  sessionId: SID,
+  uuid,
+  timestamp: at(),
+  ...extra,
+})
+const user = (uuid: string, parent: string | null, content: unknown, extra: Rec = {}) =>
+  base(uuid, parent, { type: 'user', message: { role: 'user', content }, ...extra })
+const asst = (uuid: string, parent: string | null, id: string, content: unknown[], extra: Rec = {}) =>
+  base(uuid, parent, {
+    type: 'assistant',
+    message: { id, type: 'message', role: 'assistant', model: 'claude-x', content },
+    ...extra,
+  })
+const att = (uuid: string, parent: string | null, attachment: Rec) =>
+  base(uuid, parent, { type: 'attachment', attachment })
+const sys = (uuid: string, parent: string | null, subtype: string, extra: Rec = {}) =>
+  base(uuid, parent, { type: 'system', subtype, ...extra })
+const text = (t: string) => ({ type: 'text', text: t })
+const use = (id: string, name: string, input: unknown = {}) => ({ type: 'tool_use', id, name, input })
+const result = (id: string, content: unknown, extra: Rec = {}) => ({
+  type: 'tool_result',
+  tool_use_id: id,
+  content,
+  ...extra,
+})
+const PNG = new Uint8Array([137, 80, 78, 71, 9, 9])
+const png = {
+  type: 'image',
+  source: { type: 'base64', media_type: 'image/png', data: Buffer.from(PNG).toString('base64') },
+}
+const id = (ref: string, n = 0) => eventId({ provider: CLAUDE, session: SID, ref }, n)
+const lines = (records: Rec[]) => records.map(r => JSON.stringify(r))
+const kinds = (events: SessionEvent[]) => events.map(e => `${e.kind} ${e.id}`)
+
+// One session with every kind of record the importer meets.
+const SESSION = [
+  JSON.stringify({ type: 'custom-title', title: 'x', sessionId: SID }),
+  JSON.stringify({ type: 'api-request-blob', hash: 'h', message: { role: 'user', content: 'not read' } }),
+  user('u1', null, 'Fix the bug, 50% of it'),
+  asst('a1', 'u1', 'm1', [{ type: 'thinking', thinking: 'hmm', signature: 's' }]),
+  asst('a2', 'a1', 'm1', [text('Looking.')]),
+  asst('a3', 'a2', 'm1', [use('toolu_1', 'Read', { file_path: 'C:\\Work\\a b.ts' })]),
+  user('r1', 'a3', [result('toolu_1', 'line one')], { toolUseResult: { big: 'copy' } }),
+  // The same message goes on after a result: one assistant event with both calls.
+  asst('a4', 'r1', 'm1', [use('toolu_2', 'Bash', { command: 'ls' })]),
+  user('r2', 'a4', [result('toolu_2', [text('out'), png], { is_error: true })]),
+  att('x1', 'r2', { type: 'hook_success', content: 'ok' }),
+  att('x2', 'x1', { type: 'brand_new_kind', anything: 1 }),
+  asst('v1', 'x2', 'repl-1', [use('repl_1', 'Read')], { isVirtual: true }),
+  user('v2', 'v1', [result('repl_1', 'inner')], { isVirtual: true }),
+  att('q1', 'v2', {
+    type: 'queued_command',
+    prompt: 'Also check the tests',
+    commandMode: 'prompt',
+    origin: { kind: 'human' },
+  }),
+  att('q2', 'q1', {
+    type: 'queued_command',
+    prompt: '<task-notification>done</task-notification>',
+    commandMode: 'task-notification',
+    origin: { kind: 'task-notification' },
+  }),
+  user('n1', 'q2', [text('Skill body')], { isMeta: true, sourceToolUseID: 'toolu_0' }),
+  sys('c1', 'n1', 'local_command', { content: '<command-name>/rename</command-name>', isMeta: true }),
+  asst('a5', 'c1', 'm2', [text('Running a script.'), use('toolu_3', 'REPL', { code: '1' })]),
+  user('r3', 'a5', [result('toolu_3', '(dispatched #1)')]),
+  att('p1', 'r3', {
+    type: 'poll_events',
+    envelopes: ['<event kind="repl-eval">one</event>', 'two'],
+    kinds: ['repl-eval'],
+  }),
+  att('p2', 'p1', { type: 'poll_events', deliveredVia: 'poll_tool', pollCall: 'toolu_x', envelopes: [] }),
+  asst('e1', 'p2', 'm3', [text('API Error')], { isApiErrorMessage: true }),
+  asst('a6', 'e1', 'm4', [use('toolu_4', 'Poll')]),
+  user('r4', 'a6', [result('toolu_4', 'events')]),
+  // Delivered into the model's own Poll call: not a call of the harness.
+  att('p3', 'r4', { type: 'poll_events', envelopes: ['three'], kinds: ['repl-eval'] }),
+  sys('t1', 'p3', 'turn_duration', { durationMs: 5 }),
+  base('w1', 't1', { type: 'mystery', payload: 1 }),
+  asst('s1', 'a5', 'side', [text('a helper')], { isSidechain: true }),
+  'not json {',
+  user('u2', 'w1', [text('And the docs'), png]),
+]
+
+describe('import', () => {
+  const r = importClaude(
+    SESSION.map(l => (typeof l === 'string' ? l : JSON.stringify(l))),
+    { session: SID },
+  )
+
+  test('the main chain as the model saw it', () => {
+    expect(kinds(r.events)).toEqual([
+      `user ${id('u1')}`,
+      `assistant ${id('a1')}`,
+      `tool_result ${id('r1')}`,
+      `tool_result ${id('r2')}`,
+      `user ${id('q1')}`,
+      `note ${id('q2')}`,
+      `note ${id('n1')}`,
+      `note ${id('c1')}`,
+      `assistant ${id('a5')}`,
+      `tool_result ${id('r3')}`,
+      `assistant ${id('p1')}`,
+      `tool_result ${id('p1', 1)}`,
+      `assistant ${id('a6')}`,
+      `tool_result ${id('r4')}`,
+      `user ${id('u2')}`,
+    ])
+    const [u1, a1, r1, r2, q1, q2, n1, c1, , , poll, pollResult] = r.events
+    expect(u1).toMatchObject({
+      origin: { provider: 'claude', session: SID, ref: 'u1' },
+      parts: [text('Fix the bug, 50% of it')],
+    })
+    // Joined by message.id, thinking dropped, at the place of the first record.
+    expect(a1).toMatchObject({
+      model: 'claude-x',
+      text: 'Looking.',
+      calls: [
+        { id: 'toolu_1', name: 'Read', input: { file_path: 'C:\\Work\\a b.ts' } },
+        { id: 'toolu_2', name: 'Bash', input: { command: 'ls' } },
+      ],
+    })
+    expect(r1).toMatchObject({ call: 'toolu_1', parts: [text('line one')] })
+    expect(r2).toMatchObject({
+      call: 'toolu_2',
+      error: true,
+      parts: [text('out'), { type: 'image', mime: 'image/png', blob: blobName(PNG) }],
+    })
+    expect(r.blobs.get(blobName(PNG))).toEqual(PNG)
+    expect(q1).toMatchObject({ parts: [text('Also check the tests')] })
+    expect(q2).toMatchObject({
+      text: '<task-notification>done</task-notification>',
+      source: 'queued:task-notification',
+    })
+    expect(n1).toMatchObject({ text: 'Skill body', source: 'skill' })
+    expect(c1).toMatchObject({ text: '<command-name>/rename</command-name>', source: 'command' })
+    // The harness' Poll: a call named after the first record of the message it follows, and its result.
+    expect(poll).toMatchObject({ text: '', calls: [{ id: 'poll_a5', name: 'Poll', input: {} }] })
+    expect(pollResult).toMatchObject({ call: 'poll_a5', parts: [text('<event kind="repl-eval">one</event>\ntwo')] })
+    expect(r.upTo).toBe('u2')
+  })
+
+  test('what was left out is counted by kind; nothing throws', () => {
+    expect(r.left).toEqual({
+      thinking: 1,
+      virtual: 2,
+      'attachment:hook_success': 1,
+      'attachment:brand_new_kind': 1,
+      'attachment:poll_events:poll_tool': 1,
+      'attachment:poll_events:model Poll': 1,
+      'assistant:api error': 1,
+      'system:turn_duration': 1,
+      mystery: 1,
+      sidechain: 1,
+      'unreadable line': 1,
+    })
+  })
+
+  test('an import after a watermark returns only what came after it', () => {
+    const later = importClaude(
+      SESSION.map(l => (typeof l === 'string' ? l : JSON.stringify(l))),
+      { session: SID, after: 'r4' },
+    )
+    expect(kinds(later.events)).toEqual([`user ${id('u2')}`])
+    // Counted again: what follows the watermark on the chain, and the lines after it in the file.
+    expect(later.left).toEqual({
+      'attachment:poll_events:model Poll': 1,
+      'system:turn_duration': 1,
+      mystery: 1,
+      sidechain: 1,
+      'unreadable line': 1,
+    })
+    expect(importClaude(lines([user('u1', null, 'a')]), { session: SID, after: 'u1' })).toMatchObject({
+      events: [],
+      upTo: 'u1',
+    })
+  })
+
+  test('a watermark no longer on the chain (the history was rewound) is refused', () => {
+    const records = lines([user('u1', null, 'a'), asst('a1', 'u1', 'm1', [text('b')]), user('u2', 'u1', 'edited')])
+    expect(() => importClaude(records, { session: SID, after: 'a1' })).toThrow(RewoundError)
+    expect(importClaude(records, { session: SID }).events.map(e => e.origin.ref)).toEqual(['u1', 'u2'])
+    expect(importClaude('', { session: SID })).toEqual({ events: [], blobs: new Map(), upTo: null, left: {} })
+  })
+})
+
+describe('a compaction', () => {
+  const records = [
+    user('c1', null, 'first task'),
+    asst('c2', 'c1', 'm10', [text('Done first.')]),
+    user('c3', 'c2', 'second'),
+    asst('c4', 'c3', 'm11', [text('Working on second.')]),
+    sys('b1', null, 'compact_boundary', {
+      logicalParentUuid: 'c4',
+      compactMetadata: {
+        preservedSegment: { headUuid: 'c3', anchorUuid: 's1', tailUuid: 'c4' },
+        preservedMessages: { anchorUuid: 's1', uuids: ['c3', 'c4'] },
+      },
+    }),
+    user('s1', 'b1', 'This session is being continued. Summary.', { isCompactSummary: true }),
+    {
+      ...att('f1', 's1', { type: 'file', filename: 'a.ts', content: {} }),
+      rendered: [{ content: 'Read a.ts' }, { content: '1 const a = 1' }],
+    },
+    user('c5', 'f1', 'third'),
+  ]
+
+  test('the history before it stays; the summary covers up to the records kept verbatim', () => {
+    const r = importClaude(lines(records), { session: SID })
+    expect(kinds(r.events)).toEqual([
+      `user ${id('c1')}`,
+      `assistant ${id('c2')}`,
+      `user ${id('c3')}`,
+      `assistant ${id('c4')}`,
+      `summary ${id('s1')}`,
+      `note ${id('f1')}`,
+      `user ${id('c5')}`,
+    ])
+    expect(r.events[4]).toMatchObject({ text: 'This session is being continued. Summary.', upTo: id('c2') })
+    // The file Claude Code read again after it, as the model got it.
+    expect(r.events[5]).toMatchObject({ text: 'Read a.ts\n1 const a = 1', source: 'file' })
+    expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['s1', 'c3', 'c4', 'f1', 'c5'])
+    expect(r.left).toEqual({ 'system:compact_boundary': 1 })
+  })
+
+  test('without records kept verbatim it covers everything before the boundary', () => {
+    const plain = records.map(r => (r.uuid === 'b1' ? { ...r, compactMetadata: { trigger: 'manual' } } : r))
+    const r = importClaude(lines(plain), { session: SID })
+    expect(r.events.find(e => e.kind === 'summary')).toMatchObject({ upTo: id('c4') })
+  })
+
+  test('an import after a watermark before it names an upTo it did not return', () => {
+    const r = importClaude(lines(records), { session: SID, after: 'c4' })
+    expect(kinds(r.events)).toEqual([`summary ${id('s1')}`, `note ${id('f1')}`, `user ${id('c5')}`])
+    expect(r.events[0]).toMatchObject({ upTo: id('c2') })
+  })
+})
+
+describe('tool ids', () => {
+  test('kept when Claude accepts them, else rewritten the same way every time, never two into one', () => {
+    expect(claudeToolId('toolu_01AbC-9')).toBe('toolu_01AbC-9')
+    const a = claudeToolId('agy:step/12.0')
+    expect(a).toMatch(/^[a-zA-Z0-9_-]{1,64}$/)
+    expect(a.startsWith('agy_step_12_0_')).toBe(true)
+    expect(claudeToolId('agy:step/12.0')).toBe(a)
+    expect(claudeToolId('agy/step:12.0')).not.toBe(a)
+    expect(claudeToolId('x'.repeat(65))).toMatch(/^x{40}_[0-9a-f]{16}$/)
+    expect(claudeToolId('')).toMatch(/^_[0-9a-f]{16}$/)
+  })
+})
+
+// A log as another provider left it, then this session's own events.
+const AGY = 'conv-9'
+const agy = (ref: string, n = 0) => eventId({ provider: 'agy', session: AGY, ref }, n)
+const o = (ref: string) => ({ provider: 'agy', session: AGY, ref })
+const T = '2026-12-04T09:00:00.000Z'
+const LOG: SessionEvent[] = [
+  { id: agy('0'), at: T, origin: o('0'), kind: 'user', parts: [text('An old question') as never] },
+  { id: agy('1'), at: T, origin: o('1'), kind: 'summary', text: 'What happened so far.', upTo: agy('0') },
+  {
+    id: agy('2'),
+    at: T,
+    origin: o('2'),
+    kind: 'user',
+    parts: [
+      { type: 'text', text: 'Look at this' },
+      { type: 'image', mime: 'image/png', blob: blobName(PNG) },
+    ],
+  },
+  {
+    id: agy('3'),
+    at: T,
+    origin: o('3'),
+    kind: 'assistant',
+    model: 'gemini-x',
+    text: 'Reading both.',
+    calls: [
+      { id: 'agy:3/0', name: 'read_file', input: { path: '/w/a.ts' } },
+      { id: 'agy:3/1', name: 'run_command', input: { command: 'ls' } },
+    ],
+  },
+  {
+    id: agy('4'),
+    at: T,
+    origin: o('4'),
+    kind: 'tool_result',
+    call: 'agy:3/0',
+    parts: [
+      { type: 'text', text: 'file' },
+      { type: 'image', mime: 'image/png', blob: blobName(PNG) },
+    ],
+  },
+  { id: agy('5'), at: T, origin: o('5'), kind: 'tool_result', call: 'agy:3/1', parts: [], error: true },
+  { id: agy('6'), at: T, origin: o('6'), kind: 'note', text: 'A hook said so.', source: 'agy:hook' },
+  {
+    id: agy('7'),
+    at: T,
+    origin: o('7'),
+    kind: 'assistant',
+    text: '',
+    calls: [{ id: 'agy:7/0', name: 'search', input: { q: 'x' } }],
+  },
+]
+const OPTS = {
+  log: 'log-1',
+  session: '11111111-2222-4333-8444-555555555555',
+  cwd: '/w',
+  now: '2026-12-04T11:00:00.000Z',
+  blob: (sha: string) => (sha === blobName(PNG) ? PNG : null),
+}
+
+describe('render', () => {
+  const out = renderClaude(LOG, OPTS)
+  const records = out.lines.slice(1).map(l => JSON.parse(l) as Rec)
+
+  test('a first line of our own names the log; records chained by parentUuid, each marked with its events', () => {
+    expect(JSON.parse(out.lines[0] ?? '{}')).toMatchObject({ type: LOG_LINE, log: 'log-1', sessionId: OPTS.session })
+    expect(records.map(r => r.type)).toEqual(['user', 'user', 'assistant', 'user', 'user', 'assistant', 'user'])
+    records.forEach((r, i) => {
+      expect(r.parentUuid).toBe(i ? (records[i - 1]?.uuid as string) : null)
+      expect(r.sessionId).toBe(OPTS.session)
+      expect(r.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    })
+    expect(new Set(records.map(r => r.uuid)).size).toBe(records.length)
+    expect(records.map(r => (r[LOG_KEY] as { events: { id: string }[] }).events.map(e => e.id))).toEqual([
+      [agy('1')],
+      [agy('2')],
+      [agy('3')],
+      [agy('4'), agy('5')],
+      [agy('6')],
+      [agy('7')],
+      [],
+    ])
+    expect(out.upTo).toBe(records[records.length - 1]?.uuid as string)
+    // The view: the summary leads, the event it covers is not printed.
+    expect(records[0]).toMatchObject({ isCompactSummary: true, message: { content: 'What happened so far.' } })
+    expect(records[4]).toMatchObject({ isMeta: true, message: { content: 'A hook said so.' } })
+    // The call left without a result gets an error result made up, which the mark does not hold.
+    expect(records[6]?.message).toMatchObject({
+      content: [{ type: 'tool_result', tool_use_id: claudeToolId('agy:7/0'), is_error: true }],
+    })
+    expect(out.left).toEqual({ 'call without a result': 1 })
+  })
+
+  test('all results of an assistant event in one user record right after it, ids rewritten the same way in both', () => {
+    const content = (r: Rec | undefined) => (r?.message as { content: Rec[] } | undefined)?.content ?? []
+    const calls = content(records[2]).filter(b => b.type === 'tool_use')
+    const results = content(records[3])
+    expect(calls.map(c => c.id)).toEqual([claudeToolId('agy:3/0'), claudeToolId('agy:3/1')])
+    expect(results.map(b => b.tool_use_id)).toEqual(calls.map(c => c.id))
+    for (const c of calls) expect(c.id).toMatch(/^[a-zA-Z0-9_-]+$/)
+    expect(results[0]).toMatchObject({ content: [text('file'), png] })
+    expect(results[1]).toMatchObject({ content: [], is_error: true })
+    expect(records[2]?.message).toMatchObject({ role: 'assistant', model: 'gemini-x', stop_reason: 'tool_use' })
+  })
+
+  test('the same events and options give the same lines', () => {
+    expect(renderClaude(LOG, OPTS).lines).toEqual(out.lines)
+    expect(renderClaude(LOG, { ...OPTS, session: 'other' }).lines).not.toEqual(out.lines)
+  })
+
+  test('a result whose call is not before it, and an image without its bytes, are printed as text and counted', () => {
+    const orphan: SessionEvent = {
+      id: agy('8'),
+      at: T,
+      origin: o('8'),
+      kind: 'tool_result',
+      call: 'gone',
+      parts: [text('late') as never],
+    }
+    const r = renderClaude([LOG[2] as SessionEvent, orphan], { ...OPTS, blob: () => null })
+    expect(r.left).toEqual({ 'image without its bytes': 1, 'tool_result without its call': 1 })
+    const last = JSON.parse(r.lines[2] ?? '{}') as { message: { content: Rec[] } }
+    expect(last.message.content.map(b => b.type)).toEqual(['text', 'text'])
+    // Read back, it is the result it was.
+    expect(importClaude(r.lines, { session: OPTS.session }).events[1]).toEqual(orphan)
+  })
+})
+
+describe('round trip', () => {
+  const out = renderClaude(LOG, OPTS)
+
+  test('importing what the renderer wrote gives the view back: ids, kinds, text, calls, results, images', () => {
+    const back = importClaude(out.lines, { session: OPTS.session })
+    expect(back.events).toEqual(modelView(LOG))
+    expect(back.blobs.get(blobName(PNG))).toEqual(PNG)
+    expect(back.left).toEqual({})
+    expect(back.upTo).toBe(out.upTo)
+  })
+
+  // Claude Code resumed the rendered file and went on; then it compacted, keeping a rendered record verbatim.
+  const W = out.upTo as string
+  const rendered = out.lines.slice(1).map(l => JSON.parse(l) as Rec)
+  const fourth = rendered[3]?.uuid as string // the results of the parallel calls
+  const resumed = lines([
+    { type: 'derived-from', via: 'resume' },
+    user('k1', W, 'Next question'),
+    asst('k2', 'k1', 'mk', [text('Checking.'), use('toolu_9', 'Read', { file_path: '/w/b.ts' })]),
+    user('k3', 'k2', [result('toolu_9', 'b')]),
+  ])
+
+  test('an import after the render returns only what Claude Code added', () => {
+    const r = importClaude([...out.lines, ...resumed], { session: OPTS.session, after: W })
+    const S = OPTS.session
+    expect(r.events.map(e => e.id)).toEqual([`claude:${S}:k1`, `claude:${S}:k2`, `claude:${S}:k3`])
+    expect(r.upTo).toBe('k3')
+    expect(r.left).toEqual({})
+    // A result of its own for a rendered call (it has no cause to write one) names the original call.
+    const own = lines([user('k0', W, [result(claudeToolId('agy:3/0'), 'again')])])
+    expect(importClaude([...out.lines, ...own], { session: OPTS.session, after: W }).events[0]).toMatchObject({
+      kind: 'tool_result',
+      call: 'agy:3/0',
+    })
+    // Without the watermark the rendered events come back under their own ids: a store adds them once.
+    const all = importClaude([...out.lines, ...resumed], { session: OPTS.session })
+    expect(all.events.slice(0, modelView(LOG).length)).toEqual(modelView(LOG))
+  })
+
+  test('a compaction after the render: the summary covers up to the rendered event before the records kept', () => {
+    const compacted = [
+      ...resumed,
+      ...lines([
+        sys('kb', null, 'compact_boundary', {
+          logicalParentUuid: 'k3',
+          compactMetadata: {
+            preservedMessages: {
+              anchorUuid: 'ks',
+              uuids: [fourth, rendered[4]?.uuid, rendered[5]?.uuid, rendered[6]?.uuid, 'k1', 'k2', 'k3'],
+            },
+          },
+        }),
+        user('ks', 'kb', 'Summary of it all.', { isCompactSummary: true }),
+        user('k4', 'ks', 'After the compaction'),
+      ]),
+    ]
+    const r = importClaude([...out.lines, ...compacted], { session: OPTS.session, after: 'k3' })
+    const S = OPTS.session
+    expect(r.events.map(e => e.id)).toEqual([`claude:${S}:ks`, `claude:${S}:k4`])
+    expect(r.events[0]).toMatchObject({ kind: 'summary', upTo: agy('3') })
+    // The whole log, in order: the view is the summary, the kept events, and what followed.
+    const log = [
+      ...LOG,
+      ...importClaude([...out.lines, ...resumed], { session: OPTS.session, after: W }).events,
+      ...r.events,
+    ]
+    expect(modelView(log).map(e => e.id)).toEqual([
+      `claude:${S}:ks`,
+      agy('4'),
+      agy('5'),
+      agy('6'),
+      agy('7'),
+      `claude:${S}:k1`,
+      `claude:${S}:k2`,
+      `claude:${S}:k3`,
+      `claude:${S}:k4`,
+    ])
+  })
+})
