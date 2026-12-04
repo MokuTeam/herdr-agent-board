@@ -3,7 +3,17 @@
 // the agy home as it was. Every database here is built in a temp folder.
 import { Database } from 'bun:sqlite'
 import { describe, expect, onTestFinished, spyOn, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,6 +24,7 @@ import {
   readAgyStepRows,
   readAgyWorkspace,
   removeAgyConversation,
+  removeAgyWriteLeftovers,
   writeAgyConversation,
 } from '../../src/adapters/agy-conversation.ts'
 import * as jsonStore from '../../src/adapters/json-store.ts'
@@ -330,5 +341,88 @@ describe('removeAgyConversation', () => {
     )
     expect([existsSync(res.dbPath), existsSync(res.brainDir)]).toEqual([true, true])
     expect(Object.keys(snap())).toHaveLength(3)
+  })
+})
+
+describe('removeAgyWriteLeftovers', () => {
+  const OTHER = '8a7b6c5d-0000-4000-8000-0000000000ee'
+  /** What a write killed before its rename leaves: temp files of the id and a brain folder part made. */
+  function leftovers(root: string, id: string): void {
+    const conv = join(root, 'conversations')
+    mkdirSync(conv, { recursive: true })
+    for (const name of [`.board-${id}-123.db.tmp`, `.board-${id}-123.db.tmp-wal`, `.board-${id}-456.db.tmp-journal`])
+      writeFileSync(join(conv, name), 'x')
+    const logs = join(root, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    mkdirSync(join(root, 'brain', id, 'scratch'))
+    writeFileSync(join(logs, 'transcript.jsonl'), '{"step_index":0}\n')
+  }
+
+  test("removes the id's temp files and its brain folder, and nothing of another id", () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const before = snap()
+    leftovers(root, ids.cascade)
+    writeFileSync(join(root, 'conversations', `.board-${OTHER}-123.db.tmp`), 'x')
+    const res = removeAgyWriteLeftovers(root, ids.cascade)
+    expect(res).toEqual({
+      ok: true,
+      removed: [
+        join(root, 'conversations', `.board-${ids.cascade}-123.db.tmp`),
+        join(root, 'conversations', `.board-${ids.cascade}-123.db.tmp-wal`),
+        join(root, 'conversations', `.board-${ids.cascade}-456.db.tmp-journal`),
+        join(root, 'brain', ids.cascade),
+      ],
+    })
+    expect(readdirSync(join(root, 'conversations')).sort()).toEqual([`.board-${OTHER}-123.db.tmp`, `${SRC}.db`])
+    expect(readdirSync(join(root, 'brain'))).toEqual([SRC])
+    expect(snap()).toEqual(before)
+    expect(removeAgyWriteLeftovers(root, ids.cascade)).toEqual({ ok: true, removed: [] })
+  })
+
+  test('refused for an id that is not one and for a conversation that has a database', () => {
+    const root = tempRoot()
+    leftovers(root, ids.cascade)
+    expect(removeAgyWriteLeftovers(root, '../brain')).toEqual({
+      ok: false,
+      error: 'not an agy conversation id: ../brain',
+    })
+    expect(removeAgyWriteLeftovers(root, '').ok).toBe(false)
+    const written = writeAgyConversation(root, { ...ids, cascade: OTHER }, render(), { cwd: root })
+    if (!written.ok) throw new Error(written.error)
+    writeFileSync(join(root, 'conversations', `.board-${OTHER}-9.db.tmp`), 'x')
+    expect(removeAgyWriteLeftovers(root, OTHER)).toEqual({
+      ok: false,
+      error: `conversation ${OTHER} has a database at ${written.dbPath}: it is not a leftover`,
+    })
+    expect(existsSync(join(root, 'conversations', `.board-${OTHER}-9.db.tmp`))).toBe(true)
+    expect(existsSync(written.brainDir)).toBe(true)
+    // A -wal without its database is refused too.
+    writeFileSync(join(root, 'conversations', `${ids.cascade}.db-wal`), '')
+    expect(removeAgyWriteLeftovers(root, ids.cascade).ok).toBe(false)
+    expect(existsSync(join(root, 'brain', ids.cascade))).toBe(true)
+  })
+
+  test('a brain folder holding anything the writer does not create stays, and says why', () => {
+    const root = tempRoot()
+    leftovers(root, ids.cascade)
+    const brain = join(root, 'brain', ids.cascade)
+    writeFileSync(join(brain, 'scratch', 'notes.md'), 'mine')
+    const res = removeAgyWriteLeftovers(root, ids.cascade)
+    expect(res).toMatchObject({
+      ok: true,
+      kept: `${brain} holds ${join('scratch', 'notes.md')}, which the writer does not create`,
+    })
+    expect(res.ok && res.removed).toHaveLength(3)
+    expect(readFileSync(join(brain, 'scratch', 'notes.md'), 'utf8')).toBe('mine')
+    rmSync(join(brain, 'scratch', 'notes.md'))
+    if (process.platform !== 'win32') {
+      symlinkSync(root, join(brain, '.user_uploaded'))
+      expect(removeAgyWriteLeftovers(root, ids.cascade)).toMatchObject({
+        ok: true,
+        kept: `${brain} holds .user_uploaded, which the writer does not create`,
+      })
+      expect(existsSync(join(root, 'conversations'))).toBe(true)
+    }
   })
 })

@@ -7,7 +7,17 @@
 // was written is read back and compared before it counts; a write that does not hold is removed.
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isAgySession } from '../core/agy.ts'
@@ -28,6 +38,16 @@ import { decodeFields, messageOf, stringOf } from '../core/protobuf.ts'
 import { type AgyRender, importAgy } from '../core/session-log-agy.ts'
 import { cleanupAgyClone } from './agy-fork.ts'
 import { renameWithRetry } from './json-store.ts'
+
+/** The start of the name of a database the writer has not put into place yet: `.board-<id>-<pid>.db.tmp`. */
+const TMP_PREFIX = '.board-'
+
+/** What the writer puts in brain/<id>/, folders and files, relative to it. */
+const BRAIN_DIRS = new Set(['.system_generated', join('.system_generated', 'logs'), '.user_uploaded', 'scratch'])
+const BRAIN_FILES = new Set([
+  join('.system_generated', 'logs', 'transcript.jsonl'),
+  join('.system_generated', 'logs', 'transcript_full.jsonl'),
+])
 
 const SELECT_STEPS = `SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE idx >= ? ORDER BY idx`
 
@@ -108,7 +128,7 @@ export function writeAgyConversation(
   for (const p of [dbPath, `${dbPath}-wal`, brainDir])
     if (existsSync(p)) return { ok: false, error: `conversation ${id} already exists` }
 
-  const tmp = join(convDir, `.board-${id}-${process.pid}.db.tmp`)
+  const tmp = join(convDir, `${TMP_PREFIX}${id}-${process.pid}.db.tmp`)
   const tmpFiles = [tmp, `${tmp}-wal`, `${tmp}-shm`, `${tmp}-journal`]
   const blob = trajectoryMetadataBlob({
     cascade: id,
@@ -303,4 +323,52 @@ export function removeAgyConversation(
   if ([dbPath, `${dbPath}-wal`, `${dbPath}-shm`, brainDir].some(p => existsSync(p)))
     return { ok: false, error: `conversation ${id} could not be removed whole` }
   return { ok: true }
+}
+
+/** The first entry of brain/<id>/ the writer does not create (a symlink is never one of its own), or null. */
+function foreignBrainEntry(brainDir: string, rel = ''): string | null {
+  for (const name of readdirSync(join(brainDir, rel))) {
+    const entry = rel ? join(rel, name) : name
+    const st = lstatSync(join(brainDir, entry))
+    if (st.isDirectory() && BRAIN_DIRS.has(entry)) {
+      const inner = foreignBrainEntry(brainDir, entry)
+      if (inner) return inner
+    } else if (!(st.isFile() && BRAIN_FILES.has(entry))) return entry
+  }
+  return null
+}
+
+export type AgyLeftoversResult = { ok: true; removed: string[]; kept?: string } | { ok: false; error: string }
+
+/**
+ * Remove what a write of conversation `id` left when the process died before the database was put in
+ * place, for a recovery that knows the id it planned: the temp database files of that id in
+ * conversations/ and brain/<id>/ when it holds nothing but what the writer creates. Refused unless
+ * `id` is a conversation id and conversations/<id>.db is not there (so agy never had it). A brain
+ * folder holding anything else stays, and `kept` says why.
+ */
+export function removeAgyWriteLeftovers(root: string, id: string): AgyLeftoversResult {
+  if (!isAgySession(id)) return { ok: false, error: `not an agy conversation id: ${id}` }
+  const convDir = join(root, 'conversations')
+  const dbPath = join(convDir, `${id}.db`)
+  if (existsSync(dbPath) || existsSync(`${dbPath}-wal`))
+    return { ok: false, error: `conversation ${id} has a database at ${dbPath}: it is not a leftover` }
+  const removed: string[] = []
+  try {
+    const temp = new RegExp(`^${TMP_PREFIX.replace('.', '\\.')}${id}-\\d+\\.db\\.tmp(-wal|-shm|-journal)?$`)
+    const names = existsSync(convDir) ? readdirSync(convDir).filter(name => temp.test(name)) : []
+    for (const name of names.sort()) {
+      rmSync(join(convDir, name), { force: true })
+      removed.push(join(convDir, name))
+    }
+    const brainDir = join(root, 'brain', id)
+    if (!existsSync(brainDir)) return { ok: true, removed }
+    const foreign = lstatSync(brainDir).isDirectory() ? foreignBrainEntry(brainDir) : '.'
+    if (foreign) return { ok: true, removed, kept: `${brainDir} holds ${foreign}, which the writer does not create` }
+    rmSync(brainDir, { recursive: true, force: true })
+    removed.push(brainDir)
+    return { ok: true, removed }
+  } catch (err) {
+    return { ok: false, error: `the leftovers of conversation ${id} could not be removed: ${errorText(err)}` }
+  }
 }
