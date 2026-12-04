@@ -27,6 +27,7 @@ import { NS_SESSIONS_STRINGS } from './ns-sessions-strings.ts'
 import { ONESHOT_STRINGS } from './oneshot-strings.ts'
 import { PRESENCE_STRINGS } from './presence-strings.ts'
 import { PROFILE_STRINGS } from './profile-strings.ts'
+import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
@@ -1659,3 +1660,5 @@ for (const code of Object.keys(SPEND_STRINGS) as Lang[]) Object.assign(STRINGS[c
 // And background task tracking (#676).
 for (const code of Object.keys(BG_TASK_STRINGS) as Lang[]) Object.assign(STRINGS[code], BG_TASK_STRINGS[code])
 for (const code of Object.keys(SPAWN_STRINGS) as Lang[]) Object.assign(STRINGS[code], SPAWN_STRINGS[code])
+// And the quiet window (#1096).
+for (const code of Object.keys(QUIET_WINDOW_STRINGS) as Lang[]) Object.assign(STRINGS[code], QUIET_WINDOW_STRINGS[code])

@@ -137,8 +137,14 @@ if (mode === 'open') {
   const { defaultDeps } = await import('../../src/services/deps.ts')
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   useLanguage('en')
-  startScheduler({ deps: defaultDeps(input(), (text: string) => send({ log: text })) })
+  const cfg = input<Config>()
+  startScheduler({ deps: defaultDeps(cfg, (text: string) => send({ log: text })) })
   send({ ready: true })
+  // `{ cfg }`: a change to the live config, as a save in Settings makes it.
+  process.on('message', message => {
+    const next = (message as { cfg?: Partial<Config> } | null)?.cfg
+    if (next) Object.assign(cfg, next)
+  })
 } else if (mode === 'write') {
   const { existsSync } = await import('node:fs')
   const { writeCard } = await import('../../src/adapters/cards.ts')

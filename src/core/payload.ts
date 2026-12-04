@@ -10,6 +10,7 @@ import type { LimitWindow } from './limits.ts'
 import type { MokupilotStatus } from './mokupilot.ts'
 import type { DeviceView, LinkStatus, NodeMasterPayload } from './nodes.ts'
 import type { PresenceView } from './presence.ts'
+import type { QuietWindowView } from './quiet-window.ts'
 import type { RemoteView } from './remote.ts'
 import type { ScheduleEntry } from './schedule-rules.ts'
 import type { SetupSummary } from './setup.ts'
@@ -148,6 +149,8 @@ export interface BoardPayload {
   foldWaiting?: FoldMode
   /** Auto-compact's default limit as written (#1052, core/compact.ts: `300k`, `400k`), '' for off (profile default); a board before it sent none. */
   compactDefault?: string
+  /** The quiet window (#1096, core/quiet-window.ts): on or off, its hours and zone, this machine's zone; a board before it sent none. */
+  quietWindow?: QuietWindowView
   /** Continue mid-turn Claude sessions after a restart (#633): absent when on (the default), false when off. */
   turnResume?: false
   /** The limits on agent starts on this computer (#815, core/spawn-limits.ts); a board before them sent none. */

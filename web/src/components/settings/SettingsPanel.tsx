@@ -6,6 +6,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { FOLD_MODES, type FoldMode } from '../../../../src/core/fold-mode.ts'
 import { LANGUAGES } from '../../../../src/core/i18n/translator.ts'
 import { PRESENCE_MODES, type PresenceMode } from '../../../../src/core/presence.ts'
+import type { QuietWindow, QuietWindowView } from '../../../../src/core/quiet-window.ts'
 import { SPAWN_CHOICES, SPAWN_NUMBERS, type SpawnNumber } from '../../../../src/core/spawn-limits.ts'
 import { TODO_MODES, type TodoMode, todoModeOf } from '../../../../src/core/todos.ts'
 import { THREAD_MODES } from '../../../../src/core/work-threads.ts'
@@ -16,6 +17,7 @@ import {
   chooseFold,
   chooseLanguage,
   choosePresence,
+  chooseQuietWindow,
   chooseSpawnLimits,
   chooseTurnResume,
   endLogin,
@@ -46,6 +48,7 @@ import {
 import { reducedMotion } from '../../models/spring.ts'
 import { offersTeam, teamBadge } from '../../models/team.ts'
 import { setTheme, THEME_KEY, THEMES, themeNow } from '../../models/theme.ts'
+import { zonesOf } from '../../models/time-settings.ts'
 import { isWakeView, noteShown } from '../../models/wake.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { storage } from '../../state/storage.ts'
@@ -113,6 +116,77 @@ function Switch({
       className={classNames('set-switch', checked && 'on')}
       onClick={onToggle}
     />
+  )
+}
+
+/**
+ * The quiet window's hours and zone (#1096). The times are saved when the field is left, as
+ * Updates' time of day is; the zone when it is picked.
+ */
+function QuietHours({
+  view,
+  disabled,
+  onSave,
+}: {
+  view: QuietWindowView
+  disabled: boolean
+  onSave(next: QuietWindow): void
+}) {
+  const t = useT()
+  const [start, setStart] = useState(view.start)
+  const [end, setEnd] = useState(view.end)
+  useEffect(() => setStart(view.start), [view.start])
+  useEffect(() => setEnd(view.end), [view.end])
+  const saved = { start: view.start, end: view.end, timeZone: view.timeZone }
+  const keep = (next: QuietWindow) => {
+    if (next.start && next.end && (next.start !== view.start || next.end !== view.end)) onSave(next)
+  }
+  return (
+    <>
+      <div className="set-row">
+        <div className="set-lbl">
+          <b>{t('set.quiet.hours')}</b>
+        </div>
+        <span className="set-quiet-hours">
+          <input
+            type="time"
+            className="set-input set-input-num"
+            aria-label={t('set.quiet.start')}
+            disabled={disabled}
+            value={start}
+            onChange={e => setStart(e.currentTarget.value)}
+            onBlur={() => keep({ ...saved, start })}
+          />
+          <input
+            type="time"
+            className="set-input set-input-num"
+            aria-label={t('set.quiet.end')}
+            disabled={disabled}
+            value={end}
+            onChange={e => setEnd(e.currentTarget.value)}
+            onBlur={() => keep({ ...saved, end })}
+          />
+        </span>
+      </div>
+      <div className="set-row">
+        <div className="set-lbl">
+          <b>{t('set.quiet.zone')}</b>
+        </div>
+        <select
+          className="set-select"
+          aria-label={t('set.quiet.zone')}
+          disabled={disabled}
+          value={view.timeZone}
+          onChange={e => onSave({ ...saved, timeZone: e.currentTarget.value })}
+        >
+          {zonesOf(view.timeZone, view.localZone).map(z => (
+            <option key={z} value={z}>
+              {z}
+            </option>
+          ))}
+        </select>
+      </div>
+    </>
   )
 }
 
@@ -280,6 +354,7 @@ export function SettingsPanel({
   const spawnLimits = wholeBoard ? master?.spawnLimits : canAdmin && !isRemote ? data?.spawnLimits : undefined
   const spawnEdit = canEdit && !wholeBoard
   const turnResumeOn = view?.turnResume !== false
+  const quiet = view?.quietWindow
   const compactChoices =
     compact && !COMPACT_CHOICES.includes(compact as (typeof COMPACT_CHOICES)[number])
       ? [...COMPACT_CHOICES, compact]
@@ -333,6 +408,9 @@ export function SettingsPanel({
   }
   const pickTurnResume = (on: boolean) => {
     void chooseTurnResume(on, { t, canEdit, save: saveSettings, toast })
+  }
+  const pickQuiet = (next: QuietWindow | null) => {
+    void chooseQuietWindow(next, { t, canEdit, save: saveSettings, toast })
   }
   const pickSpawn = (change: SpawnLimitsSetting) => {
     void chooseSpawnLimits(change, { t, canEdit: spawnEdit, save: saveSettings, toast })
@@ -658,6 +736,26 @@ export function SettingsPanel({
                       onToggle={() => pickTurnResume(!turnResumeOn)}
                     />
                   </div>
+                )}
+                {quiet && (
+                  <>
+                    <div className="set-row">
+                      <div className="set-lbl">
+                        <b>{t('set.quiet')}</b>
+                        <small>{quiet.error ? t('set.quiet.invalid') : t('set.quiet.note')}</small>
+                        {hereMark}
+                      </div>
+                      <Switch
+                        checked={quiet.on}
+                        disabled={!canEdit}
+                        label={t('set.quiet')}
+                        onToggle={() =>
+                          pickQuiet(quiet.on ? null : { start: quiet.start, end: quiet.end, timeZone: quiet.timeZone })
+                        }
+                      />
+                    </div>
+                    {quiet.on && <QuietHours view={quiet} disabled={!canEdit} onSave={pickQuiet} />}
+                  </>
                 )}
                 {spawnLimits && (
                   <>

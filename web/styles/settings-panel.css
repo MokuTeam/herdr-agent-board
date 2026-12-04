@@ -578,3 +578,9 @@ p.set-note {
     transition: none;
   }
 }
+/* The quiet window's start and end side by side (#1096). */
+.set-quiet-hours {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
