@@ -81,6 +81,14 @@ test('the request is an agent’s: byHand false, and only what was given', () =>
       workspace: { id: 'wA' },
     }),
   ).toMatchObject({ agent: 'pi', model: 'p/m', label: 'Tab' })
+  // The advisor (#1110) goes to the board with the model; a start without one sends no such key.
+  expect(
+    launchBody(opts('--model', 'sonnet', '--advisor', 'opus'), { cwd: '/w', message: '', workspace: { id: 'wA' } }),
+  ).toMatchObject({ model: 'sonnet', advisor: 'opus' })
+  expect(launchBody(opts('--model', 'sonnet'), { cwd: '/w', message: '', workspace: { id: 'wA' } })).not.toHaveProperty(
+    'advisor',
+  )
+  expect(placeable(opts('--model', 'sonnet', '--advisor', 'opus'))).toBe(true)
 })
 
 test('queued= names the blocker, else the first device that turned it away, else none', () => {

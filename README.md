@@ -917,7 +917,14 @@ goes on the agent's command line as `--model <id>`, so the profile's default sta
 is the profile's default. The field shows when the launcher can pass a model on (`model` in
 `POST /api/launch`, `takesModel` in `GET /api/launch/options`): the board's own spawn-agent,
 `launch.agent` for Claude or pi, a `launch.command` with `{model}`; any other refuses a start that
-names one. The session sheet then says "this session only" beside the model. Ctrl+Enter starts.
+names one. The session sheet then says "this session only" beside the model. "Advisor" (Claude
+Code only) gives that one session Claude Code's advisor tool: a stronger model (`opus`, `fable`, or a
+full name) its own model consults at key moments, say Model `sonnet` with Advisor `opus`. It goes on
+Claude Code's command line as `--advisor <id>`, never into the profile's settings; the field shows
+when the agent is Claude Code and the launcher can pass it on (`advisor` in `POST /api/launch`,
+`takesAdvisor` in `GET /api/launch/options`): the board's own spawn-agent, `launch.agent` for
+Claude, a `launch.command` with `{advisor}`; any other refuses a start that names one. The session
+sheet then names the advisor. Ctrl+Enter starts.
 
 The new card shows in its lane at once, under "Working" while it starts, and becomes the
 session's own card once herdr sees it. If it fails, it moves under "Needs me" with the reason
@@ -962,8 +969,9 @@ How it starts, by `launch` in config.json:
   [archive](#archive), empty for a new one), `{fork}` (the id of the session a [fork](#fork)
   starts from, empty otherwise; a launcher without it leaves forks to the board's own
   spawn-agent), `{profile}` (the Claude profile's id), `{profileDir}` (its
-  folder) or `{model}` (the model the new-session window asked for, empty for the profile's
-  default: `["--model", "{model}"]`) filled in; a nested list is left out when a value in it is empty. Nothing from the request becomes a program or an option: values only fill those
+  folder), `{model}` (the model the new-session window asked for, empty for the profile's
+  default: `["--model", "{model}"]`) or `{advisor}` (the advisor it asked for, empty for none:
+  `["--advisor", "{advisor}"]`) filled in; a nested list is left out when a value in it is empty. Nothing from the request becomes a program or an option: values only fill those
   places. It runs with `HERDR_WORKSPACE_ID` set to the chosen workspace (the board itself lives
   in a workspace of its own) and should print `pane=<pane id>` when the session is up; it fails
   with a non-zero exit, its last error line is the reason shown. A new workspace's first tab is
@@ -1022,12 +1030,12 @@ spawn-agent --name <Name> --cwd <folder> [--label <tab label>]
             [--brief-file <utf-8 file> | --brief <text>] [--workspace <herdr workspace id>]
             [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>]
             [--pane <herdr pane id>] [--profile <id>] [--model <id or alias>]
-            [--agent claude|pi|codex] [--trust]
+            [--advisor <id or alias>] [--agent claude|pi|codex] [--trust]
             [--effort <level>] [--approval on-request|never] [--sandbox <mode>]   (codex only)
 ```
 
 PowerShell's spelling works too: `-Name`, `-Cwd`, `-Label`, `-BriefFile`, `-Brief`, `-Workspace`,
-`-TimeoutSec`, `-Profile`, `-Model`, `-Agent`, `-Trust`. `--model` starts that one session on a
+`-TimeoutSec`, `-Profile`, `-Model`, `-Advisor`, `-Agent`, `-Trust`. `--model` starts that one session on a
 model of its own (an alias such as `opus`, `sonnet` or `haiku`, or a full name), as
 `--model <id>` after the profile's `command` and `args` (of two, Claude takes the last), with a new
 session, `--profile`, `--resume` and `--fork` alike; pi gets it in its own form, `--model
@@ -1036,7 +1044,11 @@ the profile's default: do not type `/model` into the new session for this, as Cl
 the default of every later session in the profile. A new session with `--model` and no
 `--session-id` gets an id of its own, so its card can say the model (`modelWant`). A resume
 without `--model` (Return, a wake, herdr's restore) goes on with the model the session last ran:
-Claude keeps it with the conversation. `--agent pi` types `launch.pi` (default `pi`) instead of the
+Claude keeps it with the conversation. `--advisor <id or alias>` (`-Advisor`) gives a Claude Code
+session Claude Code's advisor tool, a stronger model its own model consults at key moments
+(`--model sonnet --advisor opus`): `--advisor <id>` after the model, never in the profile's settings
+(do not type `/advisor` for it), and on the card as `advisorWant`. Only Claude Code has it:
+`--agent pi`, `agy` or `codex` with it is refused. It needs Claude Code's first-party login. `--agent pi` types `launch.pi` (default `pi`) instead of the
 profile's `command` and `args` or `launch.claude`, for a new session only (no `--resume` or
 `--fork`); see [pi](#pi). It opens a tab in the workspace (inside herdr the current one, from
 `HERDR_WORKSPACE_ID`), labelled with `--label` or the name, and types the profile's `command`, or
@@ -2964,8 +2976,9 @@ The default masters are `BoxMap-master`, `MokuPilot-master`, `CV-master`, `Board
 `masters` to override individual projects and `fallback` for unlisted projects. The board
 claims a card only after it can resolve one named Claude Code or Codex session. It saves a local
 thread for the Workdesk ID and uses the regular reminder and wake path to tell its assignee.
-The thread includes the card's executor model. The master uses Codex by default or Claude Opus
-when selected, reports each stage to Workdesk, and sends the result for the owner's acceptance.
+The thread includes the card's executor model. The master uses Codex by default, Claude Opus
+when selected, or Claude Sonnet with Opus as its advisor (`claude-sonnet-advisor`:
+`spawn-agent --agent claude --model sonnet --advisor opus`), reports each stage to Workdesk, and sends the result for the owner's acceptance.
 
 Each new handoff has a stable `workdesk:<task ID>` reference. Read its normalized
 acceptance criteria in the thread. Enable `threads.cases` to read them with

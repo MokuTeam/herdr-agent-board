@@ -21,6 +21,8 @@ export const PLACEHOLDERS = [
   'profileDir',
   // The model the start asked for (#380), for `--model {model}` in an optional group; empty for none.
   'model',
+  // The advisor the start asked for (#1110), for `--advisor {advisor}` in an optional group; empty for none.
+  'advisor',
 ] as const
 export type Placeholder = (typeof PLACEHOLDERS)[number]
 

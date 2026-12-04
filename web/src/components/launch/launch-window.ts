@@ -5,7 +5,7 @@
 // LaunchWindowView (LaunchDialog.tsx); the folder field is folder-field.ts, the Claude profile it
 // starts in models/launch-profile.ts, the agent it starts as (Claude Code or pi) models/launch-agent.ts.
 
-import { CLAUDE_MODEL_ALIASES } from '../../../../src/core/launch/model.ts'
+import { CLAUDE_ADVISOR_ALIASES, CLAUDE_MODEL_ALIASES } from '../../../../src/core/launch/model.ts'
 import {
   baseName,
   categoryForDir,
@@ -101,6 +101,11 @@ export interface LaunchWindowView {
    * suggestions while the agent is Claude Code (pi names its models its own way).
    */
   model: { offered: boolean; aliases: readonly string[]; efforts?: string[]; effort?: string }
+  /**
+   * The Advisor field (#1110), offered when the launcher takes an advisor and the agent is Claude
+   * Code (only Claude Code has the advisor tool); `aliases`: Claude's advisors, as suggestions.
+   */
+  advisor: { offered: boolean; aliases: readonly string[] }
   /** The worktree row shows: the folder is in a git checkout. */
   worktree: boolean
   branchHidden: boolean
@@ -118,7 +123,7 @@ export interface LaunchWindowView {
 export const CLOSED_VIEW: LaunchWindowView = {
   shown: false,
   retry: false,
-  fields: { name: '', workspace: '', newWorkspace: '', wt: false, branch: '', message: '', model: '' },
+  fields: { name: '', workspace: '', newWorkspace: '', wt: false, branch: '', message: '', model: '', advisor: '' },
   workspaces: [],
   newWorkspaceHidden: true,
   cats: [],
@@ -126,9 +131,18 @@ export const CLOSED_VIEW: LaunchWindowView = {
   profile: { offered: false, options: [], chosen: null },
   agent: NO_AGENT_ROW,
   model: { offered: false, aliases: [] },
+  advisor: { offered: false, aliases: [] },
   worktree: false,
   branchHidden: true,
-  notes: { name: NO_NOTE, cwd: NO_NOTE, profile: NO_NOTE, model: NO_NOTE, workspace: NO_NOTE, worktree: NO_NOTE },
+  notes: {
+    name: NO_NOTE,
+    cwd: NO_NOTE,
+    profile: NO_NOTE,
+    model: NO_NOTE,
+    advisor: NO_NOTE,
+    workspace: NO_NOTE,
+    worktree: NO_NOTE,
+  },
   lanesNote: '',
   error: { text: '', hidden: true },
   go: null,
@@ -325,10 +339,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
     options = opts
     launcher.set(opts.launcher)
     followAgent()
-    if (st.agent !== prevAgent && view.get().fields.model) {
-      setFields({ model: '' })
-      noteFor('model', '')
-    }
+    if (st.agent !== prevAgent) clearAgentFields()
     renderWorkspaces()
     if (!st.set.cwd && !cwd()) applyFolder(suggestions()[0]?.path ?? '', false)
   }
@@ -426,7 +437,14 @@ export function launchWindow(deps: LaunchWindowDeps) {
     patch({ lanesNote: lanes ? t()('launch.lanesNote', { lanes, lane: catTitle(start.category) }) : '' })
     s.workspace = start.workspace
     folder.setText(start.cwd)
-    setFields({ name: start.name, message: start.message, wt: start.wt, branch: start.branch, model: start.model })
+    setFields({
+      name: start.name,
+      message: start.message,
+      wt: start.wt,
+      branch: start.branch,
+      model: start.model,
+      advisor: start.advisor,
+    })
     s.profile = startingProfile(s)
     patch({ profile: profileRow(s.profile, d().profiles) })
     // A failed launch's agent, or one picked in the draft, counts as picked; the rest follows the board's default.
@@ -440,6 +458,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
         cwd: { ...notes.cwd, hidden: true },
         profile: { ...notes.profile, hidden: true },
         model: { ...notes.model, hidden: true },
+        advisor: { ...notes.advisor, hidden: true },
         workspace: { ...notes.workspace, hidden: true },
         worktree: { ...notes.worktree, hidden: true },
       },
@@ -559,8 +578,27 @@ export function launchWindow(deps: LaunchWindowDeps) {
               ? CLAUDE_MODEL_ALIASES
               : [],
       },
+      advisor: {
+        offered: options.takesAdvisor && (s.agent ?? options.agent) === 'claude',
+        aliases: CLAUDE_ADVISOR_ALIASES,
+      },
     })
     launcher.set(launcherFor(options.launcher, s.agent))
+  }
+
+  /**
+   * Another agent: the model typed for the one before goes (pi's provider/id is no Claude model),
+   * and so does the advisor (only Claude Code takes one).
+   */
+  function clearAgentFields(): void {
+    if (view.get().fields.model) {
+      setFields({ model: '' })
+      noteFor('model', '')
+    }
+    if (view.get().fields.advisor) {
+      setFields({ advisor: '' })
+      noteFor('advisor', '')
+    }
   }
 
   /** The card a start comes from, whose profile the server holds it to. */
@@ -572,6 +610,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
       field !== 'cwd' &&
       field !== 'profile' &&
       field !== 'model' &&
+      field !== 'advisor' &&
       field !== 'workspace' &&
       field !== 'worktree'
     )
@@ -689,6 +728,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
       ...agentBody(st.agent, options.agents),
       ...deviceBody(st.device, d().devices),
       takesModel: options.takesModel,
+      takesAdvisor: view.get().advisor.offered,
     })
     const effort = view.get().model.effort
     if (st.agent === 'codex' && effort && view.get().model.efforts?.includes(effort)) Object.assign(body, { effort })
@@ -718,6 +758,7 @@ export function launchWindow(deps: LaunchWindowDeps) {
         field === 'name' ||
         field === 'cwd' ||
         field === 'model' ||
+        field === 'advisor' ||
         field === 'workspace' ||
         field === 'worktree'
       ) {
@@ -805,11 +846,9 @@ export function launchWindow(deps: LaunchWindowDeps) {
     /** An agent picked (the choice is offered): it stops following the board's default. */
     pickAgent(id: string): void {
       if (!s || !offersAgents(options.agents) || !options.agents.some(a => a.id === id)) return
-      // A model is the agent's own (pi's provider/id is no Claude model): another agent starts from none.
-      if (id !== s.agent && view.get().fields.model) {
-        setFields({ model: '' })
-        noteFor('model', '')
-      }
+      // A model is the agent's own (pi's provider/id is no Claude model), an advisor Claude Code's:
+      // another agent starts from none.
+      if (id !== s.agent) clearAgentFields()
       patch({ model: { ...view.get().model, effort: '' } })
       s.agent = id
       s.agentSet = true
@@ -881,6 +920,10 @@ export function launchWindow(deps: LaunchWindowDeps) {
     },
     effort(value: string): void {
       patch({ model: { ...view.get().model, effort: value } })
+    },
+    advisor(value: string): void {
+      setFields({ advisor: value })
+      noteFor('advisor', '')
     },
     submit: () => void submit(),
     /** A click beside the window closes it only while nothing was written in it yet. */

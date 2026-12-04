@@ -49,6 +49,8 @@ export interface LaunchOptions {
   linkedWorkspaces: boolean
   /** The launcher can start a session on a model of its own: the window offers the field. */
   takesModel: boolean
+  /** The launcher can start a Claude Code session with an advisor (#1110): the window offers the field. */
+  takesAdvisor: boolean
   error: string
 }
 
@@ -162,6 +164,7 @@ const LANE_ONLY = [
   'updatedAt',
   'profileWant',
   'modelWant',
+  'advisorWant',
   'profile',
   'profileDir',
   'forkOf',
@@ -197,6 +200,7 @@ const view = (l: Launch): LaunchView => ({
   ...(l.by && { by: l.by }),
   agent: l.agent,
   model: l.model,
+  ...(l.advisor && { advisor: l.advisor }),
   ...(l.place && { place: l.place }),
 })
 
@@ -332,6 +336,9 @@ export function createLaunches({
       r.launch.agent === CODEX_AGENT && !codexFork ? launcherFor(deps.cfg.launch, { codex: true }) : launcher
     if (!r.launch.remote && r.launch.model && !starts.takesModel)
       return { ok: false, field: 'model', error: t('launch.err.modelLauncher') }
+    // So is an advisor (#1110): the session would run without it.
+    if (!r.launch.remote && r.launch.advisor && !starts.takesAdvisor)
+      return { ok: false, field: 'advisor', error: t('launch.err.advisorLauncher') }
     // A resumed session keeps its conversation: no first message goes into it. A fork starts with
     // a copy of its source's in the source's folder: no worktree.
     const request = resume ? { ...r.launch, message: '' } : fork ? { ...r.launch, worktree: null } : r.launch
@@ -457,6 +464,7 @@ export function createLaunches({
                   ? {}
                   : { profileWant: l.profile }),
             ...(l.model && { modelWant: l.model }),
+            ...(l.advisor && { advisorWant: l.advisor }),
             ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
             ...(l.by && { serviceStartBy: l.by }),
           })
@@ -551,6 +559,7 @@ export function createLaunches({
       recent: await deps.homes.recentFolders(shownProfiles(deps.profiles().list).map(p => p.dir)),
       linkedWorkspaces: cfg.launch?.linkedWorkspaces === true,
       takesModel: launcher.takesModel,
+      takesAdvisor: launcher.takesAdvisor,
       error,
     }
   }

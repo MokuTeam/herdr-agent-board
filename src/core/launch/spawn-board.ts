@@ -62,6 +62,7 @@ export function launchBody(o: SpawnOptions, f: BoardStartFacts): Record<string, 
     ...(f.profile && { profile: f.profile }),
     ...(f.parent && { parent: f.parent }),
     ...(o.model && { model: o.model }),
+    ...(o.advisor && { advisor: o.advisor }),
     ...(o.agent && { agent: o.agent }),
     // --trust (#798): read only while the board places.
     ...(o.trust && { trust: true }),

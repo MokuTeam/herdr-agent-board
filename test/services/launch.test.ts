@@ -349,6 +349,7 @@ type LaunchView = {
   parent?: string | null
   agent?: string
   model?: string | null
+  advisor?: string | null
 }
 type BoardPayload = {
   stale: boolean
@@ -2950,5 +2951,128 @@ test('the new-session window is told whether the launcher takes a model: its own
     const { url } = await boardServer(cfg)
     const options = (await (await fetch(`${url}/api/launch/options`)).json()) as { takesModel: unknown }
     assert.equal(options.takesModel, takes, what)
+  }
+}, 90_000)
+
+// The advisor a start asks for (#1110): Claude Code's advisor tool, `--advisor <id>` after the model.
+const advisorOf = (cards: string, key: string | undefined) =>
+  key
+    ? (JSON.parse(readFileSync(join(cards, `${key}.json`), 'utf8')) as { advisorWant?: string }).advisorWant
+    : undefined
+
+test('a launch request’s advisor (#1110): one word, trimmed, Claude Code only; empty, blank or none is none', async () => {
+  const box = await sandbox()
+  const home = join(box.dir, 'home folder')
+  const profiles = profileSet(mergeProfiles([], [], home).list, defaultProfileDir(home))
+  const body = { name: 'A', cwd: box.dir, workspace: { id: 'w2' } }
+  for (const none of [undefined, null, '', '   ']) {
+    const r = await checkRequest({ ...body, advisor: none }, { profiles })
+    assert.ok(r.ok, JSON.stringify(r))
+    // No advisor key at all: the launch is the one it was before.
+    assert.equal('advisor' in r.launch, false, String(none))
+  }
+  const r = await checkRequest({ ...body, model: 'sonnet', advisor: ' opus ' }, { profiles })
+  assert.ok(r.ok, JSON.stringify(r))
+  assert.deepEqual([r.launch.model, r.launch.advisor], ['sonnet', 'opus'])
+  for (const bad of ['opus 5', '-x', 5])
+    assert.deepEqual(
+      await checkRequest({ ...body, advisor: bad }, { profiles }),
+      {
+        ok: false,
+        field: 'advisor',
+        error: 'Not a model name for the advisor: an alias such as opus or fable, or a full name, one word',
+      },
+      String(bad),
+    )
+  // Codex has no advisor tool: refused, not left out.
+  const offered = () => [
+    { id: 'claude' as const, title: 'Claude Code' },
+    { id: 'codex' as const, title: 'Codex CLI' },
+  ]
+  assert.deepEqual(await checkRequest({ ...body, agent: 'codex', advisor: 'opus' }, { profiles, agents: offered }), {
+    ok: false,
+    field: 'advisor',
+    error: 'Only Claude Code takes an advisor',
+  })
+})
+
+test('each launcher passes the advisor to Claude Code after the model; one that cannot refuses it before it runs', async () => {
+  // The board's own spawn-agent.
+  const own = await boardServer()
+  own.box.state({ ...HERDR, 'pane get': PANE_READY, 'pane run': { result: null } })
+  const dir = join(own.box.dir, 'Gamma')
+  mkdirSync(dir)
+  const l = await own.launched(
+    await own.started({ name: 'Gamma job', cwd: dir, workspace: { id: 'wA' }, model: 'sonnet', advisor: 'opus' }),
+  )
+  assert.equal(l.state, 'done', l.error)
+  assert.equal(l.advisor, 'opus')
+  const run = own.box.calls().find(a => a[0] === 'pane' && a[1] === 'run') ?? []
+  const sid = /^claude --model sonnet --advisor opus --session-id ([0-9a-f-]{36})$/.exec(run[3] ?? '')?.[1]
+  assert.ok(sid, String(run[3]))
+  assert.equal(advisorOf(own.box.cards, sid), 'opus')
+  // herdr's launcher for Claude.
+  const herdr = await boardServer(VIA_HERDR)
+  const hdir = join(herdr.box.dir, 'Alpha project')
+  mkdirSync(hdir)
+  const h = await herdr.launched(
+    await herdr.started({ name: 'Alpha job', cwd: hdir, workspace: { id: 'wA' }, advisor: 'fable' }),
+  )
+  assert.equal(h.state, 'done', h.error)
+  const start = herdr.box.calls().find(a => a[0] === 'agent' && a[1] === 'start') ?? []
+  assert.deepEqual(start.slice(-5, -1), ['--', '--advisor', 'fable', '--session-id'])
+  assert.equal(advisorOf(herdr.box.cards, start.at(-1)), 'fable')
+  // herdr's launcher for pi: no advisor tool, refused before a tab.
+  const pi = await boardServer({ launch: { agent: 'pi' } })
+  const pdir = join(pi.box.dir, 'Pi')
+  mkdirSync(pdir)
+  const res = await pi.post('/api/launch', { name: 'Pi', cwd: pdir, workspace: { id: 'wA' }, advisor: 'opus' })
+  assert.equal(res.status, 400)
+  assert.equal(((await res.json()) as { field: string }).field, 'advisor')
+  assert.equal(
+    pi.box.calls().some(a => a[0] === 'tab' || a[0] === 'agent'),
+    false,
+  )
+  // launch.command: {advisor} in an optional group, left out without one; a command without it refuses.
+  const box0 = await sandbox()
+  const record = join(box0.dir, 'launcher.json')
+  const command = [process.execPath, launcher, record, '-Name', '{name}', ['--advisor', '{advisor}']]
+  const cmd = await boardServer({ launch: { command } })
+  const cdir = join(cmd.box.dir, 'Beta')
+  mkdirSync(cdir)
+  const args = async (body: Record<string, unknown>) => {
+    const c = await cmd.launched(await cmd.started({ name: 'Beta work', cwd: cdir, workspace: { id: 'wA' }, ...body }))
+    assert.equal(c.state, 'done', c.error)
+    return (JSON.parse(readFileSync(record, 'utf8')) as { args: string[] }).args
+  }
+  assert.deepEqual(await args({ advisor: 'opus' }), ['-Name', 'Beta work', '--advisor', 'opus'])
+  assert.deepEqual(await args({}), ['-Name', 'Beta work'])
+  const without = await boardServer({ launch: { command: [process.execPath, launcher, record, '-Name', '{name}'] } })
+  const wdir = join(without.box.dir, 'Beta')
+  mkdirSync(wdir)
+  rmSync(record, { force: true })
+  const wres = await without.post('/api/launch', { name: 'Beta', cwd: wdir, workspace: { id: 'wA' }, advisor: 'opus' })
+  assert.equal(wres.status, 400)
+  assert.equal(((await wres.json()) as { field: string }).field, 'advisor')
+  assert.equal(existsSync(record), false)
+}, 90_000)
+
+test('the new-session window is told whether the launcher takes an advisor (#1110): spawn-agent, Claude through herdr, a launch.command with {advisor}', async () => {
+  const cases: [string, Record<string, unknown>, boolean][] = [
+    ['spawn-agent', {}, true],
+    ['launch.agent claude', VIA_HERDR, true],
+    ['launch.agent pi', { launch: { agent: 'pi' } }, false],
+    ['launch.agent codex', { launch: { agent: 'codex' } }, false],
+    [
+      'launch.command with {advisor}',
+      { launch: { command: [process.execPath, launcher, ['--advisor', '{advisor}']] } },
+      true,
+    ],
+    ['launch.command without', { launch: { command: [process.execPath, launcher, ['--model', '{model}']] } }, false],
+  ]
+  for (const [what, cfg, takes] of cases) {
+    const { url } = await boardServer(cfg)
+    const options = (await (await fetch(`${url}/api/launch/options`)).json()) as { takesAdvisor: unknown }
+    assert.equal(options.takesAdvisor, takes, what)
   }
 }, 90_000)

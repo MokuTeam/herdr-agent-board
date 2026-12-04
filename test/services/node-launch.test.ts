@@ -584,3 +584,20 @@ test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude prof
   assert.deepEqual(starts[1]?.body.workspace, { create: 'atlas' })
   assert.equal(starts[1]?.body.agent, 'agy')
 })
+
+test('an advisor (#1110) is read as text and reaches the node’s own start; a body without one is read and started as before', async () => {
+  const plain = launchRequestOf(repoBody())
+  assert.equal('advisor' in plain, false)
+  assert.deepEqual(launchRequestOf(repoBody({ advisor: ' opus ' })), { ...plain, advisor: 'opus' })
+  assert.deepEqual(launchRequestOf(repoBody({ advisor: '' })), plain)
+  for (const advisor of [5, {}, 'x'.repeat(201)])
+    assert.deepEqual(launchRequestOf(repoBody({ advisor })), { field: 'advisor' }, JSON.stringify(advisor))
+  const root = tmp()
+  const { deps, starts } = nodeWith(root)
+  const launch = createNodeLaunch(deps)
+  const path = { kind: 'path', cwd: root, worktree: null }
+  assert.equal((await launch.answer(repoBody({ source: path, model: 'sonnet', advisor: 'opus' }))).status, 202)
+  assert.equal((await launch.answer(repoBody({ id: OTHER, source: path, model: 'sonnet' }))).status, 202)
+  assert.deepEqual([starts[0]?.body.model, starts[0]?.body.advisor], ['sonnet', 'opus'])
+  assert.equal('advisor' in (starts[1]?.body ?? {}), false)
+})

@@ -245,6 +245,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     // a session started on a model of its own (#380: spawn-agent --model, the Model field of a new session)
     'meter.modelOwn': 'this session only',
     'meter.modelOwnHint': 'Started on {model}, not the profile’s default; the profile keeps its own',
+    'meter.advisor': 'Advisor',
+    'meter.advisorHint': 'Started with {model} as its advisor (the advisor tool): it consults it at key moments',
     'meter.effort': 'Effort',
     'card.effort': 'Effort {level}',
     'card.contextHint': 'Context its last request carried, of its window',
@@ -1020,6 +1022,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.modelHint': 'Модель этой сессии',
     'meter.modelOwn': 'только эта сессия',
     'meter.modelOwnHint': 'Запущена на {model}, а не на модели профиля; у профиля осталась своя',
+    'meter.advisor': 'Советник',
+    'meter.advisorHint': 'Запущена с советником {model} (advisor tool): сессия советуется с ним в важные моменты',
     'meter.effort': 'Усилие',
     'card.effort': 'Усилие {level}',
     'card.contextHint': 'Контекст её последнего запроса из всего окна',

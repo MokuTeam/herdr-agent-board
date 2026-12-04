@@ -24,6 +24,8 @@
 // A start on a model of its own (#380) passes it on: spawn-agent's --model, `--model <id>` to
 // herdr's Claude or pi, {model} to a launch.command that takes it. One that cannot is refused
 // before anything runs (launches.ts), and the new-session window offers no model field for it.
+// An advisor (#1110) goes the same way, to Claude Code only: spawn-agent's --advisor, `--advisor <id>`
+// to herdr's Claude, {advisor} to a launch.command that takes it.
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,7 +50,7 @@ import {
   parseLauncherOutput,
   usesPlaceholder,
 } from '../../core/launch/launcher-command.ts'
-import { modelArgs } from '../../core/launch/model.ts'
+import { advisorArgs, modelArgs } from '../../core/launch/model.ts'
 import { slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import { choosesSession, claudeCommand, LAUNCHER_CHILD, OWNER_START } from '../../core/launch/spawn-args.ts'
 import { envRejected } from '../../core/profiles.ts'
@@ -98,6 +100,8 @@ export interface LaunchContext {
   readonly agent: string
   /** The model it starts on (`--model`), null for the profile's default. */
   readonly model: string | null
+  /** The advisor it starts with (`--advisor`, #1110), Claude Code only; absent or null for none. */
+  readonly advisor?: string | null
   readonly effort?: string
   /** A new workspace's first pane and tab: herdr's launcher starts the agent there, not in a new tab. */
   readonly rootPane: string | null
@@ -161,6 +165,8 @@ export interface Launcher {
   readonly kind: 'herdr' | 'command' | 'builtin'
   /** It can start a session on a model of its own (LaunchContext.model). */
   readonly takesModel: boolean
+  /** It can start a Claude Code session with an advisor (LaunchContext.advisor, #1110). */
+  readonly takesAdvisor: boolean
   describe(): LauncherInfo
   start(l: LaunchContext, on: LaunchEvents): Promise<LaunchResult>
 }
@@ -304,6 +310,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
   return {
     kind: 'herdr',
     takesModel: MODEL_AGENTS.has(kind),
+    takesAdvisor: kind === 'claude',
     describe: () => ({ kind: 'herdr', agent: kind }),
     async start(l, on) {
       const { args } = herdrAgent(spec, l.profileArgs)
@@ -335,6 +342,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       on.pane(pane, terminal)
       // After launch.args and the profile's: of two --model, the last is the one taken.
       if (l.model && MODEL_AGENTS.has(kind)) args.push(...modelArgs(l.model))
+      if (kind === 'claude') args.push(...advisorArgs(l.advisor))
       if (kind === 'codex' && l.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(l.effort)}`)
       // The pane's env must reach a new Codex session, not the shared server's (adapters/codex-flags.ts).
       // A fork keeps the way it was started.
@@ -403,6 +411,7 @@ export function commandLauncher(spec: LaunchSpec): Launcher {
   return {
     kind: 'command',
     takesModel: usesPlaceholder(template, 'model'),
+    takesAdvisor: usesPlaceholder(template, 'advisor'),
     describe: () => ({ kind: 'command', name: launcherLabel(template) }),
     async start(l, on) {
       if (l.exactSession && !usesPlaceholder(template, 'sessionId'))
@@ -422,6 +431,7 @@ export function commandLauncher(spec: LaunchSpec): Launcher {
         profile: l.profile,
         profileDir: l.profileDir,
         model: l.model ?? '',
+        advisor: l.advisor ?? '',
       }
       // A resumed session has its own id.
       let sessionId: string | null = l.resume
@@ -462,6 +472,7 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
   return {
     kind: 'builtin',
     takesModel: true,
+    takesAdvisor: true,
     describe: () => ({ kind: 'herdr', agent: 'claude' }),
     async start(l, on) {
       // A line that picks its own session (--resume, in the profile's start command, launch.claude
@@ -508,6 +519,7 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
       if (other) args.push('--agent', l.agent)
       if (l.trust && isAgy) args.push('--trust')
       args.push(...modelArgs(l.model))
+      if (!other) args.push(...advisorArgs(l.advisor))
       if (codex && l.effort) args.push('--effort', l.effort)
       let openedPane: string | null = l.pane
       const wrappedEvents: LaunchEvents = {

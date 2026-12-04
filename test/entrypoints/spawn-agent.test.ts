@@ -1423,6 +1423,66 @@ test('a model that is no model is refused before herdr is asked', async () => {
   assert.deepEqual(box.calls(), [])
 }, 30_000)
 
+test('--advisor (#1110) lands after the model on Claude’s line and on the card, never in the profile; pi is refused before herdr is asked', async () => {
+  const { box, dir, default: own } = await profileBox()
+  writeFileSync(join(own, 'settings.json'), SETTINGS)
+  const before = filesOf(own)
+  const r = await runSpawn(box, [
+    '--name',
+    'Helper',
+    '--cwd',
+    dir,
+    '--workspace',
+    'wA',
+    '--model',
+    'sonnet',
+    '--advisor',
+    'opus',
+  ])
+  assert.equal(r.code, 0, r.stderr)
+  // No --session-id given: the start gets one of its own, so its card can say the advisor.
+  const typed = callList(box)[1] ?? ''
+  const id = /^pane run wA:p9 claude --model sonnet --advisor opus --session-id ([0-9a-f-]{36})$/.exec(typed)?.[1]
+  assert.ok(id, typed)
+  expect(cardOf(box, id)).toMatchObject({ profileWant: 'default', modelWant: 'sonnet', advisorWant: 'opus' })
+  assert.deepEqual(filesOf(own), before)
+  // A resume with it: before --resume, and on the card.
+  const back = await profileBox({ claude: ['claude-tg'] })
+  transcript(back.default, back.dir)
+  const b = await runSpawn(back.box, [
+    '--name',
+    'Acme',
+    '--cwd',
+    back.dir,
+    '--workspace',
+    'wA',
+    '--resume',
+    SID,
+    '--advisor',
+    'fable',
+  ])
+  assert.equal(b.code, 0, b.stderr)
+  assert.equal(callList(back.box)[1], `pane run wA:p9 claude-tg --advisor fable --resume ${SID}`)
+  expect(cardOf(back.box, SID)).toMatchObject({ advisorWant: 'fable' })
+  // pi has no advisor tool.
+  const pi = await profileBox()
+  const p = await runSpawn(pi.box, [
+    '--name',
+    'Helper',
+    '--cwd',
+    pi.dir,
+    '--workspace',
+    'wA',
+    '--agent',
+    'pi',
+    '--advisor',
+    'opus',
+  ])
+  assert.equal(p.code, 1)
+  assert.match(p.stderr, /--advisor is for Claude Code/)
+  assert.deepEqual(pi.box.calls(), [])
+}, 60_000)
+
 test('--resume with --model in a profile with its own command and args: the command, its args, the model, --resume', async () => {
   const { box, dir, work } = await profileBox({}, () => [], { work: { command: 'cld-work' } })
   transcript(work, dir)

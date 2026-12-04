@@ -1,7 +1,8 @@
 // The session's numbers under its message box: how full its context is, the model it runs and the
 // effort it thinks with. Read only: the same facts the card's sheet shows, for reading while you
 // type. Changing them is Claude's own /model and /effort for now. A session started on a model of
-// its own (#380, Item.modelAsked) says so beside the model, as the profile's default is another.
+// its own (#380, Item.modelAsked) says so beside the model, as the profile's default is another; one
+// started with an advisor (#1110, Item.advisorAsked) names it after the model.
 import { useEffect, useState } from 'react'
 import { meterReads } from '../../../../src/core/effort.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -73,6 +74,11 @@ export function SessionMeter({ item, asked = 0, fold }: { item: Item; asked?: nu
         {t('meter.model')}: {liveModel || item.model || item.modelAsked || t('meter.unknown')}
         {item.modelAsked && <span className="meter-own"> · {t('meter.modelOwn')}</span>}
       </span>
+      {item.advisorAsked && (
+        <span className="meter-fact" title={t('meter.advisorHint', { model: item.advisorAsked })}>
+          {t('meter.advisor')}: {item.advisorAsked}
+        </span>
+      )}
       <span className="meter-fact" title={t('meter.effortHint')}>
         {t('meter.effort')}: {live || item.effort || t('meter.unknown')}
       </span>

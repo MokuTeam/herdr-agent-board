@@ -121,6 +121,64 @@ describe('Claude spend parser', () => {
     const fork = parseClaudeSpend(lines, { zone: 'UTC', minAt: t1 })
     expect(fork.total).toEqual({ input: 200, output: 50, cacheRead: 0, cacheWrite: 0, total: 250, responses: 1 })
   })
+
+  test("adds the advisor's iterations (#1110), which the top-level usage leaves out, once per response", () => {
+    const at = '2026-11-23T10:00:00.000Z'
+    const executor = {
+      input_tokens: 10,
+      output_tokens: 40,
+      cache_read_input_tokens: 1000,
+      cache_creation_input_tokens: 0,
+    }
+    const advisor = {
+      type: 'advisor_message',
+      model: 'claude-opus-5-5',
+      input_tokens: 5,
+      output_tokens: 600,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 900,
+    }
+    const advised = (output: number, iterations: unknown[]) =>
+      line({
+        type: 'assistant',
+        timestamp: at,
+        message: {
+          id: 'msg-adv',
+          model: 'claude-sonnet-5-5',
+          // The top level sums the executor's iterations only, as the API reports it.
+          usage: { ...executor, output_tokens: output, iterations },
+          content: [{ type: 'text', text: 'ok' }],
+        },
+      })
+    const lines = [
+      // An early streaming chunk, before the advisor answered; then the final one with it.
+      advised(20, [{ type: 'message', ...executor, output_tokens: 20 }]),
+      advised(40, [
+        { type: 'message', ...executor, output_tokens: 15 },
+        advisor,
+        { type: 'message', ...executor, input_tokens: 0, output_tokens: 25, cache_read_input_tokens: 0 },
+      ]),
+      // A response as Claude Code writes it today: one message iteration, the same as the top level.
+      line({
+        type: 'assistant',
+        timestamp: at,
+        message: {
+          id: 'msg-plain',
+          model: 'claude-sonnet-5-5',
+          usage: { ...executor, iterations: [{ type: 'message', ...executor }] },
+          content: [{ type: 'text', text: 'ok' }],
+        },
+      }),
+    ]
+    expect(parseClaudeSpend(lines, { zone: 'UTC' }).total).toEqual({
+      input: 10 + 5 + 10,
+      output: 40 + 600 + 40,
+      cacheRead: 1000 + 0 + 1000,
+      cacheWrite: 0 + 900 + 0,
+      total: 1050 + 1505 + 1050,
+      responses: 2,
+    })
+  })
 })
 
 describe('Codex spend parser', () => {

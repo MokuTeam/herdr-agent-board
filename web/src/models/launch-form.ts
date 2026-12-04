@@ -39,6 +39,8 @@ export interface LaunchFields {
   message: string
   /** The model it starts on (#380); '' for the profile's default. */
   model: string
+  /** The advisor it starts with (#1110), Claude Code only; '' for none. */
+  advisor: string
 }
 
 /** The workspace the form wants: by id, by label, or a new one by that name. */
@@ -67,6 +69,8 @@ export interface FormStart {
   branch: string
   /** A failed launch's or a draft's model; '' for the profile's default. */
   model: string
+  /** A failed launch's or a draft's advisor (#1110); '' for none. */
+  advisor: string
   workspace: WorkspaceWant | null
   set: SetByUser
   /**
@@ -77,7 +81,11 @@ export interface FormStart {
 }
 
 /** What a form was started again from: a draft of the same place, or a failed launch. */
-type Restored = Omit<Partial<LaunchDraft>, 'model'> & { workspaceId?: string | null; model?: string | null }
+type Restored = Omit<Partial<LaunchDraft>, 'model' | 'advisor'> & {
+  workspaceId?: string | null
+  model?: string | null
+  advisor?: string | null
+}
 
 /**
  * The form for `ctx`: a failed launch's or a draft's values first, else the card's, the context's,
@@ -117,6 +125,7 @@ export function formStart(
     wt: !!r?.worktree,
     branch: r?.worktree?.branch ?? '',
     model: r?.model ?? '',
+    advisor: r?.advisor ?? '',
     workspace,
     set: {
       category: !!picked,
@@ -224,7 +233,7 @@ export function worktreeNote(
 /** The server's answer about the folder field, with what was typed when it was asked. */
 export type FolderCheck = DirListing & { input: string }
 
-export type ProblemField = 'name' | 'cwd' | 'profile' | 'model' | 'workspace' | 'worktree'
+export type ProblemField = 'name' | 'cwd' | 'profile' | 'model' | 'advisor' | 'workspace' | 'worktree'
 export type Problems = Partial<Record<ProblemField, string>>
 
 /**
@@ -283,6 +292,7 @@ export const draftOf = (f: LaunchFields, category: string, label: string, agent?
   worktree: f.wt ? { branch: f.branch } : null,
   ...(agent === undefined ? {} : { agent }),
   ...(f.model.trim() ? { model: f.model } : {}),
+  ...(f.advisor.trim() ? { advisor: f.advisor } : {}),
 })
 
 /** The workspace a start goes to: the picked one (by id, with its label), or a new one. */
@@ -306,6 +316,8 @@ export interface StartBody {
   agent?: string
   /** The model it starts on (#380); left out for the profile's default. */
   model?: string
+  /** The advisor it starts with (#1110); left out for none. */
+  advisor?: string
   /** Target device pin in multi-node setups (#948); omitted on single-device boards. */
   pin?: { device: string }
 }
@@ -327,10 +339,16 @@ export function startBody(
     agent?: string
     /** The launcher takes a model (the window offers the field): a model typed goes. */
     takesModel?: boolean
+    /**
+     * The window offers the Advisor field (the launcher takes one and the agent is Claude Code,
+     * #1110): an advisor typed goes.
+     */
+    takesAdvisor?: boolean
     pin?: { device: string }
   },
 ): StartBody {
   const model = s.takesModel ? f.model.trim() : ''
+  const advisor = s.takesAdvisor ? f.advisor.trim() : ''
   const cwd = f.cwd.trim()
   const workspace: StartWorkspace = f.workspace
     ? { id: f.workspace, label: s.label }
@@ -346,6 +364,7 @@ export function startBody(
     ...(s.parent === undefined ? {} : { parent: s.parent }),
     ...(s.agent === undefined ? {} : { agent: s.agent }),
     ...(model ? { model } : {}),
+    ...(advisor ? { advisor } : {}),
     ...(s.pin ? { pin: s.pin } : {}),
   }
 }
@@ -376,6 +395,7 @@ export function startedLaunch(id: string, body: StartBody, now: number): LaunchV
     ...(body.parent === undefined ? {} : { parent: body.parent }),
     ...(body.agent === undefined ? {} : { agent: body.agent }),
     ...(body.model === undefined ? {} : { model: body.model }),
+    ...(body.advisor === undefined ? {} : { advisor: body.advisor }),
     ...(remoteDevice && { device: remoteDevice, place: { device: remoteDevice } }),
   }
 }

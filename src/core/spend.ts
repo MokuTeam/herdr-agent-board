@@ -102,6 +102,25 @@ const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.is
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const nonNegInt = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0)
 
+/**
+ * The advisor's tokens in one Claude response (#1110, Claude Code's advisor tool): the API leaves
+ * them out of the top-level `usage` counts and lists each consultation in `usage.iterations` as
+ * `type: "advisor_message"`. Zero for a response without one.
+ */
+function advisorTokens(iterations: unknown): { input: number; output: number; cacheRead: number; cacheWrite: number } {
+  const sum = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  if (!Array.isArray(iterations)) return sum
+  for (const it of iterations) {
+    const r = rec(it)
+    if (r?.type !== 'advisor_message') continue
+    sum.input += nonNegInt(r.input_tokens)
+    sum.output += nonNegInt(r.output_tokens)
+    sum.cacheRead += nonNegInt(r.cache_read_input_tokens)
+    sum.cacheWrite += nonNegInt(r.cache_creation_input_tokens)
+  }
+  return sum
+}
+
 function parseLine(line: string): Rec | null {
   try {
     return rec(JSON.parse(line))
@@ -214,10 +233,11 @@ export function createClaudeSpendParser(opts: SpendParseOptions = {}): SpendPars
       if (!message || message.model === '<synthetic>') return
       const u = rec(message.usage)
       if (!u) return
-      const input = nonNegInt(u.input_tokens)
-      const output = nonNegInt(u.output_tokens)
-      const cacheRead = nonNegInt(u.cache_read_input_tokens)
-      const cacheWrite = nonNegInt(u.cache_creation_input_tokens)
+      const advisor = advisorTokens(u.iterations)
+      const input = nonNegInt(u.input_tokens) + advisor.input
+      const output = nonNegInt(u.output_tokens) + advisor.output
+      const cacheRead = nonNegInt(u.cache_read_input_tokens) + advisor.cacheRead
+      const cacheWrite = nonNegInt(u.cache_creation_input_tokens) + advisor.cacheWrite
       if (input + output + cacheRead + cacheWrite <= 0) return
 
       const at = Date.parse(str(o.timestamp))

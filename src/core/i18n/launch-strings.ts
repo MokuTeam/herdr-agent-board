@@ -32,6 +32,11 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.modelPlaceholder': 'Profile default',
     'launch.modelHint':
       'Only this session starts on it (an alias such as opus, sonnet or haiku, or a full name); the profile keeps its default',
+    // the advisor it starts with (#1110), Claude Code's advisor tool; empty is none
+    'launch.advisor': 'Advisor',
+    'launch.advisorPlaceholder': 'None',
+    'launch.advisorHint':
+      'A stronger model this session consults at key moments (an alias such as opus or fable, or a full name); only this session, the profile keeps its own',
     // under Category, when several lanes are on show and the form starts in the first picked
     'launch.lanesNote': 'Categories on show: {lanes}. It starts in {lane}, the first picked, unless you pick another.',
     'launch.newWorkspace': 'New workspace…',
@@ -132,6 +137,11 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.modelLong': 'The model name is longer than {max} characters',
     'launch.err.modelLauncher':
       'The board starts sessions with a launcher that takes no model (launch.command without {model}, or launch.agent for another agent than Claude, pi, Antigravity or Codex)',
+    'launch.err.advisor': 'Not a model name for the advisor: an alias such as opus or fable, or a full name, one word',
+    'launch.err.advisorLong': 'The advisor’s model name is longer than {max} characters',
+    'launch.err.advisorAgent': 'Only Claude Code takes an advisor',
+    'launch.err.advisorLauncher':
+      'The board starts sessions with a launcher that takes no advisor (launch.command without {advisor}, or launch.agent for another agent than Claude)',
     'launch.err.agentLauncher':
       'The board starts sessions with launch.command or launch.agent, which pick the agent themselves',
     'launch.err.piCommand':
@@ -227,6 +237,10 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.modelPlaceholder': 'Как в профиле',
     'launch.modelHint':
       'На ней начнётся только эта сессия (псевдоним вроде opus, sonnet или haiku, или полное имя); у профиля останется своя',
+    'launch.advisor': 'Советник',
+    'launch.advisorPlaceholder': 'Без советника',
+    'launch.advisorHint':
+      'Более сильная модель, с которой сессия советуется в важные моменты (псевдоним вроде opus или fable, или полное имя); только эта сессия, у профиля останется своё',
     'launch.lanesNote':
       'На доске категории: {lanes}. Сессия начнётся в «{lane}», первой выбранной, если не выбрать другую.',
     'launch.newWorkspace': 'Новый workspace…',
@@ -323,6 +337,12 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.modelLong': 'Имя модели длиннее {max} символов',
     'launch.err.modelLauncher':
       'Доска запускает сессии запускателем, который не берёт модель (launch.command без {model} или launch.agent для агента, который не Claude, не pi, не Antigravity и не Codex)',
+    'launch.err.advisor':
+      'Это не имя модели для советника: псевдоним вроде opus или fable или полное имя, одним словом',
+    'launch.err.advisorLong': 'Имя модели советника длиннее {max} символов',
+    'launch.err.advisorAgent': 'Советника берёт только Claude Code',
+    'launch.err.advisorLauncher':
+      'Доска запускает сессии запускателем, который не берёт советника (launch.command без {advisor} или launch.agent для агента, который не Claude)',
     'launch.err.agentLauncher':
       'Доска запускает сессии через launch.command или launch.agent, а они сами выбирают агента',
     'launch.err.piCommand':
