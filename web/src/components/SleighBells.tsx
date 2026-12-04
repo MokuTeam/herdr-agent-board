@@ -76,6 +76,7 @@ function audioCtor(): AudioCtor | undefined {
 }
 
 type AudioCtor = typeof AudioContext
+const PLAY_RATE = 22_050
 
 /** Plays one jingle on `ctx` and calls `onEnd` when it has played out; false when the context is not running. */
 export function playJingle(ctx: AudioContext, rand: () => number = Math.random, onEnd?: () => void): boolean {
@@ -83,8 +84,9 @@ export function playJingle(ctx: AudioContext, rand: () => number = Math.random, 
     onEnd?.()
     return false
   }
-  const samples = renderJingle(planJingle(rand), ctx.sampleRate)
-  const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate)
+  // Rendered at 22 kHz (the bells' highest partial is under 10 kHz): a quarter of the time on the page's thread; the context resamples.
+  const samples = renderJingle(planJingle(rand), PLAY_RATE)
+  const buffer = ctx.createBuffer(1, samples.length, PLAY_RATE)
   buffer.copyToChannel(samples, 0)
   const src = ctx.createBufferSource()
   src.buffer = buffer

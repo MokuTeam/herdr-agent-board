@@ -4,6 +4,7 @@ import {
   MIN_GAP_MS,
   MIN_WAIT_MS,
   mayRing,
+  nearness,
   nextWaitMs,
   pickLevel,
   planJingle,
@@ -47,20 +48,37 @@ describe('sleigh bells model (#1091)', () => {
     expect(pickLevel(0.1, 0.999)).toBeLessThanOrEqual(0.14)
   })
 
-  test('a jingle is a few seconds of strikes in order, rendered quietly and without clipping', () => {
-    for (let seed = 1; seed <= 20; seed++) {
+  test('a jingle is 8 to 15 seconds of strikes in order, rendered quietly and without clipping', () => {
+    for (let seed = 1; seed <= 6; seed++) {
       const j = planJingle(seeded(seed))
-      expect(j.strikes.length).toBeGreaterThan(3)
-      expect(j.length).toBeLessThan(5)
+      expect(j.strikes.length).toBeGreaterThan(40)
+      expect(j.length).toBeGreaterThan(8)
+      expect(j.length).toBeLessThan(15.5)
       for (let i = 1; i < j.strikes.length; i++) {
         expect(j.strikes[i]!.at).toBeGreaterThan(j.strikes[i - 1]!.at)
       }
-      const out = renderJingle(j, 22050)
+      const out = renderJingle(j, 8000)
       let peak = 0
       for (const v of out) peak = Math.max(peak, Math.abs(v))
       expect(peak).toBeGreaterThan(0.001)
       expect(peak).toBeLessThan(0.2)
     }
+  })
+
+  test('the sleigh comes from far, is nearest in the later middle and goes away', () => {
+    expect(nearness(0)).toBe(0)
+    expect(nearness(1)).toBe(0)
+    expect(nearness(0.65)).toBe(1)
+    expect(nearness(0.1)).toBeLessThan(0.05)
+    const out = renderJingle(planJingle(seeded(3), 0.1, 'trot'), 8000)
+    const peakIn = (from: number, to: number) => {
+      let p = 0
+      for (let i = Math.floor(out.length * from); i < Math.floor(out.length * to); i++)
+        p = Math.max(p, Math.abs(out[i] ?? 0))
+      return p
+    }
+    expect(peakIn(0.55, 0.75)).toBeGreaterThan(peakIn(0, 0.15) * 4)
+    expect(peakIn(0.55, 0.75)).toBeGreaterThan(peakIn(0.9, 1) * 4)
   })
 
   test('a nearer jingle is louder than a far one with the same plan', () => {

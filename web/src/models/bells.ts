@@ -61,34 +61,60 @@ export function pickLevel(rand: number, rand2: number): number {
   return rand < 0.25 ? 0.09 + rand2 * 0.05 : 0.03 + rand2 * 0.04
 }
 
-/** A jingle: a shaken string of bells, quick at first and fading, a few seconds all told. */
-export function planJingle(rand: () => number, level: number = pickLevel(rand(), rand())): Jingle {
-  const count = 9 + Math.floor(rand() * 9)
-  const span = 1.1 + rand() * 1.1
+/** How the sleigh goes: beats a second and how the bells fall within a beat (offsets, share of a beat). */
+export const GAITS = {
+  trot: { hz: 2.6, beat: [0, 0.5] },
+  gallop: { hz: 2.1, beat: [0, 0.22, 0.5] },
+  troika: { hz: 1.7, beat: [0, 0.33, 0.66] },
+} as const
+export type Gait = keyof typeof GAITS
+const GAIT_NAMES = Object.keys(GAITS) as Gait[]
+
+/**
+ * A sleigh that comes from far away, passes and goes on (Ded Moroz): a team of horses trotting, a
+ * clutter of small bells shaken at every hoof beat. It begins almost inaudible, swells to its
+ * nearest about two thirds of the way through and dies away, 8 to 15 seconds all told. `level` is
+ * the loudest moment.
+ */
+export function planJingle(
+  rand: () => number,
+  level: number = pickLevel(rand(), rand()),
+  gait: Gait = GAIT_NAMES[Math.floor(rand() * GAIT_NAMES.length)] ?? 'trot',
+): Jingle {
+  const { hz, beat } = GAITS[gait]
+  const length = 8 + rand() * 7
   const strikes: Strike[] = []
-  let at = 0
-  for (let i = 0; i < count; i++) {
-    const p = i / count
-    // The shake slows and softens as it dies away.
-    at += (0.045 + rand() * 0.06) * (1 + p * 1.6)
-    if (at > span) break
-    strikes.push({
-      at,
-      freq: 1900 + rand() * 900,
-      gain: (0.35 + rand() * 0.65) * (1 - p * 0.7),
-      ring: 0.35 + rand() * 0.35,
-    })
+  const period = 1 / (hz * (0.94 + rand() * 0.12))
+  for (let b = 0; b * period < length - 0.4; b++) {
+    for (const off of beat) {
+      // A hoof beat shakes four to seven bells, a few thousandths of a second apart.
+      const bells = 4 + Math.floor(rand() * 4)
+      for (let i = 0; i < bells; i++) {
+        strikes.push({
+          at: b * period + off * period + rand() * 0.07,
+          freq: 2300 + rand() * 1500,
+          gain: 0.25 + rand() * 0.45,
+          ring: 0.12 + rand() * 0.2,
+        })
+      }
+    }
   }
-  const last = strikes[strikes.length - 1]
-  return { strikes, level, cutoff: 3200 + level * 12_000, length: (last ? last.at + last.ring : 0) + 0.3 }
+  strikes.sort((x, y) => x.at - y.at)
+  return { strikes, level, cutoff: 3500 + level * 20_000, length: length + 0.3 }
+}
+
+/** The sleigh's nearness at `p` (0 start, 1 end of the jingle): 0 far, 1 nearest at p = 0.65. */
+export function nearness(p: number): number {
+  const x = p < 0.65 ? p / 0.65 : (1 - p) / 0.35
+  const c = Math.max(0, Math.min(1, x))
+  return c * c * (3 - 2 * c) * c
 }
 
 /** Inharmonic partials of a small brass bell: ratio to the lowest, and share of its level. */
 const PARTIALS: readonly (readonly [number, number])[] = [
   [1, 1],
-  [1.51, 0.7],
-  [2.37, 0.5],
-  [3.1, 0.3],
+  [1.51, 0.6],
+  [2.37, 0.4],
 ]
 
 /** Renders a jingle to mono samples in [-1, 1]. */
@@ -99,25 +125,24 @@ export function renderJingle(jingle: Jingle, sampleRate: number = SAMPLE_RATE): 
     const n = Math.min(out.length - start, Math.ceil(s.ring * sampleRate))
     for (const [ratio, share] of PARTIALS) {
       const w = (2 * Math.PI * s.freq * ratio) / sampleRate
-      // Higher partials die sooner.
       const decay = 5 / (s.ring / Math.sqrt(ratio))
-      const amp = s.gain * share * 0.25
+      const amp = s.gain * share * 0.12
       for (let i = 0; i < n; i++) {
         const t = i / sampleRate
-        // A 2 ms attack so that a strike does not click.
-        const env = Math.min(1, t / 0.002) * Math.exp(-decay * t)
+        const env = Math.min(1, t / 0.001) * Math.exp(-decay * t)
         out[start + i] = (out[start + i] ?? 0) + Math.sin(w * i) * env * amp
       }
     }
   }
-  // Far away: two one-pole low-passes take the glitter off, then the master gain.
-  const a = 1 - Math.exp((-2 * Math.PI * jingle.cutoff) / sampleRate)
+  // Distance: the nearer the sleigh, the louder and the brighter. One-pole low-passes, twice.
   let y1 = 0
   let y2 = 0
   for (let i = 0; i < out.length; i++) {
+    const near = nearness(i / out.length)
+    const a = 1 - Math.exp((-2 * Math.PI * (jingle.cutoff * (0.35 + 0.65 * near))) / sampleRate)
     y1 += a * ((out[i] ?? 0) - y1)
     y2 += a * (y1 - y2)
-    out[i] = Math.max(-1, Math.min(1, y2 * jingle.level * 2.2))
+    out[i] = Math.max(-1, Math.min(1, y2 * jingle.level * 6 * near))
   }
   return out
 }
