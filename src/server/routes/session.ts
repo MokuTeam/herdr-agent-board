@@ -2,16 +2,29 @@
 // services/answer.ts, its card). A session that is gone is a 404 whatever is asked of it, before
 // any guard; what else no route here answers goes on to the page's files and the 405 (main's chain).
 import { randomUUID } from 'node:crypto'
-import { type CardPatch, writeCard } from '../../adapters/cards.ts'
+import {
+  callEndIdentity,
+  callStartIdentity,
+  enqueueReport,
+  getReceipt,
+  reportHash,
+  reportIdentity,
+} from '../../adapters/call-receipts.ts'
+import { type CardPatch, readCard, writeCard } from '../../adapters/cards.ts'
+import { windowsChildTranscript } from '../../adapters/claude-windows-transcript.ts'
 import { checkoutChanges, isCheckout } from '../../adapters/git.ts'
 import { helpersOf } from '../../adapters/helpers.ts'
 import { herdrText } from '../../adapters/herdr.ts'
+import { isRecord } from '../../adapters/json-store.ts'
+import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { uploadsDir } from '../../adapters/paths.ts'
-import { askRestart } from '../../adapters/schedule-store.ts'
+import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
+import { sessionCommands } from '../../adapters/slash-commands.ts'
+import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
+import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
 import { isCodexItem } from '../../core/codex.ts'
-import { limitText, MAX_COMPACT_NOTE, noteText, parseCompactLimit } from '../../core/compact.ts'
+import { limitText, parseCompactLimit } from '../../core/compact.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
@@ -20,10 +33,15 @@ import { checkName } from '../../core/launch/names.ts'
 import type { MessageGate } from '../../core/message-gate.ts'
 import { modelFamily } from '../../core/model-check.ts'
 import type { Viewer } from '../../core/mokupilot-mode.ts'
+import { nodeConfig } from '../../core/nodes.ts'
 import { isPiItem } from '../../core/pi.ts'
+import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
-import type { ConversationTurn } from '../../core/transcript.ts'
+import { MAX_REPORT } from '../../core/schedule-rules.ts'
+import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
+import { watchesConfig } from '../../core/watches.ts'
+import { scheduleZone } from '../../core/when.ts'
 import {
   checkWake,
   focus,
@@ -33,16 +51,30 @@ import {
   sleepSession,
   wake,
   wakeAnswers,
+  wakeSleepsAgy,
 } from '../../services/actions.ts'
-import { answerPermission, answerQuestions } from '../../services/answer.ts'
+import {
+  answerPermission,
+  answerQuestions,
+  codexApprovalFingerprint,
+  codexApprovalIdentity,
+} from '../../services/answer.ts'
 import { askArchive, undoMs } from '../../services/archive.ts'
 import { askAside } from '../../services/aside.ts'
 import { collect } from '../../services/board.ts'
+import {
+  clearCallStartWaitForSession,
+  enqueueCallEnd,
+  enqueueCallStart,
+  formatCallStartReceiptJson,
+} from '../../services/call-start.ts'
 import type { Deps } from '../../services/deps.ts'
+import { handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
+import { sessionSpend } from '../../services/spend.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
 import { sendNow, stopTurn, turnIO } from '../../services/turn.ts'
 import { type Body, type Handler, json, type Route } from '../http.ts'
@@ -52,8 +84,8 @@ type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 
 export interface SessionApp {
   deps: Deps
-  /** The board's launches, for a fork of a session (services/launch/fork.ts). */
-  launches?: Pick<Launches, 'start' | 'list'>
+  /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
+  launches?: Pick<Launches, 'start' | 'list' | 'state'>
   find(key: string): Item | undefined
   /** The board's items, for the sessions on the other end of a message. */
   items(): Item[]
@@ -62,6 +94,12 @@ export interface SessionApp {
   gate: MessageGate
   /** Sessions with an answer being typed into their dialog. */
   answering: Set<string>
+  /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
+  nodeAddresses?: () => readonly string[]
+  /** Move open threads and time entries from old key to new key on handoff (#634). */
+  rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
+  /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
+  openThreads?(key: string): string[]
 }
 
 const changed = (item: Item): Result => ({ ok: false, error: t('err.sessionChanged', { name: item.name }) })
@@ -85,33 +123,50 @@ function queueWindow(deps: Deps, item: Item): QueueWindow {
 
 /** The user's messages still in a running Claude session's queue, as its detail shows them (Send now, #330). */
 function queueOf(deps: Deps, item: Item): QueuedPrompt[] {
-  if (!item.alive || isCodexItem(item) || isPiItem(item)) return []
+  if (!item.alive || isCodexItem(item) || isPiItem(item) || isAgyItem(item)) return []
   // As far back as the detail reads it, so both see the same queue.
   return deps.claude.sessionThread(item.transcript ?? '', 60, queueWindow(deps, item)).queued
 }
 
-/** The compactions the board's auto-compact made (#378, their times on the card) marked as the board's in the conversation. */
-function byBoard(item: Item, conv: ConversationTurn[]): ConversationTurn[] {
-  const times = new Set(item.compact?.done ?? [])
-  if (!times.size) return conv
-  return conv.map(m =>
-    m.role === 'notice' && m.kind === 'compact' && times.has(m.at) ? { ...m, by: 'board' as const } : m,
-  )
+function tailLimit(params?: URLSearchParams): number | undefined {
+  const raw = params?.get('tail') ?? ''
+  if (!/^\d+$/.test(raw)) return undefined
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n >= 1 ? Math.min(n, MAX_TAIL_TURNS) : undefined
 }
 
-async function detail(app: SessionApp, item: Item) {
+async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
-  const { transcript, claudeRoot, alive, since, pipe, ...shown } = item
+  const { transcript: savedTranscript, claudeRoot, alive, since, pipe, apiError, ...shown } = item
+  const transcript =
+    savedTranscript ??
+    (nodeConfig(deps.cfg.node)
+      ? await windowsChildTranscript(item, () => {
+          const profiles = deps.profiles()
+          return deps.homes.liveSessions([profiles.inheritedDir, ...profiles.list.map(profile => profile.dir)])
+        })
+      : null)
+  const tail = tailLimit(params)
+  const limit = tail ?? 60
+  const textOnly = tail !== undefined
+  const textOpts = textOnly ? { textOnly: true } : undefined
   // queued: the user's messages Claude has not taken in yet (queueWindow).
   // A pi session's turns are in its session file, its key.
-  const thread = isCodexItem(item)
-    ? deps.codex.sessionThread(item.session ?? '', 60)
-    : isPiItem(item)
-      ? deps.pi.sessionThread(item.session ?? '', 60)
-      : deps.claude.sessionThread(transcript ?? '', 60, queueWindow(deps, item), { compactions: !!item.compact })
-  const conversation = byBoard(item, withSessions(app.items(), thread.conversation))
+  const thread = isAgyItem(item)
+    ? deps.agy.sessionThread(item.session ?? '', limit, textOpts)
+    : isCodexItem(item)
+      ? deps.codex.sessionThread(item.session ?? '', limit, textOpts)
+      : isPiItem(item)
+        ? deps.pi.sessionThread(item.session ?? '', limit, textOpts)
+        : deps.claude.sessionThread(transcript ?? '', limit, queueWindow(deps, item), {
+            compactions: !!item.compact,
+            ...(textOnly && { textOnly: true }),
+          })
+  const conversation = withSessions(app.items(), thread.conversation)
   // helpers: every subagent, fork, workflow agent and teammate, newest first (adapters/helpers.ts).
-  const own = helpersOf(transcript, { alive: !!alive, since: since ?? null })
+  const own = isAgyItem(item)
+    ? deps.agy.sessionHelpers(item.session)
+    : helpersOf(transcript, { alive: !!alive, since: since ?? null })
   // checkout: whether its folder is in git, for the sheet's Changes button.
   const checkout = await isCheckout(item.cwd)
   let screen = ''
@@ -130,32 +185,72 @@ async function detail(app: SessionApp, item: Item) {
         .join('\n')
       // The dialog on it, for the sheet to answer: a permission prompt, or pi's menu or text
       // input in a pane herdr says runs pi, goes by its fingerprint.
-      dialog = publicDialog(parseDialog(text, item.agent))
+      const parsed = parseDialog(text, item.agent)
+      if (isCodexItem(item) && parsed?.kind === 'permission') {
+        const identity = await codexApprovalIdentity(item)
+        if (identity) {
+          const current = await herdrText(['agent', 'read', item.pane, '--source', 'visible'], 5000)
+          const same = parseDialog(current, item.agent)
+          if (same?.kind === 'permission' && same.fingerprint === parsed.fingerprint)
+            dialog = publicDialog({ ...parsed, fingerprint: codexApprovalFingerprint(identity, parsed.fingerprint) })
+        }
+      } else dialog = publicDialog(parsed)
     } catch {}
   }
   const helpers = own.helpers.map(publicHelper)
   const queued = alive ? thread.queued : []
-  return { item: shown, conversation, queued, helpers, workflows: own.workflows, screen, dialog, checkout }
+  // Token spend from this session's transcript (#636); omitted when absent or unreadable.
+  const spend = await sessionSpend(deps, item).catch(() => null)
+  return {
+    item: shown,
+    conversation,
+    queued,
+    helpers,
+    workflows: own.workflows,
+    screen,
+    dialog,
+    checkout,
+    ...(spend ? { spend } : {}),
+  }
 }
 
 function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const { deps } = app
   // Attached files go as their paths: Claude reads them, and picks up image paths as images.
-  const files = (Array.isArray(body.files) ? body.files : []).filter(
-    (p): p is string => typeof p === 'string' && p.startsWith(uploadsDir()),
-  )
+  // Only files the board took in its uploads (#401): one outside refuses the message.
+  const files = (Array.isArray(body.files) ? body.files : []).filter((p): p is string => typeof p === 'string')
+  if (files.length && !files.every(uploadsCheck()))
+    return Promise.resolve({ ok: false, error: t('msg.err.file'), code: 'file' })
   const list = files.length ? `${t('msg.files', { n: files.length })}:\n${files.join('\n')}` : ''
   // The card is for one session: a pane that holds another one now gets nothing. Panes with
   // no Claude session id (other agents) are matched by the card alone.
   if ((body.session ?? null) !== (item.session ?? null)) return Promise.resolve(changed(item))
-  return app.gate(item.key, body.requestId ?? randomUUID(), [body.session ?? null, body.text, files], async () => {
+  // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
+  const anyway = body.anyway === true
+  const draft = body.draft === true
+  const verifyDelivery = body.verifyDelivery === true && isCodexItem(item)
+  const free = verifyDelivery && body.idleOnly === true
+  const payload = [
+    body.session ?? null,
+    body.text,
+    files,
+    ...(anyway ? [true] : []),
+    ...(verifyDelivery ? ['verify-delivery', free] : []),
+  ]
+  return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
     // board that cannot reach herdr fails here rather than send on old data.
     const fresh = await freshItem(deps, item)
     // A card shown asleep is for its session wherever it woke meanwhile: a new tab (#204) too.
     const moved = item.sleeping && !!item.session
     if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved)) return changed(item)
-    return send(deps, fresh, [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n'))
+    return send(deps, fresh, [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n'), {
+      look: true,
+      anyway,
+      verifyDelivery,
+      free,
+      ...(draft && { draft: true }),
+    })
   })
 }
 
@@ -211,51 +306,97 @@ async function rename(item: Item, body: Body): Promise<Result> {
 const boardWorkspace = (cfg: Deps['cfg']): string =>
   (cfg.placement ?? 'workspace') === 'workspace' ? (cfg.workspace ?? 'Board') : ''
 
-function card(item: Item, body: Body): Result {
+function card(deps: Deps, item: Item, body: Body): Result {
+  const by = body.by === 'agent' ? 'agent' : 'user'
   const patch: CardPatch = {}
   if (typeof body.category === 'string') patch.category = body.category.toLowerCase().replace(/[^a-z0-9_-]/g, '')
   if (typeof body.wait === 'string')
     Object.assign(
       patch,
-      body.wait.trim() ? { wait: body.wait.trim(), waitSince: Date.now() } : { wait: '', waitSince: '' },
-      { by: 'user' },
+      body.wait.trim()
+        ? { wait: body.wait.trim(), waitSince: Date.now(), callWait: '', callWaits: '' }
+        : { wait: '', waitSince: '', callWait: '', callWaits: '' },
+      { by },
     )
-  if (typeof body.doing === 'string') patch.doing = body.doing.trim()
+  if (typeof body.ask === 'string')
+    Object.assign(
+      patch,
+      body.ask.trim() ? { ask: body.ask.trim(), askSince: Date.now(), decision: '' } : { ask: '', askSince: '' },
+      { by },
+    )
+  if (typeof body.doing === 'string') {
+    if (by === 'agent')
+      Object.assign(patch, {
+        doing: body.doing.trim(),
+        wait: '',
+        waitSince: '',
+        callWait: '',
+        callWaits: '',
+        ask: '',
+        askSince: '',
+        result: '',
+        by,
+      })
+    else patch.doing = body.doing.trim()
+  }
+  if (body.done === true)
+    Object.assign(patch, {
+      doing: '',
+      wait: '',
+      waitSince: '',
+      callWait: '',
+      callWaits: '',
+      ask: '',
+      askSince: '',
+      result: typeof body.result === 'string' ? body.result.trim() : '',
+      by,
+    })
   // Kept in sight, or not any more.
   if (typeof body.favorite === 'boolean') patch.favorite = body.favorite || ''
   // "This model is fine here" (#429): the family it runs now, so another one warns again; false takes it back.
   if (body.modelOk === true) patch.modelOk = modelFamily(item.model) ?? ''
   else if (body.modelOk === false) patch.modelOk = ''
-  // Auto-compact (#378): its own limit ('' or null: Settings' default applies) and instructions.
+  // Auto-compact (#1052): its own limit ('' or null: Settings' default applies).
   if (body.compactAt !== undefined) {
     const raw = body.compactAt
     const limit = raw === '' || raw === null ? null : parseCompactLimit(raw)
     if (raw !== '' && raw !== null && !limit) return { ok: false, error: t('err.compactAt', { value: String(raw) }) }
     patch.compactAt = limit ? limitText(limit) : ''
   }
-  if (typeof body.compactNote === 'string') {
-    if (body.compactNote.trim().length > MAX_COMPACT_NOTE)
-      return { ok: false, error: t('err.compactNote', { max: MAX_COMPACT_NOTE }) }
-    patch.compactNote = noteText(body.compactNote)
-  }
   // A card dragged to another column stays there until the session works again; dropped
   // back where the board would put it by itself, it is unpinned.
   if (typeof body.column === 'string') {
     if (body.column === item.auto) Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     else if (isPin(body.column))
-      Object.assign(patch, { pin: body.column, pinAt: Date.now(), pinBusy: busy(item.status) ? 1 : '' })
+      Object.assign(patch, {
+        pin: body.column,
+        pinAt: Date.now(),
+        pinBusy: busy(item.status) ? 1 : '',
+        ...(body.column !== 'me' && item.attention === 'question' && item.question && { dismissed: item.question }),
+      })
     else return { ok: false, error: t('err.pinWork', { col: t('q', { s: t('col.work') }) }) }
   }
   const unpin = { pin: '', pinAt: '', pinBusy: '' }
-  if (body.clear) Object.assign(patch, { doing: '', wait: '', waitSince: '', ask: '', askSince: '', result: '' }, unpin)
+  if (body.clear)
+    Object.assign(
+      patch,
+      { doing: '', wait: '', waitSince: '', callWait: '', callWaits: '', ask: '', askSince: '', result: '' },
+      unpin,
+    )
   // "No reply needed": drop the agent's ask, and stop reading its last question as one.
   if (body.dismiss)
     Object.assign(
       patch,
       { ask: '', askSince: '', dismissed: item.attention === 'question' ? item.question : '' },
-      unpin,
+      item.pin === 'me' ? unpin : {},
     )
   writeCard(item.key, patch)
+  if (
+    by === 'agent' &&
+    watchesConfig(deps.cfg.watches) &&
+    (body.done === true || typeof body.doing === 'string' || typeof body.wait === 'string' || body.clear)
+  )
+    endWatches(item.key)
   return { ok: true }
 }
 
@@ -265,20 +406,26 @@ function card(item: Item, body: Body): Result {
  * restart. One the board would not wake again (its profile guard) is refused here, before
  * anything is scheduled.
  */
-async function restart(deps: SessionApp['deps'], item: Item): Promise<Result> {
-  if (!item.session || !item.pane || item.agent !== 'claude')
+async function restart(deps: SessionApp['deps'], item: Item, body?: Body): Promise<Result> {
+  if (isCodexItem(item) && !wakeSleepsAgy(deps)) return { ok: false, error: t('err.restart.noWake') }
+  if (isAgyItem(item) && !wakeSleepsAgy(deps))
+    return { ok: false, error: t('err.restart.agyNeedsBoardWake', { name: item.name }) }
+  if (!item.session || !item.pane || (item.agent !== 'claude' && !isAgyItem(item) && !isCodexItem(item)))
     return { ok: false, error: t('err.restart.notClaude', { name: item.name }) }
   if (item.sleeping) return { ok: false, error: t('err.restart.asleep', { name: item.name }) }
   const up = await wakeAnswers(deps)
   if (!up.ok) return up
   const guard = await checkWake(deps, item)
   if (!guard.ok) return { ok: false, error: guard.error }
+  const note = typeof body?.text === 'string' ? body.text.trim() : ''
+  const by = body?.by === 'agent' ? 'agent' : 'user'
   const { entry, again } = askRestart({
     key: item.key,
     name: item.name,
     pane: item.pane,
     ...(item.cwd && { cwd: item.cwd }),
-    by: 'user',
+    ...(note && { text: note }),
+    by,
   })
   deps.log(`restart ${item.name}: ${again ? 'on its way already' : `asked, ${entry.id}`}`)
   return { ok: true, id: entry.id, again }
@@ -292,9 +439,16 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
   'archive',
   'mokupilot',
   'fork',
+  'handoff',
   'stop',
   'sendnow',
 ])
+
+/**
+ * What the board does not do to a service agent (#819): it has no pane, no Claude and no transcript;
+ * it lives in its own program and reads Team through the board's MCP.
+ */
+const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
 
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
@@ -310,6 +464,7 @@ async function act(
   // on as before.
   if ((item.call || item.day) && !item.pane && IN_MOKUPILOT_REFUSED.has(action))
     return { ok: false, error: t('err.noPane') }
+  if (item.service && !item.pane && SERVICE_REFUSED.has(action)) return { ok: false, error: t('err.noPane') }
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })
@@ -318,7 +473,7 @@ async function act(
     case 'sleep':
       return sleepSession(deps, item).finally(() => deps.wake.forget())
     case 'restart':
-      return restart(deps, item)
+      return restart(deps, item, await body())
     case 'message':
       return message(app, item, await body())
     case 'answer':
@@ -337,7 +492,7 @@ async function act(
     case 'workspace':
       return renameWorkspace(item, String((await body()).name ?? ''), boardWorkspace(deps.cfg))
     case 'card':
-      return card(item, await body())
+      return card(deps, item, await body())
     // Off the board: hidden at once, its pane closed a few seconds later by the scheduler (services/archive.ts).
     case 'archive': {
       const grace = undoMs(deps.cfg)
@@ -351,12 +506,190 @@ async function act(
     // A MokuPilot call whose agent is a fork of this session, in the session's own profile; no herdr in it.
     // Here or on the viewer's computer by the mode, and under `auto` by who asks (core/mokupilot-mode.ts).
     case 'mokupilot':
-      return startCall(deps.cfg, item, { profiles: deps.profiles(), viewer, own: ownAddresses })
+      return startCall(deps.cfg, item, {
+        profiles: deps.profiles(),
+        viewer,
+        own: ownAddresses,
+        ...(app.nodeAddresses && { nodeAddresses: app.nodeAddresses }),
+      })
     // A new session in a new tab with a copy of this one's conversation; this one stays as it is.
     case 'fork':
       return app.launches
         ? forkSession(deps, { launches: app.launches, items: app.items }, item, await body())
         : { ok: false, error: `unknown action ${action}` }
+    // Continue a card in another agent or profile with a bounded handoff (#634).
+    case 'handoff':
+      return app.launches
+        ? handoffSession(
+            deps,
+            {
+              launches: app.launches,
+              items: app.items,
+              refresh: app.refresh,
+              rekeyCardState: app.rekeyCardState,
+              openThreads: app.openThreads,
+            },
+            item,
+            await body(),
+          )
+        : { ok: false, error: `unknown action ${action}` }
+    case 'callstart': {
+      const b = await body()
+      const session = (typeof item.session === 'string' && item.session) || item.key
+      if (b.status === true) {
+        const callId = typeof b.callId === 'string' ? b.callId : ''
+        if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        try {
+          callStartIdentity(session, callId)
+        } catch (err) {
+          return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
+        }
+        const receipt = getReceipt(session, callId, 'start')
+        if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
+        return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
+      }
+      const parsed = parseCallStartInput({
+        session,
+        fork: b.fork,
+        title: b.title,
+        start: b.start,
+        callId: b.callId,
+        harness: b.harness,
+      })
+      if ('error' in parsed) return { ok: false, code: 'file', error: parsed.error }
+      const effectiveZone = scheduleZone(deps.cfg.time) ?? (typeof b.zone === 'string' && b.zone ? b.zone : undefined)
+      try {
+        const r = enqueueCallStart(parsed, { item, name: item.name, zone: effectiveZone })
+        return {
+          ok: true,
+          id: r.id,
+          name: r.name,
+          ...(r.receipt && { receipt: formatCallStartReceiptJson(r.receipt, r.updated) }),
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    case 'callend': {
+      const b = await body()
+      const session = (typeof item.session === 'string' && item.session) || item.key
+      if (b.status === true) {
+        const callId = typeof b.callId === 'string' ? b.callId : ''
+        if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        try {
+          callEndIdentity(session, callId)
+        } catch (err) {
+          return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
+        }
+        const receipt = getReceipt(session, callId, 'end')
+        if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
+        return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
+      }
+      const parsed = parseCallEndInput({
+        session,
+        callId: b.callId,
+        reason: b.reason,
+        harness: b.harness,
+      })
+      if ('error' in parsed) return { ok: false, code: 'file', error: parsed.error }
+      if (b.onlyIfKnown === true) {
+        const hasReceipt = !!getReceipt(session, parsed.callId, 'start')
+        const hasWait = cardCallWaitsOf(readCard(item.key)).some(w => w.callId === parsed.callId)
+        if (!hasReceipt && !hasWait) return { ok: true, found: false }
+      }
+      try {
+        const r = enqueueCallEnd({ ...parsed, session }, { item, name: item.name })
+        return {
+          ok: true,
+          found: true,
+          id: r.id,
+          name: r.name,
+          receipt: formatCallStartReceiptJson(r.receipt),
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+    case 'callreport': {
+      const b = await body()
+      const session = (typeof item.session === 'string' && item.session) || item.key
+      if (b.status === true) {
+        const reportId = typeof b.reportId === 'string' ? b.reportId : ''
+        if (!reportId) return { ok: false, code: 'file', error: '--status requires --report-id' }
+        try {
+          reportIdentity(session, reportId)
+        } catch (err) {
+          return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
+        }
+        const receipt = getReceipt(session, reportId)
+        if (!receipt) return { ok: false, error: 'no receipt for this session and report-id' }
+        return {
+          ok: true,
+          receipt: {
+            reportId: receipt.reportId,
+            session: receipt.session,
+            entryId: receipt.entryId,
+            state: receipt.state,
+            reused: false,
+          },
+        }
+      }
+      const parsed = parseReportRequest({
+        session,
+        report: b.report,
+        reportId: b.reportId,
+        callId: b.callId,
+        harness: b.harness,
+      })
+      if ('error' in parsed) return { ok: false, code: 'file', error: parsed.error }
+      let report = parsed.report
+      const contentHash = reportHash(report)
+      if (report.length > MAX_REPORT) {
+        const note = '\n\n[the report was truncated to fit the board limit]'
+        report = `${report.slice(0, MAX_REPORT - note.length).trimEnd()}${note}`
+      }
+      const now = Date.now()
+      const fields: NewEntry = {
+        key: parsed.reportId ? session.toLowerCase() : item.key,
+        name: item.name,
+        ...(item.pane && { pane: item.pane }),
+        ...(item.cwd && { cwd: item.cwd }),
+        ...(parsed.harness && { harness: parsed.harness }),
+        kind: 'call',
+        idle: true,
+        text: report,
+        at: now,
+        next: now,
+        by: 'mokupilot',
+      }
+      try {
+        if (parsed.reportId) {
+          const identity = reportIdentity(session, parsed.reportId, contentHash)
+          const receipt = enqueueReport(identity, {
+            findEntry: key => listEntries().find(e => isRecord(e.receipt) && e.receipt.key === key),
+            createEntry: r => addEntry({ ...fields, receipt: r }),
+          })
+          if (!receipt.reused) clearCallStartWaitForSession(session, item.key, parsed.callId)
+          return {
+            ok: true,
+            id: receipt.entryId,
+            name: item.name,
+            receipt: {
+              reportId: receipt.reportId,
+              session: receipt.session,
+              entryId: receipt.entryId,
+              state: receipt.state,
+              reused: !!receipt.reused,
+            },
+          }
+        }
+        const entry = addEntry(fields)
+        clearCallStartWaitForSession(session, item.key, parsed.callId)
+        return { ok: true, id: entry.id, name: item.name }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     default:
       return { ok: false, error: `unknown action ${action}` }
   }
@@ -384,7 +717,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
       what === 'mokupilot' ? { peer: ctx.peer(), forwardedFor: req.headers.get('x-forwarded-for') } : undefined
     const r = await act(app, item, what, ctx.body, viewer)
     app.refresh()
-    return json(r.ok ? 200 : 409, r)
+    return json(r.ok ? 200 : r.code === 'file' ? 400 : 409, r)
   })
   return [
     {
@@ -405,8 +738,21 @@ export function sessionRoutes(app: SessionApp): Route[] {
       path: /^\/api\/session\/([^/]+)\/history$/,
       // In the session's own profile: the folder its records were read from.
       handle: withItem(async (item, _req, ctx) => {
+        if (isAgyItem(item))
+          return json(200, await app.deps.agy.searchHistory(item.cwd, ctx.url.searchParams.get('q'), item.session))
         const home = app.deps.homes.forDir(item.claudeRoot ?? app.deps.claude.root)
         return json(200, await home.searchHistory(item.cwd, ctx.url.searchParams.get('q'), item.session))
+      }),
+    },
+    {
+      method: 'GET',
+      path: /^\/api\/session\/([^/]+)\/commands$/,
+      // The slash commands its chat box offers (#191): asked only once the box starts with a slash.
+      // Claude's from the session's own profile; a card working in the board's own files gets the agent's alone.
+      handle: withItem(async (item, _req, ctx) => {
+        const claudeRoot = item.claudeRoot ?? app.deps.claude.root
+        const own = ctx.ownFile(item.cwd)
+        return json(200, { commands: await sessionCommands(own ? { ...item, cwd: '' } : item, { claudeRoot }) })
       }),
     },
     {
@@ -425,7 +771,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'GET',
       path: /^\/api\/session\/([^/]+)$/,
-      handle: withItem(async item => json(200, await detail(app, item))),
+      handle: withItem(async (item, _req, ctx) => json(200, await detail(app, item, ctx.url.searchParams))),
     },
     helperRoute(app),
     // Answering a dialog presses keys in a session, and so do Stop and Send now (#330), an archive
@@ -433,7 +779,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     // launch, only from this page.
     {
       method: 'POST',
-      path: /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|stop|sendnow)$/,
+      path: /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$/,
       guard: ['board-header', 'origin', 'fresh-data'],
       handle: action,
     },

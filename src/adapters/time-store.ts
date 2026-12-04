@@ -1195,3 +1195,37 @@ export function unpostEntries(
     return removed
   })
 }
+
+/**
+ * Re-assign a session's time entries (`by` and `changed_by`) from `from` to `to` (with optional
+ * updated display name) inside an existing write transaction. Returns the number of `by` rows moved.
+ */
+export function rekeyTimeSession(tx: Tx, from: string, to: string, name?: string): number {
+  if (!from || !to || from === to) return 0
+  const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
+  const byMoved = nextName
+    ? tx.db
+        .query(
+          "UPDATE time_entries SET by = json_set(by, '$.key', ?2, '$.name', ?3) WHERE json_valid(by) AND json_extract(by, '$.key') = ?1",
+        )
+        .run(from, to, nextName).changes
+    : tx.db
+        .query(
+          "UPDATE time_entries SET by = json_set(by, '$.key', ?2) WHERE json_valid(by) AND json_extract(by, '$.key') = ?1",
+        )
+        .run(from, to).changes
+  if (nextName) {
+    tx.db
+      .query(
+        "UPDATE time_entries SET changed_by = json_set(changed_by, '$.key', ?2, '$.name', ?3) WHERE json_valid(changed_by) AND json_extract(changed_by, '$.key') = ?1",
+      )
+      .run(from, to, nextName)
+  } else {
+    tx.db
+      .query(
+        "UPDATE time_entries SET changed_by = json_set(changed_by, '$.key', ?2) WHERE json_valid(changed_by) AND json_extract(changed_by, '$.key') = ?1",
+      )
+      .run(from, to)
+  }
+  return byMoved
+}

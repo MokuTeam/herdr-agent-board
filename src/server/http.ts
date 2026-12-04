@@ -1,7 +1,9 @@
 // The route table and what every route shares: JSON answers, the request's JSON body, and the
 // guards. Routes are tried in order and the first that answers wins, as main's `if` chain did.
+
 import { isRecord } from '../adapters/json-store.ts'
 import { t } from '../core/lang.ts'
+import { OWNER_SERVICE_HEADER } from '../core/owner-services.ts'
 
 /**
  * board-header: POSTs carry `X-Board: 1`, which a page on another site cannot send without a CORS
@@ -36,6 +38,16 @@ export interface RouteContext {
    * listener does not read (GuardState.ownFiles): asked with the very path the route then reads.
    */
   ownFile(target: string): boolean
+  /** Whether this request arrived through a remote listener (Tailscale, serve, tunnel). */
+  remote: boolean
+  /** The device whose board relayed this request up to this master (#764), as the relay names it; unset for any other. */
+  relayFrom?: string
+  /**
+   * The owner on node `relayFrom` asked for this master's own settings (#887, core/master-relay.ts
+   * MASTER_SCOPE): the routes kept for this computer's loopback answer it, and its passkey window is
+   * on the node's page.
+   */
+  masterScope?: true
 }
 
 /** Answers, or returns undefined to let the next route in the table answer. */
@@ -43,7 +55,7 @@ export type Handler = (req: Request, ctx: RouteContext) => Promise<Response | un
 
 export interface Route {
   /** ANY: whatever the method (main's session block matched before it looked at the method). */
-  method: 'GET' | 'POST' | 'ANY'
+  method: 'GET' | 'POST' | 'PUT' | 'ANY'
   /**
    * A string matches the whole decoded path; a RegExp is tested on the path as it came (encoded),
    * so `([^/]+)` takes a whole key even when the key has a `/`, and its groups are decoded.
@@ -67,6 +79,12 @@ export interface GuardState {
    * Set by the tunnel listener only: on the others every path reads as before.
    */
   ownFiles?: (target: string) => boolean
+  /** True when dispatching from a remote listener (Tailscale, serve, tunnel). */
+  remote?: boolean
+  /** A node's relayed request (server/app.ts replayRelayed): the device that sent it. */
+  relayFrom?: string
+  /** Settings → The whole board from that node's page (#887). */
+  masterScope?: true
 }
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
@@ -159,6 +177,7 @@ export async function dispatch(
   state: GuardState,
   peer: () => string = () => '',
 ) {
+  if (path !== '/mcp' && req.headers.has(OWNER_SERVICE_HEADER)) return json(403, { error: 'MCP only' })
   let parsed: Promise<unknown> | undefined
   const rawBody = (): Promise<unknown> => {
     parsed ??= readBody(req)
@@ -177,6 +196,9 @@ export async function dispatch(
       body: async () => fieldsOf(await rawBody()),
       refuse: guard => check(guard, req, url, state),
       ownFile: target => !!state.ownFiles?.(target),
+      remote: state.remote === true,
+      ...(state.relayFrom && { relayFrom: state.relayFrom }),
+      ...(state.relayFrom && state.masterScope && { masterScope: true as const }),
     }
     for (const guard of route.guard ?? []) {
       const refused = ctx.refuse(guard)

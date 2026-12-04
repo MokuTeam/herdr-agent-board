@@ -3,8 +3,6 @@
 // the board's own reminders and MokuPilot call results (core/schedule-rules.ts promptOf). The
 // detail view shows them as a line of their own, and they never count as the user answering.
 
-const DETAIL_LIMIT = 4000
-
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
 // Claude Code escapes <, > and & inside the tags; &amp; last, so "&amp;lt;" stays "&lt;".
@@ -44,7 +42,7 @@ export interface TaskNotice {
   summary: string
   /** What the summary says beyond the usual ending: why it failed, a turn limit. */
   note: string
-  /** An agent's final report or a monitor's event lines, clipped. */
+  /** An agent's final report or a monitor's event lines, whole (the thread's budget counts them, #187). */
   detail: string
   /** The task's output file. */
   file: string
@@ -64,21 +62,22 @@ export interface ReminderNotice {
   note: string
 }
 
-/** A MokuPilot call's results the board typed in (see callNotice). */
+/** A MokuPilot call's results, call-start, or call-end notice the board typed in (see callNotice). */
 export interface CallNotice {
   kind: 'call'
+  start?: true
+  end?: true
   status: 'event'
-  /** The report's title (its first line). */
+  /** The report's, meeting's, or end notice's title (its first line). */
   name: string
   note: string
-  /** The report, without the closing note. */
+  /** The report or call notice body, without the closing note. */
   detail: string
 }
 
 /**
  * A compaction in the conversation (#378): its compact_boundary line, with Claude Code's own counts
- * before and after it. `by: 'board'` when the board's auto-compact typed the /compact (the session
- * route marks it from the card's run).
+ * before and after it.
  */
 export interface CompactNotice {
   kind: 'compact'
@@ -86,11 +85,10 @@ export interface CompactNotice {
   name: ''
   note: ''
   detail: ''
-  /** manual (a /compact) or auto (Claude Code's own, near the window's end); '' when not said. */
+  /** manual (a /compact) or auto (Claude Code's own); '' when not said. */
   trigger: string
   pre: number | null
   post: number | null
-  by?: 'board'
 }
 
 export type Notice = TaskNotice | ReminderNotice | CallNotice | CompactNotice
@@ -134,7 +132,7 @@ export function compactNotice(o: Record<string, unknown> | null | undefined): Co
  *   name     the task's own description, as quoted in the summary ('' when it has none)
  *   exit     a command's exit code, or null
  *   note     what the summary says beyond the usual ending: why it failed, a turn limit
- *   detail   an agent's final report or a monitor's event lines, clipped
+ *   detail   an agent's final report or a monitor's event lines, whole
  *   file     the task's output file
  *   id       the task's id: a monitor or a resumed agent reports again under the same one
  */
@@ -165,7 +163,7 @@ export function taskNotice(text: unknown): TaskNotice | null {
     exit: exit ? Number(exit[1]) : null,
     summary: clip(summary, 300),
     note: name && rest && !PLAIN_END.test(rest) ? clip(rest, 300) : '',
-    detail: clip(tag(t, 'result') || event, DETAIL_LIMIT),
+    detail: tag(t, 'result') || event,
     file: tag(t, 'output-file'),
     id: tag(t, 'task-id'),
   }
@@ -219,27 +217,40 @@ export const callTitle = (report: unknown): string =>
  */
 export const CALL_NOTE =
   'This is for your information: the results of a MokuPilot call the user held with a fork of this session. Take the decisions into account; do not start work on them unless the user asks.'
-// The report's own body is shown whole when the line opens; a cut copy only guards the page.
-const CALL_LIMIT = 20_000
-
 /**
- * A MokuPilot call's results the board typed in (`board call-report`, core/schedule-rules.ts
- * promptOf), "[mokupilot call report; notes]\n<report>\n\n<CALL_NOTE>", as { kind: 'call', status:
- * 'event', name: the report's title (its first line), note, detail: the report without the note }.
+ * What follows a MokuPilot call-start notice in the session's prompt (core/schedule-rules.ts
+ * promptOf): informational only, results arrive after the call via board call-report.
+ */
+export const CALL_START_NOTE =
+  'This is for your information: the owner took a fork of this session into a MokuPilot call. Call results will arrive here after the call via board call-report. Do not start new work on this note unless the user asks.'
+/**
+ * A MokuPilot call's results, call-start, or call-end notice the board typed in (`board call-report` /
+ * `board call-start` / `board call-end`, core/schedule-rules.ts promptOf),
+ * "[mokupilot call report|start|end; notes]\n<body>\n\n<note>",
+ * as { kind: 'call', start?, end?, status: 'event', name: the first line's title, note, detail }.
  * Null for anything else.
  */
 export function callNotice(text: unknown): CallNotice | null {
-  const m = /^\[mokupilot call report\b((?:[^[\]]|\[[^\]]*\])*)\]\s*([\s\S]*)$/.exec(String(text ?? '').trim())
+  const m = /^\[mokupilot call (report|start|end)\b((?:[^[\]]|\[[^\]]*\])*)\]\s*([\s\S]*)$/.exec(
+    String(text ?? '').trim(),
+  )
   if (!m) return null
-  let body = (m[2] ?? '').trim()
-  if (body.endsWith(CALL_NOTE)) body = body.slice(0, -CALL_NOTE.length).trim()
+  const tag = m[1]
+  const isStart = tag === 'start'
+  const isEnd = tag === 'end'
+  let body = (m[3] ?? '').trim()
+  if (isStart && body.endsWith(CALL_START_NOTE)) body = body.slice(0, -CALL_START_NOTE.length).trim()
+  else if (!isStart && !isEnd && body.endsWith(CALL_NOTE)) body = body.slice(0, -CALL_NOTE.length).trim()
   const title = callTitle(body)
   return {
     kind: 'call',
+    ...(isStart && { start: true as const }),
+    ...(isEnd && { end: true as const }),
     status: 'event',
     name: clip(title, 200),
-    note: clip((m[1] ?? '').replace(/^\s*;/, '').trim(), 300),
-    detail: clip(body, CALL_LIMIT),
+    note: clip((m[2] ?? '').replace(/^\s*;/, '').trim(), 300),
+    // Whole (#187): the thread's budget counts it with the rest (core/transcript.ts fitThread).
+    detail: body,
   }
 }
 
@@ -247,13 +258,28 @@ export function callNotice(text: unknown): CallNotice | null {
 export const boardNotice = (text: unknown): ReminderNotice | CallNotice | null =>
   reminderNotice(text) ?? callNotice(text)
 
+const EVENT_OPEN = /^\s*<event\s([^>]*)>/
+const EVENT_NONCE = /(?:^|\s)nonce="[^"]*"/
+const EVENT_KIND = /(?:^|\s)kind="[^"]+"/
+const EVENT_AT = /(?:^|\s)at="\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"/
+const EVENT_CLOSE = /<\/event>\s*$/
+
 /**
  * Code Mode's delivery of a background result (#424): Claude Code queues it as an
- * `<event nonce="…" kind="…">` envelope and hands it to Claude as a tool result, never as the
- * user's line. Any kind: repl-eval, a monitor, whatever comes next.
+ * `<event kind="…" at="…">…</event>` envelope and hands it to Claude as a tool result, never as
+ * the user's line. Any kind: repl-eval, repl-status, whatever comes next. Up to
+ * Claude Code 2.1.328 the queued copy carried a `nonce`; since 2.1.329 only the delivery to
+ * Claude does (#445), so without one the tag must have Code Mode's shape (a kind and an ISO
+ * `at`) and the text must end with `</event>`. A typed line that only mentions `<event` stays
+ * the user's.
  */
-export const codeModeEvent = (text: unknown): boolean =>
-  /^\s*<event\s(?:[^>]*\s)?nonce="[^"]*"/.test(String(text ?? ''))
+export function codeModeEvent(text: unknown): boolean {
+  const s = String(text ?? '')
+  const open = EVENT_OPEN.exec(s)
+  if (!open) return false
+  const attrs = open[1] ?? ''
+  return EVENT_NONCE.test(attrs) || (EVENT_KIND.test(attrs) && EVENT_AT.test(attrs) && EVENT_CLOSE.test(s))
+}
 
 /** True for a prompt the user did not type: a task notification, a board reminder or a call's results. */
 export const isNotice = (text: unknown): boolean => !!(taskNotice(text) || boardNotice(text))

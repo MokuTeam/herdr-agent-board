@@ -11,6 +11,7 @@ import {
   excerptOf,
   FRESH_MS,
   fileName,
+  htmlUrl,
   iconName,
   inCheckout,
   inFolder,
@@ -44,18 +45,27 @@ describe('icons', () => {
 
   test('kinds by name for the changed files: the extension, case aside; text for the rest', () => {
     expect(kindOfName('docs/README.MD')).toBe('markdown')
+    expect(kindOfName('report.html')).toBe('html')
+    expect(kindOfName('INDEX.HTM')).toBe('html')
     expect(kindOfName('data.tsv')).toBe('csv')
     expect(kindOfName('logo.svg')).toBe('image')
     expect(kindOfName('src/app.ts')).toBe('text')
     expect(kindOfName('Makefile')).toBe('text')
     expect(kindOfName('a.constructor')).toBe('text')
+    expect(iconName('html')).toBe('text')
   })
 })
 
 describe('paths, either separator', () => {
-  test('the raw bytes of a file go with the run token', () => {
+  test('the raw bytes of a file go with the run token, and a node key when on another device', () => {
     expect(rawUrl('C:\\a b\\x.png', 'tok&1')).toBe('/api/fs/raw?path=C%3A%5Ca%20b%5Cx.png&t=tok%261')
     expect(rawUrl('/a/x.png', null)).toBe('/api/fs/raw?path=%2Fa%2Fx.png&t=')
+    expect(rawUrl('C:\\a b\\x.png', 'tok&1', '@win-node:s1')).toBe(
+      '/api/fs/raw?key=%40win-node%3As1&path=C%3A%5Ca%20b%5Cx.png&t=tok%261',
+    )
+    expect(rawUrl('/a/x.png', 'tok', 'local-session')).toBe('/api/fs/raw?path=%2Fa%2Fx.png&t=tok')
+    expect(htmlUrl('abc+1/2')).toBe('/api/fs/html?ticket=abc%2B1%2F2')
+    expect(htmlUrl('t1')).not.toContain('tok')
   })
 
   test('a file name', () => {
@@ -115,12 +125,14 @@ describe('the quick look', () => {
   test('its body class goes by what it shows', () => {
     expect(bodyClass({ dir: true, kind: 'dir' })).toBe('ql-body k-dir')
     expect(bodyClass({ kind: 'markdown' })).toBe('ql-body k-markdown')
+    expect(bodyClass({ kind: 'html' })).toBe('ql-body k-html')
     expect(bodyClass({})).toBe('ql-body k-undefined')
   })
 
-  test('open and reveal need the board; copy only a path that is there (or denied)', () => {
+  test('open and reveal need the board and this computer; copy only a path that is there (or denied)', () => {
     expect(actionsOff({ path: '/a' }, true)).toEqual({ open: false, reveal: false, copy: false })
     expect(actionsOff({ path: '/a' }, false)).toEqual({ open: true, reveal: true, copy: false })
+    expect(actionsOff({ path: '/a' }, true, true)).toEqual({ open: true, reveal: true, copy: false })
     expect(actionsOff({ path: '/a', error: 'denied' }, true)).toEqual({ open: false, reveal: false, copy: false })
     expect(actionsOff({ path: '/a', error: 'missing' }, true)).toEqual({ open: true, reveal: true, copy: true })
     expect(actionsOff({ path: '' }, true)).toEqual({ open: true, reveal: true, copy: true })
@@ -176,5 +188,9 @@ describe('what the server said about a path', () => {
     expect(book.get('/w', 'b.md', 1000 + FRESH_MS.missing)?.exists).toBe(false)
     expect(book.get('/w', 'b.md', 1001 + FRESH_MS.missing)).toBeNull()
     expect(book.get('/other', 'a.md', 1000)).toBeNull()
+    // Different node scopes do not collide on the same cwd and raw path.
+    book.put('/w', { raw: 'a.md', path: 'C:\\w\\a.md', name: 'a.md', exists: true }, 1000, 'win-node')
+    expect(book.get('/w', 'a.md', 1000, 'win-node')?.path).toBe('C:\\w\\a.md')
+    expect(book.get('/w', 'a.md', 1000)?.path).toBe('/w/a.md')
   })
 })

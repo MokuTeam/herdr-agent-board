@@ -587,13 +587,30 @@ export function createServerSetup(d: ServerSetupDeps): ServerSetup {
     try {
       if (result === 'applied') {
         if (p.kind === 'undo') {
-          writeSetup(null)
-          if (l.record?.publicPort === PORT_4 && conf().publicPort === PORT_4) writePublicPort(null)
+          try {
+            writeSetup(null)
+            if (l.record?.publicPort === PORT_4 && conf().publicPort === PORT_4) writePublicPort(null)
+          } catch (err) {
+            await d.tunnel?.(false)
+            phase = 'failed'
+            error = t('server.err.undoConfigNotSaved', { error: messageOf(err) })
+            busy = false
+            changed()
+            return
+          }
           await d.tunnel?.(false)
         } else {
           const kept = p.kind === 'nothing' ? setupOf() : null
-          writeSetup({ case: p.case, address: p.address, at: kept?.at ?? at })
-          if (p.publicPort !== null && conf().publicPort !== p.publicPort) writePublicPort(p.publicPort)
+          try {
+            writeSetup({ case: p.case, address: p.address, at: kept?.at ?? at })
+            if (p.publicPort !== null && conf().publicPort !== p.publicPort) writePublicPort(p.publicPort)
+          } catch (err) {
+            phase = 'failed'
+            error = t('server.err.setupConfigNotSaved', { error: messageOf(err) })
+            busy = false
+            changed()
+            return
+          }
           changed()
           await testAfterApply()
         }

@@ -1,6 +1,6 @@
-// Auto-compact on the web board (#378): the payload's default and each session's view, the sheet's
-// writes to the card, Settings' default, and the compaction's line in the conversation, marked as
-// the board's when its auto-compact made it. A session with nothing set gets no field at all.
+// Auto-compact on the web board (#1052): the payload's default and each session's view,
+// the sheet's writes to the card, Settings' default, and the compaction's line in the
+// conversation. A session with nothing set gets no field at all.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -62,29 +62,13 @@ describe('auto-compact on the web board', () => {
           subtype: 'compact_boundary',
           isSidechain: false,
           timestamp: new Date(DONE).toISOString(),
-          compactMetadata: { trigger: 'manual', preTokens: 612_000, postTokens: 48_000 },
+          compactMetadata: { trigger: 'auto', preTokens: 612_000, postTokens: 48_000 },
         }),
         row({ type: 'user', isCompactSummary: true, message: { content: 'This session is being continued…' } }),
       ].join('\n')}\n`,
     )
     mkdirSync(box.cards, { recursive: true })
-    writeFileSync(
-      join(box.cards, `${OWN}.json`),
-      JSON.stringify({
-        key: OWN,
-        compactRun: {
-          state: 'done',
-          at: DONE - 30_000,
-          from: 612_000,
-          to: 48_000,
-          limit: 300_000,
-          setting: '300k',
-          doneAt: DONE,
-        },
-        // The board's compactions: this one, and one long before that the transcript no longer shows.
-        compactDone: [DONE - 86_400_000, DONE],
-      }),
-    )
+    writeFileSync(join(box.cards, `${OWN}.json`), JSON.stringify({ key: OWN, compactAt: '300k' }))
     const contexts = join(box.dir, 'state', 'herdr', 'plugins', 'agent-board', 'context')
     mkdirSync(contexts, { recursive: true })
     for (const s of [OWN, PLAIN])
@@ -111,84 +95,65 @@ describe('auto-compact on the web board', () => {
     }
   }, 20_000)
 
-  test('no default: the payload says off; a session with nothing set has no field, one with a run shows it', async () => {
+  test('no default: the payload says off; a session with nothing set has no field, one with a limit shows it', async () => {
     const b = await board()
     expect(b.compactDefault).toBe('')
     expect(b.items.find(i => i.key === PLAIN)).not.toHaveProperty('compact')
     expect(b.items.find(i => i.key === PI)).not.toHaveProperty('compact')
     expect(b.items.find(i => i.key === OWN)?.compact).toEqual({
-      own: '',
-      note: '',
-      limit: '',
-      source: 'off',
-      tokens: null,
-      run: {
-        state: 'done',
-        at: DONE - 30_000,
-        from: 612_000,
-        to: 48_000,
-        limit: 300_000,
-        setting: '300k',
-        doneAt: DONE,
-      },
-      done: [DONE - 86_400_000, DONE],
-    })
-  })
-
-  test("the sheet sets a session's own limit and instructions on its card; what is no limit is refused", async () => {
-    expect(
-      await answer(post(`/api/session/${PLAIN}/card`, { compactAt: '300K', compactNote: 'keep the plan\n' })),
-    ).toEqual([200, { ok: true }])
-    expect(card(PLAIN)).toMatchObject({ compactAt: '300k', compactNote: 'keep the plan' })
-    expect((await itemOnce(PLAIN, it => !!it?.compact))?.compact).toEqual({
       own: '300k',
-      note: 'keep the plan',
       limit: '300k',
       source: 'session',
       tokens: 300_000,
-      run: null,
     })
-    expect(await answer(post(`/api/session/${PLAIN}/card`, { compactAt: 'soon' }))).toEqual([
-      409,
-      {
-        ok: false,
-        error: '"soon" is no limit: tokens (300k, 1.2m, at least 10k), a share of the window (5% to 95%) or never',
-      },
-    ])
+  })
+
+  test("the sheet sets a session's own token limit on its card; percentages, small limits and nonsense are refused", async () => {
+    expect(await answer(post(`/api/session/${PLAIN}/card`, { compactAt: '300K' }))).toEqual([200, { ok: true }])
+    expect(card(PLAIN)).toMatchObject({ compactAt: '300k' })
+    expect((await itemOnce(PLAIN, it => !!it?.compact))?.compact).toEqual({
+      own: '300k',
+      limit: '300k',
+      source: 'session',
+      tokens: 300_000,
+    })
+    for (const bad of ['soon', '60%', '50k']) {
+      expect(await answer(post(`/api/session/${PLAIN}/card`, { compactAt: bad }))).toEqual([
+        409,
+        {
+          ok: false,
+          error: `"${bad}" is no limit: tokens (300k, 1.2m, at least 100k) or never (percentages are not supported)`,
+        },
+      ])
+    }
     expect(card(PLAIN).compactAt).toBe('300k')
-    expect(await answer(post(`/api/session/${PLAIN}/card`, { compactNote: 'x'.repeat(501) }))).toEqual([
-      409,
-      { ok: false, error: 'The instructions are longer than 500 characters' },
-    ])
-    expect(card(PLAIN).compactNote).toBe('keep the plan')
-    // Emptied: the default applies again (none here), the instructions stay until emptied too.
+    // Emptied: the default applies again (none here).
     expect(await answer(post(`/api/session/${PLAIN}/card`, { compactAt: '' }))).toEqual([200, { ok: true }])
     expect(card(PLAIN).compactAt).toBeUndefined()
-    expect(await answer(post(`/api/session/${PLAIN}/card`, { compactNote: '' }))).toEqual([200, { ok: true }])
-    expect(card(PLAIN).compactNote).toBeUndefined()
     expect(await itemOnce(PLAIN, it => !it?.compact)).not.toHaveProperty('compact')
   })
 
-  test("Settings takes a default limit or off; never is a session's own only", async () => {
-    expect(await answer(post('/api/settings', { compactAt: '60%' }))).toEqual([200, { ok: true }])
-    expect(await answer(post('/api/settings', { compactAt: 'never' }))).toEqual([
-      409,
-      expect.objectContaining({ ok: false }),
-    ])
+  test('Settings takes a default token limit or off; percentages and never are refused', async () => {
+    expect(await answer(post('/api/settings', { compactAt: '400k' }))).toEqual([200, { ok: true }])
+    for (const bad of ['60%', 'never']) {
+      expect(await answer(post('/api/settings', { compactAt: bad }))).toEqual([
+        409,
+        expect.objectContaining({ ok: false }),
+      ])
+    }
     expect(await answer(post('/api/settings', { compactAt: '' }))).toEqual([200, { ok: true }])
   })
 
-  test("the conversation shows the compaction, as the board's when its auto-compact made it", async () => {
+  test('the conversation shows the compaction notice', async () => {
     const detail = (await (await fetch(`${url}/api/session/${OWN}`)).json()) as {
       conversation: Record<string, unknown>[]
     }
     expect(detail.conversation.filter(m => m.role === 'notice')).toEqual([
       expect.objectContaining({
         kind: 'compact',
-        trigger: 'manual',
+        trigger: 'auto',
         pre: 612_000,
         post: 48_000,
-        by: 'board',
         at: DONE,
       }),
     ])

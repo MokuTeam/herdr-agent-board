@@ -1,0 +1,221 @@
+/* Winter frost by session state (#1053): gated behind :root[data-snow="1"] so turning snow off
+   leaves every card unchanged. Each state's crystals are a few small pictures with the fade to a
+   clean centre already in them (models/frost.ts), laid along the card's edges as plain
+   backgrounds: a card pays for no filter and no mask (#1067). components/SnowCanvas.tsx draws the
+   pictures, for the theme and the screen's density, and writes them as background-image into the
+   rule that names the state in --snow-frost. Into the rule and not through a variable: a picture
+   that comes out of var() is painted again whenever the card's style is worked out anew, which
+   is every frame of a card in flight. The sizes here are the shapes' in models/frost.ts.
+   z-index: -1 inside an isolated card so child layout (.card-todo-track, actions, etc.) never
+   shifts, and per-card @keyframes driven by snow-from-* classes so freeze/melt animate across
+   remounts. */
+
+:root {
+  --snow-rime-edge: rgba(110, 150, 202, 0.3);
+  --snow-ice-ring: rgba(100, 144, 200, 0.44);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --snow-rime-edge: rgba(214, 232, 255, 0.14);
+    --snow-ice-ring: rgba(224, 240, 255, 0.22);
+  }
+}
+
+:root[data-theme="dark"] {
+  --snow-rime-edge: rgba(214, 232, 255, 0.14);
+  --snow-ice-ring: rgba(224, 240, 255, 0.22);
+}
+
+:root[data-snow="1"] .card {
+  isolation: isolate;
+}
+
+/* border-radius uses the token instead of inherit so transform animations on .card stay on Blink's
+   independent-property fast path; content is set only on states that actually draw or melt frost. */
+:root[data-snow="1"] .card::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--r-md, var(--radius));
+  background-repeat: no-repeat;
+  pointer-events: none;
+  opacity: 0;
+}
+
+:root[data-snow="1"][data-look="terminal"] .card::before {
+  border-radius: var(--radius);
+}
+
+/* Working and Done stay clean on the body once settled. */
+:root[data-snow="1"] .card[data-col="work"]::before,
+:root[data-snow="1"] .card[data-col="done"]::before {
+  opacity: 0;
+}
+
+/* Needs user: feathery frost tucked strictly into corners; edges and centre stay clean. */
+:root[data-snow="1"] .card[data-col="me"]::before,
+:root[data-snow="1"] .card[data-col="work"].snow-from-me::before,
+:root[data-snow="1"] .card[data-col="done"].snow-from-me::before {
+  content: "";
+  --snow-frost: me;
+  opacity: 0.85;
+  background-position: left top, right top, left bottom, right bottom;
+  background-size: 46px 26px;
+}
+
+/* Waiting on someone else: light crystalline rime along outer edges only; centre stays calm.
+   Top and bottom repeated along the card, then left and right, repeated down it. */
+:root[data-snow="1"] .card[data-col="ext"]::before,
+:root[data-snow="1"] .card[data-col="work"].snow-from-ext::before,
+:root[data-snow="1"] .card[data-col="done"].snow-from-ext::before {
+  content: "";
+  --snow-frost: ext;
+  opacity: 0.92;
+  background-position: top, bottom, left, right;
+  background-size: auto 11px, auto 11px, 12px auto, 12px auto;
+  background-repeat: repeat-x, repeat-x, repeat-y, repeat-y;
+  box-shadow: inset 0 0 0 1px var(--snow-rime-edge);
+}
+
+/* Idle: brighter crystals near edges/corners fading to clean card colour by ~25% inward. Top and
+   bottom as wide as the card, then left and right, a share of its width, repeated down it. A card
+   higher or wider than most has no more frost over its text. */
+:root[data-snow="1"] .card[data-col="idle"]::before,
+:root[data-snow="1"] .card[data-col="work"].snow-from-idle::before,
+:root[data-snow="1"] .card[data-col="done"].snow-from-idle::before {
+  content: "";
+  --snow-frost: idle;
+  opacity: 1;
+  background-position: top, bottom, left, right;
+  background-size: 100% 24px, 100% 24px, 26% auto, 26% auto;
+  background-repeat: no-repeat, no-repeat, repeat-y, repeat-y;
+  box-shadow: inset 0 0 0 1px var(--snow-ice-ring);
+}
+
+/* One-line sleeping cards in idle keep text sharp with thinner perimeter rime. */
+:root[data-snow="1"] .card.compact[data-col="idle"]::before {
+  --snow-frost: idle-compact;
+  opacity: 0.72;
+  background-size: 100% 11px, 100% 11px, 18% auto, 18% auto;
+}
+
+/* Melt animations run faster (~2.2s) than freeze animations (~5.5-8s) across card remounts. */
+:root[data-snow="1"] .card[data-col="work"].snow-from-me::before,
+:root[data-snow="1"] .card[data-col="done"].snow-from-me::before {
+  animation: snow-melt-me 2.2s ease-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="work"].snow-from-ext::before,
+:root[data-snow="1"] .card[data-col="done"].snow-from-ext::before {
+  animation: snow-melt-ext 2.2s ease-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="work"].snow-from-idle::before,
+:root[data-snow="1"] .card[data-col="done"].snow-from-idle::before {
+  animation: snow-melt-idle 2.2s ease-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="me"].snow-from-work::before,
+:root[data-snow="1"] .card[data-col="me"].snow-from-done::before {
+  animation: snow-freeze-me 5.5s ease-in-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="ext"].snow-from-work::before,
+:root[data-snow="1"] .card[data-col="ext"].snow-from-done::before {
+  animation: snow-freeze-ext 6.5s ease-in-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="idle"].snow-from-work::before,
+:root[data-snow="1"] .card[data-col="idle"].snow-from-done::before {
+  animation: snow-freeze-idle 8.0s ease-in-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="ext"].snow-from-me::before {
+  animation: snow-colder-ext 5.5s ease-in-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="idle"].snow-from-me::before,
+:root[data-snow="1"] .card[data-col="idle"].snow-from-ext::before {
+  animation: snow-colder-idle 7.0s ease-in-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="ext"].snow-from-idle::before {
+  animation: snow-warmer-ext 2.4s ease-out forwards;
+}
+
+:root[data-snow="1"] .card[data-col="me"].snow-from-ext::before,
+:root[data-snow="1"] .card[data-col="me"].snow-from-idle::before {
+  animation: snow-warmer-me 2.4s ease-out forwards;
+}
+
+@keyframes snow-melt-me {
+  from { opacity: 0.85; }
+  to { opacity: 0; }
+}
+
+@keyframes snow-melt-ext {
+  from { opacity: 0.92; }
+  to { opacity: 0; }
+}
+
+@keyframes snow-melt-idle {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes snow-freeze-me {
+  from { opacity: 0; }
+  to { opacity: 0.85; }
+}
+
+@keyframes snow-freeze-ext {
+  from { opacity: 0; }
+  to { opacity: 0.92; }
+}
+
+@keyframes snow-freeze-idle {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes snow-colder-ext {
+  from { opacity: 0.28; }
+  to { opacity: 0.92; }
+}
+
+@keyframes snow-colder-idle {
+  from { opacity: 0.28; }
+  to { opacity: 1; }
+}
+
+@keyframes snow-warmer-ext {
+  from { opacity: 1; }
+  to { opacity: 0.92; }
+}
+
+@keyframes snow-warmer-me {
+  from { opacity: 1; }
+  to { opacity: 0.85; }
+}
+
+/* The two layers of the snow itself (components/SnowCanvas.tsx). The heaps lie in the page and
+   scroll with it: a box of no height over the board, under the toolbar, holds them, so no card
+   moves for it and a toolbar that folds moves the heaps with the cards. The flakes are fixed to
+   the window. Neither takes a click. */
+.snow-layer { position: relative; z-index: 15; height: 0; pointer-events: none; user-select: none; }
+.snow-heaps { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; opacity: 1; transition: opacity 500ms ease; }
+.snow-heaps.away { opacity: 0; transition-duration: 140ms; }
+.snow-heaps > canvas { display: block; }
+.snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+/* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
+   either, so the board is drawn as it is without snow (#1065). */
+:root[data-snow-rest] .snow-heaps { opacity: 0; }
+:root[data-snow="1"][data-snow-rest] .card::before { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .snow-heaps { transition: none; }
+  :root[data-snow="1"] .card::before {
+    animation: none !important;
+  }
+}

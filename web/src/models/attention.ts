@@ -21,11 +21,19 @@ export const unseenResult = (item: AttentionItem, seen: Seen): boolean =>
 export const attentionTime = (item: AttentionItem): number | null =>
   item.column === 'me' ? item.askSince || item.activity || null : null
 
-export function nextAttention(items: AttentionItem[], current: string | null, seen: Seen): string | null {
-  const candidates = items.filter(item => item.column === 'me' || unseenResult(item, seen))
-  if (!candidates.length) return null
-  const index = candidates.findIndex(item => item.key === current)
-  return candidates[(index + 1) % candidates.length]?.key ?? null
+export function nextAttention(
+  items: AttentionItem[],
+  current: string | null,
+  seen: Seen,
+  last: string | null = null,
+): string | null {
+  const needs = (item: AttentionItem) => item.column === 'me' || unseenResult(item, seen)
+  const first = items.find(needs)
+  if (!first) return null
+  const anchor = current ?? last
+  const at = anchor ? items.findIndex(item => item.key === anchor) : -1
+  if (at < 0) return first.key
+  return (items.slice(at + 1).find(needs) ?? first).key
 }
 
 export function recordView(seen: Seen, item: AttentionItem): Seen {

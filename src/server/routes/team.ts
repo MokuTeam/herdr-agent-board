@@ -28,7 +28,8 @@
 // sending in the page that asked for 30 minutes: it sends the token back in X-Board-Unlock. GET and
 // POST /api/team/passkeys list, add and remove the passkeys (adding a later one and removing any
 // confirm with one there is), and turn the switch on and off (each confirmed with one, so on needs
-// a passkey there first).
+// a passkey there first). What the owner's phone or the domain asks waits for the owner at the
+// computer instead (#377): the Team panel lists it (GET /api/team/confirm) and opens its window.
 //
 // Channels and welcomes (#355): POST /api/team/send's new thread may carry `members` (the panel's
 // send only, never an agent's post), a channel takes more with POST
@@ -37,14 +38,22 @@
 // on, lanes, allLanes, channels } settles one, its body checked whole before anything changes.
 // Adding a channel's members, and a welcome that widens (Agents on, a lane, every lane: #386, a
 // channel), wait for the passkey as the switches do.
-import { statSync } from 'node:fs'
+
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
+import { writeCard } from '../../adapters/cards.ts'
+import { editTeamServices } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { uploadsCheck } from '../../adapters/own-files.ts'
+import { addOwnerService } from '../../adapters/owner-services.ts'
 import { uploadsDir } from '../../adapters/paths.ts'
 import {
   audit,
   changeAgents,
+  changeDirectoryState,
   readAgents,
+  readDirectoryState,
   readDrafts,
   readPins,
   readThreads,
@@ -52,27 +61,39 @@ import {
 } from '../../adapters/team-store.ts'
 import { markWelcomed, readWelcomed } from '../../adapters/team-welcome.ts'
 import { categoryInfo } from '../../core/categories.ts'
-import { isMessageId, isPeerId, isThreadId, MAX_TEXT, validName } from '../../core/team.ts'
-import { agentLimits, TEAM, threadKey, validLoop } from '../../core/team-agents.ts'
+import { isMessageId, isPeerId, isThreadId, MAX_TEXT, type ReactionOp, validName } from '../../core/team.ts'
+import { agentLimits, splitKey, TEAM, threadKey, validLoop } from '../../core/team-agents.ts'
 import { type OwnerAction, unlocks, widens } from '../../core/team-confirm.ts'
+import {
+  type AddressTarget,
+  addressTarget,
+  expandAlias,
+  leadingMention,
+  publishedAliases,
+  validAlias,
+} from '../../core/team-directory.ts'
 import { checkMeta } from '../../core/team-file.ts'
+import { normalizeEmoji } from '../../core/team-reactions.ts'
+import { changeServices, type ServiceAgent, serviceAgents } from '../../core/team-services.ts'
+import { isThreadKey } from '../../core/team-unread.ts'
 import { MAX_MEMBERS } from '../../core/team-wire.ts'
 import type { Config } from '../../core/types.ts'
-import { safeName } from '../../core/upload-name.ts'
+import { safeName, TEAM_FILE_PATH } from '../../core/upload-name.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
-import type { PostTarget, TeamService } from '../../services/team-hub.ts'
+import type { PostFile, PostTarget, TeamService } from '../../services/team-hub.ts'
 import type { TeamRouter } from '../../services/team-router.ts'
 import type { WorkHub } from '../../services/work-hub.ts'
 import { json, type Route } from '../http.ts'
+import { MAX_UPLOAD, receiveUpload, uploadResponse } from '../uploads.ts'
 import { describeThreadAction, performThreadAction } from './threads.ts'
 
 const isTarget = (v: unknown): v is string => v === TEAM || isPeerId(v)
 
-/** A channel's key (#355): a team thread kept here with a member list. */
+/** A channel's key (#355): a team thread kept here with a member list (not archived). */
 const isChannel = (v: unknown): v is string => {
   if (typeof v !== 'string' || !v.startsWith(`${TEAM}/`)) return false
   const all = readThreads()
-  return Object.hasOwn(all, v) && !!all[v]?.members
+  return Object.hasOwn(all, v) && !!all[v]?.members && !all[v]?.archived
 }
 
 /**
@@ -100,18 +121,54 @@ function sessionFrom(v: unknown): SessionRef | null {
   return { key: v.key, ...(validName(v.name) && { name: v.name }) }
 }
 
+/**
+ * Where a post that starts with `@Name.handle` goes (#832, #875, core/team-directory.ts addressTarget):
+ * by the roster, the directories the peers sent and a channel's members.
+ */
+function addressed(team: TeamService, text: string, target: AddressTarget): ReturnType<typeof addressTarget> {
+  // Most posts start with no mention: nothing is read for them.
+  if (!leadingMention(text)) return { ok: true, ...target }
+  const got = readDirectoryState().got
+  return addressTarget(text, target, {
+    roster: team.view()?.roster ?? [],
+    listed: peer => (Object.hasOwn(got, peer) ? (got[peer]?.list.map(e => e.code) ?? null) : null),
+    // A channel's members (#875): a mention there stays only when that peer is one of them.
+    members: id => readThreads()[threadKey(TEAM, id)]?.members ?? null,
+  })
+}
+
+function expandedAlias(team: TeamService, text: string): string {
+  return expandAlias(text, () => publishedAliases(team.view()?.roster ?? [], team.directories()))
+}
+
+/**
+ * What teammates can address on this board (#832), for the owner's panel: each session with a
+ * handle someone can reach now, its lane and whom. Nothing is read without a peer whose Agents are on.
+ */
+function exposedView(team: TeamService, router: TeamRouter | undefined) {
+  // A peer whose key changed gets no directory until the owner trusts it: not shown as reaching.
+  const peers = (team.view()?.roster ?? []).filter(p => p.pin !== 'changed').map(p => p.peer)
+  return router?.exposed(peers) ?? []
+}
+
 /** The owner's agent switches as the panel shows them, with the lanes there are to share. */
-function agentsView(cfg: Pick<Config, 'categories' | 'team'>): unknown {
+function agentsView(cfg: Pick<Config, 'categories' | 'team'>, exposed?: unknown[], router?: TeamRouter): unknown {
   const s = readAgents()
   const team = typeof cfg.team === 'object' && cfg.team !== null ? (cfg.team as Record<string, unknown>) : {}
+  const lim = agentLimits(team.agentLimits)
   return {
     off: s.off,
-    listener: s.listener,
+    ...(s.mastersOnly && { mastersOnly: true }),
+    listener: s.listener && router ? router.resolveSession(s.listener) : s.listener,
     peers: s.peers,
     paused: s.paused,
-    // The loop pause of a peer without its own (#360).
-    loopDefault: agentLimits(team.agentLimits).loopRun,
+    // The loop pause of a peer without its own (#360) and its time window (#1010).
+    loopDefault: lim.loopRun,
+    loopWindowMin: lim.loopWindowMin,
     lanes: cfg.categories.map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title })),
+    // The owner's service agents (#819): each a card with no pane, in its lane.
+    services: serviceAgents(cfg.team),
+    ...(exposed?.length && { exposed }),
   }
 }
 
@@ -125,10 +182,45 @@ function agentsView(cfg: Pick<Config, 'categories' | 'team'>): unknown {
 function agentsChange(
   cfg: Pick<Config, 'categories'>,
   body: Record<string, unknown>,
+  router?: TeamRouter,
 ): { ok: true; apply: () => void } | { ok: false; error: string } {
+  if (Object.hasOwn(body, 'mastersOnly')) {
+    const { mastersOnly } = body
+    if (Object.keys(body).length !== 1 || typeof mastersOnly !== 'boolean') return { ok: false, error: 'body' }
+    return {
+      ok: true,
+      apply() {
+        changeAgents(s => {
+          if (mastersOnly) s.mastersOnly = true
+          else delete s.mastersOnly
+        })
+        audit('agents', null, { mastersOnly, by: 'ui' })
+      },
+    }
+  }
+  if (Object.hasOwn(body, 'master')) {
+    const { master } = body
+    if (
+      Object.keys(body).length !== 1 ||
+      !isRecord(master) ||
+      typeof master.key !== 'string' ||
+      typeof master.on !== 'boolean'
+    )
+      return { ok: false, error: 'body' }
+    const { key, on } = master
+    if (!router?.hasSession(key)) return { ok: false, error: 'session' }
+    return {
+      ok: true,
+      apply() {
+        writeCard(key, { teamMaster: on ? true : '' })
+        audit('agents', null, { session: key, master: on, by: 'ui' })
+      },
+    }
+  }
   if (body.listener !== undefined) {
-    const listener = body.listener === null ? null : sessionFrom(body.listener)
-    if (body.listener !== null && !listener) return { ok: false, error: 'body' }
+    const raw = body.listener === null ? null : sessionFrom(body.listener)
+    if (body.listener !== null && !raw) return { ok: false, error: 'body' }
+    const listener = raw && router ? router.resolveSession(raw) : raw
     return {
       ok: true,
       apply() {
@@ -194,7 +286,9 @@ function agentsChange(
 /**
  * A file in the board's uploads, as the panel names it for a send (#371): `upload` its place there
  * (`<day>/<saved name>`, as /api/upload answered it) and `name` the name it goes under, by default
- * the saved name without its time. Undefined when the body has none, null when it is no such file.
+ * the saved name without its time. Undefined when the body has none, null when it is no such file:
+ * the file is taken by its real path (#467), so a link or junction in the uploads that points out
+ * of them is refused.
  */
 export function uploadFrom(v: unknown): { path: string; name: string } | null | undefined {
   if (v === undefined) return undefined
@@ -203,13 +297,29 @@ export function uploadFrom(v: unknown): { path: string; name: string } | null | 
   const saved = m?.[2] ?? ''
   if (!m || safeName(saved) !== saved) return null
   const path = join(uploadsDir(), m[1] as string, saved)
-  try {
-    if (!statSync(path).isFile()) return null
-  } catch {
-    return null
-  }
+  if (!uploadsCheck()(path)) return null
   const name = typeof v.name === 'string' ? v.name : saved.replace(/^\d{6}-/, '')
   return checkMeta({ name, type: 'application/octet-stream', size: 0 }) ? { path, name } : null
+}
+
+/**
+ * A send's upload as it is when the send goes (#475): a send held for the passkey goes minutes after
+ * uploadFrom() checked it, so it is checked again here by its real path and read at once from that
+ * path. These bytes go (PostFile.bytes, #415) and the path is not read again, so a link or junction
+ * put in its place while the send waited is refused, not followed; one swapped in during the read
+ * itself is caught by the real path asked again after it. A file over what /api/upload takes is
+ * `file_big` before it is read; `file` when it is no such file now.
+ */
+function uploadNow(file: { path: string; name: string }): PostFile | 'file' | 'file_big' {
+  try {
+    const real = realpathSync.native(file.path)
+    if (!uploadsCheck()(real)) return 'file'
+    if (statSync(real).size > MAX_UPLOAD) return 'file_big'
+    const bytes = new Uint8Array(readFileSync(real))
+    return realpathSync.native(file.path) === real ? { ...file, bytes } : 'file'
+  } catch {
+    return 'file'
+  }
 }
 
 /** A file a session names for its post (#371): an absolute path on this computer; the router checks the rest. */
@@ -225,6 +335,10 @@ function peerOf(a: OwnerAction): string | null {
   if (a.kind === 'trust') return a.peer
   if (a.kind === 'agents') return typeof a.change.peer === 'string' && isPeerId(a.change.peer) ? a.change.peer : null
   if (a.kind === 'welcome') return a.peer
+  if (a.kind === 'react') {
+    const s = splitKey(a.thread)?.scope
+    return s && isPeerId(s) ? s : null
+  }
   return null
 }
 
@@ -237,16 +351,68 @@ export function teamRoutes(
   confirm?: TeamConfirm,
   /** Shared threads (#394): their owner actions, confirmed here, and the Team list's status pills. */
   work?: WorkHub,
+  ownerConfirmationOpen?: () => boolean,
+  ownerServicesChanged?: () => void,
 ): Route[] {
   const lanes = (): Pick<Config, 'categories' | 'team'> => cfg ?? { categories: [] }
 
-  /** Why a gated action may not go now (428 with its confirmation), or null: always null while the switch is off (#367). */
+  /**
+   * The peers' directories follow a change of the switches (#832): a lane shared or not, Agents on
+   * or off. The board's own loop (app.ts) logs what fails there and tries again within a minute.
+   */
+  function syncDirectory(): void {
+    void router?.syncDirectory().catch(() => {})
+  }
+
+  /**
+   * Why a gated action may not go now (428 with its confirmation), or null: always null while the
+   * switch is off (#367). Asked from away (#377: the owner's phone, the domain), it waits for the
+   * owner at the computer (GET /api/team/confirm lists it there), and the 428 says so: `where:
+   * 'computer'`.
+   */
   function held(req: Request, action: OwnerAction): Response | null {
     if (!confirm?.required()) return null
     if (unlocks(action) && confirm.unlocked(req.headers.get('x-board-unlock'))) return null
     if (!confirm.safe()) return json(503, { ok: false, error: 'loopback' })
-    const id = confirm.pend(action)
-    return json(428, { ok: false, error: 'confirm', id, confirm: confirm.urlOf(id) })
+    const away = confirm.away(req.url)
+    const id = confirm.pend(action, away)
+    return json(428, {
+      ok: false,
+      error: 'confirm',
+      id,
+      confirm: confirm.urlOf(id),
+      ...(away && { where: 'computer' }),
+    })
+  }
+
+  /**
+   * Service agents (#819) changed in config.json's `team.services` under its lock, checked again as
+   * the list stands then: `{ add: { name, lane } }` or `{ remove: key }`. The board's config follows
+   * at once (the watcher reads the same list back), and the change is in the team log.
+   */
+  function editServices(change: unknown): { status: number; body: Record<string, unknown> } {
+    let added: ServiceAgent | undefined
+    let removed: ServiceAgent | undefined
+    let services: ServiceAgent[] = []
+    const r = editTeamServices(now => {
+      const c = changeServices(
+        now,
+        change,
+        lanes().categories.map(x => x.id),
+      )
+      if (c.ok) {
+        ;[added, services] = [c.added, c.services]
+        removed = now.find(s => !c.services.some(x => x.key === s.key))
+      }
+      return c
+    })
+    if (!r.ok) return { status: r.error === 'off' ? 409 : 400, body: r }
+    if (cfg && typeof cfg.team === 'object' && cfg.team !== null)
+      (cfg.team as Record<string, unknown>).services = services
+    const what = added ?? removed
+    if (what) audit('service', null, { by: 'ui', op: added ? 'add' : 'remove', key: what.key, lane: what.lane })
+    onAgents?.()
+    return { status: 200, body: { ok: true, services, ...(added && { added }) } }
   }
 
   /** Does an owner action: at once when it needs no confirmation, or once the window confirmed it. */
@@ -254,7 +420,9 @@ export function teamRoutes(
     if (a.kind.startsWith('thread-'))
       return work ? performThreadAction(work, a) : { status: 409, body: { ok: false, error: 'off' } }
     if (a.kind === 'send') {
-      const r = await team.send(a.to, a.text, a.thread, a.replyTo, a.file)
+      const file = a.file ? uploadNow(a.file) : undefined
+      if (typeof file === 'string') return { status: 400, body: { ok: false, error: file } }
+      const r = await team.send(a.to, a.text, a.thread, a.replyTo, file)
       return { status: r.ok ? 200 : 400, body: { ...r } }
     }
     if (a.kind === 'draft') {
@@ -266,15 +434,30 @@ export function teamRoutes(
         ? { status: 200, body: { ok: true } }
         : { status: 404, body: { ok: false, error: 'peer' } }
     if (a.kind === 'agents') {
-      const c = agentsChange(lanes(), a.change)
+      const c = agentsChange(lanes(), a.change, router)
       if (!c.ok) return { status: 400, body: c }
       c.apply()
       onAgents?.()
+      syncDirectory()
       return { status: 200, body: { ok: true } }
     }
     if (a.kind === 'members') {
       const r = team.addMembers(a.key, a.add)
       return { status: r.ok ? 200 : r.error === 'thread' ? 404 : 400, body: { ...r } }
+    }
+    if (a.kind === 'channel-delete') {
+      const r = await team.deleteChannel(a.key)
+      if (r.ok) onAgents?.()
+      return { status: r.ok ? 200 : r.error === 'thread' ? 404 : r.error === 'not_creator' ? 403 : 400, body: { ...r } }
+    }
+    if (a.kind === 'channel-leave') {
+      const r = await team.leaveChannel(a.key)
+      if (r.ok) onAgents?.()
+      return { status: r.ok ? 200 : r.error === 'thread' ? 404 : r.error === 'creator' ? 403 : 400, body: { ...r } }
+    }
+    if (a.kind === 'react') {
+      const r = await team.react(a.thread, a.message, a.emoji, a.op, { by: 'ui' })
+      return { status: r.ok ? 200 : 400, body: { ...r } }
     }
     if (a.kind === 'welcome') {
       // Checked again as it stands now: the window may answer a while after the ask.
@@ -301,6 +484,12 @@ export function teamRoutes(
       onAgents?.()
       return { status: 200, body: { ok: true } }
     }
+    if (a.kind === 'owner-service-add') {
+      const body = addOwnerService(a.name)
+      if (body.ok) ownerServicesChanged?.()
+      return { status: body.ok ? 200 : 400, body }
+    }
+    if (a.kind === 'service-add') return editServices({ add: { name: a.name, lane: a.lane } })
     // A passkey added or removed: the confirmation did it.
     return { status: 200, body: { ok: true } }
   }
@@ -352,6 +541,11 @@ export function teamRoutes(
               ? { channel: channelTitle }
               : { who: team.nameOf(c.peer) })),
         ...(c.off === false && { allOn: true }),
+        ...(c.mastersOnly === false && { allAgents: true }),
+        ...(isRecord(c.master) &&
+          typeof c.master.key === 'string' && {
+            master: router?.sessionName(c.master.key) ?? c.master.key,
+          }),
         ...(typeof c.on === 'boolean' && { on: c.on }),
         ...(Array.isArray(c.lanes) && { lanes: c.lanes.map(l => titles.get(l as string) ?? String(l)) }),
         ...(typeof c.allLanes === 'boolean' && { allLanes: c.allLanes }),
@@ -381,8 +575,25 @@ export function teamRoutes(
         members: a.add.map(m => team.nameOf(m)),
       }
     }
+    if (a.kind === 'channel-delete' || a.kind === 'channel-leave') {
+      const rec = readThreads()[a.key]
+      const me = team.view()?.me.peer
+      const members = (rec?.members ?? []).filter(m => m !== me).map(m => team.nameOf(m))
+      return {
+        kind: a.kind,
+        channel: rec?.title ?? '',
+        ...(members.length > 0 && { members }),
+      }
+    }
+    if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
+    if (a.kind === 'service-add')
+      return { kind: a.kind, name: a.name, lane: categoryInfo(lanes(), a.lane).title || a.lane }
     if (a.kind === 'passkey-remove')
       return { kind: a.kind, label: confirm?.passkeys().find(p => p.id === a.id)?.label ?? null }
+    if (a.kind === 'react') {
+      const s = splitKey(a.thread)?.scope ?? ''
+      return { kind: a.kind, who: s === TEAM ? null : team.nameOf(s), emoji: a.emoji, op: a.op }
+    }
     return { kind: a.kind }
   }
 
@@ -421,17 +632,21 @@ export function teamRoutes(
         const file = uploadFrom(body.file)
         if (file === null) return json(400, { ok: false, error: 'file' })
         // What the send would refuse is refused before it waits for a passkey.
-        const words = body.text.trim()
+        const text = expandedAlias(team, body.text)
+        const words = text.trim()
         if ((!words && !file) || words.length > MAX_TEXT) return json(400, { ok: false, error: 'text' })
         // A reply (#370): a line of the thread it goes to, by its id; the send finds it there.
         if (body.replyTo !== undefined && !isMessageId(body.replyTo)) return json(400, { ok: false, error: 'reply' })
         const replyTo = body.replyTo as string | undefined
+        // `@Name.code` first (#832): a peer's agent, in its own topic when this thread is not theirs.
+        const a = addressed(team, words, { to: body.to, ...(thread && { thread }), ...(replyTo && { replyTo }) })
+        if (!a.ok) return json(400, a)
         const action: OwnerAction = {
           kind: 'send',
-          to: body.to,
-          text: body.text,
-          ...(thread && { thread }),
-          ...(replyTo && { replyTo }),
+          to: a.to,
+          text,
+          ...(a.thread && { thread: a.thread }),
+          ...(a.replyTo && { replyTo: a.replyTo }),
           ...(file && { file }),
         }
         const wait = held(req, action)
@@ -441,19 +656,79 @@ export function teamRoutes(
       },
     },
     {
+      method: 'POST',
+      path: '/api/team/react',
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const raw = await ctx.rawBody()
+        const body = isRecord(raw) ? raw : {}
+        if (!isThreadKey(body.thread)) return json(400, { ok: false, error: 'thread' })
+        if (!isMessageId(body.message)) return json(400, { ok: false, error: 'message' })
+        const emoji = typeof body.emoji === 'string' ? normalizeEmoji(body.emoji) : null
+        if (!emoji) return json(400, { ok: false, error: 'emoji' })
+        if (body.remove !== undefined && typeof body.remove !== 'boolean')
+          return json(400, { ok: false, error: 'body' })
+        const op: ReactionOp = body.remove === true ? 'remove' : 'add'
+        const line = team.threadLines(body.thread).find(l => l.id === body.message && l.dir !== 'draft' && !l.held)
+        if (!line) return json(400, { ok: false, error: 'message' })
+        const action: OwnerAction = { kind: 'react', thread: body.thread, message: body.message, emoji, op }
+        const wait = held(req, action)
+        if (wait) return wait
+        const r = await perform(action)
+        return json(r.status, r.body)
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/team/agent-react',
+      async handle(_req, ctx) {
+        if (!team.view() || !router) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const raw = await ctx.rawBody()
+        const body = isRecord(raw) ? raw : {}
+        const session = sessionFrom(body.session)
+        if (!session) return json(400, { ok: false, error: 'body' })
+        if (!isThreadKey(body.thread)) return json(400, { ok: false, error: 'thread' })
+        if (!isMessageId(body.message)) return json(400, { ok: false, error: 'message' })
+        const emoji = typeof body.emoji === 'string' ? normalizeEmoji(body.emoji) : null
+        if (!emoji) return json(400, { ok: false, error: 'emoji' })
+        if (body.remove !== undefined && typeof body.remove !== 'boolean')
+          return json(400, { ok: false, error: 'body' })
+        const op: ReactionOp = body.remove === true ? 'remove' : 'add'
+        const r = await router.agentReact({
+          thread: body.thread,
+          message: body.message,
+          emoji,
+          op,
+          session,
+          ...(body.claimed === true && { claimed: true }),
+        })
+        return json(
+          r.ok ? 200 : r.error.startsWith('rate') ? 429 : r.error === 'off' || r.error === 'lane' ? 403 : 400,
+          r,
+        )
+      },
+    },
+    {
       method: 'GET',
       path: '/api/team/threads',
       handle() {
         if (!team.view()) return undefined
         // Each with its latest message for the list (#370), where there is one; a topic that is a
-        // shared thread with its key and status (#394), while shared threads are on. Then the
-        // agents' drafts that wait for the owner, each with its thread's key (#415).
+        // shared thread with its key and status (#394), while shared threads are on; unread mentions
+        // reaching live sessions (#880). Then the agents' drafts that wait for the owner, each with
+        // its thread's key (#415).
         const lasts = team.lasts?.() ?? {}
         const shared = work?.on() ? work.topics() : {}
+        const addressed = router?.addressedUnread() ?? {}
         return json(200, {
           threads: team.threads().map(t => {
             const withLast = Object.hasOwn(lasts, t.key) ? { ...t, last: lasts[t.key] } : t
-            return Object.hasOwn(shared, t.key) ? { ...withLast, work: shared[t.key] } : withLast
+            const withWork = Object.hasOwn(shared, t.key) ? { ...withLast, work: shared[t.key] } : withLast
+            return Object.hasOwn(addressed, t.key) ? { ...withWork, addressed: addressed[t.key] } : withWork
           }),
           drafts: team.drafts(),
         })
@@ -470,12 +745,56 @@ export function teamRoutes(
         const thread = team.threads().find(t => t.key === key)
         // A topic that is a shared thread says so (#394), as its row in the list does.
         const shared = thread && work?.on() ? work.topics()[key] : undefined
-        if (thread)
-          return json(200, { thread: shared ? { ...thread, work: shared } : thread, lines: team.threadLines(key) })
+        if (thread) {
+          const lines = team.threadLines(key).map(line => {
+            const file = line.file
+            if (!ctx.relayFrom || !file?.url) return line
+            // The node has no copy of the master's uploads. Its Team relay serves this line's file.
+            const name = file.url.split('/').at(-1)
+            const url = `/api/team/files/${encodeURIComponent(scope)}/${encodeURIComponent(id)}/${encodeURIComponent(line.id)}/${name}`
+            return { ...line, file: { ...file, url } }
+          })
+          return json(200, { thread: shared ? { ...thread, work: shared } : thread, lines })
+        }
         // Nothing written in it yet, but an agent's draft waits there (#370): the draft, no thread.
         const drafts = team.threadLines(key).filter(l => l.dir === 'draft')
         if (!drafts.length) return json(404, { ok: false, error: 'thread' })
         return json(200, { thread: null, lines: drafts })
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/team/upload',
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        let name: string
+        try {
+          name = decodeURIComponent(req.headers.get('x-filename') ?? 'file')
+        } catch {
+          return json(400, { ok: false, error: 'file_name' })
+        }
+        const upload = await receiveUpload(req, name, true)
+        return json(upload.ok ? 200 : 413, upload)
+      },
+    },
+    {
+      method: 'GET',
+      path: TEAM_FILE_PATH,
+      async handle(_req, ctx) {
+        if (!team.view()) return undefined
+        const [scope = '', id = '', message = '', name = ''] = ctx.params
+        const missing = () => json(404, { error: 'not found' })
+        if (!isTarget(scope) || !isThreadId(id) || !isMessageId(message)) return missing()
+        const file = team.threadLines(threadKey(scope, id)).find(line => line.id === message)?.file
+        if (!file?.url || !['ready', 'up', 'uploading'].includes(file.state)) return missing()
+        const saved = /^\/uploads\/(\d{4}-\d{2}-\d{2})\/([^/]+)$/.exec(file.url)
+        if (!saved || saved[2] !== encodeURIComponent(name)) return missing()
+        const upload = uploadFrom({ upload: `${saved[1]}/${name}` })
+        if (!upload) return missing()
+        const path = await realpath(upload.path).catch(() => null)
+        return path && uploadsCheck()(path) ? uploadResponse(path, name) : missing()
       },
     },
     {
@@ -498,11 +817,15 @@ export function teamRoutes(
         const replyTo = body.replyTo as string | undefined
         const file = agentFileFrom(body.file)
         if (file === null) return json(400, { ok: false, error: 'file' })
+        // `@Name.code` first (#832): a peer's agent, in its own topic when this thread is not theirs.
+        const text = expandedAlias(team, body.text)
+        const a = addressed(team, text, { to: body.to, ...(thread && { thread }), ...(replyTo && { replyTo }) })
+        if (!a.ok) return json(400, a)
         const r = await router.agentPost({
-          to: body.to,
-          ...(thread && { thread }),
-          ...(replyTo && { replyTo }),
-          text: body.text,
+          to: a.to,
+          ...(a.thread && { thread: a.thread }),
+          ...(a.replyTo && { replyTo: a.replyTo }),
+          text,
           session,
           ...(body.claimed === true && { claimed: true }),
           ...(file && { file }),
@@ -540,13 +863,16 @@ export function teamRoutes(
         if (refused) return refused
         const raw = await ctx.rawBody()
         const given = isRecord(raw) ? raw.session : undefined
-        const session = given === null ? null : sessionFrom(given)
-        if (given !== null && !session) return json(400, { ok: false, error: 'body' })
-        const caller = sessionFrom(isRecord(raw) ? raw.caller : undefined) ?? undefined
+        const parsedSession = given === null ? null : sessionFrom(given)
+        if (given !== null && !parsedSession) return json(400, { ok: false, error: 'body' })
+        const session = parsedSession && router ? router.resolveSession(parsedSession) : parsedSession
+        const rawCaller = sessionFrom(isRecord(raw) ? raw.caller : undefined)
+        const caller = (rawCaller && router ? router.resolveSession(rawCaller) : rawCaller) ?? undefined
         // A session making itself the listener gets notices of every thread nobody handles and may
         // post outside its lanes: it widens what agents may do, so the owner confirms it (#224).
         // Taking another listener's place stays refused; stepping down is free.
-        const now = readAgents().listener
+        const storedNow = readAgents().listener
+        const now = storedNow && router ? router.resolveSession(storedNow) : storedNow
         if (session && now && now.key !== session.key) return json(409, { ok: false, error: 'taken' })
         if (session && now?.key !== session.key) {
           const wait = held(req, { kind: 'agents', change: { listener: session } })
@@ -561,7 +887,16 @@ export function teamRoutes(
       path: '/api/team/agents',
       handle() {
         if (!team.view()) return undefined
-        return json(200, agentsView(lanes()))
+        return json(200, agentsView(lanes(), exposedView(team, router), router))
+      },
+    },
+    {
+      // The peers' agent directories (#832): whom this board may address as `@Name.code`.
+      method: 'GET',
+      path: '/api/team/directory',
+      handle() {
+        if (!team.view()) return undefined
+        return json(200, { peers: team.directories() })
       },
     },
     {
@@ -572,9 +907,29 @@ export function teamRoutes(
         const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
         if (refused) return refused
         const raw = await ctx.rawBody()
-        const change = isRecord(raw) ? raw : {}
-        const c = agentsChange(lanes(), change)
+        let change = isRecord(raw) ? raw : {}
+        if (Object.hasOwn(change, 'publishAlias')) {
+          const alias = change.publishAlias
+          if (!isRecord(alias) || typeof alias.key !== 'string' || (alias.name !== null && !validAlias(alias.name)))
+            return json(400, { ok: false, error: 'name' })
+          const key = alias.key
+          if (!exposedView(team, router).some(e => e.session.key === key))
+            return json(400, { ok: false, error: 'agent' })
+          changeDirectoryState(d => {
+            if (validAlias(alias.name)) d.aliases[key] = alias.name
+            else delete d.aliases[key]
+          })
+          audit('directory_alias', null, { key, op: alias.name === null ? 'remove' : 'set' })
+          onAgents?.()
+          syncDirectory()
+          return json(200, { ok: true })
+        }
+        const c = agentsChange(lanes(), change, router)
         if (!c.ok) return json(400, c)
+        if (isRecord(change.listener) && router) {
+          const parsed = sessionFrom(change.listener)
+          if (parsed) change = { ...change, listener: router.resolveSession(parsed) }
+        }
         // Narrowing is never held back; widening waits for the owner's passkey.
         if (widens(readAgents(), change)) {
           const wait = held(req, { kind: 'agents', change })
@@ -582,7 +937,37 @@ export function teamRoutes(
         }
         c.apply()
         onAgents?.()
+        syncDirectory()
         return json(200, { ok: true })
+      },
+    },
+    {
+      // Service agents (#819, core/team-services.ts): { add: { name, lane } } or { remove: key },
+      // from the Team panel, on this computer only (localOnly). Written into config.json's
+      // `team.services`; the config watcher reloads it and the board gives the card. Registering one
+      // shares nothing: what its lane may say to whom stays the owner's switches.
+      method: 'POST',
+      path: '/api/team/services',
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const raw = await ctx.rawBody()
+        const body = isRecord(raw) ? raw : {}
+        // Checked first, so a wrong name or lane is said at once, not after the owner's passkey.
+        const check = changeServices(
+          serviceAgents(lanes().team),
+          raw,
+          lanes().categories.map(x => x.id),
+        )
+        if (!check.ok) return json(400, check)
+        // An added card is an agent in a lane: it widens what agents may post, so the owner confirms it.
+        if (check.added) {
+          const wait = held(req, { kind: 'service-add', name: check.added.name, lane: check.added.lane })
+          if (wait) return wait
+        }
+        const r = editServices(body)
+        return json(r.status, r.body)
       },
     },
     {
@@ -658,6 +1043,66 @@ export function teamRoutes(
       },
     },
     {
+      // Delete a channel this board started (#854): removes it locally and sends a signed notice so
+      // members archive their copy. Confirmed with the passkey when that switch is on.
+      method: 'POST',
+      path: /^\/api\/team\/threads\/team\/([^/]+)\/delete$/,
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const [id = ''] = ctx.params
+        if (!isMessageId(id)) return json(400, { ok: false, error: 'thread' })
+        const key = threadKey(TEAM, id)
+        const rec = readThreads()[key]
+        if (!rec?.members) return json(404, { ok: false, error: 'thread' })
+        if (rec.by !== 'me') return json(403, { ok: false, error: 'not_creator' })
+        const action: OwnerAction = { kind: 'channel-delete', key }
+        const wait = held(req, action)
+        if (wait) return wait
+        const r = await perform(action)
+        return json(r.status, r.body)
+      },
+    },
+    {
+      // Leave a channel another board started (#854): removes it locally and notifies active members.
+      // Confirmed with the passkey when that switch is on.
+      method: 'POST',
+      path: /^\/api\/team\/threads\/team\/([^/]+)\/leave$/,
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const [id = ''] = ctx.params
+        if (!isMessageId(id)) return json(400, { ok: false, error: 'thread' })
+        const key = threadKey(TEAM, id)
+        const rec = readThreads()[key]
+        if (!rec?.members) return json(404, { ok: false, error: 'thread' })
+        if (rec.by === 'me') return json(403, { ok: false, error: 'creator' })
+        const action: OwnerAction = { kind: 'channel-leave', key }
+        const wait = held(req, action)
+        if (wait) return wait
+        const r = await perform(action)
+        return json(r.status, r.body)
+      },
+    },
+    {
+      // Recover an archived channel back into the active list as read-only (#854).
+      method: 'POST',
+      path: /^\/api\/team\/threads\/team\/([^/]+)\/restore$/,
+      handle(_req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const [id = ''] = ctx.params
+        if (!isMessageId(id)) return json(400, { ok: false, error: 'thread' })
+        const key = threadKey(TEAM, id)
+        const r = team.restoreChannel(key)
+        if (r.ok) onAgents?.()
+        return json(r.ok ? 200 : 404, r)
+      },
+    },
+    {
       // Who joined the team since this board began keeping welcomes, and is not welcomed yet (#355).
       method: 'GET',
       path: '/api/team/welcome',
@@ -707,7 +1152,7 @@ export function teamRoutes(
         return json(r.status, r.body)
       },
     },
-    ...(confirm ? confirmRoutes(team, confirm, describe, perform) : []),
+    ...(confirm ? confirmRoutes(team, confirm, describe, perform, ownerConfirmationOpen) : []),
   ]
 }
 
@@ -740,7 +1185,9 @@ function welcomeFrom(
     !Array.isArray(channels) ||
     !channels.every(k => {
       const c = typeof k === 'string' && Object.hasOwn(all, k) ? all[k] : undefined
-      return !!c?.members && c.by === 'me' && (c.members.includes(peer) || c.members.length < MAX_MEMBERS)
+      return (
+        !!c?.members && !c.archived && c.by === 'me' && (c.members.includes(peer) || c.members.length < MAX_MEMBERS)
+      )
     })
   )
     return { ok: false, error: 'channels' }
@@ -761,13 +1208,15 @@ function welcomeFrom(
  * (403 { error: 'passkey' } with none to confirm with) and { op: 'off' }; either answers 200 at once
  * when the switch already stands that way. GET /api/team/confirm/<id> is what the window shows and the WebAuthn options;
  * POST /api/team/confirm/<id> is its answer, taken only from the window's origin
- * (http://localhost:<port>): a page on 127.0.0.1 is told the localhost address instead.
+ * (http://localhost:<port>): a page on 127.0.0.1 is told the localhost address instead. GET
+ * /api/team/confirm lists what was asked from away and waits for the owner here (#377).
  */
 function confirmRoutes(
   team: TeamService,
   confirm: TeamConfirm,
   describe: (a: OwnerAction) => Record<string, unknown>,
   perform: (a: OwnerAction) => Promise<{ status: number; body: Record<string, unknown> }>,
+  ownerConfirmationOpen?: () => boolean,
 ): Route[] {
   const ID = /^[A-Za-z0-9_-]{22}$/
   return [
@@ -806,13 +1255,31 @@ function confirmRoutes(
       },
     },
     {
+      // What was asked from away and waits for the owner here (#377), for the Team panel: each with
+      // the address of its window and what it does, in the board's words. The computer's only
+      // (localOnly; not one of the owner's routes away, core/remote.ts ownerTeam). A program on this
+      // computer can read it, as it can read the threads; doing any of it still takes the passkey.
+      method: 'GET',
+      path: '/api/team/confirm',
+      handle() {
+        if (!team.view()) return undefined
+        return json(200, {
+          waiting: confirm
+            .waiting()
+            .map(w => ({ id: w.id, at: w.at, confirm: confirm.urlOf(w.id), action: describe(w.action) })),
+        })
+      },
+    },
+    {
       method: 'GET',
       path: /^\/api\/team\/confirm\/([^/]+)$/,
       handle(_req, ctx) {
-        if (!team.view()) return undefined
+        if (!team.view() && !ownerConfirmationOpen?.()) return undefined
         const id = ctx.params[0] ?? ''
-        if (!confirm.safe()) return json(503, { ok: false, error: 'loopback' })
-        const v = ID.test(id) ? confirm.view(id) : null
+        // A node's window (#887) is on the node's localhost: this board's [::1] is not on its way.
+        const via = ctx.masterScope ? ctx.relayFrom : undefined
+        if (via === undefined && !confirm.safe()) return json(503, { ok: false, error: 'loopback' })
+        const v = ID.test(id) ? confirm.view(id, via) : null
         if (v === null) return json(404, { ok: false, error: 'gone' })
         if (v === 'passkey') return json(403, { ok: false, error: 'passkey' })
         return json(200, { action: describe(v.action), step: v.step, options: v.options })
@@ -822,17 +1289,20 @@ function confirmRoutes(
       method: 'POST',
       path: /^\/api\/team\/confirm\/([^/]+)$/,
       async handle(req, ctx) {
-        if (!team.view()) return undefined
+        if (!team.view() && !ownerConfirmationOpen?.()) return undefined
         const refused = ctx.refuse('board-header')
         if (refused) return refused
         const id = ctx.params[0] ?? ''
         if (!ID.test(id)) return json(404, { ok: false, error: 'gone' })
+        // A node's window (#887): the node checked its page's Origin before relaying it, and the
+        // passkey's client data names that page (services/team-confirm.ts checks it).
+        const via = ctx.masterScope ? ctx.relayFrom : undefined
         // The window's own origin only: WebAuthn's RP ID is localhost, which a page on 127.0.0.1
         // cannot use; it is told where to go instead.
-        if (req.headers.get('origin') !== confirm.origin())
+        if (via === undefined && req.headers.get('origin') !== confirm.origin())
           return json(403, { ok: false, error: 'origin', confirm: confirm.urlOf(id) })
-        if (!confirm.safe()) return json(503, { ok: false, error: 'loopback' })
-        const a = confirm.answer(id, await ctx.rawBody(), req.headers.get('user-agent'))
+        if (via === undefined && !confirm.safe()) return json(503, { ok: false, error: 'loopback' })
+        const a = confirm.answer(id, await ctx.rawBody(), req.headers.get('user-agent'), via)
         if (!a.ok) return json(a.error === 'gone' ? 404 : 403, a)
         if (!a.done) return json(200, { ok: true, done: false })
         const r = await perform(a.action)

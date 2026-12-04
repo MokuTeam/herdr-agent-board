@@ -7,9 +7,8 @@
 // A project typed as new (`--new-project`, the editor's "New project…", #237) goes into the
 // client's list in config.json with the entry that has it, under the file's lock (withNewProject).
 
-import { existsSync } from 'node:fs'
 import { readKey, readStatus } from '../adapters/backup-store.ts'
-import { configBusy, configFile, readConfigFile, withConfigFile, withTimeProjects } from '../adapters/config-file.ts'
+import { configBusy, inspectConfigFile, withConfigFile, withTimeProjects } from '../adapters/config-file.ts'
 import { TimeError } from '../adapters/time-store.ts'
 import { activeTargets, backupConfig, targetWhere } from '../core/backup.ts'
 import { t } from '../core/lang.ts'
@@ -59,12 +58,14 @@ export function withNewProject<T>(
 ): T {
   // no file to add it to (a board that never wrote its config): the entry alone, as before; one
   // there that does not read as JSON: refused, nothing written (its list would be left behind)
-  if (!readConfigFile()) {
-    if (existsSync(configFile())) throw new TimeError('err.configUnreadable')
-    return write(conf)
-  }
+  const pre = inspectConfigFile()
+  if (pre.kind === 'missing') return write(conf)
+  if (pre.kind === 'invalid') throw new TimeError('err.configUnreadable', { why: pre.error })
   try {
-    return withConfigFile((raw, save) => {
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') throw new TimeError('err.configUnreadable', { why: state.error })
+      const raw = state.kind === 'ok' ? state.raw : null
       const now = raw ? timeConfig(raw.time) : conf
       if (!now) throw new TimeError('time.err.off')
       const written = write(now)

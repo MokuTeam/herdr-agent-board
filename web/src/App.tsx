@@ -10,17 +10,23 @@ import { Board } from './components/Board.tsx'
 import type { CalendarFocus } from './components/calendar/CalendarPanel.tsx'
 import { Reminders } from './components/calendar/Reminders.tsx'
 import { FileChips } from './components/files/FileChip.tsx'
+import { PictureLook } from './components/files/PictureLook.tsx'
 import { QuickLook } from './components/files/QuickLook.tsx'
 import { ForkPop } from './components/fork/ForkPop.tsx'
+import { HandoffPop } from './components/fork/HandoffPop.tsx'
 import { HelpersWindow } from './components/helpers/HelpersWindow.tsx'
+import { AwayStrip } from './components/journal/AwayStrip.tsx'
 import { closeLimits, LimitsPop } from './components/LimitsPop.tsx'
 import { LaunchDialog } from './components/launch/LaunchDialog.tsx'
 import { ContextMenu } from './components/menu/ContextMenu.tsx'
+import { NavRail, RAIL_STORAGE_KEY, type RailPlace } from './components/NavRail.tsx'
+import type { PanelBack } from './components/panel/Panel.tsx'
 import { usePhonesPanel } from './components/phones/PhonesPanel.tsx'
 import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
 import { SetupPop } from './components/SetupPop.tsx'
 import { SidePanels } from './components/SidePanels.tsx'
+import { SnowCanvas } from './components/SnowCanvas.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import { Toolbar } from './components/Toolbar.tsx'
@@ -28,11 +34,14 @@ import { Terminal } from './components/terminal/Terminal.tsx'
 import { useArchive } from './hooks/useArchive.ts'
 import { useBoardKeys } from './hooks/useBoardKeys.ts'
 import { useContextMenus } from './hooks/useContextMenus.ts'
+import { useDecisions } from './hooks/useDecisions.ts'
 import { useDialogHistory } from './hooks/useDialogHistory.ts'
 import { useFileChips } from './hooks/useFileChips.ts'
 import { useFileLinks } from './hooks/useFileLinks.ts'
 import { useFork } from './hooks/useFork.ts'
+import { useHandoff } from './hooks/useHandoff.ts'
 import { useHelpers } from './hooks/useHelpers.ts'
+import { useJournal } from './hooks/useJournal.ts'
 import { useLaunch } from './hooks/useLaunch.ts'
 import { laneContext, useNewSession } from './hooks/useNewSession.ts'
 import { useNextAttention } from './hooks/useNextAttention.ts'
@@ -53,15 +62,58 @@ import { useThreadLinks } from './hooks/useThreadLinks.ts'
 import { linkThreadsSheet, useThreadsContext } from './hooks/useThreads.tsx'
 import { useTodos } from './hooks/useTodos.ts'
 import { useToolbarMenu } from './hooks/useToolbarMore.ts'
+import { useT } from './i18n/I18nProvider.tsx'
+import { linkDecisionsSheet } from './models/decisions.ts'
 import { pageLayers } from './models/lifecycle.ts'
-import { remotePage } from './models/remote-page.ts'
-import { offersTeam } from './models/team.ts'
+import { backupAlert } from './models/master-owned.ts'
+import { adminHere, remotePage } from './models/remote-page.ts'
+import { offersTeam, teamBadge } from './models/team.ts'
+import { proposedCount } from './models/todos.ts'
+import { scheduleBadge } from './models/toolbar.ts'
+import { isWakeView, noteShown } from './models/wake.ts'
 import { useBoardContext } from './state/BoardProvider.tsx'
+import { filesLayer, pictureLook, pictureOpen } from './state/picture-look.ts'
+import { storage } from './state/storage.ts'
+import { useStore } from './state/store.ts'
+
+type SettingsChild =
+  | 'profiles'
+  | 'wake'
+  | 'phones'
+  | 'mokupilot'
+  | 'access'
+  | 'backup'
+  | 'updates'
+  | 'housekeeping'
+  | 'timeSettings'
+  | 'calendarSettings'
+  | 'localPaths'
+  | 'team'
+  | 'devices'
 
 export function App() {
+  const t = useT()
   const limitsAnchor = useRef<HTMLButtonElement>(null)
-  const { ui, dispatch, data, calOpen, teamOpen } = useBoardContext()
+  const { ui, dispatch, data, calOpen, teamOpen, now } = useBoardContext()
   const panels = usePanelLayout()
+  // Collapsible left rail (#651): persisted expanded/collapsed on desktop, drawer state on phone.
+  const [railExpanded, setRailExpanded] = useState(() => storage.get(RAIL_STORAGE_KEY, '') === '1')
+  const toggleRailExpanded = () => {
+    setRailExpanded(was => {
+      const next = !was
+      storage.set(RAIL_STORAGE_KEY, next ? '1' : '0')
+      return next
+    })
+  }
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  // Structured Settings panel (#651) and inner Settings navigation (#679).
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsChild, setSettingsChildState] = useState<SettingsChild | null>(null)
+  const settingsChildRef = useRef<SettingsChild | null>(null)
+  const setSettingsChild = (next: SettingsChild | null) => {
+    settingsChildRef.current = next
+    setSettingsChildState(next)
+  }
   // The categories and schedule panels, each opened at a lane or a session when asked.
   const [categories, setCategories] = useState(false)
   const [lane, setLane] = useState<{ id: string } | null>(null)
@@ -104,6 +156,20 @@ export function App() {
     setBackup(true)
     setBackupMounted(true)
   }
+  // Settings → Updates… (#617), on the local board only: mounted at its first opening, as Backup.
+  const [updates, setUpdates] = useState(false)
+  const [updatesMounted, setUpdatesMounted] = useState(false)
+  const openUpdates = () => {
+    setUpdates(true)
+    setUpdatesMounted(true)
+  }
+  // Settings → Housekeeping… (#652), on the local board only: mounted at its first opening.
+  const [housekeeping, setHousekeeping] = useState(false)
+  const [housekeepingMounted, setHousekeepingMounted] = useState(false)
+  const openHousekeeping = () => {
+    setHousekeeping(true)
+    setHousekeepingMounted(true)
+  }
   // Settings → Time tracking… (#237), on the local board only: mounted at its first opening, as Backup.
   const [timeSettings, setTimeSettings] = useState(false)
   const [timeSettingsMounted, setTimeSettingsMounted] = useState(false)
@@ -134,12 +200,26 @@ export function App() {
   // Time (#233), while the board has it on: its panel, out of the toolbar's button or a lane's day total.
   const [timeOpen, setTimeOpen] = useState(false)
   const [timeClient, setTimeClient] = useState<string | null>(null)
+  // Token spend (#636): mounted at its first opening, so setups that never open it pay zero cost.
+  const [spendOpen, setSpendOpen] = useState(false)
+  const [spendMounted, setSpendMounted] = useState(false)
+  const toggleSpend = () => {
+    setSpendMounted(true)
+    setSpendOpen(was => !was)
+  }
   // Settings → Team… (#231), local page with the payload's teamRev: mounted at its first opening.
   const [team, setTeam] = useState(false)
   const [teamMounted, setTeamMounted] = useState(false)
   const openTeam = () => {
     setTeam(true)
     setTeamMounted(true)
+  }
+  // Settings → Devices… (#510), the local page (Add a server alone without `nodes`, #509): mounted at its first opening.
+  const [devices, setDevices] = useState(false)
+  const [devicesMounted, setDevicesMounted] = useState(false)
+  const openDevices = () => {
+    setDevices(true)
+    setDevicesMounted(true)
   }
   // A team notification's click (#355): the panel opens on that thread.
   const [teamFocus, setTeamFocus] = useState<string | null>(null)
@@ -159,6 +239,13 @@ export function App() {
   useEffect(() => {
     if (threadsOn) linkThreadsSheet()
   }, [threadsOn])
+  // Decisions (#487), while the payload carries them: the panel out of the toolbar's pill, and their sheet.
+  const [decisionsOpen, setDecisionsOpen] = useState(false)
+  const decisionsOn = !!data?.decisions
+  const decisions = useDecisions()
+  useEffect(() => {
+    if (decisionsOn) linkDecisionsSheet()
+  }, [decisionsOn])
   // Settings → Paths on this computer…, on the board seen from another device only: mounted at its
   // first opening, as Remote access.
   const [localPaths, setLocalPaths] = useState(false)
@@ -173,6 +260,8 @@ export function App() {
   const archive = useArchive()
   // A fork of a session in a new tab: its window, out of the button or the card it was asked from.
   const fork = useFork()
+  // Hand off a session to another agent or Claude profile (#634).
+  const handoff = useHandoff()
   // The launch window, and the cards of sessions on their way; without fresh data the board says why.
   // Retry on a fork opens its window again with what it was given.
   const launch = useLaunch({
@@ -181,9 +270,14 @@ export function App() {
   })
   const newSession = useNewSession(launch.open)
   const openNextAttention = useNextAttention()
+  // The away journal's strip (#489), while the payload has `journal`.
+  const journal = useJournal()
   // Paths in the chat become chips; a chip, the sheet's Changes and History open the quick look.
   const chips = useFileChips()
   const quickLook = useQuickLook(chips.upgrade)
+  // A picture from a Team message full size over the panel, on the phone's page (#873).
+  const picture = useStore(pictureLook)
+  const pictureShown = !!picture && !picture.closing
   const openUrl = useFileLinks(quickLook.look)
   // A shell in the session's folder, or the session's own terminal, live in a window.
   const terminal = useTerminal(href => void openUrl(href))
@@ -208,6 +302,7 @@ export function App() {
     launch: launch.menus,
     terminal: terminal.openTerminal,
     fork: fork.show,
+    handoff: handoff.show,
     archive,
   })
   // Settings (the gear): light or dark, the language, where the panels sit, sleeping sessions, the profiles.
@@ -223,6 +318,9 @@ export function App() {
     openLocalPaths,
     openCalendarSettings,
     openTeam,
+    openDevices,
+    openUpdates,
+    openHousekeeping,
   )
   // Tasks' 📌 menu under an agent's message, and the panel's buttons.
   const todos = useTodos(menus.menu)
@@ -232,41 +330,173 @@ export function App() {
   const more = useToolbarMenu(menus.menu)
   const terminalKeys = useTerminalKeys(menus)
   useOmarchyTheme(data?.omarchy)
+  const closeSettingsChild = (child: SettingsChild) => {
+    switch (child) {
+      case 'profiles':
+        return setProfiles(false)
+      case 'wake':
+        return setWake(false)
+      case 'phones':
+        return setPhones(false)
+      case 'mokupilot':
+        return setMokupilot(false)
+      case 'access':
+        return setAccess(false)
+      case 'backup':
+        return setBackup(false)
+      case 'updates':
+        return setUpdates(false)
+      case 'housekeeping':
+        return setHousekeeping(false)
+      case 'timeSettings':
+        return setTimeSettings(false)
+      case 'calendarSettings':
+        return setCalendarSettings(false)
+      case 'localPaths':
+        return setLocalPaths(false)
+      case 'team':
+        return setTeam(false)
+      case 'devices':
+        return setDevices(false)
+    }
+  }
+  const openFromSettings = (child: SettingsChild, open: () => void) => {
+    setSettingsChild(child)
+    open()
+  }
+  const closeChild = (child: SettingsChild, close: () => void) => {
+    if (settingsChildRef.current === child) setSettingsChild(null)
+    close()
+  }
+  const backToSettings = (): boolean => {
+    const child = settingsChildRef.current
+    if (!child) return false
+    setSettingsChild(null)
+    closeSettingsChild(child)
+    setSettingsOpen(true)
+    return true
+  }
+  const settingsBack = (child: SettingsChild): PanelBack | undefined =>
+    settingsChild === child
+      ? { label: t('set.title'), ariaLabel: t('set.back'), onBack: () => void backToSettings() }
+      : undefined
+  const toggleSettings = () => {
+    if (settingsChildRef.current) backToSettings()
+    else setSettingsOpen(was => !was)
+  }
+
   useBoardKeys({
     openNextAttention,
     newSession,
     // They take their keys first; the terminal window too, even while its screen has not the keys.
-    layerOpen: () => menus.menu.isOpen() || launch.isOpen() || terminal.isOpen() || helpers.isOpen() || fork.isOpen(),
-    quickLookOpen: quickLook.isOpen,
+    layerOpen: () =>
+      menus.menu.isOpen() || launch.isOpen() || terminal.engine.blocksBoardKeys() || helpers.isOpen() || fork.isOpen(),
+    quickLookOpen: () => quickLook.isOpen() || pictureOpen(),
     panelOpen: () => !!panels.place.openPanel(),
-    closePanel: panels.closeOpen,
+    closePanel: () => {
+      if (backToSettings()) return
+      ;(panels.place.focusedPanel(document.activeElement) ?? panels.place.sidebarPanel())?.close()
+    },
     rename: rename.start,
     sessionPanelOpen: () => !!panels.place.openPanel(),
     pickOption: questions.pickOption,
     openTerminal: terminal.openTerminal,
     archive,
+    openSettings: toggleSettings,
     terminal: terminalKeys,
   })
   // Layers above the board, topmost first (models/lifecycle.ts PAGE_LAYERS): Back on a phone
-  // closes them one at a time (the quick look and the helpers window a step at a time).
+  // closes them one at a time (the quick look and the helpers window a step at a time), and on
+  // any viewport steps back from an inner Settings page to the Settings list (#679).
   useDialogHistory(
     pageLayers({
       menu: { open: menus.open, close: () => menus.menu.close() },
       launch: { open: launch.shown, close: launch.close },
-      files: { open: quickLook.open, close: quickLook.back },
+      // The picture look is a file shown over the board too: Back closes it first.
+      files: filesLayer(quickLook, pictureShown),
       terminal: { open: terminal.open, close: terminal.close },
       helpers: { open: helpers.open, close: helpers.back },
       limits: { open: ui.limitsOpen, close: () => closeLimits(dispatch, limitsAnchor, true) },
       setup: { open: setup.open, close: () => setup.close(true) },
-      panels: { open: panels.open, close: panels.closeOpen },
+      panels: {
+        open: panels.open,
+        close: () => {
+          if (!backToSettings()) panels.place.sidebarPanel()?.close()
+        },
+      },
     }),
+    { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null },
   )
   // A card kept in sight while the board makes room for a panel stays below the toolbar.
   useEffect(() => {
     panels.place.boardTop = () => document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? 0
   }, [panels.place])
+
+  const wakeDown = adminHere() && isWakeView(data?.wake) && noteShown(data.wake, now)
+  // On a node the master backs up (#777): its own backup's problem is no alert here (#797).
+  const systemAlert = setup.shown || backupAlert(data) || wakeDown
+  const sched = scheduleBadge(data?.schedules ?? [], now)
+  const railAlert =
+    systemAlert ||
+    sched.due ||
+    (data?.decisions ? data.decisions.items.length + data.decisions.defaulted.length > 0 : false) ||
+    (data?.threads ? data.threads.needsOwner > 0 : false) ||
+    (offersTeam(data) ? teamBadge(data).count > 0 : false) ||
+    (data?.todos ? proposedCount(data.items) > 0 : false) ||
+    (data?.calendar ? data.calendar.failing > 0 : false)
+
+  const activePlace: RailPlace =
+    settingsOpen || settingsChild !== null
+      ? 'settings'
+      : decisionsOpen
+        ? 'decisions'
+        : threads?.shown
+          ? 'threads'
+          : team
+            ? 'team'
+            : todosOpen
+              ? 'todos'
+              : calendarOpen
+                ? 'calendar'
+                : schedule
+                  ? 'schedule'
+                  : timeOpen
+                    ? 'time'
+                    : spendOpen
+                      ? 'spend'
+                      : categories
+                        ? 'categories'
+                        : archive.panel.open
+                          ? 'archive'
+                          : 'board'
+
   return (
     <>
+      <NavRail
+        expanded={railExpanded}
+        onToggleExpand={toggleRailExpanded}
+        drawerOpen={drawerOpen}
+        onCloseDrawer={() => setDrawerOpen(false)}
+        activePlace={activePlace}
+        onBoard={() => panels.place.sidebarPanel()?.close()}
+        {...(decisionsOn && { onDecisions: () => setDecisionsOpen(was => !was) })}
+        {...(threads && { onThreads: () => threads.setShown(!threads.shown) })}
+        {...(offersTeam(data) && { onTeam: () => (team ? setTeam(false) : openTeam()) })}
+        {...(data?.todos && { onTodos: () => setTodosOpen(was => !was) })}
+        {...(data?.calendar && { onCalendar: () => setCalendarOpen(was => !was) })}
+        onSchedule={() => (schedule ? setSchedule(false) : openSchedule())}
+        {...(data?.time && {
+          onTime: () => {
+            setTimeClient(null)
+            setTimeOpen(was => !was)
+          },
+        })}
+        onSpend={toggleSpend}
+        onCategories={() => (categories ? setCategories(false) : openCategories())}
+        onArchive={archive.togglePanel}
+        onSettings={toggleSettings}
+        systemAlert={systemAlert}
+      />
       <div className="page">
         <Toolbar
           limitsAnchor={limitsAnchor}
@@ -281,14 +511,22 @@ export function App() {
           more={more}
           onTodos={() => setTodosOpen(!todosOpen)}
           {...(threads && { onThreads: () => threads.setShown(!threads.shown) })}
-          onBackup={remotePage() ? undefined : openBackup}
+          {...(decisionsOn && { onDecisions: () => setDecisionsOpen(!decisionsOpen) })}
+          onBackup={adminHere() ? openBackup : undefined}
           onTime={() => {
             setTimeClient(null)
             setTimeOpen(!timeOpen)
           }}
           onCalendar={() => setCalendarOpen(!calendarOpen)}
           {...(offersTeam(data) && { onTeam: () => (team ? setTeam(false) : openTeam()) })}
+          {...(journal.button && {
+            journal: { label: journal.button, open: !!journal.shown, onToggle: journal.toggle },
+          })}
+          onOpenDrawer={() => setDrawerOpen(true)}
+          railAlert={railAlert}
         />
+        <AwayStrip journal={journal} />
+        <SnowCanvas />
         <Board
           onNewSession={newSession}
           onLaneHead={openCategories}
@@ -300,22 +538,85 @@ export function App() {
           launch={launch.slots}
           takeovers={launch.takeovers}
           archive={archive}
+          onHandoff={handoff.show}
         />
       </div>
       <SidePanels
         categories={{ open: categories, focus: lane, onClose: () => setCategories(false), onOpen: openCategories }}
         schedule={{ open: schedule, focus: session, onClose: () => setSchedule(false), schedule: reminders }}
-        profiles={{ open: profiles, onClose: () => setProfiles(false) }}
-        wake={{ open: wake, onClose: () => setWake(false) }}
-        phones={{ open: phones, onClose: () => setPhones(false) }}
-        {...(mokupilotMounted ? { mokupilot: { open: mokupilot, onClose: () => setMokupilot(false) } } : {})}
-        {...(accessMounted && !remotePage() ? { access: { open: access, onClose: () => setAccess(false) } } : {})}
-        {...(backupMounted && !remotePage() ? { backup: { open: backup, onClose: () => setBackup(false) } } : {})}
-        {...(timeSettingsMounted && !remotePage()
-          ? { timeSettings: { open: timeSettings, onClose: () => setTimeSettings(false) } }
+        profiles={{
+          open: profiles,
+          onClose: () => closeChild('profiles', () => setProfiles(false)),
+          back: settingsBack('profiles'),
+        }}
+        wake={{ open: wake, onClose: () => closeChild('wake', () => setWake(false)), back: settingsBack('wake') }}
+        phones={{
+          open: phones,
+          onClose: () => closeChild('phones', () => setPhones(false)),
+          back: settingsBack('phones'),
+        }}
+        {...(mokupilotMounted
+          ? {
+              mokupilot: {
+                open: mokupilot,
+                onClose: () => closeChild('mokupilot', () => setMokupilot(false)),
+                back: settingsBack('mokupilot'),
+              },
+            }
           : {})}
-        {...(calendarSettingsMounted && !remotePage()
-          ? { calendarSettings: { open: calendarSettings, onClose: () => setCalendarSettings(false) } }
+        {...(accessMounted && adminHere()
+          ? {
+              access: {
+                open: access,
+                onClose: () => closeChild('access', () => setAccess(false)),
+                back: settingsBack('access'),
+              },
+            }
+          : {})}
+        {...(backupMounted && adminHere()
+          ? {
+              backup: {
+                open: backup,
+                onClose: () => closeChild('backup', () => setBackup(false)),
+                back: settingsBack('backup'),
+              },
+            }
+          : {})}
+        {...(updatesMounted && adminHere()
+          ? {
+              updates: {
+                open: updates,
+                onClose: () => closeChild('updates', () => setUpdates(false)),
+                back: settingsBack('updates'),
+              },
+            }
+          : {})}
+        {...(housekeepingMounted && adminHere()
+          ? {
+              housekeeping: {
+                open: housekeeping,
+                onClose: () => closeChild('housekeeping', () => setHousekeeping(false)),
+                back: settingsBack('housekeeping'),
+              },
+            }
+          : {})}
+        {...(timeSettingsMounted && adminHere()
+          ? {
+              timeSettings: {
+                open: timeSettings,
+                onClose: () => closeChild('timeSettings', () => setTimeSettings(false)),
+                back: settingsBack('timeSettings'),
+              },
+            }
+          : {})}
+        {...(calendarSettingsMounted && adminHere()
+          ? {
+              calendarSettings: {
+                open: calendarSettings,
+                onClose: () => closeChild('calendarSettings', () => setCalendarSettings(false)),
+                back: settingsBack('calendarSettings'),
+              },
+            }
           : {})}
         calendar={{
           open: calendarOpen,
@@ -325,16 +626,32 @@ export function App() {
             setCalendarOpen(false)
             setCalendarFocus(null)
           },
-          onSettings: remotePage() ? undefined : openCalendarSettings,
+          onSettings: adminHere() ? openCalendarSettings : undefined,
         }}
         {...(localPathsMounted && remotePage()
-          ? { localPaths: { open: localPaths, onClose: () => setLocalPaths(false) } }
+          ? {
+              localPaths: {
+                open: localPaths,
+                onClose: () => closeChild('localPaths', () => setLocalPaths(false)),
+                back: settingsBack('localPaths'),
+              },
+            }
+          : {})}
+        {...(devicesMounted && adminHere()
+          ? {
+              devices: {
+                open: devices,
+                onClose: () => closeChild('devices', () => setDevices(false)),
+                back: settingsBack('devices'),
+              },
+            }
           : {})}
         {...(teamMounted && offersTeam(data)
           ? {
               team: {
                 open: team,
-                onClose: () => setTeam(false),
+                onClose: () => closeChild('team', () => setTeam(false)),
+                back: settingsBack('team'),
                 focus: teamFocus,
                 onFocused: () => setTeamFocus(null),
               },
@@ -342,10 +659,30 @@ export function App() {
           : {})}
         archive={archive}
         todos={{ open: todosOpen, onClose: () => setTodosOpen(false), todos }}
+        decisions={{ open: decisionsOpen, onClose: () => setDecisionsOpen(false), decisions }}
         {...(threads && {
           threads: { open: threads.shown, onClose: () => threads.setShown(false), menu: menus.menu },
         })}
         time={{ open: timeOpen, onClose: () => setTimeOpen(false), client: timeClient, onClient: setTimeClient }}
+        {...(spendMounted ? { spend: { open: spendOpen, onClose: () => setSpendOpen(false) } } : {})}
+        settings={{
+          open: settingsOpen,
+          onClose: () => setSettingsOpen(false),
+          setup,
+          onOpenProfiles: () => openFromSettings('profiles', () => setProfiles(true)),
+          onOpenWake: () => openFromSettings('wake', () => setWake(true)),
+          onOpenPhones: () => openFromSettings('phones', () => setPhones(true)),
+          onOpenMokupilot: () => openFromSettings('mokupilot', openMokupilot),
+          onOpenAccess: () => openFromSettings('access', openAccess),
+          onOpenBackup: () => openFromSettings('backup', openBackup),
+          onOpenUpdates: () => openFromSettings('updates', openUpdates),
+          onOpenHousekeeping: () => openFromSettings('housekeeping', openHousekeeping),
+          onOpenTimeSettings: () => openFromSettings('timeSettings', openTimeSettings),
+          onOpenCalendarSettings: () => openFromSettings('calendarSettings', openCalendarSettings),
+          onOpenLocalPaths: () => openFromSettings('localPaths', openLocalPaths),
+          onOpenTeam: () => openFromSettings('team', openTeam),
+          onOpenDevices: () => openFromSettings('devices', openDevices),
+        }}
         sheet={{
           onNewSession: newSession,
           schedule: {
@@ -383,15 +720,24 @@ export function App() {
           onPin: todos.pin,
         }}
       />
-      <LimitsPop anchor={limitsAnchor} />
+      <LimitsPop
+        anchor={limitsAnchor}
+        unified
+        setup={setup}
+        onBackup={adminHere() ? openBackup : undefined}
+        onWake={() => setWake(true)}
+      />
       <SetupPop setup={setup} />
       <FileChips chips={chips} />
       <QuickLook engine={quickLook.engine} />
+      {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
+      {remotePage() && <PictureLook />}
       <Terminal engine={terminal.engine} />
       <HelpersWindow engine={helpers.engine} upgrade={chips.upgrade} />
       <LaunchDialog launch={launch.dialog} refs={launch.refs} />
       {/* Only while it is open or folding away: the page is as it was otherwise. */}
       {!fork.hidden && <ForkPop fork={fork} />}
+      {!handoff.hidden && <HandoffPop handoff={handoff} />}
       <ContextMenu engine={menus.menu} />
       <RenameField rename={rename} />
       {data?.calendar && <Reminders onOpen={showEvent} />}

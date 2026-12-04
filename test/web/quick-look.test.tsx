@@ -4,13 +4,15 @@
 // step the two must read the same. Then the chips, one candidate at a time, and how the chips are
 // looked up.
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { FileIcon } from '../../web/src/components/files/FileChip.tsx'
 import { footOf } from '../../web/src/components/files/QuickLook.tsx'
 import { besideApp, loadViewer, pdfAssets } from '../../web/src/components/files/viewers.ts'
 import { fileChips } from '../../web/src/hooks/useFileChips.ts'
 import { ICON_PATHS, type IconName, type PathInfo, type Preview } from '../../web/src/models/files.ts'
-import { type HistoryReply, quickLookNav } from '../../web/src/models/quick-look.ts'
+import { type HistoryReply, hasViewMode, quickLookNav } from '../../web/src/models/quick-look.ts'
 import { FakeWorld } from './support/fake-dom.ts'
 import { canonical, parseHtml, reactMarkup } from './support/markup.ts'
 import { oldCode } from './support/old-app.ts'
@@ -196,6 +198,26 @@ describe('the quick look of a file', () => {
     await b.push(at('/data/x.json'))
     await b.back()
     same(b)
+  })
+
+  test('Markdown remembers source across close and changes steps, resetting only on another kind', async () => {
+    const look = new NewLook(en, server())
+    await look.open(at('/home/me/notes.md'))
+    look.mode('source')
+    expect(look.nav.view().mode).toBe('source')
+    look.close()
+    await look.open(at('/home/me/notes.md'))
+    expect(look.nav.view().mode).toBe('source')
+    expect(canonical(look.markup())).toContain('<div class="ql-code">')
+
+    await look.push({ kind: 'changes', key: 'k1' })
+    await look.push(at('/home/me/notes.md'))
+    expect(look.nav.view().mode).toBe('source')
+
+    await look.push(at('/data/x.json'))
+    expect(look.nav.view().mode).toBe('view')
+    await look.open(at('/home/me/notes.md'))
+    expect(look.nav.view().mode).toBe('view')
   })
 
   test('CSV as a table (as code when it has no rows), JSON and code as text', async () => {
@@ -566,6 +588,21 @@ async function upgrades(world: FakeWorld) {
     ['/work', ['a.ts', 'later.md']],
     ['/work', ['later.md']],
   ])
+  // Local chips carry no data-key; node session chips carry data-key and isolate their stat cache.
+  expect(root.querySelector('[data-path="a.ts"]')?.dataset.key).toBeUndefined()
+  const nodeAsked: [string, string[], string | undefined][] = []
+  const nodeChips = fileChips({
+    t: () => en,
+    now: () => now,
+    stat: async (cwd, paths, key) => {
+      nodeAsked.push([cwd, paths, key])
+      return paths.map(raw => info({ raw, path: `C:\\Projects\\Demo\\${raw}` }))
+    },
+  })
+  root.innerHTML = '<code class="fs-cand" data-path="dist/popup.html">dist/popup.html</code>'
+  await nodeChips.upgrade(asRoot, 'C:\\Projects\\Demo', '@win-node:s1')
+  expect(nodeAsked).toEqual([['C:\\Projects\\Demo', ['dist/popup.html'], '@win-node:s1']])
+  expect(root.querySelector('[data-path="dist/popup.html"]')?.dataset.key).toBe('@win-node:s1')
 }
 
 // #176: a CSV of many thousand rows opens at once, its rows drawn block by block as they scroll
@@ -669,5 +706,138 @@ describe('a Word document and a spreadsheet in the quick look', () => {
     await expect(loadViewer('document', load)).resolves.toBe(module)
     await expect(loadViewer('spreadsheet', load)).resolves.toBe(module)
     expect(asked.map(url => url.split('/').pop())).toEqual(['document-viewer.js', 'spreadsheet-viewer.js'])
+  })
+})
+
+describe('an HTML file in the quick look', () => {
+  const htmlFiles = {
+    '/reports/summary.html': file('/reports/summary.html', {
+      kind: 'html',
+      text: '<!doctype html><html><body><h1>Report</h1></body></html>',
+      truncated: false,
+      lines: 1,
+    }),
+    '/reports/page.htm': file('/reports/page.htm', {
+      kind: 'html',
+      text: '<p>Page two</p>',
+      truncated: false,
+      lines: 1,
+    }),
+    '/reports/huge.html': file('/reports/huge.html', {
+      kind: 'html',
+      text: '<p>First line</p>\n<p>Second line</p>',
+      truncated: true,
+      lines: 5000,
+    }),
+  } as Record<string, unknown>
+  const htmlServer = () => {
+    let n = 0
+    const calls: [string, string | undefined][] = []
+    return {
+      calls,
+      api: server({
+        preview: async path => htmlFiles[path] ?? PREVIEWS[path] ?? { path, error: 'missing' },
+        htmlTicket: async (path, key) => {
+          calls.push([path, key])
+          return `t${++n}`
+        },
+      }),
+    }
+  }
+
+  test('renders in a sandboxed ticket iframe by default, switches to source, and remembers mode across close', async () => {
+    const { api, calls } = htmlServer()
+    const look = new NewLook(en, api)
+    await look.open(at('/reports/summary.html'))
+    expect(look.nav.view().mode).toBe('view')
+    expect(hasViewMode(look.nav.view().data)).toBe(true)
+    expect(calls).toEqual([['/reports/summary.html', undefined]])
+
+    const viewMarkup = canonical(look.markup())
+    expect(viewMarkup).toContain('<iframe')
+    expect(viewMarkup).toContain('class="ql-frame ql-html"')
+    expect(viewMarkup).toContain('src="/api/fs/html?ticket=t1"')
+    expect(viewMarkup).toContain('sandbox="allow-scripts allow-popups"')
+    expect(viewMarkup).toContain('referrerpolicy="no-referrer"')
+    expect(viewMarkup).toContain('title="summary.html"')
+    expect(viewMarkup).not.toContain('srcdoc=')
+    expect(viewMarkup).not.toContain('allow-same-origin')
+    expect(viewMarkup).not.toContain('t=tok')
+    expect(viewMarkup).toContain('<div class="ql-mode">')
+    expect(viewMarkup).toContain('aria-pressed="true" data-mode="view"')
+
+    // Switch to source: numbered lines, no iframe.
+    look.mode('source')
+    const sourceMarkup = canonical(look.markup())
+    expect(sourceMarkup).not.toContain('<iframe')
+    expect(sourceMarkup).toContain('<div class="ql-code">')
+    expect(sourceMarkup).toContain('aria-pressed="true" data-mode="source"')
+
+    // Staying in source across two HTML files keeps source mode without minting a ticket.
+    await look.push(at('/reports/page.htm'))
+    expect(look.nav.view().mode).toBe('source')
+    expect(canonical(look.markup())).toContain('<div class="ql-code">')
+    expect(calls.length).toBe(1)
+
+    // Switch back to rendered view: mints a fresh single-use ticket.
+    look.mode('view')
+    await look.flush()
+    expect(canonical(look.markup())).toContain('src="/api/fs/html?ticket=t2"')
+    expect(canonical(look.markup())).toContain('title="page.htm"')
+    expect(calls).toEqual([
+      ['/reports/summary.html', undefined],
+      ['/reports/page.htm', undefined],
+    ])
+
+    // Closing in source and opening another HTML file keeps source mode.
+    look.mode('source')
+    look.close()
+    await look.open(at('/reports/summary.html'))
+    expect(look.nav.view().mode).toBe('source')
+    expect(canonical(look.markup())).toContain('<div class="ql-code">')
+
+    // Opening HTML from Markdown in source mode starts HTML in rendered view; leaving to JSON resets too.
+    await look.open(at('/home/me/notes.md'))
+    look.mode('source')
+    await look.push(at('/reports/summary.html'))
+    expect(look.nav.view().mode).toBe('view')
+    expect(canonical(look.markup())).toContain('src="/api/fs/html?ticket=t3"')
+
+    look.mode('source')
+    await look.push(at('/data/x.json'))
+    expect(look.nav.view().mode).toBe('view')
+    await look.back()
+    expect(look.nav.view().mode).toBe('view')
+  })
+
+  test('cut or oversized HTML and missing tickets fall back to source without an iframe', async () => {
+    const { api, calls } = htmlServer()
+    const look = new NewLook(en, api)
+    await look.open(at('/reports/huge.html'))
+    expect(hasViewMode(look.nav.view().data)).toBe(false)
+    expect(calls).toEqual([])
+    const markup = canonical(look.markup())
+    expect(markup).not.toContain('<iframe')
+    expect(markup).toContain('<div class="ql-code">')
+    expect(markup).toContain('<div class="ql-mode" hidden="">')
+    expect(markup).toContain(en('ql.truncated'))
+
+    // Ticket minting returning null falls back to source view.
+    const noTicket = new NewLook(
+      en,
+      server({
+        preview: async path => htmlFiles[path] ?? PREVIEWS[path] ?? { path, error: 'missing' },
+        htmlTicket: async () => null,
+      }),
+    )
+    await noTicket.open(at('/reports/summary.html'))
+    expect(canonical(noTicket.markup())).not.toContain('<iframe')
+    expect(canonical(noTicket.markup())).toContain('<div class="ql-code">')
+  })
+
+  test('HTML frame fills the body and scrolls inside while source view keeps body scroll', () => {
+    const css = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'viewers.css'), 'utf8')
+    expect(css).toContain('.ql-body:has(> .ql-html) { overflow: hidden; overscroll-behavior: contain; }')
+    expect(css).toContain('.ql-frame.ql-html { position: absolute; inset: 0;')
   })
 })

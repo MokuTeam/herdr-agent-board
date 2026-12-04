@@ -11,7 +11,15 @@ import { herdrCalls, keyStep, textSteps } from '../../src/core/terminal/term-key
 import { caretSpot, diffLines, findLinks, fitFont, parseLine, plainText } from '../../src/core/terminal/term-model.ts'
 import { boardKey } from '../../web/src/models/board-keys.ts'
 import { cardMenu } from '../../web/src/models/menu-model.ts'
-import { batchSize, footStatus, lineHtml, pasteOf, statePanel, termButton } from '../../web/src/models/terminal.ts'
+import {
+  batchSize,
+  footStatus,
+  lineHtml,
+  PIPELINE_DELAY_MS,
+  pasteOf,
+  statePanel,
+  termButton,
+} from '../../web/src/models/terminal.ts'
 import { item } from './support/board.tsx'
 import { oldCode, oldFunction, oldModule, oldSource } from './support/old-app.ts'
 import {
@@ -491,4 +499,139 @@ describe('the window’s parts', () => {
         .replace('(hooks/useTerminal.ts)', '(terminal.js)')
     expect(normal(ours)).toBe(normal(theirs))
   })
+})
+
+test('a side terminal blocks board shortcuts while a terminal control has focus', async () => {
+  const side = await newTerminal(scene())
+  const { engine, world } = side
+  try {
+    engine.setSide(true)
+    await side.open('s1')
+    const close = engine.refs.win.current?.querySelector<HTMLElement>('.term-x')
+    if (!close) throw new Error('no close button')
+    close.focus()
+    expect(engine.blocksBoardKeys()).toBe(true)
+    world.document.body.focus()
+    expect(engine.blocksBoardKeys()).toBe(false)
+    await side.windowKey({ key: 'Escape' })
+    expect(engine.isOpen()).toBe(true)
+    close.focus()
+    await side.windowKey({ key: 'Escape' })
+    expect(engine.isOpen()).toBe(false)
+    expect(engine.blocksBoardKeys()).toBe(false)
+  } finally {
+    await side.dispose()
+  }
+})
+
+test('pipelined typing waits until the server echoes x-term-order, then pipelines and aborts on failure', async () => {
+  const side = await newTerminal(scene({ shells: ['s1'] }))
+  try {
+    const sent: {
+      headers: Record<string, string>
+      body: unknown
+      aborted: boolean
+      respond: (res: { ok: boolean; status: number; body: Record<string, unknown>; echoOrder?: boolean }) => void
+    }[] = []
+    side.server.fetch = (_url, init?: { body?: unknown; headers?: Record<string, string>; signal?: AbortSignal }) => {
+      const headers = { ...(init?.headers ?? {}) }
+      let finish: (res: unknown) => void = () => {}
+      const rec = {
+        headers,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+        aborted: false,
+        respond: ({
+          ok,
+          status,
+          body,
+          echoOrder = false,
+        }: {
+          ok: boolean
+          status: number
+          body: Record<string, unknown>
+          echoOrder?: boolean
+        }) => {
+          finish({
+            ok,
+            status,
+            headers: new Headers(
+              echoOrder && headers['x-term-order'] ? { 'x-term-order': headers['x-term-order'] } : {},
+            ),
+            json: async () => body,
+          })
+        },
+      }
+      const p = new Promise<unknown>((resolve, reject) => {
+        const onAbort = () => {
+          rec.aborted = true
+          reject(new DOMException('The operation was aborted.', 'AbortError'))
+        }
+        if (init?.signal?.aborted) return onAbort()
+        init?.signal?.addEventListener('abort', onAbort, { once: true })
+        finish = res => {
+          init?.signal?.removeEventListener('abort', onAbort)
+          resolve(res)
+        }
+      })
+      sent.push(rec)
+      return p
+    }
+
+    await side.open('s1')
+    await side.message(frame(['PS> ']))
+
+    // Before the server proves order support (no echoed x-term-order), at most 1 POST is in flight.
+    await side.input('insertText', 'a')
+    expect(sent.length).toBe(1)
+    expect(sent[0]?.headers['x-term-order']).toMatch(/^t[a-z0-9_]+:1$/)
+
+    await side.input('insertText', 'b')
+    await side.wait(PIPELINE_DELAY_MS + 10)
+    expect(sent.length).toBe(1)
+
+    // Reply without x-term-order echo (legacy node): 'b' flushes, but pipelining stays off for 'c'.
+    sent[0]?.respond({ ok: true, status: 200, body: { ok: true }, echoOrder: false })
+    await side.wait(5)
+    expect(sent.length).toBe(2)
+    await side.input('insertText', 'c')
+    await side.wait(PIPELINE_DELAY_MS + 10)
+    expect(sent.length).toBe(2)
+
+    // Reply with echoed x-term-order: unlocks pipelining for subsequent batches.
+    sent[1]?.respond({ ok: true, status: 200, body: { ok: true }, echoOrder: true })
+    await side.wait(5)
+    expect(sent.length).toBe(3)
+    const burstClient = sent[2]?.headers['x-term-order']?.split(':')[0]
+    expect(sent[2]?.headers['x-term-order']).toBe(`${burstClient}:1`)
+
+    await side.input('insertText', 'd')
+    await side.wait(PIPELINE_DELAY_MS + 10)
+    expect(sent.length).toBe(4)
+    expect(sent[3]?.headers['x-term-order']).toBe(`${burstClient}:2`)
+
+    sent[2]?.respond({ ok: true, status: 200, body: { ok: true }, echoOrder: true })
+    sent[3]?.respond({ ok: true, status: 200, body: { ok: true }, echoOrder: true })
+    await side.wait(5)
+    expect(sent[2]?.aborted).toBe(false)
+    expect(sent[3]?.aborted).toBe(false)
+
+    // After the burst finishes, a subsequent key after idle starts a fresh client burst at :1.
+    // When an earlier batch fails with 409 while a later one is pipelined, the later one is aborted and only 1 toast fires.
+    await side.input('insertText', 'e')
+    expect(sent.length).toBe(5)
+    expect(sent[4]?.headers['x-term-order']).toMatch(/^t[a-z0-9_]+:1$/)
+    expect(sent[4]?.headers['x-term-order']?.split(':')[0]).not.toBe(burstClient)
+
+    await side.input('insertText', 'f')
+    await side.wait(PIPELINE_DELAY_MS + 10)
+    expect(sent.length).toBe(6)
+
+    sent[4]?.respond({ ok: false, status: 409, body: { ok: false, error: 'gone' } })
+    await side.wait(5)
+    expect(sent[5]?.aborted).toBe(true)
+    expect(side.toasts.length).toBe(1)
+    expect(side.toasts[0]).toContain('gone')
+  } finally {
+    await side.dispose()
+  }
 })

@@ -4,7 +4,7 @@
 // writes; notices and the scheduled row carry names and counts the bridge controls, never a peer's
 // words (a topic's title in a notice is cut and made printable).
 import { GENERAL } from '../../src/core/team.ts'
-import { safeName } from '../../src/core/team-agents.ts'
+import { DEFAULT_LIMITS, safeName } from '../../src/core/team-agents.ts'
 import type { Role } from './config.ts'
 
 /** A pair thread has the bridge as its only recipient; team and channel copies reach everyone. */
@@ -139,8 +139,8 @@ export function newTopicNotice(scope: Scope, name: string, peer: string, title: 
   return `hub: new ${where}topic from ${safeName(name, peer)}: "${oneLine(title, NOTICE_TITLE)}"`
 }
 
-export const loopNotice = (ref: string, run: number): string =>
-  `hub: loop pause in thread ${ref} after ${run} agent messages in a row; a person has to write there before the assistant hears of it again`
+export const loopNotice = (ref: string, run: number, windowMin = DEFAULT_LIMITS.loopWindowMin): string =>
+  `hub: loop pause in thread ${ref} after ${run} agent messages within ${windowMin} min; a person has to write there before the assistant hears of it again`
 
 export const capNotice = (max: number): string =>
   `hub: more than ${max} wakes from the hub in an hour; what comes now waits for the next batch read`

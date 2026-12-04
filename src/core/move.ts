@@ -13,7 +13,7 @@ import { normDir, sameDir } from './launch/names.ts'
 import { defaultProfileDir, type Profile } from './profiles.ts'
 import type { Item } from './types.ts'
 
-export const MOVE_USAGE = 'board move <id|name|pane>... --profile <id> [--when-free]'
+export const MOVE_USAGE = 'board move <id|name|pane>... --profile <id> [--when-free] | --device <id|local> [--dry-run]'
 
 /** `board move`'s arguments: the sessions and the profile id; throws with the usage. */
 export function parseMove(args: readonly string[]): { targets: string[]; profile: string } {
@@ -81,6 +81,15 @@ const holds = (key: string, cwd: string): boolean => {
   return !!k && (c === k || c.startsWith(k.endsWith('/') ? k : `${k}/`))
 }
 
+/** Whether `state`'s `projects` has an entry for `cwd` itself with `hasTrustDialogAccepted === true`. */
+export function hasOwnTrust(state: unknown, cwd: string): boolean {
+  if (!cwd) return false
+  const projects = isRecord(state) && isRecord(state.projects) ? state.projects : {}
+  return Object.entries(projects).some(
+    ([key, value]) => isRecord(value) && value.hasTrustDialogAccepted === true && sameDir(key, cwd),
+  )
+}
+
 /** The key under the state's `projects` whose trust covers `cwd` (it or a folder above it, the nearest), or null. */
 export function trustedKey(state: unknown, cwd: string): string | null {
   const projects = isRecord(state) && isRecord(state.projects) ? state.projects : {}
@@ -93,11 +102,12 @@ export function trustedKey(state: unknown, cwd: string): string | null {
 
 /**
  * The target's state with the source's trust for `cwd` added, or null when nothing is to change:
- * the target trusts the folder already, or the source does not. Only `hasTrustDialogAccepted` of
- * the session's own folder is set, even when the source trusts it through a folder above it (so a
- * profile kept apart never comes to trust a whole tree, as `C:\Work`), under the key the target
- * has for that folder, else the folder as Claude writes its keys (with `/` on Windows); every
- * other field of the file and of the project kept.
+ * the target trusts `cwd` itself already, or the source does not. Target trust is checked on
+ * `cwd` itself rather than parent folders, because Claude Code checks the project folder directly.
+ * Only `hasTrustDialogAccepted` of the session's own folder is set, even when the source trusts it
+ * through a folder above it (so a profile kept apart never comes to trust a whole tree, as
+ * `C:\Work`), under the key the target has for that folder, else the folder as Claude writes its
+ * keys (with `/` on Windows); every other field of the file and of the project kept.
  */
 export function withTrust(
   source: unknown,
@@ -105,7 +115,7 @@ export function withTrust(
   cwd: string,
   platform: string = process.platform,
 ): Record<string, unknown> | null {
-  if (!cwd || !isRecord(target) || trustedKey(target, cwd) !== null) return null
+  if (!cwd || !isRecord(target) || hasOwnTrust(target, cwd)) return null
   if (trustedKey(source, cwd) === null) return null
   const projects = isRecord(target.projects) ? target.projects : {}
   const own = cwd.replace(/(.)[\\/]+$/, '$1')

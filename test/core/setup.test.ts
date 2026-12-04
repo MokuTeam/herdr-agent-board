@@ -65,7 +65,7 @@ describe('install: the settings it writes', () => {
     assert.deepEqual(once.settings.statusLine, theirs.statusLine)
     assert.deepEqual(commands(once.settings, 'SessionStart'), ['python recall.py', hookCommand(files)])
     assert.deepEqual(commands(once.settings, 'UserPromptSubmit'), [hookCommand(files)])
-    assert.deepEqual(commands(once.settings, 'Stop'), ['python ingest.py'])
+    assert.deepEqual(commands(once.settings, 'Stop'), ['python ingest.py', hookCommand(files)])
     assert.deepEqual(planSettings(once.settings, pathsOf(ROOT_A)).settings, once.settings) // idempotent
     assert.deepEqual(theirs.hooks.SessionStart.length, 2) // the input is left alone
 
@@ -80,9 +80,13 @@ describe('install: the settings it writes', () => {
     const kept = planSettings(on, pathsOf(ROOT_A))
     assert.equal(kept.toast, true)
     assert.deepEqual(commands(kept.settings, 'PreToolUse'), [hookCommand(files), toastCommand(pathsOf(ROOT_A))])
-    assert.deepEqual(commands(kept.settings, 'Stop'), ['python ingest.py', toastCommand(pathsOf(ROOT_A))])
+    assert.deepEqual(commands(kept.settings, 'Stop'), [
+      'python ingest.py',
+      hookCommand(files),
+      toastCommand(pathsOf(ROOT_A)),
+    ])
     const off = planSettings(kept.settings, pathsOf(ROOT_A), { toast: false }).settings
-    assert.deepEqual(commands(off, 'Stop'), ['python ingest.py'])
+    assert.deepEqual(commands(off, 'Stop'), ['python ingest.py', hookCommand(files)])
     assert.equal((off as Settings).hooks.Notification, undefined)
 
     // No status line yet, or the board's own from another copy: the board's, with forward slashes.
@@ -96,6 +100,8 @@ describe('install: the settings it writes', () => {
     assert.deepEqual(Object.keys((planSettings({ hooks: [] }, pathsOf(ROOT_A)).settings as Settings).hooks), [
       'SessionStart',
       'UserPromptSubmit',
+      'Stop',
+      'StopFailure',
       'PreToolUse',
     ])
   })
@@ -119,6 +125,8 @@ describe('install: the settings it writes', () => {
       assert.deepEqual(planSettings(odd, pathsOf(ROOT_A), { toast }).settings.hooks, {
         SessionStart: [ourHook],
         UserPromptSubmit: [ourHook],
+        Stop: [ourHook],
+        StopFailure: [ourHook],
         PreToolUse: [ourAsk],
       })
     // Notifications going in: the board's entry in its place.
@@ -126,7 +134,8 @@ describe('install: the settings it writes', () => {
     assert.equal(on.toast, true)
     assert.deepEqual(on.settings.hooks, {
       SessionStart: [ourHook],
-      Stop: [{ hooks: [notify] }],
+      Stop: [ourHook, { hooks: [notify] }],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk, { matcher: 'AskUserQuestion', hooks: [notify] }],
       UserPromptSubmit: [ourHook],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
@@ -606,7 +615,10 @@ describe('doctor', () => {
     const checks = checkSetup(facts({ settings: {} }))
     const summary = setupSummary(checks)
     assert.equal(summary.todo, todo(checks).length)
-    assert.match(summary.sig, /^hooks:error:Claude Code hooks are missing: SessionStart, UserPromptSubmit\|/)
+    assert.match(
+      summary.sig,
+      /^hooks:error:Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop, StopFailure\|/,
+    )
     assert.match(report(checks), /things need a look\.$/)
     // The list in Russian: its own titles, the same problems; the English summary stays as it was
     // (a sig made from the Russian list would differ, so a language switch would look like news).
@@ -669,12 +681,12 @@ describe('the checks per profile', () => {
       'toast',
     ])
     expect(checks.find(c => c.id === 'hooks:work')).toMatchObject({
-      title: 'Work: Claude Code hooks are missing: SessionStart, UserPromptSubmit',
+      title: 'Work: Claude Code hooks are missing: SessionStart, UserPromptSubmit, Stop, StopFailure',
       code: 'herdr plugin action invoke agent-board.install',
     })
     expect(checks.find(c => c.id === 'hooks:default')).toMatchObject({
       title: 'Private: Claude Code hooks',
-      detail: 'SessionStart, UserPromptSubmit in C:\\Users\\u\\.claude\\settings.json',
+      detail: 'SessionStart, UserPromptSubmit, Stop, StopFailure in C:\\Users\\u\\.claude\\settings.json',
     })
     expect(checks.find(c => c.id === 'statusline:work')).toMatchObject({ level: 'warn', title: 'Work: No status line' })
     expect(checks.find(c => c.id === 'statusline:default')).toMatchObject({
@@ -694,7 +706,7 @@ describe('the checks per profile', () => {
     // In Russian: the profile's name, then the check.
     const ru = checkSetup({ ...FACTS, profiles: [privateOk, workWithoutHooks] }, translator('ru'))
     expect(ru.find(c => c.id === 'hooks:work')?.title).toBe(
-      'Work: Нет хуков Claude Code: SessionStart, UserPromptSubmit',
+      'Work: Нет хуков Claude Code: SessionStart, UserPromptSubmit, Stop, StopFailure',
     )
   })
 
@@ -988,5 +1000,28 @@ describe('the wake line (#119)', () => {
       expect(checkSetup({ ...wakeOn(state), settings: facts().settings }).some(c => c.id.startsWith('wakeHooks'))).toBe(
         false,
       )
+  })
+
+  test('broken board config.json: error line naming the file, parse failure, and that nothing is written until fixed', () => {
+    const cfgPath = '/tmp/sandbox/herdr/plugins/config/agent-board/config.json'
+    const f = facts({ configFile: cfgPath, configError: 'Unexpected end of JSON input' })
+    const en = check(checkSetup(f, translator('en')), 'config')
+    expect(en.level).toBe('error')
+    expect(en.title).toBe('Board config.json cannot be read')
+    expect(en.detail).toContain(cfgPath)
+    expect(en.detail).toContain('Unexpected end of JSON input')
+    expect(en.detail).toContain('keeps its last good settings')
+    expect(en.detail).toContain('writes nothing to config.json')
+    expect(en.fix).toContain('Fix the JSON')
+    expect(report(checkSetup(f, translator('en')), translator('en'))).toContain('Board config.json cannot be read')
+
+    const ru = check(checkSetup(f, translator('ru')), 'config')
+    expect(ru.level).toBe('error')
+    expect(ru.title).toBe('Не читается config.json доски')
+    expect(ru.detail).toContain(cfgPath)
+    expect(ru.detail).toContain('Unexpected end of JSON input')
+    expect(ru.detail).toContain('ничего не пишет в config.json')
+
+    expect(checkSetup(facts()).some(c => c.id === 'config')).toBe(false)
   })
 })

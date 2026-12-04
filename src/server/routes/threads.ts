@@ -10,19 +10,18 @@
 //   POST /api/threads/<key or id> {op: 'share', to, history?} | 'unshare' | 'decline-share'
 //                                 | 'take' | 'decline' (an offer) | 'history'
 //   POST /api/threads {op: 'track', topic, lane}               a Team topic as a thread (13.3)
-//   POST /api/threads-settings {mode?, share?}                 Settings → Threads (#410), also while off
+//   POST /api/threads-settings {mode?, share?, cases?, verify?}  Settings → Threads (#410, #596), also while off
 //   GET  /api/threads/events                                               SSE: `rev` on each change
 //
 // A write over HTTP is the owner's: the party comes from the path, never from the body (3.2). A
 // POST carries X-Board: 1. With threads off every route but the setting answers 409 and reads nothing. Away from
 // the computer only the owner's own logins reach them (core/remote.ts ownerThreads); the setting
 // stays on the computer (localOnly), as it writes into the Claude profiles there.
-import { existsSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
-import { editThreads } from '../../adapters/config-file.ts'
+import { resolve } from 'node:path'
+import { editThreads, readThreadsSettings } from '../../adapters/config-file.ts'
 import type { BoardDb } from '../../adapters/db.ts'
 import { isRecord } from '../../adapters/json-store.ts'
-import { uploadsDir } from '../../adapters/paths.ts'
+import { uploadsCheck } from '../../adapters/own-files.ts'
 import {
   childrenOf,
   entriesOf,
@@ -37,13 +36,17 @@ import { t } from '../../core/lang.ts'
 import { OWNER as OWNER_WATCH } from '../../core/owner-watch.ts'
 import { type OwnerAction, unlocks } from '../../core/team-confirm.ts'
 import type { Config } from '../../core/types.ts'
+import { caseSessions, caseSessionViews, isCase, type SessionLive } from '../../core/work-cases.ts'
 import {
+  afterN,
   isOpen,
   isThreadStatus,
   MINE,
   OWNER,
+  oneLine,
   type Party,
   sharedOf,
+  sharingOf,
   THREAD_KEY,
   type ThreadEntry,
   type ThreadEntryView,
@@ -52,6 +55,7 @@ import {
   type ThreadStatus,
   type ThreadView,
   threadsConfig,
+  WAITING_MAX,
 } from '../../core/work-threads.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { SendOut, WorkHub } from '../../services/work-hub.ts'
@@ -101,6 +105,20 @@ export function threadOpenState(now: () => number = Date.now): ThreadOpenState {
   }
 }
 
+/**
+ * Why an owner's action that goes out may not go now (428 with its confirmation), or null (#224).
+ * Decisions' answer on a shared thread (#487) goes through it too.
+ */
+export function confirmGate(c: ThreadsApp['confirm'], req: Request, action: OwnerAction): Response | null {
+  if (!c?.required()) return null
+  if (unlocks(action) && c.unlocked(req.headers.get('x-board-unlock'))) return null
+  if (!c.safe()) return json(503, { ok: false, error: 'loopback' })
+  // From away (#377), as routes/team.ts held(): it waits for the owner at the computer.
+  const away = c.away(req.url)
+  const id = c.pend(action, away)
+  return json(428, { ok: false, error: 'confirm', id, confirm: c.urlOf(id), ...(away && { where: 'computer' }) })
+}
+
 /** What the routes take of the board. */
 export interface ThreadsApp {
   cfg: Pick<Config, 'threads'>
@@ -112,7 +130,9 @@ export interface ThreadsApp {
    */
   tell(session: string, text: string): Promise<{ ok: true } | { ok: false; error: string }>
   /** Clears the question on the session's card, as its next prompt would, while it is still `question`. */
-  clearAsk(session: string, question: string): void | Promise<void>
+  clearAsk(session: string, question: string, answer?: string): void | Promise<void>
+  /** Settles open thread asks when the thread closes or moves off `owner` without an answer (#844). */
+  settleThread?(threadId: string, prevAsk?: { asker: string; question: string }): void | Promise<void>
   /** The tests' schedule, state folder and clock. */
   schedule?: EventSchedule
   state?: string
@@ -122,7 +142,13 @@ export interface ThreadsApp {
   /** Settings turned threads on (#410): their skill into the shown profiles, as the install action puts it. */
   skill?(): void
   /** The owner's passkey (#224): what sends as the owner waits for it while it is on. */
-  confirm?: Pick<TeamConfirm, 'required' | 'unlocked' | 'safe' | 'pend' | 'urlOf'>
+  confirm?: Pick<TeamConfirm, 'required' | 'unlocked' | 'safe' | 'pend' | 'urlOf' | 'away'>
+  /** Case files (#488): where these sessions are now, from the board's own items and the archive. */
+  caseLive?(keys: readonly string[]): Map<string, SessionLive>
+  /** A session's lane by its key (#903), for `new` (`to`) and `set` (`assignee`). */
+  sessionLane?(key: string): string | null
+  /** Resolves a session key to the full board key (`@<node>:<key>` for node sessions). */
+  resolveSessionKey?(key: string): string
 }
 
 /** The revision's own stream: made on its first client, so a board with threads off keeps no timer for it. */
@@ -224,6 +250,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       now: now(),
       ...(app.schedule && { schedule: app.schedule }),
       ...(app.state && { state: app.state }),
+      ...(app.resolveSessionKey && { resolveKey: app.resolveSessionKey }),
     }
   }
 
@@ -279,7 +306,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       const all = entriesOf(db, head.id)
       const entries =
         since !== undefined
-          ? all.filter(e => e.n > since)
+          ? all.filter(e => afterN(e, since, sharingOf(head) !== null))
           : full
             ? all
             : all.slice(-Math.min(last ?? ENTRIES_DEFAULT, ENTRIES_DEFAULT))
@@ -290,9 +317,21 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         entries: entries.map(e => entryView(e, app.state)),
         earlier: all.length - entries.length,
         ask: openAsk(head, all)?.id ?? null,
+        // Case files (#488): one rule with `show`, sessions only for a thread that is a case.
+        ...(threadsConfig(app.cfg.threads)?.cases && isCase(head) && { case: caseView(head, all) }),
       }
       return json(200, { ok: true, rev: threadsRev(db), ...view })
     })
+  }
+
+  /** Case files (#488): the thread's sessions from its feed, with where the board sees them now. */
+  function caseView(head: ThreadHead, all: readonly ThreadEntry[]): NonNullable<ThreadView['case']> {
+    const sessions = caseSessions(head, all)
+    let live: Map<string, SessionLive> | undefined
+    try {
+      live = sessions.length ? app.caseLive?.(sessions.map(s => s.key)) : undefined
+    } catch {}
+    return { sessions: caseSessionViews(sessions, live) }
   }
 
   /** A thread a body names as a parent, or none. */
@@ -314,18 +353,11 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       return { kind: 'peer', peer: v.peer, name: typeof v.name === 'string' ? v.name.slice(0, 40) : v.peer.slice(0, 8) }
     }
     if (!isRecord(v) || typeof v.key !== 'string' || !v.key) throw new ThreadError('assignee', t('thread.err.bad'))
-    return { kind: 'session', key: v.key, name: typeof v.name === 'string' ? v.name.slice(0, 80) : v.key.slice(0, 8) }
+    const key = app.resolveSessionKey ? app.resolveSessionKey(v.key) : v.key
+    return { kind: 'session', key, name: typeof v.name === 'string' ? v.name.slice(0, 80) : key.slice(0, 8) }
   }
 
-  /** Why an owner's action that goes out may not go now (428 with its confirmation), or null (#224). */
-  function gate(req: Request, action: OwnerAction): Response | null {
-    const c = app.confirm
-    if (!c?.required()) return null
-    if (unlocks(action) && c.unlocked(req.headers.get('x-board-unlock'))) return null
-    if (!c.safe()) return json(503, { ok: false, error: 'loopback' })
-    const id = c.pend(action)
-    return json(428, { ok: false, error: 'confirm', id, confirm: c.urlOf(id) })
-  }
+  const gate = (req: Request, action: OwnerAction): Response | null => confirmGate(app.confirm, req, action)
 
   const unlockedBy = (req: Request): boolean =>
     !app.confirm?.required() || app.confirm.unlocked(req.headers.get('x-board-unlock'))
@@ -403,61 +435,90 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       app.changed()
       return json(r.status, r.body)
     }
-    // Only what the page uploaded: a path inside the board's uploads, resolved, that is there.
-    const root = resolve(uploadsDir()) + sep
-    const files = strings(body.files, 5).map(p => resolve(p))
-    const outside = files.find(p => !p.startsWith(root) || !existsSync(p))
-    if (outside !== undefined) return json(400, { ok: false, error: t('thread.err.file'), code: 'file' })
+    // Only what the page uploaded: a file in the board's uploads by real paths, so a link or a
+    // junction out of them is refused (#457).
+    const raw = strings(body.files, 5)
+    if (raw.length && !raw.every(uploadsCheck()))
+      return json(400, { ok: false, error: t('thread.err.file'), code: 'file' })
+    const files = raw.map(p => resolve(p))
     const done = withDb(true, db => {
       if (!db) throw new ThreadError('no_db', t('thread.err.noDb'))
       const ctx = ctxOf(db)
       if (word === null) {
         if (body.op !== 'new') throw new ThreadError('bad', t('thread.err.bad'))
+        const to = body.to === undefined ? null : assigneeOf(body.to)
+        const rawLane = typeof body.lane === 'string' ? body.lane.trim() : ''
+        const lane = rawLane || (to?.kind === 'session' ? (app.sessionLane?.(to.key) ?? '') : '')
         return {
           written: newThread(ctx, {
-            lane: String(body.lane ?? ''),
+            lane,
             title: String(body.title ?? ''),
             parent: parentOf(db, body.parent) ?? null,
-            to: body.to === undefined ? null : assigneeOf(body.to),
+            to,
             doing: body.doing === true,
           }),
         }
       }
       const head = findThread(db, word, null, true)
+      const settleOf = (
+        written: { head: ThreadHead },
+        prevAsk: ReturnType<typeof openAsk>,
+      ): { thread: string; prev?: { asker: string; question: string } } | undefined => {
+        if (isOpen(written.head.status) && !(head.status === 'owner' && written.head.status !== 'owner'))
+          return undefined
+        return {
+          thread: written.head.id,
+          ...(prevAsk?.author.kind === 'session' && {
+            prev: { asker: prevAsk.author.key, question: oneLine(prevAsk.text, WAITING_MAX) },
+          }),
+        }
+      }
       switch (body.op) {
         case 'post': {
           const status = body.status
           if (status !== undefined && !isThreadStatus(status)) throw new ThreadError('status', t('thread.err.bad'))
-          return {
-            written: postEntry(ctx, head, {
-              ...(typeof body.text === 'string' && { text: body.text }),
-              ...(status !== undefined && { status }),
-              ...(typeof body.summary === 'string' && { summary: body.summary }),
-              ...(typeof body.waitingOn === 'string' && { waitingOn: body.waitingOn }),
-              ...(typeof body.replyTo === 'string' && { replyTo: body.replyTo }),
-              ...(body.private === true && { private: true }),
-              links: strings(body.links, 5),
-              files,
-            }),
-          }
+          const prevAsk = head.status === 'owner' ? openAsk(head, entriesOf(db, head.id)) : null
+          const written = postEntry(ctx, head, {
+            ...(typeof body.text === 'string' && { text: body.text }),
+            ...(status !== undefined && { status }),
+            ...(typeof body.summary === 'string' && { summary: body.summary }),
+            ...(typeof body.waitingOn === 'string' && { waitingOn: body.waitingOn }),
+            ...(typeof body.replyTo === 'string' && { replyTo: body.replyTo }),
+            ...(body.private === true && { private: true }),
+            links: strings(body.links, 5),
+            files,
+            directOwner: true,
+          })
+          return { written, settle: settleOf(written, prevAsk) }
         }
-        case 'set':
+        case 'set': {
+          const assignee = body.assignee !== undefined ? assigneeOf(body.assignee, head) : undefined
+          const lane = typeof body.lane === 'string' ? body.lane : undefined
+          const assigneeLane =
+            lane === undefined && assignee?.kind === 'session'
+              ? (app.sessionLane?.(assignee.key) ?? undefined)
+              : undefined
           return {
             written: setFields(ctx, head, {
               ...(typeof body.title === 'string' && { title: body.title }),
-              ...(body.assignee !== undefined && { assignee: assigneeOf(body.assignee, head) }),
-              ...(typeof body.lane === 'string' && { lane: body.lane }),
+              ...(assignee !== undefined && { assignee }),
+              ...(assigneeLane && { assigneeLane }),
+              ...(lane !== undefined && { lane }),
               ...(body.parent !== undefined && { parent: parentOf(db, body.parent) ?? null }),
             }),
           }
+        }
         case 'ask':
           return { written: askOwner(ctx, head, String(body.text ?? '')) }
         case 'answer': {
           const a = answerAsk(ctx, head, String(body.text ?? ''))
           return { written: a, answered: a }
         }
-        case 'confirm':
-          return { written: confirmClose(ctx, head) }
+        case 'confirm': {
+          const prevAsk = head.status === 'owner' ? openAsk(head, entriesOf(db, head.id)) : null
+          const written = confirmClose(ctx, head)
+          return { written, settle: settleOf(written, prevAsk) }
+        }
         case 'keep':
           return { written: keepOpen(ctx, head) }
         case 'watch':
@@ -466,6 +527,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
           throw new ThreadError('bad', t('thread.err.bad'))
       }
     })
+    if ('settle' in done && done.settle) await app.settleThread?.(done.settle.thread, done.settle.prev)
     app.changed()
     const { written } = done
     let out: Record<string, unknown> = { ok: true, key: written.head.key, head: written.head, entry: written.entry }
@@ -478,7 +540,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         error: err instanceof Error ? err.message : String(err),
       }))
       // Its card's question goes once it has the answer; one it did not get stays on show.
-      if (told.ok) await app.clearAsk(asker, answered.question)
+      if (told.ok) await app.clearAsk(asker, answered.question, answered.text)
       out.told = told.ok
       if (!told.ok) out.why = told.error
     }
@@ -492,8 +554,10 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
   }
 
   /**
-   * Settings → Threads (#410), { mode?, share? }: config.json's `threads` under its lock; turned on,
-   * the skill goes where the install action puts it. The running board follows the file (liveConfig).
+   * Settings → Threads (#410), { mode?, share?, cases?, verify? } (case files and verified done,
+   * #596): config.json's `threads` under its lock; turned on, the skill goes where the install action
+   * puts it. The running board follows the file (liveConfig). The change is made once config.json is
+   * written: a skill that could not be copied after it is said in `note`, the answer still ok.
    */
   function settings(body: Record<string, unknown>): Response {
     const r = editThreads(body)
@@ -502,9 +566,9 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       try {
         app.skill()
       } catch (err) {
-        return json(500, {
-          ok: false,
-          error: t('thread.err.skill', { error: err instanceof Error ? err.message : String(err) }),
+        return json(200, {
+          ok: true,
+          note: t('thread.err.skill', { error: err instanceof Error ? err.message : String(err) }),
         })
       }
     }
@@ -512,6 +576,11 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
   }
 
   return [
+    {
+      method: 'GET',
+      path: '/api/threads-settings',
+      handle: () => json(200, readThreadsSettings(app.cfg.threads)),
+    },
     {
       // Taken while threads are off too, as Tasks' setting is.
       method: 'POST',

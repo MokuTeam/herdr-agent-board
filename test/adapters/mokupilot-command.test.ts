@@ -222,3 +222,182 @@ test('mode: link is a link before command and dir; auto and local look here, `li
     assert.deepEqual(mokupilotCommand({ mokupilot: { mode: 'remote', command: ['/opt/mp/MokuPilot'] } }, opts), plain)
   }
 })
+
+test('launcher.json discovery: after config command/dir, before MokuPilot.exe/meet; refuses unknown v', () => {
+  const home = '/home/u'
+  const winHome = 'C:\\Users\\u'
+  const local = `${winHome}\\AppData\\Local`
+  const exe = `${local}\\Programs\\MokuPilot\\MokuPilot.exe`
+  const winLauncher = `${winHome}\\.meeting-copilot\\launcher.json`
+  const nixLauncher = `${home}/.meeting-copilot/launcher.json`
+  const devPy = 'C:\\src\\MokuPilot\\.venv\\Scripts\\pythonw.exe'
+  const devRun = 'C:\\src\\MokuPilot\\run.py'
+
+  // Windows dev launcher.json wins over MokuPilot.exe and meet.cmd, and strips trailing "ui" for call args.
+  const winDev = mokupilotCommand(
+    {},
+    {
+      platform: 'win32',
+      home: winHome,
+      env: { LOCALAPPDATA: local, PATH: '' },
+      exists: has(winLauncher, devPy, exe),
+      read: f =>
+        f === winLauncher
+          ? JSON.stringify({
+              v: 1,
+              version: '0.9.1',
+              repo: 'C:\\src\\MokuPilot',
+              platform: 'win32',
+              argv: [devPy, devRun, 'ui'],
+              cwd: 'C:\\src\\MokuPilot',
+              updated: 1795000000,
+            })
+          : null,
+    },
+  )
+  assert.deepEqual(winDev, {
+    state: 'ok',
+    configured: false,
+    file: devPy,
+    args: [devRun],
+    launchArgv: [devPy, devRun, 'ui'],
+    launchCwd: 'C:\\src\\MokuPilot',
+    version: '0.9.1',
+  })
+  assert.deepEqual(callCommand(found(winDev), { session: ID, cwd: 'C:\\work\\proj' }), {
+    file: devPy,
+    args: [devRun, 'call', '--claude-session', ID, '--cwd', 'C:\\work\\proj'],
+  })
+
+  // Frozen build launcher.json.
+  const frozenExe = 'C:\\Program Files\\MokuPilot\\MokuPilot.exe'
+  const frozen = mokupilotCommand(
+    {},
+    {
+      platform: 'win32',
+      home: winHome,
+      env: { PATH: '' },
+      exists: has(winLauncher, frozenExe),
+      read: f =>
+        f === winLauncher
+          ? JSON.stringify({
+              v: 1,
+              version: '1.2.0',
+              repo: 'C:\\Program Files\\MokuPilot',
+              platform: 'win32',
+              argv: [frozenExe, 'ui'],
+              cwd: 'C:\\Program Files\\MokuPilot',
+              updated: 1795000000,
+            })
+          : null,
+    },
+  )
+  assert.deepEqual(frozen, {
+    state: 'ok',
+    configured: false,
+    file: frozenExe,
+    args: [],
+    launchArgv: [frozenExe, 'ui'],
+    launchCwd: 'C:\\Program Files\\MokuPilot',
+    version: '1.2.0',
+  })
+
+  // macOS ["open", MokuPilot.app].
+  const mac = mokupilotCommand(
+    {},
+    {
+      platform: 'darwin',
+      home,
+      env: { PATH: '/usr/bin' },
+      exists: has(nixLauncher, '/usr/bin/open'),
+      read: f =>
+        f === nixLauncher
+          ? JSON.stringify({
+              v: 1,
+              version: '1.0.0',
+              repo: '/Applications/MokuPilot.app',
+              platform: 'darwin',
+              argv: ['open', '/Applications/MokuPilot.app'],
+              cwd: '/Applications/MokuPilot.app',
+              updated: 1795000000,
+            })
+          : null,
+    },
+  )
+  assert.deepEqual(mac, {
+    state: 'ok',
+    configured: false,
+    file: '/usr/bin/open',
+    args: ['/Applications/MokuPilot.app'],
+    launchArgv: ['/usr/bin/open', '/Applications/MokuPilot.app'],
+    launchCwd: '/Applications/MokuPilot.app',
+    version: '1.0.0',
+  })
+
+  // config.json dir/command overrides launcher.json; mokupilot:false stays off.
+  const overridden = mokupilotCommand(
+    { mokupilot: { dir: '/opt/mp' } },
+    {
+      platform: 'linux',
+      home,
+      env: { PATH: '' },
+      exists: has(nixLauncher, '/opt/mp/meet', '/usr/bin/mp'),
+      read: () => JSON.stringify({ v: 1, argv: ['/usr/bin/mp', 'ui'], cwd: '/usr/bin' }),
+    },
+  )
+  assert.deepEqual(overridden, { state: 'ok', configured: true, file: '/opt/mp/meet', args: [] })
+  assert.deepEqual(
+    mokupilotCommand(
+      { mokupilot: false },
+      {
+        platform: 'linux',
+        home,
+        env: { PATH: '' },
+        exists: has(nixLauncher, '/usr/bin/mp'),
+        read: () => JSON.stringify({ v: 1, argv: ['/usr/bin/mp', 'ui'], cwd: '/usr/bin' }),
+      },
+    ),
+    { state: 'off', configured: true },
+  )
+
+  // Unknown v is refused.
+  for (const badV of [2, 0, '1', undefined]) {
+    const refused = mokupilotCommand(
+      {},
+      {
+        platform: 'linux',
+        home,
+        env: { PATH: '/usr/bin' },
+        exists: has(nixLauncher, '/usr/bin/meet'),
+        read: () => JSON.stringify({ ...(badV !== undefined && { v: badV }), argv: ['/usr/bin/meet', 'ui'] }),
+      },
+    )
+    assert.equal(refused.state, 'missing')
+    assert.match(refused.state === 'missing' ? (refused.error ?? '') : '', /Unsupported MokuPilot launcher\.json/)
+  }
+
+  // Missing binary in launcher.json falls back to meet on PATH; shell binary is ignored too.
+  const fallback = mokupilotCommand(
+    {},
+    {
+      platform: 'linux',
+      home,
+      env: { PATH: '/usr/bin' },
+      exists: has(nixLauncher, '/usr/bin/meet'),
+      read: () => JSON.stringify({ v: 1, argv: ['/gone/MokuPilot', 'ui'] }),
+    },
+  )
+  assert.deepEqual(fallback, { state: 'ok', configured: false, file: '/usr/bin/meet', args: [] })
+
+  const shellFallback = mokupilotCommand(
+    {},
+    {
+      platform: 'win32',
+      home: winHome,
+      env: { LOCALAPPDATA: local, PATH: '' },
+      exists: has(winLauncher, exe),
+      read: () => JSON.stringify({ v: 1, argv: ['C:\\src\\MokuPilot\\meet.cmd', 'ui'] }),
+    },
+  )
+  assert.deepEqual(shellFallback, { state: 'ok', configured: false, file: exe, args: [] })
+})

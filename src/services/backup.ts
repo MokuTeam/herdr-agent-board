@@ -366,6 +366,8 @@ const failureOf = (err: unknown): { error: string; held: boolean } => ({
 export interface Backups {
   /** Runs a backup now, unless one runs (its report then). */
   now(force?: boolean): Promise<RunReport>
+  pause(): void
+  resume(): void
   stop(): void
 }
 
@@ -380,11 +382,17 @@ export const TICK_MS = 60_000
 export function startBackups(o: {
   cfg: () => Pick<Config, 'backup'>
   onChange: () => void
+  /**
+   * True while this board is a node (#777): the database it holds is the master's old one, so no
+   * schedule runs and no check of it either; the master backs up its own. Absent: never a node.
+   */
+  onNode?: () => boolean
   tickMs?: number
   firstMs?: number
 }): Backups {
   let running: Promise<RunReport> | null = null
   let stopped = false
+  let paused = false
   const run = (force = false): Promise<RunReport> => {
     if (running) return running
     running = backupNow({ cfg: o.cfg(), force })
@@ -397,11 +405,11 @@ export function startBackups(o: {
     return running
   }
   const tick = (): void => {
-    if (stopped || !existsSync(dbFile()) || !activeTargets(cfgOf(o.cfg())).length) return
+    if (stopped || paused || o.onNode?.() || !existsSync(dbFile()) || !activeTargets(cfgOf(o.cfg())).length) return
     void run()
   }
   const first = setTimeout(() => {
-    if (stopped || !existsSync(dbFile())) return
+    if (stopped || o.onNode?.() || !existsSync(dbFile())) return
     try {
       const db = openDb({ create: false })
       if (db) {
@@ -419,6 +427,12 @@ export function startBackups(o: {
   timer.unref?.()
   return {
     now: (force = true) => run(force),
+    pause: () => {
+      paused = true
+    },
+    resume: () => {
+      if (!stopped) paused = false
+    },
     stop: () => {
       stopped = true
       clearTimeout(first)

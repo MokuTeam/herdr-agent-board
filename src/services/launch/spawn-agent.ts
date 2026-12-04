@@ -21,19 +21,33 @@
 // file, which herdr reports once pi is up: the profile it is meant for goes on that card. A start
 // asked for pi (--agent pi; the board's, when its request picks pi) types `launch.pi` instead.
 //
+// --agent codex starts Codex CLI (`launch.codex`, default codex) in a tab of its own: a new session
+// only, with no Claude profile. Its options go on the command line (--model -> -m's long form, --effort
+// -> -c model_reasoning_effort=, --approval -> -a, --sandbox -> -s); without them Codex runs on the
+// user's config.toml. When config.json sets `codexHome` the tab gets CODEX_HOME (and --pane is refused:
+// a pane keeps the env it has). Codex names the session with /rename (core/codex.ts CODEX_NAMING),
+// and has no session id until its first prompt: the card (`modelWant`) is written once the brief went in.
+//
 // --model starts the session on that model (#380): `--model <id>` after the start command and the
 // profile's arguments, Claude's and pi's alike, never written to the profile's settings. Its card
 // says so (`modelWant`), so a start with it gets a session id of its own when none was given. A
 // resume without it leaves the card as it was: Claude goes on with the model the session last ran.
+
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import { cleanupAgyClone, cloneAgyConversation, probeAgyForkSync } from '../../adapters/agy-fork.ts'
+import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
-import { herdr, herdrText, tabCreateRoot } from '../../adapters/herdr.ts'
+import { noDaemonArgs } from '../../adapters/codex-flags.ts'
+import { cachedCodexModels } from '../../adapters/codex-home.ts'
+import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { ownerServices } from '../../adapters/owner-services.ts'
 import { pause } from '../../adapters/pacing.ts'
+import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-facts.ts'
 import {
   forgetProfilePane,
   possibleProfilePanes,
@@ -41,20 +55,47 @@ import {
   recordProfilePane,
 } from '../../adapters/profile-panes.ts'
 import { type Env, inheritedProfileDir, loadProfiles } from '../../adapters/profiles.ts'
-import { importsDialog, keyTowardYes, ownImports, sameFolder, trustDialog } from '../../core/dialogs/trust.ts'
+import { AGY_AGENT } from '../../core/agy.ts'
+import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
+import { isSidebarPane } from '../../core/board-pane.ts'
+import { categoryFor } from '../../core/categories.ts'
+import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
+import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
+import {
+  agyTrustDialog,
+  importsDialog,
+  keyTowardYes,
+  ownImports,
+  sameFolder,
+  type TrustDialog,
+  trustDialog,
+} from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { modelArgs } from '../../core/launch/model.ts'
 import { sameDir, slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import {
   choosesSession,
   profileCommand,
+  promptHint,
   type SpawnOptions,
   shellLine,
   stillTyped,
 } from '../../core/launch/spawn-args.ts'
 import { forkCard } from '../../core/links.ts'
+import { isOwnerServiceKey, ownerServiceBy } from '../../core/owner-services.ts'
 import { CLAUDE_NAMING, isPiSessionFile, type Naming, namingOf, PI_AGENT } from '../../core/pi.ts'
-import { defaultProfileDir, envRejected, type Profile, type SpawnEnv, spawnEnv } from '../../core/profiles.ts'
+import {
+  DEFAULT_PROFILE,
+  defaultProfileDir,
+  envRejected,
+  type Profile,
+  type SpawnEnv,
+  spawnEnv,
+} from '../../core/profiles.ts'
+import { scrub } from '../../core/secrets.ts'
+import type { Card, Category } from '../../core/types.ts'
+import { agyCallerOf, codexCallerOf } from '../own-session.ts'
+import { renameLeft, screenNow } from './prompt.ts'
 
 /** A folder as given, absolute: ~ is the home folder, a relative one is from here. */
 export function absoluteDir(p: string): string {
@@ -79,17 +120,29 @@ const stringAt = (value: unknown, key: string): string | null =>
   isRecord(value) && typeof value[key] === 'string' ? value[key] : null
 
 /**
- * --trust: Yes on the dialog Claude stops at, when it is the trust dialog for `cwd` or the external
- * imports dialog for the user's own files. The cursor moves one key at a time as the screen shows it.
- * True when Enter went on Yes; false leaves the dialog to the user.
+ * --trust: Yes on the startup dialog the agent stops at — Claude's folder-trust dialog for `cwd`
+ * or external imports dialog for the user's own files, or Antigravity's folder-trust dialog for
+ * `cwd` (#648). The cursor moves one key at a time as the screen shows it. True when Enter went on
+ * Yes; false leaves the dialog to the user.
  */
-async function answerStartup(pane: string, cwd: string, home: string, claudeDirs: readonly string[]): Promise<boolean> {
+async function answerStartup(
+  pane: string,
+  cwd: string,
+  home: string,
+  claudeDirs: readonly string[],
+  kind: string,
+): Promise<boolean> {
   for (let i = 0; i < 4; i++) {
     const shown = await screen(pane)
-    const trust = trustDialog(shown)
-    const imports = importsDialog(shown)
-    const d =
-      trust && sameFolder(trust.folder, cwd, home) ? trust : ownImports(imports, claudeDirs, home) ? imports : null
+    let d: Pick<TrustDialog, 'options' | 'selected'> | null = null
+    if (kind === AGY_AGENT) {
+      const trust = agyTrustDialog(shown)
+      d = trust && sameFolder(trust.folder, cwd, home) ? trust : null
+    } else {
+      const trust = trustDialog(shown)
+      const imports = importsDialog(shown)
+      d = trust && sameFolder(trust.folder, cwd, home) ? trust : ownImports(imports, claudeDirs, home) ? imports : null
+    }
     const key = keyTowardYes(d)
     if (key === null) return false
     if (key === '') {
@@ -104,7 +157,7 @@ async function answerStartup(pane: string, cwd: string, home: string, claudeDirs
 }
 
 /** A pane as `herdr pane get` says: its agent, its status, its tab, the terminal it holds and its agent's session. */
-async function paneInfo(pane: string, timeoutMs?: number) {
+export async function paneInfo(pane: string, timeoutMs?: number) {
   const answer = await herdr(['pane', 'get', pane], timeoutMs)
   const p = isRecord(answer) ? answer.pane : null
   return {
@@ -114,6 +167,55 @@ async function paneInfo(pane: string, timeoutMs?: number) {
     terminal: stringAt(p, 'terminal_id'),
     session: stringAt(isRecord(p) ? p.agent_session : null, 'value'),
   }
+}
+
+/**
+ * On Windows (#888), closes a newly opened spawn tab (or pane) when startup failed before any agent
+ * ever came up in it: captures the last 10 non-empty screen lines for error diagnostics first, then
+ * closes only if no agent, matching terminal_id, idle foreground, and nothingUnder in the process
+ * table. Returns the captured screen tail (or empty string if blank), or null when left open.
+ */
+async function cleanupEmptySpawnTab(
+  created: {
+    pane: string
+    terminal: string | null
+    workspace: string
+  },
+  processTable: (() => Promise<readonly MemRow[] | null>) | null,
+  platform: string = process.platform,
+): Promise<string | null> {
+  const cur = await paneInfo(created.pane, 5000).catch(() => null)
+  if (!cur || cur.agent) return null
+  if (created.terminal && cur.terminal && cur.terminal !== created.terminal) return null
+  const procs = await paneProcesses(created.pane, 5000).catch(() => null)
+  if (!procs || procs.foreground.some(pr => pr.pid !== procs.shell)) return null
+  if (processTable) {
+    const rows = await processTable().catch(() => null)
+    if (!rows || nothingUnder(rows, procs.shell) !== true) return null
+  }
+  const rawScreen = await screen(created.pane).catch(() => '')
+  const tail = rawScreen
+    .split(/\r?\n/)
+    .map(l => l.trimEnd())
+    .filter(Boolean)
+    .slice(-10)
+    .join('\n')
+  let closeTab = false
+  if (cur.tab && created.workspace) {
+    const answer = await herdr(['pane', 'list', '--workspace', created.workspace], 5000).catch(() => null)
+    const raw = isRecord(answer) && Array.isArray(answer.panes) ? answer.panes : []
+    const inTab = raw
+      .map(asPane)
+      .filter((x): x is NonNullable<ReturnType<typeof asPane>> => !!x && x.tab_id === cur.tab)
+    if (
+      inTab.some(x => x.pane_id === created.pane) &&
+      inTab.every(x => x.pane_id === created.pane || isSidebarPane(x, platform))
+    )
+      closeTab = true
+  }
+  await herdr(closeTab && cur.tab ? ['tab', 'close', cur.tab] : ['pane', 'close', created.pane]).catch(() => {})
+  forgetProfilePane(created.pane)
+  return tail
 }
 
 /** Type a line into the agent's prompt; a leading dash would read as an option to herdr. */
@@ -135,7 +237,7 @@ async function nameInHerdr(pane: string, name: string, ticketNames: boolean): Pr
 }
 
 /** Why spawn-agent does not start in the profile spawnEnv refused. */
-function refusal(target: Extract<SpawnEnv, { ok: false }>): string {
+export function profileRefusal(target: Extract<SpawnEnv, { ok: false }>): string {
   if (target.error === 'missing') return `no profile "${target.detail}": see the board's Settings → Profiles`
   if (target.error === 'hidden') return `the profile "${target.detail}" is hidden: show it on the board first`
   if (target.error === 'unlisted')
@@ -183,11 +285,12 @@ function startProfile(o: SpawnOptions, facts: StartFacts): Start {
   const { profiles, env, home } = facts
   // The board's own starts (--config-dir, --keep-env) say the profile, of a resume too.
   const boards = o.keepEnv || o.configDir !== undefined
-  // A resume and a fork go on from a conversation: in the profile that holds it.
-  const from = o.resume ?? o.fork
+  // A Claude resume and fork go on from a conversation: in the profile that holds it.
+  // Antigravity sessions do not live in Claude profile folders.
+  const from = o.agent === AGY_AGENT ? undefined : (o.resume ?? o.fork)
   const target =
     from && !boards ? resumeProfile(o, from, facts) : spawnEnv(o, inheritedProfileDir(env, home), profiles, home)
-  if (!target.ok) throw new Error(refusal(target))
+  if (!target.ok) throw new Error(profileRefusal(target))
   const start: Start = { configDir: target.configDir, profile: target.profile }
   const { configDir } = start
   if (configDir !== null && (!isAbsolute(configDir) || !isFolder(configDir)))
@@ -219,6 +322,7 @@ function paneCheck(pane: string, opened: string | undefined, { configDir, profil
 
 export interface SpawnResult {
   pane: string
+  session: string | null
   name: string
   agent: string
   /** The kind of agent that came up: 'claude', or 'pi' when the start command started pi. */
@@ -226,16 +330,55 @@ export interface SpawnResult {
 }
 
 // A card the start wrote before it knew the agent, with nothing on it but what a start writes.
-const START_ONLY = ['key', 'category', 'updatedAt', 'profileWant', 'modelWant', 'forkOf', 'forkAt']
+const START_ONLY = [
+  'key',
+  'category',
+  'updatedAt',
+  'profileWant',
+  'modelWant',
+  'forkOf',
+  'forkAt',
+  'parent',
+  'serviceStartBy',
+]
+
+/** The session (or pane-<id>) that ran spawn-agent from its own environment, else ''. */
+function callerParent(env: Env): string {
+  if (codexCallerOf(env, readCard)) return env.CODEX_THREAD_ID ?? ''
+  if (agyCallerOf(env, readCard)) return env.ANTIGRAVITY_CONVERSATION_ID ?? ''
+  if (env.CLAUDE_CODE_SESSION_ID) return env.CLAUDE_CODE_SESSION_ID
+  if (env.HERDR_PANE_ID) return `pane-${env.HERDR_PANE_ID}`
+  return ''
+}
 
 /**
- * pi's session is keyed by its file, not by the id the start gave it: the profile it is meant for
- * goes on that card, and the card written under the id before pi was up goes when it holds
- * nothing else.
+ * pi's session is keyed by its file and Antigravity's by its own conversation id, not by the id
+ * the start gave it: the lane, profile and model from the start go on that card, and the card
+ * written under the start id goes when it holds nothing else.
  */
-function movePiCard(carded: string, file: string, profile: string | undefined, model: string | undefined): void {
-  writeCard(file, { ...(profile && { profileWant: profile }), ...(model && { modelWant: model }) })
-  if (Object.keys(readCard(carded) ?? {}).every(k => START_ONLY.includes(k))) removeCard(carded)
+function moveStartCard(
+  carded: string,
+  target: string,
+  profile: string | undefined,
+  model: string | undefined,
+  forceCategory = false,
+): void {
+  const prior = readCard(carded)
+  const category = typeof prior?.category === 'string' && prior.category ? prior.category : undefined
+  const profileWant =
+    profile ?? (typeof prior?.profileWant === 'string' && prior.profileWant ? prior.profileWant : undefined)
+  const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
+  const parent = typeof prior?.parent === 'string' && prior.parent ? prior.parent : undefined
+  const existing = readCard(target)
+  const patch = {
+    ...(category && (forceCategory || !existing?.category) && { category }),
+    ...(profileWant && { profileWant }),
+    ...(modelWant && { modelWant }),
+    ...(parent && !existing?.parent && { parent }),
+    ...(prior?.serviceStartBy && { serviceStartBy: prior.serviceStartBy }),
+  }
+  if (Object.keys(patch).length) writeCard(target, patch)
+  if (prior && carded !== target && Object.keys(prior).every(k => START_ONLY.includes(k))) removeCard(carded)
 }
 
 /**
@@ -245,39 +388,84 @@ function movePiCard(carded: string, file: string, profile: string | undefined, m
  * comes from the options, else from `env` (the agent's own); `profiles` are the board's (default:
  * config.json's merged with the folders found in `home`). A profile's start command (its
  * `command`) is typed in place of `claude`, the profile's arguments after it. With `agent` pi,
- * `pi` (`launch.pi`, default: pi) is typed instead, without them: they are Claude's.
+ * `pi` (`launch.pi`, default: pi) is typed instead, without them: they are Claude's. So is
+ * `codex` (`launch.codex`) for `agent` codex, with Codex's own options.
  */
 export async function spawnAgent(
   o: SpawnOptions,
   {
     claude = ['claude'],
     pi = ['pi'],
+    agy = ['agy'],
+    codex = ['codex'],
+    codexHome = null,
     log = () => {},
     profiles,
+    categories,
+    callerCwd,
+    launcherChild = false,
     env = process.env,
+    platform = process.platform,
     home = homedir(),
     ticketNames = false,
+    nodeEnv,
+    compact,
+    onAgent,
+    processTable,
   }: {
     claude?: string[]
     pi?: string[]
+    agy?: string[]
+    codex?: string[]
+    /** config.json's `codexHome`: CODEX_HOME for a Codex tab; null leaves the env as herdr makes it. */
+    codexHome?: string | null
     log?: (text: string) => void
     profiles?: Profile[]
+    /** Configured categories from config.json (#903): used to check whether `--cwd` matches a lane. */
+    categories?: readonly Category[]
+    /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
+    compact?: unknown
+    /** Tests: the spawning session's folder when its card has no explicit category. */
+    callerCwd?: string
+    /** True when started by the board's own launcher (the launcher already set the card's lane). */
+    launcherChild?: boolean
     env?: Env
     home?: string
     /** The setup's ticket convention: 14404 -> case-14404. */
     ticketNames?: boolean
+    /** On a node (#507): the variables of a profile's env file, for a new tab beside CLAUDE_CONFIG_DIR. */
+    nodeEnv?: (profile: string) => Readonly<Record<string, string>> | null
+    /**
+     * Told once herdr reports an agent in `pane` (case files, #488): a session runs there from then
+     * on, whether or not it gets ready. A start command that never came up as one is never told.
+     */
+    onAgent?: (pane: string) => void
+    platform?: string
+    processTable?: (() => Promise<readonly MemRow[] | null>) | null
   } = {},
 ): Promise<SpawnResult> {
+  const winPlatform = platform ?? process.platform
+  const winTable = processTable === undefined ? (winPlatform === 'win32' ? memoryTable : null) : processTable
   const cwd = absoluteDir(o.cwd)
   let isDir = false
   try {
     isDir = statSync(cwd).isDirectory()
   } catch {}
   if (!isDir) throw new Error(`No such folder: ${cwd}`)
-  const workspace = o.workspace || process.env.HERDR_WORKSPACE_ID
+  const workspace = o.workspace || env.HERDR_WORKSPACE_ID
   if (!o.pane && !workspace) throw new Error('No herdr workspace: run it inside herdr or pass --workspace')
-  const known = profiles ?? loadProfiles({ home })
-  const start = startProfile(o, { profiles: known, env, home, cwd })
+  const isCodex = o.agent === CODEX_AGENT
+  const isAgy = o.agent === AGY_AGENT
+  const isAgyFork = isAgy && !!o.fork
+  const isClaude = !isCodex && !isAgy && o.agent !== PI_AGENT
+  const compactCard = isClaude ? (o.resume ? readCard(o.resume) : o.sessionId ? readCard(o.sessionId) : null) : null
+  const compactTokens = isClaude ? compactWindowTokens(compactCard, compact) : null
+  // Codex and Antigravity forks have no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
+  if (isCodex && o.pane && codexHome)
+    throw new Error('--pane keeps the env the pane has, so it cannot get CODEX_HOME: leave out --pane to get a new tab')
+  const known = isCodex || isAgyFork ? [] : (profiles ?? loadProfiles({ home }))
+  const start: Start =
+    isCodex || isAgyFork ? { configDir: null, profile: null } : startProfile(o, { profiles: known, env, home, cwd })
   const { configDir, profile } = start
   // The user's own Claude folders: the profile of the agent that runs it, the default one, and the board's.
   const claudeDirs = [...new Set([inheritedProfileDir(env, home), defaultProfileDir(home), ...known.map(p => p.dir)])]
@@ -288,31 +476,105 @@ export async function spawnAgent(
           .replace(/^\uFEFF/, '')
           .trim()
       : (o.brief ?? '').trim()
-  // The profile's start command, else `claude`; a bad one throws here, before herdr is asked. pi's own when asked for.
-  const program =
-    o.agent === 'pi' ? [...pi] : [...(profileCommand(profile?.command) ?? claude), ...(profile?.args ?? [])]
-  // A launch.claude that picks its own session (--resume, --continue) cannot resume another one.
+  // The profile's start command, else `claude`; a bad one throws here, before herdr is asked.
+  // pi's, agy's and Codex's own commands when asked for.
+  const program = isCodex
+    ? [...codex]
+    : o.agent === 'pi'
+      ? [...pi]
+      : isAgy
+        ? [...agy]
+        : [...(profileCommand(profile?.command) ?? claude), ...(profile?.args ?? [])]
+  if (isCodex && o.effort) await checkEffort(o.model, o.effort)
+  // A launch.claude/launch.agy that picks its own session (--resume, --continue, --conversation) cannot resume another one.
   if (o.resume && choosesSession(program))
-    throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot resume ${o.resume}`)
+    throw new Error(
+      `${isAgy ? 'launch.agy' : 'launch.claude'} picks its own session (${program.join(' ')}), so it cannot resume ${o.resume}`,
+    )
   if (o.fork && choosesSession(program))
-    throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot fork ${o.fork}`)
+    throw new Error(
+      `${isAgy ? 'launch.agy' : 'launch.claude'} picks its own session (${program.join(' ')}), so it cannot fork ${o.fork}`,
+    )
+  // Case files (#488): --thread makes the session the thread's assignee by the id it is given.
+  if (o.thread && choosesSession(program))
+    throw new Error(
+      `launch.claude picks its own session (${program.join(' ')}), so --thread cannot tell which session to give ${o.thread}`,
+    )
+  let agyClonedId: string | undefined
+  let agyCloneCreated = false
+  if (isAgyFork && o.fork) {
+    const agyRoot = defaultAgyRoot(env, home)
+    const preCloned = o.sessionId && createAgyHome(agyRoot).conversationDbPath(o.sessionId)
+    if (preCloned) {
+      agyClonedId = o.sessionId
+    } else {
+      const support = probeAgyForkSync({ agy: program }, { env, home, platform: winPlatform })
+      if (!support.ok) {
+        if (support.reason === 'missing') throw new Error(t('fork.err.agyMissing'))
+        if (support.reason === 'launcher') throw new Error(t('fork.err.agyLauncher'))
+        throw new Error(
+          t('fork.err.agyVersion', { version: support.version ?? 'unknown', min: MIN_AGY_FORK_VERSION_TEXT }),
+        )
+      }
+      const cloned = cloneAgyConversation(o.fork, {
+        root: agyRoot,
+        ...(o.sessionId && { newSessionId: o.sessionId }),
+      })
+      if (!cloned.ok) {
+        if (cloned.code === 'no-db') throw new Error(t('fork.err.noTranscript', { session: o.fork }))
+        throw new Error(t('fork.err.agyClone', { session: o.fork, why: cloned.error }))
+      }
+      agyClonedId = cloned.id
+      agyCloneCreated = true
+    }
+  }
   // A fork is a new session: its id is the one given, else one of its own, so its card is known.
-  // So is a start on a model of its own, whose card says so; not one whose line picks its session.
-  const ownId = !!o.fork || (!!o.model && !o.resume && !choosesSession(program))
-  const sessionId = ownId ? (o.sessionId ?? randomUUID()) : o.sessionId
-  // The model goes after the profile's arguments: of two --model, Claude and pi take the last.
-  const line = [...program, ...modelArgs(o.model)]
+  // So is a start on a model or lane of its own, whose card says so; not one whose line picks its session, and not non-fork agy (no --session-id flag).
+  // Codex picks its own id: none is given.
+  const boards = o.keepEnv || o.configDir !== undefined
+  const isBoardChild = boards || launcherChild
+  const folderLane = categories?.length ? categoryFor({ categories }, cwd) : null
+  let callerLane: string | null = null
+  if (!o.lane && !folderLane && !isBoardChild && !o.resume) {
+    const caller = callerParent(env)
+    if (caller) {
+      const cat = readCard(caller)?.category
+      if (typeof cat === 'string' && cat.trim()) callerLane = cat.trim().toLowerCase()
+      else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
+        const p = await paneInfo(env.HERDR_PANE_ID, 5000).catch(() => null)
+        const piCat = p?.session ? readCard(p.session)?.category : undefined
+        if (typeof piCat === 'string' && piCat.trim()) callerLane = piCat.trim().toLowerCase()
+      }
+      if (!callerLane && categories?.length) callerLane = categoryFor({ categories }, callerCwd ?? process.cwd())
+    }
+  }
+  const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
+  const ownId =
+    !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
+  const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
+  // The model goes after the profile's arguments: of two --model, Claude, pi and agy take the last.
+  // Codex: the pane's env must reach the session (adapters/codex-flags.ts).
+  const line = [
+    ...program,
+    ...(isCodex ? await noDaemonArgs(program) : []),
+    ...modelArgs(o.model),
+    ...(isCodex ? codexOptions(o) : []),
+  ]
   const argv = o.resume
-    ? [...line, '--resume', o.resume]
+    ? [...line, isAgy ? '--conversation' : '--resume', o.resume]
     : o.fork
-      ? [...line, '--resume', o.fork, '--fork-session', '--session-id', String(sessionId)]
+      ? isAgy
+        ? agyForkArgs(line, String(agyClonedId))
+        : [...line, '--resume', o.fork, '--fork-session', '--session-id', String(sessionId)]
       : sessionId && !choosesSession(program)
         ? [...line, '--session-id', sessionId]
         : line
-  const command = shellLine(argv, process.platform === 'win32')
+  const hint = (p: string, arg: string): string => promptHint(p, arg, { platform: winPlatform, env })
+  const command = shellLine(argv, winPlatform === 'win32')
 
   // The tab is labelled before Claude runs: a launcher may name things after it (a Telegram topic).
   let pane = o.pane
+  let createdTab: { pane: string; terminal: string | null; workspace: string } | null = null
   if (pane) {
     const p = await paneInfo(pane)
     // Typed into a running agent, the command would go to it as a prompt.
@@ -326,21 +588,36 @@ export async function spawnAgent(
     if (p.tab) await herdr(['tab', 'rename', p.tab, label]).catch(() => {})
   } else {
     let opened: Awaited<ReturnType<typeof tabCreateRoot>>
+    const own: Record<string, string> = {}
+    if (configDir !== null) own.CLAUDE_CONFIG_DIR = configDir
+    else if (isCodex && codexHome) own.CODEX_HOME = codexHome
+    if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
+    // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
+    const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
+    const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
     try {
-      opened = await tabCreateRoot(
-        workspace ?? '',
-        cwd,
-        label,
-        configDir === null ? undefined : { CLAUDE_CONFIG_DIR: configDir },
-      )
+      opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
+      if (isCodex && codexHome && envRejected(err))
+        throw new Error(
+          'herdr cannot set CODEX_HOME for the new tab (--env needs herdr 0.9.5 or newer): nothing was started',
+        )
       if (configDir !== null && envRejected(err))
         throw new Error(
           'herdr cannot set CLAUDE_CONFIG_DIR for the new tab (--env needs herdr 0.9.5 or newer): nothing was started',
         )
-      throw err
+      if (configDir === null && !(isCodex && codexHome) && compactTokens !== null && envRejected(err)) {
+        log('herdr does not take --env; starting without CLAUDE_CODE_AUTO_COMPACT_WINDOW')
+        opened = await tabCreateRoot(workspace ?? '', cwd, label, vars && Object.keys(vars).length ? vars : undefined)
+      } else {
+        // herdr's words may quote an --env argument: none of the env file's values goes on.
+        const values = Object.values(vars ?? {}).filter(Boolean)
+        if (values.length && err instanceof Error) err.message = scrub(err.message, values)
+        throw err
+      }
     }
     pane = opened.pane
+    createdTab = { pane: opened.pane, terminal: opened.terminal, workspace: workspace ?? '' }
     // Before Claude runs: a pane the board cannot tell was opened in the profile is never woken
     // there, and the record of an earlier pane of this id (herdr started over) is not this one's.
     if (configDir !== null && profile) recordProfilePane(pane, profile.id, opened.terminal)
@@ -348,64 +625,123 @@ export async function spawnAgent(
   }
   // The profile it is meant to be in, for the board to check against the one its hooks report: a
   // start that leaves the env as herdr makes it too, as herdr's env may point elsewhere; a resume too.
-  const carded = sessionId ?? o.resume
+  const parent = !boards && !o.resume && !o.fork ? callerParent(env) : ''
+  const service = isOwnerServiceKey(parent) ? ownerServices().find(s => s.key === parent) : undefined
+  const by = service && ownerServiceBy(service.name)
+  const carded = sessionId ?? o.sessionId ?? o.resume
   // A fork's card says whose fork it is, and since when: its copied lines are older (core/links.ts).
-  // The model it starts on, when one was asked for.
-  if (carded && (profile || o.model))
+  // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
+  const writeCategory =
+    cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
+  if (carded && (profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
+      ...(writeCategory && { category: writeCategory }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
       ...(o.fork && forkCard(o.fork)),
+      ...(parent && { parent }),
+      ...(by && { serviceStartBy: by }),
     })
-  await herdr(['pane', 'run', pane, command])
-
-  const deadline = Date.now() + o.timeoutSec * 1000
   let ready = false
-  let answered = 0
-  // The agent that came up (herdr says): Claude, or pi for a start command that starts it.
-  let naming: Naming = CLAUDE_NAMING
+  let naming: Naming = isCodex ? CODEX_NAMING : CLAUDE_NAMING
   let kind = 'claude'
   let session: string | null = null
-  while (Date.now() < deadline) {
-    await pause(1500)
-    let p: Awaited<ReturnType<typeof paneInfo>>
-    try {
-      p = await paneInfo(pane, 10_000)
-    } catch (err) {
-      if (/not.?found|no such/i.test(messageOf(err)))
-        throw new Error(`The tab of ${pane} was closed before Claude got ready`)
-      continue
-    }
-    const own = namingOf(p.agent)
-    if (!own || !p.agent) continue
-    naming = own
-    kind = p.agent
-    session = p.session
-    if (p.status === 'idle' || p.status === 'done') {
-      ready = true
-      break
-    }
-    if (p.status === 'blocked') {
-      if (o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs))) {
-        answered++
+  let seen = false
+  try {
+    await herdr(['pane', 'run', pane, command])
+
+    const deadline = Date.now() + o.timeoutSec * 1000
+    let answered = 0
+    // The agent that came up (herdr says): Claude, or pi for a start command that starts it; for
+    // --agent codex, Codex and nothing else.
+    while (Date.now() < deadline) {
+      await pause(1500)
+      let p: Awaited<ReturnType<typeof paneInfo>>
+      try {
+        p = await paneInfo(pane, 10_000)
+      } catch (err) {
+        if (/not.?found|no such/i.test(messageOf(err)))
+          throw new Error(
+            `The tab of ${pane} was closed before ${isCodex ? 'Codex' : isAgy ? 'Antigravity' : 'Claude'} got ready`,
+          )
         continue
       }
+      const own = isCodex ? (p.agent === CODEX_AGENT ? CODEX_NAMING : null) : namingOf(p.agent)
+      if (!own || !p.agent) continue
+      if (!seen) {
+        seen = true
+        onAgent?.(pane)
+      }
+      naming = own
+      kind = p.agent
+      session = p.session
+      // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
+      // hooks-review screen is no idle either. Only the field on screen counts.
+      const shown = isCodex ? await screen(pane) : ''
+      if (isCodex && codexHooksReview(shown))
+        throw new Error(
+          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (t, then esc), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
+        )
+      if ((p.status === 'idle' || p.status === 'done') && (!isCodex || codexInputReady(shown))) {
+        ready = true
+        break
+      }
+      if (p.status === 'blocked') {
+        if (o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
+          answered++
+          continue
+        }
+        throw new Error(
+          isCodex
+            ? `Codex in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
+            : kind === PI_AGENT || kind === AGY_AGENT
+              ? `${naming.title} in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
+              : `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, `/rename ${o.name}`)} and send the brief.`,
+        )
+      }
+    }
+    if (!ready)
       throw new Error(
-        kind === PI_AGENT
-          ? `pi in ${pane} waits for a dialog. Answer it in that tab, then: herdr agent prompt ${pane} "${naming.command(o.name)}" and send the brief.`
-          : `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: herdr agent prompt ${pane} "/rename ${o.name}" and send the brief.`,
+        `${isCodex ? 'Codex' : isAgy ? 'Antigravity' : 'Claude'} did not get ready in ${pane} within ${o.timeoutSec} s`,
       )
+  } catch (err) {
+    if (agyCloneCreated && agyClonedId && !seen) cleanupAgyClone(defaultAgyRoot(env, home), agyClonedId)
+    if (winPlatform === 'win32' && createdTab && !seen) {
+      const tail = await cleanupEmptySpawnTab(createdTab, winTable, winPlatform).catch(() => null)
+      if (tail && err instanceof Error) err.message = `${err.message}\nLast terminal output:\n${tail}`
+    }
+    throw err
+  }
+  if (kind === PI_AGENT && carded && isPiSessionFile(session))
+    moveStartCard(carded, session, profile?.id, o.model, !!o.lane)
+  // agy has no pre-assigned --session-id: move the start card's lane, profile and model (or save
+  // --model / lane) onto its conversation card once ready without pinning card.name, so herdr agent
+  // rename and /rename keep working (#650, #663, #903).
+  if (kind === AGY_AGENT && session) {
+    if (!o.resume && carded && carded !== session) moveStartCard(carded, session, profile?.id, o.model, !!o.lane)
+    else if (!o.resume && (o.model || cardCategory)) {
+      const cat = cardCategory && (o.lane || !readCard(session)?.category) ? cardCategory : undefined
+      if (o.model || cat) writeCard(session, { ...(o.model && { modelWant: o.model }), ...(cat && { category: cat }) })
+    } else if (o.resume && o.lane) writeCard(session, { category: o.lane })
+  }
+  if (parent || cardCategory) {
+    const finalKey = session || `pane-${pane}`
+    if (finalKey !== carded) {
+      const existing = readCard(finalKey)
+      const patch: Partial<Card> = {
+        ...(parent && (!existing?.parent || by) && { parent, ...(by && { serviceStartBy: by }) }),
+        ...(cardCategory && !(isCodex && text) && (o.lane || !existing?.category) && { category: cardCategory }),
+      }
+      if (Object.keys(patch).length) writeCard(finalKey, patch)
     }
   }
-  if (!ready) throw new Error(`Claude did not get ready in ${pane} within ${o.timeoutSec} s`)
-  if (kind === PI_AGENT && (profile || o.model) && carded && isPiSessionFile(session))
-    movePiCard(carded, session, profile?.id, o.model)
 
   const agent = await nameInHerdr(pane, o.name, ticketNames)
 
   // /rename runs locally, no turn: herdr never sees it working and calls the prompt stalled. The
   // name is cosmetic and Claude runs by now: no failure for it, or a retry would start a second one.
   // A resumed session keeps the name it had.
+  let renamed = false
   if (!o.resume) {
     const line = naming.command(o.name)
     try {
@@ -413,21 +749,57 @@ export async function spawnAgent(
     } catch (err) {
       if (!stalled(err)) log(`${line.split(' ')[0]} in ${pane}: ${messageOf(err)}`)
     }
-    for (let i = 0; i < 10; i++) {
+    const named = naming.doneFor?.(o.name) ?? naming.done
+    for (let i = 0; i < 10 && !renamed; i++) {
       await pause(500)
       const shown = await screen(pane)
-      if (naming.done.test(shown)) break
-      // pi's first Enter on a slash command with an argument can take its completion instead:
+      if (named.test(shown)) renamed = true
+      // pi/agy's first Enter on a slash command with an argument can take its completion instead:
       // the line still in the editor gets one more.
-      if (kind === PI_AGENT && i === 1 && stillTyped(shown, line))
+      if ((kind === PI_AGENT || kind === AGY_AGENT) && i === 1 && stillTyped(shown, line))
+        await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
+      // Claude can drop it at a slow start (#479): its line still in the box gets one more too.
+      if (kind === 'claude' && (i === 1 || i === 5) && stillTyped(shown, line) && (await renameLeft(pane, line)))
         await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
     }
+    // Codex can drop what arrives before its input takes it: typed again, a few times (a name twice is harmless).
+    for (let again = 0; isCodex && !renamed && again < 2; again++) {
+      const shown = await screen(pane)
+      if (codexPromptAt(shown, line) === 'typed') await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
+      else await prompt(pane, line).catch(() => {})
+      for (let i = 0; i < 6 && !renamed; i++) {
+        await pause(500)
+        renamed = named.test(await screen(pane))
+      }
+    }
+    if (isCodex && !renamed)
+      throw new Error(
+        `The name did not reach Codex in ${pane} (it runs). Send it by hand: ${hint(pane, line)}, then the brief: ${hint(pane, '<brief>')}`,
+      )
+  }
+
+  // A brief typed into a box that still holds text goes with it as one: after a /rename Claude did
+  // not take, the name would eat the brief (#479). It is not typed then; the session runs, so this
+  // fails as "did not reach", which the board does not retry. Asked only when no rename showed; a
+  // box herdr cannot show (null) holds nothing as far as this goes: the brief goes as before.
+  // A dialog in its place (one Claude drew after herdr called it ready, #602) stops the start as a
+  // dialog does before it: the board waits for it to be answered and sends the brief then.
+  if (text && !o.resume && !renamed && kind === 'claude') {
+    const shown = await screenNow(pane)
+    if (shown?.kind === 'dialog')
+      throw new Error(`Claude in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+    const left = shown?.draft
+    if (left)
+      throw new Error(
+        `The brief did not reach Claude in ${pane}: its input box still holds "${left.length > 60 ? `${left.slice(0, 59)}…` : left}". Clear it there, then: ${hint(pane, '<brief>')}`,
+      )
   }
 
   // Right after a slash command Claude can drop typed text, and a short turn can end before herdr
   // sees it working: both read as "agent_prompt_stalled". Text still on screen (or a pasted-text
   // chip) gets an Enter; text that vanished is typed again.
-  if (text) {
+  if (text && isCodex) await codexBrief(pane, text, hint)
+  else if (text) {
     let sent = false
     for (let i = 1; i <= 3 && !sent; i++) {
       await pause(800)
@@ -438,7 +810,7 @@ export async function spawnAgent(
         // "brief did not reach" tells the board the session runs: no retry that starts another.
         if (!stalled(err))
           throw new Error(
-            `The brief did not reach ${naming.title} in ${pane}: ${messageOf(err)}. Send it by hand: herdr agent prompt ${pane} "<brief>"`,
+            `The brief did not reach ${naming.title} in ${pane}: ${messageOf(err)}. Send it by hand: ${hint(pane, '<brief>')}`,
           )
         if (stillTyped(await screen(pane), text)) {
           await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
@@ -447,9 +819,87 @@ export async function spawnAgent(
       }
     }
     if (!sent)
-      throw new Error(
-        `The brief did not reach ${naming.title} in ${pane}. Send it by hand: herdr agent prompt ${pane} "<brief>"`,
-      )
+      throw new Error(`The brief did not reach ${naming.title} in ${pane}. Send it by hand: ${hint(pane, '<brief>')}`)
   }
-  return { pane, name: o.name, agent, kind }
+  if (isCodex && (o.model || cardCategory) && text) await cardCodex(pane, o.model, cardCategory, !!o.lane)
+  return { pane, name: o.name, agent, kind, session }
+}
+
+/**
+ * The brief for Codex, and proof it arrived: in the conversation with the field empty again, or
+ * Codex at work. Typed but not taken gets Enter; dropped gets typed again (twice at most). Nothing
+ * that shows it arrived is ever sent a second time.
+ */
+async function codexBrief(pane: string, text: string, hint: (p: string, arg: string) => string): Promise<void> {
+  const where = async (): Promise<'typed' | 'sent' | 'missing'> => {
+    const p = await paneInfo(pane, 5000).catch(() => null)
+    if (p && (p.status === 'working' || p.status === 'blocked')) return 'sent'
+    const at = codexPromptAt(await screen(pane), text)
+    return at === 'missing' && p?.status === 'done' ? 'sent' : at
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await pause(800)
+    try {
+      await prompt(pane, text)
+    } catch (err) {
+      if (!stalled(err))
+        throw new Error(
+          `The brief did not reach Codex in ${pane}: ${messageOf(err)}. Send it by hand: ${hint(pane, '<brief>')}`,
+        )
+    }
+    for (let i = 0; i < 10; i++) {
+      await pause(500)
+      const at = await where()
+      if (at === 'sent') return
+      if (at === 'typed' && i % 4 === 3) await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
+      if (at === 'missing' && i >= 4) break
+    }
+    // Typed and still not taken after the Enters: sending it again would put it there twice.
+    if ((await where()) !== 'missing') {
+      await herdr(['pane', 'send-keys', pane, 'enter']).catch(() => {})
+      await pause(800)
+      if ((await where()) === 'sent') return
+      break
+    }
+  }
+  throw new Error(`The brief did not reach Codex in ${pane}. Send it by hand: ${hint(pane, '<brief>')}`)
+}
+
+/** Codex's own options for a start: --effort, --approval and --sandbox as its `-c`, `-a` and `-s`. */
+function codexOptions(o: SpawnOptions): string[] {
+  return [
+    // A plain word: -c takes a value that is no TOML as a string, and `"high"` would not type into PowerShell.
+    ...(o.effort ? ['-c', `model_reasoning_effort=${o.effort}`] : []),
+    ...(o.approval ? ['-a', o.approval] : []),
+    ...(o.sandbox ? ['-s', o.sandbox] : []),
+  ]
+}
+
+/** An effort only for a model whose levels Codex's cache lists, as the board's own start checks it. */
+async function checkEffort(model: string | undefined, effort: string): Promise<void> {
+  const levels = model ? (await cachedCodexModels())[model] : undefined
+  if (!model) throw new Error('--effort needs --model: the levels are those of the model')
+  if (!levels) throw new Error(`--effort: Codex's model list has no model ${model}`)
+  if (!levels.includes(effort)) throw new Error(`--effort ${effort}: ${model} takes ${levels.join(', ') || 'none'}`)
+}
+
+/**
+ * The card of a Codex session started on a model of its own: keyed by the id herdr reports, which
+ * Codex has only after its first prompt, so after the brief. Never a reason to fail a start that works.
+ */
+async function cardCodex(
+  pane: string,
+  model: string | undefined,
+  category: string | undefined,
+  forceCategory: boolean,
+): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    const { session } = await paneInfo(pane, 5000).catch(() => ({ session: null }))
+    if (session) {
+      const cat = category && (forceCategory || !readCard(session)?.category) ? category : undefined
+      if (model || cat) writeCard(session, { ...(model && { modelWant: model }), ...(cat && { category: cat }) })
+      return
+    }
+    await pause(500)
+  }
 }

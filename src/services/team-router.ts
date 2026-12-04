@@ -11,22 +11,39 @@
 
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
+import { archivedFiles, isArchived } from '../adapters/archive-store.ts'
+import { readCard } from '../adapters/cards.ts'
+import { ownerServices } from '../adapters/owner-services.ts'
 import { configDir, stateDir, uploadsDir } from '../adapters/paths.ts'
 import { addEntry, listEntries, updateEntry } from '../adapters/schedule-store.ts'
+import { peekReads } from '../adapters/team-reads.ts'
 import {
   audit,
   changeAgents,
+  changeDirectoryState,
   type OutboxItem,
   readAgents,
   readAllInbox,
   readAllOutbox,
+  readDirectoryState,
   readThreads,
   type SessionRef,
 } from '../adapters/team-store.ts'
 import { categoryInfo } from '../core/categories.ts'
-import { DEFAULT_MAX_FILE_BYTES, GENERAL, isPeerId, MAX_TEXT, type WorkPost } from '../core/team.ts'
+import { parseNodeKey, resolveBoardKey } from '../core/nodes.ts'
+import { isOwnerServiceKey } from '../core/owner-services.ts'
+import {
+  DEFAULT_MAX_FILE_BYTES,
+  GENERAL,
+  isPeerId,
+  MAX_TEXT,
+  REACTION_OPS,
+  type ReactionOp,
+  type WorkPost,
+} from '../core/team.ts'
 import {
   type AgentLimits,
+  addressedText,
   agentLimits,
   fileScanText,
   laneHit,
@@ -36,14 +53,20 @@ import {
   pausedText,
   safeName,
   secretHit,
+  sharesAnyLane,
   sharesLane,
   splitKey,
   TEAM,
   threadKey,
   threadRef,
+  unreachableText,
 } from '../core/team-agents.ts'
+import { assignHandles, directoryFor, type ReachWorld, reach, sharesHandleLane } from '../core/team-directory.ts'
+import { validEmoji } from '../core/team-reactions.ts'
+import type { Reads } from '../core/team-unread.ts'
+import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Config } from '../core/types.ts'
-import type { InboundEvent, PostResult, PostTarget, TeamService } from './team-hub.ts'
+import type { InboundEvent, PostResult, PostTarget, ReactResult, TeamService } from './team-hub.ts'
 
 /** A session as the router needs it: its card key, name and lane. */
 export interface RouterItem {
@@ -52,6 +75,8 @@ export interface RouterItem {
   /** The name the board gave the card when it has none of its own. */
   autoName?: string
   category: string
+  /** The owner's service agent (#819): no pane to type a notice into; it waits for its threads through the MCP. */
+  service?: true
 }
 
 /** A notice in the schedule: what the router reads back and changes. */
@@ -140,7 +165,20 @@ export function boardOwnFile(path: string): boolean {
     return !!d && (file === d || file.startsWith(d.endsWith(sep) ? d : d + sep))
   }
   if (inside(uploadsDir()) || inside(join(stateDir(), 'thread-files'))) return false
+  // Files pulled from a node for a single uplink call live under nodes/<device>/uplink/<callId>/;
+  // every other file under nodes/ (tokens, link keys, snapshots) remains off-limits.
+  const nodesRoot = realOf(join(stateDir(), 'nodes'))
+  if (nodesRoot) {
+    const prefix = nodesRoot.endsWith(sep) ? nodesRoot : nodesRoot + sep
+    if (file.startsWith(prefix) && /^[^/\\]+[/\\]uplink[/\\][^/\\]+[/\\]/.test(file.slice(prefix.length))) return false
+  }
   return inside(stateDir()) || inside(configDir())
+}
+
+/** A session addressed by an unread message in a thread (#880), with the latest such message's id. */
+export interface AddressedEntry {
+  key: string
+  message: string
 }
 
 export interface TeamRouter {
@@ -159,6 +197,15 @@ export interface TeamRouter {
       work?: WorkPost
     },
   ): Promise<AgentPostResult>
+  /** A session's reaction (`board team react`): allowed only where the session may post to that thread. */
+  agentReact(p: {
+    thread: string
+    message: string
+    emoji: string
+    op: ReactionOp
+    session: SessionRef
+    claimed?: boolean
+  }): Promise<ReactResult>
   /** The hub client kept a message: a notice for the session that handles its thread, or the listener. */
   inbound(e: InboundEvent): void
   /** Hands a thread to a session (a lane shared with the peer, or the listener), or back (null). */
@@ -170,6 +217,31 @@ export interface TeamRouter {
   listen(session: SessionRef | null, caller?: SessionRef): { ok: true } | { ok: false; error: string }
   /** What the board calls a session (its card's name), never what a caller said; null when it has none. */
   sessionName(key: string): string | null
+  hasSession(key: string): boolean
+  /** Resolves a session reference to the full board key (`@<node>:<key>` for node sessions). */
+  resolveSession(session: SessionRef): SessionRef
+  /** The directory a peer would get now (#832): every session a message from them could reach. */
+  directoryFor(peer: string): DirectoryEntry[]
+  /**
+   * What the owner's panel shows (#832): each session with a handle that someone of `peers` can
+   * reach now, its lane, and whom. Empty without a peer whose Agents are on: nothing is read then.
+   */
+  exposed(
+    peers: string[],
+  ): { code: string; alias?: string; session: { key: string; name: string }; lane: string; reaches: string[] }[]
+  /**
+   * Sends each peer its directory where it changed (#832): to every peer with a session it can
+   * reach, and once more to one that had a list before (an empty list takes it back). Nothing is
+   * sent while no peer has Agents on and none ever got a list. Resolves how many went.
+   */
+  syncDirectory(): Promise<number>
+  /**
+   * Unread messages that addressed a live session by its handle (#880), by thread key: each
+   * session whose handle still reaches it for the sender (Agents on, lane shared, not archived)
+   * with the latest unread addressed message's id. Empty while Agents are off or nothing unread
+   * carries `at`.
+   */
+  addressedUnread(reads?: Reads | null): Record<string, AddressedEntry[]>
 }
 
 interface Options {
@@ -205,8 +277,126 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
   const globalOff = (off: boolean): boolean => off || teamCfg(cfg).agents === false
   /** When a notice last went to a session for a thread, so the next one waits its gap. */
   const lastNotice = new Map<string, number>()
+  /** The words of the last addressed notice for a session and thread (#875), kept while it waits. */
+  const namedNotice = new Map<string, (count: number) => string>()
+  /** The directory look under way (#832): the next one waits for it. */
+  let syncing: Promise<number> = Promise.resolve(0)
+  /** In-memory reaction timestamps per session for hourly rate limiting (#687). */
+  const recentReacts = new Map<string, number[]>()
 
   const laneOf = (key: string): string | null => items().find(i => i.key === key)?.category ?? null
+  const shares = (peer: Parameters<typeof sharesLane>[0], key: string): boolean =>
+    isOwnerServiceKey(key) ? sharesAnyLane(peer, cfg.categories) : sharesLane(peer, laneOf(key) ?? '')
+
+  const resolveKey = (key: string, known = items()): string =>
+    isOwnerServiceKey(key) ? key : resolveBoardKey(key, known)
+
+  const resolveRef = (ref: SessionRef, known = items()): SessionRef => {
+    const key = resolveKey(ref.key, known)
+    return key === ref.key ? ref : { ...ref, key }
+  }
+
+  const resolveListener = (s: ReturnType<typeof readAgents>, known = items()): SessionRef | null => {
+    if (!s.listener) return null
+    const next = resolveRef(s.listener, known)
+    if (next.key !== s.listener.key) {
+      const prev = s.listener.key
+      changeAgents(x => {
+        if (x.listener?.key === prev) x.listener = { ...x.listener, key: next.key }
+      })
+      audit('listener', null, { session: next.key, upgraded: prev })
+    }
+    return next
+  }
+
+  /**
+   * A service agent (#819) is what the board calls it, never what its call said: its card's name is
+   * the one its posts carry ("anna's agent Juno"). Every other session is resolved to its full board
+   * key (`@<node>:<key>` when on a node).
+   */
+  const asCalled = (session: SessionRef): SessionRef | null => {
+    if (isOwnerServiceKey(session.key)) return ownerServices().find(s => s.key === session.key) ?? null
+    const resolved = resolveRef(session)
+    const item = items().find(i => i.key === resolved.key)
+    return item?.service && item.name ? { key: resolved.key, name: item.name } : resolved
+  }
+
+  /**
+   * What the handles reach (#832): the board's sessions now, none archived or being archived (the
+   * archive's own records are read, not only the board's last look), their handles and the
+   * switches. With `assign`, each session in a lane shared with someone who has Agents on gets its
+   * handle, kept in team-directory.json from then on; without, only the handles there count.
+   * In masters-only mode the live sessions still reserve their handles when hidden.
+   */
+  function world(s: ReturnType<typeof readAgents>, assign = false): ReachWorld {
+    const archived = archivedFiles()
+    const active = items().filter(i => !isArchived(archived, i.key))
+    const services = active.some(i => isOwnerServiceKey(i.key)) ? ownerServices() : []
+    const sessions = active.flatMap(i => {
+      const session = { key: i.key, name: i.name || i.autoName || '', lane: i.category }
+      if (!isOwnerServiceKey(i.key)) return [session]
+      const service = services.find(s => s.key === i.key)
+      return service ? [{ ...session, name: service.name, ownerServiceLanes: cfg.categories }] : []
+    })
+    const reachable = s.mastersOnly ? sessions.filter(i => readCard(i.key)?.teamMaster === true) : sessions
+    const state = readDirectoryState()
+    let handles = state.handles
+    if (assign && !globalOff(s.off)) {
+      const open = Object.entries(s.peers).filter(([p, sw]) => isPeerId(p) && sw?.on)
+      // Every session on the board counts as there: one in a lane shared with nobody now keeps its handle.
+      const next = assignHandles(
+        reachable.filter(x => open.some(([, sw]) => sharesHandleLane(sw, x))),
+        handles,
+        new Set(sessions.map(x => x.key)),
+      )
+      if (JSON.stringify(next) !== JSON.stringify(handles)) {
+        changeDirectoryState(d => {
+          d.handles = next
+        })
+        handles = next
+      }
+    }
+    return { handles, aliases: state.aliases, off: globalOff(s.off), peers: s.peers, sessions: reachable }
+  }
+
+  /**
+   * Who named a session in a team thread's message (#875): the sender of that line of `key`, when
+   * its copy carried a handle that reaches this session for them now (Agents on for them, the lane
+   * shared, not archived); else null.
+   */
+  function askedBy(key: string, line: string, session: string, s: ReturnType<typeof readAgents>): string | null {
+    for (const [from, list] of Object.entries(readAllInbox())) {
+      const i = list.find(x => x.id === line && x.thread === key)
+      if (!i) continue
+      return i.at && !i.held && reach(i.at, from, world(s))?.key === session ? from : null
+    }
+    return null
+  }
+
+  /**
+   * Whether everyone a team thread's posts reach may read what `fits` asks of their switches (#875):
+   * the thread's own switches (the team's, or the channel's) are on and fit, or every member but
+   * `asker` (the team's roster, or the channel's members) has Agents on and fits.
+   */
+  function everyoneShares(
+    key: string,
+    asker: string,
+    fits: (sw: Parameters<typeof sharesLane>[0]) => boolean,
+    s: ReturnType<typeof readAgents>,
+  ): boolean {
+    const own = s.peers[switchesKey(TEAM, key)]
+    if (own?.on && fits(own)) return true
+    const members = readThreads()[key]?.members
+    return (team.view()?.roster ?? [])
+      .filter(p => p.peer !== asker && (!members || members.includes(p.peer)))
+      .every(p => !!s.peers[p.peer]?.on && fits(s.peers[p.peer]))
+  }
+
+  function nameOf(key: string): string | null {
+    const k = resolveKey(key)
+    const item = items().find(i => i.key === k)
+    return item?.name || item?.autoName || null
+  }
 
   /** The agent's posts kept here, one per post (a team post's copies count once), sent within `since`. */
   function agentPosts(since: number): OutboxItem[] {
@@ -262,13 +452,16 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
   }
 
   return {
-    async agentPost({ to, thread, text, session, claimed, replyTo, file, work }) {
+    async agentPost({ to, thread, text, session: given, claimed, replyTo, file, work }) {
+      const session = asCalled(given)
+      if (!session) return { ok: false, error: 'session' }
       const view = team.view()
       if (!view) return { ok: false, error: 'off' }
       if (to !== TEAM && !isPeerId(to)) return { ok: false, error: 'peer' }
       const s = readAgents()
       // A new thread (a title, no id) has no key yet: nothing to loop in, nothing to echo.
       const key = thread?.title !== undefined && thread.id === undefined ? null : threadKey(to, thread?.id ?? GENERAL)
+      if (key && readThreads()[key]?.archived) return { ok: false, error: 'archived' }
       // A reply to one message (#373) names a line of this thread that may be answered: a message
       // either way, not a draft, not one held back. Refused at once, held or not, so a draft the owner
       // would send later does not fail then.
@@ -280,13 +473,15 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       // Too long is said with its numbers (#415): the agent can tell how much to cut, or send a file.
       const length = text.trim().length
       if (length > MAX_TEXT) return { ok: false, error: 'text', detail: `${length} of ${MAX_TEXT}` }
-      const peer = s.peers[switchesKey(to, key)]
+      // A session's answer to a message that named it in the team chat or a channel (#875): a reply
+      // to that message, weighed by the switches this board keeps for its writer, as an answer in a
+      // pair's thread is. Any other post there goes by the team's (or the channel's) switches.
+      const asker = to === TEAM && key && replyTo !== undefined ? askedBy(key, replyTo, session.key, s) : null
+      const peer = s.peers[asker ?? switchesKey(to, key)]
       const name = file && basename(file.path)
       const refused = overLimit(to, key, text, session, name ? { name, size: sizeOf(file.path) } : undefined)
       if (refused) return { ok: false, error: refused }
-      const listener = s.listener?.key === session.key
-      // A peer with every lane (#386) shares any lane a session is in, and no lane is left to name.
-      const has = (lane: string): boolean => sharesLane(peer, lane)
+      const listener = resolveListener(s)?.key === session.key
       let reason: string | null = null
       let detail: string | undefined
       // A new thread's title and link go out as well as the text: they are checked with it, and a
@@ -304,7 +499,16 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const words = [text, thread?.title, thread?.link, name, ...fields].filter(w => typeof w === 'string').join('\n')
       let bytes: Uint8Array | undefined
       if (globalOff(s.off) || !peer?.on) reason = 'off'
-      else if (!listener && !has(laneOf(session.key) ?? '')) reason = 'lane'
+      else if ((!listener || isOwnerServiceKey(session.key)) && !shares(peer, session.key)) reason = 'lane'
+      // An answer on the writer's pass reaches everyone in the thread (#875): the session's lane must
+      // be one the thread's own switches share, or one shared with every member who reads it.
+      else if (
+        (!listener || isOwnerServiceKey(session.key)) &&
+        asker &&
+        key &&
+        !everyoneShares(key, asker, sw => shares(sw, session.key), s)
+      )
+        reason = 'lane'
       else {
         // The file (#415): one of the board's own (its keys, its settings) is held as a secret;
         // any other is read once, here, and these bytes are what the check reads and the post
@@ -322,18 +526,25 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         }
         const secret = secretHit(words) ?? fileSecret
         const others = cfg.categories
-          .filter(c => !has(c.id))
+          .filter(
+            c =>
+              !sharesLane(peer, c.id) ||
+              (!!asker && !!key && !everyoneShares(key, asker, sw => sharesLane(sw, c.id), s)),
+          )
           .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title }))
         const lane = secret ? null : laneHit(words, others)
         if (secret) [reason, detail] = ['secret', secret]
         else if (lane) [reason, detail] = ['lane_name', lane]
         else if (key) {
           // What the owner sent from a draft is a person's step: it breaks a run as a person's message does.
-          const vias = team
+          const lines = team
             .threadLines(key)
             .filter(l => l.dir !== 'draft')
-            .map(l => (l.pressed ? undefined : l.via))
-          if (loopRun(vias, loopFor(peer, limits()))) reason = 'loop'
+            .map(l => ({ via: l.pressed ? undefined : l.via, ts: l.dir === 'in' ? l.receivedAt : l.ts }))
+          const lim = limits()
+          const max = loopFor(peer, lim)
+          if (loopRun(lines, max, lim.loopWindowMin, now()))
+            [reason, detail] = ['loop', `${max} agent messages within ${lim.loopWindowMin} min`]
         }
       }
       if (reason) {
@@ -371,6 +582,43 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       return { ...r, sent: true }
     },
 
+    async agentReact({ thread, message, emoji, op, session: given, claimed }) {
+      const session = asCalled(given)
+      if (!session) return { ok: false, error: 'session' }
+      const view = team.view()
+      if (!view) return { ok: false, error: 'off' }
+      const parts = splitKey(thread)
+      if (!parts) return { ok: false, error: 'thread' }
+      if (readThreads()[thread]?.archived) return { ok: false, error: 'archived' }
+      if (!validEmoji(emoji)) return { ok: false, error: 'emoji' }
+      if (!REACTION_OPS.some(o => o === op)) return { ok: false, error: 'body' }
+      const line = team.threadLines(thread).find(l => l.id === message && l.dir !== 'draft' && !l.held)
+      if (!line) return { ok: false, error: 'message' }
+      const s = readAgents()
+      const peer = s.peers[switchesKey(parts.scope, thread)]
+      if (globalOff(s.off) || !peer?.on) return { ok: false, error: 'off' }
+      const listener = resolveListener(s)?.key === session.key
+      if ((!listener || isOwnerServiceKey(session.key)) && !shares(peer, session.key))
+        return { ok: false, error: 'lane' }
+      const t = now()
+      const maxReacts = limits().sessionHour * 3
+      const kept = (recentReacts.get(session.key) ?? []).filter(at => at >= t - HOUR)
+      if (kept.length >= maxReacts) {
+        recentReacts.set(session.key, kept)
+        return { ok: false, error: 'rate_session' }
+      }
+      const r = await team.react(thread, message, emoji, op, {
+        by: 'agent',
+        session,
+        ...(claimed && { claimed: true }),
+      })
+      if (r.ok) {
+        kept.push(t)
+        recentReacts.set(session.key, kept)
+      }
+      return r
+    },
+
     inbound(e) {
       if (e.held) return
       const s = readAgents()
@@ -378,15 +626,24 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const parts = splitKey(e.thread)
       if (!parts) return
       const isTeam = parts.scope === TEAM
-      // A channel has switches of its own (#355); the team chat's mute is not a channel's.
-      const rules = isTeam ? switchesKey(TEAM, e.thread) : e.from
+      // Addressed to one of this board's agents by its handle (#832): a pair's word, weighed by the
+      // switches this board keeps for its writer, in the team chat or a channel too (#875). Under the
+      // default policy an empty board (its first look has not happened yet) proves nothing: routed
+      // as any other; with masters only (#872) the mapping alone decides.
+      const addressed = !!e.at && (!isTeam || !!s.peers[e.from]?.on) && (s.mastersOnly || items().length > 0)
+      // A channel has switches of its own (#355); the team chat's mute is not a channel's, and it
+      // holds for a message addressed there too.
+      const own = isTeam ? switchesKey(TEAM, e.thread) : e.from
+      const rules = addressed ? e.from : own
       if (!s.peers[rules]?.on) return
-      if (rules === TEAM && s.peers[TEAM]?.muted) return
+      if (own === TEAM && s.peers[TEAM]?.muted) return
       const rec = readThreads()[e.thread]
-      if (rec?.muted) return
+      if (rec?.muted || rec?.archived) return
       const t = now()
       if ((s.paused[e.from] ?? 0) > t) return
       const who = safeName(team.nameOf(e.from), e.from)
+      const known = items()
+      const listener = resolveListener(s, known)
       // Every message counts, marked or not: the mark is the sender's own word.
       const recent = (readAllInbox()[e.from] ?? []).filter(i => i.receivedAt >= t - HOUR)
       if (recent.length > limits().inboundHour) {
@@ -395,21 +652,57 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         })
         audit('routing_paused', e.from, { minutes: 60 })
         log(`team: routing paused for an hour, too many messages from ${who}`)
-        if (s.listener) notify(s.listener, `paused:${e.from}`, pausedText(who, 60), t)
+        if (listener) notify(listener, `paused:${e.from}`, pausedText(who, 60), t)
         return
       }
       // A handler that left the board gives the thread back to the listener. An empty board (the
       // first look has not happened yet) proves nothing.
       let handler = rec?.handler ?? null
-      const known = items()
-      if (handler && known.length && !known.some(i => i.key === handler?.key)) {
-        team.setThread(e.thread, { handler: null })
-        audit('released', isTeam ? null : e.from, { thread: e.thread, why: 'gone' })
-        handler = null
+      if (handler && known.length) {
+        const resolved = resolveRef(handler, known)
+        if (resolved.key !== handler.key) {
+          team.setThread(e.thread, { handler: resolved })
+          handler = resolved
+        }
+        if (!known.some(i => i.key === handler?.key)) {
+          team.setThread(e.thread, { handler: null })
+          audit('released', isTeam ? null : e.from, { thread: e.thread, why: 'gone' })
+          handler = null
+        }
       }
-      const target = handler ?? s.listener
-      if (!target) return
       const ref = threadRef(parts.scope, parts.id)
+      // Addressed (#832): the board's mapping, while the session's lane is shared with the sender;
+      // anything else goes to the listener with a note, never a guess, and never to an archived
+      // session. The notice names the message, so the answer goes to it where it was written (#875).
+      if (addressed && e.at) {
+        const addr = { who, agent: e.via === 'agent', ref, team: isTeam, code: e.at, message: e.id.slice(0, 8) }
+        const hit = reach(e.at, e.from, world(s))
+        if (hit) {
+          const name = nameOf(hit.key) ?? (hit.name || undefined)
+          const session: SessionRef = { key: hit.key, ...(name && { name }) }
+          // A pair's topic nobody but the listener handles becomes the session's; one another session
+          // handles stays with it, and a general thread stays the listener's (what an older board
+          // sends lands there). A team thread or a channel stays as it was (#875): it is everyone's,
+          // and the session only hears of this message.
+          const takes = !isTeam && parts.id !== GENERAL && (!handler || handler.key === listener?.key)
+          if (takes && handler?.key !== session.key) {
+            team.setThread(e.thread, { handler: session })
+            audit('assigned', isTeam ? null : e.from, { thread: e.thread, session: session.key, why: 'addressed' })
+          }
+          // A service agent (#819) finds handled or addressed threads through the MCP's wait (#880): nothing in the schedule.
+          if (!known.some(i => i.key === session.key && i.service))
+            notify(session, e.thread, (count: number) => addressedText({ ...addr, count }), t, true)
+          return
+        }
+        audit('unreachable', isTeam ? null : e.from, { thread: e.thread, code: e.at })
+        if (listener) notify(listener, e.thread, (count: number) => unreachableText({ ...addr, count }), t, true)
+        return
+      }
+      const target = handler ?? listener
+      if (!target) return
+      // A service agent (#819) has no pane to type a notice into: it asks for its threads through
+      // the MCP (`team` wait), which finds them by their unread count. Nothing goes in the schedule.
+      if (known.some(i => i.key === target.key && i.service)) return
       const base = { who, agent: e.via === 'agent', ref, team: isTeam, route: !handler }
       notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t)
     },
@@ -417,11 +710,17 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     assign(key, session) {
       const parts = splitKey(key)
       if (!parts || !team.threads().some(t => t.key === key)) return { ok: false, error: 'thread' }
+      if (readThreads()[key]?.archived) return { ok: false, error: 'archived' }
       if (session) {
+        if (isOwnerServiceKey(session.key)) {
+          session = asCalled(session)
+          if (!session) return { ok: false, error: 'session' }
+        } else {
+          session = resolveRef(session)
+        }
         const s = readAgents()
         const peer = s.peers[switchesKey(parts.scope, key)]
-        if (s.listener?.key !== session.key && !sharesLane(peer, laneOf(session.key) ?? ''))
-          return { ok: false, error: 'lane' }
+        if (resolveListener(s)?.key !== session.key && !shares(peer, session.key)) return { ok: false, error: 'lane' }
       }
       team.setThread(key, { handler: session })
       audit(session ? 'assigned' : 'released', parts.scope === TEAM ? null : parts.scope, {
@@ -432,36 +731,147 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     },
 
     listen(session, caller) {
+      const known = items()
+      const nextSession = session ? resolveRef(session, known) : null
+      const nextCaller = caller ? resolveRef(caller, known) : undefined
       const r = changeAgents((x): { ok: true } | { ok: false; error: string } => {
-        const now = x.listener
-        if (session && now && now.key !== session.key) return { ok: false, error: 'taken' }
-        if (!session && now && caller && now.key !== caller.key) return { ok: false, error: 'not_listener' }
-        x.listener = session
+        const now = x.listener ? resolveRef(x.listener, known) : null
+        if (nextSession && now && now.key !== nextSession.key) return { ok: false, error: 'taken' }
+        if (!nextSession && now && nextCaller && now.key !== nextCaller.key) return { ok: false, error: 'not_listener' }
+        x.listener = nextSession
         return { ok: true }
       })
-      if (r.ok) audit('listener', null, session ? { session: session.key } : {})
+      if (r.ok) audit('listener', null, nextSession ? { session: nextSession.key } : {})
       return r
     },
 
-    sessionName(key) {
-      const item = items().find(i => i.key === key)
-      return item?.name || item?.autoName || null
+    sessionName: nameOf,
+
+    hasSession(key) {
+      return items().some(i => i.key === key) && !isArchived(archivedFiles(), key)
     },
+
+    resolveSession: ref => resolveRef(ref),
+
+    directoryFor(peer) {
+      return directoryFor(peer, world(readAgents()))
+    },
+
+    exposed(peers) {
+      const s = readAgents()
+      if (globalOff(s.off) || !peers.some(p => s.peers[p]?.on)) return []
+      const w = world(s)
+      return w.sessions.flatMap(x => {
+        const code = w.handles[x.key]
+        const reaches = code ? peers.filter(p => reach(code, p, w)) : []
+        const alias = w.aliases?.[x.key]
+        return code && reaches.length
+          ? [{ code, ...(alias && { alias }), session: { key: x.key, name: x.name }, lane: x.lane, reaches }]
+          : []
+      })
+    },
+
+    syncDirectory() {
+      // One at a time: a look that starts while one is under way waits for it.
+      const next = syncing.then(syncOnce, syncOnce)
+      syncing = next.catch(() => 0)
+      return next
+    },
+
+    addressedUnread(givenReads) {
+      const s = readAgents()
+      if (globalOff(s.off) || !Object.entries(s.peers).some(([p, sw]) => isPeerId(p) && sw?.on)) return {}
+      const reads = givenReads === undefined ? peekReads() : givenReads
+      const t = now()
+      const threads = readThreads()
+      const teamMuted = s.peers[TEAM]?.muted === true
+      const hits: { thread: string; from: string; at: string; id: string; receivedAt: number }[] = []
+      for (const [from, list] of Object.entries(readAllInbox())) {
+        if (!s.peers[from]?.on || (s.paused[from] ?? 0) > t) continue
+        for (const i of list) {
+          if (!i.at || i.held) continue
+          const key = i.thread ?? threadKey(from, GENERAL)
+          const rec = Object.hasOwn(threads, key) ? threads[key] : undefined
+          if (rec?.muted || rec?.archived) continue
+          if (teamMuted && splitKey(key)?.scope === TEAM && !rec?.members) continue
+          const mark = reads ? Math.max(reads.since, reads.threads[key] ?? 0) : 0
+          if (i.receivedAt <= mark) continue
+          hits.push({ thread: key, from, at: i.at, id: i.id, receivedAt: i.receivedAt })
+        }
+      }
+      if (!hits.length) return {}
+      const w = world(s)
+      const latest = new Map<string, { thread: string; key: string; message: string; receivedAt: number }>()
+      for (const h of hits) {
+        const target = reach(h.at, h.from, w)
+        if (!target) continue
+        const slot = `${h.thread}\n${target.key}`
+        const prev = latest.get(slot)
+        if (!prev || h.receivedAt >= prev.receivedAt)
+          latest.set(slot, { thread: h.thread, key: target.key, message: h.id, receivedAt: h.receivedAt })
+      }
+      const out: Record<string, AddressedEntry[]> = {}
+      for (const v of latest.values()) {
+        const list = out[v.thread]
+        const entry = { key: v.key, message: v.message }
+        if (list) list.push(entry)
+        else out[v.thread] = [entry]
+      }
+      return out
+    },
+  }
+
+  async function syncOnce(): Promise<number> {
+    const view = team.view()
+    // An empty board proves nothing (its first look has not happened yet): no list shrinks for it.
+    if (!view || !items().length) return 0
+    const s = readAgents()
+    const open = !globalOff(s.off) && Object.entries(s.peers).some(([p, sw]) => isPeerId(p) && sw?.on)
+    const sent = new Set(team.directorySent())
+    if (!open && !sent.size) return 0
+    const w = world(s, true)
+    let n = 0
+    for (const p of view.roster) {
+      const list = directoryFor(p.peer, w)
+      if (!list.length && !sent.has(p.peer)) continue
+      if (await team.offerDirectory(p.peer, list)) n++
+    }
+    return n
   }
 
   /**
    * One notice per session and thread at a time: a pending one counts the new message instead,
-   * and the next waits out the gap after the last. `text` is given the count.
+   * and the next waits out the gap after the last. `text` is given the count. An addressed notice
+   * (`named`, #875) keeps its words while it waits: a plain message after it only adds to its count,
+   * so the message to answer is not lost.
    */
-  function notify(target: SessionRef, thread: string, text: string | ((count: number) => string), t: number): void {
-    const words = (n: number): string => (typeof text === 'string' ? text : text(n))
+  function notify(
+    target: SessionRef,
+    thread: string,
+    text: string | ((count: number) => string),
+    t: number,
+    named = false,
+  ): void {
+    target = resolveRef(target)
+    const mark = `${target.key}\n${thread}`
+    if (named && typeof text === 'function') namedNotice.set(mark, text)
+    if (isOwnerServiceKey(target.key)) return
     try {
-      const mine = schedule.list().filter(e => e.key === target.key && typeof e.teamThread === 'string' && !e.claim)
-      const pending = mine.find(e => e.teamThread === thread)
+      const bareKey = parseNodeKey(target.key)?.key
+      const sameSession = (key: string): boolean =>
+        key === target.key || (!!bareKey && !bareKey.startsWith('pane-') && key === bareKey)
+      const mine = schedule.list().filter(e => sameSession(e.key) && typeof e.teamThread === 'string' && !e.claim)
+      const pending =
+        mine.find(e => e.teamThread === thread && e.key === target.key) ?? mine.find(e => e.teamThread === thread)
+      const said = named ? undefined : namedNotice.get(mark)
+      const words = (n: number): string => (said ? said(n) : typeof text === 'string' ? text : text(n))
       if (pending) {
         const n = (typeof pending.teamCount === 'number' ? pending.teamCount : 1) + 1
         if (schedule.update(pending.id, words(n), n)) return
       }
+      // A new notice: a plain one says only what it says.
+      if (!named) namedNotice.delete(mark)
+      const plain = (n: number): string => (typeof text === 'string' ? text : text(n))
       // A session's own reminders keep their room: past this many waiting notices, a new thread
       // waits in the Team panel only.
       if (mine.length >= MAX_PENDING_NOTICES) {
@@ -469,13 +879,12 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         return
       }
       const gap = limits().noticeGapMin * 60_000
-      const mark = `${target.key}\n${thread}`
       const next = Math.max(t, (lastNotice.get(mark) ?? 0) + gap)
       lastNotice.set(mark, next)
       schedule.add({
         key: target.key,
         ...(target.name && { name: target.name }),
-        text: words(1),
+        text: plain(1),
         next,
         teamThread: thread,
         teamCount: 1,

@@ -35,6 +35,8 @@ const NAMES = [
   'EventSource',
   'requestAnimationFrame',
   'cancelAnimationFrame',
+  'setTimeout',
+  'clearTimeout',
   'setInterval',
   'clearInterval',
   'fetch',
@@ -47,6 +49,7 @@ const set = (name: string, value: unknown) =>
 /** The page's event streams, newest last: the test says when one opens and what comes. */
 class FakeStream {
   static all: FakeStream[] = []
+  static CLOSED = 2
   onopen: ((event: Event) => void) | null = null
   onerror: ((event: Event) => void) | null = null
   onmessage: ((event: MessageEvent) => void) | null = null
@@ -55,7 +58,15 @@ class FakeStream {
   constructor() {
     FakeStream.all.push(this)
   }
-  addEventListener(): void {}
+  private errorListeners: Array<() => void> = []
+  addEventListener(type: string, listener: () => void): void {
+    if (type === 'error') this.errorListeners.push(listener)
+  }
+  fail(readyState: number) {
+    this.readyState = readyState
+    this.onerror?.(new Event('error'))
+    for (const listener of this.errorListeners) listener()
+  }
   close(): void {
     this.closed = true
   }
@@ -65,6 +76,7 @@ const open = () => FakeStream.all.filter(s => !s.closed)
 /** The frames asked for and the timers running, by id: the test draws and looks. */
 const frames = new Map<number, () => void>()
 const looks = new Map<number, () => void>()
+const retries = new Map<number, () => void>()
 let ids = 0
 let snapshots = 0
 let n = 0
@@ -94,6 +106,17 @@ beforeAll(async () => {
     return ids
   })
   set('clearInterval', (id: number) => looks.delete(id))
+  const setTimeout = globalThis.setTimeout
+  const clearTimeout = globalThis.clearTimeout
+  set('setTimeout', (fn: () => void, ms: number) => {
+    if (ms !== 2000) return setTimeout(fn, ms)
+    const id = -(retries.size + 1)
+    retries.set(id, fn)
+    return id
+  })
+  set('clearTimeout', (id: number) => {
+    if (!retries.delete(id)) clearTimeout(id)
+  })
   set('fetch', async () => {
     snapshots++
     return new Response(board(), { headers: { 'content-type': 'application/json' } })
@@ -118,6 +141,7 @@ afterEach(async () => {
   FakeStream.all = []
   frames.clear()
   looks.clear()
+  retries.clear()
   snapshots = 0
   hidden = false
   online = true
@@ -251,4 +275,24 @@ test('a browser without animation frames keeps its stream as before: no watch', 
   } finally {
     if (raf) Object.defineProperty(g, 'requestAnimationFrame', raf)
   }
+})
+
+test('a permanently closed local stream retries and restores choices after the fresh board', async () => {
+  const live = await mount()
+  expect(live().canMutate).toBe(true)
+  const stream = open()[0]
+  await act(async () => stream?.fail(0))
+  expect(live().canMutate).toBe(false)
+  expect(retries.size).toBe(0) // EventSource still owns reconnecting.
+  await act(async () => stream?.fail(FakeStream.CLOSED))
+  expect(retries.size).toBe(1)
+  await act(async () => {
+    const due = [...retries.values()]
+    retries.clear()
+    for (const retry of due) retry()
+  })
+  expect(snapshots).toBe(2)
+  expect(live().canMutate).toBe(false)
+  await opened()
+  expect(live().canMutate).toBe(true)
 })

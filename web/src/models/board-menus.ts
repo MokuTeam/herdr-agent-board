@@ -8,8 +8,11 @@
 // page's (hooks/useContextMenus.ts).
 import { archiveBlock } from '../../../src/core/archive.ts'
 import { itemProfile, shownProfiles } from '../../../src/core/item-profile.ts'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
+import type { BoardDevice } from '../../../src/core/payload.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
+import { deviceTitle, nodeLook, reachable } from './devices.ts'
 import type { LanePicks } from './lane-picks.ts'
 import {
   boardMenu,
@@ -27,6 +30,7 @@ import {
   wantsNativeMenu,
 } from './menu-model.ts'
 import { deskPage, remotePage } from './remote-page.ts'
+import { itemAgyFork } from './sheet.ts'
 
 export const LONG_PRESS_MS = 480
 export const SLOP = 9 // px a finger may wander before a long press becomes a scroll
@@ -84,10 +88,14 @@ export interface BoardMenuActions {
   mokupilot(key: string, from: MenuOrigin): unknown
   /** A fork of the session in a new tab: its window (hooks/useFork.ts). */
   fork(key: string, from: MenuOrigin): unknown
+  /** Continue the session in another agent or profile (#634). */
+  handoff?(key: string, from: MenuOrigin): unknown
   /** Off the board until Return: its tab closes, Claude keeps the conversation (hooks/useArchive.ts). */
   archive(key: string, from: MenuOrigin): unknown
   /** To the Claude profile `id`, keeping its conversation (#256, models/profile-move.ts). */
   profile(key: string, id: string): unknown
+  /** To the device `id` (titled `title`), keeping its conversation (#616, models/device-move.ts). */
+  device?(key: string, id: string, title: string): unknown
   /** The lane's sessions `keys` to the profile `id`; `usual`: it becomes the lane's usual profile too. */
   laneProfile(lane: MenuCategory, id: string, keys: readonly string[], usual: boolean): unknown
   /** The sleeping sessions in "Idle" asleep `days` days or more to the archive: in lane `lane`, or in the lanes on show. */
@@ -107,8 +115,8 @@ export interface BoardMenuActions {
   sleepers(): unknown
   search(): unknown
   copy(text: string | null | undefined, done: string): unknown
-  openPath(path: string, how: 'open' | 'reveal'): unknown
-  look(target: { path: string; line: number | null }, el: Element): unknown
+  openPath(path: string, how: 'open' | 'reveal', key?: string): unknown
+  look(target: { path: string; line: number | null; key?: string }, el: Element): unknown
   focusLaunch(id: string): unknown
 }
 
@@ -141,10 +149,14 @@ export interface BoardMenuDeps {
       terminal?: boolean | undefined
       mokupilot?: boolean | undefined
       fork?: boolean | undefined
+      codexFork?: boolean | undefined
+      agyFork?: boolean | undefined
       /** The schedule: a restart of a session on its way grays its Restart. */
       schedules?: readonly ScheduleEntry[] | undefined
       /** The Claude profiles (a board before them sent none). */
       profiles?: readonly (MenuProfile & { hidden: boolean })[] | undefined
+      /** A master's devices (#502); absent on every other board. */
+      devices?: readonly BoardDevice[] | undefined
     }
   }
   /** The board's sessions, for a lane's: those its menu moves to another profile. */
@@ -192,12 +204,14 @@ export function menuFor(target: unknown, at: Point, board: BoardMenuDeps): Board
   const chip = el.closest<HTMLElement>('[data-fs="file"], [data-fs="dir"]')
   if (chip) {
     const path = chip.dataset.abs ?? ''
+    const key = chip.dataset.key || undefined
+    const remote = !!key && !!parseNodeKey(key)
     return {
-      items: chipMenu({ dir: chip.dataset.fs === 'dir' }, ctxOf(board)),
+      items: chipMenu({ dir: chip.dataset.fs === 'dir', ...(remote && { remote: true }) }, ctxOf(board)),
       label: path,
       pick: id => {
-        if (id === 'look') board.do.look({ path, line: Number(chip.dataset.line) || null }, chip)
-        else if (id === 'open' || id === 'reveal') board.do.openPath(path, id)
+        if (id === 'look') board.do.look({ path, line: Number(chip.dataset.line) || null, ...(key && { key }) }, chip)
+        else if (id === 'open' || id === 'reveal') key ? board.do.openPath(path, id, key) : board.do.openPath(path, id)
         else if (id === 'copyPath')
           board.do.copy(chip.dataset.line ? `${path}:${chip.dataset.line}` : path, t('ql.copied'))
         else if (id === 'newHere') board.do.newSession({ cwd: path }, chip)
@@ -267,6 +281,15 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
   const state = board.state()
   const nameEl = el.matches?.('.card') ? el.querySelector('.name') : el
   const profiles = movable(board)
+  // A card of another device (#502); none for this computer's.
+  const node = it.device ? nodeLook(it, state.data.devices, Date.now(), t) : null
+  // A master's devices, for the card's Device (#616): a revoked one is none to move to.
+  const devices = (state.data.devices ?? [])
+    .filter(d => !d.revoked)
+    .map(d => {
+      const title = deviceTitle(d, t)
+      return { id: d.id, title, why: reachable(d) ? '' : t('node.offline', { name: title }) }
+    })
   return {
     label: it.name,
     items: cardMenu(it, {
@@ -274,12 +297,16 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       terminal: state.data.terminal !== false,
       mokupilot: !!state.data.mokupilot,
       fork: !!state.data.fork,
+      codexFork: !!state.data.codexFork,
+      agyFork: itemAgyFork(it, state.data),
       categories: state.data.categories,
       column: board.column(it),
       category: board.category(it),
       restarting: (state.data.schedules ?? []).some(e => e.kind === 'restart' && e.key === key && !e.failed),
       archiveWhy: archiveBlock(it, state.data.schedules ?? []),
       ...(profiles && { profiles, profile: itemProfile(it, state.data.profiles ?? [])?.id ?? '' }),
+      ...(node && { device: { title: node.title, why: node.why } }),
+      ...(devices.length >= 2 && { devices, deviceAt: it.device ?? 'local' }),
     }),
     pick: id => {
       const [what, arg = ''] = id.split(/:(.*)/s)
@@ -287,6 +314,10 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (what === 'cat') return void board.do.move(key, { cat: arg })
       if (what === 'profile')
         return void (arg !== itemProfile(it, state.data.profiles ?? [])?.id && board.do.profile(key, arg))
+      if (what === 'device')
+        return void (
+          arg !== (it.device ?? 'local') && board.do.device?.(key, arg, devices.find(d => d.id === arg)?.title ?? arg)
+        )
       if (what === 'col') return void board.do.move(key, { column: arg })
       if (what === 'copy') {
         const values: Record<string, string | null | undefined> = {
@@ -303,6 +334,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (id === 'reveal') return void board.do.openPath(it.cwd, 'open')
       if (id === 'newHere') return void board.do.newSession({ item: it }, from)
       if (id === 'modelOk') return void board.do.modelOk?.(key, from)
+      if (id === 'handoff') return void board.do.handoff?.(key, from)
       if (isCardAction(id)) board.do[id](key, from)
     },
   }

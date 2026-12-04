@@ -9,7 +9,7 @@
 //   end; it follows new messages while you are at the end, and offers a jump to the latest
 //   (with what came in meanwhile) while you are not. A quote scrolls to the message it answers.
 // - Under them: an agent's held drafts with when, Send and Discard, then the box to write in.
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiError, errorText } from '../../api/client.ts'
 import type { NewTopic } from '../../hooks/useTeam.ts'
 import { useThreadsContext } from '../../hooks/useThreads.tsx'
@@ -19,17 +19,27 @@ import { reducedMotion } from '../../models/spring.ts'
 import {
   type AgentsView,
   draftWhy,
+  isArchivedChannel,
   isChannel,
   keyParts,
-  safeLink,
+  type MentionPerson,
   seenLine,
   type TeamRosterPeer,
   type TeamView,
   type ThreadLine,
   type ThreadView,
 } from '../../models/team.ts'
-import { chatItems, listWhen, type Quote, quoteOf } from '../../models/team-chat.ts'
+import {
+  chatDayGroups,
+  chatItems,
+  draftWhen,
+  fullWhen,
+  orderMessages,
+  type Quote,
+  quoteOf,
+} from '../../models/team-chat.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
+import { safeLink } from '../../models/web-link.ts'
 import type { TopicWork } from '../../models/work-share.ts'
 import { statusColor } from '../../models/work-threads.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
@@ -71,9 +81,15 @@ export interface TeamThreadProps {
   onSend(): void
   onMute(key: string, muted: boolean): void
   onReply(id: string | null): void
+  onReact?: ((id: string, emoji: string, remove: boolean) => void) | undefined
   onAddMembers?(key: string, peers: string[]): void
+  onDeleteChannel?(key: string): void
+  onLeaveChannel?(key: string): void
+  onRestoreChannel?(key: string): void
   /** The files that go with the next message (#371): uploading, ready or failed. */
   files?: readonly Attachment[]
+  /** The teammates and their agents that may be addressed as `@Name.code` (#832, #842), for the box's list. */
+  mentions?: readonly MentionPerson[]
   /** Files picked, pasted or dropped; none given: the thread takes no files. */
   onAddFiles?(files: File[]): void
   onRemoveFile?(id: number): void
@@ -93,16 +109,17 @@ export function TeamThread(props: TeamThreadProps) {
   const peer = team ? null : (view.roster.find(p => p.peer === scope) ?? null)
   const changed = peer?.pin === 'changed'
   const channel = isChannel(thread)
-  const messages = lines.filter(l => l.dir !== 'draft')
+  const archived = isArchivedChannel(thread)
+  const messages = orderMessages(lines.filter(l => l.dir !== 'draft'))
   const drafts = lines.filter(l => l.dir === 'draft')
-  const items = chatItems(messages, { t, now, unreadFrom })
+  const groups = chatDayGroups(chatItems(messages, { t, now, unreadFrom }))
   const scroll = useChatScroll(selected, messages)
   const reply = replyTo && !topic ? quoteOf(replyTo, messages, t) : null
   const named = team || channel
-  const canWrite = !disabled && !changed
+  const canWrite = !disabled && !changed && !archived
   // A message of files alone goes too (#371); not while one still uploads.
   const ready = files.filter(f => f.status === 'done')
-  const takesFiles = !!props.onAddFiles && !changed && view.files !== undefined
+  const takesFiles = !!props.onAddFiles && !changed && !archived && view.files !== undefined
   const sendable =
     (draft.trim() !== '' || ready.length > 0) &&
     !files.some(f => f.status === 'uploading') &&
@@ -139,29 +156,33 @@ export function TeamThread(props: TeamThreadProps) {
       <div className="team-scroll-wrap">
         <div className="team-scroll" ref={scroll.ref} onScroll={scroll.onScroll}>
           {!messages.length && !drafts.length && <p className="hint team-empty">{t('team.threadEmpty')}</p>}
-          {items.map(item =>
-            item.kind === 'day' ? (
-              <div key={item.key} className="team-day">
-                <span>{item.label}</span>
+          {groups.map(group => (
+            <div key={group.key} className="team-day-group" data-day={group.key}>
+              <div className="team-day">
+                <span>{group.label}</span>
               </div>
-            ) : item.kind === 'unread' ? (
-              <div key={item.key} className="team-unread-line" data-unread-line>
-                <span>{t('team.newMessages')}</span>
-              </div>
-            ) : (
-              <TeamMessage
-                key={item.key}
-                line={item.line}
-                first={item.first}
-                last={item.last}
-                named={named}
-                quote={item.line.replyTo ? quoteOf(item.line.replyTo, messages, t) : null}
-                flash={scroll.flash === item.line.id}
-                onReply={canWrite && item.line.text !== null ? pickReply : undefined}
-                onQuote={scroll.jumpTo}
-              />
-            ),
-          )}
+              {group.items.map(item =>
+                item.kind === 'unread' ? (
+                  <div key={item.key} className="team-unread-line" data-unread-line>
+                    <span>{t('team.newMessages')}</span>
+                  </div>
+                ) : (
+                  <TeamMessage
+                    key={item.key}
+                    line={item.line}
+                    first={item.first}
+                    last={item.last}
+                    named={named}
+                    quote={item.line.replyTo ? quoteOf(item.line.replyTo, messages, t) : null}
+                    flash={scroll.flash === item.line.id}
+                    onReply={canWrite && item.line.text !== null ? pickReply : undefined}
+                    onReact={canWrite && item.line.text !== null ? props.onReact : undefined}
+                    onQuote={scroll.jumpTo}
+                  />
+                ),
+              )}
+            </div>
+          ))}
         </div>
         {!scroll.atEnd && (
           <button
@@ -196,31 +217,44 @@ export function TeamThread(props: TeamThreadProps) {
             ))}
           </div>
         )}
-        {changed && <p className="hint">{t('team.sendChanged')}</p>}
-        <TeamComposer
-          value={draft}
-          inputRef={box}
-          placeholder={
-            channel ? t('team.channelPlaceholder') : team ? t('team.chatPlaceholder') : t('team.placeholder', { name })
-          }
-          disabled={disabled}
-          canSend={sendable}
-          onChange={props.onDraft}
-          onSend={props.onSend}
-          reply={reply}
-          onCancelReply={() => props.onReply(null)}
-          sendTitle={t('team.sendHint')}
-          {...(files.length > 0 && {
-            attachments: <Attachments id="team-attachments" list={files} onRemove={id => props.onRemoveFile?.(id)} />,
-          })}
-          {...(takesFiles && {
-            actions: <AttachButton disabled={disabled} onFiles={given => props.onAddFiles?.(given)} />,
-          })}
-          {...(topic && {
-            sendLabel: topic.members ? t('team.startChannel') : t('team.startTopic'),
-            header: <TopicFields view={view} topic={topic} onTopic={props.onTopic} />,
-          })}
-        />
+        {archived ? (
+          <p className="hint team-readonly-note">{t('team.channelReadOnly')}</p>
+        ) : (
+          <>
+            {changed && <p className="hint">{t('team.sendChanged')}</p>}
+            <TeamComposer
+              value={draft}
+              inputRef={box}
+              placeholder={
+                channel
+                  ? t('team.channelPlaceholder')
+                  : team
+                    ? t('team.chatPlaceholder')
+                    : t('team.placeholder', { name })
+              }
+              disabled={disabled}
+              canSend={sendable}
+              onChange={props.onDraft}
+              onSend={props.onSend}
+              reply={reply}
+              onCancelReply={() => props.onReply(null)}
+              sendTitle={t('team.sendHint')}
+              {...(props.mentions && { mentions: props.mentions })}
+              {...(files.length > 0 && {
+                attachments: (
+                  <Attachments id="team-attachments" list={files} onRemove={id => props.onRemoveFile?.(id)} />
+                ),
+              })}
+              {...(takesFiles && {
+                actions: <AttachButton disabled={disabled} onFiles={given => props.onAddFiles?.(given)} />,
+              })}
+              {...(topic && {
+                sendLabel: topic.members ? t('team.startChannel') : t('team.startTopic'),
+                header: <TopicFields view={view} topic={topic} onTopic={props.onTopic} />,
+              })}
+            />
+          </>
+        )}
       </div>
     </section>
   )
@@ -243,18 +277,25 @@ function ThreadHead({
   onTopic,
   onMute,
   onAddMembers,
+  onDeleteChannel,
+  onLeaveChannel,
+  onRestoreChannel,
   work = null,
 }: TeamThreadProps & { name: string; peer: TeamRosterPeer | null; channel: boolean; general: boolean }) {
   const t = useT()
   const { now } = useBoardContext()
+  const [confirming, setConfirming] = useState<'delete' | 'leave' | null>(null)
   const team = keyParts(selected)?.scope === 'team'
   const changed = peer?.pin === 'changed'
+  const archived = isArchivedChannel(thread)
   // A channel's members by this board's names for them, this board left out (#355).
   const memberNames = (thread?.members ?? [])
     .filter(m => m !== view.me.peer)
     .map(m => view.roster.find(p => p.peer === m)?.name ?? t('team.formerOne'))
   const where = channel
-    ? t('team.channelOf', { names: memberNames.join(', ') })
+    ? memberNames.length
+      ? t('team.channelOf', { names: memberNames.join(', ') })
+      : t('team.channelAlone')
     : team
       ? general
         ? null
@@ -266,11 +307,14 @@ function ThreadHead({
   const link = safeLink(thread?.link)
   // The team chat's mute is its own threads', not a channel's.
   const chatMuted = team && !channel && agents?.peers.team?.muted === true
-  // Who may be added: in the roster, not a member yet; only in a channel this board started.
+  // Who may be added: in the roster, not a member yet; only in an active channel this board started.
   const addable =
-    channel && thread?.by === 'me' && onAddMembers && agents
+    channel && !archived && thread?.by === 'me' && onAddMembers && agents
       ? view.roster.filter(p => !(thread?.members ?? []).includes(p.peer))
       : []
+  const creatorName = thread?.archived
+    ? (view.roster.find(p => p.peer === thread.archived?.by)?.name ?? t('team.formerOne'))
+    : ''
   return (
     <header className="team-thread-head">
       <div className="team-thread-bar">
@@ -305,7 +349,29 @@ function ThreadHead({
             {t('team.newTopic')}
           </button>
         )}
-        {thread && (
+        {channel && !archived && thread?.by === 'me' && agents && onDeleteChannel && (
+          <button
+            type="button"
+            className="mini danger"
+            data-channel-delete
+            disabled={disabled}
+            onClick={() => setConfirming('delete')}
+          >
+            {t('team.deleteChannel')}
+          </button>
+        )}
+        {channel && !archived && thread?.by !== 'me' && agents && onLeaveChannel && (
+          <button
+            type="button"
+            className="mini danger"
+            data-channel-leave
+            disabled={disabled}
+            onClick={() => setConfirming('leave')}
+          >
+            {t('team.leaveChannel')}
+          </button>
+        )}
+        {thread && !archived && (
           <Switch
             name="mute"
             on={!thread.muted}
@@ -315,7 +381,80 @@ function ThreadHead({
           />
         )}
       </div>
-      {!general && thread && <TopicAsThread topic={selected} work={work} agents={agents} disabled={disabled} />}
+      {confirming && thread && (
+        <div className="team-channel-confirm" role="alertdialog" data-channel-confirm={confirming}>
+          <p>
+            {confirming === 'delete'
+              ? t('team.deleteChannelConfirm', { channel: title })
+              : archived
+                ? t('team.removeChannelConfirm', { channel: title })
+                : t('team.leaveChannelConfirm', { channel: title })}
+          </p>
+          <div className="team-channel-confirm-actions">
+            <button
+              type="button"
+              className="mini"
+              data-channel-cancel
+              disabled={disabled}
+              onClick={() => setConfirming(null)}
+            >
+              {t('team.cancel')}
+            </button>
+            <button
+              type="button"
+              className="mini danger-solid"
+              data-channel-confirm-go
+              disabled={disabled}
+              onClick={() => {
+                const op = confirming
+                setConfirming(null)
+                if (op === 'delete') onDeleteChannel?.(thread.key)
+                else onLeaveChannel?.(thread.key)
+              }}
+            >
+              {confirming === 'delete'
+                ? t('team.deleteChannel')
+                : archived
+                  ? t('team.removeChannel')
+                  : t('team.leaveChannel')}
+            </button>
+          </div>
+        </div>
+      )}
+      {archived && thread?.archived && (
+        <div className="team-archived-banner" data-channel-archived>
+          <p>{t('team.channelDeletedBy', { name: creatorName })}</p>
+          {agents && ((!thread.archived.restored && onRestoreChannel) || onLeaveChannel) && (
+            <div className="team-archived-actions">
+              {!thread.archived.restored && onRestoreChannel && (
+                <button
+                  type="button"
+                  className="mini"
+                  data-channel-restore
+                  disabled={disabled}
+                  onClick={() => onRestoreChannel(thread.key)}
+                >
+                  {t('team.restoreChannel')}
+                </button>
+              )}
+              {onLeaveChannel && (
+                <button
+                  type="button"
+                  className="mini danger"
+                  data-channel-leave
+                  disabled={disabled}
+                  onClick={() => setConfirming('leave')}
+                >
+                  {t('team.removeChannel')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {!general && thread && (!archived || work) && (
+        <TopicAsThread topic={selected} work={work} agents={agents} disabled={disabled} />
+      )}
       {addable.length > 0 && thread && (
         <AddMember peers={addable} disabled={disabled} onAdd={id => onAddMembers?.(thread.key, [id])} />
       )}
@@ -364,8 +503,10 @@ function AgentDraft({
         <span>{t('team.draftFromAgent')}</span>
         {line.agent && <code>{line.agent}</code>}
         {line.reason && <span>{draftWhy(line.reason, t)}</span>}
-        {/* When the agent wrote it (#415): two drafts of one file are told apart by it. */}
-        <span className="team-draft-when">{listWhen(line.ts, t, now)}</span>
+        {/* When the agent wrote it (#415, #465): two drafts of one file are told apart by it. */}
+        <span className="team-draft-when" title={fullWhen(line.ts, t)}>
+          {draftWhen(line.ts, t, now)}
+        </span>
       </div>
       {quote && <QuoteView quote={quote} onQuote={onQuote} />}
       {(line.text !== '' || !line.file) && <MessageText text={line.text ?? ''} />}
@@ -492,25 +633,33 @@ function AddMember({
  * it follows new messages while the reader is at the end and counts the ones that came in while
  * they are not; a quote's jump centres the message answered and lights it once.
  */
+const msgKey = (m: Pick<ThreadLine, 'dir' | 'id'>): string => `${m.dir}:${m.id}`
+
 function useChatScroll(key: string, messages: readonly ThreadLine[]) {
   const ref = useRef<HTMLDivElement>(null)
   const opened = useRef<string | null>(null)
-  const seen = useRef(0)
+  const seen = useRef<Set<string>>(new Set())
   const end = useRef(true)
   const [atEnd, setAtEnd] = useState(true)
   const [fresh, setFresh] = useState(0)
   const [flash, setFlash] = useState<string | null>(null)
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const behavior = (): ScrollBehavior => (reducedMotion.matches ? 'auto' : 'smooth')
-  const count = messages.length
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new thread or a new message is when to look
+  const sig = messages.map(msgKey).join('\n')
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current)
+    },
+    [],
+  )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new thread or a new set of messages is when to look
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     if (opened.current !== key) {
-      if (!count) return
+      if (!messages.length) return
       opened.current = key
-      seen.current = count
+      seen.current = new Set(messages.map(msgKey))
       const line = el.querySelectorAll<HTMLElement>('[data-unread-line]')[0]
       // Clear of the day's pill that sticks to the top.
       if (line) el.scrollTop = Math.max(0, line.offsetTop - UNREAD_ROOM)
@@ -520,16 +669,14 @@ function useChatScroll(key: string, messages: readonly ThreadLine[]) {
       setFresh(0)
       return
     }
-    if (count <= seen.current) {
-      seen.current = count
-      return
-    }
-    const added = messages.slice(seen.current).filter(m => m.dir === 'in').length
-    const mine = messages.slice(seen.current).some(m => m.dir === 'out')
-    seen.current = count
+    const freshMsgs = messages.filter(m => !seen.current.has(msgKey(m)))
+    seen.current = new Set(messages.map(msgKey))
+    if (!freshMsgs.length) return
+    const added = freshMsgs.filter(m => m.dir === 'in').length
+    const mine = freshMsgs.some(m => m.dir === 'out')
     if (end.current || mine) el.scrollTo({ top: el.scrollHeight, behavior: behavior() })
-    else setFresh(n => n + added)
-  }, [key, count])
+    else if (added > 0) setFresh(n => n + added)
+  }, [key, sig])
   return {
     ref,
     atEnd,

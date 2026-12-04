@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { BRIEF_VERSION } from '../../src/core/brief.ts'
+import { BRIEF_VERSION, CODEX_BRIEF_VERSION } from '../../src/core/brief.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 const ID = '01a15a8a-bd97-7701-a7f7-401e4bec3147'
@@ -45,8 +45,25 @@ test('Codex SessionStart gives the card brief, without Claude profile metadata o
   expect(out.hookSpecificOutput.additionalContext).toContain('board doing')
   expect(out.hookSpecificOutput.additionalContext).toContain(`board --session ${ID}`)
   expect(out.hookSpecificOutput.additionalContext).not.toContain('CronCreate')
-  expect(readCard(box)).toMatchObject({ briefV: BRIEF_VERSION })
+  expect(readCard(box)).toMatchObject({ briefV: CODEX_BRIEF_VERSION })
   expect(readCard(box)?.profileDir).toBeUndefined()
+})
+
+test('native Codex hook refreshes post-#918 sessions and gates Workdesk guidance', async () => {
+  const box = await sandbox()
+  configure(box)
+  const file = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  const env = { HERDR_ENV: '1' }
+  const setWorkers = (workerBriefSessions: string[]) =>
+    writeFileSync(file, JSON.stringify({ language: 'en', port: 9, workdesk: { workerBriefSessions } }))
+  setWorkers(['another-id'])
+  putCard(box, { briefV: CODEX_BRIEF_VERSION })
+  const other = await hook(box, 'UserPromptSubmit', 'next step', env)
+  expect(other).not.toContain('Workdesk rule 8')
+  expect(other).toContain('board ask')
+  expect(readCard(box)?.briefV).toBe(CODEX_BRIEF_VERSION + 1)
+  setWorkers([ID])
+  expect(await hook(box, 'SessionStart', '', env)).toContain('Workdesk rule 8')
 })
 
 test('first prompt briefs an already running Codex session; subsequent prompts clear ask/pin without another brief', async () => {
@@ -91,7 +108,7 @@ test('a pure Codex root can update its board card without a Claude identity or p
 test('a reminder preserves ask; waiting sessions get the same wait reminder as Claude', async () => {
   const box = await sandbox()
   configure(box)
-  putCard(box, { briefV: BRIEF_VERSION, ask: 'Push?', askSince: 1, pin: 'me', wait: 'CI' })
+  putCard(box, { briefV: CODEX_BRIEF_VERSION, ask: 'Push?', askSince: 1, pin: 'me', wait: 'CI' })
   expect(await hook(box, 'UserPromptSubmit', '[board reminder] check CI')).toContain(
     'This session\u0027s card says it waits for',
   )
@@ -110,6 +127,29 @@ test('Claude, pi and a replaced Codex session never receive a Codex brief or a c
     expect(await hook(box, 'SessionStart')).toBe('')
     expect(readCard(box)).toBeNull()
   }
+})
+
+test("a resumed Codex pane herdr reports no session for is the hook's session by its `codex resume <id>` command", async () => {
+  const box = await sandbox()
+  configure(box)
+  const running = (...argv: string[]) => ({
+    result: { process_info: { shell_pid: 1, foreground_processes: [{ pid: 2, argv, name: 'codex' }] } },
+  })
+  box.state({
+    'agent get p1': { result: { agent: { agent: 'codex' } } },
+    'pane process-info --pane p1': running('codex', 'resume', ID, '--no-daemon'),
+  })
+  putCard(box, { briefV: CODEX_BRIEF_VERSION, ask: 'Push?', askSince: 1 })
+  expect(await hook(box, 'UserPromptSubmit', 'yes')).toBe('')
+  expect(readCard(box)?.ask).toBeUndefined()
+  // A fresh Codex (no resume) without a session yet stays unbriefed, as before.
+  box.state({
+    'agent get p1': { result: { agent: { agent: 'codex' } } },
+    'pane process-info --pane p1': running('codex', '--no-daemon'),
+  })
+  putCard(box, { ask: 'Push?', askSince: 1 })
+  expect(await hook(box, 'SessionStart')).toBe('')
+  expect(readCard(box)?.ask).toBe('Push?')
 })
 
 test('a Codex child, missing pane context or irrelevant event does not even query herdr', async () => {
@@ -254,4 +294,64 @@ test('a Claude or pi bridge session carrying an inherited CODEX_THREAD_ID keeps 
     expect(JSON.parse(readFileSync(join(box.cards, 'claude-own.json'), 'utf8')).doing).toBe(agent)
     expect(readCard(box)).toBeNull()
   }
+})
+
+test('Codex hears of threads where config.json turns them on, and is not promised a wake from sleep', async () => {
+  const off = await sandbox()
+  configure(off)
+  const plain = JSON.parse(await hook(off, 'SessionStart')).hookSpecificOutput.additionalContext
+  expect(plain).not.toContain('board thread post')
+  expect(plain).not.toContain('waking it if it sleeps')
+
+  const on = await sandbox()
+  configure(on)
+  const config = join(on.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  writeFileSync(config, '{"language":"en","port":9,"threads":true}')
+  const text = JSON.parse(await hook(on, 'SessionStart')).hookSpecificOutput.additionalContext
+  expect(text).toContain('board thread post <key>')
+  expect(text).toContain('board remind <when>')
+  expect(text).not.toContain('waking it if it sleeps')
+  writeFileSync(config, '{"language":"en","port":9,"threads":{"agents":false}}')
+  expect(JSON.parse(await hook(on, 'SessionStart')).hookSpecificOutput.additionalContext).not.toContain('board thread')
+})
+
+test('a Codex card briefed with the Claude count is briefed again once; one at the Codex count is not', async () => {
+  const box = await sandbox()
+  configure(box)
+  putCard(box, { briefV: BRIEF_VERSION })
+  expect(await hook(box, 'UserPromptSubmit', 'next task')).toContain('every Codex session')
+  expect(readCard(box)).toMatchObject({ briefV: CODEX_BRIEF_VERSION })
+  expect(await hook(box, 'UserPromptSubmit', 'next task')).toBe('')
+})
+
+test('Codex gets MCP-first brief when agent-board is in config.toml (#911); boardMcp: false or no entry keeps commands', async () => {
+  const box = await sandbox()
+  configure(box)
+  const home = box.env.USERPROFILE as string
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  // No entry in config.toml: command brief as before.
+  const withoutEntry = JSON.parse(await hook(box, 'SessionStart')).hookSpecificOutput.additionalContext as string
+  expect(withoutEntry).toContain('- board doing')
+  expect(withoutEntry).not.toContain("agent-board` MCP server's tools")
+
+  // Entry in ~/.codex/config.toml (plus Team on): MCP-first brief with --session fallback and MCP waitReminder.
+  writeFileSync(config, JSON.stringify({ language: 'en', port: 9, team: { hub: 'wss://hub.example', name: 'anna' } }))
+  mkdirSync(join(home, '.codex'), { recursive: true })
+  writeFileSync(join(home, '.codex', 'config.toml'), '[mcp_servers.agent-board]\nurl = "http://127.0.0.1:9/mcp"\n')
+  const withEntry = JSON.parse(await hook(box, 'SessionStart')).hookSpecificOutput.additionalContext as string
+  expect(withEntry).toContain("Use the `agent-board` MCP server's tools")
+  expect(withEntry).toContain('- card: op `cat`')
+  expect(withEntry).toContain('- team: op `roster`')
+  expect(withEntry).toContain(`board --session ${ID} <command>`)
+  expect(withEntry).not.toContain('- board doing')
+
+  putCard(box, { briefV: CODEX_BRIEF_VERSION, wait: 'CI' })
+  const waitMsg = JSON.parse(await hook(box, 'UserPromptSubmit', 'next')).hookSpecificOutput.additionalContext as string
+  expect(waitMsg).toContain('card op doing / done / wait')
+
+  // boardMcp: false reverts to command brief even with config.toml entry present.
+  writeFileSync(config, '{"language":"en","port":9,"boardMcp":false}')
+  const disabled = JSON.parse(await hook(box, 'SessionStart')).hookSpecificOutput.additionalContext as string
+  expect(disabled).toContain('- board doing')
+  expect(disabled).not.toContain("agent-board` MCP server's tools")
 })

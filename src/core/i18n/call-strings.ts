@@ -16,6 +16,8 @@ export const CALL_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'call.done': '{n} done',
     'call.more': '+{n}',
     'call.steps': '{done}/{total}',
+    'call.started': 'MokuPilot call started',
+    'call.ended': 'MokuPilot call ended',
   },
   ru: {
     'call.of': 'Звонок · {name}',
@@ -34,5 +36,7 @@ export const CALL_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'call.done': 'готово: {n}',
     'call.more': '+{n}',
     'call.steps': '{done}/{total}',
+    'call.started': 'Звонок в MokuPilot начался',
+    'call.ended': 'Звонок в MokuPilot завершился',
   },
 }

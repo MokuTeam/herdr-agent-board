@@ -20,10 +20,10 @@ import type { ColumnId, Item } from '../core/types.ts'
 import { type BoardServer, startServer } from '../server/app.ts'
 import * as actions from '../services/actions.ts'
 import { collect } from '../services/board.ts'
-import { startCompactor } from '../services/compactor.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { goBack } from '../services/nav.ts'
 import { startScheduler } from '../services/scheduler.ts'
+import { createTurnResume } from '../services/turn-resume.ts'
 import { openWeb } from '../services/web-open.ts'
 import { ACTION, hitAt, parseMouse, tokens } from './input.ts'
 import { headerRows, isWide, render, type Size } from './render.ts'
@@ -54,6 +54,7 @@ const cfg = liveConfig(() => {
 })
 const deps = defaultDeps(cfg, webLog)
 const state = createState(cfg, OVERLAY || !PANE)
+const turnResume = cfg.web === false ? createTurnResume({ cfg, log: webLog }) : null
 
 const size = (): Size => ({ columns: out.columns || 80, rows: out.rows || 24 })
 
@@ -95,8 +96,16 @@ async function refresh(): Promise<void> {
     for (const e of entries) if (!state.alarms.has(e.key)) state.alarms.set(e.key, e)
     state.scheduled = entries.length
     state.loadError = null
+    try {
+      turnResume?.observe(state.items)
+    } catch (err) {
+      webLog(`turn-resume: ${messageOf(err)}`)
+    }
   } catch (err) {
     state.loadError = messageOf(err)
+    try {
+      turnResume?.observeFailure()
+    } catch {}
   } finally {
     state.loading = false
     refreshing = false
@@ -146,6 +155,8 @@ function clearCard(it: Item): void {
     doing: '',
     wait: '',
     waitSince: '',
+    callWait: '',
+    callWaits: '',
     ask: '',
     askSince: '',
     result: '',
@@ -243,7 +254,12 @@ function onAction(name: string): void {
     case 'wait':
       if (it)
         ask(t('tui.waitsFor', { name: it.name }), it.wait, text => {
-          save(it.key, text ? { wait: text, waitSince: Date.now(), by: 'user' } : { wait: '', waitSince: '' })
+          save(
+            it.key,
+            text
+              ? { wait: text, waitSince: Date.now(), callWait: '', callWaits: '', by: 'user' }
+              : { wait: '', waitSince: '', callWait: '', callWaits: '' },
+          )
           void refresh()
         })
       return
@@ -429,8 +445,7 @@ draw()
 void refresh()
 
 if (cfg.web !== false) void serve()
-// The web board's server runs the schedule and auto-compact (#378); without it, this board does.
+// The web board's server runs the schedule; without it, this board does.
 else {
   startScheduler({ deps, onChange: () => void refresh() })
-  startCompactor({ deps, onChange: () => void refresh() })
 }

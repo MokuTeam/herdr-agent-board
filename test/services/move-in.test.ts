@@ -1,0 +1,605 @@
+// The target's half of a move to another device (#616 part 2, services/move-in.ts), with real git:
+// a checkout here that the session left from (the master's case), its remote a bare repository of
+// the test. The changes that come are written in it last and taken out again when the resume does
+// not start, so the next try finds it clean; a file that becomes a folder is deleted first; check()
+// changes nothing in a checkout; a file of the checkout's own that git does not show is never written over.
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { writeCard } from '../../src/adapters/cards.ts'
+import { claudeProjects } from '../../src/adapters/known-folders.ts'
+import { worktreePath } from '../../src/core/launch/names.ts'
+import type { MovePack } from '../../src/core/move-device.ts'
+import { nodesConfig } from '../../src/core/nodes.ts'
+import { createMoveIn, defaultMoveRepo, type MoveIn, type MoveInDeps } from '../../src/services/move-in.ts'
+import { isolatedHome } from '../support/env.ts'
+
+const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
+const ENV = {
+  GIT_AUTHOR_NAME: 'Anna',
+  GIT_AUTHOR_EMAIL: 'anna@example.com',
+  GIT_COMMITTER_NAME: 'Anna',
+  GIT_COMMITTER_EMAIL: 'anna@example.com',
+}
+let home = ''
+let co = ''
+let bare = ''
+let started: { body: Record<string, unknown>; session: string }[] = []
+let startOk = true
+const gitEnvKept: Record<string, string | undefined> = {}
+
+function setGitEnv(vars: Record<string, string>): void {
+  for (const [k, v] of Object.entries(vars)) {
+    if (!(k in gitEnvKept)) gitEnvKept[k] = process.env[k]
+    process.env[k] = v
+  }
+}
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(gitEnvKept)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+    delete gitEnvKept[k]
+  }
+})
+
+function git(cwd: string, ...args: string[]): string {
+  const r = Bun.spawnSync(['git', ...args], { cwd, env: { ...process.env, ...ENV } })
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr.toString()}`)
+  return r.stdout.toString().trim()
+}
+const sha = (s: string): string => createHash('sha256').update(s).digest('hex')
+
+beforeEach(() => {
+  home = isolatedHome()
+  bare = join(home, 'remote.git')
+  mkdirSync(bare)
+  git(bare, 'init', '--bare', '--quiet', '-b', 'main')
+  co = join(home, 'atlas')
+  mkdirSync(co)
+  git(co, 'init', '--quiet', '-b', 'feature-x')
+  writeFileSync(join(co, 'README.md'), 'atlas\n')
+  writeFileSync(join(co, 'foo'), 'a file\n')
+  writeFileSync(join(co, '.gitignore'), '.env\n')
+  git(co, 'add', '.')
+  git(co, 'commit', '--quiet', '-m', 'first')
+  git(co, 'remote', 'add', 'origin', bare)
+  git(co, 'push', '--quiet', '-u', 'origin', 'feature-x')
+  // The session left from here: its card says where.
+  writeCard(S, { moved: { to: 'server-1', cwd: co, at: 1 } })
+  started = []
+  startOk = true
+})
+
+const head = (): string => git(co, 'rev-parse', 'HEAD')
+
+function moveIn(over: Partial<MoveInDeps> = {}): MoveIn {
+  const dir = join(home, '.claude')
+  mkdirSync(dir, { recursive: true })
+  return createMoveIn({
+    node: () => null,
+    profiles: () => ({ list: [{ id: 'default', dir, title: 'Default', hidden: false }] }) as never,
+    start: async (body, session) => {
+      started.push({ body: body as Record<string, unknown>, session })
+      return startOk ? { ok: true, id: 'L1' } : { ok: false, field: 'launch', error: 'herdr did not answer' }
+    },
+    launch: () => undefined,
+    workspaces: async () => [],
+    lanes: () => new Set(['atlas']),
+    log: () => {},
+    repo: {
+      ...defaultMoveRepo(),
+      // The remote is a folder of the test: its address is what the pack says.
+      checkout: async d => (existsSync(d) ? { root: co, address: 'github.com/anna/atlas' } : null),
+    },
+    ...over,
+  })
+}
+
+async function put(m: MoveIn, text: string): Promise<string> {
+  const h = sha(text)
+  const r = await m.put(h, new Response(text).body)
+  if (!r.ok) throw new Error(r.why)
+  return h
+}
+
+async function pack(m: MoveIn, changes: Record<string, string>, deleted: string[] = []): Promise<MovePack> {
+  const t = await put(m, `${JSON.stringify({ cwd: '/elsewhere', sessionId: S })}\n`)
+  const files: MovePack['files'] = [{ kind: 'transcript', path: '', size: 10, sha256: t, mode: 0o644 }]
+  for (const [path, text] of Object.entries(changes))
+    files.push({ kind: 'change', path, size: text.length, sha256: await put(m, text), mode: 0o644 })
+  return {
+    v: 1,
+    session: S,
+    name: 'Atlas',
+    category: 'atlas',
+    profile: 'default',
+    workspace: 'Atlas',
+    cwd: '/elsewhere',
+    folder: {
+      url: 'git@github.com:anna/atlas.git',
+      address: 'github.com/anna/atlas',
+      branch: 'feature-x',
+      subdir: '',
+      head: head(),
+      deleted,
+    },
+    files,
+    entries: [],
+    trusted: false,
+    from: 'server-1',
+  }
+}
+
+test('a resume that does not start takes the changes out again: the next try finds the checkout clean', async () => {
+  const m = moveIn()
+  const p = await pack(m, { 'notes/a.md': 'note\n' }, ['README.md'])
+  startOk = false
+  const r = await m.commit(p)
+  expect(r).toMatchObject({ ok: false, error: 'launch' })
+  expect(git(co, 'status', '--porcelain')).toBe('')
+  startOk = true
+  const again = await m.commit(p)
+  expect(again.ok).toBe(true)
+  expect(readFileSync(join(co, 'notes', 'a.md'), 'utf8')).toBe('note\n')
+  expect(existsSync(join(co, 'README.md'))).toBe(false)
+})
+
+test('a file that became a folder: the deletion goes first', async () => {
+  const m = moveIn()
+  const p = await pack(m, { 'foo/bar': 'inside\n' }, ['foo'])
+  expect((await m.commit(p)).ok).toBe(true)
+  expect(readFileSync(join(co, 'foo', 'bar'), 'utf8')).toBe('inside\n')
+})
+
+test('check() changes nothing in the checkout, even when the remote moved on; the commit fast-forwards', async () => {
+  const m = moveIn()
+  // Another clone pushes a commit: the checkout here is behind.
+  const other = join(home, 'other')
+  git(home, 'clone', '--quiet', '-b', 'feature-x', bare, other)
+  writeFileSync(join(other, 'web.ts'), 'x\n')
+  git(other, 'add', '.')
+  git(other, 'commit', '--quiet', '-m', 'more')
+  git(other, 'push', '--quiet')
+  const before = head()
+  const p = await pack(m, {})
+  p.folder.head = git(other, 'rev-parse', 'HEAD')
+  const c = await m.check(p)
+  expect(c.ok).toBe(true)
+  expect(head()).toBe(before)
+  expect((await m.commit(p)).ok).toBe(true)
+  expect(head()).toBe(p.folder.head)
+})
+
+test("a file of the checkout's own that git does not show is never written over", async () => {
+  const m = moveIn()
+  writeFileSync(join(co, '.env'), 'TOKEN=mine\n')
+  const p = await pack(m, { '.env': 'TOKEN=theirs\n' })
+  const r = await m.commit(p)
+  expect(r).toMatchObject({ ok: false, error: 'repo' })
+  expect(readFileSync(join(co, '.env'), 'utf8')).toBe('TOKEN=mine\n')
+  expect(started).toEqual([])
+})
+
+const S2 = '11111111-2222-4333-8444-555566667777'
+const REMOTE_URL = 'https://example.test/anna/atlas.git'
+const REMOTE_ADDR = 'example.test/anna/atlas'
+
+function setupExampleRemote(): { seed: string; bareRepo: string; mainHead: string; featureHead: string } {
+  const seed = join(home, 'seed')
+  mkdirSync(join(seed, 'src'), { recursive: true })
+  git(seed, 'init', '--quiet', '-b', 'main')
+  writeFileSync(join(seed, 'README.md'), 'atlas\n')
+  writeFileSync(join(seed, 'src', 'index.ts'), 'export {}\n')
+  git(seed, 'add', '.')
+  git(seed, 'commit', '--quiet', '-m', 'main-commit')
+  const bareRepo = join(home, 'example-atlas.git')
+  git(home, 'clone', '--quiet', '--bare', seed, bareRepo)
+  git(seed, 'remote', 'add', 'origin', bareRepo)
+  const mainHead = git(seed, 'rev-parse', 'HEAD')
+  git(seed, 'checkout', '--quiet', '-b', 'feature-x')
+  writeFileSync(join(seed, 'feature.txt'), 'feat\n')
+  git(seed, 'add', '.')
+  git(seed, 'commit', '--quiet', '-m', 'feature-commit')
+  git(seed, 'push', '--quiet', '-u', 'origin', 'feature-x')
+  const featureHead = git(seed, 'rev-parse', 'HEAD')
+  setGitEnv({
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.${bareRepo.replace(/\\/g, '/')}.insteadOf`,
+    GIT_CONFIG_VALUE_0: REMOTE_URL,
+  })
+  return { seed, bareRepo, mainHead, featureHead }
+}
+
+async function laptopPack(
+  m: MoveIn,
+  o: {
+    session?: string
+    url?: string
+    address?: string
+    branch?: string
+    subdir?: string
+    head: string
+    changes?: Record<string, string>
+    identity?: { name: string; email: string }
+  },
+): Promise<MovePack> {
+  const session = o.session ?? S2
+  const t = await put(m, `${JSON.stringify({ cwd: '/laptop/atlas', sessionId: session })}\n`)
+  const files: MovePack['files'] = [{ kind: 'transcript', path: '', size: 10, sha256: t, mode: 0o644 }]
+  for (const [path, text] of Object.entries(o.changes ?? {}))
+    files.push({ kind: 'change', path, size: text.length, sha256: await put(m, text), mode: 0o644 })
+  return {
+    v: 1,
+    session,
+    name: 'Laptop Atlas',
+    category: 'atlas',
+    profile: 'default',
+    workspace: 'Atlas',
+    cwd: '/laptop/atlas',
+    folder: {
+      url: o.url ?? REMOTE_URL,
+      address: o.address ?? REMOTE_ADDR,
+      branch: o.branch ?? 'main',
+      subdir: o.subdir ?? '',
+      head: o.head,
+      deleted: [],
+      ...(o.identity && { identity: o.identity }),
+    },
+    files,
+    entries: [],
+    trusted: false,
+    from: 'laptop',
+  }
+}
+
+test('laptop-born session moves to master: check previews without cloning, commit clones under nodes.workRoot (or ~/work) and resumes', async () => {
+  const { featureHead, mainHead } = setupExampleRemote()
+  const workRoot = join(home, 'master-work')
+  const m = moveIn({
+    repo: defaultMoveRepo(),
+    nodes: () => nodesConfig({ workRoot }),
+    known: () => [],
+  })
+  const managed = join(workRoot, 'example.test', 'anna', 'atlas')
+  const p = await laptopPack(m, { branch: 'feature-x', head: featureHead, changes: { 'notes/b.md': 'from-laptop\n' } })
+
+  // check() reports where it would clone without touching disk.
+  const checked = await m.check(p)
+  expect(checked).toMatchObject({ ok: true, cwd: managed })
+  expect(existsSync(managed)).toBe(false)
+
+  // commit() clones under nodes.workRoot, makes the branch worktree, applies changes and resumes.
+  const committed = await m.commit(p)
+  const expectedWt = worktreePath(managed, 'feature-x')
+  expect(committed.ok).toBe(true)
+  if (!committed.ok) throw new Error(committed.why)
+  expect(realpathSync(committed.cwd)).toBe(realpathSync(expectedWt))
+  expect(readFileSync(join(expectedWt, 'notes', 'b.md'), 'utf8')).toBe('from-laptop\n')
+  expect(started).toHaveLength(1)
+  expect(started[0]?.session).toBe(S2)
+  expect(realpathSync(String(started[0]?.body.cwd))).toBe(realpathSync(expectedWt))
+
+  // Without nodes.workRoot, default is ~/work.
+  const S3 = '22222222-3333-4444-8555-666677778888'
+  const mDefault = moveIn({
+    repo: defaultMoveRepo(),
+    nodes: () => nodesConfig({}),
+    known: () => [],
+  })
+  const pDefault = await laptopPack(mDefault, { session: S3, branch: 'main', head: mainHead })
+  const resDefault = await mDefault.commit(pDefault)
+  const defaultRoot = join(homedir(), 'work', 'example.test', 'anna', 'atlas')
+  expect(resDefault.ok).toBe(true)
+  if (!resDefault.ok) throw new Error(resDefault.why)
+  expect(realpathSync(resDefault.cwd)).toBe(realpathSync(defaultRoot))
+})
+
+test('laptop-born session uses existing checkout on master (nodes.repos wins over known) and falls back when moved.cwd is gone', async () => {
+  const { mainHead } = setupExampleRemote()
+  const workRoot = join(home, 'master-work')
+  const own1 = join(home, 'Projects', 'atlas')
+  const own2 = join(home, 'Projects', 'atlas-alt')
+  mkdirSync(join(home, 'Projects'), { recursive: true })
+  git(home, 'clone', '--quiet', REMOTE_URL, own1)
+  git(home, 'clone', '--quiet', REMOTE_URL, own2)
+  const managed = join(workRoot, 'example.test', 'anna', 'atlas')
+
+  // Found via known() (subfolder leads to main checkout): no clone under workRoot.
+  const mKnown = moveIn({
+    repo: defaultMoveRepo(),
+    nodes: () => nodesConfig({ workRoot }),
+    known: () => ['/no/such/path', join(own1, 'src')],
+  })
+  const p1 = await laptopPack(mKnown, { branch: 'main', subdir: 'src', head: mainHead })
+  const r1 = await mKnown.commit(p1)
+  expect(r1.ok).toBe(true)
+  if (!r1.ok) throw new Error(r1.why)
+  expect(realpathSync(r1.cwd)).toBe(realpathSync(join(own1, 'src')))
+  expect(existsSync(managed)).toBe(false)
+
+  // nodes.repos wins over known(), matching address case-insensitively.
+  const S3 = '33333333-4444-4555-8666-777788889999'
+  const mRepos = moveIn({
+    repo: defaultMoveRepo(),
+    nodes: () => nodesConfig({ workRoot, repos: { 'Example.test/anna/atlas': own2 } }),
+    known: () => [own1],
+  })
+  const p2 = await laptopPack(mRepos, { session: S3, branch: 'main', head: mainHead })
+  const r2 = await mRepos.commit(p2)
+  expect(r2.ok).toBe(true)
+  if (!r2.ok) throw new Error(r2.why)
+  expect(realpathSync(r2.cwd)).toBe(realpathSync(own2))
+  expect(existsSync(managed)).toBe(false)
+
+  // Session whose card.moved.cwd was deleted falls back to known checkout instead of refusing.
+  const S4 = '44444444-5555-4666-8777-888899990000'
+  writeCard(S4, { moved: { to: 'server-1', cwd: join(home, 'deleted-old-checkout'), at: 1 } })
+  const p3 = await laptopPack(mKnown, { session: S4, branch: 'main', head: mainHead })
+  const r3 = await mKnown.commit(p3)
+  expect(r3.ok).toBe(true)
+  if (!r3.ok) throw new Error(r3.why)
+  expect(realpathSync(r3.cwd)).toBe(realpathSync(own1))
+})
+
+test('session that left master still returns to card.moved.cwd, even with nodes.repos; bad moved checkout still refuses', async () => {
+  const other = join(home, 'Projects', 'other-atlas')
+  mkdirSync(join(home, 'Projects'), { recursive: true })
+  git(home, 'clone', '--quiet', bare, other)
+  const m = moveIn({
+    nodes: () =>
+      nodesConfig({
+        workRoot: join(home, 'master-work'),
+        repos: { 'github.com/anna/atlas': other },
+      }),
+    known: () => [other],
+  })
+  const p = await pack(m, {})
+  // card.moved.cwd still exists on disk, but belongs to another repository -> refused (checked before commit clears card.moved).
+  const mWrong = moveIn({
+    repo: {
+      ...defaultMoveRepo(),
+      checkout: async d => (existsSync(d) ? { root: co, address: 'github.com/anna/other' } : null),
+    },
+    nodes: () => nodesConfig({ workRoot: join(home, 'master-work') }),
+    known: () => [other],
+  })
+  const refused = await mWrong.check(p)
+  expect(refused).toMatchObject({
+    ok: false,
+    error: 'repo',
+    why: `${co} is no longer a checkout of github.com/anna/atlas`,
+  })
+
+  const r = await m.commit(p)
+  expect(r.ok).toBe(true)
+  if (!r.ok) throw new Error(r.why)
+  expect(r.cwd).toBe(co)
+})
+
+test('laptop-born session is refused when address cannot be cloned', async () => {
+  const missingBare = join(home, 'missing-remote.git')
+  const missingUrl = 'https://example.test/anna/missing.git'
+  setGitEnv({
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.${missingBare.replace(/\\/g, '/')}.insteadOf`,
+    GIT_CONFIG_VALUE_0: missingUrl,
+  })
+  const m = moveIn({
+    repo: defaultMoveRepo(),
+    nodes: () => nodesConfig({ workRoot: join(home, 'master-work') }),
+    known: () => [],
+  })
+  const p = await laptopPack(m, {
+    url: missingUrl,
+    address: 'example.test/anna/missing',
+    branch: 'main',
+    head: 'a'.repeat(40),
+  })
+  const r = await m.commit(p)
+  expect(r.ok).toBe(false)
+  if (r.ok) throw new Error('expected refusal')
+  expect(r.error).toBe('repo')
+  expect(r.why).toMatch(/^cloning example\.test\/anna\/missing failed:/)
+  expect(started).toEqual([])
+})
+
+test('node move-in uses known checkout (including spaces in folder names), makes worktree for other branch, and leaves own git identity untouched', async () => {
+  const { mainHead, featureHead } = setupExampleRemote()
+  const own = join(home, 'Work', 'BSD', 'Life Remembered')
+  mkdirSync(join(home, 'Work', 'BSD'), { recursive: true })
+  git(home, 'clone', '--quiet', REMOTE_URL, own)
+  const nodeWork = join(home, 'node-work')
+  const managed = join(nodeWork, 'example.test', 'anna', 'atlas')
+  const m = moveIn({
+    node: () => ({ id: 'laptop', port: 12430, workRoot: nodeWork, listen: 'loopback', tls: false, relay: null }),
+    known: () => ['/no/such/path', join(own, 'src')],
+    repo: defaultMoveRepo(),
+    platform: 'linux',
+  })
+  writeFileSync(join(home, '.claude', '.credentials.json'), '{}')
+
+  const p1 = await laptopPack(m, {
+    branch: 'main',
+    subdir: 'src',
+    head: mainHead,
+    changes: { 'notes/from server.md': 'ok\n' },
+    identity: { name: 'Server Author', email: 'server@example.test' },
+  })
+  const c1 = await m.check(p1)
+  expect(c1.ok).toBe(true)
+  if (!c1.ok) throw new Error(c1.why)
+  expect(realpathSync(c1.cwd)).toBe(realpathSync(join(own, 'src')))
+  expect(existsSync(managed)).toBe(false)
+
+  const r1 = await m.commit(p1)
+  expect(r1.ok).toBe(true)
+  if (!r1.ok) throw new Error(r1.why)
+  expect(realpathSync(r1.cwd)).toBe(realpathSync(join(own, 'src')))
+  expect(readFileSync(join(own, 'notes', 'from server.md'), 'utf8')).toBe('ok\n')
+  expect(existsSync(managed)).toBe(false)
+  const emailCheck = Bun.spawnSync(['git', 'config', '--local', '--get', 'user.email'], { cwd: own })
+  expect(emailCheck.exitCode).not.toBe(0)
+
+  // A session on another branch gets a sibling worktree beside the known checkout.
+  const S3 = '55555555-6666-4777-8888-999900001111'
+  const p2 = await laptopPack(m, { session: S3, branch: 'feature-x', head: featureHead })
+  const r2 = await m.commit(p2)
+  const expectedWt = worktreePath(own, 'feature-x')
+  expect(r2.ok).toBe(true)
+  if (!r2.ok) throw new Error(r2.why)
+  expect(realpathSync(r2.cwd)).toBe(realpathSync(expectedWt))
+  expect(existsSync(managed)).toBe(false)
+})
+
+test('node move-in prefers node.repos over known (case-insensitive address) and falls back to node.workRoot ignoring master nodes config', async () => {
+  const { mainHead } = setupExampleRemote()
+  const own1 = join(home, 'Work', 'Client One')
+  const own2 = join(home, 'Work', 'Client Two')
+  mkdirSync(join(home, 'Work'), { recursive: true })
+  git(home, 'clone', '--quiet', REMOTE_URL, own1)
+  git(home, 'clone', '--quiet', REMOTE_URL, own2)
+  const nodeWork = join(home, 'node-work')
+  const managed = join(nodeWork, 'example.test', 'anna', 'atlas')
+
+  const mRepos = moveIn({
+    node: () => ({
+      id: 'laptop',
+      port: 12430,
+      workRoot: nodeWork,
+      listen: 'loopback',
+      tls: false,
+      relay: null,
+      repos: { 'Example.test/ANNA/atlas': own2 },
+    }),
+    known: () => [own1],
+    repo: defaultMoveRepo(),
+    platform: 'linux',
+  })
+  writeFileSync(join(home, '.claude', '.credentials.json'), '{}')
+  const p1 = await laptopPack(mRepos, { branch: 'main', head: mainHead })
+  const c1 = await mRepos.check(p1)
+  expect(c1.ok).toBe(true)
+  if (!c1.ok) throw new Error(c1.why)
+  expect(realpathSync(c1.cwd)).toBe(realpathSync(own2))
+  const r1 = await mRepos.commit(p1)
+  expect(r1.ok).toBe(true)
+  if (!r1.ok) throw new Error(r1.why)
+  expect(realpathSync(r1.cwd)).toBe(realpathSync(own2))
+  expect(existsSync(managed)).toBe(false)
+
+  // Without node.repos or known match, node ignores master's nodes config and clones under node.workRoot.
+  const S3 = '66666666-7777-4888-8999-000011112222'
+  const mFallback = moveIn({
+    node: () => ({ id: 'laptop', port: 12430, workRoot: nodeWork, listen: 'loopback', tls: false, relay: null }),
+    nodes: () => nodesConfig({ workRoot: join(home, 'master-work'), repos: { [REMOTE_ADDR]: own1 } }),
+    known: () => [],
+    repo: defaultMoveRepo(),
+    platform: 'linux',
+  })
+  const p2 = await laptopPack(mFallback, {
+    session: S3,
+    branch: 'main',
+    head: mainHead,
+    identity: { name: 'Server Author', email: 'server@example.test' },
+  })
+  const r2 = await mFallback.commit(p2)
+  expect(r2.ok).toBe(true)
+  if (!r2.ok) throw new Error(r2.why)
+  expect(realpathSync(r2.cwd)).toBe(realpathSync(managed))
+  expect(git(managed, 'config', '--local', '--get', 'user.email')).toBe('server@example.test')
+})
+
+test('node move-in resolves Windows-style paths with spaces from node.repos and known folders (including .claude.json)', async () => {
+  const stateFile = join(home, '.claude-win.json')
+  writeFileSync(
+    stateFile,
+    JSON.stringify({
+      projects: {
+        'C:/Work/BSD/Life Remembered': {},
+        'ssh:ops@212.132.106.55:/srv/git/x': {},
+      },
+    }),
+  )
+  expect(claudeProjects(stateFile, 'win32')).toEqual(['C:/Work/BSD/Life Remembered'])
+
+  const winDirs = new Set([
+    'C:/Work/BSD/Life Remembered',
+    'C:\\Work\\BSD\\Life Remembered',
+    'C:\\Work\\BSD\\Life Remembered\\sub dir',
+    'C:\\Work\\BSD\\Preferred Client',
+  ])
+  const winHead = 'b'.repeat(40)
+  const stubRepo = {
+    ...defaultMoveRepo(),
+    origin: async (dir: string) =>
+      dir === 'C:/Work/BSD/Life Remembered' || dir === 'C:\\Work\\BSD\\Preferred Client'
+        ? {
+            root: dir === 'C:/Work/BSD/Life Remembered' ? 'C:\\Work\\BSD\\Life Remembered' : dir,
+            origin: '212.132.106.55/srv/git/centium-liferemembered',
+          }
+        : null,
+    fetch: async () => ({ ok: true as const }),
+    state: async (_dir: string, ref: string) => ({
+      ok: true as const,
+      state: { branch: 'main', head: winHead, clean: true, ref, target: winHead },
+    }),
+    worktreeWith: async () => null,
+    isAncestor: async () => true,
+  }
+
+  let reposMap: Record<string, string> | undefined
+  let knownList = claudeProjects(stateFile, 'win32')
+  const m = moveIn({
+    node: () => ({
+      id: 'laptop',
+      port: 12430,
+      workRoot: '~',
+      listen: 'loopback',
+      tls: false,
+      relay: null,
+      ...(reposMap && { repos: reposMap }),
+    }),
+    known: () => knownList,
+    repo: stubRepo,
+    home: 'C:\\Users\\Roman',
+    platform: 'win32',
+    exists: f => f.endsWith('.credentials.json'),
+    isDir: dir => winDirs.has(dir),
+  })
+
+  const pMain = await laptopPack(m, {
+    url: 'ops@212.132.106.55:/srv/git/centium-liferemembered.git',
+    address: '212.132.106.55/srv/git/centium-liferemembered',
+    branch: 'main',
+    subdir: 'sub dir',
+    head: winHead,
+  })
+  expect(await m.check(pMain)).toMatchObject({ ok: true, cwd: 'C:\\Work\\BSD\\Life Remembered\\sub dir' })
+
+  const pBranch = await laptopPack(m, {
+    url: 'ops@212.132.106.55:/srv/git/centium-liferemembered.git',
+    address: '212.132.106.55/srv/git/centium-liferemembered',
+    branch: 'feature/x',
+    head: winHead,
+  })
+  expect(await m.check(pBranch)).toMatchObject({ ok: true, cwd: 'C:\\Work\\BSD\\Life Remembered-feature-x' })
+
+  reposMap = { '212.132.106.55/srv/git/centium-liferemembered': 'C:\\Work\\BSD\\Preferred Client' }
+  const pRepo = await laptopPack(m, {
+    url: 'ops@212.132.106.55:/srv/git/centium-liferemembered.git',
+    address: '212.132.106.55/srv/git/centium-liferemembered',
+    branch: 'main',
+    head: winHead,
+  })
+  expect(await m.check(pRepo)).toMatchObject({ ok: true, cwd: 'C:\\Work\\BSD\\Preferred Client' })
+
+  reposMap = undefined
+  knownList = []
+  expect(await m.check(pRepo)).toMatchObject({
+    ok: true,
+    cwd: 'C:\\Users\\Roman\\212.132.106.55\\srv\\git\\centium-liferemembered',
+  })
+})

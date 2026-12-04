@@ -4,6 +4,7 @@ import {
   header,
   INBOX_ALL,
   inboxText,
+  loopNotice,
   mentioned,
   newTopicNotice,
   nextBatchAt,
@@ -140,6 +141,7 @@ describe('config.json (design 9.2)', () => {
     expect(r.cfg.wake).toEqual({ gapSec: 60, maxPerHour: 10 })
     expect(r.cfg.batch.at).toEqual(['09:00', '18:00'])
     expect(r.cfg.loop).toBe(20)
+    expect(r.cfg.loopWindowMin).toBe(10)
     expect(r.cfg.refuse).toBe('once')
     expect(r.cfg.inbox).toEqual({ topic: 'hub', notice: 'title' })
     expect(r.cfg.socket.replaceAll('\\', '/')).toBe('/state/bridge.sock')
@@ -153,6 +155,10 @@ describe('config.json (design 9.2)', () => {
     expect(r.errors.join('\n')).toContain('one peer with role owner')
     expect(r.errors.join('\n')).toContain('inbox.topic')
     expect(r.errors.join('\n')).toContain('batch.at')
+    const badWindow = parseConfig({ ...ok, loopWindowMin: 0 }, '/s')
+    expect(badWindow.ok).toBe(false)
+    if (!badWindow.ok) expect(badWindow.errors.join('\n')).toContain('loopWindowMin:')
+    expect(loopNotice('aaaaaaaa', 20, 10)).toContain('20 agent messages within 10 min')
   })
   test('a publish entry names a host topic or another agent group (phase 3)', () => {
     const r = parseConfig(

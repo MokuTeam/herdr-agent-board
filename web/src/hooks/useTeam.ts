@@ -11,30 +11,38 @@
 // Each thread's unread messages (GET /api/team/unread, #355) come with it while the payload's count
 // is above 0; the thread on show in a page in front is read (POST /api/team/read { thread }), which
 // takes it off the head's count.
+// What the owner's phone asked and waits for the passkey here (GET /api/team/confirm, #377) comes
+// with it on this computer while the payload's teamWaiting says some does; confirmWaiting opens its
+// window. On the phone, such a send's 428 is told as waiting, not as refused.
 import { useEffect, useState } from 'react'
 import type { Translator } from '../../../src/core/types.ts'
 import { ApiError, api, errorText } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
-import { remotePage } from '../models/remote-page.ts'
+import { adminHere } from '../models/remote-page.ts'
 import {
   type AgentsChange,
   type AgentsView,
   type DraftLine,
   isAgentsView,
+  isDirectoryList,
   isTeamView,
   isThreadLines,
   isThreadList,
   isUnread,
+  isWaitingList,
   isWelcomeList,
   keyParts,
   offersTeam,
+  type PeerDirectory,
+  type ServicesChange,
   sendError,
   type TeamView,
   type ThreadLine,
   type ThreadView,
+  type Waiting,
   type Welcome,
 } from '../models/team.ts'
-import { confirmError, ownerPost } from '../models/team-confirm.ts'
+import { confirmError, confirmWaiting, ownerPost } from '../models/team-confirm.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { Store, useStore } from '../state/store.ts'
 import { useLatest } from './useLatest.ts'
@@ -56,6 +64,10 @@ export interface TeamNow {
   pending: string[]
   /** The agents' drafts that wait for the owner, every thread's (#415), oldest first. */
   drafts: DraftLine[]
+  /** What the owner's phone asked and waits for the passkey here (#377); none on a remote page. */
+  waiting: Waiting[]
+  /** The peers' agent directories (#832): whom the composer offers after `@`. */
+  directory?: PeerDirectory[]
 }
 
 /**
@@ -83,6 +95,8 @@ export interface TeamSource {
    * door, delivery follows), and a new topic is then the thread on show; false: refused, and toasted.
    */
   send(text: string, topic?: NewTopic, replyTo?: string, file?: SendFile): Promise<boolean>
+  /** Adds or removes an emoji reaction on a message (#687). */
+  react(message: string, emoji: string, remove: boolean): Promise<boolean>
   trust(peer: string): Promise<void>
   /** Sends an agent's draft (it goes marked as an agent request); false: refused, and toasted. */
   sendDraft(id: string): Promise<boolean>
@@ -91,15 +105,25 @@ export interface TeamSource {
   mute(key: string, muted: boolean): Promise<void>
   /** One change of the owner's switches (the team chat's mute among them). */
   setAgents(change: AgentsChange): Promise<void>
+  /** Adds or removes one of the owner's service agents (#819). */
+  setServices(change: ServicesChange): Promise<void>
   /** More members for a channel this board started (#355). */
   addMembers(key: string, peers: string[]): Promise<void>
+  /** Deletes a channel this board started (#854): removes locally and archives for members. */
+  deleteChannel(key: string): Promise<boolean>
+  /** Leaves a channel another board started (#854): removes locally and notifies active members. */
+  leaveChannel(key: string): Promise<boolean>
+  /** Restores an archived channel back into the channels list as read-only (#854). */
+  restoreChannel(key: string): Promise<void>
   /** A new member's welcome settled: their switches and the channels they join (#355). */
   welcome(w: Welcome): Promise<void>
+  /** Opens the confirmation window of what the owner's phone asked (#377); the panel follows. */
+  confirmWaiting(id: string): Promise<void>
   /**
-   * The panel open or not, the payload's teamRev and its unread count: fetched on opening and on
-   * each new revision or count while open.
+   * The panel open or not, the payload's teamRev, its unread count and what waits for the passkey
+   * (#377): fetched on opening and on each new revision or count while open.
    */
-  sync(open: boolean, rev: number, unread?: number): void
+  sync(open: boolean, rev: number, unread?: number, waiting?: number): void
 }
 
 export interface TeamDeps {
@@ -123,6 +147,8 @@ const EMPTY: TeamNow = {
   agents: null,
   pending: [],
   drafts: [],
+  waiting: [],
+  directory: [],
 }
 
 /** The panel's data without React: useTeam draws from it. */
@@ -131,8 +157,9 @@ export function teamSource(deps: TeamDeps): TeamSource {
   let open = false
   let rev = 0
   let unreadTotal = 0
+  let waitingTotal = 0
   const visible = deps.visible ?? inFront
-  const remote = deps.remote ?? remotePage
+  const remote = deps.remote ?? (() => !adminHere())
   // Only the latest fetch is drawn: an older one may come back after it.
   let asked = 0
 
@@ -167,8 +194,25 @@ export function teamSource(deps: TeamDeps): TeamSource {
       // Each thread's count, asked only while the payload says something is unread.
       const unread =
         unreadTotal > 0 ? { ...(await api.get('/api/team/unread', isUnread, { cache: 'no-store' })).threads } : {}
+      // What the phone asked (#377), asked only while the payload says something waits; a look
+      // that fails lists none, and the panel is drawn all the same.
+      const waiting =
+        !remote() && waitingTotal > 0
+          ? await api
+              .get('/api/team/confirm', isWaitingList, { cache: 'no-store' })
+              .then(w => w.waiting)
+              .catch(() => [] as Waiting[])
+          : []
+      // The peers' agent directories (#832), asked only while a peer in the roster sent one with an
+      // agent in it; a nicety too: a look that fails offers none.
+      const directory = view.roster.some(p => p.agents)
+        ? await api
+            .get('/api/team/directory', isDirectoryList, { cache: 'no-store' })
+            .then(d => d.peers)
+            .catch(() => [] as PeerDirectory[])
+        : []
       if (mine !== asked) return
-      now.set({ ...now.get(), view, threads, thread, lines, agents, unread, pending, drafts })
+      now.set({ ...now.get(), view, threads, thread, lines, agents, unread, pending, drafts, waiting, directory })
       // The thread on show, in a page in front, is read: its messages leave the count. A read that
       // fails leaves the count as it is; the panel stays drawn. A message that lands meanwhile moves
       // teamRev, and the page that shows it is the page that read it.
@@ -234,10 +278,25 @@ export function teamSource(deps: TeamDeps): TeamSource {
           })
         ).thread
       } catch (err) {
-        deps.toast(sendError(err instanceof ApiError ? err.reply.error : undefined, deps.t()), true)
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        // Waiting for the passkey on the computer (#377) is no error: it may still go.
+        deps.toast(sendError(code, deps.t()), code !== 'confirm')
         return false
       }
       if (topic && typeof key === 'string') now.set({ ...now.get(), selected: key, thread: null, lines: [] })
+      void load()
+      return true
+    },
+    async react(message, emoji, remove) {
+      const thread = now.get().selected
+      if (!thread) return false
+      try {
+        await ownerPost('/api/team/react', { thread, message, emoji, ...(remove && { remove: true }) })
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        deps.toast(sendError(code, deps.t()), code !== 'confirm')
+        return false
+      }
       void load()
       return true
     },
@@ -246,7 +305,8 @@ export function teamSource(deps: TeamDeps): TeamSource {
       try {
         await ownerPost(`/api/team/draft/${encodeURIComponent(id)}/send`, {})
       } catch (err) {
-        deps.toast(sendError(err instanceof ApiError ? err.reply.error : undefined, deps.t()), true)
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        deps.toast(sendError(code, deps.t()), code !== 'confirm')
         void load()
         return false
       }
@@ -261,16 +321,66 @@ export function teamSource(deps: TeamDeps): TeamSource {
       return change(`${path}/${muted ? 'mute' : 'unmute'}`, {})
     },
     setAgents: c => change('/api/team/agents', c),
+    setServices: c => change('/api/team/services', c),
     addMembers(key, peers) {
       const id = keyParts(key)?.id ?? ''
       return change(`/api/team/threads/team/${encodeURIComponent(id)}/members`, { add: peers })
     },
+    async deleteChannel(key) {
+      const id = keyParts(key)?.id ?? ''
+      try {
+        await ownerPost(`/api/team/threads/team/${encodeURIComponent(id)}/delete`, {})
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        if (code !== 'cancelled')
+          deps.toast(confirmError(err, deps.t()) ?? sendError(code, deps.t()), code !== 'confirm')
+        void load()
+        return false
+      }
+      if (now.get().selected === key) now.set({ ...now.get(), selected: null, thread: null, lines: [] })
+      void load()
+      return true
+    },
+    async leaveChannel(key) {
+      const id = keyParts(key)?.id ?? ''
+      try {
+        await ownerPost(`/api/team/threads/team/${encodeURIComponent(id)}/leave`, {})
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        if (code !== 'cancelled')
+          deps.toast(confirmError(err, deps.t()) ?? sendError(code, deps.t()), code !== 'confirm')
+        void load()
+        return false
+      }
+      if (now.get().selected === key) now.set({ ...now.get(), selected: null, thread: null, lines: [] })
+      void load()
+      return true
+    },
+    restoreChannel(key) {
+      const id = keyParts(key)?.id ?? ''
+      return change(`/api/team/threads/team/${encodeURIComponent(id)}/restore`, {})
+    },
     welcome: w => change('/api/team/welcome', w),
-    sync(nextOpen, nextRev, nextUnread = 0) {
-      const ask = nextOpen && (!open || nextRev !== rev || nextUnread !== unreadTotal)
+    async confirmWaiting(id) {
+      const w = now.get().waiting.find(x => x.id === id)
+      if (!w) return
+      try {
+        await confirmWaiting(w.confirm, w.id)
+      } catch (err) {
+        if (!(err instanceof ApiError && err.reply.error === 'cancelled'))
+          deps.toast(
+            confirmError(err, deps.t()) ?? sendError(err instanceof ApiError ? err.reply.error : undefined, deps.t()),
+            true,
+          )
+      }
+      void load()
+    },
+    sync(nextOpen, nextRev, nextUnread = 0, nextWaiting = 0) {
+      const ask = nextOpen && (!open || nextRev !== rev || nextUnread !== unreadTotal || nextWaiting !== waitingTotal)
       open = nextOpen
       rev = nextRev
       unreadTotal = nextUnread
+      waitingTotal = nextWaiting
       if (ask) void load()
     },
   }
@@ -288,17 +398,24 @@ export function useTeam(open: boolean): TeamNow & Omit<TeamSource, 'now' | 'sync
   const offered = offersTeam(data)
   const rev = data?.teamRev ?? 0
   const unread = data?.teamUnread ?? 0
-  useEffect(() => source.sync(open && offered, rev, unread), [source, open, offered, rev, unread])
+  const waiting = data?.teamWaiting ?? 0
+  useEffect(() => source.sync(open && offered, rev, unread, waiting), [source, open, offered, rev, unread, waiting])
   return {
     ...state,
     select: source.select,
     send: source.send,
+    react: source.react,
     trust: source.trust,
     sendDraft: source.sendDraft,
     discardDraft: source.discardDraft,
     mute: source.mute,
     setAgents: source.setAgents,
+    setServices: source.setServices,
     addMembers: source.addMembers,
+    deleteChannel: source.deleteChannel,
+    leaveChannel: source.leaveChannel,
+    restoreChannel: source.restoreChannel,
     welcome: source.welcome,
+    confirmWaiting: source.confirmWaiting,
   }
 }

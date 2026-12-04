@@ -12,19 +12,23 @@ import { type NewTopic, type SendFile, useTeam } from '../../hooks/useTeam.ts'
 import { uploadPlace, useThreadFiles } from '../../hooks/useThreadFiles.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import type { Attachment } from '../../models/composer.ts'
-import type {
-  AgentsChange,
-  AgentsView,
-  DraftLine,
-  TeamView,
-  ThreadLine,
-  ThreadView,
-  Welcome,
+import {
+  type AgentsChange,
+  type AgentsView,
+  type DraftLine,
+  mentionPeople,
+  type PeerDirectory,
+  type ServicesChange,
+  type TeamView,
+  type ThreadLine,
+  type ThreadView,
+  type Waiting,
+  type Welcome,
 } from '../../models/team.ts'
 import { firstUnread } from '../../models/team-chat.ts'
 import { topicWork } from '../../models/work-share.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
-import { Panel } from '../panel/Panel.tsx'
+import { Panel, type PanelBack } from '../panel/Panel.tsx'
 import { TeamList } from './TeamList.tsx'
 import { TeamPeople } from './TeamPeople.tsx'
 import { TeamThread } from './TeamThread.tsx'
@@ -32,12 +36,13 @@ import { TeamThread } from './TeamThread.tsx'
 export interface TeamPanelProps {
   open: boolean
   onClose(): void
+  back?: PanelBack | undefined
   /** A thread a notification's click asked for (#355): it is shown once, then onFocused. */
   focus?: string | null
   onFocused?(): void
 }
 
-export function TeamPanel({ open, onClose, focus, onFocused }: TeamPanelProps) {
+export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelProps) {
   const t = useT()
   const { canEdit } = useBoardContext()
   const team = useTeam(open)
@@ -110,6 +115,8 @@ export function TeamPanel({ open, onClose, focus, onFocused }: TeamPanelProps) {
     <Panel
       id="team-sheet"
       kind="team"
+      cardWindow="team"
+      back={back}
       measure="full"
       open={open}
       onClose={onClose}
@@ -127,8 +134,11 @@ export function TeamPanel({ open, onClose, focus, onFocused }: TeamPanelProps) {
         thread={team.thread}
         lines={team.lines}
         drafts={team.drafts}
+        waiting={team.waiting}
+        onConfirmWaiting={id => void team.confirmWaiting(id)}
         unread={team.unread}
         agents={team.agents}
+        {...(team.directory && { directory: team.directory })}
         draft={drafts.text(key)}
         topic={topic}
         replyTo={drafts.replyTo(key)}
@@ -148,6 +158,7 @@ export function TeamPanel({ open, onClose, focus, onFocused }: TeamPanelProps) {
         onDiscardDraft={id => void team.discardDraft(id)}
         onDraft={text => drafts.setText(key, text)}
         onReply={id => drafts.setReply(key, id)}
+        onReact={(id, emoji, remove) => void team.react(id, emoji, remove)}
         onTopic={setTopic}
         onSend={() => void send()}
         files={files.of(key)}
@@ -155,10 +166,14 @@ export function TeamPanel({ open, onClose, focus, onFocused }: TeamPanelProps) {
         onRemoveFile={id => files.remove(key, id)}
         onMute={(k, muted) => void team.mute(k, muted)}
         onAgents={change => void team.setAgents(change)}
+        onServices={change => void team.setServices(change)}
         pending={team.pending}
         onWelcome={w => void team.welcome(w)}
         onNewChannel={newChannel}
         onAddMembers={(k, peers) => void team.addMembers(k, peers)}
+        onDeleteChannel={k => void team.deleteChannel(k)}
+        onLeaveChannel={k => void team.leaveChannel(k)}
+        onRestoreChannel={k => void team.restoreChannel(k)}
       />
     </Panel>
   )
@@ -195,6 +210,9 @@ export interface TeamBodyProps {
   lines: ThreadLine[]
   /** The agents' drafts that wait, every thread's (#415); none given: none listed. */
   drafts?: readonly DraftLine[]
+  /** What the owner's phone asked and waits for the passkey here (#377); none given: none listed. */
+  waiting?: readonly Waiting[]
+  onConfirmWaiting?(id: string): void
   /** Each thread's unread messages (#355); none given: none shown. */
   unread?: Record<string, number>
   /** The owner's switches; null (a remote page): not shown, and the team chat's mute neither. */
@@ -218,10 +236,14 @@ export interface TeamBodyProps {
   onDraft(text: string): void
   /** Reply to a line of the thread on show, or let go of the reply (null). */
   onReply?(id: string | null): void
+  /** Add or remove an emoji reaction on a line (#687). */
+  onReact?(id: string, emoji: string, remove: boolean): void
   onTopic(topic: NewTopic | null): void
   onSend(): void
   onMute(key: string, muted: boolean): void
   onAgents(change: AgentsChange): void
+  /** Adds or removes one of the owner's service agents (#819); none given: not offered. */
+  onServices?(change: ServicesChange): void
   /** Who joined and waits for a welcome (#355); none given: none offered. */
   pending?: string[]
   onWelcome?(w: Welcome): void
@@ -229,10 +251,18 @@ export interface TeamBodyProps {
   onNewChannel?(): void
   /** More members for a channel this board started (#355). */
   onAddMembers?(key: string, peers: string[]): void
+  /** Deletes a channel this board started (#854). */
+  onDeleteChannel?(key: string): void
+  /** Leaves a channel another board started (#854), or removes an archived copy. */
+  onLeaveChannel?(key: string): void
+  /** Restores an archived channel back into the active list as read-only (#854). */
+  onRestoreChannel?(key: string): void
   /** The files that go with the next message in the thread on show (#371). */
   files?: readonly Attachment[]
   onAddFiles?(files: File[]): void
   onRemoveFile?(id: number): void
+  /** The peers' agent directories (#832): the box offers their agents after `@`. */
+  directory?: readonly PeerDirectory[]
 }
 
 /** The list and the thread on show (or People and agents); which of them a narrow panel shows is `data-pane`. */
@@ -255,6 +285,8 @@ export function TeamBody(props: TeamBodyProps) {
         onSelect={props.onSelect}
         onPeople={() => props.onPeople?.(true)}
         {...(props.drafts && { drafts: props.drafts })}
+        {...(props.waiting && { waiting: props.waiting })}
+        {...(props.onConfirmWaiting && { onConfirmWaiting: props.onConfirmWaiting })}
         onSendDraft={props.onSendDraft}
         onDiscardDraft={props.onDiscardDraft}
         {...(props.onWelcome && { onWelcome: props.onWelcome })}
@@ -283,10 +315,15 @@ export function TeamBody(props: TeamBodyProps) {
             onSend={props.onSend}
             onMute={props.onMute}
             onReply={id => props.onReply?.(id)}
+            {...(props.onReact && { onReact: props.onReact })}
             {...(props.onAddMembers && { onAddMembers: props.onAddMembers })}
+            {...(props.onDeleteChannel && { onDeleteChannel: props.onDeleteChannel })}
+            {...(props.onLeaveChannel && { onLeaveChannel: props.onLeaveChannel })}
+            {...(props.onRestoreChannel && { onRestoreChannel: props.onRestoreChannel })}
             {...(props.files && { files: props.files })}
             {...(props.onAddFiles && { onAddFiles: props.onAddFiles })}
             {...(props.onRemoveFile && { onRemoveFile: props.onRemoveFile })}
+            {...(view.roster.length > 0 && { mentions: mentionPeople(props.directory ?? [], view.roster) })}
             work={topicWork(props.threads.find(x => x.key === selected))}
           />
         ) : people ? (
@@ -300,6 +337,7 @@ export function TeamBody(props: TeamBodyProps) {
             onSelect={props.onSelect}
             onTrust={props.onTrust}
             onAgents={props.onAgents}
+            {...(props.onServices && { onServices: props.onServices })}
           />
         ) : (
           <p className="hint team-pick-hint">{t('team.pickThread')}</p>

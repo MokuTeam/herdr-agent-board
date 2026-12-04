@@ -1,8 +1,13 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { clearAgyForkCache, probeAgyForkSync } from '../../src/adapters/agy-fork.ts'
 import { commandArgs } from '../../src/core/launch/launcher-command.ts'
 import { canFork } from '../../src/services/launch/fork.ts'
 import { launcherFor } from '../../src/services/launch/launcher.ts'
+import { root, sandbox } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 
@@ -10,6 +15,9 @@ test('the launcher of a fork: spawn-agent, a launch.command only with {fork}, la
   assert.equal(launcherFor(undefined, { fork: true }).kind, 'builtin')
   assert.equal(launcherFor({ command: ['pwsh', '-File', 'start.ps1', '{name}'] }, { fork: true }).kind, 'builtin')
   assert.equal(launcherFor({ command: ['pwsh', '-File', 'start.ps1', '{fork}'] }, { fork: true }).kind, 'command')
+  // Antigravity forks always use spawn-agent regardless of launch.agent / launch.command.
+  assert.equal(launcherFor({ agent: 'claude' }, { fork: true, agyFork: true }).kind, 'builtin')
+  assert.equal(launcherFor({ command: ['pwsh', '{fork}'] }, { fork: true, agyFork: true }).kind, 'builtin')
   assert.deepEqual(commandArgs(['pwsh', '-File', 'start.ps1', ['-Fork', '{fork}']], { fork: S }).args, [
     '-File',
     'start.ps1',
@@ -24,6 +32,30 @@ test('the launcher of a fork: spawn-agent, a launch.command only with {fork}, la
   assert.equal(launcherFor({ command: ['pwsh', '{resume}'] }, { resume: true }).kind, 'command')
 })
 
+test('probeAgyForkSync requires agy >= 1.5.18 and no session-picking launch.agy', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-service-fork-'))
+  try {
+    const binDir = join(dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const fakeAgy = join(binDir, 'agy')
+    writeFileSync(fakeAgy, '#!/bin/sh\necho "1.5.18"\n')
+    chmodSync(fakeAgy, 0o755)
+    clearAgyForkCache()
+    assert.equal(probeAgyForkSync(undefined, { env: { PATH: binDir }, home: dir, platform: 'linux' }).ok, true)
+    assert.equal(
+      probeAgyForkSync({ agy: ['agy', '--conversation', S] }, { env: { PATH: binDir }, home: dir, platform: 'linux' })
+        .ok,
+      false,
+    )
+    clearAgyForkCache()
+    writeFileSync(fakeAgy, '#!/bin/sh\necho "1.5.17"\n')
+    assert.equal(probeAgyForkSync(undefined, { env: { PATH: binDir }, home: dir, platform: 'linux' }).ok, false)
+  } finally {
+    clearAgyForkCache()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('the board offers a fork where its launcher can make one', () => {
   assert.equal(canFork({}), true)
   assert.equal(canFork({ launch: { claude: ['claude-tg'] } }), true)
@@ -32,4 +64,23 @@ test('the board offers a fork where its launcher can make one', () => {
   assert.equal(canFork({ launch: { agent: 'claude' } }), true)
   assert.equal(canFork({ launch: { agent: 'codex' } }), false)
   assert.equal(canFork({ launch: { agent: 'claude', args: ['--continue'] } }), false)
+})
+
+test('the configured Codex launcher itself refuses a Claude fork without the explicit server flag', async () => {
+  const box = await sandbox()
+  const code = `
+    import { herdrLauncher, LaunchError } from ${JSON.stringify(join(root, 'src/services/launch/launcher.ts'))};
+    import { t } from ${JSON.stringify(join(root, 'src/core/lang.ts'))};
+    try {
+      await herdrLauncher({agent: 'codex'}).start({profileArgs: [], resume: null, fork: ${JSON.stringify(S)}}, {step() {}});
+      process.exit(2);
+    } catch (err) {
+      if (!(err instanceof LaunchError) || err.kind !== 'launcher' || err.message !== t('archive.err.cannotResume')) process.exit(3);
+      process.stdout.write('refused');
+    }
+  `
+  const proc = Bun.spawn([process.execPath, '-e', code], { env: box.env, stdout: 'pipe', stderr: 'pipe' })
+  assert.equal(await proc.exited, 0)
+  assert.equal(await new Response(proc.stdout).text(), 'refused')
+  assert.deepEqual(box.calls(), [])
 })

@@ -23,14 +23,15 @@ export interface NoticeLine {
 export function noticeLine(n: Notice, t: Translator): NoticeLine {
   // A compaction (#378): who did it, and what it left.
   if (isCompact(n)) {
-    const who =
-      n.by === 'board' ? 'compact.noticeBoard' : n.trigger === 'auto' ? 'compact.noticeAuto' : 'compact.notice'
+    const who = n.trigger === 'auto' ? 'compact.noticeAuto' : 'compact.notice'
     const sizes = n.pre && n.post ? `${tokens(n.pre)} → ${tokens(n.post)}` : n.post ? `→ ${tokens(n.post)}` : ''
     return { text: sizes ? `${t(who)}: ${sizes}` : t(who), sub: '', tone: 'info' }
   }
-  // A MokuPilot call's results: its title; the report opens from the line.
-  if (isCall(n))
-    return { text: n.name ? `${t('notice.call')}: ${n.name}` : t('notice.call'), sub: n.note || '', tone: 'info' }
+  // A MokuPilot call's results, start, or end notice: its title; the report opens from the line.
+  if (isCall(n)) {
+    const label = t(n.start ? 'call.started' : n.end ? 'call.ended' : 'notice.call')
+    return { text: n.name ? `${label}: ${n.name}` : label, sub: n.note || '', tone: 'info' }
+  }
   if (isReminder(n)) {
     const sub = [n.from && t('notice.from', { name: n.from }), n.cron, n.note].filter(Boolean).join(' · ')
     return { text: `${t(`notice.${n.kind}`)}: ${n.name}`, sub, tone: 'info' }

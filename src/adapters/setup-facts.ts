@@ -4,14 +4,14 @@
 // the board would start MokuPilot (core/mokupilot.ts).
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, posix, resolve, win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { cardStore } from '../core/card-store.ts'
 import { DEFAULT_CONFIG } from '../core/categories.ts'
 import { shimTarget } from '../core/install-plan.ts'
 import { t } from '../core/lang.ts'
 import { isRefusedProgram, launcherLabel } from '../core/launch/launcher-command.ts'
 import { claudeCommand, shellLine } from '../core/launch/spawn-args.ts'
-import { type CommandPart, type MokupilotLauncher, placeholdersIn } from '../core/mokupilot.ts'
+import { type CommandPart, type MokupilotLauncher, parseMokupilotLauncher, placeholdersIn } from '../core/mokupilot.ts'
 import { mokupilotMode } from '../core/mokupilot-mode.ts'
 import { defaultProfileDir, mergeProfiles, type Profile, shownProfiles } from '../core/profiles.ts'
 import {
@@ -27,8 +27,9 @@ import type { Config } from '../core/types.ts'
 import { WAKE_SHIPPED, wakeConfig } from '../core/wake/config.ts'
 import { wakeState } from '../core/wake/status.ts'
 import { skillIn } from './agents-skill.ts'
+import { inspectConfigFile } from './config-file.ts'
 import { herdrHookOf, readSettings } from './hook-settings.ts'
-import { ROOT } from './paths.ts'
+import { PLUGIN_ID, ROOT } from './paths.ts'
 import { findProfileDirs, inheritedProfileDir } from './profiles.ts'
 import { toastAppState } from './toast-app.ts'
 import { oldRouterAt, wakeAlive } from './wake-api.ts'
@@ -39,9 +40,18 @@ type Env = Record<string, string | undefined>
 /** How long a probe waits for an answer by default. */
 const PROBE_MS = 1500
 
+/** Node's path rules for `platform`: what gatherFacts joins for the platform passed in (#483). */
+const pathOf = (platform: string) => (platform === 'win32' ? win32 : posix)
+
 /** herdr's config.toml: under %APPDATA% on Windows, ~/.config elsewhere (as the plugin config). */
-export const herdrConfigFile = (env: Env = process.env, home = homedir()): string =>
-  join(env.APPDATA || join(home, '.config'), 'herdr', 'config.toml')
+export const herdrConfigFile = (
+  env: Env = process.env,
+  home = homedir(),
+  platform: string = process.platform,
+): string => {
+  const path = pathOf(platform)
+  return path.join(env.APPDATA || path.join(home, '.config'), 'herdr', 'config.toml')
+}
 
 /** A text file as a string (a BOM taken off, as Windows PowerShell writes one), or null. */
 export function readText(file: string): string | null {
@@ -94,8 +104,9 @@ export function findCommand(
 ): CommandFinds {
   // Paths as `platform` writes them, which need not be the system this runs on (the tests).
   const paths = platform === 'win32' ? win32 : posix
-  const dirs = String(env.PATH ?? env.Path ?? '')
+  const dirs = String(env.PATH || env.Path || '')
     .split(paths.delimiter)
+    .map(d => (platform === 'win32' ? d.trim().replace(/^"(.*)"$/, '$1') : d))
     .filter(Boolean)
   const exts = [
     '.ps1',
@@ -106,8 +117,9 @@ export function findCommand(
   ]
   const hit = (list: string[]): CommandHit | null => {
     for (const dir of dirs) {
+      const joinDir = platform === 'win32' && dir.startsWith('/') ? posix.join : paths.join
       for (const n of list) {
-        const file = paths.join(dir, n)
+        const file = joinDir(dir, n)
         if (!exists(file) || isFolder(file)) continue
         const target = size(file) <= SHIM_MAX ? shimTarget(read(file)) : null
         return { file, target, ...(target && !exists(target) && { gone: true as const }) }
@@ -140,7 +152,12 @@ async function probe(
 /** The program a launcher runs, found the way the board would: a path as it is, else on PATH. */
 function program(name: string, env: Env, platform: string): ProgramFound | null {
   if (!name) return null
-  if (isAbsolute(name) || /[\\/]/.test(name)) return { file: resolve(name), found: existsSync(resolve(name)) }
+  const path = pathOf(platform)
+  if (path.isAbsolute(name) || /[\\/]/.test(name)) {
+    const file = path.resolve(name)
+    // Looked for on this disk: for another platform's path (a test) found says nothing.
+    return { file, found: existsSync(file) }
+  }
   const f = findCommand(name, { env, platform })
   const found = f.ps ?? f.sh
   return { file: found?.file ?? name, found: !!found }
@@ -176,7 +193,9 @@ function launcherFacts(launch: Config['launch'], env: Env, platform: string): La
 export interface MokupilotOptions {
   platform?: string
   env?: Env
+  home?: string
   exists?: (file: string) => boolean
+  read?: (file: string) => string | null
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
@@ -188,7 +207,13 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  */
 export function mokupilotCommand(
   cfg: Partial<Config> | null | undefined,
-  { platform = process.platform, env = process.env, exists = existsSync }: MokupilotOptions = {},
+  {
+    platform = process.platform,
+    env = process.env,
+    home = homedir(),
+    exists = existsSync,
+    read = readText,
+  }: MokupilotOptions = {},
 ): MokupilotLauncher {
   const set = cfg?.mokupilot
   if (set === false) return { state: 'off', configured: true }
@@ -246,6 +271,47 @@ export function mokupilotCommand(
       ? { state: 'ok', configured: true, ...c }
       : { state: 'missing', configured: true, file: c.missing }
   }
+  // ~/.meeting-copilot/launcher.json: written by MokuPilot's primary instance at every start.
+  const launcherPath = path.join(home, '.meeting-copilot', 'launcher.json')
+  if (exists(launcherPath)) {
+    const rawText = read(launcherPath)
+    if (rawText !== null) {
+      let raw: unknown = null
+      let jsonOk = false
+      try {
+        raw = JSON.parse(rawText)
+        jsonOk = true
+      } catch {}
+      if (jsonOk) {
+        const parsed = parseMokupilotLauncher(raw)
+        if (!parsed.ok && parsed.reason === 'version') {
+          return {
+            state: 'missing',
+            configured: false,
+            file: launcherPath,
+            error: t('mokupilot.err.launcherVersion', { v: String(parsed.version ?? '') }),
+          }
+        }
+        if (parsed.ok) {
+          const first = parsed.data.argv[0] ?? ''
+          const file = program(first)
+          if (file && !isRefusedProgram(file)) {
+            const rest = parsed.data.argv.slice(1)
+            const callArgs = rest.at(-1) === 'ui' ? rest.slice(0, -1) : rest
+            return {
+              state: 'ok',
+              configured: false,
+              file,
+              args: callArgs,
+              launchArgv: [file, ...rest],
+              launchCwd: parsed.data.cwd,
+              version: parsed.data.version,
+            }
+          }
+        }
+      }
+    }
+  }
   if (win) {
     const local = env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, 'AppData', 'Local') : '')
     const exe = local ? path.join(local, 'Programs', 'MokuPilot', 'MokuPilot.exe') : ''
@@ -258,6 +324,16 @@ export function mokupilotCommand(
   return 'file' in c
     ? { state: 'ok', configured: false, ...c }
     : { state: 'missing', configured: false, file: c.missing }
+}
+
+/** Local MokuPilot launcher resolution, ignoring `mode: 'link'` so local presence can still be queried. */
+export function mokupilotLocalCommand(
+  cfg: Partial<Config> | null | undefined,
+  opts: MokupilotOptions = {},
+): MokupilotLauncher {
+  if (cfg?.mokupilot === false) return { state: 'off', configured: true }
+  const set = cfg?.mokupilot
+  return mokupilotCommand({ ...cfg, mokupilot: { ...(isRecord(set) ? set : {}), mode: 'local' } }, opts)
 }
 
 /**
@@ -319,7 +395,10 @@ export async function gatherFacts(
 ): Promise<SetupFacts> {
   const shown =
     given ??
-    shownProfiles(mergeProfiles(cfg?.profiles, findProfileDirs(home), home, inheritedProfileDir(env, home)).list)
+    shownProfiles(
+      mergeProfiles(cfg?.profiles, findProfileDirs(home), home, inheritedProfileDir(env, home, platform), platform)
+        .list,
+    )
   // The board's own copy of the agents' skill, which each profile's is compared with.
   const source = readText(boardFiles(root).skill)
   const settingsIn = (
@@ -343,8 +422,18 @@ export async function gatherFacts(
   }))
   // The first one's at the top, where the checks with one profile and the notification check read
   // it (none shown, in a hand-edited config.json: ~/.claude's, as before).
-  const first = profiles[0] ?? settingsIn(defaultProfileDir(home))
-  const configFile = herdrConfigFile(env, home)
+  const first = profiles[0] ?? settingsIn(defaultProfileDir(home, platform))
+  const configFile = herdrConfigFile(env, home, platform)
+  const path = pathOf(platform)
+  const boardCfgFile = path.join(
+    env.APPDATA || path.join(home, '.config'),
+    'herdr',
+    'plugins',
+    'config',
+    PLUGIN_ID,
+    'config.json',
+  )
+  const boardCfg = inspectConfigFile(boardCfgFile)
   const wakeUrl = typeof cfg?.wakeUrl === 'string' && cfg.wakeUrl ? cfg.wakeUrl : null
   const wakeNew = await wakeFacts(cfg, probeMs)
   let storage: SetupFacts['cardStore']
@@ -356,9 +445,10 @@ export async function gatherFacts(
   return {
     platform,
     root,
+    ...(boardCfg.kind === 'invalid' && { configFile: boardCfgFile, configError: boardCfg.error }),
     cardStore: storage,
     node: process.versions.node ?? '',
-    binDir: join(home, '.local', 'bin'),
+    binDir: pathOf(platform).join(home, '.local', 'bin'),
     path: String(env.PATH ?? env.Path ?? ''),
     files: boardFiles(root, platform as NodeJS.Platform),
     commands: {
@@ -379,7 +469,7 @@ export async function gatherFacts(
     ...(wakeNew && { wakeNew }),
     launcher: launcherFacts(cfg?.launch, env, platform),
     // MokuPilot for calls with a fork of a session: how the board would start it.
-    mokupilot: mokupilotCommand(cfg, { platform, env }),
+    mokupilot: mokupilotCommand(cfg, { platform, env, home }),
     mokupilotMode: mokupilotMode(cfg?.mokupilot),
     // macOS shows the notifications through the board's own app, built at install.
     ...(platform === 'darwin' && { toastApp: toastAppState() }),

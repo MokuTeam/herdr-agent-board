@@ -21,29 +21,78 @@
 //                                               script, macOS' toast.ts)
 //   bun src/entrypoints/install.ts --no-toast   and without them
 //   bun src/entrypoints/install.ts --codex      Codex's hooks and the commands, leaving Claude alone
+//   bun src/entrypoints/install.ts --agy        Antigravity CLI's hooks, MCP, status line, skills and commands, leaving Claude alone
+//   bun src/entrypoints/install.ts --codex --codex-home [dir] [--codex-master]
+//                                               the same in a CODEX_HOME of its own for the sessions
+//                                               herdr runs (default ~/.config/herdr/codex), linked to
+//                                               ~/.codex for auth and config; ~/.codex is not written
+//                                               but for the board's MCP table in config.toml, which
+//                                               goes in through that link (#814)
+//   bun src/entrypoints/install.ts --no-mcp     takes the board's MCP server out of every harness and
+//                                               keeps it out (config.json "boardMcp": false)
+//   bun src/entrypoints/install.ts --mcp        puts it back in (the default; #814)
+//
+// Every install (but --no-mcp) also registers the board's MCP server (#814, adapters/mcp-register.ts)
+// in each shown profile's user scope and in Codex, agy and pi where they are the board's.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { installSkill } from '../adapters/agents-skill.ts'
-import { codexHooksPlan, installCodexHooks } from '../adapters/codex-hooks.ts'
-import { configFile, loadConfig, readConfigFile } from '../adapters/config-file.ts'
-import { claudeIntegrationInstall, codexIntegrationInstall } from '../adapters/herdr.ts'
+import {
+  agyConfigDir,
+  agyHasBoardHooks,
+  agyHooksPlan,
+  agyMcpPlan,
+  agySettingsDir,
+  agySettingsPlan,
+  detectAgy,
+  detectAgyBinary,
+  hasAgyConfigDir,
+  installAgyHooks,
+  installAgyMcp,
+  installAgySettings,
+  repairAgyStatusLine,
+} from '../adapters/agy-hooks.ts'
+import { defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
+import { dedicatedCodexHome } from '../adapters/codex-home.ts'
+import { codexHooksPlan, installCodexHooks, labelHerdrHookIn } from '../adapters/codex-hooks.ts'
+import {
+  configFile,
+  configUnreadableError,
+  inspectConfigFile,
+  loadConfig,
+  readConfigFile,
+  withConfigFile,
+} from '../adapters/config-file.ts'
+import { agyIntegrationInstall, claudeIntegrationInstall, codexIntegrationInstall } from '../adapters/herdr.ts'
 import { installInto, readSettings } from '../adapters/hook-settings.ts'
 import { installLaunchers } from '../adapters/launchers.ts'
+import { editCodexToml, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { gatherFacts, herdrConfigFile, readText } from '../adapters/setup-facts.ts'
 import { type InstallPaths, planSettings, planShims } from '../core/install-plan.ts'
 import { t } from '../core/lang.ts'
+import { boardMcpOff, boardMcpUrl } from '../core/mcp-register.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../core/profiles.ts'
 import { boardFiles, checkSetup, report, SKILL, TEAM_SKILL, THREADS_SKILL, tomlValue } from '../core/setup.ts'
+import type { LaunchSpec } from '../core/types.ts'
 import { wakeSwitch } from '../core/wake/config.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { ensureToastApp, toastAppState } from '../integrations/toast-mac.ts'
 
-const args = process.argv.slice(2)
-for (const a of args.filter(a => a !== '--toast' && a !== '--no-toast' && a !== '--codex'))
-  console.log(`ignored ${a}: the options are --toast, --no-toast and --codex`)
+const argv = process.argv.slice(2)
+// --codex-home takes the folder that follows it unless that is another option.
+const homeAt = argv.indexOf('--codex-home')
+const homeValue = homeAt >= 0 && argv[homeAt + 1] && !argv[homeAt + 1]?.startsWith('--') ? argv[homeAt + 1] : undefined
+const args = argv.filter((_, i) => i !== homeAt && !(homeValue !== undefined && i === homeAt + 1))
+const master = args.includes('--codex-master')
+for (const a of args.filter(
+  a => !['--toast', '--no-toast', '--codex', '--codex-master', '--agy', '--mcp', '--no-mcp'].includes(a),
+))
+  console.log(
+    `ignored ${a}: the options are --toast, --no-toast, --codex, --codex --codex-home [dir] [--codex-master], --agy, --mcp and --no-mcp`,
+  )
 let toast = args.includes('--toast') ? true : args.includes('--no-toast') ? false : undefined
 const toasts = process.platform === 'win32' || process.platform === 'darwin'
 if (toast && !toasts) {
@@ -70,24 +119,169 @@ const isFolder = (path: string): boolean => {
     return false
   }
 }
+// The board's MCP server (#814): in every harness unless config.json says "boardMcp": false.
+const mcpOn = (): boolean => !boardMcpOff(readConfigFile())
+const agyPlatform = process.env.BOARD_TEST_PLATFORM || process.platform
+const rawLaunch = (): LaunchSpec | undefined => {
+  const raw = readConfigFile()
+  return raw && typeof raw === 'object' && !Array.isArray(raw) && raw.launch && typeof raw.launch === 'object'
+    ? (raw.launch as LaunchSpec)
+    : undefined
+}
+const agyPresent = (): boolean =>
+  detectAgy({ launch: rawLaunch(), env: process.env, home: homedir(), platform: agyPlatform })
+function writeAgySkills(dir: string, list: readonly { name: string; text: string | null }[]): void {
+  for (const s of list) {
+    if (s.text === null) continue
+    const skill = installSkill(dir, s.text, s.name)
+    console.log(
+      skill.action === 'foreign'
+        ? `skipped ${skill.file}: a skill of that name that is not ours`
+        : `skill: ${skill.file}`,
+    )
+  }
+}
+const mcpLines = (list: ReturnType<typeof registerBoardMcp>): void => {
+  for (const r of list) if (r.action !== 'same') console.log(registeredLine(r))
+}
+// --mcp / --no-mcp: only the board's MCP server, in or out of every harness, and config.json to match.
+if (args.includes('--mcp') || args.includes('--no-mcp')) {
+  try {
+    if (args.includes('--mcp') && args.includes('--no-mcp')) throw new Error('pass --mcp or --no-mcp, not both')
+    if (args.some(a => a !== '--mcp' && a !== '--no-mcp'))
+      throw new Error('--mcp and --no-mcp go alone: run the install without them for the rest')
+    const on = args.includes('--mcp')
+    loadConfig() // writes the defaults when there is no config.json yet
+    withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') throw new Error(configUnreadableError(state.error))
+      if (state.kind !== 'ok') return
+      const raw = state.raw
+      if (on && raw.boardMcp === false) {
+        const { boardMcp: _, ...rest } = raw
+        save(rest)
+      } else if (!on && raw.boardMcp !== false) save({ ...raw, boardMcp: false })
+    })
+    const list = registerBoardMcp({
+      on,
+      port: loadConfig().port,
+      bun: paths.bun,
+      cli: paths.cli,
+      profiles: shownProfiles(loadProfiles({ shownDir: inheritedProfileDir() })),
+      codexHome: dedicatedCodexHome(),
+      agyInstalled: agyPresent(),
+    })
+    mcpLines(list)
+    if (list.every(r => r.action === 'same')) console.log(`board MCP: ${on ? 'in place' : 'not registered'} everywhere`)
+    if (list.some(r => r.action === 'failed')) process.exit(1)
+  } catch (err) {
+    console.error(`agent-board install: ${messageOf(err)}`)
+    process.exit(1)
+  }
+  process.exit(0)
+}
+// Opt-in: Antigravity CLI only, leaving Claude alone.
+if (args.includes('--agy')) {
+  try {
+    if (args.includes('--toast') || args.includes('--no-toast'))
+      throw new Error('--agy does not take --toast or --no-toast')
+    if (args.includes('--codex')) throw new Error('pass --agy or --codex, not both')
+    const dir = agyConfigDir()
+    const settingsDir = agySettingsDir()
+    const script = join(ROOT, 'src', 'entrypoints', 'agy-hook.ts')
+    const agyStatusline = join(ROOT, 'src', 'entrypoints', 'agy-statusline.ts')
+    const plan = agyHooksPlan(dir, script)
+    const mcpPlan = agyMcpPlan(dir, paths.bun, paths.cli)
+    const settingsPlan = agySettingsPlan(settingsDir, paths.bun, agyStatusline)
+    installAgyHooks(plan)
+    if (mcpOn()) installAgyMcp(mcpPlan)
+    installAgySettings(settingsPlan)
+    installShims()
+    const agySkills = [
+      { name: SKILL, from: files.skill },
+      { name: TEAM_SKILL, from: files.teamSkill },
+      ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
+    ].map(s => ({ ...s, text: readText(s.from) }))
+    writeAgySkills(dir, agySkills)
+    console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
+    if (mcpOn()) console.log(`Antigravity CLI MCP: the board's tools -> ${paths.cli} mcp --http in ${mcpPlan.file}`)
+    console.log(
+      settingsPlan.statusLineSet
+        ? `Antigravity CLI status line: ${agyStatusline} in ${settingsPlan.file}`
+        : settingsPlan.reason === 'unshortenable'
+          ? `Antigravity CLI status line in ${settingsPlan.file}: left as it was (path has spaces and no 8.3 short path is available)`
+          : `Antigravity CLI status line in ${settingsPlan.file}: left as it was (not ours)`,
+    )
+    if (Bun.which('bun') === null)
+      console.log('Antigravity CLI hooks: warning: bun is not on PATH; add Bun to PATH before starting agy.')
+    try {
+      await agyIntegrationInstall()
+      console.log(`herdr's hook: antigravity-cli integration in ${dir}`)
+    } catch (err) {
+      console.log(
+        `herdr's Antigravity CLI hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install antigravity-cli.`,
+      )
+    }
+  } catch (err) {
+    console.error(`agent-board install: ${messageOf(err)}`)
+    process.exit(1)
+  }
+  process.exit(0)
+}
 // Opt-in: the normal Claude install never reads or changes a Codex folder.
 if (args.includes('--codex')) {
   try {
     if (args.includes('--toast') || args.includes('--no-toast'))
       throw new Error('--codex does not take --toast or --no-toast')
-    const dir = process.env.CODEX_HOME || join(homedir(), '.codex')
+    if (homeAt >= 0 && (homeValue ?? '').startsWith('~'))
+      throw new Error('--codex-home: write the folder out, the shell has not expanded ~')
+    if (master && homeAt < 0) console.log('ignored --codex-master: it goes with --codex --codex-home')
+    const dedicated = homeAt >= 0 ? (homeValue ?? defaultCodexHome()) : null
+    const dir = dedicated ?? (process.env.CODEX_HOME || join(homedir(), '.codex'))
     const script = join(ROOT, 'src', 'entrypoints', 'codex-hook.ts')
-    const plan = codexHooksPlan(dir, script)
+    // Named in Codex's /hooks only in the dedicated home: a name changes a hook's trusted hash.
+    const labels = dedicated
+      ? { SessionStart: t('setup.codexHook.session'), UserPromptSubmit: t('setup.codexHook.prompt') }
+      : undefined
+    const plan = codexHooksPlan(dir, script, labels)
+    if (dedicated) {
+      const { linked, failed } = prepareCodexHome(dedicated, join(homedir(), '.codex'), { master })
+      console.log(`Codex home: ${dedicated}${linked.length ? `, linked from ~/.codex: ${linked.join(', ')}` : ''}`)
+      if (failed.length)
+        console.log(`Codex home: could not link ${failed.join(', ')}; link or copy them into ${dedicated} yourself.`)
+      // The board finds the rollouts of these sessions there (adapters/codex-home.ts).
+      loadConfig() // writes the defaults when there is no config.json yet
+      withConfigFile((_, save) => {
+        const state = inspectConfigFile()
+        if (state.kind === 'invalid') throw new Error(configUnreadableError(state.error))
+        if (state.kind === 'ok' && state.raw.codexHome !== dedicated) save({ ...state.raw, codexHome: dedicated })
+      })
+      const skill = [
+        { name: THREADS_SKILL, from: files.threadsSkill },
+        { name: SKILL, from: files.codexSkill },
+      ]
+      for (const s of skill) {
+        const text = readText(s.from)
+        if (text !== null) console.log(`skill: ${installSkill(dedicated, text, s.name).file}`)
+      }
+    }
     installCodexHooks(plan)
     installShims()
-    console.log(`Codex hooks: SessionStart, UserPromptSubmit -> ${script} in ${plan.file}`)
+    console.log(`Codex hooks: SessionStart, UserPromptSubmit, Stop -> ${script} in ${plan.file}`)
+    if (mcpOn()) {
+      const mcp = editCodexToml(join(dir, 'config.toml'), boardMcpUrl(loadConfig().port))
+      if (mcp.action !== 'same') console.log(registeredLine(mcp))
+    }
     if (Bun.which('bun') === null)
       console.log('Codex hooks: warning: bun is not on PATH; add Bun to PATH before starting Codex.')
     console.log(
       'Codex: enable hooks if disabled (codex features enable hooks), then review and trust these hooks in /hooks.',
     )
+    if (dedicated)
+      console.log(`Codex: the board's New session window and spawn-agent start Codex with CODEX_HOME=${dedicated}.`)
     try {
       await codexIntegrationInstall(dir)
+      if (dedicated) labelHerdrHookIn(dir, t('setup.codexHook.herdr'))
       console.log(`herdr's hook: codex integration in ${dir}`)
     } catch (err) {
       console.log(
@@ -180,7 +374,9 @@ try {
     }
     const out = installInto(profile.dir, paths, { toast, create, wake })
     if (!out.ok) throw new Error(out.error)
-    console.log(`hooks: SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`)
+    console.log(
+      `hooks: SessionStart, UserPromptSubmit, Stop, StopFailure, PreToolUse (AskUserQuestion) -> ${paths.hook} in ${out.file}`,
+    )
     console.log(
       out.statusLineSet ? `status line: ${paths.statusline}` : `status line in ${out.file}: left as it was (not ours)`,
     )
@@ -207,6 +403,73 @@ try {
         "wake hooks: not added: the separate herdr-wake plugin's are there (Settings → Sleep and wake… → Switch over…)",
       )
   }
+  // Antigravity CLI hooks, status line, skills and herdr integration: automatically when agy is found.
+  // When ~/.gemini/config (or ANTIGRAVITY_CONFIG_DIR) exists without agy on PATH/user dirs, report
+  // why hooks were not installed instead of skipping silently; without either, leave ~/.gemini untouched.
+  const agyOpts = { launch: rawLaunch(), env: process.env, home: homedir(), platform: agyPlatform }
+  const hasAgyBinary = detectAgyBinary(agyOpts)
+  const hasAgyDir = hasAgyConfigDir(agyOpts)
+  if (hasAgyBinary) {
+    const dir = agyConfigDir()
+    const settingsDir = agySettingsDir()
+    const script = join(ROOT, 'src', 'entrypoints', 'agy-hook.ts')
+    const agyStatusline = join(ROOT, 'src', 'entrypoints', 'agy-statusline.ts')
+    try {
+      const plan = agyHooksPlan(dir, script)
+      installAgyHooks(plan)
+      console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
+      if (Bun.which('bun') === null)
+        console.log('Antigravity CLI hooks: warning: bun is not on PATH; add Bun to PATH before starting agy.')
+    } catch (err) {
+      console.log(`Antigravity CLI hooks: not changed: ${messageOf(err)}`)
+    }
+    try {
+      const settingsPlan = agySettingsPlan(settingsDir, paths.bun, agyStatusline)
+      installAgySettings(settingsPlan)
+      console.log(
+        settingsPlan.statusLineSet
+          ? `Antigravity CLI status line: ${agyStatusline} in ${settingsPlan.file}`
+          : settingsPlan.reason === 'unshortenable'
+            ? `Antigravity CLI status line in ${settingsPlan.file}: left as it was (path has spaces and no 8.3 short path is available)`
+            : `Antigravity CLI status line in ${settingsPlan.file}: left as it was (not ours)`,
+      )
+    } catch (err) {
+      console.log(`Antigravity CLI status line: not changed: ${messageOf(err)}`)
+    }
+    try {
+      writeAgySkills(dir, skills)
+    } catch (err) {
+      console.log(`Antigravity CLI skills: not changed: ${messageOf(err)}`)
+    }
+    try {
+      await agyIntegrationInstall()
+      console.log(`herdr's hook: antigravity-cli integration in ${dir}`)
+    } catch (err) {
+      console.log(
+        `herdr's Antigravity CLI hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install antigravity-cli.`,
+      )
+    }
+  } else {
+    repairAgyStatusLine({ root: ROOT, log: msg => console.log(msg) })
+    if (hasAgyDir && !agyHasBoardHooks(agyConfigDir())) {
+      console.log(
+        `Antigravity CLI hooks: not changed: ${agyConfigDir()} exists, but agy was not found on PATH (run bun src/entrypoints/install.ts --agy)`,
+      )
+    }
+  }
+  // The board's MCP server (#814): each shown profile's user scope, and Codex, agy and pi where they are the board's.
+  if (mcpOn())
+    mcpLines(
+      registerBoardMcp({
+        on: true,
+        port: loadConfig().port,
+        bun: paths.bun,
+        cli: paths.cli,
+        profiles,
+        codexHome: dedicatedCodexHome(),
+        agyInstalled: hasAgyBinary || hasAgyDir,
+      }),
+    )
   if (toasts) {
     const delivery = tomlValue(readText(herdrConfigFile()), 'ui.toast', 'delivery') ?? 'off'
     if (toastOn && delivery !== 'off')

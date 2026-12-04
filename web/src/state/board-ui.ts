@@ -53,6 +53,12 @@ export interface BoardUi {
    * One hidden or gone since reads as 'all' (models/profiles.ts pickedProfile).
    */
   profile: string
+  /**
+   * The device switch's pick (#502): 'all' or a device's id, on a master's board with more than
+   * one device; absent or anything else reads as 'all' (models/devices.ts pickedDevice). Absent
+   * until the switch is used, and not kept: a board without `nodes` starts and stays as before.
+   */
+  device?: string
   query: string
   /** The one column shown, by the Terminal style's keys (W M O D I: models/terminal-keys.ts), or null for all. */
   column: ColumnId | null
@@ -62,6 +68,8 @@ export interface BoardUi {
   viewed: Seen
   /** The key of the session in the sheet. */
   open: string | null
+  /** The last session key opened via Next / N, so the round continues after the sheet closes. */
+  lastAttention?: string
   /** Counts the openings: a session opened again (its card clicked) starts its sheet over. */
   opened: number
   /** The latest opening asked for the message box ("Write"). */
@@ -91,10 +99,11 @@ export type BoardAction =
   /** The lane joins those on show unless it is on show already (a session started there). */
   | { type: 'showLane'; id: string }
   | { type: 'profile'; id: string }
+  | { type: 'device'; id: string }
   | { type: 'query'; text: string }
   | { type: 'column'; id: ColumnId | null }
   | { type: 'toggleSleepers' }
-  | { type: 'open'; key: string | null; compose?: boolean }
+  | { type: 'open'; key: string | null; compose?: boolean; attention?: boolean }
   | { type: 'viewed'; item: AttentionItem }
   | { type: 'limits'; open: boolean }
   | ({ type: 'toast'; text: string; error: boolean } & ToastOptions)
@@ -165,6 +174,8 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
     }
     case 'profile':
       return { ...state, profile: action.id }
+    case 'device':
+      return { ...state, device: action.id }
     case 'query':
       return { ...state, query: action.text }
     case 'column':
@@ -173,7 +184,13 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       return { ...state, sleepers: !state.sleepers }
     case 'open':
       if (action.key === null) return { ...state, open: null }
-      return { ...state, open: action.key, opened: state.opened + 1, compose: !!action.compose }
+      return {
+        ...state,
+        open: action.key,
+        opened: state.opened + 1,
+        compose: !!action.compose,
+        ...(action.attention && { lastAttention: action.key }),
+      }
     case 'viewed':
       return { ...state, viewed: recordView(state.viewed, action.item) }
     case 'limits':

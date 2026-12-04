@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { CardStore } from './card-store.ts'
 import { translator } from './i18n/translator.ts'
 import {
-  BOARD_EVENTS,
+  CLAUDE_BOARD_EVENTS,
   commandsOf,
   normPath,
   ourCommands,
@@ -39,6 +39,8 @@ export interface BoardFiles {
   teamSkill: string
   /** The threads skill (skills/agent-board-threads/SKILL.md, #379), which install copies while threads are on. */
   threadsSkill: string
+  /** The agents' skill written for Codex (skills/herdr-agents/SKILL.codex.md), which install copies into a dedicated Codex home. */
+  codexSkill: string
 }
 
 /**
@@ -57,6 +59,7 @@ export function boardFiles(root: string, platform: NodeJS.Platform = process.pla
     skill: join(root, 'skills', SKILL, 'SKILL.md'),
     teamSkill: join(root, 'skills', TEAM_SKILL, 'SKILL.md'),
     threadsSkill: join(root, 'skills', THREADS_SKILL, 'SKILL.md'),
+    codexSkill: join(root, 'skills', SKILL, 'SKILL.codex.md'),
   }
 }
 
@@ -129,6 +132,9 @@ export const KEY_SNIPPET =
 // into every shown profile.
 const HERDR_HOOK = /(["'])([^"']*herdr-agent-state[^"']*)\1|(\S*herdr-agent-state\S*)/
 
+/** Whether a hook command is herdr's own Claude hook (it runs herdr-agent-state). */
+export const isHerdrHook = (command: string): boolean => HERDR_HOOK.test(command)
+
 /** The script herdr's own Claude hook runs at SessionStart in these settings, or null when none does. */
 export function herdrHookScript(settings: unknown): string | null {
   for (const { command } of commandsOf(settings, 'SessionStart')) {
@@ -195,6 +201,10 @@ export interface ProfileSettings {
 export interface SetupFacts {
   platform: string
   root: string
+  /** Board config.json path when unreadable or invalid JSON (left untouched until fixed by hand). */
+  configFile?: string
+  /** Parse/read error for board config.json when present and invalid. */
+  configError?: string
   /** Effective paths of this process; other writers' environments are not guessed. */
   cardStore?: CardStore | { error: string }
   /** The Node version the runtime reports (Bun: the Node version it is compatible with). */
@@ -292,6 +302,16 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
   const major = Number(String(facts.node ?? '').split('.')[0])
   if (major && major < 20) add('node', 'error', t('setup.node', { version: facts.node }), t('setup.node.detail'))
 
+  if (facts.configError) {
+    add(
+      'config',
+      'error',
+      t('setup.config.unreadable'),
+      t('setup.config.unreadableDetail', { file: facts.configFile || 'config.json', why: facts.configError }),
+      t('setup.config.unreadableFix'),
+    )
+  }
+
   const store = facts.cardStore
   if (store) {
     if ('error' in store) add('cards', 'error', t('setup.cards.invalid'), store.error, t('setup.cards.fix'))
@@ -385,7 +405,7 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
       )
       return
     }
-    const per = BOARD_EVENTS.map(event => {
+    const per = CLAUDE_BOARD_EVENTS.map(event => {
       const hooks = commandsOf(s.settings, event).filter(c => ours.hook(c.command))
       const here = (c: { command: string }): boolean => normPath(c.command).includes(normPath(f.hook))
       return { event, here: hooks.some(here), other: hooks.find(c => !here(c))?.command }
@@ -410,7 +430,7 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
         'hooks',
         'ok',
         t('setup.hooks.ok'),
-        t('setup.hooks.okDetail', { events: BOARD_EVENTS.join(', '), file: s.settingsFile }),
+        t('setup.hooks.okDetail', { events: CLAUDE_BOARD_EVENTS.join(', '), file: s.settingsFile }),
       )
     else if (missing.every(p => p.other))
       own('hooks', 'warn', t('setup.hooks.stale'), missing[0]?.other ?? '', t('setup.runInstall'), INSTALL)

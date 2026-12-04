@@ -153,10 +153,8 @@ describe('which menu opens', () => {
     expect(stale[0]).toContain('"mokupilot","write')
     const away = await compare({ ...BOARD, mokupilot: true, canMutate: false, canEdit: false }, [right('card-name')])
     expect(away[0]).toContain('"mokupilot (gray)"')
-    const codex = await compare({ ...BOARD, mokupilot: true, items: [{ ...session, agent: 'codex' }] }, [
-      right('card-name'),
-    ])
-    expect(codex[0]).not.toContain('mokupilot')
+    const pi = await compare({ ...BOARD, mokupilot: true, items: [{ ...session, agent: 'pi' }] }, [right('card-name')])
+    expect(pi[0]).not.toContain('mokupilot')
   })
 
   test('a Claude session’s card restarts it (#51); gray while one is on its way, not for one that gave up, nor with stale data', async () => {
@@ -174,8 +172,8 @@ describe('which menu opens', () => {
     expect(other[0]).toContain('"sleep","restart","rename"')
     const stale = await compare({ ...BOARD, canMutate: false }, [right('card-name')])
     expect(stale[0]).toContain('"restart (gray)"')
-    const codex = await compare({ ...BOARD, items: [{ ...session, agent: 'codex' }] }, [right('card-name')])
-    expect(codex[0]).not.toContain('restart')
+    const pi = await compare({ ...BOARD, items: [{ ...session, agent: 'pi' }] }, [right('card-name')])
+    expect(pi[0]).not.toContain('restart')
   })
 
   test('the open session’s head: its card’s menu; none without one open, nor in the rest of a panel', async () => {
@@ -519,5 +517,40 @@ describe('renaming a session’s workspace (the React board’s own)', () => {
     expect(stale[0]).toContain('"renameWorkspace (gray)"')
     const none = await react(BOARD, [right('card-name')])
     expect(none[0]).not.toContain('renameWorkspace')
+  })
+})
+
+describe('a node file chip’s menu (#906)', () => {
+  test('hides open and reveal on another device and passes the node key to look', () => {
+    const world = new FakeWorld({ viewport: { w: 800, h: 600 } })
+    world.install()
+    try {
+      const [node] = parseHtml(
+        '<code class="fs-chip" data-fs="file" data-abs="C:\\Projects\\Demo\\popup.html" data-key="@win-node:s1" data-line="4">popup.html</code>',
+      )
+      if (node?.kind !== 'element') throw new Error('no chip')
+      const el = world.mount(node)
+      const looked: unknown[] = []
+      const deps: BoardMenuDeps = {
+        t: () => t,
+        canMutate: () => true,
+        canEdit: () => true,
+        item: () => undefined,
+        column: () => 'idle',
+        category: () => 'other',
+        state: () => ({ open: null, filter: ALL_LANES, sleepers: false, data: { categories: [] } }),
+        tidyCount: () => 0,
+        do: {
+          ...({} as BoardMenuDeps['do']),
+          look: (target, targetEl) => looked.push([target, targetEl === asDom(el)]),
+        },
+      }
+      const m = menuFor(el, { x: 0, y: 0 }, deps)
+      expect(m?.items.map(i => ('id' in i ? i.id : '—'))).toEqual(['look', '—', 'copyPath'])
+      m?.pick('look')
+      expect(looked).toEqual([[{ path: 'C:\\Projects\\Demo\\popup.html', line: 4, key: '@win-node:s1' }, true]])
+    } finally {
+      world.uninstall()
+    }
   })
 })

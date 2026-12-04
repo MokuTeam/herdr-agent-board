@@ -1,0 +1,564 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  aggregateSpend,
+  formatTokens,
+  isSpendReport,
+  mergeSpendReports,
+  parseClaudeSpend,
+  parseCodexSpend,
+  parsePiSpend,
+  type SpendReport,
+} from '../../src/core/spend.ts'
+
+const line = (obj: unknown): string => JSON.stringify(obj)
+
+describe('Claude spend parser', () => {
+  test('sums input, output, cache read and write once per response by local day', () => {
+    const lines = [
+      line({
+        type: 'assistant',
+        timestamp: '2026-11-23T04:30:00.000Z',
+        requestId: 'req-1',
+        message: {
+          id: 'msg-1',
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_input_tokens: 500,
+            cache_creation_input_tokens: 200,
+          },
+          content: [{ type: 'thinking', thinking: 'hmm' }],
+        },
+      }),
+      // Same streaming response, later chunk with higher output tokens: counted once with max.
+      line({
+        type: 'assistant',
+        timestamp: '2026-11-23T04:30:02.000Z',
+        requestId: 'req-1',
+        message: {
+          id: 'msg-1',
+          model: 'claude-sonnet-4-6',
+          usage: {
+            input_tokens: 100,
+            output_tokens: 85,
+            cache_read_input_tokens: 500,
+            cache_creation_input_tokens: 200,
+          },
+          content: [{ type: 'text', text: 'Done.' }],
+        },
+      }),
+      // Synthetic error message and sidechain helper must be skipped.
+      line({
+        type: 'assistant',
+        timestamp: '2026-11-23T04:31:00.000Z',
+        message: {
+          id: 'msg-syn',
+          model: '<synthetic>',
+          usage: { input_tokens: 999, output_tokens: 999 },
+          content: [{ type: 'text', text: 'err' }],
+        },
+      }),
+      line({
+        type: 'assistant',
+        isSidechain: true,
+        timestamp: '2026-11-23T04:32:00.000Z',
+        message: {
+          id: 'msg-side',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 400, output_tokens: 100 },
+          content: [{ type: 'text', text: 'sub' }],
+        },
+      }),
+      '{malformed',
+      // Second response, after UTC midnight vs New York local day boundary.
+      line({
+        type: 'assistant',
+        timestamp: '2026-11-23T23:30:00.000Z',
+        requestId: 'req-2',
+        message: {
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          content: [{ type: 'text', text: 'Next' }],
+        },
+      }),
+    ]
+
+    // In America/New_York (UTC-5): 04:30Z is 2026-11-22 23:30; 23:30Z is 2026-11-23 18:30.
+    const ny = parseClaudeSpend(lines, { zone: 'America/New_York' })
+    expect(ny.total).toEqual({
+      input: 150,
+      output: 95,
+      cacheRead: 500,
+      cacheWrite: 200,
+      total: 945,
+      responses: 2,
+    })
+    expect(Object.keys(ny.byDay).sort()).toEqual(['2026-11-22', '2026-11-23'])
+    expect(ny.byDay['2026-11-22']?.total).toBe(885)
+    expect(ny.byDay['2026-11-23']?.total).toBe(60)
+
+    // In Asia/Tokyo (UTC+9): 04:30Z is 2026-11-23 13:30; 23:30Z is 2026-11-24 08:30.
+    const tokyo = parseClaudeSpend(lines, { zone: 'Asia/Tokyo' })
+    expect(Object.keys(tokyo.byDay).sort()).toEqual(['2026-11-23', '2026-11-24'])
+  })
+
+  test('minAt ignores copied parent history in forked transcripts', () => {
+    const t0 = Date.parse('2026-11-22T10:00:00Z')
+    const t1 = Date.parse('2026-11-23T10:00:00Z')
+    const lines = [
+      line({
+        type: 'assistant',
+        timestamp: new Date(t0).toISOString(),
+        message: { id: 'old', model: 'claude-sonnet-4-6', usage: { input_tokens: 1000, output_tokens: 100 } },
+      }),
+      line({
+        type: 'assistant',
+        timestamp: new Date(t1).toISOString(),
+        message: { id: 'new', model: 'claude-sonnet-4-6', usage: { input_tokens: 200, output_tokens: 50 } },
+      }),
+    ]
+    const fork = parseClaudeSpend(lines, { zone: 'UTC', minAt: t1 })
+    expect(fork.total).toEqual({ input: 200, output: 50, cacheRead: 0, cacheWrite: 0, total: 250, responses: 1 })
+  })
+})
+
+describe('Codex spend parser', () => {
+  test('computes deltas from total_token_usage without double counting cached input or duplicate events', () => {
+    const ev = (timestamp: string, info: Record<string, unknown>) =>
+      line({ timestamp, type: 'event_msg', payload: { type: 'token_count', info } })
+
+    const lines = [
+      // Turn 1: input_tokens=2000 includes cached_input_tokens=1500 -> uncached=500, cacheRead=1500, out=100.
+      ev('2026-11-22T20:00:00Z', {
+        total_token_usage: { input_tokens: 2000, cached_input_tokens: 1500, output_tokens: 100 },
+        last_token_usage: { input_tokens: 2000, cached_input_tokens: 1500, output_tokens: 100 },
+      }),
+      // Duplicate emission of same total_token_usage: ignored.
+      ev('2026-11-22T20:00:01Z', {
+        total_token_usage: { input_tokens: 2000, cached_input_tokens: 1500, output_tokens: 100 },
+        last_token_usage: { input_tokens: 2000, cached_input_tokens: 1500, output_tokens: 100 },
+      }),
+      // Turn 2: cumulative total grows by (in=1000, cached=800, out=50) -> uncached=200, cacheRead=800, out=50.
+      ev('2026-11-23T12:00:00Z', {
+        total_token_usage: { input_tokens: 3000, cached_input_tokens: 2300, output_tokens: 150 },
+        last_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 50 },
+      }),
+      // Counter reset in same rollout: falls back to last_token_usage.
+      ev('2026-11-23T12:05:00Z', {
+        total_token_usage: { input_tokens: 400, cached_input_tokens: 100, output_tokens: 40 },
+        last_token_usage: { input_tokens: 400, cached_input_tokens: 100, output_tokens: 40 },
+      }),
+    ]
+
+    const res = parseCodexSpend(lines, { zone: 'UTC' })
+    expect(res.total).toEqual({
+      input: 1000,
+      output: 190,
+      cacheRead: 2400,
+      cacheWrite: 0,
+      total: 3590,
+      responses: 3,
+    })
+    expect(res.byDay['2026-11-22']?.total).toBe(2100)
+    expect(res.byDay['2026-11-23']?.total).toBe(1490)
+  })
+})
+
+describe('pi spend parser', () => {
+  test('sums pi assistant usage and deduplicates by entry id', () => {
+    const t0 = Date.parse('2026-11-23T09:00:00Z')
+    const lines = [
+      line({ type: 'session', version: 3, id: 's1', timestamp: new Date(t0).toISOString(), cwd: '/work' }),
+      line({
+        type: 'message',
+        id: 'e1',
+        parentId: null,
+        timestamp: new Date(t0).toISOString(),
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'hi' }],
+          usage: { input: 10, output: 50, cacheRead: 1000, cacheWrite: 25 },
+        },
+      }),
+      line({
+        type: 'message',
+        id: 'e1',
+        parentId: null,
+        timestamp: new Date(t0).toISOString(),
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'hi again' }],
+          usage: { input: 10, output: 60, cacheRead: 1000, cacheWrite: 25 },
+        },
+      }),
+      line({
+        type: 'message',
+        id: 'e2',
+        parentId: 'e1',
+        timestamp: new Date(t0 + 60_000).toISOString(),
+        message: {
+          role: 'assistant',
+          timestamp: t0 + 60_000,
+          content: [{ type: 'text', text: 'done' }],
+          usage: { input: 5, output: 20, cacheRead: 500, cacheWrite: 0 },
+        },
+      }),
+    ]
+    const res = parsePiSpend(lines, { zone: 'UTC' })
+    expect(res.total).toEqual({
+      input: 15,
+      output: 80,
+      cacheRead: 1500,
+      cacheWrite: 25,
+      total: 1620,
+      responses: 2,
+    })
+    expect(res.byDay['2026-11-23']?.total).toBe(1620)
+  })
+})
+
+describe('formatTokens and aggregateSpend', () => {
+  test('formats tokens cleanly without 1000k or 1000M artifacts', () => {
+    expect(formatTokens(0)).toBe('0')
+    expect(formatTokens(-5)).toBe('0')
+    expect(formatTokens(640)).toBe('640')
+    expect(formatTokens(1500)).toBe('1.5k')
+    expect(formatTokens(42_400)).toBe('42k')
+    expect(formatTokens(999_500)).toBe('1M')
+    expect(formatTokens(1_250_000)).toBe('1.3M')
+    expect(formatTokens(120_400_000)).toBe('120M')
+    expect(formatTokens(999_500_000)).toBe('1B')
+  })
+
+  test('aggregates by lane and day across agents, including Cyrillic and % names', () => {
+    const s1 = parseClaudeSpend(
+      [
+        line({
+          type: 'assistant',
+          timestamp: '2026-11-22T12:00:00Z',
+          message: { id: 'a1', usage: { input_tokens: 100, output_tokens: 50 } },
+        }),
+        line({
+          type: 'assistant',
+          timestamp: '2026-11-23T12:00:00Z',
+          message: { id: 'a2', usage: { input_tokens: 300, output_tokens: 100 } },
+        }),
+      ],
+      { zone: 'UTC' },
+    )
+    const s2 = parseCodexSpend(
+      [
+        line({
+          timestamp: '2026-11-23T14:00:00Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: { total_token_usage: { input_tokens: 500, cached_input_tokens: 300, output_tokens: 50 } },
+          },
+        }),
+      ],
+      { zone: 'UTC' },
+    )
+
+    const report = aggregateSpend({
+      from: '2026-11-22',
+      to: '2026-11-23',
+      zone: 'UTC',
+      sessions: [
+        { key: 's1', name: 'Проект 100% anna', lane: 'atlas', agent: 'claude', spend: s1 },
+        { key: 'pane-1', name: 'ben', lane: 'personal', agent: 'codex', spend: s2 },
+      ],
+    })
+    expect(report.total.total).toBe(1100)
+    expect(report.lanes.map(l => [l.lane, l.counts.total, l.sessions])).toEqual([
+      ['atlas', 550, 1],
+      ['personal', 550, 1],
+    ])
+    expect(report.days.map(d => d.day)).toEqual(['2026-11-22', '2026-11-23'])
+
+    const filtered = aggregateSpend({
+      from: '2026-11-22',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: 'atlas',
+      sessions: [
+        { key: 's1', name: 'Проект 100% anna', lane: 'atlas', agent: 'claude', spend: s1 },
+        { key: 'pane-1', name: 'ben', lane: 'personal', agent: 'codex', spend: s2 },
+      ],
+    })
+    expect(filtered.total.total).toBe(550)
+    expect(filtered.sessions).toHaveLength(1)
+    expect(filtered.sessions[0]?.name).toBe('Проект 100% anna')
+  })
+
+  test('handles Object.prototype key names like constructor and toString as lanes', () => {
+    const s1 = parseClaudeSpend(
+      [
+        line({
+          type: 'assistant',
+          timestamp: '2026-11-23T10:00:00Z',
+          message: { id: 'p1', usage: { input_tokens: 100, output_tokens: 25 } },
+        }),
+      ],
+      { zone: 'UTC' },
+    )
+    const report = aggregateSpend({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      sessions: [
+        { key: 's-ctor', name: 'ctor', lane: 'constructor', agent: 'claude', spend: s1 },
+        { key: 's-str', name: 'str', lane: 'toString', agent: 'claude', spend: s1 },
+      ],
+    })
+    expect(report.total.total).toBe(250)
+    expect(report.lanes.map(l => [l.lane, l.counts.total])).toEqual([
+      ['constructor', 125],
+      ['toString', 125],
+    ])
+    const ctorKey = 'constructor'
+    const strKey = 'toString'
+    expect(report.days[0]?.byLane[ctorKey]?.total).toBe(125)
+    expect(report.days[0]?.byLane[strKey]?.total).toBe(125)
+  })
+})
+
+describe('mergeSpendReports (#1003)', () => {
+  const counts = (total: number, responses = 1) => ({
+    input: Math.floor(total / 2),
+    output: total - Math.floor(total / 2),
+    cacheRead: 0,
+    cacheWrite: 0,
+    total,
+    responses,
+  })
+
+  const makeReport = (
+    sessions: SpendReport['sessions'],
+    opts: { from?: string; to?: string; lane?: string | null } = {},
+  ): SpendReport => ({
+    from: opts.from ?? '2026-11-23',
+    to: opts.to ?? '2026-11-23',
+    zone: 'UTC',
+    lane: opts.lane ?? null,
+    total: counts(sessions.reduce((sum, s) => sum + s.counts.total, 0)),
+    lanes: [],
+    days: [],
+    sessions,
+  })
+
+  test('sums online devices, tracks offline/old/error devices, and prefixes remote session keys', () => {
+    const laptop = makeReport([
+      {
+        key: 's-laptop',
+        name: 'laptop-sess',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(500, 2),
+        byDay: { '2026-11-23': counts(500, 2) },
+      },
+    ])
+    const s1 = makeReport([
+      {
+        key: 's-node1',
+        name: 'node1-sess',
+        lane: 'centium',
+        agent: 'codex',
+        counts: counts(700, 3),
+        byDay: { '2026-11-23': counts(700, 3) },
+      },
+    ])
+
+    const merged = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+        { id: 'server-2', title: 'Server 2', status: 'offline' },
+        { id: 'server-3', title: 'Server 3', status: 'old' },
+        { id: 'server-4', title: 'Server 4', status: 'error', detail: 'timeout' },
+      ],
+    })
+
+    expect(isSpendReport(merged)).toBe(true)
+    expect(merged.total.total).toBe(1200)
+    expect(merged.total.responses).toBe(5)
+    expect(merged.sessions.map(s => [s.key, s.device, s.counts.total])).toEqual([
+      ['@server-1:s-node1', 'server-1', 700],
+      ['s-laptop', 'laptop', 500],
+    ])
+    expect(merged.devices).toEqual([
+      { id: 'laptop', title: 'Laptop', status: 'ok', counts: counts(500, 2), sessions: 1 },
+      { id: 'server-1', title: 'Server 1', status: 'ok', counts: counts(700, 3), sessions: 1 },
+      { id: 'server-2', title: 'Server 2', status: 'offline' },
+      { id: 'server-3', title: 'Server 3', status: 'old' },
+      { id: 'server-4', title: 'Server 4', status: 'error', detail: 'timeout' },
+    ])
+  })
+
+  test('deduplicates moved sessions with movedTo, legacy board alias, chain moves, without movedTo, and lane filters', () => {
+    const sid = '11111111-1111-4111-8111-111111111111'
+    const noMarkSid = '22222222-2222-4222-8222-222222222222'
+    const backSid = '33333333-3333-4333-8333-333333333333'
+
+    const laptop = makeReport([
+      // Moved laptop -> server-1 -> server-2 (chain)
+      {
+        key: sid,
+        name: 'centium',
+        lane: 'centium',
+        agent: 'claude',
+        counts: counts(400, 1),
+        byDay: { '2026-11-23': counts(400, 1) },
+        movedTo: 'server-1',
+      },
+      // Duplicate without movedTo (e.g. older node or manually copied): larger total wins
+      {
+        key: noMarkSid,
+        name: 'copied',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(300, 1),
+        byDay: { '2026-11-23': counts(300, 1) },
+      },
+      // Moved back from server-1 to legacy 'board' (masterId = 'laptop')
+      {
+        key: backSid,
+        name: 'back',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(900, 4),
+        byDay: { '2026-11-23': counts(900, 4) },
+      },
+    ])
+    const s1 = makeReport([
+      {
+        key: sid,
+        name: 'centium',
+        lane: 'centium',
+        agent: 'claude',
+        counts: counts(600, 2),
+        byDay: { '2026-11-23': counts(600, 2) },
+        movedTo: 'server-2',
+      },
+      {
+        key: noMarkSid,
+        name: 'copied',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(800, 3),
+        byDay: { '2026-11-23': counts(800, 3) },
+      },
+      {
+        key: backSid,
+        name: 'back',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(900, 4),
+        byDay: { '2026-11-23': counts(900, 4) },
+        movedTo: 'board',
+      },
+    ])
+    const s2 = makeReport([
+      {
+        key: sid,
+        name: 'centium',
+        lane: 'personal',
+        agent: 'claude',
+        counts: counts(1000, 5),
+        byDay: { '2026-11-23': counts(1000, 5) },
+      },
+    ])
+
+    const all = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+        { id: 'server-2', title: 'Server 2', status: 'ok', report: s2 },
+      ],
+    })
+
+    expect(all.total.total).toBe(1000 + 800 + 900)
+    expect(all.sessions.map(s => [s.key, s.device, s.counts.total, s.movedTo])).toEqual([
+      [`@server-2:${sid}`, 'server-2', 1000, undefined],
+      [backSid, 'laptop', 900, undefined],
+      [`@server-1:${noMarkSid}`, 'server-1', 800, undefined],
+    ])
+
+    // When filtering by lane 'centium', sid now lives on server-2 in lane 'personal',
+    // so superseded copies on laptop/server-1 must NOT resurrect under lane 'centium'.
+    const centiumOnly = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: 'centium',
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+        { id: 'server-2', title: 'Server 2', status: 'ok', report: s2 },
+      ],
+    })
+    expect(centiumOnly.total.total).toBe(0)
+    expect(centiumOnly.sessions).toEqual([])
+  })
+
+  test('preserves Windows paths, machine-local pane-* keys per device, and names with spaces, Cyrillic, and %', () => {
+    const winPiKey = 'C:\\Users\\owner\\.pi\\sessions\\2026 11\\a 100%.jsonl'
+    const laptop = makeReport([
+      {
+        key: 'pane-1',
+        name: 'Проект 100% laptop',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(300, 1),
+        byDay: { '2026-11-23': counts(300, 1) },
+      },
+      {
+        key: winPiKey,
+        name: 'Win pi 100% session',
+        lane: 'atlas',
+        agent: 'pi',
+        counts: counts(200, 1),
+        byDay: { '2026-11-23': counts(200, 1) },
+      },
+    ])
+    const s1 = makeReport([
+      {
+        key: 'pane-1',
+        name: 'Задача с пробелами 50%',
+        lane: 'atlas',
+        agent: 'claude',
+        counts: counts(400, 2),
+        byDay: { '2026-11-23': counts(400, 2) },
+      },
+    ])
+    const merged = mergeSpendReports({
+      from: '2026-11-23',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      masterId: 'laptop',
+      parts: [
+        { id: 'laptop', title: 'Laptop', local: true, status: 'ok', report: laptop },
+        { id: 'server-1', title: 'Server 1', status: 'ok', report: s1 },
+      ],
+    })
+    expect(merged.total.total).toBe(900)
+    expect(merged.sessions.map(s => [s.key, s.name, s.device, s.counts.total])).toEqual([
+      ['@server-1:pane-1', 'Задача с пробелами 50%', 'server-1', 400],
+      ['pane-1', 'Проект 100% laptop', 'laptop', 300],
+      [winPiKey, 'Win pi 100% session', 'laptop', 200],
+    ])
+  })
+})

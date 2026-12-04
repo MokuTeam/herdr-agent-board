@@ -2,7 +2,7 @@
 // they are not the owner's instructions, then each message quoted line by line, with nothing in a
 // peer's words able to move the cursor, reorder the text or pass for the board's own lines.
 import { expect, test } from 'bun:test'
-import { framedThread, teamAgents } from '../../src/entrypoints/team-agents-cli.ts'
+import { framedThread, teamAgents, teamChannel } from '../../src/entrypoints/team-agents-cli.ts'
 
 const P = 'A'.repeat(43)
 
@@ -56,7 +56,7 @@ test("#360: board team loop shows a peer's pause (its own or the default), sets 
     port: 0,
     hostname: '127.0.0.1',
     async fetch(req) {
-      if (req.method === 'GET') return Response.json({ peers, loopDefault: 20 })
+      if (req.method === 'GET') return Response.json({ peers, loopDefault: 20, loopWindowMin: 10 })
       posted.push(await req.json())
       return postAnswer()
     },
@@ -68,10 +68,14 @@ test("#360: board team loop shows a peer's pause (its own or the default), sets 
       self: async () => ({ key: 'k1' }),
       find: async () => ({ key: 'k1' }),
     }
-    expect(await teamAgents('loop', ['anna'], ctx)).toBe('anna: agents pause after 20 messages in a row (the default)')
+    expect(await teamAgents('loop', ['anna'], ctx)).toBe(
+      'anna: agents pause after 20 messages within 10 min (the default)',
+    )
     peers = { [P]: { on: true, lanes: [], loop: 7 } }
-    expect(await teamAgents('loop', ['anna'], ctx)).toBe('anna: agents pause after 7 messages in a row')
-    expect(await teamAgents('loop', ['anna', '40'], ctx)).toBe('ok · anna: agents pause after 40 messages in a row')
+    expect(await teamAgents('loop', ['anna'], ctx)).toBe('anna: agents pause after 7 messages within 10 min')
+    expect(await teamAgents('loop', ['anna', '40'], ctx)).toBe(
+      'ok · anna: agents pause after 40 agent messages within the loop window',
+    )
     expect(await teamAgents('loop', ['team', 'default'], ctx)).toContain("the board's default")
     expect(posted).toEqual([
       { peer: P, loop: 40 },
@@ -288,6 +292,104 @@ test('#371: board team post and reply take --file: the absolute path goes to the
   }
 })
 
+test('#459: post and reply read no flag after a lone --: the words after it are the text; before it they still count', async () => {
+  const posted: Record<string, unknown>[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      if (req.method === 'GET') return Response.json({ threads: [{ key: `${P}/general`, scope: P, id: 'general' }] })
+      posted.push((await req.json()) as Record<string, unknown>)
+      return Response.json({ ok: true, sent: true, thread: `${P}/general` })
+    },
+  })
+  try {
+    const ctx = {
+      webPort: server.port as number,
+      roster: [{ peer: P, name: 'anna' }],
+      self: async () => ({ key: 'k1', name: 'docs' }),
+      find: async () => ({ key: 'k1' }),
+    }
+    const key = `${P}/general`
+    await teamAgents('post', ['anna', '--', '--link'], ctx)
+    await teamAgents('post', ['anna', '--', '--new'], ctx)
+    await teamAgents('post', ['anna', '--new', 'Hub', '--link', 'https://example.com/pr/1', '--', '--file x'], ctx)
+    await teamAgents('post', ['anna', '--new', 'Hub', 'plain'], ctx)
+    await teamAgents('reply', [key, '--', '--to'], ctx)
+    await teamAgents('reply', [key, '--', '--file'], ctx)
+    await teamAgents('reply', ['--', key, '-- 50%'], ctx)
+    await teamAgents('post', ['--', 'anna', 'first'], ctx)
+    await teamAgents('post', ['anna', '--', '--'], ctx)
+    const session = { key: 'k1', name: 'docs' }
+    expect(posted).toEqual([
+      { to: P, text: '--link', session },
+      { to: P, text: '--new', session },
+      { to: P, text: '--file x', session, thread: { title: 'Hub', link: 'https://example.com/pr/1' } },
+      { to: P, text: 'plain', session, thread: { title: 'Hub' } },
+      { to: P, text: '--to', session, thread: { id: 'general' } },
+      { to: P, text: '--file', session, thread: { id: 'general' } },
+      { to: P, text: '-- 50%', session, thread: { id: 'general' } },
+      { to: P, text: 'first', session },
+      { to: P, text: '--', session },
+    ])
+    // A flag after -- is a word like any other: one too many is the usage, as without the --.
+    await expect(teamAgents('post', ['anna', '--', '--new', 'Hub', 'x'], ctx)).rejects.toThrow(/usage/)
+    // --link still needs --new before the --, and --to still needs its ref there.
+    await expect(teamAgents('post', ['anna', '--link', 'https://example.com', '--', 'x'], ctx)).rejects.toThrow(/usage/)
+    await expect(teamAgents('reply', [key, '--to', '--', 'x'], ctx)).rejects.toThrow('without a # in front')
+    // A lone -- is no flag's value either.
+    await expect(teamAgents('post', ['anna', '--new', '--', 'x'], ctx)).rejects.toThrow(/usage/)
+    await expect(teamAgents('post', ['anna', '--file', '--', 'x'], ctx)).rejects.toThrow(/usage/)
+    expect(posted).toHaveLength(9)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('#476: board team thread reads --json and --read before a lone -- only; a word after it is a plain word', async () => {
+  const key = `${P}/general`
+  const marks: unknown[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/api/team/threads') return Response.json({ threads: [{ key, scope: P, id: 'general' }] })
+      if (path === '/api/team/agents') return Response.json({})
+      if (path === '/api/team/read') {
+        marks.push(await req.json())
+        return Response.json({ ok: true })
+      }
+      return Response.json({ thread: {}, lines: [{ id: M, dir: 'in', ts: '2026-11-11T08:00:00.000Z', text: 'hi' }] })
+    },
+  })
+  try {
+    const ctx = {
+      webPort: server.port as number,
+      roster: [{ peer: P, name: 'anna' }],
+      self: async () => ({ key: 'k1' }),
+      find: async () => ({ key: 'k1' }),
+    }
+    // the thread after the --, the flags before it
+    expect(await teamAgents('thread', ['--', key], ctx)).toContain('| hi')
+    expect(JSON.parse(await teamAgents('thread', [key, '--json', '--'], ctx))).toMatchObject({ read: false })
+    expect(await teamAgents('thread', ['--read', '--', key], ctx)).toEndWith('(marked read)')
+    expect(marks).toEqual([{ thread: key, upTo: expect.any(Number) }])
+    // a flag's name after it is a word: two words, the usage
+    for (const words of [
+      [key, '--', '--json'],
+      [key, '--', '--read'],
+      [key, '--', '--'],
+    ])
+      await expect(teamAgents('thread', words, ctx)).rejects.toThrow('usage: ')
+    expect(marks).toHaveLength(1)
+    // with no --, as before
+    expect(JSON.parse(await teamAgents('thread', ['--json', key], ctx))).toMatchObject({ read: false })
+  } finally {
+    server.stop(true)
+  }
+})
+
 test('#371: a thread lists a file as data: its name, size and where it was saved, or why it did not arrive', () => {
   const out = framedThread(
     `${P}/general`,
@@ -411,6 +513,62 @@ test('#415: no drafts says so; a text over the limit is refused with its length 
     await expect(teamAgents('post', ['anna', 'x'.repeat(4062)], ctx)).rejects.toThrow(
       'not sent: the text is too long: 4062 of 4000 characters; send anything longer as a file (--file)',
     )
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('#854 board team channel delete|leave: resolves channel ref, handles passkey 428 and creator/member errors', async () => {
+  const chId = '6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60'
+  const posted: string[] = []
+  let answer: (path: string) => Response = () => Response.json({ ok: true, copies: 2 })
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/api/team/threads')
+        return Response.json({
+          threads: [
+            {
+              key: `team/${chId}`,
+              scope: 'team',
+              id: chId,
+              title: 'Deals',
+              members: [P, 'B'.repeat(43)],
+              peerName: null,
+            },
+            { key: `${P}/general`, scope: P, id: 'general', title: null, peerName: 'anna' },
+          ],
+        })
+      posted.push(path)
+      return answer(path)
+    },
+  })
+  try {
+    const ctx = { webPort: server.port as number, roster: [{ peer: P, name: 'anna' }] }
+    expect(await teamChannel(['delete', chId.slice(0, 8)], ctx)).toBe(
+      `ok · deleted channel "Deals" (${chId.slice(0, 8)}); notified 2 members`,
+    )
+    expect(await teamChannel(['leave', chId.slice(0, 8)], ctx)).toBe(
+      `ok · left channel "Deals" (${chId.slice(0, 8)}); notified 2 members`,
+    )
+    expect(posted).toEqual([`/api/team/threads/team/${chId}/delete`, `/api/team/threads/team/${chId}/leave`])
+
+    await expect(teamChannel(['delete', 'anna'], ctx)).rejects.toThrow('that thread is not a channel')
+    await expect(teamChannel(['remove', chId.slice(0, 8)], ctx)).rejects.toThrow(/usage:/)
+
+    const url = 'http://localhost:12422/?confirm=AAAAAAAAAAAAAAAAAAAAAA'
+    answer = () =>
+      Response.json({ ok: false, error: 'confirm', id: 'AAAAAAAAAAAAAAAAAAAAAA', confirm: url }, { status: 428 })
+    expect(await teamChannel(['delete', chId.slice(0, 8)], ctx)).toBe(
+      `waits for the owner: open ${url} within 2 minutes and confirm it with a passkey`,
+    )
+
+    answer = () => Response.json({ ok: false, error: 'not_creator' }, { status: 403 })
+    await expect(teamChannel(['delete', chId.slice(0, 8)], ctx)).rejects.toThrow('only the board that started')
+    answer = () => Response.json({ ok: false, error: 'creator' }, { status: 403 })
+    await expect(teamChannel(['leave', chId.slice(0, 8)], ctx)).rejects.toThrow('this board started this channel')
   } finally {
     server.stop(true)
   }

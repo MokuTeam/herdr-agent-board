@@ -28,7 +28,7 @@ export const MAX_DRAFTS = 20
  * key (RosterPeer.box); a member whose board does not say so, or whose box did not come through,
  * gets FILE_LINE instead.
  */
-export const CAPS = ['threads', 'channels', 'replies', 'files'] as const
+export const CAPS = ['threads', 'channels', 'replies', 'files', 'reactions'] as const
 export type Cap = (typeof CAPS)[number]
 /**
  * Shared threads (#394, docs/design/threads 11): a topic that carries a status, in the signed body
@@ -37,6 +37,18 @@ export type Cap = (typeof CAPS)[number]
  * field, and reads a shared thread as a topic with status replies.
  */
 export const WORK_CAP = 'work'
+/**
+ * A shared thread's entry with its own time (#564): `work.at`, the time the entry was written,
+ * which the peers order it by (4.3) instead of the time the message was sent. Said with `work`; a
+ * board that says `work` alone gets the field without it, as before.
+ */
+export const WORK_AT_CAP = 'work-at'
+/**
+ * A thread shared again (#569): a board that says it takes the sharer's new share on a thread it
+ * holds from an earlier sharing, instead of dropping it as an entry of an ended one. Said with
+ * `work`; the sharer does not share again with a peer that held the thread and does not say it.
+ */
+export const WORK_RESHARE_CAP = 'work-reshare'
 export const MAX_CAPS = 8
 export const MAX_CAP = 32
 /** The thread with no topic, in a pair or the team; today's flat thread with a peer is its pair's. */
@@ -109,7 +121,10 @@ export interface WorkSet {
   assignee?: WorkParty | null
 }
 
-/** The sender's head after the entry (4.3, rule 3): a board that missed entries takes it. */
+/**
+ * The sender's head after the entry (4.3, rule 3): a board that missed entries takes it. An entry
+ * sent after a later one was sent carries the head of now, its `rev` above the entry's `n` (#561).
+ */
 export interface WorkHead {
   key: string
   title: string
@@ -123,10 +138,12 @@ export interface WorkHead {
  * message's id (a team post's id) is the entry's. `n` the per-thread counter, `auto` the text is
  * the line the board wrote for a peer without `work` (not shown twice), `share` the thread was
  * shared with this message, `unshare` it no longer is, `hist` the message's file is the thread's
- * history (a JSON export, "Send history").
+ * history (a JSON export, "Send history"), `at` the time the entry was written (only to a board
+ * whose caps say WORK_AT_CAP, #564).
  */
 export interface WorkBody {
   n: number
+  at?: number
   type: (typeof WORK_TYPES)[number]
   set?: WorkSet
   head: WorkHead
@@ -188,6 +205,45 @@ export const ERROR_CODES = [
 ] as const
 export type ErrorCode = (typeof ERROR_CODES)[number]
 
+/**
+ * A peer's agent addressed directly (#832): a session's handle, its name in lowercase letters,
+ * digits and `-`, at most MAX_CODE long (`code` on the wire). The directory (Message.body.agents)
+ * lists at most MAX_DIRECTORY of them.
+ */
+export const MAX_CODE = 40
+export const MAX_DIRECTORY = 64
+
+/** One agent in a board's directory (#832): its handle, and a line about it (read, not sent yet). */
+export interface DirectoryEntry {
+  code: string
+  about?: string
+  alias?: string
+}
+
+/** Reaction operations carried in `body.react` (#687). */
+export const REACTION_OPS = ['add', 'remove'] as const
+export type ReactionOp = (typeof REACTION_OPS)[number]
+
+/** A reaction on a message (#687): the target message id (or team post id), the emoji, and add/remove. */
+export interface ReactBody {
+  to: string
+  emoji: string
+  op: ReactionOp
+}
+
+/** Channel lifecycle operations carried in `body.channel` (#854). */
+export const CHANNEL_OPS = ['delete', 'leave'] as const
+export type ChannelOp = (typeof CHANNEL_OPS)[number]
+
+/** A signed channel notice (#854): the channel's UUID and whether the creator deleted it or a member left. */
+export interface ChannelNoticeBody {
+  id: string
+  op: ChannelOp
+}
+
+/** Plain text carried alongside `body.channel` so the hub relay accepts it (`text.length >= 1`). */
+export const CHANNEL_NOTICE_TEXT = 'channel notice'
+
 /** What a sender signs: a question, as the fields of the message. It travels as the JSON text of this object. */
 export interface Message {
   v: number
@@ -204,6 +260,13 @@ export interface Message {
    * `post`: on a team post's copy, the post's id (its first copy's). Both only to a peer with `replies`.
    * `file` (#371): only to a peer with `files` and a box, and then `text` may be empty.
    * `work` (#394): a shared thread's entry, only to a peer with `work`, in a topic.
+   * `react` (#687): a reaction to a message, only to a peer with `reactions`.
+   * `agents` (#832): the sender's directory of the agents it exposes to this peer, standalone; sent
+   * only to a peer the owner exposed an agent to (an older board drops it as an unknown field).
+   * `at` (#832): the code name of the recipient's agent this copy is addressed to; sent only to a
+   * board whose directory this board holds.
+   * `channel` (#854): a signed channel lifecycle notice (`delete` or `leave`), standalone; ignored
+   * by older boards as an unknown body field.
    */
   body: {
     text: string
@@ -214,6 +277,10 @@ export interface Message {
     post?: string
     file?: FileRef
     work?: WorkBody
+    react?: ReactBody
+    agents?: DirectoryEntry[]
+    at?: string
+    channel?: ChannelNoticeBody
   }
 }
 
@@ -286,3 +353,24 @@ export type Frame =
   | { t: 'blob_get'; id: string; at: number }
   | { t: 'blob_data'; id: string; at: number; data: string }
   | { t: 'blob_done'; id: string }
+
+/**
+ * Orders two messages on one UTC timeline by the time written (`ts`, parsed via Date.parse so
+ * offsets, missing milliseconds and non-ISO strings compare as instants rather than text), with
+ * a deterministic locale-independent tie-breaker on `id` and `dir`. Invalid timestamps sort last.
+ */
+export function compareMessageTime(
+  a: { ts: string; id: string; dir?: string },
+  b: { ts: string; id: string; dir?: string },
+): number {
+  const am = Date.parse(a.ts)
+  const bm = Date.parse(b.ts)
+  const aBad = Number.isNaN(am)
+  const bBad = Number.isNaN(bm)
+  if (aBad !== bBad) return aBad ? 1 : -1
+  if (!aBad && am !== bm) return am - bm
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1
+  const ad = a.dir ?? ''
+  const bd = b.dir ?? ''
+  return ad < bd ? -1 : ad > bd ? 1 : 0
+}

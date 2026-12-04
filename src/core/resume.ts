@@ -15,10 +15,18 @@
 // same source with a newer --seq and no command leaves the command as it is.
 //
 // Pure: the hook and `board resume` read the env, the card and the files, and hand them in.
+import { COMPACT_WINDOW_ENV, compactWindowTokens } from './compact.ts'
 import { commandsOf } from './install-plan.ts'
 import { sameDir } from './launch/names.ts'
 import { choosesSession, claudeCommand } from './launch/spawn-args.ts'
-import { absoluteProfileDir, defaultProfileDir, type Profile, profileForDir, resolveProfileDir } from './profiles.ts'
+import {
+  absoluteProfileDir,
+  DEFAULT_PROFILE,
+  defaultProfileDir,
+  type Profile,
+  profileForDir,
+  resolveProfileDir,
+} from './profiles.ts'
 import type { Card, LaunchSpec } from './types.ts'
 
 type Env = Record<string, string | undefined>
@@ -148,10 +156,12 @@ export interface ResumeInput {
   session: string
   /** The profile the report named. */
   profile?: string
-  /** The session's card: the folder its hooks reported decides. */
-  card: Pick<Card, 'profileDir'> | null
+  /** The session's card: the folder its hooks reported decides, and its compact limit. */
+  card: Pick<Card, 'profileDir' | 'compactAt'> | null
   profiles: readonly Profile[]
   launch: LaunchSpec | undefined
+  /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
+  compact?: unknown
   /** The env `board resume` runs in: the restored pane's shell's. */
   env: Env
   home: string
@@ -171,21 +181,54 @@ export interface ResumeInput {
  */
 export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: string | null } {
   const platform = o.platform ?? process.platform
-  const carded = absoluteProfileDir(o.card?.profileDir, o.home, platform)
-  const named = o.profile === undefined ? null : (o.profiles.find(p => p.id === o.profile) ?? null)
-  const profile = carded ? profileForDir(o.profiles, carded) : named
+  const { profile, carded } = resumeProfileOf(o, platform)
   const dir = profile?.dir ?? carded
   const program = [...claudeCommand(o.launch?.claude, o.launch?.args), ...(profile?.args ?? [])]
   if (choosesSession(program))
     throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot resume ${o.session}`)
   const argv = [...program, '--resume', o.session]
-  if (!dir || sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir))
-    return { argv, env: o.env, dir }
+  const compactTokens = compactWindowTokens(o.card, o.compact)
+  const dropCompact = compactTokens === null && Object.hasOwn(o.env, COMPACT_WINDOW_ENV)
+  const dirChanged = !!dir && !sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir)
+  if (!dirChanged && compactTokens === null && !dropCompact) return { argv, env: o.env, dir }
   const env: Env = { ...o.env }
-  if (sameDir(dir, defaultProfileDir(o.home, platform))) delete env.CLAUDE_CONFIG_DIR
-  else env.CLAUDE_CONFIG_DIR = dir
+  if (dirChanged && dir) {
+    if (sameDir(dir, defaultProfileDir(o.home, platform))) delete env.CLAUDE_CONFIG_DIR
+    else env.CLAUDE_CONFIG_DIR = dir
+  }
+  // A pane opened with --env keeps CLAUDE_CODE_AUTO_COMPACT_WINDOW in its shell across sleep/wake;
+  // deleting it when unset or "never" drops the old limit so profile settings.json applies.
+  if (compactTokens !== null) env[COMPACT_WINDOW_ENV] = String(compactTokens)
+  else delete env[COMPACT_WINDOW_ENV]
   return { argv, env, dir }
 }
+
+/** The profile a resume runs in, and the folder the card names: the card decides, else the profile named. */
+function resumeProfileOf(o: ResumeInput, platform: string): { profile: Profile | null; carded: string | null } {
+  const carded = absoluteProfileDir(o.card?.profileDir, o.home, platform)
+  const named = o.profile === undefined ? null : (o.profiles.find(p => p.id === o.profile) ?? null)
+  return { profile: carded ? profileForDir(o.profiles, carded) : named, carded }
+}
+
+/**
+ * The id of the profile `board resume` runs the session in, for a node's env file (#507): the one
+ * resumePlan picks, else the one the env points to, else the default. A card folder no profile has
+ * reads the env file of that fallback: on a node every folder the board sets is a profile's.
+ */
+export function resumeProfileId(o: ResumeInput): string {
+  const platform = o.platform ?? process.platform
+  const { profile } = resumeProfileOf(o, platform)
+  if (profile) return profile.id
+  const inherited = profileForDir(o.profiles, resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform))
+  return inherited?.id ?? DEFAULT_PROFILE
+}
+
+/**
+ * The env of a resume on a node (#507): the plan's, with the env file's variables added. None of
+ * them names CLAUDE_CONFIG_DIR, which the plan has set (core/node-env.ts boardOwnsName).
+ */
+export const withNodeEnv = (env: Env, vars: Readonly<Record<string, string>> | null): Env =>
+  vars && Object.keys(vars).length ? { ...env, ...vars } : env
 
 /**
  * The folder Claude keeps a project's transcripts in under projects/: the cwd without trailing

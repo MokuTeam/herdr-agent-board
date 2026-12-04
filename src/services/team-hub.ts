@@ -12,17 +12,28 @@
 // whose board takes files, and sends the copies only once the hub has the blob (team-files.ts); the
 // others get the post's text with FILE_LINE. A file that came in is fetched and opened there too.
 import { readFileSync, statSync } from 'node:fs'
+import { dropRead } from '../adapters/team-reads.ts'
 import {
+  addChannelNotices,
   addDraft,
   addInbox,
   addOutbox,
+  addReactionOutbox,
+  applyReaction,
   audit,
+  type ChannelNoticeOutboxItem,
+  changeAgents,
   changeBlobs,
+  changeDirectoryState,
   changePins,
   changeThreads,
   type Draft,
   type DraftFile,
   dropDraftFile,
+  dropThreadDrafts,
+  dropThreadInbox,
+  dropThreadOutbox,
+  dropThreadReactions,
   ensureBoxKey,
   ensureKey,
   type InboxItem,
@@ -32,33 +43,48 @@ import {
   markAcked,
   type OutboxItem,
   type OutFile,
+  type ReactionOutboxItem,
   readAgents,
   readAllInbox,
   readAllOutbox,
   readBlobs,
+  readChannelNotices,
+  readDirectoryState,
   readDrafts,
   readInbox,
   readKey,
   readOutbox,
   readPins,
+  readReactionOutbox,
+  readReactions,
   readThreads,
+  refuseChannelNotice,
   refuseOut,
+  refuseReactionOut,
   releaseHeld,
+  releaseHeldReactions,
   type SessionRef,
+  setChannelNoticeState,
   setOutState,
+  setReactionOutState,
   type ThreadRecord,
   takeDraft,
 } from '../adapters/team-store.ts'
+import { parseNodeKey } from '../core/nodes.ts'
 import {
   ackBytes,
   authBytes,
   type BoxClaim,
   boxBytes,
+  CHANNEL_NOTICE_TEXT,
+  type ChannelOp,
   channelMembers,
   checkEnvelope,
   checkMessage,
+  compareMessageTime,
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_TTL_S,
+  type DeliveryState,
   type Envelope,
   type ErrorCode,
   FILE_LINE,
@@ -70,9 +96,12 @@ import {
   hasAssistant,
   hasChannels,
   hasFiles,
+  hasReactions,
   hasReplies,
   hasThreads,
   hasWork,
+  hasWorkAt,
+  hasWorkReshare,
   isMessageId,
   isPeerId,
   isThreadId,
@@ -84,6 +113,8 @@ import {
   openEnvelope,
   ourCaps,
   parseFrame,
+  REACTION_OPS,
+  type ReactionOp,
   type RosterPeer,
   sealEnvelope,
   sign,
@@ -102,7 +133,17 @@ import {
 } from '../core/team.ts'
 import { inboundKey, legacyText, splitKey, TEAM, threadKey } from '../core/team-agents.ts'
 import { NONCE_BYTES, TAG_BYTES, usableBox, wrapSecret } from '../core/team-box.ts'
+import {
+  directoryAliases,
+  directoryBody,
+  directoryMark,
+  leadingMention,
+  peerOfWord,
+  publishedAliases,
+} from '../core/team-directory.ts'
 import { checkMeta, fileContext, mimeOf, sealFile } from '../core/team-file.ts'
+import { MAX_REACTIONS_PER_MSG, validEmoji } from '../core/team-reactions.ts'
+import type { DirectoryEntry } from '../core/team-wire.ts'
 import { backoffMs } from '../core/tunnel.ts'
 import type { Config } from '../core/types.ts'
 import { createFileTransfer, saveIncoming } from './team-files.ts'
@@ -137,6 +178,16 @@ export interface TeamRosterPeer {
   assistant?: boolean
   /** The peer's board keeps shared threads (#394): its caps say `work`, shown while this board keeps them too. */
   work?: boolean
+  /** The peer's board takes a thread shared again (#569): its caps say `work-reshare`, shown with `work`. */
+  reshare?: boolean
+  /** The peer sent a directory with an agent in it (#832): the page asks for the directories only then. */
+  agents?: boolean
+  /**
+   * The peer's board sent a directory, an empty one too (#842): it reads them, so none to address
+   * now means no lane shared with Agents on. Absent: it never sent one (an older board, or a current
+   * one that never had an agent to list: the first directory goes only with one in it).
+   */
+  directory?: boolean
 }
 
 export interface TeamView {
@@ -233,6 +284,11 @@ export interface PostTarget {
   thread?: { id?: string; title?: string; link?: string; members?: string[] }
   /** The line of that thread it answers (#370): a message's id, or a team post's (ThreadLine.id). */
   replyTo?: string
+  /**
+   * A peer's agent this post is addressed to (#832): that peer's copy carries the handle, which
+   * must be in the directory the peer sent this board; nobody else's copy says it.
+   */
+  at?: { peer: string; code: string }
 }
 
 /**
@@ -246,6 +302,29 @@ export type PostResult =
   | { ok: true; id: string; thread: string; copies: number; skipped: string[] }
   | { ok: false; error: string }
 
+/** Aggregated reaction chip on a message (#687): emoji, total count, whether this board reacted, and peer names. */
+export interface LineReaction {
+  emoji: string
+  count: number
+  me: boolean
+  peers: string[]
+}
+
+/** A reaction that came in (#687): kept in team-reactions.json; never wakes sessions or counts unread. */
+export interface InboundReactionEvent {
+  id: string
+  from: string
+  thread: string
+  target: string
+  emoji: string
+  op: ReactionOp
+  held: boolean
+  /** Text of the target message when this board sent it; null when another peer sent it. */
+  ownText: string | null
+}
+
+export type ReactResult = { ok: true; copies: number; skipped: string[] } | { ok: false; error: string }
+
 /** What came in, for the router (#216): told after the message is kept, never before. */
 export interface InboundEvent {
   id: string
@@ -255,6 +334,8 @@ export interface InboundEvent {
   held: boolean
   /** The thread was new to this board. */
   fresh: boolean
+  /** The handle of this board's agent the copy was addressed to (#832), as the sender wrote it. */
+  at?: string
   /**
    * A message in a topic while shared threads are on (#394): what the threads take of it. The
    * text is a peer's, data for the store: it never goes into a session.
@@ -280,7 +361,9 @@ export interface InboundWorkPart {
  */
 export interface WorkHooks {
   on(): boolean
-  mayTake(m: { from: string; topic: string; ref: ThreadRef }): boolean
+  mayTake(m: { from: string; topic: string; ref: ThreadRef; share?: boolean }): boolean
+  /** A held draft's `work` as it goes when the owner sends it (#561); without it, the one stored. */
+  fresh?(w: WorkPost): WorkPost
 }
 
 /** A line of a thread (#216): a message either way, or a draft. */
@@ -294,6 +377,8 @@ export interface ThreadLine {
   /** null: held back from a key that changed, until it is trusted. */
   text: string | null
   ts: string
+  /** in: when this board received it (ms), for the loop window (#1010). */
+  receivedAt?: number
   via?: Via
   /** via agent: the sending session's name; in: as the sender's board wrote it. */
   agent?: string
@@ -314,6 +399,8 @@ export interface ThreadLine {
   replyTo?: string
   /** A file with it (#371). */
   file?: LineFile
+  /** Reactions on this message (#687), omitted when none. */
+  reactions?: LineReaction[]
 }
 
 export interface ThreadView extends ThreadRecord {
@@ -354,6 +441,8 @@ export interface TeamService {
    * `work` and whose id the post takes.
    */
   post(target: PostTarget, text: string, source: PostSource, file?: PostFile, work?: WorkPost): Promise<PostResult>
+  /** A reaction to a message (#687), applied locally and sent to peers whose caps say `reactions`. */
+  react(thread: string, message: string, emoji: string, op: ReactionOp, source?: PostSource): Promise<ReactResult>
   /**
    * An agent's draft for a person on the roster, or the team: kept for the person to Send or Discard,
    * never sent by the service. A file with it (#371) is copied into the board's folder at once.
@@ -378,6 +467,12 @@ export interface TeamService {
    * from the next one on, the list with them; what was said before stays with who was there.
    */
   addMembers(key: string, peers: string[]): { ok: true } | { ok: false; error: string }
+  /** Deletes a channel this board started (#854): removes it locally and archives it for members. */
+  deleteChannel(key: string): Promise<{ ok: true; copies: number; skipped: string[] } | { ok: false; error: string }>
+  /** Leaves a channel another board started (#854): removes it locally and tells active members. */
+  leaveChannel(key: string): Promise<{ ok: true; copies: number; skipped: string[] } | { ok: false; error: string }>
+  /** Restores an archived channel back into the channels list as read-only (#854). */
+  restoreChannel(key: string): { ok: true } | { ok: false; error: string }
   /** The agents' drafts that wait for the owner, oldest first (#415); empty while off. */
   drafts(): DraftLine[]
   /** Sends a draft as a question marked `via: "agent"`; the draft stays when the send is refused. */
@@ -388,6 +483,18 @@ export interface TeamService {
   trust(peer: string): boolean
   /** Changes with every news for the page; null while off. */
   rev(): number | null
+  /**
+   * The peers' agent directories (#832): each trusted roster peer that sent one with an agent in
+   * it, by this board's name for them; empty while off.
+   */
+  directories(): PeerDirectory[]
+  /** The peers this board has sent a directory to (#832): an empty list goes to them once on a change. */
+  directorySent(): string[]
+  /**
+   * Sends a peer this board's directory for them (#832) when it differs from the last one the hub
+   * took, or that one never got there; false when nothing went (the same, offline, not on the roster).
+   */
+  offerDirectory(peer: string, list: DirectoryEntry[]): Promise<boolean>
   /** config.json changed: connect, reconnect or let go. */
   refresh(): void
   start(): void
@@ -402,6 +509,8 @@ interface Options {
   /** A message came in and was kept: the router decides whether a session hears of it (#216), the
    * board's notification and unread count hear of it too (#355). */
   onInbound?: (e: InboundEvent) => void
+  /** A reaction came in and flipped a visible reaction (#687): quiet desktop notice only. */
+  onReaction?: (e: InboundReactionEvent) => void
   socket?: (url: string) => WsLike
   clock?: Clock
   random?: () => number
@@ -412,6 +521,15 @@ interface Options {
 
 /** How much of a thread's latest message the list gets (#370). */
 export const LAST_CHARS = 160
+
+/** A peer's agent directory as the page and `board team agents` show it (#832). */
+export interface PeerDirectory {
+  peer: string
+  name: string
+  agents: DirectoryEntry[]
+  /** When the peer's board sent it. */
+  ts: string
+}
 
 /** Threads kept per peer (and for the team); past it the quietest one nobody handles goes (#216). */
 export const MAX_THREADS_PER_SCOPE = 200
@@ -435,6 +553,7 @@ export function createTeam({
   log,
   onChange,
   onInbound,
+  onReaction,
   socket = url => new WebSocket(url) as unknown as WsLike,
   clock = realClock,
   random = Math.random,
@@ -456,6 +575,7 @@ export function createTeam({
   let myName: string | null = null
   let roster: RosterPeer[] = []
   let lastRx = 0
+  let lastPostAt = Number.NEGATIVE_INFINITY
   let retry: unknown
   let upTimer: unknown
   let pinger: unknown
@@ -644,6 +764,7 @@ export function createTeam({
           frame({ t: 'ping' })
         }, PING_MS)
         setState('online')
+        directoryTries.clear()
         resend()
         files.welcome()
         return
@@ -683,8 +804,16 @@ export function createTeam({
         audit('hub-error', null, { code: f.code })
         // A blob of ours, or one being fetched (#371), is settled there.
         if (f.id && files.error(f.id, f.code)) return
+        // A directory of ours (#832) the hub refused is not sent again until it changes.
+        if (f.id && settleDirectory(f.id, 'error')) return
         // An error naming a message of ours settles it: it is not sent again on the next connect.
-        if (f.id && refuseOut(f.id, f.code, clock.now())) changed()
+        if (
+          f.id &&
+          (refuseOut(f.id, f.code, clock.now()) ||
+            refuseReactionOut(f.id, f.code, clock.now()) ||
+            refuseChannelNotice(f.id, f.code, clock.now()))
+        )
+          changed()
         return
       case 'ping':
         frame({ t: 'pong' })
@@ -705,6 +834,10 @@ export function createTeam({
       for (const i of list)
         if ((i.state === 'queued' || i.state === 'delivered') && (!i.file || up.has(i.file.blob)))
           frame({ t: 'send', env: i.env })
+    for (const r of readReactionOutbox())
+      if (r.state === 'queued' || r.state === 'delivered') frame({ t: 'send', env: r.env })
+    for (const n of readChannelNotices())
+      if (n.state === 'queued' || n.state === 'delivered') frame({ t: 'send', env: n.env })
   }
 
   /**
@@ -767,10 +900,53 @@ export function createTeam({
   }
 
   async function takeState(f: Extract<Frame, { t: 'state' }>): Promise<void> {
+    if (!me) return
     const item = Object.values(readAllOutbox())
       .flat()
       .find(i => i.msg.id === f.id)
-    if (!item || !me) return
+    if (!item) {
+      const rx = readReactionOutbox().find(r => r.id === f.id)
+      if (!rx) {
+        const cn = readChannelNotices().find(n => n.id === f.id)
+        if (cn) {
+          if (f.state === 'acked') {
+            const a = f.ack
+            const ok =
+              !!a &&
+              a.by === cn.to &&
+              (await verify(a.by, ackBytes({ by: a.by, id: f.id, to: me.peer, ts: a.ts }), a.sig))
+            if (!ok) {
+              audit('drop', cn.to, { why: 'bad_ack', id: f.id })
+              setChannelNoticeState(f.id, 'delivered', f.at)
+            } else setChannelNoticeState(f.id, 'acked', f.at)
+          } else setChannelNoticeState(f.id, f.state, f.at)
+          changed()
+          return
+        }
+        // A directory of ours (#832): acked counts only with the peer's own signature over it.
+        let state: DeliveryState = f.state
+        if (state === 'acked') {
+          const a = f.ack
+          const peer = Object.entries(readDirectoryState().sent).find(([, s]) => s.id === f.id)?.[0]
+          const ok =
+            !!a && a.by === peer && (await verify(a.by, ackBytes({ by: a.by, id: f.id, to: me.peer, ts: a.ts }), a.sig))
+          if (!ok) state = 'delivered'
+        }
+        settleDirectory(f.id, state)
+        return
+      }
+      if (f.state === 'acked') {
+        const a = f.ack
+        const ok =
+          !!a && a.by === rx.to && (await verify(a.by, ackBytes({ by: a.by, id: f.id, to: me.peer, ts: a.ts }), a.sig))
+        if (!ok) {
+          audit('drop', rx.to, { why: 'bad_ack', id: f.id })
+          setReactionOutState(f.id, 'delivered', f.at)
+        } else setReactionOutState(f.id, 'acked', f.at)
+      } else setReactionOutState(f.id, f.state, f.at)
+      changed()
+      return
+    }
     if (f.state === 'acked') {
       // Acked counts only with the recipient's own signature over it.
       const a = f.ack
@@ -805,14 +981,23 @@ export function createTeam({
     const thread = inboundKey(msg.from, msg.body.thread)
     const ref = msg.body.thread
     // A shared thread's entry (#394) only while this board keeps them, and only where it fits (11.4).
-    const workMisfit = !!msg.body.work && (!workOn() || !ref || !work?.mayTake({ from: msg.from, topic: thread, ref }))
+    const share = msg.body.work?.share === true
+    const workMisfit =
+      !!msg.body.work &&
+      (!workOn() || !ref || !work?.mayTake({ from: msg.from, topic: thread, ref, ...(share && { share }) }))
     if (workMisfit) {
       audit('drop', msg.from, { why: 'work', id: msg.id })
       log('team: dropped a message (a shared thread this board does not keep, or one it does not fit)')
+    } else if (msg.body.channel) {
+      keepChannelNotice(msg, held)
     } else if (!channelFits(thread, msg.body.thread, msg.from, me.peer)) {
       // Acked all the same: the hub need not bring it again.
       audit('drop', msg.from, { why: 'channel', id: msg.id })
       log('team: dropped a message (a channel this board is not in, or a thread it does not fit)')
+    } else if (msg.body.react) {
+      keepReaction(msg, thread, held)
+    } else if (msg.body.agents) {
+      keepDirectory(msg, directoryAliases(msg.body.text, msg.body.agents))
     } else {
       keep(msg, thread, held)
       if (msg.body.file) files.kick()
@@ -821,7 +1006,229 @@ export function createTeam({
     const ts = new Date(clock.now()).toISOString()
     const sig = await sign(me.pkcs8, ackBytes({ by: me.peer, id: msg.id, to: msg.from, ts }))
     frame({ t: 'ack', id: msg.id, ts, sig })
-    markAcked(msg.from, msg.id, clock.now())
+    if (!msg.body.react && !msg.body.agents && !msg.body.channel) markAcked(msg.from, msg.id, clock.now())
+  }
+
+  /**
+   * The agent a text's leading `@Name.code` addresses among the recipients (#832): undefined when it
+   * has none, names nobody among them, or names a peer that sent no directory (plain words, as
+   * before #832); null when that peer's directory does not list the code.
+   */
+  function mentionAt(text: string, recipients: RosterPeer[]): { peer: string; code: string } | null | undefined {
+    const m = leadingMention(text)
+    const p = m ? peerOfWord(m.who, recipients) : null
+    if (!m || !p || !readDirectoryState().got[p.peer]) return undefined
+    return listed(p.peer, m.code) ? { peer: p.peer, code: m.code } : null
+  }
+
+  /** Whether a peer's directory, as it last came, lists a handle (#832). */
+  function listed(peer: string, code: string): boolean {
+    return !!readDirectoryState().got[peer]?.list.some(e => e.code === code)
+  }
+
+  /**
+   * A peer's directory (#832), kept when it is newer than the one kept: never in the inbox, never
+   * unread, never a notice. A peer whose key changed is kept too; it is shown only once trusted.
+   * A board that sends one reads them: one of ours that expired before it came by goes again now.
+   */
+  function keepDirectory(msg: Message, list: DirectoryEntry[]): void {
+    const kept = changeDirectoryState(d => {
+      const mine = d.sent[msg.from]
+      if (mine?.state === 'expired') {
+        mine.misses = 0
+        mine.at = 0
+      }
+      const have = d.got[msg.from]
+      if (have && compareMessageTime(have, msg) >= 0) return false
+      d.got[msg.from] = { list, ts: msg.ts, id: msg.id }
+      return true
+    })
+    if (!kept) return
+    sentDirectory().set(msg.from, list.length)
+    audit('directory', msg.from, { id: msg.id, agents: list.length })
+    changed()
+  }
+
+  /**
+   * The peers that sent a directory, by how many agents it lists as kept (#832, #842): read once,
+   * then kept up with here.
+   */
+  let directoryPeers: Map<string, number> | null = null
+  function sentDirectory(): Map<string, number> {
+    directoryPeers ??= new Map(Object.entries(readDirectoryState().got).map(([peer, g]) => [peer, g.list.length]))
+    return directoryPeers
+  }
+  /** Whether a peer's directory, as kept, lists an agent (#832). */
+  const withAgents = (peer: string): boolean => (sentDirectory().get(peer) ?? 0) > 0
+
+  /** The peers whose directory went in this connection with no word from the hub yet: not sent twice in one. */
+  const directoryTries = new Set<string>()
+
+  /**
+   * The hub's word on a directory of ours (#832): `queued` it has it, `acked` the peer's board took
+   * it (an older board never acks: it drops a message with a field it does not know), `expired` it
+   * never did, `error` the hub refused it (settled as taken: not sent again until it changes). A
+   * frame for any other id changes nothing and writes nothing. True when it was one of ours.
+   */
+  function settleDirectory(id: string, word: DeliveryState | 'error'): boolean {
+    const hit = Object.entries(readDirectoryState().sent).find(([, s]) => s.id === id)
+    if (!hit) return false
+    const [peer] = hit
+    changeDirectoryState(d => {
+      const s = d.sent[peer]
+      if (!s || s.id !== id) return
+      if (word === 'acked' || word === 'error') {
+        s.state = 'acked'
+        s.misses = 0
+      } else if (word === 'expired') {
+        // The wait before the next try counts from here.
+        s.state = 'expired'
+        s.misses += 1
+        s.at = clock.now()
+      } else if (s.state === 'sent') s.state = 'queued'
+    })
+    if (word !== 'queued' && word !== 'delivered') directoryTries.delete(peer)
+    // A change made while this one was on its way goes now.
+    changed()
+    return true
+  }
+
+  /**
+   * One directory on its way to a peer at a time (#832): the next goes once the peer's board acked
+   * the last (or the hub refused it). One that expired unread goes again after a day per miss in a
+   * row, a week at most, so an older board, which drops it, gets at most that.
+   */
+  async function offerDirectory(peer: string, list: DirectoryEntry[]): Promise<boolean> {
+    if (!config() || !authed || !roster.some(p => p.peer === peer)) return false
+    if (readPins()[peer]?.status === 'changed') return false
+    const mark = directoryMark(list)
+    const have = readDirectoryState().sent[peer]
+    const now = clock.now()
+    if (have) {
+      // Past its own life at the hub, one with no last word counts as expired: a lost frame wedges nothing.
+      const stale = (have.state === 'queued' || have.state === 'sent') && now > have.at + DEFAULT_TTL_S * 1000 + 60_000
+      if (have.state === 'acked' && have.mark === mark) return false
+      if (have.state === 'queued' && !stale) return false
+      if (have.state === 'sent' && !stale && directoryTries.has(peer)) return false
+      if (have.state === 'expired' && now < have.at + Math.min(have.misses, 7) * 86_400_000) return false
+    } else if (!list.length) return false
+    const key = await ensureKey()
+    const msg: Message = {
+      v: TEAM_PROTOCOL,
+      id: crypto.randomUUID(),
+      from: key.pub,
+      to: peer,
+      kind: 'question',
+      reply_to: null,
+      ts: new Date(now).toISOString(),
+      ttl_s: DEFAULT_TTL_S,
+      body: directoryBody(list),
+    }
+    const env = await sealEnvelope(key, msg)
+    if (!checkEnvelope(env).ok || !checkMessage(env.payload, env.from).ok) return false
+    changeDirectoryState(d => {
+      d.sent[peer] = { mark, list, id: msg.id, state: 'sent', at: now, misses: have?.misses ?? 0 }
+    })
+    directoryTries.add(peer)
+    frame({ t: 'send', env })
+    audit('directory_sent', peer, { id: msg.id, agents: list.length })
+    return true
+  }
+
+  /**
+   * Keeps an inbound reaction (#687) in team-reactions.json (never inbox, never unread, never wakes sessions).
+   * Fires `onReaction` only when it flips a visible reaction addition on an untrimmed message.
+   */
+  function keepReaction(msg: Message, thread: string, held: boolean): void {
+    const r = msg.body.react
+    if (!r) return
+    const res = applyReaction({
+      thread,
+      target: r.to,
+      by: msg.from,
+      emoji: r.emoji,
+      op: r.op,
+      ts: msg.ts,
+      id: msg.id,
+      ...(held && { held: true }),
+    })
+    if (res.applied) {
+      audit('reaction', msg.from, { id: msg.id, thread, target: r.to, op: r.op, held })
+      changed()
+    }
+    if (res.changed && r.op === 'add' && !held) {
+      const items = threadItems(thread)
+      const ownCopies =
+        items?.posts.get(r.to) ?? [...(items?.posts.values() ?? [])].find(cs => cs.some(c => c.msg.id === r.to))
+      const ownFirst = ownCopies?.[0]
+      const ownText = ownFirst ? (ownFirst.text ?? ownFirst.msg.body.text) : null
+      const inMatch = items?.incoming.find(([, i]) => i.id === r.to || i.post === r.to)?.[1]
+      const localTarget = ownFirst ? (ownFirst.post ?? ownFirst.msg.id) : (inMatch?.id ?? r.to)
+      onReaction?.({
+        id: msg.id,
+        from: msg.from,
+        thread,
+        target: localTarget,
+        emoji: r.emoji,
+        op: r.op,
+        held,
+        ownText,
+      })
+    }
+  }
+
+  /**
+   * Handles a signed channel notice (#854): `delete` (from the channel's creator only) archives the
+   * channel locally as read-only without erasing messages; `leave` (from an active non-creator
+   * member) removes the sender from the channel's membership list. Held or unauthorized notices are
+   * dropped and audited.
+   */
+  function keepChannelNotice(msg: Message, held: boolean): void {
+    const notice = msg.body.channel
+    if (!notice) return
+    const key = threadKey(TEAM, notice.id)
+    if (held) {
+      audit('drop', msg.from, { why: 'channel_held', id: msg.id, thread: key, op: notice.op })
+      return
+    }
+    const have = readThreads()[key]
+    if (!have?.members) {
+      audit('drop', msg.from, { why: 'channel', id: msg.id, thread: key, op: notice.op })
+      return
+    }
+    if (notice.op === 'delete') {
+      if (have.by !== msg.from) {
+        audit('drop', msg.from, { why: 'channel_auth', id: msg.id, thread: key, op: 'delete' })
+        log('team: dropped a channel delete notice (sender did not start the channel)')
+        return
+      }
+      const did = changeThreads(threads => {
+        const t = Object.hasOwn(threads, key) ? threads[key] : undefined
+        if (!t?.members || t.by !== msg.from || t.archived) return false
+        t.archived = { at: clock.now(), by: msg.from }
+        t.handler = null
+        return true
+      })
+      if (did) {
+        audit('channel_archived', msg.from, { id: msg.id, thread: key })
+        changed()
+      }
+      return
+    }
+    if (have.archived || have.by === msg.from || !have.members.includes(msg.from)) {
+      audit('drop', msg.from, { why: 'channel_auth', id: msg.id, thread: key, op: 'leave' })
+      return
+    }
+    const count = changeThreads(threads => {
+      const t = Object.hasOwn(threads, key) ? threads[key] : undefined
+      if (!t?.members || t.archived || t.by === msg.from || !t.members.includes(msg.from)) return -1
+      t.members = t.members.filter(m => m !== msg.from)
+      return t.members.length
+    })
+    if (count >= 0) {
+      audit('channel_left', msg.from, { id: msg.id, thread: key, members: count })
+      changed()
+    }
   }
 
   /**
@@ -831,7 +1238,7 @@ export function createTeam({
    * copies only from its members as kept, or its creator (whose post brings a new member's name
    * before that member can answer: the hub hands each board its copies in order). A new channel is
    * not taken while the team's threads are at their cap: channels are never dropped to make room,
-   * so a full scope cannot be used to forget one.
+   * so a full scope cannot be used to forget one. An archived channel (#854) takes no new messages.
    */
   function channelFits(key: string, ref: ThreadRef | undefined, from: string, self: string): boolean {
     const all = readThreads()
@@ -839,7 +1246,7 @@ export function createTeam({
     const members = ref?.members
     if (!members) return !have?.members
     if (!members.includes(self) || !members.includes(from)) return false
-    if (have) return !!have.members && (have.members.includes(from) || have.by === from)
+    if (have) return !!have.members && !have.archived && (have.members.includes(from) || have.by === from)
     return Object.values(all).filter(t => t.scope === TEAM).length < MAX_THREADS_PER_SCOPE
   }
 
@@ -857,6 +1264,7 @@ export function createTeam({
       thread,
       ...(msg.body.replyTo && { replyTo: msg.body.replyTo }),
       ...(msg.body.post && { post: msg.body.post }),
+      ...(msg.body.at && { at: msg.body.at }),
       ackedAt: null,
       ...(msg.body.file && { file: { state: 'pending' as const, ref: msg.body.file } }),
     })
@@ -885,6 +1293,7 @@ export function createTeam({
         held,
         fresh: isNew,
         ...(msg.body.via && { via: msg.body.via }),
+        ...(msg.body.at && { at: msg.body.at }),
         ...(part && { work: part }),
       })
     }
@@ -1024,6 +1433,7 @@ export function createTeam({
     if (!th.ok) return { ok: false, error: 'thread' }
     const ref: ThreadRef | undefined = team ? { ...(th.ref ?? { id: GENERAL }), group: true } : th.ref
     const key = threadKey(scope, ref?.id ?? GENERAL)
+    if (readThreads()[key]?.archived) return { ok: false, error: 'archived' }
     const changedKey = (p: RosterPeer): boolean => pins[p.peer]?.status === 'changed'
     // A channel goes to its members only (#355); the team's other threads to everyone.
     const inThread = (p: RosterPeer): boolean => !ref?.members || ref.members.includes(p.peer)
@@ -1032,6 +1442,15 @@ export function createTeam({
       : roster.filter(p => p.peer === target.to)
     const skipped = team ? roster.filter(p => inThread(p) && changedKey(p)).map(p => p.name) : []
     if (!recipients.length) return { ok: false, error: 'nobody' }
+    // An agent addressed (#832): one of the recipients, by a handle its board listed for this one.
+    // Named in the call, or by the text's leading `@Name.code` (a held draft sent later says it so).
+    // In the team chat or a channel too (#875): only that peer's copy names the agent, and everyone
+    // reads the message as written; their board weighs it by the switches it keeps for this one.
+    let at = target.at ?? mentionAt(body, recipients)
+    // Someone a team post skips (their key changed) is named by nobody: the others read it as written.
+    if (team && at && !recipients.some(p => p.peer === at?.peer) && skipped.length) at = undefined
+    if (at === null || (at && !(recipients.some(p => p.peer === at.peer) && listed(at.peer, at.code))))
+      return { ok: false, error: 'agent' }
     // A reply (#370): a line of this thread, named on the wire as its sender's board named it.
     let replyTo: string | undefined
     if (target.replyTo !== undefined) {
@@ -1064,6 +1483,9 @@ export function createTeam({
     // The first copy's id is the post's: every copy of a team post carries it to a board with
     // `replies` (#370), so a reply to it names one message on every member's board.
     const postId = work?.id ?? crypto.randomUUID()
+    const postAt = Math.max(clock.now(), lastPostAt + 1)
+    lastPostAt = postAt
+    const postTs = new Date(postAt).toISOString()
     for (const p of recipients) {
       // A channel's copy goes as a channel only to a board that reads channels; any other gets it
       // in its pair's general with the title in front, so an answer there reaches this board alone.
@@ -1093,14 +1515,20 @@ export function createTeam({
       if (via) msgBody.via = via
       if (rich && via && agentName) msgBody.agent = agentName
       if (rich && ref) msgBody.thread = ref
-      if (rich && hasReplies(p)) {
-        if (replyTo) msgBody.replyTo = replyTo
+      if (rich && (hasReplies(p) || hasReactions(p))) {
+        if (replyTo && hasReplies(p)) msgBody.replyTo = replyTo
         if (team) msgBody.post = postId
       }
       if (fileRef) msgBody.file = fileRef
+      if (rich && at?.peer === p.peer) msgBody.at = at.code
       // A shared thread's entry (#394): its fields to a board that keeps shared threads; any other
       // reads the text, the board's line when the entry had none.
-      if (work && rich && ref && hasWork(p)) msgBody.work = work.body
+      // The entry's own time (#564) only to a board that orders by it: an older one drops a body
+      // field it does not know with the whole message.
+      if (work && rich && ref && hasWork(p)) {
+        const { at: _at, ...plain } = work.body
+        msgBody.work = hasWorkAt(p) ? work.body : plain
+      }
       const msg: Message = {
         v: TEAM_PROTOCOL,
         id: copies.length ? crypto.randomUUID() : postId,
@@ -1108,7 +1536,7 @@ export function createTeam({
         to: p.peer,
         kind: 'question',
         reply_to: null,
-        ts: new Date(clock.now()).toISOString(),
+        ts: postTs,
         // A team copy waits as long as the hub keeps anything, for members who are away.
         ttl_s,
         body: msgBody,
@@ -1178,6 +1606,109 @@ export function createTeam({
     })
     changed()
     return { ok: true, id: postId, thread: key, copies: copies.length, skipped }
+  }
+
+  /**
+   * Adds or removes a reaction on a message (#687): kept locally at once and sent as signed
+   * envelopes to peers whose caps say `reactions` (peers without the cap never receive `body.react`).
+   */
+  async function react(
+    thread: string,
+    message: string,
+    emoji: string,
+    op: ReactionOp,
+    source: PostSource = { by: 'ui' },
+  ): Promise<ReactResult> {
+    if (!config()) return { ok: false, error: 'off' }
+    if (!validEmoji(emoji)) return { ok: false, error: 'emoji' }
+    if (!REACTION_OPS.some(x => x === op)) return { ok: false, error: 'body' }
+    const parts = splitKey(thread)
+    if (!parts || !isThreadId(parts.id)) return { ok: false, error: 'thread' }
+    const team = parts.scope === TEAM
+    if (!team && !isPeerId(parts.scope)) return { ok: false, error: 'thread' }
+    const rec = readThreads()[thread]
+    if (parts.id !== GENERAL && !rec) return { ok: false, error: 'thread' }
+    if (rec?.archived) return { ok: false, error: 'archived' }
+    const pins = readPins()
+    if (!team) {
+      if (!roster.some(p => p.peer === parts.scope)) return { ok: false, error: 'peer' }
+      if (pins[parts.scope]?.status === 'changed') return { ok: false, error: 'changed' }
+    }
+    const wireTarget = wireId(thread, message)
+    if (!wireTarget) return { ok: false, error: 'message' }
+    const changedKey = (p: RosterPeer): boolean => pins[p.peer]?.status === 'changed'
+    const inThread = (p: RosterPeer): boolean => !rec?.members || rec.members.includes(p.peer)
+    const eligible = team
+      ? roster.filter(p => inThread(p) && !changedKey(p))
+      : roster.filter(p => p.peer === parts.scope)
+    const skipped = team ? roster.filter(p => inThread(p) && changedKey(p)).map(p => p.name) : []
+    if (!eligible.length) return { ok: false, error: 'nobody' }
+    const ref: ThreadRef | undefined = team
+      ? {
+          id: parts.id,
+          ...(rec?.title && { title: rec.title }),
+          ...(rec?.link && { link: rec.link }),
+          ...(rec?.members && { members: rec.members }),
+          group: true,
+        }
+      : parts.id === GENERAL
+        ? undefined
+        : {
+            id: parts.id,
+            ...(rec?.title && { title: rec.title }),
+            ...(rec?.link && { link: rec.link }),
+          }
+    const takers = eligible.filter(p => hasReactions(p) && (!ref?.members || hasChannels(p)) && (!ref || hasThreads(p)))
+    const me = await ensureKey()
+    const reactAt = Math.max(clock.now(), lastPostAt + 1)
+    lastPostAt = reactAt
+    const reactTs = new Date(reactAt).toISOString()
+    const via: Via | undefined = source.by === 'agent' ? 'agent' : undefined
+    const session = source.by === 'agent' ? source.session : undefined
+    const agentName = session?.name && validName(session.name) ? session.name : undefined
+    const copies: ReactionOutboxItem[] = []
+    for (const p of takers) {
+      const msgBody: Message['body'] = {
+        text: emoji,
+        ...(via && { via }),
+        ...(via && agentName && { agent: agentName }),
+        ...(ref && { thread: ref }),
+        react: { to: wireTarget, emoji, op },
+      }
+      const msg: Message = {
+        v: TEAM_PROTOCOL,
+        id: crypto.randomUUID(),
+        from: me.pub,
+        to: p.peer,
+        kind: 'question',
+        reply_to: null,
+        ts: reactTs,
+        ttl_s: MAX_TTL_S,
+        body: msgBody,
+      }
+      const env = await sealEnvelope(me, msg)
+      const wire = checkEnvelope(env)
+      if (!wire.ok) return { ok: false, error: wire.code }
+      const checked = checkMessage(env.payload, env.from)
+      if (!checked.ok) return { ok: false, error: checked.code }
+      copies.push({ env, id: msg.id, to: p.peer, state: 'queued', at: clock.now() })
+    }
+    applyReaction({ thread, target: wireTarget, by: 'me', emoji, op, ts: reactTs, id: crypto.randomUUID() })
+    if (copies.length) {
+      addReactionOutbox(copies)
+      if (authed) for (const c of copies) frame({ t: 'send', env: c.env })
+    }
+    audit('react', team ? null : parts.scope, {
+      thread,
+      target: wireTarget,
+      op,
+      copies: copies.length,
+      by: source.by,
+      ...(session && { session: session.key }),
+      ...(source.by === 'agent' && source.claimed && { claimed: true }),
+    })
+    changed()
+    return { ok: true, copies: copies.length, skipped }
   }
 
   /**
@@ -1252,6 +1783,54 @@ export function createTeam({
     })
   }
 
+  /** Removes a channel and all its local messages, reactions, drafts, agent switches and read mark (#854). */
+  function purgeChannel(key: string): void {
+    changeThreads(threads => {
+      delete threads[key]
+    })
+    dropThreadInbox(key)
+    dropThreadOutbox(key)
+    dropThreadReactions(key)
+    dropThreadDrafts(key)
+    if (Object.hasOwn(readAgents().peers, key))
+      changeAgents(s => {
+        delete s.peers[key]
+      })
+    dropRead(key)
+  }
+
+  /** Builds and signs `body.channel` notices for `peers` (#854). */
+  async function buildChannelNotices(
+    id: string,
+    op: ChannelOp,
+    peers: string[],
+  ): Promise<{ ok: true; copies: ChannelNoticeOutboxItem[] } | { ok: false; error: ErrorCode }> {
+    if (!peers.length) return { ok: true, copies: [] }
+    const key = await ensureKey()
+    const ts = new Date(clock.now()).toISOString()
+    const copies: ChannelNoticeOutboxItem[] = []
+    for (const peer of peers) {
+      const msg: Message = {
+        v: TEAM_PROTOCOL,
+        id: crypto.randomUUID(),
+        from: key.pub,
+        to: peer,
+        kind: 'question',
+        reply_to: null,
+        ts,
+        ttl_s: MAX_TTL_S,
+        body: { text: CHANNEL_NOTICE_TEXT, channel: { id, op } },
+      }
+      const env = await sealEnvelope(key, msg)
+      const wire = checkEnvelope(env)
+      if (!wire.ok) return { ok: false, error: wire.code }
+      const checked = checkMessage(env.payload, env.from)
+      if (!checked.ok) return { ok: false, error: checked.code }
+      copies.push({ env, id: msg.id, to: peer, state: 'queued', at: clock.now() })
+    }
+    return { ok: true, copies }
+  }
+
   const keyOf = (thread: string | undefined, peer: string): string => thread ?? threadKey(peer, GENERAL)
 
   /** A thread's messages either way, as kept: what came in with its peer, and each post's copies. */
@@ -1316,6 +1895,45 @@ export function createTeam({
       if (i.post && !i.held && senders.get(i.post)?.size === 1) claim(i.post, i.id)
     const answers = (name: string | undefined): { replyTo?: string } =>
       name ? { replyTo: lineOf.get(name) ?? name } : {}
+    const reactionsByLine = new Map<
+      string,
+      Map<string, { firstTs: string; firstId: string; me: boolean; peers: Set<string> }>
+    >()
+    for (const e of readReactions()) {
+      if (e.thread !== key || e.op !== 'add' || e.held) continue
+      const lineId = lineOf.get(e.target)
+      if (!lineId) continue
+      let byEmoji = reactionsByLine.get(lineId)
+      if (!byEmoji) {
+        byEmoji = new Map()
+        reactionsByLine.set(lineId, byEmoji)
+      }
+      let bucket = byEmoji.get(e.emoji)
+      if (!bucket) {
+        bucket = { firstTs: e.ts, firstId: e.id, me: false, peers: new Set() }
+        byEmoji.set(e.emoji, bucket)
+      } else if (compareMessageTime({ ts: e.ts, id: e.id }, { ts: bucket.firstTs, id: bucket.firstId }) < 0) {
+        bucket.firstTs = e.ts
+        bucket.firstId = e.id
+      }
+      if (e.by === 'me') bucket.me = true
+      else bucket.peers.add(e.by)
+    }
+    const reactionsFor = (lineId: string): { reactions?: LineReaction[] } => {
+      const byEmoji = reactionsByLine.get(lineId)
+      if (!byEmoji?.size) return {}
+      const list = [...byEmoji.entries()]
+        .sort((a, b) => {
+          const cmp = compareMessageTime({ ts: a[1].firstTs, id: a[1].firstId }, { ts: b[1].firstTs, id: b[1].firstId })
+          return cmp !== 0 ? cmp : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0
+        })
+        .slice(0, MAX_REACTIONS_PER_MSG)
+        .map(([emoji, b]): LineReaction => {
+          const peers = [...b.peers].map(p => nameOf(p))
+          return { emoji, count: (b.me ? 1 : 0) + b.peers.size, me: b.me, peers }
+        })
+      return list.length ? { reactions: list } : {}
+    }
     const incoming: ThreadLine[] = items.incoming.map(
       ([peer, i]): ThreadLine => ({
         id: i.id,
@@ -1324,20 +1942,25 @@ export function createTeam({
         who: nameOf(peer),
         text: i.held ? null : i.text,
         ts: i.ts,
+        ...(typeof i.receivedAt === 'number' && { receivedAt: i.receivedAt }),
         ...(i.held && { held: true }),
         ...(i.via && { via: i.via }),
         ...(i.agent && { agent: i.agent }),
         ...(!i.held && answers(i.replyTo)),
         ...(i.file && !i.held && { file: lineFileIn(i.file, i.file.ref?.blob) }),
+        ...(!i.held && reactionsFor(i.id)),
       }),
     )
     const outgoing: ThreadLine[] = [...items.posts.entries()].map(([id, copies]): ThreadLine => {
       const first = copies[0] as OutboxItem
+      const earliest = copies.reduce((best, cur) =>
+        compareMessageTime({ ts: cur.msg.ts, id: cur.msg.id }, { ts: best.msg.ts, id: best.msg.id }) < 0 ? cur : best,
+      )
       return {
         id,
         dir: 'out',
         text: first.msg.body.text,
-        ts: first.msg.ts,
+        ts: earliest.msg.ts,
         ...(first.msg.body.via && { via: first.msg.body.via }),
         ...(first.session?.name && { agent: first.session.name }),
         ...(first.pressed && { pressed: true }),
@@ -1346,6 +1969,7 @@ export function createTeam({
           ? { receipts: copies.map(c => ({ peer: c.msg.to, name: nameOf(c.msg.to), state: c.state })) }
           : { state: first.state, ...(first.code && { code: first.code }) }),
         ...answers(first.replyTo),
+        ...reactionsFor(id),
       }
     })
     const drafts: ThreadLine[] = readDrafts()
@@ -1363,7 +1987,7 @@ export function createTeam({
           ...(d.file && { file: lineFileDraft(d.file) }),
         }),
       )
-    return [...[...incoming, ...outgoing].sort((a, b) => a.ts.localeCompare(b.ts)), ...drafts]
+    return [...[...incoming, ...outgoing].sort(compareMessageTime), ...drafts]
   }
 
   /** A file an agent attached to a draft (#371): a regular file within what the hub takes, under a name a meta can carry. */
@@ -1419,6 +2043,9 @@ export function createTeam({
           ...(canFile(p) && { files: true }),
           ...(hasAssistant(p) && { assistant: true }),
           ...(workOn() && hasWork(p) && { work: true }),
+          ...(workOn() && hasWorkReshare(p) && { reshare: true }),
+          ...(withAgents(p.peer) && pins[p.peer]?.status !== 'changed' && { agents: true }),
+          ...(sentDirectory().has(p.peer) && pins[p.peer]?.status !== 'changed' && { directory: true }),
         })),
         ...(hubFiles && { files: { max: hubFiles.max - NONCE_BYTES - TAG_BYTES } }),
       }
@@ -1453,16 +2080,19 @@ export function createTeam({
       const drafts = readDrafts()
         .filter(d => d.to === peer)
         .map((d): ThreadMessage => ({ id: d.id, dir: 'draft', text: d.text, ts: new Date(d.createdAt).toISOString() }))
-      return [...[...incoming, ...outgoing].sort((a, b) => a.ts.localeCompare(b.ts)), ...drafts]
+      return [...[...incoming, ...outgoing].sort(compareMessageTime), ...drafts]
     },
     async send(to, text, thread, replyTo, file) {
       const r = await post({ to, ...(thread && { thread }), ...(replyTo && { replyTo }) }, text, { by: 'ui' }, file)
       return r.ok ? { ok: true, id: r.id, thread: r.thread } : r
     },
     post,
+    react,
     draft(to, text, more = {}) {
       if (!config()) return { ok: false, error: 'off' }
       if (to !== TEAM && (!isPeerId(to) || !roster.some(p => p.peer === to))) return { ok: false, error: 'peer' }
+      if (more.thread?.id && readThreads()[threadKey(to, more.thread.id)]?.archived)
+        return { ok: false, error: 'archived' }
       const body = text.trim()
       const { file, ...rest } = more
       if ((!body && !file) || body.length > MAX_TEXT) return { ok: false, error: 'text' }
@@ -1506,16 +2136,20 @@ export function createTeam({
     threadLines: key => (config() ? threadLines(key) : []),
     lasts() {
       if (!config()) return {}
-      const out: Record<string, ThreadLast> = {}
-      const put = (key: string, l: ThreadLast): void => {
-        const was = out[key]
-        if (!was || was.ts < l.ts) out[key] = l
+      const best = new Map<string, { id: string; last: ThreadLast }>()
+      const put = (key: string, id: string, l: ThreadLast): void => {
+        const was = best.get(key)
+        if (
+          !was ||
+          compareMessageTime({ ts: was.last.ts, id: was.id, dir: was.last.dir }, { ts: l.ts, id, dir: l.dir }) < 0
+        )
+          best.set(key, { id, last: l })
       }
       // A line of it is enough for the list; the thread itself shows the whole text.
       const line = (text: string): string => [...text.slice(0, LAST_CHARS + 1)].slice(0, LAST_CHARS).join('')
       for (const [peer, list] of Object.entries(readAllInbox()))
         for (const i of list)
-          put(keyOf(i.thread, peer), {
+          put(keyOf(i.thread, peer), i.id, {
             dir: 'in',
             who: nameOf(peer),
             text: i.held ? null : line(i.text),
@@ -1524,20 +2158,46 @@ export function createTeam({
           })
       for (const list of Object.values(readAllOutbox()))
         for (const o of list)
-          put(keyOf(o.thread, o.msg.to), {
+          put(keyOf(o.thread, o.msg.to), o.post ?? o.msg.id, {
             dir: 'out',
             text: line(o.text ?? o.msg.body.text),
             ts: o.msg.ts,
             ...(o.msg.body.via && { via: o.msg.body.via }),
           })
+      const out: Record<string, ThreadLast> = {}
+      for (const [key, entry] of best) out[key] = entry.last
       return out
     },
     nameOf,
+    directories() {
+      if (!config()) return []
+      const pins = readPins()
+      const got = readDirectoryState().got
+      const out: PeerDirectory[] = []
+      for (const p of roster) {
+        const d = got[p.peer]
+        if (d?.list.length && pins[p.peer]?.status !== 'changed')
+          out.push({ peer: p.peer, name: p.name, agents: d.list, ts: d.ts })
+      }
+      if (!out.some(d => d.agents.some(a => a.alias))) return out
+      const aliases = publishedAliases(roster, out)
+      return out.map(d => ({
+        ...d,
+        agents: d.agents.map(({ alias, ...a }) => {
+          const hit = alias && aliases.get(alias.toLowerCase())
+          return hit ? { ...a, alias: hit.alias } : a
+        }),
+      }))
+    },
+    directorySent() {
+      return config() ? Object.keys(readDirectoryState().sent) : []
+    },
+    offerDirectory,
     addMembers(key, peers) {
       if (!config()) return { ok: false, error: 'off' }
       const all = readThreads()
       const rec = Object.hasOwn(all, key) ? all[key] : undefined
-      if (!rec?.members || rec.by !== 'me') return { ok: false, error: 'thread' }
+      if (!rec?.members || rec.by !== 'me' || rec.archived) return { ok: false, error: 'thread' }
       if (!peers.length || !peers.every(p => roster.some(r => r.peer === p))) return { ok: false, error: 'peer' }
       const list = channelMembers([...new Set([...rec.members, ...peers])])
       if (!list) return { ok: false, error: 'members' }
@@ -1546,6 +2206,61 @@ export function createTeam({
         if (t) t.members = list
       })
       audit('members', null, { thread: key, added: peers.length, members: list.length })
+      changed()
+      return { ok: true }
+    },
+    async deleteChannel(key) {
+      if (!config()) return { ok: false, error: 'off' }
+      const rec = readThreads()[key]
+      if (!rec?.members) return { ok: false, error: 'thread' }
+      if (rec.by !== 'me') return { ok: false, error: 'not_creator' }
+      const self = await ensureKey()
+      const pins = readPins()
+      const others = rec.members.filter(m => m !== self.pub && isPeerId(m))
+      const targets = others.filter(m => pins[m]?.status !== 'changed')
+      const skipped = others.filter(m => pins[m]?.status === 'changed').map(m => nameOf(m))
+      const built = await buildChannelNotices(rec.id, 'delete', targets)
+      if (!built.ok) return built
+      purgeChannel(key)
+      if (built.copies.length) {
+        addChannelNotices(built.copies)
+        if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })
+      }
+      audit('channel_delete', null, { thread: key, copies: built.copies.length })
+      changed()
+      return { ok: true, copies: built.copies.length, skipped }
+    },
+    async leaveChannel(key) {
+      if (!config()) return { ok: false, error: 'off' }
+      const rec = readThreads()[key]
+      if (!rec?.members) return { ok: false, error: 'thread' }
+      if (rec.by === 'me') return { ok: false, error: 'creator' }
+      const self = await ensureKey()
+      const pins = readPins()
+      const others = rec.archived ? [] : rec.members.filter(m => m !== self.pub && isPeerId(m))
+      const targets = others.filter(m => pins[m]?.status !== 'changed')
+      const skipped = others.filter(m => pins[m]?.status === 'changed').map(m => nameOf(m))
+      const built = await buildChannelNotices(rec.id, 'leave', targets)
+      if (!built.ok) return built
+      purgeChannel(key)
+      if (built.copies.length) {
+        addChannelNotices(built.copies)
+        if (authed) for (const c of built.copies) frame({ t: 'send', env: c.env })
+      }
+      audit('channel_leave', null, { thread: key, copies: built.copies.length })
+      changed()
+      return { ok: true, copies: built.copies.length, skipped }
+    },
+    restoreChannel(key) {
+      if (!config()) return { ok: false, error: 'off' }
+      const ok = changeThreads(threads => {
+        const t = Object.hasOwn(threads, key) ? threads[key] : undefined
+        if (!t?.members || !t.archived) return false
+        t.archived = { ...t.archived, restored: true }
+        return true
+      })
+      if (!ok) return { ok: false, error: 'thread' }
+      audit('channel_restore', null, { thread: key })
       changed()
       return { ok: true }
     },
@@ -1592,8 +2307,9 @@ export function createTeam({
       const file = d.file && { path: d.file.path, name: d.file.name }
       let r: PostResult = { ok: false, error: 'draft' }
       try {
-        r = await post({ ...target, ...(d.replyTo && { replyTo: d.replyTo }) }, d.text, source, file, d.work)
-        if (!r.ok && r.error === 'reply' && d.replyTo) r = await post(target, d.text, source, file, d.work)
+        const sent = d.work && work?.fresh ? work.fresh(d.work) : d.work
+        r = await post({ ...target, ...(d.replyTo && { replyTo: d.replyTo }) }, d.text, source, file, sent)
+        if (!r.ok && r.error === 'reply' && d.replyTo) r = await post(target, d.text, source, file, sent)
       } finally {
         // Put back when the send is refused, or throws: a draft is never lost on the way.
         if (!r.ok) addDraft(d, Number.MAX_SAFE_INTEGER)
@@ -1603,8 +2319,12 @@ export function createTeam({
         audit('draft_sent', d.to === TEAM ? null : d.to, { id })
         // The session that wrote it hears the answers, as it would have had it gone at once (#216).
         const t = readThreads()[r.thread]
-        if (d.session && t && t.id !== GENERAL && !t.handler && readAgents().listener?.key !== d.session.key)
-          setHandler(r.thread, d.session)
+        const listenerKey = readAgents().listener?.key
+        const isListener =
+          !!listenerKey &&
+          !!d.session &&
+          (listenerKey === d.session.key || parseNodeKey(d.session.key)?.key === listenerKey)
+        if (d.session && t && t.id !== GENERAL && !t.handler && !isListener) setHandler(r.thread, d.session)
       }
       changed()
       return r.ok ? { ok: true, id: r.id } : r
@@ -1633,6 +2353,7 @@ export function createTeam({
       })
       if (ok) {
         releaseHeld(peer)
+        releaseHeldReactions(peer)
         audit('trust', peer)
         changed()
         files.kick()

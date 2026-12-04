@@ -5,8 +5,13 @@
 // the same write. A rename moves the client's live entries of the project in one transaction
 // (time-store.ts renameProject), config.json written last in it: a failure leaves both as they were;
 // entries are moved only as any entry is written (the config checks out, a backup went through).
-import { existsSync } from 'node:fs'
-import { categoriesEdited, configBusy, configFile, readConfigFile, withConfigFile } from '../adapters/config-file.ts'
+import {
+  categoriesEdited,
+  configBusy,
+  configUnreadableError,
+  inspectConfigFile,
+  withConfigFile,
+} from '../adapters/config-file.ts'
 import type { BoardDb } from '../adapters/db.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { projectCount, projectUse, renameProject, TimeError } from '../adapters/time-store.ts'
@@ -75,9 +80,10 @@ function countsByName(raw: Record<string, number>, names: readonly string[]): Re
 }
 
 export function timeSettingsView(withDb: WithDb): TimeSettingsView {
-  const file = readConfigFile()
+  const state = inspectConfigFile()
+  const file = state.kind === 'ok' ? state.raw : null
   // there but not JSON: said, and every change refused until it is fixed by hand
-  const unreadable = !file && existsSync(configFile())
+  const unreadable = state.kind === 'invalid'
   const time = file?.time
   const conf = timeConfig(asOn(time))
   const raw = isRecord(time) ? time : {}
@@ -119,7 +125,10 @@ export function timeSettingsView(withDb: WithDb): TimeSettingsView {
         ]
       }),
     ),
-    problems: unreadable ? [t('err.configUnreadable')] : (conf?.problems ?? []).map(p => problemsText([p], t)),
+    problems:
+      state.kind === 'invalid'
+        ? [configUnreadableError(state.error)]
+        : (conf?.problems ?? []).map(p => problemsText([p], t)),
   }
 }
 
@@ -196,10 +205,11 @@ export function editTimeSettings(body: unknown, withDb: WithDb): TimeSettingsRes
   const e = editOf(b)
   if (!e) return refused('time.set.err.usage')
   try {
-    return withConfigFile((had, save): TimeSettingsResult => {
+    return withConfigFile((_, save): TimeSettingsResult => {
       // there but not JSON: never replaced by the defaults (the owner's clients and rules with it)
-      if (!had && existsSync(configFile())) return refused('err.configUnreadable')
-      const raw = had ?? structuredClone<Raw>(DEFAULT_CONFIG as unknown as Raw)
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return refused('err.configUnreadable', { why: state.error })
+      const raw = state.kind === 'ok' ? state.raw : structuredClone<Raw>(DEFAULT_CONFIG as unknown as Raw)
       const was = structuredClone(raw)
       let edit: TimeEdit = e as TimeEdit
       if (e.op === 'newLane') {

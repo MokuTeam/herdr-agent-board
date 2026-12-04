@@ -49,10 +49,12 @@ const WAITS: Record<string, string> = {
   busy: 'sched.pending',
   // A sleep waits for them too, as a restart does.
   tasks: 'sched.tasks',
+  'node-offline': 'sched.nodeOffline',
 }
 
 /** Why a due entry has not gone out yet; nothing while it is not waiting. A restart: how it stands. */
 export function pendingText(e: ScheduleEntry, t: Translator): string {
+  if (e.why === 'delivery-unknown') return t('sched.codexDeliveryUnknown')
   if (e.kind === 'restart') return restartText(e, t)
   if (!e.pendingSince) return ''
   const why = e.why
@@ -120,6 +122,8 @@ export function entryView(
 export function entryText(e: { kind?: unknown; text: string }, t: Translator): string {
   if (e.kind === 'restart') return e.text ? `${t('restart.entry')}: ${e.text}` : t('restart.entry')
   if (e.kind === 'sleep') return t('sleep.entry')
+  if (e.kind === 'call-start' || e.kind === 'call-start-update') return `${t('call.started')}: ${callTitle(e.text)}`
+  if (e.kind === 'call-end') return `${t('call.ended')}: ${callTitle(e.text)}`
   return e.kind === 'call' ? `${t('notice.call')}: ${callTitle(e.text)}` : e.text
 }
 
@@ -166,7 +170,7 @@ export function logRecords(log: unknown[]): LogRecord[] {
   )
 }
 
-const MISSED_WHY = ['busy', 'gone', 'draft', 'dialog', 'tasks']
+const MISSED_WHY = ['busy', 'gone', 'draft', 'dialog', 'tasks', 'node-revoked', 'node-forgotten']
 
 /** Why a run did not go out: the scheduler's word for it in a line, or the reason as it came. */
 export const logWhy = (r: Pick<LogRecord, 'why'>, t: Translator): string =>
@@ -189,15 +193,22 @@ export function logView(r: LogRecord, itemOf: (key: string) => Item | undefined,
       ? t('sched.why.dropped', { n: r.n ?? 3 })
       : r.result === 'missed' || r.result === 'failed'
         ? logWhy(r, t)
-        : r.kind === 'restart' || r.kind === 'sleep'
+        : r.kind === 'restart' || r.kind === 'sleep' || r.result === 'fired'
           ? ''
           : late > 120_000
             ? t('sched.lateBy', { late: span(late, t) })
             : ''
-  const TITLES: Record<string, string> = { sent: 'sched.sent', dropped: 'sched.dropped', failed: 'sched.failedRun' }
+  // A watch's probe that fired (#486) is a run that did what it is for.
+  const TITLES: Record<string, string> = {
+    sent: 'sched.sent',
+    dropped: 'sched.dropped',
+    failed: 'sched.failedRun',
+    fired: 'watch.log.fired',
+  }
   return {
-    result: r.result,
-    icon: r.result === 'sent' ? 'check' : r.result === 'dropped' ? '×' : '!',
+    // Its row looks as a sent run's (app.css .log-row.sent); its title says what it was.
+    result: r.result === 'fired' ? 'sent' : r.result,
+    icon: r.result === 'sent' || r.result === 'fired' ? 'check' : r.result === 'dropped' ? '×' : '!',
     iconTitle: t(TITLES[r.result] ?? 'sched.missed'),
     when: capital(longWhen(r.at, t, now), t),
     name: itemOf(r.key)?.name || r.name || t('session'),

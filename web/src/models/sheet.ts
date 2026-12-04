@@ -57,6 +57,39 @@ export function detailOnBoard({ before, board, key, stamp, status }: BoardTurn):
   return now !== stamp || recovered || status === 'missing' ? { kind: 'load', stamp: now } : null
 }
 
+/** How often the open sheet reads a node session's live thread again (#938). */
+export const NODE_LIVE_POLL_MS = 3000
+/** How long after a message sent to it, or its newest turn, a node session's thread counts as live. */
+export const NODE_LIVE_MS = 3 * 60_000
+/** As long, while its last turn waits for an answer (a user line, a tool at work): a long step. */
+export const NODE_TURN_MS = 30 * 60_000
+
+export interface NodeLive {
+  /** The open session's card. */
+  item: Pick<Item, 'device'> | undefined
+  /** When the sheet was last asked to read it again (a message sent, Retry); 0: never. */
+  nudgedAt: number
+  /** Its detail's newest moment (outbox.ts newestAt); 0: none read yet. */
+  newest: number
+  /** The role of its detail's last turn; '' when none. */
+  lastRole: string
+  now: number
+}
+
+/**
+ * Whether the open sheet reads the detail again on its own (#938). A card of another device may say
+ * nothing new while it answers (a Codex session on a Windows node keeps its activity, status and
+ * column), so detailOnBoard never asks: the reply showed only on reopening, and the message sent
+ * went from the thread once the outbox stopped waiting for it. So: a node's card, while its thread is
+ * live: a message sent or a turn of late, or a last turn still waiting for its answer (a tool at work
+for minutes says nothing). A card of this computer never is: its stamp moves with its turns.
+ */
+export function nodeLivePoll({ item, nudgedAt, newest, lastRole, now }: NodeLive): boolean {
+  if (!item?.device) return false
+  const quiet = now - Math.max(nudgedAt, newest)
+  return quiet < (lastRole === 'user' || lastRole === 'tool' ? NODE_TURN_MS : NODE_LIVE_MS)
+}
+
 // ---------------------------------------------------------------- the head
 
 export type StatusPill = { kind: 'missing' } | { kind: 'asleep' } | { kind: 'column' }
@@ -141,6 +174,22 @@ export const NO_HEAD_BUTTONS: HeadButtons = {
   archiveTitle: undefined,
 }
 
+export function itemAgyFork(
+  it: Pick<Item, 'device'>,
+  data:
+    | {
+        agyFork?: boolean | undefined
+        devices?: readonly { id: string; agyFork?: boolean | undefined }[] | undefined
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!data) return false
+  if (it.device) return data.devices?.find(d => d.id === it.device)?.agyFork === true
+  const local = data.devices?.find(d => d.id === 'local')
+  return local ? local.agyFork === true : data.agyFork === true
+}
+
 /**
  * `mokupilot`: the board says MokuPilot is here for calls with a fork of a session; `schedules`:
  * the board's (a restart of it on its way says so on Restart); `fork`: the board can fork a
@@ -152,6 +201,8 @@ export function headButtons(
   mokupilot = false,
   schedules: readonly ScheduleEntry[] = [],
   fork = false,
+  codexFork = false,
+  agyFork = false,
 ): HeadButtons {
   const pending = restartPending(schedules, it.key) ? restartOf(schedules, it.key) : undefined
   // Gray with the reason while it works (a turn, a dialog, its helpers), as in its menu.
@@ -163,11 +214,16 @@ export function headButtons(
     wakeHidden: !it.sleeping,
     sleepHidden: !!it.sleeping || !it.session || away,
     sleepTitle: t(inTurn(it) ? 'sheet.sleepBusy' : 'sheet.sleepHint'),
-    restartHidden: !!it.sleeping || !it.session || it.agent !== 'claude' || away,
+    restartHidden:
+      !!it.sleeping || !it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
     restartTitle: pending ? `${t('sheet.restartPending')}. ${restartText(pending, t)}` : t('sheet.restartHint'),
-    mokupilotHidden: !(mokupilot && it.session && it.agent === 'claude') || away,
-    forkHidden: !(fork && it.session && it.agent === 'claude') || away,
-    archiveHidden: !it.session || it.agent !== 'claude' || away,
+    mokupilotHidden: !(mokupilot && it.session && (it.agent === 'claude' || (agyFork && it.agent === 'agy'))) || away,
+    forkHidden:
+      !(
+        it.session &&
+        ((fork && it.agent === 'claude') || (codexFork && it.agent === 'codex') || (agyFork && it.agent === 'agy'))
+      ) || away,
+    archiveHidden: !it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
     archiveTitle: why ? t(why) : t('archive.sheetHint'),
   }
 }
@@ -235,6 +291,8 @@ export interface AvailabilityScene {
   restarting?: boolean
   /** The open session cannot go to the archive now (src/core/archive.ts archiveBlock). */
   archiveBlocked?: boolean
+  /** The open session is on a device the master does not hear (#502): why ("server-1 is not reachable"). */
+  unreachable?: string
 }
 
 /**
@@ -243,23 +301,33 @@ export interface AvailabilityScene {
  * syncAvailability).
  */
 export function sheetAvailability(
-  { canMutate, canEdit, missing, turn, restarting = false, archiveBlocked = false }: AvailabilityScene,
+  {
+    canMutate,
+    canEdit,
+    missing,
+    turn,
+    restarting = false,
+    archiveBlocked = false,
+    unreachable = '',
+  }: AvailabilityScene,
   t: Translator,
 ): SheetAvailability {
-  const blocked = !canMutate
+  // An offline device's session (#502) is blocked as stale data blocks it, and says why.
+  const blocked = !canMutate || !!unreachable
   const herdr = blocked || missing
+  const noEdit = !canEdit || missing || !!unreachable
   return {
     blocked,
-    banner: t(canEdit ? 'mobile.readOnly' : 'live.off'),
+    banner: canMutate && unreachable ? unreachable : t(canEdit ? 'mobile.readOnly' : 'live.off'),
     focus: herdr,
     wake: herdr,
     sleep: herdr || turn,
     restart: herdr || restarting,
     archive: herdr || archiveBlocked,
-    edit: !canEdit || missing,
-    dismiss: !canEdit || missing,
+    edit: noEdit,
+    dismiss: noEdit,
     newHere: herdr,
-    newHereTitle: t(blocked ? 'mobile.readOnly' : 'launch.hereHint'),
+    newHereTitle: canMutate && unreachable ? unreachable : t(blocked ? 'mobile.readOnly' : 'launch.hereHint'),
     files: missing,
   }
 }

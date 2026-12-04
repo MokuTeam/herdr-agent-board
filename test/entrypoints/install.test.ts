@@ -74,6 +74,8 @@ test('install: settings.json backed up and rewritten with the Bun path, shims in
     hooks: {
       SessionStart: [own, ours],
       UserPromptSubmit: [ours],
+      Stop: [ours],
+      StopFailure: [ours],
       PreToolUse: [{ matcher: 'AskUserQuestion', ...ours }],
     },
     statusLine: { type: 'command', command: command('statusline.ts') },
@@ -126,6 +128,8 @@ test('install: "hooks" that is not an object is replaced with the board’s, as 
   assert.deepEqual(after.hooks, {
     SessionStart: [ours],
     UserPromptSubmit: [ours],
+    Stop: [ours],
+    StopFailure: [ours],
     PreToolUse: [{ matcher: 'AskUserQuestion', ...ours }],
   })
   assert.equal(readFileSync(join(claude, 'settings.json.bak-agent-board'), 'utf8'), original)
@@ -162,7 +166,10 @@ test('install in a sandbox: the commands, the hooks once, a backup, and notifica
   assert.ok(existsSync(`${settingsFile}.bak-agent-board`))
   const after = JSON.parse(readFileSync(settingsFile, 'utf8'))
   assert.equal(after.hooks.SessionStart.length, 1)
-  assert.deepEqual(after.hooks.Stop, [{ hooks: [{ type: 'command', command: 'theirs' }] }])
+  assert.deepEqual(after.hooks.Stop, [
+    { hooks: [{ type: 'command', command: 'theirs' }] },
+    after.hooks.UserPromptSubmit[0],
+  ])
   assert.match(first.out, /commands: board, spawn-agent/)
   assert.match(first.out, /Sleep and wake is off/) // and how to turn it on, from the check
   assert.match(first.out, /things? need/)
@@ -170,7 +177,7 @@ test('install in a sandbox: the commands, the hooks once, a backup, and notifica
   assert.equal(second.code, 0, second.out)
   const again = JSON.parse(readFileSync(settingsFile, 'utf8'))
   assert.equal(again.hooks.SessionStart.length, 1)
-  assert.equal(again.hooks.Stop.length, windows ? 2 : 1)
+  assert.equal(again.hooks.Stop.length, windows ? 3 : 2)
   // Someone else's command of that name is left alone.
   writeFileSync(join(home, '.local', 'bin', 'spawn-agent'), '#!/bin/sh\necho mine\n')
   assert.match((await run()).out, /skipped .*spawn-agent: exists and is not ours/)
@@ -245,12 +252,14 @@ test('install writes into every shown profile and touches no hidden one', async 
     expect(read(home, p, 'skills', 'herdr-agents', 'SKILL.md')).toBe(skill)
     expect(read(home, p, 'skills', 'agent-board-team', 'SKILL.md')).toBe(teamSkill)
     expect(stdout).toContain(
-      `skill: ${join(home, p, 'skills', 'herdr-agents', 'SKILL.md')}\nskill: ${join(home, p, 'skills', 'agent-board-team', 'SKILL.md')}\nhooks: SessionStart, UserPromptSubmit, PreToolUse (AskUserQuestion) -> ${entry('hook.ts')} in ${join(home, p, 'settings.json')}\nstatus line: ${entry('statusline.ts')}\n`,
+      `skill: ${join(home, p, 'skills', 'herdr-agents', 'SKILL.md')}\nskill: ${join(home, p, 'skills', 'agent-board-team', 'SKILL.md')}\nhooks: SessionStart, UserPromptSubmit, Stop, StopFailure, PreToolUse (AskUserQuestion) -> ${entry('hook.ts')} in ${join(home, p, 'settings.json')}\nstatus line: ${entry('statusline.ts')}\n`,
     )
   }
   expect(read(home, '.claude-gamedev', 'settings.json')).toBe(before)
   expect(readdirSync(join(home, '.claude-gamedev'))).toEqual(['settings.json'])
   expect(readdirSync(join(home, '.claude-work')).sort()).toEqual([
+    // The profile's user scope with the board's MCP server (#814): a profile CLAUDE_CONFIG_DIR names keeps it here.
+    '.claude.json',
     'settings.json',
     'settings.json.bak-agent-board',
     'skills',
@@ -342,10 +351,55 @@ test('the skill install copies is upstream’s, word for word, but for what `boa
   // section, the line pointing to it and its words in the description, taken out here; #130 its `--self`, in
   // the same section and words. #279: what becomes of an archived session's reminders, after `board archive`.
   // #380: --model, in the command line, the PowerShell names and a line of its own.
+  // #505: where a worker may run on another device, and what spawn-agent's device= and queued= lines mean.
+  // #628: cross-agent ListAgents/SendMessage (agy MCP + board agents/board send).
+  // #760: --device, in the command line and the PowerShell names, the board placing from a node too,
+  // and two lines of their own.
+  // #814: the board's MCP server in every agent, a line of its own.
+  // #911: MCP tools first, the `board` / `spawn-agent` commands as fallback.
+  // #1035: pass files or folders with `files` / `board send --file`, not as bare paths.
   const ours = read(root, 'skills', 'herdr-agents', 'SKILL.md')
+    .replace(' [--device <id|local>]', '')
+    .replace(' -Device`)', '`)')
     .replace(' [--model <id or alias>]\n```', '\n```')
     .replace(' -Workspace -Model`)', ' -Workspace`)')
+    .replace(/- `--device <id>` starts it on that machine[^\n]*\n/, '')
+    .replace(/- On a node, when the master cannot be reached[^\n]*\n/, '')
     .replace(/- An agent on another model than the profile's default: [^\n]*\n/, '')
+    .replace(/- Where the board has other devices, [^\n]*\n/, '')
+    .replace(/- A line ending in `device=<device> session=<id>` means [^\n]*\n/, '')
+    .replace(/- Fallback tools and commands: in Claude Code, [^\n]*\n/, '')
+    .replace(/- Pass files or folders with `files`[^\n]*\n/, '')
+    .replace(/- The board's install registers the `agent-board` MCP server [^\n]*\n/, '')
+    .replace(
+      "The agent-board hook told you at the start how to keep your card current. Prefer the `agent-board` MCP server's `card` tool (`op`: `cat`, `doing`, `ask`, `wait`, `done`), or fall back to `board` (`board cat`, `doing`, `ask`, `wait`, `done`) if the MCP server is unavailable.",
+      'The agent-board hook told you at the start how to keep your card current (`board cat`, `doing`, `ask`, `wait`, `done`).',
+    )
+    .replace(
+      "Prefer the `agent-board` MCP server's `spawn` tool (`name`, `cwd`, optional `brief`, `profile`, `device`, `lane`, `agent`, `trust`), or fall back to `spawn-agent` (also needed for CLI-only flags such as `--label`, `--workspace`, `--model`, `--brief-file`, `--thread`):\n\n",
+      '',
+    )
+    .replace(
+      'Prefer the `agent-board` MCP server\'s `agents` tool (`op: "list"` to see all sessions across harnesses and devices; `op: "send"` with `to` and `message` to reach one by name).',
+      'Use `ListAgents` to see the sessions and `SendMessage` to reach one by name.',
+    )
+    .replace(
+      '`agents` (`op: "list"`) lists the sleeping ones too, and sending a message (`agents` `op: "send"`, or `SendMessage`) wakes it first',
+      '`ListAgents` lists the sleeping ones too, and a `SendMessage` to one wakes it first',
+    )
+    .replace(
+      'Prefer the `agent-board` MCP server\'s `schedule` tool: `op: "remind"` (`when`, `text`, optional `idle: true`), `op: "every"` (`cron`, `text`, optional `idle: true`), `op: "list"`, `op: "unschedule"` (`id`). Fallback in a shell:\n\n',
+      '',
+    )
+    .replace('`schedule` (`op: "remind"`, or `board remind` as fallback)', '`board remind`')
+    .replace(
+      '`schedule` (`op: "list"` / `"unschedule"`, or `board schedule` / `board unschedule <id>`) shows or cancels it while it is on its way.',
+      '`board schedule` shows it while it is on its way, `board unschedule <id>` cancels it.',
+    )
+    .replace(
+      '`card` `op: "wait"` (or `board wait` if `agent-board` itself dropped)',
+      '`board wait "MCP <server> reconnect"`',
+    )
     .replace(
       ' Its board reminders wait with it, parked: `board schedule --session <name>` lists them, `board schedule --move <id>` moves one to you, `board unschedule <id>` removes one.',
       '',
@@ -660,12 +714,15 @@ test('install copies the threads skill (#379) only while config.json turns threa
   assert.equal(off.code, 0, off.stdout + off.stderr)
   assert.equal(existsSync(threadsSkill), false)
   assert.doesNotMatch(off.stdout, /agent-board-threads/)
+  const settings = () => JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))
+  expect(settings().hooks.StopFailure).toEqual(settings().hooks.Stop)
   writeFileSync(
     join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board', 'config.json'),
     JSON.stringify({ language: 'en', wakeUrl: '', wake: false, threads: true }),
   )
   const on = await install(box)
   assert.equal(on.code, 0, on.stdout + on.stderr)
+  expect(settings().hooks.StopFailure).toEqual(settings().hooks.Stop)
   assert.equal(
     readFileSync(threadsSkill, 'utf8'),
     readFileSync(join(root, 'skills', 'agent-board-threads', 'SKILL.md'), 'utf8'),
@@ -673,3 +730,63 @@ test('install copies the threads skill (#379) only while config.json turns threa
   // Right after Team's.
   assert.match(on.stdout, new RegExp(`^skill: ${literal(teamSkill)}\nskill: ${literal(threadsSkill)}\nhooks: `, 'm'))
 })
+
+test('install registers the board MCP (#814) in every shown profile, once, at the port config.json names; Codex, agy and pi untouched without their setup', async () => {
+  const box = await sandbox()
+  const home = profilesIn(box, { '.claude': '{}', '.claude-work': '{}', '.claude-gamedev': '{}' }, ['gamedev'])
+  const cfgFile = join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board', 'config.json')
+  writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(readFileSync(cfgFile, 'utf8')), port: 13077 }))
+  const state = { userID: 'u', mcpServers: { telegram: { type: 'http', url: 'https://t.example/mcp' } } }
+  writeFileSync(join(home, '.claude.json'), JSON.stringify(state))
+  const entry = {
+    type: 'http',
+    url: 'http://127.0.0.1:13077/mcp',
+    headers: {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
+      'X-Board-Pane': '${HERDR_PANE_ID:-}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
+      'X-Board-Session': '${CLAUDE_CODE_SESSION_ID:-}',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: what Claude Code expands
+      'X-Board-Workspace': '${HERDR_WORKSPACE_ID:-}',
+    },
+  }
+  for (let n = 0; n < 2; n++) {
+    const { code, stdout, stderr } = await install(box)
+    expect(code).toBe(0)
+    expect(stderr).toBe('')
+    expect(JSON.parse(read(home, '.claude.json'))).toEqual({
+      ...state,
+      mcpServers: { ...state.mcpServers, 'agent-board': entry },
+    })
+    expect(JSON.parse(read(home, '.claude-work', '.claude.json'))).toEqual({ mcpServers: { 'agent-board': entry } })
+    // Said when written, not when it was there already.
+    expect(stdout.includes(`board MCP (agent-board) for Claude: ${join(home, '.claude.json')}`)).toBe(n === 0)
+  }
+  expect(JSON.parse(read(home, '.claude.json.bak-agent-board'))).toEqual(state)
+  expect(existsSync(join(home, '.claude-gamedev', '.claude.json'))).toBe(false)
+  for (const other of ['.codex', '.gemini', '.pi']) expect(existsSync(join(home, other))).toBe(false)
+}, 30_000)
+
+test('install --no-mcp takes the board MCP out and keeps it out; --mcp puts it back (#814)', async () => {
+  const box = await sandbox()
+  const home = profilesIn(box, { '.claude': '{}' })
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ a: 1, mcpServers: { other: { command: 'x' } } }))
+  expect((await install(box)).code).toBe(0)
+  expect(JSON.parse(read(home, '.claude.json')).mcpServers['agent-board']).toBeDefined()
+  const off = await install(box, process.execPath, '--no-mcp')
+  expect(off.code).toBe(0)
+  expect(off.stdout).toContain('removed from')
+  expect(JSON.parse(read(home, '.claude.json'))).toEqual({ a: 1, mcpServers: { other: { command: 'x' } } })
+  const config = join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board', 'config.json')
+  expect(JSON.parse(readFileSync(config, 'utf8')).boardMcp).toBe(false)
+  // An install (an update runs it) does not put it back.
+  expect((await install(box)).code).toBe(0)
+  expect(JSON.parse(read(home, '.claude.json')).mcpServers['agent-board']).toBeUndefined()
+  const on = await install(box, process.execPath, '--mcp')
+  expect(on.code).toBe(0)
+  expect(JSON.parse(readFileSync(config, 'utf8')).boardMcp).toBeUndefined()
+  expect(JSON.parse(read(home, '.claude.json')).mcpServers['agent-board']?.type).toBe('http')
+  // Alone or not at all.
+  const both = await install(box, process.execPath, '--mcp', '--toast')
+  expect(both.code).toBe(1)
+}, 30_000)

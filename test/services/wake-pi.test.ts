@@ -3,7 +3,7 @@
 // goes to sleep, all its processes are stopped, what wakes it is kept on disk and survives a
 // restart of wake and of herdr, it wakes on the same session file and account in its pane or in a
 // new tab, and Claude's answers stay as they were.
-import { test as bunTest, expect } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProcRow, ProcSys } from '../../src/adapters/pi-processes.ts'
@@ -28,7 +28,9 @@ const piScreen = (box = '\x1b[7m \x1b[0m') => ['● done', '', RULE, box, RULE, 
 
 /** A pi session file: its header, a prompt, and an answer that ends the turn unless `lines` say otherwise. */
 function sessionFile(dir: string, id: string, cwd: string, lines?: Record<string, unknown>[]): string {
-  const folder = join(dir, 'sessions', `--${cwd.replace(/[\\/]/g, '-')}--`)
+  // As pi names it (session-manager.ts getDefaultSessionDir): the colon of C: goes too, or a
+  // Windows folder name is not valid (#184).
+  const folder = join(dir, 'sessions', `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`)
   mkdirSync(folder, { recursive: true })
   const file = join(folder, `2026-10-21T07-47-07-681Z_${id}.jsonl`)
   const entries = lines ?? [
@@ -163,7 +165,8 @@ function world(
       return newPane('w9', cwd)
     },
     home,
-    platform: 'linux',
+    // The host's: home and the account folders are joined with its paths (#184).
+    platform: process.platform,
   }
   // pi comes back idle on its session file in whichever pane the wake line runs.
   io.on(
@@ -195,17 +198,14 @@ function world(
     sleep: async ms => {
       clock.at += ms
     },
+    // The keys wake types (ctrl+u, not esc) as on Linux, which the tests below expect; only the
+    // paths in ops above are the host's.
     platform: 'linux',
     pi: ops,
     piCard: () => ({ name: 'Billing' }),
   }
   return { dir, home, project, file, piFile, io, pane, ops, live, signals, tabs, log, clock, deps }
 }
-
-// #184: the fixture names pi's session folder after the cwd with only its slashes replaced, so on
-// Windows it keeps the drive's colon (C:), which a file name cannot have: every test here fails
-// there before it checks anything. Skipped on Windows until #184 is fixed.
-const test = bunTest.skipIf(process.platform === 'win32')
 
 const readPis = (w: World): PiSleepers => JSON.parse(readFileSync(w.piFile, 'utf8'))
 const typed = (io: FakeWakeHerdr): string[][] =>
@@ -528,4 +528,54 @@ test('a running pi whose name is only near the top of its file sleeps under that
   )
   w.ops.tail = f => (f === w.file ? readFileSync(f, 'utf8').split('\n').slice(-4) : null)
   expect(await createWakeEngine(w.deps).sleep('w1:p1')).toEqual({ ok: true, pane: 'w1:p1', name: 'pricing-sync' })
+})
+
+test('closes pi tab on sleep on win32 when closePanes is on, leaves pane open on linux, and restores tabLabel (#888)', async () => {
+  const wLinux = world()
+  wLinux.pane.tab_id = 't2'
+  wLinux.io.tabs.push(
+    { tab_id: 't1', workspace_id: 'w1', label: '1', number: 1 },
+    { tab_id: 't2', workspace_id: 'w1', label: 'Pi Work', number: 2 },
+  )
+  wLinux.io.panes.push(
+    { pane_id: 'w1:p0', tab_id: 't1', workspace_id: 'w1', cwd: wLinux.project, agent: 'claude' },
+    { pane_id: 'w1:s2', tab_id: 't2', workspace_id: 'w1', cwd: wLinux.project, label: 'Sidebar' },
+  )
+  const stopLinux = wLinux.ops.procs.signal
+  wLinux.ops.procs.signal = (pid, sig) => {
+    const ok = stopLinux(pid, sig)
+    if (pid === PI_PID) wLinux.io.screens['w1:p1'] = `PS ${wLinux.project}> `
+    return ok
+  }
+  expect(await createWakeEngine(wLinux.deps).sleep('w1:p1')).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing' })
+  expect(wLinux.io.calls.some(c => c[1] === 'close')).toBe(false)
+
+  const w = world()
+  w.pane.tab_id = 't2'
+  w.io.tabs.push(
+    { tab_id: 't1', workspace_id: 'w1', label: '1', number: 1 },
+    { tab_id: 't2', workspace_id: 'w1', label: 'Pi Work', number: 2 },
+  )
+  w.io.panes.push(
+    { pane_id: 'w1:p0', tab_id: 't1', workspace_id: 'w1', cwd: w.project, agent: 'claude' },
+    { pane_id: 'w1:s2', tab_id: 't2', workspace_id: 'w1', cwd: w.project, label: 'Sidebar' },
+  )
+  const stop = w.ops.procs.signal
+  w.ops.procs.signal = (pid, sig) => {
+    const ok = stop(pid, sig)
+    if (pid === PI_PID) w.io.screens['w1:p1'] = `PS ${w.project}> `
+    return ok
+  }
+  const engine = createWakeEngine({
+    ...w.deps,
+    platform: 'win32',
+    processTable: async () => [{ pid: 4000, ppid: 1, bytes: 1024, name: 'pwsh' }],
+  })
+  expect(await engine.sleep('w1:p1')).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing' })
+  expect(w.io.calls).toContainEqual(['tab', 'close', 't2'])
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'pi', session: w.file, pane: '' }])
+
+  expect(await engine.wake(ID)).toEqual({ ok: true, pane: 'w1:p10', name: 'Billing' })
+  expect(w.tabs).toEqual([['tab', 'w1', w.project, 'Pi Work']])
+  expect(readPis(w)).toEqual({})
 })

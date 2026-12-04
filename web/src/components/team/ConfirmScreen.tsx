@@ -10,7 +10,7 @@ import type { Translator } from '../../../../src/core/types.ts'
 import { isReply, postJson, type Reply, replyOf } from '../../api/client.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { assertionJson, attestationJson, creationOptions, requestOptions } from '../../models/passkey.ts'
-import { confirmed } from '../../models/team-confirm.ts'
+import { confirmed, confirmPath } from '../../models/team-confirm.ts'
 
 /** Where passkeys are made and used (navigator.credentials). */
 export type PasskeyCredentials = Pick<CredentialsContainer, 'get' | 'create'>
@@ -68,6 +68,8 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
       }
     case 'agents': {
       const items: string[] = []
+      if (a.allAgents === true) items.push(t('team.exposureAll'))
+      if (typeof a.master === 'string') items.push(t('team.confirm.markMaster', { name: a.master }))
       if (a.allOn === true) items.push(t('team.confirm.item.allOn'))
       if (typeof a.listener === 'string') items.push(t('team.confirm.item.listener', { session: a.listener }))
       if (a.on === true) items.push(t('team.confirm.item.on'))
@@ -112,11 +114,43 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
         items: items.length ? items : [t('team.confirm.unknown')],
       }
     }
+    case 'owner-service-add':
+      return {
+        title: t('ownerServices.confirm', { name: typeof a.name === 'string' ? a.name : '' }),
+        items: [t('ownerServices.scope')],
+      }
+    case 'service-add':
+      return {
+        title: t('team.confirm.serviceAdd', { name: typeof a.name === 'string' ? a.name : '' }),
+        items: [t('team.confirm.item.serviceLane', { lane: typeof a.lane === 'string' ? a.lane : '' })],
+      }
     case 'members':
       return {
         title: t('team.confirm.members', { channel: typeof a.channel === 'string' ? a.channel : '' }),
         items: Array.isArray(a.members) ? a.members.map(String) : [t('team.confirm.unknown')],
       }
+    case 'channel-delete': {
+      const channel = typeof a.channel === 'string' ? a.channel : ''
+      const names = Array.isArray(a.members) ? a.members.map(String).join(', ') : ''
+      return {
+        title: t('team.confirm.channelDelete', { channel }),
+        ...(names && { items: [t('team.confirm.channelDeleteMembers', { names })] }),
+        note: t('team.confirm.channelDeleteNote'),
+      }
+    }
+    case 'channel-leave':
+      return {
+        title: t('team.confirm.channelLeave', { channel: typeof a.channel === 'string' ? a.channel : '' }),
+        note: t('team.confirm.channelLeaveNote'),
+      }
+    case 'react': {
+      const emoji = typeof a.emoji === 'string' ? a.emoji : ''
+      const un = a.op === 'remove'
+      const title = who
+        ? t(un ? 'team.confirm.unreact' : 'team.confirm.react', { emoji, who })
+        : t(un ? 'team.confirm.unreactTeam' : 'team.confirm.reactTeam', { emoji })
+      return { title, note: unlocks }
+    }
     case 'passkey-add':
       return { title: t('team.confirm.add') }
     case 'passkey-remove':
@@ -165,14 +199,17 @@ type State =
 
 export function ConfirmScreen({
   id,
+  scope = null,
   credentials = () => navigator.credentials,
 }: {
   id: string
+  /** The master's confirmation, for Settings → The whole board on this node's page (#887). */
+  scope?: 'master' | null
   credentials?: () => PasskeyCredentials
 }) {
   const t = useT()
   const [state, setState] = useState<State>({ at: 'reading' })
-  const path = `/api/team/confirm/${id}`
+  const path = confirmPath(id, scope)
 
   async function read(): Promise<void> {
     const res = await fetch(path, { cache: 'no-store' }).catch(() => null)

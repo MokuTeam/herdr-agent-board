@@ -41,6 +41,25 @@ test('paths in the chat: links, code and running text become candidates; the res
   )
 })
 
+test('a bare file:// URL in running text is a candidate too, as agents write them (#1060)', () => {
+  const list = markdown(
+    'Files:\n- file:///data/work/x/tickets/T-1/findings.md (section 8)\n- file:///data/work/x/STATUS.md',
+  )
+  assert.match(
+    list,
+    /<li><span class="fs-cand" data-path="file:\/\/\/data\/work\/x\/tickets\/T-1\/findings\.md">[^<]*<\/span> \(section 8\)<\/li>/,
+  )
+  assert.match(list, /data-path="file:\/\/\/data\/work\/x\/STATUS\.md"/)
+  assert.match(inline('Findings: file:///opt/a.md.'), /data-path="file:\/\/\/opt\/a\.md">[^<]*<\/span>\.$/)
+  assert.match(inline('see file:///C:/Work/My%20Notes/a.md'), /data-path="file:\/\/\/C:\/Work\/My%20Notes\/a\.md"/)
+  assert.match(inline('see file:///home/me/My%20Notes/a_b.md'), /data-path="file:\/\/\/home\/me\/My%20Notes\/a_b\.md"/)
+  // Unchanged: plain paths, a file: link's target, web links, and file: glued to a word.
+  assert.match(inline('logs in /var/log/app/today.log'), /data-path="\/var\/log\/app\/today\.log"/)
+  assert.match(inline('[a](file:///tmp/a.txt)'), /^<a class="fs" data-path="file:\/\/\/tmp\/a\.txt">a<\/a>$/)
+  assert.ok(!/fs-cand/.test(inline('see https://example.com/a/b')))
+  assert.ok(!/data-path/.test(inline('profile:///x/y')))
+})
+
 test('markdown: blocks and inline markup, nothing executable gets through', () => {
   const html = markdown(
     '## Summary\n\n**Done**, see `x`.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- one\n  - two\n\n```\n<b>x</b>\n```',

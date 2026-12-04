@@ -12,6 +12,7 @@ export interface LaunchOptions {
   launcher: LauncherInfo
   /** The agents a start may pick (Claude Code first); none from a board before the choice, or a launcher of the config's own. */
   agents: AgentOption[]
+  codexModels?: Record<string, string[]>
   /** The one a start that names none starts as: the board's default. */
   agent: string
   workspaces: WorkspaceOption[]
@@ -60,6 +61,9 @@ export function asOptions(value: unknown): LaunchOptions | null {
   return {
     launcher,
     agents: Array.isArray(value.agents) ? value.agents.filter(isAgent).map(a => ({ id: a.id, title: a.title })) : [],
+    ...(isReply(value.codexModels) && {
+      codexModels: Object.fromEntries(Object.entries(value.codexModels).map(([id, levels]) => [id, strings(levels)])),
+    }),
     agent: text(value.agent) ?? 'claude',
     workspaces: value.workspaces.filter(isReply).map(w => ({ id: String(w.id ?? ''), label: text(w.label) })),
     focused: text(value.focused) ?? '',
@@ -107,15 +111,15 @@ const launchPath = (id: string, what: string) => `/api/launch/${encodeURICompone
 
 export const launchApi = {
   /** null when the server could not say (the window works without it). */
-  options: (): Promise<LaunchOptions | null> =>
-    fetch('/api/launch/options')
-      .then(r => r.json())
+  options: (device?: string): Promise<LaunchOptions | null> =>
+    fetch(device ? `/api/launch/options?device=${encodeURIComponent(device)}` : '/api/launch/options')
+      .then(r => (r.ok ? r.json() : null))
       .then(asOptions)
       .catch(() => null),
   /** The folders in `path` ('' the roots); `git`: also the checkout it is in. null when there is no answer. */
-  dirs: (path: string, git: boolean): Promise<DirListing | null> =>
-    postJson('/api/fs/dirs', { path, git })
-      .then(r => r.json())
+  dirs: (path: string, git: boolean, device?: string): Promise<DirListing | null> =>
+    postJson('/api/fs/dirs', device ? { path, git, device } : { path, git })
+      .then(r => (r.ok ? r.json() : null))
       .then(asListing)
       .catch(() => null),
   start: (body: StartBody, t: Translator): Promise<LaunchReply> => post('/api/launch', body, t),

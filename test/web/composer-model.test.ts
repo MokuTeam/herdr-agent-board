@@ -3,9 +3,11 @@ import { expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import {
   type Attachment,
+  COARSE_POINTER_QUERY,
   canSubmit,
   composerView,
   type DragStep,
+  isCoarsePointer,
   isUploading,
   nextDropDepth,
   previewsAsImage,
@@ -27,11 +29,27 @@ const file = (id: number, status: Attachment['status'], path = ''): Attachment =
   path,
 })
 
-test('Enter sends; Shift+Enter and a word being composed do not', () => {
+test('Enter sends on desktop; Shift+Enter, IME composition, and coarse-pointer touch devices do not', () => {
   expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)
   expect(sendsOnKey({ key: 'Enter', shiftKey: true, isComposing: false })).toBe(false)
   expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: true })).toBe(false)
+  expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: false, keyCode: 229 })).toBe(false)
   expect(sendsOnKey({ key: 'a', shiftKey: false, isComposing: false })).toBe(false)
+  expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: false, coarse: true })).toBe(false)
+  expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: false, coarse: false })).toBe(true)
+
+  const prev = globalThis.matchMedia
+  try {
+    globalThis.matchMedia = (q: string) => ({ matches: q === COARSE_POINTER_QUERY }) as MediaQueryList
+    expect(isCoarsePointer()).toBe(true)
+    expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(false)
+
+    globalThis.matchMedia = () => ({ matches: false }) as MediaQueryList
+    expect(isCoarsePointer()).toBe(false)
+    expect(sendsOnKey({ key: 'Enter', shiftKey: false, isComposing: false })).toBe(true)
+  } finally {
+    globalThis.matchMedia = prev
+  }
 })
 
 test('send needs the session, fresh data, nothing on its way, no upload going, and text or a file', () => {

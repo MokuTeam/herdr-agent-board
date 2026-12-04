@@ -4,17 +4,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Config, Item } from '../../src/core/types.ts'
 
-export type RunnerMode =
-  | 'open'
-  | 'send'
-  | 'answer'
-  | 'server'
-  | 'cli'
-  | 'scheduler'
-  | 'compactor'
-  | 'write'
-  | 'detached'
-  | 'wake-io'
+export type RunnerMode = 'open' | 'send' | 'answer' | 'server' | 'cli' | 'scheduler' | 'write' | 'detached' | 'wake-io'
 
 // The input a test handed over: each mode reads the fields its test wrote.
 type RunnerInput = {
@@ -29,6 +19,7 @@ type RunnerInput = {
   patch: Record<string, unknown>
   release?: string
   failPatch?: boolean
+  opts?: { look?: boolean; anyway?: boolean }
 }
 const input = <T = RunnerInput>(): T => JSON.parse(process.env.TEST_INPUT ?? 'null') as T
 const send = (message: unknown): void => {
@@ -48,10 +39,10 @@ if (mode === 'open') {
 } else if (mode === 'send') {
   const { send: sendText } = await import('../../src/services/actions.ts')
   const { defaultDeps } = await import('../../src/services/deps.ts')
-  const { item, cfg, text } = input()
+  const { item, cfg, text, opts } = input()
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   if (cfg.language) (await import('../../src/core/lang.ts')).useLanguage(cfg.language)
-  console.log(JSON.stringify(await sendText(defaultDeps(cfg), item, text)))
+  console.log(JSON.stringify(await sendText(defaultDeps(cfg), item, text, opts)))
 } else if (mode === 'answer') {
   // services/answer.ts against the fake herdr: a question form, a permission prompt, or one own answer typed.
   const { answerPermission, answerQuestions, paneIO } = await import('../../src/services/answer.ts')
@@ -110,6 +101,8 @@ if (mode === 'open') {
     // Never this computer's idle time: presence detection hears nothing unless a test says so
     // (TEST_PRESENCE_OBS: a file with the observation), every TEST_PRESENCE_MS when given.
     ...(Number(process.env.TEST_PRESENCE_MS) > 0 && { presenceIntervalMs: Number(process.env.TEST_PRESENCE_MS) }),
+    // TEST_PRESENCE_DESKTOP=0: a computer without a desktop (a headless master, #788); a desktop otherwise.
+    presenceDesktop: () => process.env.TEST_PRESENCE_DESKTOP !== '0',
     presenceObserve: async () => {
       const file = process.env.TEST_PRESENCE_OBS
       return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { idleSec: null, locked: null }
@@ -145,15 +138,6 @@ if (mode === 'open') {
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   useLanguage('en')
   startScheduler({ deps: defaultDeps(input(), (text: string) => send({ log: text })) })
-  send({ ready: true })
-} else if (mode === 'compactor') {
-  // Auto-compact (#378) on its own, as the board runs it beside the scheduler.
-  const { useLanguage } = await import('../../src/core/lang.ts')
-  const { startCompactor } = await import('../../src/services/compactor.ts')
-  const { defaultDeps } = await import('../../src/services/deps.ts')
-  // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
-  useLanguage('en')
-  startCompactor({ deps: defaultDeps(input(), (text: string) => send({ log: text })) })
   send({ ready: true })
 } else if (mode === 'write') {
   const { existsSync } = await import('node:fs')

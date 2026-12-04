@@ -31,18 +31,33 @@ import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-facts.ts'
 import type { LiveHit, ProfileHomes } from '../../adapters/profile-homes.ts'
 import {
+  peekAgySleepers,
   peekPiSleepers,
   peekWakeSessions,
+  readAgySleepers,
   readPiSleepers,
   readWakeSessions,
+  saveAgySleepers,
   savePiSleepers,
   saveWakeSessions,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { sameDir } from '../../core/launch/names.ts'
+import { AGY_AGENT, isAgySession } from '../../core/agy.ts'
+import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
 import { SESSION_ID } from '../../core/resume.ts'
+import {
+  type AgySleeper,
+  type AgySleepers,
+  type AgySleepingAnswer,
+  agySleeperPane,
+  agySleepingOf,
+  agySleepLabel,
+  agyWakeLine,
+  agyWoken,
+  findAgySleeper,
+} from '../../core/wake/agy.ts'
 import type { ReaperConfig, WakeConfig } from '../../core/wake/config.ts'
 import { type FreedPlace, freePlan, tabFocused } from '../../core/wake/freed.ts'
 import {
@@ -56,7 +71,7 @@ import {
   piWoken,
   sleepLabel,
 } from '../../core/wake/pi.ts'
-import { type ReapEntry, type Running, reapPlan } from '../../core/wake/reaper.ts'
+import { matchesAny, type ReapEntry, type Running, reapPlan } from '../../core/wake/reaper.ts'
 import { CANNOT_WAKE, canWake, clearKeyFor, plainProfile, type WakeProfile } from '../../core/wake/rules.ts'
 import {
   type AwakeAnswer,
@@ -75,6 +90,8 @@ import {
   type WakeSessions,
 } from '../../core/wake/sessions.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
+import { type AgyOps, type CodexOps, defaultAgyOps, putAgyToSleep, wakeAgy } from './agy.ts'
+import { defaultCodexOps } from './codex.ts'
 import { type Follow, followFiles } from './follow.ts'
 import {
   atPrompt,
@@ -87,11 +104,13 @@ import {
   type SleepMarks,
   type Timing,
   type WakeOutcome,
+  wakeClaudeEntry,
   wakeInPane,
+  wakeProfileFor,
   withPane,
 } from './pane-ops.ts'
 import { defaultPiOps, type PiOps, putPiToSleep, wakePi } from './pi.ts'
-import { openTab, type TabOps } from './tabs.ts'
+import type { TabOps } from './tabs.ts'
 
 export interface WakeEngineDeps {
   herdr: WakeHerdr
@@ -121,12 +140,22 @@ export interface WakeEngineDeps {
   pi?: PiOps
   /** A pi session's card: the name given on the board and the folder its bridge last reported; default: the card store. */
   piCard?(session: string): { name?: string; account?: string }
+  /** Antigravity (`agy`) sleepers (#631); default: `wake-agy.json` beside the session file. */
+  agyFile?: string
+  codexFile?: string
+  codex?: CodexOps
+  /** What putting `agy` to sleep and waking it need (services/wake/agy.ts); default: the real ones over `herdr`. */
+  agy?: AgyOps
+  /** An `agy` session's card name; default: the card store. */
+  agyCard?(session: string): { name?: string }
   /** New tabs for sleepers whose pane wake closed (#204); default: `pi`'s. */
   tabs?: TabOps
   /** The card and the schedule following a session to its new pane (#204); default: the board's files. */
   follow?: Follow
   /** Of these session ids, those in the board's archive; default: the archive's records. */
   archived?(sessions: readonly string[]): Set<string>
+  /** Of these session ids, those moved to another device; default: the card store's `moved` mark. */
+  moved?(sessions: readonly string[]): Set<string>
   /** The marker of the sleepers in kept panes given them back once (#204); default: `wake-tidy.json` beside the session file. */
   tidyFile?: string
   /**
@@ -142,8 +171,8 @@ export type TargetAnswer = { ok: true; pane: string; name: string; already?: tru
 /** POST /profile's answer: how many entries now name the new folder, or why none. */
 export type MoveAnswer = { ok: true; entries: number } | { ok: false; error: string }
 
-/** A sleeper as `GET /sleeping?agents=all` lists it: Claude's as /sleeping does, then pi's (#178). */
-export type AnySleepingAnswer = SleepingAnswer | PiSleepingAnswer
+/** A sleeper as `GET /sleeping?agents=all` lists it: Claude's as /sleeping does, then pi's (#178) and agy's (#631). */
+export type AnySleepingAnswer = SleepingAnswer | PiSleepingAnswer | AgySleepingAnswer | AgySleepingAnswer<'codex'>
 
 export interface StatusAnswer {
   pid: number
@@ -185,8 +214,8 @@ export interface WakeEngine {
   adoptPi(pane: unknown, session: unknown): Promise<TargetAnswer>
   awake(): Promise<AwakeAnswer[]>
   status(): Promise<StatusAnswer>
-  wake(target: unknown): Promise<TargetAnswer>
-  sleep(target: unknown): Promise<TargetAnswer>
+  wake(target: unknown, agent?: 'codex'): Promise<TargetAnswer>
+  sleep(target: unknown, agent?: 'codex'): Promise<TargetAnswer>
   /**
    * A sleeper moved to another profile (#250, `board move`): its entries asleep name `dir` and that
    * folder's listed id from now on, so its wake line and the profile ListAgents sees are the new
@@ -310,6 +339,21 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   let pis: PiSleepers = deps.readOnly ? peekPiSleepers(piFile) : readPiSleepers(piFile, text => deps.log(text))
   /** pi sessions between their record and their pane's shell: still running, not woken. */
   const piGoing = new Set<string>()
+  // Antigravity (`agy`) sleepers (#631): the same one writer, in a file of their own.
+  const agyFile = deps.agyFile ?? join(dirname(deps.sessionsFile), 'wake-agy.json')
+  const agyOps = deps.agy ?? defaultAgyOps(deps.herdr)
+  let agys: AgySleepers = deps.readOnly ? peekAgySleepers(agyFile) : readAgySleepers(agyFile, text => deps.log(text))
+  /** agy sessions between their record and their pane's shell: still running, not woken. */
+  const agyGoing = new Set<string>()
+  const codexFile = deps.codexFile ?? join(dirname(deps.sessionsFile), 'wake-codex.json')
+  const codexes: AgySleepers = deps.readOnly ? peekAgySleepers(codexFile) : readAgySleepers(codexFile, deps.log)
+  let codexOps = deps.codex
+  const codexGoing = new Set<string>()
+  const codexIdle = new Map<string, { session: string; terminal?: string; since: number }>()
+  const saveCodex = () => {
+    if (!deps.readOnly) saveAgySleepers(codexes, codexFile)
+  }
+  const codexIO = () => (codexOps ??= defaultCodexOps(deps.herdr))
   const tabOps: TabOps = deps.tabs ?? piOps
   const follow: Follow = deps.follow ?? followFiles
   /** Sessions asleep in a pane kept before #204 are given it back once (tidy), then this file says so. */
@@ -327,6 +371,24 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const files = archivedFiles()
     return new Set(ids.filter(id => isArchived(files, id) && getArchived(id)?.state === 'archived'))
   }
+  const moved = (ids: readonly string[]): Set<string> => {
+    if (deps.moved) return deps.moved(ids)
+    return new Set(
+      ids.filter(id => {
+        try {
+          return !!readCard(id)?.moved
+        } catch {
+          return false
+        }
+      }),
+    )
+  }
+  const freshAlone = processTable
+    ? async (pid: number): Promise<boolean | null> => {
+        const rows = await processTable().catch(() => null)
+        return rows ? nothingUnder(rows, pid) : null
+      }
+    : undefined
 
   /** The card or the schedule not following is logged: the sleep or the wake goes on. */
   function followed(what: () => void): void {
@@ -343,6 +405,25 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       savePiSleepers(pis, piFile)
     } catch (err) {
       deps.log(`could not save ${piFile}: ${messageOf(err)}`)
+    }
+  }
+
+  function saveAgys(): void {
+    if (deps.readOnly) return
+    try {
+      saveAgySleepers(agys, agyFile)
+    } catch (err) {
+      deps.log(`could not save ${agyFile}: ${messageOf(err)}`)
+    }
+  }
+
+  const agyCard = (session: string): { name?: string } => {
+    if (deps.agyCard) return deps.agyCard(session)
+    try {
+      const card = readCard(session)
+      return card?.name ? { name: card.name } : {}
+    } catch {
+      return {}
     }
   }
 
@@ -426,18 +507,65 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     for (const { pane, label } of r.renames) await deps.herdr.rename(pane, label).catch(() => {})
     forgetArchived()
     await rememberPi(seen.snap)
+    await rememberAgy(seen.snap)
+    // Keep the wake ordering for setups without Codex sleepers.
+    if (Object.keys(codexes).length) await rememberCodex(seen.snap)
     return seen
   }
 
-  /** Sleepers whose pane wake closed and whose session went to the archive since: forgotten (#204). */
+  /** Sleepers whose pane wake closed or moved to another device, or whose session went to the archive: forgotten (#204, #631, #888). */
   function forgetArchived(): void {
-    const freed = Object.entries(sessions).filter(([, s]) => isFreed(s))
-    if (!freed.length) return
-    const gone = archived(freed.map(([, s]) => s.session))
-    if (!gone.size) return
-    sessions = Object.fromEntries(Object.entries(sessions).filter(([, s]) => !(isFreed(s) && gone.has(s.session))))
-    save()
-    for (const id of gone) deps.log(`${id} is in the archive: no longer asleep`)
+    const win = platform === 'win32'
+    const freedClaude = Object.entries(sessions).filter(([, s]) => isFreed(s))
+    const agyIds = Object.keys(agys).filter(id => !agyGoing.has(id))
+    const piIds = win ? Object.keys(pis).filter(id => !piGoing.has(id)) : []
+    const codexFreed = win ? Object.keys(codexes).filter(id => !codexGoing.has(id) && !!codexes[id]?.freed) : []
+    const freedIds = win
+      ? [
+          ...freedClaude.map(([, s]) => s.session),
+          ...agyIds.filter(id => !!agys[id]?.freed),
+          ...piIds.filter(id => !!pis[id]?.freed),
+          ...codexFreed,
+        ]
+      : []
+    const archiveCheck = [...freedClaude.map(([, s]) => s.session), ...agyIds, ...piIds]
+    const gone = archiveCheck.length ? archived(archiveCheck) : new Set<string>()
+    const shifted = win && freedIds.length ? moved(freedIds) : new Set<string>()
+    if (!gone.size && !shifted.size) return
+    const dropClaude = new Set([...gone, ...shifted])
+    if (freedClaude.some(([, s]) => dropClaude.has(s.session))) {
+      sessions = Object.fromEntries(
+        Object.entries(sessions).filter(([, s]) => !(isFreed(s) && dropClaude.has(s.session))),
+      )
+      save()
+      for (const [, s] of freedClaude) {
+        if (gone.has(s.session)) deps.log(`${s.session} is in the archive: no longer asleep`)
+        else if (shifted.has(s.session)) deps.log(`${s.session} was moved to another device: no longer asleep`)
+      }
+    }
+    const agyGone = agyIds.filter(id => gone.has(id) || (!!agys[id]?.freed && shifted.has(id)))
+    if (agyGone.length) {
+      const next = { ...agys }
+      for (const id of agyGone) delete next[id]
+      agys = next
+      saveAgys()
+      for (const id of agyGone) deps.log(`${id} (agy) is in the archive: no longer asleep`)
+    }
+    if (!win) return
+    const piGone = piIds.filter(id => gone.has(id) || (!!pis[id]?.freed && shifted.has(id)))
+    if (piGone.length) {
+      const next = { ...pis }
+      for (const id of piGone) delete next[id]
+      pis = next
+      savePis()
+      for (const id of piGone) deps.log(`${id} (pi) is in the archive: no longer asleep`)
+    }
+    const codexShifted = codexFreed.filter(id => shifted.has(id))
+    if (codexShifted.length) {
+      for (const id of codexShifted) delete codexes[id]
+      saveCodex()
+      for (const id of codexShifted) deps.log(`${id} (codex) was moved to another device: no longer asleep`)
+    }
   }
 
   /**
@@ -469,14 +597,18 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     kept: () => unfreed(pane, session),
   })
 
+  const heldIn = (place: FreedPlace | undefined, ws: { workspace_id: string; label?: string }): boolean =>
+    !!place && (place.workspace === ws.workspace_id || (!!ws.label && place.workspaceLabel === ws.label))
+
   /**
    * What freeing a pane goes by besides the snapshot: a workspace another sleeper whose pane was
    * closed comes back to is not closed with its last tab (core/wake/freed.ts).
    */
   const held = (ws: { workspace_id: string; label?: string }): boolean =>
-    Object.values(sessions).some(
-      e => isFreed(e) && (e.freed.workspace === ws.workspace_id || (!!ws.label && e.freed.workspaceLabel === ws.label)),
-    )
+    Object.values(sessions).some(e => isFreed(e) && heldIn(e.freed, ws)) ||
+    Object.values(agys).some(s => heldIn(s.freed, ws)) ||
+    Object.values(codexes).some(s => heldIn(s.freed, ws)) ||
+    Object.values(pis).some(s => heldIn(s.freed, ws))
 
   /**
    * Sessions asleep in a pane wake left them in before #204 (put to sleep, not exited by the user):
@@ -500,7 +632,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           const label = `💤 ${s.name}`
           if (!p || p.agent || p.label !== label) continue
           looked++
-          const rules = { label, held, now: now(), log: deps.log, sleep }
+          const rules = {
+            label,
+            held,
+            now: now(),
+            log: deps.log,
+            sleep,
+            platform,
+            ...(freshAlone && { alone: freshAlone }),
+          }
           const place = await withPane(pane, () =>
             freePane(deps.herdr, { pane, session: s.session }, freeMarks(pane, s.session), rules),
           ).then(
@@ -534,14 +674,107 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * to note with its shell's process, the first time it is seen asleep. `restored`: the terminal of
    * a pane herdr gave another one than the noted. Neither: a look again in the same shell.
    */
+  type DueKind = 'claude' | 'agy' | 'codex' | 'pi'
+
   type Due = {
+    kind: DueKind
+    key: string
     pane: string
     session: string
+    promptSession: string
     slept_at: number
     label: string
     shell: string
     note?: string
     restored?: string
+  }
+
+  /** State read/write hooks for kept sleepers of any agent kind in giveBack (#243, #888). */
+  function keptRecord(
+    kind: DueKind,
+    key: string,
+  ): {
+    name: string
+    session: string
+    slept_at?: number
+    exited?: true
+    terminal?: string
+    shellPid?: number
+    freed?: FreedPlace
+    line: string | null
+    stillAsleep(d: Due): boolean
+    freeMarks(): { freeing(place: FreedPlace): void; kept(): void }
+    note(terminal: string, pid: number | null): void
+  } | null {
+    if (kind === 'claude') {
+      const s = sessions[key]
+      if (!s) return null
+      const dir = s.profileDir ?? defaultProfileDir(homedir(), platform)
+      const found = s.exited ? null : lineFor(s.session, lineProfile(deps.profiles(), dir))
+      return {
+        name: s.name,
+        session: s.session,
+        ...(s.slept_at !== undefined && { slept_at: s.slept_at }),
+        ...(s.exited && { exited: s.exited }),
+        ...(s.terminal !== undefined && { terminal: s.terminal }),
+        ...(s.shellPid !== undefined && { shellPid: s.shellPid }),
+        ...(isFreed(s) && { freed: s.freed }),
+        line: found && 'line' in found ? found.line : null,
+        stillAsleep: d => stillAsleep(d, sessions[d.pane]),
+        freeMarks: () => freeMarks(key, s.session),
+        note(terminal, pid) {
+          const cur = sessions[key]
+          if (!cur) return
+          const { shellPid: _was, ...rest } = cur
+          sessions = { ...sessions, [key]: { ...rest, terminal, ...(pid !== null && { shellPid: pid }) } }
+          save()
+        },
+      }
+    }
+    const store =
+      kind === 'pi'
+        ? { map: pis, save: savePis, going: piGoing, line: piWakeLine(key) }
+        : kind === 'agy'
+          ? { map: agys, save: saveAgys, going: agyGoing, line: agyWakeLine(key) }
+          : { map: codexes, save: saveCodex, going: codexGoing, line: codexIO().codex.line(key) }
+    const s = store.map[key]
+    if (!s) return null
+    return {
+      name: s.name,
+      session: s.session,
+      slept_at: s.slept_at,
+      ...(s.terminal !== undefined && { terminal: s.terminal }),
+      ...(s.shellPid !== undefined && { shellPid: s.shellPid }),
+      ...(s.freed && { freed: s.freed }),
+      line: store.line,
+      stillAsleep(d) {
+        const cur = store.map[key]
+        return !!cur && !cur.freed && cur.slept_at === d.slept_at && !store.going.has(key)
+      },
+      freeMarks: () => ({
+        freeing(place) {
+          const cur = store.map[key]
+          if (!cur) return
+          store.map[key] = { ...cur, freed: place }
+          store.save()
+          followed(() => follow.paneClosed(cur.session, cur.pane))
+        },
+        kept() {
+          const cur = store.map[key]
+          if (!cur?.freed) return
+          const { freed: _place, ...rest } = cur
+          store.map[key] = rest as typeof cur
+          store.save()
+        },
+      }),
+      note(terminal, pid) {
+        const cur = store.map[key]
+        if (!cur) return
+        const { shellPid: _was, ...rest } = cur
+        store.map[key] = { ...rest, terminal, ...(pid !== null && { shellPid: pid }) } as typeof cur
+        store.save()
+      },
+    }
   }
 
   /**
@@ -565,25 +798,55 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   async function giveBack(snap: HerdrSnapshot): Promise<void> {
     if (!tidied || tidying || deps.readOnly || !deps.settings().closePanes || !snap.panes.length) return
     const due: Due[] = []
-    for (const [pane, s] of Object.entries(sessions)) {
-      if (!s.slept_at || isFreed(s) || !SESSION_ID.test(s.session) || going.has(pane)) continue
+    const consider = (
+      kind: DueKind,
+      key: string,
+      pane: string,
+      session: string,
+      promptSession: string,
+      slept_at: number,
+      terminalRecorded: string | undefined,
+      exited: boolean,
+      labels: readonly string[],
+    ): void => {
       const p = snap.panes.find(x => x.pane_id === pane)
       const label = p?.label
-      if (!p || p.agent || !label || !sleepLabels(s).includes(label)) continue
+      if (!p || p.agent || !label || !labels.includes(label)) return
       const terminal = typeof p.terminal_id === 'string' && p.terminal_id ? p.terminal_id : undefined
       const sleep = {
+        kind,
+        key,
         pane,
-        session: s.session,
-        slept_at: s.slept_at,
+        session,
+        promptSession,
+        slept_at,
         label,
-        shell: `${pane} ${s.slept_at} ${terminal}`,
+        shell: `${pane} ${slept_at} ${terminal}`,
       }
-      if (terminal && s.terminal && terminal !== s.terminal) {
+      if (terminal && terminalRecorded && terminal !== terminalRecorded) {
         if (!tabFocused(snap, pane)) due.push({ ...sleep, restored: terminal })
-        continue
+        return
       }
-      if (terminal && !s.terminal) due.push({ ...sleep, note: terminal })
-      if (!s.exited && !keptShells.has(sleep.shell) && freePlan(snap, pane, now(), { label, held })) due.push(sleep)
+      if (terminal && !terminalRecorded) due.push({ ...sleep, note: terminal })
+      if (!exited && !keptShells.has(sleep.shell) && freePlan(snap, pane, now(), { label, held })) due.push(sleep)
+    }
+    for (const [pane, s] of Object.entries(sessions)) {
+      if (!s.slept_at || isFreed(s) || !SESSION_ID.test(s.session) || going.has(pane)) continue
+      consider('claude', pane, pane, s.session, s.session, s.slept_at, s.terminal, !!s.exited, sleepLabels(s))
+    }
+    if (platform === 'win32') {
+      for (const [id, s] of Object.entries(agys)) {
+        if (s.freed || agyGoing.has(id)) continue
+        consider('agy', id, s.pane, s.session, s.session, s.slept_at, s.terminal, false, [agySleepLabel(s)])
+      }
+      for (const [id, s] of Object.entries(codexes)) {
+        if (s.freed || codexGoing.has(id)) continue
+        consider('codex', id, s.pane, s.session, s.session, s.slept_at, s.terminal, false, [agySleepLabel(s)])
+      }
+      for (const [file, s] of Object.entries(pis)) {
+        if (s.freed || piGoing.has(file)) continue
+        consider('pi', file, s.pane, s.session, piSessionId(s.session), s.slept_at, s.terminal, false, [sleepLabel(s)])
+      }
     }
     if (!due.length) return
     await during(async () => {
@@ -613,21 +876,23 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * for. `alone`: whether its shell has started nothing, by the process table (pane-ops lookAgain).
    */
   async function lookAt(d: Due, alone?: (pid: number) => Promise<boolean | null>): Promise<void> {
-    const s = sessions[d.pane]
-    if (!stillAsleep(d, s)) return
-    const dir = s.profileDir ?? defaultProfileDir(homedir(), platform)
-    const found = s.exited ? null : lineFor(s.session, lineProfile(deps.profiles(), dir))
-    const line = found && 'line' in found ? found.line : null
+    const rec = keptRecord(d.kind, d.key)
+    if (!rec?.stillAsleep(d)) return
     const restored = d.restored !== undefined
-    const target = { pane: d.pane, session: s.session, line, ...(s.shellPid !== undefined && { shellPid: s.shellPid }) }
+    const target = {
+      pane: d.pane,
+      session: d.promptSession,
+      line: rec.line,
+      ...(rec.shellPid !== undefined && { shellPid: rec.shellPid }),
+    }
     const rules = { label: d.label, held, now: now(), log: deps.log, sleep, restored, ...(alone && { alone }) }
-    const r: LookedAt = await lookAgain(deps.herdr, target, freeMarks(d.pane, s.session), rules).catch(err => {
-      deps.log(`${s.name}: the pane ${d.pane} it sleeps in could not be looked at: ${messageOf(err)}`)
+    const r: LookedAt = await lookAgain(deps.herdr, target, rec.freeMarks(), rules).catch(err => {
+      deps.log(`${rec.name}: the pane ${d.pane} it sleeps in could not be looked at: ${messageOf(err)}`)
       return 'later' as const
     })
     if (r === 'freed') {
       unanswered.delete(d.shell)
-      return deps.log(`${s.name}: gave back the pane ${d.pane} it slept in`)
+      return deps.log(`${rec.name}: gave back the pane ${d.pane} it slept in`)
     }
     // The user looks at its tab: judged once they look elsewhere, however long that takes, the
     // clock for an answer started afresh then.
@@ -642,7 +907,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (d.restored !== undefined) {
       await noteShell(d, d.restored, false)
       deps.log(
-        `${s.name}: kept in the pane ${d.pane} herdr gave a new terminal${r === 'typed' ? ', its wake line typed again' : ''}`,
+        `${rec.name}: kept in the pane ${d.pane} herdr gave a new terminal${r === 'typed' ? ', its wake line typed again' : ''}`,
       )
       // As a sleep leaves it: given back once its place allows it.
       if (r === 'line' || r === 'typed') return
@@ -664,16 +929,16 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (pid === null && first) {
       const since = unanswered.get(asked)
       if (since === undefined)
-        deps.log(`${sessions[d.pane]?.name}: herdr does not say which shell runs in ${d.pane}; asked again later`)
+        deps.log(
+          `${keptRecord(d.kind, d.key)?.name}: herdr does not say which shell runs in ${d.pane}; asked again later`,
+        )
       unanswered.set(asked, since ?? now())
       if (since === undefined || now() - since < GIVE_BACK_WAIT_MS) return
     }
     unanswered.delete(asked)
-    const cur = sessions[d.pane]
-    if (!stillAsleep(d, cur)) return
-    const { shellPid: _was, ...rest } = cur
-    sessions = { ...sessions, [d.pane]: { ...rest, terminal, ...(pid !== null && { shellPid: pid }) } }
-    save()
+    const rec = keptRecord(d.kind, d.key)
+    if (!rec?.stillAsleep(d)) return
+    rec.note(terminal, pid)
   }
 
   /**
@@ -699,6 +964,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     pis = rest
     savePis()
     deps.log(`${s.name || s.session} (pi) ${why}: no longer asleep in ${s.pane}`)
+    if (s.freed) return
     const pane = snap?.panes.find(p => p.pane_id === s.pane)
     if (!snap || pane?.label === sleepLabel(s)) await deps.herdr.rename(s.pane, null).catch(() => {})
   }
@@ -748,6 +1014,20 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         pis = rest
         savePis()
       },
+      freeing(place: FreedPlace) {
+        const cur = pis[file]
+        if (!cur) return
+        pis = { ...pis, [file]: { ...cur, freed: place } }
+        savePis()
+        followed(() => follow.paneClosed(file, pane.pane_id))
+      },
+      kept() {
+        const cur = pis[file]
+        if (!cur?.freed) return
+        const { freed: _place, ...rest } = cur
+        pis = { ...pis, [file]: rest }
+        savePis()
+      },
     }
     try {
       const r = await putPiToSleep(
@@ -760,7 +1040,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           ...(account && { account }),
         },
         marks,
-        { ...timing, boardOnPath: deps.boardOnPath() },
+        {
+          ...timing,
+          boardOnPath: deps.boardOnPath(),
+          free: platform === 'win32' && deps.settings().closePanes && { held },
+          platform,
+          ...(freshAlone && { alone: freshAlone }),
+        },
       )
       return r.ok ? { ok: true, pane: pane.pane_id, name } : { ok: false, error: r.error }
     } finally {
@@ -773,10 +1059,261 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
     const outcome = await wakePi(piOps, s, snap, { ...timing, timeoutMs })
     if (!outcome.ok) return { ok: false, error: outcome.error }
+    if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
     // Its old pane, when it woke elsewhere, keeps its label only while it is still a shell there.
     await forgetPi(s, outcome.pane === s.pane ? null : await snapshotNow().catch(() => null), 'woke')
     deps.log(`woke ${s.name} (pi) in ${outcome.pane} on request`)
     return { ok: true, pane: outcome.pane, name: s.name }
+  }
+
+  /**
+   * agy's sleepers after a look (#631): one whose session runs in a pane again is awake (its own
+   * pane's 💤 label cleared), one whose conversation is gone is forgotten. Nothing is asked of
+   * herdr while there are none.
+   */
+  async function rememberAgy(snap: HerdrSnapshot): Promise<void> {
+    if (!Object.keys(agys).length) return
+    const woken = agyWoken(snap, agys).filter(id => !agyGoing.has(id))
+    for (const id of woken) {
+      const s = agys[id]
+      if (s) await forgetAgy(s, snap, 'is awake again')
+    }
+    for (const s of Object.values(agys))
+      if (!agyGoing.has(s.session) && !agyOps.hasConversation(s.session))
+        await forgetAgy(s, snap, 'has no conversation any more')
+  }
+
+  /** The agy sleeper forgotten, saved, and its own pane's 💤 label cleared while it still has it. */
+  async function forgetAgy(s: AgySleeper, snap: HerdrSnapshot | null, why: string): Promise<void> {
+    if (!agys[s.session]) return
+    const { [s.session]: _gone, ...rest } = agys
+    agys = rest
+    saveAgys()
+    deps.log(`${s.name || s.session} (agy) ${why}: no longer asleep in ${s.pane}`)
+    if (s.freed) return
+    const pane = snap?.panes.find(p => p.pane_id === s.pane)
+    if (!snap || pane?.label === agySleepLabel(s)) await deps.herdr.rename(s.pane, null).catch(() => {})
+  }
+
+  /**
+   * A pane herdr shows running `agy` on a conversation UUID, by its pane id, UUID or name; an `agy`
+   * pane whose session herdr does not name by a UUID is none.
+   */
+  function agyPane(
+    target: unknown,
+    snap: HerdrSnapshot,
+    kind: 'agy' | 'codex' = AGY_AGENT,
+  ): HerdrSnapshot['panes'][number] | undefined {
+    const raw = String(target ?? '').trim()
+    if (!raw) return undefined
+    const stripped = raw.replace(/\s*\[[0-9a-f]+\]\s*$/i, '').trim()
+    const lower = stripped.toLowerCase()
+    return snap.panes.find(p => {
+      const id = p.agent === kind ? p.agent_session?.value : undefined
+      if (!id || !(kind === CODEX_AGENT ? isCodexSession(id) : isAgySession(id))) return false
+      const cardName = agyCard(id).name
+      return (
+        p.pane_id === raw ||
+        id.toLowerCase() === lower ||
+        (!!cardName && cardName.toLowerCase() === lower) ||
+        (!!p.label && p.label.toLowerCase() === lower) ||
+        (!!p.terminal_title_stripped && p.terminal_title_stripped.toLowerCase() === lower)
+      )
+    })
+  }
+
+  /** The name an `agy` session is put to sleep under: its card's, else herdr's title/label/pane. */
+  function agyName(id: string, pane: HerdrSnapshot['panes'][number]): string {
+    return agyCard(id).name || pane.terminal_title_stripped || pane.label || pane.pane_id
+  }
+
+  /** putAgyToSleep for the agy pane, its sleeper kept from `going` on (#631). */
+  async function sleepAgy(pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): Promise<TargetAnswer> {
+    const id = pane.agent_session?.value ?? ''
+    const name = agyName(id, pane)
+    const label = workspaceLabel(snap, pane.workspace_id)
+    const marks = {
+      going(s: AgySleeper) {
+        agyGoing.add(id)
+        agys = { ...agys, [id]: s }
+        saveAgys()
+      },
+      stayed() {
+        const { [id]: _gone, ...rest } = agys
+        agys = rest
+        saveAgys()
+      },
+      freeing(place: FreedPlace) {
+        const cur = agys[id]
+        if (!cur) return
+        agys = { ...agys, [id]: { ...cur, freed: place } }
+        saveAgys()
+        followed(() => follow.paneClosed(id, pane.pane_id))
+      },
+      kept() {
+        const cur = agys[id]
+        if (!cur?.freed) return
+        const { freed: _place, ...rest } = cur
+        agys = { ...agys, [id]: rest }
+        saveAgys()
+      },
+    }
+    try {
+      const r = await putAgyToSleep(
+        agyOps,
+        {
+          pane: pane.pane_id,
+          session: id,
+          name,
+          ...(label && { workspaceLabel: label }),
+        },
+        marks,
+        {
+          ...timing,
+          boardOnPath: deps.boardOnPath(),
+          free: platform === 'win32' && deps.settings().closePanes && { held },
+          platform,
+          ...(freshAlone && { alone: freshAlone }),
+        },
+      )
+      return r.ok ? { ok: true, pane: pane.pane_id, name } : { ok: false, error: r.error }
+    } finally {
+      agyGoing.delete(id)
+    }
+  }
+
+  /** wakeAgy for the sleeper, forgotten once it is up (#631). */
+  async function wakeAgyNow(s: AgySleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
+    const timeoutMs = deps.settings().wakeTimeoutSec * 1000
+    const outcome = await wakeAgy(agyOps, s, snap, { ...timing, timeoutMs })
+    if (!outcome.ok) return { ok: false, error: outcome.error }
+    if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
+    await forgetAgy(s, outcome.pane === s.pane ? null : await snapshotNow().catch(() => null), 'woke')
+    deps.log(`woke ${s.name} (agy) in ${outcome.pane} on request`)
+    return { ok: true, pane: outcome.pane, name: s.name }
+  }
+
+  async function rememberCodex(snap: HerdrSnapshot): Promise<void> {
+    const ids = Object.keys(codexes).filter(id => !codexGoing.has(id))
+    if (!ids.length) return
+    const gone = archived(ids)
+    const woken = new Set(agyWoken(snap, codexes, CODEX_AGENT))
+    for (const id of ids) {
+      const s = codexes[id]
+      if (s && (gone.has(id) || woken.has(id))) {
+        delete codexes[id]
+        saveCodex()
+        if (!s.freed) {
+          const pane = snap.panes.find(p => p.pane_id === s.pane)
+          if (!gone.has(id) && pane?.label === agySleepLabel(s)) await deps.herdr.rename(s.pane, null).catch(() => {})
+        }
+      }
+    }
+  }
+
+  async function sleepCodex(pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): Promise<TargetAnswer> {
+    const id = pane.agent_session?.value ?? ''
+    const name = agyName(id, pane)
+    const label = workspaceLabel(snap, pane.workspace_id)
+    if (codexGoing.has(id) || archived([id]).has(id)) return { ok: false, error: `${name} is unavailable` }
+    codexGoing.add(id)
+    try {
+      const result = await putAgyToSleep(
+        codexIO(),
+        { pane: pane.pane_id, session: id, name, ...(label && { workspaceLabel: label }) },
+        {
+          going(s) {
+            codexes[id] = s
+            try {
+              saveCodex()
+            } catch (err) {
+              delete codexes[id]
+              throw err
+            }
+          },
+          stayed() {
+            delete codexes[id]
+            saveCodex()
+          },
+          freeing(place) {
+            const cur = codexes[id]
+            if (!cur) return
+            codexes[id] = { ...cur, freed: place }
+            saveCodex()
+            followed(() => follow.paneClosed(id, pane.pane_id))
+          },
+          kept() {
+            const cur = codexes[id]
+            if (!cur?.freed) return
+            const { freed: _place, ...rest } = cur
+            codexes[id] = rest
+            saveCodex()
+          },
+        },
+        {
+          ...timing,
+          boardOnPath: deps.boardOnPath(),
+          free: platform === 'win32' && deps.settings().closePanes && { held },
+          platform,
+          ...(freshAlone && { alone: freshAlone }),
+        },
+      )
+      return result.ok ? { ok: true, pane: pane.pane_id, name } : result
+    } finally {
+      codexGoing.delete(id)
+    }
+  }
+
+  async function wakeCodex(s: AgySleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
+    if (codexGoing.has(s.session)) return { ok: false, error: `${s.name} is already changing state` }
+    codexGoing.add(s.session)
+    try {
+      const outcome = await wakeAgy(codexIO(), s, snap, { ...timing, timeoutMs: deps.settings().wakeTimeoutSec * 1000 })
+      if (!outcome.ok) return { ok: false, error: outcome.error }
+      delete codexes[s.session]
+      saveCodex()
+      if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
+      if (!s.freed && snap.panes.find(p => p.pane_id === s.pane)?.label === agySleepLabel(s))
+        await deps.herdr.rename(s.pane, null).catch(() => {})
+      deps.log(`woke ${s.name} (codex) in ${outcome.pane} on request`)
+      return { ok: true, pane: outcome.pane, name: s.name }
+    } finally {
+      codexGoing.delete(s.session)
+    }
+  }
+
+  function wakeCodexTarget(target: unknown, snap: HerdrSnapshot): Promise<TargetAnswer> | TargetAnswer | undefined {
+    const sleeper = findAgySleeper(target, codexes)
+    if (sleeper) return wakeCodex(sleeper, snap)
+    const up = agyPane(target, snap, CODEX_AGENT)
+    if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
+  }
+
+  function dueCodex(snap: HerdrSnapshot): HerdrSnapshot['panes'] {
+    const observed = new Set<string>()
+    const due: HerdrSnapshot['panes'] = []
+    const reaper = deps.settings().reaper
+    const at = now()
+    for (const pane of snap.panes) {
+      const id = pane.agent === CODEX_AGENT ? pane.agent_session?.value : undefined
+      if (!id || !isCodexSession(id) || (pane.agent_status !== 'idle' && pane.agent_status !== 'done')) continue
+      observed.add(pane.pane_id)
+      const previous = codexIdle.get(pane.pane_id)
+      const since = previous?.session === id && previous.terminal === pane.terminal_id ? previous.since : at
+      codexIdle.set(pane.pane_id, { session: id, since, ...(pane.terminal_id && { terminal: pane.terminal_id }) })
+      if (at - since < reaper.idleMinutes * 60_000 || tabFocused(snap, pane.pane_id)) continue
+      if (
+        matchesAny(reaper.exclude, [
+          agyName(id, pane),
+          workspaceLabel(snap, pane.workspace_id),
+          pane.terminal_title_stripped,
+        ])
+      )
+        continue
+      due.push(pane)
+    }
+    for (const pane of codexIdle.keys()) if (!observed.has(pane)) codexIdle.delete(pane)
+    return due.sort((a, b) => (codexIdle.get(a.pane_id)?.since ?? at) - (codexIdle.get(b.pane_id)?.since ?? at))
   }
 
   /** Wake's entries whose session is a Claude session id (never a `pane-<id>` key). */
@@ -792,8 +1329,6 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return findSession(target, { ...snap, panes }, claudeSessions())
   }
 
-  const isDefault = (dir: string): boolean => sameDir(dir, defaultProfileDir(homedir(), platform))
-
   /**
    * The id `board resume --profile` gets for a session in `dir`: the listed profile's. None for a
    * folder no listed profile has, and none for the default folder when its id is not a plain word:
@@ -801,11 +1336,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * shell's profile, which can be any (#151). In another folder such an id is kept, and refused by
    * pane-ops (and by the "can wake" rule before it): without --profile it would not wake in its own.
    */
-  function lineProfile(set: ProfileSet, dir: string | undefined): string | null {
-    const id = listedId(set, dir)
-    if (!id || !dir) return null
-    return plainProfile(id) || !isDefault(dir) ? id : null
-  }
+  const lineProfile = (set: ProfileSet, dir: string | undefined): string | null => wakeProfileFor(set, dir, platform)
 
   /** Why the session could not be woken again once asleep (call 9), or null. */
   function cannotWake(hit: LiveHit, set: ProfileSet, onPath: boolean, transcript: Transcript): string | null {
@@ -903,6 +1434,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       return await putToSleep(deps.herdr, { pane, session: s.session, name: s.name, profile }, marks, {
         ...timing,
         free: deps.settings().closePanes && { held },
+        platform,
+        ...(freshAlone && { alone: freshAlone }),
       })
     } finally {
       going.delete(pane)
@@ -971,32 +1504,26 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   async function openAndWake(key: string, set: ProfileSet): Promise<WakeOutcome> {
     const entry = sessions[key]
     if (!isFreed(entry)) return { ok: false, why: 'line', error: `no session asleep under ${key}` }
-    const dir = entry.profileDir ?? defaultProfileDir(homedir(), platform)
-    const found = lineFor(entry.session, lineProfile(set, dir))
-    if ('error' in found) return { ok: false, why: 'line', error: found.error }
     const name = entry.name || entry.title || ''
     // Its old pane's terminal and shell are not the new pane's (#243): those are noted when seen.
     const { freed: was, terminal: _terminal, shellPid: _pid, ...asleep } = entry
-    const pane = await openTab(
-      tabOps,
-      {
-        ...(was.workspace !== undefined && { workspace: was.workspace }),
-        ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
-        cwd: entry.cwd ?? '',
-        label: name || 'claude',
-        ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
-        ...(was.worktree && { worktree: was.worktree }),
+    return wakeClaudeEntry(key, entry, entry.session, {
+      herdr: deps.herdr,
+      profiles: set,
+      tabs: tabOps,
+      follow,
+      timeoutMs: deps.settings().wakeTimeoutSec * 1000,
+      platform,
+      timing,
+      snapshot: snapshotNow,
+      onOpened(pane) {
+        const { [key]: _gone, ...rest } = sessions
+        sessions = { ...rest, [pane]: asleep }
+        save()
+        deps.log(`${name} wakes in a new tab, ${pane}: its pane ${was.pane} was closed when it went to sleep`)
       },
-      await snapshotNow(),
-    )
-    const { [key]: _gone, ...rest } = sessions
-    sessions = { ...rest, [pane]: asleep }
-    save()
-    deps.log(`${name} wakes in a new tab, ${pane}: its pane ${was.pane} was closed when it went to sleep`)
-    followed(() => follow.paneOpened(entry.session, pane))
-    const outcome = await wakeIn(pane, asleep, set, true)
-    if (!outcome.ok) await deps.herdr.rename(pane, `💤 ${name}`).catch(() => {})
-    return outcome.ok ? { ok: true, pane } : outcome
+      onAwake: pane => awaken(pane),
+    })
   }
 
   async function sleeping(): Promise<SleepingAnswer[]> {
@@ -1049,7 +1576,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     async sleepingAll() {
       const snap = await snapshotNow()
       const claude = sleepingOf(snap, sessions).filter(s => SESSION_ID.test(s.session))
-      return [...claude, ...piSleepingOf(snap, pis)]
+      return [
+        ...claude,
+        ...piSleepingOf(snap, pis),
+        ...agySleepingOf(snap, agys),
+        ...agySleepingOf(snap, codexes, CODEX_AGENT),
+      ]
     },
 
     adoptPi: (target, session) =>
@@ -1121,17 +1653,25 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       }
     },
 
-    wake: target =>
+    wake: (target, agent) =>
       during(async (): Promise<TargetAnswer> => {
         const seen = await look()
+        if (agent === CODEX_AGENT)
+          return wakeCodexTarget(target, seen.snap) ?? { ok: false, error: `no Codex session named ${String(target)}` }
         const s = find(target, seen.snap)
         if (!s) {
           const p = findPiSleeper(target, pis)
           if (p) return wakePiNow(p, seen.snap)
+          const a = findAgySleeper(target, agys)
+          if (a) return wakeAgyNow(a, seen.snap)
           // Its session runs already (woken by hand, or the list the caller read was older).
           const up = piPane(target, seen.snap)
           if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
-          return { ok: false, error: `no session named ${String(target)} in herdr` }
+          const agyUp = agyPane(target, seen.snap)
+          if (agyUp) return { ok: true, pane: agyUp.pane_id, name: agyUp.terminal_title_stripped ?? '', already: true }
+          return (
+            wakeCodexTarget(target, seen.snap) ?? { ok: false, error: `no session named ${String(target)} in herdr` }
+          )
         }
         if (s.live) return { ok: true, pane: s.pane, name: s.name, already: true }
         // Its pane closed when it went to sleep (#204): it wakes in a new tab.
@@ -1145,13 +1685,23 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         return { ok: true, pane, name: s.name }
       }),
 
-    sleep: target =>
+    sleep: (target, agent) =>
       during(async (): Promise<TargetAnswer> => {
         const seen = await look()
+        if (agent === CODEX_AGENT) {
+          const codex = agyPane(target, seen.snap, CODEX_AGENT)
+          return codex
+            ? sleepCodex(codex, seen.snap)
+            : { ok: false, error: `no running Codex session named ${String(target)}` }
+        }
         const s = find(target, seen.snap)
         if (!s) {
           const pi = piPane(target, seen.snap)
           if (pi) return sleepPi(pi, seen.snap)
+          const agy = agyPane(target, seen.snap)
+          if (agy) return sleepAgy(agy, seen.snap)
+          const codex = agyPane(target, seen.snap, CODEX_AGENT)
+          if (codex) return sleepCodex(codex, seen.snap)
         }
         if (!s?.live) return { ok: false, error: `no running session named ${String(target)}` }
         // Idle in its own profile's registry (#150).
@@ -1167,9 +1717,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       }),
 
     async reapRound() {
-      if (!reaping()) return
+      if (!reaping()) {
+        codexIdle.clear()
+        return
+      }
       const seen = await look()
       const due = (await planOf(seen)).filter(p => p.sleep).slice(0, deps.settings().reaper.maxPerRound)
+      const codexDue = dueCodex(seen.snap)
+      let codexSlots = deps.settings().reaper.maxPerRound - due.length
       // Wake or its reaper turned off meanwhile: the sleep under way finishes, no other starts.
       for (const p of due) {
         if (!reaping()) break
@@ -1179,6 +1734,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         await during(() => putDown(p.pane, s, seen.set)).catch(err =>
           deps.log(`sleeping ${p.name} failed: ${messageOf(err)}`),
         )
+      }
+      for (const pane of codexDue) {
+        if (codexSlots <= 0 || !reaping()) break
+        const slept = await during(() => sleepCodex(pane, seen.snap)).catch(err => {
+          deps.log(`sleeping Codex in ${pane.pane_id} failed: ${messageOf(err)}`)
+        })
+        if (slept?.ok) codexSlots--
       }
     },
 
@@ -1201,22 +1763,33 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
             )
         if (moved) return wakeFreed(moved[0], deps.profiles())
         if (!entry || !SESSION_ID.test(entry.session)) {
-          // A pi sleeper whose own pane it is (#178): the Telegram router types its message there.
+          // A pi or agy sleeper whose own pane it is (#178, #631): the Telegram router types its message there.
           const snap = await snapshotNow()
           const p = Object.values(pis).find(s => piSleeperPane(snap, s)?.pane_id === pane)
-          if (!p) return { ok: false, why: 'line', error: `no Claude session is known in ${pane}` }
-          const r = await wakePiNow(p, snap)
-          return r.ok ? { ok: true } : { ok: false, why: 'line', error: r.error }
+          if (p) {
+            const r = await wakePiNow(p, snap)
+            return r.ok ? { ok: true } : { ok: false, why: 'line', error: r.error }
+          }
+          const a = Object.values(agys).find(s => agySleeperPane(snap, s)?.pane_id === pane)
+          if (a) {
+            const r = await wakeAgyNow(a, snap)
+            return r.ok ? { ok: true } : { ok: false, why: 'line', error: r.error }
+          }
+          return { ok: false, why: 'line', error: `no Claude session is known in ${pane}` }
         }
         return wakeKept(pane, entry, deps.profiles())
       }),
 
     async seen() {
       const { snap } = await look()
-      // pi's sleepers in their own panes too (#178): the router wakes one like a Claude session.
+      // pi's and agy's sleepers in their own panes too (#178, #631): the router wakes one like a Claude session.
       const asleep: WakeSessions = {}
       for (const s of Object.values(pis)) {
         const own = piSleeperPane(snap, s)
+        if (own) asleep[own.pane_id] = { session: s.session, name: s.name, title: s.name, seen_at: s.slept_at }
+      }
+      for (const s of Object.values(agys)) {
+        const own = agySleeperPane(snap, s)
         if (own) asleep[own.pane_id] = { session: s.session, name: s.name, title: s.name, seen_at: s.slept_at }
       }
       return { snap, sessions: { ...asleep, ...claudeSessions() } }

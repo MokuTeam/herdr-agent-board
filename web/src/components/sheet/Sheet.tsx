@@ -15,6 +15,7 @@ import type { Item } from '../../../../src/core/types.ts'
 import type { SessionDetail } from '../../api/client.ts'
 import { type ComposerControls, useComposer } from '../../hooks/useComposer.ts'
 import type { SheetPick } from '../../hooks/useContextMenus.ts'
+import { useDecisions } from '../../hooks/useDecisions.ts'
 import { useFileDrop } from '../../hooks/useFileDrop.ts'
 import { useGoToSession } from '../../hooks/useGoToSession.ts'
 import type { HelpersUi } from '../../hooks/useHelpers.ts'
@@ -26,6 +27,7 @@ import { useSheetDensity } from '../../hooks/useSheetDensity.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { inTurn } from '../../models/card.ts'
 import { ConversationScroll } from '../../models/conversation-scroll.ts'
+import { nodeLook } from '../../models/devices.ts'
 import { helpersChip } from '../../models/helper-model.ts'
 import { restartPending } from '../../models/restart.ts'
 import { noteQueue } from '../../models/settle.ts'
@@ -33,6 +35,7 @@ import {
   askedView,
   detailNotice,
   headButtons,
+  itemAgyFork,
   NO_HEAD_BUTTONS,
   sessionMissing,
   sheetAvailability,
@@ -42,8 +45,11 @@ import { reducedMotion } from '../../models/spring.ts'
 import { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
+import { DecisionButtons } from '../decisions/DecisionButtons.tsx'
+import { DecisionRecord } from '../decisions/DecisionRecord.tsx'
 import { HelpersStrip } from '../helpers/HelpersStrip.tsx'
 import { CheckGlyph } from '../icons.tsx'
+import { plainWebLinks } from '../PlainWebLinks.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { AskedCompact } from './AskedCompact.tsx'
 import { Composer, type SessionButtons } from './Composer.tsx'
@@ -60,7 +66,7 @@ export interface SheetSlots {
    */
   question?: ((item: Item, detail: SessionDetail | null) => ReactNode) | undefined
   /** After the conversation is drawn: its paths (data-path) become file chips (25c, files.upgrade). */
-  upgradeFiles?: ((body: HTMLElement, cwd: string) => void) | undefined
+  upgradeFiles?: ((body: HTMLElement, cwd: string, key?: string | null) => void) | undefined
   /** The quick look of the checkout's changes, opened from `button` (25c). */
   onChanges?: ((key: string, button: HTMLElement) => void) | undefined
   /** The quick look of the project's past sessions, opened from `button` (25c). */
@@ -180,7 +186,7 @@ export function Sheet(slots: SheetSlots) {
   // The conversation drawn anew (a new detail, the session shown, the language): its paths are new.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when to look, not what it reads
   useLayoutEffect(() => {
-    if (body.current && drawn) upgradeFiles?.(body.current, cwd)
+    if (body.current && drawn) upgradeFiles?.(body.current, cwd, shown.key)
   }, [detail.value.data, drawn, shown.key, cwd, t, upgradeFiles])
   const form = shown.item ? question?.(shown.item, detail.value.data) : null
   const hasForm = form !== null && form !== undefined && form !== false
@@ -218,6 +224,7 @@ export function Sheet(slots: SheetSlots) {
     <Panel
       id="sheet"
       kind="session"
+      cardWindow="session"
       open={open !== null}
       onClose={() => dispatch({ type: 'open', key: null })}
       about={() => cardOf(open)}
@@ -227,6 +234,7 @@ export function Sheet(slots: SheetSlots) {
         <SheetHead
           item={shown.item}
           missing={sessionMissing(shown.key, !!itemOf(shown.key), detail.value.status)}
+          spend={shown.key !== null && detail.value.key === shown.key ? detail.value.data?.spend : null}
           onRename={name => open && onRename?.(open, name)}
           onRenameWorkspace={onRenameWorkspace && (name => open && onRenameWorkspace(open, name))}
           card={{
@@ -305,7 +313,7 @@ export interface SheetViewProps {
 export function SheetView(props: SheetViewProps) {
   const { open, item, detail, form, composer, buttons, compact = false } = props
   const t = useT()
-  const { data, connected, canMutate, canEdit } = useBoardContext()
+  const { data, connected, canMutate, canEdit, now } = useBoardContext()
   // A redraw of the conversation keeps the focus on what opens the same thing (a helper's line).
   const keepFocus = useKeepFocus()
   const onBoard = (key: string | null) => !!key && !!data?.items.some(i => i.key === key)
@@ -322,6 +330,8 @@ export function SheetView(props: SheetViewProps) {
       turn: !!openItem && inTurn(openItem),
       restarting: !!open && restartPending(schedules, open),
       archiveBlocked: !!archiveBlock(openItem, schedules),
+      // A session of an offline device (#502); nothing for this computer's.
+      ...(openItem?.device && { unreachable: nodeLook(openItem, data?.devices, now, t)?.why ?? '' }),
     },
     t,
   )
@@ -344,6 +354,8 @@ export function SheetView(props: SheetViewProps) {
             ) : (
               <Asked item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} />
             ))}
+        {/* Decisions (#487): the question's options, the default and Hold, under what it asks. */}
+        {!hasForm && asking && item?.decision && <SheetDecision item={item} />}
       </div>
       <HelpersStrip
         helpers={(item && detail.data?.helpers) || []}
@@ -377,6 +389,8 @@ export function SheetView(props: SheetViewProps) {
               </button>
             </div>
             <Screen screen={detail.data?.screen ?? ''} form={hasForm} asking={asking} />
+            {/* Decisions (#487): the session's closed questions, while the board has them on. */}
+            {data?.decisions && <DecisionRecord item={item} />}
             <div className="section-title">{t('thread.title')}</div>
             <div className="thread">
               <Conversation
@@ -394,7 +408,19 @@ export function SheetView(props: SheetViewProps) {
         composer={composer}
         item={item}
         availability={availability}
-        buttons={item ? headButtons(item, t, !!data?.mokupilot, schedules, !!data?.fork) : NO_HEAD_BUTTONS}
+        buttons={
+          item
+            ? headButtons(
+                item,
+                t,
+                !!data?.mokupilot,
+                schedules,
+                !!data?.fork,
+                !!data?.codexFork,
+                itemAgyFork(item, data),
+              )
+            : NO_HEAD_BUTTONS
+        }
         term={item ? termButton(item, data, t) : undefined}
         changesHidden={!detail.data?.checkout}
         present={!!openItem && detail.status !== 'missing'}
@@ -451,6 +477,7 @@ function Conversation({ detail, item, links, composer, onResize }: ConversationP
     <Waiting
       queued={queued}
       own={own}
+      sessionKey={item.key}
       onRetry={composer.outbox.retry}
       onEdit={composer.outbox.edit}
       onSendNow={sendNow}
@@ -477,6 +504,26 @@ function Conversation({ detail, item, links, composer, onResize }: ConversationP
   )
 }
 
+/** A question's options in the sheet (#487). */
+function SheetDecision({ item }: { item: Item }) {
+  const decisions = useDecisions()
+  const d = item.decision
+  if (!d) return null
+  return (
+    <DecisionButtons
+      decisions={decisions}
+      choice={{
+        sessionKey: item.key,
+        id: d.id,
+        options: d.options,
+        recommend: d.recommend,
+        defaultAt: d.defaultAt,
+        held: d.held !== undefined,
+      }}
+    />
+  )
+}
+
 /** Under "Needs me" with no form to answer: why it stopped, what it asks, and the button that waves it off. */
 function Asked({ item, disabled, onDismiss }: { item: Item; disabled: boolean; onDismiss?: (() => void) | undefined }) {
   const t = useT()
@@ -484,7 +531,7 @@ function Asked({ item, disabled, onDismiss }: { item: Item; disabled: boolean; o
   return (
     <div className="asked">
       <b>{asked.why}</b>
-      {asked.text}
+      {plainWebLinks(asked.text) ?? asked.text}
       {asked.dismiss && (
         <button
           type="button"

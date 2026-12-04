@@ -3,7 +3,7 @@
 // a passkey does, through the board's routes (not against a program that edits the board's files,
 // which nothing on one machine stops). What sends as the owner, or widens what agents may do,
 // waits for one: sending (the panel's Send, a held draft), trusting a changed key, Agents on, a
-// lane added, a listener set. What narrows is never held back. A confirmed send unlocks sending for
+// lane added, a listener set, a service agent added (#819). What narrows is never held back. A confirmed send unlocks sending for
 // 30 minutes in the page that asked (services/team-confirm.ts keeps that in memory only).
 //
 // WebAuthn takes no IP as its RP ID, and the board is opened on 127.0.0.1, so a confirmation
@@ -15,6 +15,8 @@
 // cannot sign for it. Off, the gated actions go at once, as before. Turning it on or off is
 // confirmed with a passkey there: off so that an agent cannot, on so that the passkey is shown to
 // sign on this computer before anything waits for it.
+
+import type { ReactionOp } from './team-wire.ts'
 
 /** A pending action waits this long for its confirmation, and a challenge for its one use. */
 export const CONFIRM_MS = 2 * 60_000
@@ -70,22 +72,64 @@ export type OwnerAction =
   | { kind: 'thread-share'; thread: string; to: string; history: boolean }
   | { kind: 'thread-history'; thread: string }
   | { kind: 'thread-track'; topic: string; lane: string }
+  /** A reaction to a message (#687). */
+  | { kind: 'react'; thread: string; message: string; emoji: string; op: ReactionOp }
+  /**
+   * A service agent added (#819): a new card in a lane, which agents' posts are checked by, so it
+   * widens what agents may post where that lane is shared. Removing one is free.
+   */
+  | { kind: 'owner-service-add'; name: string }
+  | { kind: 'service-add'; name: string; lane: string }
+  /** Delete a channel this board started (#854): removes it locally and archives it for members. */
+  | { kind: 'channel-delete'; key: string }
+  /** Leave a channel another board started (#854): removes it locally and notifies members. */
+  | { kind: 'channel-leave'; key: string }
 
 /** Asks the computer's own authenticator first (Touch ID, Windows Hello) over a phone by QR (#367). */
 export const HINTS = ['client-device']
 
 /** The actions whose confirmation unlocks the owner's sending for a while. */
-export const unlocks = (a: OwnerAction): boolean => a.kind === 'send' || a.kind === 'draft' || a.kind === 'thread-send'
+export const unlocks = (a: OwnerAction): boolean =>
+  a.kind === 'send' || a.kind === 'draft' || a.kind === 'thread-send' || a.kind === 'react'
 
 /** The origin of the confirmation window. */
 export const confirmOrigin = (port: number): string => `http://localhost:${port}`
 
+/**
+ * Whether `origin` is a board page on localhost, whatever its port (#887): a node's own page, whose
+ * confirmation of its master's action the master takes through the relay. RP ID `localhost` has no
+ * port, so a passkey made on one machine's board signs on another's in the same browser.
+ */
+export function loopbackOrigin(origin: string): boolean {
+  const m = /^http:\/\/localhost:([1-9]\d{0,4})$/.exec(origin)
+  return !!m && Number(m[1]) <= 65535
+}
+
 /** Where the panel opens the confirmation of `id`: the board's own page, on localhost. */
 export const confirmUrl = (port: number, id: string): string => `${confirmOrigin(port)}/?confirm=${id}`
+
+/**
+ * Whether a request came to the board on this computer (#377): its URL, which Bun builds from the
+ * Host, is the board's own on 127.0.0.1 or localhost. Every listener checks its Host first: the
+ * board's own takes only those two, the remote one the Tailscale address or name, the tunnel's the
+ * domain. A request from away (the owner's phone, the domain) cannot open the confirmation window,
+ * so what it asked waits for the owner at the computer instead.
+ */
+export function fromComputer(url: string, port: number): boolean {
+  try {
+    const u = new URL(url)
+    return (
+      u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port === String(port)
+    )
+  } catch {
+    return false
+  }
+}
 
 /** What the agents' switches are now, as far as widening goes. */
 export interface AgentsNow {
   off: boolean
+  mastersOnly?: true
   peers: Record<string, { on: boolean; lanes: string[]; allLanes?: unknown } | undefined>
 }
 
@@ -96,6 +140,11 @@ export interface AgentsNow {
  * listener, removing lanes, unsharing every lane and muting are free.
  */
 export function widens(now: AgentsNow, change: Record<string, unknown>): boolean {
+  if (change.mastersOnly !== undefined) return change.mastersOnly === false && now.mastersOnly === true
+  if (change.master !== undefined)
+    return (
+      typeof change.master === 'object' && change.master !== null && 'on' in change.master && change.master.on === true
+    )
   // A welcome (#355) widens as its parts do: Agents on, a lane added, a channel joined.
   if (Array.isArray(change.channels) && change.channels.length) return true
   if (change.listener !== undefined) return change.listener !== null

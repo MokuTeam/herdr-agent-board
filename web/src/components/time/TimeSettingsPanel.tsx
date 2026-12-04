@@ -11,7 +11,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from 'react'
 import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
 import { systemsOfProject } from '../../../../src/core/time.ts'
-import { errorText, postJson, replyOf } from '../../api/client.ts'
+import { errorText, postJson, refusalText, replyOf } from '../../api/client.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { draftColor } from '../../models/categories.ts'
@@ -28,17 +28,18 @@ import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { CategoryDraft } from '../categories/CategoryDraft.tsx'
 import { classNames } from '../class-names.ts'
 import { ArchiveGlyph, ChevIcon, PlusIcon, WriteGlyph } from '../icons.tsx'
-import { Panel } from '../panel/Panel.tsx'
+import { Panel, type PanelBack } from '../panel/Panel.tsx'
 
 export interface TimeSettingsPanelProps {
   open: boolean
   onClose(): void
+  back?: PanelBack | undefined
 }
 
 /** One change: its body; true when the board took it. `part` is where a refusal is said. */
 export type TimeSettingsSend = (part: string, body: Record<string, unknown>) => Promise<boolean>
 
-export function TimeSettingsPanel({ open, onClose }: TimeSettingsPanelProps) {
+export function TimeSettingsPanel({ open, onClose, back }: TimeSettingsPanelProps) {
   const t = useT()
   const { data, canEdit, toast } = useBoardContext()
   const latest = useLatest({ t, toast })
@@ -54,7 +55,7 @@ export function TimeSettingsPanel({ open, onClose }: TimeSettingsPanelProps) {
       if (res.ok && isTimeSettingsView(value)) {
         setView(value)
         setLoadError(null)
-      } else setLoadError(String((value as { error?: unknown }).error ?? res.status))
+      } else setLoadError(refusalText(value, String(res.status), latest.current.t))
     } catch (err) {
       setLoadError(errorText(err, latest.current.t))
     }
@@ -75,7 +76,7 @@ export function TimeSettingsPanel({ open, onClose }: TimeSettingsPanelProps) {
       const reply = (await replyOf(res)) as { ok?: boolean; error?: string; moved?: number; view?: unknown }
       if (isTimeSettingsView(reply.view)) setView(reply.view)
       if (!res.ok || reply.ok === false) {
-        setRefusal({ part, text: reply.error || t('err.status', { code: res.status }) })
+        setRefusal({ part, text: refusalText(reply, t('err.status', { code: res.status }), t) })
         return false
       }
       if (body.op === 'rename' && reply.moved) toast(t('time.set.moved', { n: reply.moved }))
@@ -92,6 +93,7 @@ export function TimeSettingsPanel({ open, onClose }: TimeSettingsPanelProps) {
     <Panel
       id="time-settings-sheet"
       kind="timeSettings"
+      back={back}
       open={open}
       onClose={onClose}
       title={

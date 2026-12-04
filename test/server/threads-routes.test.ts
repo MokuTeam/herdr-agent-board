@@ -4,7 +4,7 @@
 // from outside. With threads off every route answers 409 and no database is made.
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir, uploadsDir } from '../../src/adapters/paths.ts'
 import type { Party, ThreadRow, ThreadView } from '../../src/core/work-threads.ts'
@@ -222,6 +222,40 @@ test("the owner's writes: X-Board needed, the party is the owner's whatever the 
   assert.equal((await call('POST', '/api/threads/atlas-1', { op: 'share' })).status, 400)
 })
 
+test('a post takes a file by its real path in the uploads (#457): a link out of them is refused, an upload goes', async () => {
+  const { call } = setUp()
+  assert.equal((await call('POST', '/api/threads', { op: 'new', lane: 'atlas', title: 'x' })).status, 200)
+  const up = join(uploadsDir(), '2026-11-20')
+  mkdirSync(up, { recursive: true })
+  const notes = join(up, 'notes.txt')
+  writeFileSync(notes, 'anna')
+  const outside = join(stateDir(), 'outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'atlas.txt'), 'atlas')
+  // a junction on win32, a plain link elsewhere
+  symlinkSync(outside, join(uploadsDir(), 'out'), 'junction')
+  const post = (files: string[]) => call('POST', '/api/threads/atlas-1', { op: 'post', text: 'x', files })
+  const refused = [join(uploadsDir(), 'out', 'atlas.txt'), uploadsDir(), join(up, 'missing.txt'), 'relative/notes.txt']
+  if (process.platform === 'win32') refused.push(`\\\\localhost\\${notes.replace(':', '$')}`)
+  for (const bad of refused) {
+    const r = await post([notes, bad])
+    assert.equal(r.status, 400, bad)
+    assert.equal((r.body as { code?: string }).code, 'file', bad)
+  }
+  const goes = [notes, ...(process.platform === 'win32' ? [notes.toUpperCase(), notes.replaceAll('\\', '/')] : [])]
+  for (const good of goes) {
+    const r = await post([good])
+    assert.equal(r.status, 200, good)
+    assert.deepEqual(
+      (r.body as { entry: ThreadView['entries'][number] }).entry.files?.map(f => f.name.toLowerCase()),
+      ['notes.txt'],
+    )
+  }
+  // nothing refused was written: the thread holds only the posts that went
+  const view = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+  assert.equal(view.entries.filter(e => e.files?.length).length, goes.length)
+})
+
 test("the owner answers a question (6.6): the status goes back, the asker's card question goes, the words are typed into it", async () => {
   const { call, cli, told, cleared } = setUp()
   await cli(master, ['new', '--to', 'atlas-mapper', 'Map the 2019 price columns'])
@@ -382,4 +416,73 @@ test("from outside: the owner's own login reaches the threads routes, every othe
   assert.equal(remoteRefusal('/api/board', '/api/board', false, false, true), null)
   assert.equal(remoteRefusal('/api/team', '/api/team', false, false, true)?.status, 403)
   assert.equal(remoteRefusal('/api/team', '/api/team', false, true, false), null)
+})
+
+test('HTTP threads new/set follow assignee lane via app.sessionLane (#903)', async () => {
+  const { app, call, cli } = setUp()
+  const worker: Party = { kind: 'session', key: 'worker-1', name: 'Worker' }
+  app.sessionLane = key => (key === 'worker-1' ? 'agent-board' : null)
+
+  // POST /api/threads op: 'new' without lane takes assignee's lane.
+  const made = await call('POST', '/api/threads', { op: 'new', title: 'Assigned via HTTP', to: worker })
+  assert.equal(made.status, 200)
+  assert.equal((made.body as { head: ThreadView['head'] }).head.lane, 'agent-board')
+
+  // Explicit lane wins over assignee's lane.
+  const explicit = await call('POST', '/api/threads', {
+    op: 'new',
+    lane: 'personal',
+    title: 'Explicit via HTTP',
+    to: worker,
+  })
+  assert.equal(explicit.status, 200)
+  assert.equal((explicit.body as { head: ThreadView['head'] }).head.lane, 'personal')
+
+  // Default-lane thread created via CLI moves when assigned via HTTP; explicit-lane thread stays.
+  await cli(master, ['new', 'Default via CLI'])
+  await cli(master, ['new', '--lane', 'personal', 'Explicit via CLI'])
+  const moved = await call('POST', '/api/threads/atlas-1', { op: 'set', assignee: worker })
+  assert.equal(moved.status, 200)
+  assert.equal((moved.body as { head: ThreadView['head'] }).head.lane, 'agent-board')
+
+  const stayed = await call('POST', '/api/threads/personal-1', { op: 'set', assignee: worker })
+  assert.equal(stayed.status, 200)
+  assert.equal((stayed.body as { head: ThreadView['head'] }).head.lane, 'personal')
+})
+
+test('HTTP confirm and closing/moving post invoke settleThread; plain note and answer do not (#844)', async () => {
+  const { app, call, cli } = setUp()
+  const settled: { threadId: string; prev?: { asker: string; question: string } }[] = []
+  app.settleThread = (threadId, prev) => void settled.push({ threadId, ...(prev && { prev }) })
+
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Ask 1'])
+  await cli(mapper, ['ask', 'atlas-1', 'Ship it?'])
+  // Plain note while status stays owner does not settle.
+  await call('POST', '/api/threads/atlas-1', { op: 'post', text: 'owner note' })
+  assert.equal(settled.length, 0)
+
+  // Answering does not call settleThread (uses clearAsk).
+  await call('POST', '/api/threads/atlas-1', { op: 'answer', text: 'yes' })
+  assert.equal(settled.length, 0)
+
+  // Ask again, propose done, then confirm -> settles with prev ask info.
+  await cli(mapper, ['ask', 'atlas-1', 'Confirm now?'])
+  await cli(mapper, ['done', 'atlas-1', 'ready'])
+  const confirmed = await call('POST', '/api/threads/atlas-1', { op: 'confirm' })
+  assert.equal(confirmed.status, 200)
+  assert.equal(settled.length, 1)
+  assert.deepEqual(settled[0]?.prev, { asker: mapper.kind === 'session' ? mapper.key : '', question: 'Confirm now?' })
+
+  // Owner moving an asking thread to doing or dropped via post settles too.
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Ask 2'])
+  await cli(mapper, ['ask', 'atlas-2', 'Wait?'])
+  await call('POST', '/api/threads/atlas-2', { op: 'post', status: 'doing', text: 'go on' })
+  assert.equal(settled.length, 2)
+  assert.deepEqual(settled[1]?.prev, { asker: mapper.kind === 'session' ? mapper.key : '', question: 'Wait?' })
+
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Ask 3'])
+  await cli(mapper, ['ask', 'atlas-3', 'Drop?'])
+  await call('POST', '/api/threads/atlas-3', { op: 'post', status: 'dropped', text: 'nevermind' })
+  assert.equal(settled.length, 3)
+  assert.deepEqual(settled[2]?.prev, { asker: mapper.kind === 'session' ? mapper.key : '', question: 'Drop?' })
 })

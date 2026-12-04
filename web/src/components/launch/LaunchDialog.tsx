@@ -35,7 +35,9 @@ export type LaunchHandlers = Pick<
   | 'branch'
   | 'message'
   | 'model'
+  | 'effort'
   | 'pickCategory'
+  | 'pickDevice'
   | 'pickAgent'
   | 'pickProfile'
 > & { folder: FolderHandlers }
@@ -51,7 +53,9 @@ export const launchHandlers = (w: LaunchWindow): LaunchHandlers => ({
   branch: w.branch,
   message: w.message,
   model: w.model,
+  effort: w.effort,
   pickCategory: w.pickCategory,
+  pickDevice: w.pickDevice,
   pickAgent: w.pickAgent,
   pickProfile: w.pickProfile,
   folder: w.folder,
@@ -84,6 +88,8 @@ export interface LaunchDialogViewProps {
 /** The window as drawn for one state. */
 export function LaunchDialogView({ view, folder, launcher, t, on, refs }: LaunchDialogViewProps) {
   const f = view.fields
+  // Codex has no Claude profile: no profile row, and its own default model.
+  const codex = view.agent.options.some(a => a.id === 'codex' && a.pressed)
   return (
     <div className="launch" hidden={!view.shown} ref={refs?.layer}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: a click beside the window, as before; Esc is the way by keys */}
@@ -122,6 +128,29 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
           }}
         >
           <div className="group">
+            {view.device.offered && (
+              <div className="row device-row">
+                <span className="row-label">{t('launch.device')}</span>
+                <div className="row-value chips launch-devices">
+                  {view.device.options.map(dev => (
+                    <button
+                      type="button"
+                      key={dev.id}
+                      name="device"
+                      data-device={dev.id}
+                      style={{ '--lane': dev.color }}
+                      aria-pressed={dev.pressed}
+                      disabled={!dev.online}
+                      title={dev.titleAttr || undefined}
+                      onClick={() => on.pickDevice(dev.id)}
+                    >
+                      {dev.title}
+                      {!dev.online && <span className="device-off">{t('launch.deviceOffline')}</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <label className="row">
               <span className="row-label">{t('launch.name')}</span>
               <input
@@ -178,7 +207,7 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
                 </div>
               </div>
             )}
-            {view.profile.offered && (
+            {view.profile.offered && !codex && (
               <>
                 <div className="row profile-row">
                   <span className="row-label">{t('launch.profile')}</span>
@@ -213,7 +242,7 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
                     maxLength={MODEL_MAX}
                     spellCheck={false}
                     autoCapitalize="off"
-                    placeholder={t('launch.modelPlaceholder')}
+                    placeholder={t(codex ? 'launch.effortDefault' : 'launch.modelPlaceholder')}
                     title={t('launch.modelHint')}
                     value={f.model}
                     onChange={e => on.model(e.currentTarget.value)}
@@ -226,6 +255,24 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
                   ))}
                 </datalist>
                 <Note field="model" note={view.notes.model} />
+                {!!view.model.efforts?.length && (
+                  <label className="row">
+                    <span className="row-label">{t('launch.effort')}</span>
+                    <select
+                      className="row-value"
+                      name="effort"
+                      value={view.model.effort ?? ''}
+                      onChange={e => on.effort(e.currentTarget.value)}
+                    >
+                      <option value="">{t('launch.effortDefault')}</option>
+                      {view.model.efforts.map(level => (
+                        <option key={level} value={level}>
+                          {level}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </>
             )}
             <div className="row where-row">

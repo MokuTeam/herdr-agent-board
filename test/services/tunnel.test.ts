@@ -1,4 +1,6 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { endStraySsh, type PidRecord, readPidRecord, spawnSsh, writePidRecord } from '../../src/adapters/ssh.ts'
 import { forwardSpec, TUNNEL_SOCKET, type TunnelState } from '../../src/core/tunnel.ts'
 import { createProbes, createSupervisor, networkSignature, realClock } from '../../src/services/tunnel.ts'
@@ -411,6 +413,8 @@ test('with the real adapters and the fake ssh: a stray ended, the forward held a
   fake.state({ ssh: { seq: ['hang', 'forward'], exitAfterMs: 3000 } })
   const plan = planTo(12999, fake.bin, fake.dir)
   const stray = spawnSsh(fake.bin, plan.args)
+  const counter = join(fake.dir, 'ssh-state.json.ssh.n')
+  await until(() => existsSync(counter) && Number(readFileSync(counter, 'utf8')) >= 1, 10_000)
   writePidRecord({ pid: stray.pid, forward: plan.forward, at: Date.now() })
   let on = true
   const ends: boolean[] = []

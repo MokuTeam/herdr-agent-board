@@ -13,6 +13,8 @@ import { pageLog } from '../../api/client.ts'
 import { useActionRow } from '../../hooks/useActionRow.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import type { ComposerControls } from '../../hooks/useComposer.ts'
+import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
+import { useSlash } from '../../hooks/useSlash.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { inMokupilot } from '../../models/call.ts'
 import {
@@ -22,7 +24,7 @@ import {
   pickInstead,
   readClipboardImages,
 } from '../../models/clipboard-image.ts'
-import { composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
+import { COARSE_POINTER_QUERY, composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
 import { focusHere, remotePage } from '../../models/remote-page.ts'
 import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
 import type { termButton } from '../../models/terminal.ts'
@@ -50,6 +52,7 @@ import { AsideToggle, useAsideBox } from './Aside.tsx'
 import { Attachments } from './Attachments.tsx'
 import { SendButton } from './SendButton.tsx'
 import { type FootFold, SessionMeter } from './SessionMeter.tsx'
+import { SLASH_MENU_ID, SlashMenu, slashOptionId } from './SlashMenu.tsx'
 
 /** What the session's buttons do; each gets the button it was pressed on, for what opens from it. */
 export interface SessionButtons {
@@ -113,6 +116,7 @@ export function Composer({
   fold,
 }: ComposerProps) {
   const t = useT()
+  const coarse = useMediaQuery(COARSE_POINTER_QUERY)
   const fileInput = useRef<HTMLInputElement>(null)
   const actions = useRef<HTMLDivElement>(null)
   const row = useActionRow(actions)
@@ -125,6 +129,8 @@ export function Composer({
   const aside = useAsideBox(text, composer.input)
   // The /model and /effort messages sent from here: the meter reads the screen after each.
   const [asked, setAsked] = useState(0)
+  // The slash command list over the box (#191): only for a message that starts with a slash.
+  const slash = useSlash(item, text, composer.input)
 
   // On every draw, as syncComposer ran on every one: the text, the language or the panel's width may have moved.
   useLayoutEffect(() => {
@@ -135,7 +141,16 @@ export function Composer({
   })
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (!sendsOnKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing })) return
+    if (slash.onKeyDown(e)) return
+    if (
+      !sendsOnKey({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        isComposing: e.nativeEvent.isComposing,
+        keyCode: e.nativeEvent.keyCode,
+      })
+    )
+      return
     e.preventDefault()
     e.currentTarget.form?.requestSubmit()
   }
@@ -159,8 +174,8 @@ export function Composer({
         data-folded={fold?.folded ? '' : undefined}
       >
         {/* Not in a phone's browser: herdr's window is on the computer (the row then fits without it); on a desk, herdr follows. */}
-        {/* A MokuPilot call agent with no pane (#326) has nothing in herdr to go to. */}
-        {focusHere() && !(item && inMokupilot(item)) && (
+        {/* A MokuPilot call agent with no pane (#326) has nothing in herdr to go to; nor, here, a session of another device (#502). */}
+        {focusHere() && !(item && inMokupilot(item)) && !item?.device && (
           <button
             type="button"
             className={classNames('button', over('sheet-focus'))}
@@ -312,6 +327,7 @@ export function Composer({
         id="composer"
         onSubmit={e => {
           e.preventDefault()
+          slash.sent(text)
           if (aside.submit()) return
           if (changesMeter(text)) setAsked(n => n + 1)
           composer.send()
@@ -328,6 +344,7 @@ export function Composer({
         >
           <ClipIcon />
         </button>
+        <SlashMenu slash={slash} text={text} box={messageRef} />
         {remotePage() && (pickInstead(navigator.userAgent) || canReadClipboard(navigator.clipboard)) && (
           <PastePicture
             disabled={av.edit}
@@ -362,15 +379,21 @@ export function Composer({
         <textarea
           id="message"
           rows={1}
+          {...(coarse && { enterKeyHint: 'enter' as const })}
           placeholder={t(
             aside.on ? 'aside.placeholder' : remotePage() ? 'compose.placeholderPhone' : 'compose.placeholder',
           )}
           aria-label={t('compose.label')}
+          aria-autocomplete={slash.open ? 'list' : undefined}
+          aria-controls={slash.open ? SLASH_MENU_ID : undefined}
+          aria-activedescendant={slash.open ? slashOptionId(slash.active) : undefined}
           ref={messageRef}
           value={text}
           onChange={e => composer.input(e.currentTarget.value)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
+          onFocus={() => slash.focus(true)}
+          onBlur={() => slash.focus(false)}
         />
         <button
           type="button"

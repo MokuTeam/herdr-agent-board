@@ -25,9 +25,11 @@ import {
   batchSize,
   INPUT_TIMEOUT,
   lineHtml,
+  MAX_IN_FLIGHT,
   MAX_PASTE,
   MAX_PENDING,
   type PendingPaste,
+  PIPELINE_DELAY_MS,
   pasteOf,
   TARGET_KEY,
   type TermStatus,
@@ -113,6 +115,8 @@ export interface TerminalEngine {
   isOpen(): boolean
   /** After a draw: one that just opened grows out of where it came from. */
   grow(): void
+  setSide(side: boolean): void
+  blocksBoardKeys(): boolean
   /** The listeners on the window's elements, the page and the window; returns what takes them away. */
   mount(): () => void
   /** The board changed: fresh data or not, the session still there, a shell opened or closed. */
@@ -168,13 +172,37 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     missing: false, // gone because the session is off the board for now
     typing: false,
     pending: [] as TermStep[],
-    sending: false,
     seq: 0,
     paste: null as PendingPaste | null,
     closeArmed: 0,
     waitingSend: false, // a request herdr takes long over
     slowNote: false, // keys were dropped: herdr was too slow
     paused: false, // the page is hidden: no reading meanwhile
+  }
+  let inputClient = ''
+  let inputSeq = 0
+  let clientCounter = 0
+  let serverOrders = false
+  let pipelineTimer: ReturnType<typeof setTimeout> | null = null
+  let waitingTimer: ReturnType<typeof setTimeout> | null = null
+  const activePosts = new Set<{ client: string; seq: number; ac: AbortController }>()
+  const maxInFlight = () => (serverOrders ? MAX_IN_FLIGHT : 1)
+  function cancelInput(): void {
+    if (pipelineTimer) {
+      clearTimeout(pipelineTimer)
+      pipelineTimer = null
+    }
+    if (waitingTimer) {
+      clearTimeout(waitingTimer)
+      waitingTimer = null
+    }
+    for (const p of activePosts) p.ac.abort()
+    activePosts.clear()
+    s.pending = []
+    inputClient = ''
+    inputSeq = 0
+    serverOrders = false
+    s.waitingSend = false
   }
   let hidden = true
   // Opened, drawn, and not grown yet (grow() runs after the draw).
@@ -220,6 +248,7 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
   let from = { dx: 0, dy: 24, s: 0.94 }
   let origin: Element | null = null
   let openedAt = 0
+  let side = false
   function paint(p: number): void {
     const win = refs.win.current
     const scrim = refs.scrim.current
@@ -258,7 +287,8 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     from = measureFrom(win, origin)
     if (motion.value <= 0.001) paint(0)
     motion.to(1, { damping: 1, response: 0.34 })
-    deps.focus().open(origin ?? document.activeElement)
+    if (!side || refs.layer.current?.inert) deps.focus().open(origin ?? document.activeElement)
+    else win.focus({ preventScroll: true })
     changed()
   }
 
@@ -284,6 +314,8 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     s.lines = []
     s.key = null
     deps.focus().close()
+    if (side && refs.win.current?.contains(document.activeElement) && origin instanceof HTMLElement)
+      origin.focus({ preventScroll: true })
     changed()
   }
 
@@ -292,8 +324,7 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     s.es?.close()
     s.es = null
     s.seq++
-    s.pending = []
-    s.waitingSend = false
+    cancelInput()
     s.slowNote = false
     s.paused = false
     s.paste = null
@@ -509,7 +540,7 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     // herdr this slow: what is typed meanwhile is dropped, said so, rather than land much later.
     if (s.pending.length + steps.length > MAX_PENDING) return slow()
     s.pending.push(...steps)
-    void flush()
+    scheduleFlush()
   }
   function slow(): void {
     s.pending = []
@@ -517,39 +548,106 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     changed()
   }
 
-  async function flush(): Promise<void> {
+  function scheduleFlush(): void {
+    if (!s.pending.length || !s.key) return
+    if (activePosts.size === 0) {
+      if (pipelineTimer) {
+        clearTimeout(pipelineTimer)
+        pipelineTimer = null
+      }
+      void sendBatch()
+      return
+    }
+    if (activePosts.size < maxInFlight() && !pipelineTimer) {
+      pipelineTimer = setTimeout(() => {
+        pipelineTimer = null
+        if (activePosts.size < maxInFlight()) void sendBatch()
+      }, PIPELINE_DELAY_MS)
+    }
+  }
+
+  async function sendBatch(): Promise<void> {
     const key = s.key
-    if (s.sending || !s.pending.length || !key) return
-    s.sending = true
+    if (!s.pending.length || !key || activePosts.size >= maxInFlight()) return
     const seq = s.seq
+    if (activePosts.size === 0) {
+      inputClient = `t${Date.now().toString(36)}_${(++clientCounter).toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      inputSeq = 0
+    }
+    const orderSeq = ++inputSeq
+    const entry = { client: inputClient, seq: orderSeq, ac: new AbortController() }
+    activePosts.add(entry)
     // As much as one request takes: so many steps, so much text.
     const batch = mergeSteps(s.pending.splice(0, batchSize(s.pending)))
     // A request herdr takes long over says so; one it does not answer in time is given up, and
     // the server types nothing of it that late either (services/terminals.ts).
-    const waiting = setTimeout(() => {
-      s.waitingSend = true
-      changed()
-    }, 1500)
+    if (!waitingTimer) {
+      waitingTimer = setTimeout(() => {
+        waitingTimer = null
+        if (activePosts.size) {
+          s.waitingSend = true
+          changed()
+        }
+      }, 1500)
+    }
     const r = await api.post(
       key,
       s.target,
       'input',
       { session: deps.item(key)?.session ?? null, steps: batch },
       INPUT_TIMEOUT,
+      { headers: { 'x-term-order': `${entry.client}:${entry.seq}` }, signal: entry.ac.signal },
     )
-    clearTimeout(waiting)
-    s.sending = false
-    s.waitingSend = false
+    const stillActive = activePosts.delete(entry)
+    if (!activePosts.size) {
+      if (waitingTimer) {
+        clearTimeout(waitingTimer)
+        waitingTimer = null
+      }
+      s.waitingSend = false
+    }
+    if (!stillActive) return
     // Switched meanwhile: what was queued for the other terminal went; what came since goes now.
-    if (seq !== s.seq) return flush()
+    if (seq !== s.seq) {
+      scheduleFlush()
+      return
+    }
+    if (r.aborted) return
     if (!r.ok) {
-      // What was queued behind it would land somewhere unknown: it goes.
+      // What was queued or pipelined behind it would land somewhere unknown: it goes.
+      if (pipelineTimer) {
+        clearTimeout(pipelineTimer)
+        pipelineTimer = null
+      }
+      for (const other of [...activePosts]) {
+        if (other.client === entry.client) {
+          other.ac.abort()
+          activePosts.delete(other)
+        }
+      }
+      if (!activePosts.size && waitingTimer) {
+        clearTimeout(waitingTimer)
+        waitingTimer = null
+        s.waitingSend = false
+      }
       s.pending = []
+      inputClient = ''
+      inputSeq = 0
       if (r.timeout) s.slowNote = true
       else deps.toast(tr('term.lost', { why: r.error ?? '' }), true)
-    } else s.slowNote = false
+      changed()
+      return
+    }
+    if (r.ordered) serverOrders = true
+    s.slowNote = false
     changed()
-    return flush()
+    if (s.pending.length && activePosts.size < maxInFlight()) {
+      if (pipelineTimer) {
+        clearTimeout(pipelineTimer)
+        pipelineTimer = null
+      }
+      void sendBatch()
+    }
   }
 
   /** One line goes as typed; more ask first, as every line runs. A last line break is left off. */
@@ -655,9 +753,12 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     paste(e.clipboardData?.getData('text/plain') ?? '')
   }
 
+  const sideHasFocus = () => side && (refs.win.current?.contains(document.activeElement) ?? false)
+
   // The window's own keys while the screen does not have them: Esc closes, Ctrl+` too.
   const onWindowKey = (e: KeyboardEvent) => {
-    if (!isOpen() || !deps.focus().isTop() || e.target === refs.input.current) return
+    const ownsKeys = deps.focus().isTop() || sideHasFocus()
+    if (!isOpen() || !ownsKeys || e.target === refs.input.current) return
     // A paste that asks first: Esc says no to it, the window stays.
     if (s.paste && e.key === 'Escape') {
       e.preventDefault()
@@ -779,6 +880,16 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     close,
     isOpen,
     grow,
+    setSide(next) {
+      if (side === next) return
+      side = next
+      if (!isOpen() || growing) return
+      const active = document.activeElement
+      if (side) deps.focus().close()
+      if (!side || refs.layer.current?.inert) deps.focus().open(origin ?? active)
+      if (active instanceof HTMLElement && refs.win.current?.contains(active)) active.focus({ preventScroll: true })
+    },
+    blocksBoardKeys: () => isOpen() && (!side || deps.focus().isTop() || sideHasFocus()),
     mount,
     boardChanged() {
       if (!isOpen()) return
@@ -837,6 +948,7 @@ export function terminalEngine(deps: TerminalDeps): TerminalEngine {
     stop() {
       motion.stop()
       clearTimeout(caretTimer)
+      cancelInput()
       s.es?.close()
     },
   }

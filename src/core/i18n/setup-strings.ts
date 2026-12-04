@@ -5,6 +5,9 @@ import type { Lang } from '../types.ts'
 
 export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   en: {
+    'setup.codexHook.session': 'Board: session card',
+    'setup.codexHook.prompt': 'Board: card update',
+    'setup.codexHook.herdr': 'herdr: agent status',
     'setup.cards.title': 'Card store',
     'setup.cards.check': 'Check the card store used by this preview',
     'setup.cards.invalid': 'The explicit card-store path is invalid',
@@ -42,6 +45,10 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
 
     'setup.node': 'Node {version} is too old',
     'setup.node.detail': 'The board needs Node 20 or newer.',
+    'setup.config.unreadable': 'Board config.json cannot be read',
+    'setup.config.unreadableDetail':
+      '{file}: {why}. The board keeps its last good settings and writes nothing to config.json until it is fixed.',
+    'setup.config.unreadableFix': 'Fix the JSON in config.json by hand.',
 
     'setup.cmd.ok': '{name} command',
     'setup.cmd.foreign': '{name} command is not the board’s',
@@ -178,6 +185,9 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.toast.notBuiltFix': 'With the Command Line Tools in (xcode-select --install), build it again:',
   },
   ru: {
+    'setup.codexHook.session': 'Борда: карточка сессии',
+    'setup.codexHook.prompt': 'Борда: обновление карточки',
+    'setup.codexHook.herdr': 'herdr: статус агента',
     'setup.cards.title': 'Хранилище карточек',
     'setup.cards.check': 'Проверь хранилище карточек этого preview',
     'setup.cards.invalid': 'Неверный явный путь к карточкам',
@@ -215,6 +225,10 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
 
     'setup.node': 'Node {version} слишком старый',
     'setup.node.detail': 'Доске нужен Node 20 или новее.',
+    'setup.config.unreadable': 'Не читается config.json доски',
+    'setup.config.unreadableDetail':
+      '{file}: {why}. Доска работает на последних рабочих настройках и ничего не пишет в config.json, пока его не поправят.',
+    'setup.config.unreadableFix': 'Исправьте JSON в config.json вручную.',
 
     'setup.cmd.ok': 'Команда {name}',
     'setup.cmd.foreign': 'Команда {name} не от доски',
