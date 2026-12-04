@@ -29,13 +29,13 @@
 // the native session (wake's lists, its context file, native ids of Codex and Workdesk, a fork's
 // `forkOf`). Handoff, the device move and `board db rekey` do not come here.
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getArchived, listArchive, updateArchived } from '../adapters/archive-store.ts'
 import { allCards, readCard, removeCard, rewriteCard, sameCardFile } from '../adapters/cards.ts'
 import { countDbKeys, rewriteDbKeys } from '../adapters/db-rekey.ts'
 import { fileKeyJournal } from '../adapters/journal-store.ts'
-import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
+import { createFile, isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import {
   stateDir,
@@ -153,17 +153,14 @@ export const pendingCardRekey = (): CardRekeyMarker | null => readJson(cardRekey
 
 const saveMarker = (m: CardRekeyMarker): void => replaceFile(cardRekeyFile(), JSON.stringify(m))
 
-/** The marker of a move that begins, made only where there is none: false when one is there already. */
+/**
+ * The marker of a move that begins, made whole and only where there is none (json-store.ts
+ * createFile): false when one is there already. Its later changes replace it whole (saveMarker).
+ */
 function createMarker(m: CardRekeyMarker): boolean {
   const file = cardRekeyFile()
   mkdirSync(dirname(file), { recursive: true })
-  try {
-    writeFileSync(file, JSON.stringify(m), { flag: 'wx' })
-    return true
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
-    throw err
-  }
+  return createFile(file, JSON.stringify(m))
 }
 
 /** The marker taken away, only while it is the one of the move `id`. */

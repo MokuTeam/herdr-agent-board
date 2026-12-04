@@ -1,13 +1,14 @@
 import { expect, onTestFinished, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { updateArchived } from '../../src/adapters/archive-store.ts'
 import { addBoardEvent as addCalEvent } from '../../src/adapters/calendar-store.ts'
 import { allCards, readCard, writeCard } from '../../src/adapters/cards.ts'
 import { dbFile, openDb, type Tx } from '../../src/adapters/db.ts'
 import { insertDecision } from '../../src/adapters/decision-store.ts'
 import { journalStore, openJournalDb } from '../../src/adapters/journal-store.ts'
+import { createFile } from '../../src/adapters/json-store.ts'
 import { scheduleDir, stateDir, teamAgentsFile } from '../../src/adapters/paths.ts'
 import { addEntry, addWatch, listEntries } from '../../src/adapters/schedule-store.ts'
 import { reserveSpawn, settleSpawn } from '../../src/adapters/spawn-ledger.ts'
@@ -632,4 +633,25 @@ test('a move cut short keeps what an owner watch was told under the old key unti
   expect(JSON.parse(readFileSync(ownerWatchFile(), 'utf8'))).toEqual({
     [to]: { told: { [`card:${to}`]: { who: 'Anna', text: 'q' } }, at: 1 },
   })
+})
+
+test('the marker is made whole and once: a second one is refused, a temporary file a crash left blocks no move', () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  isolatedHome()
+  const file = cardRekeyFile()
+  mkdirSync(dirname(file), { recursive: true })
+  const markers = () => readdirSync(dirname(file)).filter(n => n.startsWith('card-rekey.json'))
+  const first = JSON.stringify({ id: 'a', from, to, at: AT, done: [] })
+  expect(createFile(file, first)).toBe(true)
+  expect(createFile(file, JSON.stringify({ id: 'b', from: OTHER, to, at: AT, done: [] }))).toBe(false)
+  expect(readFileSync(file, 'utf8')).toBe(first)
+  expect(markers()).toEqual(['card-rekey.json'])
+  rmSync(file)
+
+  // Crashes while a marker was written, in this process and another one, left half of it.
+  seed(from, to, true)
+  writeFileSync(`${file}.${process.pid}.new`, '{"from":"')
+  writeFileSync(`${file}.12345.new`, '{"from":"')
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: true })
+  expect(markers()).toEqual(['card-rekey.json.12345.new'])
 })
