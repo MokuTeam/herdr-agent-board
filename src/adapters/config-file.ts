@@ -29,6 +29,7 @@ import {
   resolveProfileDir,
   shownProfiles,
 } from '../core/profiles.ts'
+import { quietWindowOf } from '../core/quiet-window.ts'
 import { autoUpdateConfig, isEvery, isTimeOfDay } from '../core/self-update.ts'
 import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
@@ -311,6 +312,19 @@ export function editSettings(body: unknown): EditResult {
       if (next === null) return { ok: false, error: t('err.spawnLimits') }
       if (next === undefined) delete raw.spawnLimits
       else raw.spawnLimits = next
+    }
+    // The quiet window (#1096, core/quiet-window.ts): { start, end, timeZone? } sets it, null or
+    // false takes it out (no window, as a board that never had one).
+    const quietWindow = isRecord(body) ? body.quietWindow : undefined
+    if (quietWindow !== undefined) {
+      const next = quietWindowOf(quietWindow)
+      if (next === null) delete raw.quietWindow
+      else if ('error' in next) return { ok: false, error: t('err.quietWindow') }
+      else {
+        const { start, end } = next.window
+        const zone = isRecord(quietWindow) ? quietWindow.timeZone : undefined
+        raw.quietWindow = typeof zone === 'string' && zone ? { start, end, timeZone: zone } : { start, end }
+      }
     }
     const bgTaskStuckMin = isRecord(body) ? body.bgTaskStuckMin : undefined
     if (bgTaskStuckMin !== undefined) {

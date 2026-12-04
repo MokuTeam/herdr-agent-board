@@ -63,6 +63,7 @@ import { t } from '../core/lang.ts'
 import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
+import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
 import {
   CODEX_DELIVERY_UNKNOWN,
   cleanText,
@@ -222,6 +223,7 @@ export function startScheduler({
   const heldDevices = new Set<string>()
   const wokenDevices = new Set<string>()
   let waking = 0
+  let quietNote = '' // what the log last said about the quiet window
   let timer: ReturnType<typeof setTimeout> | undefined
   let ticking = false
   let scopedWorkdesk: Promise<void> | undefined
@@ -295,6 +297,18 @@ export function startScheduler({
       const due = ready.filter(e => !flying.has(e.key) && (!tried(e) || remoteWoke(e)))
       const workdeskReminders = workdeskSleeperReminders(deps)
       if (!due.length && !workdeskReminders.length) return
+      // The quiet window (core/quiet-window.ts): due runs wait for its end, not counted as waiting,
+      // so nothing wakes or prompts a session by itself meanwhile.
+      const quiet = quietWindowOf(cfg.quietWindow)
+      if (quiet && 'error' in quiet) {
+        if (quietNote !== quiet.error) log(`schedule: quietWindow ignored: ${quiet.error}`)
+        quietNote = quiet.error
+      } else if (quiet && inQuietWindow(quiet.window, now)) {
+        const { start, end, timeZone } = quiet.window
+        if (quietNote !== 'held') log(`schedule: quiet window ${start}-${end} ${timeZone}: due runs held until it ends`)
+        quietNote = 'held'
+        return
+      } else quietNote = ''
       // Keep remote deliveries for the same session strictly FIFO when an earlier entry waits on dialog/draft/busy.
       const headBlocked = (e: ScheduleEntry): boolean =>
         ready.some(

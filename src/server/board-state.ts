@@ -49,6 +49,7 @@ import type {
 } from '../core/payload.ts'
 import type { PresenceView } from '../core/presence.ts'
 import { DEFAULT_PROFILE, type Profile, profileLabel } from '../core/profiles.ts'
+import { quietWindowView } from '../core/quiet-window.ts'
 import type { RemoteView } from '../core/remote.ts'
 import { heldByDevice, type ScheduleEntry } from '../core/schedule-rules.ts'
 import type { SetupSummary } from '../core/setup.ts'
@@ -556,6 +557,8 @@ export function createBoardState({
       compactDefault: compactDefaultText(cfg.compact),
       // Agent starts (#815): the limits on the starts this computer's sessions make, for Settings.
       spawnLimits: spawnLimitsOf(cfg.spawnLimits),
+      // The quiet window (#1096): Settings' row, off with its defaults while config.json has none.
+      quietWindow: quietWindowView(cfg.quietWindow),
       // Continue after restart (#633): absent while on (default), false while off.
       ...(!turnResumeConfig(cfg.turnResume).on && { turnResume: false as const }),
       // Node housekeeping (#652, #682, #1043): absent while memory guard, tab sweep, and profile idle close are off.

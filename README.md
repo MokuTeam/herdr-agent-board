@@ -1773,6 +1773,11 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   run twice. `log.jsonl` there keeps the last 200 runs.
 - The scheduler runs in the web board's server (`src/services/scheduler.ts`), one per machine since
   only one board holds the port; with `web: false` the terminal board runs it.
+- A quiet window (config.json's `quietWindow`, set in Settings, `src/core/quiet-window.ts`) is a
+  daily stretch of local time, 23:00 to 08:00 say, in which the scheduler holds what would wake or
+  prompt a session by itself: reminders, scheduled runs, sleeps and restarts. Held runs do not
+  count against `scheduleWaitMin`; they go when the window ends, as runs that came due while the
+  board was off do. What you do by hand (the board, `board resume`, a Telegram message) is not held.
 - At most 30 entries per session.
 - The terminal board shows `⏰` (`⏳` for one that waits until the session is free) and the soonest
   time by a card's age, the count in its header.
@@ -5137,6 +5142,12 @@ off; on unless it says so), `sources` (each `id`, `kind`, `label`, `color`, `lan
 `autoUpdate` (the board's update of itself from git; Settings → Updates… sets it): `true` or
 `{ "every": "hour" | "day", "at": "HH:MM" }` (local time, 04:00 by default), `"on": false` to keep
 those while it is off.
+
+`quietWindow` (the quiet window; Settings → Board & Agents → Quiet window sets it):
+`{ "start": "23:00", "end": "08:00", "timeZone": "Europe/Berlin" }`, 24-hour `HH:MM` in an IANA
+zone (this computer's when `timeZone` is left out). The window may cross midnight; a start equal
+to its end is no window. Not set, `false` or `null`: none. One the scheduler cannot read is
+ignored, with a line in the board's log.
 
 `backup` (the [backup](#backup) of the board's database; Settings → Backup… sets it): `folder` (a
 folder that syncs elsewhere), `server` (`{ "host", "port", "admin": { "user", "key" }, "set" }`:

@@ -230,6 +230,11 @@ export interface Config {
   refreshSec: number
   wakeUrl: string | null
   scheduleWaitMin: number
+  /**
+   * The quiet window (core/quiet-window.ts), as config.json has it: `{ start, end, timeZone }`;
+   * the scheduler holds its due runs inside it. Not set: none.
+   */
+  quietWindow?: unknown
   launch?: LaunchSpec
   /** The web board's port (12422 when not set), as config.json has it. */
   port?: unknown
