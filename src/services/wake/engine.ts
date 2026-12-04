@@ -1851,7 +1851,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       for (const p of due) {
         if (!reaping()) break
         const hit = p.session ? seen.hits.get(p.session) : undefined
-        if (!p.session || !hit) continue
+        // A move may have taken the pane while an earlier one of this round went to sleep (#1117):
+        // looked at again right before the pane is taken, which putDown does without a pause.
+        if (!p.session || !hit || holdOf(p.pane)) continue
         const s = { session: p.session, name: p.name, cwd: p.cwd, dir: hit.home.root }
         await during(() => putDown(p.pane, s, seen.set)).catch(err =>
           deps.log(`sleeping ${p.name} failed: ${messageOf(err)}`),

@@ -247,6 +247,27 @@ test('the reaper leaves a held pane up, and puts it to sleep once let go of', as
   expect(exits(w.io)).toEqual(['w1:p1'])
 })
 
+test('a hold taken while the reaper puts an earlier pane of its round to sleep: the held pane is left up', async () => {
+  const p1 = claudePane('w1:p1', SID)
+  const p2 = claudePane('w1:p2', SID2)
+  const w = world({ panes: [p1, p2], reaper: true })
+  runningSession(w.claude, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  runningSession(w.claude, { id: SID2, name: 'Ledger', cwd: PROJECT, n: 2 })
+  const engine = createWakeEngine(w.deps)
+  let held: unknown = null
+  // The move asks wake to hold w1:p2 while the reaper is busy with w1:p1.
+  w.io.on(is('agent', 'prompt', 'w1:p1', '/exit'), () => {
+    held = engine.hold('w1:p2', SID2)
+    leaves(w.io, p1, join(w.claude, 'sessions', '1.json'))
+  })
+  exitsOnPrompt(w.io, p2, join(w.claude, 'sessions', '2.json'))
+  await engine.reapRound()
+  expect(held).toMatchObject({ ok: true })
+  expect(exits(w.io)).toEqual(['w1:p1'])
+  expect(touched(w.io).filter(c => c.includes('w1:p2'))).toEqual([])
+  expect(engine.held('w1:p2')).toBe(true)
+})
+
 test('the Telegram router waits while a move holds the pane: nothing typed, retried later', async () => {
   const w = world({ panes: [claudePane('w1:p1', SID)] })
   const engine = createWakeEngine(w.deps)
