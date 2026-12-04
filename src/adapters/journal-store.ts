@@ -11,7 +11,7 @@
 //   marks       left / back: when the owner last went away and came back; strip: the return the
 //               page shows ({ from, to, dismissed }); start: when recording began
 import { join } from 'node:path'
-import type { AwayMarks, JournalKind, Move, StateRow } from '../core/journal.ts'
+import type { AwayMarks, JournalKind, JournalPrior, KeyJournal, Move, StateRow } from '../core/journal.ts'
 import { type BoardDb, openDb } from './db.ts'
 import { MIGRATIONS } from './db-schema.ts'
 import { stateDir } from './paths.ts'
@@ -71,6 +71,14 @@ export function journalStore(db: BoardDb) {
     const v = Number(mark(name))
     return mark(name) !== undefined && Number.isFinite(v) ? v : undefined
   }
+  const stateOf = (key: string): StateRow | null => {
+    const row = db.db
+      .query<StateDbRow, [string]>('SELECT key, kind, line, name, lane, at, gone FROM last_state WHERE key = ?')
+      .get(key)
+    if (!row) return null
+    const { key: _, ...s } = row
+    return { ...s, kind: s.kind as JournalKind }
+  }
   return {
     /** Every card's state on record. */
     states(): Map<string, StateRow> {
@@ -115,6 +123,43 @@ export function journalStore(db: BoardDb) {
         for (const [key, s] of states) upsert.run(key, s.kind, s.line, s.name, s.lane, s.at, s.gone)
       })
     },
+    /** What `to` has of its own before a card moves there from `from` (#1118): read only. */
+    priorOf(from: string, to: string): JournalPrior {
+      const own = stateOf(to)
+      const moves = db.db
+        .query<{ id: number }, [string]>('SELECT id FROM moves WHERE key = ? ORDER BY id')
+        .all(to)
+        .map(r => r.id)
+      return { state: own, moves, took: !!stateOf(from) }
+    },
+    /** A card moved from `from` to `to` (#1118): its moves and its state go under `to`. Run again, nothing changes. */
+    rekey(from: string, to: string): void {
+      db.write(STORE, ({ db: sql }) => {
+        sql.query('UPDATE moves SET key = ? WHERE key = ?').run(to, from)
+        if (!stateOf(from)) return
+        sql.query('DELETE FROM last_state WHERE key = ?').run(to)
+        sql.query('UPDATE last_state SET key = ? WHERE key = ?').run(to, from)
+      })
+    },
+    /**
+     * The way back of rekey: `key`'s moves go under `earlier` except the ones `prior` names, and
+     * when the card's state took the place of `key`'s own, it goes back and that one returns.
+     */
+    rekeyBack(key: string, earlier: string, prior: JournalPrior): void {
+      const keep = new Set(prior.moves)
+      db.write(STORE, ({ db: sql }) => {
+        const back = sql.query('UPDATE moves SET key = ? WHERE id = ?')
+        for (const { id } of sql.query<{ id: number }, [string]>('SELECT id FROM moves WHERE key = ?').all(key))
+          if (!keep.has(id)) back.run(earlier, id)
+        if (!prior.took || stateOf(earlier)) return
+        sql.query('UPDATE last_state SET key = ? WHERE key = ?').run(earlier, key)
+        const s = prior.state
+        if (s)
+          sql
+            .query('INSERT INTO last_state (key, kind, line, name, lane, at, gone) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(key, s.kind, s.line, s.name, s.lane, s.at, s.gone)
+      })
+    },
     /** Moves older than `before`, and the states of cards gone from the board before it, removed. */
     prune(before: number): number {
       return db.write(STORE, ({ db: sql }) => {
@@ -154,3 +199,21 @@ export function journalStore(db: BoardDb) {
 }
 
 export type JournalStore = ReturnType<typeof journalStore>
+
+/** `run` on journal.db opened for it and closed after; `fallback` when there is no file. */
+export function withJournalFile<T>(fallback: T, run: (s: JournalStore) => T): T {
+  const db = openJournalDb(false)
+  if (!db) return fallback
+  try {
+    return run(journalStore(db))
+  } finally {
+    db.close()
+  }
+}
+
+/** A card's move on journal.db itself (#1118), for a process without the web board's journal service. */
+export const fileKeyJournal: KeyJournal = {
+  prior: (from, to) => withJournalFile(null, s => s.priorOf(from, to)),
+  rekey: (from, to) => withJournalFile(undefined, s => s.rekey(from, to)),
+  rekeyBack: (key, earlier, prior) => withJournalFile(undefined, s => s.rekeyBack(key, earlier, prior)),
+}

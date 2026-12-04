@@ -2,7 +2,7 @@
 // written under its lock by spawn-agent itself, so starts from several sessions at once each see the
 // others. No file: no session has started one; the owner's starts are never written.
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { kept, type SpawnEntry, type SpawnParty } from '../core/spawn-limits.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
@@ -62,6 +62,23 @@ export function reserveSpawn<V extends { ok: boolean }>(
     isLedger,
   )
   return { verdict: verdict as V, id }
+}
+
+/**
+ * Changes the entries under the ledger's lock: `fn` returns them changed, or undefined to leave
+ * the file as it is. No file: nothing to change, and none is made.
+ */
+export function changeSpawns(fn: (entries: SpawnEntry[]) => SpawnEntry[] | undefined, file = spawnLedgerFile()): void {
+  if (!existsSync(file)) return
+  updateJson(
+    file,
+    (cur: SpawnLedger | null): SpawnLedger | undefined => {
+      if (!cur) return undefined
+      const entries = fn(entriesOf(cur))
+      return entries && { ...cur, entries }
+    },
+    isLedger,
+  )
 }
 
 /**
