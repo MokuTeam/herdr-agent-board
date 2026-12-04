@@ -18,7 +18,7 @@ import {
   readEventLines,
   type SessionEvent,
 } from '../core/session-log.ts'
-import { readJson, renameWithRetry, replaceFile, updateJson, withLock } from './json-store.ts'
+import { renameWithRetry, replaceFile, withLock } from './json-store.ts'
 import { sessionLogsDir } from './paths.ts'
 
 const PRIVATE = 0o600
@@ -109,17 +109,41 @@ export function readSessionBlob(id: string, sha: string): Uint8Array | null {
   }
 }
 
-/** A log's head.json, or null when there is none or it is not a LogHead. */
-export const readSessionHead = (id: string): LogHead | null => readJson(headFile(id), isLogHead)
+/**
+ * A log's head.json, or null when there is none. Throws when it is there but is not a LogHead: the
+ * marks in it are the only record of how far each native session was read, so a head that cannot
+ * be read is never taken for none (a fresh head would be written over every mark).
+ */
+export function readSessionHead(id: string): LogHead | null {
+  const path = headFile(id)
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 'ENOENT') return null
+    throw err
+  }
+  let head: unknown
+  try {
+    head = JSON.parse(text)
+  } catch {}
+  if (!isLogHead(head)) throw new Error(`${path} is there but cannot be read as a log head`)
+  return head
+}
 
 /**
  * Change a log's head.json under its lock: `change` gets the current one (null when there is none)
- * and returns the new one, or undefined to leave it. Returns what it returned.
+ * and returns the new one, or undefined to leave it. Returns what it returned. Throws, changing
+ * nothing, when the head is there but cannot be read (readSessionHead).
  */
 export function updateSessionHead(
   id: string,
   change: (current: LogHead | null) => LogHead | undefined,
-): LogHead | null | undefined {
-  made(sessionLogDir(id))
-  return updateJson(headFile(id), change, isLogHead, { mode: PRIVATE })
+): LogHead | undefined {
+  const path = join(made(sessionLogDir(id)), 'head.json')
+  return withLock(path, () => {
+    const next = change(readSessionHead(id))
+    if (next !== undefined) replaceFile(path, JSON.stringify(next), undefined, PRIVATE)
+    return next
+  })
 }
