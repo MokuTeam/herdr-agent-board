@@ -181,7 +181,7 @@ describe('readStep', () => {
 
   test('what each type says, thinking and signatures only counted', () => {
     expect(views.map(v => v.content)).toEqual([
-      { kind: 'user', text: 'Run cat notes.txt, Привет 50%' },
+      { kind: 'user', text: 'Run cat notes.txt, Привет 50%', left: [] },
       {
         kind: 'planner',
         text: '',

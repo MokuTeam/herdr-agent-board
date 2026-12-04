@@ -108,6 +108,7 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
     const skip = () => leave(left, `step_status:${row.step_type}:${row.status}`)
     switch (c.kind) {
       case 'user':
+        if (done) for (const item of c.left) leave(left, item)
         if (!done) skip()
         else if (c.text.startsWith(SUMMARY_PREFIX))
           events.push({ ...base, kind: 'summary', text: c.text.slice(SUMMARY_PREFIX.length) })

@@ -294,6 +294,36 @@ describe('import what agy wrote', () => {
     expect(next.left).toEqual({})
   })
 
+  test("a user input's items and bytes that are neither its text nor a mention of a path in it are counted", () => {
+    const text = 'Look at @/w/a b.txt and this.'
+    const mention = (uri: string) => msg(3, [msg(2, [msg(27, [msg(1, [str(1, uri)])])])])
+    const rows = [
+      agyRow(0, STEP.USER_INPUT, 3, [
+        msg(19, [
+          str(2, text),
+          msg(3, [str(1, text)]),
+          mention('file:///w/a%20b.txt'),
+          mention('file:///w/other.txt'),
+          msg(3, [msg(2, [str(1, 'image/png'), bytesField(2, PNG)])]),
+          msg(3, [str(1, 'a text the message does not have')]),
+          msg(3, [str(5, 'not a message')]),
+          bytesField(4, new Uint8Array()),
+          bytesField(4, PNG),
+        ]),
+      ]),
+      agyRow(1, STEP.USER_INPUT, 3, [msg(19, [msg(3, [msg(2, [str(1, 'image/png'), bytesField(2, PNG)])])])]),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events).toMatchObject([{ kind: 'user', parts: [{ type: 'text', text }] }])
+    expect(res.left).toEqual({
+      'user_item:mention': 1,
+      'user_item:other': 3,
+      'user_item:text': 1,
+      'user_bytes:19.4': 1,
+      empty_user_input: 1,
+    })
+  })
+
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {
     const broken = { ...agyRow(2, STEP.USER_INPUT, 3, []), step_payload: new Uint8Array([0x0a, 0x09, 1]) }
     const rows = [

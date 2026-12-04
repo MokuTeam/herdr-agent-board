@@ -17,6 +17,8 @@ import {
   numberOf,
   stringField,
   stringOf,
+  textOf,
+  tryDecodeFields,
   varintField,
 } from './protobuf.ts'
 
@@ -130,7 +132,7 @@ export interface AgyMedia {
 
 /** What a step says. Thinking and thought signatures are only counted. */
 export type AgyContent =
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; left: string[] }
   | { kind: 'planner'; text: string; calls: AgyCall[]; thinking: boolean; signatures: number }
   | { kind: 'tool'; call: AgyCall; output: string; media: AgyMedia[]; error: string }
   | { kind: 'system'; text: string; source: string }
@@ -201,6 +203,30 @@ const callOf = (fields: readonly Field[]): AgyCall => ({
   args: stringOf(fields, 3),
 })
 
+const subOf = (fields: readonly Field[] | null, n: number): Field[] | null => {
+  const f = fields ? fieldOf(fields, n) : undefined
+  return f?.wire === 2 ? tryDecodeFields(f.value) : null
+}
+
+/**
+ * What a user input's item (19.3) holds beyond the text the importer carries: null for its text (or a
+ * part of it) and for a mention of a path the text already names (2.27.1.1, a file URI); otherwise
+ * 'user_item:text', 'user_item:mention' or 'user_item:other' (a pasted image is one, part of #1120).
+ */
+function userItemLeft(bytes: Uint8Array, text: string): string | null {
+  const item = tryDecodeFields(bytes)
+  if (item?.length === 1 && item[0]?.n === 1 && item[0].wire === 2)
+    return text.includes(textOf(item[0])) ? null : 'user_item:text'
+  const ref = stringOf(subOf(subOf(subOf(item, 2), 27), 1) ?? [], 1)
+  if (!ref) return 'user_item:other'
+  let path = ref
+  if (ref.startsWith('file://'))
+    try {
+      path = decodeURIComponent(ref.slice('file://'.length))
+    } catch {}
+  return text.includes(ref) || text.includes(path) ? null : 'user_item:mention'
+}
+
 /** What `step` says. Throws a WireError when a field the codec reads as a message is not one. */
 export function readStep(step: AgyStep): AgyStepView {
   const payload = step.payload ?? []
@@ -220,8 +246,17 @@ export function readStep(step: AgyStep): AgyStepView {
 
 function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]): AgyContent {
   switch (step.type) {
-    case STEP.USER_INPUT:
-      return { kind: 'user', text: stringOf(body, 2) }
+    case STEP.USER_INPUT: {
+      const text = stringOf(body, 2)
+      const left: string[] = []
+      for (const f of body) {
+        if (f.n === 3 && f.wire === 2) {
+          const item = userItemLeft(f.value, text)
+          if (item) left.push(item)
+        } else if (f.n === 4 && f.wire === 2 && f.value.length) left.push('user_bytes:19.4')
+      }
+      return { kind: 'user', text, left }
+    }
     case STEP.PLANNER_RESPONSE: {
       const calls = fieldsOf(body, 7).map(f => decodeFields(f.value as Uint8Array))
       const signatures = calls.filter(c => fieldOf(c, 7)).length + (fieldOf(body, 14) ? 1 : 0)
