@@ -260,24 +260,38 @@ describe('import what agy wrote', () => {
       'system_message:work_efficiently_reminder': 1,
       thinking: 1,
       empty_response: 1,
+      'unsettled_step:132:2': 1,
     })
     expect(res.upTo).toBe(stepWatermark(rows[10] as AgyStepRow))
   })
 
-  test('a step still running ends the read, and is read once it is settled', () => {
+  test('a step not settled is counted and not read; the steps after it are, the watermark on the last settled one', () => {
+    const user = agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Run the build.')])])
+    const cut = agyRow(1, STEP.PLANNER_RESPONSE, 2, [msg(20, [str(1, 'was cut off')])])
+    const again = agyRow(2, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Again, after a restart.')])])
+    const answer = agyRow(3, STEP.PLANNER_RESPONSE, 3, [msg(20, [str(1, 'Built.'), num(12, 2)])])
+    const res = importAgy(SRC, [user, cut, again, answer], null)
+    expect(res.events.map(e => [e.kind, e.origin.ref])).toEqual([
+      ['user', '0'],
+      ['user', '2'],
+      ['assistant', '3'],
+    ])
+    expect(res.left).toEqual({ 'unsettled_step:15:2': 1 })
+    expect(res.upTo).toBe(stepWatermark(answer))
+  })
+
+  test('a last step still running is read once it settles, without a rewind', () => {
     const user = agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Run the build.')])])
     const call = agyRow(1, STEP.PLANNER_RESPONSE, 3, [msg(20, [msg(7, agyCall), num(12, 2)])])
     const result = (status: number, out: string) =>
       agyRow(2, STEP.GENERIC, status, [msg(140, [msg(2, [str(1, out)])])], [msg(4, agyCall)])
-    const later = agyRow(3, STEP.PLANNER_RESPONSE, 3, [msg(20, [str(1, 'Built.'), num(12, 2)])])
-    const first = importAgy(SRC, [user, call, result(2, ''), later], null)
+    const first = importAgy(SRC, [user, call, result(2, '')], null)
     expect(first.events.map(e => e.kind)).toEqual(['user', 'assistant'])
+    expect(first.left).toEqual({ 'unsettled_step:132:2': 1 })
     expect(first.upTo).toBe(stepWatermark(call))
-    const next = importAgy(SRC, [user, call, result(3, 'ok'), later], first.upTo)
-    expect(next.events.map(e => [e.kind, e.origin.ref])).toEqual([
-      ['tool_result', '2'],
-      ['assistant', '3'],
-    ])
+    const next = importAgy(SRC, [user, call, result(3, 'ok')], first.upTo)
+    expect(next.events.map(e => [e.kind, e.origin.ref])).toEqual([['tool_result', '2']])
+    expect(next.left).toEqual({})
   })
 
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {

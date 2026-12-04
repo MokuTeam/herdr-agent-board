@@ -54,14 +54,19 @@ const SYSTEM_WRAP =
 
 const iso = (ms: number): string => new Date(ms).toISOString()
 
+/** The statuses agy 1.5.24 leaves steps in at rest (done, 5, canceled, error, 8); 2 is running, any other is taken as not settled. */
+const SETTLED: ReadonlySet<number> = new Set([STEP_STATUS.DONE, 5, STEP_STATUS.CANCELED, STEP_STATUS.ERROR, 8])
+
 /**
  * The events of an agy conversation's steps after `since` (a watermark this module gave), with the
  * images they name and counts of what was left out. Throws RewoundError when the step `since` names
  * is gone or changed. An unknown step type, a field the codec does not know or a step that cannot be
  * read is counted ('unknown_step:<type>', 'unknown_field:<path>', 'unreadable_step'), never thrown:
- * the gate is what refuses them. A step still running (a response being written, a call under way)
- * ends the read: it and the steps after it are read once it is settled, and `upTo` names the step
- * before it, so its change of status is not taken for a rewind.
+ * the gate is what refuses them. A step not settled (a response being written, a call under way) is
+ * not read and is counted ('unsettled_step:<type>:<status>'); the steps after it are read, and `upTo`
+ * names the last settled step, so a step that settles later is not taken for a rewind. The board moves
+ * a session only while agy is idle with no background task running, so a step not settled then is
+ * one agy died in.
  */
 export function importAgy(session: string, rows: readonly AgyStepRow[], since: string | null): ImportResult {
   const ordered = [...rows].sort((a, b) => a.idx - b.idx)
@@ -78,10 +83,15 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
   const blobs = new Map<string, Uint8Array>()
   const left: Record<string, number> = {}
   let lastAt = 0
-  let end = start
+  let last: AgyStepRow | undefined
   for (const row of ordered.slice(start)) {
-    if (row.status === STEP_STATUS.RUNNING) break
-    end++
+    if (!SETTLED.has(row.status)) {
+      // shortcut: a step that settles after a later step was read stays out of every later import of
+      // this conversation (counted here once); a move happens only while agy is idle, when it is a dead step.
+      leave(left, `unsettled_step:${row.step_type}:${row.status}`)
+      continue
+    }
+    last = row
     let view: ReturnType<typeof readStep>
     try {
       view = readStep(decodeStep(row))
@@ -154,8 +164,7 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
         break
     }
   }
-  const last = ordered[end - 1]
-  return { events, blobs, upTo: last && end > start ? stepWatermark(last) : since, left }
+  return { events, blobs, upTo: last ? stepWatermark(last) : since, left }
 }
 
 /** A call's input from agy's JSON text: the parsed value, the text itself when it is not JSON, {} when empty. */
