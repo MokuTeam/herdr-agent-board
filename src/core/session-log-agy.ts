@@ -110,7 +110,8 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
       case 'user':
         if (done) for (const item of c.left) leave(left, item)
         if (!done) skip()
-        else if (c.text.startsWith(SUMMARY_PREFIX))
+        // A carried summary is the first step, where renderAgy writes it; later the prefix is the user's own text.
+        else if (row.idx === 0 && c.text.startsWith(SUMMARY_PREFIX))
           events.push({ ...base, kind: 'summary', text: c.text.slice(SUMMARY_PREFIX.length) })
         else if (c.text) events.push({ ...base, kind: 'user', parts: [{ type: 'text', text: c.text }] })
         else leave(left, 'empty_user_input')

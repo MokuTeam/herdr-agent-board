@@ -12,7 +12,14 @@ import {
   varintField as num,
   stringField as str,
 } from '../../src/core/protobuf.ts'
-import { blobName, isSessionEvent, type Origin, RewoundError, type SessionEvent } from '../../src/core/session-log.ts'
+import {
+  blobName,
+  isSessionEvent,
+  modelView,
+  type Origin,
+  RewoundError,
+  type SessionEvent,
+} from '../../src/core/session-log.ts'
 import { importAgy, renderAgy, SUMMARY_PREFIX } from '../../src/core/session-log-agy.ts'
 
 const SRC = 'f7d3c2a1-0000-4000-8000-00000000000a'
@@ -349,6 +356,25 @@ describe('import what agy wrote', () => {
     expect(res.events[1]).toMatchObject({ parts: [{ type: 'text', text: 'a.txt' }] })
     expect(res.blobs.size).toBe(0)
     expect(res.left).toEqual({ tool_result_without_call: 2, call_without_id: 2, media_without_mime: 1 })
+  })
+
+  test("a user's own message that starts like a carried summary is the user's, past the first step", () => {
+    const rows = [
+      agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, 'Task one.')])]),
+      agyRow(1, STEP.PLANNER_RESPONSE, 3, [msg(20, [str(1, 'Done one.')])]),
+      agyRow(2, STEP.USER_INPUT, 3, [msg(19, [str(2, `${SUMMARY_PREFIX}pasted from an old chat`)])]),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events.map(e => e.kind)).toEqual(['user', 'assistant', 'user'])
+    expect(res.events[2]).toMatchObject({ parts: [{ type: 'text', text: `${SUMMARY_PREFIX}pasted from an old chat` }] })
+    expect(modelView(res.events)).toHaveLength(3)
+    // Where the renderer puts one, the first step, it is the summary.
+    const first = importAgy(
+      SRC,
+      [agyRow(0, STEP.USER_INPUT, 3, [msg(19, [str(2, `${SUMMARY_PREFIX}Earlier work.`)])])],
+      null,
+    )
+    expect(first.events).toMatchObject([{ kind: 'summary', text: 'Earlier work.' }])
   })
 
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {
