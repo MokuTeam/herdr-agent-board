@@ -123,7 +123,7 @@ export interface AgyCall {
   args: string
 }
 
-/** An image (or other media) inline in a tool result. */
+/** An image (or other media) inline in a tool result or a user's message. */
 export interface AgyMedia {
   mime: string
   bytes: Uint8Array
@@ -131,7 +131,7 @@ export interface AgyMedia {
 
 /** What a step says. Thinking and thought signatures are only counted. */
 export type AgyContent =
-  | { kind: 'user'; text: string; left: string[] }
+  | { kind: 'user'; text: string; left: string[]; media: AgyMedia[] }
   | { kind: 'planner'; text: string; calls: AgyCall[]; thinking: boolean; signatures: number }
   | { kind: 'tool'; call: AgyCall; output: string; media: AgyMedia[]; error: string }
   | { kind: 'system'; text: string; source: string }
@@ -156,7 +156,7 @@ type Known = { readonly [n: number]: 'v' | 'b' | Known }
 const CALL: Known = { 1: 'b', 2: 'b', 3: 'b', 7: 'b' }
 /** Field number of the body of each step type, and the body's fields. */
 const BODY: Readonly<Record<number, readonly [number, Known]>> = {
-  [STEP.USER_INPUT]: [19, { 2: 'b', 3: 'b', 4: 'b', 12: 'b', 13: 'b', 18: 'b' }],
+  [STEP.USER_INPUT]: [19, { 2: 'b', 3: 'b', 4: 'b', 9: { 1: 'b', 2: 'b', 5: 'b' }, 12: 'b', 13: 'b', 18: 'b' }],
   [STEP.PLANNER_RESPONSE]: [20, { 1: 'b', 3: 'b', 6: 'b', 7: CALL, 8: 'b', 11: 'b', 12: 'v', 14: 'b', 15: 'b' }],
   [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v' }],
   [STEP.CHECKPOINT]: [
@@ -202,6 +202,12 @@ function msOf(ts: readonly Field[] | undefined): number | null {
   return s === undefined ? null : s * 1000 + Math.floor((int64Of(ts ?? [], 2) ?? 0) / 1e6)
 }
 
+/** Media inline: {1: mime, 2: bytes}. */
+function mediaOf(f: Field): AgyMedia {
+  const m = decodeFields(f.value as Uint8Array)
+  return { mime: stringOf(m, 1), bytes: bytesOf(m, 2) ?? new Uint8Array() }
+}
+
 const callOf = (fields: readonly Field[]): AgyCall => ({
   id: stringOf(fields, 1),
   name: stringOf(fields, 2),
@@ -216,7 +222,7 @@ const subOf = (fields: readonly Field[] | null, n: number): Field[] | null => {
 /**
  * What a user input's item (19.3) holds beyond the text the importer carries: null for its text (or a
  * part of it) and for a mention of a path the text already names (2.27.1.1, a file URI); otherwise
- * 'user_item:text', 'user_item:mention' or 'user_item:other' (a pasted image is one, part of #1120).
+ * 'user_item:text', 'user_item:mention' or 'user_item:other' (an image agy keeps in 19.9, not here).
  */
 function userItemLeft(bytes: Uint8Array, text: string): string | null {
   const item = tryDecodeFields(bytes)
@@ -260,7 +266,8 @@ function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]
           if (item) left.push(item)
         } else if (f.n === 4 && f.wire === 2 && f.value.length) left.push('user_bytes:19.4')
       }
-      return { kind: 'user', text, left }
+      // An image: 19.9 {1: mime, 5: where agy saved a copy, 2: the bytes}; mime and bytes are what its model is given.
+      return { kind: 'user', text, left, media: fieldsOf(body, 9).map(mediaOf) }
     }
     case STEP.PLANNER_RESPONSE: {
       const calls = fieldsOf(body, 7).map(f => decodeFields(f.value as Uint8Array))
@@ -280,10 +287,7 @@ function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]
         kind: 'tool',
         call: callOf(messageOf(meta, 4) ?? []),
         output: stringOf(result, 1),
-        media: fieldsOf(result, 4).map(f => {
-          const m = decodeFields(f.value as Uint8Array)
-          return { mime: stringOf(m, 1), bytes: bytesOf(m, 2) ?? new Uint8Array() }
-        }),
+        media: fieldsOf(result, 4).map(mediaOf),
         error: error ? stringOf(error, 2) : '',
       }
     }
@@ -364,13 +368,26 @@ function built(idx: number, type: number, meta: Field[], body: Field): AgyStep {
 
 const callFields = (c: AgyCall): Field[] => [stringField(1, c.id), stringField(2, c.name), stringField(3, c.args)]
 
-/** A user's message (USER_INPUT): the text, and the text again as the message's one item. */
-export function userInputStep(idx: number, at: number, ids: StepIds, text: string): AgyStep {
+/** Media inline, as {1: mime, 2: bytes}: agy's own adds where it saved a copy (5), which its model does not need. */
+const mediaField = (n: number, m: AgyMedia): Field => messageField(n, [stringField(1, m.mime), bytesField(2, m.bytes)])
+
+/** A user's message (USER_INPUT): the text, the text again as the message's one item, and its images (19.9). */
+export function userInputStep(
+  idx: number,
+  at: number,
+  ids: StepIds,
+  text: string,
+  media: readonly AgyMedia[] = [],
+): AgyStep {
   return built(
     idx,
     STEP.USER_INPUT,
     metaOf(idx, at, SOURCE.USER, ids),
-    messageField(19, [stringField(2, text), messageField(3, [stringField(1, text)])]),
+    messageField(19, [
+      stringField(2, text),
+      messageField(3, [stringField(1, text)]),
+      ...media.map(m => mediaField(9, m)),
+    ]),
   )
 }
 
@@ -411,10 +428,7 @@ export function toolResultStep(
   media: readonly AgyMedia[],
 ): AgyStep {
   const text = output || (media[0] ? `Showing binary file of type ${media[0].mime}` : '')
-  const result = [
-    stringField(1, text),
-    ...media.map(m => messageField(4, [stringField(1, m.mime), bytesField(2, m.bytes)])),
-  ]
+  const result = [stringField(1, text), ...media.map(m => mediaField(4, m))]
   return built(
     idx,
     STEP.GENERIC,

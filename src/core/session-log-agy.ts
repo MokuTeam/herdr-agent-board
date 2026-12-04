@@ -85,6 +85,20 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
   const events: SessionEvent[] = []
   const blobs = new Map<string, Uint8Array>()
   const left: Record<string, number> = {}
+  /** Image parts of inline media, the bytes into blobs; media without a mime type or bytes is counted. */
+  const imageParts = (media: readonly AgyMedia[]): Part[] => {
+    const parts: Part[] = []
+    for (const m of media) {
+      if (!m.mime) leave(left, 'media_without_mime')
+      else if (!m.bytes.length) leave(left, 'media_without_bytes')
+      else {
+        const blob = blobName(m.bytes)
+        blobs.set(blob, m.bytes)
+        parts.push({ type: 'image', mime: m.mime, blob })
+      }
+    }
+    return parts
+  }
   let lastAt = 0
   let last: AgyStepRow | undefined
   for (const row of ordered.slice(start)) {
@@ -113,15 +127,23 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
     const done = row.status === STEP_STATUS.DONE
     const skip = () => leave(left, `step_status:${row.step_type}:${row.status}`)
     switch (c.kind) {
-      case 'user':
-        if (done) for (const item of c.left) leave(left, item)
-        if (!done) skip()
+      case 'user': {
+        if (!done) {
+          skip()
+          break
+        }
+        for (const item of c.left) leave(left, item)
         // A carried summary is the first step, where renderAgy writes it; later the prefix is the user's own text.
-        else if (row.idx === 0 && c.text.startsWith(SUMMARY_PREFIX))
+        if (row.idx === 0 && !c.media.length && c.text.startsWith(SUMMARY_PREFIX)) {
           events.push({ ...base, kind: 'summary', text: c.text.slice(SUMMARY_PREFIX.length) })
-        else if (c.text) events.push({ ...base, kind: 'user', parts: [{ type: 'text', text: c.text }] })
+          break
+        }
+        const parts: Part[] = c.text ? [{ type: 'text', text: c.text }] : []
+        parts.push(...imageParts(c.media))
+        if (parts.length) events.push({ ...base, kind: 'user', parts })
         else leave(left, 'empty_user_input')
         break
+      }
       case 'planner': {
         if (!done && row.status !== STEP_STATUS.CANCELED) {
           skip()
@@ -155,15 +177,7 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
         // A failed call's error text is what the model was given when there is no output (all 43 such steps checked).
         const text = c.error && !c.output.includes(c.error) ? [c.output, c.error].filter(Boolean).join('\n') : c.output
         if (text) parts.push({ type: 'text', text })
-        for (const m of c.media) {
-          if (!m.mime) {
-            leave(left, 'media_without_mime')
-            continue
-          }
-          const blob = blobName(m.bytes)
-          blobs.set(blob, m.bytes)
-          parts.push({ type: 'image', mime: m.mime, blob })
-        }
+        parts.push(...imageParts(c.media))
         events.push({ ...base, kind: 'tool_result', call: c.call.id, parts, ...(!done && { error: true }) })
         break
       }

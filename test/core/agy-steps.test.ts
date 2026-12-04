@@ -181,7 +181,7 @@ describe('readStep', () => {
 
   test('what each type says, thinking and signatures only counted', () => {
     expect(views.map(v => v.content)).toEqual([
-      { kind: 'user', text: 'Run cat notes.txt, Привет 50%', left: [] },
+      { kind: 'user', text: 'Run cat notes.txt, Привет 50%', left: [], media: [] },
       {
         kind: 'planner',
         text: '',
@@ -228,6 +228,47 @@ describe('readStep', () => {
       },
     ])
     expect(views[0]?.at).toBe(1796388786735)
+  })
+
+  test("a user input's images (19.9: mime, path, bytes) are known and read; the board writes them without the path", () => {
+    const upload = `/home/u/.gemini/antigravity-cli/brain/${CASCADE}/.user_uploaded/uploaded_media_1796388786000.png`
+    const row = nativeRow(0, STEP.USER_INPUT, 3, nativeMeta(0, 4), [
+      msg(19, [
+        str(2, 'What colour is it?'),
+        msg(3, [str(1, 'What colour is it?')]),
+        bytesField(4, new Uint8Array()),
+        msg(9, [str(1, 'image/png'), str(5, upload), bytesField(2, PNG)]),
+        msg(12, [msg(1, [num(1, 1)])]),
+        msg(18, [msg(3, [msg(1, [num(1, 1), num(3, 2), num(5, 3)])])]),
+      ]),
+    ])
+    expect(encodeStep(decodeStep(row))).toEqual(row)
+    const view = readStep(decodeStep(row))
+    expect(view.unknown).toEqual([])
+    expect(view.content).toEqual({
+      kind: 'user',
+      text: 'What colour is it?',
+      left: [],
+      media: [{ mime: 'image/png', bytes: PNG }],
+    })
+
+    const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9])
+    const media = [
+      { mime: 'image/png', bytes: PNG },
+      { mime: 'image/jpeg', bytes: JPG },
+    ]
+    const written = userInputStep(0, AT, ids, 'Two of them.', media)
+    const body = decodeFields((written.payload?.find(f => f.n === 19)?.value as Uint8Array) ?? new Uint8Array())
+    expect(body.map(f => f.n)).toEqual([2, 3, 9, 9])
+    expect(body.filter(f => f.n === 9).map(f => decodeFields(f.value as Uint8Array).map(x => x.n))).toEqual([
+      [1, 2],
+      [1, 2],
+    ])
+    const back = readStep(decodeStep(encodeStep(written)))
+    expect(back.content).toEqual({ kind: 'user', text: 'Two of them.', left: [], media })
+    expect(back.unknown).toEqual([])
+    // Without images the step is what it was.
+    expect(encodeStep(userInputStep(0, AT, ids, 'hi', []))).toEqual(encodeStep(userInputStep(0, AT, ids, 'hi')))
   })
 
   test('fields outside the known map are named, the known ones are not', () => {

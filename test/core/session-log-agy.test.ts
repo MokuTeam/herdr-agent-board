@@ -3,6 +3,7 @@
 // the other reads back. Every conversation here is synthetic.
 import { describe, expect, test } from 'bun:test'
 import { parseAgyConversation, parseAgyTail } from '../../src/core/agy.ts'
+import { unknownLeft } from '../../src/core/agy-conversation.ts'
 import { type AgyStepRow, encodeStep, STEP, stepWatermark, userInputStep } from '../../src/core/agy-steps.ts'
 import {
   bytesField,
@@ -31,6 +32,19 @@ const ids = {
 }
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7])
 const PNG_BLOB = blobName(PNG)
+/** Two 32x32 one-colour PNGs. */
+const MAGENTA = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAMUlEQVR4nGP4z/CfpggERy0YDaLRVDSaD0aLitHSdLQ+GK0yR1sVo+2i0aYjw1DIBwBg7vhqjM6aRwAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+)
+const TEAL = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAMElEQVR4nGNgaGigLRq1YDSIRlPRaD4YLSpGS9PR+mC0yhxtVYy2i0abjg1DJB8AAHfRAD0VMkv4AAAAAElFTkSuQmCC',
+    'base64',
+  ),
+)
 const blobs = new Map([[PNG_BLOB, PNG]])
 const opts = { ...ids, blob: (name: string) => blobs.get(name) }
 
@@ -391,6 +405,50 @@ describe('import what agy wrote', () => {
       new Date(1796400000 * 1000).toISOString(),
     ])
     expect(res.left).toEqual({ bad_timestamp: 2 })
+  })
+
+  test("a user input's images are image parts after its text, their bytes in the blobs", () => {
+    const image = (bytes: Uint8Array, n: number) =>
+      msg(9, [
+        str(1, 'image/png'),
+        str(5, `/r/brain/${SRC}/.user_uploaded/uploaded_media_${n}.png`),
+        bytesField(2, bytes),
+      ])
+    const rows = [
+      agyRow(0, STEP.USER_INPUT, 3, [
+        msg(19, [
+          str(2, 'What colour?'),
+          msg(3, [str(1, 'What colour?')]),
+          bytesField(4, new Uint8Array()),
+          image(MAGENTA, 1),
+        ]),
+      ]),
+      agyRow(1, STEP.PLANNER_RESPONSE, 3, [msg(20, [str(1, 'Magenta.')])]),
+      agyRow(2, STEP.USER_INPUT, 3, [msg(19, [str(2, 'And these two?'), image(TEAL, 2), image(MAGENTA, 3)])]),
+      agyRow(3, STEP.USER_INPUT, 3, [msg(19, [image(TEAL, 4)])]),
+      agyRow(4, STEP.USER_INPUT, 3, [
+        msg(19, [str(2, 'Broken.'), msg(9, [bytesField(2, TEAL)]), msg(9, [str(1, 'image/png')])]),
+      ]),
+    ]
+    const res = importAgy(SRC, rows, null)
+    const img = (bytes: Uint8Array) => ({ type: 'image' as const, mime: 'image/png', blob: blobName(bytes) })
+    expect(res.events.map(e => (e.kind === 'user' ? e.parts : e.kind))).toEqual([
+      [{ type: 'text', text: 'What colour?' }, img(MAGENTA)],
+      'assistant',
+      [{ type: 'text', text: 'And these two?' }, img(TEAL), img(MAGENTA)],
+      [img(TEAL)],
+      [{ type: 'text', text: 'Broken.' }],
+    ])
+    expect(res.events.every(isSessionEvent)).toBe(true)
+    expect(res.blobs).toEqual(
+      new Map([
+        [blobName(MAGENTA), MAGENTA],
+        [blobName(TEAL), TEAL],
+      ]),
+    )
+    expect(res.left).toEqual({ media_without_mime: 1, media_without_bytes: 1 })
+    // Nothing in it is unknown to the gate any more.
+    expect(unknownLeft(res.left)).toEqual([])
   })
 
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {
