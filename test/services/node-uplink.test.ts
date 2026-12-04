@@ -583,6 +583,8 @@ describe("the master's side", () => {
       { id: 'u-1', cmd: 'send', argv: ['--now', '--', 'Monitor', 'urgent ok'], session: 'n-1', lane: null },
       { id: 'u-2', cmd: 'send', argv: ['--now', '--', 'Monitor', 'urgent dialog'], session: 'n-1', lane: null },
       { id: 'u-3', cmd: 'send', argv: ['--now', '--', 'Elsewhere', 'older node'], session: 'n-1', lane: null },
+      { id: 'u-4', cmd: 'send', argv: ['--now', '--', 'Monitor', 'delivery unknown'], session: 'n-1', lane: null },
+      { id: 'u-5', cmd: 'send', argv: ['--now', '--', 'Sleeper', 'wake from node'], session: 'n-1', lane: null },
     ]
     const urgentSeen: string[] = []
     const posted: [string, UplinkResult][] = []
@@ -608,7 +610,15 @@ describe("the master's side", () => {
       device: 'server-2',
       pane: 'w5:p1',
     } as Item
-    const cards = [mine, monitor, elsewhere]
+    const sleeper = {
+      key: '99999999-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      session: '99999999-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      name: 'Sleeper',
+      agent: 'claude',
+      sleeping: true,
+      pane: 'w2:p9',
+    } as Item
+    const cards = [mine, monitor, elsewhere, sleeper]
     const runner = createUplinkRunner({
       links: link.links,
       find: key => cards.find(i => i.key === key),
@@ -620,9 +630,12 @@ describe("the master's side", () => {
         throw new Error('not a thread command')
       },
       sendUrgent: async ({ target, prompt }) => {
+        if (target.sleeping) return { ok: false, queue: true, why: 'session is asleep' }
         urgentSeen.push(`${target.key}:${prompt}`)
         if (prompt.includes('urgent ok')) return { ok: true }
         if (prompt.includes('urgent dialog')) return { ok: false, queue: true, why: 'dialog open' }
+        if (prompt.includes('delivery unknown'))
+          return { ok: false, queue: false, error: 'delivery interrupted: check the session' }
         return { ok: false, queue: true, why: 'older node does not support --now' }
       },
     })
@@ -650,13 +663,25 @@ describe("the master's side", () => {
       ],
       err: [],
     })
-    expect(urgentSeen).toHaveLength(3)
+    expect(answer('u-4')).toEqual({
+      code: 1,
+      out: [],
+      err: ['delivery interrupted: check the session'],
+    })
+    expect(answer('u-5')).toEqual({
+      code: 0,
+      out: [
+        'ok · queued for Sleeper [99999999] on laptop (queued: session is asleep): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+      ],
+      err: [],
+    })
+    expect(urgentSeen).toHaveLength(4)
     expect(urgentSeen[0]).toContain('from worker; from server-1, answer with board send "@server-1:n-1"')
     expect(
       listEntries()
         .map(e => e.text)
         .sort(),
-    ).toEqual(['older node', 'urgent dialog'])
+    ).toEqual(['older node', 'urgent dialog', 'wake from node'])
   })
 
   test('#628 #772 board agents from a node lists every machine, a node not online marked, and is not remembered', async () => {

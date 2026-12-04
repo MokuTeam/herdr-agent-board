@@ -472,6 +472,41 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
       path: '/api/node/call',
       body: { cmd: 'send', argv: ['--now', '--', 'Monitor', 'from node'], session: ME, lane: null, files: [] },
     })
+
+    // Sleeping Claude target -> queues immediately with zero /urgent calls.
+    config(box, { port: server.port, nodes: { id: 'laptop' } })
+    boardPayload.items[1] = {
+      key: MON,
+      session: MON,
+      agent: 'claude',
+      name: 'Monitor',
+      pane: 'w1:p2',
+      cwd: 'C:\\Work',
+      status: 'sleeping',
+      sleeping: true,
+    } as never
+    const callsBeforeSleeper = urgentCalls.length
+    const sleeper = await send(box, ['--now', 'Monitor', 'queued sleeper'])
+    expect(sleeper.code).toBe(0)
+    expect(sleeper.out).toContain('(queued: session is asleep)')
+    expect(urgentCalls).toHaveLength(callsBeforeSleeper)
+
+    // 503 node-offline without notSent: true -> delivery unknown (exit 1, NOT queued).
+    boardPayload.items[1] = {
+      key: MON,
+      session: MON,
+      agent: 'claude',
+      name: 'Monitor',
+      pane: 'w1:p2',
+      cwd: 'C:\\Work',
+      status: 'working',
+    }
+    urgentAnswer = { status: 503, body: { error: 'node-offline', device: 'laptop' } }
+    const countBeforeDrop = scheduled(box).length
+    const drop = await send(box, ['--now', 'Monitor', 'must not queue twice'])
+    expect(drop.code).toBe(1)
+    expect(drop.out).toContain('went offline while delivering')
+    expect(scheduled(box)).toHaveLength(countBeforeDrop)
   } finally {
     server.stop(true)
   }
