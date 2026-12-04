@@ -156,7 +156,18 @@ type Known = { readonly [n: number]: 'v' | 'b' | Known }
 const CALL: Known = { 1: 'b', 2: 'b', 3: 'b', 7: 'b' }
 /** Field number of the body of each step type, and the body's fields. */
 const BODY: Readonly<Record<number, readonly [number, Known]>> = {
-  [STEP.USER_INPUT]: [19, { 2: 'b', 3: 'b', 4: 'b', 9: { 1: 'b', 2: 'b', 5: 'b' }, 12: 'b', 13: 'b', 18: 'b' }],
+  [STEP.USER_INPUT]: [
+    19,
+    {
+      2: 'b',
+      3: 'b',
+      4: 'b',
+      9: { 1: 'b', 2: 'b', 5: 'b', 23: { 2: 'v', 3: 'v', 4: 'v' } },
+      12: 'b',
+      13: 'b',
+      18: 'b',
+    },
+  ],
   [STEP.PLANNER_RESPONSE]: [20, { 1: 'b', 3: 'b', 6: 'b', 7: CALL, 8: 'b', 11: 'b', 12: 'v', 14: 'b', 15: 'b' }],
   [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v' }],
   [STEP.CHECKPOINT]: [
@@ -266,7 +277,8 @@ function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]
           if (item) left.push(item)
         } else if (f.n === 4 && f.wire === 2 && f.value.length) left.push('user_bytes:19.4')
       }
-      // An image: 19.9 {1: mime, 5: where agy saved a copy, 2: the bytes}; mime and bytes are what its model is given.
+      // An image: 19.9 {1: mime, 5: where agy saved a copy, 2: the bytes, and 23 {2: byte length, 3: width,
+      // 4: height} when agy scaled it to 2000 pixels a side}; mime and bytes are what its model is given.
       return { kind: 'user', text, left, media: fieldsOf(body, 9).map(mediaOf) }
     }
     case STEP.PLANNER_RESPONSE: {
