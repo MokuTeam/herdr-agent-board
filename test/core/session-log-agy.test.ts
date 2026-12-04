@@ -7,11 +7,13 @@ import { unknownLeft } from '../../src/core/agy-conversation.ts'
 import { type AgyStepRow, encodeStep, STEP, stepWatermark, userInputStep } from '../../src/core/agy-steps.ts'
 import {
   bytesField,
+  decodeFields,
   encodeFields,
   type Field,
   messageField as msg,
   varintField as num,
   stringField as str,
+  textOf,
 } from '../../src/core/protobuf.ts'
 import {
   blobName,
@@ -56,7 +58,14 @@ const base = (ref: string, s: number) => ({ id: `claude:${SRC}:${ref}`, at: at(s
 const log: SessionEvent[] = [
   { ...base('u0', 0), kind: 'user', parts: [{ type: 'text', text: 'before the summary' }] },
   { ...base('s1', 1), kind: 'summary', text: 'We looked at notes.txt.', upTo: `claude:${SRC}:u0` },
-  { ...base('u1', 2), kind: 'user', parts: [{ type: 'text', text: 'Read notes.txt and chip.png, Привет 50%' }] },
+  {
+    ...base('u1', 2),
+    kind: 'user',
+    parts: [
+      { type: 'text', text: 'Read notes.txt and chip.png, Привет 50%' },
+      { type: 'image', mime: 'image/png', blob: PNG_BLOB },
+    ],
+  },
   {
     ...base('a1', 3),
     kind: 'assistant',
@@ -474,29 +483,86 @@ describe('import what agy wrote', () => {
   })
 })
 
-describe('what the renderer cannot write is counted', () => {
-  test("a user's image, a result without its call, an empty answer, an error flag; a missing blob throws", () => {
+describe("a user's images", () => {
+  const userBlobs = new Map([
+    [blobName(MAGENTA), MAGENTA],
+    [blobName(TEAL), TEAL],
+  ])
+  const uopts = { ...ids, blob: (name: string) => userBlobs.get(name) }
+  const img = (bytes: Uint8Array) => ({ type: 'image' as const, mime: 'image/png', blob: blobName(bytes) })
+  const bodyOf = (row: AgyStepRow) =>
+    decodeFields(
+      (decodeFields(row.step_payload as Uint8Array).find(f => f.n === 19)?.value as Uint8Array) ?? new Uint8Array(),
+    )
+
+  test('are written as 19.9 {mime, bytes} after the text, and read back as the same events and blobs', () => {
+    const events: SessionEvent[] = [
+      { ...base('u1', 1), kind: 'user', parts: [{ type: 'text', text: 'What colour is it?' }, img(MAGENTA)] },
+      { ...base('a1', 2), kind: 'assistant', text: 'Magenta.', calls: [] },
+      { ...base('u2', 3), kind: 'user', parts: [img(TEAL)] },
+    ]
+    const out = renderAgy(events, uopts)
+    expect(out.left).toEqual({})
+    expect(out.rows.map(r => r.step_type)).toEqual([14, 15, 14])
+    expect(bodyOf(out.rows[0] as AgyStepRow).map(f => f.n)).toEqual([2, 3, 9])
+    const image = bodyOf(out.rows[0] as AgyStepRow).find(f => f.n === 9)?.value as Uint8Array
+    expect(decodeFields(image).map(f => [f.n, f.n === 1 ? textOf(f) : (f.value as Uint8Array).length])).toEqual([
+      [1, 'image/png'],
+      [2, MAGENTA.length],
+    ])
+    const back = importAgy(NEW, out.rows, null)
+    expect(back.left).toEqual({})
+    expect(back.events.map(content)).toEqual(events.map(content))
+    expect(back.blobs).toEqual(userBlobs)
+    expect(renderAgy(events, uopts).rows).toEqual(out.rows)
+  })
+
+  test('parts that interleave text and images: the texts joined in order, the images after, an image moved counted', () => {
     const events: SessionEvent[] = [
       {
         ...base('u1', 1),
         kind: 'user',
-        parts: [
-          { type: 'text', text: 'look' },
-          { type: 'image', mime: 'image/png', blob: PNG_BLOB },
-        ],
+        parts: [img(MAGENTA), { type: 'text', text: 'this one' }, img(TEAL), { type: 'text', text: 'and this' }],
       },
-      { ...base('u2', 2), kind: 'user', parts: [{ type: 'image', mime: 'image/png', blob: PNG_BLOB }] },
+      {
+        ...base('u2', 2),
+        kind: 'user',
+        parts: [{ type: 'text', text: 'last' }, img(TEAL), { type: 'text', text: '' }],
+      },
+    ]
+    const out = renderAgy(events, uopts)
+    expect(out.left).toEqual({ user_image_before_text: 2 })
+    const back = importAgy(NEW, out.rows, null)
+    expect(back.events.map(e => e.kind === 'user' && e.parts)).toEqual([
+      [{ type: 'text', text: 'this one\nand this' }, img(MAGENTA), img(TEAL)],
+      [{ type: 'text', text: 'last\n' }, img(TEAL)],
+    ])
+  })
+
+  test('an image whose blob is missing throws, naming it', () => {
+    const events: SessionEvent[] = [
+      { ...base('u1', 1), kind: 'user', parts: [{ type: 'text', text: 'hi' }, img(TEAL)] },
+    ]
+    expect(() => renderAgy(events, opts)).toThrow(
+      `the image ${blobName(TEAL)} of claude:${SRC}:u1 is not in the log's blobs`,
+    )
+  })
+})
+
+describe('what the renderer cannot write is counted', () => {
+  test('a result without its call, an empty answer, an error flag; a missing blob throws', () => {
+    const events: SessionEvent[] = [
       { ...base('r0', 3), kind: 'tool_result', call: 'toolu_gone', parts: [{ type: 'text', text: 'orphan' }] },
       { ...base('a1', 4), kind: 'assistant', text: '', calls: [] },
       { ...base('a2', 5), kind: 'assistant', text: '', calls: [{ id: 'toolu_1', name: 'Bash', input: null }] },
       { ...base('r1', 6), kind: 'tool_result', call: 'toolu_1', parts: [], error: true },
     ]
     const out = renderAgy(events, opts)
-    expect(out.rows.map(r => r.step_type)).toEqual([14, 15, 132])
-    expect(out.left).toEqual({ user_image: 2, orphan_result: 1, empty_assistant: 1, error_flag: 1 })
+    expect(out.rows.map(r => r.step_type)).toEqual([15, 132])
+    expect(out.left).toEqual({ orphan_result: 1, empty_assistant: 1, error_flag: 1 })
     const back = importAgy(NEW, out.rows, null)
-    expect(back.events[1]).toMatchObject({ calls: [{ id: 'toolu_1', name: 'Bash', input: {} }] })
-    expect(back.events[2]).toMatchObject({ call: 'toolu_1', parts: [] })
+    expect(back.events[0]).toMatchObject({ calls: [{ id: 'toolu_1', name: 'Bash', input: {} }] })
+    expect(back.events[1]).toMatchObject({ call: 'toolu_1', parts: [] })
     const missing = { ...opts, blob: () => undefined }
     expect(() => renderAgy(log, missing)).toThrow(/is not in the log's blobs/)
     expect(renderAgy([], opts)).toEqual({ rows: [], transcript: [], upTo: null, left: {} })
