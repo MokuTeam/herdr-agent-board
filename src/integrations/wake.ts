@@ -24,8 +24,19 @@ export interface BoardWake extends SleepProvider {
    * on (POST /profile). A wake started before `board move` existed has no such path: it says so.
    */
   moveProfile(session: string, dir: string): Promise<{ ok: true } | { ok: false; error: string }>
+  /**
+   * A session moved to another agent in its pane (#1117, `board switch`): wake holds the pane for
+   * it (POST /hold), or lets go of it with `release`. A wake started before board switch existed
+   * has no such path: `old` says so.
+   */
+  hold(pane: string, session: string, release?: boolean): Promise<WakeCall>
+  /** The move done (#1117): wake lets go of the pane and forgets the old session `from` (POST /moved). */
+  moved(pane: string, from: string): Promise<WakeCall>
   readonly mode: 'new'
 }
+
+/** What wake answered a call of the board's, or why it did not; `old`: a wake without that path. */
+export type WakeCall = { ok: true } | { ok: false; error: string; old?: true }
 
 /** The background question is asked again this long after the last one started. */
 const ASK_EVERY_MS = 5000
@@ -43,6 +54,9 @@ const portOf = (url: string): string => {
     return url
   }
 }
+/** What a wake started before board switch (#1117) existed answers /hold and /moved with. */
+const OLD_WAKE = 'wake started before board switch existed: restart it (Settings → Sleep and wake)'
+
 /** A fetch that gave up waiting (AbortSignal.timeout), as opposed to one that could not connect. */
 const isTimeout = (err: unknown): boolean =>
   typeof err === 'object' && err !== null && 'name' in err && (err.name === 'TimeoutError' || err.name === 'AbortError')
@@ -161,6 +175,30 @@ export function createBoardWake(o: {
     }
   }
 
+  /** POST `body` to wake's `path` (#1117): its answer, or why there is none; 404 is a wake older than the path. */
+  async function call(path: string, body: Record<string, unknown>): Promise<WakeCall> {
+    try {
+      const res = await fetchFn(`${o.url}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(answerMs()),
+      })
+      if (res.status === 404) {
+        await res.body?.cancel()
+        return { ok: false, error: OLD_WAKE, old: true }
+      }
+      const answer: unknown = await res.json()
+      if (isObject(answer) && answer.ok === true) return { ok: true }
+      return {
+        ok: false,
+        error: isObject(answer) && typeof answer.error === 'string' ? answer.error : `HTTP ${res.status}`,
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
   return {
     mode: 'new',
     async sleepers() {
@@ -178,6 +216,8 @@ export function createBoardWake(o: {
       return api.sleep(item)
     },
     reach,
+    hold: (pane, session, release) => call('/hold', { pane, session, ...(release && { release: true }) }),
+    moved: (pane, from) => call('/moved', { pane, from }),
     async moveProfile(session, dir) {
       try {
         const res = await fetchFn(`${o.url}/profile`, {

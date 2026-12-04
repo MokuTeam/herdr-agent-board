@@ -310,13 +310,16 @@ export function createTelegram(o: TelegramDeps): Telegram {
       else timer = setTimeout(done, ms)
     })
 
+  // A pane a move to another agent holds (#1117) gets nothing until the move is over.
   const deliver = (target: RouteTarget, items: RouteItem[]): Promise<RouteResult> =>
-    deliverTarget(target, items, {
-      herdr: o.herdr,
-      wakePane: t => o.engine.wakePane(t.pane),
-      timing,
-      log: o.log,
-    })
+    o.engine.held(target.pane)
+      ? Promise.resolve(BUSY)
+      : deliverTarget(target, items, {
+          herdr: o.herdr,
+          wakePane: t => o.engine.wakePane(t.pane),
+          timing,
+          log: o.log,
+        })
 
   function routeLocal(
     items: RouteItem[],

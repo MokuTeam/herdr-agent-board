@@ -100,6 +100,7 @@ import {
   lineFor,
   lookAgain,
   PROFILE_NOT_PLAIN,
+  paneBusy,
   putToSleep,
   type SleepMarks,
   type Timing,
@@ -171,6 +172,12 @@ export type TargetAnswer = { ok: true; pane: string; name: string; already?: tru
 /** POST /profile's answer: how many entries now name the new folder, or why none. */
 export type MoveAnswer = { ok: true; entries: number } | { ok: false; error: string }
 
+/** POST /hold's answer (#1117): held until `until`, let go of, or why not. */
+export type HoldAnswer = { ok: true; until?: number } | { ok: false; error: string }
+
+/** POST /moved's answer (#1117): how many of wake's records of the old session it forgot. */
+export type MovedAnswer = { ok: true; forgot: number } | { ok: false; error: string }
+
 /** A sleeper as `GET /sleeping?agents=all` lists it: Claude's as /sleeping does, then pi's (#178) and agy's (#631). */
 export type AnySleepingAnswer = SleepingAnswer | PiSleepingAnswer | AgySleepingAnswer | AgySleepingAnswer<'codex'>
 
@@ -222,6 +229,23 @@ export interface WakeEngine {
    * one's. A session not asleep here is refused.
    */
   moveProfile(session: unknown, dir: unknown): MoveAnswer
+  /**
+   * A pane a move to another agent holds (#1117, `board switch`), for the session it moves: until
+   * `release`, `moved` or HOLD_MS, a look neither marks it exited nor renames it, the reaper does
+   * not put it to sleep, wake and sleep refuse it, and the Telegram router waits. Refused while wake
+   * is busy with that pane, or holds it for another session.
+   */
+  hold(pane: unknown, session: unknown): HoldAnswer
+  /** The pane's hold for the session let go of: the move did not happen, the session is where it was. */
+  release(pane: unknown, session: unknown): HoldAnswer
+  /**
+   * The move done (#1117): the pane's hold let go of, and the old native session `from` forgotten
+   * wherever wake keeps it (an entry under any pane, one whose pane wake closed, an agy sleeper), so
+   * nothing wakes it into that pane again. The pane's own entry for the new session stays.
+   */
+  moved(pane: unknown, from: unknown): MovedAnswer
+  /** Whether a move holds the pane now. */
+  held(pane: string): boolean
   /** Puts the idle sessions due to sleep, at most maxPerRound, while wake and its reaper are on. */
   reapRound(): Promise<void>
   /** The reaper's verdict for every Claude pane (--reap-dry). */
@@ -251,6 +275,13 @@ const REGISTER_POLL_MS = 1000
 const GIVE_BACK_WAIT_MS = 10 * 60_000
 /** A pane given back this recently may still be the one a caller picked from an older look (#243). */
 const JUST_FREED_MS = 60_000
+/**
+ * How long a move's hold on a pane lasts at most (#1117): the board lets go of it when the move ends;
+ * this is for a board that stopped on the way.
+ */
+const HOLD_MS = 10 * 60_000
+/** Why wake leaves a held pane alone. */
+const MOVING = 'it is being moved to another agent: try again in a minute'
 /** Why a session whose transcript lookup threw (a stat Windows refuses: EPERM) stays up. */
 const TRANSCRIPT_UNREADABLE = 'its transcript cannot be read'
 
@@ -319,6 +350,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   const telegram: TelegramNow = { lastPoll: null, lastError: null, status: { state: 'off' } }
   /** Panes between /exit and the shell's prompt. */
   const going = new Set<string>()
+  /**
+   * Panes a move to another agent holds (#1117), by pane: the session it moves and until when.
+   * shortcut: kept in this process's memory only, so a wake restarted during a move forgets the
+   * hold (the move's own checks then decide); keep it beside the session file if that happens.
+   */
+  const holds = new Map<string, { session: string; until: number }>()
   let underWay = 0
 
   // The one writer of the session file: read once here, saved after each change. readWakeSessions
@@ -495,7 +532,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         ...(profile !== undefined && { profile }),
       })
     }
-    const r = rememberSeen(seen.snap, sessions, live, now(), going)
+    const r = rememberSeen(seen.snap, sessions, live, now(), leftAlone())
     if (r.changed) {
       sessions = r.sessions
       save()
@@ -511,6 +548,35 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     // Keep the wake ordering for setups without Codex sleepers.
     if (Object.keys(codexes).length) await rememberCodex(seen.snap)
     return seen
+  }
+
+  /** The pane's hold while it lasts (#1117); one that ran out is let go of here. */
+  function holdOf(pane: string | undefined): { session: string; until: number } | undefined {
+    if (!pane || !holds.size) return undefined
+    const h = holds.get(pane)
+    if (!h || now() < h.until) return h
+    holds.delete(pane)
+    deps.log(`the hold on ${pane} for ${h.session} ran out`)
+    return undefined
+  }
+
+  /** The panes a look leaves alone: those between /exit and the shell's prompt, and those a move holds. */
+  function leftAlone(): ReadonlySet<string> {
+    if (!holds.size) return going
+    const panes = new Set(going)
+    for (const pane of [...holds.keys()]) if (holdOf(pane)) panes.add(pane)
+    return panes
+  }
+
+  /** Whether `target` names a held pane: by its id, the session held there, or the pane of the session it names. */
+  function heldTarget(target: unknown, snap: SeenSnapshot): boolean {
+    if (!holds.size) return false
+    const want = String(target ?? '')
+      .trim()
+      .toLowerCase()
+    for (const [pane, h] of [...holds])
+      if ((pane.toLowerCase() === want || h.session.toLowerCase() === want) && holdOf(pane)) return true
+    return !!holdOf(find(target, snap)?.pane)
   }
 
   /** Sleepers whose pane wake closed or moved to another device, or whose session went to the archive: forgotten (#204, #631, #888). */
@@ -1573,6 +1639,58 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       return { ok: true, entries: asleep.length }
     },
 
+    hold(pane, session) {
+      const p = String(pane ?? '').trim()
+      const id = String(session ?? '').trim()
+      if (!p || !id) return { ok: false, error: 'a hold names a pane and a session' }
+      const other = holdOf(p)
+      if (other && other.session.toLowerCase() !== id.toLowerCase())
+        return { ok: false, error: `${p} is held for ${other.session}` }
+      // What wake does with the pane now (a sleep, a wake, a Telegram delivery) is not cut short.
+      if (going.has(p) || paneBusy(p))
+        return { ok: false, error: `wake is busy with ${p} right now: try again in a minute` }
+      const until = now() + HOLD_MS
+      holds.set(p, { session: id, until })
+      deps.log(`${p} held for ${id}: it moves to another agent`)
+      return { ok: true, until }
+    },
+
+    release(pane, session) {
+      const p = String(pane ?? '').trim()
+      const id = String(session ?? '').trim()
+      const h = holds.get(p)
+      if (h && h.session.toLowerCase() === id.toLowerCase()) {
+        holds.delete(p)
+        deps.log(`${p} let go of: ${id} stays where it was`)
+      }
+      return { ok: true }
+    },
+
+    moved(pane, from) {
+      const p = String(pane ?? '').trim()
+      const id = String(from ?? '').trim()
+      if (!p || !id) return { ok: false, error: 'a move names its pane and the session it left' }
+      const lower = id.toLowerCase()
+      if (holds.get(p)?.session.toLowerCase() === lower) holds.delete(p)
+      const kept = Object.entries(sessions).filter(([, e]) => e.session.toLowerCase() !== lower)
+      let forgot = Object.keys(sessions).length - kept.length
+      if (forgot) {
+        sessions = Object.fromEntries(kept)
+        save()
+      }
+      const agyKey = Object.keys(agys).find(k => k.toLowerCase() === lower)
+      if (agyKey) {
+        const { [agyKey]: _gone, ...rest } = agys
+        agys = rest
+        saveAgys()
+        forgot++
+      }
+      deps.log(`${id} moved to another agent in ${p}: ${forgot} of wake's records of it forgotten`)
+      return { ok: true, forgot }
+    },
+
+    held: pane => !!holdOf(pane),
+
     async sleepingAll() {
       const snap = await snapshotNow()
       const claude = sleepingOf(snap, sessions).filter(s => SESSION_ID.test(s.session))
@@ -1656,6 +1774,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     wake: (target, agent) =>
       during(async (): Promise<TargetAnswer> => {
         const seen = await look()
+        if (heldTarget(target, seen.snap)) return { ok: false, error: MOVING }
         if (agent === CODEX_AGENT)
           return wakeCodexTarget(target, seen.snap) ?? { ok: false, error: `no Codex session named ${String(target)}` }
         const s = find(target, seen.snap)
@@ -1688,6 +1807,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     sleep: (target, agent) =>
       during(async (): Promise<TargetAnswer> => {
         const seen = await look()
+        if (heldTarget(target, seen.snap)) return { ok: false, error: MOVING }
         if (agent === CODEX_AGENT) {
           const codex = agyPane(target, seen.snap, CODEX_AGENT)
           return codex
@@ -1722,7 +1842,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         return
       }
       const seen = await look()
-      const due = (await planOf(seen)).filter(p => p.sleep).slice(0, deps.settings().reaper.maxPerRound)
+      const due = (await planOf(seen))
+        .filter(p => p.sleep && !holdOf(p.pane))
+        .slice(0, deps.settings().reaper.maxPerRound)
       const codexDue = dueCodex(seen.snap)
       let codexSlots = deps.settings().reaper.maxPerRound - due.length
       // Wake or its reaper turned off meanwhile: the sleep under way finishes, no other starts.
@@ -1752,6 +1874,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     wakePane: pane =>
       during(async (): Promise<WakeOutcome> => {
+        if (holdOf(pane)) return { ok: false, why: 'busy', error: MOVING }
         const entry = sessions[pane]
         // A sleeper whose pane wake closed (#204), under its session id: it wakes in a new tab.
         if (isFreed(entry)) return wakeFreed(pane, deps.profiles())
