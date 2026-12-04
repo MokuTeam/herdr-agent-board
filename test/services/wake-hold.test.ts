@@ -15,7 +15,7 @@ import type { RouteItem } from '../../src/core/wake/route.ts'
 import { isFreed, type WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { withPane } from '../../src/services/wake/pane-ops.ts'
-import { BUSY, createTelegram } from '../../src/services/wake/telegram.ts'
+import { createTelegram, MOVING as MOVING_NOTE } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
@@ -301,7 +301,7 @@ test('the Telegram router waits while a move holds the pane: nothing typed, retr
     queued_at: new Date().toISOString(),
   }
   expect(engine.hold('w1:p1', SID)).toMatchObject({ ok: true })
-  expect(await telegram.route([item])).toEqual(BUSY)
+  expect(await telegram.route([item])).toEqual(MOVING_NOTE)
   expect(touched(w.io)).toEqual([])
   engine.release('w1:p1', SID)
   expect(await telegram.route([item])).toEqual({ ok: true })
