@@ -75,10 +75,10 @@ export function newAgyIds(): StepIds {
   return { cascade: randomUUID(), trajectory: randomUUID(), execution: randomUUID() }
 }
 
-/** The conversations this process wrote, by id: the only ones removeAgyConversation removes. */
-const writtenHere = new Map<string, { dbPath: string; brainDir: string; steps: number }>()
-
-export type AgyWriteResult = { ok: true; id: string; dbPath: string; brainDir: string } | { ok: false; error: string }
+/** A conversation written: its id, where it is and how many steps it holds, all a move record needs to remove it again. */
+export type AgyWriteResult =
+  | { ok: true; id: string; dbPath: string; brainDir: string; steps: number }
+  | { ok: false; error: string }
 
 const same = (a: Uint8Array | null, b: Uint8Array | null): boolean =>
   a === null || b === null ? a === b : Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0
@@ -153,8 +153,7 @@ export function writeAgyConversation(
     if (problems.length) throw new Error(`the conversation read back differs: ${problems.join('; ')}`)
     // Last, so agy never lists a conversation that is not whole.
     renameSync(tmp, dbPath)
-    writtenHere.set(id, { dbPath, brainDir, steps: render.rows.length })
-    return { ok: true, id, dbPath, brainDir }
+    return { ok: true, id, dbPath, brainDir, steps: render.rows.length }
   } catch (err) {
     for (const f of tmpFiles) rmSync(f, { force: true })
     if (wrote) cleanupAgyClone(root, id)
@@ -249,45 +248,58 @@ export function readAgyWorkspace(dbPath: string): string {
 }
 
 /**
- * Remove a conversation writeAgyConversation wrote in this process and agy has not added to: its
- * database with the -wal and -shm files and its brain folder. `written` is what the write returned.
- * Refused for any other id, and when the conversation holds more steps than were written or a request
- * agy sent (gen_metadata): agy has run it, and what it added is the user's.
+ * Remove a conversation writeAgyConversation wrote that agy has not run: its database with the -wal
+ * and -shm files and its brain folder. `written` is what the write returned, as a move record keeps it
+ * (nothing is held in memory, so it works after a restart). Removed only when the paths are the ones
+ * `root` gives for that id, the conversation holds exactly the steps written, and gen_metadata and
+ * executor_metadata are empty: otherwise agy has run it, and what it added is the user's. Each refusal
+ * says why.
  */
 export function removeAgyConversation(
   root: string,
   written: AgyWriteResult,
 ): { ok: true } | { ok: false; error: string } {
   if (!written.ok) return { ok: false, error: 'nothing was written' }
-  const mine = writtenHere.get(written.id)
-  if (
-    !mine ||
-    mine.dbPath !== written.dbPath ||
-    mine.brainDir !== written.brainDir ||
-    mine.dbPath !== join(root, 'conversations', `${written.id}.db`)
-  )
-    return { ok: false, error: `conversation ${written.id} was not written by the board in this run` }
-  if (existsSync(mine.dbPath)) {
-    let steps: number
-    let requests: number
-    try {
-      const db = new Database(mine.dbPath, { readonly: true })
-      try {
-        steps = (db.query('SELECT COUNT(*) AS n FROM steps').get() as { n: number }).n
-        requests = (db.query('SELECT COUNT(*) AS n FROM gen_metadata').get() as { n: number }).n
-      } finally {
-        db.close(false)
-      }
-    } catch (err) {
-      return { ok: false, error: `conversation ${written.id} could not be read: ${errorText(err)}` }
+  const id = written.id
+  if (!isAgySession(id)) return { ok: false, error: `not an agy conversation id: ${id}` }
+  const dbPath = join(root, 'conversations', `${id}.db`)
+  const brainDir = join(root, 'brain', id)
+  if (written.dbPath !== dbPath || written.brainDir !== brainDir)
+    return {
+      ok: false,
+      error: `conversation ${id}: ${written.dbPath} and ${written.brainDir} are not its database and brain folder under ${root}`,
     }
-    if (steps !== mine.steps || requests)
-      return {
-        ok: false,
-        error: `conversation ${written.id} has been run by agy (${steps} steps, ${mine.steps} written; ${requests} requests)`,
-      }
+  if (!Number.isSafeInteger(written.steps) || written.steps < 1)
+    return { ok: false, error: `conversation ${id}: ${written.steps} is not a number of steps written` }
+  if (!existsSync(dbPath)) return { ok: false, error: `conversation ${id} has no database at ${dbPath}` }
+  let steps: number
+  let requests: number
+  let executor: number
+  try {
+    const db = new Database(dbPath, { readonly: true })
+    try {
+      const count = (table: string) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n
+      steps = count('steps')
+      requests = count('gen_metadata')
+      executor = count('executor_metadata')
+    } finally {
+      db.close(false)
+    }
+  } catch (err) {
+    return { ok: false, error: `conversation ${id} could not be read: ${errorText(err)}` }
   }
-  cleanupAgyClone(root, written.id)
-  writtenHere.delete(written.id)
+  if (steps !== written.steps)
+    return {
+      ok: false,
+      error: `conversation ${id} holds ${steps} steps, ${written.steps} were written: agy has run it`,
+    }
+  if (requests || executor)
+    return {
+      ok: false,
+      error: `conversation ${id} has ${requests} rows in gen_metadata and ${executor} in executor_metadata: agy has run it`,
+    }
+  cleanupAgyClone(root, id)
+  if ([dbPath, `${dbPath}-wal`, `${dbPath}-shm`, brainDir].some(p => existsSync(p)))
+    return { ok: false, error: `conversation ${id} could not be removed whole` }
   return { ok: true }
 }

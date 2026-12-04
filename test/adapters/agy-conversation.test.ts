@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
+  type AgyWriteResult,
   newAgyIds,
   readAgyFingerprint,
   readAgyStepRows,
@@ -92,6 +93,7 @@ describe('writeAgyConversation', () => {
     const res = writeAgyConversation(root, ids, r, { cwd, now: Date.parse('2026-12-04T11:00:00.000Z') })
     expect(res).toEqual({
       ok: true,
+      steps: 4,
       id: ids.cascade,
       dbPath: join(root, 'conversations', `${ids.cascade}.db`),
       brainDir: join(root, 'brain', ids.cascade),
@@ -247,47 +249,74 @@ describe('readAgyWorkspace', () => {
 })
 
 describe('removeAgyConversation', () => {
-  test('removes what this run wrote, once, with its -wal, -shm and brain folder, and nothing else', () => {
+  /** What a move record keeps of a write: the result as JSON, read back after a restart. */
+  const saved = (res: AgyWriteResult): AgyWriteResult => JSON.parse(JSON.stringify(res))
+
+  test('a saved write result removes the conversation with its -wal, -shm and brain folder, and nothing else', () => {
     const root = tempRoot()
     const snap = seedHome(root)
     const before = snap()
     const res = writeAgyConversation(root, ids, render(), { cwd: root })
-    expect(res.ok).toBe(true)
-    if (!res.ok) return
+    if (!res.ok) throw new Error(res.error)
+    expect(res.steps).toBe(4)
     readAgyStepRows(res.dbPath) // a read-only open leaves -wal and -shm beside it
     expect(existsSync(`${res.dbPath}-shm`)).toBe(true)
-    expect(removeAgyConversation(root, res)).toEqual({ ok: true })
+    expect(removeAgyConversation(root, saved(res))).toEqual({ ok: true })
     expect(readdirSync(join(root, 'conversations'))).toEqual([`${SRC}.db`])
     expect(readdirSync(join(root, 'brain'))).toEqual([SRC])
     expect(snap()).toEqual(before)
-    expect(removeAgyConversation(root, res)).toEqual({
+    expect(removeAgyConversation(root, saved(res))).toEqual({
       ok: false,
-      error: `conversation ${ids.cascade} was not written by the board in this run`,
+      error: `conversation ${ids.cascade} has no database at ${res.dbPath}`,
     })
   })
 
-  test('refuses a conversation it did not write, another root, and one agy has run', () => {
+  test('refused, with the reason, when agy added a step, sent a request or ran a tool', () => {
+    for (const [sql, error] of [
+      [
+        'INSERT INTO steps (idx, step_type, status) VALUES (4, 14, 3)',
+        `conversation ${ids.cascade} holds 5 steps, 4 were written: agy has run it`,
+      ],
+      [
+        "INSERT INTO gen_metadata (idx, data) VALUES (0, x'01')",
+        `conversation ${ids.cascade} has 1 rows in gen_metadata and 0 in executor_metadata: agy has run it`,
+      ],
+      [
+        "INSERT INTO executor_metadata (idx, data) VALUES (0, x'01')",
+        `conversation ${ids.cascade} has 0 rows in gen_metadata and 1 in executor_metadata: agy has run it`,
+      ],
+    ] as const) {
+      const root = tempRoot()
+      const res = writeAgyConversation(root, ids, render(), { cwd: root })
+      if (!res.ok) throw new Error(res.error)
+      const db = new Database(res.dbPath)
+      db.exec(sql)
+      db.close(false)
+      expect(removeAgyConversation(root, saved(res))).toEqual({ ok: false, error })
+      expect([existsSync(res.dbPath), existsSync(res.brainDir)]).toEqual([true, true])
+    }
+  })
+
+  test('refused when the paths are not the ones the root gives for the id, or there is nothing to count', () => {
     const root = tempRoot()
     const snap = seedHome(root)
-    const theirs = {
-      ok: true as const,
-      id: SRC,
-      dbPath: join(root, 'conversations', `${SRC}.db`),
-      brainDir: join(root, 'brain', SRC),
-    }
-    expect(removeAgyConversation(root, theirs).ok).toBe(false)
     const res = writeAgyConversation(root, ids, render(), { cwd: root })
     if (!res.ok) throw new Error(res.error)
-    expect(removeAgyConversation(tempRoot(), res).ok).toBe(false)
-    expect(removeAgyConversation(root, { ...res, brainDir: join(root, 'brain', SRC) }).ok).toBe(false)
-    const db = new Database(res.dbPath)
-    db.query('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(new Uint8Array([1]))
-    db.close(false)
-    expect(removeAgyConversation(root, res)).toEqual({
-      ok: false,
-      error: `conversation ${ids.cascade} has been run by agy (4 steps, 4 written; 1 requests)`,
-    })
-    expect(existsSync(res.dbPath)).toBe(true)
+    const other = tempRoot()
+    const outside = [
+      removeAgyConversation(other, res),
+      removeAgyConversation(root, { ...res, dbPath: join(other, 'conversations', `${ids.cascade}.db`) }),
+      removeAgyConversation(root, { ...res, brainDir: join(root, 'brain', SRC) }),
+      removeAgyConversation(root, { ...res, id: SRC }),
+      removeAgyConversation(root, { ...res, id: '../x', dbPath: join(root, 'x.db') }),
+      removeAgyConversation(root, { ...res, steps: 0 }),
+      removeAgyConversation(root, { ok: false, error: 'x' }),
+    ]
+    expect(outside.map(r => r.ok)).toEqual([false, false, false, false, false, false, false])
+    expect(!outside[0]?.ok && outside[0]?.error).toBe(
+      `conversation ${ids.cascade}: ${res.dbPath} and ${res.brainDir} are not its database and brain folder under ${other}`,
+    )
+    expect([existsSync(res.dbPath), existsSync(res.brainDir)]).toEqual([true, true])
     expect(Object.keys(snap())).toHaveLength(3)
   })
 })
