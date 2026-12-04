@@ -69,13 +69,16 @@ export class RewoundError extends Error {
 }
 
 /**
- * The native history changed between the two reads of one import: a record is no longer where the
- * first read found it (the session file was rewritten, not only added to). Reading it again can
- * succeed; `ref` names the record that moved.
+ * The second read of one import did not give the lines of the first: a record is not where the
+ * first read found it. The session file was rewritten or cut between the reads, or the source did
+ * not give its lines anew (a function that returned an iterator it had given before). Reading the
+ * file again can succeed; `ref` names the record the second read did not find.
  */
 export class ChangedWhileReadError extends Error {
   constructor(readonly ref: string) {
-    super(`the session's history changed while it was read (at ${ref}): read it again`)
+    super(
+      `the second read of the session's history did not give the lines of the first (at ${ref}): the file was rewritten or cut, or the source did not give its lines anew`,
+    )
     this.name = 'ChangedWhileReadError'
   }
 }

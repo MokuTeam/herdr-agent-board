@@ -805,10 +805,14 @@ describe('the source', () => {
     expect(r.left).toMatchObject({ 'unreadable line': 1 })
   })
 
-  test('a file rewritten or cut between the two reads is refused, to be read again', () => {
+  test('a second read that does not give the lines of the first is refused: a file rewritten or cut, an iterator given twice', () => {
     let reads = 0
     const rewritten = () => (reads++ ? SPLIT.map(l => l.replace('"uuid":"b3"', '"uuid":"x3"')) : SPLIT)
     expect(() => importClaude(rewritten, { session: SID })).toThrow(ChangedWhileReadError)
+    const lines = SPLIT[Symbol.iterator]()
+    expect(() => importClaude(() => lines, { session: SID })).toThrow(
+      'did not give the lines of the first (at b1): the file was rewritten or cut, or the source did not give its lines anew',
+    )
     let cuts = 0
     const cut = () => (cuts++ ? SPLIT.slice(0, 4) : SPLIT)
     expect(() => importClaude(cut, { session: SID })).toThrow(ChangedWhileReadError)

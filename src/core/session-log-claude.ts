@@ -152,8 +152,8 @@ function indexLines(
  * The records of the chain, in its order: from `whole` when the lines were read once. Else the
  * lines are read again, as many as the first read found (a file that grew since is read as it
  * was), and only those of records that give events are parsed; a record the file holds before the
- * one it follows on the chain waits for it. A record not where the first read found it throws
- * ChangedWhileReadError.
+ * one it follows on the chain waits for it. A record not where the first read found it (the
+ * file was rewritten or cut, or `again` gave an iterator already read) throws ChangedWhileReadError.
  */
 function* chainRecords(
   chain: readonly Place[],
@@ -325,9 +325,11 @@ export interface ClaudeImport {
  * keeps an index of the records that can be on the chain (where each is, and a record that gives
  * no event slim); the second parses only the lines of the chain's records that give events, as
  * many lines as the first read found. So a session file is never held whole, only the index, the
- * events and their blobs. A file that only grew between the reads is read as it was at the first;
- * one rewritten throws ChangedWhileReadError. Any other iterable (a generator) can be read once:
- * the records that give events are held until the import ends.
+ * events and their blobs. A file that only grew between the reads is read as it was at the first.
+ * A second read that does not give the lines of the first (the file was rewritten or cut, or the
+ * function did not return a fresh iterable) throws ChangedWhileReadError; a file gone between the
+ * reads is the reader's own error. Any other iterable (a generator) can be read once: the records
+ * that give events are held until the import ends.
  */
 export function importClaude(lines: ClaudeLines, { session, after = null }: ClaudeImport): ImportResult {
   const left: Record<string, number> = {}
