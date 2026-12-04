@@ -12,7 +12,7 @@ import { scheduledJobs } from '../../src/adapters/wake-transcripts.ts'
 import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import type { RouteItem } from '../../src/core/wake/route.ts'
-import type { WakeSessions } from '../../src/core/wake/sessions.ts'
+import { isFreed, type WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { withPane } from '../../src/services/wake/pane-ops.ts'
 import { BUSY, createTelegram } from '../../src/services/wake/telegram.ts'
@@ -212,8 +212,16 @@ test('moved: the old session forgotten wherever wake keeps it, the hold let go o
     panes: [claudePane('w1:p2', SID2), { pane_id: 'w1:p1', tab_id: 't1', workspace_id: 'w1', cwd: PROJECT }],
     sessions: {
       'w1:p1': { session: SID, name: 'Billing', seen_at: at },
-      // An older pane it was asleep in, and a pane-less sleeper of it (#204): forgotten too.
+      // An older pane it was asleep in, and a sleeper of it whose pane wake closed (#204), kept
+      // under its session id: forgotten too.
       'w1:p9': { session: SID, name: 'Billing', seen_at: at - MINUTE, slept_at: at - MINUTE, exited: true },
+      [SID]: {
+        session: SID,
+        name: 'Billing',
+        seen_at: at - 2 * MINUTE,
+        slept_at: at - 2 * MINUTE,
+        freed: { pane: 'w1:p7', workspace: 'w1', workspaceLabel: 'Main' },
+      },
       'w1:p2': { session: SID2, name: 'Ledger', seen_at: at },
     },
     agys: { [AGY]: { session: AGY, name: 'Notes', pane: 'w1:p3', cwd: PROJECT, argv: [], slept_at: at } },
@@ -221,7 +229,8 @@ test('moved: the old session forgotten wherever wake keeps it, the hold let go o
   const engine = createWakeEngine(w.deps)
   expect(engine.hold('w1:p1', SID)).toMatchObject({ ok: true })
 
-  expect(engine.moved('w1:p1', SID.toUpperCase())).toEqual({ ok: true, forgot: 2 })
+  expect(isFreed(readSessions(w.file)[SID])).toBe(true)
+  expect(engine.moved('w1:p1', SID.toUpperCase())).toEqual({ ok: true, forgot: 3 })
   expect(engine.held('w1:p1')).toBe(false)
   expect(Object.keys(readSessions(w.file))).toEqual(['w1:p2'])
   // agy to Claude: the agy session forgotten, the Claude one that now runs in the pane kept.
