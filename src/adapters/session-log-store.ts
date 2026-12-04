@@ -65,17 +65,23 @@ export const readSessionLog = (id: string): { events: SessionEvent[]; bad: numbe
  * line once logs are written often.
  */
 export function appendSessionLog(id: string, events: readonly SessionEvent[]): number {
-  for (const e of events)
-    if (!isSessionEvent(e)) throw new Error(`not a session event: ${JSON.stringify(e)?.slice(0, 200)}`)
+  // What is written must read back as the same event: JSON drops an undefined, turns NaN into null.
+  const written = events.map(e => {
+    const line = isSessionEvent(e) ? eventLine(e) : ''
+    const back: unknown = line ? JSON.parse(line) : null
+    if (!isSessionEvent(back) || !Bun.deepEquals(back, e))
+      throw new Error(`not a session event as a line reads it back: ${String(JSON.stringify(e)).slice(0, 200)}`)
+    return { id: e.id, line }
+  })
   const path = join(made(sessionLogDir(id)), 'events.jsonl')
   return withLock(path, () => {
     const text = readText(path)
     const known = new Set(readEventLines(text).events.map(e => e.id))
     const lines: string[] = []
-    for (const e of events) {
+    for (const e of written) {
       if (known.has(e.id)) continue
       known.add(e.id)
-      lines.push(eventLine(e))
+      lines.push(e.line)
     }
     if (!lines.length) return 0
     const head = text && !text.endsWith('\n') ? `${text}\n` : text

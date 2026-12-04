@@ -61,6 +61,28 @@ describe('events', () => {
     expect(existsSync(join(sessionLogsDir(), 'log-1', 'events.jsonl'))).toBe(false)
   })
 
+  test('an event whose line would not read back as itself is refused before anything is written', () => {
+    const origin = { provider: 'claude', session: 's1', ref: 'a' }
+    const call = (input: unknown): SessionEvent => ({
+      id: eventId(origin),
+      at: '2026-12-04T10:00:00.000Z',
+      origin,
+      kind: 'assistant',
+      text: '',
+      calls: [{ id: 't1', name: 'X', input }],
+    })
+    // JSON leaves out an undefined input (the line would read back as no event) and turns NaN into null.
+    for (const input of [undefined, { n: Number.NaN }, [undefined]])
+      expect(() => appendSessionLog('log-1', [user('0', 'ok'), call(input)])).toThrow(/reads it back/)
+    expect(existsSync(join(sessionLogsDir(), 'log-1', 'events.jsonl'))).toBe(false)
+    // A key that is undefined reads back as no key: the same event.
+    const loose: SessionEvent = { ...call({ a: 1 }) }
+    if (loose.kind === 'assistant') loose.model = undefined as unknown as string
+    expect('model' in loose).toBe(true)
+    expect(appendSessionLog('log-1', [loose])).toBe(1)
+    expect(readSessionLog('log-1')).toEqual({ events: [call({ a: 1 })], bad: 0 })
+  })
+
   test('a last line cut short is counted on read, and the next event starts on a line of its own', () => {
     appendSessionLog('log-1', [user('1', 'a')])
     const file = join(sessionLogsDir(), 'log-1', 'events.jsonl')

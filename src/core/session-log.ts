@@ -111,7 +111,8 @@ const isPart = (v: unknown): v is Part =>
   ((v.type === 'text' && isStr(v.text)) ||
     (v.type === 'image' && isText(v.mime, 1) && isStr(v.blob) && BLOB.test(v.blob)))
 const isParts = (v: unknown): v is Part[] => Array.isArray(v) && v.every(isPart)
-const isCall = (v: unknown): v is Call => isRec(v) && isText(v.id, 1) && isStr(v.name) && 'input' in v
+// An input of undefined is not written to a line at all: such a call would not read back.
+const isCall = (v: unknown): v is Call => isRec(v) && isText(v.id, 1) && isStr(v.name) && v.input !== undefined
 const isOrigin = (v: unknown): v is Origin =>
   isRec(v) && isText(v.provider, 1) && !v.provider.includes(':') && isText(v.session, 1) && isText(v.ref, 1)
 
