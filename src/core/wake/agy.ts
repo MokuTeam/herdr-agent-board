@@ -9,6 +9,7 @@
 // Pure: the wake process reads herdr, the processes and the files, and hands them in.
 import { AGY_AGENT, isAgySession } from '../agy.ts'
 import { sameDir } from '../launch/names.ts'
+import { MODEL_NEEDED, plainModel } from '../resume.ts'
 import { asFreedPlace, type FreedPlace } from './freed.ts'
 
 /** An Antigravity CLI session put to sleep. */
@@ -75,21 +76,38 @@ export function asAgySleepers(value: unknown): AgySleepers | null {
   return Object.fromEntries(kept)
 }
 
-/** The line typed into a pane to wake the session; null when `session` is not a conversation UUID. */
-export function agyWakeLine(session: string): string | null {
-  return isAgySession(session) ? `board resume --agy ${session}` : null
+/**
+ * The line typed into a pane to wake the session, with `--model <name>` when one is given (#1117);
+ * null when `session` is not a conversation UUID, or the model is not a plainModel.
+ */
+export function agyWakeLine(session: string, model?: string): string | null {
+  if (!isAgySession(session) || (model !== undefined && !plainModel(model))) return null
+  return `board resume --agy ${session}${model === undefined ? '' : ` --model ${model}`}`
 }
 
-export const AGY_RESUME_USAGE = 'board resume --agy <conversation id>'
+export const AGY_RESUME_USAGE = 'board resume --agy <conversation id> [--model <name>]'
 
-/** `board resume --agy <id>`'s conversation UUID; throws with the usage. */
-export function parseAgyResume(args: readonly string[]): string {
-  const rest = args.filter(a => a !== '--agy')
+/** `board resume --agy <id> [--model <name>]`'s conversation UUID, and the model; throws with the usage. */
+export function parseAgyResumeArgs(args: readonly string[]): { session: string; model?: string } {
+  const rest: string[] = []
+  let model: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const arg = String(args[i])
+    if (arg === '--agy') continue
+    if (arg === '--model') {
+      const value = args[++i]
+      if (value === undefined || !plainModel(value)) throw new Error(`${MODEL_NEEDED}. ${AGY_RESUME_USAGE}`)
+      model = value
+    } else rest.push(arg)
+  }
   if (rest.length !== 1) throw new Error(`which Antigravity session? ${AGY_RESUME_USAGE}`)
   const id = String(rest[0])
   if (!isAgySession(id)) throw new Error(`"${id}" is not an Antigravity conversation id. ${AGY_RESUME_USAGE}`)
-  return id
+  return { session: id, ...(model !== undefined && { model }) }
 }
+
+/** `board resume --agy <id>`'s conversation UUID; throws with the usage. */
+export const parseAgyResume = (args: readonly string[]): string => parseAgyResumeArgs(args).session
 
 // `agy --help` options, by what a wake does with them. Kept: interactive session options
 // (permissions, workspace dirs, agent/model/effort/mode, sandbox, remote, settings). Dropped:
@@ -148,11 +166,13 @@ export function isAgyProgram(program: unknown): boolean {
  * it (or `fallback`, e.g. `launch.agy`, when `argv` is empty): `agy`, the interactive options kept,
  * then `--conversation <session>`. Positional prompts and everything after `--` are left out.
  * Unknown `--name=value` options are kept; an unknown `--name` without `=` returns `{ error }`.
+ * `model` (#1117, `--model`) stands in for the `--model` the command line had.
  */
 export function agyResumeArgv(
   argv: readonly string[],
   session: string,
   fallback: readonly string[] = [AGY_AGENT],
+  model?: string,
 ): { argv: string[] } | { error: string } {
   const source = argv.length ? argv : fallback.length ? fallback : [AGY_AGENT]
   const [first, ...rest] = source
@@ -164,7 +184,9 @@ export function agyResumeArgv(
     if (!arg.startsWith('-') || arg === '-') continue
     const eq = arg.indexOf('=')
     const name = eq > 0 ? arg.slice(0, eq) : arg
-    if (VALUE_KEPT.has(name)) {
+    if (model !== undefined && name === '--model') {
+      if (eq < 0) i++
+    } else if (VALUE_KEPT.has(name)) {
       if (eq > 0) kept.push(arg)
       else if (i + 1 < rest.length) kept.push(arg, String(rest[++i]))
     } else if (VALUE_DROPPED.has(name)) {
@@ -174,7 +196,7 @@ export function agyResumeArgv(
     else if (eq > 0) kept.push(arg)
     else return { error: `its command line has an option wake cannot read: ${arg}` }
   }
-  return { argv: [...kept, '--conversation', session] }
+  return { argv: [...kept, ...(model === undefined ? [] : ['--model', model]), '--conversation', session] }
 }
 
 /** A pane as herdr's snapshot shows it, the fields read here. */

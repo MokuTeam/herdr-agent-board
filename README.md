@@ -4923,9 +4923,9 @@ board todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | done <key> [--why "
                           promise of yours you defer, printed with its key; done closes your own,
                           and on the user's tells them it is done (they confirm); see Tasks
 board doctor              what is set up on this computer, and what is missing
-board resume <session id> [--profile <id>]
+board resume <session id> [--profile <id>] [--model <name>]
                           resumes that session here, in its own Claude profile (what herdr types
-                          into a restored pane); see Claude profiles
+                          into a restored pane), on the model named if one is; see Claude profiles
 board resume --pi <pi session id>
                           resumes a pi session wake put to sleep here, with the command line and
                           the account it had (what wake types into its pane); see Sleep and wake

@@ -1,0 +1,128 @@
+// `--model` on the resume forms (#1117): `board resume <id> [--profile <p>] --model <m>` and
+// `board resume --agy <id> --model <m>`, which board switch types into a pane to start the target on
+// the model asked for. The model is typed as one word, so only a plain one is taken; without one,
+// every line and command line is what it was.
+import { describe, expect, test } from 'bun:test'
+import { parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
+import { agyResumeArgv, agyWakeLine, parseAgyResume, parseAgyResumeArgs } from '../../src/core/wake/agy.ts'
+import { wakeLine } from '../../src/core/wake/rules.ts'
+
+const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
+const AGY = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
+const HOME = '/home/u'
+
+/** Words that are not a model a pane may be given: a space, shell syntax, quotes, an option, other alphabets, nothing. */
+const NOT_MODELS = ['opus 4', 'opus;rm -rf /', '$(id)', "o'pus", '"opus"', '-x', '--verbose', 'опус', 'opus%20', '']
+
+test('a plain model: letters, digits, dot, underscore, colon and dash, not a dash first', () => {
+  for (const m of ['opus', 'claude-opus-4-1', 'sonnet', 'gemini-3.1-pro', 'vendor:model_v2', '4o'])
+    expect(plainModel(m)).toBe(true)
+  for (const m of NOT_MODELS) expect(plainModel(m)).toBe(false)
+})
+
+describe('board resume <id> --model', () => {
+  test('parsed in any order beside --profile; a word that is not a plain model refused with the usage', () => {
+    expect(parseResume([SID, '--model', 'opus'])).toEqual({ session: SID, model: 'opus' })
+    expect(parseResume(['--model', 'opus', SID, '--profile', 'work'])).toEqual({
+      session: SID,
+      profile: 'work',
+      model: 'opus',
+    })
+    expect(parseResume([SID])).toEqual({ session: SID })
+    expect(() => parseResume([SID, '--model'])).toThrow(/--model needs a model name.*--model <name>/)
+    for (const m of NOT_MODELS) expect(() => parseResume([SID, '--model', m])).toThrow(/--model needs a model name/)
+  })
+
+  test('Claude runs with --model before --resume, in place of one launch.args or the profile had', () => {
+    const plan = (o: { model?: string; args?: string[]; profileArgs?: string[] }) =>
+      resumePlan({
+        session: SID,
+        ...(o.model !== undefined && { model: o.model }),
+        profile: 'work',
+        card: null,
+        profiles: [
+          {
+            id: 'work',
+            title: 'Work',
+            dir: '/home/u/.claude-work',
+            color: '#888888',
+            hidden: false,
+            ...(o.profileArgs && { args: o.profileArgs }),
+          },
+        ],
+        launch: { ...(o.args && { args: o.args }) },
+        env: {},
+        home: HOME,
+        platform: 'linux',
+      }).argv
+    expect(plan({})).toEqual(['claude', '--resume', SID])
+    expect(plan({ model: 'opus' })).toEqual(['claude', '--model', 'opus', '--resume', SID])
+    expect(plan({ model: 'opus', args: ['--model', 'haiku', '--verbose'], profileArgs: ['--model=sonnet'] })).toEqual([
+      'claude',
+      '--verbose',
+      '--model',
+      'opus',
+      '--resume',
+      SID,
+    ])
+    // Without one, what launch.args and the profile say stays as it was.
+    expect(plan({ args: ['--model', 'haiku'], profileArgs: ['--model=sonnet'] })).toEqual([
+      'claude',
+      '--model',
+      'haiku',
+      '--model=sonnet',
+      '--resume',
+      SID,
+    ])
+    expect(() => plan({ model: 'opus;id' })).toThrow(/not a model name/)
+  })
+
+  test('the wake line carries the model after the profile; without one it is the line it was', () => {
+    expect(wakeLine(SID)).toBe(`board resume ${SID}`)
+    expect(wakeLine(SID, 'work')).toBe(`board resume ${SID} --profile work`)
+    expect(wakeLine(SID, 'work', 'opus')).toBe(`board resume ${SID} --profile work --model opus`)
+    expect(wakeLine(SID, null, 'claude-opus-4-1')).toBe(`board resume ${SID} --model claude-opus-4-1`)
+    // A profile that is not plain is left out, as before; a model that is not plain gives no line at all.
+    expect(wakeLine(SID, 'Work profile', 'opus')).toBe(`board resume ${SID} --model opus`)
+    for (const m of NOT_MODELS) expect(wakeLine(SID, 'work', m)).toBeNull()
+    expect(wakeLine('pane-w1:p1', 'work', 'opus')).toBeNull()
+  })
+})
+
+describe('board resume --agy <id> --model', () => {
+  test('parsed beside --agy; the old parser still gives the id alone', () => {
+    expect(parseAgyResumeArgs(['--agy', AGY])).toEqual({ session: AGY })
+    expect(parseAgyResumeArgs(['--model', 'gemini-3.1-pro', '--agy', AGY])).toEqual({
+      session: AGY,
+      model: 'gemini-3.1-pro',
+    })
+    expect(parseAgyResume(['--agy', AGY, '--model', 'gemini-3.1-pro'])).toBe(AGY)
+    expect(() => parseAgyResumeArgs(['--agy', AGY, '--model'])).toThrow(/--model needs a model name.*--model <name>/)
+    for (const m of NOT_MODELS)
+      expect(() => parseAgyResumeArgs(['--agy', AGY, '--model', m])).toThrow(/--model needs a model name/)
+    expect(() => parseAgyResumeArgs(['--agy', '--model', 'opus'])).toThrow(/which Antigravity session/)
+  })
+
+  test('the wake line carries the model; without one it is the line it was', () => {
+    expect(agyWakeLine(AGY)).toBe(`board resume --agy ${AGY}`)
+    expect(agyWakeLine(AGY, 'gemini-3.1-pro')).toBe(`board resume --agy ${AGY} --model gemini-3.1-pro`)
+    for (const m of NOT_MODELS) expect(agyWakeLine(AGY, m)).toBeNull()
+  })
+
+  test('agy runs with the model named in place of the one its command line or launch.agy had', () => {
+    const argv = ['agy', '--model', 'old', '--sandbox', '--model=older', '--effort', 'high']
+    expect(agyResumeArgv(argv, AGY, ['agy'], 'new')).toEqual({
+      argv: ['agy', '--sandbox', '--effort', 'high', '--model', 'new', '--conversation', AGY],
+    })
+    expect(agyResumeArgv([], AGY, ['agy', '--model', 'old'], 'new')).toEqual({
+      argv: ['agy', '--model', 'new', '--conversation', AGY],
+    })
+    // Without one: as before, the model it had kept.
+    expect(agyResumeArgv(argv, AGY, ['agy'])).toEqual({
+      argv: ['agy', '--model', 'old', '--sandbox', '--model=older', '--effort', 'high', '--conversation', AGY],
+    })
+    expect(agyResumeArgv(['agy', '--unknown-flag'], AGY, ['agy'], 'new')).toEqual({
+      error: 'its command line has an option wake cannot read: --unknown-flag',
+    })
+  })
+})
