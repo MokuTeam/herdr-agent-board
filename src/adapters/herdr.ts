@@ -249,12 +249,19 @@ export function asAgent(answer: unknown): HerdrAgent | null {
 }
 
 /** The agent in a pane, or null when the pane has none. */
-export async function agentGet(pane: string, timeoutMs = 30_000): Promise<HerdrAgent | null> {
+export async function agentGet(
+  pane: string,
+  timeoutMs = 30_000,
+  includeTerminal = false,
+): Promise<(HerdrAgent & { terminal?: string | null }) | null> {
   const answer = await herdr(['agent', 'get', pane], timeoutMs)
   const agent = asAgent(answer)
-  if (agent?.kind !== CODEX_AGENT || agent.session) return agent
+  if (!agent) return null
+  if (!includeTerminal && (agent.kind !== CODEX_AGENT || agent.session)) return agent
   const terminal = isRecord(answer) && isRecord(answer.agent) ? stringAt(answer.agent, 'terminal_id') : null
-  return { ...agent, session: (await resumedSession(pane, terminal ?? '')) ?? null }
+  const session =
+    agent.kind === CODEX_AGENT && !agent.session ? await resumedSession(pane, terminal ?? '') : agent.session
+  return { ...agent, session, ...(includeTerminal && { terminal }) }
 }
 
 const isPid = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0

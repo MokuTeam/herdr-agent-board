@@ -19,14 +19,16 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
+import { createOutbox } from '../../src/adapters/node-outbox.ts'
 import { makeKey } from '../../src/core/backup-file.ts'
 import { boxBytes, generateKey, sign } from '../../src/core/team.ts'
 import { generateBoxKey } from '../../src/core/team-box.ts'
+import { createNodeUplink } from '../../src/services/node/uplink.ts'
 import { startHarness } from '../hub/harness.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { tool } from '../support/mcp-client.ts'
 import { type FakePane, nodeBoard, nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { SCREEN } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
@@ -1113,8 +1115,14 @@ test('thread turn routes by authenticated device even when two nodes share a nat
   await cardLane(pair.master.url, 'atlas')
   const made = await cli(other.box, ['--session', S, 'thread', 'new', '--lane', 'atlas', '--to', K, 'Build'])
   expect(made.code, made.stderr).toBe(0)
+  async function drain(n: PairNode) {
+    const dir = join(stateFolder(n.box), 'node', 'outbox')
+    await waitFor('thread turn acknowledged', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+  }
   async function turn(n: PairNode, phase: string, session = S, wait = '0') {
-    return call(n, { cmd: 'thread', argv: ['turn', phase, String(Date.now()), wait, 'p1'], session })
+    const answer = await call(n, { cmd: 'thread', argv: ['turn', phase, String(Date.now()), wait, 'p1'], session })
+    if (answer.state === 'kept') await drain(n)
+    return answer
   }
   expect(await turn(other, 'start', K)).toMatchObject({ state: 'answered', code: 126 })
   expect(await turn(node, 'start', 'wrong-sid')).toMatchObject({ state: 'answered', code: 126 })
@@ -1133,6 +1141,7 @@ test('thread turn routes by authenticated device even when two nodes share a nat
       stdout: 'ignore',
     })
     expect(await proc.exited).toBe(0)
+    await drain(node)
   }
   const reminders = () => {
     const dir = join(stateFolder(pair.master.box), 'schedule')
@@ -1145,8 +1154,8 @@ test('thread turn routes by authenticated device even when two nodes share a nat
           })
       : []
   }
-  expect(await turn(other, 'start')).toMatchObject({ state: 'answered', code: 0 })
-  expect(await turn(other, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(other, 'start')).toMatchObject({ state: 'kept' })
+  expect(await turn(other, 'stop')).toMatchObject({ state: 'kept' })
   expect(reminders()).toHaveLength(0)
   await waitFor('threads feature flag', async () => {
     const path = join(stateFolder(node.box), 'node', 'master-flags.json')
@@ -1182,16 +1191,234 @@ test('thread turn routes by authenticated device even when two nodes share a nat
         data.devices.some(d => d.id === node.id && d.link.state === 'online'),
       )
   await waitFor('uplink after restart', ready)
-  expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
-  expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(node, 'start')).toMatchObject({ state: 'kept' })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'kept' })
   expect(reminders()).toHaveLength(0)
   expect(notices()).toHaveLength(1)
-  expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(node, 'start')).toMatchObject({ state: 'kept' })
   expect((await cli(node.box, ['--session', S, 'thread', 'post', 'atlas-1', '--summary', 'Progress'])).code).toBe(0)
-  expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'kept' })
   expect(reminders()).toHaveLength(0)
   expect(notices()).toHaveLength(1)
-  expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
-  expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(await turn(node, 'start')).toMatchObject({ state: 'kept' })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'kept' })
   expect(reminders()).toHaveLength(1)
 }, 60_000)
+
+test('a paired thread turn is kept when the master is offline', async () => {
+  const pair = await nodePair({
+    count: 1,
+    env: ENV,
+    masterCfg: { threads: true },
+    panes: (_id, box) => pane(box),
+  })
+  const node = pair.nodes[0]
+  if (!node) throw new Error('need the node')
+  herdrOf(node.box, pane(node.box))
+  nodeConfigFile(node)
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  pair.master.proc.kill()
+  await pair.master.proc.exited
+  const body = await call(node, {
+    cmd: 'thread',
+    argv: ['turn', 'start', String(Date.now()), '0', 'p1'],
+    session: S,
+  })
+  expect(body).toMatchObject({ state: 'kept' })
+  expect(outboxCount(node)).toBe(1)
+  await waitFor('Threads enabled on node', async () => {
+    const file = join(stateFolder(node.box), 'node', 'master-flags.json')
+    return existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).on.includes('threads')
+  })
+  await nativeHook(node, 'hook', { hook_event_name: 'Stop', session_id: S }, { CLAUDE_CODE_SESSION_ID: 'pane-p1' })
+  expect(
+    createOutbox({ dir: outboxOf(node) })
+      .list()
+      .map(call => [call.argv[1], call.session]),
+  ).toEqual([
+    ['start', S],
+    ['stop', 'pane-p1'],
+  ])
+}, 30_000)
+
+test('Claude thread turn verifies the native SID independently of fork, term and pane card keys', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  box.state({
+    'agent get': {
+      result: { agent: { pane_id: 'p1', terminal_id: 't1', agent: 'claude', agent_session: { value: S } } },
+    },
+  })
+  const outbox = createOutbox({ dir: join(box.dir, 'outbox') })
+  const up = createNodeUplink({
+    outbox,
+    items: () => [{ key: 'fork-card', session: S, pane: 'p1', agent: 'claude' }],
+    log: () => {},
+  })
+  async function turn(id: string, session: string, nativeSid: string, phase = 'start') {
+    return up.call({ id, cmd: 'thread', argv: ['turn', phase, '100', '0', 'p1', nativeSid], session })
+  }
+  expect((await turn('foreign', 'fork-card', 'another-sid')).body).toMatchObject({ code: 126 })
+  expect((await turn('foreign', 'fork-other', S)).body).toMatchObject({ code: 126 })
+  expect((await turn('foreign', 'term-t2', S)).body).toMatchObject({ code: 126 })
+  expect((await turn('foreign', 'pane-p2', S)).body).toMatchObject({ code: 126 })
+  for (const [id, key] of ['fork-card', 'term-t1', 'pane-p1'].entries()) {
+    expect((await turn(`valid-${id}`, key, S)).body).toMatchObject({ state: 'kept' })
+  }
+  expect((await turn('valid-0', 'fork-card', S)).body).toMatchObject({ state: 'kept' })
+  expect((await turn('a-stop', 'fork-card', S, 'stop')).body).toMatchObject({ state: 'kept' })
+  up.close()
+  const restarted = createNodeUplink({ outbox, log: () => {} })
+  const reader = restarted.stream(new Request('http://127.0.0.1')).body?.getReader()
+  if (!reader) throw new Error('need the restarted stream')
+  const replay: Record<string, unknown>[] = []
+  try {
+    await reader.read()
+    for (let i = 0; i < 4; i++) {
+      const row = new TextDecoder().decode((await reader.read()).value)
+      const data = row.split('\n')[1]
+      if (!data?.startsWith('data: ')) throw new Error('need a queued call')
+      replay.push(JSON.parse(data.slice('data: '.length)))
+    }
+  } finally {
+    await reader.cancel()
+    restarted.close()
+  }
+  expect(replay.map(row => [row.id, row.session])).toEqual([
+    ['valid-0', 'fork-card'],
+    ['valid-1', 'term-t1'],
+    ['valid-2', 'pane-p1'],
+    ['a-stop', 'fork-card'],
+  ])
+  expect(replay[0]?.argv).toEqual(['turn', 'start', '100', '0', 'p1'])
+})
+
+async function nativeHook(
+  node: PairNode,
+  entrypoint: 'hook' | 'codex-hook' | 'agy-hook',
+  input: Record<string, unknown>,
+  env: Record<string, string> = {},
+): Promise<number> {
+  const start = performance.now()
+  const proc = Bun.spawn([process.execPath, join(root, `src/entrypoints/${entrypoint}.ts`)], {
+    env: { ...node.box.env, HERDR_PANE_ID: 'p1', PI_CODING_AGENT: '', CLAUDE_CODE_SESSION_ID: '', ...env },
+    stdin: new TextEncoder().encode(JSON.stringify({ cwd: node.box.dir, ...input })),
+    stdout: 'ignore',
+  })
+  expect(await proc.exited).toBe(0)
+  return performance.now() - start
+}
+
+test('Threads off on the paired master produces zero hook HTTP calls to Board', async () => {
+  const { node } = await threadPair(false)
+  const flagFile = join(stateFolder(node.box), 'node', 'master-flags.json')
+  await waitFor('master says Threads off', async () => {
+    if (!existsSync(flagFile)) return false
+    const flags = JSON.parse(readFileSync(flagFile, 'utf8'))
+    return flags.master === 'laptop' && !flags.on.includes('threads')
+  })
+  const received: string[] = []
+  const board = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      received.push(new URL(req.url).pathname)
+      return new Response('unexpected hook request', { status: 500 })
+    },
+  })
+  try {
+    writeConfig(node.box, {
+      port: board.port,
+      node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+      threads: true,
+    })
+    for (const event of ['UserPromptSubmit', 'Stop', 'StopFailure']) {
+      await nativeHook(node, 'hook', { hook_event_name: event, session_id: S, prompt: 'Build' })
+    }
+    const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+    for (const agent of ['codex', 'agy'] as const) {
+      node.box.state({
+        'agent get': { result: { agent: { pane_id: 'p1', agent, agent_session: { value: sid } } } },
+      })
+      if (agent === 'codex') {
+        for (const event of ['UserPromptSubmit', 'Stop']) {
+          await nativeHook(node, 'codex-hook', { hook_event_name: event, session_id: sid, prompt: 'Build' })
+        }
+      } else {
+        for (const event of ['PreInvocation', 'Stop']) {
+          await nativeHook(node, 'agy-hook', { hookEventName: event, conversationId: sid, invocationNum: 1 })
+        }
+      }
+    }
+    expect(received).toEqual([])
+    expect(outboxCount(node)).toBe(0)
+  } finally {
+    board.stop(true)
+  }
+}, 30_000)
+
+test.skipIf(process.env.BOARD_MEASURE_THREAD_HOOK !== '1')(
+  'Claude hook latency with Threads enabled, with the paired master online and offline',
+  async () => {
+    const baselinePair = await threadPair(false)
+    const { pair, node } = await threadPair()
+    const flagsAre = (target: PairNode, on: boolean) => {
+      const file = join(stateFolder(target.box), 'node', 'master-flags.json')
+      return waitFor(
+        'master Threads flag',
+        async () => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).on.includes('threads') === on,
+      )
+    }
+    const events = ['UserPromptSubmit', 'Stop']
+    const sample = async (target: PairNode, count: number) => {
+      const times: Record<string, number[]> = {}
+      for (let i = 0; i < count; i++) {
+        for (const event of events) {
+          const elapsed = await nativeHook(target, 'hook', { hook_event_name: event, session_id: S, prompt: 'Build' })
+          times[event] ??= []
+          times[event].push(elapsed)
+        }
+      }
+      return times
+    }
+    const count = 20
+    await flagsAre(baselinePair.node, false)
+    await sample(baselinePair.node, 2)
+    const baseline = await sample(baselinePair.node, count)
+    expect(outboxCount(baselinePair.node)).toBe(0)
+    await flagsAre(node, true)
+    await sample(node, 2)
+    const online = await sample(node, count)
+    await waitFor('online calls acknowledged', async () => outboxCount(node) === 0)
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const offline = await sample(node, count)
+    expect(outboxCount(node)).toBe(count * events.length)
+    const stats = (values: number[]) => {
+      const sorted = [...values].sort((a, b) => a - b)
+      const p50 =
+        ((sorted[Math.floor((sorted.length - 1) / 2)] ?? 0) + (sorted[Math.floor(sorted.length / 2)] ?? 0)) / 2
+      return { p50: Number(p50.toFixed(2)), max: Number(Math.max(...sorted).toFixed(2)) }
+    }
+    for (const event of events) {
+      const base = baseline[event] ?? []
+      const alive = online[event] ?? []
+      const away = offline[event] ?? []
+      console.log(
+        JSON.stringify({
+          event,
+          count,
+          baselineMs: stats(base),
+          onlineMs: stats(alive),
+          offlineMs: stats(away),
+          addedOnlineMs: stats(alive.map((ms, i) => ms - (base[i] ?? 0))),
+          addedOfflineMs: stats(away.map((ms, i) => ms - (base[i] ?? 0))),
+        }),
+      )
+    }
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    expect(restarted.proc).toBeDefined()
+    await waitFor('offline calls retried and acknowledged', async () => outboxCount(node) === 0)
+  },
+  60_000,
+)

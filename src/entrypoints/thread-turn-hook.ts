@@ -11,7 +11,7 @@ export function threadTurnsEnabled(cfg: Settings | null): boolean {
   return nodeConfig(cfg.node) ? !!nodeMasterFlags(cfg)?.on.includes('threads') : !!threadsConfig(cfg.threads)
 }
 
-/** The hook supplies its own verified session key. Only the authenticated uplink adds the device prefix. */
+/** The hook supplies its own verified session key. The node checks native identity before forwarding the card key. */
 export async function threadTurn(
   cfg: Settings,
   assignee: string,
@@ -19,6 +19,7 @@ export async function threadTurn(
   pane: string | null,
   at = Date.now(),
   codex?: { prompt?: string },
+  nativeSid = assignee,
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (nodeConfig(cfg.node)) {
@@ -28,7 +29,7 @@ export async function threadTurn(
       2500,
     )({
       cmd: 'thread',
-      argv: ['turn', phase, String(at), phase === 'stop' && hasThreadWait(assignee) ? '1' : '0', pane],
+      argv: ['turn', phase, String(at), phase === 'stop' && hasThreadWait(assignee) ? '1' : '0', pane, nativeSid],
       session: assignee,
       lane: null,
       files: [],
