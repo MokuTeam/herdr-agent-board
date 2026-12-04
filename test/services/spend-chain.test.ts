@@ -315,6 +315,24 @@ describe('an earlier session counted once, on the sheet as in the report', () =>
       [PD, 1],
     ])
   })
+
+  test('a link naming a profile whose folder no longer has its file: found in another, on the sheet as in the report', async () => {
+    const s = probe()
+    // PA was left in the work profile; the board has moved its file to the default one since.
+    const chain: ChainLink[] = [{ provider: 'claude', profile: 'work', session: PA, to: MOVED_1 }, head(PC, MOVED_1)]
+    rewriteCard(PC, () => ({ key: PC, chain }))
+    const c = await sessionSpend(
+      s.deps,
+      itemOf({ key: PC, cwd: s.cwd, agent: 'claude', transcript: s.paths[PC] ?? '', chain: chainView(chain) }),
+      { zone: 'UTC' },
+    )
+    expect(c?.total.total).toBe(1110)
+    expect(c?.chain).toEqual({ sessions: 2, counted: 2, agy: 0, missing: 0, elsewhere: 0 })
+    expect(await rows(s)).toEqual([
+      [PC, 1110],
+      [PD, 1],
+    ])
+  })
 })
 
 describe("the board's report over the chain", () => {

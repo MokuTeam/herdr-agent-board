@@ -118,6 +118,10 @@ async function chainSpend(
   for (const link of links) {
     if (seen.has(link.session)) continue
     seen.add(link.session)
+    // shortcut: only card files say whose past a session is, so a live session with no card file
+    // that another card names as its past counts on both sheets (the report keeps its own row), and
+    // so may the past of a card whose file is gone, which its item's chain stands in for; give this
+    // the board's items, as collectSpend has them, when such cards show up in practice.
     if (past.get(link.session)?.key !== item.key) {
       elsewhere++
       continue
@@ -159,8 +163,9 @@ function profileDirs(profiles: ProfileSet): string[] {
 }
 
 /**
- * A Claude Code session's file, in the folder of the profile its link names; in every profile's
- * when the link names none known here.
+ * A Claude Code session's file: in the folder of the profile its link names first, then in every
+ * other profile's, as the board may have moved the session to another profile since (the report
+ * finds it there too).
  */
 function claudeFile(
   deps: Pick<Deps, 'profiles' | 'homes'>,
@@ -168,8 +173,9 @@ function claudeFile(
   cwd: string,
 ): string | null {
   const profiles = deps.profiles()
-  const dir = link.profile ? profiles.list.find(p => p.id === link.profile)?.dir : undefined
-  for (const d of dir ? [dir] : profileDirs(profiles)) {
+  const named = link.profile ? profiles.list.find(p => p.id === link.profile)?.dir : undefined
+  const dirs = profileDirs(profiles)
+  for (const d of named ? [named, ...dirs.filter(other => normDir(other) !== normDir(named))] : dirs) {
     const file = deps.homes.forDir(d).transcriptPath(link.session, cwd)
     if (file) return file
   }
