@@ -118,13 +118,15 @@ export const WORK_MELT = 0.12
 export const OVER_MELT = 0.2
 /** Fine snow: grains a column of a ledge in view gets in one settle pass, before the odds of its state. */
 export const FINE_SNOW = 0.006
-/** Floor drifts grow over time from HEAP_CAP.floor up to FLOOR_CAP_MAX cells (64 CSS px). */
-export const FLOOR_CAP_MAX = 32
+/** Floor drifts grow over time from HEAP_CAP.floor up to FLOOR_CAP_MAX cells (128 CSS px). */
+export const FLOOR_CAP_MAX = 64
 export const FLOOR_GROW_SEC = 480
-export const FLOOR_FINE_SNOW = 0.036
+export const FLOOR_FINE_SNOW = 0.072
 export const FLOOR_DUST_TICKS = 40
+/** Minimum clearance between a card's bottom edge and floor snowdrifts below it, cells (12 CSS px). */
+export const FLOOR_CARD_GAP = 6
 /** Separate grain budget for floor drifts so growing drifts never steal capacity from cards. */
-export const FLOOR_EXTRA_GRAINS = 32_000
+export const FLOOR_EXTRA_GRAINS = 64_000
 /** Max snow spray particles thrown from the snowblower chute at once. */
 export const SPRAY_CAP = 96
 /** The share of a poured heap that falls past each card under it. */
@@ -151,7 +153,7 @@ const KIND = 0x7f
 const GRAIN_Q = GRAIN | QUEUED
 const BRUSHED_Q = BRUSHED | QUEUED
 const BOX_HEADROOM = 8
-const MAX_STACK = 48
+const MAX_STACK = 76
 const FLOOR_ID = '\u0000floor'
 
 export type CardCol = 'work' | 'me' | 'ext' | 'done' | 'idle'
@@ -269,6 +271,8 @@ export interface SnowWorld {
   floorPeak: number
   floorSaltShift: number
   floorClearing: boolean
+  /** Per-column ceiling for floor drifts so tall drifts never cover cards above them. */
+  floorLimit: Uint8Array
   /** Pre-allocated pool for snow thrown from the snowblower chute during a clear. */
   sprayCount: number
   sprayX: Float32Array
@@ -503,6 +507,7 @@ export function createSnowWorld(
     floorPeak: HEAP_CAP.floor,
     floorSaltShift: 0,
     floorClearing: false,
+    floorLimit: new Uint8Array(0),
     sprayCount: 0,
     sprayX: new Float32Array(SPRAY_CAP),
     sprayY: new Float32Array(SPRAY_CAP),
@@ -566,6 +571,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
     w.tilesY = Math.ceil(w.capRows / TILE)
     w.tileGrains = new Uint16Array(w.tilesX * w.tilesY)
     w.tileDirty = new Uint8Array(w.tilesX * w.tilesY)
+    w.floorLimit = new Uint8Array(cols).fill(FLOOR_CAP_MAX)
     wipe(w)
     w.kept = kept
     if (floored && cols > 0) {
@@ -987,7 +993,7 @@ export function floorCapPeak(ageSeconds: number): number {
   return Math.round(HEAP_CAP.floor + (FLOOR_CAP_MAX - HEAP_CAP.floor) * ease)
 }
 
-function fillFloorCap(cap: Uint8Array, peak: number, salt: number): number {
+function fillFloorCap(cap: Uint8Array, peak: number, salt: number, limit?: Uint8Array): number {
   const width = cap.length
   if (width === 0) return 1
   const p1 = unit(mix(salt, 11)) * Math.PI * 2
@@ -996,13 +1002,16 @@ function fillFloorCap(cap: Uint8Array, peak: number, salt: number): number {
   const w1 = Math.max(0.65, width / 220)
   const w2 = Math.max(1.3, width / 115)
   const w3 = Math.max(2.6, width / 48)
+  const hasLimit = limit !== undefined && limit.length === width
   for (let i = 0; i < width; i++) {
     const t = (i + 0.5) / width
     const broad = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * w1 + p1)
     const mid = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * w2 + p2)
     const ripple = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * w3 + p3)
     const wave = 0.18 + 0.82 * (0.58 * broad + 0.3 * mid + 0.12 * ripple) ** 1.35
-    cap[i] = Math.max(2, Math.round(peak * wave))
+    let h = Math.max(2, Math.round(peak * wave))
+    if (hasLimit && h > (limit[i] as number)) h = limit[i] as number
+    cap[i] = h
   }
   relax(cap)
   let capMax = 1
@@ -1012,8 +1021,56 @@ function fillFloorCap(cap: Uint8Array, peak: number, salt: number): number {
 
 function updateFloorCap(w: SnowWorld): void {
   if (!w.floor) return
-  if (w.floorPeak <= HEAP_CAP.floor && w.floorSaltShift === 0) return
-  w.floor.capMax = fillFloorCap(w.floor.cap, w.floorPeak, mix(w.floor.salt, w.floorSaltShift + 1))
+  if (w.floorPeak <= HEAP_CAP.floor && w.floorSaltShift === 0) {
+    const base = heapCap(w.floor.x1 - w.floor.x0, 'floor', w.floor.salt, false)
+    if (w.floorLimit.length === base.length) {
+      for (let i = 0; i < base.length; i++) {
+        const lim = w.floorLimit[i] as number
+        if ((base[i] as number) > lim) base[i] = lim
+      }
+      relax(base)
+    }
+    w.floor.cap.set(base)
+    let capMax = 1
+    for (let i = 0; i < base.length; i++) capMax = Math.max(capMax, base[i] as number)
+    w.floor.capMax = capMax
+    return
+  }
+  w.floor.capMax = fillFloorCap(w.floor.cap, w.floorPeak, mix(w.floor.salt, w.floorSaltShift + 1), w.floorLimit)
+}
+
+let limitScratch = new Uint8Array(0)
+
+function updateFloorLimit(w: SnowWorld, rects: readonly CardRect[]): boolean {
+  const floor = w.floor
+  if (!floor || w.cols === 0) return false
+  const cols = w.cols
+  if (w.floorLimit.length !== cols) w.floorLimit = new Uint8Array(cols).fill(FLOOR_CAP_MAX)
+  if (limitScratch.length < cols) limitScratch = new Uint8Array(cols)
+  limitScratch.fill(FLOOR_CAP_MAX, 0, cols)
+  const floorRow = floor.row
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i]
+    if (!r || r.height === undefined || r.height <= 0) continue
+    const bottomRow = Math.ceil((r.top + r.height) / CELL)
+    const room = Math.max(2, Math.min(FLOOR_CAP_MAX, floorRow - bottomRow - FLOOR_CARD_GAP))
+    if (room >= FLOOR_CAP_MAX) continue
+    const x0 = Math.max(0, Math.floor(r.left / CELL) - 4)
+    const x1 = Math.min(cols, Math.ceil((r.left + r.width) / CELL) + 4)
+    for (let x = x0; x < x1; x++) {
+      if (room < (limitScratch[x] as number)) limitScratch[x] = room
+    }
+  }
+  const lim = w.floorLimit
+  let changed = false
+  for (let x = 0; x < cols; x++) {
+    const next = limitScratch[x] as number
+    if ((lim[x] as number) !== next) {
+      lim[x] = next
+      changed = true
+    }
+  }
+  return changed
 }
 
 /**
@@ -1493,6 +1550,8 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
     dropLedge(w, l, instant)
     w.ledges.delete(l.id)
   }
+
+  if (updateFloorLimit(w, rects)) updateFloorCap(w)
 
   // Every heap that moves is taken up before any is put down, so none lands on another in passing.
   const landing: Ledge[] = []
@@ -2285,12 +2344,47 @@ export function floorSnowCount(w: SnowWorld): number {
   return count
 }
 
-function spawnSpray(w: SnowWorld, x: number, y: number, count: number, rand: () => number): void {
+export type ClearEasterEgg = 'none' | 'snowman' | 'wave' | 'beanie'
+
+export const EASTER_EGG_ODDS: Readonly<Record<Exclude<ClearEasterEgg, 'none'>, number>> = {
+  snowman: 0.08,
+  wave: 0.07,
+  beanie: 0.05,
+}
+
+export function rollClearEasterEgg(rand: () => number = Math.random): ClearEasterEgg {
+  const r = rand()
+  if (r < EASTER_EGG_ODDS.snowman) return 'snowman'
+  if (r < EASTER_EGG_ODDS.snowman + EASTER_EGG_ODDS.wave) return 'wave'
+  if (r < EASTER_EGG_ODDS.snowman + EASTER_EGG_ODDS.wave + EASTER_EGG_ODDS.beanie) return 'beanie'
+  return 'none'
+}
+
+/** Tallest drift column currently standing on the floor ledge, in cells. */
+export function floorMaxHeight(w: SnowWorld): number {
+  const floor = w.floor
+  if (!floor?.solid) return 0
+  let max = 0
+  for (let x = floor.x0; x < floor.x1; x++) {
+    const h = heapHeight(w, floor, x)
+    if (h > max) max = h
+  }
+  return max
+}
+
+/** Chooses how many clearing passes (2..4) the snowblower makes based on floor drift height. */
+export function planClearPasses(maxHeightCells: number): number {
+  if (maxHeightCells <= 14) return 2
+  if (maxHeightCells <= 34) return 3
+  return 4
+}
+
+function spawnSpray(w: SnowWorld, x: number, y: number, count: number, rand: () => number, sprayDir: -1 | 1 = 1): void {
   for (let n = 0; n < count && w.sprayCount < SPRAY_CAP; n++) {
     const idx = w.sprayCount++
     w.sprayX[idx] = x + (rand() - 0.5) * 6
     w.sprayY[idx] = y + (rand() - 0.5) * 4
-    w.sprayVx[idx] = 60 + rand() * 120
+    w.sprayVx[idx] = sprayDir * (60 + rand() * 120)
     w.sprayVy[idx] = -(150 + rand() * 130)
     w.sprayR[idx] = 1.6 + rand() * 2.1
     w.sprayAge[idx] = 0
@@ -2330,35 +2424,74 @@ function stepSpray(w: SnowWorld, dt: number): void {
 
 /**
  * Clears snow on the floor between `fromPx` and `toPx` (board content px), leaving card ledges
- * untouched. Optionally emits snow particles out of the snowblower chute.
+ * untouched. Optionally removes a fractional strip (`fraction` 0..1) from the top of the drift
+ * and emits snow particles out of the snowblower chute in `sprayDir`.
  */
 export function clearFloorRange(
   w: SnowWorld,
   fromPx: number,
   toPx: number,
-  opts?: { chutePx?: number | undefined; chuteYPx?: number | undefined; rand?: (() => number) | undefined },
+  opts?: {
+    chutePx?: number | undefined
+    chuteYPx?: number | undefined
+    sprayDir?: -1 | 1 | undefined
+    fraction?: number | undefined
+    rand?: (() => number) | undefined
+  },
 ): number {
   const floor = w.floor
   if (!floor?.solid || w.cols === 0) return 0
   const minPx = Math.min(fromPx, toPx)
   const maxPx = Math.max(fromPx, toPx)
-  const c0 = Math.max(floor.x0, Math.floor(minPx / CELL))
-  const c1 = Math.min(floor.x1 - 1, Math.ceil(maxPx / CELL))
+  const c0 = Math.max(floor.x0, minPx === maxPx ? Math.floor(minPx / CELL) : Math.ceil(minPx / CELL))
+  const c1 = Math.min(floor.x1 - 1, minPx === maxPx ? c0 : Math.ceil(maxPx / CELL) - 1)
   if (c0 > c1) return 0
+  const frac = opts?.fraction ?? 1
+  if (frac <= 0) return 0
   const { kind, cols } = w
   const top = Math.max(0, floor.row - MAX_STACK - 6)
   let minY = floor.row
   let removed = 0
-  for (let x = c0; x <= c1; x++) {
-    for (let y = floor.row - 1; y >= top; y--) {
-      const i = y * cols + x
-      const k = (kind[i] as number) & KIND
-      if (k === LEDGE) break
-      if (k >= GRAIN) {
-        takeSnow(w, i, x, y)
-        wakeAround(w, i, x)
-        if (y < minY) minY = y
-        removed++
+  if (frac >= 1) {
+    for (let x = c0; x <= c1; x++) {
+      for (let y = floor.row - 1; y >= top; y--) {
+        const i = y * cols + x
+        const k = (kind[i] as number) & KIND
+        if (k === LEDGE) break
+        if (k >= GRAIN) {
+          takeSnow(w, i, x, y)
+          wakeAround(w, i, x)
+          if (y < minY) minY = y
+          removed++
+        }
+      }
+    }
+  } else {
+    for (let x = c0; x <= c1; x++) {
+      let colGrains = 0
+      let highestY = floor.row
+      for (let y = floor.row - 1; y >= top; y--) {
+        const i = y * cols + x
+        const k = (kind[i] as number) & KIND
+        if (k === LEDGE) break
+        if (k >= GRAIN) {
+          colGrains++
+          highestY = y
+        }
+      }
+      if (colGrains === 0) continue
+      const take = Math.min(colGrains, Math.max(1, Math.ceil(colGrains * frac)))
+      let taken = 0
+      for (let y = highestY; y < floor.row && taken < take; y++) {
+        const i = y * cols + x
+        const k = (kind[i] as number) & KIND
+        if (k >= GRAIN) {
+          takeSnow(w, i, x, y)
+          wakeAround(w, i, x)
+          if (y < minY) minY = y
+          removed++
+          taken++
+        }
       }
     }
   }
@@ -2366,7 +2499,7 @@ export function clearFloorRange(
     markRect(w, c0, minY, c1, floor.row, true)
     if (opts?.chutePx !== undefined && opts?.chuteYPx !== undefined) {
       const burst = Math.min(10, Math.max(1, Math.ceil(removed / 5)))
-      spawnSpray(w, opts.chutePx, opts.chuteYPx, burst, opts.rand ?? Math.random)
+      spawnSpray(w, opts.chutePx, opts.chuteYPx, burst, opts.rand ?? Math.random, opts.sprayDir ?? 1)
     }
   }
   return removed

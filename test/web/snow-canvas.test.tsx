@@ -688,6 +688,129 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  test('clearing drives multiple passes back and forth, ignores extra clicks, and never triggers easter eggs while idle (#1092)', async () => {
+    const realRand = Math.random
+    // Force 'none' easter egg so timing is exact and verify idle never shows any egg.
+    Math.random = () => 0.95
+    const { unmount } = await mount()
+    try {
+      const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      const snowman = win.document.querySelector<HTMLElement>('.snow-frog-snowman')
+      const beanie = win.document.querySelector<SVGGElement>('.snow-frog-beanie')
+      const armWave = win.document.querySelector<SVGGElement>('.snow-frog-arm-wave')
+      expect(btn).not.toBeNull()
+      expect(snowman?.hidden).toBe(true)
+      expect(beanie?.style.display).toBe('none')
+      expect(armWave?.style.display).toBe('none')
+
+      await frames(30)
+      expect(btn?.dataset.egg).toBeUndefined()
+
+      await act(async () => {
+        btn?.click()
+      })
+      expect(btn?.dataset.clearing).toBe('1')
+
+      // Sample scaleX sign across the multi-pass drive: Pass 1 faces left (+), Pass 2 turns & faces right (-).
+      let sawLeftPass = false
+      let sawRightPass = false
+      let clickedMidClear = false
+      for (let step = 0; step < 30; step++) {
+        await frames(10)
+        const m = btn?.style.transform.match(/scale\(([-\d.]+),\s*([-\d.]+)\)/)
+        if (m) {
+          const sx = Number(m[1])
+          if (sx > 0.7) sawLeftPass = true
+          if (sx < -0.7) {
+            sawRightPass = true
+            if (!clickedMidClear) {
+              clickedMidClear = true
+              await act(async () => {
+                btn?.click()
+              })
+              expect(btn?.dataset.clearing).toBe('1')
+            }
+          }
+        }
+        if (btn?.dataset.clearing === undefined) break
+      }
+
+      expect(sawLeftPass).toBe(true)
+      expect(sawRightPass).toBe(true)
+      expect(btn?.dataset.clearing).toBeUndefined()
+      expect(btn?.dataset.egg).toBeUndefined()
+    } finally {
+      Math.random = realRand
+      await unmount()
+    }
+  })
+
+  test('easter eggs (snowman, wave, beanie) appear only after a clear with reduced motion off (#1092)', async () => {
+    const realRand = Math.random
+    try {
+      for (const [roll, expectedEgg] of [
+        [0.01, 'snowman'],
+        [0.1, 'wave'],
+        [0.17, 'beanie'],
+      ] as const) {
+        Math.random = () => roll
+        const { unmount } = await mount()
+        try {
+          const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+          await frames(10)
+          await act(async () => {
+            btn?.click()
+          })
+          // Run until clear finishes (for 'wave', capture dataset.egg mid-wave too).
+          let sawEgg = false
+          for (let i = 0; i < 45; i++) {
+            await frames(10)
+            if (btn?.dataset.egg === expectedEgg) {
+              sawEgg = true
+              if (expectedEgg === 'snowman') {
+                expect(win.document.querySelector<HTMLElement>('.snow-frog-snowman')?.hidden).toBe(false)
+              } else if (expectedEgg === 'beanie') {
+                expect(win.document.querySelector<SVGGElement>('.snow-frog-beanie')?.style.display).toBe('')
+              } else if (expectedEgg === 'wave') {
+                expect(win.document.querySelector<SVGGElement>('.snow-frog-arm-wave')?.style.display).toBe('')
+              }
+            }
+            if (btn?.dataset.clearing === undefined && expectedEgg !== 'wave') break
+          }
+          expect(sawEgg).toBe(true)
+          if (expectedEgg === 'wave') {
+            expect(btn?.dataset.clearing).toBeUndefined()
+            expect(btn?.dataset.egg).toBeUndefined()
+          }
+        } finally {
+          await unmount()
+        }
+      }
+
+      // Reduced motion never triggers moving/pop easter eggs even with a low random roll.
+      page.reducedMotion = true
+      Math.random = () => 0.01
+      const { unmount } = await mount()
+      try {
+        await frames(10)
+        const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+        await act(async () => {
+          btn?.click()
+        })
+        await wait(320)
+        expect(btn?.dataset.egg).toBeUndefined()
+        expect(win.document.querySelector<HTMLElement>('.snow-frog-snowman')?.hidden).toBe(true)
+        expect(win.document.querySelector<SVGGElement>('.snow-frog-beanie')?.style.display).toBe('none')
+        expect(win.document.querySelector<SVGGElement>('.snow-frog-arm-wave')?.style.display).toBe('none')
+      } finally {
+        page.reducedMotion = false
+        await unmount()
+      }
+    } finally {
+      Math.random = realRand
+    }
+  })
+
   test('under prefers-reduced-motion, clicking the frog fades out floor snow without driving (#1088)', async () => {
     page.reducedMotion = true
     const { settle, unmount } = await mount()

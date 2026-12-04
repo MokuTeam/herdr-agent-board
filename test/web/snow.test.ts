@@ -13,16 +13,19 @@ import {
   clearFloorRange,
   createSnowWorld,
   drainDirty,
+  EASTER_EGG_ODDS,
   EMPTY,
   FADE_IN_SEC,
   FADE_OUT_SEC,
   FLOOR_CAP_MAX,
+  FLOOR_CARD_GAP,
   FLOOR_GROW_SEC,
   type Flake,
   fadeClearFloor,
   finishFloorClear,
   flakeOpacity,
   floorCapPeak,
+  floorMaxHeight,
   floorSnowCount,
   frostTransitionFrom,
   GRAIN,
@@ -44,10 +47,12 @@ import {
   markAllDirty,
   paintTile,
   placeGrain,
+  planClearPasses,
   ROW_SLACK,
   removeGrain,
   resizeGrid,
   resolveSnowEnabled,
+  rollClearEasterEgg,
   SCALE,
   SLOW_AFTER,
   SLOW_FRAME_MS,
@@ -1783,7 +1788,7 @@ describe('floor snowdrifts and snowblower clear (#1088)', () => {
       })
     }
     expect(w.sprayCount).toBe(0)
-    expect(floorSnowCount(w)).toBeLessThan(80)
+    expect(floorSnowCount(w)).toBeLessThan(200)
 
     // Incremental tile redraw matches painting the whole grid from scratch.
     for (let t = 0; t < w.tilesX * w.tilesY; t++) {
@@ -1896,5 +1901,173 @@ describe('floor snowdrifts and snowblower clear (#1088)', () => {
       for (const l of ref.ledges.values()) refCards += onLedge(ref, l)
       expect(afterReset).toBeGreaterThanOrEqual(refCards * 0.92)
     }
+  })
+})
+
+describe('multi-pass clear, taller drifts, card clearance, and easter eggs (#1092)', () => {
+  test('FLOOR_CAP_MAX is 64 cells (128 px) and unobstructed floor drifts grow to >= 96 px', () => {
+    expect(FLOOR_CAP_MAX).toBe(64)
+    const rand = lcg(42)
+    const w = createSnowWorld(1200, 700, { rand, prefill: true })
+    resizeGrid(w, 1200, 700)
+    syncCards(w, [card('d', 40, 140, 'done', 270), card('i', 350, 140, 'idle', 270)], { seed: true })
+    const floor = w.floor
+    if (!floor) throw new Error('no floor')
+
+    for (let i = 0; i < 9 * 60 * 30; i++) stepSnow(w, 1 / 30, rand)
+    const peak = Math.max(...heights(w, floor))
+    expect(w.floorPeak).toBe(FLOOR_CAP_MAX)
+    expect(peak * CELL).toBeGreaterThanOrEqual(96)
+    expect(floorMaxHeight(w)).toBe(peak)
+  })
+
+  test('taller floor drifts respect FLOOR_CARD_GAP under low cards while staying tall beside them', () => {
+    const rand = lcg(77)
+    const w = createSnowWorld(1000, 600, { rand, prefill: true })
+    resizeGrid(w, 1000, 600)
+    // Card bottom is at y = 530 (70 px above floor at y = 598), leaving ~28 cells after FLOOR_CARD_GAP.
+    const lowCard = card('low', 40, 410, 'done', 260, 120)
+    syncCards(w, [lowCard], { seed: true })
+    const floor = w.floor
+    if (!floor) throw new Error('no floor')
+
+    for (let i = 0; i < 9 * 60 * 30; i++) stepSnow(w, 1 / 30, rand)
+    const h = heights(w, floor)
+    const cardEndRow = Math.ceil((410 + 120) / CELL)
+    const maxAllowed = floor.row - cardEndRow - FLOOR_CARD_GAP
+    for (let x = Math.floor(40 / CELL); x < Math.ceil((40 + 260) / CELL); x++) {
+      expect(h[x] as number).toBeLessThanOrEqual(maxAllowed)
+    }
+    const openHeights = h.slice(Math.ceil((40 + 260 + 40) / CELL))
+    expect(Math.max(...openHeights) * CELL).toBeGreaterThanOrEqual(96)
+    for (let i = 1; i < floor.cap.length; i++) {
+      expect(Math.abs((floor.cap[i] as number) - (floor.cap[i - 1] as number))).toBeLessThanOrEqual(1)
+    }
+  })
+
+  test('planClearPasses chooses 2, 3, or 4 passes by drift depth', () => {
+    expect(planClearPasses(0)).toBe(2)
+    expect(planClearPasses(14)).toBe(2)
+    expect(planClearPasses(15)).toBe(3)
+    expect(planClearPasses(34)).toBe(3)
+    expect(planClearPasses(35)).toBe(4)
+    expect(planClearPasses(64)).toBe(4)
+  })
+
+  test('multi-pass fractional clearFloorRange shaves strips without double-shaving, flips sprayDir, and paints cleanly', () => {
+    const rand = lcg(123)
+    const w = createSnowWorld(800, 500, { rand, prefill: false })
+    resizeGrid(w, 800, 500)
+    syncCards(w, [card('c', 100, 100, 'done', 240)], { seed: true })
+    for (let i = 0; i < 8 * 60 * 30; i++) stepSnow(w, 1 / 30, rand)
+    rest(w, rand)
+    drainDirty(w, () => {})
+
+    const cBefore = onLedge(w, ledgeOf(w, 'c'))
+    const floorBefore = floorSnowCount(w)
+    expect(floorBefore).toBeGreaterThan(5000)
+
+    const size = TILE * SCALE * TILE * SCALE * 4
+    const out = new Uint8ClampedArray(size)
+    const blank = new Uint8ClampedArray(size)
+    const drawn = new Map<number, Uint8ClampedArray>()
+    markAllDirty(w)
+    drainDirty(w, t => {
+      paintTile(w, t, out, true)
+      drawn.set(t, out.slice())
+    })
+
+    // Prevent dustFloor/flakes from adding grains while checking exact fractional removal across 4 passes.
+    w.floorClearing = true
+    w.flakes.length = 0
+    w.maxFlakes = 0
+
+    // Adjacent sub-pixel boundaries on pass 0 must not double-shave a boundary column.
+    const countsAfterPass: number[] = []
+    const passes = [
+      { dir: -1 as const, frac: 1 / 4, sprayDir: 1 as const },
+      { dir: 1 as const, frac: 1 / 3, sprayDir: -1 as const },
+      { dir: -1 as const, frac: 1 / 2, sprayDir: 1 as const },
+      { dir: 1 as const, frac: 1, sprayDir: -1 as const },
+    ]
+    for (const p of passes) {
+      w.sprayCount = 0
+      const step = 17
+      if (p.dir === -1) {
+        let prev = 800
+        for (let px = 800 - step; px > 0; px -= step) {
+          clearFloorRange(w, prev, px, {
+            chutePx: px + 16,
+            chuteYPx: 460,
+            sprayDir: p.sprayDir,
+            fraction: p.frac,
+            rand,
+          })
+          prev = px
+        }
+        clearFloorRange(w, prev, 0, { chutePx: 16, chuteYPx: 460, sprayDir: p.sprayDir, fraction: p.frac, rand })
+      } else {
+        let prev = 0
+        for (let px = step; px < 800; px += step) {
+          clearFloorRange(w, prev, px, {
+            chutePx: px - 16,
+            chuteYPx: 460,
+            sprayDir: p.sprayDir,
+            fraction: p.frac,
+            rand,
+          })
+          prev = px
+        }
+        clearFloorRange(w, prev, 800, { chutePx: 784, chuteYPx: 460, sprayDir: p.sprayDir, fraction: p.frac, rand })
+      }
+      expect(w.sprayCount).toBeGreaterThan(0)
+      for (let i = 0; i < w.sprayCount; i++) {
+        if (p.sprayDir === 1) expect(w.sprayVx[i] as number).toBeGreaterThan(0)
+        else expect(w.sprayVx[i] as number).toBeLessThan(0)
+      }
+      stepSnow(w, 1 / 60, rand)
+      drainDirty(w, t => {
+        paintTile(w, t, out, true)
+        drawn.set(t, out.slice())
+      })
+      countsAfterPass.push(floorSnowCount(w))
+    }
+
+    // Passes 1..3 each shave ~25-40% of what remained; pass 4 leaves the floor empty.
+    expect(countsAfterPass[0] as number).toBeLessThan(floorBefore * 0.8)
+    expect(countsAfterPass[0] as number).toBeGreaterThan(floorBefore * 0.65)
+    expect(countsAfterPass[1] as number).toBeLessThan((countsAfterPass[0] as number) * 0.72)
+    expect(countsAfterPass[1] as number).toBeGreaterThan((countsAfterPass[0] as number) * 0.52)
+    expect(countsAfterPass[2] as number).toBeLessThan((countsAfterPass[1] as number) * 0.56)
+    expect(countsAfterPass[3]).toBe(0)
+
+    finishFloorClear(w)
+    expect(onLedge(w, ledgeOf(w, 'c'))).toBe(cBefore)
+
+    for (let t = 0; t < w.tilesX * w.tilesY; t++) {
+      paintTile(w, t, out, true)
+      const have = drawn.get(t) ?? blank
+      for (let i = 0; i < size; i += 4) {
+        const a = out[i + 3] as number
+        expect(have[i + 3]).toBe(a)
+        if (a > 0) {
+          expect(have[i]).toBe(out[i])
+          expect(have[i + 1]).toBe(out[i + 1])
+          expect(have[i + 2]).toBe(out[i + 2])
+        }
+      }
+    }
+  })
+
+  test('rollClearEasterEgg returns rare eggs matching EASTER_EGG_ODDS', () => {
+    expect(EASTER_EGG_ODDS.snowman + EASTER_EGG_ODDS.wave + EASTER_EGG_ODDS.beanie).toBeCloseTo(0.2, 6)
+    expect(rollClearEasterEgg(() => 0)).toBe('snowman')
+    expect(rollClearEasterEgg(() => EASTER_EGG_ODDS.snowman - 0.001)).toBe('snowman')
+    expect(rollClearEasterEgg(() => EASTER_EGG_ODDS.snowman)).toBe('wave')
+    expect(rollClearEasterEgg(() => EASTER_EGG_ODDS.snowman + EASTER_EGG_ODDS.wave - 0.001)).toBe('wave')
+    expect(rollClearEasterEgg(() => EASTER_EGG_ODDS.snowman + EASTER_EGG_ODDS.wave)).toBe('beanie')
+    expect(rollClearEasterEgg(() => 0.1999)).toBe('beanie')
+    expect(rollClearEasterEgg(() => 0.2)).toBe('none')
+    expect(rollClearEasterEgg(() => 0.99)).toBe('none')
   })
 })

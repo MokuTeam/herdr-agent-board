@@ -30,6 +30,12 @@
   --snow-frog-wheel: #2c313a;
   --snow-frog-lamp: #ffd666;
   --snow-frog-shadow: rgba(24, 38, 64, 0.22);
+  --snow-frog-hat-cuff: #f4f7fc;
+  --snow-snowman-body: #f8fbff;
+  --snow-snowman-shade: #dce7f7;
+  --snow-snowman-rim: rgba(110, 145, 195, 0.48);
+  --snow-snowman-carrot: #f07b2c;
+  --snow-snowman-twig: #6e5544;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -53,6 +59,12 @@
     --snow-frog-wheel: #272c34;
     --snow-frog-lamp: #ffe07d;
     --snow-frog-shadow: rgba(0, 0, 0, 0.48);
+    --snow-frog-hat-cuff: #eef4fc;
+    --snow-snowman-body: #f0f6ff;
+    --snow-snowman-shade: #c7d6ec;
+    --snow-snowman-rim: rgba(210, 228, 255, 0.28);
+    --snow-snowman-carrot: #ff8c3a;
+    --snow-snowman-twig: #8c6e58;
   }
 }
 
@@ -76,6 +88,12 @@
   --snow-frog-wheel: #272c34;
   --snow-frog-lamp: #ffe07d;
   --snow-frog-shadow: rgba(0, 0, 0, 0.48);
+  --snow-frog-hat-cuff: #eef4fc;
+  --snow-snowman-body: #f0f6ff;
+  --snow-snowman-shade: #c7d6ec;
+  --snow-snowman-rim: rgba(210, 228, 255, 0.28);
+  --snow-snowman-carrot: #ff8c3a;
+  --snow-snowman-twig: #8c6e58;
 }
 
 :root[data-snow="1"] .card {
@@ -268,6 +286,13 @@
 .snow-frog:focus-visible { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
 .snow-frog svg { display: block; width: 68px; height: 48px; fill: none; stroke: none; stroke-width: 0; overflow: visible; }
 .snow-frog-spin { transform-box: fill-box; transform-origin: center; }
+.snow-frog-snowman { position: absolute; bottom: 0; left: 0; width: 36px; height: 42px; pointer-events: none; transform-origin: center bottom; transition: opacity 380ms ease; }
+.snow-frog-snowman svg { display: block; width: 36px; height: 42px; fill: none; stroke: none; stroke-width: 0; overflow: visible; }
+.snow-frog-snowman[data-fading="1"] { opacity: 0; }
+.snow-frog-beanie { transform-box: fill-box; transform-origin: center bottom; transition: opacity 380ms ease; }
+.snow-frog-beanie[data-fading="1"] { opacity: 0; }
+.snow-frog-arm-wave { transform-origin: 46.5px 23.4px; }
+.snow-frog-sparkle { pointer-events: none; }
 /* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
@@ -279,6 +304,7 @@
   .snow-heaps { transition: none; }
   .snow-frog { transition: opacity 120ms ease; }
   .snow-frog:active { opacity: 0.78; }
+  .snow-frog-snowman, .snow-frog-beanie { transition: none; }
   :root[data-snow="1"] .card::before {
     animation: none !important;
   }
