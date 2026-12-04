@@ -50,3 +50,7 @@ export function useLanguage(): I18n {
 export function useT(): Translator {
   return useLanguage().t
 }
+
+export function useOptionalT(): Translator | null {
+  return useContext(I18nContext)?.t ?? null
+}
