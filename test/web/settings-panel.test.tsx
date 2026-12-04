@@ -513,6 +513,40 @@ describe('SettingsPanel interactive navigation (#651)', () => {
     expect(css).toContain('grid-template-columns: 192px minmax(0, 1fr);')
   })
 
+  test('Sleigh bells toggle persists board.bells and is off in summer by default (#1091)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
+
+    dom.window.localStorage.removeItem('board.bells')
+    const host = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <I18nProvider lang="ru">
+          <BoardContext.Provider value={board({ data: fullPayload(), now: NOW })}>
+            <PanelProvider viewport={() => VP}>
+              <SettingsPanel {...baseProps()} />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+    })
+    const sw = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Бубенцы"]')
+    expect(sw).not.toBeNull()
+    const was = sw?.getAttribute('aria-checked') === 'true'
+    await act(async () => {
+      sw?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.bells')).toBe(was ? '0' : '1')
+    await act(async () => {
+      sw?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.bells')).toBe(was ? '1' : '0')
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
   test('Snow toggle in Display persists board.snow in localStorage in both English and Russian', async () => {
     const { createRoot } = await import('react-dom/client')
     const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
