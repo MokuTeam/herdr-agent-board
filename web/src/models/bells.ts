@@ -24,8 +24,20 @@ export interface Strike {
   ring: number
 }
 
+export interface Note {
+  at: number
+  freq: number
+  gain: number
+  ring: number
+  voice: 'glock' | 'musicbox'
+}
+
 export interface Jingle {
   strikes: Strike[]
+  /** The tune's notes, over the sleigh bells. */
+  notes: Note[]
+  tuneStart: number
+  tuneEnd: number
   /** Master gain, 0..1: how near the bells are. */
   level: number
   /** Cutoff of the low-pass that puts them far away, Hz. */
@@ -61,88 +73,259 @@ export function pickLevel(rand: number, rand2: number): number {
   return rand < 0.25 ? 0.09 + rand2 * 0.05 : 0.03 + rand2 * 0.04
 }
 
-/** How the sleigh goes: beats a second and how the bells fall within a beat (offsets, share of a beat). */
-export const GAITS = {
-  trot: { hz: 2.6, beat: [0, 0.5] },
-  gallop: { hz: 2.1, beat: [0, 0.22, 0.5] },
-  troika: { hz: 1.7, beat: [0, 0.33, 0.66] },
+/** One note of a tune: semitones above middle C (C4), and beats. A negative `st` is a rest. */
+export type TuneNote = readonly [st: number, beats: number]
+export interface Tune {
+  name: string
+  bpm: number
+  notes: readonly TuneNote[]
+}
+const R = -99
+/**
+ * Melodies in the public domain (Jingle Bells, J. Pierpont, 1857; We Wish You a Merry Christmas, a
+ * traditional carol; Deck the Halls, a Welsh air of the 16th century): written down here, in C or
+ * G, and played by the synthesiser below. No recording is used, so there is no licence to carry.
+ */
+export const TUNES: readonly Tune[] = [
+  {
+    name: 'jingle-bells',
+    bpm: 190,
+    notes: [
+      // Jingle bells, jingle bells, jingle all the way
+      [4, 1],
+      [4, 1],
+      [4, 2],
+      [4, 1],
+      [4, 1],
+      [4, 2],
+      [4, 1],
+      [7, 1],
+      [0, 1.5],
+      [2, 0.5],
+      [4, 4],
+      // Oh what fun it is to ride in a one-horse open sleigh
+      [5, 1],
+      [5, 1],
+      [5, 1.5],
+      [5, 0.5],
+      [5, 1],
+      [4, 1],
+      [4, 1],
+      [4, 0.5],
+      [4, 0.5],
+      [4, 1],
+      [2, 1],
+      [2, 1],
+      [4, 1],
+      [2, 2],
+      [7, 2],
+    ],
+  },
+  {
+    name: 'we-wish-you',
+    bpm: 150,
+    notes: [
+      [2, 1], // pickup D
+      [7, 1],
+      [7, 0.5],
+      [9, 0.5],
+      [7, 0.5],
+      [6, 0.5],
+      [4, 1],
+      [4, 1],
+      [4, 1],
+      [9, 1],
+      [9, 0.5],
+      [11, 0.5],
+      [9, 0.5],
+      [7, 0.5],
+      [6, 1],
+      [2, 1],
+      [2, 1],
+      [11, 1],
+      [11, 0.5],
+      [12, 0.5],
+      [11, 0.5],
+      [9, 0.5],
+      [7, 1],
+      [4, 1],
+      [2, 0.5],
+      [2, 0.5],
+      [4, 1],
+      [9, 1],
+      [6, 1],
+      [7, 3],
+    ],
+  },
+  {
+    name: 'deck-the-halls',
+    bpm: 150,
+    notes: [
+      [7, 1.5],
+      [5, 0.5],
+      [4, 1],
+      [2, 1],
+      [0, 1],
+      [2, 1],
+      [4, 1],
+      [0, 1],
+      [2, 1.5],
+      [4, 0.5],
+      [5, 1],
+      [2, 1],
+      [4, 1.5],
+      [2, 0.5],
+      [0, 1],
+      [-1, 1],
+      [0, 4],
+    ],
+  },
+]
+
+/** The two voices a tune is played in: how the bells ring and how the sleigh bells keep the beat. */
+export const VOICES = {
+  /** Small metal bells: bright, ringing on; a shake of sleigh bells on every beat. */
+  glock: {
+    partials: [
+      [1, 1],
+      [2.76, 0.35],
+      [5.4, 0.15],
+    ],
+    ring: 0.5,
+    shakeEvery: 1,
+    shakeGain: 0.5,
+  },
+  /** A music box: softer and drier; sleigh bells only on the strong beats. */
+  musicbox: {
+    partials: [
+      [1, 1],
+      [3, 0.18],
+      [4.2, 0.08],
+    ],
+    ring: 0.3,
+    shakeEvery: 2,
+    shakeGain: 0.35,
+  },
 } as const
-export type Gait = keyof typeof GAITS
-const GAIT_NAMES = Object.keys(GAITS) as Gait[]
+export type Voice = keyof typeof VOICES
+const VOICE_NAMES = Object.keys(VOICES) as Voice[]
+
+/** Seconds of sleigh bells alone before the tune, and after it. */
+export const LEAD_IN = 2.2
+export const TAIL = 2.6
 
 /**
- * A sleigh that comes from far away, passes and goes on (Ded Moroz): a team of horses trotting, a
- * clutter of small bells shaken at every hoof beat. It begins almost inaudible, swells to its
- * nearest about two thirds of the way through and dies away, 8 to 15 seconds all told. `level` is
- * the loudest moment.
+ * Ded Moroz's sleigh comes from far away: sleigh bells shaken to the beat, a known tune on small
+ * bells over them, and the whole of it fades out again. Roughly 10 to 15 seconds. `level` is the
+ * loudest moment.
  */
 export function planJingle(
   rand: () => number,
   level: number = pickLevel(rand(), rand()),
-  gait: Gait = GAIT_NAMES[Math.floor(rand() * GAIT_NAMES.length)] ?? 'trot',
+  tuneIndex: number = Math.floor(rand() * TUNES.length),
+  voice: Voice = VOICE_NAMES[Math.floor(rand() * VOICE_NAMES.length)] ?? 'glock',
 ): Jingle {
-  const { hz, beat } = GAITS[gait]
-  const length = 8 + rand() * 7
+  const tune = TUNES[tuneIndex % TUNES.length] ?? TUNES[0]!
+  const v = VOICES[voice]
+  const beat = 60 / tune.bpm
   const strikes: Strike[] = []
-  const period = 1 / (hz * (0.94 + rand() * 0.12))
-  for (let b = 0; b * period < length - 0.4; b++) {
-    for (const off of beat) {
-      // A hoof beat shakes four to seven bells, a few thousandths of a second apart.
-      const bells = 4 + Math.floor(rand() * 4)
-      for (let i = 0; i < bells; i++) {
-        strikes.push({
-          at: b * period + off * period + rand() * 0.07,
-          freq: 2300 + rand() * 1500,
-          gain: 0.25 + rand() * 0.45,
-          ring: 0.12 + rand() * 0.2,
-        })
-      }
+  const notes: Note[] = []
+  const shake = (at: number, gain: number) => {
+    // A shake: four to six small bells, a few thousandths of a second apart.
+    for (let i = 0, n = 4 + Math.floor(rand() * 3); i < n; i++) {
+      strikes.push({
+        at: at + rand() * 0.06,
+        freq: 2300 + rand() * 1500,
+        gain: gain * (0.5 + rand() * 0.5),
+        ring: 0.1 + rand() * 0.15,
+      })
     }
   }
+  let t = LEAD_IN
+  let beats = 0
+  for (const [st, len] of tune.notes) {
+    if (st !== R) {
+      notes.push({
+        at: t,
+        freq: 261.63 * 2 ** ((st + 12) / 12),
+        gain: 1,
+        ring: Math.min(1.1, v.ring + len * beat * 0.5),
+        voice,
+      })
+    }
+    beats += len
+    t += len * beat
+  }
+  const tuneEnd = t
+  for (let b = 0; b < beats; b += v.shakeEvery) shake(LEAD_IN + b * beat, v.shakeGain)
+  // The sleigh is heard before the tune and after it, at its own pace.
+  for (let at = 0.2; at < LEAD_IN - 0.2; at += beat * v.shakeEvery) shake(at, v.shakeGain * 0.8)
+  for (let at = tuneEnd; at < tuneEnd + TAIL - 0.5; at += beat * v.shakeEvery) shake(at, v.shakeGain * 0.8)
   strikes.sort((x, y) => x.at - y.at)
-  return { strikes, level, cutoff: 3500 + level * 20_000, length: length + 0.3 }
+  return { strikes, notes, level, cutoff: 6000 + level * 20_000, length: tuneEnd + TAIL, tuneStart: LEAD_IN, tuneEnd }
 }
 
-/** The sleigh's nearness at `p` (0 start, 1 end of the jingle): 0 far, 1 nearest at p = 0.65. */
-export function nearness(p: number): number {
-  const x = p < 0.65 ? p / 0.65 : (1 - p) / 0.35
+/**
+ * How near the sleigh is at `t`: far at the start, rising through the lead-in and the first
+ * phrase, nearest while the tune plays, and away again over the tail.
+ */
+export function nearness(t: number, jingle: Pick<Jingle, 'length' | 'tuneStart' | 'tuneEnd'>): number {
+  const rise = jingle.tuneStart + (jingle.tuneEnd - jingle.tuneStart) * 0.3
+  const fall = jingle.tuneEnd - (jingle.tuneEnd - jingle.tuneStart) * 0.15
+  const x = t < rise ? t / rise : t < fall ? 1 : (jingle.length - t) / (jingle.length - fall)
   const c = Math.max(0, Math.min(1, x))
-  return c * c * (3 - 2 * c) * c
+  return c * c * (3 - 2 * c)
 }
 
-/** Inharmonic partials of a small brass bell: ratio to the lowest, and share of its level. */
+/** Inharmonic partials of a small brass sleigh bell: ratio to the lowest, and share of its level. */
 const PARTIALS: readonly (readonly [number, number])[] = [
   [1, 1],
   [1.51, 0.6],
   [2.37, 0.4],
 ]
 
+/** Adds a ringing bell to `out`. */
+function addBell(
+  out: Float32Array,
+  rate: number,
+  at: number,
+  freq: number,
+  ring: number,
+  amp: number,
+  partials: readonly (readonly [number, number])[],
+  attack: number,
+): void {
+  const start = Math.floor(at * rate)
+  const n = Math.min(out.length - start, Math.ceil(ring * rate))
+  for (const [ratio, share] of partials) {
+    const w = (2 * Math.PI * freq * ratio) / rate
+    const decay = 5 / (ring / Math.sqrt(ratio))
+    const a = amp * share
+    for (let i = 0; i < n; i++) {
+      const t = i / rate
+      out[start + i] = (out[start + i] ?? 0) + Math.sin(w * i) * Math.min(1, t / attack) * Math.exp(-decay * t) * a
+    }
+  }
+}
+
+/** The tune is this much louder than the sleigh bells under it: it must be known at once, even far off. */
+const TUNE_GAIN = 0.55
+
 /** Renders a jingle to mono samples in [-1, 1]. */
 export function renderJingle(jingle: Jingle, sampleRate: number = SAMPLE_RATE): Float32Array<ArrayBuffer> {
   const out = new Float32Array(Math.ceil(jingle.length * sampleRate))
-  for (const s of jingle.strikes) {
-    const start = Math.floor(s.at * sampleRate)
-    const n = Math.min(out.length - start, Math.ceil(s.ring * sampleRate))
-    for (const [ratio, share] of PARTIALS) {
-      const w = (2 * Math.PI * s.freq * ratio) / sampleRate
-      const decay = 5 / (s.ring / Math.sqrt(ratio))
-      const amp = s.gain * share * 0.12
-      for (let i = 0; i < n; i++) {
-        const t = i / sampleRate
-        const env = Math.min(1, t / 0.001) * Math.exp(-decay * t)
-        out[start + i] = (out[start + i] ?? 0) + Math.sin(w * i) * env * amp
-      }
-    }
-  }
+  for (const s of jingle.strikes) addBell(out, sampleRate, s.at, s.freq, s.ring, s.gain * 0.12, PARTIALS, 0.001)
+  for (const n of jingle.notes)
+    addBell(out, sampleRate, n.at, n.freq, n.ring, n.gain * TUNE_GAIN, [...VOICES[n.voice].partials], 0.002)
   // Distance: the nearer the sleigh, the louder and the brighter. One-pole low-passes, twice.
   let y1 = 0
   let y2 = 0
   for (let i = 0; i < out.length; i++) {
-    const near = nearness(i / out.length)
-    const a = 1 - Math.exp((-2 * Math.PI * (jingle.cutoff * (0.35 + 0.65 * near))) / sampleRate)
+    const near = nearness(i / sampleRate, jingle)
+    const a = 1 - Math.exp((-2 * Math.PI * (jingle.cutoff * (0.4 + 0.6 * near))) / sampleRate)
     y1 += a * ((out[i] ?? 0) - y1)
     y2 += a * (y1 - y2)
-    out[i] = Math.max(-1, Math.min(1, y2 * jingle.level * 6 * near))
+    out[i] = Math.max(-1, Math.min(1, y2 * jingle.level * 2 * near))
   }
   return out
 }
