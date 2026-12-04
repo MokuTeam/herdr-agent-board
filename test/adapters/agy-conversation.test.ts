@@ -23,6 +23,7 @@ import {
   readAgyFingerprint,
   readAgyStepRows,
   readAgyWorkspace,
+  removeAgyBrainAfterClean,
   removeAgyConversation,
   removeAgyWriteLeftovers,
   writeAgyConversation,
@@ -424,5 +425,99 @@ describe('removeAgyWriteLeftovers', () => {
       })
       expect(existsSync(join(root, 'conversations'))).toBe(true)
     }
+  })
+})
+
+describe('removeAgyBrainAfterClean', () => {
+  /** A written conversation after agy ran it and its clean removed the database: brain/<id>/ with agy's files. */
+  function cleaned(root: string) {
+    const res = writeAgyConversation(root, ids, render(), { cwd: root })
+    if (!res.ok) throw new Error(res.error)
+    const logs = join(res.brainDir, '.system_generated', 'logs')
+    for (const dir of ['transcript', 'transcript_full']) {
+      mkdirSync(join(logs, 'chunks', dir), { recursive: true })
+      writeFileSync(join(logs, 'chunks', dir, '00000000.jsonl'), '{}\n')
+    }
+    const messages = join(res.brainDir, '.system_generated', 'messages')
+    mkdirSync(join(messages, 'undelivered'), { recursive: true })
+    writeFileSync(join(messages, `${SRC}.json`), '{}')
+    writeFileSync(join(messages, 'read.json'), '[]')
+    for (const x of ['', '-wal', '-shm']) rmSync(`${res.dbPath}${x}`, { force: true })
+    return JSON.parse(JSON.stringify(res)) as AgyWriteResult & { ok: true }
+  }
+
+  test("removes the folder whole with agy's files in it, and leaves what a symlink in it points to", () => {
+    const root = tempRoot()
+    const snap = seedHome(root)
+    const before = snap()
+    const res = cleaned(root)
+    const outside = tempRoot()
+    writeFileSync(join(outside, 'keep.txt'), 'outside')
+    if (process.platform !== 'win32') {
+      symlinkSync(outside, join(res.brainDir, 'scratch', 'linked-dir'))
+      symlinkSync(join(outside, 'keep.txt'), join(res.brainDir, '.user_uploaded', 'linked-file'))
+    }
+    expect(removeAgyBrainAfterClean(root, res)).toEqual({ ok: true, removed: true })
+    expect(existsSync(res.brainDir)).toBe(false)
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('outside')
+    expect(readdirSync(join(root, 'brain'))).toEqual([SRC])
+    expect(snap()).toEqual(before)
+    expect(removeAgyBrainAfterClean(root, res)).toEqual({ ok: true, removed: false })
+  })
+
+  test('refused while the database or its -wal is there, for paths the root does not give, and for an id that is not one', () => {
+    const root = tempRoot()
+    const res = writeAgyConversation(root, ids, render(), { cwd: root })
+    if (!res.ok) throw new Error(res.error)
+    expect(removeAgyBrainAfterClean(root, res)).toEqual({
+      ok: false,
+      error: `conversation ${ids.cascade} still has ${res.dbPath}: agy's clean has not run`,
+    })
+    rmSync(res.dbPath)
+    writeFileSync(`${res.dbPath}-wal`, '')
+    expect(removeAgyBrainAfterClean(root, res)).toEqual({
+      ok: false,
+      error: `conversation ${ids.cascade} still has ${res.dbPath}-wal: agy's clean has not run`,
+    })
+    rmSync(`${res.dbPath}-wal`)
+    const other = tempRoot()
+    const refused = [
+      removeAgyBrainAfterClean(other, res),
+      removeAgyBrainAfterClean(root, { ...res, brainDir: join(root, 'brain', SRC) }),
+      removeAgyBrainAfterClean(root, { ...res, dbPath: join(other, 'conversations', `${ids.cascade}.db`) }),
+      removeAgyBrainAfterClean(root, {
+        ...res,
+        id: '..',
+        dbPath: join(root, 'conversations', '...db'),
+        brainDir: root,
+      }),
+      removeAgyBrainAfterClean(root, { ok: false, error: 'x' }),
+    ]
+    expect(refused.map(r => r.ok)).toEqual([false, false, false, false, false])
+    expect(!refused[0]?.ok && refused[0]?.error).toBe(
+      `conversation ${ids.cascade}: ${res.dbPath} and ${res.brainDir} are not its database and brain folder under ${other}`,
+    )
+    expect(!refused[3]?.ok && refused[3]?.error).toBe('not an agy conversation id: ..')
+    expect(existsSync(res.brainDir)).toBe(true)
+  })
+
+  test('refused when brain/<id> is a symlink or not a folder', () => {
+    const root = tempRoot()
+    const res = cleaned(root)
+    const outside = tempRoot()
+    writeFileSync(join(outside, 'keep.txt'), 'outside')
+    rmSync(res.brainDir, { recursive: true })
+    if (process.platform !== 'win32') {
+      symlinkSync(outside, res.brainDir)
+      expect(removeAgyBrainAfterClean(root, res)).toEqual({
+        ok: false,
+        error: `${res.brainDir} is a symlink, not the conversation's folder`,
+      })
+      expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('outside')
+      rmSync(res.brainDir)
+    }
+    writeFileSync(res.brainDir, 'a file')
+    expect(removeAgyBrainAfterClean(root, res)).toEqual({ ok: false, error: `${res.brainDir} is not a folder` })
+    expect(readFileSync(res.brainDir, 'utf8')).toBe('a file')
   })
 })

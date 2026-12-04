@@ -274,7 +274,10 @@ export function readAgyWorkspace(dbPath: string): string {
  * (nothing is held in memory, so it works after a restart). Removed only when the paths are the ones
  * `root` gives for that id, the conversation holds exactly the steps written, and gen_metadata and
  * executor_metadata are empty: otherwise agy has run it, and what it added is the user's. Each refusal
- * says why.
+ * says why. Checked on agy 1.5.24 (#1116): for a written conversation the owner had used, this refused
+ * with "holds 23 steps, 20 were written: agy has run it", and removeAgyWriteLeftovers refused it while
+ * its database was there; both answers were right. Such a conversation is rolled back with agy's own
+ * `agy conversations clean --yes <id>`, then removeAgyBrainAfterClean.
  */
 export function removeAgyConversation(
   root: string,
@@ -371,4 +374,46 @@ export function removeAgyWriteLeftovers(root: string, id: string): AgyLeftoversR
   } catch (err) {
     return { ok: false, error: `the leftovers of conversation ${id} could not be removed: ${errorText(err)}` }
   }
+}
+
+/**
+ * Remove brain/<id>/ of a conversation the board wrote, after agy's own `agy conversations clean --yes
+ * <id>` removed it: agy 1.5.24's clean deletes conversations/<id>.db and its row in
+ * conversation_summaries.db and leaves brain/<id>/ behind, holding agy's own files too (transcripts,
+ * their chunks, messages). `written` is the saved write result, the proof the board wrote it. Refused
+ * unless the id is a conversation id, the result's paths are the ones `root` gives for it, and
+ * conversations/<id>.db and its -wal are gone (the clean ran), and when brain/<id> is a symlink or not a
+ * folder. Removes the folder whole, whatever agy put in it, without following a symlink inside it.
+ */
+export function removeAgyBrainAfterClean(
+  root: string,
+  written: AgyWriteResult,
+): { ok: true; removed: boolean } | { ok: false; error: string } {
+  if (!written.ok) return { ok: false, error: 'nothing was written' }
+  const id = written.id
+  if (!isAgySession(id)) return { ok: false, error: `not an agy conversation id: ${id}` }
+  const dbPath = join(root, 'conversations', `${id}.db`)
+  const brainDir = join(root, 'brain', id)
+  if (written.dbPath !== dbPath || written.brainDir !== brainDir)
+    return {
+      ok: false,
+      error: `conversation ${id}: ${written.dbPath} and ${written.brainDir} are not its database and brain folder under ${root}`,
+    }
+  for (const p of [dbPath, `${dbPath}-wal`])
+    if (existsSync(p)) return { ok: false, error: `conversation ${id} still has ${p}: agy's clean has not run` }
+  let brain: ReturnType<typeof lstatSync> | undefined
+  try {
+    brain = lstatSync(brainDir)
+  } catch {
+    return { ok: true, removed: false }
+  }
+  if (brain.isSymbolicLink()) return { ok: false, error: `${brainDir} is a symlink, not the conversation's folder` }
+  if (!brain.isDirectory()) return { ok: false, error: `${brainDir} is not a folder` }
+  try {
+    // rm does not follow symlinks: one inside the folder is removed as a link, what it points to stays.
+    rmSync(brainDir, { recursive: true, force: true })
+  } catch (err) {
+    return { ok: false, error: `${brainDir} could not be removed: ${errorText(err)}` }
+  }
+  return { ok: true, removed: true }
 }
