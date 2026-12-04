@@ -92,6 +92,16 @@ export function insertDecision(db: BoardDb, d: NewDecision, by: string): Decisio
   })
 }
 
+/** Changes the action of an open owner-status decision, preserving its identity. */
+export function updateDecisionQuestion(db: BoardDb, id: string, question: string, at: number): void {
+  db.write('board', tx => {
+    const before = getDecision(db, id)
+    if (!before || before.answeredAt !== null || (before.question === question && before.askedAt === at)) return
+    tx.db.query('UPDATE decisions SET question = ?, asked_at = ? WHERE id = ?').run(question, at, id)
+    tx.journal({ store: 'decisions', op: 'ask', ref: id, before, after: getDecision(db, id) })
+  })
+}
+
 /** Closes an open row; false when it was closed already (or is not there). */
 export function closeDecision(
   db: BoardDb,

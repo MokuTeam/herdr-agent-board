@@ -200,7 +200,7 @@ import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
-import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
+import { decisionsPayload, nodeItemsDecisions, reconcileOwnerDecisions } from '../services/decisions.ts'
 import type { Deps } from '../services/deps.ts'
 import { createHousekeeping } from '../services/housekeeping.ts'
 import { createJournal } from '../services/journal.ts'
@@ -563,6 +563,13 @@ export async function startServer({
   // Validate before starting a scheduler or changing any state.
   const cards = cardsDir()
   const port = asked ?? Number(cfg.port ?? 12422)
+  if (!handoverFrozen && !isNodeOnly(cfg) && threadsConfig(cfg.threads) && decisionsConfig(cfg.decisions)) {
+    try {
+      reconcileOwnerDecisions(Date.now(), port)
+    } catch (err) {
+      log(`owner decisions: ${messageOf(err)}`)
+    }
+  }
   pruneUploads(Number(cfg.keepUploadsDays ?? 14))
   // The profile folders found on this computer that config.json does not list yet go into it,
   // hidden, but for the default one and the one this board's own env points to.
@@ -1417,7 +1424,7 @@ export async function startServer({
     },
     // Nodes' cards (#781): a decision shows as this board holds it; the cards are read only for one that has any.
     nodeDecisions: items =>
-      items.some(i => i.decision !== undefined)
+      items.length && (decisionsConfig(cfg.decisions) || items.some(i => i.decision !== undefined))
         ? nodeItemsDecisions(items, allCards(), decisionsConfig(cfg.decisions) !== null)
         : [...items],
   })
@@ -1611,12 +1618,16 @@ export async function startServer({
           const r = await send(deps, item, text)
           return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
         },
-        async clearAsk(key, question, answer) {
+        async clearAsk(key, question, answer, ownerThread) {
           const { readCard, writeCard } = await import('../adapters/cards.ts')
           const card = readCard(key)
-          if (card?.ask !== question) return
+          if (ownerThread) {
+            const { cardDecisionOf } = await import('../core/decisions.ts')
+            const decision = cardDecisionOf(card?.decision)
+            if (!decision?.thread?.owner || decision.thread.id !== ownerThread) return
+          } else if (card?.ask !== question) return
           // A decision it carried (#487) closes with it, as the owner's answer in the thread.
-          if (card.decision !== undefined) {
+          if (card?.decision !== undefined) {
             const { closeCardDecision, withDecisionsDb } = await import('../services/decisions.ts')
             try {
               withDecisionsDb(db =>

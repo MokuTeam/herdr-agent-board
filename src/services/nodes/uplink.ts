@@ -651,6 +651,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         actor,
         lane,
         idle: false,
+        decisions: decisionsConfig(o.cfg.decisions),
         ...(decided?.ctx ?? {}),
         ...settleCtx,
         findSession: async word => findSession(word),

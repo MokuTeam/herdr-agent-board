@@ -138,6 +138,7 @@ test('links: #thread=<key> only for a key, and only links to this very page coun
   const here = { origin: 'http://127.0.0.1:12422', pathname: '/' }
   expect(boardLinkOf('http://127.0.0.1:12422/#thread=atlas-3', here)).toEqual({ thread: 'atlas-3' })
   expect(boardLinkOf('#thread=atlas-3', here)).toEqual({ thread: 'atlas-3' })
+  expect(boardLinkOf('#thread=atlas-3&entry=entry-42', here)).toEqual({ thread: 'atlas-3', entry: 'entry-42' })
   expect(boardLinkOf(`http://127.0.0.1:12422/#session=${MAPPER}`, here)).toEqual({ session: MAPPER })
   expect(boardLinkOf('http://127.0.0.1:9999/#thread=atlas-3', here)).toBe(null)
   expect(boardLinkOf('https://example.com/#thread=atlas-3', here)).toBe(null)

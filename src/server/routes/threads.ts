@@ -17,6 +17,7 @@
 // POST carries X-Board: 1. With threads off every route but the setting answers 409 and reads nothing. Away from
 // the computer only the owner's own logins reach them (core/remote.ts ownerThreads); the setting
 // stays on the computer (localOnly), as it writes into the Claude profiles there.
+
 import { resolve } from 'node:path'
 import { editThreads, readThreadsSettings } from '../../adapters/config-file.ts'
 import type { BoardDb } from '../../adapters/db.ts'
@@ -32,6 +33,7 @@ import {
   threadsRev,
   watchesOf,
 } from '../../adapters/work-thread-store.ts'
+import { decisionsConfig } from '../../core/decisions.ts'
 import { t } from '../../core/lang.ts'
 import { OWNER as OWNER_WATCH } from '../../core/owner-watch.ts'
 import { type OwnerAction, unlocks } from '../../core/team-confirm.ts'
@@ -57,6 +59,7 @@ import {
   threadsConfig,
   WAITING_MAX,
 } from '../../core/work-threads.ts'
+import { syncOwnerDecision } from '../../services/decisions.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { SendOut, WorkHub } from '../../services/work-hub.ts'
 import { declineOffer, declineShare, myPeer, takeOffer, unshareThread } from '../../services/work-share.ts'
@@ -121,7 +124,7 @@ export function confirmGate(c: ThreadsApp['confirm'], req: Request, action: Owne
 
 /** What the routes take of the board. */
 export interface ThreadsApp {
-  cfg: Pick<Config, 'threads'>
+  cfg: Pick<Config, 'threads' | 'decisions' | 'port'>
   /** The board's payload goes out again (a write moved the revision and the count). */
   changed(): void
   /**
@@ -130,7 +133,7 @@ export interface ThreadsApp {
    */
   tell(session: string, text: string): Promise<{ ok: true } | { ok: false; error: string }>
   /** Clears the question on the session's card, as its next prompt would, while it is still `question`. */
-  clearAsk(session: string, question: string, answer?: string): void | Promise<void>
+  clearAsk(session: string, question: string, answer?: string, ownerThread?: string): void | Promise<void>
   /** Settles open thread asks when the thread closes or moves off `owner` without an answer (#844). */
   settleThread?(threadId: string, prevAsk?: { asker: string; question: string }): void | Promise<void>
   /** The tests' schedule, state folder and clock. */
@@ -251,6 +254,9 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
       ...(app.schedule && { schedule: app.schedule }),
       ...(app.state && { state: app.state }),
       ...(app.resolveSessionKey && { resolveKey: app.resolveSessionKey }),
+      ...(decisionsConfig(app.cfg.decisions) && {
+        ownerDecision: (db, id, at) => syncOwnerDecision(db, id, at, app.cfg.port),
+      }),
     }
   }
 
@@ -316,7 +322,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         children: rowsOf(db, childrenOf(db, head.id)),
         entries: entries.map(e => entryView(e, app.state)),
         earlier: all.length - entries.length,
-        ask: openAsk(head, all)?.id ?? null,
+        ask: openAsk(head, all, decisionsConfig(app.cfg.decisions) !== null)?.id ?? null,
         // Case files (#488): one rule with `show`, sessions only for a thread that is a case.
         ...(threadsConfig(app.cfg.threads)?.cases && isCase(head) && { case: caseView(head, all) }),
       }
@@ -511,7 +517,7 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         case 'ask':
           return { written: askOwner(ctx, head, String(body.text ?? '')) }
         case 'answer': {
-          const a = answerAsk(ctx, head, String(body.text ?? ''))
+          const a = answerAsk(ctx, head, String(body.text ?? ''), decisionsConfig(app.cfg.decisions) !== null)
           return { written: a, answered: a }
         }
         case 'confirm': {
@@ -540,7 +546,9 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         error: err instanceof Error ? err.message : String(err),
       }))
       // Its card's question goes once it has the answer; one it did not get stays on show.
-      if (told.ok) await app.clearAsk(asker, answered.question, answered.text)
+      if (told.ok)
+        await app.clearAsk(asker, answered.question, answered.text, answered.ownerPost ? written.head.id : undefined)
+      else if (answered.ownerPost) await app.settleThread?.(written.head.id)
       out.told = told.ok
       if (!told.ok) out.why = told.error
     }

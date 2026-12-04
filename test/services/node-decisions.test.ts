@@ -14,6 +14,7 @@ import { entriesOf, threadByKey } from '../../src/adapters/work-thread-store.ts'
 import { type AskSpec, cardDecisionOf, heldByMaster, masterHeld } from '../../src/core/decisions.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { relayedDecisions, relayedSessionKey } from '../../src/core/master-relay.ts'
+import { decisionsForNode, decisionsSliceOf, withMasterDecisions } from '../../src/core/node-decisions.ts'
 import { isRememberedCall, type UplinkResult, uplinkResultOf } from '../../src/core/node-uplink.ts'
 import { type LinkStatus, nodeKey } from '../../src/core/nodes.ts'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
@@ -27,6 +28,7 @@ import {
   markAnswering,
   NODE_SETTLE_MS,
   nodeItemsDecisions,
+  reconcileOwnerDecisions,
   settleNodeDecisions,
   withDecisionsDb,
 } from '../../src/services/decisions.ts'
@@ -518,4 +520,57 @@ describe('a board without nodes is as before', () => {
     )
     expect(row(r.id)?.answeredAt).toBeNull()
   })
+})
+
+test('owner post through paired uplink belongs to the exact device and session across master startup', async () => {
+  const post = {
+    id: 'owner-post-1112',
+    cmd: 'thread',
+    argv: [
+      'post',
+      'atlas-1',
+      '--status',
+      'owner',
+      '--summary',
+      'Read the checklist',
+      '--link',
+      'https://example.invalid/list',
+    ],
+    session: S1,
+    lane: 'atlas',
+    files: [],
+  }
+  const results = await master({ threads: true, decisions: true }, [post, post], 2)
+  expect(results(post.id).map(r => r.code)).toEqual([0, 0])
+  const first = cardDecisionOf(readCard(DEV)?.decision)
+  if (!first) throw new Error('Missing persisted owner decision')
+  expect(row(first.id)).toMatchObject({
+    session: DEV,
+    question: expect.stringContaining('Read the checklist'),
+  })
+  expect(readCard(S1)?.ask).toBeUndefined()
+  reconcileOwnerDecisions(Date.now(), 1)
+  expect(cardDecisionOf(readCard(DEV)?.decision)?.id).toBe(first.id)
+
+  const sameRawOtherNode = nodeKey('server-2', S1)
+  const waiting = (key: string): Item => ({
+    ...nodeItem(key),
+    status: 'idle' as const,
+    column: 'ext' as const,
+    attention: '' as const,
+  })
+  const card = readCard(DEV)
+  if (!card) throw new Error('Missing master-owned card')
+  const held = new Map([[DEV, card]])
+  const items = [waiting(DEV), waiting(sameRawOtherNode)]
+  const payload = decisionsPayload(items, held, { now: Date.now() + NODE_SETTLE_MS * 2, defaults: true, seen: 0 })
+  expect(payload.items.map(r => [r.key, r.id])).toEqual([[DEV, first.id]])
+  expect(nodeItemsDecisions(items, held, true).map(i => i.column)).toEqual(['me', 'ext'])
+  expect(decisionsForNode(payload, 'server-2').items).toEqual([])
+  const slice = decisionsSliceOf(decisionsForNode(payload, 'server-1'))
+  expect(slice?.items).toEqual([expect.objectContaining({ key: S1, owner: true })])
+  if (!slice) throw new Error('Missing master decisions slice')
+  const shown = withMasterDecisions([waiting(S1)], { items: [], defaulted: [], defaults: true }, slice, new Map())
+  expect(shown.items[0]).toMatchObject({ column: 'me', question: expect.stringContaining('Read the checklist') })
+  expect(shown.decisions?.items.map(r => r.id)).toEqual([first.id])
 })

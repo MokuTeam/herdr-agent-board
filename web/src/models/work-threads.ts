@@ -126,6 +126,11 @@ export function threadInHash(hash: string): string | null {
   return THREAD_KEY.test(key) ? key : null
 }
 
+export function entryInHash(hash: string): string | undefined {
+  const entry = new URLSearchParams(hash.slice(1)).get('entry')
+  return entry && /^[a-z0-9-]{1,64}$/i.test(entry) ? entry : undefined
+}
+
 /** A thread the board was asked to show (the stream's `thread-open`); `n` tells two asks apart. */
 export interface ThreadOpen {
   key: string
@@ -158,7 +163,7 @@ export function listenForThreadOpens(
 export function boardLinkOf(
   href: string,
   here: { origin: string; pathname: string },
-): { thread: string } | { session: string } | null {
+): { thread: string; entry?: string } | { session: string } | null {
   let url: URL
   try {
     url = new URL(href, here.origin)
@@ -167,7 +172,8 @@ export function boardLinkOf(
   }
   if (url.origin !== here.origin || url.pathname !== here.pathname) return null
   const thread = threadInHash(url.hash)
-  if (thread) return { thread }
+  const entry = entryInHash(url.hash)
+  if (thread) return { thread, ...(entry && { entry }) }
   const session = new URLSearchParams(url.hash.slice(1)).get('session')
   return session ? { session } : null
 }

@@ -16,9 +16,9 @@ export interface Threads {
   /** The revision the list was read at. */
   rev: number
   /** Opens the panel on a thread (null: on the list). */
-  open(key: string | null): void
+  open(key: string | null, entry?: string): void
   /** The thread the panel was asked for and its count: two asks for one thread tell apart. */
-  asked: { key: string | null; n: number } | null
+  asked: { key: string | null; n: number; entry?: string } | null
   /** Whether the panel is open. */
   shown: boolean
   setShown(shown: boolean): void
@@ -55,7 +55,7 @@ export function ThreadsProvider({ children }: { children: ReactNode }) {
   const on = !!data?.threads && (!remotePage() || threadsPage())
   const rev = data?.threads?.rev ?? 0
   const [list, setList] = useState<{ rev: number; rows: ThreadRow[] }>({ rev: -1, rows: [] })
-  const [asked, setAsked] = useState<{ key: string | null; n: number } | null>(null)
+  const [asked, setAsked] = useState<{ key: string | null; n: number; entry?: string } | null>(null)
   const [shown, setShown] = useState(false)
   const turn = useRef(askedInTurn())
 
@@ -73,9 +73,9 @@ export function ThreadsProvider({ children }: { children: ReactNode }) {
     return () => ctl.abort()
   }, [on, rev])
 
-  const open = useCallback((key: string | null) => {
+  const open = useCallback((key: string | null, entry?: string) => {
     setShown(true)
-    setAsked(prev => ({ key, n: (prev?.n ?? 0) + 1 }))
+    setAsked(prev => ({ key, ...(entry && { entry }), n: (prev?.n ?? 0) + 1 }))
   }, [])
   // The same keys keep the same set: text already linked is not walked again for every revision.
   const keys = list.rows

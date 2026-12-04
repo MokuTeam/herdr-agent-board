@@ -130,7 +130,7 @@ export function brief(
     return [
       `[agent-board] The user watches every ${agent} session on a kanban board in herdr: lanes by category; columns working, needs the user, waiting on someone else, done, idle.`,
       "Working, done and terminal dialogs are detected automatically. Use the `agent-board` MCP server's tools (as this session; no need to tell the user):",
-      `- card: op \`cat\` (lane; Now: ${now}; Known: ${known}; text creates a new lane), \`doing\` (3-8 words at each task/step), ${workdesk ? '' : '`ask` (short question -> "needs the user"; cleared on reply), '}\`wait\` (blocked outside this chat; cleared by doing/done), \`done\` (finished; optional text).`,
+      `- card: op \`cat\` (lane; Now: ${now}; Known: ${known}; text creates a new lane), \`doing\` (3-8 words at each task/step), ${workdesk ? '' : '`ask` (short question -> "needs the user"; cleared on reply), '}\`wait\` (external dependency only; for owner action use ask or thread ask with the action and a link; cleared by doing/done), \`done\` (finished; optional text).`,
       workdesk && workdeskQuestion,
       longWait,
       !workdesk && full && decisions && decisionsBrief(decisions, true),
@@ -166,7 +166,7 @@ export function brief(
       '- board ask "<the question, short>": before ending a turn that needs the user\'s answer or decision (approve a draft, pick an option, give data). Puts the card under "needs the user"; cleared by itself when the user replies.',
     workdesk && workdeskQuestion,
     !workdesk && full && decisions && decisionsBrief(decisions),
-    '- board wait "<who/what>": before ending a turn blocked on something outside this chat (client reply, CI, another session, a date). The card stays in "waiting" until you run doing or done.',
+    '- board wait "<who/what>": before ending a turn blocked on something outside this chat (client reply, CI, another session, a date). For an owner action, use board ask or board thread ask with the action and a link. The card stays in "waiting" until you run doing or done.',
     longWait,
     full && watches && watchesBrief(),
     '- board done ["<result>"]: task finished; clears doing, wait and ask.',

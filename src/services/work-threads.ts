@@ -147,6 +147,8 @@ export interface ThreadsCtx {
   ownerHolds?: boolean
   /** Resolves a session key to the full board key (`@<node>:<key>` for node sessions) when scheduling. */
   resolveKey?: (key: string) => string
+  /** Keeps #487 in step with ordinary owner status notes. */
+  ownerDecision?: (db: BoardDb, thread: string, now: number) => void
 }
 
 /** One write done: the thread's head after it and the entry, and the entries the board added (a parent's close). */
@@ -580,6 +582,8 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     for (const f of files) rmSync(filePath(f.ref, ctx.state), { force: true })
     throw err
   }
+  if (input.type !== 'answer' && (head.status === 'owner' || done.written.head.status === 'owner'))
+    ctx.ownerDecision?.(ctx.db, head.id, ctx.now)
   return {
     ...done.written,
     ...tellWatchers(
@@ -1296,15 +1300,33 @@ export function withThreadsDb<T>(create: boolean, fn: (db: BoardDb | null) => T)
  * the owner (the agent recorded an answer given in its terminal, or went on); a proposed close
  * keeps the thread with the owner and leaves the question open.
  */
-export function openAsk(head: ThreadHead, entries: readonly ThreadEntry[]): ThreadEntry | null {
+export function openAsk(
+  head: ThreadHead,
+  entries: readonly ThreadEntry[],
+  includeOwnerPost = false,
+): ThreadEntry | null {
   let h: ThreadHead | null = null
   let open: ThreadEntry | null = null
+  let ownerPost: ThreadEntry | null = null
   for (const e of entries) {
     h = applyEntry(h ?? blankOf(head), e)
     if (e.type === 'ask') open = e
-    else if (e.type === 'answer' || h.status !== 'owner') open = null
+    if (e.type === 'answer' || h.status !== 'owner') {
+      open = null
+      ownerPost = null
+    } else if (includeOwnerPost && e.type === 'note' && e.set?.status === 'owner' && ownerPostAction(e)) {
+      ownerPost = e
+    }
   }
-  return head.status === 'owner' ? open : null
+  return head.status === 'owner' ? (open ?? ownerPost) : null
+}
+
+export const ownerPostAction = (entry: ThreadEntry): string =>
+  oneLine(entry.set?.waitingOn || entry.set?.summary || entry.text, WAITING_MAX)
+
+export function ownerDecisionTarget(head: ThreadHead, entry: ThreadEntry): Extract<Party, { kind: 'session' }> | null {
+  const who = head.assignee ?? entry.author
+  return who.kind === 'session' ? who : null
 }
 
 /** What a thread was before its question for the owner: the status an answer puts back, and what it waited on then. */
@@ -1329,6 +1351,7 @@ export interface Answered extends Written {
   text: string
   /** The question it answers, as the asker's card holds it. */
   question: string
+  ownerPost?: true
 }
 
 /**
@@ -1339,12 +1362,13 @@ export function answerCheck(
   db: BoardDb,
   head: ThreadHead,
   words: string,
+  ownerPost = false,
 ): { text: string; entries: ThreadEntry[]; ask: ThreadEntry } {
   const text = cleanText(words, TEXT_MAX + 1)
   if (!text) throw new ThreadError('empty', 'an answer needs words')
   if (text.length > TEXT_MAX) throw new ThreadError('text_long', `the answer has more than ${TEXT_MAX} characters`)
   const entries = entriesOf(db, head.id)
-  const ask = openAsk(head, entries)
+  const ask = openAsk(head, entries, ownerPost)
   if (!ask) throw new ThreadError('no_ask', `${head.key} asks the owner nothing`)
   // A close the agent proposed meanwhile is the owner's to confirm or keep: an answer leaves it.
   if (head.proposed) throw new ThreadError('proposed', `${head.key} waits for Confirm or Keep open first`)
@@ -1356,8 +1380,8 @@ export function answerCheck(
  * the status back to what it was before the question. Telling the session is the caller's (the
  * board's send(), and its card's ask cleared). Refused when nothing is asked.
  */
-export function answerAsk(ctx: ThreadsCtx, head: ThreadHead, words: string): Answered {
-  const { text, entries, ask } = answerCheck(ctx.db, head, words)
+export function answerAsk(ctx: ThreadsCtx, head: ThreadHead, words: string, ownerPost = false): Answered {
+  const { text, entries, ask } = answerCheck(ctx.db, head, words, ownerPost)
   const before = beforeAsk(head, entries, ask)
   const written = postEntry(ctx, head, {
     text,
@@ -1368,8 +1392,10 @@ export function answerAsk(ctx: ThreadsCtx, head: ThreadHead, words: string): Ans
     },
     type: 'answer',
   })
+  if (ask.type !== 'ask') {
+    return { ...written, asker: ownerDecisionTarget(head, ask), text, question: ownerPostAction(ask), ownerPost: true }
+  }
   const asker = ask.author.kind === 'session' ? ask.author : null
-  // `board thread ask` put the question on the card as the thread's waitingOn.
   return { ...written, asker, text, question: oneLine(ask.text, WAITING_MAX) }
 }
 

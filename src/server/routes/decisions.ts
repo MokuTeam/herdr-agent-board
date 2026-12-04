@@ -91,7 +91,7 @@ export function decisionsRoutes(app: DecisionsApp): Route[] {
         withThreadsDb(false, db => {
           const head = db && threadByKey(db, thread.key)
           if (!db || !head) return
-          answerCheck(db, head, text)
+          answerCheck(db, head, text, thread.owner)
           own = ownThreadAsk(db, thread, key)
         })
       } catch (err) {
@@ -131,7 +131,9 @@ export function decisionsRoutes(app: DecisionsApp): Route[] {
       try {
         const written = withThreadsDb(false, db => {
           const head = db && threadByKey(db, thread.key)
-          return db && head ? answerAsk({ db, cfg: threads, actor: { kind: 'owner' }, now: now() }, head, text) : null
+          return db && head
+            ? answerAsk({ db, cfg: threads, actor: { kind: 'owner' }, now: now() }, head, text, thread.owner)
+            : null
         })
         if (written) {
           app.changed?.()

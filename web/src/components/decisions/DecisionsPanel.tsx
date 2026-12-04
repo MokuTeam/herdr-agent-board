@@ -6,6 +6,7 @@
 // its default goes and Hold, and a field for the owner's own words. The board's own asks (a secret
 // request) are answered in their own form: Open goes to the session. What went by default is seen
 // up to the newest one the panel showed (one that went after the page's last board stays unseen).
+
 import { useEffect, useState } from 'react'
 import type { DefaultedView } from '../../../../src/core/decisions.ts'
 import type { DecisionsUi } from '../../hooks/useDecisions.ts'
@@ -14,6 +15,7 @@ import { askedText, seenUpTo } from '../../models/decisions.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { MoonGlyph } from '../icons.tsx'
+import { plainWebLinks } from '../PlainWebLinks.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { DecisionButtons, OwnAnswer } from './DecisionButtons.tsx'
 
@@ -102,7 +104,7 @@ export function DecisionsPanel({ open, onClose, decisions }: DecisionsPanelProps
                 {d.thread && <span className="dec-thread">{t('dec.thread', { key: d.thread })}</span>}
                 <span className="dec-age">{askedText(d.askedAt, now, t)}</span>
               </div>
-              <p className="dec-q">{d.question}</p>
+              <p className="dec-q">{d.owner ? (plainWebLinks(d.question) ?? d.question) : d.question}</p>
               {d.board ? (
                 <div className="dec-board">
                   <span className="hint">{t('dec.boardAsk')}</span>
