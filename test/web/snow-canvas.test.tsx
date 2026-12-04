@@ -645,6 +645,129 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       bare.undo()
     }
   })
+
+  test('the frog-on-snowblower button mounts only with snow on, sits outside aria-hidden, and drives to clear on click (#1088)', async () => {
+    const { setSnowEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+    const { settle, unmount } = await mount()
+    try {
+      const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btn).not.toBeNull()
+      expect(btn?.getAttribute('aria-label')).toBeTruthy()
+      expect(btn?.closest('[aria-hidden="true"]')).toBeNull()
+      expect(btn?.querySelector('svg')).not.toBeNull()
+      expect(counts.scrollListeners).toBe(0)
+
+      await frames(30)
+      const homeTransform = btn?.style.transform ?? ''
+      expect(homeTransform).toContain('translate3d(')
+      const putsBefore = seen.puts
+
+      await act(async () => {
+        btn?.click()
+      })
+      expect(btn?.dataset.clearing).toBe('1')
+
+      // Advance ~40 frames (midpoint of drive), check movement & tile redraws, then finish return.
+      await frames(40)
+      expect(btn?.style.transform).not.toBe(homeTransform)
+      expect(seen.puts).toBeGreaterThan(putsBefore)
+
+      await frames(260)
+      expect(btn?.dataset.clearing).toBeUndefined()
+      expect(btn?.style.transform).toContain(homeTransform.split(' ')[0] ?? '')
+
+      // Turning snow off removes the frog button immediately.
+      await act(async () => {
+        setSnowEnabled(false)
+      })
+      await settle()
+      expect(win.document.querySelector('button.snow-frog')).toBeNull()
+    } finally {
+      win.localStorage.setItem(SNOW_KEY, '1')
+      await unmount()
+    }
+  })
+
+  test('under prefers-reduced-motion, clicking the frog fades out floor snow without driving (#1088)', async () => {
+    page.reducedMotion = true
+    const { settle, unmount } = await mount()
+    try {
+      await frames(60)
+      const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btn).not.toBeNull()
+      const homeTransform = btn?.style.transform ?? ''
+      const putsBefore = seen.puts
+
+      await act(async () => {
+        btn?.click()
+      })
+      expect(btn?.dataset.clearing).toBeUndefined()
+      expect(btn?.style.transform).toBe(homeTransform)
+
+      // Fade timer steps through ~250ms; drain any queued rAFs.
+      await wait(320)
+      await frames(10)
+      expect(seen.puts).toBeGreaterThan(putsBefore)
+      expect(btn?.style.transform).toBe(homeTransform)
+      await settle()
+    } finally {
+      page.reducedMotion = false
+      await unmount()
+    }
+  })
+
+  test('the frog button label localizes via I18nProvider and falls back cleanly outside it (#1088)', async () => {
+    win.localStorage.setItem(SNOW_KEY, '1')
+    const { createRoot } = await import('react-dom/client')
+    const { I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx')
+    const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+    const host = win.document.getElementById('snow')
+    if (!host) throw new Error('no host')
+    const rootRu = createRoot(host)
+    try {
+      await act(async () => {
+        rootRu.render(
+          <I18nProvider lang="ru">
+            <BoardContext.Provider value={board()}>
+              <SnowCanvas />
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      const btnRu = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btnRu?.getAttribute('aria-label')).toBe('Убрать снег внизу')
+      expect(btnRu?.getAttribute('title')).toBe('Убрать снег внизу')
+    } finally {
+      await act(async () => {
+        rootRu.unmount()
+      })
+    }
+
+    const rootEn = createRoot(host)
+    try {
+      await act(async () => {
+        rootEn.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board()}>
+              <SnowCanvas />
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      const btnEn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btnEn?.getAttribute('aria-label')).toBe('Clear floor snow')
+    } finally {
+      await act(async () => {
+        rootEn.unmount()
+      })
+    }
+  })
 })
 
 describe('snow cost optimizations (#1072)', () => {
