@@ -6,12 +6,14 @@ import { closeSync, openSync, readSync } from 'node:fs'
 const CHUNK = 1 << 20
 
 /**
- * A full collection after every this many bytes read. Measured on a 577 MB session file imported
- * by `board switch`'s import under MemoryMax=1G (Bun 1.4.3, Linux, peak RSS): 760 to 901 MB
- * without a collection, 299 MB with one every 16 MB, 345 to 358 MB every 32 MB, 379 MB every
- * 64 MB, about 5.5 s each time; an eden collection every 32 MB left it at 574 MB.
+ * A full collection after every this many bytes read. Measured on a 577 MB session file whose
+ * longest lines are 12 to 16.5 M characters, imported by importClaude under MemoryMax=1G (Bun 1.4.3,
+ * Linux, peak RSS, without a watermark and with it at the last record): 889 MB without a
+ * collection; 346 and 317 MB with one every 32 MB, in 5.2 s; 302 and 299 MB every 16 MB, in 5.9 s;
+ * 286 and 271 MB every 8 MB, in 6.3 to 7.4 s. An eden collection every 32 MB left it at 574 MB.
+ * What stays is the result and the reading of the longest lines, not the interval.
  */
-export const COLLECT_EVERY = 32 << 20
+export const COLLECT_EVERY = 16 << 20
 
 /**
  * The lines of a file, without their line breaks; the last one also when the file does not end in
