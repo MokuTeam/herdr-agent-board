@@ -86,6 +86,14 @@ function Chain({ part }: { part: ChainFact }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fact inside the line of text under the name; a <fieldset> is a form's block
     <span className="sheet-chain" role="group" aria-label={part.title} title={part.title}>
+      {part.earlier > 0 && (
+        <>
+          <span className="chain-earlier" aria-hidden="true">{`+${part.earlier}`}</span>
+          <span className="chain-arrow" aria-hidden="true">
+            →
+          </span>
+        </>
+      )}
       {part.chain.map((mark, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the links in their order
         <Fragment key={i}>

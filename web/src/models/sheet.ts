@@ -111,11 +111,20 @@ export interface ChainMark {
   title: string
 }
 
-/** A card that followed its session to other ids (#1118): its native sessions, oldest first (#1119). */
+/**
+ * A card that followed its session to other ids (#1118): its native sessions, oldest first (#1119),
+ * the newest CHAIN_SHOWN of them as marks and how many came before, so a long chain stays one short
+ * fact on the line (its title names them all).
+ */
 export interface ChainFact {
   chain: ChainMark[]
+  /** The sessions before the marks shown. */
+  earlier: number
   title: string
 }
+
+/** How many of a chain's sessions the sheet shows as marks: a move there and back whole. */
+export const CHAIN_SHOWN = 3
 
 export interface SheetHeadView {
   pill: StatusPill
@@ -145,7 +154,8 @@ export function chainFact(it: Pick<Item, 'chain'>, now: number, t: Translator): 
   if (!links || links.length < 2) return null
   return {
     title: t('prov.chain', { chain: chainNames(links, t) }),
-    chain: links.map(link => {
+    earlier: Math.max(0, links.length - CHAIN_SHOWN),
+    chain: links.slice(-CHAIN_SHOWN).map(link => {
       const provider = providerName(link.provider, t)
       const from = link.from ? longWhen(link.from, t, now) : ''
       const to = link.to ? longWhen(link.to, t, now) : ''

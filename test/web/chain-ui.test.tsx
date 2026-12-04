@@ -98,6 +98,7 @@ describe("the chain in the sheet's line under the name", () => {
     const fact = chainFact({ chain: CHAIN }, NOW, en)
     expect(fact).toEqual({
       title: 'Sessions of this card: Claude → Antigravity → Claude',
+      earlier: 0,
       chain: [
         { agent: 'claude', when: '', title: `Claude until ${longWhen(MOVED_1, en, NOW)}` },
         {
@@ -160,6 +161,52 @@ describe("the chain in the sheet's line under the name", () => {
     )
     expect(findAll([byId(plain, 'sheet-meta')], el => hasClass(el, 'sheet-chain'))).toEqual([])
     expect(findAll([byId(plain, 'sheet-meta')], el => hasClass(el, 'provider-mark'))).toEqual([])
+  })
+})
+
+describe('a long chain in the line under the name', () => {
+  const MOVED_3 = NOW - 1_800_000
+  const MOVED_4 = NOW - 600_000
+  const LONG: NonNullable<Item['chain']> = [
+    { provider: 'claude', session: 's-1', to: MOVED_1 - 3_600_000 },
+    { provider: 'agy', session: 'g-2', from: MOVED_1 - 3_600_000, to: MOVED_1 },
+    { provider: 'claude', session: 's-3', from: MOVED_1, to: MOVED_3 },
+    { provider: 'agy', session: 'g-4', from: MOVED_3, to: MOVED_4 },
+    { provider: 'claude', session: 's 5', from: MOVED_4 },
+  ]
+
+  test('shows its newest three sessions and how many came before; its name has them all', () => {
+    const fact = chainFact({ chain: LONG }, NOW, en)
+    expect(fact?.earlier).toBe(2)
+    expect(fact?.chain.map(m => [m.agent, m.when])).toEqual([
+      ['claude', shortWhen(MOVED_1, en, NOW)],
+      ['agy', shortWhen(MOVED_3, en, NOW)],
+      ['claude', shortWhen(MOVED_4, en, NOW)],
+    ])
+    expect(fact?.title).toBe('Sessions of this card: Claude → Antigravity → Claude → Antigravity → Claude')
+
+    const it = item({ key: 's 5', workspace: 'web', agent: 'claude', chain: LONG })
+    const nodes = renderInBoard(
+      <SheetHead item={it} missing={false} />,
+      board({ data: payload({ items: [it] }), ui: { open: it.key } }),
+      'en',
+    )
+    const chain = findAll([byId(nodes, 'sheet-meta')], el => hasClass(el, 'sheet-chain'))[0]
+    if (!chain) throw new Error('expected the chain')
+    expect(chain.attrs.get('aria-label')).toBe(fact?.title)
+    const earlier = findAll([chain], el => hasClass(el, 'chain-earlier'))
+    expect(
+      earlier.map(el => [
+        el.children.map(c => (c.kind === 'text' ? c.text : '')).join(''),
+        el.attrs.get('aria-hidden'),
+      ]),
+    ).toEqual([['+2', 'true']])
+    expect(findAll([chain], el => hasClass(el, 'provider-mark')).map(m => m.attrs.get('data-provider'))).toEqual([
+      'claude',
+      'agy',
+      'claude',
+    ])
+    expect(findAll([chain], el => hasClass(el, 'chain-arrow'))).toHaveLength(3)
   })
 })
 
