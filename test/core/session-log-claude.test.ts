@@ -4,8 +4,10 @@
 import { describe, expect, test } from 'bun:test'
 import {
   blobName,
+  ChangedWhileReadError,
   eventId,
   eventLine,
+  type ImportResult,
   isSessionEvent,
   modelView,
   type Part,
@@ -15,6 +17,7 @@ import {
 } from '../../src/core/session-log.ts'
 import {
   CLAUDE,
+  type ClaudeLines,
   claudeToolId,
   INPUT_KEY,
   importClaude,
@@ -634,5 +637,169 @@ describe('round trip', () => {
       `claude:${S}:k3`,
       `claude:${S}:k4`,
     ])
+  })
+})
+
+// The source read twice (a function, a string, an array: an index first, then only the lines of
+// the chain's records that give events) or once (a generator, its records held), #1120.
+describe('the source', () => {
+  const run = (source: ClaudeLines, after: string | null = null): ImportResult | { error: string } => {
+    try {
+      return importClaude(source, { session: SID, after })
+    } catch (e) {
+      return { error: (e as Error).name }
+    }
+  }
+  const uuidsOf = (ls: readonly string[]): string[] =>
+    ls.flatMap(l => {
+      try {
+        const u = (JSON.parse(l) as Rec).uuid
+        return typeof u === 'string' ? [u] : []
+      } catch {
+        return []
+      }
+    })
+
+  // The chain out of the order of the file, a branch left by a rewind, a uuid written twice.
+  const TWISTED = lines([
+    user('o1', null, 'one'),
+    asst('o3', 'o2', 'mo2', [text('three')]),
+    asst('o2', 'o1', 'mo1', [text('two')]),
+    user('o4', 'o3', 'a branch left behind'),
+    user('o5', 'o3', 'written first'),
+    user('o5', 'o3', 'written again'),
+  ])
+  // A message that goes on after the watermark (b2), a harness Poll after it, a record without a
+  // time of its own, helpers before and after the watermark.
+  const SPLIT = lines([
+    user('b1', null, 'go'),
+    asst('h0', 'b1', 'side0', [text('a helper')], { isSidechain: true }),
+    asst('b2', 'b1', 'mb', [text('Starting.')]),
+    asst('h1', 'b2', 'side1', [text('a helper')], { isSidechain: true }),
+    asst('b3', 'b2', 'mb', [use('toolu_r', 'REPL', { code: '1' })]),
+    user('b4', 'b3', [result('toolu_r', '(dispatched #1)')]),
+    att('b5', 'b4', { type: 'poll_events', envelopes: ['done'] }),
+    { ...user('b6', 'b5', 'no time of its own'), timestamp: undefined },
+    asst('h2', 'b6', 'side2', [text('a helper')], { isSidechain: true }),
+  ])
+  // The same, the message before the watermark having called Poll itself.
+  const POLLED = SPLIT.map(l =>
+    l.includes('"uuid":"b2"') ? JSON.stringify(asst('b2', 'b1', 'mb', [use('toolu_p', 'Poll')])) : l,
+  )
+  // A compaction whose boundary is the watermark and whose summary comes after it.
+  const COMPACTED = lines([
+    user('c1', null, 'first task'),
+    asst('c2', 'c1', 'm10', [text('Done first.')]),
+    user('c3', 'c2', 'second'),
+    asst('c4', 'c3', 'm11', [text('Working on second.')]),
+    sys('cb', null, 'compact_boundary', {
+      logicalParentUuid: 'c4',
+      compactMetadata: { preservedMessages: { uuids: ['c3', 'c4'] } },
+    }),
+    user('cs', 'cb', 'Summary.', { isCompactSummary: true }),
+    user('c5', 'cs', 'third'),
+  ])
+  // A rendered file Claude Code went on in, answering a call whose id the render rewrote.
+  const out = renderClaude(LOG, OPTS)
+  const RESUMED = [
+    ...out.lines,
+    ...lines([
+      user('k1', out.upTo, 'Next question'),
+      user('k2', 'k1', [result(claudeToolId('agy:3/0'), 'again')]),
+      user('k3', 'k2', [text('and a picture'), png]),
+    ]),
+  ]
+  const ALL = SESSION.map(l => (typeof l === 'string' ? l : JSON.stringify(l)))
+
+  test('a string, an array, a function and a generator of the same lines give the same, at every watermark', () => {
+    for (const ls of [ALL, TWISTED, SPLIT, POLLED, COMPACTED, RESUMED]) {
+      for (const after of [null, ...uuidsOf(ls), 'gone']) {
+        const want = run(ls, after)
+        expect(run(ls.join('\n'), after)).toEqual(want)
+        expect(run(() => ls, after)).toEqual(want)
+        expect(
+          run(
+            (function* () {
+              yield* ls
+            })(),
+            after,
+          ),
+        ).toEqual(want)
+      }
+    }
+  })
+
+  test('the chain in its order whatever the order of its lines; of a uuid written twice the last', () => {
+    const r = importClaude(TWISTED, { session: SID })
+    expect(kinds(r.events)).toEqual([
+      `user ${id('o1')}`,
+      `assistant ${id('o2')}`,
+      `assistant ${id('o3')}`,
+      `user ${id('o5')}`,
+    ])
+    expect(r.events[3]).toMatchObject({ parts: [text('written again')] })
+    expect(r.left).toEqual({})
+  })
+
+  test('after a watermark inside a message: the rest joins it, counted; a Poll after it is named after its first record', () => {
+    const r = importClaude(SPLIT, { session: SID, after: 'b2' })
+    expect(kinds(r.events)).toEqual([
+      `tool_result ${id('b4')}`,
+      `assistant ${id('b5')}`,
+      `tool_result ${id('b5', 1)}`,
+      `user ${id('b6')}`,
+    ])
+    expect(r.events[1]).toMatchObject({ calls: [{ id: 'poll_b2', name: 'Poll', input: {} }] })
+    // A record without a time has the time of the record before it.
+    const b5 = JSON.parse(SPLIT[6] ?? '{}') as Rec
+    expect(r.events[3]?.at).toBe(b5.timestamp as string)
+    // Only the helper's records after the watermark's line are counted.
+    expect(r.left).toEqual({ 'assistant:joined to an event before the watermark': 1, sidechain: 2 })
+    // The message before the watermark called Poll itself: the harness' Poll went into that call.
+    const polled = importClaude(POLLED, { session: SID, after: 'b2' })
+    expect(kinds(polled.events)).toEqual([`tool_result ${id('b4')}`, `user ${id('b6')}`])
+    expect(polled.left).toEqual({
+      'assistant:joined to an event before the watermark': 1,
+      'attachment:poll_events:model Poll': 1,
+      sidechain: 2,
+    })
+  })
+
+  test("a compaction's boundary before the watermark, its summary after it", () => {
+    const r = importClaude(COMPACTED, { session: SID, after: 'cb' })
+    expect(kinds(r.events)).toEqual([`summary ${id('cs')}`, `user ${id('c5')}`])
+    expect(r.events[0]).toMatchObject({ upTo: id('c2') })
+    expect(r.left).toEqual({})
+  })
+
+  test('a function is read twice; lines added after the first read, or a last line finished, are not read', () => {
+    const head = SPLIT.slice(0, 5)
+    const half = (SPLIT[5] ?? '').slice(0, 30)
+    let reads = 0
+    const grown = () =>
+      reads++ ? [...head, ...SPLIT.slice(5), ...lines([user('b7', 'b6', 'later')])] : [...head, half]
+    const r = importClaude(grown, { session: SID, after: 'b2' })
+    expect(reads).toBe(2)
+    expect(r).toEqual(importClaude([...head, half], { session: SID, after: 'b2' }))
+    expect(r.upTo).toBe('b3')
+    expect(r.left).toMatchObject({ 'unreadable line': 1 })
+  })
+
+  test('a file rewritten or cut between the two reads is refused, to be read again', () => {
+    let reads = 0
+    const rewritten = () => (reads++ ? SPLIT.map(l => l.replace('"uuid":"b3"', '"uuid":"x3"')) : SPLIT)
+    expect(() => importClaude(rewritten, { session: SID })).toThrow(ChangedWhileReadError)
+    let cuts = 0
+    const cut = () => (cuts++ ? SPLIT.slice(0, 4) : SPLIT)
+    expect(() => importClaude(cut, { session: SID })).toThrow(ChangedWhileReadError)
+    // A generator is read once: nothing to compare, nothing refused.
+    expect(
+      importClaude(
+        (function* () {
+          yield* SPLIT
+        })(),
+        { session: SID },
+      ).upTo,
+    ).toBe('b6')
   })
 })

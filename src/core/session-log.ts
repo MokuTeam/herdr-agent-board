@@ -68,6 +68,18 @@ export class RewoundError extends Error {
 }
 
 /**
+ * The native history changed between the two reads of one import: a record is no longer where the
+ * first read found it (the session file was rewritten, not only added to). Reading it again can
+ * succeed; `ref` names the record that moved.
+ */
+export class ChangedWhileReadError extends Error {
+  constructor(readonly ref: string) {
+    super(`the session's history changed while it was read (at ${ref}): read it again`)
+    this.name = 'ChangedWhileReadError'
+  }
+}
+
+/**
  * head.json: the native session that is the head of the log now, and how far the log has read or
  * written each native session of it (the watermark an importer takes as `after`), by markKey.
  */
