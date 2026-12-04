@@ -169,6 +169,12 @@ export function earlierSessions(cards: ReadonlyMap<string, Card>): Set<string> {
   return out
 }
 
+/** An item's `chain` (the payload's), for a card that has one. */
+export function chainField(card: Card): { chain?: ChainLinkView[] } {
+  const chain = chainOf(card)
+  return chain ? { chain: chainView(chain) } : {}
+}
+
 /** The chain as the payload shows it. */
 export function chainView(chain: readonly ChainLink[]): ChainLinkView[] {
   return chain.map(({ provider, profile, session, from, to }) => ({

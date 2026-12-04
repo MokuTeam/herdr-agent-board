@@ -3,7 +3,7 @@
 import type { BgTaskSummary, RunningBgTask } from './bg-task.ts'
 import type { CallView } from './call-agent.ts'
 import type { CardCallWait } from './call-start.ts'
-import type { ChainLink } from './card-chain.ts'
+import type { ChainLink, ChainLinkView } from './card-chain.ts'
 import type { Checklist } from './checklist.ts'
 import type { CompactView } from './compact.ts'
 import type { CardDecision, DecisionAnswer } from './decisions.ts'
@@ -370,6 +370,8 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
+  chain?: ChainLinkView[]
   /** Panes it had before, closed by wake as it went to sleep (#204), from its card: the board's links find it by them. */
   formerPanes?: string[]
   /** A sleeper read from the new wake's session file, not answered by a wake (integrations/wake.ts); absent for the others. */
