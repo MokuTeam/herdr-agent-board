@@ -2,10 +2,21 @@
 // on synthetic records of every kind it meets, the renderer's file as Claude Code checks it, and a
 // round trip through both, also after Claude Code went on in the rendered file and compacted it.
 import { describe, expect, test } from 'bun:test'
-import { blobName, eventId, modelView, RewoundError, type SessionEvent } from '../../src/core/session-log.ts'
+import {
+  blobName,
+  eventId,
+  eventLine,
+  isSessionEvent,
+  modelView,
+  type Part,
+  RewoundError,
+  readEventLines,
+  type SessionEvent,
+} from '../../src/core/session-log.ts'
 import {
   CLAUDE,
   claudeToolId,
+  INPUT_KEY,
   importClaude,
   LOG_KEY,
   LOG_LINE,
@@ -199,6 +210,20 @@ describe('import', () => {
     })
   })
 
+  test('a tool_use without an input gives a call with an empty one, which reads back from its line', () => {
+    const r = importClaude(
+      lines([user('u1', null, 'go'), asst('a1', 'u1', 'm1', [{ type: 'tool_use', id: 't1', name: 'X' }])]),
+      {
+        session: SID,
+      },
+    )
+    const call = r.events[1]
+    expect(call).toMatchObject({ kind: 'assistant', calls: [{ id: 't1', name: 'X', input: {} }] })
+    expect(isSessionEvent(call)).toBe(true)
+    expect(readEventLines(eventLine(call as SessionEvent))).toEqual({ events: [call as SessionEvent], bad: 0 })
+    expect(r.left).toEqual({ 'assistant:tool_use without an input': 1 })
+  })
+
   test('a watermark no longer on the chain (the history was rewound) is refused', () => {
     const records = lines([user('u1', null, 'a'), asst('a1', 'u1', 'm1', [text('b')]), user('u2', 'u1', 'edited')])
     expect(() => importClaude(records, { session: SID, after: 'a1' })).toThrow(RewoundError)
@@ -244,6 +269,28 @@ describe('a compaction', () => {
     expect(r.events[5]).toMatchObject({ text: 'Read a.ts\n1 const a = 1', source: 'file' })
     expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['s1', 'c3', 'c4', 'f1', 'c5'])
     expect(r.left).toEqual({ 'system:compact_boundary': 1 })
+  })
+
+  test('the summary never covers up to an event the import leaves out, such as a message of thinking only', () => {
+    const r = importClaude(
+      lines([
+        user('t1', null, 'one'),
+        asst('t2', 't1', 'm1', [text('answer one')]),
+        user('t3', 't2', 'two'),
+        asst('t4', 't3', 'm2', [{ type: 'thinking', thinking: 'x', signature: 's' }]),
+        user('t5', 't4', 'kept: three'),
+        asst('t6', 't5', 'm3', [text('kept: answer three')]),
+        sys('tb', null, 'compact_boundary', {
+          logicalParentUuid: 't6',
+          compactMetadata: { preservedMessages: { uuids: ['t5', 't6'] } },
+        }),
+        user('ts', 'tb', 'summary', { isCompactSummary: true }),
+        user('t7', 'ts', 'four'),
+      ]),
+      { session: SID },
+    )
+    expect(r.events.find(e => e.kind === 'summary')).toMatchObject({ upTo: id('t3') })
+    expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['ts', 't5', 't6', 't7'])
   })
 
   test('without records kept verbatim it covers everything before the boundary', () => {
@@ -411,6 +458,80 @@ describe('render', () => {
     // The wrapper is taken off only a record the render wrote: Claude Code's own text stays whole.
     const native = lines([user('x1', null, content[1], { isMeta: true })])
     expect(importClaude(native, { session: SID }).events[0]).toMatchObject({ kind: 'note', text: content[1] })
+  })
+
+  test('an image of a type Claude does not take is a line of text, counted; an import gives the part back', () => {
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+    const parts = [
+      { type: 'text' as const, text: 'Showing a binary file' },
+      { type: 'image' as const, mime: 'application/pdf', blob: blobName(pdf) },
+    ]
+    const shown: SessionEvent = { id: agy('8'), at: T, origin: o('8'), kind: 'tool_result', call: 'agy:3/1', parts }
+    const events = [LOG[3] as SessionEvent, LOG[4] as SessionEvent, shown]
+    const r = renderClaude(events, { ...OPTS, blob: sha => (sha === blobName(pdf) ? pdf : OPTS.blob(sha)) })
+    const results = (JSON.parse(r.lines[2] ?? '{}') as { message: { content: Rec[] } }).message.content
+    expect(results[1]).toEqual({
+      type: 'tool_result',
+      tool_use_id: claudeToolId('agy:3/1'),
+      content: [
+        { type: 'text', text: 'Showing a binary file' },
+        {
+          type: 'text',
+          text: `[a file of type application/pdf, ${blobName(pdf)}: Claude does not take it as an image]`,
+        },
+      ],
+    })
+    // The png of the other result is still an image.
+    expect(results[0]).toMatchObject({ content: [text('file'), png] })
+    expect(r.left).toEqual({ 'image of a type Claude does not take': 1 })
+    expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual(events)
+  })
+
+  test('a part not printed as it was keeps the parts in the mark, whatever part comes after it', () => {
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+    const P = { type: 'image' as const, mime: 'application/pdf', blob: blobName(pdf) }
+    const I = { type: 'image' as const, mime: 'image/png', blob: blobName(PNG) }
+    const gone = { type: 'image' as const, mime: 'image/png', blob: blobName(new Uint8Array([7])) }
+    const asText = (t: string) => ({ type: 'text', text: t })
+    const PDF = asText(`[a file of type application/pdf, ${P.blob}: Claude does not take it as an image]`)
+    const GONE = asText(`[image image/png ${gone.blob}: its bytes are missing]`)
+    const cases: [Part[], Rec[], Record<string, number>][] = [
+      [[P, I], [PDF, png], { 'image of a type Claude does not take': 1 }],
+      [[I, P], [png, PDF], { 'image of a type Claude does not take': 1 }],
+      [[gone, I], [GONE, png], { 'image without its bytes': 1 }],
+    ]
+    for (const [parts, written, left] of cases) {
+      const shown: SessionEvent = { id: agy('8'), at: T, origin: o('8'), kind: 'tool_result', call: 'agy:3/0', parts }
+      const events = [LOG[3] as SessionEvent, shown, LOG[5] as SessionEvent]
+      const r = renderClaude(events, { ...OPTS, blob: sha => (sha === P.blob ? pdf : OPTS.blob(sha)) })
+      const results = (JSON.parse(r.lines[2] ?? '{}') as { message: { content: Rec[] } }).message.content
+      expect(results[0]).toEqual({ type: 'tool_result', tool_use_id: claudeToolId('agy:3/0'), content: written })
+      expect(r.left).toEqual(left)
+      expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual(events)
+    }
+  })
+
+  test('a call input that is not an object is written as one, counted; an import gives the original back', () => {
+    const inputs: unknown[] = [null, ['a.pdf'], 'ls', 3, { path: '/w/a.ts' }]
+    const call: SessionEvent = {
+      id: agy('9'),
+      at: T,
+      origin: o('9'),
+      kind: 'assistant',
+      text: '',
+      calls: inputs.map((input, k) => ({ id: `agy:9/${k}`, name: 'tool', input })),
+    }
+    const r = renderClaude([call], OPTS)
+    const uses = (JSON.parse(r.lines[1] ?? '{}') as { message: { content: Rec[] } }).message.content
+    expect(uses.map(b => b.input)).toEqual([
+      {},
+      { [INPUT_KEY]: ['a.pdf'] },
+      { [INPUT_KEY]: 'ls' },
+      { [INPUT_KEY]: 3 },
+      { path: '/w/a.ts' },
+    ])
+    expect(r.left).toEqual({ 'call input not an object': 4, 'call without a result': 5 })
+    expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual([call])
   })
 
   test('the same events and options give the same lines', () => {

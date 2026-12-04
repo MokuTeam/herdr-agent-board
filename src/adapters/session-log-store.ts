@@ -18,7 +18,7 @@ import {
   readEventLines,
   type SessionEvent,
 } from '../core/session-log.ts'
-import { readJson, renameWithRetry, replaceFile, updateJson, withLock } from './json-store.ts'
+import { renameWithRetry, replaceFile, withLock } from './json-store.ts'
 import { sessionLogsDir } from './paths.ts'
 
 const PRIVATE = 0o600
@@ -65,17 +65,23 @@ export const readSessionLog = (id: string): { events: SessionEvent[]; bad: numbe
  * line once logs are written often.
  */
 export function appendSessionLog(id: string, events: readonly SessionEvent[]): number {
-  for (const e of events)
-    if (!isSessionEvent(e)) throw new Error(`not a session event: ${JSON.stringify(e)?.slice(0, 200)}`)
+  // What is written must read back as the same event: JSON drops an undefined, turns NaN into null.
+  const written = events.map(e => {
+    const line = isSessionEvent(e) ? eventLine(e) : ''
+    const back: unknown = line ? JSON.parse(line) : null
+    if (!isSessionEvent(back) || !Bun.deepEquals(back, e))
+      throw new Error(`not a session event as a line reads it back: ${String(JSON.stringify(e)).slice(0, 200)}`)
+    return { id: e.id, line }
+  })
   const path = join(made(sessionLogDir(id)), 'events.jsonl')
   return withLock(path, () => {
     const text = readText(path)
     const known = new Set(readEventLines(text).events.map(e => e.id))
     const lines: string[] = []
-    for (const e of events) {
+    for (const e of written) {
       if (known.has(e.id)) continue
       known.add(e.id)
-      lines.push(eventLine(e))
+      lines.push(e.line)
     }
     if (!lines.length) return 0
     const head = text && !text.endsWith('\n') ? `${text}\n` : text
@@ -109,17 +115,41 @@ export function readSessionBlob(id: string, sha: string): Uint8Array | null {
   }
 }
 
-/** A log's head.json, or null when there is none or it is not a LogHead. */
-export const readSessionHead = (id: string): LogHead | null => readJson(headFile(id), isLogHead)
+/**
+ * A log's head.json, or null when there is none. Throws when it is there but is not a LogHead: the
+ * marks in it are the only record of how far each native session was read, so a head that cannot
+ * be read is never taken for none (a fresh head would be written over every mark).
+ */
+export function readSessionHead(id: string): LogHead | null {
+  const path = headFile(id)
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 'ENOENT') return null
+    throw err
+  }
+  let head: unknown
+  try {
+    head = JSON.parse(text)
+  } catch {}
+  if (!isLogHead(head)) throw new Error(`${path} is there but cannot be read as a log head`)
+  return head
+}
 
 /**
  * Change a log's head.json under its lock: `change` gets the current one (null when there is none)
- * and returns the new one, or undefined to leave it. Returns what it returned.
+ * and returns the new one, or undefined to leave it. Returns what it returned. Throws, changing
+ * nothing, when the head is there but cannot be read (readSessionHead).
  */
 export function updateSessionHead(
   id: string,
   change: (current: LogHead | null) => LogHead | undefined,
-): LogHead | null | undefined {
-  made(sessionLogDir(id))
-  return updateJson(headFile(id), change, isLogHead, { mode: PRIVATE })
+): LogHead | undefined {
+  const path = join(made(sessionLogDir(id)), 'head.json')
+  return withLock(path, () => {
+    const next = change(readSessionHead(id))
+    if (next !== undefined) replaceFile(path, JSON.stringify(next), undefined, PRIVATE)
+    return next
+  })
 }

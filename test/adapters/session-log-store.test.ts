@@ -61,6 +61,28 @@ describe('events', () => {
     expect(existsSync(join(sessionLogsDir(), 'log-1', 'events.jsonl'))).toBe(false)
   })
 
+  test('an event whose line would not read back as itself is refused before anything is written', () => {
+    const origin = { provider: 'claude', session: 's1', ref: 'a' }
+    const call = (input: unknown): SessionEvent => ({
+      id: eventId(origin),
+      at: '2026-12-04T10:00:00.000Z',
+      origin,
+      kind: 'assistant',
+      text: '',
+      calls: [{ id: 't1', name: 'X', input }],
+    })
+    // JSON leaves out an undefined input (the line would read back as no event) and turns NaN into null.
+    for (const input of [undefined, { n: Number.NaN }, [undefined]])
+      expect(() => appendSessionLog('log-1', [user('0', 'ok'), call(input)])).toThrow(/reads it back/)
+    expect(existsSync(join(sessionLogsDir(), 'log-1', 'events.jsonl'))).toBe(false)
+    // A key that is undefined reads back as no key: the same event.
+    const loose: SessionEvent = { ...call({ a: 1 }) }
+    if (loose.kind === 'assistant') loose.model = undefined as unknown as string
+    expect('model' in loose).toBe(true)
+    expect(appendSessionLog('log-1', [loose])).toBe(1)
+    expect(readSessionLog('log-1')).toEqual({ events: [call({ a: 1 })], bad: 0 })
+  })
+
   test('a last line cut short is counted on read, and the next event starts on a line of its own', () => {
     appendSessionLog('log-1', [user('1', 'a')])
     const file = join(sessionLogsDir(), 'log-1', 'events.jsonl')
@@ -102,7 +124,7 @@ describe('blobs', () => {
 })
 
 describe('head', () => {
-  test('changed under its lock, read back; what is not a head reads as none', () => {
+  test('changed under its lock, read back; none until there is one', () => {
     expect(readSessionHead('log-1')).toBeNull()
     const head = { head: { provider: 'claude', session: 's2' }, marks: { 'claude:s1': 'u9', 'agy:c-1': '12:ab' } }
     expect(updateSessionHead('log-1', () => head)).toEqual(head)
@@ -116,7 +138,27 @@ describe('head', () => {
     expect(readSessionHead('log-1')?.marks['claude:s2']).toBe('u3')
     const file = join(sessionLogsDir(), 'log-1', 'head.json')
     if (posix) expect(mode(file)).toBe(0o600)
-    writeFileSync(file, JSON.stringify({ head: { provider: 'claude' }, marks: {} }))
-    expect(readSessionHead('log-1')).toBeNull()
+  })
+
+  test('a head that is there but cannot be read is an error, never none: its marks are not written over', () => {
+    updateSessionHead('log-1', () => ({ head: { provider: 'claude', session: 's2' }, marks: { 'claude:s1': 'u9' } }))
+    const file = join(sessionLogsDir(), 'log-1', 'head.json')
+    for (const text of ['', '{"head":', JSON.stringify({ head: { provider: 'claude' }, marks: {} })]) {
+      writeFileSync(file, text)
+      expect(() => readSessionHead('log-1')).toThrow(/cannot be read/)
+      let called = false
+      const fresh = { head: { provider: 'agy', session: 'c1' }, marks: {} }
+      expect(() =>
+        updateSessionHead('log-1', () => {
+          called = true
+          return fresh
+        }),
+      ).toThrow(/cannot be read/)
+      expect(called).toBe(false)
+      expect(readFileSync(file, 'utf8')).toBe(text)
+    }
+    // Nothing is left of the lock: the next change goes through.
+    writeFileSync(file, JSON.stringify({ head: { provider: 'claude', session: 's2' }, marks: {} }))
+    expect(updateSessionHead('log-1', cur => cur ?? undefined)?.head.session).toBe('s2')
   })
 })

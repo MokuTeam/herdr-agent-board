@@ -54,7 +54,9 @@ const kindOf = (r: Rec): string => {
 
 /**
  * What a rendered record holds of each of its events besides the content the record itself
- * carries: the event without its parts, text and calls (its id, origin, kind and the like).
+ * carries: the event without its parts, text and calls (its id, origin, kind and the like). When
+ * the record could not print the parts or calls as they were (an image Claude does not take, a
+ * call input that is not an object), the head keeps them too, and an import takes them from it.
  */
 export type EventHead = SessionEvent extends infer E
   ? E extends SessionEvent
@@ -242,11 +244,13 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
   const counted: Record<string, number> = {}
   const events: SessionEvent[] = []
   const fresh = new Set<SessionEvent>()
-  const lastEvent: (string | undefined)[] = []
+  // The chain index of the record each event came from, and the summaries whose upTo is named once
+  // it is known which events are kept (a thinking-only message is not).
+  const where = new Map<SessionEvent, number>()
+  const summaries: [EventOf<'summary'>, number][] = []
   const assistants = new Map<string, EventOf<'assistant'>>()
   const firstOfMessage = new Map<string, string>()
   const ids: Record<string, string> = {}
-  let latest: string | undefined
   let boundary: Rec | null = null
   let at = EPOCH
 
@@ -262,7 +266,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       const ev = { id: eventId(origin, n++), at, origin, ...e } as SessionEvent
       events.push(ev)
       if (isNew) fresh.add(ev)
-      latest = ev.id
+      where.set(ev, i)
       return ev
     }
     // A record a render wrote: its events come back as they were in the log, ids and all.
@@ -273,6 +277,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       for (const ev of back) {
         events.push(ev)
         if (isNew) fresh.add(ev)
+        where.set(ev, i)
         if (ev.kind === 'assistant') {
           const msgId = str(rec(r.message)?.id) || uuid
           firstOfMessage.set(msgId, uuid)
@@ -280,7 +285,6 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
         }
       }
       if (back.length < mark.events.length) count('rendered record unreadable', mark.events.length - back.length)
-      if (mark.events.length) latest = str(mark.events[mark.events.length - 1]?.id)
       return
     }
     const type = str(r.type)
@@ -301,8 +305,11 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       for (const raw of list(message?.content)) {
         const b = rec(raw)
         if (b?.type === 'text' && str(b.text)) text.push(str(b.text))
-        else if (b?.type === 'tool_use') calls.push({ id: str(b.id), name: str(b.name), input: b.input })
-        else if (b?.type === 'thinking' || b?.type === 'redacted_thinking') count('thinking')
+        else if (b?.type === 'tool_use') {
+          // An event's call always has an input (a line without one would not read back as an event).
+          if (b.input === undefined) count('assistant:tool_use without an input')
+          calls.push({ id: str(b.id), name: str(b.name), input: b.input === undefined ? {} : b.input })
+        } else if (b?.type === 'thinking' || b?.type === 'redacted_thinking') count('thinking')
         else if (b?.type !== 'text') count(`assistant:${str(b?.type) || typeof raw}`)
       }
       if (!ev) {
@@ -318,8 +325,8 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
     if (type === 'user') {
       const content = message?.content
       if (r.isCompactSummary === true) {
-        const upTo = boundary ? summaryUpTo(boundary, chain, lastEvent, i) : undefined
-        add({ kind: 'summary', text: textOf(content), ...(upTo && { upTo }) })
+        const summary = add({ kind: 'summary', text: textOf(content) }) as EventOf<'summary'>
+        if (boundary) summaries.push([summary, summaryUntil(boundary, chain, i)])
         boundary = null
         return
       }
@@ -419,33 +426,29 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
     if (type === 'system' && r.subtype === 'compact_boundary') boundary = r
     count(kindOf(r))
   }
-  chain.forEach((r, i) => {
-    step(r, i)
-    lastEvent[i] = latest
-  })
+  chain.forEach(step)
 
   // An assistant record holding nothing but thinking gives no event.
-  const out = events.filter(e => fresh.has(e) && !(e.kind === 'assistant' && !e.text && !e.calls.length))
-  const empty = [...fresh].filter(e => e.kind === 'assistant' && !e.text && !e.calls.length).length
+  const kept = (e: SessionEvent): boolean => !(e.kind === 'assistant' && !e.text && !e.calls.length)
+  // A summary covers up to the last kept event before the records its compaction kept verbatim.
+  for (const [summary, until] of summaries) {
+    const last = events.findLast(e => (where.get(e) ?? until) < until && kept(e))
+    if (last) summary.upTo = last.id
+  }
+  const out = events.filter(e => fresh.has(e) && kept(e))
+  const empty = [...fresh].filter(e => !kept(e)).length
   if (empty) leave(counted, 'assistant:thinking only', empty)
   for (const [k, v] of Object.entries(counted)) leave(left, k, v)
   return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
 }
 
-/** The last event before the records a compaction kept verbatim, or before its boundary when it kept none. */
-function summaryUpTo(
-  boundary: Rec,
-  chain: readonly Rec[],
-  lastEvent: readonly (string | undefined)[],
-  here: number,
-): string | undefined {
+/** The chain index of the first record a compaction kept verbatim, or of its boundary when it kept none. */
+function summaryUntil(boundary: Rec, chain: readonly Rec[], here: number): number {
   const meta = rec(boundary.compactMetadata)
   const kept = list(rec(meta?.preservedMessages)?.uuids).filter((u): u is string => typeof u === 'string')
   const head = kept[0] ?? str(rec(meta?.preservedSegment)?.headUuid)
   const first = head ? chain.findIndex(r => r.uuid === head) : -1
-  const until = first >= 0 && first < here ? first : chain.indexOf(boundary)
-  for (let i = until - 1; i >= 0; i--) if (lastEvent[i]) return lastEvent[i]
-  return undefined
+  return first >= 0 && first < here ? first : chain.indexOf(boundary)
 }
 
 /**
@@ -469,6 +472,8 @@ function pollAnchor(
 }
 
 /** The events a rendered record holds, from the heads in its mark and the content of the record. */
+const pick = (r: Rec, key: string): Rec => (key in r ? { [key]: r[key] } : {})
+
 function unrender(
   r: Rec,
   heads: readonly Rec[],
@@ -501,7 +506,8 @@ function unrender(
       }
     } else if (head.kind === 'user') body = { parts: partsOf(blocks, blobs, none, 'rendered') }
     else body = { text: head.kind === 'note' ? unwrapNote(textOf(content), head) : textOf(content) }
-    const ev: unknown = { ...head, ...body }
+    // Content the record could not print as it was is in the mark itself.
+    const ev: unknown = { ...head, ...body, ...pick(head, 'parts'), ...pick(head, 'calls') }
     if (isSessionEvent(ev)) out.push(ev)
   })
   return out
@@ -510,6 +516,10 @@ function unrender(
 // ---------------------------------------------------------------------------------------- render
 
 const ID_OK = /^[a-zA-Z0-9_-]{1,64}$/
+/** The image types the API takes. */
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+/** The key a call input that is not an object is written under. */
+export const INPUT_KEY = 'input'
 const sha = (s: string): string => blobName(new TextEncoder().encode(s))
 
 /**
@@ -592,8 +602,10 @@ export interface ClaudeRendered {
  * Record uuids are derived from the session, so the same events and options give the same lines.
  *
  * Counted in `left`, not printed as they were: a result whose call is not before it (printed as
- * user text after a label), an image whose bytes are missing (a line of text in its place), an
- * event with nothing to print, and a call without a result (an error result in its place).
+ * user text after a label), an image whose bytes are missing or of a type the API does not take
+ * (a line of text in its place), a call input that is not an object ({} for none, else the value
+ * under INPUT_KEY), an event with nothing to print, and a call without a result (an error result
+ * in its place). The mark keeps the parts and calls that were not printed as they were.
  */
 export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): ClaudeRendered {
   const view = modelView(events)
@@ -629,20 +641,37 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
     lines.push(JSON.stringify(record))
     parent = uuid
   }
+  // Whether the parts or calls last printed differ from the event's: its head then keeps them. Only
+  // ever set within one print (headWith clears it before), so a later part that prints fine keeps it.
+  let altered = false
   const blocks = (parts: readonly Part[]): Rec[] =>
     parts.map(p => {
       if (p.type === 'text') return { type: 'text', text: p.text }
+      // The API refuses an image of another type in every request after it.
+      if (!IMAGE_TYPES.has(p.mime)) {
+        altered = true
+        leave(left, 'image of a type Claude does not take')
+        return { type: 'text', text: `[a file of type ${p.mime}, ${p.blob}: Claude does not take it as an image]` }
+      }
       const bytes = o.blob(p.blob)
-      if (bytes)
-        return {
-          type: 'image',
-          source: { type: 'base64', media_type: p.mime, data: Buffer.from(bytes).toString('base64') },
-        }
-      leave(left, 'image without its bytes')
-      return { type: 'text', text: `[image ${p.mime} ${p.blob}: its bytes are missing]` }
+      if (!bytes) {
+        altered = true
+        leave(left, 'image without its bytes')
+        return { type: 'text', text: `[image ${p.mime} ${p.blob}: its bytes are missing]` }
+      }
+      return {
+        type: 'image',
+        source: { type: 'base64', media_type: p.mime, data: Buffer.from(bytes).toString('base64') },
+      }
     })
   const single = (parts: readonly Part[]): string | Rec[] =>
     parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : blocks(parts)
+  // The head of an event with parts, with them when they were not printed as they were.
+  const headWith = (e: EventOf<'user'> | EventOf<'tool_result'>, print: () => unknown): [unknown, EventHead] => {
+    altered = false
+    const printed = print()
+    return [printed, altered ? Object.assign(headOf(e), { parts: e.parts }) : headOf(e)]
+  }
   const done = new Set<number>()
 
   // One event of the view: its record, or with its results the two records of an assistant event.
@@ -655,10 +684,18 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
       }
       const ids: Record<string, string> = {}
       const content: Rec[] = e.text ? [{ type: 'text', text: e.text }] : []
+      let inputs = false
       for (const c of e.calls) {
         const id = claudeToolId(c.id)
         if (id !== c.id) ids[id] = c.id
-        content.push({ type: 'tool_use', id, name: c.name, input: c.input === undefined ? {} : c.input })
+        // The API takes only an object: {} for none, any other value under one key.
+        let input = rec(c.input)
+        if (!input) {
+          leave(left, 'call input not an object')
+          inputs = true
+          input = c.input === null || c.input === undefined ? {} : { [INPUT_KEY]: c.input }
+        }
+        content.push({ type: 'tool_use', id, name: c.name, input })
       }
       const message = {
         id: `msg_board_${sha(`${o.session}:${e.id}`).slice(0, 24)}`,
@@ -670,7 +707,7 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         stop_sequence: null,
         usage: { input_tokens: 0, output_tokens: 0 },
       }
-      put('assistant', message, [headOf(e)], e.at, {}, ids)
+      put('assistant', message, [inputs ? Object.assign(headOf(e), { calls: e.calls }) : headOf(e)], e.at, {}, ids)
       // Its results: those of its calls before the next assistant event, together.
       const calls = new Set(e.calls.map(c => c.id))
       const results: EventOf<'tool_result'>[] = []
@@ -684,11 +721,12 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
       // A call without a result gets one made up, after the real ones: the API refuses a tool_use
       // whose result does not follow it. The mark holds only the real ones, so it is not imported.
       if (calls.size) leave(left, 'call without a result', calls.size)
+      const printed = results.map(r => headWith(r, () => single(r.parts)))
       const content2 = [
-        ...results.map(r => ({
+        ...results.map((r, k) => ({
           type: 'tool_result',
           tool_use_id: claudeToolId(r.call),
-          content: single(r.parts),
+          content: printed[k]?.[0],
           ...(r.error && { is_error: true }),
         })),
         ...[...calls].map(c => ({
@@ -699,7 +737,12 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         })),
       ]
       if (content2.length)
-        put('user', { role: 'user', content: content2 }, results.map(headOf), results[results.length - 1]?.at ?? e.at)
+        put(
+          'user',
+          { role: 'user', content: content2 },
+          printed.map(p => p[1]),
+          results[results.length - 1]?.at ?? e.at,
+        )
       return
     }
     if (e.kind === 'tool_result') {
@@ -708,7 +751,8 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         type: 'text',
         text: `[The result of tool call ${e.call}, whose call is not in this conversation]`,
       }
-      put('user', { role: 'user', content: [label, ...blocks(e.parts)] }, [headOf(e)], e.at)
+      const [content, head] = headWith(e, () => [label, ...blocks(e.parts)])
+      put('user', { role: 'user', content }, [head], e.at)
       return
     }
     if (e.kind === 'user') {
@@ -716,7 +760,8 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         leave(left, 'user event with nothing in it')
         return
       }
-      put('user', { role: 'user', content: single(e.parts) }, [headOf(e)], e.at)
+      const [content, head] = headWith(e, () => single(e.parts))
+      put('user', { role: 'user', content }, [head], e.at)
       return
     }
     if (e.kind === 'summary')

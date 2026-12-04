@@ -116,6 +116,8 @@ describe('lines', () => {
       { ...base, parts: 'text' },
       { ...events[1], calls: [{ id: '', name: 'x', input: 1 }] },
       { ...events[1], calls: [{ id: 'a', name: 'x' }] },
+      // JSON leaves an undefined input out: the line would read back as no event.
+      { ...events[1], calls: [{ id: 'a', name: 'x', input: undefined }] },
       { ...events[1], model: 3 },
       { ...events[2], call: '' },
       { ...events[2], error: 'yes' },
