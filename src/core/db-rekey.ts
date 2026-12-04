@@ -1,7 +1,9 @@
 // Master move (#696): pure session-key rewriting rules for board.db, schedule entries, watches,
 // legacy move marks, and owner-watch state. When the master role moves from `from` to `to`, every
 // key relative to the master flips: local `<id>` becomes `@<from>:<id>`, `@<to>:<id>` becomes
-// local `<id>`, and keys on any other device `@<other>:<id>` stay as they are.
+// local `<id>`, and keys on any other device `@<other>:<id>` stay as they are. The same rules
+// take any KeyMap (the map* functions): a card that follows its session to a new native id (#1118)
+// maps that one key (sessionKeyMap).
 //
 // Zero I/O and no `node:` imports so tests and callers can inspect schema coverage directly.
 import { DECISIONS_FROM } from './decisions.ts'
@@ -298,6 +300,21 @@ export function rekeyKey(key: string, from: string, to: string): string {
   return key
 }
 
+/** A rewrite of session keys: what each key becomes (the key itself for one it leaves alone). */
+export type KeyMap = (key: string) => string
+
+/** The master move's rewrite (rekeyKey). */
+const masterMap =
+  (from: string, to: string): KeyMap =>
+  key =>
+    rekeyKey(key, from, to)
+
+/** One session's key and nothing else (#1118): a card that follows its session to a new native id. */
+export const sessionKeyMap =
+  (from: string, to: string): KeyMap =>
+  key =>
+    key === from ? to : key
+
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 const parseJson = (raw: string): { ok: true; value: unknown } | { ok: false } => {
@@ -309,52 +326,71 @@ const parseJson = (raw: string): { ok: true; value: unknown } | { ok: false } =>
 }
 
 /** Rewrite a `Party` when it is `{ kind: 'session', key, ... }`. */
-export function rekeyParty(party: unknown, from: string, to: string): { value: unknown; changed: boolean } {
+export function mapParty(party: unknown, map: KeyMap): { value: unknown; changed: boolean } {
   if (!isParty(party) || party.kind !== 'session' || !party.key) return { value: party, changed: false }
-  const next = rekeyKey(party.key, from, to)
+  const next = map(party.key)
   if (next === party.key) return { value: party, changed: false }
   return { value: { ...party, key: next }, changed: true }
 }
 
+/** mapParty for a master move. */
+export function rekeyParty(party: unknown, from: string, to: string): { value: unknown; changed: boolean } {
+  return mapParty(party, masterMap(from, to))
+}
+
 /** Rewrite an `Actor` column (`time_entries` / `cal_events`): `'user'`, `'import'`, or JSON `{ key, name }`. */
-export function rekeyActorText(raw: string, from: string, to: string): { value: string; changed: boolean } {
+export function mapActorText(raw: string, map: KeyMap): { value: string; changed: boolean } {
   if (!raw || raw === 'user' || raw === 'import') return { value: raw, changed: false }
   const parsed = parseJson(raw)
   if (!parsed.ok || !isObj(parsed.value)) return { value: raw, changed: false }
   const key = parsed.value.key
   if (typeof key !== 'string' || !key) return { value: raw, changed: false }
-  const next = rekeyKey(key, from, to)
+  const next = map(key)
   if (next === key) return { value: raw, changed: false }
   return { value: JSON.stringify({ ...parsed.value, key: next }), changed: true }
 }
 
-/** Rewrite a single column value according to its `ColumnRekeyKind`. */
+/** mapActorText for a master move. */
+export function rekeyActorText(raw: string, from: string, to: string): { value: string; changed: boolean } {
+  return mapActorText(raw, masterMap(from, to))
+}
+
+/** rekeyColumnValue for a master move. */
 export function rekeyColumnValue(
   kind: ColumnRekeyKind,
   raw: string | null,
   from: string,
   to: string,
 ): { value: string | null; changed: boolean } {
+  return mapColumnValue(kind, raw, masterMap(from, to))
+}
+
+/** Rewrite a single column value according to its `ColumnRekeyKind`. */
+export function mapColumnValue(
+  kind: ColumnRekeyKind,
+  raw: string | null,
+  map: KeyMap,
+): { value: string | null; changed: boolean } {
   if (raw === null || kind === 'none') return { value: raw, changed: false }
   if (kind === 'key' || kind === 'key-pk') {
-    const next = rekeyKey(raw, from, to)
+    const next = map(raw)
     return { value: next, changed: next !== raw }
   }
-  if (kind === 'json-actor') return rekeyActorText(raw, from, to)
+  if (kind === 'json-actor') return mapActorText(raw, map)
 
   const parsed = parseJson(raw)
   if (!parsed.ok) return { value: raw, changed: false }
   const val = parsed.value
 
   if (kind === 'json-party') {
-    const r = rekeyParty(val, from, to)
+    const r = mapParty(val, map)
     return r.changed ? { value: JSON.stringify(r.value), changed: true } : { value: raw, changed: false }
   }
 
   if (!isObj(val)) return { value: raw, changed: false }
 
   if (kind === 'json-proposed' || kind === 'json-state') {
-    const r = rekeyParty(val.by, from, to)
+    const r = mapParty(val.by, map)
     return r.changed
       ? { value: JSON.stringify({ ...val, by: r.value }), changed: true }
       : { value: raw, changed: false }
@@ -362,14 +398,14 @@ export function rekeyColumnValue(
 
   if (kind === 'json-scope') {
     if (val.kind !== 'local' || !isObj(val.request)) return { value: raw, changed: false }
-    const r = rekeyParty(val.request.by, from, to)
+    const r = mapParty(val.request.by, map)
     if (!r.changed) return { value: raw, changed: false }
     return { value: JSON.stringify({ ...val, request: { ...val.request, by: r.value } }), changed: true }
   }
 
   if (kind === 'json-verify') {
     if (!isObj(val.run) || typeof val.run.key !== 'string' || !val.run.key) return { value: raw, changed: false }
-    const next = rekeyKey(val.run.key, from, to)
+    const next = map(val.run.key)
     if (next === val.run.key) return { value: raw, changed: false }
     return { value: JSON.stringify({ ...val, run: { ...val.run, key: next } }), changed: true }
   }
@@ -378,14 +414,14 @@ export function rekeyColumnValue(
     let changed = false
     const copy: Record<string, unknown> = { ...val }
     if ('assignee' in val && val.assignee !== null) {
-      const r = rekeyParty(val.assignee, from, to)
+      const r = mapParty(val.assignee, map)
       if (r.changed) {
         copy.assignee = r.value
         changed = true
       }
     }
     if (isObj(val.verifier) && typeof val.verifier.key === 'string' && val.verifier.key) {
-      const next = rekeyKey(val.verifier.key, from, to)
+      const next = map(val.verifier.key)
       if (next !== val.verifier.key) {
         copy.verifier = { ...val.verifier, key: next }
         changed = true
@@ -407,11 +443,19 @@ export const SYNTHETIC_FROM_KEYS: ReadonlySet<string> = new Set([
   TEAM,
 ])
 
-/** Rewrite session keys in a schedule entry or watch (`key`, non-synthetic `from.key`, `movedFrom.key`). */
+/** mapScheduleEntry for a master move. */
 export function rekeyScheduleEntry<T extends ScheduleEntry>(
   entry: T,
   from: string,
   to: string,
+): { entry: T; changed: boolean; fields: string[] } {
+  return mapScheduleEntry(entry, masterMap(from, to))
+}
+
+/** Rewrite session keys in a schedule entry or watch (`key`, non-synthetic `from.key`, `movedFrom.key`). */
+export function mapScheduleEntry<T extends ScheduleEntry>(
+  entry: T,
+  map: KeyMap,
 ): { entry: T; changed: boolean; fields: string[] } {
   const fields: string[] = []
   let next: T = entry
@@ -419,7 +463,7 @@ export function rekeyScheduleEntry<T extends ScheduleEntry>(
     if (next === entry) next = { ...entry }
   }
 
-  const nextKey = rekeyKey(entry.key, from, to)
+  const nextKey = map(entry.key)
   if (nextKey !== entry.key) {
     touch()
     next.key = nextKey
@@ -427,7 +471,7 @@ export function rekeyScheduleEntry<T extends ScheduleEntry>(
   }
 
   if (entry.from && typeof entry.from.key === 'string' && entry.from.key && !SYNTHETIC_FROM_KEYS.has(entry.from.key)) {
-    const nextFromKey = rekeyKey(entry.from.key, from, to)
+    const nextFromKey = map(entry.from.key)
     if (nextFromKey !== entry.from.key) {
       touch()
       next.from = { ...entry.from, key: nextFromKey }
@@ -436,7 +480,7 @@ export function rekeyScheduleEntry<T extends ScheduleEntry>(
   }
 
   if (entry.movedFrom && typeof entry.movedFrom.key === 'string' && entry.movedFrom.key) {
-    const nextMovedKey = rekeyKey(entry.movedFrom.key, from, to)
+    const nextMovedKey = map(entry.movedFrom.key)
     if (nextMovedKey !== entry.movedFrom.key) {
       touch()
       next.movedFrom = { ...entry.movedFrom, key: nextMovedKey }
@@ -468,11 +512,7 @@ export function rekeyMoveMark(card: Card, from: string, to: string): { card: Car
 
 const CARD_PREFIX = 'card:'
 
-function rekeyToldMap(
-  raw: unknown,
-  from: string,
-  to: string,
-): { map: Record<string, unknown>; changed: boolean; cards: number } {
+function toldMap(raw: unknown, keys: KeyMap): { map: Record<string, unknown>; changed: boolean; cards: number } {
   if (!isObj(raw)) return { map: {}, changed: false, cards: 0 }
   const out: Record<string, unknown> = {}
   let changed = false
@@ -480,7 +520,7 @@ function rekeyToldMap(
   for (const [k, v] of Object.entries(raw)) {
     if (k.startsWith(CARD_PREFIX)) {
       const rest = k.slice(CARD_PREFIX.length)
-      const nextRest = rekeyKey(rest, from, to)
+      const nextRest = keys(rest)
       const nextKey = `${CARD_PREFIX}${nextRest}`
       if (nextKey !== k) {
         changed = true
@@ -494,26 +534,34 @@ function rekeyToldMap(
   return { map: out, changed, cards }
 }
 
-/** Rewrite session keys and `card:<key>` entries in `owner-watch.json`. */
+/** mapOwnerWatchState for a master move. */
 export function rekeyOwnerWatchState(
   raw: Record<string, unknown>,
   from: string,
   to: string,
+): { state: Record<string, unknown>; changed: boolean; sessions: number; cards: number } {
+  return mapOwnerWatchState(raw, masterMap(from, to))
+}
+
+/** Rewrite session keys and `card:<key>` entries in `owner-watch.json`. */
+export function mapOwnerWatchState(
+  raw: Record<string, unknown>,
+  map: KeyMap,
 ): { state: Record<string, unknown>; changed: boolean; sessions: number; cards: number } {
   const out: Record<string, unknown> = {}
   let changed = false
   let sessions = 0
   let cards = 0
   for (const [session, entry] of Object.entries(raw)) {
-    const nextSession = rekeyKey(session, from, to)
+    const nextSession = map(session)
     if (nextSession !== session) {
       changed = true
       sessions++
     }
     let nextEntry = entry
     if (isObj(entry)) {
-      const told = rekeyToldMap(entry.told, from, to)
-      const base = entry.base !== undefined ? rekeyToldMap(entry.base, from, to) : null
+      const told = toldMap(entry.told, map)
+      const base = entry.base !== undefined ? toldMap(entry.base, map) : null
       if (told.changed || base?.changed) {
         changed = true
         cards += told.cards + (base?.cards ?? 0)
@@ -537,11 +585,19 @@ export function rekeyTeamAgents(
   from: string,
   to: string,
 ): { state: Record<string, unknown>; changed: boolean } {
+  return mapTeamAgents(raw, masterMap(from, to))
+}
+
+/** Rewrite the Team listener's session key in `team-agents.json`. */
+export function mapTeamAgents(
+  raw: Record<string, unknown>,
+  map: KeyMap,
+): { state: Record<string, unknown>; changed: boolean } {
   if (!isObj(raw.listener) || typeof raw.listener.key !== 'string' || !raw.listener.key) {
     return { state: raw, changed: false }
   }
   if (isOwnerServiceKey(raw.listener.key)) return { state: raw, changed: false }
-  const nextKey = rekeyKey(raw.listener.key, from, to)
+  const nextKey = map(raw.listener.key)
   if (nextKey === raw.listener.key) return { state: raw, changed: false }
   return { state: { ...raw, listener: { ...raw.listener, key: nextKey } }, changed: true }
 }
@@ -552,6 +608,14 @@ export function rekeyTeamThreads(
   from: string,
   to: string,
 ): { state: Record<string, unknown>; changed: boolean; handlers: number } {
+  return mapTeamThreads(raw, masterMap(from, to))
+}
+
+/** Rewrite Team thread handler session keys in `team-threads.json`. */
+export function mapTeamThreads(
+  raw: Record<string, unknown>,
+  map: KeyMap,
+): { state: Record<string, unknown>; changed: boolean; handlers: number } {
   if (!isObj(raw.threads)) return { state: raw, changed: false, handlers: 0 }
   const threads: Record<string, unknown> = { ...raw.threads }
   let changed = false
@@ -559,7 +623,7 @@ export function rekeyTeamThreads(
   for (const [k, rec] of Object.entries(raw.threads)) {
     if (!isObj(rec) || !isObj(rec.handler) || typeof rec.handler.key !== 'string' || !rec.handler.key) continue
     if (isOwnerServiceKey(rec.handler.key)) continue
-    const nextKey = rekeyKey(rec.handler.key, from, to)
+    const nextKey = map(rec.handler.key)
     if (nextKey === rec.handler.key) continue
     threads[k] = { ...rec, handler: { ...rec.handler, key: nextKey } }
     changed = true
