@@ -235,14 +235,6 @@ describe("the card sheet's spend over the chain", () => {
       expect(one).toEqual(plain)
       expect(one).not.toHaveProperty('chain')
     }
-    // Without the profiles (as the callers before #1119 passed): the same.
-    expect(
-      await sessionSpend(
-        { cfg: deps.cfg, codex: deps.codex },
-        itemOf({ key: D, cwd, agent: 'claude', transcript: paths[D] ?? '' }),
-        { zone: 'UTC' },
-      ),
-    ).toEqual(plain)
     expect(await sessionSpend(deps, itemOf({ key: 'pane-8', session: null, cwd }), { zone: 'UTC' })).toBeNull()
     expect(await sessionSpend(deps, itemOf({ key: B, cwd, agent: 'agy' }), { zone: 'UTC' })).toBeNull()
   })

@@ -51,7 +51,7 @@ export function spendZone(cfg: Pick<Config, 'time'>): string {
  * to other ids (#1118), the sum over its chain (#1119), with what that covers. Null for no spend.
  */
 export async function sessionSpend(
-  deps: Pick<Deps, 'cfg' | 'codex'> & Partial<Pick<Deps, 'profiles' | 'homes'>>,
+  deps: Pick<Deps, 'cfg' | 'codex' | 'profiles' | 'homes'>,
   item: Item,
   opts: { zone?: string } = {},
 ): Promise<CardSpend | null> {
@@ -95,7 +95,7 @@ async function ownSpend(deps: Pick<Deps, 'codex'>, item: Item, zone: string): Pr
  * zero usage, which the parser skips: it is not counted twice.
  */
 async function chainSpend(
-  deps: Pick<Deps, 'codex'> & Partial<Pick<Deps, 'profiles' | 'homes'>>,
+  deps: Pick<Deps, 'codex' | 'profiles' | 'homes'>,
   item: Item,
   view: readonly ChainLinkView[],
   zone: string,
@@ -163,11 +163,10 @@ function profileDirs(profiles: ProfileSet): string[] {
  * when the link names none known here.
  */
 function claudeFile(
-  deps: Partial<Pick<Deps, 'profiles' | 'homes'>>,
+  deps: Pick<Deps, 'profiles' | 'homes'>,
   link: Pick<ChainLink, 'session' | 'profile'>,
   cwd: string,
 ): string | null {
-  if (!deps.profiles || !deps.homes) return null
   const profiles = deps.profiles()
   const dir = link.profile ? profiles.list.find(p => p.id === link.profile)?.dir : undefined
   for (const d of dir ? [dir] : profileDirs(profiles)) {
