@@ -49,11 +49,12 @@ export function archiveBlock(
   schedules: readonly ArchiveEntryFacts[] = [],
 ): string {
   if (!it || it.launchOnly || it.launch) return 'archive.why.starting'
-  // Claude, Antigravity and Codex sessions come back: Return resumes them by their id.
-  if (!it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex'))
-    return 'archive.why.notClaude'
-  // A sleeper whose pane wake closed (#204) has none to close: it goes all the same.
-  if (!it.pane && !it.sleeping) return 'archive.why.noPane'
+  // Claude, Antigravity and Codex sessions can be taken off the board; without a session id
+  // (a pane-only session) the pane closes and the card goes, with no way to bring it back.
+  if (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') return 'archive.why.notClaude'
+  // A sleeper whose pane wake closed (#204) has a session id and goes all the same; a pane-only
+  // session has nothing to resume, so it needs a pane to close.
+  if (!it.pane && (!it.sleeping || !it.session)) return 'archive.why.noPane'
   if (it.status === 'working') return 'archive.why.working'
   if (it.status === 'blocked') return 'archive.why.dialog'
   if (!it.sleeping && (it.helpers?.running || it.helpers?.workflows)) return 'archive.why.helpers'
@@ -91,6 +92,7 @@ export function tidyList<T extends ArchiveCandidate & { column?: string; activit
   return items.filter(
     it =>
       it.sleeping &&
+      !!it.session &&
       it.column === 'idle' &&
       !it.favorite &&
       !archiveBlock(it, schedules) &&
@@ -306,6 +308,8 @@ export interface ArchivedOne {
   name: string
   held: number
   closeAt: number
+  /** Closed without a session id (pane-only): its card is gone and cannot come back. */
+  noReturn?: true
 }
 
 /**
@@ -353,7 +357,7 @@ export interface ArchiveAnswer<O extends ArchiveOp = ArchiveOp> {
 
 /** POST /api/session/<key>/archive: the card is off the board, its pane closes at `closeAt`; or why it stays. */
 export type ArchiveActionAnswer =
-  | { ok: true; held: number; dropped: number; closeAt: number }
+  | { ok: true; held: number; dropped: number; closeAt: number; noReturn?: true }
   | { ok: false; why: string; error: string }
 
 /** The board payload's `archive`: what became of the latest sessions put in it, newest first (the page's toasts). */

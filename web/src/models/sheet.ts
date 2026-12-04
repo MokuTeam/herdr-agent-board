@@ -223,8 +223,9 @@ export function headButtons(
         it.session &&
         ((fork && it.agent === 'claude') || (codexFork && it.agent === 'codex') || (agyFork && it.agent === 'agy'))
       ) || away,
-    archiveHidden: !it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
-    archiveTitle: why ? t(why) : t('archive.sheetHint'),
+    archiveHidden:
+      (!it.session && !it.pane) || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
+    archiveTitle: why ? t(why) : t(it.session ? 'archive.sheetHint' : 'archive.sheetHintNoReturn'),
   }
 }
 

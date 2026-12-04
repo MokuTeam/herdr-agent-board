@@ -62,9 +62,12 @@ describe('Antigravity UI models and brief', () => {
     const claude = makeItem({ agent: 'claude' })
 
     expect(headButtons(agy, t).archiveHidden).toBe(false)
-    expect(headButtons(agyBare, t).archiveHidden).toBe(true)
+    expect(headButtons(agyBare, t).archiveHidden).toBe(false)
+    expect(headButtons(agyBare, t).archiveTitle).toBe(t('archive.sheetHintNoReturn'))
+    expect(headButtons({ ...agyBare, pane: null }, t).archiveHidden).toBe(true)
     expect(headButtons(codex, t).archiveHidden).toBe(false)
-    expect(headButtons(codexBare, t).archiveHidden).toBe(true)
+    expect(headButtons(codexBare, t).archiveHidden).toBe(false)
+    expect(headButtons(codexBare, t).archiveTitle).toBe(t('archive.sheetHintNoReturn'))
     expect(headButtons(claude, t).archiveHidden).toBe(false)
     // Restart is enabled for agy (#631); Claude-only actions (MokuPilot, Fork) remain hidden.
     expect(headButtons(agy, t, true, [], true)).toMatchObject({
@@ -83,7 +86,7 @@ describe('Antigravity UI models and brief', () => {
         .map(e => e.id)
     expect(idsOf(agy)).toContain('archive')
     expect(idsOf(agy)).toContain('restart')
-    expect(idsOf(agyBare)).not.toContain('archive')
+    expect(idsOf(agyBare)).toContain('archive')
     expect(idsOf(agyBare)).not.toContain('restart')
     expect(idsOf(codex)).toContain('archive')
     expect(idsOf(codex)).toContain('restart')
