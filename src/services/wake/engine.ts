@@ -173,7 +173,8 @@ export type TargetAnswer = { ok: true; pane: string; name: string; already?: tru
 export type MoveAnswer = { ok: true; entries: number } | { ok: false; error: string }
 
 /** POST /hold's answer (#1117): held until `until`, let go of, or why not. */
-export type HoldAnswer = { ok: true; until?: number } | { ok: false; error: string }
+/** POST /hold's answer (#1117); a release says whether it let go of a hold (false: the pane had none). */
+export type HoldAnswer = { ok: true; until?: number; released?: boolean } | { ok: false; error: string }
 
 /** POST /moved's answer (#1117): how many of wake's records of the old session it forgot. */
 export type MovedAnswer = { ok: true; forgot: number } | { ok: false; error: string }
@@ -236,7 +237,10 @@ export interface WakeEngine {
    * is busy with that pane, or holds it for another session.
    */
   hold(pane: unknown, session: unknown): HoldAnswer
-  /** The pane's hold for the session let go of: the move did not happen, the session is where it was. */
+  /**
+   * The pane's hold for the session let go of: the move did not happen, the session is where it was.
+   * Refused when the pane is held for another session; `released: false` when it is held for none.
+   */
   release(pane: unknown, session: unknown): HoldAnswer
   /**
    * The move done (#1117): the pane's hold let go of, and the old native session `from` forgotten
@@ -1659,11 +1663,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const p = String(pane ?? '').trim()
       const id = String(session ?? '').trim()
       const h = holds.get(p)
-      if (h && h.session.toLowerCase() === id.toLowerCase()) {
-        holds.delete(p)
-        deps.log(`${p} let go of: ${id} stays where it was`)
-      }
-      return { ok: true }
+      if (!h) return { ok: true, released: false }
+      if (h.session.toLowerCase() !== id.toLowerCase()) return { ok: false, error: `${p} is held for ${h.session}` }
+      holds.delete(p)
+      deps.log(`${p} let go of: ${id} stays where it was`)
+      return { ok: true, released: true }
     },
 
     moved(pane, from) {

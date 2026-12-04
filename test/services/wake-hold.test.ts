@@ -160,7 +160,7 @@ test('while a move holds the pane, wake and sleep refuse it by pane, session id 
   expect(touched(w.io)).toEqual([])
 
   // Let go of: as before.
-  expect(engine.release('w1:p1', SID)).toEqual({ ok: true })
+  expect(engine.release('w1:p1', SID)).toEqual({ ok: true, released: true })
   expect(engine.held('w1:p1')).toBe(false)
   expect(await engine.sleep('w1:p1')).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing' })
   expect(exits(w.io)).toEqual(['w1:p1'])
@@ -177,10 +177,12 @@ test('a hold runs out after ten minutes; release lets go only of the session it 
   expect(w.log).toContain(`the hold on w1:p1 for ${SID} ran out`)
 
   expect(engine.hold('w1:p1', SID)).toMatchObject({ ok: true })
-  expect(engine.release('w1:p1', SID2)).toEqual({ ok: true })
+  // A release for another session lets go of nothing, and says so.
+  expect(engine.release('w1:p1', SID2)).toEqual({ ok: false, error: `w1:p1 is held for ${SID}` })
   expect(engine.held('w1:p1')).toBe(true)
-  expect(engine.release('w1:p1', SID)).toEqual({ ok: true })
+  expect(engine.release('w1:p1', SID)).toEqual({ ok: true, released: true })
   expect(engine.held('w1:p1')).toBe(false)
+  expect(engine.release('w1:p1', SID)).toEqual({ ok: true, released: false })
 })
 
 test('a hold is refused while wake works in the pane, or holds it for another session', async () => {
@@ -220,7 +222,7 @@ test('moved: the old session forgotten wherever wake keeps it, the hold let go o
         name: 'Billing',
         seen_at: at - 2 * MINUTE,
         slept_at: at - 2 * MINUTE,
-        freed: { pane: 'w1:p7', workspace: 'w1', workspaceLabel: 'Main' },
+        freed: { pane: 'w1:p7', workspace: 'w1', workspaceLabel: 'Main', topic: 'Billing', at: at - 2 * MINUTE },
       },
       'w1:p2': { session: SID2, name: 'Ledger', seen_at: at },
     },

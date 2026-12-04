@@ -36,7 +36,12 @@ export interface BoardWake extends SleepProvider {
 }
 
 /** What wake answered a call of the board's, or why it did not; `old`: a wake without that path. */
-export type WakeCall = { ok: true } | { ok: false; error: string; old?: true }
+/**
+ * wake's answer to /hold and /moved. released: whether a release let go of a hold (false: there was
+ * none). old: a wake older than the path. timeout: sent, and not answered in time, so wake may have
+ * done it.
+ */
+export type WakeCall = { ok: true; released?: boolean } | { ok: false; error: string; old?: true; timeout?: true }
 
 /** The background question is asked again this long after the last one started. */
 const ASK_EVERY_MS = 5000
@@ -175,8 +180,13 @@ export function createBoardWake(o: {
     }
   }
 
-  /** POST `body` to wake's `path` (#1117): its answer, or why there is none; 404 is a wake older than the path. */
+  /**
+   * POST `body` to wake's `path` (#1117): its answer, or why there is none; 404 is a wake older
+   * than the path. Only to the board's wake, as sleep: the separate plugin's router left on the port
+   * would answer 404 too, and that is no wake to restart.
+   */
   async function call(path: string, body: Record<string, unknown>): Promise<WakeCall> {
+    if ((await reach()) !== 'up') return { ok: false, error: t('err.wakeNoAnswer', { port: portOf(o.url) }) }
     try {
       const res = await fetchFn(`${o.url}${path}`, {
         method: 'POST',
@@ -189,12 +199,14 @@ export function createBoardWake(o: {
         return { ok: false, error: OLD_WAKE, old: true }
       }
       const answer: unknown = await res.json()
-      if (isObject(answer) && answer.ok === true) return { ok: true }
+      if (isObject(answer) && answer.ok === true)
+        return { ok: true, ...(typeof answer.released === 'boolean' && { released: answer.released }) }
       return {
         ok: false,
         error: isObject(answer) && typeof answer.error === 'string' ? answer.error : `HTTP ${res.status}`,
       }
     } catch (err) {
+      if (isTimeout(err)) return { ok: false, error: `wake did not answer ${path} in time`, timeout: true }
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   }
@@ -216,7 +228,12 @@ export function createBoardWake(o: {
       return api.sleep(item)
     },
     reach,
-    hold: (pane, session, release) => call('/hold', { pane, session, ...(release && { release: true }) }),
+    async hold(pane, session, release) {
+      const answer = await call('/hold', { pane, session, ...(release && { release: true }) })
+      // A hold wake may have taken though its answer did not come: let go of it, as the move does not go on.
+      if (!release && !answer.ok && answer.timeout) await call('/hold', { pane, session, release: true })
+      return answer
+    },
     moved: (pane, from) => call('/moved', { pane, from }),
     async moveProfile(session, dir) {
       try {
