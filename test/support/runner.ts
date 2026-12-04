@@ -19,7 +19,7 @@ type RunnerInput = {
   patch: Record<string, unknown>
   release?: string
   failPatch?: boolean
-  opts?: { look?: boolean; anyway?: boolean }
+  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean }
 }
 const input = <T = RunnerInput>(): T => JSON.parse(process.env.TEST_INPUT ?? 'null') as T
 const send = (message: unknown): void => {
@@ -37,12 +37,15 @@ const mode = process.argv[2]
 if (mode === 'open') {
   await import('../../src/entrypoints/open.ts')
 } else if (mode === 'send') {
-  const { send: sendText } = await import('../../src/services/actions.ts')
+  const { send: sendText, sendUrgent } = await import('../../src/services/actions.ts')
   const { defaultDeps } = await import('../../src/services/deps.ts')
   const { item, cfg, text, opts } = input()
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   if (cfg.language) (await import('../../src/core/lang.ts')).useLanguage(cfg.language)
-  console.log(JSON.stringify(await sendText(defaultDeps(cfg), item, text, opts)))
+  const out = opts?.urgent
+    ? await sendUrgent(defaultDeps(cfg), item, text)
+    : await sendText(defaultDeps(cfg), item, text, opts)
+  console.log(JSON.stringify(out))
 } else if (mode === 'answer') {
   // services/answer.ts against the fake herdr: a question form, a permission prompt, or one own answer typed.
   const { answerPermission, answerQuestions, paneIO } = await import('../../src/services/answer.ts')

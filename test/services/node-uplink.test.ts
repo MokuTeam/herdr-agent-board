@@ -576,6 +576,89 @@ describe("the master's side", () => {
     expect(store.seenCall('server-1', 's-1')).toEqual(queued)
   })
 
+  test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {
+    const dir = isolatedHome()
+    const store = createDeviceStore({ dir: join(dir, 'nodes') })
+    const sent = [
+      { id: 'u-1', cmd: 'send', argv: ['--now', '--', 'Monitor', 'urgent ok'], session: 'n-1', lane: null },
+      { id: 'u-2', cmd: 'send', argv: ['--now', '--', 'Monitor', 'urgent dialog'], session: 'n-1', lane: null },
+      { id: 'u-3', cmd: 'send', argv: ['--now', '--', 'Elsewhere', 'older node'], session: 'n-1', lane: null },
+    ]
+    const urgentSeen: string[] = []
+    const posted: [string, UplinkResult][] = []
+    const link = standIn((path, init) => {
+      if (path === '/api/node/uplink') return streamOf(sent, init.signal)
+      posted.push([path.split('/').pop() as string, JSON.parse(String(init.body))])
+      return new Response('{}')
+    })
+    const mine = { key: '@server-1:n-1', session: 'n-1', name: 'worker', device: 'server-1', pane: 'w1:p1' } as Item
+    const monitor = {
+      key: '3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b',
+      session: '3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b',
+      name: 'Monitor',
+      agent: 'claude',
+      pane: 'w2:p3',
+      cwd: 'C:\\Work',
+    } as Item
+    const elsewhere = {
+      key: '@server-2:8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      session: '8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      name: 'Elsewhere',
+      agent: 'claude',
+      device: 'server-2',
+      pane: 'w5:p1',
+    } as Item
+    const cards = [mine, monitor, elsewhere]
+    const runner = createUplinkRunner({
+      links: link.links,
+      find: key => cards.find(i => i.key === key),
+      items: () => cards,
+      cfg: { threads: true, nodes: { id: 'laptop' } } as never,
+      log: () => {},
+      store,
+      run: async () => {
+        throw new Error('not a thread command')
+      },
+      sendUrgent: async ({ target, prompt }) => {
+        urgentSeen.push(`${target.key}:${prompt}`)
+        if (prompt.includes('urgent ok')) return { ok: true }
+        if (prompt.includes('urgent dialog')) return { ok: false, queue: true, why: 'dialog open' }
+        return { ok: false, queue: true, why: 'older node does not support --now' }
+      },
+    })
+    link.changed('online')
+    await until(() => posted.length === sent.length, 5000)
+    await runner.close()
+
+    const answer = (id: string) => posted.find(([p]) => p === id)?.[1]
+    expect(answer('u-1')).toEqual({
+      code: 0,
+      out: ['ok · typed in now for Monitor [3e4f5a6b] on laptop; the answer comes back as a board reminder'],
+      err: [],
+    })
+    expect(answer('u-2')).toEqual({
+      code: 0,
+      out: [
+        'ok · queued for Monitor [3e4f5a6b] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+      ],
+      err: [],
+    })
+    expect(answer('u-3')).toEqual({
+      code: 0,
+      out: [
+        'ok · queued for Elsewhere [8c9d0e1f] on node server-2 (queued: older node does not support --now): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+      ],
+      err: [],
+    })
+    expect(urgentSeen).toHaveLength(3)
+    expect(urgentSeen[0]).toContain('from worker; from server-1, answer with board send "@server-1:n-1"')
+    expect(
+      listEntries()
+        .map(e => e.text)
+        .sort(),
+    ).toEqual(['older node', 'urgent dialog'])
+  })
+
   test('#628 #772 board agents from a node lists every machine, a node not online marked, and is not remembered', async () => {
     const dir = isolatedHome()
     const store = createDeviceStore({ dir: join(dir, 'nodes') })

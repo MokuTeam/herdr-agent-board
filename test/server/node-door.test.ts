@@ -277,12 +277,13 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   ],
   'POST ^\\/api\\/session\\/([^/]+)\\/(mokupilot)$': [['POST', '/api/session/x1/mokupilot', 'refused']],
   'POST ^\\/api\\/session\\/([^/]+)\\/aside$': [['POST', '/api/session/x1/aside', 'door']],
-  'POST ^\\/api\\/session\\/([^/]+)\\/(focus|wake|sleep|restart|message)$': [
+  'POST ^\\/api\\/session\\/([^/]+)\\/(focus|wake|sleep|restart|message|urgent)$': [
     ['POST', '/api/session/x1/focus', 'refused'],
     ['POST', '/api/session/x1/wake', 'door'],
     ['POST', '/api/session/x1/sleep', 'door'],
     ['POST', '/api/session/x1/restart', 'door'],
     ['POST', '/api/session/x1/message', 'door'],
+    ['POST', '/api/session/x1/urgent', 'door'],
   ],
   'POST ^\\/api\\/session\\/([^/]+)\\/(\\w+)$': [
     ['POST', '/api/session/x1/rename', 'door'],

@@ -19,6 +19,7 @@ import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-pa
 import { boardOnPath } from '../adapters/resume-report.ts'
 import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
+import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft } from '../core/dialogs/agy-dialogs.ts'
@@ -851,5 +852,94 @@ export async function send(
     return { ok: true }
   } catch (err) {
     return { ok: false, error: t('err.send', { name: item.name, why: messageOf(err) }) }
+  }
+}
+
+export type UrgentResult =
+  | { ok: true }
+  | {
+      ok: false
+      error: string
+      why: string
+      busy?: boolean
+      dialog?: boolean
+      draft?: boolean
+      unsupported?: boolean
+      deliveryUnknown?: true
+    }
+
+/**
+ * Type an urgent message (`board send --now`, #1126) directly into a Claude Code pane via
+ * `pane send-text` + `pane send-keys enter`, even mid-turn. Wakes sleeping sessions first.
+ * Refuses (for queue fallback) on unsupported harnesses, open dialogs, or drafts in the input box.
+ */
+export async function sendUrgent(deps: Deps, item: Item, message: string): Promise<UrgentResult> {
+  const text = String(message ?? '').trim()
+  if (!text) return { ok: false, error: t('err.emptyMessage'), why: 'empty message' }
+  if (item.day || item.call || item.service || (!item.pane && !item.sleeping))
+    return { ok: false, error: t('err.noPane'), why: 'session has no pane', unsupported: true }
+  if (item.agent && !canSendNowAgent(item.agent)) {
+    return {
+      ok: false,
+      error: `${item.agent} does not support mid-turn delivery`,
+      why: `${item.agent} does not support mid-turn delivery`,
+      unsupported: true,
+    }
+  }
+  let pane = item.pane
+  if (item.sleeping) {
+    const r = await wake(deps, item).finally(() => deps.wake.forget())
+    if (!r.ok) return { ok: false, error: r.error, why: r.error }
+    pane = r.pane ?? pane
+  }
+  if (!pane) return { ok: false, error: t('err.noPane'), why: 'session has no pane' }
+  let typed = false
+  try {
+    const expectedSession = item.session ?? null
+    const agent = item.sleeping ? await namedAgent(pane, expectedSession) : await agentGet(pane)
+    if (!agent || (agent.session ?? null) !== expectedSession)
+      return { ok: false, error: t('err.sessionChanged', { name: item.name }), why: 'session changed in pane' }
+    const kind = agent.kind ?? item.agent ?? null
+    if (!canSendNowAgent(kind)) {
+      const label = kind || 'unknown agent'
+      return {
+        ok: false,
+        error: `${label} does not support mid-turn delivery`,
+        why: `${label} does not support mid-turn delivery`,
+        unsupported: true,
+      }
+    }
+    if (agent.status === 'blocked')
+      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }), why: 'dialog open' }
+    const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+    if (draft === null)
+      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }), why: 'dialog open' }
+    if (draft !== '')
+      return {
+        ok: false,
+        busy: true,
+        draft: true,
+        error: t('err.draft', { name: item.name }),
+        why: 'draft in input box',
+      }
+    const fresh = await agentGet(pane)
+    if (!fresh || (fresh.session ?? null) !== expectedSession || (fresh.kind ?? item.agent ?? null) !== kind)
+      return { ok: false, error: t('err.sessionChanged', { name: item.name }), why: 'session changed in pane' }
+    if (fresh.status === 'blocked')
+      return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }), why: 'dialog open' }
+    // `pane send-text` writes literally to the PTY; line breaks could submit half the message.
+    const singleLine = text.replace(/[\r\n\t]+/g, ' ')
+    typed = true
+    await herdr(['pane', 'send-text', pane, /^-/.test(singleLine) ? ` ${singleLine}` : singleLine], 10_000)
+    await herdr(['pane', 'send-keys', pane, 'enter'], 10_000)
+    return { ok: true }
+  } catch (err) {
+    const msg = messageOf(err)
+    return {
+      ok: false,
+      error: t('err.send', { name: item.name, why: msg }),
+      why: msg,
+      ...(typed && { deliveryUnknown: true as const }),
+    }
   }
 }

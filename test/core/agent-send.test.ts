@@ -6,6 +6,7 @@ import { packSendBundle } from '../../src/adapters/send-files.ts'
 import {
   agentViewsOf,
   appendSendFiles,
+  canSendNowAgent,
   checkSendFilesMessage,
   formatAgentLines,
   isOtherAgent,
@@ -16,9 +17,11 @@ import {
   ownDeviceOf,
   parseSendArgs,
   planSend,
+  queuedFallbackLine,
   resolveTarget,
   sendTooBig,
   targetsOf,
+  typedNowLine,
 } from '../../src/core/agent-send.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import { readTar } from '../../src/core/tar.ts'
@@ -526,4 +529,45 @@ test('#1035 packSendBundle handles unreadable/missing files, maxEntries, symlink
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('#1126 parseSendArgs --now, canSendNowAgent, and urgent reply lines', () => {
+  expect(parseSendArgs(['--now', 'anna', 'urgent ping'])).toEqual({
+    to: 'anna',
+    message: 'urgent ping',
+    files: [],
+    now: true,
+  })
+  expect(parseSendArgs(['anna', 'urgent', '--now', '--file', '/a.txt'])).toEqual({
+    to: 'anna',
+    message: 'urgent',
+    files: ['/a.txt'],
+    now: true,
+  })
+  expect(parseSendArgs(['--', 'anna', '--now'])).toEqual({
+    to: 'anna',
+    message: '--now',
+    files: [],
+  })
+  expect(parseSendArgs(['anna', 'normal'])).toEqual({
+    to: 'anna',
+    message: 'normal',
+    files: [],
+  })
+
+  expect(canSendNowAgent('claude')).toBe(true)
+  expect(canSendNowAgent('agy')).toBe(false)
+  expect(canSendNowAgent('codex')).toBe(false)
+  expect(canSendNowAgent('pi')).toBe(false)
+  expect(canSendNowAgent(null)).toBe(false)
+  expect(canSendNowAgent(undefined)).toBe(false)
+
+  const [target] = targetsOf([card(A, 'Worker')])
+  if (!target) throw new Error('no target')
+  expect(typedNowLine(target, 'laptop')).toBe(
+    'ok · typed in now for Worker [aaaaaaaa] on laptop; the answer comes back as a board reminder',
+  )
+  expect(queuedFallbackLine(target, 'laptop', 'dialog open')).toBe(
+    'ok · queued for Worker [aaaaaaaa] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+  )
 })

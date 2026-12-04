@@ -27,6 +27,7 @@ describe('the door takes what 6.2 lists', () => {
         'stop',
         'sendnow',
         'message',
+        'urgent',
         'wake',
         'sleep',
         'restart',
