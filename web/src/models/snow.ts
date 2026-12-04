@@ -154,6 +154,7 @@ const GRAIN_Q = GRAIN | QUEUED
 const BRUSHED_Q = BRUSHED | QUEUED
 const BOX_HEADROOM = 8
 const MAX_STACK = 76
+const FLOOR_SCAN_MARGIN = MAX_STACK + 4
 const FLOOR_ID = '\u0000floor'
 
 export type CardCol = 'work' | 'me' | 'ext' | 'done' | 'idle'
@@ -241,6 +242,10 @@ export interface SnowWorld {
   grains: number
   maxGrains: number
   floorExtra: number
+  floorGrains: number
+  floorRow: number
+  floorTop: number
+  floorCeil: Int32Array
   next: Int32Array
   nextLen: number
   spare: Int32Array
@@ -481,6 +486,10 @@ export function createSnowWorld(
     grains: 0,
     maxGrains: Math.max(0, opts?.maxGrains ?? MAX_GRAINS),
     floorExtra: opts?.maxGrains !== undefined ? 0 : FLOOR_EXTRA_GRAINS,
+    floorGrains: 0,
+    floorRow: -1,
+    floorTop: 0,
+    floorCeil: new Int32Array(0),
     next: new Int32Array(1024),
     nextLen: 0,
     spare: new Int32Array(1024),
@@ -534,6 +543,10 @@ function wipe(w: SnowWorld): void {
   w.tileDirty.fill(0)
   w.dirtyLen = 0
   w.grains = 0
+  w.floorGrains = 0
+  w.floorRow = -1
+  w.floorTop = 0
+  w.floorCeil.fill(0)
   w.nextLen = 0
   w.fadingLen = 0
   w.ledges.clear()
@@ -572,6 +585,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
     w.tileGrains = new Uint16Array(w.tilesX * w.tilesY)
     w.tileDirty = new Uint8Array(w.tilesX * w.tilesY)
     w.floorLimit = new Uint8Array(cols).fill(FLOOR_CAP_MAX)
+    w.floorCeil = new Int32Array(cols)
     wipe(w)
     w.kept = kept
     if (floored && cols > 0) {
@@ -630,6 +644,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
       const t = (y >> TILE_SHIFT) * w.tilesX + ((i - y * cols) >> TILE_SHIFT)
       tileGrains[t] = (tileGrains[t] as number) + 1
     }
+    recountFloor(w)
     result = 'grown'
   }
   w.rows = rows
@@ -761,6 +776,7 @@ function putSnow(w: SnowWorld, i: number, x: number, y: number, shade: number): 
   w.kind[i] = GRAIN
   w.shade[i] = shade
   w.grains++
+  if (y < w.floorRow && y >= w.floorTop && y >= (w.floorCeil[x] as number)) w.floorGrains++
   const t = (y >> TILE_SHIFT) * w.tilesX + (x >> TILE_SHIFT)
   w.tileGrains[t] = (w.tileGrains[t] as number) + 1
 }
@@ -768,6 +784,7 @@ function putSnow(w: SnowWorld, i: number, x: number, y: number, shade: number): 
 function takeSnow(w: SnowWorld, i: number, x: number, y: number): void {
   w.kind[i] = EMPTY
   w.grains--
+  if (y < w.floorRow && y >= w.floorTop && y >= (w.floorCeil[x] as number)) w.floorGrains--
   const t = (y >> TILE_SHIFT) * w.tilesX + (x >> TILE_SHIFT)
   w.tileGrains[t] = (w.tileGrains[t] as number) - 1
 }
@@ -820,6 +837,15 @@ function moveGrain(w: SnowWorld, from: number, fx: number, fy: number, to: numbe
   w.kind[to] = (w.kind[from] as number) & KIND
   w.shade[to] = w.shade[from] as number
   w.kind[from] = EMPTY
+  const fRow = w.floorRow
+  if (fRow > 0) {
+    const fTop = w.floorTop
+    if (fy >= fTop || ty >= fTop) {
+      const wasIn = fy < fRow && fy >= fTop && fy >= (w.floorCeil[fx] as number)
+      const nowIn = ty < fRow && ty >= fTop && ty >= (w.floorCeil[tx] as number)
+      if (wasIn !== nowIn) w.floorGrains += nowIn ? 1 : -1
+    }
+  }
   if (fx >> TILE_SHIFT !== tx >> TILE_SHIFT || fy >> TILE_SHIFT !== ty >> TILE_SHIFT) {
     const a = (fy >> TILE_SHIFT) * w.tilesX + (fx >> TILE_SHIFT)
     const b = (ty >> TILE_SHIFT) * w.tilesX + (tx >> TILE_SHIFT)
@@ -1131,6 +1157,8 @@ function stampLedge(w: SnowWorld, l: Ledge): void {
   }
   l.solid = true
   l.wait = 0
+  if (l === w.floor) recountFloor(w)
+  else if (w.floorRow > 0 && l.row < w.floorRow && l.row >= w.floorTop) syncFloorCols(w, l.x0, l.x1)
   markRect(w, l.x0, l.row, l.x1, l.row)
 }
 
@@ -1169,6 +1197,7 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
     // What stood higher than the box comes down after it.
     if (y >= 0) queue(w, y * cols + x)
   }
+  if (l !== w.floor && w.floorRow > 0 && l.row < w.floorRow && l.row >= w.floorTop) syncFloorCols(w, l.x0, l.x1)
   markRect(w, l.x0, top, l.x1, l.row, true)
   return box
 }
@@ -1203,6 +1232,11 @@ function pickUp(w: SnowWorld, l: Ledge): void {
   if (!l.solid) return
   l.box = liftBox(w, l)
   l.solid = false
+  if (l === w.floor) {
+    w.floorRow = -1
+    w.floorTop = 0
+    w.floorGrains = 0
+  }
 }
 
 /** The flight is over: the ledge is solid where its card rests, and its heap stands on it again. */
@@ -1284,7 +1318,10 @@ function restampAll(w: SnowWorld): void {
       kind[i] = LEDGE
       changed = true
     }
-    if (changed) markRect(w, l.x0, l.row, l.x1, l.row)
+    if (changed) {
+      if (l !== w.floor && w.floorRow > 0 && l.row < w.floorRow && l.row >= w.floorTop) syncFloorCols(w, l.x0, l.x1)
+      markRect(w, l.x0, l.row, l.x1, l.row)
+    }
   }
   for (const l of w.ledges.values()) stamp(l)
   if (w.floor) stamp(w.floor)
@@ -1310,12 +1347,22 @@ function dropLedge(w: SnowWorld, l: Ledge, now: boolean): void {
   if (now) {
     liftBox(w, l)
     l.solid = false
+    if (l === w.floor) {
+      w.floorRow = -1
+      w.floorTop = 0
+      w.floorGrains = 0
+    }
     return
   }
   const cells = new Int32Array(l.x1 - l.x0)
   for (let x = l.x0; x < l.x1; x++) cells[x - l.x0] = l.row * w.cols + x
   w.crumbling.push({ cells, left: cells.length })
   l.solid = false
+  if (l === w.floor) {
+    w.floorRow = -1
+    w.floorTop = 0
+    w.floorGrains = 0
+  }
 }
 
 function crumble(w: SnowWorld, rand: () => number): void {
@@ -1333,6 +1380,7 @@ function crumble(w: SnowWorld, rand: () => number): void {
       // A card that came to rest here since holds this cell now, and what stands on it.
       if (ledgeAt(w, x, y)) continue
       kind[i] = EMPTY
+      if (w.floorRow > 0 && y < w.floorRow && y >= w.floorTop) syncFloorCols(w, x, x + 1)
       // What stood on it is let go.
       let stack = 0
       for (let up = i - cols; up >= 0 && stack < MAX_STACK && ((kind[up] as number) & KIND) >= GRAIN; up -= cols) {
@@ -1614,7 +1662,7 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       made.push(w.floor)
     }
     if (w.floorExtra > 0) {
-      const fg = w.floor?.solid ? floorSnowCount(w) : 0
+      const fg = w.floorGrains
       const cardGrains = Math.max(0, w.grains - fg)
       let cardAsked = 0
       const fills = made.map(l => {
@@ -1716,7 +1764,7 @@ function stepLedges(w: SnowWorld, dt: number): void {
 
 /** Heaps wear down to their shape, a working card's melts away, fine snow settles: a few grains at a time. */
 function settle(w: SnowWorld, rand: () => number): void {
-  const fg = w.floorExtra > 0 && w.grains > Math.min(w.maxGrains, w.floorExtra) * 0.85 ? floorSnowCount(w) : 0
+  const fg = w.floorExtra > 0 ? w.floorGrains : 0
   const cardDustRoom = w.grains - fg < w.maxGrains * 0.9
   for (const l of w.ledges.values()) {
     if (!l.solid) continue
@@ -2327,13 +2375,76 @@ export function seedStaticSnow(w: SnowWorld, rand?: () => number): void {
 
 // ------------------------------------------------------------------ floor clear & chute spray
 
+/** Recomputes per-column floor ceilings and the running floor grain count from the grid. */
+function recountFloor(w: SnowWorld): void {
+  const floor = w.floor
+  if (!floor?.solid || w.cols === 0) {
+    w.floorRow = -1
+    w.floorTop = 0
+    w.floorGrains = 0
+    return
+  }
+  const { kind, cols } = w
+  const row = floor.row
+  const top = Math.max(0, row - FLOOR_SCAN_MARGIN)
+  w.floorRow = row
+  w.floorTop = top
+  if (w.floorCeil.length < cols) w.floorCeil = new Int32Array(cols)
+  if (floor.x0 > 0 || floor.x1 < cols) w.floorCeil.fill(row)
+  let count = 0
+  for (let x = floor.x0; x < floor.x1; x++) {
+    let ceil = top
+    for (let y = row - 1; y >= top; y--) {
+      const k = (kind[y * cols + x] as number) & KIND
+      if (k === LEDGE) {
+        ceil = y + 1
+        break
+      }
+      if (k >= GRAIN) count++
+    }
+    w.floorCeil[x] = ceil
+  }
+  w.floorGrains = count
+}
+
+/** Updates per-column floor ceilings and `floorGrains` after card ledges change in `[x0, x1)`. */
+function syncFloorCols(w: SnowWorld, x0: number, x1: number): void {
+  const fRow = w.floorRow
+  if (fRow < 0) return
+  const fTop = w.floorTop
+  const { kind, cols, floorCeil } = w
+  const start = Math.max(0, x0)
+  const end = Math.min(cols, x1)
+  for (let x = start; x < end; x++) {
+    let newCeil = fTop
+    for (let y = fRow - 1; y >= fTop; y--) {
+      if (((kind[y * cols + x] as number) & KIND) === LEDGE) {
+        newCeil = y + 1
+        break
+      }
+    }
+    const oldCeil = floorCeil[x] as number
+    if (newCeil === oldCeil) continue
+    if (newCeil > oldCeil) {
+      for (let y = oldCeil; y < newCeil; y++) {
+        if (((kind[y * cols + x] as number) & KIND) >= GRAIN) w.floorGrains--
+      }
+    } else {
+      for (let y = newCeil; y < oldCeil; y++) {
+        if (((kind[y * cols + x] as number) & KIND) >= GRAIN) w.floorGrains++
+      }
+    }
+    floorCeil[x] = newCeil
+  }
+}
+
 /** Grains currently resting on the floor ledge (stopping at any card ledge above). */
 export function floorSnowCount(w: SnowWorld): number {
   const floor = w.floor
   if (!floor?.solid) return 0
   const { kind, cols } = w
   let count = 0
-  const top = Math.max(0, floor.row - MAX_STACK - 4)
+  const top = Math.max(0, floor.row - FLOOR_SCAN_MARGIN)
   for (let x = floor.x0; x < floor.x1; x++) {
     for (let y = floor.row - 1; y >= top; y--) {
       const k = (kind[y * cols + x] as number) & KIND
