@@ -33,7 +33,7 @@ describe("the sheet's spend tooltip", () => {
   test('says how many of the card’s sessions it covers and how many agy ones it does not', () => {
     const plain = spendSheetTooltip(SPEND, '2026-11-23', en)
     const chained = spendSheetTooltip(
-      { ...SPEND, chain: { sessions: 3, counted: 2, agy: 1, elsewhere: 0 } },
+      { ...SPEND, chain: { sessions: 3, counted: 2, agy: 1, missing: 0, elsewhere: 0 } },
       '2026-11-23',
       en,
     )
@@ -41,13 +41,35 @@ describe("the sheet's spend tooltip", () => {
       `${plain} · Counted 2 of 3 sessions of this card · 1 Antigravity session not counted: no spend for Antigravity yet`,
     )
     expect(
-      spendSheetTooltip({ ...SPEND, chain: { sessions: 2, counted: 2, agy: 0, elsewhere: 0 } }, '2026-11-23', en),
+      spendSheetTooltip(
+        { ...SPEND, chain: { sessions: 2, counted: 2, agy: 0, missing: 0, elsewhere: 0 } },
+        '2026-11-23',
+        en,
+      ),
     ).toBe(`${plain} · Counted 2 of 2 sessions of this card`)
     const ruPlain = spendSheetTooltip(SPEND, '2026-11-23', ru)
     expect(
-      spendSheetTooltip({ ...SPEND, chain: { sessions: 5, counted: 3, agy: 2, elsewhere: 0 } }, '2026-11-23', ru),
+      spendSheetTooltip(
+        { ...SPEND, chain: { sessions: 5, counted: 3, agy: 2, missing: 0, elsewhere: 0 } },
+        '2026-11-23',
+        ru,
+      ),
     ).toBe(
       `${ruPlain} · Учтено 3 из 5 сессий карточки · 2 сессии Antigravity не учтены: расход Antigravity пока не считается`,
+    )
+  })
+
+  test('names the sessions whose files were not found and the ones counted on another card', () => {
+    const plain = spendSheetTooltip(SPEND, '2026-11-23', en)
+    const cover = { sessions: 6, counted: 2, agy: 0, missing: 3, elsewhere: 1 }
+    expect(spendSheetTooltip({ ...SPEND, chain: cover }, '2026-11-23', en)).toBe(
+      `${plain} · Counted 2 of 6 sessions of this card · 3 sessions not counted: their files were not found here · 1 session counted on another card`,
+    )
+    const ruPlain = spendSheetTooltip(SPEND, '2026-11-23', ru)
+    expect(
+      spendSheetTooltip({ ...SPEND, chain: { ...cover, missing: 1, elsewhere: 5, sessions: 8 } }, '2026-11-23', ru),
+    ).toBe(
+      `${ruPlain} · Учтено 2 из 8 сессий карточки · 1 сессия не учтена: её файл здесь не найден · 5 сессий учтено на других карточках`,
     )
   })
 
@@ -60,7 +82,10 @@ describe("the sheet's spend tooltip", () => {
   test('the detail guard takes a spend with what its chain covers, and refuses a malformed one', () => {
     const base = { item: { key: 's1' }, conversation: [], screen: '', dialog: null, checkout: false }
     expect(isSessionDetail({ ...base, spend: SPEND })).toBe(true)
-    expect(isSessionDetail({ ...base, spend: { ...SPEND, chain: { sessions: 3, counted: 2, agy: 1 } } })).toBe(true)
+    const cover = { sessions: 3, counted: 2, agy: 1, missing: 0, elsewhere: 0 }
+    expect(isSessionDetail({ ...base, spend: { ...SPEND, chain: cover } })).toBe(true)
+    // What it does not count, and why, is part of it.
+    expect(isSessionDetail({ ...base, spend: { ...SPEND, chain: { sessions: 3, counted: 2, agy: 1 } } })).toBe(false)
     expect(isSessionDetail({ ...base, spend: { ...SPEND, chain: { sessions: 3, counted: 'two', agy: 1 } } })).toBe(
       false,
     )

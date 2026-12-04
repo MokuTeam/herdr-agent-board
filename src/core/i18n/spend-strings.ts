@@ -44,6 +44,11 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '{n} Antigravity session not counted: no spend for Antigravity yet',
       '{n} Antigravity sessions not counted: no spend for Antigravity yet',
     ],
+    'spend.chainMissing': [
+      '{n} session not counted: its file was not found here',
+      '{n} sessions not counted: their files were not found here',
+    ],
+    'spend.chainElsewhere': ['{n} session counted on another card', '{n} sessions counted on other cards'],
     'spend.loading': 'Reading transcripts...',
     'spend.empty': 'No token spend in this period.',
     'spend.loadError': 'Could not load token spend: {error}',
@@ -96,6 +101,16 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '{n} сессия Antigravity не учтена: расход Antigravity пока не считается',
       '{n} сессии Antigravity не учтены: расход Antigravity пока не считается',
       '{n} сессий Antigravity не учтено: расход Antigravity пока не считается',
+    ],
+    'spend.chainMissing': [
+      '{n} сессия не учтена: её файл здесь не найден',
+      '{n} сессии не учтены: их файлы здесь не найдены',
+      '{n} сессий не учтено: их файлы здесь не найдены',
+    ],
+    'spend.chainElsewhere': [
+      '{n} сессия учтена на другой карточке',
+      '{n} сессии учтены на других карточках',
+      '{n} сессий учтено на других карточках',
     ],
     'spend.loading': 'Чтение транскриптов...',
     'spend.empty': 'За этот период расхода токенов нет.',

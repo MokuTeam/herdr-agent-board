@@ -164,7 +164,7 @@ describe("the card sheet's spend over the chain", () => {
     expect(spend).toEqual({
       total: counts(600, 100, 3),
       byDay: { '2026-11-22': counts(100, 50, 1), '2026-11-23': counts(500, 50, 2) },
-      chain: { sessions: 3, counted: 2, agy: 1, elsewhere: 0 },
+      chain: { sessions: 3, counted: 2, agy: 1, missing: 0, elsewhere: 0 },
     })
   })
 
@@ -178,7 +178,7 @@ describe("the card sheet's spend over the chain", () => {
     const item = itemOf({ key: B, cwd, agent: 'agy', chain: chainView(chain) })
     const spend = await sessionSpend(deps, item, { zone: 'UTC' })
     expect(spend?.total.total).toBe(370)
-    expect(spend?.chain).toEqual({ sessions: 2, counted: 1, agy: 1, elsewhere: 0 })
+    expect(spend?.chain).toEqual({ sessions: 2, counted: 1, agy: 1, missing: 0, elsewhere: 0 })
     // Nothing of a Claude Code session to count: no line, as for an agy card before.
     const F = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
     const bare = await sessionSpend(
@@ -208,7 +208,21 @@ describe("the card sheet's spend over the chain", () => {
     const item = itemOf({ key: C, cwd, agent: 'claude', transcript: paths[C] ?? '', chain })
     const spend = await sessionSpend(deps, item, { zone: 'UTC' })
     expect(spend?.total.total).toBe(9900 + 150 + 220 + 330)
-    expect(spend?.chain).toEqual({ sessions: 3, counted: 2, agy: 0, elsewhere: 0 })
+    expect(spend?.chain).toEqual({ sessions: 3, counted: 2, agy: 0, missing: 1, elsewhere: 0 })
+  })
+
+  test("a session whose file is gone, or of another agent, is named as not read, the card's own too", async () => {
+    const { cwd, deps } = setup()
+    const chain = [
+      { provider: 'claude', profile: 'work', session: A, to: MOVED_1 },
+      { provider: 'codex', session: '0199aaaa-0000-7000-8000-000000000001', from: MOVED_1, to: MOVED_2 },
+      { provider: 'claude', profile: 'default', session: C, from: MOVED_2 },
+    ]
+    // Its own session's file removed (Claude Code removes old ones): the earlier one still counts.
+    const item = itemOf({ key: C, cwd, agent: 'claude', transcript: join(cwd, 'gone.jsonl'), chain })
+    const spend = await sessionSpend(deps, item, { zone: 'UTC' })
+    expect(spend?.total.total).toBe(9900 + 150 + 220)
+    expect(spend?.chain).toEqual({ sessions: 3, counted: 1, agy: 0, missing: 2, elsewhere: 0 })
   })
 
   test('no chain, or a chain of one link: the same numbers as before, nothing about a chain', async () => {
@@ -260,7 +274,7 @@ describe('an earlier session counted once, on the sheet as in the report', () =>
       },
     )
     expect([c?.total.total, a?.total.total]).toEqual([10, 1100])
-    expect(c?.chain).toEqual({ sessions: 2, counted: 1, agy: 0, elsewhere: 1 })
+    expect(c?.chain).toEqual({ sessions: 2, counted: 1, agy: 0, missing: 0, elsewhere: 1 })
     expect(await rows(s)).toEqual([
       [PA, 1100],
       [PC, 10],

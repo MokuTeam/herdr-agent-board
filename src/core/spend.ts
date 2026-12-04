@@ -24,13 +24,15 @@ export interface SessionSpend {
 /**
  * What a card's spend covers when the card followed its session to other ids (#1118, #1119): its
  * native sessions, the ones whose files were read, the agy ones, which have no spend yet (#1152),
- * and the ones counted on another card (one with a card of its own again, or another card's past:
- * core/card-chain.ts earlierLinks).
+ * the ones not read (no file of theirs here, or a session of another agent), and the ones counted
+ * on another card (one with a card of its own again, or another card's past: core/card-chain.ts
+ * earlierLinks). The last four add up to the first.
  */
 export interface ChainSpendCover {
   sessions: number
   counted: number
   agy: number
+  missing: number
   elsewhere: number
 }
 

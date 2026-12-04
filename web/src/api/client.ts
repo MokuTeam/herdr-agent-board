@@ -80,8 +80,13 @@ export const isSpendCounts: Guard<SpendCounts> = (value): value is SpendCounts =
   numField(value.responses)
 
 /** What a card's spend covers over its chain (src/core/spend.ts ChainSpendCover). */
-export const isChainSpendCover: Guard<ChainSpendCover> = (value): value is ChainSpendCover =>
-  isReply(value) && numField(value.sessions) && numField(value.counted) && numField(value.agy)
+const isChainSpendCover: Guard<ChainSpendCover> = (value): value is ChainSpendCover =>
+  isReply(value) &&
+  numField(value.sessions) &&
+  numField(value.counted) &&
+  numField(value.agy) &&
+  numField(value.missing) &&
+  numField(value.elsewhere)
 
 export const isSessionSpend: Guard<CardSpend> = (value): value is CardSpend =>
   isReply(value) &&

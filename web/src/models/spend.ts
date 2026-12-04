@@ -45,6 +45,8 @@ export function spendSheetTooltip(spend: CardSpend, today: string, t: Translator
   if (spend.chain) {
     parts.push(t('spend.chain', { n: spend.chain.sessions, counted: spend.chain.counted }))
     if (spend.chain.agy > 0) parts.push(t('spend.chainAgy', { n: spend.chain.agy }))
+    if (spend.chain.missing > 0) parts.push(t('spend.chainMissing', { n: spend.chain.missing }))
+    if (spend.chain.elsewhere > 0) parts.push(t('spend.chainElsewhere', { n: spend.chain.elsewhere }))
   }
   return parts.join(' · ')
 }

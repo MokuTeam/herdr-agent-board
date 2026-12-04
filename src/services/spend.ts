@@ -109,8 +109,11 @@ async function chainSpend(
   const parts: SessionSpend[] = []
   let agy = isAgyItem(item) ? 1 : 0
   let elsewhere = 0
+  // Not read: a file not there (Claude Code removes old ones), or a session of another agent.
+  let missing = 0
   const own = await ownSpend(deps, item, zone)
   if (own) parts.push(own)
+  else if (!agy) missing++
   const seen = new Set([item.session ?? item.key])
   for (const link of links) {
     if (seen.has(link.session)) continue
@@ -119,8 +122,14 @@ async function chainSpend(
       elsewhere++
       continue
     }
-    if (link.provider === AGY_AGENT) agy++
-    if (link.provider !== CLAUDE_AGENT) continue
+    if (link.provider === AGY_AGENT) {
+      agy++
+      continue
+    }
+    if (link.provider !== CLAUDE_AGENT) {
+      missing++
+      continue
+    }
     const file = claudeFile(deps, link, item.cwd)
     const forkAt = link.card?.forkAt
     const minAt = typeof forkAt === 'number' && forkAt > 0 ? forkAt : undefined
@@ -128,10 +137,11 @@ async function chainSpend(
       ? await readTranscriptSpend(file, 'claude', { zone, ...(minAt !== undefined && { minAt }) })
       : null
     if (read) parts.push(read.spend)
+    else missing++
   }
   const spend = sumSpends(parts)
   return spend.total.total > 0
-    ? { ...spend, chain: { sessions: seen.size, counted: parts.length, agy, elsewhere } }
+    ? { ...spend, chain: { sessions: seen.size, counted: parts.length, agy, missing, elsewhere } }
     : null
 }
 
