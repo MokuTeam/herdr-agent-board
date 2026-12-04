@@ -2,24 +2,41 @@
 // session moves to another provider (#1108) and gets a new id, everything the board keeps under the
 // old key goes under the new one in one operation, and the way back undoes it.
 //
-// The order: what the new key holds is checked first (nothing but the card its start hook wrote and
-// journal rows may be there: anything else refuses the move, nothing written); then the marker
-// card-rekey.json in the state folder; board.db in one transaction (all old or all new); each file
-// store under its own lock; journal.db; the card last, as the commit point (a card with the chain
-// is a finished move); then the marker goes. Each step is idempotent: run again with the marker
-// there, the same move finishes where it stopped (the web board does that at its start,
-// finishCardRekey), and the report of a failed one names the stores that moved and the ones left.
+// It runs only in the web board's process: part 3 (#1108) reaches it through the web board's API,
+// never from the `board` command's own process. The web board's journal holds the cards' states in
+// memory, and what this process knows of a move under way (services/card-moving.ts, the retry
+// below) is known only here.
+//
+// The caller's part, before a move:
+// - the old session has stopped (its late hooks would write its card again);
+// - the new key holds nothing but the card its start hook wrote (and that hook's journal rows);
+// - no turn-resume, restart or sleep entry is pending for the old key (it would follow the card).
+//
+// The order: the old key must hold something, and what the new key holds is checked (nothing but
+// the card its start hook wrote and journal rows may be there: anything else refuses the move,
+// nothing written); then the marker card-rekey.json in the state folder, made only where there is
+// none, so two calls never both begin a move; board.db in one transaction (all old or all new);
+// each file store under its own lock; journal.db; the card last, as the commit point (a card with
+// the chain is a finished move); then the marker goes. Each step is idempotent: run again with the
+// marker there, the same move finishes where it stopped, after the new key is checked again for
+// every store whose step has not run (what the new session wrote there meanwhile refuses it,
+// nothing merged). The web board does that at its start (finishCardRekey) and, after a step
+// failed, a few times on a timer; meanwhile what settles a key's things because its card does not
+// carry them leaves both keys alone (services/card-moving.ts). The report of a failed move names
+// the stores that moved and the ones left.
 //
 // What stays under the old key: history (the logs, board.db's `journal` rows) and what belongs to
 // the native session (wake's lists, its context file, native ids of Codex and Workdesk, a fork's
 // `forkOf`). Handoff, the device move and `board db rekey` do not come here.
-import { existsSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { getArchived, listArchive, updateArchived } from '../adapters/archive-store.ts'
 import { allCards, readCard, removeCard, rewriteCard, sameCardFile } from '../adapters/cards.ts'
 import { countDbKeys, rewriteDbKeys } from '../adapters/db-rekey.ts'
 import { fileKeyJournal } from '../adapters/journal-store.ts'
 import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
+import { knobMs } from '../adapters/pacing.ts'
 import {
   stateDir,
   teamAgentsFile,
@@ -62,6 +79,7 @@ import {
 import type { JournalPrior, KeyJournal } from '../core/journal.ts'
 import type { SpawnParty } from '../core/spawn-limits.ts'
 import type { Card } from '../core/types.ts'
+import { setCardMoving } from './card-moving.ts'
 import { forgetOwnerWatch, ownerWatchFile } from './owner-watch.ts'
 import { hasThreadTurn, moveThreadTurn } from './thread-stop.ts'
 import { withThreadsDb } from './work-threads.ts'
@@ -70,7 +88,11 @@ import { withThreadsDb } from './work-threads.ts'
 export type CardMove = CardMoveFacts
 
 export interface CardRekeyCtx {
-  /** The web board's journal (services/journal.ts `keys`), so its next refresh compares with the moved records; else journal.db itself. */
+  /**
+   * The web board's journal (services/journal.ts `keys`), so its next refresh compares with the
+   * moved records. A call without it (the tests) moves journal.db's rows itself, as that journal
+   * does while the away journal is off (adapters/journal-store.ts fileKeyJournal).
+   */
   journal?: KeyJournal
   log?: (line: string) => void
 }
@@ -85,7 +107,10 @@ export type CardRekeyReport =
     }
   | {
       ok: false
-      /** refused: checked before anything was written; failed: a step threw (the marker stays). */
+      /**
+       * refused: checked before anything was written, or, for a move that stopped half way, before
+       * anything more was (the marker stays); failed: a step threw (the marker stays).
+       */
       why: 'refused' | 'failed'
       error: string
       /** refused: the stores where the new key holds something already. */
@@ -93,10 +118,14 @@ export type CardRekeyReport =
       db: 'old' | 'new'
       moved: string[]
       left: string[]
+      /** failed: when the web board tries the move again on its own; none once its tries are used up (its next start tries again). */
+      retryAt?: number
     }
 
 /** The marker of a move under way: what it is, the steps done, what journal.db's new key had of its own. */
 export interface CardRekeyMarker {
+  /** The call that began the move: a refusal takes the marker away only while it is this move's. */
+  id?: string
   from: string
   to: string
   at: number
@@ -116,12 +145,60 @@ const isMarker = (v: unknown): v is CardRekeyMarker =>
   typeof v.to === 'string' &&
   typeof v.at === 'number' &&
   Array.isArray(v.done) &&
-  v.done.every(s => typeof s === 'string')
+  v.done.every(s => typeof s === 'string') &&
+  (v.id === undefined || typeof v.id === 'string')
 
 /** The move under way, when one did not finish. */
 export const pendingCardRekey = (): CardRekeyMarker | null => readJson(cardRekeyFile(), isMarker)
 
 const saveMarker = (m: CardRekeyMarker): void => replaceFile(cardRekeyFile(), JSON.stringify(m))
+
+/** The marker of a move that begins, made only where there is none: false when one is there already. */
+function createMarker(m: CardRekeyMarker): boolean {
+  const file = cardRekeyFile()
+  mkdirSync(dirname(file), { recursive: true })
+  try {
+    writeFileSync(file, JSON.stringify(m), { flag: 'wx' })
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
+  }
+}
+
+/** The marker taken away, only while it is the one of the move `id`. */
+function removeMarker(id: string | undefined): void {
+  if (pendingCardRekey()?.id === id) rmSync(cardRekeyFile(), { force: true })
+}
+
+// A move a step of which failed is tried again by the web board on its own, this often at most.
+const RETRY_MS = 10_000
+const RETRIES = 5
+let retry: { timer: ReturnType<typeof setTimeout> | null; tries: number } = { timer: null, tries: 0 }
+
+/** The next try of the move under way, when its tries are not used up: when it is due. */
+function retryLater(ctx: CardRekeyCtx): number | undefined {
+  if (retry.timer) clearTimeout(retry.timer)
+  retry.timer = null
+  if (retry.tries >= RETRIES) return undefined
+  retry.tries++
+  const ms = knobMs('BOARD_CARD_REKEY_RETRY_MS', RETRY_MS)
+  const timer = setTimeout(() => {
+    retry.timer = null
+    finishCardRekey(ctx)
+  }, ms)
+  timer.unref()
+  retry.timer = timer
+  return Date.now() + ms
+}
+
+/** The move under way is over (finished, or dropped before it moved anything): its marker, guard and retry go. */
+function moveOver(m: CardRekeyMarker): void {
+  removeMarker(m.id)
+  setCardMoving(null)
+  if (retry.timer) clearTimeout(retry.timer)
+  retry = { timer: null, tries: 0 }
+}
 
 /**
  * One file store's part: how many of its values `map` changes, written when `write` (else only
@@ -309,16 +386,36 @@ const FILE_STEPS: [string, FileStep][] = [
 
 const STEPS = ['db', ...FILE_STEPS.map(([name]) => name), 'journal', 'card']
 
+// The steps that write one record at a time: cut short, what they moved so far is under the new key.
+const PIECEWISE = new Set(['schedule', 'watches', 'cards', 'archive', 'card'])
+
 /** A map that changes only `key`: counts what holds it, writes nothing. */
 const holding = (key: string): KeyMap => sessionKeyMap(key, `${key}\u0000`)
 
-/** The stores where `key` is held already, its card file and journal rows aside. */
-function holdersOf(key: string, other: string): string[] {
+/** The stores of `steps` where `key` is held: board.db's columns and the file stores. */
+function heldIn(key: string, steps: ReadonlySet<string>): string[] {
   const out: string[] = []
-  if (getArchived(key) || getArchived(other)) out.push('archive record')
-  const db = withThreadsDb(false, db => (db ? countDbKeys(db.db, holding(key)).tables : []))
-  for (const t of db) out.push(`board.db ${t.table}.${t.column}`)
-  for (const [name, step] of FILE_STEPS) if (step(holding(key), false, key, `${key}\u0000`) > 0) out.push(name)
+  if (steps.has('db')) {
+    const tables = withThreadsDb(false, db => (db ? countDbKeys(db.db, holding(key)).tables : []))
+    for (const t of tables) out.push(`board.db ${t.table}.${t.column}`)
+  }
+  for (const [name, step] of FILE_STEPS)
+    if (steps.has(name) && step(holding(key), false, key, `${key}\u0000`) > 0) out.push(name)
+  return out
+}
+
+/** What the new key of `m` holds of its own in the stores of `steps`: the move would merge it with what it brings. */
+function holdersOf(m: CardRekeyMarker, steps: ReadonlySet<string>): string[] {
+  const { from, to } = m
+  const out: string[] = []
+  if (steps.has('card') && (getArchived(to) || getArchived(from))) out.push('archive record')
+  out.push(...heldIn(to, steps))
+  if (steps.has('card') && !sameCardFile(from, to)) {
+    // The way back goes where the earlier session has no card of its own (a fork woken by hand has
+    // one); a move, to a card with no chain yet.
+    const card = readCard(to)
+    if (m.back ? card : chainOf(card)) out.push('card')
+  }
   return out
 }
 
@@ -332,9 +429,11 @@ class Refused extends Error {
 }
 
 /**
- * Moves everything the board keeps under `m.from` to `m.to` and gives the card its chain. Run
- * in the web board's process, with its journal (ctx.journal); synchronous, so no refresh runs in
- * between. Run again after a failure, it finishes the same move; another move waits for it.
+ * Moves everything the board keeps under `m.from` to `m.to` and gives the card its chain. Only in
+ * the web board's process, with its journal (ctx.journal): part 3 reaches it through the web
+ * board's API, never from the `board` command's own process. Synchronous, so no refresh runs in
+ * between. Refused when nothing is under `m.from`. Run again after a failure, it finishes the same
+ * move (the web board's timer does too); another move waits for it.
  */
 export function rekeyCard(ctx: CardRekeyCtx, m: CardMove): CardRekeyReport {
   return run(ctx, { from: m.from, to: m.to, at: m.at, source: m.source, target: m.target, done: [] })
@@ -344,7 +443,8 @@ export function rekeyCard(ctx: CardRekeyCtx, m: CardMove): CardRekeyReport {
  * The way back of the last move of the card under `key`: everything goes back under its earlier
  * session's key, the card gets that session's fields back and its chain loses the head link, and
  * `key` gets back what it held before the move (or nothing). Refused when the card has no
- * earlier session, or that session has a card of its own now.
+ * earlier session, or that session has a card of its own now. Only in the web board's process, as
+ * rekeyCard.
  */
 export function rekeyCardBack(ctx: CardRekeyCtx, key: string, at: number): CardRekeyReport {
   // A way back cut short after its card step: the marker knows the rest.
@@ -362,10 +462,16 @@ export function rekeyCardBack(ctx: CardRekeyCtx, key: string, at: number): CardR
   })
 }
 
-/** The move the marker says did not finish, finished; null when there is none. For the web board's start. */
+/**
+ * The move the marker says did not finish, finished; null when there is none. For the web board's
+ * start and its timer after a failed step, only in its process, as rekeyCard.
+ */
 export function finishCardRekey(ctx: CardRekeyCtx): CardRekeyReport | null {
   const m = pendingCardRekey()
-  if (!m) return null
+  if (!m) {
+    if (existsSync(cardRekeyFile())) ctx.log?.('card rekey: card-rekey.json does not read as a move, left as it is')
+    return null
+  }
   const out = run(ctx, m, true)
   ctx.log?.(
     out.ok
@@ -382,24 +488,53 @@ function refusedReport(err: Refused): CardRekeyReport {
 function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardRekeyReport {
   const { from, to } = want
   if (!from || !to || from === to) return refusedReport(new Refused('a move needs two different keys'))
+  const journal = ctx.journal ?? fileKeyJournal
   const pending = pendingCardRekey()
   if (pending && (pending.from !== from || pending.to !== to || !!pending.back !== !!want.back))
     return refusedReport(new Refused(`the move of ${pending.from} to ${pending.to} has not finished`))
-  const again = resume || !!pending
-  const m: CardRekeyMarker = pending ?? want
-  if (!again) {
-    const holders = holdersOf(to, from)
-    // The way back goes where the earlier session had no card of its own (a fork woken by hand has one).
-    if (want.back && !sameCardFile(from, to) && readCard(to)) holders.push('card')
-    if (!want.back && !sameCardFile(from, to) && chainOf(readCard(to))) holders.push('card')
+  if (!pending && resume) return refusedReport(new Refused(`no move of ${from} to ${to} is under way`))
+  let m: CardRekeyMarker
+  let checked: ReadonlySet<string>
+  if (pending) {
+    m = pending
+    // What the new key took meanwhile is its own: every store whose step has not run is checked
+    // again, but the one the move stopped in when that one moves a record at a time (what it holds
+    // under the new key may be what it moved).
+    const left = STEPS.filter(s => !m.done.includes(s))
+    checked = new Set(left.filter((s, i) => i > 0 || !PIECEWISE.has(s)))
+  } else {
+    // A key with no card and nothing else under it: no session the board knows (a pane-only one
+    // has rows), and the move would only strip the new key's card.
+    if (!want.back && !readCard(from) && !heldIn(from, new Set(STEPS)).length && !journal.prior(from, to)?.took)
+      return refusedReport(new Refused(`nothing under ${from}`))
+    const holders = holdersOf(want, new Set(STEPS))
     if (holders.length) return refusedReport(new Refused(`${to} holds something of its own already`, holders))
-    saveMarker(m)
+    m = { ...want, id: randomUUID(), done: [] }
+    if (!createMarker(m)) return refusedReport(new Refused('another move has not finished (card-rekey.json is there)'))
+    checked = new Set()
   }
-  const journal = ctx.journal ?? fileKeyJournal
+  setCardMoving(m)
   const map = sessionKeyMap(from, to)
   const done = new Set(m.done)
   const files: { store: string; changed: number }[] = []
   let db = { total: 0, tables: [] as TableRekeyCount[] }
+  const report = (why: 'refused' | 'failed', error: string, holders?: string[]): CardRekeyReport => ({
+    ok: false,
+    why,
+    error,
+    ...(holders && { holders }),
+    db: done.has('db') ? 'new' : 'old',
+    moved: STEPS.filter(s => done.has(s)),
+    left: STEPS.filter(s => !done.has(s)),
+  })
+  // Refused with nothing moved, the move is dropped with its marker (this move's only); refused
+  // half way, it stays under way as it is.
+  const refuse = (err: Refused): CardRekeyReport => {
+    if (!done.size) moveOver(m)
+    return report('refused', err.message, err.holders)
+  }
+  const holders = holdersOf(m, checked)
+  if (holders.length) return refuse(new Refused(`${to} took something of its own meanwhile`, holders))
   const step = (name: string, fn: () => number): void => {
     if (done.has(name)) return
     files.push({ store: name, changed: fn() })
@@ -412,7 +547,7 @@ function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardReke
       db = withThreadsDb(false, d => {
         if (!d) return db
         return d.write('card-rekey', tx => {
-          if (!again && countDbKeys(tx.db, holding(to)).total)
+          if (countDbKeys(tx.db, holding(to)).total)
             throw new Refused(`${to} holds board.db rows already`, ['board.db'])
           const out = rewriteDbKeys(tx.db, map)
           tx.journal({
@@ -446,26 +581,19 @@ function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardReke
     })
     step('card', () => (m.back ? cardBack(from, to) : cardForward(m)))
   } catch (err) {
-    if (err instanceof Refused) {
-      removeMarker()
-      return refusedReport(err)
-    }
+    if (err instanceof Refused) return refuse(err)
     const error = err instanceof Error ? err.message : String(err)
-    ctx.log?.(`card rekey: the move of ${from} to ${to} stopped: ${error}`)
-    return {
-      ok: false,
-      why: 'failed',
-      error,
-      db: done.has('db') ? 'new' : 'old',
-      moved: STEPS.filter(s => done.has(s)),
-      left: STEPS.filter(s => !done.has(s)),
-    }
+    const retryAt = retryLater(ctx)
+    ctx.log?.(
+      `card rekey: the move of ${from} to ${to} stopped: ${error}; ${
+        retryAt ? 'tried again in a while' : "no more tries, the board's next start tries again"
+      }`,
+    )
+    return { ...report('failed', error), ...(retryAt !== undefined && { retryAt }) }
   }
-  removeMarker()
+  moveOver(m)
   return { ok: true, from, to, db, files }
 }
-
-const removeMarker = (): void => rmSync(cardRekeyFile(), { force: true })
 
 /** The card under its new key with the chain, written over what its start hook wrote; the old file goes. */
 function cardForward(m: CardRekeyMarker): number {

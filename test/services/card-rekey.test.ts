@@ -1,15 +1,15 @@
 import { expect, onTestFinished, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, rmdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { updateArchived } from '../../src/adapters/archive-store.ts'
 import { addBoardEvent as addCalEvent } from '../../src/adapters/calendar-store.ts'
-import { readCard, writeCard } from '../../src/adapters/cards.ts'
-import { dbFile, openDb } from '../../src/adapters/db.ts'
+import { allCards, readCard, writeCard } from '../../src/adapters/cards.ts'
+import { dbFile, openDb, type Tx } from '../../src/adapters/db.ts'
 import { insertDecision } from '../../src/adapters/decision-store.ts'
 import { journalStore, openJournalDb } from '../../src/adapters/journal-store.ts'
-import { stateDir, teamAgentsFile } from '../../src/adapters/paths.ts'
-import { addEntry, addWatch } from '../../src/adapters/schedule-store.ts'
+import { scheduleDir, stateDir, teamAgentsFile } from '../../src/adapters/paths.ts'
+import { addEntry, addWatch, listEntries } from '../../src/adapters/schedule-store.ts'
 import { reserveSpawn, settleSpawn } from '../../src/adapters/spawn-ledger.ts'
 import {
   addDraft,
@@ -18,6 +18,7 @@ import {
   changeOutbox,
   changeThreads,
   type OutboxItem,
+  readDirectoryState,
 } from '../../src/adapters/team-store.ts'
 import { addEntry as addTimeEntry } from '../../src/adapters/time-store.ts'
 import { appendEntry, createThread, moveCursor, putWatch } from '../../src/adapters/work-thread-store.ts'
@@ -35,8 +36,10 @@ import {
   rekeyCard,
   rekeyCardBack,
 } from '../../src/services/card-rekey.ts'
+import { decisionsPayload } from '../../src/services/decisions.ts'
 import { createJournal } from '../../src/services/journal.ts'
-import { ownerWatchFile } from '../../src/services/owner-watch.ts'
+import { ownerWatchFile, tellOwnerWatchers } from '../../src/services/owner-watch.ts'
+import { keepThreadsDb, withThreadsDb } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
 import { dbRows, treeFiles } from '../support/state-dump.ts'
 
@@ -49,6 +52,7 @@ const SHAPES: [string, string][] = [
   ['my card name', NEW],
   ['карточка', NEW],
   ['50% done', NEW],
+  ['@server-2:0f8fad5b-d9cb-469f-a165-70867728950e', NEW], // a node's session, @device:id
   ['pane-w2:p3', 'pane-w2_p3'],
 ]
 const OTHER = '11111111-2222-3333-4444-555555555555'
@@ -94,8 +98,11 @@ const move = (key: string, at: number): Move => ({ key, kind: 'work', line: 'x',
 const sha = (key: string): string => createHash('sha256').update(key).digest('hex')
 const safe = (key: string): string => key.replace(/[^A-Za-z0-9_-]/g, '_')
 
-/** Every store the table of #1118 names, filled with `from`; `hook`: the new key's start hook wrote a card and journal rows. */
-function seed(from: string, to: string, hook: boolean): void {
+/**
+ * Every store the table of #1118 names, filled with `from`; `hook`: the new key's start hook wrote a
+ * card and journal rows; `fromState: false`: journal.db has moves of `from` but no state.
+ */
+function seed(from: string, to: string, hook: boolean, o: { fromState?: boolean } = {}): void {
   const me = { kind: 'session' as const, key: from, name: 'Anna' }
   const ben = { kind: 'session' as const, key: OTHER, name: 'Ben' }
   const db = openDb({ path: dbFile(), create: true })
@@ -223,7 +230,7 @@ function seed(from: string, to: string, hook: boolean): void {
     journalStore(j).record(
       [move(from, 1), move(OTHER, 2), ...(hook ? [move(to, 3)] : [])],
       new Map([
-        [from, state('old', 1)],
+        ...(o.fromState === false ? [] : [[from, state('old', 1)] as const]),
         [OTHER, state('other', 2)],
         ...(hook ? [[to, state('hook', 3)] as const] : []),
       ]),
@@ -438,4 +445,191 @@ test('a board that never moved a card has no marker to finish', () => {
   isolatedHome()
   expect(finishCardRekey(ctx)).toBeNull()
   expect(existsSync(cardRekeyFile())).toBe(false)
+})
+
+/** `name` set to `value` for this test. */
+function setEnv(name: string, value: string): void {
+  const was = process.env[name]
+  process.env[name] = value
+  onTestFinished(() => {
+    if (was === undefined) delete process.env[name]
+    else process.env[name] = was
+  })
+}
+
+/** The decision row `id` as board.db has it. */
+function decisionRow(id: string): unknown {
+  const db = openDb({ path: dbFile(), create: false })
+  if (!db) throw new Error('no db')
+  try {
+    return db.db.query('SELECT session, answered_by FROM decisions WHERE id = ?').get(id)
+  } finally {
+    db.close()
+  }
+}
+
+test("a move cut short leaves its card's open decision open, and the web board finishes the move on its own", async () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  isolatedHome()
+  seed(from, to, true)
+  // The card carries the open decision the seed asked.
+  writeCard(from, { ask: 'Ship?', askSince: 5, decision: { id: 'd1', options: [] } })
+  setEnv('BOARD_LOCK_TIMEOUT_MS', '50')
+  setEnv('BOARD_CARD_REKEY_RETRY_MS', '40')
+  mkdirSync(`${teamAgentsFile()}.lock`)
+  const r = rekeyCard(ctx, moveOf(from, to))
+  expect(r).toMatchObject({ ok: false, why: 'failed', db: 'new' })
+  expect(r.ok ? undefined : r.retryAt).toBeGreaterThan(Date.now() - 1000)
+
+  // The web board's payload meanwhile: the row is under the new key, the card under the old one.
+  const later = Date.now() + 60_000
+  decisionsPayload([], allCards(), { now: later, defaults: false, seen: 0 })
+  expect(decisionRow('d1')).toEqual({ session: to, answered_by: null })
+
+  rmdirSync(`${teamAgentsFile()}.lock`)
+  for (let i = 0; i < 300 && pendingCardRekey(); i++) await Bun.sleep(10)
+  expect(pendingCardRekey()).toBeNull()
+  expect(readCard(to)).toMatchObject({ ask: 'Ship?', decision: { id: 'd1' } })
+  decisionsPayload([], allCards(), { now: later, defaults: false, seen: 0 })
+  expect(decisionRow('d1')).toEqual({ session: to, answered_by: null })
+})
+
+test('a move begun while a marker is there is refused and leaves the marker as it was', () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  const root = isolatedHome()
+  seed(from, to, true)
+  // Another call's marker still being written, and one of another move.
+  for (const text of ['{"from":"', JSON.stringify({ id: 'x', from: OTHER, to: 'pane-w5:p5', at: 1, done: [] })]) {
+    writeFileSync(cardRekeyFile(), text)
+    const before = snapshot(root)
+    expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'refused', db: 'old', moved: [] })
+    expectSame(snapshot(root), before)
+  }
+})
+
+test("a refusal inside the board.db transaction takes away its own marker, never another call's", () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  keepThreadsDb(true)
+  onTestFinished(() => keepThreadsDb(false))
+  const another = JSON.stringify({ id: 'another', from: OTHER, to: 'pane-w5:p5', at: 1, done: [] })
+  for (const other of [null, another]) {
+    isolatedHome()
+    seed(from, to, true)
+    const kept = withThreadsDb(false, db => db)
+    if (!kept) throw new Error('no db')
+    const write = kept.write.bind(kept)
+    // Another writer gets in just before the move's transaction: a watch of the new session's own,
+    // and the second time a marker of another call in place of this move's.
+    kept.write = <T>(by: string, fn: (tx: Tx) => T): T => {
+      if (by === 'card-rekey') {
+        write('test', tx =>
+          putWatch(tx, { session: to, name: 'New', target: 'mine', what: 'all', idle: false, wake: false }, 9),
+        )
+        if (other) writeFileSync(cardRekeyFile(), other)
+      }
+      return write(by, fn)
+    }
+    const r = rekeyCard(ctx, moveOf(from, to))
+    expect(r).toMatchObject({ ok: false, why: 'refused', holders: ['board.db'], db: 'old', moved: [] })
+    expect(existsSync(cardRekeyFile()) ? readFileSync(cardRekeyFile(), 'utf8') : null).toBe(other)
+    expect(readCard(from)).toMatchObject({ name: 'Fix the parser' })
+  }
+})
+
+test('a move cut short, run again, is refused where the new session wrote something meanwhile: nothing merged', () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  const root = isolatedHome()
+  seed(from, to, true)
+  setEnv('BOARD_LOCK_TIMEOUT_MS', '50')
+  mkdirSync(`${teamAgentsFile()}.lock`)
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'failed' })
+  rmdirSync(`${teamAgentsFile()}.lock`)
+  // The new session takes a handle of its own on the hub meanwhile.
+  changeDirectoryState(d => {
+    d.handles[to] = 'anna-new'
+  })
+  const before = snapshot(root)
+  const r = finishCardRekey(ctx)
+  expect(r).toMatchObject({
+    ok: false,
+    why: 'refused',
+    holders: ['team-directory'],
+    db: 'new',
+    moved: ['db', 'schedule', 'watches', 'owner-watch'],
+  })
+  expectSame(snapshot(root), before)
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'refused', holders: ['team-directory'] })
+
+  // Once the handle is the new session's no more, the move finishes.
+  changeDirectoryState(d => {
+    delete d.handles[to]
+  })
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: true })
+  expect(readDirectoryState().handles[to]).toBe('anna')
+  expect(leftovers(snapshot(root), from, to)).toEqual([])
+})
+
+test('the old key with no state in journal.db of its own: the move and the way back leave the new key its state', () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  const root = isolatedHome()
+  seed(from, to, true, { fromState: false })
+  const before = snapshot(root)
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: true })
+  expect(chainOf(readCard(to))?.at(-1)?.prior?.journal).toMatchObject({ took: false })
+  const j = openJournalDb(false)
+  if (!j) throw new Error('no journal')
+  try {
+    expect(journalStore(j).states().get(to)).toMatchObject({ name: 'hook' })
+  } finally {
+    j.close()
+  }
+  expect(rekeyCardBack(ctx, to, AT + 1)).toMatchObject({ ok: true })
+  expectSame(snapshot(root), before)
+})
+
+test('a key with nothing under it is refused; a session with no card but rows elsewhere moves', () => {
+  const root = isolatedHome()
+  writeCard(NEW, { category: 'other', profile: 'agy-main' })
+  const before = snapshot(root)
+  expect(rekeyCard(ctx, moveOf('pane-w7:p1', NEW))).toMatchObject({
+    ok: false,
+    why: 'refused',
+    error: 'nothing under pane-w7:p1',
+  })
+  expectSame(snapshot(root), before)
+  expect(pendingCardRekey()).toBeNull()
+
+  // A pane-only session: no card, a reminder of its own.
+  addEntry({ key: 'pane-w7:p1', text: 'later', next: AT * 2 })
+  expect(rekeyCard(ctx, moveOf('pane-w7:p1', NEW))).toMatchObject({ ok: true })
+  expect(listEntries().map(e => e.key)).toEqual([NEW])
+  expect(chainOf(readCard(NEW))?.map(l => l.session)).toEqual(['pane-w7:p1', NEW])
+})
+
+test('a move cut short keeps what an owner watch was told under the old key until the move ends', () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  isolatedHome()
+  seed(from, to, true)
+  const db = openDb({ path: dbFile(), create: false })
+  if (!db) throw new Error('no db')
+  onTestFinished(() => db.close())
+  db.write('test', tx =>
+    putWatch(tx, { session: from, name: 'Anna', target: 'owner', what: 'all', idle: false, wake: true }, 3),
+  )
+  setEnv('BOARD_LOCK_TIMEOUT_MS', '50')
+  // Another writer holds the lock of the old session's reminder: board.db moves, the rest waits.
+  const entry = listEntries().find(e => e.key === from)
+  const lock = join(scheduleDir(), `${entry?.id}.json.lock`)
+  mkdirSync(lock)
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'failed', moved: ['db'] })
+
+  // The web board's tick meanwhile: the watch is under the new key, what it was told under the old one.
+  tellOwnerWatchers({ db, cfg: { gapSec: 0 }, items: [], now: Date.now() })
+  expect(JSON.parse(readFileSync(ownerWatchFile(), 'utf8'))[from]).toMatchObject({ at: 1 })
+
+  rmdirSync(lock)
+  expect(finishCardRekey(ctx)).toMatchObject({ ok: true })
+  expect(JSON.parse(readFileSync(ownerWatchFile(), 'utf8'))).toEqual({
+    [to]: { told: { [`card:${to}`]: { who: 'Anna', text: 'q' } }, at: 1 },
+  })
 })

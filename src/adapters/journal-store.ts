@@ -211,7 +211,11 @@ export function withJournalFile<T>(fallback: T, run: (s: JournalStore) => T): T 
   }
 }
 
-/** A card's move on journal.db itself (#1118), for a process without the web board's journal service. */
+/**
+ * A card's move on journal.db itself (#1118): what the web board's journal service does while the
+ * away journal is off (services/journal.ts `keys`), and the tests'. The move runs only in the web
+ * board's process (services/card-rekey.ts).
+ */
 export const fileKeyJournal: KeyJournal = {
   prior: (from, to) => withJournalFile(null, s => s.priorOf(from, to)),
   rekey: (from, to) => withJournalFile(undefined, s => s.rekey(from, to)),
