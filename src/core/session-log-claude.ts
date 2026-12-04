@@ -242,11 +242,13 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
   const counted: Record<string, number> = {}
   const events: SessionEvent[] = []
   const fresh = new Set<SessionEvent>()
-  const lastEvent: (string | undefined)[] = []
+  // The chain index of the record each event came from, and the summaries whose upTo is named once
+  // it is known which events are kept (a thinking-only message is not).
+  const where = new Map<SessionEvent, number>()
+  const summaries: [EventOf<'summary'>, number][] = []
   const assistants = new Map<string, EventOf<'assistant'>>()
   const firstOfMessage = new Map<string, string>()
   const ids: Record<string, string> = {}
-  let latest: string | undefined
   let boundary: Rec | null = null
   let at = EPOCH
 
@@ -262,7 +264,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       const ev = { id: eventId(origin, n++), at, origin, ...e } as SessionEvent
       events.push(ev)
       if (isNew) fresh.add(ev)
-      latest = ev.id
+      where.set(ev, i)
       return ev
     }
     // A record a render wrote: its events come back as they were in the log, ids and all.
@@ -273,6 +275,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       for (const ev of back) {
         events.push(ev)
         if (isNew) fresh.add(ev)
+        where.set(ev, i)
         if (ev.kind === 'assistant') {
           const msgId = str(rec(r.message)?.id) || uuid
           firstOfMessage.set(msgId, uuid)
@@ -280,7 +283,6 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
         }
       }
       if (back.length < mark.events.length) count('rendered record unreadable', mark.events.length - back.length)
-      if (mark.events.length) latest = str(mark.events[mark.events.length - 1]?.id)
       return
     }
     const type = str(r.type)
@@ -301,8 +303,11 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       for (const raw of list(message?.content)) {
         const b = rec(raw)
         if (b?.type === 'text' && str(b.text)) text.push(str(b.text))
-        else if (b?.type === 'tool_use') calls.push({ id: str(b.id), name: str(b.name), input: b.input })
-        else if (b?.type === 'thinking' || b?.type === 'redacted_thinking') count('thinking')
+        else if (b?.type === 'tool_use') {
+          // An event's call always has an input (a line without one would not read back as an event).
+          if (b.input === undefined) count('assistant:tool_use without an input')
+          calls.push({ id: str(b.id), name: str(b.name), input: b.input === undefined ? {} : b.input })
+        } else if (b?.type === 'thinking' || b?.type === 'redacted_thinking') count('thinking')
         else if (b?.type !== 'text') count(`assistant:${str(b?.type) || typeof raw}`)
       }
       if (!ev) {
@@ -318,8 +323,8 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
     if (type === 'user') {
       const content = message?.content
       if (r.isCompactSummary === true) {
-        const upTo = boundary ? summaryUpTo(boundary, chain, lastEvent, i) : undefined
-        add({ kind: 'summary', text: textOf(content), ...(upTo && { upTo }) })
+        const summary = add({ kind: 'summary', text: textOf(content) }) as EventOf<'summary'>
+        if (boundary) summaries.push([summary, summaryUntil(boundary, chain, i)])
         boundary = null
         return
       }
@@ -419,33 +424,29 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
     if (type === 'system' && r.subtype === 'compact_boundary') boundary = r
     count(kindOf(r))
   }
-  chain.forEach((r, i) => {
-    step(r, i)
-    lastEvent[i] = latest
-  })
+  chain.forEach(step)
 
   // An assistant record holding nothing but thinking gives no event.
-  const out = events.filter(e => fresh.has(e) && !(e.kind === 'assistant' && !e.text && !e.calls.length))
-  const empty = [...fresh].filter(e => e.kind === 'assistant' && !e.text && !e.calls.length).length
+  const kept = (e: SessionEvent): boolean => !(e.kind === 'assistant' && !e.text && !e.calls.length)
+  // A summary covers up to the last kept event before the records its compaction kept verbatim.
+  for (const [summary, until] of summaries) {
+    const last = events.findLast(e => (where.get(e) ?? until) < until && kept(e))
+    if (last) summary.upTo = last.id
+  }
+  const out = events.filter(e => fresh.has(e) && kept(e))
+  const empty = [...fresh].filter(e => !kept(e)).length
   if (empty) leave(counted, 'assistant:thinking only', empty)
   for (const [k, v] of Object.entries(counted)) leave(left, k, v)
   return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
 }
 
-/** The last event before the records a compaction kept verbatim, or before its boundary when it kept none. */
-function summaryUpTo(
-  boundary: Rec,
-  chain: readonly Rec[],
-  lastEvent: readonly (string | undefined)[],
-  here: number,
-): string | undefined {
+/** The chain index of the first record a compaction kept verbatim, or of its boundary when it kept none. */
+function summaryUntil(boundary: Rec, chain: readonly Rec[], here: number): number {
   const meta = rec(boundary.compactMetadata)
   const kept = list(rec(meta?.preservedMessages)?.uuids).filter((u): u is string => typeof u === 'string')
   const head = kept[0] ?? str(rec(meta?.preservedSegment)?.headUuid)
   const first = head ? chain.findIndex(r => r.uuid === head) : -1
-  const until = first >= 0 && first < here ? first : chain.indexOf(boundary)
-  for (let i = until - 1; i >= 0; i--) if (lastEvent[i]) return lastEvent[i]
-  return undefined
+  return first >= 0 && first < here ? first : chain.indexOf(boundary)
 }
 
 /**

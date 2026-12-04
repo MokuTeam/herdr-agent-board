@@ -2,7 +2,16 @@
 // on synthetic records of every kind it meets, the renderer's file as Claude Code checks it, and a
 // round trip through both, also after Claude Code went on in the rendered file and compacted it.
 import { describe, expect, test } from 'bun:test'
-import { blobName, eventId, modelView, RewoundError, type SessionEvent } from '../../src/core/session-log.ts'
+import {
+  blobName,
+  eventId,
+  eventLine,
+  isSessionEvent,
+  modelView,
+  RewoundError,
+  readEventLines,
+  type SessionEvent,
+} from '../../src/core/session-log.ts'
 import {
   CLAUDE,
   claudeToolId,
@@ -199,6 +208,20 @@ describe('import', () => {
     })
   })
 
+  test('a tool_use without an input gives a call with an empty one, which reads back from its line', () => {
+    const r = importClaude(
+      lines([user('u1', null, 'go'), asst('a1', 'u1', 'm1', [{ type: 'tool_use', id: 't1', name: 'X' }])]),
+      {
+        session: SID,
+      },
+    )
+    const call = r.events[1]
+    expect(call).toMatchObject({ kind: 'assistant', calls: [{ id: 't1', name: 'X', input: {} }] })
+    expect(isSessionEvent(call)).toBe(true)
+    expect(readEventLines(eventLine(call as SessionEvent))).toEqual({ events: [call as SessionEvent], bad: 0 })
+    expect(r.left).toEqual({ 'assistant:tool_use without an input': 1 })
+  })
+
   test('a watermark no longer on the chain (the history was rewound) is refused', () => {
     const records = lines([user('u1', null, 'a'), asst('a1', 'u1', 'm1', [text('b')]), user('u2', 'u1', 'edited')])
     expect(() => importClaude(records, { session: SID, after: 'a1' })).toThrow(RewoundError)
@@ -244,6 +267,28 @@ describe('a compaction', () => {
     expect(r.events[5]).toMatchObject({ text: 'Read a.ts\n1 const a = 1', source: 'file' })
     expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['s1', 'c3', 'c4', 'f1', 'c5'])
     expect(r.left).toEqual({ 'system:compact_boundary': 1 })
+  })
+
+  test('the summary never covers up to an event the import leaves out, such as a message of thinking only', () => {
+    const r = importClaude(
+      lines([
+        user('t1', null, 'one'),
+        asst('t2', 't1', 'm1', [text('answer one')]),
+        user('t3', 't2', 'two'),
+        asst('t4', 't3', 'm2', [{ type: 'thinking', thinking: 'x', signature: 's' }]),
+        user('t5', 't4', 'kept: three'),
+        asst('t6', 't5', 'm3', [text('kept: answer three')]),
+        sys('tb', null, 'compact_boundary', {
+          logicalParentUuid: 't6',
+          compactMetadata: { preservedMessages: { uuids: ['t5', 't6'] } },
+        }),
+        user('ts', 'tb', 'summary', { isCompactSummary: true }),
+        user('t7', 'ts', 'four'),
+      ]),
+      { session: SID },
+    )
+    expect(r.events.find(e => e.kind === 'summary')).toMatchObject({ upTo: id('t3') })
+    expect(modelView(r.events).map(e => e.origin.ref)).toEqual(['ts', 't5', 't6', 't7'])
   })
 
   test('without records kept verbatim it covers everything before the boundary', () => {
