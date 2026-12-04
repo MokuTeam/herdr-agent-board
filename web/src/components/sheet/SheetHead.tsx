@@ -78,10 +78,14 @@ export interface SheetHeadProps {
   fold?: HeadFold | undefined
 }
 
-/** The chain of a card's sessions (#1119): a provider's mark each, the time it began beside it. */
+/**
+ * The chain of a card's sessions (#1119): a provider's mark each, the time it began beside it; a
+ * group named by the whole chain for a screen reader, each mark with its own label.
+ */
 function Chain({ part }: { part: ChainFact }) {
   return (
-    <span className="sheet-chain" title={part.title}>
+    // biome-ignore lint/a11y/useSemanticElements: a fact inside the line of text under the name; a <fieldset> is a form's block
+    <span className="sheet-chain" role="group" aria-label={part.title} title={part.title}>
       {part.chain.map((mark, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the links in their order
         <Fragment key={i}>

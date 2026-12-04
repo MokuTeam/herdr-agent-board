@@ -140,6 +140,9 @@ describe("the chain in the sheet's line under the name", () => {
     const chain = findAll([meta], el => hasClass(el, 'sheet-chain'))
     expect(chain).toHaveLength(1)
     expect(chain[0]?.attrs.get('title')).toBe('Sessions of this card: Claude → Antigravity → Claude')
+    // For a screen reader: a group named by the chain.
+    expect(chain[0]?.attrs.get('role')).toBe('group')
+    expect(chain[0]?.attrs.get('aria-label')).toBe('Sessions of this card: Claude → Antigravity → Claude')
     const marks = findAll([meta], el => hasClass(el, 'provider-mark'))
     expect(marks.map(m => m.attrs.get('data-provider'))).toEqual(['claude', 'agy', 'claude'])
     const titles = chainFact(it, Date.now(), en)?.chain.map(m => m.title) ?? []
