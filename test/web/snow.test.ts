@@ -38,6 +38,7 @@ import {
   paintTile,
   placeGrain,
   ROW_SLACK,
+  removeGrain,
   resizeGrid,
   resolveSnowEnabled,
   SCALE,
@@ -690,6 +691,130 @@ describe('the grain model: a falling-sand grid (#1058)', () => {
     expect(side()).toBeGreaterThan(fell + 10)
     // A pointer that only passes by, with no heap under it, moves nothing.
     expect(brushSnow(w, 20, 20, 9, 1)).toBe(0)
+  })
+
+  test('brushed snow sways sideways as it falls and lands on neighbouring cards, including the next column (#1086)', () => {
+    const { w, rand } = grid(700, 600)
+    // Seed card `a`, then place bare card `c` directly below it and bare card `b` across a 14 px column gap.
+    syncCards(w, [card('a', 20, 120, 'done', 270)], { seed: true })
+    syncCards(w, [card('a', 20, 120, 'done', 270), card('c', 20, 260, 'done', 270), card('b', 304, 260, 'done', 270)])
+    const a = ledgeOf(w, 'a')
+    const b = ledgeOf(w, 'b')
+    const c = ledgeOf(w, 'c')
+    expect(b.x0 - a.x1).toBeGreaterThanOrEqual(12)
+
+    for (let pass = 0; pass < 3; pass++) {
+      for (let px = a.x0 * CELL; px <= a.x1 * CELL + 12; px += 3) {
+        brushSnow(w, px, (a.row - 2) * CELL, 9, 1)
+        tickGrid(w, rand)
+      }
+    }
+    rest(w, rand)
+
+    expect(onLedge(w, b)).toBeGreaterThanOrEqual(15)
+    expect(onLedge(w, c)).toBeGreaterThanOrEqual(7)
+    // Brushed grains settle back into plain grains once they come to rest.
+    for (let i = 0; i < w.kind.length; i++) expect((w.kind[i] as number) & 0x7f).not.toBe(11)
+  })
+
+  test('a seeded brushed stream fans out sideways over many rows instead of falling straight down (#1086)', () => {
+    const rand = lcg(13)
+    const w = createSnowWorld(0, 0, { rand, prefill: false })
+    resizeGrid(w, 700, 420)
+    syncCards(w, [], { seed: true })
+    const floor = w.floor
+    if (!floor) throw new Error('no floor')
+    for (let x = floor.x0; x < floor.x1; x++) {
+      for (let y = floor.row - 1; y >= Math.max(0, floor.row - 20); y--) removeGrain(w, x, y)
+    }
+    syncCards(w, [card('a', 60, 80, 'done', 240)], { seed: true })
+    const a = ledgeOf(w, 'a')
+
+    for (let pass = 0; pass < 3; pass++) {
+      for (let px = a.x0 * CELL; px <= a.x1 * CELL + 14; px += 3) {
+        brushSnow(w, px, (a.row - 2) * CELL, 9, 1)
+        tickGrid(w, rand)
+      }
+    }
+    rest(w, rand)
+
+    const xs: number[] = []
+    for (let x = a.x1 - 40; x < Math.min(w.cols, a.x1 + 60); x++) {
+      const h = heapHeight(w, floor, x)
+      for (let k = 0; k < h; k++) xs.push(x)
+    }
+    expect(xs.length).toBeGreaterThan(50)
+    const m = mean(xs)
+    const sd = Math.sqrt(xs.reduce((acc, x) => acc + (x - m) ** 2, 0) / xs.length)
+    const span = Math.max(...xs) - Math.min(...xs)
+    expect(sd).toBeGreaterThanOrEqual(6.5)
+    expect(span).toBeGreaterThanOrEqual(28)
+  })
+
+  test('crumbling ledges keep main drift and stay within the card footprint (#1086)', () => {
+    let totalOutside = 0
+    let maxOverhang = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const rand = lcg(seed)
+      const w = createSnowWorld(0, 0, { rand, prefill: false })
+      resizeGrid(w, 700, 520)
+      syncCards(w, [], { seed: true })
+      const floor = w.floor
+      if (!floor) throw new Error('no floor')
+      for (let x = floor.x0; x < floor.x1; x++) {
+        for (let y = floor.row - 1; y >= Math.max(0, floor.row - 20); y--) removeGrain(w, x, y)
+      }
+      syncCards(w, [card('a', 220, 400, 'done', 240)], { seed: true })
+      const { x0, x1 } = ledgeOf(w, 'a')
+      syncCards(w, [])
+      rest(w, rand)
+
+      for (let x = 0; x < w.cols; x++) {
+        const h = heapHeight(w, floor, x)
+        if (h === 0 || (x >= x0 && x < x1)) continue
+        totalOutside += h
+        maxOverhang = Math.max(maxOverhang, x < x0 ? x0 - x : x - x1 + 1)
+      }
+    }
+    expect(totalOutside).toBe(49)
+    expect(maxOverhang).toBe(5)
+  })
+
+  test('a single non-brushed grain falls with main drift (#1086)', () => {
+    let sumAbs = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      const rand = lcg(seed)
+      const w = createSnowWorld(0, 0, { rand, prefill: false })
+      resizeGrid(w, 400, 200)
+      syncCards(w, [], { seed: true })
+      const floor = w.floor
+      if (!floor) throw new Error('no floor')
+      for (let x = floor.x0; x < floor.x1; x++) {
+        for (let y = floor.row - 1; y >= Math.max(0, floor.row - 20); y--) removeGrain(w, x, y)
+      }
+      const startX = 100
+      placeGrain(w, startX, floor.row - 61, (seed * 37) & 255)
+      rest(w, rand)
+      for (let x = 0; x < w.cols; x++) {
+        if (cellAt(w, x, floor.row - 1) === GRAIN) {
+          sumAbs += Math.abs(x - startX)
+          break
+        }
+      }
+    }
+    expect(sumAbs).toBe(60)
+  })
+
+  test('repeated dir 0 brushing between ticks does not duplicate queued grains (#1086)', () => {
+    const { w, rand } = grid(700, 500)
+    syncCards(w, [card('a', 100, 150, 'done', 240)], { seed: true })
+    rest(w, rand)
+    const x = crest(ledgeOf(w, 'a'))
+    const cy = (ledgeOf(w, 'a').row - 2) * CELL
+    for (let n = 0; n < 80; n++) brushSnow(w, x * CELL, cy, 9, 0)
+    expect(w.nextLen).toBeGreaterThan(0)
+    expect(w.nextLen).toBeLessThanOrEqual(120)
+    expect(w.next.length).toBe(1024)
   })
 })
 

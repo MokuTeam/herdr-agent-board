@@ -95,6 +95,17 @@ export const RIDE_RESPONSE = 0.42
 export const BRUSH_RADIUS_PX = 9
 /** A falling grain steps aside this often, so a stream fans out a little. */
 export const DRIFT = 0.12
+/** Peak sideways step odds of a falling grain's coherent sway (#1086). */
+const SWAY = 0.66
+const SWAY_SIZE = 256
+const SWAY_MASK = SWAY_SIZE - 1
+const SWAY_A = new Float32Array(SWAY_SIZE)
+const SWAY_B = new Float32Array(SWAY_SIZE)
+for (let i = 0; i < SWAY_SIZE; i++) {
+  const s = Math.sin((i * Math.PI * 2) / SWAY_SIZE)
+  SWAY_A[i] = s * SWAY * 0.62
+  SWAY_B[i] = s * SWAY * 0.38
+}
 /** A falling grain takes two cells at once this often. */
 export const FAST = 0.5
 /** A grain that could slide stays where it is this often: snow holds together. */
@@ -124,9 +135,12 @@ const DRIFTER = 9
  * ledge's box, out of the grid, so nothing that happens to these cells can lose it.
  */
 const CARRIED = 10
+/** A grain set loose by the pointer brush: it sways smoothly in the air, then settles back into a plain grain (#1086). */
+const BRUSHED = 11
 const QUEUED = 0x80
 const KIND = 0x7f
 const GRAIN_Q = GRAIN | QUEUED
+const BRUSHED_Q = BRUSHED | QUEUED
 const BOX_HEADROOM = 8
 const MAX_STACK = 24
 const FLOOR_ID = '\u0000floor'
@@ -671,7 +685,7 @@ export function drainDirty(
 
 function queue(w: SnowWorld, i: number): void {
   const k = w.kind[i]
-  if (k !== GRAIN && k !== DRIFTER) return
+  if (k !== GRAIN && k !== DRIFTER && k !== BRUSHED) return
   w.kind[i] = k | QUEUED
   if (w.nextLen === w.next.length) {
     const more = new Int32Array(w.next.length * 2)
@@ -775,14 +789,17 @@ function tickGrains(w: SnowWorld, rand: () => number): void {
   w.next = w.spare
   w.spare = list
   w.nextLen = 0
-  const { kind, cols } = w
+  const { kind, shade, cols } = w
   const size = kind.length
-  const forward = (w.tick & 1) === 0
+  const tick = w.tick
+  const halfTick = tick >> 1
+  const forward = (tick & 1) === 0
   for (let j = 0; j < n; j++) {
     const i = list[forward ? j : n - 1 - j] as number
     const queued = kind[i] as number
-    if (queued !== GRAIN_Q && queued !== (DRIFTER | QUEUED)) continue
-    kind[i] = queued & KIND
+    if (queued !== GRAIN_Q && queued !== (DRIFTER | QUEUED) && queued !== BRUSHED_Q) continue
+    const k = queued & KIND
+    kind[i] = k
     const y = (i / cols) | 0
     const x = i - y * cols
     const below = i + cols
@@ -795,8 +812,18 @@ function tickGrains(w: SnowWorld, rand: () => number): void {
     }
     if (kind[below] === EMPTY) {
       const r = rand()
-      if (r < DRIFT) {
-        const side = r < DRIFT / 2 ? -1 : 1
+      let drift = DRIFT
+      let side = r < DRIFT / 2 ? -1 : 1
+      if (k === BRUSHED) {
+        const s = shade[i] as number
+        const xq = x >> 2
+        const sway =
+          (SWAY_A[(((y * (2 + (s >> 6))) >> 1) + xq + halfTick + s * 37) & SWAY_MASK] as number) +
+          (SWAY_B[(((y * (5 + ((s >> 4) & 3))) >> 1) - xq - tick + s * 71) & SWAY_MASK] as number)
+        drift = sway < 0 ? -sway : sway
+        side = sway < 0 ? -1 : 1
+      }
+      if (r < drift) {
         const sx = x + side
         if (sx >= 0 && sx < cols && kind[below + side] === EMPTY) {
           moveGrain(w, i, x, y, below + side, sx, y + 1)
@@ -809,7 +836,7 @@ function tickGrains(w: SnowWorld, rand: () => number): void {
       moveGrain(w, i, x, y, below, x, y + 1)
       continue
     }
-    if (kind[i] === DRIFTER) {
+    if (k === DRIFTER) {
       // What it came down on: a ledge, bare or under a heap? Then it falls past, or it settles here for good.
       let on = below
       for (let n = 0; n < MAX_STACK && on < size && ((kind[on] as number) & KIND) >= GRAIN; n++) on += cols
@@ -826,20 +853,27 @@ function tickGrains(w: SnowWorld, rand: () => number): void {
     }
     const left = x > 0 && kind[below - 1] === EMPTY && kind[i - 1] === EMPTY
     const right = x < cols - 1 && kind[below + 1] === EMPTY && kind[i + 1] === EMPTY
-    if (!left && !right) continue
+    if (!left && !right) {
+      if (k === BRUSHED) kind[i] = GRAIN
+      continue
+    }
     const r = rand()
     // Snow holds together over a step of one grain, never over a drop.
     const drop =
       (left && below - 1 + cols < size && kind[below - 1 + cols] === EMPTY) ||
       (right && below + 1 + cols < size && kind[below + 1 + cols] === EMPTY)
-    if (!drop && r < STICK) continue
+    if (!drop && r < STICK) {
+      if (k === BRUSHED) kind[i] = GRAIN
+      continue
+    }
     if (left && (!right || r < STICK + (1 - STICK) / 2)) moveGrain(w, i, x, y, below - 1, x - 1, y + 1)
     else moveGrain(w, i, x, y, below + 1, x + 1, y + 1)
   }
 }
 
 function startFade(w: SnowWorld, i: number, x: number, y: number): void {
-  if (((w.kind[i] as number) & KIND) !== GRAIN) return
+  const k = (w.kind[i] as number) & KIND
+  if (k !== GRAIN && k !== BRUSHED) return
   w.kind[i] = FADE_FIRST
   if (w.fadingLen === w.fading.length) {
     const more = new Int32Array(w.fading.length * 2)
@@ -1166,7 +1200,8 @@ function crumble(w: SnowWorld, rand: () => number): void {
       // What stood on it is let go.
       let stack = 0
       for (let up = i - cols; up >= 0 && stack < MAX_STACK && ((kind[up] as number) & KIND) >= GRAIN; up -= cols) {
-        if (((kind[up] as number) & KIND) === GRAIN) kind[up] = DRIFTER | ((kind[up] as number) & QUEUED)
+        const uk = (kind[up] as number) & KIND
+        if (uk === GRAIN || uk === BRUSHED) kind[up] = DRIFTER | ((kind[up] as number) & QUEUED)
         stack++
       }
       wakeAround(w, i, x)
@@ -1693,15 +1728,18 @@ export function brushSnow(
       for (let y = Math.max(1, cy - r); y <= Math.min(w.rows - 1, cy + r); y++) {
         if (dx * dx + (y - cy) * (y - cy) > r * r) continue
         const i = y * cols + x
-        if (((kind[i] as number) & KIND) !== GRAIN) continue
+        const k = (kind[i] as number) & KIND
+        if (k !== GRAIN && k !== BRUSHED) continue
         // The first free cell there, at its height or above it.
         let to = y
         const top = Math.max(0, y - (dir !== 0 ? MAX_STACK : 1))
         while (to >= top && kind[to * cols + out] !== EMPTY) to--
         if (to < top) {
+          kind[i] = BRUSHED | ((kind[i] as number) & QUEUED)
           queue(w, i)
           continue
         }
+        kind[i] = BRUSHED
         moveGrain(w, i, x, y, to * cols + out, out, to)
         moved++
       }
@@ -1779,7 +1817,9 @@ const moteR = new Float32Array(9)
 /** How much of its cell a grain fills: no two quite the same, and a melting one shrinks. */
 function fills(k: number, shade: number): number {
   const size = 0.84 + 0.16 * ((shade >> 5) / 7)
-  return k === GRAIN || k === DRIFTER || k === CARRIED ? size : (size * (FADE_LAST + 1 - k)) / (FADE_LAST - GRAIN + 1)
+  return k === GRAIN || k === DRIFTER || k === CARRIED || k === BRUSHED
+    ? size
+    : (size * (FADE_LAST + 1 - k)) / (FADE_LAST - GRAIN + 1)
 }
 
 /** Whether the grain at `i` has another to its left or right. */
