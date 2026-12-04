@@ -32,15 +32,21 @@ const SPEND: CardSpend = { total: counts(6500), byDay: { '2026-11-23': counts(65
 describe("the sheet's spend tooltip", () => {
   test('says how many of the card’s sessions it covers and how many agy ones it does not', () => {
     const plain = spendSheetTooltip(SPEND, '2026-11-23', en)
-    const chained = spendSheetTooltip({ ...SPEND, chain: { sessions: 3, counted: 2, agy: 1 } }, '2026-11-23', en)
+    const chained = spendSheetTooltip(
+      { ...SPEND, chain: { sessions: 3, counted: 2, agy: 1, elsewhere: 0 } },
+      '2026-11-23',
+      en,
+    )
     expect(chained).toBe(
       `${plain} · Counted 2 of 3 sessions of this card · 1 Antigravity session not counted: no spend for Antigravity yet`,
     )
-    expect(spendSheetTooltip({ ...SPEND, chain: { sessions: 2, counted: 2, agy: 0 } }, '2026-11-23', en)).toBe(
-      `${plain} · Counted 2 of 2 sessions of this card`,
-    )
+    expect(
+      spendSheetTooltip({ ...SPEND, chain: { sessions: 2, counted: 2, agy: 0, elsewhere: 0 } }, '2026-11-23', en),
+    ).toBe(`${plain} · Counted 2 of 2 sessions of this card`)
     const ruPlain = spendSheetTooltip(SPEND, '2026-11-23', ru)
-    expect(spendSheetTooltip({ ...SPEND, chain: { sessions: 5, counted: 3, agy: 2 } }, '2026-11-23', ru)).toBe(
+    expect(
+      spendSheetTooltip({ ...SPEND, chain: { sessions: 5, counted: 3, agy: 2, elsewhere: 0 } }, '2026-11-23', ru),
+    ).toBe(
       `${ruPlain} · Учтено 3 из 5 сессий карточки · 2 сессии Antigravity не учтены: расход Antigravity пока не считается`,
     )
   })

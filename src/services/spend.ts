@@ -4,7 +4,7 @@ import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { listArchive } from '../adapters/archive-store.ts'
-import { allCards, readCard } from '../adapters/cards.ts'
+import { allCards } from '../adapters/cards.ts'
 import { cwdOf } from '../adapters/claude-home.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -88,9 +88,11 @@ async function ownSpend(deps: Pick<Deps, 'codex'>, item: Item, zone: string): Pr
 /**
  * The sum over a card's chain: its own session as sessionSpend reads it, each earlier Claude Code
  * session from its file in its own profile (a fork from where it forked, as its link's card says).
- * An agy session is not counted (#1152) and is named so in `chain`; a session the chain names twice
- * counts once. A history the board rendered into a new Claude Code file holds zero usage, which
- * the parser skips: it is not counted twice.
+ * An earlier session is counted here only when it is this card's past by the rule the report goes
+ * by (core/card-chain.ts earlierLinks): one with a card of its own again, or one another card has,
+ * is counted there. An agy session is not counted (#1152). `chain` says which went where. A session
+ * the chain names twice counts once. A history the board rendered into a new Claude Code file holds
+ * zero usage, which the parser skips: it is not counted twice.
  */
 async function chainSpend(
   deps: Pick<Deps, 'codex'> & Partial<Pick<Deps, 'profiles' | 'homes'>>,
@@ -99,15 +101,24 @@ async function chainSpend(
   zone: string,
 ): Promise<CardSpend | null> {
   // The card's own chain has what each session's card said of it (its fork); the item's shows less.
-  const links: readonly (ChainLinkView & Pick<ChainLink, 'card'>)[] = chainOf(readCard(item.key)) ?? view
+  // Without its card here, the item's chain stands for it.
+  const cards = allCards()
+  if (!chainOf(cards.get(item.key))) cards.set(item.key, { key: item.key, chain: [...view] })
+  const links: readonly (ChainLinkView & Pick<ChainLink, 'card'>)[] = chainOf(cards.get(item.key)) ?? view
+  const past = earlierLinks(cards)
   const parts: SessionSpend[] = []
   let agy = isAgyItem(item) ? 1 : 0
+  let elsewhere = 0
   const own = await ownSpend(deps, item, zone)
   if (own) parts.push(own)
   const seen = new Set([item.session ?? item.key])
   for (const link of links) {
     if (seen.has(link.session)) continue
     seen.add(link.session)
+    if (past.get(link.session)?.key !== item.key) {
+      elsewhere++
+      continue
+    }
     if (link.provider === AGY_AGENT) agy++
     if (link.provider !== CLAUDE_AGENT) continue
     const file = claudeFile(deps, link, item.cwd)
@@ -119,7 +130,9 @@ async function chainSpend(
     if (read) parts.push(read.spend)
   }
   const spend = sumSpends(parts)
-  return spend.total.total > 0 ? { ...spend, chain: { sessions: seen.size, counted: parts.length, agy } } : null
+  return spend.total.total > 0
+    ? { ...spend, chain: { sessions: seen.size, counted: parts.length, agy, elsewhere } }
+    : null
 }
 
 /** Each profile folder once: the one the board's env points to first. */

@@ -2,6 +2,7 @@
 // rendered into a new Claude Code file carries zero usage and counts as nothing; spends of several
 // sessions add up by day; a card's earlier sessions go into the card's row of the report.
 import { describe, expect, test } from 'bun:test'
+import { type ChainLink, earlierLinks } from '../../src/core/card-chain.ts'
 import {
   type AggregateSessionInput,
   aggregateSpend,
@@ -43,6 +44,28 @@ describe('a history rendered into a new Claude Code file', () => {
     // A turn the session took after the move counts as any other.
     const after = parseClaudeSpend([...lines, turn('real-1', '2026-11-23T10:00:00Z', 30, 7)], { zone: 'UTC' })
     expect([after.total.total, after.total.responses, Object.keys(after.byDay)]).toEqual([37, 1, ['2026-11-23']])
+  })
+})
+
+describe('whose past an earlier session is (the card its spend is counted into)', () => {
+  const link = (session: string, to: number): ChainLink => ({ provider: 'claude', session, to })
+  const card = (key: string, to: number) => ({
+    key,
+    chain: [link('s-old', to), { provider: 'agy', session: key, from: to }],
+  })
+  const owner = (cards: { key: string }[]) => earlierLinks(new Map(cards.map(c => [c.key, c]))).get('s-old')?.key
+
+  test('the card that left it last, whatever order the cards come in', () => {
+    const c = card('c-card', 5)
+    const d = card('d-card', 9)
+    expect([owner([c, d]), owner([d, c])]).toEqual(['d-card', 'd-card'])
+  })
+
+  test("on a tie, the smaller key; a session with a card of its own is no card's past", () => {
+    const c = card('Проект 100% c', 5)
+    const d = card('pane-12', 5)
+    expect([owner([c, d]), owner([d, c])]).toEqual(['pane-12', 'pane-12'])
+    expect(owner([c, d, { key: 's-old' }])).toBeUndefined()
   })
 })
 

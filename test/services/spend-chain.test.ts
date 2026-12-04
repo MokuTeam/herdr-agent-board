@@ -25,6 +25,9 @@ const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' // Claude Code, in the work pro
 const B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' // agy
 const C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' // Claude Code again, the card's session now
 const D = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' // a session of no chain
+const PA = 'a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0' // an earlier session of the probes below
+const PC = 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0'
+const PD = 'd0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0'
 const FORK_AT = Date.parse('2026-11-22T10:00:00Z')
 const MOVED_1 = Date.parse('2026-11-23T08:00:00Z')
 const MOVED_2 = Date.parse('2026-11-23T09:00:00Z')
@@ -62,6 +65,10 @@ const LINES: Record<string, string[]> = {
     turn('c1', '2026-11-23T10:00:00Z', 300, 30),
   ],
   [D]: [turn('d1', '2026-11-23T11:00:00Z', 40, 2)],
+  // 100 before it moved on, 1000 once resumed by hand (the first probe).
+  [PA]: [turn('pa1', '2026-11-22T12:00:00Z', 60, 40), turn('pa2', '2026-11-23T12:00:00Z', 900, 100)],
+  [PC]: [turn('pc1', '2026-11-23T13:00:00Z', 8, 2)],
+  [PD]: [turn('pd1', '2026-11-23T14:00:00Z', 1, 0)],
 }
 
 function cfgOf(home: string): Config {
@@ -157,7 +164,7 @@ describe("the card sheet's spend over the chain", () => {
     expect(spend).toEqual({
       total: counts(600, 100, 3),
       byDay: { '2026-11-22': counts(100, 50, 1), '2026-11-23': counts(500, 50, 2) },
-      chain: { sessions: 3, counted: 2, agy: 1 },
+      chain: { sessions: 3, counted: 2, agy: 1, elsewhere: 0 },
     })
   })
 
@@ -171,7 +178,7 @@ describe("the card sheet's spend over the chain", () => {
     const item = itemOf({ key: B, cwd, agent: 'agy', chain: chainView(chain) })
     const spend = await sessionSpend(deps, item, { zone: 'UTC' })
     expect(spend?.total.total).toBe(370)
-    expect(spend?.chain).toEqual({ sessions: 2, counted: 1, agy: 1 })
+    expect(spend?.chain).toEqual({ sessions: 2, counted: 1, agy: 1, elsewhere: 0 })
     // Nothing of a Claude Code session to count: no line, as for an agy card before.
     const F = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
     const bare = await sessionSpend(
@@ -201,7 +208,7 @@ describe("the card sheet's spend over the chain", () => {
     const item = itemOf({ key: C, cwd, agent: 'claude', transcript: paths[C] ?? '', chain })
     const spend = await sessionSpend(deps, item, { zone: 'UTC' })
     expect(spend?.total.total).toBe(9900 + 150 + 220 + 330)
-    expect(spend?.chain).toEqual({ sessions: 3, counted: 2, agy: 0 })
+    expect(spend?.chain).toEqual({ sessions: 3, counted: 2, agy: 0, elsewhere: 0 })
   })
 
   test('no chain, or a chain of one link: the same numbers as before, nothing about a chain', async () => {
@@ -224,6 +231,83 @@ describe("the card sheet's spend over the chain", () => {
     ).toEqual(plain)
     expect(await sessionSpend(deps, itemOf({ key: 'pane-8', session: null, cwd }), { zone: 'UTC' })).toBeNull()
     expect(await sessionSpend(deps, itemOf({ key: B, cwd, agent: 'agy' }), { zone: 'UTC' })).toBeNull()
+  })
+})
+
+describe('an earlier session counted once, on the sheet as in the report', () => {
+  const range = { from: '2026-11-22', to: '2026-11-23', zone: 'UTC', codexRoots: [], piRoots: [] }
+  const probe = (withD = true) => setup({ [PA]: 'default', [PC]: 'default', ...(withD && { [PD]: 'work' }) })
+  const link = (session: string, to: number): ChainLink => ({ provider: 'claude', session, to })
+  const head = (session: string, from: number): ChainLink => ({ provider: 'claude', session, from })
+  const rows = async (s: ReturnType<typeof setup>) =>
+    (await collectSpend({ ...range, cfg: s.cfg, deps: s.deps })).sessions.map(r => [r.key, r.counts.total])
+
+  test('a session resumed by hand, with a card of its own again, is counted on that card only', async () => {
+    const s = probe(false)
+    const chain = [link(PA, MOVED_1), head(PC, MOVED_1)]
+    rewriteCard(PC, () => ({ key: PC, chain }))
+    rewriteCard(PA, () => ({ key: PA, name: 'Resumed by hand' }))
+    const c = await sessionSpend(
+      s.deps,
+      itemOf({ key: PC, cwd: s.cwd, agent: 'claude', transcript: s.paths[PC] ?? '', chain: chainView(chain) }),
+      { zone: 'UTC' },
+    )
+    const a = await sessionSpend(
+      s.deps,
+      itemOf({ key: PA, cwd: s.cwd, agent: 'claude', transcript: s.paths[PA] ?? '' }),
+      {
+        zone: 'UTC',
+      },
+    )
+    expect([c?.total.total, a?.total.total]).toEqual([10, 1100])
+    expect(c?.chain).toEqual({ sessions: 2, counted: 1, agy: 0, elsewhere: 1 })
+    expect(await rows(s)).toEqual([
+      [PA, 1100],
+      [PC, 10],
+    ])
+  })
+
+  test('two cards naming one earlier session: the card that left it last has it, on the sheet as in the report', async () => {
+    const s = probe()
+    const cChain = [link(PA, MOVED_1), head(PC, MOVED_1)]
+    const dChain = [link(PA, MOVED_2), head(PD, MOVED_2)]
+    rewriteCard(PC, () => ({ key: PC, chain: cChain }))
+    rewriteCard(PD, () => ({ key: PD, chain: dChain }))
+    const sheet = async (key: string, chain: ChainLink[]) =>
+      (
+        await sessionSpend(
+          s.deps,
+          itemOf({ key, cwd: s.cwd, agent: 'claude', transcript: s.paths[key] ?? '', chain: chainView(chain) }),
+          { zone: 'UTC' },
+        )
+      )?.total.total
+    expect([await sheet(PC, cChain), await sheet(PD, dChain)]).toEqual([10, 1101])
+    expect(await rows(s)).toEqual([
+      [PD, 1101],
+      [PC, 10],
+    ])
+  })
+
+  test('two cards that left it at the same time: the smaller key has it, on the sheet as in the report', async () => {
+    const s = probe()
+    const cChain = [link(PA, MOVED_1), head(PC, MOVED_1)]
+    const dChain = [link(PA, MOVED_1), head(PD, MOVED_1)]
+    // Written in the other order too: the rule does not go by the order the cards are listed in.
+    rewriteCard(PD, () => ({ key: PD, chain: dChain }))
+    rewriteCard(PC, () => ({ key: PC, chain: cChain }))
+    const sheet = async (key: string, chain: ChainLink[]) =>
+      (
+        await sessionSpend(
+          s.deps,
+          itemOf({ key, cwd: s.cwd, agent: 'claude', transcript: s.paths[key] ?? '', chain: chainView(chain) }),
+          { zone: 'UTC' },
+        )
+      )?.total.total
+    expect([await sheet(PC, cChain), await sheet(PD, dChain)]).toEqual([1110, 1])
+    expect(await rows(s)).toEqual([
+      [PC, 1110],
+      [PD, 1],
+    ])
   })
 })
 
