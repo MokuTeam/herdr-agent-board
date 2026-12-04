@@ -59,18 +59,25 @@ describe("the sheet's spend tooltip", () => {
     )
   })
 
-  test('names the sessions whose files were not found and the ones counted on another card', () => {
+  test('names the sessions not read (no file here, or another agent) and the ones counted on another card', () => {
     const plain = spendSheetTooltip(SPEND, '2026-11-23', en)
     const cover = { sessions: 6, counted: 2, agy: 0, missing: 3, elsewhere: 1 }
     expect(spendSheetTooltip({ ...SPEND, chain: cover }, '2026-11-23', en)).toBe(
-      `${plain} · Counted 2 of 6 sessions of this card · 3 sessions not counted: their files were not found here · 1 session counted on another card`,
+      `${plain} · Counted 2 of 6 sessions of this card · 3 sessions not counted: their files are not here, or they are another agent's · 1 session counted on another card`,
+    )
+    expect(spendSheetTooltip({ ...SPEND, chain: { ...cover, missing: 1, sessions: 4 } }, '2026-11-23', en)).toContain(
+      " · 1 session not counted: its file is not here, or it is another agent's · ",
     )
     const ruPlain = spendSheetTooltip(SPEND, '2026-11-23', ru)
     expect(
       spendSheetTooltip({ ...SPEND, chain: { ...cover, missing: 1, elsewhere: 5, sessions: 8 } }, '2026-11-23', ru),
     ).toBe(
-      `${ruPlain} · Учтено 2 из 8 сессий карточки · 1 сессия не учтена: её файл здесь не найден · 5 сессий учтено на других карточках`,
+      `${ruPlain} · Учтено 2 из 8 сессий карточки · 1 сессия не учтена: её файла здесь нет, или это сессия другого агента · 5 сессий учтено на других карточках`,
     )
+    const ruMissing = (missing: number) =>
+      spendSheetTooltip({ ...SPEND, chain: { ...cover, missing, sessions: missing + 3 } }, '2026-11-23', ru)
+    expect(ruMissing(2)).toContain(' · 2 сессии не учтены: их файлов здесь нет, или это сессии другого агента · ')
+    expect(ruMissing(5)).toContain(' · 5 сессий не учтено: их файлов здесь нет, или это сессии другого агента · ')
   })
 
   test('a spend with no chain says what it said before', () => {

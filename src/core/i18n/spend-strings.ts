@@ -45,8 +45,8 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '{n} Antigravity sessions not counted: no spend for Antigravity yet',
     ],
     'spend.chainMissing': [
-      '{n} session not counted: its file was not found here',
-      '{n} sessions not counted: their files were not found here',
+      "{n} session not counted: its file is not here, or it is another agent's",
+      "{n} sessions not counted: their files are not here, or they are another agent's",
     ],
     'spend.chainElsewhere': ['{n} session counted on another card', '{n} sessions counted on other cards'],
     'spend.loading': 'Reading transcripts...',
@@ -103,9 +103,9 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '{n} сессий Antigravity не учтено: расход Antigravity пока не считается',
     ],
     'spend.chainMissing': [
-      '{n} сессия не учтена: её файл здесь не найден',
-      '{n} сессии не учтены: их файлы здесь не найдены',
-      '{n} сессий не учтено: их файлы здесь не найдены',
+      '{n} сессия не учтена: её файла здесь нет, или это сессия другого агента',
+      '{n} сессии не учтены: их файлов здесь нет, или это сессии другого агента',
+      '{n} сессий не учтено: их файлов здесь нет, или это сессии другого агента',
     ],
     'spend.chainElsewhere': [
       '{n} сессия учтена на другой карточке',
