@@ -40,6 +40,8 @@ export type SessionEvent =
 
 export type EventKind = SessionEvent['kind']
 export type EventOf<K extends EventKind> = Extract<SessionEvent, { kind: K }>
+/** An event without what Base gives it: what an importer fills in per kind. */
+export type EventBody = SessionEvent extends infer E ? (E extends SessionEvent ? Omit<E, keyof Base> : never) : never
 
 /**
  * What an importer returns: the events after the watermark it was given; the image bytes they
@@ -64,6 +66,27 @@ export class RewoundError extends Error {
     this.name = 'RewoundError'
   }
 }
+
+/**
+ * head.json: the native session that is the head of the log now, and how far the log has read or
+ * written each native session of it (the watermark an importer takes as `after`), by markKey.
+ */
+export interface LogHead {
+  head: { provider: string; session: string }
+  marks: Record<string, string>
+}
+
+/** The key of a native session in LogHead.marks. */
+export const markKey = (provider: string, session: string): string => `${provider}:${session}`
+
+/** Whether `v` is a LogHead: a head with a provider and a session, and string watermarks. */
+export const isLogHead = (v: unknown): v is LogHead =>
+  isRec(v) &&
+  isRec(v.head) &&
+  isText(v.head.provider, 1) &&
+  isText(v.head.session, 1) &&
+  isRec(v.marks) &&
+  Object.values(v.marks).every(isStr)
 
 /** One more of `kind` left out. */
 export const leave = (left: Record<string, number>, kind: string, n = 1): void => {

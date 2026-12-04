@@ -31,6 +31,8 @@ export const relaySocketsDir = (): string => process.env.BOARD_TEST_RELAY_SOCKET
 export const cardsDir = (): string => cardStore(process.env, homedir(), process.platform).cards
 // Reminders and repeating pings for sessions (schedule-store.ts), one file per entry.
 export const scheduleDir = (): string => join(stateDir(), 'schedule')
+// The session logs of sessions moved between agents (#1108, session-log-store.ts), a folder per log.
+export const sessionLogsDir = (): string => join(stateDir(), 'session-logs')
 // Sessions taken off the board, one file per session (archive-store.ts).
 export const archiveDir = (): string => join(stateDir(), 'archive')
 export const boardFile = (): string => join(stateDir(), 'board.json')
