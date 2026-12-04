@@ -535,9 +535,18 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   }
   let i = 0
   for (const r of chainRecords(chain, again, whole, index.read)) {
-    step(r, i++)
+    const from = events.length
+    const message = str(rec(r.message)?.id) || str(r.uuid)
+    step(r, i)
+    if (i < start) {
+      for (let k = from; k < events.length; k++) shed(events[k] as SessionEvent)
+      // The message an assistant record before the watermark went on.
+      const joined = r.type === 'assistant' && assistants.get(message)
+      if (joined) shed(joined)
+    }
     if (r.type === 'assistant' && r.isVirtual !== true && r.isApiErrorMessage !== true)
-      lastAssistant = { message: str(rec(r.message)?.id) || str(r.uuid), uuid: str(r.uuid) }
+      lastAssistant = { message, uuid: str(r.uuid) }
+    i++
   }
 
   // An assistant record holding nothing but thinking gives no event.
@@ -556,6 +565,17 @@ export function importClaude(lines: ClaudeLines, { session, after = null }: Clau
   )
   for (const blob of blobs.keys()) if (!named.has(blob)) blobs.delete(blob)
   return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
+}
+
+/**
+ * An event before the watermark once its record is read: never returned, it is kept only for what
+ * the records after it and the summaries read (its id and kind, an assistant's text, the ids and
+ * names of its calls). Its parts, its other text and its calls' inputs go.
+ */
+function shed(e: SessionEvent): void {
+  if (e.kind === 'assistant') e.calls = e.calls.map(c => ({ id: c.id, name: c.name, input: null }))
+  else if (e.kind === 'user' || e.kind === 'tool_result') e.parts = []
+  else e.text = ''
 }
 
 /** The chain index of the first record a compaction kept verbatim, or of its boundary (at `at`) when it kept none. */
