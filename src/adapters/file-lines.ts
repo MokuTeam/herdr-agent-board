@@ -6,28 +6,47 @@ import { closeSync, openSync, readSync } from 'node:fs'
 const CHUNK = 1 << 20
 
 /**
- * A full collection after every this many bytes read. Measured on a 577 MB session file whose
- * longest lines are 12 to 16.5 M characters, imported by importClaude under MemoryMax=1G (Bun 1.4.3,
- * Linux, peak RSS, without a watermark and with it at the last record): 889 MB without a
- * collection; 346 and 317 MB with one every 32 MB, in 5.2 s; 302 and 299 MB every 16 MB, in 5.9 s;
- * 286 and 271 MB every 8 MB, in 6.3 to 7.4 s. An eden collection every 32 MB left it at 574 MB.
- * What stays is the result and the reading of the longest lines, not the interval.
+ * The bytes read between two collections, when the caller asks for them (FileLinesOptions.collect).
+ * Measured on a 577 MB session file whose longest lines are 12 to 16.5 M characters, imported by
+ * importClaude under MemoryMax=1G (Bun 1.4.3, Linux, peak RSS, without a watermark and with it at
+ * the last record): 889 MB without a collection; 346 and 317 MB with one every 32 MB, in 5.2 s;
+ * 302 and 299 MB every 16 MB, in 5.9 s; 286 and 271 MB every 8 MB, in 6.3 to 7.4 s. An eden
+ * collection every 32 MB left it at 574 MB. What stays is the result and the reading of the longest
+ * lines, not the interval.
  */
 export const COLLECT_EVERY = 16 << 20
+
+/** A full garbage collection, for FileLinesOptions.collect. */
+export const fullCollection = (): void => Bun.gc(true)
+
+/** Options of fileLines. */
+export interface FileLinesOptions {
+  /**
+   * Called at the end of a line once `every` bytes were read since it was last called, never
+   * inside a line. For a short-lived command's process that reads a large file under a memory
+   * limit, such as an import of a session file, pass fullCollection: JSC frees the garbage of what
+   * the import parses late and does not see the cgroup's limit, so the process would be killed
+   * before it collected. Never in the web board's process: a full collection stops the whole
+   * process while it runs. Left out, nothing is collected.
+   */
+  collect?: () => void
+  /** The bytes read between two calls of `collect`: COLLECT_EVERY. */
+  every?: number
+  /** The bytes read at a time. */
+  chunk?: number
+}
 
 /**
  * The lines of a file, without their line breaks; the last one also when the file does not end in
  * one. The same lines as a streaming TextDecoder split at '\n' (a byte order mark taken off the
  * first line only, bytes that are not UTF-8 as U+FFFD), but each line is decoded once from its
  * bytes: a line longer than a chunk is joined as bytes, not copied again as text on every chunk.
- *
- * For a short-lived command's process that reads a large file under a memory limit, such as an
- * import of a session file: JSC frees the garbage of what it parses late and does not see the
- * cgroup's limit, so the process would be killed before it collected. So this reader runs a full
- * collection every COLLECT_EVERY bytes it reads. Never in the web board's process: a full
- * collection stops the whole process while it runs.
+ * A collection only when the caller asks for one (FileLinesOptions.collect).
  */
-export function* fileLines(path: string, chunk = CHUNK): Generator<string> {
+export function* fileLines(
+  path: string,
+  { collect, every = COLLECT_EVERY, chunk = CHUNK }: FileLinesOptions = {},
+): Generator<string> {
   const fd = openSync(path, 'r')
   const buf = Buffer.allocUnsafe(chunk)
   // Each line is decoded on its own: only the file's first one may lose a byte order mark.
@@ -55,9 +74,9 @@ export function* fileLines(path: string, chunk = CHUNK): Generator<string> {
         const line = begun.length ? text(Buffer.concat([...begun, end])) : text(end)
         begun = []
         yield line
-        if (read >= COLLECT_EVERY) {
+        if (collect && read >= every) {
           read = 0
-          Bun.gc(true)
+          collect()
         }
       }
       // Copied: the buffer is read into again.

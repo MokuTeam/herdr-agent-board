@@ -67,11 +67,27 @@ test('the same lines as the reader before it, whatever the chunk', () => {
     // Small chunks put every edge inside a line, a character or a line break.
     if (Buffer.byteLength(content) < 4096)
       for (const chunk of [1, 2, 3, 5, 64])
-        expect({ name, chunk, lines: [...fileLines(path, chunk)] }).toEqual({ name, chunk, lines: want })
+        expect({ name, chunk, lines: [...fileLines(path, { chunk })] }).toEqual({ name, chunk, lines: want })
   }
 })
 
 test('the lines are the text as it was written', () => {
   const lines = ['{"a":1}', 'ü'.repeat(3 * MB), '', 'last']
   expect([...fileLines(fileOf(lines.join('\n')))]).toEqual(lines)
+})
+
+test('a collection only when asked, at the end of a line once the interval was read, never inside a line', () => {
+  // 4 bytes read at a time, a collection every 8: the third line is 31 bytes long, four intervals.
+  const lines = ['aaa', 'bbb', 'c'.repeat(30), 'dd', 'ee']
+  const path = fileOf(`${lines.join('\n')}\n`)
+  const after: number[] = []
+  let n = 0
+  const got: string[] = []
+  for (const line of fileLines(path, { chunk: 4, every: 8, collect: () => after.push(n) })) {
+    got.push(line)
+    n++
+  }
+  expect(got).toEqual(lines)
+  // After the second line (8 bytes read), then once after the third, at its end.
+  expect(after).toEqual([2, 3])
 })
