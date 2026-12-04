@@ -172,7 +172,6 @@ export type TargetAnswer = { ok: true; pane: string; name: string; already?: tru
 /** POST /profile's answer: how many entries now name the new folder, or why none. */
 export type MoveAnswer = { ok: true; entries: number } | { ok: false; error: string }
 
-/** POST /hold's answer (#1117): held until `until`, let go of, or why not. */
 /** POST /hold's answer (#1117); a release says whether it let go of a hold (false: the pane had none). */
 export type HoldAnswer = { ok: true; until?: number; released?: boolean } | { ok: false; error: string }
 

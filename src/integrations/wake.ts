@@ -35,7 +35,6 @@ export interface BoardWake extends SleepProvider {
   readonly mode: 'new'
 }
 
-/** What wake answered a call of the board's, or why it did not; `old`: a wake without that path. */
 /**
  * wake's answer to /hold and /moved. released: whether a release let go of a hold (false: there was
  * none). old: a wake older than the path. timeout: sent, and not answered in time, so wake may have
