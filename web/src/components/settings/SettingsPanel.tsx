@@ -55,6 +55,7 @@ import { storage } from '../../state/storage.ts'
 import { classNames } from '../class-names.ts'
 import { ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
+import { setBellsEnabled, useBellsEnabled } from '../SleighBells.tsx'
 import { setSnowEnabled, useSnowEnabled } from '../SnowCanvas.tsx'
 import { OwnerServices } from './OwnerServices.tsx'
 import { Segmented } from './Segmented.tsx'
@@ -239,6 +240,7 @@ export function SettingsPanel({
   const { choose } = useLanguage()
   const { data, ui, canEdit, dispatch, toast, now } = useBoardContext()
   const snowOn = useSnowEnabled()
+  const bellsOn = useBellsEnabled()
   const place = usePanelPlace()
   const [ownerServicesOpen, showOwnerServices] = useState(false)
   const [section, setSection] = useState<SettingsSection>('display')
@@ -602,6 +604,13 @@ export function SettingsPanel({
                     <small>{t('set.snow.note')}</small>
                   </div>
                   <Switch checked={snowOn} label={t('set.snow')} onToggle={() => setSnowEnabled(!snowOn)} />
+                </div>
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.bells')}</b>
+                    <small>{t('set.bells.note')}</small>
+                  </div>
+                  <Switch checked={bellsOn} label={t('set.bells')} onToggle={() => setBellsEnabled(!bellsOn, true)} />
                 </div>
                 {view?.foldWaiting && (
                   <div className="set-row">
