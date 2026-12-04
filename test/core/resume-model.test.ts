@@ -4,7 +4,13 @@
 // every line and command line is what it was.
 import { describe, expect, test } from 'bun:test'
 import { parseResume, plainModel, resumePlan } from '../../src/core/resume.ts'
-import { agyResumeArgv, agyWakeLine, parseAgyResume, parseAgyResumeArgs } from '../../src/core/wake/agy.ts'
+import {
+  agyFallbackArgv,
+  agyResumeArgv,
+  agyWakeLine,
+  parseAgyResume,
+  parseAgyResumeArgs,
+} from '../../src/core/wake/agy.ts'
 import { wakeLine } from '../../src/core/wake/rules.ts'
 
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
@@ -124,5 +130,21 @@ describe('board resume --agy <id> --model', () => {
     expect(agyResumeArgv(['agy', '--unknown-flag'], AGY, ['agy'], 'new')).toEqual({
       error: 'its command line has an option wake cannot read: --unknown-flag',
     })
+  })
+
+  test('a command line wake cannot read: launch.agy as it is, one --model, the named one', () => {
+    const launch = ['agy', '--model', 'old', '--unknown-flag', '--model=older', '-x']
+    expect(agyFallbackArgv(launch, AGY, 'new')).toEqual([
+      'agy',
+      '--unknown-flag',
+      '-x',
+      '--model',
+      'new',
+      '--conversation',
+      AGY,
+    ])
+    // Without one: launch.agy as it was, as before.
+    expect(agyFallbackArgv(launch, AGY)).toEqual([...launch, '--conversation', AGY])
+    expect(agyFallbackArgv([], AGY, 'new')).toEqual(['agy', '--model', 'new', '--conversation', AGY])
   })
 })

@@ -251,7 +251,7 @@ import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } 
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
-import { agyResumeArgv, parseAgyResumeArgs } from '../core/wake/agy.ts'
+import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake/agy.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
@@ -2607,8 +2607,7 @@ async function resumeAgy(): Promise<void> {
   } catch {}
   const plan = agyResumeArgv(sleeper?.argv ?? [], session, fallback, model)
   if ('error' in plan) console.error(`board resume --agy: ${plan.error}; agy starts with --conversation only`)
-  const named = model === undefined ? [] : ['--model', model]
-  const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : [...fallback, ...named, '--conversation', session]
+  const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : agyFallbackArgv(fallback, session, model)
   const rawCwd = sleeper?.cwd || deps.agy.sessionCwd(session)
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
   const ran = await runHere(program, argv, process.env, cwd)

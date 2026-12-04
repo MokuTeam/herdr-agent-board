@@ -199,6 +199,21 @@ export function agyResumeArgv(
   return { argv: [...kept, ...(model === undefined ? [] : ['--model', model]), '--conversation', session] }
 }
 
+/**
+ * The command line when agyResumeArgv cannot read the one agy had: launch.agy's as it is, with
+ * `model` (#1117) in place of any --model it names, then the conversation.
+ */
+export function agyFallbackArgv(fallback: readonly string[], session: string, model?: string): string[] {
+  const [program = AGY_AGENT, ...rest] = fallback.length ? fallback : [AGY_AGENT]
+  const kept: string[] = [program]
+  for (let i = 0; i < rest.length; i++) {
+    const arg = String(rest[i])
+    if (model !== undefined && arg === '--model') i++
+    else if (model === undefined || !arg.startsWith('--model=')) kept.push(arg)
+  }
+  return [...kept, ...(model === undefined ? [] : ['--model', model]), '--conversation', session]
+}
+
 /** A pane as herdr's snapshot shows it, the fields read here. */
 export interface AgyPane {
   pane_id: string
