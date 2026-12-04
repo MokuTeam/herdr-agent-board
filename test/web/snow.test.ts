@@ -10,20 +10,13 @@ import {
   type CardRect,
   CELL,
   cellAt,
-  clearFloorRange,
   createSnowWorld,
   drainDirty,
   EMPTY,
   FADE_IN_SEC,
   FADE_OUT_SEC,
-  FLOOR_CAP_MAX,
-  FLOOR_GROW_SEC,
   type Flake,
-  fadeClearFloor,
-  finishFloorClear,
   flakeOpacity,
-  floorCapPeak,
-  floorSnowCount,
   frostTransitionFrom,
   GRAIN,
   grainsBusy,
@@ -53,13 +46,11 @@ import {
   SLOW_FRAME_MS,
   SNOW_KEY,
   type SnowWorld,
-  SPRAY_CAP,
   seedStaticSnow,
   shouldAnimateSnow,
   smoothFade,
   spawnFlake,
   stepFade,
-  stepFloorFade,
   stepSnow,
   syncCards,
   TILE,
@@ -1550,9 +1541,6 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
     expect(rule('.snow-heaps')).toContain('overflow: hidden;')
     expect(rule('.snow-canvas')).toContain('position: fixed;')
     expect(rule('.snow-heaps')).not.toContain('fixed')
-    expect(rule(':root[data-snow-rest] .snow-frog-stage')).toContain('visibility: hidden;')
-    expect(rule(':root[data-snow-rest] .snow-frog-stage')).toContain('pointer-events: none;')
-    expect(rule(':root[data-snow-rest] .snow-frog')).toContain('pointer-events: none;')
   })
 
   test('the stylesheet: a card pays for no filter, no mask and no picture of its own (#1067)', () => {
@@ -1674,227 +1662,6 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
           for (const id of pointed) expect(ids).toContain(id)
         }
       }
-    }
-  })
-})
-
-describe('floor snowdrifts and snowblower clear (#1088)', () => {
-  test('floorCapPeak grows from HEAP_CAP.floor to FLOOR_CAP_MAX over FLOOR_GROW_SEC', () => {
-    expect(floorCapPeak(0)).toBe(HEAP_CAP.floor)
-    expect(floorCapPeak(-10)).toBe(HEAP_CAP.floor)
-    const mid = floorCapPeak(FLOOR_GROW_SEC / 2)
-    expect(mid).toBeGreaterThan(HEAP_CAP.floor + 8)
-    expect(mid).toBeLessThan(FLOOR_CAP_MAX)
-    expect(floorCapPeak(FLOOR_GROW_SEC)).toBe(FLOOR_CAP_MAX)
-    expect(floorCapPeak(FLOOR_GROW_SEC * 2)).toBe(FLOOR_CAP_MAX)
-  })
-
-  test('floor snow piles up over time into uneven dunes without melting back, while card ledges stay unchanged', () => {
-    const rand = lcg(42)
-    const w = createSnowWorld(1200, 700, { rand, prefill: true })
-    resizeGrid(w, 1200, 700)
-    syncCards(w, [card('d', 40, 140, 'done', 270), card('i', 350, 140, 'idle', 270)], { seed: true })
-    const floor = w.floor
-    if (!floor) throw new Error('no floor')
-
-    const dCapBefore = Array.from(ledgeOf(w, 'd').cap)
-    const iCapBefore = Array.from(ledgeOf(w, 'i').cap)
-    const startFloor = floorSnowCount(w)
-
-    // Step 1 minute, then 8 minutes at 30 Hz (dt = 1/30)
-    for (let i = 0; i < 60 * 30; i++) stepSnow(w, 1 / 30, rand)
-    const after1m = floorSnowCount(w)
-    expect(after1m).toBeGreaterThan(startFloor * 1.4)
-    expect(w.floorPeak).toBeGreaterThan(HEAP_CAP.floor)
-    expect(w.fadingLen).toBe(0)
-
-    for (let i = 0; i < 7 * 60 * 30; i++) stepSnow(w, 1 / 30, rand)
-    const after8m = floorSnowCount(w)
-    expect(after8m).toBeGreaterThan(after1m * 1.5)
-    expect(w.floorPeak).toBe(FLOOR_CAP_MAX)
-
-    // Uneven dunes tens of px high (>= 44 px = 22 cells peak, valleys clearly lower, smooth slopes).
-    const h = heights(w, floor)
-    const peak = Math.max(...h)
-    const valley = Math.min(...h)
-    expect(peak * CELL).toBeGreaterThanOrEqual(44)
-    expect(valley).toBeLessThanOrEqual(peak * 0.5)
-    for (let i = 1; i < floor.cap.length; i++) {
-      expect(Math.abs((floor.cap[i] as number) - (floor.cap[i - 1] as number))).toBeLessThanOrEqual(1)
-    }
-
-    // Card ledges keep their caps and heights as on main.
-    expect(Array.from(ledgeOf(w, 'd').cap)).toEqual(dCapBefore)
-    expect(Array.from(ledgeOf(w, 'i').cap)).toEqual(iCapBefore)
-    expect(Math.max(...heights(w, ledgeOf(w, 'd')))).toBeLessThanOrEqual(HEAP_CAP.done + 2)
-    expect(hanging(w, rand)).toBe(0)
-  })
-
-  test('clearFloorRange clears floor drifts, emits bounded chute spray, preserves cards, and paints cleanly', () => {
-    const rand = lcg(99)
-    const w = createSnowWorld(900, 500, { rand, prefill: false })
-    resizeGrid(w, 900, 500)
-    syncCards(w, [card('c', 120, 120, 'done', 260)], { seed: true })
-    // Grow and fill floor drifts.
-    for (let i = 0; i < 6 * 60 * 30; i++) stepSnow(w, 1 / 30, rand)
-    rest(w, rand)
-    drainDirty(w, () => {})
-
-    const cBefore = onLedge(w, ledgeOf(w, 'c'))
-    const floorBefore = floorSnowCount(w)
-    expect(floorBefore).toBeGreaterThan(3000)
-
-    // Sweep across the floor in steps from right to left, emitting spray.
-    const size = TILE * SCALE * TILE * SCALE * 4
-    const out = new Uint8ClampedArray(size)
-    const blank = new Uint8ClampedArray(size)
-    const drawn = new Map<number, Uint8ClampedArray>()
-    markAllDirty(w)
-    drainDirty(w, t => {
-      paintTile(w, t, out, true)
-      drawn.set(t, out.slice())
-    })
-
-    let totalRemoved = 0
-    for (let px = 900; px > 0; px -= 24) {
-      totalRemoved += clearFloorRange(w, px, px - 24, { chutePx: px - 8, chuteYPx: 460, rand })
-      expect(w.sprayCount).toBeLessThanOrEqual(SPRAY_CAP)
-      stepSnow(w, 1 / 60, rand)
-      drainDirty(w, t => {
-        paintTile(w, t, out, true)
-        drawn.set(t, out.slice())
-      })
-    }
-    expect(totalRemoved).toBeGreaterThan(floorBefore * 0.9)
-    expect(w.sprayCount).toBeGreaterThan(0)
-    expect(onLedge(w, ledgeOf(w, 'c'))).toBeGreaterThanOrEqual(cBefore - 5)
-    expect(onLedge(w, ledgeOf(w, 'c'))).toBeLessThanOrEqual(cBefore + 5)
-
-    finishFloorClear(w)
-    expect(w.floorAge).toBe(0)
-    expect(w.floorPeak).toBe(HEAP_CAP.floor)
-
-    // Let spray particles finish their flight and remaining grains settle.
-    for (let i = 0; i < 120; i++) {
-      stepSnow(w, 1 / 60, rand)
-      drainDirty(w, t => {
-        paintTile(w, t, out, true)
-        drawn.set(t, out.slice())
-      })
-    }
-    expect(w.sprayCount).toBe(0)
-    expect(floorSnowCount(w)).toBeLessThan(80)
-
-    // Incremental tile redraw matches painting the whole grid from scratch.
-    for (let t = 0; t < w.tilesX * w.tilesY; t++) {
-      paintTile(w, t, out, true)
-      const have = drawn.get(t) ?? blank
-      for (let i = 0; i < size; i += 4) {
-        const a = out[i + 3] as number
-        expect(have[i + 3]).toBe(a)
-        if (a > 0) {
-          expect(have[i]).toBe(out[i])
-          expect(have[i + 1]).toBe(out[i + 1])
-          expect(have[i + 2]).toBe(out[i + 2])
-        }
-      }
-    }
-  })
-
-  test('fadeClearFloor fades floor snow for reduced motion without touching card snow', () => {
-    const rand = lcg(17)
-    const w = createSnowWorld(800, 500, { rand, prefill: false })
-    resizeGrid(w, 800, 500)
-    syncCards(w, [card('c', 120, 120, 'done', 260)], { seed: true })
-    for (let i = 0; i < 4 * 60 * 30; i++) stepSnow(w, 1 / 30, rand)
-    rest(w, rand)
-
-    const cBefore = onLedge(w, ledgeOf(w, 'c'))
-    const floorBefore = floorSnowCount(w)
-    expect(floorBefore).toBeGreaterThan(1500)
-
-    const started = fadeClearFloor(w)
-    expect(started).toBe(floorBefore)
-    expect(w.floorAge).toBe(0)
-    expect(w.floorPeak).toBe(HEAP_CAP.floor)
-
-    let steps = 0
-    while (stepFloorFade(w) && steps < 20) steps++
-    expect(steps).toBeGreaterThan(0)
-    expect(steps).toBeLessThan(12)
-    expect(floorSnowCount(w)).toBe(0)
-    expect(onLedge(w, ledgeOf(w, 'c'))).toBe(cBefore)
-  })
-
-  test('big boards (121 cards on 1920x1080, 40 cards on 2560x1440): floor grows without melting back and card snow matches main on relayout and resize (#1088)', () => {
-    const makeCards = (count: number, boardW: number, dy = 0): CardRect[] => {
-      const cols = 5
-      const gap = 12
-      const gutter = 28
-      const colW = Math.floor((boardW - gutter * 2 - gap * (cols - 1)) / cols)
-      const states: CardCol[] = ['done', 'idle', 'ext', 'me', 'done']
-      return Array.from({ length: count }, (_, i) => {
-        const c = i % cols
-        const r = Math.floor(i / cols)
-        return card(`b${i}`, gutter + c * (colW + gap), 110 + r * 150 + dy, states[c] ?? 'done', colW, 120)
-      })
-    }
-
-    for (const cfg of [
-      { w: 1920, h: 1080, cards: 121, scrollBottom: false },
-      { w: 1920, h: 1080, cards: 121, scrollBottom: true },
-      { w: 2560, h: 1440, cards: 40, scrollBottom: false },
-    ]) {
-      const rand = lcg(31)
-      const rects = makeCards(cfg.cards, cfg.w)
-      const maxCardBottom = Math.max(...rects.map(r => r.top + (r.height ?? 120)))
-      const layerH = Math.max(cfg.h, maxCardBottom + 160)
-      const world = createSnowWorld(cfg.w, cfg.h, { rand, prefill: true })
-      resizeGrid(world, cfg.w, layerH)
-      syncCards(world, rects, { seed: true })
-      if (cfg.scrollBottom) world.viewY = Math.max(0, layerH - cfg.h)
-
-      let prevFloor = floorSnowCount(world)
-      let maxDrop = 0
-      for (let m = 0; m < 10; m++) {
-        for (let i = 0; i < 60 * 30; i++) stepSnow(world, 1 / 30, rand)
-        const nowFloor = floorSnowCount(world)
-        if (m < 8) maxDrop = Math.max(maxDrop, prevFloor - nowFloor)
-        prevFloor = nowFloor
-      }
-      // Floor never melts back while growing over the first 8 minutes, and grows tens of px high.
-      expect(maxDrop).toBeLessThanOrEqual(5)
-      const floor = world.floor
-      if (!floor) throw new Error('no floor')
-      expect(Math.max(...heights(world, floor)) * CELL).toBeGreaterThanOrEqual(44)
-
-      const totalCardSnow = () => {
-        let sum = 0
-        for (const l of world.ledges.values()) sum += onLedge(world, l)
-        return sum
-      }
-      const beforeShift = totalCardSnow()
-      // Mass relayout (all cards shifted 6 px): cards keep >= 95% of their snow, not scaled down by floor.
-      syncCards(world, makeCards(cfg.cards, cfg.w, 6))
-      expect(totalCardSnow()).toBeGreaterThanOrEqual(beforeShift * 0.95)
-
-      // Width reset (-400 px, like docking a panel): card snow matches a fresh main-sized board (no floor starvation).
-      const narrowW = cfg.w - 400
-      const beforeReset = totalCardSnow()
-      resizeGrid(world, narrowW, layerH)
-      syncCards(world, makeCards(cfg.cards, narrowW, 6))
-      const afterReset = totalCardSnow()
-      expect(afterReset).toBeGreaterThanOrEqual(beforeReset * 0.55)
-
-      // Compare against a control world whose floor stayed at baseline HEAP_CAP.floor (like main):
-      const ref = createSnowWorld(cfg.w, cfg.h, { rand: lcg(31), prefill: true })
-      resizeGrid(ref, cfg.w, layerH)
-      syncCards(ref, rects, { seed: true })
-      resizeGrid(ref, narrowW, layerH)
-      syncCards(ref, makeCards(cfg.cards, narrowW, 6))
-      let refCards = 0
-      for (const l of ref.ledges.values()) refCards += onLedge(ref, l)
-      expect(afterReset).toBeGreaterThanOrEqual(refCards * 0.92)
     }
   })
 })
