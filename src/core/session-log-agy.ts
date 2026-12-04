@@ -140,6 +140,10 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
           break
         }
         const parts: Part[] = c.text ? [{ type: 'text', text: c.text }] : []
+        // shortcut: an image agy would hold by its path only (19.9.5, no bytes) is counted as
+        // media_without_bytes and not carried; agy 1.5.24 was never seen to write one (small, large and
+        // scaled images are all inline, and its own compact reclaims nothing from them); read the file
+        // 19.9.5 names if one ever appears.
         parts.push(...imageParts(c.media))
         if (parts.length) events.push({ ...base, kind: 'user', parts })
         else leave(left, 'empty_user_input')
@@ -239,7 +243,9 @@ const createdAt = (ms: number): string => iso(ms).replace(/\.\d+Z$/, 'Z')
  * there to write. Times are the events' own, kept in order. A user's message is written as agy keeps
  * one: a text with its images after it (19.9, mime and bytes inline, what agy's model is given), so the
  * text parts are joined in order and the images follow; an image a text came after has moved, and is
- * counted ('user_image_before_text'). Left out and counted: a tool result whose call is not in the view
+ * counted ('user_image_before_text'). An image is written as it is, while agy scales its own to 2000
+ * pixels a side, so a larger image from another agent goes in unscaled. Left out and counted: a tool
+ * result whose call is not in the view
  * ('orphan_result'), an assistant event with neither text nor calls ('empty_assistant'), the error flag
  * of a tool result ('error_flag'). Throws when an image's blob is missing. The same events and options
  * give the same bytes.
