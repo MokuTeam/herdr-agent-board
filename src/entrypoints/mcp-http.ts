@@ -116,13 +116,14 @@ export const HTTP_TOOLS = [
   {
     name: 'agents',
     description:
-      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in once it is free; the reply comes back as a board reminder. Set now: true on send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
+      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in once it is free; set reply: false when no answer is needed. Set now: true on send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
         op: { type: 'string', enum: ['list', 'send', 'tail'] },
         to: { type: 'string', description: 'send, tail: a name, "Name [ref]" or key from list' },
         message: { type: 'string', description: 'send: the text' },
+        reply: { type: 'boolean', description: 'send: false when no reply is needed' },
         files: {
           type: 'array',
           items: { type: 'string' },
@@ -315,9 +316,11 @@ function agentsArgv(a: Record<string, unknown>): string[] {
     const files = a.files === undefined ? [] : a.files
     if (!Array.isArray(files) || !files.every(f => typeof f === 'string' && f.trim() !== ''))
       throw new Bad('files must be paths')
+    if (a.reply !== undefined && typeof a.reply !== 'boolean') throw new Bad('reply must be a boolean')
     return [
       'send',
       ...(a.now === true ? ['--now'] : []),
+      ...(a.reply === false ? ['--no-reply'] : []),
       ...files.flatMap(f => ['--file', f as string]),
       '--',
       to,

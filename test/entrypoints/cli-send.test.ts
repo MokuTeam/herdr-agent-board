@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { toolRun } from '../../src/entrypoints/mcp-http.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(30_000)
@@ -122,7 +123,9 @@ test('#619 board send on the board’s computer: to a node’s session and to on
       code: 1,
       out: 'board: that is this session: nothing was sent',
     })
-    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>"')
+    expect((await send(box, ['Monitor'])).out).toBe(
+      'board: usage: board send [--now] [--no-reply] <name|key> "<text>" [--file <path>]...',
+    )
     expect(board.calls).toEqual([])
     expect(scheduled(box)).toHaveLength(2)
   } finally {
@@ -439,8 +442,15 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     expect(urgentCalls).toHaveLength(1)
     expect(urgentCalls[0]?.path).toBe(`/api/session/${MON}/urgent`)
     expect(urgentCalls[0]?.body).toMatchObject({
-      text: '[board reminder from Laptop Work; answer with board send "Laptop Work [3e4f5a6b]" "<your answer>"] stop tests now',
+      text: '[board reminder from Laptop Work; if a reply is needed: board send "Laptop Work [3e4f5a6b]" "<your answer>"] stop tests now',
       session: MON,
+    })
+    expect(scheduled(box)).toEqual([])
+
+    const noReply = await send(box, ['--now', '--no-reply', 'Monitor', 'urgent receipt'])
+    expect(noReply.out).toBe('ok · typed in now for Monitor [4f5a6b7c] on laptop')
+    expect(urgentCalls.at(-1)?.body).toMatchObject({
+      text: '[board reminder from Laptop Work; no reply needed] urgent receipt',
     })
     expect(scheduled(box)).toEqual([])
 
@@ -450,6 +460,20 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     expect(dialog.code).toBe(0)
     expect(dialog.out).toContain('ok · queued for Monitor [4f5a6b7c] on laptop (queued: dialog open):')
     expect(scheduled(box)).toMatchObject([{ key: MON, text: 'queued dialog', idle: true }])
+
+    const mcp = toolRun('agents', {
+      op: 'send',
+      to: 'Monitor',
+      message: 'queued receipt',
+      now: true,
+      reply: false,
+    })
+    const queued = await send(box, mcp.argv.slice(1))
+    expect(queued.out).toContain('(queued: dialog open)')
+    expect(queued.out).not.toContain('the answer comes back')
+    const entry = scheduled(box).find(entry => entry.text === 'queued receipt')
+    expect(entry).toMatchObject({ reply: false })
+    expect(entry).not.toHaveProperty('replyTo')
 
     // Older board returning 404 -> falls back cleanly.
     urgentAnswer = { status: 404, body: { error: 'not found' } }
@@ -471,6 +495,19 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     expect(urgentCalls.at(-1)).toEqual({
       path: '/api/node/call',
       body: { cmd: 'send', argv: ['--now', '--', 'Monitor', 'from node'], session: ME, lane: null, files: [] },
+    })
+
+    const nodeMcp = toolRun('agents', {
+      op: 'send',
+      to: 'Monitor',
+      message: 'from node without reply',
+      now: true,
+      reply: false,
+    })
+    expect((await send(box, nodeMcp.argv.slice(1))).code).toBe(0)
+    expect(urgentCalls.at(-1)).toMatchObject({
+      path: '/api/node/call',
+      body: { cmd: 'send', reply: false, argv: ['--now', '--', 'Monitor', 'from node without reply'] },
     })
 
     // Sleeping Claude target -> queues immediately with zero /urgent calls.
@@ -511,3 +548,70 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     server.stop(true)
   }
 })
+test('#1114 local CLI no-reply queues no replyTo and does not promise a reply', async () => {
+  const box = await sandbox()
+  const board = standIn()
+  config(box, { port: board.port })
+  try {
+    const result = await send(box, ['--no-reply', '--', 'Monitor', 'Receipt only'])
+    expect(result.code, result.out).toBe(0)
+    expect(result.out).not.toContain('the answer comes back')
+    const [queued] = scheduled(box)
+    expect(queued).toMatchObject({ key: MON, text: 'Receipt only', reply: false, replyBy: 'board' })
+    expect(queued).not.toHaveProperty('replyTo')
+  } finally {
+    board.stop()
+  }
+})
+
+test('#1114 node CLI forwards no-reply as optional metadata and keeps flag-looking text literal', async () => {
+  const box = await sandbox()
+  const board = standIn(() => ({
+    state: 'answered',
+    code: 0,
+    out: ['ok · queued for Monitor; the answer comes back as a board reminder'],
+    err: [],
+  }))
+  config(box, { port: board.port, node: { id: 'server-2', port: 12430, workRoot: '/srv/work' } })
+  try {
+    const result = await send(box, ['--no-reply', '--', 'Monitor', '--no-reply is text here'])
+    expect(result.code, result.out).toBe(0)
+    expect(result.out).toBe('ok · queued for Monitor; the master used the legacy reply hint')
+    expect(board.calls).toEqual([
+      {
+        cmd: 'send',
+        argv: ['--', 'Monitor', '--no-reply is text here'],
+        reply: false,
+        session: ME,
+        lane: null,
+        files: [],
+      },
+    ])
+  } finally {
+    board.stop()
+  }
+})
+
+for (const node of [false, true]) {
+  test(`#1114 agents MCP reply:false survives the ${node ? 'node' : 'local'} CLI boundary`, async () => {
+    const box = await sandbox()
+    const board = standIn(() => ({ state: 'answered', code: 0, out: [], err: [] }))
+    config(box, { port: board.port, ...(node && { node: { id: 'server-2', port: 12430, workRoot: '/srv/work' } }) })
+    try {
+      const { argv } = toolRun('agents', { op: 'send', to: 'Monitor', message: 'MCP receipt', reply: false })
+      expect(argv[0]).toBe('send')
+      const result = await send(box, [...argv.slice(1)])
+      expect(result.code, result.out).toBe(0)
+      if (node) {
+        expect(board.calls).toEqual([
+          { cmd: 'send', argv: ['--', 'Monitor', 'MCP receipt'], reply: false, session: ME, lane: null, files: [] },
+        ])
+      } else {
+        expect(scheduled(box)).toHaveLength(1)
+        expect(scheduled(box)[0]).not.toHaveProperty('replyTo')
+      }
+    } finally {
+      board.stop()
+    }
+  })
+}

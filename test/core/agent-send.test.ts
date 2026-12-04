@@ -80,19 +80,19 @@ test('a name, a name with its ref, the whole key or session id pick their cards'
   expect(matching(targets, '  ')).toEqual([])
 })
 
-test('what the receiver is told: the name and ref to answer with board send, and from which computer', () => {
+test('what the receiver is told: the name and ref to if a reply is needed: board send, and from which computer', () => {
   const [target] = targetsOf([card(`@server-2:${A}`, 'Master', { device: 'server-2' })])
   if (!target) throw new Error('no target')
   const plain = messageEntry(target, 'hello', { key: B, name: 'Laptop [x]' }, 1000)
   expect(plain).toMatchObject({ key: `@server-2:${A}`, replyTo: 'Laptop x [bbbbbbbb]', replyBy: 'board' })
   expect(promptOf({ ...plain, id: 'abcdef' } as ScheduleEntry, 1000)).toBe(
-    '[board reminder from Laptop x; answer with board send "Laptop x [bbbbbbbb]" "<your answer>"] hello',
+    '[board reminder from Laptop x; if a reply is needed: board send "Laptop x [bbbbbbbb]" "<your answer>"] hello',
   )
   // No name: the whole key finds the sender again.
   const nameless = messageEntry(target, 'hi', { key: B, name: '', device: 'laptop' }, 1000)
   expect(nameless.replyTo).toBe(B)
   expect(promptOf({ ...nameless, id: 'abcdef' } as ScheduleEntry, 1000)).toBe(
-    `[board reminder from bbbbbbbb; from laptop, answer with board send "${B}" "<your answer>"] hi`,
+    `[board reminder from bbbbbbbb; from laptop, if a reply is needed: board send "${B}" "<your answer>"] hi`,
   )
 })
 
@@ -129,6 +129,7 @@ test('a reply finds a sender whose name has brackets or runs past 60 characters,
   const targets = targetsOf([card(A, 'Fix [WIP] thing'), card(B, long, { pane: 'w2:p1' })])
   for (const t of targets) {
     const signed = messageEntry(t, 'hi', { key: t.key, name: t.name }, 0).replyTo
+    if (signed === undefined) throw new Error('ordinary send must carry a reply target')
     expect(matching(targets, signed).map(x => x.key)).toEqual([t.key])
   }
   expect(matching(targets, 'fix [wip] thing').map(x => x.key)).toEqual([A])
@@ -182,7 +183,9 @@ test('#639 a session moved to a node keeps the way to answer, and to be answered
   if (!legacy || !work00) throw new Error('no target')
   const asked = messageEntry(legacy, 'how is it going', { key: B, name: 'work-00' }, 1000)
   expect(asked.replyTo).toBe('work-00 [bbbbbbbb]')
+  if (asked.replyTo === undefined) throw new Error('ordinary send must carry a reply target')
   const toLegacy = messageEntry(work00, 'x', { key: A, name: 'Legacy-master' }, 1000).replyTo
+  if (toLegacy === undefined) throw new Error('ordinary send must carry a reply target')
 
   // After `board move --device server-2` its card is the node's, under the prefixed key; the laptop's
   // card of it may linger, older, and is no target any more.
@@ -475,7 +478,9 @@ test('#1035 parseSendArgs, appendSendFiles, and sendTooBig handle repeatable --f
     files: ['/a.txt'],
   })
   expect(parseSendArgs(['anna', 'hi', '--file'])).toEqual({ error: '--file needs a path' })
-  expect(parseSendArgs(['anna'])).toEqual({ error: 'usage: board send <name|key> "<text>" [--file <path>]...' })
+  expect(parseSendArgs(['anna'])).toEqual({
+    error: 'usage: board send [--now] [--no-reply] <name|key> "<text>" [--file <path>]...',
+  })
   expect(appendSendFiles('hello', [])).toBe('hello')
   expect(appendSendFiles('hello', ['/x'])).toBe('hello\n\nFile:\n/x')
   expect(appendSendFiles('hello', ['/x', '/y'])).toBe('hello\n\nFiles:\n/x\n/y')

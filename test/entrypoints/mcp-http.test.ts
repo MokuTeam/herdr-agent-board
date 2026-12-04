@@ -480,3 +480,11 @@ describe('JSON-RPC', () => {
     })
   })
 })
+
+test('#1114 MCP advertises reply and passes reply:false to the same send entry point', () => {
+  const send = { op: 'send', to: 'anna', message: '--no-reply is literal text' }
+  const agents = HTTP_TOOLS.find(t => t.name === 'agents')
+  expect(agents?.inputSchema.properties).toHaveProperty('reply.type', 'boolean')
+  expect(toolRun('agents', { ...send, reply: false }).argv).toEqual(['send', '--no-reply', '--', 'anna', send.message])
+  expect(toolRun('agents', { ...send, reply: true }).argv).toEqual(toolRun('agents', send).argv)
+})

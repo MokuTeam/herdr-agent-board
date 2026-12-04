@@ -800,7 +800,7 @@ test('#619 SendMessage to a node session’s name is queued for its prefixed key
   expect(entry?.pane).toBeUndefined()
   expect(entry?.cwd).toBeUndefined()
   expect(promptOf(entry as ScheduleEntry, entry?.next ?? 0)).toBe(
-    '[board reminder from Laptop Work; from laptop, answer with board send "Laptop Work [3e4f5a6b]" ' +
+    '[board reminder from Laptop Work; from laptop, if a reply is needed: board send "Laptop Work [3e4f5a6b]" ' +
       '"<your answer>"] ping from the laptop',
   )
   // The replaced card is no target: left to Claude Code. A sleeping one on an offline node is.
@@ -944,7 +944,7 @@ test('#628 ListAgents lists local agy sessions and SendMessage queues to them th
   })
   expect(entry?.fromDevice).toBeUndefined()
   expect(promptOf(entry as ScheduleEntry, entry?.next ?? 0)).toBe(
-    '[board reminder from Agent-board Master; answer with board send "Agent-board Master [3e4f5a6b]" "<your answer>"] ' +
+    '[board reminder from Agent-board Master; if a reply is needed: board send "Agent-board Master [3e4f5a6b]" "<your answer>"] ' +
       'please check PR #627',
   )
 })

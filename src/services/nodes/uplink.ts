@@ -795,13 +795,15 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       targetsOf,
       typedNowLine,
     } = await import('../../core/agent-send.ts')
-    const parsed = parseSendArgs(call.argv)
+    const parsed = parseSendArgs(call.argv, false)
     if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
     const targets = targetsOf(visibleItems(), own)
     const from = { key, name: item?.name || item?.autoName || '', device: id }
     const now = Date.now()
-    const make = (msg: string) => planSend({ targets, to: parsed.to, message: msg, from, own, now })
+    const { reply } = call
+    const make = (msg: string) =>
+      planSend({ targets, to: parsed.to, message: msg, from, own, now, ...(reply === false && { reply }) })
     let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
     if (parsed.files.length) {
@@ -848,7 +850,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         port,
         offline: offlineOf(targets),
       })
-      if (r.ok) return { code: 0, out: [typedNowLine(plan.target, own)], err: [] }
+      if (r.ok) return { code: 0, out: [typedNowLine(plan.target, own, call.reply)], err: [] }
       if (!r.queue) return failed(r.error)
       try {
         const { addEntry } = await import('../../adapters/schedule-store.ts')
@@ -856,7 +858,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       } catch (err) {
         return failed(`the board could not take the message: ${messageOf(err)}`)
       }
-      return { code: 0, out: [queuedFallbackLine(plan.target, own, r.why)], err: [] }
+      return { code: 0, out: [queuedFallbackLine(plan.target, own, r.why, call.reply)], err: [] }
     }
     try {
       const { addEntry } = await import('../../adapters/schedule-store.ts')
