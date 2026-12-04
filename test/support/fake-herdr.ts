@@ -25,7 +25,11 @@ type Reply = {
 const logPath = process.env.FAKE_HERDR_LOG ?? ''
 const statePath = process.env.FAKE_HERDR_STATE ?? ''
 const args = process.argv.slice(2)
-appendFileSync(logPath, `${JSON.stringify(args)}\n`)
+if (!statePath) {
+  console.error(`fake-herdr: FAKE_HERDR_STATE is not set (args: ${args.join(' ')})`)
+  process.exit(1)
+}
+if (logPath) appendFileSync(logPath, `${JSON.stringify(args)}\n`)
 const state = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, Reply | undefined>
 // The reply for the first four words (one pane's: `pane process-info --pane <id>`), else three, else two.
 const four = args.slice(0, 4).join(' ')

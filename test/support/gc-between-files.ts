@@ -4,6 +4,7 @@
 // collected late: a worker grew to about 850 MB; with this, about 430 MB at four workers, so six
 // fit where four did (#358). Only under the workers: a plain `bun test` does not load it.
 import { afterAll } from 'bun:test'
+import './herdr-guard.ts'
 
 afterAll(() => {
   Bun.gc(true)

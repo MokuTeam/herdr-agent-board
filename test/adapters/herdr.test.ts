@@ -1,7 +1,9 @@
 // herdr's JSON answers as the board reads them (src/adapters/herdr.ts): narrowed, never cast.
 import { expect, test } from 'bun:test'
-import { asAgent, asPaneProcesses, asSnapshot } from '../../src/adapters/herdr.ts'
+import { asAgent, asPaneProcesses, asSnapshot, herdr, herdrBin } from '../../src/adapters/herdr.ts'
 import { isAgentStatus } from '../../src/core/board.ts'
+import { HERDR_GUARD_BIN } from '../support/herdr-guard.ts'
+import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 test('a snapshot keeps the workspaces, tabs and panes with an id, and the fields of the type the board takes', () => {
   const snap = asSnapshot({
@@ -156,4 +158,21 @@ test('pane process-info (herdr 0.9.5): the pane’s own process, and the foregro
   // Without the pane's own process herdr says nothing to go by.
   for (const answer of [null, {}, { process_info: null }, { process_info: { shell_pid: null } }, 'x'])
     expect(asPaneProcesses(answer)).toBe(null)
+})
+
+test('herdr() reads HERDR_BIN_PATH at call time even after the module was imported (#1094)', async () => {
+  const box = await sandbox()
+  box.state({
+    'workspace list': { result: { workspaces: [{ workspace_id: 'w1', label: 'FakeWS', focused: true }] } },
+  })
+  enterSandbox(box)
+  expect(herdrBin()).toBe(box.env.HERDR_BIN_PATH as string)
+  const answer = await herdr(['workspace', 'list'])
+  expect(answer).toEqual({ workspaces: [{ workspace_id: 'w1', label: 'FakeWS', focused: true }] })
+  expect(box.calls()).toEqual([['workspace', 'list']])
+})
+
+test('un-sandboxed herdr() in tests fails loudly against the guard path (#1094)', async () => {
+  expect(herdrBin()).toBe(HERDR_GUARD_BIN)
+  await expect(herdr(['workspace', 'list'])).rejects.toThrow(/ENOENT/)
 })

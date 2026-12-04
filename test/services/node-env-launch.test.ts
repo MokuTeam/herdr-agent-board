@@ -5,11 +5,11 @@
 // to Claude (the fake on PATH). A name the board sets itself is left out and said by name. A master
 // that has the file (a node made the master, #824) applies it the same way; a board without the file,
 // master or node, starts and resumes as main does.
-import { afterEach, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 const CANARY = 'Bearer c4n4ry-T11 x'
@@ -21,24 +21,6 @@ const ENV_FILE = [
   'HERDR_EVIL=1',
   '',
 ].join('\n')
-
-const kept: Record<string, string | undefined> = {}
-afterEach(() => {
-  for (const [k, v] of Object.entries(kept)) {
-    if (v === undefined) delete process.env[k]
-    else process.env[k] = v
-    delete kept[k]
-  }
-})
-/** This process takes the sandbox's herdr, folders and pace, as a board started in it would. */
-function into(box: Sandbox): void {
-  const vars = { ...box.env, BOARD_TEST_PACE: '0.02' }
-  for (const [k, v] of Object.entries(vars)) {
-    if (k === 'PATH' || k === 'TZ') continue
-    if (!(k in kept)) kept[k] = process.env[k]
-    process.env[k] = v
-  }
-}
 
 const HERDR = {
   'api snapshot': {
@@ -83,7 +65,7 @@ async function start(
   node: boolean,
   workspace: { id: string; label: string } | { create: string } = { id: 'wA', label: 'Alpha' },
 ): Promise<{ calls: string[][]; logged: string[]; dir: string }> {
-  into(box)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
   const dir = join(box.dir, 'Gamma')
   mkdirSync(dir, { recursive: true })
   const home = box.env.HOME ?? ''
