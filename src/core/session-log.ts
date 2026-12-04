@@ -45,7 +45,8 @@ export type EventBody = SessionEvent extends infer E ? (E extends SessionEvent ?
 
 /**
  * What an importer returns: the events after the watermark it was given; the image bytes they
- * name, by sha256; the native watermark it reached (a Claude record uuid, what the agy codec
+ * name, by sha256, and no others (the blobs of the events before the watermark went into the log
+ * with them); the native watermark it reached (a Claude record uuid, what the agy codec
  * writes for a step), null when the source had nothing; and how many of each kind of native
  * record or block it left out. Nothing is dropped without being counted in `left`.
  */

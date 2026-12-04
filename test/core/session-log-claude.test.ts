@@ -213,6 +213,24 @@ describe('import', () => {
     })
   })
 
+  test('after a watermark, only the blobs the returned events name; an image on both sides is among them', () => {
+    const [A, B, C] = [new Uint8Array([1, 1]), new Uint8Array([2, 2]), new Uint8Array([3, 3])]
+    const image = (bytes: Uint8Array) => ({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: Buffer.from(bytes).toString('base64') },
+    })
+    const records = lines([
+      user('i1', null, [text('before'), image(A), image(B)]),
+      asst('i2', 'i1', 'mi', [use('toolu_i', 'Read')]),
+      user('i3', 'i2', [result('toolu_i', [text('after'), image(B), image(C)])]),
+    ])
+    const later = importClaude(records, { session: SID, after: 'i2' })
+    expect([...later.blobs.keys()].sort()).toEqual([blobName(B), blobName(C)].sort())
+    expect(later.blobs.get(blobName(B))).toEqual(B)
+    expect(importClaude(records, { session: SID }).blobs.size).toBe(3)
+    expect(importClaude(records, { session: SID, after: 'i3' }).blobs.size).toBe(0)
+  })
+
   test('a tool_use without an input gives a call with an empty one, which reads back from its line', () => {
     const r = importClaude(
       lines([user('u1', null, 'go'), asst('a1', 'u1', 'm1', [{ type: 'tool_use', id: 't1', name: 'X' }])]),
