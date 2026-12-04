@@ -729,12 +729,14 @@ describe('the source', () => {
   ]
   const ALL = SESSION.map(l => (typeof l === 'string' ? l : JSON.stringify(l)))
 
-  test('a string, an array, a function and a generator of the same lines give the same, at every watermark', () => {
+  test('a string, an array, a function (of lines or of text) and a generator of the same lines give the same, at every watermark', () => {
     for (const ls of [ALL, TWISTED, SPLIT, POLLED, COMPACTED, RESUMED]) {
       for (const after of [null, ...uuidsOf(ls), 'gone']) {
         const want = run(ls, after)
         expect(run(ls.join('\n'), after)).toEqual(want)
         expect(run(() => ls, after)).toEqual(want)
+        // A function that gives the file's text: its lines, not its characters.
+        expect(run(() => ls.join('\n'), after)).toEqual(want)
         expect(
           run(
             (function* () {

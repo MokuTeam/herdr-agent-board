@@ -276,8 +276,10 @@ const textOf = (content: unknown): string =>
 
 const EPOCH = '1970-01-01T00:00:00.000Z'
 
-/** The lines of a session file: its text, its lines, or a function that reads them anew on each call (importClaude says which is read how). */
-export type ClaudeLines = string | Iterable<string> | (() => Iterable<string>)
+/** The lines of a session file: its text, its lines, or a function that gives either anew on each call (importClaude says which is read how). */
+export type ClaudeLines = string | Iterable<string> | (() => string | Iterable<string>)
+/** A text as its lines; lines as they are. */
+const asLines = (v: string | Iterable<string>): Iterable<string> => (typeof v === 'string' ? v.split('\n') : v)
 
 /** Options of importClaude. */
 export interface ClaudeImport {
@@ -318,7 +320,8 @@ export interface ClaudeImport {
  * when `after` is no longer on the chain. Every record of the chain after the watermark that
  * gives no event, and every block left out of one that does, is counted in `left` by kind.
  *
- * The source: a function is called twice, a string or an array is read twice. The first read
+ * The source: a function is called twice (each time it gives the text or its lines), a string or
+ * an array is read twice. The first read
  * keeps an index of the records that can be on the chain (where each is, and a record that gives
  * no event slim); the second parses only the lines of the chain's records that give events, as
  * many lines as the first read found. So a session file is never held whole, only the index, the
@@ -329,8 +332,8 @@ export interface ClaudeImport {
 export function importClaude(lines: ClaudeLines, { session, after = null }: ClaudeImport): ImportResult {
   const left: Record<string, number> = {}
   const blobs = new Map<string, Uint8Array>()
-  const source = typeof lines === 'string' ? lines.split('\n') : lines
-  const again = typeof source === 'function' ? source : Array.isArray(source) ? () => source : null
+  const source = typeof lines === 'function' ? lines : asLines(lines)
+  const again = typeof source === 'function' ? () => asLines(source()) : Array.isArray(source) ? () => source : null
   const whole = new Map<number, Rec>()
   const index = indexLines(again ? again() : (source as Iterable<string>), after, again ? null : whole, left)
   const chain = mainChain(index.places, left)
