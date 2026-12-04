@@ -460,6 +460,32 @@ describe('import what agy wrote', () => {
     expect(unknownLeft(res.left)).toEqual([])
   })
 
+  test("a tool result's media without bytes is counted, not an image part of no bytes", () => {
+    const rows = [
+      agyRow(
+        0,
+        STEP.GENERIC,
+        3,
+        [
+          msg(140, [
+            msg(2, [
+              str(1, 'two pictures'),
+              msg(4, [str(1, 'image/png')]),
+              msg(4, [str(1, 'image/png'), bytesField(2, new Uint8Array())]),
+            ]),
+          ]),
+        ],
+        [msg(4, agyCall)],
+      ),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events).toMatchObject([
+      { kind: 'tool_result', call: 'call_42', parts: [{ type: 'text', text: 'two pictures' }] },
+    ])
+    expect(res.blobs.size).toBe(0)
+    expect(res.left).toEqual({ media_without_bytes: 2 })
+  })
+
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {
     const broken = { ...agyRow(2, STEP.USER_INPUT, 3, []), step_payload: new Uint8Array([0x0a, 0x09, 1]) }
     const rows = [
@@ -565,6 +591,11 @@ describe('what the renderer cannot write is counted', () => {
     expect(back.events[1]).toMatchObject({ call: 'toolu_1', parts: [] })
     const missing = { ...opts, blob: () => undefined }
     expect(() => renderAgy(log, missing)).toThrow(/is not in the log's blobs/)
+    // The tool result's image alone, without the user's image before it.
+    const toolImageOnly = log.filter(e => e.kind !== 'user')
+    expect(() => renderAgy(toolImageOnly, missing)).toThrow(
+      `the image ${PNG_BLOB} of claude:${SRC}:r2 is not in the log's blobs`,
+    )
     expect(renderAgy([], opts)).toEqual({ rows: [], transcript: [], upTo: null, left: {} })
   })
 })
