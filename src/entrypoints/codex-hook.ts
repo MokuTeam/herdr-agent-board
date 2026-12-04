@@ -36,9 +36,9 @@ async function main(): Promise<void> {
     return
   }
   if (raw && trackTurn && event === 'UserPromptSubmit')
-    await threadTurn(raw, sid, 'start', pane, Date.now(), { prompt: typeof input.prompt === 'string' ? input.prompt : '' }).catch(
-      () => {},
-    )
+    await threadTurn(raw, sid, 'start', pane, Date.now(), {
+      prompt: typeof input.prompt === 'string' ? input.prompt : '',
+    }).catch(() => {})
   const card = readCard(sid)
   const patch: CardPatch = {}
   const parentClaude = process.env.CLAUDE_CODE_SESSION_ID || false

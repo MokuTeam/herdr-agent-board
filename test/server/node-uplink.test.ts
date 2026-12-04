@@ -1089,7 +1089,7 @@ test('thread turn routes by authenticated device even when two nodes share a nat
   const pair = await nodePair({
     count: 2,
     env: ENV,
-    masterCfg: { threads: true },
+    masterCfg: { threads: true, scheduleTickSec: 0.2 },
     panes: (id, box) =>
       pane(box).map(p => ({
         ...p,
@@ -1101,7 +1101,7 @@ test('thread turn routes by authenticated device even when two nodes share a nat
   if (!node || !other) throw new Error('need both nodes')
   nodeConfigFile(node)
   nodeConfigFile(other)
-  writeConfig(pair.master.box, { language: 'en', port: portOf(pair.master.url), threads: true })
+  writeConfig(pair.master.box, { language: 'en', port: portOf(pair.master.url), threads: true, scheduleTickSec: 0.2 })
   for (const n of [node, other]) {
     herdrOf(
       n.box,
@@ -1162,8 +1162,16 @@ test('thread turn routes by authenticated device even when two nodes share a nat
   expect(reminders()).toMatchObject([{ key: `@${other.id}:${S}`, text: 'atlas-1 still doing, no report this turn.' }])
   expect(existsSync(join(stateFolder(node.box), 'thread-turns'))).toBe(false)
   expect((await thread(pair.master.url, 'atlas-1'))?.head.status).toBe('doing')
-  const [queued] = reminders()
-  rmSync(join(stateFolder(pair.master.box), 'schedule', `${queued.id}.json`))
+  await hook(node, 'StopFailure')
+  expect(reminders()).toHaveLength(1)
+  const notices = () => prompts(other.box).filter(p => p[3]?.includes('atlas-1 still doing, no report this turn.'))
+  herdrOf(other.box, pane(other.box))
+  await waitFor('creator received exactly one notice', async () => notices().length === 1 && reminders().length === 0)
+  expect(prompts(node.box)).toHaveLength(0)
+  herdrOf(
+    other.box,
+    pane(other.box).map(p => ({ ...p, agent_status: 'working' })),
+  )
   pair.master.proc.kill()
   await pair.master.proc.exited
   const restarted = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
@@ -1177,7 +1185,12 @@ test('thread turn routes by authenticated device even when two nodes share a nat
   expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
   expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
   expect(reminders()).toHaveLength(0)
+  expect(notices()).toHaveLength(1)
+  expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
   expect((await cli(node.box, ['--session', S, 'thread', 'post', 'atlas-1', '--summary', 'Progress'])).code).toBe(0)
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
+  expect(reminders()).toHaveLength(0)
+  expect(notices()).toHaveLength(1)
   expect(await turn(node, 'start')).toMatchObject({ state: 'answered', code: 0 })
   expect(await turn(node, 'stop')).toMatchObject({ state: 'answered', code: 0 })
   expect(reminders()).toHaveLength(1)

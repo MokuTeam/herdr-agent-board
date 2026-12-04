@@ -68,7 +68,12 @@ export function hasThreadWait(assignee: string, from?: ContinuationTurn): boolea
 }
 
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
-export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex = false, remoteWaiting = false): boolean {
+export function stopThreadTurn(
+  assignee: string,
+  failedAt?: number,
+  nativeCodex = false,
+  remoteWaiting = false,
+): boolean {
   return withThreadsDb(false, db => {
     if (!db || !hasDoingThread(db, assignee)) return false
     const file = turnFile(assignee)
