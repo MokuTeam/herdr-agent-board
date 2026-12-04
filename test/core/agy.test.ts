@@ -233,8 +233,9 @@ describe('Antigravity launch, stop and archive rules', () => {
     expect(archiveBlock({ key: ID, session: ID, agent: 'agy', pane: 'w1:p2', status: 'working' })).toBe(
       'archive.why.working',
     )
-    expect(archiveBlock({ key: ID, session: null, agent: 'agy', pane: 'w1:p2', status: 'idle' })).toBe(
-      'archive.why.notClaude',
+    expect(archiveBlock({ key: ID, session: null, agent: 'agy', pane: 'w1:p2', status: 'idle' })).toBe('')
+    expect(archiveBlock({ key: ID, session: null, agent: 'agy', pane: 'w1:p2', status: 'working' })).toBe(
+      'archive.why.working',
     )
   })
 })

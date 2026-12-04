@@ -92,6 +92,7 @@ import {
   type SpawnEnv,
   spawnEnv,
 } from '../../core/profiles.ts'
+import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { Card, Category } from '../../core/types.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
@@ -711,6 +712,22 @@ export async function spawnAgent(
       if (tail && err instanceof Error) err.message = `${err.message}\nLast terminal output:\n${tail}`
     }
     throw err
+  }
+  const knownSession =
+    kind === 'claude'
+      ? o.resume
+        ? o.resume
+        : o.fork
+          ? sessionId
+          : sessionId && !choosesSession(program)
+            ? sessionId
+            : undefined
+      : undefined
+  if (knownSession && SESSION_ID.test(knownSession) && !session) {
+    try {
+      await herdrText(sessionReportArgs(pane, knownSession, Date.now()), 5000)
+      session = knownSession
+    } catch {}
   }
   if (kind === PI_AGENT && carded && isPiSessionFile(session))
     moveStartCard(carded, session, profile?.id, o.model, !!o.lane)

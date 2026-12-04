@@ -501,7 +501,13 @@ async function act(
       deps.log(
         `archive ${item.name}: asked, its pane closes in ${grace / 1000} s${r.held ? `, ${r.held} schedule entries held` : ''}`,
       )
-      return { ok: true, held: r.held, dropped: r.dropped, closeAt: r.record.closeAt }
+      return {
+        ok: true,
+        held: r.held,
+        dropped: r.dropped,
+        closeAt: r.record.closeAt,
+        ...(!item.session && { noReturn: true }),
+      }
     }
     // A MokuPilot call whose agent is a fork of this session, in the session's own profile; no herdr in it.
     // Here or on the viewer's computer by the mode, and under `auto` by who asks (core/mokupilot-mode.ts).

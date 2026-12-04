@@ -52,6 +52,7 @@ import { forkCard } from '../../core/links.ts'
 import { nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
+import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
 import type { Deps } from '../deps.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
@@ -296,18 +297,23 @@ export function launchRunner({
     if (kind === AGY_AGENT) l.agent = AGY_AGENT
     if (r.dialog && (await trustShown(l, 3))) {
       // Claude asks to trust the folder: the card asks the user, and the board goes on once it is.
-      kind = (await holdForTrust(l))?.kind || kind
+      const agent = await holdForTrust(l)
+      kind = agent?.kind || kind
+      await reportClaudeSessionIfMissing(l, kind, agent)
       // What the launcher did not get to: the names and the first message.
       await finishStart(l, { kind, nameAgent: !r.named })
     } else {
       if (r.failure) throw r.failure
+      let dialogAgent: HerdrAgent | null | undefined
       if (r.dialog) {
         // Another dialog holds it: the user answers it in herdr, the board waits and goes on.
         l.state = 'waiting'
         step(l, 'dialog')
-        kind = (await untilReady(l, DIALOG_WAIT_MS))?.kind || kind
+        dialogAgent = await untilReady(l, DIALOG_WAIT_MS)
+        kind = dialogAgent?.kind || kind
         l.state = 'starting'
       }
+      if (r.dialog || launcher.kind === 'herdr') await reportClaudeSessionIfMissing(l, kind, dialogAgent)
       // What the launcher did not get to: herdr's own start named the agent, so /rename and the
       // first message; the board's spawn-agent stopped at a dialog before any of the names.
       if (!r.typed) {
@@ -483,6 +489,14 @@ export function launchRunner({
       if (/not.?found|no such/i.test(messageOf(err))) throw new LaunchError(t('launch.err.paneGone'), 'other')
       return null
     }
+  }
+
+  /** Report a board-chosen Claude session id to herdr if its hook has not reported one for the pane. */
+  async function reportClaudeSessionIfMissing(l: Launch, kind: string, agent?: HerdrAgent | null): Promise<void> {
+    if (kind !== CLAUDE_AGENT || !l.pane || !l.sessionId || !SESSION_ID.test(l.sessionId)) return
+    const current = agent !== undefined ? agent : await agentNow(l).catch(() => null)
+    if (current?.session) return
+    await herdrText(sessionReportArgs(l.pane, l.sessionId, Date.now()), 5000).catch(() => {})
   }
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */

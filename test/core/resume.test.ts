@@ -10,6 +10,7 @@ import {
   resumeCommand,
   resumeDir,
   resumePlan,
+  sessionReportArgs,
 } from '../../src/core/resume.ts'
 
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
@@ -94,6 +95,19 @@ test('only a SessionStart of a pane’s own Claude session in herdr gets a comma
 })
 
 test('the report: herdr’s own Claude source, a newer seq, the session, then the command after --', () => {
+  expect(sessionReportArgs('w1:p2', SID, 1_760_000_000_123)).toEqual([
+    'pane',
+    'report-agent-session',
+    'w1:p2',
+    '--source',
+    'herdr:claude',
+    '--agent',
+    'claude',
+    '--seq',
+    '1760000000123',
+    '--agent-session-id',
+    SID,
+  ])
   expect(reportArgs('w1:p2', SID, 1_760_000_000_123, ['board', 'resume', SID, '--profile', 'work'])).toEqual([
     'pane',
     'report-agent-session',

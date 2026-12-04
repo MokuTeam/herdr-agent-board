@@ -2348,8 +2348,9 @@ it); Claude keeps the conversation on disk, so it can come back.
   the foot of the board and lights up while the card is over it; let go there, or flick the card
   at it from close by. It goes the same way, with the same toast. A session that may not go yet
   shows why on that place, and a drop on it puts the card back.
-- Only a session that is free goes: a Claude session (Return resumes it by its id), its turn
-  over, no dialog in its terminal, no helpers at work, no restart under way. The menu item is
+- Only a session that is free goes: a session with an id (Claude, Antigravity, or Codex, which
+  Return resumes by its id) or a pane-only Claude, Antigravity, or Codex session in a live pane,
+  its turn over, no dialog in its terminal, no helpers at work, no restart under way. The menu item is
   gray with the reason. What only herdr can tell is checked when you click (text you started
   typing in its input box, a background command or Monitor) and again right before the pane
   closes: a session that got to work meanwhile (a Telegram message, another session) stays on the
@@ -2366,8 +2367,13 @@ it); Claude keeps the conversation on disk, so it can come back.
   that one, which must be on the board), as Return would put it back, the prompt saying whose it was.
   The archive's panel lists them under the session's row, each with when it is due once Return puts
   it back, Move (to a session on the board; it asks "Move to …?" first) and Unschedule (two clicks).
-- The card file stays as it was (name, lane, notes), so the session comes back with them, also
-  when you resume it by hand elsewhere.
+- The card file stays as it was (name, lane, notes), so a session with an id comes back with them,
+  also when you resume it by hand elsewhere.
+- Pane-only sessions (`pane-<pane>`, no session id) work differently: closing the pane cannot be
+  undone afterward because there is no session id to resume. During the undo window Return still
+  cancels; once the pane closes, the archive record, card file, and context files are removed and
+  any held reminders are dropped instead of waiting in the archive list. Only sessions with a
+  session id are included in "Archive the sleeping ones".
 - Many at once: the menu of the "Idle" column (its head, or a lane's "Idle" in a narrow window)
   and a lane's menu offer "Archive the sleeping ones": asleep for over a day, 3 days, a week, or
   all of them, each with its count. Only sleeping sessions in "Idle": those that wait on you or

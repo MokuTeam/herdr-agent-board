@@ -38,10 +38,12 @@ const codexPane = (box: Sandbox, id: string): FakePane => ({
 })
 
 /** A fake herdr whose panes take a prompt and show a screen. */
-function herdrOf(box: Sandbox, panes: FakePane[]): void {
+function herdrOf(box: Sandbox, panes: FakePane[], agentStatus = 'idle'): void {
+  const first = panes[0]
   box.state({
     'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } },
-    'agent get': { result: { agent: { agent_status: 'idle' } } },
+    ...(first && { 'pane get': { result: { pane: first } } }),
+    'agent get': { result: { agent: { agent: first?.agent ?? 'codex', agent_status: agentStatus } } },
     'agent prompt': { result: {} },
     'pane read': { text: 'PS> the node screen\n' },
   })
@@ -381,16 +383,18 @@ describe('a node card through the master', () => {
     const sentMove = node.proxy.received.filter(r => r.request === 'POST /api/move')
     expect(sentMove.map(r => JSON.parse(r.body))).toEqual([{ targets: ['pane-p'], profile: 'nodework' }])
 
-    // Each side answers for its own (both refuse a session that is not Claude's, and say so), the
+    // Each side answers for its own (both refuse a working session and say so), the
     // node's outcome under the key the master asked for.
+    herdrOf(node.box, [codexPane(node.box, 'p')], 'working')
+    herdrOf(master.box, [codexPane(master.box, 'm')], 'working')
     const bulkSeen = node.proxy.requests.length
     const archived = await answer(await post(at('/api/archive'), { op: 'archive', keys: [K, 'pane-m'] }))
     expect(archived.status, JSON.stringify(archived.body)).toBe(409)
     expect(
       (archived.body.failed as { key: string; name: string; why: string }[]).map(f => [f.key, f.name, f.why]),
     ).toEqual([
-      [K, 'p', 'archive.why.notClaude'],
-      ['pane-m', 'm', 'archive.why.notClaude'],
+      [K, 'p', 'archive.why.working'],
+      ['pane-m', 'm', 'archive.why.working'],
     ])
     expect(askedSince(node.proxy.requests, bulkSeen)).toEqual(['POST /api/archive'])
 

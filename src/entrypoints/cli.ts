@@ -2775,8 +2775,15 @@ async function archiveViaBoard(key: string, fallbackName: string, device: string
   const d = doneList[0]
   const who = typeof d?.name === 'string' && d.name ? d.name : fallbackName
   const heldCount = typeof d?.held === 'number' ? d.held : 0
+  const state = d?.closed === false || d?.closed === 0 ? 'its pane closes in a moment' : 'its pane is closed'
+  if (d?.noReturn === true) {
+    const dropped = heldCount ? ` · ${heldCount} schedule ${heldCount === 1 ? 'entry' : 'entries'} dropped` : ''
+    console.log(
+      `ok · closed ${who}: ${state}; it has no session id, so it cannot be brought back from the archive${dropped}`,
+    )
+    return
+  }
   const held = heldCount ? ` · ${heldCount} schedule ${heldCount === 1 ? 'entry waits' : 'entries wait'} with it` : ''
-  const state = d?.closed === false ? 'its pane closes in a moment' : 'its pane is closed'
   console.log(
     `ok · archived ${who}: ${state}; the user can bring it back from the board's archive (Archive on the toolbar)${held}`,
   )
@@ -2835,7 +2842,11 @@ async function archive(): Promise<void> {
     throw new Error(`${item.name} stays on the board: ${lower(en(r.why, { name: item.name, why: r.detail ?? '' }))}`)
   // Closed here and now; a board's scheduler that gets to it first does the same.
   const { closed } = await closeDue(deps, { keys: [item.key] })
-  if (!getArchived(item.key)) {
+  const finished =
+    closed > 0 ||
+    !!getArchived(item.key) ||
+    readArchiveLog(20).some(e => e.key === item.key && e.result === 'closed' && e.at >= r.record.archivedAt)
+  if (!finished) {
     // Called off at the last moment: the session got to work, or herdr would not close it.
     const kept = readArchiveLog(20).find(e => e.key === item.key && e.result === 'kept')
     // The log says a profile's doubt in the board's language (the page reads it): told anew here.
@@ -2846,8 +2857,15 @@ async function archive(): Promise<void> {
     const why = kept ? en(kept.why ?? '', { why: detail }) : 'it is not in the archive'
     throw new Error(`${item.name} stays on the board: ${lower(why)}`)
   }
-  const held = r.held ? ` · ${r.held} schedule ${r.held === 1 ? 'entry waits' : 'entries wait'} with it` : ''
   const state = closed ? 'its pane is closed' : 'its pane closes in a moment'
+  if (!item.session) {
+    const dropped = r.held ? ` · ${r.held} schedule ${r.held === 1 ? 'entry' : 'entries'} dropped` : ''
+    console.log(
+      `ok · closed ${item.name}: ${state}; it has no session id, so it cannot be brought back from the archive${dropped}`,
+    )
+    return
+  }
+  const held = r.held ? ` · ${r.held} schedule ${r.held === 1 ? 'entry waits' : 'entries wait'} with it` : ''
   console.log(
     `ok · archived ${item.name}: ${state}; the user can bring it back from the board's archive (Archive on the toolbar)${held}`,
   )

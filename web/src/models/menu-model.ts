@@ -519,9 +519,9 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       submenu: copy.filter((c): c is MenuItem => !!c),
     },
     SEP,
-    // Off the board until Return: its tab closes, Claude/Antigravity keeps the conversation.
+    // Off the board until Return: its tab closes, Claude/Antigravity keeps the conversation (pane-only closes without Return).
     own &&
-      claude &&
+      (claude || !!it.pane) &&
       (it.agent === 'claude' || it.agent === 'agy' || it.agent === 'codex') && {
         id: 'archive',
         label: t('archive.menu'),
