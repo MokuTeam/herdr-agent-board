@@ -500,7 +500,7 @@ function unrender(
             : partsOf(list(c), blobs, none, 'rendered'),
       }
     } else if (head.kind === 'user') body = { parts: partsOf(blocks, blobs, none, 'rendered') }
-    else body = { text: textOf(content) }
+    else body = { text: head.kind === 'note' ? unwrapNote(textOf(content), head) : textOf(content) }
     const ev: unknown = { ...head, ...body }
     if (isSessionEvent(ev)) out.push(ev)
   })
@@ -518,6 +518,30 @@ const sha = (s: string): string => blobName(new TextEncoder().encode(s))
  */
 export const claudeToolId = (id: string): string =>
   ID_OK.test(id) ? id : `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${sha(id).slice(0, 16)}`
+
+/**
+ * The text a rendered note shows Claude. A note from another provider's harness would read as if
+ * the user had typed it, so it goes inside a reminder that says where it came from; a note from
+ * Claude Code keeps its text as it was.
+ */
+const noteWrap = (provider: string, source: string): [string, string] => [
+  `<system-reminder>\nA note from the harness of the agent this session ran in before (${provider}, source: ${source}). The user did not write it.\n\n`,
+  '\n</system-reminder>',
+]
+const wrapNote = (e: EventOf<'note'>): string => {
+  if (e.origin.provider === CLAUDE) return e.text
+  const [pre, post] = noteWrap(e.origin.provider, e.source)
+  return `${pre}${e.text}${post}`
+}
+/** The note's own text again, from a record the render wrote: the wrapper wrapNote put around it taken off. */
+const unwrapNote = (text: string, head: Rec): string => {
+  const provider = str(rec(head.origin)?.provider)
+  if (provider === CLAUDE) return text
+  const [pre, post] = noteWrap(provider, str(head.source))
+  return text.length >= pre.length + post.length && text.startsWith(pre) && text.endsWith(post)
+    ? text.slice(pre.length, text.length - post.length)
+    : text
+}
 
 /** A uuid derived from `seed` (the layout of a version 4 uuid), so a render is the same every time. */
 const uuidOf = (seed: string): string => {
@@ -563,7 +587,8 @@ export interface ClaudeRendered {
  * is one record; all results of its calls follow it in one user record, whatever stood between
  * them in the log after it, and a call without a result gets an error result made up for it. A tool id Claude would refuse is rewritten (claudeToolId) the same way
  * in the call and its result, the original kept in the mark. A summary is a user record with
- * isCompactSummary, a note one with isMeta (both kept and sent to the model by Claude Code).
+ * isCompactSummary, a note one with isMeta (both kept and sent to the model by Claude Code); a note
+ * from another provider's harness is wrapped in a reminder that says so (wrapNote).
  * Record uuids are derived from the session, so the same events and options give the same lines.
  *
  * Counted in `left`, not printed as they were: a result whose call is not before it (printed as
@@ -696,7 +721,7 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
     }
     if (e.kind === 'summary')
       put('user', { role: 'user', content: e.text }, [headOf(e)], e.at, { isCompactSummary: true })
-    else put('user', { role: 'user', content: e.text }, [headOf(e)], e.at, { isMeta: true })
+    else put('user', { role: 'user', content: wrapNote(e) }, [headOf(e)], e.at, { isMeta: true })
   }
   view.forEach(step)
   return { lines, upTo: parent, left }

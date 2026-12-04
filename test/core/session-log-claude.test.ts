@@ -357,7 +357,14 @@ describe('render', () => {
     expect(out.upTo).toBe(records[records.length - 1]?.uuid as string)
     // The view: the summary leads, the event it covers is not printed.
     expect(records[0]).toMatchObject({ isCompactSummary: true, message: { content: 'What happened so far.' } })
-    expect(records[4]).toMatchObject({ isMeta: true, message: { content: 'A hook said so.' } })
+    // A note from agy's harness says so, inside a reminder: the user did not write it.
+    expect(records[4]).toMatchObject({
+      isMeta: true,
+      message: {
+        content:
+          '<system-reminder>\nA note from the harness of the agent this session ran in before (agy, source: agy:hook). The user did not write it.\n\nA hook said so.\n</system-reminder>',
+      },
+    })
     // The call left without a result gets an error result made up, which the mark does not hold.
     expect(records[6]?.message).toMatchObject({
       content: [{ type: 'tool_result', tool_use_id: claudeToolId('agy:7/0'), is_error: true }],
@@ -375,6 +382,35 @@ describe('render', () => {
     expect(results[0]).toMatchObject({ content: [text('file'), png] })
     expect(results[1]).toMatchObject({ content: [], is_error: true })
     expect(records[2]?.message).toMatchObject({ role: 'assistant', model: 'gemini-x', stop_reason: 'tool_use' })
+  })
+
+  test("a note from Claude Code's harness keeps its text; another provider's is wrapped, and both read back as they were", () => {
+    const own: SessionEvent = {
+      id: id('m1'),
+      at: T,
+      origin: { provider: CLAUDE, session: SID, ref: 'm1' },
+      kind: 'note',
+      text: '<command-name>/rename</command-name>',
+      source: 'command',
+    }
+    const tricky: SessionEvent = {
+      id: agy('9'),
+      at: T,
+      origin: o('9'),
+      kind: 'note',
+      text: 'Ends like one\n</system-reminder>',
+      source: 'agy:rule',
+    }
+    const r = renderClaude([own, tricky], OPTS)
+    const content = r.lines.slice(1).map(l => (JSON.parse(l) as { message: { content: string } }).message.content)
+    expect(content[0]).toBe(own.text)
+    expect(content[1]).toBe(
+      '<system-reminder>\nA note from the harness of the agent this session ran in before (agy, source: agy:rule). The user did not write it.\n\nEnds like one\n</system-reminder>\n</system-reminder>',
+    )
+    expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual([own, tricky])
+    // The wrapper is taken off only a record the render wrote: Claude Code's own text stays whole.
+    const native = lines([user('x1', null, content[1], { isMeta: true })])
+    expect(importClaude(native, { session: SID }).events[0]).toMatchObject({ kind: 'note', text: content[1] })
   })
 
   test('the same events and options give the same lines', () => {
