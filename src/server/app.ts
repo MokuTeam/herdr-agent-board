@@ -276,6 +276,7 @@ import { createTeamConfirm } from '../services/team-confirm.ts'
 import { createTeam } from '../services/team-hub.ts'
 import { createTeamNotify, type TeamNotify } from '../services/team-notify.ts'
 import { createTeamRouter, noticeSchedule } from '../services/team-router.ts'
+import { createTelegramNotifications } from '../services/telegram-notifications.ts'
 import { createTerminals, terminalOn } from '../services/terminals.ts'
 import { piDayMirror } from '../services/thread-import.ts'
 import {
@@ -1469,12 +1470,18 @@ export async function startServer({
       log(`owner watch: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
+  const telegramNotifications = createTelegramNotifications({ log })
+  const telegramTick = (): void => {
+    if (cfg.telegramNotifications && !board.stale())
+      void telegramNotifications(cfg.telegramNotifications, board.items(), nodeConfig(cfg.node)?.id)
+  }
   let onItemsRefreshed: (() => void) | null = null
   const refresh = (): void => {
     piTasks.tick()
     void board.refresh().then(() => {
       ownerTick()
       onItemsRefreshed?.()
+      telegramTick()
     })
   }
   // After Install from the Profiles panel, and the install a show runs: the panel's note and "Setup
@@ -3333,6 +3340,7 @@ export async function startServer({
     await board.refresh()
     ownerTick()
     onItemsRefreshed?.()
+    telegramTick()
   }
 
   async function reloadLiveConfig(): Promise<void> {

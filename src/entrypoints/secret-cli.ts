@@ -29,7 +29,7 @@ export const SECRET_USAGE = `board secret request --title "<what for>" --sink <i
 board secret status <id> [--wait] | cancel <id> | list | sinks`
 
 export interface SecretContext {
-  cfg: Pick<Config, 'secrets'>
+  cfg: Pick<Config, 'secrets' | 'calendar' | 'telegramNotifications'>
   /** The session that runs it; null outside one. */
   session: { key: string; name: string } | null
   out: (line: string) => void

@@ -38,7 +38,7 @@ export function secretsRoutes(app: SecretsApp): Route[] {
             b.op === 'decline'
               ? declineSecret(id)
               : b.op === 'submit' && now
-                ? await submitSecret({ secrets: now.secrets, calendar: now.calendar }, id, {
+                ? await submitSecret(now, id, {
                     values: b.values,
                     fingerprint: b.fingerprint,
                     session: b.session,

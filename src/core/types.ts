@@ -271,6 +271,8 @@ export interface Config {
   time?: unknown
   /** Secrets through the board (#273), as config.json has it: read through core/secrets.ts secretsConfig. */
   secrets?: unknown
+  /** Opt-in outgoing Telegram notices. Credentials are supplied through the Board secret sink. */
+  telegramNotifications?: unknown
   /** The calendar (#328), as config.json has it: read through core/calendar.ts calendarConfig. */
   calendar?: unknown
   /** Auto-compact's default (#1052, `{ at }` or a bare token limit), as config.json has it: read through core/compact.ts compactConfig. */
