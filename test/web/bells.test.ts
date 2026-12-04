@@ -59,7 +59,7 @@ describe('sleigh bells model (#1091)', () => {
       let peak = 0
       for (const v of out) peak = Math.max(peak, Math.abs(v))
       expect(peak).toBeGreaterThan(0.001)
-      expect(peak).toBeLessThan(0.35)
+      expect(peak).toBeLessThan(0.2)
     }
   })
 

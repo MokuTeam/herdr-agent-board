@@ -151,9 +151,9 @@ describe('SettingsPanel static rendering (#651)', () => {
       const sysTab = tabs[4]
       if (!sysTab) throw new Error('expected System tab')
       expect(findAll([sysTab], el => hasClass(el, 'set-tab-dot'))).toHaveLength(1)
-      // Display section renders inline theme/look/cardText/panel controls and Sleepers + Snow switches.
+      // Display section renders inline theme/look/cardText/panel controls and Sleepers + Snow + Sleigh bells switches.
       expect(findAll([panel], el => hasClass(el, 'set-seg')).length).toBeGreaterThanOrEqual(4)
-      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(2)
+      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(3)
       // Zero em or en dashes anywhere in the rendered text.
       const fullText = textOf(panel)
       expect(fullText).not.toContain('\u2014')
@@ -513,7 +513,7 @@ describe('SettingsPanel interactive navigation (#651)', () => {
     expect(css).toContain('grid-template-columns: 192px minmax(0, 1fr);')
   })
 
-  test('Sleigh bells toggle persists board.bells and is off in summer by default (#1091)', async () => {
+  test('Sleigh bells toggle persists board.bells; summer default is off, winter on (#1091)', async () => {
     const { createRoot } = await import('react-dom/client')
     const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
 

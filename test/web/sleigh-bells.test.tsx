@@ -1,4 +1,4 @@
-// The bells component (#1091): silent until the page is touched, one jingle at a time across tabs,
+// The bells component (#1091): silent until a gesture unlocks audio, one jingle at a time across tabs,
 // nothing in a hidden tab, nothing with the switch off, and no error where the browser has no audio.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
@@ -16,16 +16,17 @@ describe('SleighBells (#1091)', () => {
   const bellTimers = () => timers.filter(t => t.ms >= 60_000)
   let nextId = 1
   const started: number[] = []
-  const ctxState: AudioContextState = 'running'
+  let gesture = true
   let visible = true
   const realSet = globalThis.setTimeout
   const realClear = globalThis.clearTimeout
 
   class FakeCtx {
-    state = ctxState
+    state: AudioContextState = 'suspended'
     sampleRate = 22050
     destination = {}
     resume() {
+      if (gesture) this.state = 'running'
       return Promise.resolve()
     }
     close() {
@@ -76,7 +77,7 @@ describe('SleighBells (#1091)', () => {
       host.remove()
     }
   }
-  const touch = () => act(async () => void win.dispatchEvent(new dom.window.Event('pointerdown')))
+  const touch = () => act(async () => void win.dispatchEvent(new dom.window.Event('pointerup')))
   const fire = () =>
     act(async () => {
       const t = bellTimers()[0]
@@ -85,15 +86,22 @@ describe('SleighBells (#1091)', () => {
       await Promise.resolve()
     })
 
-  test('silent until touched, then one jingle; a second tab within the gap stays quiet; hidden and off stay quiet', async () => {
+  test('silent until a gesture unlocks audio, then one jingle; a second tab within the gap, a hidden tab and a suspended context stay quiet', async () => {
     win.AudioContext = FakeCtx
     dom.window.localStorage.setItem(BELLS_KEY, '1')
     dom.window.localStorage.removeItem(BELLS_LAST_KEY)
     const unmount = await mount()
-    expect(bellTimers().length).toBe(0) // not touched: no timer, no audio context
-    await touch()
     expect(bellTimers().length).toBe(1)
-    expect(bellTimers()[0]!.ms).toBeLessThanOrEqual(MAX_WAIT_MS)
+    expect(bellTimers()[0]?.ms).toBeLessThanOrEqual(MAX_WAIT_MS)
+    await fire() // nobody touched the page: no context, no sound, no key
+    expect(started.length).toBe(0)
+    expect(dom.window.localStorage.getItem(BELLS_LAST_KEY)).toBeNull()
+    gesture = false
+    await touch() // Esc or a scroll: the browser keeps it suspended
+    await fire()
+    expect(started.length).toBe(0)
+    gesture = true
+    await touch()
     await fire()
     expect(started.length).toBe(1)
     expect(dom.window.localStorage.getItem(BELLS_LAST_KEY)).not.toBeNull()
