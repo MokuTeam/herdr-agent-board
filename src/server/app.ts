@@ -198,6 +198,7 @@ import { createBackupServer } from '../services/backup-server.ts'
 import { createBoardEvents } from '../services/board-events.ts'
 import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
+import { cardRekeyFile, finishCardRekey } from '../services/card-rekey.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
 import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
@@ -907,6 +908,9 @@ export async function startServer({
     viewers: () => events.size(),
     onChange: () => board.publish(),
   })
+  // A card's move to another session id that a stop cut short (#1118) finishes now: one check for
+  // the marker, nothing else on a board that never moved one.
+  if (existsSync(cardRekeyFile())) finishCardRekey({ journal: journal.keys, log })
   // Continue mid-turn Claude sessions after a restart (#633): on by default, off when `turnResume` is false.
   const turnResume = createTurnResume({ cfg, log })
   // The peer network (#231): no socket, timer or file while config.json has no valid `team`.
