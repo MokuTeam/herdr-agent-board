@@ -7,6 +7,7 @@ import { readFileSync, readlinkSync } from 'node:fs'
 import { connect } from 'node:net'
 import { win32 } from 'node:path'
 import { type PortOwner, type ServerSays, type Stranger, saysRoot, strangerOf } from '../core/board-port.ts'
+import { resolveProcessCwd } from './herdr.ts'
 import { isRecord } from './json-store.ts'
 import { boardFile } from './paths.ts'
 import { run } from './process.ts'
@@ -127,11 +128,11 @@ async function unixPid(port: number): Promise<number | null> {
 
 async function unixCwd(pid: number): Promise<string | null> {
   try {
-    return readlinkSync(`/proc/${pid}/cwd`)
+    return resolveProcessCwd(readlinkSync(`/proc/${pid}/cwd`))
   } catch {}
   const r = await run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { timeout: 5000 })
   const line = r.stdout.split('\n').find(l => l.startsWith('n'))
-  return line ? line.slice(1) : null
+  return line ? resolveProcessCwd(line.slice(1)) : null
 }
 
 async function unixInfo(pid: number): Promise<Omit<PortOwner, 'pid'>> {

@@ -2,6 +2,7 @@
 // (Unix socket or Windows named pipe), so plugins should call herdr through it.
 
 import { execFile } from 'node:child_process'
+import { statSync } from 'node:fs'
 import { isAgentStatus } from '../core/board.ts'
 import type { PaneProcesses } from '../core/board-pane.ts'
 import { CODEX_AGENT, resumedCodexSession } from '../core/codex.ts'
@@ -136,10 +137,40 @@ const PANE_STRINGS = [
   'terminal_id',
 ]
 
+const DELETED_CWD_SUFFIX = ' (deleted)'
+
+function isExistingDir(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Linux `/proc/<pid>/cwd` appends ` (deleted)` once a process's folder is unlinked, even after
+ * another folder is created at the same path (#1106). Strip that suffix when the recreated folder
+ * exists now (and the raw name itself is not a real folder); leave non-Linux and other paths
+ * untouched with no filesystem calls.
+ */
+export function resolveProcessCwd(
+  cwd: string,
+  opts?: { platform?: NodeJS.Platform; isDir?: (path: string) => boolean },
+): string {
+  const platform = opts?.platform ?? process.platform
+  if (platform !== 'linux' || !cwd.endsWith(DELETED_CWD_SUFFIX)) return cwd
+  const stripped = cwd.slice(0, -DELETED_CWD_SUFFIX.length)
+  if (!stripped) return cwd
+  const isDir = opts?.isDir ?? isExistingDir
+  if (isDir(cwd)) return cwd
+  return isDir(stripped) ? stripped : cwd
+}
+
 /** A pane in herdr's answers as the board reads it (asSnapshot's); null without a `pane_id`. */
 export function asPane(v: unknown): HerdrPane | null {
   if (!isRecord(v) || typeof v.pane_id !== 'string') return null
   const pane: HerdrPane = stringsOnly({ ...v, pane_id: v.pane_id }, PANE_STRINGS)
+  if (pane.cwd) pane.cwd = resolveProcessCwd(pane.cwd)
   const session = pane.agent_session
   if (isRecord(session))
     pane.agent_session = { ...session, value: typeof session.value === 'string' ? session.value : null }

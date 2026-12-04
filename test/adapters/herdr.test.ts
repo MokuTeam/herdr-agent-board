@@ -1,6 +1,9 @@
 // herdr's JSON answers as the board reads them (src/adapters/herdr.ts): narrowed, never cast.
 import { expect, test } from 'bun:test'
-import { asAgent, asPaneProcesses, asSnapshot, herdr, herdrBin } from '../../src/adapters/herdr.ts'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { asAgent, asPaneProcesses, asSnapshot, herdr, herdrBin, resolveProcessCwd } from '../../src/adapters/herdr.ts'
 import { isAgentStatus } from '../../src/core/board.ts'
 import { HERDR_GUARD_BIN } from '../support/herdr-guard.ts'
 import { enterSandbox, sandbox } from '../support/sandbox.ts'
@@ -176,3 +179,60 @@ test('un-sandboxed herdr() in tests fails loudly against the guard path (#1094)'
   expect(herdrBin()).toBe(HERDR_GUARD_BIN)
   await expect(herdr(['workspace', 'list'])).rejects.toThrow(/ENOENT/)
 })
+
+test('resolveProcessCwd strips trailing " (deleted)" on Linux only when the folder exists again (#1106)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'board-deleted-cwd-'))
+  try {
+    const dir = join(root, 'worktree')
+    mkdirSync(dir)
+    expect(resolveProcessCwd(`${dir} (deleted)`, { platform: 'linux' })).toBe(dir)
+
+    rmSync(dir, { recursive: true, force: true })
+    expect(resolveProcessCwd(`${dir} (deleted)`, { platform: 'linux' })).toBe(`${dir} (deleted)`)
+
+    const file = join(root, 'file')
+    writeFileSync(file, 'not a dir')
+    expect(resolveProcessCwd(`${file} (deleted)`, { platform: 'linux' })).toBe(`${file} (deleted)`)
+
+    const literal = join(root, 'real')
+    mkdirSync(literal)
+    mkdirSync(`${literal} (deleted)`)
+    expect(resolveProcessCwd(`${literal} (deleted)`, { platform: 'linux' })).toBe(`${literal} (deleted)`)
+
+    expect(resolveProcessCwd(' (deleted)', { platform: 'linux' })).toBe(' (deleted)')
+
+    const neverCalled = () => {
+      throw new Error('isDir should not be called')
+    }
+    expect(resolveProcessCwd(root, { platform: 'linux', isDir: neverCalled })).toBe(root)
+    expect(resolveProcessCwd(`${root} (deleted)`, { platform: 'win32', isDir: neverCalled })).toBe(`${root} (deleted)`)
+    expect(resolveProcessCwd(`${root} (deleted)`, { platform: 'darwin', isDir: neverCalled })).toBe(`${root} (deleted)`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== 'linux')(
+  'asSnapshot resolves recreated " (deleted)" pane and agent cwds and keeps missing ones (#1106)',
+  () => {
+    const root = mkdtempSync(join(tmpdir(), 'board-snap-cwd-'))
+    try {
+      const recreated = join(root, 'recreated')
+      const gone = join(root, 'gone')
+      mkdirSync(recreated)
+      const snap = asSnapshot({
+        snapshot: {
+          panes: [
+            { pane_id: 'p1', cwd: `${recreated} (deleted)` },
+            { pane_id: 'p2', cwd: `${gone} (deleted)` },
+          ],
+          agents: [{ pane_id: 'p1', cwd: `${recreated} (deleted)` }],
+        },
+      })
+      expect(snap.panes.map(p => p.cwd)).toEqual([recreated, `${gone} (deleted)`])
+      expect(snap.agents?.map(a => a.cwd)).toEqual([recreated])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
