@@ -19,6 +19,7 @@ import {
   FADE_OUT_SEC,
   FLOOR_CAP_MAX,
   FLOOR_CARD_GAP,
+  FLOOR_EXTRA_GRAINS,
   FLOOR_GROW_SEC,
   type Flake,
   fadeClearFloor,
@@ -43,6 +44,7 @@ import {
   MAX_CELLS,
   MAX_DT,
   MAX_FLAKES,
+  MAX_GRAINS,
   MAX_ROWS,
   markAllDirty,
   paintTile,
@@ -1901,6 +1903,111 @@ describe('floor snowdrifts and snowblower clear (#1088)', () => {
       for (const l of ref.ledges.values()) refCards += onLedge(ref, l)
       expect(afterReset).toBeGreaterThanOrEqual(refCards * 0.92)
     }
+  })
+
+  test('running floorGrains matches floorSnowCount every tick across growth, near-floor card moves, resize, brush, and clear (#1090)', () => {
+    const rand = lcg(1090)
+    const w = createSnowWorld(1440, 900, { rand, prefill: true })
+    const layerH = 1600
+    resizeGrid(w, 1440, layerH)
+
+    const makeBoard = (nearFloorCol: CardCol, nearFloorLeft: number, rideLift = 0): CardRect[] => {
+      const rects: CardRect[] = []
+      const cols = 5
+      const colW = 260
+      const states: CardCol[] = ['done', 'idle', 'ext', 'me', 'done']
+      // Dense board so total grains cross settle()'s floor-recount threshold (> Math.min(MAX_GRAINS, FLOOR_EXTRA_GRAINS) * 0.85 = 34,000).
+      for (let i = 0; i < 55; i++) {
+        const c = i % cols
+        const r = Math.floor(i / cols)
+        rects.push(card(`c${i}`, 20 + c * 280, 70 + r * 110, states[c] ?? 'done', colW, 96))
+      }
+      // Cards near the floor (inside [floorTop, floorRow)) to exercise syncFloorCols on stamp/lift/crumble/restamp.
+      rects.push(card('nearA', nearFloorLeft, layerH - 72, nearFloorCol, 220, 50))
+      rects.push({ ...card('nearRide', 600, layerH - 80, 'idle', 220, 50), lift: rideLift })
+      return rects
+    }
+
+    syncCards(w, makeBoard('done', 40), { seed: true })
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+
+    const assertEveryTick = (steps: number, dt = 1 / 30) => {
+      for (let i = 0; i < steps; i++) {
+        stepSnow(w, dt, rand)
+        expect(w.floorGrains).toBe(floorSnowCount(w))
+      }
+    }
+
+    const recountThreshold = Math.min(MAX_GRAINS, FLOOR_EXTRA_GRAINS) * 0.85
+    // Grow floor drifts past recountThreshold (34,000 grains); check every tick at start and above threshold.
+    for (let i = 0; i < 16_000; i++) {
+      stepSnow(w, 1 / 30, rand)
+      if (i < 650 || i % 20 === 0 || w.grains > recountThreshold - 200) {
+        expect(w.floorGrains).toBe(floorSnowCount(w))
+      }
+    }
+    expect(w.grains).toBeGreaterThan(recountThreshold)
+    expect(w.floorGrains).toBeGreaterThan(10_000)
+
+    // Near-floor card leaves its column (crumbles inside floor zone), another arrives, another rides vertically.
+    syncCards(w, makeBoard('work', 320, -48))
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    assertEveryTick(180, 1 / 60)
+
+    // Brush snow across the floor and near-floor zone.
+    const floorY = (w.floor?.row ?? 0) * CELL - 6
+    for (let px = 100; px < 900; px += 12) {
+      brushSnow(w, px, floorY, 9, 1)
+      expect(w.floorGrains).toBe(floorSnowCount(w))
+    }
+    assertEveryTick(120, 1 / 60)
+
+    // Height changes: small shrink, grow past capRows, shrink back past capRows.
+    resizeGrid(w, 1440, layerH - 20)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    resizeGrid(w, 1440, layerH + 1200)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    resizeGrid(w, 1440, layerH)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    assertEveryTick(60, 1 / 60)
+
+    // Multi-pass snowblower clear sweep (fractional + full) + finish + settle.
+    for (let px = 0; px < 1440; px += 40) {
+      clearFloorRange(w, px, px + 40, { chutePx: px + 12, chuteYPx: layerH - 40, sprayDir: -1, fraction: 0.5, rand })
+      expect(w.floorGrains).toBe(floorSnowCount(w))
+      stepSnow(w, 1 / 60, rand)
+      expect(w.floorGrains).toBe(floorSnowCount(w))
+    }
+    for (let px = 1440; px > 0; px -= 40) {
+      clearFloorRange(w, px, px - 40, { chutePx: px - 12, chuteYPx: layerH - 40, sprayDir: 1, fraction: 1, rand })
+      expect(w.floorGrains).toBe(floorSnowCount(w))
+      stepSnow(w, 1 / 60, rand)
+      expect(w.floorGrains).toBe(floorSnowCount(w))
+    }
+    finishFloorClear(w)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    assertEveryTick(120, 1 / 60)
+
+    // Reduced-motion fade clear.
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    fadeClearFloor(w)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    while (stepFloorFade(w)) expect(w.floorGrains).toBe(floorSnowCount(w))
+    expect(w.floorGrains).toBe(0)
+    expect(floorSnowCount(w)).toBe(0)
+
+    // Width reset + re-sync.
+    resizeGrid(w, 1100, layerH)
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+    syncCards(w, makeBoard('done', 40).slice(0, 20), { seed: true })
+    expect(w.floorGrains).toBe(floorSnowCount(w))
+
+    // Page taller than MAX_CELLS (floor === null).
+    resizeGrid(w, 1440, 40_000)
+    expect(w.floor).toBeNull()
+    expect(w.floorGrains).toBe(0)
+    expect(floorSnowCount(w)).toBe(0)
   })
 })
 
