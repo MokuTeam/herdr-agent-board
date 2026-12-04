@@ -8,6 +8,7 @@ import {
   eventLine,
   isSessionEvent,
   modelView,
+  type Part,
   RewoundError,
   readEventLines,
   type SessionEvent,
@@ -484,6 +485,30 @@ describe('render', () => {
     expect(results[0]).toMatchObject({ content: [text('file'), png] })
     expect(r.left).toEqual({ 'image of a type Claude does not take': 1 })
     expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual(events)
+  })
+
+  test('a part not printed as it was keeps the parts in the mark, whatever part comes after it', () => {
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+    const P = { type: 'image' as const, mime: 'application/pdf', blob: blobName(pdf) }
+    const I = { type: 'image' as const, mime: 'image/png', blob: blobName(PNG) }
+    const gone = { type: 'image' as const, mime: 'image/png', blob: blobName(new Uint8Array([7])) }
+    const asText = (t: string) => ({ type: 'text', text: t })
+    const PDF = asText(`[a file of type application/pdf, ${P.blob}: Claude does not take it as an image]`)
+    const GONE = asText(`[image image/png ${gone.blob}: its bytes are missing]`)
+    const cases: [Part[], Rec[], Record<string, number>][] = [
+      [[P, I], [PDF, png], { 'image of a type Claude does not take': 1 }],
+      [[I, P], [png, PDF], { 'image of a type Claude does not take': 1 }],
+      [[gone, I], [GONE, png], { 'image without its bytes': 1 }],
+    ]
+    for (const [parts, written, left] of cases) {
+      const shown: SessionEvent = { id: agy('8'), at: T, origin: o('8'), kind: 'tool_result', call: 'agy:3/0', parts }
+      const events = [LOG[3] as SessionEvent, shown, LOG[5] as SessionEvent]
+      const r = renderClaude(events, { ...OPTS, blob: sha => (sha === P.blob ? pdf : OPTS.blob(sha)) })
+      const results = (JSON.parse(r.lines[2] ?? '{}') as { message: { content: Rec[] } }).message.content
+      expect(results[0]).toEqual({ type: 'tool_result', tool_use_id: claudeToolId('agy:3/0'), content: written })
+      expect(r.left).toEqual(left)
+      expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual(events)
+    }
   })
 
   test('a call input that is not an object is written as one, counted; an import gives the original back', () => {

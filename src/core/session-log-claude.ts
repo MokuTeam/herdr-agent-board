@@ -641,23 +641,24 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
     lines.push(JSON.stringify(record))
     parent = uuid
   }
-  // Whether the parts or calls last printed differ from the event's: its head then keeps them.
+  // Whether the parts or calls last printed differ from the event's: its head then keeps them. Only
+  // ever set within one print (headWith clears it before), so a later part that prints fine keeps it.
   let altered = false
   const blocks = (parts: readonly Part[]): Rec[] =>
     parts.map(p => {
       if (p.type === 'text') return { type: 'text', text: p.text }
-      altered = true
       // The API refuses an image of another type in every request after it.
       if (!IMAGE_TYPES.has(p.mime)) {
+        altered = true
         leave(left, 'image of a type Claude does not take')
         return { type: 'text', text: `[a file of type ${p.mime}, ${p.blob}: Claude does not take it as an image]` }
       }
       const bytes = o.blob(p.blob)
       if (!bytes) {
+        altered = true
         leave(left, 'image without its bytes')
         return { type: 'text', text: `[image ${p.mime} ${p.blob}: its bytes are missing]` }
       }
-      altered = false
       return {
         type: 'image',
         source: { type: 'base64', media_type: p.mime, data: Buffer.from(bytes).toString('base64') },
