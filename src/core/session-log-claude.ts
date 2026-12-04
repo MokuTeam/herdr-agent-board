@@ -54,7 +54,9 @@ const kindOf = (r: Rec): string => {
 
 /**
  * What a rendered record holds of each of its events besides the content the record itself
- * carries: the event without its parts, text and calls (its id, origin, kind and the like).
+ * carries: the event without its parts, text and calls (its id, origin, kind and the like). When
+ * the record could not print the parts or calls as they were (an image Claude does not take, a
+ * call input that is not an object), the head keeps them too, and an import takes them from it.
  */
 export type EventHead = SessionEvent extends infer E
   ? E extends SessionEvent
@@ -470,6 +472,8 @@ function pollAnchor(
 }
 
 /** The events a rendered record holds, from the heads in its mark and the content of the record. */
+const pick = (r: Rec, key: string): Rec => (key in r ? { [key]: r[key] } : {})
+
 function unrender(
   r: Rec,
   heads: readonly Rec[],
@@ -502,7 +506,8 @@ function unrender(
       }
     } else if (head.kind === 'user') body = { parts: partsOf(blocks, blobs, none, 'rendered') }
     else body = { text: head.kind === 'note' ? unwrapNote(textOf(content), head) : textOf(content) }
-    const ev: unknown = { ...head, ...body }
+    // Content the record could not print as it was is in the mark itself.
+    const ev: unknown = { ...head, ...body, ...pick(head, 'parts'), ...pick(head, 'calls') }
     if (isSessionEvent(ev)) out.push(ev)
   })
   return out
@@ -511,6 +516,10 @@ function unrender(
 // ---------------------------------------------------------------------------------------- render
 
 const ID_OK = /^[a-zA-Z0-9_-]{1,64}$/
+/** The image types the API takes. */
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+/** The key a call input that is not an object is written under. */
+export const INPUT_KEY = 'input'
 const sha = (s: string): string => blobName(new TextEncoder().encode(s))
 
 /**
@@ -593,8 +602,10 @@ export interface ClaudeRendered {
  * Record uuids are derived from the session, so the same events and options give the same lines.
  *
  * Counted in `left`, not printed as they were: a result whose call is not before it (printed as
- * user text after a label), an image whose bytes are missing (a line of text in its place), an
- * event with nothing to print, and a call without a result (an error result in its place).
+ * user text after a label), an image whose bytes are missing or of a type the API does not take
+ * (a line of text in its place), a call input that is not an object ({} for none, else the value
+ * under INPUT_KEY), an event with nothing to print, and a call without a result (an error result
+ * in its place). The mark keeps the parts and calls that were not printed as they were.
  */
 export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): ClaudeRendered {
   const view = modelView(events)
@@ -630,20 +641,36 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
     lines.push(JSON.stringify(record))
     parent = uuid
   }
+  // Whether the parts or calls last printed differ from the event's: its head then keeps them.
+  let altered = false
   const blocks = (parts: readonly Part[]): Rec[] =>
     parts.map(p => {
       if (p.type === 'text') return { type: 'text', text: p.text }
+      altered = true
+      // The API refuses an image of another type in every request after it.
+      if (!IMAGE_TYPES.has(p.mime)) {
+        leave(left, 'image of a type Claude does not take')
+        return { type: 'text', text: `[a file of type ${p.mime}, ${p.blob}: Claude does not take it as an image]` }
+      }
       const bytes = o.blob(p.blob)
-      if (bytes)
-        return {
-          type: 'image',
-          source: { type: 'base64', media_type: p.mime, data: Buffer.from(bytes).toString('base64') },
-        }
-      leave(left, 'image without its bytes')
-      return { type: 'text', text: `[image ${p.mime} ${p.blob}: its bytes are missing]` }
+      if (!bytes) {
+        leave(left, 'image without its bytes')
+        return { type: 'text', text: `[image ${p.mime} ${p.blob}: its bytes are missing]` }
+      }
+      altered = false
+      return {
+        type: 'image',
+        source: { type: 'base64', media_type: p.mime, data: Buffer.from(bytes).toString('base64') },
+      }
     })
   const single = (parts: readonly Part[]): string | Rec[] =>
     parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : blocks(parts)
+  // The head of an event with parts, with them when they were not printed as they were.
+  const headWith = (e: EventOf<'user'> | EventOf<'tool_result'>, print: () => unknown): [unknown, EventHead] => {
+    altered = false
+    const printed = print()
+    return [printed, altered ? Object.assign(headOf(e), { parts: e.parts }) : headOf(e)]
+  }
   const done = new Set<number>()
 
   // One event of the view: its record, or with its results the two records of an assistant event.
@@ -656,10 +683,18 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
       }
       const ids: Record<string, string> = {}
       const content: Rec[] = e.text ? [{ type: 'text', text: e.text }] : []
+      let inputs = false
       for (const c of e.calls) {
         const id = claudeToolId(c.id)
         if (id !== c.id) ids[id] = c.id
-        content.push({ type: 'tool_use', id, name: c.name, input: c.input === undefined ? {} : c.input })
+        // The API takes only an object: {} for none, any other value under one key.
+        let input = rec(c.input)
+        if (!input) {
+          leave(left, 'call input not an object')
+          inputs = true
+          input = c.input === null || c.input === undefined ? {} : { [INPUT_KEY]: c.input }
+        }
+        content.push({ type: 'tool_use', id, name: c.name, input })
       }
       const message = {
         id: `msg_board_${sha(`${o.session}:${e.id}`).slice(0, 24)}`,
@@ -671,7 +706,7 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         stop_sequence: null,
         usage: { input_tokens: 0, output_tokens: 0 },
       }
-      put('assistant', message, [headOf(e)], e.at, {}, ids)
+      put('assistant', message, [inputs ? Object.assign(headOf(e), { calls: e.calls }) : headOf(e)], e.at, {}, ids)
       // Its results: those of its calls before the next assistant event, together.
       const calls = new Set(e.calls.map(c => c.id))
       const results: EventOf<'tool_result'>[] = []
@@ -685,11 +720,12 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
       // A call without a result gets one made up, after the real ones: the API refuses a tool_use
       // whose result does not follow it. The mark holds only the real ones, so it is not imported.
       if (calls.size) leave(left, 'call without a result', calls.size)
+      const printed = results.map(r => headWith(r, () => single(r.parts)))
       const content2 = [
-        ...results.map(r => ({
+        ...results.map((r, k) => ({
           type: 'tool_result',
           tool_use_id: claudeToolId(r.call),
-          content: single(r.parts),
+          content: printed[k]?.[0],
           ...(r.error && { is_error: true }),
         })),
         ...[...calls].map(c => ({
@@ -700,7 +736,12 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         })),
       ]
       if (content2.length)
-        put('user', { role: 'user', content: content2 }, results.map(headOf), results[results.length - 1]?.at ?? e.at)
+        put(
+          'user',
+          { role: 'user', content: content2 },
+          printed.map(p => p[1]),
+          results[results.length - 1]?.at ?? e.at,
+        )
       return
     }
     if (e.kind === 'tool_result') {
@@ -709,7 +750,8 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         type: 'text',
         text: `[The result of tool call ${e.call}, whose call is not in this conversation]`,
       }
-      put('user', { role: 'user', content: [label, ...blocks(e.parts)] }, [headOf(e)], e.at)
+      const [content, head] = headWith(e, () => [label, ...blocks(e.parts)])
+      put('user', { role: 'user', content }, [head], e.at)
       return
     }
     if (e.kind === 'user') {
@@ -717,7 +759,8 @@ export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): 
         leave(left, 'user event with nothing in it')
         return
       }
-      put('user', { role: 'user', content: single(e.parts) }, [headOf(e)], e.at)
+      const [content, head] = headWith(e, () => single(e.parts))
+      put('user', { role: 'user', content }, [head], e.at)
       return
     }
     if (e.kind === 'summary')

@@ -15,6 +15,7 @@ import {
 import {
   CLAUDE,
   claudeToolId,
+  INPUT_KEY,
   importClaude,
   LOG_KEY,
   LOG_LINE,
@@ -456,6 +457,56 @@ describe('render', () => {
     // The wrapper is taken off only a record the render wrote: Claude Code's own text stays whole.
     const native = lines([user('x1', null, content[1], { isMeta: true })])
     expect(importClaude(native, { session: SID }).events[0]).toMatchObject({ kind: 'note', text: content[1] })
+  })
+
+  test('an image of a type Claude does not take is a line of text, counted; an import gives the part back', () => {
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+    const parts = [
+      { type: 'text' as const, text: 'Showing a binary file' },
+      { type: 'image' as const, mime: 'application/pdf', blob: blobName(pdf) },
+    ]
+    const shown: SessionEvent = { id: agy('8'), at: T, origin: o('8'), kind: 'tool_result', call: 'agy:3/1', parts }
+    const events = [LOG[3] as SessionEvent, LOG[4] as SessionEvent, shown]
+    const r = renderClaude(events, { ...OPTS, blob: sha => (sha === blobName(pdf) ? pdf : OPTS.blob(sha)) })
+    const results = (JSON.parse(r.lines[2] ?? '{}') as { message: { content: Rec[] } }).message.content
+    expect(results[1]).toEqual({
+      type: 'tool_result',
+      tool_use_id: claudeToolId('agy:3/1'),
+      content: [
+        { type: 'text', text: 'Showing a binary file' },
+        {
+          type: 'text',
+          text: `[a file of type application/pdf, ${blobName(pdf)}: Claude does not take it as an image]`,
+        },
+      ],
+    })
+    // The png of the other result is still an image.
+    expect(results[0]).toMatchObject({ content: [text('file'), png] })
+    expect(r.left).toEqual({ 'image of a type Claude does not take': 1 })
+    expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual(events)
+  })
+
+  test('a call input that is not an object is written as one, counted; an import gives the original back', () => {
+    const inputs: unknown[] = [null, ['a.pdf'], 'ls', 3, { path: '/w/a.ts' }]
+    const call: SessionEvent = {
+      id: agy('9'),
+      at: T,
+      origin: o('9'),
+      kind: 'assistant',
+      text: '',
+      calls: inputs.map((input, k) => ({ id: `agy:9/${k}`, name: 'tool', input })),
+    }
+    const r = renderClaude([call], OPTS)
+    const uses = (JSON.parse(r.lines[1] ?? '{}') as { message: { content: Rec[] } }).message.content
+    expect(uses.map(b => b.input)).toEqual([
+      {},
+      { [INPUT_KEY]: ['a.pdf'] },
+      { [INPUT_KEY]: 'ls' },
+      { [INPUT_KEY]: 3 },
+      { path: '/w/a.ts' },
+    ])
+    expect(r.left).toEqual({ 'call input not an object': 4, 'call without a result': 5 })
+    expect(importClaude(r.lines, { session: OPTS.session }).events).toEqual([call])
   })
 
   test('the same events and options give the same lines', () => {
