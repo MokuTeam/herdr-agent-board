@@ -160,11 +160,29 @@ export function restoredCards(head: Card): { key: string; card: Card; prior: Cha
 
 /** The sessions of earlier links that have no card of their own: they are the card's past, not cards. */
 export function earlierSessions(cards: ReadonlyMap<string, Card>): Set<string> {
-  const out = new Set<string>()
-  for (const card of cards.values()) {
+  return new Set(earlierLinks(cards).keys())
+}
+
+/**
+ * The same sessions, each with the card it is the past of (its key, the card, its link): what its
+ * spend is counted into (#1119). A session two cards name is the past of the card that left it
+ * last (its link's `to`), on a tie of the smaller key (code unit order): the same card on every
+ * machine, whatever order the cards were read in.
+ */
+export function earlierLinks(
+  cards: ReadonlyMap<string, Card>,
+): Map<string, { key: string; card: Card; link: ChainLink }> {
+  const out = new Map<string, { key: string; card: Card; link: ChainLink }>()
+  const left = (link: ChainLink): number => (typeof link.to === 'number' ? link.to : 0)
+  for (const [key, card] of cards) {
     const chain = chainOf(card)
     if (!chain) continue
-    for (const link of chain.slice(0, -1)) if (!cards.has(link.session)) out.add(link.session)
+    for (const link of chain.slice(0, -1)) {
+      if (cards.has(link.session)) continue
+      const had = out.get(link.session)
+      if (had && (left(had.link) > left(link) || (left(had.link) === left(link) && had.key <= key))) continue
+      out.set(link.session, { key, card, link })
+    }
   }
   return out
 }

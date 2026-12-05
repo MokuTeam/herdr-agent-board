@@ -49,11 +49,12 @@ function ProviderGlyph({ id }: { id: ProviderId }): ReactNode {
   )
 }
 
-export function ProviderMark({ item }: { item: Pick<Item, 'agent' | 'model'> }) {
+/** `title`: what it says instead of its provider, model and chain (a link of the chain in the sheet). */
+export function ProviderMark({ item, title }: { item: Pick<Item, 'agent' | 'model' | 'chain'>; title?: string }) {
   const t = useT()
   const info = providerOf(item)
   if (!info) return null
-  const tip = providerTooltip(info, item.model, t)
+  const tip = title ?? providerTooltip(info, item.model, t, item.chain)
   return (
     <span className="provider-mark" role="img" data-provider={info.id} title={tip} aria-label={tip}>
       <ProviderGlyph id={info.id} />
