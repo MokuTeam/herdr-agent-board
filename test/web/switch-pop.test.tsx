@@ -74,6 +74,17 @@ test('a dialog named by its title and told by what the move does: the model, tru
   expect(byId(closed, 'switch-pop').attrs.has('hidden')).toBe(true)
 })
 
+test('a sleeper (#1129): the window says the move does not wake it, and where the target starts', () => {
+  const en = translator('en')
+  const view = { id: 1, key: 'k1', name: NAME, to: 'agy', asleep: true, profiles: [] } as const
+  const asleep = renderInBoard(<SwitchPop switcher={switcher({ view: { ...view, profiles: [] } })} />, value)
+  expect(text([byId(asleep, 'switch-about')])).toBe(
+    `${en('switch.about', { target: 'agy' })} ${en('switch.aboutAsleep', { target: 'agy' })}`,
+  )
+  const awake = renderInBoard(<SwitchPop switcher={switcher()} />, value)
+  expect(text([byId(awake, 'switch-about')])).toBe(en('switch.about', { target: 'agy' }))
+})
+
 test('to Claude Code: the profile to pick when two or more are shown, the service’s pick first', () => {
   const profiles = [
     { id: 'default', title: 'Personal' },

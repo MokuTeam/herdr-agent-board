@@ -2075,8 +2075,10 @@ describe('a sleeper moved without waking it (#1129)', () => {
         trust: false,
         caller: {},
       })
+      // Begun (#1119): it typed the target's start and wrote its files, undone since.
       expect(out).toEqual({
         ok: false,
+        begun: true,
         error: t('switch.err.notReadyAsleep', { name: NAME, target: 'agy', pane: 'w1:p1' }),
       })
       const agyId = /--agy (\S+)/.exec(runs(w)[0] ?? '')?.[1] ?? ''
@@ -2108,8 +2110,10 @@ describe('a sleeper moved without waking it (#1129)', () => {
         trust: false,
         caller: {},
       })
+      // Begun (#1119): it opened a tab and wrote the target's files, undone since.
       expect(out).toEqual({
         ok: false,
+        begun: true,
         error: t('switch.err.notReadyAsleep', { name: NAME, target: 'agy', pane: 'w1:p7' }),
       })
       expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual([['tab', 'close', 't7']])
@@ -2381,6 +2385,15 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(shown.draw).toEqual([])
     expect(shown.hide).toEqual(new Set())
     expect([...shown.marks.keys()]).toEqual([session])
+    expect(shown.marks.get(session)?.waitsForWake).toBe(true)
+    // One that holds the pane yet (the move's own process before it ends): held as before.
+    const own = movesOnBoard(
+      [{ ...view, pane: 'w1:p1' }],
+      [{ key: session, session, pane: 'w1:p1' }],
+      new Set([SID]),
+      () => null,
+    )
+    expect(own.marks.get(session)).not.toHaveProperty('waitsForWake')
     expect(shown.marks.get(session)?.kept).toEqual({
       why: t('switch.wakeUnforgotten', { name: NAME, target: 'agy', why: 'wake is busy' }),
       how: `board switch ${SID} --give-up`,

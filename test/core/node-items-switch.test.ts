@@ -42,6 +42,9 @@ describe("a node's card that moved, or moves", () => {
     expect(it?.key).toBe(`@server-1:${S2}`)
     expect(it?.chain).toEqual(CHAIN)
     expect(it?.switching).toEqual({ ...SWITCHING, kept: { why: WHY, how: `board switch @server-1:${S2} --give-up` } })
+    // A move that waits for wake to forget the old session (#1129) says so; anything but true, nothing.
+    expect(only({ switching: { ...SWITCHING, waitsForWake: true } })?.switching?.waitsForWake).toBe(true)
+    expect(only({ switching: { ...SWITCHING, waitsForWake: 'yes' } })?.switching).not.toHaveProperty('waitsForWake')
     // What is kept for the way back is not the page's.
     expect(only({ chain: [{ ...CHAIN[0], card: { doing: 'x' }, prior: {} }, CHAIN[1]] })?.chain).toEqual(CHAIN)
   })

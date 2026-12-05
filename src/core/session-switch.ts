@@ -325,7 +325,8 @@ export function movesOnBoard(
   for (const m of moves) {
     const view: ItemSwitching = { to: m.target.agent, phase: m.phase, at: m.at, ...(m.kept && { kept: m.kept }) }
     if (earlier.has(m.source.session)) {
-      marks.set(m.target.session, view)
+      // Moved, and its record holds no pane: a sleeper's move that waits for wake to forget (#1129).
+      marks.set(m.target.session, m.pane ? view : { ...view, waitsForWake: true })
       continue
     }
     marks.set(m.key, view)

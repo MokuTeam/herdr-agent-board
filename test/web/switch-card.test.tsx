@@ -88,6 +88,43 @@ describe('the line', () => {
     ])
   })
 
+  test('a sleeper moving (#1129): its card drawn whole with the line, in its pane or in none yet; how it ended too; asleep with no move, one line as before', () => {
+    const at = Date.now()
+    const asleep = { sleeping: true, status: 'sleeping', column: 'idle' } as const
+    for (const pane of ['w1:p1', null]) {
+      const el = drawn(card({ ...asleep, pane, switching: { to: 'agy', phase: 'asleep', at } }))
+      expect([pane, hasClass(el, 'compact'), text([lineOf(el) as Element])]).toEqual([
+        pane,
+        false,
+        `Moving to agy${t('switch.phase.asleep', { target: 'agy' })}`,
+      ])
+    }
+    const failed = drawn(
+      card({ ...asleep, pane: null, switchEnd: { ok: false, to: 'agy', at, lines: ['Refused: x'] } }),
+    )
+    expect(text([lineOf(failed) as Element])).toBe('Not moved to agyRefused: x')
+    const still = drawn(card(asleep))
+    expect([hasClass(still, 'compact'), lineOf(still)]).toEqual([true, undefined])
+  })
+
+  test('moved, its move waiting for wake to forget the old session (#1129): why with Give up; Sleep and Write free, as the service lets them', () => {
+    const why = 'Wake did not forget'
+    const how = `board switch ${KEY} --give-up`
+    const switching = { to: 'agy', phase: 'committing', at: 1, kept: { why, how }, waitsForWake: true } as const
+    const el = drawn(card({ agent: 'agy', pane: 'w1:p1', switching }))
+    const line = lineOf(el)
+    expect(line && hasClass(line, 'kept')).toBe(true)
+    expect(line?.attrs.get('title')).toBe(t('switch.kept', { why, how }))
+    expect(button(el, 'giveUp')?.attrs.has('disabled')).toBe(false)
+    for (const act of ['sleep', 'write'])
+      expect([act, button(el, act)?.attrs.has('disabled'), button(el, act)?.attrs.get('title')]).toEqual([
+        act,
+        false,
+        t(act === 'sleep' ? 'card.sleep' : 'card.write'),
+      ])
+    expect(switchHeld({ name: NAME, switching }, t)).toBe('')
+  })
+
   test('Stop gray with the service’s words while a move holds the card; with none, as before', () => {
     const working = { status: 'working', column: 'work', pane: 'w1:p1' } as const
     const stop = button(drawn(card({ ...working, switching: { to: 'agy', phase: 'exiting', at: Date.now() } })), 'stop')

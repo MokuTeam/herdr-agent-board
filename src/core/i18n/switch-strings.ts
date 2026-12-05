@@ -154,6 +154,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.title': 'Switch “{name}” to {target}',
     'switch.about':
       'Moves the session to {target} in its own pane, with its whole conversation, not a summary. The card stays the same card: its lane, note, threads, time, schedule and chain go along.',
+    'switch.aboutAsleep':
+      'It is asleep, and the move does not wake it: {target} starts with its conversation in its pane, or in a new tab where wake closed it.',
     'switch.profile': 'Profile',
     'switch.profileAuto': 'Its last one in Claude Code, else the default',
     'switch.model': 'Model',
@@ -337,6 +339,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.title': 'Перенести «{name}» в {target}',
     'switch.about':
       'Переносит сессию в {target} в её же панели, со всем разговором, а не пересказом. Карточка остаётся той же: полоса, заметка, треды, время, расписание и цепочка идут с ней.',
+    'switch.aboutAsleep':
+      'Она спит, и перенос её не будит: {target} запускается с её разговором в её панели или в новой вкладке, если wake её панель закрыл.',
     'switch.profile': 'Профиль',
     'switch.profileAuto': 'Последний в Claude Code, иначе по умолчанию',
     'switch.model': 'Модель',

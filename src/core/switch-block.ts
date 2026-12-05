@@ -142,6 +142,12 @@ export interface ItemSwitching {
    * for a node's card the master cannot name, core/node-items.ts).
    */
   kept?: { why: string; how?: string }
+  /**
+   * The card moved already, and its move, kept, waits only for wake to forget the old session (#1129,
+   * services/session-switch.ts): it holds no pane, so what types into the card's pane goes on, as the
+   * service lets it; another move of the card waits (switch.err.kept).
+   */
+  waitsForWake?: true
 }
 
 /** How long a card shows how its move ended (#1119): ten minutes. */
