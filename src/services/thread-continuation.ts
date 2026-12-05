@@ -3,7 +3,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
-import { appendEntry, getThread } from '../adapters/work-thread-store.ts'
+import { appendEntry, getThread, listThreads } from '../adapters/work-thread-store.ts'
 import { CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
@@ -273,9 +273,31 @@ function nativeStart(deps: Deps, run: Run): boolean {
 }
 
 /** Scheduler recovery also handles the gap between creating its file and committing 'queued'. */
-export function recoverContinuations(deps: Deps, entries: ScheduleEntry[], now: number): void {
+export function recoverContinuations(
+  deps: Deps,
+  entries: ScheduleEntry[],
+  now: number,
+  changedAssignees: readonly string[] = [],
+): void {
   withThreadsDb(false, db => {
     if (!db || db.newer) return
+    for (const key of changedAssignees) {
+      for (const head of listThreads(db, { assignee: key, closed: true })) {
+        if (head.scope !== 'local' || !head.continueLocal) continue
+        db.write('thread-continuation', tx => {
+          const live = getThread(db, head.id)
+          if (!live?.continueLocal || !isSession(live.assignee, key)) return
+          appendEntry(tx, head.id, {
+            at: now,
+            author: OWNER_PARTY,
+            type: 'system',
+            private: true,
+            text: 'Continuation disabled because the paired Codex identity changed.',
+            set: { continueLocal: false },
+          })
+        })
+      }
+    }
     const runs = db.db
       .query(
         "SELECT * FROM thread_continuations WHERE phase IN ('pending', 'queued', 'dispatching') OR notice IS NOT NULL ORDER BY created_at",

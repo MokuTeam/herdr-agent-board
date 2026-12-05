@@ -1371,6 +1371,13 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     }
     await turn(node, 'UserPromptSubmit')
     expect(readdirSync(join(stateFolder(pair.master.box), 'thread-turns'))).toHaveLength(1)
+    expect(
+      await call(node, {
+        cmd: 'thread',
+        argv: ['turn', 'stop', String(Date.now()), '0', 'p1', S, 'codex'],
+        session: S,
+      }),
+    ).toMatchObject({ state: 'answered', code: 126 })
     const post = await cli(node.box, [
       '--session',
       sid,
@@ -1416,10 +1423,56 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     )
     await turn(other, 'UserPromptSubmit', prompt)
     expect(runs()).toEqual([{ phase: 'dispatching' }])
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    await waitFor('uplink after master restart', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
+    })
     await turn(node, 'UserPromptSubmit', prompt)
     expect(runs()).toEqual([{ phase: 'started' }])
     expect(prompts(node.box)).toHaveLength(1)
     expect(prompts(other.box)).toHaveLength(0)
+    await turn(node, 'UserPromptSubmit', prompt)
+    await turn(node, 'Stop')
+    expect(prompts(node.box)).toHaveLength(1)
+
+    const created = await cli(other.box, [
+      '--session',
+      sid,
+      'thread',
+      'new',
+      '--lane',
+      'atlas',
+      '--to',
+      target,
+      'Stop after next checkpoint',
+    ])
+    expect(created.code, created.stderr).toBe(0)
+    const state = (text: string) => cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-2', '--state', text])
+    expect((await state('checkpoint without opt-in')).code).not.toBe(0)
+    const wrongActor = await cli(node.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
+    expect(wrongActor.stderr).toContain('only its creator or the owner')
+    const optedIn = await cli(other.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
+    expect(optedIn.code, optedIn.stderr).toBe(0)
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('OWNER_STOP\n9 checked, 0 submitted')).code).toBe(0)
+    await turn(node, 'Stop')
+    expect(runs()).toEqual([{ phase: 'started' }])
+
+    const replacement = { ...idle, agent: 'claude' }
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [replacement], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: replacement } },
+    })
+    await waitFor(
+      'new agent revokes paired opt-in',
+      async () =>
+        (db.query("SELECT continue_local AS enabled FROM threads WHERE key = 'atlas-2'").get() as { enabled: number })
+          .enabled === 0,
+    )
+    expect((await state('checkpoint from replacement agent')).code).not.toBe(0)
   } finally {
     db.close()
   }

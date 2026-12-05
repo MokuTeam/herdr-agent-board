@@ -57,7 +57,7 @@ import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
-import { isCodexItem } from '../core/codex.ts'
+import { isCodexItem, isCodexSession } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
@@ -274,7 +274,22 @@ export function startScheduler({
       const all = listEntries()
       if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) {
         try {
-          recoverContinuations(deps, all, now)
+          const via = remote?.()
+          const changedAssignees =
+            via && remoteItems
+              ? remoteItems().flatMap(item => {
+                  const at = parseNodeKey(item.key)
+                  return at &&
+                    isCodexSession(at.key) &&
+                    item.agent &&
+                    item.session &&
+                    via.deviceState?.(at.device) === 'online' &&
+                    (!isCodexItem(item) || item.session !== at.key)
+                    ? [item.key]
+                    : []
+                })
+              : []
+          recoverContinuations(deps, all, now, changedAssignees)
         } catch (err) {
           log(`thread continuation recovery: ${messageOf(err)}`)
         }
@@ -740,13 +755,6 @@ export function startScheduler({
   const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
     r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
 
-  /**
-   * A plain reminder for another device's session, sent through its node, which types it into its
-   * own herdr (waking it unless `noWake`). A restart, a sleep or a call's results is the node's own
-   * scheduler's to run: held here as for a session not on this board. The request's id is the run's,
-   * so a run sent twice is typed once (core/message-gate.ts on the node). Returns whether the entry
-   * finished (sent or ended), so another queued entry for the same session can go next.
-   */
   async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery | null): Promise<void> {
     const text = continuationPrompt(entry)
     if (!continuationReady(entry, listEntries(), text)) return
@@ -762,6 +770,12 @@ export function startScheduler({
     if (result && !result.ok && result.busy && !result.deliveryUnknown) settleContinuation(entry, 'retry')
   }
 
+  /**
+   * A plain reminder for another device's session, sent through its node, which types it into its
+   * own herdr (waking it unless `noWake`). A restart, a sleep or a call's results is the node's own
+   * scheduler's to run: held here as for a session not on this board. The request's id is the run's,
+   * so a run sent twice is typed once. Returns whether the entry finished, so another can go next.
+   */
   async function viaNode(entry: ScheduleEntry, via: RemoteDelivery, device: string, codex: boolean): Promise<boolean> {
     const now = Date.now()
     if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
