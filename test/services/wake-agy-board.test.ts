@@ -230,7 +230,8 @@ test('pane gone: sleeping agy card stays and Wake opens a new tab in its workspa
   herdrAgy(box, cwd, { own: false })
   const { card, post } = await board(box, { wake: false }, agyRoot)
   const shown = await card()
-  // Under the name wake recorded it by (#1180): what a move of it to Claude Code takes as its name.
+  // What #1180 leaves as it was: an agy card asleep with no name of its own shows the name wake
+  // recorded (here the terminal's title), the one a move of it to Claude Code takes.
   assert.deepEqual(
     [shown.sleeping, shown.pane ?? null, shown.workspace, shown.name],
     [true, null, 'Server', 'Gemini Dev'],

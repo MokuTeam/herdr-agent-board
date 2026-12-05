@@ -263,6 +263,14 @@ shows the conversation (with clickable file chips), subagent helpers and slash c
 system metadata wrappers and tool outputs stay out of the thread. A missing or unreadable
 transcript or database leaves the card and live terminal available.
 
+An agy card goes by the name given it on the board; without one, by herdr's agent name, its tab's
+label when that is not a number (`spawn-agent --name` sets both), its pane's label, or the
+conversation's title (its preview when it has no title). Only when it has none of these does it go
+by the terminal's title, which is the shell's (agy does not set it), and last by its pane's id. Wake
+puts an agy session to sleep under the same name, so its card asleep, its pane's `💤 <name>` label,
+the tab a wake opens for it and a move to Claude Code all keep it. A session already asleep keeps
+the name it went to sleep under.
+
 To install the board's Antigravity CLI hooks, skills and commands on their own (without touching
 Claude), run from this checkout (the ordinary `install.ts` and updates also install them
 automatically whenever `agy` is found on the machine):
@@ -289,13 +297,6 @@ With `agy` on PATH or `launch.agy` set in `config.json`, the "New session" windo
 Archive & Return (`agy --conversation <id>`). Without `--session`, `board` resolves the pane's
 reported root `agy` conversation via `ANTIGRAVITY_CONVERSATION_ID`, keeping mixed Claude/Antigravity
 environments and subagents separated.
-
-An agy card goes by the name given it on the board, else by herdr's agent name, its tab's label
-when that is not a number (`spawn-agent --name` sets both), its pane's label or the conversation's
-title, and by the terminal's title only when it has none of these: agy does not set the terminal's
-title, so that one is the shell's. Wake puts an agy session to sleep under the same name, so its card
-asleep, its pane's `💤 <name>` label, the tab a wake opens for it and a move to Claude Code all
-keep it. A session already asleep keeps the name it went to sleep under.
 
 To remove these hooks, delete the `"agent-board"` key from `~/.gemini/config/hooks.json`, keeping
 `"herdr"` and any other keys, and the `agent-board` entry under `mcpServers` in

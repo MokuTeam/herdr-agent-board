@@ -48,7 +48,7 @@ export function agyAutoName(opts: {
 }
 
 /** What agyPaneName reads of herdr's snapshot: its tabs' labels and its agents' names. */
-export interface AgyNameSnapshot {
+interface AgyNameSnapshot {
   tabs: readonly { tab_id: string; label?: string }[]
   agents?: readonly { pane_id: string; name?: string }[]
 }
@@ -65,6 +65,9 @@ export function agyPaneName(
   pane: { pane_id: string; tab_id?: string; name?: string; label?: string; terminal_title_stripped?: string },
   title?: string,
 ): string {
+  // shortcut: herdr's agents and tabs are scanned once per agy pane (the board built two maps per
+  // refresh before), nothing at tens of panes; build the maps once per snapshot when boards hold
+  // hundreds of agy panes.
   return agyAutoName({
     agentName: snap.agents?.find(a => a.pane_id === pane.pane_id)?.name || pane.name,
     tabLabel: pane.tab_id ? snap.tabs.find(t => t.tab_id === pane.tab_id)?.label : undefined,
