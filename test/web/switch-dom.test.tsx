@@ -418,6 +418,31 @@ test('no answer of the board’s (a dropped connection, a proxy’s page): said 
   expect([said?.split('\n')[0], error]).toEqual([lost, true])
 })
 
+test('a node’s link dropping once the move was asked (node-proxy deliveryUnknown): a lost answer, not “not reachable”; a node down before it was sent: not reachable, as before', async () => {
+  const s = await mount()
+  answers = [
+    reply(503, { error: 'node-offline', device: 'server-1', deliveryUnknown: true }),
+    reply(503, { error: 'node-offline', device: 'server-1' }),
+  ]
+  await s.show()
+  await s.press('Switch to agy')
+  expect([
+    s.pop()?.querySelector('[role="alert"]')?.textContent,
+    s.lines('alert'),
+    s.buttons(),
+    s.submit()?.disabled,
+  ]).toEqual([t('switch.lost'), [], ['Close', 'Switch to agy'], true])
+  await s.pressEscape()
+  await s.show()
+  await s.press('Switch to agy')
+  expect([s.lines('alert'), s.buttons(), s.submit()?.disabled]).toEqual([
+    [t('node.offline', { name: 'server-1' })],
+    ['Cancel', 'Switch to agy'],
+    false,
+  ])
+  expect(s.pop()?.textContent?.includes(t('switch.lost'))).toBe(false)
+})
+
 test('kept as it is: Switch gray (the card offers Give up), Close in place of Cancel and in focus', async () => {
   const s = await mount()
   answers = [reply(202, { ok: false, kept: true, error: 'Kept as it is\nboard switch k1 --give-up' })]

@@ -110,7 +110,12 @@ async function viaBoard(
   const r = await post(port, `/api/session/${encodeURIComponent(key)}/switch`, body, switchRunMs() + 60_000)
   if (!r) return { ok: false, error: t('switch.err.webDown') }
   if (r.ok === true && typeof r.text === 'string') return r as unknown as SwitchOutcome
-  const error = nodeErrorLine(String(r.error ?? 'refused'), parseNodeKey(key)?.device ?? key)
+  const device = parseNodeKey(key)?.device ?? key
+  // This board's link to the node dropped once it had asked (server/routes/node-proxy.ts): the move
+  // may run on there, so it is not said to have failed, and the page reads it as a lost answer.
+  if (r.deliveryUnknown === true)
+    return { ok: false, deliveryUnknown: true, error: t('switch.err.nodeLost', { device }) }
+  const error = nodeErrorLine(String(r.error ?? 'refused'), device)
   return {
     ok: false,
     error,
@@ -140,7 +145,11 @@ function findItem(items: readonly Item[], wanted: string | undefined, own: strin
 }
 
 /** What `board switch` ends with: a move's outcome, or a move given up (--give-up). */
-export type SwitchOutcome = SwitchResult | { ok: true; gaveUp: true; text: string }
+export type SwitchOutcome =
+  | SwitchResult
+  | { ok: true; gaveUp: true; text: string }
+  /** Through a master: the node's answer was lost on the way, and the move may still run there. */
+  | { ok: false; deliveryUnknown: true; error: string }
 
 /**
  * The card follows the move: the web board's commit (POST /api/switch/commit), its refusal as it is,

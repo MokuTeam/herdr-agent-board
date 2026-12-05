@@ -316,6 +316,8 @@ describe('how the page’s move ended, for its card (#1119)', () => {
     for (const out of [
       { ok: false, error: 'Refused: it works' },
       { ok: false, error: 'Refused: too big for agy', allowCut: true },
+      // Through a master, the node's answer lost on the way (entrypoints/switch-cli.ts viaBoard): not known.
+      { ok: false, deliveryUnknown: true, error: 'The answer of node "server-1" did not come back' },
     ]) {
       const refused = noting({ code: 1, out: JSON.stringify(out), err: '' })
       expect((await call(refused.f, path, { to: 'agy' })).status).toBe(409)

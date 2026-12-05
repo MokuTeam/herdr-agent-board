@@ -131,11 +131,13 @@ export function errorText(err: unknown, t: Translator): string {
 
 /**
  * A failed call that got no answer of the board's: none at all (the connection dropped, the page went
- * offline, a proxy cut it), or a server error with no board reply in it (a proxy's own page in its
- * place). What it asked for may have run all the same.
+ * offline, a proxy cut it), a server error with no board reply in it (a proxy's own page in its
+ * place), or a master's word that its link to the node dropped once it had asked (deliveryUnknown,
+ * server/routes/node-proxy.ts). What it asked for may have run all the same.
  */
 export function answerLost(err: unknown): boolean {
   if (!(err instanceof ApiError)) return true
+  if (err.reply.deliveryUnknown === true) return true
   return err.status >= 500 && typeof err.reply.ok !== 'boolean' && typeof err.reply.error !== 'string'
 }
 

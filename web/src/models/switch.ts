@@ -159,6 +159,14 @@ const linesOf = (v: unknown): string[] => (typeof v === 'string' ? v.split('\n')
 /** POST /api/session/<key>/switch's answer, as the session actions give it (hooks/useSessionActions.ts act). */
 export function switchOutcome(r: { ok: boolean; [field: string]: unknown }): SwitchOutcome {
   if (r.ok) return { ok: true, kept: false, allowCut: false, lost: false, lines: linesOf(r.text) }
-  if (r.lost === true) return { ok: false, kept: false, allowCut: false, lost: true, lines: linesOf(r.error) }
+  // A master's link to the node that dropped once it had asked: its "not reachable" is not the move's.
+  if (r.lost === true)
+    return {
+      ok: false,
+      kept: false,
+      allowCut: false,
+      lost: true,
+      lines: r.deliveryUnknown === true ? [] : linesOf(r.error),
+    }
   return { ok: false, kept: r.kept === true, allowCut: r.allowCut === true, lost: false, lines: linesOf(r.error) }
 }

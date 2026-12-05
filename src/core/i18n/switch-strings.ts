@@ -55,6 +55,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.gaveUp.waiting':
       '{count} schedule entries wait for “{name}”: they go once it runs again, else a one-off entry is missed after {minutes} minutes of trying',
     'switch.gaveUp.wake': 'Wake no longer holds pane {pane}',
+    'switch.err.nodeLost':
+      'The answer of node "{device}" did not come back: the link dropped after the move was asked, so it may still run there. Its card shows how it ends',
     'switch.err.scheduled':
       'Refused: “{name}” has a {kind} waiting in the schedule ({id}). Let it run or remove it, then switch',
     'switch.err.plugin':
@@ -220,6 +222,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.gaveUp.waiting':
       'В расписании для «{name}» ждут записей: {count}. Они уйдут, когда она снова заработает, а разовая запись пропадёт как пропущенная после {minutes} минут попыток',
     'switch.gaveUp.wake': 'Wake больше не держит панель {pane}',
+    'switch.err.nodeLost':
+      'Ответ узла «{device}» не дошёл: связь оборвалась уже после запроса переноса, так что он, возможно, ещё идёт там. Чем он кончится, покажет его карточка',
     'switch.err.scheduled':
       'Отказ: у «{name}» в расписании ждёт {kind} ({id}). Дай ему выполниться или удали, потом переноси',
     'switch.err.plugin':
