@@ -33,7 +33,17 @@ import {
   SUMMARY_PREFIX,
   utf8Bytes,
 } from '../../src/core/session-log-agy.ts'
-import { jpegHeader, pngHeader } from '../support/image-headers.ts'
+import {
+  bmpHeader,
+  gifHeader,
+  jpegHeader,
+  pngHeader,
+  VP8X_ALPHA,
+  VP8X_ANIMATION,
+  webpExtended,
+  webpLossless,
+  webpLossy,
+} from '../support/image-headers.ts'
 
 const SRC = 'f7d3c2a1-0000-4000-8000-00000000000a'
 const NEW = '0b1e2d3c-0000-4000-8000-00000000000b'
@@ -240,6 +250,21 @@ describe('what a move hands agy, as agy counts it', () => {
     expect(agyImageCost(jpegHeader(3000, 3000, 0xc2))).toBe(36_000)
   })
 
+  test('a GIF and a WebP cost their pixels as a PNG does, an animated one those of its canvas', () => {
+    expect(agyImageCost(gifHeader(2000, 1000))).toBe(8_000)
+    // An animated one's frames, the first smaller than its canvas.
+    const frames: [number, number][] = [
+      [100, 100],
+      [3000, 2000],
+    ]
+    expect(agyImageCost(gifHeader(3000, 2000, frames))).toBe(24_000)
+    expect(agyImageCost(gifHeader(100, 100))).toBe(3_400)
+    expect(agyImageCost(webpLossy(2000, 1000))).toBe(8_000)
+    expect(agyImageCost(webpLossless(1000, 1000))).toBe(4_000)
+    expect(agyImageCost(webpExtended(1000, 1000, VP8X_ALPHA))).toBe(4_000)
+    expect(agyImageCost(webpExtended(3000, 2000, VP8X_ALPHA | VP8X_ANIMATION, frames))).toBe(24_000)
+  })
+
   test('an image of the view whose blob is not there is named, the first one, for the move to refuse', () => {
     const shots = new Map([['wide', pngHeader(2000, 1000)]])
     const image = (name: string) => ({ type: 'image' as const, mime: 'image/png', blob: name })
@@ -252,7 +277,8 @@ describe('what a move hands agy, as agy counts it', () => {
   })
 
   test('an image whose size cannot be read counts as 2000 x 2000: another format, a cut header, no blob', () => {
-    expect(agyImageCost(new TextEncoder().encode('GIF89a\x20\x03\x58\x02'))).toBe(16_000)
+    expect(agyImageCost(bmpHeader(800, 600))).toBe(16_000)
+    expect(agyImageCost(webpLossy(3000, 3000).subarray(0, 29))).toBe(16_000)
     expect(agyImageCost(pngHeader(3000, 3000).subarray(0, 20))).toBe(16_000)
     // A PNG that claims a side past what any image has: not a 17-digit cost.
     expect(agyImageCost(pngHeader(2 ** 32 - 1, 2 ** 32 - 1))).toBe(16_000)
@@ -264,7 +290,7 @@ describe('what a move hands agy, as agy counts it', () => {
       ['wide', pngHeader(2000, 1000)],
       ['big', jpegHeader(3000, 3000)],
       ['small', pngHeader(100, 100)],
-      ['gif', new TextEncoder().encode('GIF89a\x20\x03\x58\x02')],
+      ['bmp', bmpHeader(800, 600)],
     ])
     const blob = (name: string) => shots.get(name)
     const image = (name: string) => ({ type: 'image' as const, mime: 'image/png', blob: name })
@@ -282,7 +308,7 @@ describe('what a move hands agy, as agy counts it', () => {
         call: 'toolu_01AbC',
         parts: [{ type: 'text', text: 'x'.repeat(60_000) }, image('big')],
       },
-      { ...base('u9', 10), kind: 'user', parts: [image('gif')] },
+      { ...base('u9', 10), kind: 'user', parts: [image('bmp')] },
     ]
     expect(agyViewSize(view, blob)).toEqual({
       bytes: 4 + 90 + 3_400 + (4 + 90 + 8_000) + (49_182 + 90 + 36_000) + (90 + 16_000),

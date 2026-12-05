@@ -80,16 +80,21 @@ const AGY_TOOL_NOTICE = 30
  * unscaled as the board writes it, 35.2k to 36.6k. The same for an image in a user's message and in
  * a tool result, on top of a tool result's text (AGY_TOOL_SHOWN is about text only). In 45 real
  * Claude Code views: 50 images in 10 views, all in tool results, 31 PNG and 19 JPEG, the largest
- * side 1920; by this rule the heaviest view carries 49k of images.
+ * side 1920; by this rule the heaviest view carries 49k of images. The other formats Claude Code's
+ * logs can hold count the same (agy 1.5.25, gemini-4-hydrogen-low, 2000x1000 and 2000x2000 a turn,
+ * 174 and 90 turns in view as for PNG): JPEG, GIF and WebP (lossy, lossless, extended with alpha),
+ * an animated GIF or WebP by its canvas, not by its frames. Its model sees each of them, in a tool
+ * result and in a user's message.
  */
 const AGY_IMAGE_MIN = 3_400
 const AGY_IMAGE_PIXELS = 250
 
 /**
- * The pixels an image counts when its size cannot be read: another format than PNG or JPEG, a header
- * that cannot be read (a blob that is not there is counted so too, and agyViewSize names it: a move
- * refuses it). shortcut: 2000 x 2000, so such an image larger than 2000 a side is undercounted; read
- * their headers when GIF or WebP turn up in logs.
+ * The pixels an image counts when its size cannot be read: a header cut short or broken, a format
+ * other than the four core/image-size.ts reads (a blob that is not there is counted so too, and
+ * agyViewSize names it: a move refuses it). shortcut: 2000 x 2000, so such an image larger than 2000
+ * a side is undercounted; Claude Code's logs hold no other format, an agy conversation's media may:
+ * read its header if one turns up in a log.
  */
 const AGY_IMAGE_UNREAD = 2000 * 2000
 
