@@ -1,11 +1,15 @@
 // `board resume --agy <id>` (#631): what wake types into a sleeping Antigravity session's pane.
 // Runs `agy` with the interactive flags kept from wake-agy.json (or `launch.agy` fallback),
 // `--conversation <id>`, in the session's project folder (spaces, Cyrillic, %). Asks herdr nothing.
+// A conversation `board switch` has just written (#1117) has no summaries row yet: it starts in the
+// folder its own database names.
 
 import { Database } from 'bun:sqlite'
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { AGY_SCHEMA, trajectoryMetadataBlob } from '../../src/core/agy-conversation.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
@@ -41,7 +45,14 @@ interface Set {
   project: string
 }
 
-function setUp(box: Sandbox, o: { config?: Record<string, unknown>; dbOnly?: boolean } = {}): Set {
+/**
+ * `row: false` leaves the conversation out of conversation_summaries.db, as agy does until it opens
+ * one; `workspace` writes its database (agy's schema) naming that folder, as `board switch` writes it.
+ */
+function setUp(
+  box: Sandbox,
+  o: { config?: Record<string, unknown>; dbOnly?: boolean; row?: boolean; workspace?: string } = {},
+): Set {
   const home = box.env.USERPROFILE as string
   const cfgDir = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board')
   mkdirSync(cfgDir, { recursive: true })
@@ -49,7 +60,20 @@ function setUp(box: Sandbox, o: { config?: Record<string, unknown>; dbOnly?: boo
   const project = join(home, PROJECT)
   mkdirSync(project, { recursive: true })
   const agyRoot = join(box.dir, 'agy-root')
-  if (o.dbOnly) {
+  if (o.workspace) {
+    mkdirSync(join(agyRoot, 'conversations'), { recursive: true })
+    const conv = new Database(join(agyRoot, 'conversations', `${ID}.db`))
+    for (const sql of AGY_SCHEMA) conv.exec(sql)
+    conv.query("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(
+      trajectoryMetadataBlob({
+        cascade: ID,
+        workspaceUri: pathToFileURL(o.workspace).href,
+        createdAt: 1,
+        id: '7f7f7f7f-0000-4000-8000-000000000001',
+      }),
+    )
+    conv.close(false)
+  } else if (o.dbOnly) {
     mkdirSync(join(agyRoot, 'conversations'), { recursive: true })
     writeFileSync(join(agyRoot, 'conversations', `${ID}.db`), '')
   } else {
@@ -63,9 +87,10 @@ function setUp(box: Sandbox, o: { config?: Record<string, unknown>; dbOnly?: boo
     last_modified_time TEXT, workspace_uris TEXT, status TEXT,
     agent_name TEXT, parent_conversation_id TEXT, killed INTEGER
   )`)
-  db.query(
-    `INSERT INTO conversation_summaries VALUES (?, 'Gemini Dev', 'hi', 1, '2026-11-23T15:00:00Z', ?, 'CASCADE_RUN_STATUS_IDLE', '', '', 0)`,
-  ).run(ID, JSON.stringify([`file://${project.replace(/\\/g, '/')}`]))
+  if (o.row !== false)
+    db.query(
+      `INSERT INTO conversation_summaries VALUES (?, 'Gemini Dev', 'hi', 1, '2026-11-23T15:00:00Z', ?, 'CASCADE_RUN_STATUS_IDLE', '', '', 0)`,
+    ).run(ID, JSON.stringify([`file://${project.replace(/\\/g, '/')}`]))
   db.close()
 
   const bin = join(box.dir, 'bin')
@@ -155,4 +180,38 @@ test('board resume --agy: missing conversation or invalid id is refused without 
   expect(bad.code).toBe(1)
   expect(bad.out).toMatch(/not an Antigravity conversation id/)
   expect(bad.agy).toBeNull()
+})
+
+test('board resume --agy: a conversation with no summaries row starts in the folder its own database names (#1117)', async () => {
+  const box = await sandbox()
+  const workspace = join(box.env.USERPROFILE as string, 'Другой проект 50%')
+  mkdirSync(workspace, { recursive: true })
+  const s = setUp(box, { row: false, workspace })
+  const r = await resumeAgy(box, ['--agy', ID, '--model', 'gemini-3.1-pro'], s)
+  expect(r.code).toBe(7)
+  expect(r.agy).toEqual({ args: ['--model', 'gemini-3.1-pro', '--conversation', ID], cwd: workspace })
+  expect(box.calls()).toEqual([])
+})
+
+test('board resume --agy: a summaries row or a sleeper still decides the folder over the database (#1117)', async () => {
+  const box = await sandbox()
+  const elsewhere = join(box.env.USERPROFILE as string, 'elsewhere')
+  mkdirSync(elsewhere, { recursive: true })
+  const s = setUp(box, { workspace: elsewhere })
+  expect((await resumeAgy(box, ['--agy', ID], s)).agy?.cwd).toBe(s.project)
+
+  const box2 = await sandbox()
+  const elsewhere2 = join(box2.env.USERPROFILE as string, 'elsewhere')
+  mkdirSync(elsewhere2, { recursive: true })
+  const s2 = setUp(box2, { row: false, workspace: elsewhere2 })
+  sleeper(box2, s2, {})
+  expect((await resumeAgy(box2, ['--agy', ID], s2)).agy?.cwd).toBe(s2.project)
+})
+
+test('board resume --agy: no row and a database that names no folder runs agy where it was typed, as before', async () => {
+  const box = await sandbox()
+  const s = setUp(box, { row: false, dbOnly: true })
+  const r = await resumeAgy(box, ['--agy', ID], s)
+  expect(r.code).toBe(7)
+  expect(r.agy?.cwd).toBe(box.dir)
 })

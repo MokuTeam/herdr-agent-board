@@ -56,6 +56,27 @@ export interface Move extends CardState {
   key: string
 }
 
+/**
+ * What a card's new key had in the journal of its own before the card moved there (#1118,
+ * services/card-rekey.ts): its state, the ids of its moves, and whether the card's state took the
+ * place of that state. The way back gives it back.
+ */
+export interface JournalPrior {
+  state: StateRow | null
+  moves: number[]
+  took: boolean
+}
+
+/** journal.db's side of a card that moves to another key; null and nothing done without the file. */
+export interface KeyJournal {
+  /** What `to` has of its own, read before the move. */
+  prior(from: string, to: string): JournalPrior | null
+  /** `from`'s moves and state go under `to`; run again, it changes nothing. */
+  rekey(from: string, to: string): void
+  /** The way back: `key`'s records go under `earlier`, except what `prior` says was `key`'s own, which it gets back. */
+  rekeyBack(key: string, earlier: string, prior: JournalPrior): void
+}
+
 // Control characters (an agent's text may carry escapes) become spaces, format characters (a
 // right-to-left override, a zero-width space) go, then runs of space become one: the lines reach
 // the owner and any agent that runs `board journal`.

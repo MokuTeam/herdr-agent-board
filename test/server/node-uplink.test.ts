@@ -1402,11 +1402,16 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     node.proxy.restore()
     await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
 
-    // The node inserts the prompt, then its HTTP response is lost. Only the exact native
-    // occurrence can settle this run, even after the master restarts.
+    // A move refuses the first send before native insertion. The scheduler retries the
+    // same reservation after the refusal, then loses the successful HTTP response.
+    let movingRefused = false
     let responseLost = false
     node.proxy.intercept = async (method, path, forward) => {
       if (method !== 'POST' || !path.endsWith('/message')) return null
+      if (!movingRefused) {
+        movingRefused = true
+        return Response.json({ ok: false, code: 'moving', error: 'it is being moved' }, { status: 409 })
+      }
       const response = await forward()
       expect(response.status).toBe(200)
       responseLost = true
@@ -1454,7 +1459,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
       return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
     })
-    expect(messages()).toHaveLength(1)
+    expect(messages()).toHaveLength(2)
     node.proxy.intercept = null
     await turn(node, 'UserPromptSubmit', prompt)
     expect(runs()).toEqual([{ phase: 'started' }])

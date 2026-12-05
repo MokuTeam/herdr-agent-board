@@ -186,6 +186,7 @@ export const SAMPLES: Record<string, string> = Object.fromEntries(
       ],
       [/^\/api\/session\/([^/]+)\/(mokupilot)$/, '/api/session/s1/mokupilot'],
       [/^\/api\/session\/([^/]+)\/aside$/, '/api/session/s1/aside'],
+      [/^\/api\/session\/([^/]+)\/switch$/, '/api/session/s1/switch'],
       [/^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message|urgent)$/, '/api/session/s1/message'],
       [/^\/api\/session\/([^/]+)\/(\w+)$/, '/api/session/s1/rename'],
       [/^\/api\/term\//, '/api/term/s1/agent/stream'],

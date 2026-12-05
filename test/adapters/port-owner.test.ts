@@ -3,7 +3,16 @@
 // itself is a version and no /api/process.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
 import { join } from 'node:path'
-import { elapsedMs, listenerIn, listening, portOwner, serverSays, whoHoldsPort } from '../../src/adapters/port-owner.ts'
+import {
+  elapsedMs,
+  listenerIn,
+  listening,
+  portOwner,
+  processStamp,
+  procStartTicks,
+  serverSays,
+  whoHoldsPort,
+} from '../../src/adapters/port-owner.ts'
 import { checkoutOf } from '../../src/core/board-port.ts'
 import { type OldBoard, startOldBoard } from '../support/old-board.ts'
 
@@ -95,3 +104,39 @@ test.each([
   ['3-02:00:01', (3 * 24 * 3600 + 2 * 3600 + 1) * 1000],
   ['nonsense', null],
 ])('ps elapsed time %s', (etime, ms) => expect(elapsedMs(etime)).toBe(ms))
+
+// A move's record (#1117) holds the system's stamp of its process: the same text at every read.
+test("a process's start stamp: the same text at every read, a stall between or not; none once it ended", async () => {
+  const first = await processStamp(process.pid)
+  expect(first).not.toBeNull()
+  const pending = processStamp(process.pid)
+  const until = Date.now() + 2_500
+  while (Date.now() < until) {}
+  expect(await pending).toBe(first)
+  expect(await processStamp(process.pid)).toBe(first)
+  const child = Bun.spawn([process.execPath, '-e', 'await Bun.sleep(60_000)'])
+  try {
+    expect(await processStamp(child.pid)).not.toBeNull()
+  } finally {
+    child.kill()
+    await child.exited
+  }
+  expect(await processStamp(child.pid)).toBeNull()
+})
+
+test.skipIf(process.platform === 'win32' || !Bun.which('ps'))(
+  "macOS's way, ps's lstart in UTC and C's locale: the same text at every read",
+  async () => {
+    const a = await processStamp(process.pid, 'darwin')
+    expect(a).toMatch(/\d\d:\d\d:\d\d/)
+    expect(await processStamp(process.pid, 'darwin')).toBe(a)
+  },
+)
+
+test('/proc/<pid>/stat: the 22nd field, counted from the last parenthesis of the name', () => {
+  // Fields 3 on, each its own number.
+  const rest = Array.from({ length: 50 }, (_, i) => String(i + 3)).join(' ')
+  expect(procStartTicks(`4242 (a (b) c) ${rest}`)).toBe('22')
+  expect(procStartTicks('4242 (x) S 1')).toBeNull()
+  expect(procStartTicks('')).toBeNull()
+})

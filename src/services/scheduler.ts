@@ -57,6 +57,7 @@ import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
@@ -159,6 +160,8 @@ export type RemoteSent =
       end?: boolean
       deliveryUnknown?: true
       beforeSend?: true
+      /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
+      moving?: boolean
     }
 
 /**
@@ -501,6 +504,10 @@ export function startScheduler({
               other: '' as const,
             }
           : targetOf(entry, items, profileIdOf)
+        // A session being moved to the other agent (#1117, services/session-switch.ts): nothing is
+        // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
+        // follows once the move ends (the card's move takes its entries along).
+        if (switchUnderWay(entry.key) || (item && item.key !== entry.key && switchUnderWay(item.key))) continue
         // One-time recovery (#869): an entry held as "gone" under a node session's bare key is
         // retargeted to its full `@<node>:<key>` once, when uniquely matched on the aggregate.
         if (!item && !other && via && retargetKey) {

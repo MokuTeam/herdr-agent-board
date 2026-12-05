@@ -18,8 +18,10 @@ import { herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
+import { paneHolder } from '../../adapters/pane-guard.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
+import { readMoveRecord } from '../../adapters/switch-records.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
@@ -38,6 +40,7 @@ import { isPiItem } from '../../core/pi.ts'
 import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
+import { giveUpHow } from '../../core/session-switch.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
@@ -75,6 +78,7 @@ import { forkSession } from '../../services/launch/fork.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
+import { keptReason } from '../../services/session-switch.ts'
 import { sessionSpend } from '../../services/spend.ts'
 import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
@@ -496,6 +500,45 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
  */
 const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
 
+/**
+ * What waits for the end of a move of the session to the other agent (#1117, services/session-switch.ts):
+ * what types into its pane, presses its keys, or ends or wakes it. Refused meanwhile, saying so;
+ * what goes through the schedule (a reminder, board send, a call's start) waits there instead, and
+ * `board send --now` (#1126), refused here with a `why`, falls back to it and follows the move.
+ */
+const MOVING_REFUSED: ReadonlySet<string> = new Set([
+  'wake',
+  'sleep',
+  'restart',
+  'message',
+  'answer',
+  'permit',
+  'stop',
+  'sendnow',
+  'urgent',
+  'archive',
+  'handoff',
+])
+/**
+ * The refusal while a move holds the card (its record) or its pane (another card's move, the target
+ * of a move kept as it is running there, say): a kept one names why and the way out. Null: none.
+ */
+async function moving(item: Item): Promise<Result | null> {
+  const own = readMoveRecord(item.key)
+  const held = !own && item.pane ? await paneHolder(item.pane) : null
+  const rec = own ?? (held ? readMoveRecord(held.key) : null)
+  if (!rec) return null
+  const kept = keptReason(rec)
+  return {
+    ok: false,
+    code: 'moving',
+    error: kept
+      ? t('switch.kept', { why: kept, how: giveUpHow(rec) })
+      : t('switch.moving', { name: rec.key === item.key ? item.name : rec.name }),
+    why: 'session is being moved to the other agent',
+  }
+}
+
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
   app: SessionApp,
@@ -511,6 +554,10 @@ async function act(
   if ((item.call || item.day) && !item.pane && IN_MOKUPILOT_REFUSED.has(action))
     return { ok: false, error: t('err.noPane') }
   if (item.service && !item.pane && SERVICE_REFUSED.has(action)) return { ok: false, error: t('err.noPane') }
+  if (MOVING_REFUSED.has(action)) {
+    const held = await moving(item)
+    if (held) return held
+  }
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })
@@ -852,6 +899,8 @@ export function sessionRoutes(app: SessionApp): Route[] {
       path: /^\/api\/session\/([^/]+)\/aside$/,
       guard: ['board-header', 'origin', 'fresh-data'],
       handle: withItem(async (item, req, ctx) => {
+        const held = await moving(item)
+        if (held) return json(409, held)
         const r = await askAside(app.deps, item, (await ctx.body()).question, { signal: req.signal })
         return json(r.ok ? 200 : 409, r)
       }),

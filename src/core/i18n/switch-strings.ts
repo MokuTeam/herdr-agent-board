@@ -1,0 +1,248 @@
+// Texts of moving a session to the other agent in its pane (#1117, `board switch`), merged into strings.ts.
+
+import type { Lang } from '../types.ts'
+
+export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
+  en: {
+    'switch.err.otherTarget': 'board switch moves a session to Claude Code or agy. For {agent}, use board handoff',
+    'switch.err.otherAgent':
+      'Refused: board switch moves Claude Code and agy sessions only. For {agent}, use board handoff',
+    'switch.err.starting': 'Refused: “{name}” is still starting',
+    'switch.err.asleep': 'Refused: “{name}” is asleep. Wake it, then switch',
+    'switch.err.noPane': 'Refused: “{name}” does not run in a herdr pane, so there is no pane to move it in',
+    'switch.err.self':
+      'Refused: “{name}” cannot move itself while it runs this command. Run board switch from another terminal',
+    'switch.err.sameClaude': '“{name}” already runs in Claude Code. To move it to another profile, use board move',
+    'switch.err.sameAgy': '“{name}” already runs in agy',
+    'switch.err.noFolder': 'Refused: “{name}” has no working folder recorded',
+    'switch.err.working': 'Refused: “{name}” is in the middle of a turn. Wait until it finishes, then switch',
+    'switch.err.dialog': 'Refused: a dialog waits in the terminal of “{name}”. Answer it, then switch',
+    'switch.err.helpers': 'Refused: “{name}” has helpers or background tasks running. Wait for them, then switch',
+    'switch.err.draft': 'Refused: there is unsent text in the input box of “{name}”. Send or clear it, then switch',
+    'switch.err.gone': 'Refused: “{name}” is no longer in its pane',
+    'switch.err.noAgy': 'Refused: agy is not on PATH on this computer',
+    'switch.err.noClaude': 'Refused: {program} is not on PATH on this computer',
+    'switch.err.noBoard':
+      'Refused: board is not on PATH on this computer, and the pane starts the session through it (board doctor)',
+    'switch.err.noProfile': 'Refused: there is no Claude profile {profile} with its folder on this computer',
+    'switch.err.profileNotPlain':
+      'Refused: the profile id {profile} is not a plain word (letters, digits, . _ -), so a pane cannot be given it',
+    'switch.err.noSession':
+      'Refused: herdr has not given the session id of “{name}” yet, so its conversation cannot be found. Try again in a moment',
+    'switch.err.moving': 'Refused: “{name}” is being moved already',
+    'switch.moving':
+      '“{name}” is being moved to the other agent: nothing is typed into its pane until the move ends. Try again in a minute',
+    'switch.err.unfinished':
+      'Refused: an earlier move of “{name}” was cut short. The web board finishes or undoes it at its next look, then switch again',
+    'switch.err.kept': 'Refused: {why}. To give that move up: {how}',
+    'switch.err.unreadable': 'Refused: the record of an earlier move of “{name}” does not read. To remove it: {how}',
+    'switch.kept': '{why}. Nothing is typed into its pane until the move ends; to give it up: {how}',
+    'switch.paneKept':
+      'A move of “{name}” to the other agent is kept as it is: nothing is typed into pane {pane} until it is given up. To give it up: {how}',
+    'switch.giveUp.none': 'No move of {key} is open: nothing to give up',
+    'switch.gaveUp.unreadable':
+      'Removed the record of a move of {key}: it did not read, so nothing was finished or undone, and what that move left in its pane is as it is',
+    'switch.err.giveUpWhich': 'Refused: {key} names more than one move. Give one up by its own command: {list}',
+    'switch.err.giveUpHalf':
+      'Refused: the card of “{name}” stopped half way while following {target} (card-rekey.json), so the move cannot be given up until that ends',
+    'switch.gaveUp': 'Gave up the move of “{name}”: its card, its threads and the log {log} stay with {source}',
+    'switch.gaveUp.sourceIn': '{source} runs in pane {pane}',
+    'switch.gaveUp.sourceOff':
+      '{source} runs nowhere, so the board does not show its card until it is started again: {resume}',
+    'switch.gaveUp.sourceGone': '{source} runs nowhere, so the board does not show its card until it is started again',
+    'switch.gaveUp.targetIn': '{target} {session} runs in pane {pane} as a session of its own, with its files',
+    'switch.gaveUp.targetOff': '{target} {session} stays a session of its own with its files, and runs nowhere',
+    'switch.gaveUp.waiting':
+      '{count} schedule entries wait for “{name}”: they go once it runs again, else a one-off entry is missed after {minutes} minutes of trying',
+    'switch.gaveUp.wake': 'Wake no longer holds pane {pane}',
+    'switch.err.scheduled':
+      'Refused: “{name}” has a {kind} waiting in the schedule ({id}). Let it run or remove it, then switch',
+    'switch.err.plugin':
+      'Refused: the separate herdr-wake plugin runs on this computer. Turn the plugin off, or use board handoff',
+    'switch.err.wakeDown':
+      'Refused: wake is on but does not run, so it cannot be told to leave the pane alone. Start it (Settings → Sleep and wake), then switch',
+    'switch.err.wakeOld':
+      'Refused: wake started before board switch existed. Restart it (Settings → Sleep and wake), then switch',
+    'switch.err.head': 'Refused: the head of the log {log} of “{name}” cannot be read: {why}',
+    'switch.err.headOther': 'Refused: the log {log} of “{name}” names another session as its head: {head}',
+    'switch.err.lostMark':
+      'Refused: the head of the log {log} lost the mark of {session}, which the board wrote. Read from the start, its history would come back twice',
+    'switch.err.noTranscript': 'Refused: the conversation of “{name}” is not on disk: {file}',
+    'switch.err.rewound':
+      'Refused: the conversation of “{name}” was rewound to before the point the log read last, so what follows is a fork',
+    'switch.err.changedWhileRead': 'Refused: the conversation of “{name}” changed on disk while it was read. Try again',
+    'switch.err.agyCut':
+      'Refused: “{name}” would hand agy {size} bytes of conversation, above the limit of {limit}: agy may not show its model the start of the conversation, and would not say so. Compact it in Claude Code with /compact and move again, or move anyway with --allow-cut',
+    'switch.cut': 'agy may not show its model the start of the conversation: {size} bytes, above the limit of {limit}',
+    'switch.err.imageMissing':
+      'Refused: the log of “{name}” does not hold an image of the conversation ({image}), so the conversation cannot be written for agy',
+    'switch.toolsCut':
+      'Tool results agy will show its model cut after their first 48 KiB (agy tells the model so): {count}',
+    'switch.err.agyRunning':
+      'Refused: step {step} (type {type}) of “{name}” still runs in agy. Wait for it, then switch',
+    'switch.err.agyGate': 'Refused: the board does not read or write agy conversations here: {reasons}',
+    'switch.err.agyNoDb':
+      'Refused: agy has no conversation on this computer to check its storage against. Open agy once, then switch',
+    'switch.err.empty': 'Refused: the conversation of “{name}” holds nothing to move',
+    'switch.err.stayed':
+      'Not moved: “{name}” did not leave its pane (a turn, a background task or text in its input box)',
+    'switch.err.stuck': 'Not moved: “{name}” left its pane, but its process still runs. It was started again',
+    'switch.err.write':
+      'Not moved: the conversation for {target} could not be written: {why}. “{name}” was started again',
+    'switch.err.paneTaken': 'Not moved: pane {pane} no longer shows a shell prompt, so nothing was typed there',
+    'switch.err.notReady': 'Not moved: {target} did not come up in pane {pane} in time. “{name}” was started again',
+    'switch.err.notReadyKept':
+      '{target} did not come up in pane {pane} in time and still runs there: the move stays open, and the web board looks at it again in a while to finish or undo it',
+    'switch.err.commit':
+      '{target} runs in pane {pane}, but the card did not follow it: {why}. The web board tries again in a while',
+    'switch.err.commitStuck':
+      '{target} runs in pane {pane}, but the card cannot follow it: {why}. The move stays stuck until it is given up',
+    'switch.giveUp.how': 'To give it up: {how}',
+    'switch.giveUp.onMaster': '{cmd} on {master}',
+    'switch.err.targetUsedKept':
+      '{target} did not come up in pane {pane} in time, and its conversation holds turns the move did not write: nothing was removed, and the move stays open',
+    'switch.err.slowKept':
+      '{target} did not come up in pane {pane} in time, and something still runs there in front of the shell: nothing was removed, and the move stays open',
+    'switch.err.noWeb': 'board switch goes through the web board, and config.json turns it off',
+    'switch.err.node':
+      'Refused: this board is a node of {master}, so its sessions are moved from there (board switch on that board, or its page)',
+    'switch.err.webDown': 'the web board does not answer, and board switch goes through it (board doctor)',
+    'switch.ok': 'ok · moved “{name}” to {target} in pane {pane} ({session})',
+    'switch.left': 'Not carried over as it was: {list}',
+    'switch.undone': 'Also: {list}',
+    'switch.recover.rolledBack': 'A move of “{name}” was cut short: undone{woken}',
+    'switch.recover.resume': '“{name}” runs nowhere now; to start it again: {resume}',
+    'switch.recover.woken': ', and “{name}” started again in pane {pane}',
+    'switch.recover.committed': 'A move of “{name}” to {target} was cut short after {target} came up: finished',
+    'switch.recover.targetUsed':
+      'A move of “{name}” to {target} was cut short after {target} had been used: nothing was removed. Check pane {pane}',
+    'switch.recover.notYet':
+      'A move of “{name}” was cut short while {target} was starting in pane {pane}: looked at again once its start has had time',
+    'switch.recover.unsure':
+      'A move of “{name}” was cut short, and herdr does not yet say which session runs in pane {pane}: looked at again in a while',
+    'switch.recover.paneTaken':
+      'A move of “{name}” was cut short, and pane {pane} now runs something else: nothing was undone',
+    'switch.recover.slow':
+      'A move of “{name}” was cut short after the line of {target} was typed, and something still runs in pane {pane} in front of the shell: nothing was removed',
+  },
+  ru: {
+    'switch.err.otherTarget':
+      'board switch переносит сессию только в Claude Code или agy. Для {agent} есть board handoff',
+    'switch.err.otherAgent':
+      'Отказ: board switch переносит только сессии Claude Code и agy. Для {agent} есть board handoff',
+    'switch.err.starting': 'Отказ: «{name}» ещё запускается',
+    'switch.err.asleep': 'Отказ: «{name}» спит. Разбуди её, потом переноси',
+    'switch.err.noPane': 'Отказ: «{name}» работает не в панели herdr, переносить её некуда',
+    'switch.err.self':
+      'Отказ: «{name}» не может перенести сама себя, пока выполняет эту команду. Запусти board switch из другого терминала',
+    'switch.err.sameClaude': '«{name}» уже работает в Claude Code. Перенести в другой профиль: board move',
+    'switch.err.sameAgy': '«{name}» уже работает в agy',
+    'switch.err.noFolder': 'Отказ: у «{name}» не записана рабочая папка',
+    'switch.err.working': 'Отказ: «{name}» сейчас на ходу. Дождись конца хода, потом переноси',
+    'switch.err.dialog': 'Отказ: в терминале «{name}» открыт диалог. Ответь на него, потом переноси',
+    'switch.err.helpers': 'Отказ: у «{name}» работают помощники или фоновые задачи. Дождись их, потом переноси',
+    'switch.err.draft': 'Отказ: в поле ввода «{name}» неотправленный текст. Отправь или очисти его, потом переноси',
+    'switch.err.gone': 'Отказ: «{name}» больше нет в её панели',
+    'switch.err.noAgy': 'Отказ: agy нет в PATH на этом компьютере',
+    'switch.err.noClaude': 'Отказ: {program} нет в PATH на этом компьютере',
+    'switch.err.noBoard':
+      'Отказ: board нет в PATH на этом компьютере, а панель запускает сессию через него (board doctor)',
+    'switch.err.noProfile': 'Отказ: на этом компьютере нет профиля Claude {profile} с его папкой',
+    'switch.err.profileNotPlain':
+      'Отказ: id профиля {profile} не простое слово (буквы, цифры, . _ -), панели его не передать',
+    'switch.err.noSession': 'Отказ: herdr ещё не дал id сессии «{name}», её разговор не найти. Попробуй чуть позже',
+    'switch.err.moving': 'Отказ: «{name}» уже переносится',
+    'switch.moving':
+      '«{name}» сейчас переносится в другой агент: пока перенос не закончится, в его панель ничего не вводится. Попробуй через минуту',
+    'switch.err.unfinished':
+      'Отказ: прошлый перенос «{name}» прервался. Веб-доска доделает или отменит его, когда посмотрит снова, потом переноси снова',
+    'switch.err.kept': 'Отказ: {why}. Отказаться от того переноса: {how}',
+    'switch.err.unreadable': 'Отказ: запись о прежнем переносе «{name}» не читается. Убрать её: {how}',
+    'switch.kept': '{why}. Пока перенос не закончится, в панель ничего не вводится; отказаться от него: {how}',
+    'switch.paneKept':
+      'Перенос «{name}» в другой агент оставлен как есть: в панель {pane} ничего не вводится, пока от него не откажутся. Отказаться: {how}',
+    'switch.giveUp.none': 'Открытого переноса {key} нет: отказываться не от чего',
+    'switch.gaveUp.unreadable':
+      'Запись о переносе {key} удалена: она не читалась, поэтому ничего не доделано и не отменено, а то, что перенос оставил в панели, осталось как есть',
+    'switch.err.giveUpWhich':
+      'Отказ: {key} подходит к нескольким переносам. Откажись от одного его собственной командой: {list}',
+    'switch.err.giveUpHalf':
+      'Отказ: карточка «{name}» остановилась на полпути к {target} (card-rekey.json), и от переноса нельзя отказаться, пока это не закончится',
+    'switch.gaveUp': 'От переноса «{name}» отказались: карточка, её треды и лог {log} остаются у {source}',
+    'switch.gaveUp.sourceIn': 'Сессия {source} работает в панели {pane}',
+    'switch.gaveUp.sourceOff':
+      'Сессия {source} нигде не запущена, поэтому доска не показывает её карточку, пока её не запустят снова: {resume}',
+    'switch.gaveUp.sourceGone':
+      'Сессия {source} нигде не запущена, поэтому доска не показывает её карточку, пока её не запустят снова',
+    'switch.gaveUp.targetIn': 'Сессия {target} {session} работает в панели {pane} отдельно, со своими файлами',
+    'switch.gaveUp.targetOff': 'Сессия {target} {session} остаётся отдельной, со своими файлами, и нигде не запущена',
+    'switch.gaveUp.waiting':
+      'В расписании для «{name}» ждут записей: {count}. Они уйдут, когда она снова заработает, а разовая запись пропадёт как пропущенная после {minutes} минут попыток',
+    'switch.gaveUp.wake': 'Wake больше не держит панель {pane}',
+    'switch.err.scheduled':
+      'Отказ: у «{name}» в расписании ждёт {kind} ({id}). Дай ему выполниться или удали, потом переноси',
+    'switch.err.plugin':
+      'Отказ: на этом компьютере работает отдельный плагин herdr-wake. Выключи плагин или используй board handoff',
+    'switch.err.wakeDown':
+      'Отказ: wake включён, но не работает, и ему не сказать оставить панель в покое. Запусти его (Settings → Sleep and wake), потом переноси',
+    'switch.err.wakeOld':
+      'Отказ: wake запущен до появления board switch. Перезапусти его (Settings → Sleep and wake), потом переноси',
+    'switch.err.head': 'Отказ: не читается голова лога {log} у «{name}»: {why}',
+    'switch.err.headOther': 'Отказ: лог {log} у «{name}» называет головой другую сессию: {head}',
+    'switch.err.lostMark':
+      'Отказ: голова лога {log} потеряла отметку {session}, которую писала доска. При чтении с начала её история пришла бы дважды',
+    'switch.err.noTranscript': 'Отказ: разговора «{name}» нет на диске: {file}',
+    'switch.err.rewound':
+      'Отказ: разговор «{name}» откатили раньше места, до которого лог читал в прошлый раз, дальше уже развилка',
+    'switch.err.changedWhileRead': 'Отказ: разговор «{name}» изменился на диске, пока его читали. Попробуй ещё раз',
+    'switch.err.agyCut':
+      'Отказ: «{name}» передал бы agy {size} байт разговора, больше предела {limit}: agy может не показать модели начало разговора и не скажет об этом. Сожми его в Claude Code командой /compact и перенеси снова, или перенеси всё равно с --allow-cut',
+    'switch.cut': 'agy может не показать модели начало разговора: {size} байт, больше предела {limit}',
+    'switch.err.imageMissing':
+      'Отказ: в логе «{name}» нет картинки из разговора ({image}), поэтому разговор не записать для agy',
+    'switch.toolsCut':
+      'Результатов инструментов, которые agy покажет модели обрезанными после первых 48 КиБ (agy скажет ей об этом): {count}',
+    'switch.err.agyRunning': 'Отказ: шаг {step} (тип {type}) у «{name}» ещё идёт в agy. Дождись его, потом переноси',
+    'switch.err.agyGate': 'Отказ: доска здесь не читает и не пишет разговоры agy: {reasons}',
+    'switch.err.agyNoDb':
+      'Отказ: у agy на этом компьютере нет ни одного разговора, чтобы сверить хранилище. Открой agy один раз, потом переноси',
+    'switch.err.empty': 'Отказ: в разговоре «{name}» нечего переносить',
+    'switch.err.stayed': 'Не перенесено: «{name}» не вышла из панели (ход, фоновая задача или текст в поле ввода)',
+    'switch.err.stuck': 'Не перенесено: «{name}» вышла из панели, но её процесс ещё работает. Её запустили снова',
+    'switch.err.write': 'Не перенесено: разговор для {target} не записался: {why}. «{name}» запустили снова',
+    'switch.err.paneTaken': 'Не перенесено: в панели {pane} больше нет приглашения оболочки, туда ничего не набрано',
+    'switch.err.notReady': 'Не перенесено: {target} не поднялся в панели {pane} вовремя. «{name}» запустили снова',
+    'switch.err.notReadyKept':
+      '{target} не поднялся в панели {pane} вовремя и всё ещё там: перенос остаётся открытым, веб-доска посмотрит на него снова чуть позже и доделает или отменит',
+    'switch.err.commit':
+      '{target} работает в панели {pane}, но карточка за ним не переехала: {why}. Веб-доска попробует ещё раз чуть позже',
+    'switch.err.commitStuck':
+      '{target} работает в панели {pane}, но карточка за ним переехать не может: {why}. Перенос застрял, пока от него не откажутся',
+    'switch.giveUp.how': 'Отказаться от него: {how}',
+    'switch.giveUp.onMaster': '{cmd} на {master}',
+    'switch.err.targetUsedKept':
+      '{target} не поднялся в панели {pane} вовремя, а в его разговоре есть ходы, которых перенос не писал: ничего не удалено, перенос остаётся открытым',
+    'switch.err.slowKept':
+      '{target} не поднялся в панели {pane} вовремя, а там перед оболочкой ещё что-то работает: ничего не удалено, перенос остаётся открытым',
+    'switch.err.noWeb': 'board switch идёт через веб-доску, а config.json её выключает',
+    'switch.err.node':
+      'Отказ: эта доска узел {master}, и её сессии переносятся оттуда (board switch на той доске или её страница)',
+    'switch.err.webDown': 'веб-доска не отвечает, а board switch идёт через неё (board doctor)',
+    'switch.ok': 'ok · «{name}» перенесена в {target} в панели {pane} ({session})',
+    'switch.left': 'Перенесено не как было: {list}',
+    'switch.undone': 'Ещё: {list}',
+    'switch.recover.rolledBack': 'Перенос «{name}» прервался: отменён{woken}',
+    'switch.recover.resume': '«{name}» сейчас нигде не запущена; запустить снова: {resume}',
+    'switch.recover.woken': ', «{name}» снова запущена в панели {pane}',
+    'switch.recover.committed': 'Перенос «{name}» в {target} прервался, когда {target} уже поднялся: доделан',
+    'switch.recover.targetUsed':
+      'Перенос «{name}» в {target} прервался, когда в {target} уже работали: ничего не удалено. Проверь панель {pane}',
+    'switch.recover.notYet':
+      'Перенос «{name}» прервался, пока {target} запускался в панели {pane}: посмотрю снова, когда у запуска пройдёт время',
+    'switch.recover.unsure':
+      'Перенос «{name}» прервался, а herdr пока не говорит, какая сессия в панели {pane}: посмотрю снова чуть позже',
+    'switch.recover.paneTaken': 'Перенос «{name}» прервался, а в панели {pane} теперь другое: ничего не отменено',
+    'switch.recover.slow':
+      'Перенос «{name}» прервался, когда строку {target} уже набрали, а в панели {pane} перед оболочкой ещё что-то работает: ничего не удалено',
+  },
+}

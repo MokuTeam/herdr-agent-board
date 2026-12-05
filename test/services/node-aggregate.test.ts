@@ -409,4 +409,30 @@ describe('the aggregate', () => {
     expect(s2?.pilotBridge).toBe(false)
     agg.close()
   })
+  test("a node's switchTo on its row (#1119); none on the row of a node that says none", () => {
+    const cfg = config()
+    const one = fakeLink('server-1')
+    const two = fakeLink('server-2')
+    const { api, changed } = fakeLinks(cfg, [one, two])
+    const agg = createNodeAggregate({
+      links: api,
+      cfg,
+      log: () => {},
+      onChange: () => {},
+      store: createDeviceStore({ dir: mkdtempSync(join(tmpdir(), 'agg-')) }),
+      clock: manualClock(),
+      hostName: 'laptop',
+    })
+    one.set({ ...payload('server-1', ['pane-1']), switchTo: { agy: true, claude: true } }, 100)
+    two.set(payload('server-2', ['pane-1']), 200)
+    changed('server-1')
+    changed('server-2')
+    const devs = agg.part()?.devices ?? []
+    expect(devs.map(d => [d.id, d.switchTo ?? null])).toEqual([
+      ['server-1', { agy: true, claude: true }],
+      ['server-2', null],
+      ['local', null],
+    ])
+    agg.close()
+  })
 })

@@ -13,6 +13,7 @@ import { createLinks } from '../adapters/links.ts'
 import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
+import { commandOnPathCached } from '../adapters/setup-facts.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
@@ -47,11 +48,13 @@ import type {
   ThreadsPayload,
   TimePayload,
 } from '../core/payload.ts'
+import { switchTargets } from '../core/payload.ts'
 import type { PresenceView } from '../core/presence.ts'
 import { DEFAULT_PROFILE, type Profile, profileLabel } from '../core/profiles.ts'
 import { quietWindowView } from '../core/quiet-window.ts'
 import type { RemoteView } from '../core/remote.ts'
 import { heldByDevice, type ScheduleEntry } from '../core/schedule-rules.ts'
+import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
 import { teamConfig } from '../core/team.ts'
@@ -166,6 +169,13 @@ interface Options {
   nodes?: () => Pick<NodeAggregate, 'part' | 'find'> | null
   /** Local Antigravity (Gemini) usage reading (#647), injectable for tests; defaults to localAgyLimits(cfg.launch). */
   agyLimits?: () => BoardAgyLimits | null | undefined
+  /** Whether Claude Code is on PATH here (#1119, board switch's target), injectable for tests; asked only with an agy card here. */
+  claudeOnPath?: () => boolean
+  /**
+   * Moves to the other agent under way or kept as they are (#1119, services/session-switch.ts
+   * moveView): their cards carry them. Null while there are none: the collect is the one before.
+   */
+  moves?: () => readonly MoveView[] | null
   /** Continue mid-turn Claude sessions after a restart (#633, services/turn-resume.ts). */
   turnResume?: Pick<TurnResumeService, 'observe' | 'observeFailure'>
   /** Whether a node item is allowed to set `call.parent` to another device's card (#730). */
@@ -347,6 +357,8 @@ export function createBoardState({
   nodes,
   journal,
   agyLimits: readAgyLimits,
+  claudeOnPath = () => commandOnPathCached('claude'),
+  moves,
   turnResume,
   allowCallParent,
   nodeMaster,
@@ -499,6 +511,9 @@ export function createBoardState({
         : []
     const mpStatus = mokupilotStatus?.()
     const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
+    // board switch's targets here (#1119): agy where its usage reading above found it installed;
+    // Claude Code looked for on PATH only where an agy card could move to it.
+    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath())
     const devices = others
       ? others.devices.map(d => {
           if (d.id === LOCAL)
@@ -507,6 +522,7 @@ export function createBoardState({
               lanes: ownLanes,
               ...(mpStatus && { mokupilotStatus: mpStatus }),
               ...(localAgyFork && { agyFork: true }),
+              ...(switchTo && { switchTo }),
             }
           const n = held?.[d.id] ?? 0
           return n > 0 ? { ...d, held: n } : d
@@ -544,6 +560,8 @@ export function createBoardState({
       ...(list.some(isCodexItem) && canCodexFork() && { codexFork: true }),
       // agyFork: only when local or a node has an agy session and agy >= 1.5.18 is available.
       ...((localAgyFork || others?.devices.some(d => d.agyFork)) && { agyFork: true }),
+      // switchTo: this computer's (#1119), absent when neither; another device's is on its row.
+      ...(switchTo && { switchTo }),
       // aside: whether a session's sheet offers a side question (/btw typed into the session).
       aside: aside?.() ?? false,
       setup: setup?.() ?? null,
@@ -745,12 +763,20 @@ export function createBoardState({
           log(`profile panes: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
+      // Moves under way (#1119): a look that fails costs the cards their move, never the refresh.
+      let moving: readonly MoveView[] | null = null
+      try {
+        moving = moves?.() ?? null
+      } catch (err) {
+        log(`moves: ${err instanceof Error ? err.message : String(err)}`)
+      }
       items = await collect(deps, {
         helpers: true,
         links,
         seen,
         onBgChange: () => void refresh(),
         ...(observeSessions && { observed: observeSessions }),
+        ...(moving && moving.length > 0 && { moves: moving }),
       })
       logEdges()
       launches.observe(items)

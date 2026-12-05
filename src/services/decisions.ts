@@ -48,6 +48,7 @@ import { cardsWaiting } from '../core/owner-watch.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Card, Item } from '../core/types.ts'
 import { isOpen, isSession, type Party, threadsConfig } from '../core/work-threads.ts'
+import { cardMoving } from './card-moving.ts'
 import { beforeAsk, openAsk, postEntry, withThreadsDb } from './work-threads.ts'
 
 /** The board's database for one call (the web board's kept connection, else one of its own). */
@@ -490,11 +491,12 @@ const LEFT_MS = 86_400_000
 /**
  * Open rows no card points at any more (an ask cleared by `board doing`, by a Codex session's
  * hook, by another session's message): withdrawn, so the record never shows them open. An open
- * one whose default left the schedule by hand: held.
+ * one whose default left the schedule by hand: held. A card half moved to another key (#1118) is
+ * left as it is until its move ends: its row is under one key, the card that carries it under the other.
  */
 function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: number): void {
   for (const row of openDecisions(db)) {
-    if (now - row.askedAt < SETTLE_MS) continue
+    if (now - row.askedAt < SETTLE_MS || cardMoving(row.session)) continue
     const card = cards.get(row.session)
     // A card written a moment ago may be the hook's on its way to closing the row itself; one not
     // read at all (a read that failed, a session gone) is left for a day.
@@ -683,7 +685,8 @@ function threadAskSettled(db: BoardDb, row: DecisionRow, card: Card | undefined,
 
 /**
  * Withdraws any open thread decisions whose threads are already done, dropped, proposed done by
- * the asker, or moved off `owner` without an answer. Returns the settled session keys.
+ * the asker, or moved off `owner` without an answer, but not a card's half moved to another key
+ * (#1118): its card is not under the row's key yet. Returns the settled session keys.
  */
 export function settleStaleThreadDecisions(
   db: BoardDb,
@@ -693,7 +696,7 @@ export function settleStaleThreadDecisions(
 ): Set<string> {
   const settled = new Set<string>()
   for (const row of openDecisions(db)) {
-    if (!row.thread || !threadAskSettled(db, row, cards.get(row.session), now)) continue
+    if (!row.thread || cardMoving(row.session) || !threadAskSettled(db, row, cards.get(row.session), now)) continue
     try {
       closeCardDecision(
         db,

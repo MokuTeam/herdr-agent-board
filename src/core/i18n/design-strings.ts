@@ -67,6 +67,10 @@ export const DESIGN_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'prov.agy': 'Antigravity',
     'prov.codex': 'Codex',
     'prov.pi': 'pi',
+    'prov.chain': 'Sessions of this card: {chain}',
+    'prov.since': '{provider} since {when}',
+    'prov.until': '{provider} until {when}',
+    'prov.span': '{provider} from {from} to {to}',
   },
   ru: {
     'nav.board': 'Доска',
@@ -132,5 +136,9 @@ export const DESIGN_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'prov.agy': 'Antigravity',
     'prov.codex': 'Codex',
     'prov.pi': 'pi',
+    'prov.chain': 'Сессии карточки: {chain}',
+    'prov.since': '{provider} с {when}',
+    'prov.until': '{provider} до {when}',
+    'prov.span': '{provider} с {from} до {to}',
   },
 }

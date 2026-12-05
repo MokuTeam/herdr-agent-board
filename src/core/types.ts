@@ -3,6 +3,7 @@
 import type { BgTaskSummary, RunningBgTask } from './bg-task.ts'
 import type { CallView } from './call-agent.ts'
 import type { CardCallWait } from './call-start.ts'
+import type { ChainLink, ChainLinkView } from './card-chain.ts'
 import type { Checklist } from './checklist.ts'
 import type { CompactView } from './compact.ts'
 import type { CardDecision, DecisionAnswer } from './decisions.ts'
@@ -12,6 +13,7 @@ import type { FailureKind } from './launch/launcher-command.ts'
 import type { ItemLinks } from './links.ts'
 import type { LostAccess } from './lost-access.ts'
 import type { LaunchPlace } from './placement.ts'
+import type { ItemSwitching } from './switch-block.ts'
 import type { Todo } from './todos.ts'
 
 export type Lang = 'en' | 'ru'
@@ -111,6 +113,8 @@ export interface Card {
   compactAt?: number | string
   /** Active mid-turn mark (#633, core/turn-resume.ts): present while a Claude turn runs, cleared when it ends. */
   midTurn?: TurnMark
+  /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
+  chain?: ChainLink[]
   [extra: string]: unknown
 }
 
@@ -367,6 +371,10 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
+  chain?: ChainLinkView[]
+  /** Its move to the other agent, under way or kept as it is (#1119, core/switch-block.ts); absent otherwise. */
+  switching?: ItemSwitching
   /** Panes it had before, closed by wake as it went to sleep (#204), from its card: the board's links find it by them. */
   formerPanes?: string[]
   /** A sleeper read from the new wake's session file, not answered by a wake (integrations/wake.ts); absent for the others. */

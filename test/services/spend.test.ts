@@ -189,7 +189,12 @@ describe('spend service', () => {
     const dir = isolatedHome()
     const home = join(dir, 'home')
     const cfg = cfgOf(home)
-    const deps = { cfg, codex: createCodexHome(join(home, 'no-codex')) }
+    const deps = {
+      cfg,
+      codex: createCodexHome(join(home, 'no-codex')),
+      profiles: () => profileSet([], join(home, '.claude')),
+      homes: createProfileHomes(),
+    }
     const base: Item = {
       key: 'pane-1',
       session: null,

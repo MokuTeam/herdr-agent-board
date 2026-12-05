@@ -4,9 +4,11 @@
 import { archiveBlock } from '../../../src/core/archive.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
+import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
 import { inMokupilot } from './call.ts'
 import { ago, dismissable, inTurn } from './card.ts'
 import type { DetailStatus, DetailValue } from './detail-resource.ts'
+import { chainNames, providerName } from './provider.ts'
 import { restartOf, restartPending, restartText } from './restart.ts'
 
 /** The time of a turn, or of the last read: hours and minutes in the board's language. */
@@ -101,14 +103,38 @@ export interface WorkspaceFact {
   after: string
 }
 
+/** A link of a card's chain: its provider's mark, when the card became its session's, what it says. */
+export interface ChainMark {
+  agent: string
+  /** Short, beside the mark; empty for the first link, whose start is not known. */
+  when: string
+  title: string
+}
+
+/**
+ * A card that followed its session to other ids (#1118): its native sessions, oldest first (#1119),
+ * the newest CHAIN_SHOWN of them as marks and how many came before, so a long chain stays one short
+ * fact on the line (its title names them all).
+ */
+export interface ChainFact {
+  chain: ChainMark[]
+  /** The sessions before the marks shown. */
+  earlier: number
+  title: string
+}
+
+/** How many of a chain's sessions the sheet shows as marks: a move there and back whole. */
+export const CHAIN_SHOWN = 3
+
 export interface SheetHeadView {
   pill: StatusPill
   name: string
   /**
-   * Its workspace, last activity and context under the name (its lane has a pill of its own), each
-   * kept whole on its line (the line breaks between them, after a separator).
+   * Its workspace, last activity and context under the name (its lane has a pill of its own), and
+   * the chain of its sessions when it has one, each kept whole on its line (the line breaks between
+   * them, after a separator).
    */
-  meta: (string | WorkspaceFact)[]
+  meta: (string | WorkspaceFact | ChainFact)[]
   /** Says what the context number is, when there is one. */
   metaTitle: string
 }
@@ -120,6 +146,30 @@ export function contextText(it: Pick<Item, 'context' | 'contextPct'>, t: Transla
   const tokens = String(context != null && context >= 1000 ? `${Math.round(context / 1000)}k` : context)
   if (it.contextPct != null) return t('meta.contextPct', { pct: Math.round(it.contextPct), tokens })
   return context ? t('meta.context', { tokens }) : ''
+}
+
+/** The chain of the card's sessions, for a card with two or more; else null. */
+export function chainFact(it: Pick<Item, 'chain'>, now: number, t: Translator): ChainFact | null {
+  const links = it.chain
+  if (!links || links.length < 2) return null
+  return {
+    title: t('prov.chain', { chain: chainNames(links, t) }),
+    earlier: Math.max(0, links.length - CHAIN_SHOWN),
+    chain: links.slice(-CHAIN_SHOWN).map(link => {
+      const provider = providerName(link.provider, t)
+      const from = link.from ? longWhen(link.from, t, now) : ''
+      const to = link.to ? longWhen(link.to, t, now) : ''
+      const title =
+        from && to
+          ? t('prov.span', { provider, from, to })
+          : from
+            ? t('prov.since', { provider, when: from })
+            : to
+              ? t('prov.until', { provider, when: to })
+              : provider
+      return { agent: link.provider, when: link.from ? shortWhen(link.from, t, now) : '', title }
+    }),
+  }
 }
 
 export function sheetHead(
@@ -135,7 +185,8 @@ export function sheetHead(
     it.workspace && { before, name: it.workspace, after },
     active && (active === t('ago.now') ? t('meta.activeNow') : t('meta.active', { ago: active })),
     context,
-  ].filter((s): s is string | WorkspaceFact => !!s)
+    chainFact(it, now, t),
+  ].filter((s): s is string | WorkspaceFact | ChainFact => !!s)
   return { pill, name: it.name, meta, metaTitle: context ? t('meta.contextHint') : '' }
 }
 

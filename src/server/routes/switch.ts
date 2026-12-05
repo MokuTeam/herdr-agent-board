@@ -1,0 +1,177 @@
+// `board switch` (#1117) and the web board. The card follows a moved session here, in the process
+// that owns the journal (POST /api/switch/commit, from the record of the move, never from what the
+// asker says); a move cut short is finished or undone here (POST /api/switch/recover), with no read
+// or render of a conversation. A move asked on the page runs as a `board switch` child of this
+// process (POST /api/session/<key>/switch), never in it: its reads and renders of a session file can
+// take a gigabyte.
+import { join } from 'node:path'
+import { isRecord } from '../../adapters/json-store.ts'
+import { t } from '../../core/lang.ts'
+import { parseSwitchTarget } from '../../core/session-switch.ts'
+import type { Item } from '../../core/types.ts'
+import type { CommitAnswer } from '../../services/session-switch.ts'
+import { json, type Route } from '../http.ts'
+
+export interface SwitchApp {
+  find(key: string): Item | undefined
+  commit(from: string, to: string): CommitAnswer
+  /** Moves cut short finished or undone; `key`: that card's alone. */
+  recover(key?: string): Promise<{ lines: string[] }>
+  /** The card's move kept as it is given up (board switch --give-up). */
+  giveUp(key: string): Promise<{ ok: boolean; lines: string[] }>
+  /** `board switch` with these words, as a child of this process; `fromMaster`: asked through the master's door. */
+  run(argv: string[], fromMaster: boolean): Promise<ChildRun>
+  /**
+   * On a node a master claimed, the master's name and whether `req` came through its door (not from
+   * the node's own page): its sessions move only through the master. Null on any other board.
+   */
+  masterOf(req: Request): { name: string; door: boolean } | null
+  /** The card moved, or a move was undone: the board reads its sessions again. */
+  changed(): void
+}
+
+export interface ChildRun {
+  code: number
+  out: string
+  err: string
+  /** Stopped for running past its time. */
+  late?: true
+}
+
+/**
+ * `board switch` run by the board: the board command's own entrypoint under this Bun, in the board's
+ * folder, stopped after `ms`. Not as a session: the move is the owner's, asked on the page.
+ */
+export async function runSwitchChild(root: string, argv: string[], ms: number, fromMaster = false): Promise<ChildRun> {
+  const { CLAUDE_CODE_SESSION_ID: _s, HERDR_PANE_ID: _p, BOARD_SWITCH_FROM_MASTER: _m, ...env } = process.env
+  if (fromMaster) env.BOARD_SWITCH_FROM_MASTER = '1'
+  let proc: Bun.Subprocess<'ignore', 'pipe', 'pipe'>
+  try {
+    proc = Bun.spawn([process.execPath, join(root, 'src', 'entrypoints', 'cli.ts'), ...argv], {
+      cwd: root,
+      env,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+  } catch (err) {
+    return { code: 1, out: '', err: err instanceof Error ? err.message : String(err) }
+  }
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    proc.kill()
+  }, ms)
+  try {
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    const code = await proc.exited
+    return late ? { code, out, err, late: true } : { code, out, err }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const textOf = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+/** The command's last line, its outcome with --json; null when it printed none. */
+function outcomeOf(out: string): Record<string, unknown> | null {
+  const last = out.trim().split('\n').at(-1) ?? ''
+  try {
+    const v: unknown = JSON.parse(last)
+    return isRecord(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+export function switchRoutes(app: SwitchApp): Route[] {
+  return [
+    {
+      // { from, to }: from `board switch` once the target runs in the pane.
+      method: 'POST',
+      path: '/api/switch/commit',
+      guard: ['board-header'],
+      async handle(_req, ctx) {
+        const b = await ctx.rawBody()
+        const from = isRecord(b) ? textOf(b.from) : ''
+        const to = isRecord(b) ? textOf(b.to) : ''
+        if (!from || !to) return json(400, { ok: false, error: 'from and to are needed' })
+        const r = app.commit(from, to)
+        if (r.ok) app.changed()
+        return json(r.ok ? 200 : 409, r)
+      },
+    },
+    {
+      // { key?, giveUp? }: from `board switch` when the card's last move was cut short; giveUp, from
+      // `board switch --give-up`.
+      method: 'POST',
+      path: '/api/switch/recover',
+      guard: ['board-header'],
+      async handle(_req, ctx) {
+        const b = await ctx.rawBody()
+        const key = isRecord(b) ? textOf(b.key) : ''
+        if (isRecord(b) && b.giveUp === true) {
+          if (!key) return json(400, { ok: false, error: 'key is needed' })
+          const r = await app.giveUp(key)
+          app.changed()
+          return json(r.ok ? 200 : 409, r)
+        }
+        const r = await app.recover(key || undefined)
+        if (r.lines.length) app.changed()
+        return json(200, { ok: true, lines: r.lines })
+      },
+    },
+    {
+      // { to: 'agy' | 'claude[:<profile>]', model?, trust?, allowCut? }: the page's move, or { giveUp: true }. It
+      // presses keys in a session, so a page of another origin is refused.
+      method: 'POST',
+      path: /^\/api\/session\/([^/]+)\/switch$/,
+      guard: ['board-header', 'origin'],
+      async handle(req, ctx) {
+        const master = app.masterOf(req)
+        if (master && !master.door)
+          return json(409, { ok: false, error: t('switch.err.node', { master: master.name }) })
+        const b = await ctx.rawBody()
+        const body = isRecord(b) ? b : {}
+        // { giveUp: true }: a master's board switch --give-up for a session of this node. Here, by the
+        // move's record: while a move is kept, herdr shows the card that moved nowhere.
+        if (body.giveUp === true) {
+          const r = await app.giveUp(ctx.params[0] ?? '')
+          app.changed()
+          const text = r.lines.join('\n')
+          return r.ok ? json(200, { ok: true, gaveUp: true, text }) : json(409, { ok: false, error: text })
+        }
+        const item = app.find(ctx.params[0] ?? '')
+        if (!item) return json(404, { error: t('err.gone') })
+        const to = parseSwitchTarget(body.to)
+        if (!to.ok) return json(400, { ok: false, error: to.error })
+        const model = textOf(body.model)
+        const argv = [
+          'switch',
+          '--to',
+          textOf(body.to).trim(),
+          ...(model ? ['--model', model] : []),
+          ...(body.trust === true ? ['--trust'] : []),
+          ...(body.allowCut === true ? ['--allow-cut'] : []),
+          '--json',
+          '--session',
+          item.key,
+        ]
+        const run = await app.run(argv, master !== null)
+        if (run.late) {
+          const after = await app.recover(item.key).catch(() => ({ lines: [] as string[] }))
+          app.changed()
+          const error = [`board switch did not end in time: stopped`, ...after.lines].join('. ')
+          return json(504, { ok: false, error })
+        }
+        const out = outcomeOf(run.out)
+        app.changed()
+        if (!out) {
+          const why = run.err.trim().split('\n').at(-1) || `board switch exited with ${run.code}`
+          return json(500, { ok: false, error: why })
+        }
+        return json(out.ok === true ? 200 : out.kept === true ? 202 : 409, out)
+      },
+    },
+  ]
+}
