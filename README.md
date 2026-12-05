@@ -1396,8 +1396,10 @@ Claude…**, right after **Continue in another agent…**, where the other agent
 computer (`switchTo`; a node's card, its node's row) and the board may change things. Other
 agents' cards, a board without the other agent, a read-only board and a node's own page (its moves
 go through its master) have no such item. The item is gray with the move's own refusal while the
-session works, sleeps, waits in a dialog or has helpers running, or while an entry of the schedule
-acts on it (a restart, a sleep, a turn's resume). Its window takes the profile (a
+session works, waits in a dialog or has helpers running, or while an entry of the schedule acts on
+it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, as it moves without
+being woken (its window says so, and where the target starts); what only the move can find out
+(wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
 move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
 box that trusts the session's folder (off), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
@@ -1417,7 +1419,11 @@ press, or the item of a menu opened from the card (a menu opened from the sheet 
 command to copy), arms it and says what giving up does (while the source runs nowhere, its card
 leaves the board and its schedule entries can be missed); and the command that gives it up to copy
 where the board names one; once given up, the card shows so until the board's next look drops the
-move. The moved card offers the move back; there is no undo. Code: `web/src/models/switch.ts`,
+move. A sleeper's card is drawn whole while it moves and while it shows how its move ended. A card
+that moved while wake did not forget its old sleeper carries that move, kept, with **Give up**; it
+holds no pane, so only another move of the card waits (gray with the service's refusal), and its
+Sleep, Write, send box (its Enter too) and the rest go on. The moved card offers the move back;
+there is no undo. Code: `web/src/models/switch.ts`,
 `web/src/hooks/useSwitch.ts`, `web/src/components/fork/SwitchPop.tsx`.
 
 A session of another device moves on that device, asked through the master (`board switch` on the
