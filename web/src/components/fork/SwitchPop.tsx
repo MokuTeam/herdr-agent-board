@@ -75,7 +75,10 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
         </span>
         <div className="fork-titles">
           <h3 id="switch-title">{t('switch.title', { name: view.name, target })}</h3>
-          <p id="switch-about">{t('switch.about', { target })}</p>
+          <p id="switch-about">
+            {t('switch.about', { target })}
+            {view.asleep && ` ${t('switch.aboutAsleep', { target })}`}
+          </p>
         </div>
       </header>
       <div className="group fork-group">

@@ -24,6 +24,8 @@ export interface SwitchView {
   /** The card's name as the window opened: once moved, the card is under another key. */
   name: string
   to: SwitchAgent
+  /** Asleep as the window opened: the move does not wake it (#1129). */
+  asleep?: boolean
   /**
    * The Claude profiles a move to Claude Code can start in, when two or more are shown; none: the
    * service picks (the profile of the card's last Claude Code session, else the default).
@@ -126,6 +128,7 @@ export function useSwitch(): Switcher {
         key,
         name: item.name,
         to,
+        asleep: !!item.sleeping,
         profiles: shown.length >= 2 ? shown.map(({ id, title }) => ({ id, title })) : [],
       })
       setOutcome(null)

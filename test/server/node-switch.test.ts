@@ -15,7 +15,11 @@ const OLD = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const NEW = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
 const MASTER_OLD = `@server-1:${OLD}`
 
-function proxyWith(answer: (path: string, body: unknown) => Response, state = 'online') {
+function proxyWith(
+  answer: (path: string, body: unknown) => Response,
+  state = 'online',
+  card: Record<string, unknown> = { status: 'idle' },
+) {
   const asked: { path: string; body: unknown }[] = []
   const switched: [string, string, string][] = []
   const link = {
@@ -43,7 +47,7 @@ function proxyWith(answer: (path: string, body: unknown) => Response, state = 'o
       },
     } as never,
     links: { link: () => link as never, onChange: () => () => {} },
-    find: key => (key === MASTER_OLD ? ({ key, session: OLD, name: 'Счёт 50%', status: 'idle' } as never) : undefined),
+    find: key => (key === MASTER_OLD ? ({ key, session: OLD, name: 'Счёт 50%', ...card } as never) : undefined),
     own: () => [],
     remote: () => [],
     local: [],
@@ -75,6 +79,16 @@ describe("board switch for a node's session", () => {
     const { proxy, asked, switched } = proxyWith(() => Response.json(outcome))
     const r = await post(proxy, { to: 'claude:work', trust: true })
     expect(asked).toEqual([{ path: `/api/session/${OLD}/switch`, body: { to: 'claude:job', trust: true } }])
+    expect(r).toEqual({ status: 200, body: { ...outcome, from: MASTER_OLD, to: `@server-1:${NEW}` } })
+    expect(switched).toEqual([[MASTER_OLD, `@server-1:${NEW}`, 'Счёт 50%']])
+  })
+
+  test("a node's sleeper (#1129): handed to the node as any, which moves it without waking it; the master's keys follow", async () => {
+    const outcome = { ok: true, from: OLD, to: NEW, session: NEW, log: `claude-${OLD}`, text: 'ok', left: {} }
+    const asleep = { status: 'sleeping', sleeping: true, pane: null }
+    const { proxy, asked, switched } = proxyWith(() => Response.json(outcome), 'online', asleep)
+    const r = await post(proxy, { to: 'agy' })
+    expect(asked).toEqual([{ path: `/api/session/${OLD}/switch`, body: { to: 'agy' } }])
     expect(r).toEqual({ status: 200, body: { ...outcome, from: MASTER_OLD, to: `@server-1:${NEW}` } })
     expect(switched).toEqual([[MASTER_OLD, `@server-1:${NEW}`, 'Счёт 50%']])
   })

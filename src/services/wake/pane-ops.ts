@@ -27,7 +27,7 @@ import { clearKeyFor, plainProfile, wakeLine } from '../../core/wake/rules.ts'
 import { isChannelsWarning, isExitTasksDialog, isTrustDialog } from '../../core/wake/screens.ts'
 import { isFreed, type WakeEntry } from '../../core/wake/sessions.ts'
 import type { Follow } from './follow.ts'
-import { openTab, type TabOps } from './tabs.ts'
+import { openTab, type TabOps, type TabPlace } from './tabs.ts'
 
 /** Woken, with the pane it woke in when that is another than the one asked for (a new tab, #204). */
 export type WakeOutcome =
@@ -181,6 +181,22 @@ export function wakeProfileFor(
   return plainProfile(id) || !sameDir(dir, defaultProfileDir(homedir(), platform)) ? id : null
 }
 
+/**
+ * Where a Claude sleeper whose pane wake closed (#204) comes back: a new tab where it was, under its
+ * tab's label (tabs.ts openTab). A move of it to the other agent opens the same (#1129).
+ */
+export function freedTabPlace(entry: WakeEntry & { freed: FreedPlace }): TabPlace {
+  const was = entry.freed
+  return {
+    ...(was.workspace !== undefined && { workspace: was.workspace }),
+    ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
+    cwd: entry.cwd ?? '',
+    label: entry.name || entry.title || 'claude',
+    ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
+    ...(was.worktree && { worktree: was.worktree }),
+  }
+}
+
 export interface WakeClaudeEntryOpts {
   herdr: WakeHerdr
   profiles: ProfileSet
@@ -218,20 +234,8 @@ export async function wakeClaudeEntry(
       const up = snap.panes.find(p => p.agent === 'claude' && p.agent_session?.value === entry.session)
       if (up) return { ok: true, pane: up.pane_id, already: true }
     }
-    const was = entry.freed
     const name = entry.name || entry.title || ''
-    const openedPane = await openTab(
-      opts.tabs,
-      {
-        ...(was.workspace !== undefined && { workspace: was.workspace }),
-        ...(was.workspaceLabel !== undefined && { workspaceLabel: was.workspaceLabel }),
-        cwd: entry.cwd ?? '',
-        label: name || 'claude',
-        ...(was.tabLabel !== undefined && { tabLabel: was.tabLabel }),
-        ...(was.worktree && { worktree: was.worktree }),
-      },
-      snap,
-    )
+    const openedPane = await openTab(opts.tabs, freedTabPlace(entry), snap)
     opts.onOpened?.(openedPane)
     try {
       opts.follow.paneOpened(entry.session, openedPane)

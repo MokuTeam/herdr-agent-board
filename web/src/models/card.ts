@@ -136,22 +136,31 @@ export const inTurn = (it: Pick<Item, 'status'>): boolean => it.status === 'work
 
 /**
  * Asleep in the idle column: a one-line card. A restart on its way keeps the card whole: it says
- * so, and does not fold up while Claude is out (`schedules`: the board's). A favorite stays whole.
+ * so, and does not fold up while Claude is out (`schedules`: the board's). So does a move's line, and
+ * a favorite stays whole.
  */
 export const compact = (
-  it: Pick<Item, 'key' | 'sleeping' | 'column' | 'favorite'>,
+  it: Pick<Item, 'key' | 'sleeping' | 'column' | 'favorite' | 'switching' | 'switchEnd'>,
   schedules: readonly ScheduleEntry[] = [],
-): boolean => !!it.sleeping && it.column === 'idle' && !it.favorite && !restartOf(schedules, it.key)
+): boolean => !!it.sleeping && it.column === 'idle' && !it.favorite && foldable(it, schedules)
 
 /**
  * Asleep in "Waiting": folded down to its name, what it waits for and its time, whole while it is
- * pointed at or focused (models/fold.ts). A restart on its way keeps it whole, as for `compact`,
- * and so does being a favorite.
+ * pointed at or focused (models/fold.ts). A restart on its way or a move's line keeps it whole, as
+ * for `compact`, and so does being a favorite.
  */
 export const folds = (
-  it: Pick<Item, 'key' | 'sleeping' | 'column' | 'favorite'>,
+  it: Pick<Item, 'key' | 'sleeping' | 'column' | 'favorite' | 'switching' | 'switchEnd'>,
   schedules: readonly ScheduleEntry[] = [],
-): boolean => !!it.sleeping && it.column === 'ext' && !it.favorite && !restartOf(schedules, it.key)
+): boolean => !!it.sleeping && it.column === 'ext' && !it.favorite && foldable(it, schedules)
+
+/**
+ * Nothing keeps a sleeper's card whole: no restart on its way, and no line of a move (#1129: a sleeper
+ * moves without being woken, and stays asleep until the target runs; how a move ended shows as long
+ * as the board sends it).
+ */
+const foldable = (it: Pick<Item, 'key' | 'switching' | 'switchEnd'>, schedules: readonly ScheduleEntry[]): boolean =>
+  !restartOf(schedules, it.key) && !it.switching && !it.switchEnd
 
 // The server builds it (launches.decorate): its id and state are enough to tell it from nothing.
 const isLaunch = (value: unknown): value is LaunchView =>

@@ -385,6 +385,7 @@ const switching = shape(
     phase: oneOf(...SWITCH_PHASES),
     at: num,
     kept: shape({ why: str(LEN.text) }, ['why']),
+    waitsForWake: v => (v === true ? true : undefined),
   },
   ['to', 'phase', 'at'],
 )

@@ -128,6 +128,18 @@ const claude = (more: Partial<SwitchCandidate> = {}): SwitchCandidate => ({
 })
 
 describe('switchBlock', () => {
+  test('a sleeper moves without being woken (#1129): in its own pane, or with none where wake closed it', () => {
+    const asleep = { sleeping: true, status: 'sleeping' } as const
+    expect(switchBlock(claude(asleep), { agent: 'agy' })).toBe('')
+    expect(switchBlock(claude({ ...asleep, pane: null }), { agent: 'agy' })).toBe('')
+    const agy = { key: AGY, agent: 'agy', session: AGY } as const
+    expect(switchBlock(claude({ ...asleep, ...agy }), { agent: 'claude' })).toBe('')
+    expect(switchBlock(claude({ ...asleep, ...agy, pane: null }), { agent: 'claude', profile: 'work' })).toBe('')
+    // A sleeper's helpers ran before it slept: they hold nothing back.
+    expect(switchBlock(claude({ ...asleep, helpers: { running: 1 } }), { agent: 'agy' })).toBe('')
+    expect(switchBlock(claude({ ...asleep, ...agy }), { agent: 'agy' })).toBe('switch.err.sameAgy')
+  })
+
   test('a Claude session moves to agy, an agy one to Claude in any profile', () => {
     expect(switchBlock(claude(), { agent: 'agy' })).toBe('')
     expect(switchBlock(claude({ agent: undefined }), { agent: 'agy' })).toBe('')
@@ -140,8 +152,26 @@ describe('switchBlock', () => {
     ['Codex', claude({ agent: 'codex' }), 'switch.err.otherAgent', AGY_TO],
     ['a session still starting', claude({ launchOnly: true }), 'switch.err.starting', AGY_TO],
     ['a launch under way', claude({ launch: { id: 'x' } }), 'switch.err.starting', AGY_TO],
-    ['a sleeping session (wake it first)', claude({ sleeping: true }), 'switch.err.asleep', AGY_TO],
     ['a session in no pane', claude({ pane: null }), 'switch.err.noPane', AGY_TO],
+    [
+      'pi asleep',
+      claude({ agent: 'pi', sleeping: true, status: 'sleeping', pane: null }),
+      'switch.err.otherAgent',
+      AGY_TO,
+    ],
+    ['Codex asleep', claude({ agent: 'codex', sleeping: true, status: 'sleeping' }), 'switch.err.otherAgent', AGY_TO],
+    [
+      'a sleeper herdr gave no session id',
+      claude({ sleeping: true, status: 'sleeping', session: null }),
+      'switch.err.noSession',
+      AGY_TO,
+    ],
+    [
+      'a sleeper with no folder',
+      claude({ sleeping: true, status: 'sleeping', cwd: undefined }),
+      'switch.err.noFolder',
+      AGY_TO,
+    ],
     [
       'a card herdr gave no session id yet',
       claude({ key: 'pane-w1:p1', session: null }),
@@ -343,6 +373,7 @@ test('every key the checks and the decision give has its text in each language, 
         head: 'agy:x',
         session: SID,
         file: '/x',
+        cwd: '/w',
         step: 3,
         type: 15,
         reasons: 'x',

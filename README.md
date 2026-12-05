@@ -1271,9 +1271,9 @@ failure, the old session stays untouched.
 ## Switch
 
 `board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut]` (or
-`--session <id|name|pane>`) moves a live Claude Code session to Antigravity (`agy`), or an agy
-session to Claude Code, in its own pane and with its whole conversation, not a summary as Handoff
-gives. The card stays the same card under the new session's id: its lane, note, threads, time,
+`--session <id|name|pane>`) moves a Claude Code session to Antigravity (`agy`), or an agy session
+to Claude Code, in its own pane (one asleep without being woken, below) and with its whole
+conversation, not a summary as Handoff gives. The card stays the same card under the new session's id: its lane, note, threads, time,
 schedule and chain go along (`sessionLog` names the log the conversation is kept in). Its name goes
 along too: the file a move writes for Claude Code ends with Claude Code's own records of the name,
 so the session it resumes is not named after its folder.
@@ -1312,6 +1312,35 @@ other scheduled runs wait and go to the session the card ends up with, and so do
 the session's thread question or decision. Every other write of the board into the pane (wake, a
 tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
 the pane alone until the move ends (`src/adapters/pane-guard.ts`).
+
+A session asleep moves too, without being woken: the move finds it where wake would wake it, from
+wake's own records, and has wake hold it meanwhile (by its pane, or by its session id where wake
+closed its pane). Asleep in its pane (labelled `💤 <name>`), nothing is asked to leave and the
+target's line is typed there; where wake closed its pane, the target starts in a new tab where it
+was (its workspace, its tab's label, its folder), opened the way a wake opens one. Once the target
+runs, the card follows it as for any move, wake forgets the sleeper and the pane's 💤 label goes: the
+session ends awake. A failure leaves it asleep as wake keeps it: the target's files are removed, its
+wake line is typed back at the prompt of its own pane (not run), or the tab opened for it is
+closed. It is refused, with nothing changed, when wake is off (what wake keeps of it would outlast
+the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
+runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
+and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
+own wake, sleep and Telegram router leave it alone, by its pane, session id or name. Wake keeps
+that hold in memory for ten minutes at most, so while the record is there, the move under way
+included, the web board's look has wake hold the sleeper again at each pass (every 30 seconds; a
+renewal wake does not answer in time leaves the hold as it is). Two windows are left: up to one
+look after wake starts again, and a web board that is down for more than ten minutes while wake
+runs. The target is written for the folder wake recorded for the sleeper, not the one its pane's
+shell shows now. Once the card followed the target, wake is asked to forget the old session, three
+times. When it still does not, the move is done and says so, and its record stays, holding no
+pane: wake holds the old session by its id instead, so the target can be messaged and put to sleep
+as any session, and each look asks wake once more until it forgets (the card carries the move
+meanwhile, with that line). A move of that card is refused meanwhile with the same line. Give-up
+asks wake once more; when wake still does not forget, or is off, the record goes at your word, and
+the answer says that wake still keeps the old session, which must not be woken (nothing holds it
+from then on, so a Telegram message to its topic can wake it; keeping it asleep without wake's
+answer is #1172). A node's sleeper
+moves on the node the same way.
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
@@ -1369,8 +1398,10 @@ Claude…**, right after **Continue in another agent…**, where the other agent
 computer (`switchTo`; a node's card, its node's row) and the board may change things. Other
 agents' cards, a board without the other agent, a read-only board and a node's own page (its moves
 go through its master) have no such item. The item is gray with the move's own refusal while the
-session works, sleeps, waits in a dialog or has helpers running, or while an entry of the schedule
-acts on it (a restart, a sleep, a turn's resume). Its window takes the profile (a
+session works, waits in a dialog or has helpers running, or while an entry of the schedule acts on
+it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, as it moves without
+being woken (its window says so, and where the target starts); what only the move can find out
+(wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
 move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
 box that trusts the session's folder (off), and says what will not travel. A refusal shows as the
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
@@ -1390,7 +1421,11 @@ press, or the item of a menu opened from the card (a menu opened from the sheet 
 command to copy), arms it and says what giving up does (while the source runs nowhere, its card
 leaves the board and its schedule entries can be missed); and the command that gives it up to copy
 where the board names one; once given up, the card shows so until the board's next look drops the
-move. The moved card offers the move back; there is no undo. Code: `web/src/models/switch.ts`,
+move. A sleeper's card is drawn whole while it moves and while it shows how its move ended. A card
+that moved while wake did not forget its old sleeper carries that move, kept, with **Give up**, whose
+armed line says that the card stays where it is and wake is asked once more; it holds no pane, so only another move of the card waits (gray with the service's refusal), and its
+Sleep, Write, send box (its Enter too) and the rest go on. The moved card offers the move back;
+there is no undo. Code: `web/src/models/switch.ts`,
 `web/src/hooks/useSwitch.ts`, `web/src/components/fork/SwitchPop.tsx`.
 
 A session of another device moves on that device, asked through the master (`board switch` on the

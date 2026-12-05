@@ -682,7 +682,8 @@ function SwitchLine({ item }: { item: Item }) {
   const offer = line.kind === 'kept' && !data?.nodeMaster
   // Give up pressed once: the line says what giving up does, and a screen reader hears it.
   const armed = offer && armedAt !== null
-  const hint = t('switch.card.giveUpArmed')
+  // A card that moved already, its move waiting only for wake (#1129), stays where it is.
+  const hint = t(item.switching?.waitsForWake ? 'switch.card.giveUpArmedWake' : 'switch.card.giveUpArmed')
   return (
     <div className={classNames('now switch', line.kind)} title={armed ? hint : line.title}>
       {line.kind === 'moving' ? (
