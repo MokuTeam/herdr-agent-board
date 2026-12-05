@@ -1325,8 +1325,13 @@ closed. It is refused, with nothing changed, when wake is off (what wake keeps o
 the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
 runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
 and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
-own wake, sleep and Telegram router leave it alone, by its pane, session id or name. A node's
-sleeper moves on the node the same way.
+own wake, sleep and Telegram router leave it alone, by its pane, session id or name; while its record
+is there, the web board's look has wake hold it again at each pass, so neither the hold's ten
+minutes nor a wake started again let wake wake the old session beside the target. The target is
+written for the folder wake recorded for the sleeper, not the one its pane's shell shows now. Once
+the card followed the target, wake is asked to forget the old session, three times; when it still
+does not, the move is done and says so, and its record stays, holding no pane, until a look gets
+wake to forget it. A node's sleeper moves on the node the same way.
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
