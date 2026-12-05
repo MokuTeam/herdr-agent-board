@@ -1461,6 +1461,51 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     await turn(node, 'Stop')
     expect(runs()).toEqual([{ phase: 'started' }])
 
+    const working = codexPane(node.box, 'working')
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [working], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: working } },
+    })
+    await waitFor('master sees worker busy', async () => {
+      const { items } = await fetch(`${restarted.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'working')
+    })
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('checkpoint before offline delivery')).code).toBe(0)
+    await turn(node, 'Stop')
+    const offlineRun = () =>
+      db
+        .query("SELECT phase FROM thread_continuations WHERE thread = (SELECT id FROM threads WHERE key = 'atlas-2')")
+        .get()
+    await waitFor(
+      'offline candidate queued while busy',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'queued',
+    )
+    await node.proxy.cut('drop')
+    await waitFor(
+      'offline attempt reserved',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'dispatching',
+    )
+    // Advance only this occurrence across the receipt deadline.
+    db.query("UPDATE thread_continuations SET reserved_at = ? WHERE phase = 'dispatching'").run(Date.now() - 31_000)
+    await waitFor(
+      'offline attempt expired',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'missed',
+    )
+    node.proxy.restore()
+    await waitFor('worker link returned', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.some(
+        (d: { id: string; link?: { state: string } }) => d.id === node.id && d.link?.state === 'online',
+      )
+    })
+    await turn(node, 'Stop')
+    expect(offlineRun()).toEqual({ phase: 'missed' })
+    const shown = await thread(restarted.url, 'atlas-2')
+    expect(shown?.entries.filter(e => e.text.includes('no native start for atlas-2'))).toHaveLength(1)
+    expect(prompts(node.box)).toHaveLength(1)
+    expect(node.proxy.requests.filter(req => req.includes('/message'))).toHaveLength(1)
+
     const replacement = { ...idle, agent: 'claude' }
     node.box.state({
       'api snapshot': { result: { snapshot: { panes: [replacement], tabs: [], workspaces: [] } } },
