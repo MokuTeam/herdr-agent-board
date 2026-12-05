@@ -128,6 +128,7 @@ function herdrAgy(
 
 type Shown = {
   key: string
+  name?: string
   agent?: string
   sleeping?: boolean
   pane?: string | null
@@ -229,7 +230,12 @@ test('pane gone: sleeping agy card stays and Wake opens a new tab in its workspa
   herdrAgy(box, cwd, { own: false })
   const { card, post } = await board(box, { wake: false }, agyRoot)
   const shown = await card()
-  assert.deepEqual([shown.sleeping, shown.pane ?? null, shown.workspace], [true, null, 'Server'])
+  // What #1180 leaves as it was: an agy card asleep with no name of its own shows the name wake
+  // recorded (here the terminal's title), the one a move of it to Claude Code takes.
+  assert.deepEqual(
+    [shown.sleeping, shown.pane ?? null, shown.workspace, shown.name],
+    [true, null, 'Server', 'Gemini Dev'],
+  )
   const r = await post('wake')
   assert.equal(r.status, 200, JSON.stringify(r.body))
   expect(box.calls().find(c => c[0] === 'tab' && c[1] === 'create')).toEqual([

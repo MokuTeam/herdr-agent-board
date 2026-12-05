@@ -18,7 +18,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -37,7 +37,6 @@ import {
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
-import { slugName } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
@@ -61,33 +60,6 @@ import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
-
-/**
- * Automatic display name for an Antigravity (`agy`) pane (#650): `agy` does not update the
- * terminal title, so prefer herdr's agent name, a non-numeric tab label (set by `spawn-agent
- * --name`), pane label, or conversation title before falling back to the shell's terminal title.
- */
-export function agyAutoName(opts: {
-  agentName?: string | undefined
-  tabLabel?: string | undefined
-  paneLabel?: string | undefined
-  title?: string | undefined
-  terminalTitle?: string | undefined
-  paneId: string
-}): string {
-  const herdrName = opts.agentName?.trim() || ''
-  const rawTab = opts.tabLabel?.trim() || ''
-  const tabLabel = rawTab && !/^\d+$/.test(rawTab) ? rawTab : ''
-  // Keep spawn-agent's original capitalization when herdr's lowercased slug matches the tab label.
-  if (herdrName && tabLabel && slugName(tabLabel) === herdrName) return tabLabel
-  if (herdrName) return herdrName
-  if (tabLabel) return tabLabel
-  const paneLabel = opts.paneLabel?.trim() || ''
-  if (paneLabel) return paneLabel
-  const title = opts.title?.trim() || ''
-  if (title) return title
-  return opts.terminalTitle?.trim() || opts.paneId
-}
 
 /** MokuPilot's call agents (#326), read only where it is not turned off and has run here (looked up once a minute). */
 const callAgentsHere = callAgentsGate()
@@ -403,8 +375,6 @@ export async function collect(
   const cards = allCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
-  const tabLabels = hasAgyPane ? new Map(snap.tabs.map(tab => [tab.tab_id, tab.label ?? ''])) : null
-  const agentNames = hasAgyPane ? new Map((snap.agents ?? []).map(a => [a.pane_id, a.name ?? ''])) : null
   const now = Date.now()
   const stuckMin = bgTaskStuckMin(cfg.bgTaskStuckMin)
   const agyMeta = new Map<
@@ -660,14 +630,7 @@ export async function collect(
       : null
     if (bgTasks && status !== 'blocked') status = 'working'
     const name = agyPane
-      ? agyAutoName({
-          agentName: agentNames?.get(p.pane_id) || p.name,
-          tabLabel: p.tab_id ? tabLabels?.get(p.tab_id) : undefined,
-          paneLabel: p.label,
-          title: session ? deps.agy.sessionTitle(session) : undefined,
-          terminalTitle: p.terminal_title_stripped,
-          paneId: p.pane_id,
-        })
+      ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
       : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
     add(

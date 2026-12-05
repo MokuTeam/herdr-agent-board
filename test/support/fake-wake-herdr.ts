@@ -30,6 +30,8 @@ export interface FakeWakeHerdr extends WakeHerdr {
   /** `worktree`: what herdr says of a workspace opened for a git worktree (#317). */
   workspaces: { workspace_id: string; label?: string; worktree?: unknown }[]
   tabs: { tab_id: string; workspace_id: string; label?: string; number?: number }[]
+  /** herdr's agent names (`herdr agent rename`), the snapshot's `agents`; none: the snapshot has no such list. */
+  agents?: { pane_id: string; name?: string }[]
   /**
    * Pane → its shell's process name as herdr reports it (`pwsh.exe`, `-bash`, a path); none: herdr
    * lists no foreground process, so a pane with no entry and not in `busy` counts as at the prompt
@@ -93,6 +95,7 @@ export function fakeWakeHerdr(
           workspaces: fake.workspaces,
           tabs: fake.tabs,
           panes: fake.panes,
+          ...(fake.agents && { agents: fake.agents }),
           ...(focused && { focused_pane_id: focused }),
         }),
       })
