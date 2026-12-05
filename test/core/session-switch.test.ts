@@ -37,6 +37,13 @@ describe('parseSwitchArgs and parseSwitchTarget', () => {
       trust: true,
       json: true,
     })
+    expect(parseSwitchArgs(['--to', 'agy', '--allow-cut'])).toEqual({
+      ok: true,
+      to: { agent: 'agy' },
+      trust: false,
+      json: false,
+      allowCut: true,
+    })
     expect(parseSwitchArgs(['--to', 'Claude', '--model=gemini-3.1-pro'], 'pane-w1:p2')).toEqual({
       ok: true,
       session: 'pane-w1:p2',
@@ -92,9 +99,9 @@ describe('parseSwitchArgs and parseSwitchTarget', () => {
       giveUp: true,
       json: true,
     })
-    for (const more of [['--to', 'agy'], ['--trust'], ['--model', 'opus']]) {
+    for (const more of [['--to', 'agy'], ['--trust'], ['--model', 'opus'], ['--allow-cut']]) {
       const r = parseSwitchArgs(['--give-up', ...more])
-      expect(r.ok ? '' : r.error).toMatch(/^--give-up takes no --to, --model or --trust/)
+      expect(r.ok ? '' : r.error).toMatch(/^--give-up takes no --to, --model, --trust or --allow-cut/)
     }
   })
 
@@ -347,7 +354,10 @@ test('every key the checks and the decision give has its text in each language, 
         master: 'Office',
         how: 'board switch x --give-up',
         cmd: 'board switch x --give-up',
+        size: 1_500_000,
+        limit: 1_400_000,
         count: 2,
+        image: 'a'.repeat(64),
         minutes: 240,
       })
       expect(text, key).not.toBe(key)

@@ -12,7 +12,13 @@ import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adap
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import { processStamp } from '../../src/adapters/port-owner.ts'
 import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
-import { readSessionHead, readSessionLog, sessionLogDir } from '../../src/adapters/session-log-store.ts'
+import {
+  appendSessionLog,
+  readSessionHead,
+  readSessionLog,
+  sessionLogDir,
+  updateSessionHead,
+} from '../../src/adapters/session-log-store.ts'
 import { claudeSessionFile, linesOf } from '../../src/adapters/session-switch-files.ts'
 import {
   createMoveRecord,
@@ -23,8 +29,9 @@ import {
 } from '../../src/adapters/switch-records.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
-import type { SessionEvent } from '../../src/core/session-log.ts'
-import { renderAgy } from '../../src/core/session-log-agy.ts'
+import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
+import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
+import { importClaude } from '../../src/core/session-log-claude.ts'
 import { TURN_RESUME_KIND } from '../../src/core/turn-resume.ts'
 import type { BoardWake } from '../../src/integrations/wake.ts'
 import {
@@ -44,6 +51,7 @@ import type { AgyOps } from '../../src/services/wake/agy.ts'
 import { exitBookkeeping, resumeBookkeeping } from '../support/claude-bookkeeping.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { pngHeader } from '../support/image-headers.ts'
 import { trustScreen } from '../support/trust-screen.ts'
 
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
@@ -396,6 +404,197 @@ describe('a move that goes through', () => {
     expect(w.wakeCalls).toEqual([])
     expect(listMoveRecords()).toEqual([])
     expect(readCard(SID)?.name).toBe(NAME)
+  })
+
+  /** A blob reader for a view with no images. */
+  const none = (): undefined => undefined
+
+  /** Whether a move's outcome says agy may not show its model the start (switch.cut, whatever its numbers). */
+  const cutSaid = (text: string): boolean => text.includes(t('switch.cut', { size: 0, limit: 0 }).split(':')[0] ?? '')
+
+  test('to agy, longer than agy shows its model: refused before anything is typed, held or kept, unless --allow-cut', async () => {
+    const size = agyViewSize(importClaude(CLAUDE_LINES, { session: SID }).events, none).bytes
+    const log = `claude-${SID}`
+    // One character above the limit: refused, nothing typed, held, recorded or read into the log.
+    const w = world('claude', SID)
+    claudeSource(w)
+    w.ports.agyViewLimit = size - 1
+    const ask = (allowCut?: boolean) =>
+      switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {}, allowCut })
+    expect(await ask()).toEqual({ ok: false, error: t('switch.err.agyCut', { name: NAME, size, limit: size - 1 }) })
+    expect(runs(w)).toEqual([])
+    expect(w.wakeCalls).toEqual([])
+    expect(listMoveRecords()).toEqual([])
+    expect(readSessionLog(log).events).toEqual([])
+    expect(readSessionHead(log)).toBeNull()
+    expect(readCard(SID)?.name).toBe(NAME)
+    // Moved anyway: it goes, and says agy may not show its model the start.
+    const out = await ask(true)
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text.split('\n').at(-1)).toBe(t('switch.cut', { size, limit: size - 1 }))
+    expect(cutSaid(out.text)).toBe(true)
+    expect(runs(w)).toEqual([`board resume --agy ${out.session}`])
+  })
+
+  test('to agy, as long as agy shows its model: not refused, nothing said of a cut', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    w.ports.agyViewLimit = agyViewSize(importClaude(CLAUDE_LINES, { session: SID }).events, none).bytes
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(cutSaid(out.text)).toBe(false)
+  })
+
+  test('to agy, under the limit in characters but over it in bytes (Cyrillic): refused, as agy counts bytes', async () => {
+    const events = importClaude(CLAUDE_LINES, { session: SID }).events
+    // The same view counted in characters (user and assistant text only here).
+    const textOf = (e: SessionEvent): string =>
+      e.kind === 'user'
+        ? e.parts.map(p => (p.type === 'text' ? p.text : '')).join('')
+        : e.kind === 'assistant'
+          ? e.text
+          : ''
+    const chars = events.reduce((n, e) => n + 90 + textOf(e).length, 0)
+    const size = agyViewSize(events, none).bytes
+    expect(size).toBeGreaterThan(chars)
+    const w = world('claude', SID)
+    claudeSource(w)
+    w.ports.agyViewLimit = chars
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    expect(out).toEqual({ ok: false, error: t('switch.err.agyCut', { name: NAME, size, limit: chars }) })
+    expect(runs(w)).toEqual([])
+  })
+
+  test('to agy, under the limit by its text, over it with its images: refused, as agy counts an image by its pixels', async () => {
+    const shot = pngHeader(2000, 1000)
+    const lines = [
+      ...CLAUDE_LINES,
+      rec('a3', 'a2', {
+        type: 'assistant',
+        message: {
+          id: 'm3',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-x',
+          content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'shot.png' } }],
+        },
+      }),
+      user('u3', 'a3', [
+        {
+          type: 'tool_result',
+          tool_use_id: 'toolu_1',
+          content: [
+            { type: 'text', text: 'shot.png' },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: Buffer.from(shot).toString('base64') },
+            },
+          ],
+        },
+      ]),
+      asst('a4', 'u3', 'm4', 'A wide shot.'),
+    ]
+    const events = importClaude(lines, { session: SID }).events
+    const textOnly = events.map(e =>
+      e.kind === 'tool_result' ? { ...e, parts: e.parts.filter(p => p.type === 'text') } : e,
+    )
+    const text = agyViewSize(textOnly, none).bytes
+    const w = world('claude', SID)
+    claudeSource(w, lines)
+    w.ports.agyViewLimit = text
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    // The image in the result, 2000 x 1000 pixels / 250, read from the source before the log keeps it.
+    expect(out).toEqual({ ok: false, error: t('switch.err.agyCut', { name: NAME, size: text + 8_000, limit: text }) })
+    expect(runs(w)).toEqual([])
+  })
+
+  test('to agy, an image of the view the log does not hold: refused before anything is typed, held or kept, --allow-cut or not', async () => {
+    const lines = [
+      ...CLAUDE_LINES,
+      rec('a3', 'a2', {
+        type: 'assistant',
+        message: {
+          id: 'm3',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-x',
+          content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'shot.png' } }],
+        },
+      }),
+      user('u3', 'a3', [
+        {
+          type: 'tool_result',
+          tool_use_id: 'toolu_1',
+          content: [
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: 'image/png',
+                data: Buffer.from(pngHeader(640, 480)).toString('base64'),
+              },
+            },
+          ],
+        },
+      ]),
+      asst('a4', 'u3', 'm4', 'A small shot.'),
+    ]
+    const w = world('claude', SID)
+    claudeSource(w, lines)
+    // An earlier read kept the conversation in the log, and the image's file is gone from it since.
+    const log = `claude-${SID}`
+    const got = importClaude(lines, { session: SID })
+    appendSessionLog(log, got.events)
+    updateSessionHead(log, () => ({
+      head: { provider: 'claude', session: SID },
+      marks: { [markKey('claude', SID)]: got.upTo ?? '' },
+    }))
+    const image = [...got.blobs.keys()][0] ?? ''
+    expect(image).not.toBe('')
+    for (const allowCut of [undefined, true])
+      expect(
+        await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {}, allowCut }),
+      ).toEqual({ ok: false, error: t('switch.err.imageMissing', { name: NAME, image }) })
+    expect(runs(w)).toEqual([])
+    expect(w.wakeCalls).toEqual([])
+    expect(listMoveRecords()).toEqual([])
+    expect(readCard(SID)?.name).toBe(NAME)
+  })
+
+  test('to agy with a tool result over 48 KiB: moved, never refused for it, and the outcome says how many agy shows cut', async () => {
+    const lines = [
+      ...CLAUDE_LINES,
+      rec('a3', 'a2', {
+        type: 'assistant',
+        message: {
+          id: 'm3',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-x',
+          content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'cat big.log' } }],
+        },
+      }),
+      user('u3', 'a3', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'x'.repeat(60_000) }]),
+      asst('a4', 'u3', 'm4', 'Read it.'),
+    ]
+    expect(agyViewSize(importClaude(lines, { session: SID }).events, none).toolsCut).toBe(1)
+    const w = world('claude', SID)
+    claudeSource(w, lines)
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text.split('\n').at(-1)).toBe(t('switch.toolsCut', { count: 1 }))
+    expect(cutSaid(out.text)).toBe(false)
+    expect(runs(w)).toEqual([`board resume --agy ${out.session}`])
+  })
+
+  test('to Claude Code: not measured, however far past what agy shows (Claude Code compacts it itself)', async () => {
+    const w = world('agy', AGY)
+    agySource(w)
+    w.ports.agyViewLimit = 1
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(agyViewSize(readSessionLog(`agy-${AGY}`).events, none).bytes).toBeGreaterThan(1)
+    expect(cutSaid(out.text)).toBe(false)
   })
 
   test("agy to Claude: a conversation of agy's own, its log started from it", async () => {

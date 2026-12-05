@@ -27,6 +27,7 @@ import {
   userInputStep,
   watermarkIdx,
 } from './agy-steps.ts'
+import { imageSize } from './image-size.ts'
 import {
   blobName,
   eventId,
@@ -44,6 +45,123 @@ export const AGY_PROVIDER = 'agy'
 /** How a summary is written to agy: a user's message that says what it is (agy's own checkpoint step is not written). */
 export const SUMMARY_PREFIX = '[Summary of the earlier conversation, carried over]\n'
 
+/**
+ * How much of a conversation agy shows its model, in agyViewSize's UTF-8 bytes. Measured on agy
+ * 1.5.24 with its Gemini models (#1120): it shows about the last 1.49 MB of a conversation's steps,
+ * each step counting the UTF-8 bytes of its text and about 86 more, a tool result as agy shows it
+ * (AGY_TOOL_SHOWN), and leaves whole steps before that out without a word; its own checkpoint on a
+ * later turn covers only what the model saw. The same turns in Russian (about 1.8 bytes a character)
+ * kept 72 of 167 in view where the English ones kept 125: the budget is in bytes. Three shapes of
+ * history gave that same budget, and this measure on English text checked it: 1,392,323 shown whole
+ * (117 turns of 117), 1,475,648 whole, 1,511,358 without its first two turns of 127. This limit
+ * keeps a margin under it.
+ */
+export const AGY_VIEW_LIMIT = 1_400_000
+
+/** What each event counts on top of its text: the about 86 bytes a step counted (#1120), rounded up. */
+const AGY_EVENT_COST = 90
+
+/**
+ * How much of one tool result agy shows its model (#1120, agy 1.5.24): its first 48 KiB, then a
+ * notice "<truncated N bytes>"; the history's budget counts the result as shown, not whole (of 40
+ * turns with a 100k result each, 29 were in view). A user's or an assistant's text is not cut.
+ */
+export const AGY_TOOL_SHOWN = 49_152
+
+/** What agy's notice after a tool result it cut counts, about. */
+const AGY_TOOL_NOTICE = 30
+
+/**
+ * What an image costs agy's budget (#1120, measured on agy 1.5.24 with its Gemini models, asking
+ * the model which turns it saw of synthetic conversations of 100 to 250 turns with one image a
+ * turn): its pixels, not its file's bytes, width x height / AGY_IMAGE_PIXELS and at least
+ * AGY_IMAGE_MIN. Measured: 100x100 (a 3.5 KB and a 30 KB file) and 500x500, 3.3k to 3.4k each;
+ * 1000x1000, 3.9k to 4.0k; 2000x1000, 7.9k to 8.1k; 2000x2000, 15.9k to 16.4k; 3000x3000, written
+ * unscaled as the board writes it, 35.2k to 36.6k. The same for an image in a user's message and in
+ * a tool result, on top of a tool result's text (AGY_TOOL_SHOWN is about text only). In 45 real
+ * Claude Code views: 50 images in 10 views, all in tool results, 31 PNG and 19 JPEG, the largest
+ * side 1920; by this rule the heaviest view carries 49k of images.
+ */
+const AGY_IMAGE_MIN = 3_400
+const AGY_IMAGE_PIXELS = 250
+
+/**
+ * The pixels an image counts when its size cannot be read: another format than PNG or JPEG, a header
+ * that cannot be read (a blob that is not there is counted so too, and agyViewSize names it: a move
+ * refuses it). shortcut: 2000 x 2000, so such an image larger than 2000 a side is undercounted; read
+ * their headers when GIF or WebP turn up in logs.
+ */
+const AGY_IMAGE_UNREAD = 2000 * 2000
+
+/** What one image costs agy's budget, by the size in its header (core/image-size.ts). */
+export function agyImageCost(bytes: Uint8Array | undefined): number {
+  const size = bytes ? imageSize(bytes) : null
+  const pixels = size ? size.width * size.height : AGY_IMAGE_UNREAD
+  return Math.max(AGY_IMAGE_MIN, Math.ceil(pixels / AGY_IMAGE_PIXELS))
+}
+
+/**
+ * The UTF-8 bytes of `s`, as an encoder writes it, counted over its code units without a copy: 1,
+ * 2 or 3 for a unit, 4 for a surrogate pair, 3 for a lone surrogate (written as U+FFFD).
+ */
+export function utf8Bytes(s: string): number {
+  let n = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4
+      i++
+    } else n += 3
+  }
+  return n
+}
+
+/**
+ * What a move hands agy of a log, as agy counts it (AGY_VIEW_LIMIT): over the model's view, the
+ * UTF-8 bytes of each event's text as the renderer writes it (a user's and a tool result's text
+ * parts, an assistant's text with its calls' names and inputs as JSON, a summary after its
+ * SUMMARY_PREFIX, a note in its system wrapper), a tool result's at most AGY_TOOL_SHOWN and its
+ * notice, each image by its pixels (agyImageCost, its bytes from `blob` as renderAgy takes them),
+ * and AGY_EVENT_COST each. It also counts what the renderer does not write, which errs to the
+ * refusing side: a tool result without its call, an empty assistant event, a user's image (a
+ * user's message of images only is not written at all). `toolsCut`: how many tool results in the
+ * view agy shows cut. `missing`: the first image of the view whose bytes `blob` does not give,
+ * which the renderer cannot write.
+ */
+export function agyViewSize(
+  events: readonly SessionEvent[],
+  blob: AgyRenderOptions['blob'],
+): { bytes: number; toolsCut: number; missing?: string } {
+  let n = 0
+  let toolsCut = 0
+  let missing: string | undefined
+  for (const e of modelView(events)) {
+    n += AGY_EVENT_COST
+    if (e.kind === 'user' || e.kind === 'tool_result') {
+      let text = 0
+      for (const p of e.parts)
+        if (p.type === 'text') text += utf8Bytes(p.text)
+        else {
+          const bytes = blob(p.blob)
+          if (!bytes) missing ??= p.blob
+          n += agyImageCost(bytes)
+        }
+      if (e.kind === 'tool_result' && text > AGY_TOOL_SHOWN) {
+        text = AGY_TOOL_SHOWN + AGY_TOOL_NOTICE
+        toolsCut++
+      }
+      n += text
+    } else if (e.kind === 'assistant') {
+      n += utf8Bytes(e.text)
+      for (const c of e.calls) n += utf8Bytes(c.name) + utf8Bytes(JSON.stringify(c.input) ?? '')
+    } else if (e.kind === 'summary') n += utf8Bytes(SUMMARY_PREFIX) + utf8Bytes(e.text)
+    else n += NOTE_WRAP_BYTES + utf8Bytes(e.text)
+  }
+  return { bytes: n, toolsCut, ...(missing !== undefined && { missing }) }
+}
+
 /** System message sources that are the harness's own context: dropped and counted. Any other source is a note. */
 const HARNESS_SOURCE = /^(|hook_.*|plan_mode_.*|work_efficiently_reminder)$/
 
@@ -52,6 +170,12 @@ const NOTE_SOURCE = 'note'
 
 const SYSTEM_WRAP =
   'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n'
+
+/** A note as agy shows it its model, and as the renderer writes it in the transcript. */
+const noteContent = (text: string): string => `${SYSTEM_WRAP}<SYSTEM_MESSAGE>\n${text}\n</SYSTEM_MESSAGE>`
+
+/** What a note's wrapper counts in agyViewSize, besides its text. */
+const NOTE_WRAP_BYTES = utf8Bytes(noteContent(''))
 
 const iso = (ms: number): string => new Date(ms).toISOString()
 
@@ -323,7 +447,7 @@ export function renderAgy(events: readonly SessionEvent[], opts: AgyRenderOption
       }
       case 'note':
         put(systemMessageStep(idx, at, opts, ev.text, ev.source || NOTE_SOURCE), at, 'SYSTEM', 'SYSTEM_MESSAGE', {
-          content: `${SYSTEM_WRAP}<SYSTEM_MESSAGE>\n${ev.text}\n</SYSTEM_MESSAGE>`,
+          content: noteContent(ev.text),
         })
         break
     }

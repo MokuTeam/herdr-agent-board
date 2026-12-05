@@ -122,7 +122,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
       },
     },
     {
-      // { to: 'agy' | 'claude[:<profile>]', model?, trust? }: the page's move, or { giveUp: true }. It
+      // { to: 'agy' | 'claude[:<profile>]', model?, trust?, allowCut? }: the page's move, or { giveUp: true }. It
       // presses keys in a session, so a page of another origin is refused.
       method: 'POST',
       path: /^\/api\/session\/([^/]+)\/switch$/,
@@ -152,6 +152,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
           textOf(body.to).trim(),
           ...(model ? ['--model', model] : []),
           ...(body.trust === true ? ['--trust'] : []),
+          ...(body.allowCut === true ? ['--allow-cut'] : []),
           '--json',
           '--session',
           item.key,

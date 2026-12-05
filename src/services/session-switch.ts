@@ -75,7 +75,7 @@ import { nodeConfig } from '../core/nodes.ts'
 import { DEFAULT_PROFILE, type Profile } from '../core/profiles.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { ChangedWhileReadError, type ImportResult, type LogHead, markKey, RewoundError } from '../core/session-log.ts'
-import { importAgy, renderAgy } from '../core/session-log-agy.ts'
+import { AGY_VIEW_LIMIT, agyViewSize, importAgy, renderAgy } from '../core/session-log-agy.ts'
 import { importClaude, renderClaude } from '../core/session-log-claude.ts'
 import {
   giveUpHow,
@@ -146,6 +146,8 @@ export interface SwitchPorts extends SwitchBase {
    * builds these ports (its looks and give-up read no conversation), so it never collects.
    */
   reading: FileLinesOptions
+  /** How much of a conversation agy shows its model (AGY_VIEW_LIMIT); a test's own. */
+  agyViewLimit?: number
   agyOps: AgyOps
   readCard(key: string): Card | null
   /** The Claude home of a profile folder: its running sessions and where a session's file is. */
@@ -187,6 +189,8 @@ export interface SwitchRequest {
   caller: SwitchCaller
   /** How give-up names this move where it works: on a node a master claimed, on the master (MoveRecord.giveUpAt). */
   giveUpAt?: { key: string; master?: string } | undefined
+  /** --allow-cut: to agy though agy may not show its model the start of the conversation. */
+  allowCut?: boolean | undefined
 }
 
 export type SwitchResult =
@@ -439,6 +443,37 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       dropMoveRecord(it.key)
       return no('switch.err.empty')
     }
+    // What agy would show its model of the log (#1120): the start of a longer one may never reach
+    // it, without a word (the limit sits under agy's own cut). Measured here only, before the source
+    // leaves: what a late turn adds after the source left is small beside the limit. Claude Code
+    // compacts a long history by itself.
+    let cut: { size: number; limit: number } | null = null
+    // Tool results agy shows its model cut after their first 48 KiB (it tells the model so): said, never refused.
+    let toolsCut = 0
+    if (r.to.agent === AGY_AGENT) {
+      const kept = readSessionLog(log).events
+      const have = new Set(kept.map(e => e.id))
+      // The images of what was just read are not in the log yet: they come from the read.
+      const view = agyViewSize(
+        [...kept, ...first.events.filter(e => !have.has(e.id))],
+        sha => first.blobs.get(sha) ?? readSessionBlob(log, sha) ?? undefined,
+      )
+      // An image the log does not hold: the target could not be written once the source left its
+      // pane, and the move would be undone. Refused here, before anything is kept, held or typed,
+      // --allow-cut or not.
+      if (view.missing) {
+        dropMoveRecord(it.key)
+        return no('switch.err.imageMissing', { image: view.missing })
+      }
+      const size = view.bytes
+      toolsCut = view.toolsCut
+      const limit = p.agyViewLimit ?? AGY_VIEW_LIMIT
+      if (size > limit && !r.allowCut) {
+        dropMoveRecord(it.key)
+        return no('switch.err.agyCut', { size, limit })
+      }
+      if (size > limit) cut = { size, limit }
+    }
     const mark = keepRead(log, source, first, after)
     addLeft(left, first.left)
 
@@ -535,6 +570,8 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     const text = [
       t('switch.ok', { name, target: targetName(target), pane, session: target.session }),
       ...(Object.keys(left).length ? [t('switch.left', { list: leftText(left) })] : []),
+      ...(cut ? [t('switch.cut', cut)] : []),
+      ...(toolsCut ? [t('switch.toolsCut', { count: toolsCut })] : []),
     ].join('\n')
     return { ok: true, from: it.key, to: target.session, session: target.session, log, text, left }
   } catch (err) {

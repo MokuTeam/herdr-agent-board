@@ -96,7 +96,7 @@ async function post(port: number, path: string, body: unknown, ms = 30_000): Pro
 async function viaBoard(
   port: number,
   key: string,
-  p: { to: SwitchTarget; model?: string; trust: boolean } | { giveUp: true },
+  p: { to: SwitchTarget; model?: string; trust: boolean; allowCut?: true } | { giveUp: true },
 ): Promise<SwitchOutcome> {
   const body =
     'giveUp' in p
@@ -105,6 +105,7 @@ async function viaBoard(
           to: p.to.profile ? `${p.to.agent}:${p.to.profile}` : p.to.agent,
           ...(p.model !== undefined && { model: p.model }),
           ...(p.trust && { trust: true }),
+          ...(p.allowCut && { allowCut: true }),
         }
   const r = await post(port, `/api/session/${encodeURIComponent(key)}/switch`, body, switchRunMs() + 60_000)
   if (!r) return { ok: false, error: t('switch.err.webDown') }
@@ -246,6 +247,7 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     trust: parsed.trust,
     caller: { by: own, pane: process.env.HERDR_PANE_ID || undefined },
     giveUpAt: giveUpAtOf(c.cfg, item.key),
+    allowCut: parsed.allowCut === true,
   })
 }
 

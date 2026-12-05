@@ -23,7 +23,7 @@ export interface SwitchTarget {
 }
 
 export const SWITCH_USAGE =
-  'board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust], or board switch [<session>] --give-up'
+  'board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut], or board switch [<session>] --give-up'
 
 /**
  * `--to`'s value (the body's `to`): agy, or claude with a profile or none. pi and Codex are refused
@@ -49,12 +49,22 @@ export function parseSwitchTarget(
 }
 
 export type ParsedSwitchArgs =
-  | { ok: true; session?: string; to: SwitchTarget; model?: string; trust: boolean; json: boolean; giveUp?: false }
+  | {
+      ok: true
+      session?: string
+      to: SwitchTarget
+      model?: string
+      trust: boolean
+      json: boolean
+      giveUp?: false
+      /** --allow-cut: a move to agy goes through though agy may not show its model the start (AGY_VIEW_LIMIT). */
+      allowCut?: true
+    }
   | { ok: true; session?: string; giveUp: true; json: boolean }
   | { ok: false; error: string }
 
 /**
- * `board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust]`, or
+ * `board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut]`, or
  * `board switch [<session>] --give-up` (a move kept as it is given up); the global --session wins.
  * `--json`: the outcome as one JSON line, for the web board that runs the command.
  */
@@ -64,6 +74,7 @@ export function parseSwitchArgs(words: readonly string[], globalSession?: string
   let trust = false
   let json = false
   let giveUp = false
+  let allowCut = false
   const rest: string[] = []
   for (let i = 0; i < words.length; i++) {
     const w = String(words[i])
@@ -85,6 +96,7 @@ export function parseSwitchArgs(words: readonly string[], globalSession?: string
     } else if (w === '--trust') trust = true
     else if (w === '--json') json = true
     else if (w === '--give-up') giveUp = true
+    else if (w === '--allow-cut') allowCut = true
     else if (w.startsWith('-')) return { ok: false, error: `unknown option "${w}". ${SWITCH_USAGE}` }
     else rest.push(w)
   }
@@ -92,8 +104,8 @@ export function parseSwitchArgs(words: readonly string[], globalSession?: string
     return { ok: false, error: `one session at a time: "${rest.join(' ')}". ${SWITCH_USAGE}` }
   const session = globalSession || rest[0]
   if (giveUp) {
-    if (to !== undefined || model !== undefined || trust)
-      return { ok: false, error: `--give-up takes no --to, --model or --trust. ${SWITCH_USAGE}` }
+    if (to !== undefined || model !== undefined || trust || allowCut)
+      return { ok: false, error: `--give-up takes no --to, --model, --trust or --allow-cut. ${SWITCH_USAGE}` }
     return { ok: true, ...(session && { session }), giveUp: true, json }
   }
   if (to === undefined) return { ok: false, error: `where to? ${SWITCH_USAGE}` }
@@ -106,6 +118,7 @@ export function parseSwitchArgs(words: readonly string[], globalSession?: string
     ...(model !== undefined && { model }),
     trust,
     json,
+    ...(allowCut && { allowCut: true as const }),
   }
 }
 
