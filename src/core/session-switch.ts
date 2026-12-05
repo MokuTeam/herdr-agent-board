@@ -4,23 +4,25 @@
 // i18n keys (i18n/switch-strings.ts).
 //
 // Pure: the service reads herdr, the card, the registries and the files, and hands them in.
-import { AGY_AGENT, isAgyItem } from './agy.ts'
+import { AGY_AGENT } from './agy.ts'
 import { CODEX_AGENT } from './codex.ts'
-import { handoffBlock } from './handoff.ts'
 import { t } from './lang.ts'
 import { CLAUDE_AGENT } from './launch/agents.ts'
 import { nodeKey } from './nodes.ts'
 import { PI_AGENT } from './pi.ts'
-import { MODEL_NEEDED, plainModel } from './resume.ts'
+import { MODEL_NEEDED, plainModel, SESSION_ID } from './resume.ts'
+import { type ItemSwitching, type SwitchAgent, type SwitchPhase, type SwitchTarget, same } from './switch-block.ts'
 
-/** The agents a session moves between. */
-export type SwitchAgent = typeof CLAUDE_AGENT | typeof AGY_AGENT
-
-/** Where a session moves: agy, or Claude in a profile (none named: the service picks one). */
-export interface SwitchTarget {
-  agent: SwitchAgent
-  profile?: string
-}
+export {
+  SWITCH_PHASES,
+  type SwitchAgent,
+  type SwitchCaller,
+  type SwitchCandidate,
+  type SwitchPhase,
+  type SwitchTarget,
+  switchAgentOf,
+  switchBlock,
+} from './switch-block.ts'
 
 export const SWITCH_USAGE =
   'board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut], or board switch [<session>] --give-up'
@@ -122,56 +124,6 @@ export function parseSwitchArgs(words: readonly string[], globalSession?: string
   }
 }
 
-/** A session as the board shows it, what the checks read. */
-export interface SwitchCandidate {
-  key: string
-  /** What runs it (`claude`, `agy`, `pi`, `codex`…); none: Claude. */
-  agent?: string | undefined
-  status?: string | undefined
-  sleeping?: boolean | undefined
-  pane?: string | null | undefined
-  /** Its native session id (Claude's, agy's conversation); none while herdr has not given one. */
-  session?: string | null | undefined
-  cwd?: string | undefined
-  helpers?: { running?: number | undefined; workflows?: number | undefined } | null | undefined
-  launchOnly?: boolean | undefined
-  launch?: unknown
-}
-
-/** The agent a session runs in, when board switch moves it: Claude Code or agy; null for any other. */
-export function switchAgentOf(it: Pick<SwitchCandidate, 'agent'>): SwitchAgent | null {
-  if (isAgyItem(it)) return AGY_AGENT
-  return (it.agent ?? CLAUDE_AGENT) === CLAUDE_AGENT ? CLAUDE_AGENT : null
-}
-
-/** Who asks for the move: the session that runs the command (its key), and the pane it runs in. */
-export interface SwitchCaller {
-  by?: string | undefined
-  pane?: string | undefined
-}
-
-const same = (a: string | null | undefined, b: string | null | undefined): boolean =>
-  !!a && !!b && a.toLowerCase() === b.toLowerCase()
-
-/**
- * Why the session cannot move to `to` now, as an i18n key, or '' when it can, from what the card
- * says: another agent than Claude Code or agy, still starting, asleep, in no pane, no native session
- * id (a card keyed pane-<id>: its conversation cannot be found), the session that
- * asks (it is mid-turn running this command), already in that agent (Claude to Claude is board
- * move), then handoff's checks: no folder, mid-turn, a dialog, helpers running.
- */
-export function switchBlock(it: SwitchCandidate, to: SwitchTarget, caller: SwitchCaller = {}): string {
-  const from = switchAgentOf(it)
-  if (!from) return 'switch.err.otherAgent'
-  if (it.launchOnly || it.launch) return 'switch.err.starting'
-  if (it.sleeping) return 'switch.err.asleep'
-  if (!it.pane) return 'switch.err.noPane'
-  if (!it.session) return 'switch.err.noSession'
-  if (same(caller.by, it.key) || same(caller.pane, it.pane)) return 'switch.err.self'
-  if (from === to.agent) return from === CLAUDE_AGENT ? 'switch.err.sameClaude' : 'switch.err.sameAgy'
-  return handoffBlock(it).replace(/^handoff\./, 'switch.')
-}
-
 /**
  * readyToSleep's why (services/actions.ts), read in the pane just before the move, as an i18n key;
  * '' for a why that is a text of its own (a profile the board does not know, herdr's error).
@@ -214,15 +166,6 @@ export function targetBlock(to: SwitchTarget, facts: TargetFacts): string {
   }
   return ''
 }
-
-/**
- * Where a move stands, as its record keeps it: checked (the source read into the log, nothing else
- * changed), exiting (the source is asked to leave its pane), asleep (it left; the target's files
- * may be half written), written (the target's files are there), starting (the target's line was
- * typed), committing (the target is up: the card and wake follow it).
- */
-export const SWITCH_PHASES = ['checked', 'exiting', 'asleep', 'written', 'starting', 'committing'] as const
-export type SwitchPhase = (typeof SWITCH_PHASES)[number]
 
 /** What runs in the move's pane now, as herdr shows it. */
 export interface PaneNow {
@@ -285,6 +228,15 @@ export function recoverMove(m: UnfinishedMove): Recovery {
   return { do: 'rollback', wake: !m.pane.gone }
 }
 
+/** A herdr pane's card key: `pane-` and the pane's id as herdr writes it (no space, quote or shell character). */
+const PANE_KEY = /^pane-[\w:.-]+$/
+
+/**
+ * A key a move's card can have, as board switch writes it: a session id, or a pane's key. Only such a
+ * key goes into a command the board offers to run (giveUpHow from another board's payload).
+ */
+export const isMoveKey = (key: string): boolean => SESSION_ID.test(key) || PANE_KEY.test(key)
+
 /**
  * The command that gives a move kept as it is up, as the owner types it where it works: the card's
  * key here, or, on a node a master claimed, the node's session as the master knows it, on the master.
@@ -321,4 +273,68 @@ export function nodeMoves(
         out.push({ from: nodeKey(device, link.session), to, name: it.name ?? '' })
   }
   return out
+}
+
+/**
+ * A move's record as the board's look at its sessions reads it (adapters/switch-records.ts
+ * MoveRecord), a move kept as it is with why and the command that gives it up.
+ */
+export interface MoveView {
+  /** The card's key before the move. */
+  key: string
+  name: string
+  pane: string
+  cwd: string
+  at: number
+  phase: SwitchPhase
+  /** herdr's terminal in the pane when the move began. */
+  terminal?: string | undefined
+  source: { agent: SwitchAgent; session: string }
+  target: { agent: SwitchAgent; session: string }
+  kept?: { why: string; how: string } | undefined
+}
+
+/** What the board collected, as movesOnBoard reads it. */
+export interface MoveCandidate {
+  key: string
+  session: string | null
+  pane: string | null
+  sleeping?: boolean | undefined
+}
+
+/**
+ * What the board shows of moves under way or kept as they are (#1119): the card that moves carries
+ * its move (`marks`, by key), and is drawn from its record (`draw`) where herdr shows its session
+ * nowhere (its source left the pane; a kept move's card is on no board otherwise). While a move is
+ * under way, what else runs in its pane (the target starting, under a key of its own) is not a card
+ * of its own (`hide`): a pane herdr gave out again (it shows another terminal than the move's) and
+ * a sleeper that only remembers the pane are left alone. Once the card followed the target (the
+ * source is an earlier session of a chain, `earlier`), the target's card carries the move until its
+ * record goes. A kept move hides nothing: the target that runs is a session of its own.
+ */
+export function movesOnBoard(
+  moves: readonly MoveView[],
+  items: readonly MoveCandidate[],
+  earlier: ReadonlySet<string>,
+  terminalOf: (pane: string) => string | null | undefined,
+): { draw: MoveView[]; hide: Set<string>; marks: Map<string, ItemSwitching> } {
+  const draw: MoveView[] = []
+  const hide = new Set<string>()
+  const marks = new Map<string, ItemSwitching>()
+  for (const m of moves) {
+    const view: ItemSwitching = { to: m.target.agent, phase: m.phase, at: m.at, ...(m.kept && { kept: m.kept }) }
+    if (earlier.has(m.source.session)) {
+      marks.set(m.target.session, view)
+      continue
+    }
+    marks.set(m.key, view)
+    if (!items.some(i => i.key === m.key)) draw.push(m)
+    if (m.kept) continue
+    const now = terminalOf(m.pane)
+    const ownPane = !m.terminal || !now || now === m.terminal
+    for (const i of items)
+      if (i.key !== m.key && (same(i.session, m.target.session) || (ownPane && !i.sleeping && i.pane === m.pane)))
+        hide.add(i.key)
+  }
+  return { draw, hide, marks }
 }

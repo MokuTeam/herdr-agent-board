@@ -46,6 +46,7 @@ import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
+import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
@@ -374,6 +375,8 @@ export interface CollectOptions {
   /** Called when a background agy footer probe observes a task count change (#676). */
   onBgChange?: () => void
   observed?: (native: Awaited<ReturnType<typeof snapshot>>, items: readonly Item[]) => void
+  /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
+  moves?: readonly MoveView[] | null
 }
 
 /**
@@ -383,7 +386,7 @@ export interface CollectOptions {
  */
 export async function collect(
   deps: Deps,
-  { helpers = false, links = null, seen: panesSeen = () => {}, onBgChange, observed }: CollectOptions = {},
+  { helpers = false, links = null, seen: panesSeen = () => {}, onBgChange, observed, moves }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
   const isNode = nodeConfig(cfg.node) !== null
@@ -869,6 +872,34 @@ export async function collect(
   for (const a of calls) {
     const it = onCall.includes(a) ? undefined : items.find(i => i.key === a.session)
     if (it) it.call = callView(a, it.key)
+  }
+
+  // Moves to the other agent (#1119, core/session-switch.ts movesOnBoard), which only the web board
+  // passes: the card that moves carries its move, drawn from its record where herdr shows its
+  // session nowhere, and what starts in its pane meanwhile is not a card of its own.
+  if (moves?.length) {
+    const shown = movesOnBoard(moves, items, earlier, pane => panes.get(pane)?.terminal_id ?? null)
+    for (const m of shown.draw)
+      add({
+        key: m.key,
+        session: m.source.session,
+        // A kept move's pane is the target's, which runs there as a session of its own.
+        pane: m.kept ? null : m.pane,
+        workspace: labels.get(panes.get(m.pane)?.workspace_id ?? '') ?? '',
+        agent: m.source.agent,
+        name: m.name,
+        cwd: m.cwd,
+        // A session at work is never moved: what runs now is the move.
+        status: 'idle',
+        sleeping: false,
+        focused: false,
+        activity: m.at,
+      })
+    for (const it of items) {
+      const move = shown.marks.get(it.key)
+      if (move) it.switching = move
+    }
+    if (shown.hide.size) items.splice(0, items.length, ...items.filter(i => !shown.hide.has(i.key)))
   }
 
   // Favorites first in their columns, then the latest activity first; a call agent right after

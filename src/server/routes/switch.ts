@@ -134,7 +134,7 @@ export function switchRoutes(app: SwitchApp): Route[] {
         const b = await ctx.rawBody()
         const body = isRecord(b) ? b : {}
         // { giveUp: true }: a master's board switch --give-up for a session of this node. Here, by the
-        // move's record: while a move is kept, the card that moved is on no board.
+        // move's record: while a move is kept, herdr shows the card that moved nowhere.
         if (body.giveUp === true) {
           const r = await app.giveUp(ctx.params[0] ?? '')
           app.changed()

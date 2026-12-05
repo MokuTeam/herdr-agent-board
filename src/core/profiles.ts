@@ -10,7 +10,7 @@
 // Pure: the adapters find the folders and read the env and the config, and hand them in.
 import { posix, win32 } from 'node:path'
 import { validColor } from './categories.ts'
-import { itemProfile, parentProfile, shownProfiles } from './item-profile.ts'
+import { DEFAULT_PROFILE, itemProfile, parentProfile, shownProfiles } from './item-profile.ts'
 import { t } from './lang.ts'
 import { baseName, sameDir, uniqueSlug } from './launch/names.ts'
 import type { SpawnOptions } from './launch/spawn-args.ts'
@@ -42,7 +42,7 @@ export interface ProfileSet {
   inherited: Profile | null
 }
 
-export const DEFAULT_PROFILE = 'default'
+export { DEFAULT_PROFILE }
 
 /**
  * Colors new profiles get, in this order: from the categories' palette, never a column's (green,

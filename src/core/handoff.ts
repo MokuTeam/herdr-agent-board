@@ -6,6 +6,8 @@ import { AGY_AGENT, CLAUDE_AGENT, type LaunchAgentId } from './launch/agents.ts'
 import { PI_AGENT } from './pi.ts'
 import type { ConversationTurn } from './transcript.ts'
 
+export { type HandoffCandidate, handoffBlock } from './handoff-block.ts'
+
 // shortcut: counts UTF-16 characters rather than tokens (roughly 3k-4k tokens for ASCII, more for CJK/emoji), upgrade to a tokenizer or per-agent token estimator if briefs exceed target context limits.
 export const DEFAULT_HANDOFF_BUDGET = 12_000
 export const MAX_HANDOFF_BUDGET = 20_000
@@ -24,17 +26,6 @@ export interface HandoffLink {
   name: string
   agent: string
   at: number
-}
-
-export interface HandoffCandidate {
-  key?: string | undefined
-  agent?: string | undefined
-  status?: string | undefined
-  sleeping?: boolean | undefined
-  cwd?: string | undefined
-  helpers?: { running?: number | undefined; workflows?: number | undefined } | null | undefined
-  launchOnly?: boolean | undefined
-  launch?: unknown
 }
 
 export interface HandoffBriefInput {
@@ -125,20 +116,6 @@ export function parseHandoffArgs(words: readonly string[], globalSession?: strin
   const session = globalSession || beforeTo.shift() || undefined
   const note = [...beforeTo, ...afterTo].join(' ').replace(/\s+/g, ' ').trim()
   return { ok: true, ...(session && { session }), toRaw, note }
-}
-
-/**
- * Why a session cannot be handed off right now, as an i18n key, or '' when it can.
- * Refuses mid-turn (`working`), dialog-blocked (`blocked`), still starting, missing folder, or
- * active helpers.
- */
-export function handoffBlock(it: HandoffCandidate | null | undefined): string {
-  if (!it || it.launchOnly || it.launch) return 'handoff.err.starting'
-  if (!it.cwd) return 'handoff.err.noFolder'
-  if (it.status === 'working') return 'handoff.err.working'
-  if (it.status === 'blocked') return 'handoff.err.dialog'
-  if (!it.sleeping && (it.helpers?.running || it.helpers?.workflows)) return 'handoff.err.helpers'
-  return ''
 }
 
 export const clip = (s: string, max: number): string => {

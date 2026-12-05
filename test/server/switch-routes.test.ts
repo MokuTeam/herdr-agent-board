@@ -198,6 +198,20 @@ describe('the routes', () => {
   })
 })
 
+describe('the size refusal (#1119)', () => {
+  test('reaches the page as the move gave it, with allowCut: its "move anyway" is the same move with --allow-cut', async () => {
+    const refusal = { ok: false, error: 'Refused: too big for agy', allowCut: true }
+    const f = fake(argv => ({
+      code: 1,
+      out: `${JSON.stringify(argv.includes('--allow-cut') ? { ok: true, text: 'moved' } : refusal)}\n`,
+      err: '',
+    }))
+    expect(await call(f, `/api/session/${KEY}/switch`, { to: 'agy' })).toEqual({ status: 409, body: refusal })
+    expect((await call(f, `/api/session/${KEY}/switch`, { to: 'agy', allowCut: true })).status).toBe(200)
+    expect(f.runs.map(argv => argv.includes('--allow-cut'))).toEqual([false, true])
+  })
+})
+
 describe('the child runner', () => {
   /** A stand-in for the board command under `root`: prints its words and what of the session env it got. */
   function standIn(script: string): string {

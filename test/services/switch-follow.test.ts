@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { switchFollowsFile } from '../../src/adapters/paths.ts'
 import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
 import { createThread, getThread } from '../../src/adapters/work-thread-store.ts'
+import { nodePart } from '../../src/core/node-items.ts'
 import { createSwitchFollow, followSwitch } from '../../src/services/switch-follow.ts'
 import { withThreadsDb } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
@@ -16,6 +17,10 @@ const OLD = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const MID = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
 const NEW = '11111111-2222-4333-8444-555555555555'
 const at = (s: string): string => `@server-1:${s}`
+/** A node's cards as its payload has them, as the master's aggregate checked them (core/node-items.ts): what it follows. */
+const checked = (...items: Record<string, unknown>[]) => nodePart({ items }, 'server-1')?.items ?? []
+/** A card's chain as a node shows it: Claude Code, then agy, and so on. */
+const chain = (...sessions: string[]) => sessions.map((session, i) => ({ provider: i % 2 ? 'agy' : 'claude', session }))
 
 /** A thread the node's session wrote and a reminder for it, on the master, under its old key. */
 function seed(): { thread: string; entry: string } {
@@ -43,10 +48,7 @@ describe("a node's move, on the master", () => {
       calls.push(`${from} > ${to} ${name}`)
       return followSwitch(from, to, name)
     })
-    const items = [
-      { key: NEW, name: 'Счёт 50%', chain: [{ session: OLD }, { session: MID }, { session: NEW }] },
-      { key: 'other', name: 'Ben' },
-    ]
+    const items = checked({ key: NEW, name: 'Счёт 50%', chain: chain(OLD, MID, NEW) }, { key: 'other', name: 'Ben' })
     expect(follow.node('server-1', items)).toBe(2)
     expect(calls).toEqual([`${at(OLD)} > ${at(NEW)} Счёт 50%`, `${at(MID)} > ${at(NEW)} Счёт 50%`])
     expect(keys(s)).toEqual({ thread: at(NEW), entry: at(NEW) })
@@ -63,7 +65,7 @@ describe("a node's move, on the master", () => {
       return followSwitch(from, to, name)
     })
     expect(follow.moved(at(OLD), at(NEW), 'Счёт 50%')).toBe(true)
-    expect(follow.node('server-1', [{ key: NEW, chain: [{ session: OLD }, { session: NEW }] }])).toBe(0)
+    expect(follow.node('server-1', checked({ key: NEW, name: 'Счёт 50%', chain: chain(OLD, NEW) }))).toBe(0)
     expect(follow.moved(at(OLD), at(NEW), 'Счёт 50%')).toBe(false)
     expect(n).toBe(1)
     expect(keys(s)).toEqual({ thread: at(NEW), entry: at(NEW) })
@@ -74,7 +76,7 @@ describe("a node's move, on the master", () => {
 
   test('the master started again: what it followed is not followed again, so an earlier session started again keeps its own', () => {
     const s = seed()
-    const items = [{ key: NEW, name: 'Счёт 50%', chain: [{ session: OLD }, { session: NEW }] }]
+    const items = checked({ key: NEW, name: 'Счёт 50%', chain: chain(OLD, NEW) })
     expect(createSwitchFollow().node('server-1', items)).toBe(1)
     expect(keys(s)).toEqual({ thread: at(NEW), entry: at(NEW) })
     // The owner starts OLD again on the node, a card of its own; the master gives it a reminder.
@@ -91,12 +93,12 @@ describe("a node's move, on the master", () => {
     expect(listEntries().find(e => e.id === later.id)?.key).toBe(at(OLD))
     // A move it has not followed yet still is.
     const next = '22222222-3333-4444-8555-666666666666'
-    expect(again.node('server-1', [{ key: next, chain: [{ session: NEW }, { session: next }] }])).toBe(1)
+    expect(again.node('server-1', checked({ key: next, name: 'Счёт 50%', chain: chain(NEW, next) }))).toBe(1)
   })
 })
 
 describe("the master's memory of the moves it followed (switch-follows.json)", () => {
-  const items = [{ key: NEW, name: 'Счёт 50%', chain: [{ session: OLD }, { session: NEW }] }]
+  const items = checked({ key: NEW, name: 'Счёт 50%', chain: chain(OLD, NEW) })
 
   test('its folder not there yet: made, and the move kept for the next start', () => {
     isolatedHome()
@@ -141,5 +143,53 @@ describe("the master's memory of the moves it followed (switch-follows.json)", (
     expect(f.node('server-1', items)).toBe(1)
     expect(n).toBe(1)
     expect(JSON.parse(readFileSync(switchFollowsFile(), 'utf8'))).toEqual({ done: [`${at(OLD)}\n${at(NEW)}`] })
+  })
+})
+
+describe("a node's chain the master does not follow (#1119)", () => {
+  test('a link that is no session id, or no link: no follow, nothing thrown; a good chain next to it follows', () => {
+    const s = seed()
+    const calls: string[] = []
+    const follow = createSwitchFollow((from, to, name) => {
+      calls.push(`${from} > ${to}`)
+      return followSwitch(from, to, name)
+    })
+    const items = checked(
+      {
+        key: MID,
+        name: 'Path',
+        chain: [
+          { provider: 'claude', session: '/etc/x' },
+          { provider: 'agy', session: '@other:y' },
+          { provider: 'claude', session: MID },
+        ],
+      },
+      {
+        key: '44444444-5555-4666-8777-888888888888',
+        name: 'Null',
+        chain: [null, { provider: 'agy', session: '44444444-5555-4666-8777-888888888888' }],
+      },
+      { key: NEW, name: 'Счёт 50%', chain: chain(OLD, NEW) },
+    )
+    expect(follow.node('server-1', items)).toBe(1)
+    expect(calls).toEqual([`${at(OLD)} > ${at(NEW)}`])
+    expect(keys(s)).toEqual({ thread: at(NEW), entry: at(NEW) })
+  })
+
+  test("another device's card, or one under no device's prefix, is not this device's to follow", () => {
+    isolatedHome()
+    let n = 0
+    const follow = createSwitchFollow(() => {
+      n++
+      return { threads: 0, time: 0, schedule: 0 }
+    })
+    const card = { name: 'Счёт 50%', chain: chain(OLD, NEW) }
+    expect(
+      follow.node('server-1', [
+        { ...card, key: `@server-2:${NEW}` },
+        { ...card, key: NEW },
+      ]),
+    ).toBe(0)
+    expect(n).toBe(0)
   })
 })

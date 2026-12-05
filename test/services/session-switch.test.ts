@@ -421,7 +421,11 @@ describe('a move that goes through', () => {
     w.ports.agyViewLimit = size - 1
     const ask = (allowCut?: boolean) =>
       switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {}, allowCut })
-    expect(await ask()).toEqual({ ok: false, error: t('switch.err.agyCut', { name: NAME, size, limit: size - 1 }) })
+    expect(await ask()).toEqual({
+      ok: false,
+      error: t('switch.err.agyCut', { name: NAME, size, limit: size - 1 }),
+      allowCut: true,
+    })
     expect(runs(w)).toEqual([])
     expect(w.wakeCalls).toEqual([])
     expect(listMoveRecords()).toEqual([])
@@ -461,7 +465,11 @@ describe('a move that goes through', () => {
     claudeSource(w)
     w.ports.agyViewLimit = chars
     const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
-    expect(out).toEqual({ ok: false, error: t('switch.err.agyCut', { name: NAME, size, limit: chars }) })
+    expect(out).toEqual({
+      ok: false,
+      error: t('switch.err.agyCut', { name: NAME, size, limit: chars }),
+      allowCut: true,
+    })
     expect(runs(w)).toEqual([])
   })
 
@@ -504,7 +512,11 @@ describe('a move that goes through', () => {
     w.ports.agyViewLimit = text
     const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
     // The image in the result, 2000 x 1000 pixels / 250, read from the source before the log keeps it.
-    expect(out).toEqual({ ok: false, error: t('switch.err.agyCut', { name: NAME, size: text + 8_000, limit: text }) })
+    expect(out).toEqual({
+      ok: false,
+      error: t('switch.err.agyCut', { name: NAME, size: text + 8_000, limit: text }),
+      allowCut: true,
+    })
     expect(runs(w)).toEqual([])
   })
 
