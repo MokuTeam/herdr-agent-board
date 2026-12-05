@@ -13,6 +13,7 @@ import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adap
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import { paneHeld } from '../../src/adapters/pane-guard.ts'
 import { processStamp } from '../../src/adapters/port-owner.ts'
+import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
 import {
   appendSessionLog,
@@ -31,14 +32,16 @@ import {
   saveMoveRecord,
   switchesDir,
 } from '../../src/adapters/switch-records.ts'
-import { saveAgySleepers, saveWakeSessions } from '../../src/adapters/wake-files.ts'
+import { saveAgySleepers, saveWakeSessions, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
+import { profileSet } from '../../src/core/profiles.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
 import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
 import { movesOnBoard } from '../../src/core/session-switch.ts'
 import { TURN_RESUME_KIND } from '../../src/core/turn-resume.ts'
+import { wakeConfig } from '../../src/core/wake/config.ts'
 import type { BoardWake } from '../../src/integrations/wake.ts'
 import {
   commitRecorded,
@@ -56,6 +59,7 @@ import {
   whichMove,
 } from '../../src/services/session-switch.ts'
 import type { AgyOps } from '../../src/services/wake/agy.ts'
+import { createWakeEngine } from '../../src/services/wake/engine.ts'
 import { exitBookkeeping, resumeBookkeeping } from '../support/claude-bookkeeping.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
@@ -70,6 +74,8 @@ const OTHER_SID = '11111111-2222-4333-8444-555555555555'
 const PROJECT = process.platform === 'win32' ? 'C:\\Work\\Проект x 50%' : '/work/Проект x 50%'
 const NAME = 'Счёт 50%'
 const LABEL = 'Счёт · main'
+/** A shell's window title, what herdr shows of a pane whose agent sets none. */
+const SHELL_TITLE = 'user@host: ~/work/Проект x 50%'
 
 // Claude Code's and agy's input boxes as `herdr agent read --ansi` captures them, nothing typed.
 const RULE = `\x1b[38;2;136;136;136m${'─'.repeat(60)}\x1b[0m`
@@ -2003,6 +2009,55 @@ describe('a sleeper moved without waking it (#1129)', () => {
     ])
     expect(readSessionHead(`claude-${SID}`)?.head).toEqual({ provider: 'agy', session: out.session })
     expect(listMoveRecords()).toEqual([])
+  })
+
+  test("a session named by its tab, moved to agy, put to sleep there by wake and moved back to Claude Code: Claude Code gets that name, not the shell's title (#1180)", async () => {
+    // A Claude Code session named as spawn-agent --name names one: its tab's label, no name on its card.
+    const w = world('claude', SID)
+    claudeSource(w)
+    writeCard(SID, { name: '' })
+    w.io.tabs.push({ tab_id: 't1', workspace_id: 'w1', label: NAME })
+    w.pane.terminal_title_stripped = SHELL_TITLE
+    const there = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!there.ok) throw new Error(there.error)
+    expect(readCard(there.session)?.name).toBeUndefined()
+
+    // Idle in agy, put to sleep by wake: the engine itself, over the same herdr and agy, its files
+    // where the move reads them.
+    const clock = { at: Date.now() }
+    const engine = createWakeEngine({
+      herdr: w.io,
+      homes: createProfileHomes(),
+      profiles: () => profileSet([], w.claudeDir),
+      settings: () => wakeConfig({ enabled: true, closePanes: false }),
+      sessionsFile: wakeSessionsFile(),
+      agy: w.ports.agyOps,
+      boardOnPath: () => true,
+      scheduled: async () => false,
+      log: () => {},
+      now: () => clock.at,
+      sleep: async ms => {
+        clock.at += ms
+      },
+    })
+    expect(await engine.sleep(there.session)).toEqual({ ok: true, pane: 'w1:p1', name: NAME })
+    expect(w.pane.label).toBe(DOZE)
+    const asleep = (await engine.sleepingAll()).find(s => s.session === there.session)
+    expect(asleep).toMatchObject({ agent: 'agy', pane: 'w1:p1', name: NAME })
+
+    // Its card asleep has no name of its own, so the board shows it by wake's (services/board.ts).
+    const back = await switchSession(w.ports, {
+      item: { ...sleeper('agy', there.session, asleep?.pane || null), name: asleep?.name ?? '' },
+      to: { agent: 'claude' },
+      trust: false,
+      caller: {},
+    })
+    if (!back.ok) throw new Error(back.error)
+    const written = [...linesOf(claudeSessionFile(w.claudeDir, PROJECT, back.session))].map(l => JSON.parse(l))
+    expect(written.slice(-2)).toEqual([
+      { type: 'custom-title', customTitle: NAME, sessionId: back.session },
+      { type: 'agent-name', agentName: NAME, sessionId: back.session },
+    ])
   })
 
   test('agy asleep in its own pane, to Claude: the same', async () => {
