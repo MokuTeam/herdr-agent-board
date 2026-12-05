@@ -573,15 +573,19 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   /**
    * Whether `target` names a held pane: by its id, the session held there, or the pane of the session
-   * it names, found as sleep finds it (Claude's, else the pi, agy or Codex session a pane runs).
+   * it names, found as sleep finds it (Claude's, else the pi, agy or Codex session a pane runs), or
+   * an agy sleeper a move holds (#1129), found as wake finds it.
    */
   function heldTarget(target: unknown, snap: HerdrSnapshot): boolean {
     if (!holds.size) return false
     const want = String(target ?? '')
       .trim()
       .toLowerCase()
-    for (const [pane, h] of [...holds])
-      if ((pane.toLowerCase() === want || h.session.toLowerCase() === want) && holdOf(pane)) return true
+    const sleeper = findAgySleeper(target, agys)?.session.toLowerCase()
+    for (const [pane, h] of [...holds]) {
+      const held = h.session.toLowerCase()
+      if ((pane.toLowerCase() === want || held === want || held === sleeper) && holdOf(pane)) return true
+    }
     const named =
       find(target, snap)?.pane ??
       (piPane(target, snap) ?? agyPane(target, snap) ?? agyPane(target, snap, CODEX_AGENT))?.pane_id
@@ -905,13 +909,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       if (terminal && !terminalRecorded) due.push({ ...sleep, note: terminal })
       if (!exited && !keptShells.has(sleep.shell) && freePlan(snap, pane, now(), { label, held })) due.push(sleep)
     }
+    // A sleeper's pane a move holds (#1129) is the move's until it ends.
     for (const [pane, s] of Object.entries(sessions)) {
-      if (!s.slept_at || isFreed(s) || !SESSION_ID.test(s.session) || going.has(pane)) continue
+      if (!s.slept_at || isFreed(s) || !SESSION_ID.test(s.session) || going.has(pane) || holdOf(pane)) continue
       consider('claude', pane, pane, s.session, s.session, s.slept_at, s.terminal, !!s.exited, sleepLabels(s))
     }
     if (platform === 'win32') {
       for (const [id, s] of Object.entries(agys)) {
-        if (s.freed || agyGoing.has(id)) continue
+        if (s.freed || agyGoing.has(id) || holdOf(s.pane)) continue
         consider('agy', id, s.pane, s.session, s.session, s.slept_at, s.terminal, false, [agySleepLabel(s)])
       }
       for (const [id, s] of Object.entries(codexes)) {

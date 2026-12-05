@@ -13,8 +13,10 @@ import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import type { RouteItem } from '../../src/core/wake/route.ts'
 import { isFreed, type WakeSessions } from '../../src/core/wake/sessions.ts'
+import type { AgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { withPane } from '../../src/services/wake/pane-ops.ts'
+import type { TabOps } from '../../src/services/wake/tabs.ts'
 import { createTelegram, MOVING as MOVING_NOTE } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
@@ -178,6 +180,61 @@ test('a held pane is refused by the name of the agy session in it too, and nothi
     expect(await engine.sleep(target)).toEqual({ ok: false, error: MOVING })
   }
   expect(touched(w.io)).toEqual([])
+})
+
+test('a sleeper a move holds (#1129) by its session id: refused by its id or name, agy too; nothing opened until let go of', async () => {
+  const at = Date.now() - MINUTE
+  const freed = { pane: 'w1:p7', workspace: 'w1', workspaceLabel: 'Main', topic: 'Billing', at }
+  const w = world({
+    panes: [],
+    sessions: { [SID]: { session: SID, name: 'Billing', cwd: PROJECT, seen_at: at, slept_at: at, freed } },
+    agys: {
+      [AGY]: {
+        session: AGY,
+        name: 'Notes',
+        pane: 'w1:p3',
+        workspace: 'w1',
+        cwd: PROJECT,
+        argv: [],
+        slept_at: at,
+        freed,
+      },
+    },
+  })
+  const opened: string[] = []
+  const tabs: TabOps = {
+    newTab: async (ws, _cwd, label) => {
+      opened.push(`${ws} ${label}`)
+      throw new Error('no new tab in this test')
+    },
+    newWorkspace: async (_cwd, label) => {
+      opened.push(label)
+      throw new Error('no new workspace in this test')
+    },
+    exists: () => true,
+    home: w.dir,
+  }
+  const agy: AgyOps = {
+    ...tabs,
+    herdr: w.io,
+    hasConversation: () => true,
+    agyProcess: async () => null,
+    hasRunningHelpers: () => false,
+    reportSession: async () => {},
+  }
+  const engine = createWakeEngine({ ...w.deps, tabs, agy })
+  expect(engine.hold(AGY, AGY)).toMatchObject({ ok: true })
+  expect(engine.hold(SID, SID)).toMatchObject({ ok: true })
+  for (const target of [AGY, 'Notes', 'notes', SID, 'Billing'])
+    expect(await engine.wake(target)).toEqual({ ok: false, error: MOVING })
+  expect(await engine.wakePane(SID)).toEqual({ ok: false, why: 'busy', error: MOVING })
+  expect(opened).toEqual([])
+  expect(touched(w.io)).toEqual([])
+
+  // Let go of: woken by its name as before, in a new tab where it was.
+  expect(engine.release(AGY, AGY)).toEqual({ ok: true, released: true })
+  await engine.wake('Notes').catch(() => null)
+  expect(opened).toEqual(['w1 Notes'])
 })
 
 test('a hold runs out after ten minutes; release lets go only of the session it names', async () => {
