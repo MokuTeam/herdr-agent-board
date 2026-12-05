@@ -1297,13 +1297,16 @@ the pane alone until the move ends (`src/adapters/pane-guard.ts`).
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
-record), and `board switch` asks it to before a new move of the card (`POST
-/api/switch/recover`), from what the pane shows, without reading the conversation again. What it
+record), and `board switch` asks it to before every move of the card (`POST /api/switch/recover`;
+with nothing to settle, the call tells it a move begins), from what the pane shows, without reading
+the conversation again. What it
 cannot settle by itself (the target was used, the pane runs something else, the card cannot take
 the new session's id as that id holds something of its own) it keeps as it is, says once in its
 log, and names in each refusal of the card's actions, with the way out. While a move is kept, the
 board shows what runs in the pane (the target, as a card of its own, or whatever took the pane), and
-the card that moved is on no board: its source runs nowhere. Actions on the pane's card are refused
+the web board draws the card that moved from the move's record, with no pane, its `switching`
+saying why the move is kept and the command that gives it up: its source runs nowhere. Actions on
+the pane's card are refused
 with the kept move's reason, and so is a new move into that pane. `board switch <word> --give-up`
 finds the move by its record (the card's key, either session's id, the pane or the card's name; a
 pane only while it holds the move's terminal as the pane guard reads it: herdr names that terminal
@@ -1322,6 +1325,20 @@ process that started the move has it: the record holds the system's stamp of tha
 Windows), compared as text, no clock read. A record without a stamp (from an earlier build, or
 written where the system does not say) and a machine where the stamp cannot be read go by the pid
 alone: a pid given out again reads as the move's until that process ends.
+
+While a move runs, the web board's payload carries it on the card (`switching`: the agent it moves
+to, the phase, when it began). Where herdr shows the source nowhere, the card is drawn from the
+move's record; what starts in its pane meanwhile (the target, under its own key or the pane's) is no
+card of its own, unless herdr gave the pane out again; once the card took the target's id, the
+target's card carries the move until its record goes. The web board reads the records at a refresh
+only while there may be one: its look saw their folder, its last read found one, or a move began
+through it (`board switch` or the page) within the last two looks, so a board that moves nothing
+reads nothing more. The payload's `switchTo` says where a session can move to: `agy` where agy is
+installed (as its usage reading found it), `claude` where `claude` is on PATH, looked for only on a
+board with an agy card; a node's comes on its row of devices, and a node's card carries its chain
+and its `switching` to the master, field-checked as the rest of it. A refusal for agy's view (the
+conversation over agy's limit) carries `allowCut: true`, for a "move anyway" with `--allow-cut`,
+also when it comes from a node through the master.
 `POST /api/session/<key>/switch` with `{ to, model?, trust?, allowCut? }`
 runs `board switch --json` as a child of the web board; `{ giveUp: true }` gives the move up there,
 by its record.

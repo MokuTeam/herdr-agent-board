@@ -5,6 +5,9 @@
 // it (profiles.ts reads folders with node:path).
 import type { Item } from './types.ts'
 
+/** The profile a board without any other has, and a Claude session that names none starts in. */
+export const DEFAULT_PROFILE = 'default'
+
 /** The profiles the owner has not hidden, in the list's order. */
 export function shownProfiles<P extends { hidden: boolean }>(list: readonly P[]): P[] {
   return list.filter(p => !p.hidden)

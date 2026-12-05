@@ -165,7 +165,35 @@ describe("the page's actions on a session being moved", () => {
   }, 30_000)
 })
 
-describe('a move kept as it is, as the board shows it: its target in the pane, the card that moved on no board', () => {
+describe('a move begun through this board, on its card from the next refresh (#1119)', () => {
+  test("board switch's call before the move has the web board read the move's record at once, not at its look", async () => {
+    const box = await sandbox()
+    herdr(box)
+    // A refresh a second; its look at the moves found no folder at its start and comes again in 30 s.
+    const base = (await serveBoard(box, { refreshSec: 1 })).url
+    const items = async (): Promise<Item[]> =>
+      ((await (await fetch(`${base}/api/board`)).json()) as { items: Item[] }).items
+    await until(async () => (await items()).length > 0)
+    const key = (await items())[0]?.key ?? ''
+    const card = async (): Promise<Item | undefined> => (await items()).find(i => i.key === key)
+    // The move's record, as its process writes it: two refreshes go by and do not read it.
+    moving(box, key, true)
+    await new Promise(r => setTimeout(r, 2500))
+    expect(await card()).not.toHaveProperty('switching')
+    // The call board switch makes before every move (POST /api/switch/recover): the next refresh reads it.
+    const told = await fetch(`${base}/api/switch/recover`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: JSON.stringify({ key }),
+    })
+    expect(told.status).toBe(200)
+    await until(async () => (await card())?.switching !== undefined)
+    expect((await card())?.switching).toEqual({ to: 'agy', phase: 'exiting', at: expect.any(Number) })
+    moving(box, key, false)
+  }, 30_000)
+})
+
+describe("a move kept as it is, as the board shows it: its target in the pane as a card of its own, the card that moved drawn from the move's record", () => {
   // A move of agy session SOURCE to Claude Code that the web board keeps as it is: Claude Code runs
   // in pane p, and the card cannot take its id (commitStuck). The source runs nowhere.
   const SOURCE = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
@@ -219,13 +247,7 @@ describe('a move kept as it is, as the board shows it: its target in the pane, t
     for (const fn of cleanups) await fn()
   })
 
-  test("the page refuses the pane's card, naming the command; the command finds the move by the source's key", async () => {
-    expect(await keys()).toEqual([TARGET])
-    const stop = await fetch(`${base}/api/session/${TARGET}/stop`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: '{}',
-    })
+  test("the card that moved says why and how to give it up; the page refuses the pane's card, naming the command; the command finds the move by the source's key", async () => {
     const why = t('switch.err.commitStuck', {
       name: 'Anna',
       target: 'Claude Code (default)',
@@ -234,13 +256,34 @@ describe('a move kept as it is, as the board shows it: its target in the pane, t
       why: 'x',
     })
     const how = `board switch ${SOURCE} --give-up`
+    // The target in the pane, a card of its own as before; the card that moved under the source's key,
+    // drawn from the move's record (#1119): no pane, its move kept with why and the way out.
+    await until(async () => (await keys()).includes(SOURCE))
+    const shown = new Map(
+      ((await (await fetch(`${base}/api/board`)).json()) as { items: Item[] }).items.map(i => [i.key, i]),
+    )
+    expect([...shown.keys()].sort()).toEqual([SOURCE, TARGET].sort())
+    expect(shown.get(TARGET)).toMatchObject({ pane: 'p', session: TARGET, agent: 'claude' })
+    expect(shown.get(TARGET)).not.toHaveProperty('switching')
+    expect(shown.get(SOURCE)).toMatchObject({ pane: null, session: SOURCE, agent: 'agy', name: 'Anna' })
+    expect(shown.get(SOURCE)?.switching).toEqual({
+      to: 'claude',
+      phase: 'committing',
+      at: expect.any(Number),
+      kept: { why, how },
+    })
+    const stop = await fetch(`${base}/api/session/${TARGET}/stop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: '{}',
+    })
     expect([stop.status, await stop.json()]).toMatchObject([
       409,
       { code: 'moving', error: t('switch.kept', { why, how }) },
     ])
     expect(typing(box)).toEqual([])
 
-    // The command as written there: the source is on no board, its record finds the move.
+    // The command as written there: the source runs nowhere, its record finds the move.
     const port = Number(new URL(base).port)
     const items = (await (await fetch(`${base}/api/board`)).json()) as { items: Item[] }
     const out = await inBox(() =>
@@ -260,9 +303,10 @@ describe('a move kept as it is, as the board shows it: its target in the pane, t
       t('switch.gaveUp.sourceOff', { source, resume: `board resume --agy ${SOURCE}` }),
       t('switch.gaveUp.targetIn', { ...params, session: TARGET }),
     ])
-    // As it says: the board shows the target in the pane and no card of the source, and the pane is
-    // the target's own again.
+    // As it says: the board shows the target in the pane and no card of the source (gone with the
+    // move's record, at the refresh the give-up asked for), and the pane is the target's own again.
     expect(await inBox(() => listMoveRecords())).toEqual([])
+    await until(async () => !(await keys()).includes(SOURCE))
     expect(await keys()).toEqual([TARGET])
     const again = await fetch(`${base}/api/session/${TARGET}/stop`, {
       method: 'POST',

@@ -132,6 +132,25 @@ export function findCommand(
     : { sh: hit([name]) }
 }
 
+const onPathSeen = new Map<string, { path: string; found: boolean }>()
+
+/**
+ * Whether either shell finds `name` on PATH (findCommand), asked again only once PATH or PATHEXT
+ * changes: for what the payload says at every refresh (agy's usage reading, the targets of board
+ * switch, #1119).
+ * shortcut: a command installed or removed in a folder already on PATH is noticed only once PATH
+ * changes or the board starts again; give the answer an age if the page must notice that sooner.
+ */
+export function commandOnPathCached(name: string, env: Env = process.env): boolean {
+  const path = `${env.PATH ?? env.Path ?? ''}\0${env.PATHEXT ?? ''}`
+  const seen = onPathSeen.get(name)
+  if (seen?.path === path) return seen.found
+  const hit = findCommand(name, { env })
+  const found = !!(hit.ps ?? hit.sh)
+  onPathSeen.set(name, { path, found })
+  return found
+}
+
 /** GET `url` within `timeoutMs`: whether it answered 2xx, its status, why not; with `withBody`, the JSON it answered (null: none). */
 async function probe(
   url: string,

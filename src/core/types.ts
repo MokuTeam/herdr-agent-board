@@ -13,6 +13,7 @@ import type { FailureKind } from './launch/launcher-command.ts'
 import type { ItemLinks } from './links.ts'
 import type { LostAccess } from './lost-access.ts'
 import type { LaunchPlace } from './placement.ts'
+import type { ItemSwitching } from './switch-block.ts'
 import type { Todo } from './todos.ts'
 
 export type Lang = 'en' | 'ru'
@@ -372,6 +373,8 @@ export interface Item {
   sleeping?: boolean
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
   chain?: ChainLinkView[]
+  /** Its move to the other agent, under way or kept as it is (#1119, core/switch-block.ts); absent otherwise. */
+  switching?: ItemSwitching
   /** Panes it had before, closed by wake as it went to sleep (#204), from its card: the board's links find it by them. */
   formerPanes?: string[]
   /** A sleeper read from the new wake's session file, not answered by a wake (integrations/wake.ts); absent for the others. */

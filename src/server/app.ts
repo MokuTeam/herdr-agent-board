@@ -281,6 +281,7 @@ import {
   boardWakeOf,
   commitRecorded,
   commitSwitch,
+  createMovesShown,
   giveUpMove,
   type RecoverPorts,
   recoverSwitches,
@@ -1337,6 +1338,11 @@ export async function startServer({
   let nodeSlices: NodeMasterSlices | null = null
   /** The questions this node's cards carry for its master, as masterDecisions last saw them (#784). */
   let heldForMaster = ''
+  // Moves of a card to the other agent (#1119): their records are read at a refresh only while there
+  // may be one (the look at them below saw their folder, a refresh found one, or a move began through
+  // this board in the last two looks), so a board that moves no card reads nothing more.
+  const switchLookMs = knobMs('BOARD_SWITCH_LOOK_MS', 30_000)
+  const movesShown = createMovesShown(2 * switchLookMs, undefined, undefined, log)
   const board = createBoardState({
     deps,
     launches,
@@ -1365,6 +1371,7 @@ export async function startServer({
     nodes: () => nodeAggregate,
     journal,
     turnResume,
+    moves: movesShown.read,
     allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
     nodeMaster: nodeMasterNow,
     // A node's master-owned features (#775): only once its master sent them; Settings shows them as the master's.
@@ -1587,14 +1594,15 @@ export async function startServer({
   const recoverSwitch = (key?: string) => inSwitchTurn(() => recoverSwitches(recoverPorts(), key))
   // A master follows its nodes' moves (services/switch-follow.ts), each once in this process.
   const switchFollow = createSwitchFollow(followSwitch, log)
-  const switchLookMs = knobMs('BOARD_SWITCH_LOOK_MS', 30_000)
   let switchLook: ReturnType<typeof setTimeout> | null = null
   let switchLooking = true
   const lookAtSwitches = (): void => {
     const again = (ms: number): void => {
       if (switchLooking) switchLook = setTimeout(lookAtSwitches, Math.max(1, Math.min(ms, switchLookMs)))
     }
-    if (!existsSync(switchesDir())) {
+    const there = existsSync(switchesDir())
+    movesShown.seen(there)
+    if (!there) {
       again(switchLookMs)
       return
     }
@@ -1892,9 +1900,16 @@ export async function startServer({
     ...switchRoutes({
       find: board.find,
       commit: (from, to) => commitRecorded(rekeyCtx, from, to, Date.now()),
-      recover: key => recoverSwitch(key),
+      // `board switch` asks here before every move: the card shows the move from its first refresh.
+      recover: key => {
+        movesShown.begins()
+        return recoverSwitch(key)
+      },
       giveUp: key => inSwitchTurn(() => giveUpMove(recoverPorts(), key)),
-      run: (argv, fromMaster) => runSwitchChild(ROOT, argv, switchRunMs(), fromMaster),
+      run: (argv, fromMaster) => {
+        movesShown.begins()
+        return runSwitchChild(ROOT, argv, switchRunMs(), fromMaster)
+      },
       masterOf: req => {
         const name = switchMaster(cfg)
         return name === null ? null : { name, door: doorMaster(req) !== null }
@@ -2862,8 +2877,10 @@ export async function startServer({
     const masterLinks = nodeLinks
     masterLinks.onChange(id => {
       scheduler?.wakeDevice(id)
-      // A node's session moved to the other agent (#1117): followed from the chain its card shows.
-      if (switchFollow.node(id, masterLinks.link(id)?.payload()?.items ?? [])) refresh()
+      // A node's session moved to the other agent (#1117): followed from the chain its card shows, as
+      // the aggregate checked it (#1119), from the payload that just came.
+      const items = masterLinks.link(id)?.payload() ? (nodeAggregate?.devicePart(id)?.items ?? []) : []
+      if (switchFollow.node(id, items)) refresh()
     })
     // Where a new session runs (#504), and the Devices row of this computer (#500): this computer's
     // own status by the code a node answers with.

@@ -128,18 +128,20 @@ export async function findMoveRecords(
   return out
 }
 
-/** Every record there is, read one small file at a time. */
-export function listMoveRecords(): MoveRecord[] {
+/** Every file in the records' folder by its name, with its record (null: it holds none), read one small file at a time. */
+export function moveRecordFiles(): { file: string; rec: MoveRecord | null }[] {
   let names: string[]
   try {
     names = readdirSync(switchesDir())
   } catch {
     return []
   }
-  return names
-    .filter(n => n.endsWith('.json'))
-    .map(n => readJson(join(switchesDir(), n), isRecord))
-    .filter((r): r is MoveRecord => !!r)
+  return names.filter(n => n.endsWith('.json')).map(n => ({ file: n, rec: readJson(join(switchesDir(), n), isRecord) }))
+}
+
+/** Every record there is, read one small file at a time. */
+export function listMoveRecords(): MoveRecord[] {
+  return moveRecordFiles().flatMap(f => (f.rec ? [f.rec] : []))
 }
 
 /** Starts the record of a move; false when the card has one already (another move, or one cut short). */

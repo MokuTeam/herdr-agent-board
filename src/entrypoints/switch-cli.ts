@@ -111,7 +111,12 @@ async function viaBoard(
   if (!r) return { ok: false, error: t('switch.err.webDown') }
   if (r.ok === true && typeof r.text === 'string') return r as unknown as SwitchOutcome
   const error = nodeErrorLine(String(r.error ?? 'refused'), parseNodeKey(key)?.device ?? key)
-  return { ok: false, error, ...(r.kept === true && { kept: true as const }) }
+  return {
+    ok: false,
+    error,
+    ...(r.kept === true && { kept: true as const }),
+    ...(r.allowCut === true && { allowCut: true as const }),
+  }
 }
 
 /** Whether the web board on this computer answers (GET /api/process names it). */
@@ -173,8 +178,9 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
   const item = findItem(items, parsed.session, self)
   if (!word) return { ok: false, error: 'no session "" on the board' }
   if (parsed.giveUp) {
-    // By the move's record: while it is kept, the card that moved is on no board (its source runs
-    // nowhere); a session on the board, by its card or its pane. A word that names more than one
+    // By the move's record: while it is kept, herdr shows the card that moved nowhere (its source
+    // runs nowhere; only the web board draws it, from the record); a session on the board, by its
+    // card or its pane. A word that names more than one
     // move is refused with each one's key.
     const inPane = paneShows(cliWakeHerdr)
     let asked = word
@@ -200,9 +206,10 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     if (at) return viaBoard(port, at, parsed)
     return { ok: false, error: `no session "${word}" on the board` }
   }
-  // A move of this card cut short: the web board finishes or undoes it first.
+  // A move of this card cut short: the web board finishes or undoes it first. With none, the call
+  // tells it a move begins, so the card shows the move from the web board's next refresh (#1119).
   const earlier = readMoveRecord(item.key)
-  if (earlier && !(await moveRuns(earlier))) {
+  if (!earlier || !(await moveRuns(earlier))) {
     const r = await post(port, '/api/switch/recover', { key: item.key }, 120_000)
     if (!r) return { ok: false, error: t('switch.err.webDown') }
     for (const line of Array.isArray(r.lines) ? r.lines : []) console.error(String(line))

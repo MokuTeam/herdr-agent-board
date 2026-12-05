@@ -177,6 +177,16 @@ describe('board switch before the move', () => {
     expect(out).toEqual({ ok: false, error: t('switch.err.unfinished', { name: NAME, agent: 'claude' }) })
     expect(readMoveRecord(KEY)?.phase).toBe('asleep')
   })
+
+  test('with no move of the card cut short the web board is told first too: its card shows the move from its next refresh (#1119)', async () => {
+    isolatedHome()
+    const web = webBoard()
+    // Mid-turn: refused before anything reads the pane, after the web board was told.
+    const out = await runSwitch(ctx({ port: web.port }))
+    expect(web.recovered).toEqual([{ key: KEY }])
+    expect(out).toMatchObject({ ok: false })
+    expect(listMoveRecords()).toEqual([])
+  })
 })
 
 describe('board switch on a node a master claimed', () => {
@@ -439,5 +449,24 @@ describe("board switch for another device's session, on a master", () => {
       remote: async word => (word === 'far away' ? '@server-1:abc' : null),
     })
     expect(out).toEqual({ ok: false, error: 'Refused: the session is at work', kept: true })
+  })
+
+  test("the node's refusal for agy's view comes back with the way through it, for the page's \"move anyway\" (#1119)", async () => {
+    isolatedHome()
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: req =>
+        new URL(req.url).pathname === '/api/process'
+          ? Response.json({ board: 'agent-board', pid: 1 })
+          : Response.json({ ok: false, error: 'Refused: too big for agy', allowCut: true }, { status: 409 }),
+    })
+    servers.push(server)
+    const out = await runSwitch({
+      ...ctx({ port: server.port as number }, ['--to', 'agy']),
+      target: 'far away',
+      remote: async word => (word === 'far away' ? '@server-1:abc' : null),
+    })
+    expect(out).toEqual({ ok: false, error: 'Refused: too big for agy', allowCut: true })
   })
 })

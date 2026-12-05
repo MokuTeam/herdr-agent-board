@@ -58,9 +58,11 @@ import {
   listMoveRecords,
   type MoveRecord,
   type MoveSide,
+  moveRecordFiles,
   pidAlive,
   readMoveRecord,
   saveMoveRecord,
+  switchesDir,
   switchUnderWay,
 } from '../adapters/switch-records.ts'
 import type { WakeHerdr } from '../adapters/wake-herdr.ts'
@@ -71,8 +73,10 @@ import { chainOf, mapSessionEntry } from '../core/card-chain.ts'
 import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../core/dialogs/trust.ts'
 import { t } from '../core/lang.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
+import { LEN } from '../core/node-items.ts'
 import { nodeConfig } from '../core/nodes.ts'
-import { DEFAULT_PROFILE, type Profile } from '../core/profiles.ts'
+import type { Profile } from '../core/profiles.ts'
+import { SESSION_ID } from '../core/resume.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { ChangedWhileReadError, type ImportResult, type LogHead, markKey, RewoundError } from '../core/session-log.ts'
 import { AGY_VIEW_LIMIT, agyViewSize, importAgy, renderAgy } from '../core/session-log-agy.ts'
@@ -80,6 +84,7 @@ import { importClaude, renderClaude } from '../core/session-log-claude.ts'
 import {
   giveUpHow,
   liveBlock,
+  type MoveView,
   type PaneNow,
   type Recovery,
   recoverMove,
@@ -92,7 +97,8 @@ import {
   switchBlock,
   targetBlock,
 } from '../core/session-switch.ts'
-import { TURN_RESUME_KIND } from '../core/turn-resume.ts'
+import { SWITCH_AGENTS, switchProfileOf, switchScheduled } from '../core/switch-block.ts'
+import { hasUnprintable } from '../core/team.ts'
 import type { Card } from '../core/types.ts'
 import { agyWakeLine } from '../core/wake/agy.ts'
 import type { WakeMode } from '../core/wake/mode.ts'
@@ -101,9 +107,6 @@ import type { BoardWake, WakeCall } from '../integrations/wake.ts'
 import { type CardMove, type CardRekeyCtx, pendingCardRekey, rekeyCard } from './card-rekey.ts'
 import { type AgyOps, putAgyToSleep, waitAgyReady } from './wake/agy.ts'
 import { atPrompt, putToSleep, waitReady } from './wake/pane-ops.ts'
-
-/** Entries that act on the session itself: a move waits until they ran or were removed. */
-const PENDING_KINDS: ReadonlySet<string> = new Set([TURN_RESUME_KIND, 'restart', 'sleep'])
 
 /** How long the source's process has to be gone once it left its pane. */
 const stopMs = (): number => knobMs('BOARD_SWITCH_STOP_MS', 10_000)
@@ -204,7 +207,13 @@ export type SwitchResult =
       /** What did not travel as it was, by kind: the imports' and the render's. */
       left: Record<string, number>
     }
-  | { ok: false; error: string; kept?: true }
+  | {
+      ok: false
+      error: string
+      kept?: true
+      /** The refusal for agy's view (switch.err.agyCut): the move goes with --allow-cut (`allowCut` in the route's body). */
+      allowCut?: true
+    }
 
 /**
  * Wake as a move must treat it (decision 1 of #1117): the board's own wake holds the pane; the
@@ -308,7 +317,7 @@ export function switchSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchR
 async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResult> {
   const it = r.item
   const name = it.name || it.key.slice(0, 8)
-  const no = (key: string, params: Record<string, unknown> = {}): SwitchResult => ({
+  const no = (key: string, params: Record<string, unknown> = {}): Extract<SwitchResult, { ok: false }> => ({
     ok: false,
     error: t(key, { name, agent: it.agent ?? CLAUDE_AGENT, ...params }),
   })
@@ -329,7 +338,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   const session = String(it.session)
   const pane = String(it.pane)
   const cwd = String(it.cwd)
-  const due = p.schedule().find(e => e.key === it.key && PENDING_KINDS.has(String(e.kind ?? '')))
+  const due = switchScheduled(it.key, p.schedule())
   if (due) return no('switch.err.scheduled', { kind: due.kind, id: due.id })
   const wake = await p.wakeFor()
   if ('refuse' in wake) return no(wake.refuse)
@@ -337,8 +346,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   // The target: agy, or Claude in the profile named, the last Claude profile of the card, or the default.
   const card = p.readCard(it.key)
   const profiles = p.profiles()
-  const lastClaude = (chainOf(card) ?? []).filter(l => l.provider === CLAUDE_AGENT).at(-1)?.profile
-  const targetProfile = r.to.agent === CLAUDE_AGENT ? (r.to.profile ?? lastClaude ?? DEFAULT_PROFILE) : undefined
+  const targetProfile = switchProfileOf(r.to, chainOf(card))
   const targetDir = targetProfile ? profiles.find(x => x.id === targetProfile)?.dir : undefined
   const tb = targetBlock(r.to, {
     program: p.program(r.to.agent),
@@ -470,7 +478,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       const limit = p.agyViewLimit ?? AGY_VIEW_LIMIT
       if (size > limit && !r.allowCut) {
         dropMoveRecord(it.key)
-        return no('switch.err.agyCut', { size, limit })
+        return { ...no('switch.err.agyCut', { size, limit }), allowCut: true }
       }
       if (size > limit) cut = { size, limit }
     }
@@ -1057,6 +1065,105 @@ const withWayOut = (text: string, rec: MoveRecord): string =>
 export function keptReason(rec: MoveRecord): string | null {
   // Kept only by a look that found no process running the move, or by the move as it ended.
   return rec.kept ? t(rec.kept.why, paramsOf(rec)) : null
+}
+
+/** A text of a record a card shows, or a path the board looks at: not empty, at most `most` long, nothing unprintable. */
+const fits = (v: unknown, most: number): v is string =>
+  typeof v === 'string' && v.length > 0 && v.length <= most && !hasUnprintable(v)
+
+/**
+ * A move's record as the board shows it on the card (#1119, core/session-switch.ts movesOnBoard);
+ * null for one it cannot be drawn from (written by hand, or by a build of another shape). Its texts
+ * are taken as a node's items take them (core/node-items.ts LEN): a key, a name, a folder, a source
+ * session and a kept move's reason, none empty, none longer, nothing unprintable; the target's id
+ * as the move writes it (a UUID); a time; agents it knows. Such a record costs only its own card.
+ * The source session and the key are herdr's as the move found them, not checked for a shape: a
+ * card of another setup may have another. The name is cut as a node's is.
+ */
+export function moveView(rec: MoveRecord): MoveView | null {
+  const kept: unknown = rec.kept
+  const agents: readonly string[] = SWITCH_AGENTS
+  if (
+    !fits(rec.key, LEN.key) ||
+    typeof rec.name !== 'string' ||
+    !rec.name.trim() ||
+    !fits(rec.cwd, LEN.path) ||
+    typeof rec.at !== 'number' ||
+    !Number.isFinite(rec.at) ||
+    !agents.includes(rec.source.agent) ||
+    !agents.includes(rec.target.agent) ||
+    !fits(rec.source.session, LEN.id) ||
+    !SESSION_ID.test(rec.target.session) ||
+    (kept !== undefined && (typeof kept !== 'object' || kept === null || !fits(rec.kept?.why, LEN.text)))
+  )
+    return null
+  const why = keptReason(rec)
+  return {
+    key: rec.key,
+    name: rec.name.slice(0, LEN.name),
+    pane: rec.pane,
+    cwd: rec.cwd,
+    at: rec.at,
+    phase: rec.phase,
+    ...(fits(rec.terminal, LEN.id) && { terminal: rec.terminal }),
+    source: { agent: rec.source.agent, session: rec.source.session },
+    target: { agent: rec.target.agent, session: rec.target.session },
+    ...(why !== null && { kept: { why: why.slice(0, LEN.text), how: giveUpHow(rec) } }),
+  }
+}
+
+/**
+ * What the web board's refresh reads of moves (#1119, server/app.ts): their records while there may
+ * be one (the look at them saw their folder, the last read found one, or a move began through this
+ * board within `windowMs`), else nothing, not even their folder. One card per key, from the first
+ * record of it. A file it cannot draw a card from (no record, one moveView refuses or that throws, a
+ * second record of a card) is left out, and said once in `log` by its name: its pane stays held while
+ * it is there, with no card to say why.
+ */
+export function createMovesShown(
+  windowMs: number,
+  list: () => { file: string; rec: MoveRecord | null }[] = moveRecordFiles,
+  now: () => number = Date.now,
+  log: (line: string) => void = () => {},
+): { read(): MoveView[] | null; seen(folder: boolean): void; begins(): void } {
+  let seen = false
+  let until = 0
+  const told = new Set<string>()
+  return {
+    read() {
+      if (!seen && now() >= until) return null
+      const files = list()
+      seen = files.length > 0
+      const views: MoveView[] = []
+      const keys = new Set<string>()
+      for (const { file, rec } of files) {
+        let view: MoveView | null = null
+        try {
+          view = rec && moveView(rec)
+        } catch {}
+        if (view && !keys.has(view.key)) {
+          keys.add(view.key)
+          views.push(view)
+          told.delete(file)
+        } else if (!told.has(file)) {
+          told.add(file)
+          log(
+            `switch: ${file} in ${switchesDir()} is no move the board can show: no card says why its pane stays held while it is there`,
+          )
+        }
+      }
+      // A file that went, or was drawn since, is told of again should it come back wrong.
+      const there = new Set(files.map(f => f.file))
+      for (const file of told) if (!there.has(file)) told.delete(file)
+      return views.length ? views : null
+    },
+    seen(folder) {
+      seen = folder
+    },
+    begins() {
+      until = now() + windowMs
+    },
+  }
 }
 
 /**

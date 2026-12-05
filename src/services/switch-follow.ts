@@ -11,7 +11,9 @@ import { isRecord, readJson, updateJson } from '../adapters/json-store.ts'
 import { switchFollowsFile } from '../adapters/paths.ts'
 import { rekeyTimeSession } from '../adapters/time-store.ts'
 import { rekeySession } from '../adapters/work-thread-store.ts'
+import { parseNodeKey } from '../core/node-key.ts'
 import { type NodeMoveItem, nodeMoves } from '../core/session-switch.ts'
+import type { Item } from '../core/types.ts'
 import { scheduleFollows } from './session-switch.ts'
 import { withThreadsDb } from './work-threads.ts'
 
@@ -31,8 +33,12 @@ export function followSwitch(
 }
 
 export interface SwitchFollow {
-  /** The moves a node's payload shows, each followed once in this process; how many were new. */
-  node(device: string, items: readonly NodeMoveItem[]): number
+  /**
+   * The moves a node's payload shows, each followed once in this process; how many were new. `items`:
+   * the device's as the master's aggregate checked them (core/node-items.ts nodePart), keys under the
+   * device's prefix and chains checked, never the payload as it came.
+   */
+  node(device: string, items: readonly Pick<Item, 'key' | 'name' | 'chain'>[]): number
   /** A move the master's own request was answered for; false when it was followed already. */
   moved(from: string, to: string, name: string): boolean
 }
@@ -85,8 +91,14 @@ export function createSwitchFollow(
   }
   return {
     node(device, items) {
+      // As nodeMoves reads a node's cards: their keys as the node has them.
+      const own: NodeMoveItem[] = []
+      for (const it of items) {
+        const at = parseNodeKey(it.key)
+        if (at?.device === device) own.push({ key: at.key, name: it.name, ...(it.chain && { chain: it.chain }) })
+      }
       let n = 0
-      for (const m of nodeMoves(device, items)) if (once(m.from, m.to, m.name)) n++
+      for (const m of nodeMoves(device, own)) if (once(m.from, m.to, m.name)) n++
       return n
     },
     moved: once,
