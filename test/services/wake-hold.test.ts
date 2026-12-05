@@ -8,11 +8,14 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
+import { createMoveRecord, listMoveRecords, type MoveRecord } from '../../src/adapters/switch-records.ts'
 import { scheduledJobs } from '../../src/adapters/wake-transcripts.ts'
 import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import type { RouteItem } from '../../src/core/wake/route.ts'
 import { isFreed, type WakeSessions } from '../../src/core/wake/sessions.ts'
+import type { BoardWake } from '../../src/integrations/wake.ts'
+import { recoverSwitches } from '../../src/services/session-switch.ts'
 import type { AgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { withPane } from '../../src/services/wake/pane-ops.ts'
@@ -246,6 +249,128 @@ test('a sleeper a move holds (#1129) by its session id: refused by its id or nam
   expect(engine.release(AGY, AGY)).toEqual({ ok: true, released: true })
   await engine.wake('Notes').catch(() => null)
   expect(opened).toEqual(['w1 Notes'])
+})
+
+test("a sleeper's move kept as it is (#1129): held again at every look, past the hold's ten minutes and a wake started again; nothing wakes the old session", async () => {
+  const long = Date.now() - 60 * MINUTE
+  // The target agy at its folder's trust question, herdr naming no session for it yet: in the pane
+  // the kept sleeper slept in, and in the tab the move opened for the one whose pane wake closed.
+  const atDialog = (pane: string, tab: string, terminal: string): FakePane => ({
+    pane_id: pane,
+    tab_id: tab,
+    workspace_id: 'w1',
+    cwd: PROJECT,
+    agent: 'agy',
+    agent_status: 'blocked',
+    terminal_id: terminal,
+  })
+  const w = world({
+    // The kept pane keeps its 💤 label until the move ends.
+    panes: [{ ...atDialog('w1:p2', 't2', 'term-2'), label: '💤 Notes' }, atDialog('w1:p7', 't7', 'term-7')],
+    sessions: {
+      'w1:p2': { session: SID2, name: 'Notes', cwd: PROJECT, seen_at: long, slept_at: long },
+      [SID]: {
+        session: SID,
+        name: 'Billing',
+        cwd: PROJECT,
+        seen_at: long,
+        slept_at: long,
+        freed: { pane: 'w1:p1', workspace: 'w1', workspaceLabel: 'Main', topic: 'Billing', at: long },
+      },
+    },
+  })
+  const opened: string[] = []
+  const tabs: TabOps = {
+    newTab: async (ws, _cwd, label) => {
+      opened.push(`${ws} ${label}`)
+      throw new Error('no new tab in this test')
+    },
+    newWorkspace: async (_cwd, label) => {
+      opened.push(label)
+      throw new Error('no new workspace in this test')
+    },
+    exists: () => true,
+    home: w.dir,
+  }
+  const agy: AgyOps = {
+    ...tabs,
+    herdr: w.io,
+    hasConversation: () => true,
+    agyProcess: async () => null,
+    hasRunningHelpers: () => false,
+    reportSession: async () => {},
+  }
+  const record = (
+    key: string,
+    name: string,
+    pane: string,
+    terminal: string,
+    slept: NonNullable<MoveRecord['slept']>,
+  ): MoveRecord => ({
+    v: 1,
+    pid: process.pid,
+    at: long,
+    ended: Date.now(),
+    phase: 'starting',
+    key,
+    name,
+    pane,
+    terminal,
+    cwd: PROJECT,
+    label: null,
+    log: `claude-${key}`,
+    source: { agent: 'claude', session: key, profile: 'default' },
+    target: { agent: 'agy', session: AGY },
+    typedAt: Date.now() - 5 * MINUTE,
+    slept,
+  })
+  const start = () => createWakeEngine({ ...w.deps, tabs, agy })
+  type Engine = ReturnType<typeof start>
+  // The web board's look, with wake as the board reaches it.
+  const look = (engine: Engine) =>
+    recoverSwitches({
+      io: w.io,
+      agyRoot: w.dir,
+      agyProgram: ['agy'],
+      commit: async () => ({ ok: true }),
+      log: () => {},
+      now: () => w.clock.at,
+      wake: {
+        hold: async (pane: string, session: string, release?: boolean) =>
+          release ? engine.release(pane, session) : engine.hold(pane, session),
+        moved: async (pane: string, from: string) => engine.moved(pane, from),
+      } as unknown as BoardWake,
+    })
+  const refused = async (engine: Engine) => {
+    // By its name wake finds nothing asleep in a pane the target runs in; by its id or pane, held.
+    expect(await engine.wake('Notes')).toEqual({ ok: false, error: 'no session named Notes in herdr' })
+    for (const target of [SID2, 'Billing', 'billing', SID])
+      expect([target, await engine.wake(target)]).toEqual([target, { ok: false, error: MOVING }])
+    for (const pane of ['w1:p2', SID])
+      expect([pane, await engine.wakePane(pane)]).toEqual([pane, { ok: false, why: 'busy', error: MOVING }])
+  }
+
+  // The moves held both as they began, and stopped at agy's question.
+  const first = start()
+  expect(first.hold('w1:p2', SID2)).toMatchObject({ ok: true })
+  expect(first.hold(SID, SID)).toMatchObject({ ok: true })
+  createMoveRecord(record(SID2, 'Notes', 'w1:p2', 'term-2', { hold: 'w1:p2' }))
+  createMoveRecord(record(SID, 'Billing', 'w1:p7', 'term-7', { hold: SID, opened: true }))
+  // The web board looks every half minute, past the hold's ten minutes.
+  for (let i = 0; i < 21; i++) {
+    w.clock.at += MINUTE / 2
+    expect((await look(first)).settled).toBe(0)
+  }
+  await refused(first)
+  // Wake started again holds nothing until the next look, which holds both again.
+  const again = start()
+  await look(again)
+  await refused(again)
+  expect(opened).toEqual([])
+  expect(touched(w.io)).toEqual([])
+  expect(listMoveRecords()).toHaveLength(2)
+  // A hold taken again while it lasts is not said again: once by each wake.
+  expect(w.log.filter(l => l === `w1:p2 held for ${SID2}: it moves to another agent`)).toHaveLength(2)
 })
 
 test('a hold runs out after ten minutes; release lets go only of the session it names', async () => {

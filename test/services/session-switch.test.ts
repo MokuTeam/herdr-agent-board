@@ -11,6 +11,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { join } from 'node:path'
 import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adapters/agy-conversation.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
+import { paneHeld } from '../../src/adapters/pane-guard.ts'
 import { processStamp } from '../../src/adapters/port-owner.ts'
 import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
 import {
@@ -2164,6 +2165,116 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `release w1:p1 ${SID}`])
     expect(typedIn(w, 'w1:p1')).toEqual([])
     expect(w.pane.label).toBe(DOZE)
+    expect(listMoveRecords()).toEqual([])
+  })
+
+  test("its pane's shell moved to another folder (a cd typed there): the move takes the folder wake recorded for it", async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsIn(w, 'claude', SID)
+    w.pane.cwd = '/elsewhere'
+    const folders: string[] = []
+    const hold = w.wake.hold
+    w.wake.hold = async (pane, session, release) => {
+      if (!release) folders.push(readMoveRecord(SID)?.cwd ?? '')
+      return hold(pane, session, release)
+    }
+    const out = await switchSession(w.ports, {
+      item: { ...sleeper('claude', SID, 'w1:p1'), cwd: '/elsewhere' },
+      to: { agent: 'agy' },
+      trust: false,
+      caller: {},
+    })
+    if (!out.ok) throw new Error(out.error)
+    expect(folders).toEqual([PROJECT])
+  })
+
+  test('wake does not forget the old session at once: asked again, and the move ends as any', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsIn(w, 'claude', SID)
+    const moved = w.wake.moved
+    let refusals = 1
+    w.wake.moved = async (pane, from) => {
+      if (refusals-- <= 0) return moved(pane, from)
+      w.wakeCalls.push(`moved ${pane} ${from}`)
+      return { ok: false, error: 'wake is busy' }
+    }
+    const out = await switchSession(w.ports, {
+      item: sleeper('claude', SID, 'w1:p1'),
+      to: { agent: 'agy' },
+      trust: false,
+      caller: {},
+    })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toBe(t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session: out.session }))
+    expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `moved w1:p1 ${SID}`, `moved w1:p1 ${SID}`])
+    expect(listMoveRecords()).toEqual([])
+  })
+
+  test('wake keeps refusing to forget the old session: the move is done and says so; its record stays, with no pane, for the looks, which hold the old session and ask again', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsIn(w, 'claude', SID)
+    const moved = w.wake.moved
+    let refuse = true
+    w.wake.moved = async (pane, from) => {
+      if (!refuse) return moved(pane, from)
+      w.wakeCalls.push(`moved ${pane} ${from}`)
+      return { ok: false, error: 'wake is busy' }
+    }
+    const out = await switchSession(w.ports, {
+      item: sleeper('claude', SID, 'w1:p1'),
+      to: { agent: 'agy' },
+      trust: false,
+      caller: {},
+    })
+    if (!out.ok) throw new Error(out.error)
+    const unforgotten = t('switch.wakeUnforgotten', { name: NAME, target: 'agy', why: 'wake is busy' })
+    expect(out.text).toBe(
+      `${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session: out.session })}\n${unforgotten}`,
+    )
+    const asked = `moved w1:p1 ${SID}`
+    expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, asked, asked, asked])
+    // The card is the target's, and so is the pane: nothing the board types there waits for the record.
+    expect(readCard(SID)).toBeNull()
+    expect(readCard(out.session)?.sessionLog).toBe(`claude-${SID}`)
+    expect(w.pane.label).toBeUndefined()
+    const rec = readMoveRecord(SID) as MoveRecord
+    expect([rec.phase, rec.pane, rec.terminal]).toEqual(['committing', '', undefined])
+    expect(await paneHeld('w1:p1')).toBeNull()
+
+    // Its process ended: a look asks wake again, and has it hold the old session meanwhile.
+    saveMoveRecord({ ...rec, ended: Date.now() })
+    w.wakeCalls.length = 0
+    const look = await recoverSwitches({ ...w.ports, wake: w.wake })
+    expect(look).toMatchObject({ lines: [unforgotten], settled: 0 })
+    expect(w.wakeCalls).toEqual([asked, asked, asked, `hold w1:p1 ${SID}`])
+    expect(readMoveRecord(SID)?.kept?.why).toBe('switch.wakeUnforgotten')
+    expect(runs(w)).toEqual([`board resume --agy ${out.session}`])
+
+    // Wake forgets it at last: the record goes.
+    refuse = false
+    w.wakeCalls.length = 0
+    const done = await recoverSwitches({ ...w.ports, wake: w.wake })
+    expect(done).toMatchObject({ lines: [t('switch.recover.committed', { name: NAME, target: 'agy' })], settled: 1 })
+    expect(w.wakeCalls).toEqual([asked])
+    expect(listMoveRecords()).toEqual([])
+  })
+
+  test('a move of a session that runs asks wake to forget it once, as before, and ends whatever wake answers', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    w.wake.moved = async (pane, from) => {
+      w.wakeCalls.push(`moved ${pane} ${from}`)
+      return { ok: false, error: 'wake is busy' }
+    }
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text.split('\n')).not.toContain(
+      t('switch.wakeUnforgotten', { name: NAME, target: 'agy', why: 'wake is busy' }),
+    )
+    expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `moved w1:p1 ${SID}`])
     expect(listMoveRecords()).toEqual([])
   })
 

@@ -1665,7 +1665,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         return { ok: false, error: `wake is busy with ${p} right now: try again in a minute` }
       const until = now() + HOLD_MS
       holds.set(p, { session: id, until })
-      deps.log(`${p} held for ${id}: it moves to another agent`)
+      // Held again by a look while a sleeper's move stays (#1129): said once.
+      if (!other) deps.log(`${p} held for ${id}: it moves to another agent`)
       return { ok: true, until }
     },
 

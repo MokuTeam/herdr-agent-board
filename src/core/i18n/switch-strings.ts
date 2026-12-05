@@ -130,6 +130,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.recover.asleep': '“{name}” sleeps on as it did, and wakes as before',
     'switch.recover.woken': ', and “{name}” started again in pane {pane}',
     'switch.recover.committed': 'A move of “{name}” to {target} was cut short after {target} came up: finished',
+    'switch.wakeUnforgotten':
+      '“{name}” moved to {target}, but wake did not forget its old session ({why}): the web board asks wake again at every look, and has it hold the old session meanwhile',
     'switch.recover.targetUsed':
       'A move of “{name}” to {target} was cut short after {target} had been used: nothing was removed. Check pane {pane}',
     'switch.recover.notYet':
@@ -308,6 +310,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.recover.asleep': '«{name}» спит, как спала, и просыпается как раньше',
     'switch.recover.woken': ', «{name}» снова запущена в панели {pane}',
     'switch.recover.committed': 'Перенос «{name}» в {target} прервался, когда {target} уже поднялся: доделан',
+    'switch.wakeUnforgotten':
+      '«{name}» перенесена в {target}, но wake не забыл её старую сессию ({why}): веб-доска просит wake снова при каждом просмотре и тем временем велит ему держать старую сессию',
     'switch.recover.targetUsed':
       'Перенос «{name}» в {target} прервался, когда в {target} уже работали: ничего не удалено. Проверь панель {pane}',
     'switch.recover.notYet':

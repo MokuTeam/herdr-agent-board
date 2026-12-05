@@ -129,8 +129,12 @@ const POLL_MS = 500
 export interface SwitchCommit extends CardMove {
   log: string
 }
-/** forGood: the card's rekey refused the move with nothing moved, as the new key holds something of its own. */
-export type CommitAnswer = { ok: true } | { ok: false; error: string; forGood?: true }
+/**
+ * forGood: the card's rekey refused the move with nothing moved, as the new key holds something of
+ * its own. unforgotten: the card followed the target, but wake did not forget a sleeper's old session
+ * (#1129): why. The record stays, with no pane, for the looks to ask wake again.
+ */
+export type CommitAnswer = { ok: true; unforgotten?: string } | { ok: false; error: string; forGood?: true }
 
 /** What both a move and the end of one cut short need. */
 export interface SwitchBase {
@@ -352,7 +356,6 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   const from = switchAgentOf(it) as SwitchAgent
   const session = String(it.session)
   let pane = String(it.pane)
-  const cwd = String(it.cwd)
   const due = switchScheduled(it.key, p.schedule())
   if (due) return no('switch.err.scheduled', { kind: due.kind, id: due.id })
   const wake = await p.wakeFor()
@@ -361,6 +364,11 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
   // wake off nothing would, and it could wake the old session after the move.
   const asleep = !!it.sleeping
   if (asleep && !wake.wake) return no('switch.err.asleep')
+  // Where a sleeper sleeps, as wake would wake it (bedOf), and its folder as wake recorded it: the
+  // card shows a kept pane's shell's folder, which a cd typed there has moved on.
+  const bed = asleep ? await bedOf(p, from, session) : null
+  if (asleep && !bed) return no('switch.err.woke')
+  const cwd = bed?.cwd || String(it.cwd)
 
   // The target: agy, or Claude in the profile named, the last Claude profile of the card, or the default.
   const card = p.readCard(it.key)
@@ -426,15 +434,13 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     if (!gate.ok) return no('switch.err.agyGate', { reasons: gate.reasons.join('; ') })
   }
 
-  // Where a sleeper sleeps, as wake would wake it: its own pane, or none and the place of the tab
-  // wake would open. The move's pane from now on; held by wake under it, or under the session id
-  // that wake keeps one with no pane by.
+  // Where a sleeper sleeps: its own pane, or none and the place of the tab wake would open. The
+  // move's pane from now on; held by wake under it, or under the session id that wake keeps one with
+  // no pane by.
   let at = was
   let slept: MoveRecord['slept']
   let place: TabPlace | undefined
-  if (asleep) {
-    const bed = await bedOf(p, from, session)
-    if (!bed) return no('switch.err.woke')
+  if (bed) {
     // The tab opens in the folder the target is written for, as wake's would (tabs.ts openTab).
     if (!bed.pane && !p.agyOps.exists(cwd)) return no('switch.err.folderGone', { cwd })
     if (bed.pane !== pane) {
@@ -537,9 +543,8 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     addLeft(left, first.left)
 
     if (wake.wake) {
-      // shortcut: wake keeps its holds in memory and lets go of one after ten minutes; a sleeper whose
-      // pane wake closed can then be woken by wake into a tab of its own while a move kept as it is
-      // still holds its target's tab. Keep the hold in wake's files if kept moves of sleepers show up.
+      // Wake keeps its holds in memory, for ten minutes at most: a sleeper's move that outlives them is
+      // held again at every look (recoverSwitches).
       const h = await wake.wake.hold(holdKey(rec), session)
       if (!h.ok) {
         dropMoveRecord(it.key)
@@ -671,6 +676,9 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     }
     const text = [
       t('switch.ok', { name, target: targetName(target), pane, session: target.session }),
+      ...(done.unforgotten !== undefined
+        ? [t('switch.wakeUnforgotten', { name, target: targetName(target), why: done.unforgotten })]
+        : []),
       ...(Object.keys(left).length ? [t('switch.left', { list: leftText(left) })] : []),
       ...(cut ? [t('switch.cut', cut)] : []),
       ...(toolsCut ? [t('switch.toolsCut', { count: toolsCut })] : []),
@@ -774,6 +782,8 @@ const holdKey = (rec: MoveRecord): string => rec.slept?.hold ?? rec.pane
 interface Bed {
   pane: string
   place?: TabPlace
+  /** The sleeper's folder as wake recorded it, when it did. */
+  cwd?: string
 }
 
 /**
@@ -788,14 +798,15 @@ async function bedOf(p: SwitchPorts, from: SwitchAgent, session: string): Promis
   if (from === CLAUDE_AGENT) {
     const mine = Object.entries(peekWakeSessions()).filter(([, e]) => !!e.slept_at && sameId(e.session, session))
     const kept = mine.find(([, e]) => !isFreed(e))
-    if (kept) return { pane: kept[0] }
+    if (kept) return { pane: kept[0], ...(kept[1].cwd && { cwd: kept[1].cwd }) }
     const freed = mine.map(([, e]) => e).find(isFreed)
-    return freed ? { pane: '', place: freedTabPlace(freed) } : null
+    return freed ? { pane: '', place: freedTabPlace(freed), ...(freed.cwd && { cwd: freed.cwd }) } : null
   }
   const s = Object.values(peekAgySleepers()).find(x => sameId(x.session, session))
   if (!s) return null
   const own = agySleeperPane(await p.io.snapshot(), s)
-  return own ? { pane: own.pane_id } : { pane: '', place: agyTabPlace(s, s.name || AGY_AGENT) }
+  const cwd = s.cwd ? { cwd: s.cwd } : {}
+  return own ? { pane: own.pane_id, ...cwd } : { pane: '', place: agyTabPlace(s, s.name || AGY_AGENT), ...cwd }
 }
 
 /**
@@ -918,17 +929,41 @@ async function commitAndFinish(c: SwitchBase, wake: BoardWake | null, rec: MoveR
       ...(rec.written?.upTo != null && { [markKey(rec.target.agent, rec.target.session)]: rec.written.upTo }),
     },
   }))
+  let unforgotten: string | undefined
   if (wake) {
-    const m = await wake
-      .moved(holdKey(rec), rec.source.session)
-      .catch((err): WakeCall => ({ ok: false, error: messageOf(err) }))
-    if (!m.ok) c.log(`switch ${rec.name}: wake did not forget ${rec.source.session}: ${m.error}`)
+    // A sleeper's old session is one wake keeps (#1129): not forgotten, it could be woken beside the
+    // target, so wake is asked again.
+    let m: WakeCall = { ok: false, error: '' }
+    for (let i = 0; i < (rec.slept ? FORGET_TRIES : 1) && !m.ok; i++) {
+      if (i) await pause(1_000)
+      m = await wake
+        .moved(holdKey(rec), rec.source.session)
+        .catch((err): WakeCall => ({ ok: false, error: messageOf(err) }))
+    }
+    if (!m.ok) {
+      c.log(`switch ${rec.name}: wake did not forget ${rec.source.session}: ${m.error}`)
+      if (rec.slept) unforgotten = m.error
+    }
   }
   // A sleeper's pane loses its 💤 label, as a wake clears it: the session in it is awake.
-  if (await ownPane(c.io, rec)) await c.io.rename(rec.pane, rec.slept ? null : rec.label).catch(() => {})
+  if (rec.pane && (await ownPane(c.io, rec))) await c.io.rename(rec.pane, rec.slept ? null : rec.label).catch(() => {})
+  if (unforgotten !== undefined) {
+    // The card and the pane are the target's: the record stays, with no pane to hold, only for the
+    // looks to ask wake again (recoverOne commits again, which finds the card's rekey done) and to
+    // have wake hold the old session meanwhile (recoverSwitches).
+    if (rec.pane) {
+      rec.pane = ''
+      delete rec.terminal
+      saveMoveRecord(rec)
+    }
+    return { ok: true, unforgotten }
+  }
   dropMoveRecord(rec.key)
   return { ok: true }
 }
+
+/** How many times a sleeper's move asks wake to forget the old session before the looks ask again. */
+const FORGET_TRIES = 3
 
 /** Another pane herdr says runs the move's source session, or null (herdr not answering too). */
 async function runsElsewhere(io: WakeHerdr, rec: MoveRecord): Promise<string | null> {
@@ -1096,11 +1131,13 @@ export async function recoverSwitches(
       rec.ended = c.now()
       saveMoveRecord(rec)
     }
+    let over = false
     try {
       const out = await asMove(rec.pane, () => recoverOne(c, rec))
       lines.push(out.line)
       if (out.told) c.log(out.line)
       if (out.settled) settled++
+      over = out.settled
       if (out.again !== null) again = Math.min(again ?? out.again, out.again)
     } catch (err) {
       // herdr not up yet at the board's start, say: looked at again in a while.
@@ -1109,6 +1146,11 @@ export async function recoverSwitches(
       c.log(line)
       again = Math.min(again ?? RECOVER_AGAIN_MS, RECOVER_AGAIN_MS)
     }
+    // A sleeper's move that stays (#1129): wake holds the old session again at every look, as a hold
+    // runs out after ten minutes and a wake started again holds none; else wake could wake it beside
+    // the target. Refused or not answered: the next look asks again.
+    if (rec.slept && !over && c.wake && readMoveRecord(rec.key))
+      await c.wake.hold(holdKey(rec), rec.source.session).catch(() => null)
   }
   // What a crash left beside the records goes, and the folder with it once no record is left.
   if (only === undefined) tidyMoveRecords()
@@ -1198,6 +1240,11 @@ async function recoverOne(c: RecoverPorts, rec: MoveRecord): Promise<Looked> {
         saveMoveRecord(rec)
       }
       const done = await commitAndFinish(c, c.wake, rec)
+      if (done.ok && done.unforgotten !== undefined)
+        return {
+          line: t('switch.wakeUnforgotten', { ...params, why: done.unforgotten }),
+          ...keptFor(c, rec, 'switch.wakeUnforgotten', done.unforgotten),
+        }
       if (done.ok) return { line: t('switch.recover.committed', params), ...settled }
       if (done.forGood)
         return {
@@ -1407,6 +1454,9 @@ export async function giveUpMove(c: RecoverPorts, word: string): Promise<{ ok: b
   // The card went with the target already (the move's answer was lost): finished, nothing to give up.
   if (alreadyMoved(key, rec.target.session)) {
     const done = await commitAndFinish(c, c.wake, rec)
+    // Wake still keeps the old session: the record stays until it forgets it, whatever is given up.
+    if (done.ok && done.unforgotten !== undefined)
+      return { ok: false, lines: [t('switch.wakeUnforgotten', { ...paramsOf(rec), why: done.unforgotten })] }
     if (done.ok) return { ok: true, lines: [t('switch.recover.committed', paramsOf(rec))] }
     return { ok: false, lines: [t('switch.err.commit', { ...paramsOf(rec), why: done.error })] }
   }
