@@ -195,6 +195,9 @@ export interface ActionDeps {
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** Continue a session in another agent or profile (#634). */
   handoff?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Move a session to the other agent in its own pane (#1119, hooks/useSwitch.ts), and give a kept move up. */
+  switchAgent?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  giveUpMove?: ((key: string) => void) | undefined
   /** The archive (hooks/useArchive.ts): a session off the board, a tidy-up, its panel. */
   archive?: ArchiveMenus | undefined
   /** The title of the Claude profile `id`, for a move's toast (#256). */
@@ -283,6 +286,8 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     mokupilot: key => actions().callMokuPilot(key),
     fork: (key, from) => deps.fork?.(key, from),
     handoff: (key, from) => deps.handoff?.(key, from),
+    switchAgent: (key, from) => deps.switchAgent?.(key, from),
+    giveUpMove: key => deps.giveUpMove?.(key),
     archive: key => deps.archive?.archiveSession(key),
     profile: (key, id) => {
       const m = moves()
@@ -428,6 +433,11 @@ export interface ContextMenusOptions {
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** Continue a session in another agent or profile (#634). */
   handoff?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Move a session to the other agent in its own pane (#1119, hooks/useSwitch.ts), and give a kept move up. */
+  switchAgent?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  giveUpMove?: ((key: string) => void) | undefined
+  /** A card's kept move given up here that the board still shows (#1119, state/switch-gave-up.ts). */
+  gaveUp?: ((key: string) => boolean) | undefined
   /** The archive: a card's Archive, the tidy-ups, the panel (hooks/useArchive.ts). */
   archive?: ArchiveMenus | undefined
 }
@@ -510,9 +520,13 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
             profiles: data?.profiles,
             // A master's devices (#502): absent on every other board.
             ...(data?.devices && { devices: data.devices }),
+            // Where a session can move to the other agent (#1119); none on a node's own page.
+            switchTo: data?.switchTo,
+            nodeMaster: data?.nodeMaster,
           },
         }
       },
+      gaveUp: key => page().options.gaveUp?.(key) ?? false,
       items: () => page().board.data?.items ?? [],
       update: items => menu.update(items),
       get launch() {
@@ -540,6 +554,8 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
         terminal: (key, el) => page().options.terminal?.(key, el),
         fork: (key, from) => page().options.fork?.(key, from),
         handoff: (key, from) => page().options.handoff?.(key, from),
+        switchAgent: (key, from) => page().options.switchAgent?.(key, from),
+        giveUpMove: key => page().options.giveUpMove?.(key),
         get archive() {
           return page().options.archive
         },

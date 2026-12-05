@@ -9,7 +9,7 @@
 import { archiveBlock } from '../../../src/core/archive.ts'
 import { itemProfile, shownProfiles } from '../../../src/core/item-profile.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
-import type { BoardDevice } from '../../../src/core/payload.ts'
+import type { BoardDevice, SwitchTargets } from '../../../src/core/payload.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { deviceTitle, nodeLook, reachable } from './devices.ts'
@@ -31,6 +31,7 @@ import {
 } from './menu-model.ts'
 import { deskPage, remotePage } from './remote-page.ts'
 import { itemAgyFork } from './sheet.ts'
+import { switchTargetsOf } from './switch.ts'
 
 export const LONG_PRESS_MS = 480
 export const SLOP = 9 // px a finger may wander before a long press becomes a scroll
@@ -90,6 +91,10 @@ export interface BoardMenuActions {
   fork(key: string, from: MenuOrigin): unknown
   /** Continue the session in another agent or profile (#634). */
   handoff?(key: string, from: MenuOrigin): unknown
+  /** Move the session to the other agent in its own pane (#1119): its window (hooks/useSwitch.ts). */
+  switchAgent?(key: string, from: MenuOrigin): unknown
+  /** Give up its move kept as it is (#1119), by the move's record. */
+  giveUpMove?(key: string): unknown
   /** Off the board until Return: its tab closes, Claude keeps the conversation (hooks/useArchive.ts). */
   archive(key: string, from: MenuOrigin): unknown
   /** To the Claude profile `id`, keeping its conversation (#256, models/profile-move.ts). */
@@ -157,8 +162,14 @@ export interface BoardMenuDeps {
       profiles?: readonly (MenuProfile & { hidden: boolean })[] | undefined
       /** A master's devices (#502); absent on every other board. */
       devices?: readonly BoardDevice[] | undefined
+      /** Where board switch can move a session on this computer (#1119); absent when nowhere. */
+      switchTo?: SwitchTargets | undefined
+      /** A node's own page (#744): its sessions move only through its master. */
+      nodeMaster?: unknown
     }
   }
+  /** A card's kept move was given up from this page and the board has not dropped it yet (#1119). */
+  gaveUp?: ((key: string) => boolean) | undefined
   /** The board's sessions, for a lane's: those its menu moves to another profile. */
   items?: (() => readonly Item[]) | undefined
   /** The open menu's items again: a check in it turned on or off (components/menu/menu-engine.ts update). */
@@ -307,6 +318,8 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       ...(profiles && { profiles, profile: itemProfile(it, state.data.profiles ?? [])?.id ?? '' }),
       ...(node && { device: { title: node.title, why: node.why } }),
       ...(devices.length >= 2 && { devices, deviceAt: it.device ?? 'local' }),
+      switchTo: switchTargetsOf(it, state.data),
+      gaveUp: board.gaveUp?.(key) ?? false,
     }),
     pick: id => {
       const [what, arg = ''] = id.split(/:(.*)/s)
@@ -325,6 +338,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
           cwd: it.cwd,
           session: it.session,
           pane: it.pane,
+          giveUp: it.switching?.kept?.how,
         }
         return void board.do.copy(values[arg], t('menu.copied'))
       }
@@ -335,6 +349,8 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (id === 'newHere') return void board.do.newSession({ item: it }, from)
       if (id === 'modelOk') return void board.do.modelOk?.(key, from)
       if (id === 'handoff') return void board.do.handoff?.(key, from)
+      if (id === 'switch') return void board.do.switchAgent?.(key, from)
+      if (id === 'giveUp') return void board.do.giveUpMove?.(key)
       if (isCardAction(id)) board.do[id](key, from)
     },
   }

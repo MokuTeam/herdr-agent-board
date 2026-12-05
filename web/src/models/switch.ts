@@ -1,0 +1,138 @@
+// The move of a session to the other agent from its card (#1119): the item in the card's menu, why a
+// card a move holds offers nothing that types into its pane, the move's line on the card, and what
+// the page reads of the move's answer. Who can move is the service's rule (src/core/switch-block.ts
+// switchBlock), never one of the page's own.
+import type { SwitchTargets } from '../../../src/core/payload.ts'
+import {
+  type ItemSwitchEnd,
+  type ItemSwitching,
+  SWITCH_END_MS,
+  type SwitchAgent,
+  type SwitchCandidate,
+  switchAgentOf,
+  switchBlock,
+} from '../../../src/core/switch-block.ts'
+import type { Translator } from '../../../src/core/types.ts'
+
+/** The agents as the page names them: product names, the same in every language. */
+export const SWITCH_AGENT_NAMES: Readonly<Record<SwitchAgent, string>> = { agy: 'agy', claude: 'Claude Code' }
+
+/** Where a card moves: the other agent of a Claude Code or agy card; null for a card of any other agent. */
+export function switchTargetOf(it: Pick<SwitchCandidate, 'agent'>): SwitchAgent | null {
+  const from = switchAgentOf(it)
+  return from === 'claude' ? 'agy' : from === 'agy' ? 'claude' : null
+}
+
+/** What switchTargetsOf reads of the payload. */
+export interface SwitchData {
+  switchTo?: SwitchTargets | undefined
+  /** On a node's own page (#744): its sessions move only through its master. */
+  nodeMaster?: unknown
+  devices?: readonly { id: string; switchTo?: SwitchTargets | undefined }[] | undefined
+}
+
+/**
+ * Where board switch can move a card's session on the computer it runs on: the board's `switchTo`,
+ * or on a master its device's row. None on a node's own page, which refuses a move asked there
+ * (switch.err.node): its master's page offers it.
+ */
+export function switchTargetsOf(
+  it: { device?: string | undefined },
+  data: SwitchData | null | undefined,
+): SwitchTargets | undefined {
+  if (!data || data.nodeMaster) return undefined
+  if (it.device) return data.devices?.find(d => d.id === it.device)?.switchTo
+  return data.switchTo
+}
+
+/**
+ * The card's move as its menu offers it: to the other agent where that agent is on its computer
+ * (`targets`), with why it cannot move now in the service's words (switchBlock, naming the session
+ * and its agent as the service does), '' when it can. Null for a card of another agent, or where the
+ * other agent is not there.
+ */
+export function switchOffer(
+  it: SwitchCandidate & { name?: string | undefined },
+  targets: SwitchTargets | undefined,
+  t: Translator,
+): { to: SwitchAgent; why: string } | null {
+  const to = switchTargetOf(it)
+  if (!to || !targets?.[to]) return null
+  const why = switchBlock(it, { agent: to })
+  return { to, why: why && t(why, { name: it.name ?? '', agent: it.agent ?? 'claude' }) }
+}
+
+/** What a card carries of a move. */
+export interface SwitchCard {
+  name: string
+  switching?: ItemSwitching | undefined
+  switchEnd?: ItemSwitchEnd | undefined
+}
+
+/**
+ * Why a card that a move holds (under way, or kept as it is) offers nothing that types into its pane:
+ * the service's own refusal of those actions (server/routes/session.ts), a kept move's with why and
+ * the way out when its board names one. '' for any other card, and for a kept move given up from this
+ * page while its card waits for the refresh (`gaveUp`).
+ */
+export function switchHeld(it: SwitchCard, t: Translator, gaveUp = false): string {
+  const m = it.switching
+  if (!m) return ''
+  if (!m.kept) return t('switch.moving', { name: it.name })
+  if (gaveUp) return ''
+  return m.kept.how ? t('switch.kept', { why: m.kept.why, how: m.kept.how }) : m.kept.why
+}
+
+/** The move's line on a card: under way and where, kept as it is and why, given up here, or how it ended. */
+export interface SwitchLine {
+  kind: 'moving' | 'kept' | 'gaveUp' | 'moved' | 'failed'
+  label: string
+  detail: string
+  /** Every line of it, for the card's tooltip. */
+  title: string
+}
+
+/** The card's move as its line shows it; how it ended for SWITCH_END_MS after (`now`); null without one. */
+export function switchLine(it: SwitchCard, now: number, t: Translator, gaveUp = false): SwitchLine | null {
+  const m = it.switching
+  if (m) {
+    const target = SWITCH_AGENT_NAMES[m.to]
+    if (!m.kept) {
+      const label = t('switch.card.moving', { target })
+      const detail = t(`switch.phase.${m.phase}`, { target })
+      return { kind: 'moving', label, detail, title: `${label}: ${detail}` }
+    }
+    if (gaveUp) {
+      const label = t('switch.card.gaveUp')
+      return { kind: 'gaveUp', label, detail: '', title: label }
+    }
+    const title = m.kept.how ? t('switch.kept', { why: m.kept.why, how: m.kept.how }) : m.kept.why
+    return { kind: 'kept', label: t('switch.card.kept'), detail: m.kept.why, title }
+  }
+  const end = it.switchEnd
+  if (!end || now - end.at >= SWITCH_END_MS) return null
+  const target = SWITCH_AGENT_NAMES[end.to]
+  return {
+    kind: end.ok ? 'moved' : 'failed',
+    label: t(end.ok ? 'switch.card.moved' : 'switch.card.notMoved', { target }),
+    detail: end.lines.join(' · '),
+    title: end.lines.join('\n'),
+  }
+}
+
+/** The move's answer as the page reads it: moved, kept as it is, or not (with "move anyway"), in its lines. */
+export interface SwitchOutcome {
+  ok: boolean
+  kept: boolean
+  /** The refusal for agy's view: the same move with allowCut goes through. */
+  allowCut: boolean
+  lines: string[]
+}
+
+const linesOf = (v: unknown): string[] => (typeof v === 'string' ? v.split('\n').filter(Boolean) : [])
+
+/** POST /api/session/<key>/switch's answer, as the session actions give it (hooks/useSessionActions.ts act). */
+export function switchOutcome(r: { ok: boolean; [field: string]: unknown }): SwitchOutcome {
+  if (r.ok) return { ok: true, kept: false, allowCut: false, lines: linesOf(r.text) }
+  return { ok: false, kept: r.kept === true, allowCut: r.allowCut === true, lines: linesOf(r.error) }
+}

@@ -102,6 +102,8 @@ const HERDR_ACTIONS = [
   'workspace',
   'fork',
   'handoff',
+  // A move to the other agent (#1119), and its give-up: board switch presses keys in the pane.
+  'switch',
   'stop',
   'sendnow',
 ]
