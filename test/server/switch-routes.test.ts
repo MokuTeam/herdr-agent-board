@@ -6,7 +6,8 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../../src/core/lang.ts'
-import { SWITCH_END_MS } from '../../src/core/switch-block.ts'
+import { LEN } from '../../src/core/node-items.ts'
+import { SWITCH_END_LINES, SWITCH_END_MS } from '../../src/core/switch-block.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Route, RouteContext } from '../../src/server/http.ts'
 import {
@@ -341,6 +342,18 @@ describe('how the page’s move ended, for its card (#1119)', () => {
     await call(early.f, '/api/session/nope/switch', { to: 'agy' })
     await call(early.f, path, { to: 'codex' })
     expect(early.seq).toEqual([])
+  })
+
+  test('its lines cut as a node’s are: a child’s last stderr line of any length, an error of many lines', async () => {
+    const broken = noting({ code: 2, out: '', err: `board: ${'x'.repeat(3 * LEN.text)}\n` })
+    const answer = await call(broken.f, path, { to: 'agy' })
+    const [, end] = broken.seq[0] as [string, { lines: string[] }]
+    expect([end.lines.length, end.lines[0]?.length, SWITCH_END_LINES]).toEqual([1, LEN.text, 8])
+    expect(String(answer.body.error).startsWith('board: xxx')).toBe(true)
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i}`)
+    const many = noting({ code: 1, out: JSON.stringify({ ok: false, begun: true, error: lines.join('\n') }), err: '' })
+    await call(many.f, path, { to: 'agy' })
+    expect((many.seq[0] as [string, { lines: string[] }])[1].lines).toEqual(lines.slice(0, 8))
   })
 
   test('kept ten minutes, then gone; a later end of the same card replaces it', () => {

@@ -146,6 +146,8 @@ export interface ItemSwitching {
 
 /** How long a card shows how its move ended (#1119): ten minutes. */
 export const SWITCH_END_MS = 10 * 60_000
+/** The most lines of a move's end a card carries (each at most core/node-items.ts LEN.text long). */
+export const SWITCH_END_LINES = 8
 
 /**
  * How the card's last move asked through the web board ended (#1119, server/routes/switch.ts), for

@@ -7,8 +7,9 @@
 import { join } from 'node:path'
 import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'
+import { LEN } from '../../core/node-items.ts'
 import { parseSwitchTarget } from '../../core/session-switch.ts'
-import type { ItemSwitchEnd } from '../../core/switch-block.ts'
+import { type ItemSwitchEnd, SWITCH_END_LINES } from '../../core/switch-block.ts'
 import type { Item } from '../../core/types.ts'
 import type { CommitAnswer } from '../../services/session-switch.ts'
 import { json, type Route } from '../http.ts'
@@ -190,8 +191,18 @@ export function switchRoutes(app: SwitchApp): Route[] {
         ]
         const run = await app.run(argv, master !== null)
         // How it ended, on the card for ten minutes (#1119): the page that asked may be gone.
+        // Its lines cut as a node's are (core/node-items.ts switchEnd): a child's stderr can be any length.
         const ended = (key: string, ok: boolean, text: string): void =>
-          app.ended?.(key, { ok, to: to.target.agent, at: Date.now(), lines: text.split('\n').filter(Boolean) })
+          app.ended?.(key, {
+            ok,
+            to: to.target.agent,
+            at: Date.now(),
+            lines: text
+              .split('\n')
+              .filter(Boolean)
+              .slice(0, SWITCH_END_LINES)
+              .map(line => line.slice(0, LEN.text)),
+          })
         if (run.late) {
           const after = await app.recover(item.key).catch(() => ({ lines: [] as string[] }))
           const error = [`board switch did not end in time: stopped`, ...after.lines].join('. ')

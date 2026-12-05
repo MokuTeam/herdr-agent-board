@@ -22,7 +22,7 @@ import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts
 import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
 import { giveUpHow, isMoveKey } from './session-switch.ts'
-import { SWITCH_AGENTS, SWITCH_PHASES } from './switch-block.ts'
+import { SWITCH_AGENTS, SWITCH_END_LINES, SWITCH_PHASES } from './switch-block.ts'
 import type { Item, LaunchView } from './types.ts'
 
 /** What a node's payload gives the master's: never its fsToken, profiles, setup or limits. */
@@ -389,12 +389,10 @@ const switching = shape(
   ['to', 'phase', 'at'],
 )
 /** How its last move asked through the node's page or its master ended (#1119, core/switch-block.ts ItemSwitchEnd). */
-const switchEnd = shape({ ok: bool, to: oneOf(...SWITCH_AGENTS), at: num, lines: list(str(LEN.text), 8) }, [
-  'ok',
-  'to',
-  'at',
-  'lines',
-])
+const switchEnd = shape(
+  { ok: bool, to: oneOf(...SWITCH_AGENTS), at: num, lines: list(str(LEN.text), SWITCH_END_LINES) },
+  ['ok', 'to', 'at', 'lines'],
+)
 
 /** The optional fields of an item (core/types.ts Item). Server-only ones (transcript, pipe, ...) are not among them. */
 const ITEM: Record<string, Check> = {
