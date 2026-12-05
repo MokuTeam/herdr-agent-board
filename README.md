@@ -1325,13 +1325,20 @@ closed. It is refused, with nothing changed, when wake is off (what wake keeps o
 the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
 runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
 and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
-own wake, sleep and Telegram router leave it alone, by its pane, session id or name; while its record
-is there, the web board's look has wake hold it again at each pass, so neither the hold's ten
-minutes nor a wake started again let wake wake the old session beside the target. The target is
-written for the folder wake recorded for the sleeper, not the one its pane's shell shows now. Once
-the card followed the target, wake is asked to forget the old session, three times; when it still
-does not, the move is done and says so, and its record stays, holding no pane, until a look gets
-wake to forget it. A node's sleeper moves on the node the same way.
+own wake, sleep and Telegram router leave it alone, by its pane, session id or name. Wake keeps
+that hold in memory for ten minutes at most, so while the record is there, the move under way
+included, the web board's look has wake hold the sleeper again at each pass (every 30 seconds; a
+renewal wake does not answer in time leaves the hold as it is). Two windows are left: up to one
+look after wake starts again, and a web board that is down for more than ten minutes while wake
+runs. The target is written for the folder wake recorded for the sleeper, not the one its pane's
+shell shows now. Once the card followed the target, wake is asked to forget the old session, three
+times. When it still does not, the move is done and says so, and its record stays, holding no
+pane: wake holds the old session by its id instead, so the target can be messaged and put to sleep
+as any session, and each look asks wake once more until it forgets (the card carries the move
+meanwhile, with that line). A move of that card is refused meanwhile with the same line. Give-up
+asks wake once more; when wake still does not forget, or is off, the record goes at your word, and
+the answer says that wake still keeps the old session, which must not be woken. A node's sleeper
+moves on the node the same way.
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
