@@ -507,19 +507,18 @@ export function createHttpMcp(o: {
             try {
               const fragment = await o.readAttachment({ thread, line, attachment, offset })
               if (typeof fragment === 'string') return fail(fragment)
-              if (offset === 0) {
-                try {
-                  audit('owner-service', null, {
-                    op: 'attachment-read',
-                    key: service.key,
-                    by: ownerServiceBy(service.name),
-                    thread,
-                    line,
-                    size: fragment.size,
-                  })
-                } catch {
-                  return fail('attachment audit unavailable')
-                }
+              try {
+                audit('owner-service', null, {
+                  op: 'attachment-read',
+                  key: service.key,
+                  by: ownerServiceBy(service.name),
+                  thread,
+                  line,
+                  size: fragment.size,
+                  offset: fragment.offset,
+                })
+              } catch {
+                return fail('attachment audit unavailable')
               }
               return { content: [{ type: 'text', text: JSON.stringify(fragment) }] }
             } finally {

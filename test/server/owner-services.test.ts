@@ -335,6 +335,7 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
   const request = { op: 'file', thread: threadA, line: lineA, attachment: lineA, offset: 0 }
   const call = (overrides = {}) => tool(url, 'team', { ...request, ...overrides }, headers)
   expect(await tool(url, 'team', request, { [header]: otherToken })).toEqual({ error: true, text: 'not found' })
+  expect((await call({ offset: 1 })).error).toBe(false)
   const ok = await call()
   expect(ok.error).toBe(false)
   expect(JSON.parse(ok.text)).toEqual({
@@ -351,15 +352,15 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
     { line: lineHeld, attachment: lineHeld },
   ])
     expect(await call(reference)).toEqual({ error: true, text: 'not found' })
-  expect((await call({ offset: 1 })).error).toBe(false)
+  expect((await call({ offset: 2 })).error).toBe(false)
   const audit = () =>
     readFileSync(join(storage, 'team-audit.jsonl'), 'utf8')
       .trim()
       .split('\n')
       .map(line => JSON.parse(line))
   const reads = audit().filter(entry => entry.op === 'attachment-read')
-  expect(reads).toEqual([
-    {
+  expect(reads).toEqual(
+    [1, 0, 2].map(offset => ({
       at: expect.any(Number),
       action: 'owner-service',
       peer: null,
@@ -369,8 +370,9 @@ test('local MCP returns Team bytes only for the authenticated service and exact 
       thread: threadA,
       line: lineA,
       size: fixture.length,
-    },
-  ])
+      offset,
+    })),
+  )
   const remove = { op: 'attachment-remove', key: service.key, thread: threadA }
   expect((await post(url, path, remove)).status).toBe(200)
   expect((await post(url, path, remove)).status).toBe(200)
