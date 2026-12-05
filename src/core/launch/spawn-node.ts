@@ -42,6 +42,8 @@ export interface SpawnCall {
   label?: string
   message: string
   model?: string
+  /** --advisor (#1110): Claude Code's advisor model. */
+  advisor?: string
   agent?: 'pi' | 'agy' | 'codex'
   /** The node's own profile id the start is in (spawn-agent's rule on the node). */
   profile?: string
@@ -105,12 +107,27 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     return null
   }
   if (!isObject(raw)) return null
-  const { name, cwd, label, message, model, agent, profile, device, lane, timeoutSec, workspace, trust, newFolder } =
-    raw
+  const {
+    name,
+    cwd,
+    label,
+    message,
+    model,
+    advisor,
+    agent,
+    profile,
+    device,
+    lane,
+    timeoutSec,
+    workspace,
+    trust,
+    newFolder,
+  } = raw
   if (!text(name, 60) || !name.trim() || !text(cwd, 4096) || !cwd.trim()) return null
   if (typeof message !== 'string' || message.length > 64 * 1024) return null
   if (label !== undefined && !text(label, 200)) return null
   if (model !== undefined && !text(model, 200)) return null
+  if (advisor !== undefined && !text(advisor, 200)) return null
   if (agent !== undefined && !AGENTS.includes(agent as (typeof AGENTS)[number])) return null
   if (profile !== undefined && !text(profile, 64)) return null
   if (device !== undefined && (typeof device !== 'string' || (device !== LOCAL && !DEVICE_ID.test(device)))) return null
@@ -130,6 +147,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     facts,
     ...(label !== undefined && { label }),
     ...(model !== undefined && { model }),
+    ...(advisor !== undefined && { advisor }),
     ...(agent !== undefined && { agent: agent as SpawnCall['agent'] & string }),
     ...(profile !== undefined && { profile }),
     ...(device !== undefined && { device }),

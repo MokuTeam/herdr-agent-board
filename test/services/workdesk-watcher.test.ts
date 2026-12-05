@@ -388,6 +388,7 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
       { ...task(42, 'Hermes'), executor_model: 'codex' },
       { ...task(43, 'Hermes'), executor_model: 'claude --unsafe-custom-argument' },
       { ...task(44, 'Hermes'), executor_model: null },
+      { ...task(45, 'Hermes'), executor_model: 'claude-sonnet-advisor' },
     ],
   })
   const target = master('Tripio-master', 'pane-tripio', 'codex', 'tripio')
@@ -405,6 +406,7 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
     { task_id: 40, executor: 'Tripio-master' },
     { task_id: 41, executor: 'Tripio-master' },
     { task_id: 42, executor: 'Tripio-master' },
+    { task_id: 45, executor: 'Tripio-master' },
   ])
   const db = openDb()
   if (!db) throw new Error('missing db')
@@ -417,7 +419,9 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
         const launcher =
           data.executor_model === 'claude-opus'
             ? 'spawn-agent --agent claude --model opus --effort low'
-            : 'spawn-agent --agent codex --effort low'
+            : data.executor_model === 'claude-sonnet-advisor'
+              ? 'spawn-agent --agent claude --model sonnet --advisor opus'
+              : 'spawn-agent --agent codex --effort low'
         expect(text).toContain(launcher)
         expect(text).toContain('на приёмку')
         return [data.title, data.executor_model]
@@ -426,6 +430,7 @@ test('Tripio, Трипио and Hermes route to Tripio-master with verified execu
       ['Test card 40', 'codex'],
       ['Test card 41', 'claude-opus'],
       ['Test card 42', 'codex'],
+      ['Test card 45', 'claude-sonnet-advisor'],
     ])
   } finally {
     db.close()

@@ -273,6 +273,19 @@ describe('the call a node sends its master, trust (#798)', () => {
     })
   })
 
+  test('--advisor rides in SpawnCall (#1110); a call without it has no advisor key; one that is no text is no call', async () => {
+    const line = `pane=@server-2:w5:p1 name=Atlas worker agent=atlas device=server-2 session=${SID}`
+    const advised = deps(answered(0, [line]))
+    expect(await askMaster(opts(folder(), '--model', 'sonnet', '--advisor', 'opus'), node, advised.d)).toBe(line)
+    expect(spawnCallOf((advised.calls[0] as NodeCall).argv)).toMatchObject({ model: 'sonnet', advisor: 'opus' })
+    const plain = deps(answered(0, [line]))
+    expect(await askMaster(opts(folder(), '--model', 'sonnet'), node, plain.d)).toBe(line)
+    expect(spawnCallOf((plain.calls[0] as NodeCall).argv)).not.toHaveProperty('advisor')
+    expect(read({ advisor: 'opus' })).toEqual({ ...base, advisor: 'opus' })
+    expect(read({ advisor: 5 })).toBeNull()
+    expect(read({ advisor: 'x'.repeat(201) })).toBeNull()
+  })
+
   test('--lane rides in SpawnCall and rejects bad lane ids (#903)', async () => {
     const line = `pane=@server-2:w5:p1 name=Atlas worker agent=atlas device=server-2 session=${SID}`
     const laned = deps(answered(0, [line]))

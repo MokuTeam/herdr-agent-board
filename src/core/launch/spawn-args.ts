@@ -9,7 +9,7 @@ import { MODEL_MAX, readModel } from './model.ts'
 import { checkName } from './names.ts'
 
 export const USAGE =
-  'spawn-agent --name <Name> --cwd <folder> [--new-folder] [--label <tab label>] [--brief-file <file> | --brief <text>] [--workspace <herdr workspace id>] [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>] [--pane <pane id>] [--profile <id>] [--model <id or alias>] [--agent claude|pi|agy|codex] [--device <id|local>] [--lane <id>] [--trust] [--workdesk-worker] [--effort <level>] [--approval on-request|never] [--sandbox read-only|workspace-write|danger-full-access]'
+  'spawn-agent --name <Name> --cwd <folder> [--new-folder] [--label <tab label>] [--brief-file <file> | --brief <text>] [--workspace <herdr workspace id>] [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>] [--pane <pane id>] [--profile <id>] [--model <id or alias>] [--advisor <id or alias>] [--agent claude|pi|agy|codex] [--device <id|local>] [--lane <id>] [--trust] [--workdesk-worker] [--effort <level>] [--approval on-request|never] [--sandbox read-only|workspace-write|danger-full-access]'
 
 /** `spawn-agent --help`: the usage, then what is easy to get wrong. */
 export const HELP = `${USAGE}
@@ -18,6 +18,11 @@ export const HELP = `${USAGE}
 passed on the agent's command line, so the profile's default stays as it is; pi takes it in its own
 form (provider/id). Do not type /model into the new session for that: Claude saves it as the
 default of every later session in the profile.
+
+--advisor gives a Claude Code session an advisor (Claude Code's advisor tool): a stronger model, an
+alias such as opus or fable or a full name, that the session's own model consults at key moments,
+say --model sonnet --advisor opus. Like --model it is that one session's, never the profile's:
+do not type /advisor into the new session for it. Claude Code only, with a first-party login.
 
 --agent codex starts Codex CLI: new sessions only (no --resume, --fork or --session-id: Codex picks its
 own id), no Claude profile (--profile, --config-dir, --keep-env) and no --trust (Codex asks about the
@@ -89,6 +94,11 @@ export interface SpawnOptions {
    * the profile's default stays as it is.
    */
   model?: string
+  /**
+   * The advisor to start with (#1110, core/launch/model.ts): `--advisor <id>` on Claude Code's
+   * command line, so the profile's settings stay as they are. Claude Code only.
+   */
+  advisor?: string
   /** The board's start: CLAUDE_CONFIG_DIR for the tab, a folder the board checked. */
   configDir?: string
   /** The board's start: the tab's env as herdr makes it. */
@@ -157,6 +167,7 @@ const OPTIONS: Record<string, Key> = {
   pane: 'pane',
   profile: 'profile',
   model: 'model',
+  advisor: 'advisor',
   configdir: 'configDir',
   keepenv: 'keepEnv',
   agent: 'agent',
@@ -284,6 +295,11 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     throw new Error(
       `--model must be a model name or alias (opus, sonnet, claude-opus-5-5, provider/id for pi), not "${out.model}"`,
     )
+  // An advisor follows the model's name rules; blank is none.
+  const advised = readModel(out.advisor)
+  if (!advised.ok && advised.why === 'long') throw new Error(`--advisor is longer than ${MODEL_MAX} characters`)
+  if (!advised.ok)
+    throw new Error(`--advisor must be a model name or alias (opus, fable, claude-opus-5-5), not "${out.advisor}"`)
   if ([profile !== undefined, configDir !== undefined, keepEnv].filter(Boolean).length > 1)
     throw new Error('give one of --profile, --config-dir and --keep-env')
   // Claude is what it starts anyway; pi starts a new session; agy starts a new session or resumes with --conversation.
@@ -293,6 +309,9 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
   const pi = agent === 'pi'
   const agy = agent === 'agy'
   const codex = agent === 'codex'
+  // Only Claude Code has the advisor tool: another agent would start without it.
+  if (advised.model !== null && (pi || agy || codex))
+    throw new Error('--advisor is for Claude Code: give it no --agent pi, agy or codex')
   if (workdeskWorker && (pi || agy || codex || resume !== undefined || fork !== undefined))
     throw new Error('--workdesk-worker requires a new work session')
   if (pi && (resume !== undefined || fork !== undefined))
@@ -357,6 +376,7 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     ...(pane !== undefined && { pane }),
     ...(profile !== undefined && { profile }),
     ...(read.model !== null && { model: read.model }),
+    ...(advised.model !== null && { advisor: advised.model }),
     ...(configDir !== undefined && { configDir }),
     ...(keepEnv && { keepEnv }),
     ...(pi ? { agent: 'pi' as const } : agy ? { agent: 'agy' as const } : codex ? { agent: 'codex' as const } : {}),

@@ -613,6 +613,8 @@ export async function collect(
       ...(callOf && { call: callOf }), // a MokuPilot call agent (#326): its call and its task board
       // the model its start asked for (#380), when not the profile's default
       ...(typeof card.modelWant === 'string' && card.modelWant && { modelAsked: card.modelWant }),
+      // the advisor its start asked for (#1110)
+      ...(typeof card.advisorWant === 'string' && card.advisorWant && { advisorAsked: card.advisorWant }),
       ...(modelWrong && { modelWrong }), // another model than config.json's `models` expects (#429)
       transcript: transcriptPath,
       ...formerPanes(card), // panes wake closed as it went to sleep (#204), for the links
