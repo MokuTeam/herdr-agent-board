@@ -24,6 +24,7 @@ import { agentGet } from '../../adapters/herdr.ts'
 import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-outbox.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { packSendBundle } from '../../adapters/send-files.ts'
+import { CODEX_AGENT, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import { SPAWN_FOLLOW_MAX_SEC } from '../../core/launch/spawn-node.ts'
 import {
   fileTooBig,
@@ -202,12 +203,14 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
     const turn = cmd === 'thread' && argv[0] === 'turn'
     let forwarded = argv as string[]
     if (turn) {
-      const [, phase, stamp, wait, pane, nativeSid = session] = forwarded
+      const [, phase, stamp, wait, pane, nativeSid = session, marker] = forwarded
       if (
         session.startsWith('@') ||
         !nativeSid ||
         nativeSid.startsWith('@') ||
-        (argv.length !== 5 && argv.length !== 6) ||
+        argv.length < 5 ||
+        argv.length > 7 ||
+        (marker !== undefined && (!CODEX_THREAD_TURN.test(marker) || (phase === 'stop' && marker !== 'codex'))) ||
         !pane ||
         pane.length > 256 ||
         (phase !== 'start' && phase !== 'stop') ||
@@ -231,13 +234,19 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
             )
       }
       if (closed) return { status: 503, body: { error: 'node' } }
-      if (!agent?.kind || agent.session !== nativeSid || !knownKey)
+      if (
+        !agent?.kind ||
+        agent.session !== nativeSid ||
+        !knownKey ||
+        (marker && (agent.kind !== CODEX_AGENT || session !== nativeSid || !isCodexSession(nativeSid)))
+      )
         return {
           status: 200,
           body: answered({ code: 126, out: [], err: ['thread turn does not match the pane session'] }),
         }
       // Native identity is checked locally. The master receives the existing card-key wire format.
       forwarded = forwarded.slice(0, 5)
+      if (marker) forwarded.push(marker)
     }
     // Kept or not by what the command is, not by what the caller says.
     const keep = isKeptCall(cmd, argv)

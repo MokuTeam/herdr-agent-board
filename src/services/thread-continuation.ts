@@ -1,9 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
 import { appendEntry, getThread } from '../adapters/work-thread-store.ts'
-import { codexUserEcho, isCodexSession } from '../core/codex.ts'
+import { CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
@@ -13,9 +14,8 @@ import { withThreadsDb } from './work-threads.ts'
 export const CONTINUATION_KIND = 'thread-continuation'
 export const CONTINUATION_NOTICE = 'thread-continuation-notice'
 const OWNER_PARTY = { kind: 'owner' } as const
-const CONTINUATION_HEADER = '[board reminder; thread continuation]'
 const MAX_CHAIN = 20
-const TIMEOUT_MS = 30_000
+export const CONTINUATION_TIMEOUT_MS = 30_000
 // shortcut: recovery scans the recent rollout tail, enlarge or index it if 2 MiB can accrue within a restart window.
 const MAX_RECEIPT_BYTES = 2 << 20
 
@@ -24,6 +24,7 @@ type Run = {
   thread: string
   rev: number
   sid: string
+  device: string | null
   checkpoint: string
   created_at: number
   reserved_at: number | null
@@ -34,6 +35,11 @@ type Run = {
 }
 
 type Ref = { thread: string; rev: number }
+const keyOf = (run: Run): string => (run.device ? `@${run.device}:${run.sid}` : run.sid)
+const identity = (key: string) => {
+  const at = parseNodeKey(key)
+  return { sid: at?.key ?? key, device: at?.device ?? null }
+}
 const refOf = (entry: ScheduleEntry): Ref | null =>
   entry.kind === CONTINUATION_KIND && typeof entry.thread === 'string' && typeof entry.stateRev === 'number'
     ? { thread: entry.thread, rev: entry.stateRev }
@@ -49,14 +55,31 @@ export type ContinuationTurn = Ref
 export function continuationForPrompt(db: BoardDb, sid: string, prompt: string): ContinuationTurn | undefined {
   if (!prompt.startsWith(CONTINUATION_HEADER) || db.newer) return
   const row = db.db
-    .query('SELECT thread, rev FROM thread_continuations WHERE sid = ? AND prompt = ?')
+    .query('SELECT thread, rev FROM thread_continuations WHERE device IS NULL AND sid = ? AND prompt = ?')
     .get(sid, prompt) as ContinuationTurn | null
   return row ?? undefined
 }
 
+/** A paired node reports the exact native prompt occurrence via its authenticated start uplink. */
+export function pairedContinuationStart(db: BoardDb, key: string, marker: string): ContinuationTurn | undefined {
+  const { sid, device } = identity(key)
+  if (!device || !marker.startsWith('codex:') || db.newer) return
+  const runs = db.db
+    .query("SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND phase IN ('dispatching', 'started')")
+    .all(device, sid) as Run[]
+  const run = runs.find(r => r.prompt && `codex:${createHash('sha256').update(r.prompt).digest('hex')}` === marker)
+  if (!run) return
+  if (run.phase === 'dispatching') {
+    if (Date.now() - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS || !phase(db, run, 'started'))
+      return
+  }
+  return { thread: run.thread, rev: run.rev }
+}
+
 export function continuationPrompt(entry: ScheduleEntry): string {
   const author = (entry.from?.name || 'owner').replace(/\s+/g, ' ').trim() || 'owner'
-  return `${CONTINUATION_HEADER} ${entry.text} Authorized by ${author}.`
+  const occurrence = parseNodeKey(entry.key) ? ` Delivery ${randomUUID()}.` : ''
+  return `${CONTINUATION_HEADER} ${entry.text} Authorized by ${author}.${occurrence}`
 }
 
 export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
@@ -68,7 +91,8 @@ function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
     head.scope === 'local' &&
     head.continueLocal === true &&
     head.status === 'doing' &&
-    (head.createdBy.kind === 'owner' || (head.createdBy.kind === 'session' && !parseNodeKey(head.createdBy.key))) &&
+    (head.createdBy.kind === 'owner' ||
+      (head.createdBy.kind === 'session' && (!!parseNodeKey(sid) || !parseNodeKey(head.createdBy.key)))) &&
     !head.proposed &&
     !head.verify?.run &&
     isSession(head.assignee, sid) &&
@@ -79,10 +103,12 @@ function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
 /** A fresh native input disarms older unsent checkpoints, without locking the usual prompt path. */
 export function supersedeContinuations(db: BoardDb, sid: string, at: number): void {
   if (db.newer) return
-  const pending = "sid = ? AND created_at <= ? AND phase IN ('pending', 'queued')"
-  if (!db.db.query(`SELECT 1 FROM thread_continuations WHERE ${pending} LIMIT 1`).get(sid, at)) return
+  const target = identity(sid)
+  const pending = "sid = ? AND device IS ? AND created_at <= ? AND phase IN ('pending', 'queued')"
+  const args = [target.sid, target.device, at] as const
+  if (!db.db.query(`SELECT 1 FROM thread_continuations WHERE ${pending} LIMIT 1`).get(...args)) return
   db.write('thread-continuation', tx => {
-    tx.db.query(`UPDATE thread_continuations SET phase = 'cancelled' WHERE ${pending}`).run(sid, at)
+    tx.db.query(`UPDATE thread_continuations SET phase = 'cancelled' WHERE ${pending}`).run(...args)
   })
 }
 
@@ -91,7 +117,8 @@ function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: st
   if (
     from &&
     (from.thread !== thread ||
-      run?.sid !== sid ||
+      !run ||
+      keyOf(run) !== sid ||
       run.rev !== from.rev ||
       (run.phase !== 'started' && run.phase !== 'dispatching'))
   )
@@ -113,9 +140,10 @@ export function reserveContinuation(
   from?: ContinuationTurn,
 ): boolean {
   const checkpoint = written.set?.state
+  const target = identity(sid)
   if (
     db.newer ||
-    !isCodexSession(sid) ||
+    !isCodexSession(target.sid) ||
     !allowed(head, sid) ||
     !checkpoint ||
     !isSession(written.author, sid) ||
@@ -137,12 +165,21 @@ export function reserveContinuation(
     const now = Date.now()
     tx.db
       .query(`
-      INSERT INTO thread_continuations (thread, rev, sid, checkpoint, created_at, depth, phase)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(thread) DO UPDATE SET rev = excluded.rev, sid = excluded.sid, checkpoint = excluded.checkpoint,
+      INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(thread) DO UPDATE SET rev = excluded.rev, sid = excluded.sid, device = excluded.device, checkpoint = excluded.checkpoint,
         created_at = excluded.created_at, depth = excluded.depth, phase = excluded.phase, prompt = NULL, reserved_at = NULL
     `)
-      .run(head.id, written.n, sid, checkpoint, now, Math.min(depth, MAX_CHAIN), capped ? 'cancelled' : 'pending')
+      .run(
+        head.id,
+        written.n,
+        target.sid,
+        target.device,
+        checkpoint,
+        now,
+        Math.min(depth, MAX_CHAIN),
+        capped ? 'cancelled' : 'pending',
+      )
     if (capped)
       recordNotice(
         tx,
@@ -158,13 +195,14 @@ export function reserveContinuation(
 
 function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | null {
   const head = getThread(db, run.thread)
-  const card = readCard(run.sid)
+  const key = keyOf(run)
+  const card = run.device ? null : readCard(key)
   if (
-    !allowed(head, run.sid) ||
+    !allowed(head, key) ||
     head.state?.text !== run.checkpoint ||
     card?.wait ||
     card?.ask ||
-    entries.some(e => e.key === run.sid && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev))
+    entries.some(e => e.key === key && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev))
   )
     return null
   const later = db.db
@@ -262,10 +300,10 @@ export function recoverContinuations(deps: Deps, entries: ScheduleEntry[], now: 
               const creator = head.createdBy
               entry = addEntry({
                 kind: CONTINUATION_KIND,
-                key: run.sid,
+                key: keyOf(run),
                 thread: run.thread,
                 stateRev: run.rev,
-                text: `${head.key} checkpoint rev ${run.rev}. Read board thread brief ${head.key} and continue from its saved state.`,
+                text: `${head.key} checkpoint rev ${run.rev}. Read board thread ${run.device ? 'show --json' : 'brief'} ${head.key} and continue from its saved state.`,
                 ...(creator.kind === 'session' && { from: { key: creator.key, name: creator.name } }),
                 next: now,
                 at: now,
@@ -277,8 +315,8 @@ export function recoverContinuations(deps: Deps, entries: ScheduleEntry[], now: 
           })
           .immediate()
       } else if (run.phase === 'dispatching') {
-        if (nativeStart(deps, run)) phase(db, run, 'started')
-        else if (now - (run.reserved_at ?? run.created_at) >= TIMEOUT_MS) missed(db, run, now)
+        if (!run.device && nativeStart(deps, run)) phase(db, run, 'started')
+        else if (now - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS) missed(db, run, now)
       } else if (run.notice) {
         queueMissedNotice(db, run, entries, now)
       } else if (!entries.some(e => sameRun(e, run))) {
@@ -295,7 +333,7 @@ function missed(db: BoardDb, run: Run, now: number): void {
     if (!head) return
     const creator = head.createdBy.kind === 'session' ? head.createdBy.name : 'Owner'
     const text = `${creator}: no native start for ${head.key} checkpoint rev ${run.rev}.`
-    recordNotice(tx, head, run.sid, run.rev, text, now)
+    recordNotice(tx, head, keyOf(run), run.rev, text, now)
   })
 }
 
@@ -313,7 +351,7 @@ function queueMissedNotice(db: BoardDb, run: Run, entries: ScheduleEntry[], now:
         .get(run.thread, run.rev) as Pick<Run, 'notice'> | null
       if (!row?.notice) return
       const creator = getThread(db, run.thread)?.createdBy
-      if (creator?.kind === 'session' && !parseNodeKey(creator.key)) {
+      if (creator?.kind === 'session' && (run.device || !parseNodeKey(creator.key))) {
         const queued = listEntries().find(
           e => e.kind === CONTINUATION_NOTICE && e.thread === run.thread && e.stateRev === run.rev,
         )
@@ -359,7 +397,7 @@ function withRun<T>(entry: ScheduleEntry, action: (db: BoardDb, run: Run) => T):
     const run = db.db
       .query('SELECT * FROM thread_continuations WHERE thread = ? AND rev = ?')
       .get(ref.thread, ref.rev) as Run | null
-    if (run?.sid === entry.key) return action(db, run)
+    if (run && keyOf(run) === entry.key) return action(db, run)
   })
 }
 

@@ -130,6 +130,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       rev: 'none',
       // Exact native Codex SID, not a master-relative board key.
       sid: 'none',
+      device: 'none',
       checkpoint: 'none',
       reserved_at: 'none',
       depth: 'none',

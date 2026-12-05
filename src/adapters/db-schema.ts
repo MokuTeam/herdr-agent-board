@@ -300,6 +300,11 @@ export const MIGRATIONS: readonly Migration[] = [
       UPDATE thread_continuations SET reserved_at = created_at WHERE phase = 'dispatching';
     `,
   },
+  {
+    version: 12,
+    store: 'threads',
+    sql: 'ALTER TABLE thread_continuations ADD COLUMN device TEXT;',
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

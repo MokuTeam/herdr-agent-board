@@ -1308,7 +1308,16 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
   const target = `@${node.id}:${sid}`
   for (const n of [node, other]) {
     nodeConfigFile(n)
+    n.box.state({
+      'agent get': {
+        result: { agent: { pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, agent_status: 'working' } },
+      },
+    })
     await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+    await waitFor('threads feature flag', async () => {
+      const path = join(stateFolder(n.box), 'node', 'master-flags.json')
+      return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).on.includes('threads')
+    })
   }
   writeConfig(pair.master.box, pair.masterConfig)
   const made = await cli(other.box, [
@@ -1334,6 +1343,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
     }
     await turn(node, 'UserPromptSubmit')
+    expect(readdirSync(join(stateFolder(pair.master.box), 'thread-turns'))).toHaveLength(1)
     const post = await cli(node.box, [
       '--session',
       sid,

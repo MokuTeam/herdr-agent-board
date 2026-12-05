@@ -7,18 +7,20 @@ import { isRecord, updateJson } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
+import { parseNodeKey } from '../core/node-key.ts'
 import { EVENT_FROM, isOpen, isSession } from '../core/work-threads.ts'
 import {
   type ContinuationTurn,
   continuationForPrompt,
   isContinuationForTurn,
+  pairedContinuationStart,
   reserveContinuation,
   supersedeContinuations,
 } from './thread-continuation.ts'
 import { withThreadsDb } from './work-threads.ts'
 
 type Turn = { since: number; at: number; continuation?: ContinuationTurn }
-type State = { turn?: Turn; cursor: number; sent: string[] }
+type State = { turn?: Turn; cursor: number; sent: string[]; pairedStart?: number }
 const isState = (v: unknown): v is State =>
   isRecord(v) &&
   typeof v.cursor === 'number' &&
@@ -37,20 +39,25 @@ function openSent(db: BoardDb, sent: readonly string[]): string[] {
 }
 
 /** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?: string): void {
+export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?: string, pairedCodex?: string): void {
   withThreadsDb(false, db => {
-    if (!db || !hasDoingThread(db, assignee)) return
+    if (!db) return
+    const receipt = pairedCodex === undefined ? undefined : pairedContinuationStart(db, assignee, pairedCodex)
+    if (!hasDoingThread(db, assignee)) return
     mkdirSync(turnsDir(), { recursive: true })
     updateJson(
       turnFile(assignee),
       state => {
-        if (state?.turn && state.turn.at >= at) return undefined
-        const continuation = codexPrompt === undefined ? undefined : continuationForPrompt(db, assignee, codexPrompt)
-        if (codexPrompt !== undefined && !continuation) supersedeContinuations(db, assignee, at)
+        if ((state?.turn?.at ?? 0) >= at || (state?.pairedStart ?? 0) >= at) return undefined
+        const continuation =
+          receipt ?? (codexPrompt === undefined ? undefined : continuationForPrompt(db, assignee, codexPrompt))
+        if ((codexPrompt !== undefined || pairedCodex !== undefined) && !continuation)
+          supersedeContinuations(db, assignee, pairedCodex === undefined ? at : Date.now())
         return {
           sent: openSent(db, state?.sent ?? []),
           cursor: state?.cursor ?? 0,
           turn: { since: threadsRev(db), at, ...(continuation && { continuation }) },
+          ...(parseNodeKey(assignee) && { pairedStart: at }),
         }
       },
       isState,
@@ -156,7 +163,14 @@ export function stopThreadTurn(
             retry = true
           }
         }
-        return sent.size || retry ? { sent: [...sent], cursor, ...(retry && { turn }) } : null
+        return sent.size || retry || state.pairedStart
+          ? {
+              sent: [...sent],
+              cursor,
+              ...(retry && { turn }),
+              ...(state.pairedStart && { pairedStart: state.pairedStart }),
+            }
+          : null
       },
       isState,
     )

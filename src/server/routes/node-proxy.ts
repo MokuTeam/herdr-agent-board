@@ -27,7 +27,7 @@
 
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
-import { isCodexItem } from '../../core/codex.ts'
+import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import {
   type Asked,
@@ -689,6 +689,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (state === 'offline') return { ok: false, offline: true, error: 'node-offline' }
       const item = app.find(key)
       if (!item) return { ok: false, gone: true, error: 'gone' }
+      if (
+        o.continuationDeadline !== undefined &&
+        (!isCodexItem(item) || item.session !== at.key || !isCodexSession(at.key))
+      )
+        return { ok: false, gone: true, error: 'Codex continuation session changed' }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
       if (o.idle && item.status === 'working') return { ok: false, busy: true, error: 'busy' }
@@ -707,6 +712,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
+          ...(o.continuationDeadline !== undefined && { continuationDeadline: o.continuationDeadline }),
         }),
         undefined,
         limit,

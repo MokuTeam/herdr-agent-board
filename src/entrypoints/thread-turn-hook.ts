@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
+import { CONTINUATION_HEADER } from '../core/codex.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { beginThreadTurn, hasThreadWait, stopThreadTurn } from '../services/thread-stop.ts'
@@ -24,12 +26,25 @@ export async function threadTurn(
   if (parseNodeKey(assignee) || !at) return false
   if (nodeConfig(cfg.node)) {
     if (!pane) return false
+    const prompt = phase === 'start' && codex?.prompt
+    const marker =
+      prompt && prompt.startsWith(CONTINUATION_HEADER)
+        ? `codex:${createHash('sha256').update(prompt).digest('hex')}`
+        : 'codex'
     await callBoard(
       cfg.port,
       2500,
     )({
       cmd: 'thread',
-      argv: ['turn', phase, String(at), phase === 'stop' && hasThreadWait(assignee) ? '1' : '0', pane, nativeSid],
+      argv: [
+        'turn',
+        phase,
+        String(at),
+        phase === 'stop' && hasThreadWait(assignee) ? '1' : '0',
+        pane,
+        nativeSid,
+        ...(codex ? [marker] : []),
+      ],
       session: assignee,
       lane: null,
       files: [],

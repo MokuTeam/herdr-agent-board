@@ -88,6 +88,7 @@ import type { Link } from './nodes/link.ts'
 import {
   CONTINUATION_KIND,
   CONTINUATION_NOTICE,
+  CONTINUATION_TIMEOUT_MS,
   continuationNoticeReady,
   continuationPrompt,
   continuationReady,
@@ -169,7 +170,14 @@ export interface RemoteDelivery {
   send(
     key: string,
     text: string,
-    o: { requestId: string; idle: boolean; noWake: boolean; draft?: boolean; verifyDelivery?: boolean },
+    o: {
+      requestId: string
+      idle: boolean
+      noWake: boolean
+      draft?: boolean
+      verifyDelivery?: boolean
+      continuationDeadline?: number
+    },
   ): Promise<RemoteSent>
 }
 
@@ -419,8 +427,8 @@ export function startScheduler({
             })
           continue
         }
-        const at = continuation ? null : parseNodeKey(entry.key)
-        const via = !continuation && (at || (entry.why === 'gone' && remoteItems)) ? (remote?.() ?? null) : null
+        const at = parseNodeKey(entry.key)
+        const via = at || (!continuation && entry.why === 'gone' && remoteItems) ? (remote?.() ?? null) : null
         const retargetKey =
           !at &&
           via &&
@@ -443,6 +451,19 @@ export function startScheduler({
           }
         }
         // Another device's session (#501): through its node, never this computer's herdr.
+        if (continuation && at) {
+          if (flying.has(entry.key) || headBlocked(entry)) continue
+          const item = remoteItems?.().find(i => i.key === entry.key)
+          if (via?.deviceState?.(at.device) === 'online' && item?.status === 'working') continue
+          flying.add(entry.key)
+          void continueOnNode(entry, via)
+            .catch(err => log(`thread continuation ${entry.id}: ${messageOf(err)}`))
+            .finally(() => {
+              flying.delete(entry.key)
+              onChange()
+            })
+          continue
+        }
         if (via && at) {
           dispatchRemote(entry, via, at.device)
           continue
@@ -726,9 +747,24 @@ export function startScheduler({
    * so a run sent twice is typed once (core/message-gate.ts on the node). Returns whether the entry
    * finished (sent or ended), so another queued entry for the same session can go next.
    */
+  async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery | null): Promise<void> {
+    const text = continuationPrompt(entry)
+    if (!continuationReady(entry, listEntries(), text)) return
+    // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
+    const result = await via?.send(entry.key, text, {
+      requestId: `${entry.id}-${entry.next}`,
+      idle: true,
+      noWake: false,
+      verifyDelivery: true,
+      continuationDeadline: Date.now() + CONTINUATION_TIMEOUT_MS,
+    })
+    // An explicit busy refusal means the node did not insert the input.
+    if (result && !result.ok && result.busy && !result.deliveryUnknown) settleContinuation(entry, 'retry')
+  }
+
   async function viaNode(entry: ScheduleEntry, via: RemoteDelivery, device: string, codex: boolean): Promise<boolean> {
     const now = Date.now()
-    if ((entry.kind && entry.kind !== 'telegram') || entry.receipt) {
+    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
       wait(entry, now, 'gone', true)
       return false
     }
