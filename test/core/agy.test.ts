@@ -3,6 +3,7 @@ import {
   AGY_AGENT,
   agyEffortOf,
   agyInterruptedSince,
+  agyPaneName,
   agyToolDetail,
   agyToolPath,
   agyUserText,
@@ -237,5 +238,49 @@ describe('Antigravity launch, stop and archive rules', () => {
     expect(archiveBlock({ key: ID, session: null, agent: 'agy', pane: 'w1:p2', status: 'working' })).toBe(
       'archive.why.working',
     )
+  })
+})
+
+describe("an agy pane's name, the board's and the one wake puts it to sleep under (#650, #1180)", () => {
+  const SHELL = 'user@host: ~/Проект x 50%'
+  const TAB = 'Счёт 50% Main'
+  const pane = { pane_id: 'w5:p9', tab_id: 't9', terminal_title_stripped: SHELL }
+  /** herdr's tabs, the pane's own labelled `label`, another one before it. */
+  const tabs = (label: string) => ({
+    tabs: [
+      { tab_id: 't1', label: 'Another Tab' },
+      { tab_id: 't9', label },
+    ],
+  })
+
+  test("herdr's agent name: the snapshot's `agents` entry of the pane, else the pane's own", () => {
+    const agents = [
+      { pane_id: 'w5:p1', name: 'another-agent' },
+      { pane_id: 'w5:p9', name: 'gemini-dev-2' },
+    ]
+    expect(agyPaneName({ ...tabs('2'), agents }, pane)).toBe('gemini-dev-2')
+    expect(agyPaneName({ ...tabs('2'), agents }, { ...pane, name: 'pane-own' })).toBe('gemini-dev-2')
+    expect(agyPaneName(tabs('2'), { ...pane, name: 'pane-own' })).toBe('pane-own')
+    expect(agyPaneName({ ...tabs('2'), agents: [{ pane_id: 'w5:p9', name: '  ' }] }, pane)).toBe(SHELL)
+  })
+
+  test("its own tab's label, spelt as the tab has it when herdr's name is that label's slug", () => {
+    expect(agyPaneName(tabs(TAB), pane)).toBe(TAB)
+    expect(agyPaneName({ ...tabs(TAB), agents: [{ pane_id: 'w5:p9', name: 'schet-50-main' }] }, pane)).toBe(TAB)
+    expect(agyPaneName({ ...tabs(TAB), agents: [{ pane_id: 'w5:p9', name: 'renamed-in-herdr' }] }, pane)).toBe(
+      'renamed-in-herdr',
+    )
+    // Another tab's label is not its own; a pane herdr names no tab of has none.
+    expect(agyPaneName(tabs(TAB), { ...pane, tab_id: 't7' })).toBe(SHELL)
+    const { tab_id: _none, ...tabless } = pane
+    expect(agyPaneName(tabs(TAB), tabless)).toBe(SHELL)
+  })
+
+  test("a numbered tab passed over: the pane's label, the conversation's title, the terminal's title, the pane's id", () => {
+    expect(agyPaneName(tabs('2'), { ...pane, label: 'Pane Label' }, 'Conversation 50%')).toBe('Pane Label')
+    expect(agyPaneName(tabs('2'), pane, 'Conversation 50%')).toBe('Conversation 50%')
+    expect(agyPaneName(tabs('2'), pane, '  ')).toBe(SHELL)
+    expect(agyPaneName(tabs('2'), pane)).toBe(SHELL)
+    expect(agyPaneName({ tabs: [] }, { pane_id: 'w5:p9' })).toBe('w5:p9')
   })
 })
