@@ -530,3 +530,79 @@ test('closes agy tab on sleep on win32 when closePanes is on, leaves pane open o
   expect(w.tabs).toEqual([['tab', 'w5', w.project, 'Agy Tab']])
   expect(await engine.sleepingAll()).toEqual([])
 })
+
+const SHELL = 'user@host: ~/Проект x 50%'
+const TAB = 'Счёт 50% Main'
+
+/**
+ * The world's agy pane as the board names it while it runs (#1180): no name on its card unless
+ * `card`, the shell's terminal title, its tab labelled `tab` (a number by default), herdr's agent
+ * name `agent`, its pane's `label`, its conversation titled `title` ('' by default).
+ */
+function named(o: { tab?: string; agent?: string; label?: string; title?: string; card?: string } = {}) {
+  const w = world()
+  w.pane.terminal_title_stripped = SHELL
+  w.io.tabs.push({ tab_id: 't9', workspace_id: 'w5', label: o.tab ?? '1' })
+  if (o.agent)
+    w.io.agents = [
+      { pane_id: 'w5:p1', name: 'another-agent' },
+      { pane_id: 'w5:p9', name: o.agent },
+    ]
+  if (o.label) w.pane.label = o.label
+  const engine = createWakeEngine({
+    ...w.deps,
+    agy: { ...w.ops, sessionTitle: id => (id === ID ? (o.title ?? '') : '') },
+    agyCard: () => (o.card ? { name: o.card } : {}),
+  })
+  return { w, engine }
+}
+
+test("an agy session goes to sleep under the name the board shows it by: herdr's agent name, its tab's label, both, its pane's label, its conversation's title (#1180)", async () => {
+  for (const [why, o, name] of [
+    ["herdr's agent name, its tab numbered", { agent: 'gemini-dev-2' }, 'gemini-dev-2'],
+    ["its tab's label", { tab: TAB }, TAB],
+    ["herdr's agent name the slug of its tab's label", { tab: TAB, agent: 'schet-50-main' }, TAB],
+    ["its pane's label", { label: 'Pane 50%' }, 'Pane 50%'],
+    ["its conversation's title", { title: 'Квартальный отчёт 50%' }, 'Квартальный отчёт 50%'],
+  ] as const) {
+    const { w, engine } = named(o)
+    expect(await engine.sleep(ID), why).toEqual({ ok: true, pane: 'w5:p9', name })
+    expect(w.pane.label, why).toBe(`💤 ${name}`)
+    const saved = JSON.parse(readFileSync(w.agyFile, 'utf8')) as AgySleepers
+    expect(saved[ID]?.name, why).toBe(name)
+    expect(
+      (await engine.sleepingAll()).map(s => [s.name, s.pane]),
+      why,
+    ).toEqual([[name, 'w5:p9']])
+  }
+})
+
+test('a name its card was given wins; a session with nothing but a terminal title sleeps under it, as before; naming asks herdr nothing (#1180)', async () => {
+  /** What herdr was asked, the 💤 label's name left out. */
+  const asked = (w: World) => w.io.calls.map(c => c.join(' ').replace(/💤 .*/, '💤'))
+  const pinned = named({ tab: TAB, agent: 'schet-50-main', title: 'Title', card: 'Pinned 50%' })
+  expect(await pinned.engine.sleep(ID)).toEqual({ ok: true, pane: 'w5:p9', name: 'Pinned 50%' })
+  expect(pinned.w.pane.label).toBe('💤 Pinned 50%')
+
+  const bare = named()
+  expect(await bare.engine.sleep(ID)).toEqual({ ok: true, pane: 'w5:p9', name: SHELL })
+  expect(bare.w.pane.label).toBe(`💤 ${SHELL}`)
+  const bareAsked = asked(bare.w)
+  expect((await bare.engine.sleepingAll()).map(s => s.name)).toEqual([SHELL])
+
+  // herdr is asked the same, whatever the name comes from: the snapshot already taken holds it.
+  const tabbed = named({ tab: TAB, agent: 'schet-50-main' })
+  expect((await tabbed.engine.sleep(ID)).ok).toBe(true)
+  expect(asked(tabbed.w)).toEqual(bareAsked)
+  expect(asked(pinned.w)).toEqual(bareAsked)
+})
+
+test('an agy sleeper named by its tab is woken by that name, in a new tab under it when its pane is gone (#1180)', async () => {
+  const { w, engine } = named({ tab: TAB, agent: 'schet-50-main' })
+  expect((await engine.sleep(ID)).ok).toBe(true)
+  w.io.panes.length = 0
+  expect(await engine.wake(TAB)).toEqual({ ok: true, pane: 'w5:p20', name: TAB })
+  expect(w.tabs).toEqual([['tab', 'w5', w.project, TAB]])
+  expect(w.io.calls).toContainEqual(['pane', 'run', 'w5:p20', LINE])
+  expect(await engine.sleepingAll()).toEqual([])
+})

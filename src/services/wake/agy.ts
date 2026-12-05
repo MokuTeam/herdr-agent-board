@@ -46,6 +46,11 @@ export interface AgyOps extends ShellAgentOps {
   hasRunningHelpers(session: string): boolean
   /** Report the resumed conversation UUID when its PreInvocation hook has not run yet. */
   reportSession(pane: string, session: string): Promise<void>
+  /**
+   * The conversation's title as the board reads it for an agy card's name ('' for none), for the
+   * name a session goes to sleep under (#1180); none: the name is made without it.
+   */
+  sessionTitle?(session: string): string
 }
 
 /** Codex readiness requires a session ID, reported by herdr or verified from foreground argv. */
@@ -398,5 +403,6 @@ export function defaultAgyOps(herdr: WakeHerdr = cliWakeHerdr, agy: AgyHome = cr
     hasConversation: session => agy.hasConversation(session),
     hasRunningHelpers: session => agy.hasRunningSubagent(session) || agy.hasRunningBgTask(session),
     reportSession: (pane, session) => reportAgySession(pane, session, agy.transcriptPath(session)),
+    sessionTitle: session => agy.sessionTitle(session),
   }
 }

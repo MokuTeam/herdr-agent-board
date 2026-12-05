@@ -214,3 +214,25 @@ test('submits the unchanged resume line once when pane run did not press Enter',
     ['pane', 'send-keys', PANE, 'enter'],
   ])
 })
+
+test("Codex goes to sleep under the name it had before #1180, whatever herdr's agent name and its tab's label say", async () => {
+  /** The world's Codex pane in a tab labelled as a name, with herdr's agent name for it. */
+  const tabbed = () => {
+    const w = world()
+    w.pane.tab_id = 't2'
+    w.io.tabs.push({ tab_id: 't2', workspace_id: 'w5', label: 'Codex Work', number: 2 })
+    w.io.agents = [{ pane_id: PANE, name: 'codex-work' }]
+    return w
+  }
+  const w = tabbed()
+  expect(await createWakeEngine(w.deps).sleep(ID)).toEqual({ ok: true, pane: PANE, name: label })
+  expect(w.pane.label).toBe(`💤 ${label}`)
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))[ID]).toMatchObject({ name: label })
+
+  // No terminal title: its pane's label, as before; neither herdr's agent name nor its tab's.
+  const unnamed = tabbed()
+  delete unnamed.pane.terminal_title_stripped
+  unnamed.pane.label = 'Codex Pane'
+  expect(await createWakeEngine(unnamed.deps).sleep(ID)).toEqual({ ok: true, pane: PANE, name: 'Codex Pane' })
+  expect(JSON.parse(readFileSync(unnamed.file, 'utf8'))[ID]).toMatchObject({ name: 'Codex Pane' })
+})

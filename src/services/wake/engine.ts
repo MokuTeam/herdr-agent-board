@@ -42,7 +42,7 @@ import {
   saveWakeSessions,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { AGY_AGENT, isAgySession } from '../../core/agy.ts'
+import { AGY_AGENT, agyPaneName, isAgySession } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
@@ -1213,15 +1213,24 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     })
   }
 
-  /** The name an `agy` session is put to sleep under: its card's, else herdr's title/label/pane. */
-  function agyName(id: string, pane: HerdrSnapshot['panes'][number]): string {
+  /**
+   * The name an `agy` session is put to sleep under: its card's, else the one the board shows for
+   * its pane (core/agy.ts agyPaneName, #1180), so its card, its 💤 label and the tab it wakes in
+   * keep the name it had while it ran.
+   */
+  function agyName(id: string, pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): string {
+    return agyCard(id).name || agyPaneName(snap, pane, agyOps.sessionTitle?.(id))
+  }
+
+  /** The name a Codex session is put to sleep under: its card's, else herdr's title/label/pane. */
+  function codexName(id: string, pane: HerdrSnapshot['panes'][number]): string {
     return agyCard(id).name || pane.terminal_title_stripped || pane.label || pane.pane_id
   }
 
   /** putAgyToSleep for the agy pane, its sleeper kept from `going` on (#631). */
   async function sleepAgy(pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): Promise<TargetAnswer> {
     const id = pane.agent_session?.value ?? ''
-    const name = agyName(id, pane)
+    const name = agyName(id, pane, snap)
     const label = workspaceLabel(snap, pane.workspace_id)
     const marks = {
       going(s: AgySleeper) {
@@ -1304,7 +1313,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   async function sleepCodex(pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): Promise<TargetAnswer> {
     const id = pane.agent_session?.value ?? ''
-    const name = agyName(id, pane)
+    const name = codexName(id, pane)
     const label = workspaceLabel(snap, pane.workspace_id)
     if (codexGoing.has(id) || archived([id]).has(id)) return { ok: false, error: `${name} is unavailable` }
     codexGoing.add(id)
@@ -1395,7 +1404,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       if (at - since < reaper.idleMinutes * 60_000 || tabFocused(snap, pane.pane_id)) continue
       if (
         matchesAny(reaper.exclude, [
-          agyName(id, pane),
+          codexName(id, pane),
           workspaceLabel(snap, pane.workspace_id),
           pane.terminal_title_stripped,
         ])
