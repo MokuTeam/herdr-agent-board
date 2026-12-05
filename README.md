@@ -1364,6 +1364,26 @@ also when it comes from a node through the master.
 runs `board switch --json` as a child of the web board; `{ giveUp: true }` gives the move up there,
 by its record.
 
+On the page, a Claude Code card's menu offers **Switch to agy…** and an agy card's **Switch to
+Claude…**, right after **Continue in another agent…**, where the other agent is on the session's
+computer (`switchTo`; a node's card, its node's row) and the board may change things. Other
+agents' cards, a board without the other agent, a read-only board and a node's own page (its moves
+go through its master) have no such item. The item is gray with the move's own refusal while the
+session works, sleeps, waits in a dialog or has helpers running. Its window takes the profile (a
+move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
+box that trusts the session's folder (off), and says what will not travel. A refusal shows as the
+move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
+start of the conversation. The outcome shows line by line. The move goes on when the window closes
+or the page reloads: its answer then comes as a toast, and the card shows the move's phase while it
+runs and, for ten minutes after, how it ended (the payload's `switchEnd`, kept in the web board's
+memory, which a node passes on to its master): a failed move's lines say what failed and that the
+source was started again. While a move holds the card, its menu and buttons gray what types into
+the pane, ends or moves the session, with the service's words said once under the menu. A kept move
+offers **Give up**, and the command that gives it up to copy where the board names one; once given
+up, the card shows so until the board's next look drops the move. The moved card offers the move
+back; there is no undo. Code: `web/src/models/switch.ts`, `web/src/hooks/useSwitch.ts`,
+`web/src/components/fork/SwitchPop.tsx`.
+
 A session of another device moves on that device, asked through the master (`board switch` on the
 master, or its page). A node a master claimed refuses `board switch` typed on it and from its own
 page: only what comes through the master's door runs there, so a kept move there names the

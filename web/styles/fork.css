@@ -40,6 +40,12 @@
 .fork-foot .button:active { transform: scale(0.97); }
 .fork-foot .button:disabled { opacity: 0.55; }
 
+/* The switch window (#1119, SwitchPop.tsx): its notes quiet under the fields, the move's lines as they came. */
+.switch-note { margin: 6px 2px 0; font-size: 12px; line-height: 1.4; color: var(--label-2); overflow-wrap: anywhere; }
+.switch-out { margin: 8px 2px 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.switch-out.ok { color: var(--label); }
+.switch-out li + li { margin-top: 3px; }
+
 @media (prefers-reduced-transparency: reduce) {
   .fork-pop { background: var(--panel-float); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }

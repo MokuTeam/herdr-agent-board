@@ -46,8 +46,11 @@ import { nameParts } from '../models/card-head.ts'
 import { type NodeLook, nodeLook, nodeOffline } from '../models/devices.ts'
 import { pendingQuestions } from '../models/question-model.ts'
 import { restartOf, restartView } from '../models/restart.ts'
+import { switchHeld, switchLine } from '../models/switch.ts'
 import { COLUMN_COLORS } from '../models/toolbar.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useStore } from '../state/store.ts'
+import { gaveUpMoves } from '../state/switch-gave-up.ts'
 import { AlarmBadge } from './AlarmBadge.tsx'
 import { classNames } from './class-names.ts'
 import { DecisionButtons } from './decisions/DecisionButtons.tsx'
@@ -56,6 +59,7 @@ import { HelpersChip, Relations } from './helpers/CardHelpers.tsx'
 import {
   CheckGlyph,
   ClockGlyph,
+  CrossGlyph,
   FocusGlyph,
   MoonGlyph,
   PhoneGlyph,
@@ -471,6 +475,7 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
         bgTask && <BgTaskLine task={bgTask} />
       )}
       <RestartLine item={item} />
+      <SwitchLine item={item} />
       <HelpersChip item={item} />
       <Relations item={item} />
       <MeterLine item={item} />
@@ -659,9 +664,45 @@ function RestartLine({ item }: { item: Item }) {
   )
 }
 
+/**
+ * Its move to the other agent (#1119), a line like the restart's: under way and where it stands,
+ * kept as it is and why with Give up, or for ten minutes how it ended. The move goes on whatever
+ * the page does, so a page drawn anew shows it as it is.
+ */
+function SwitchLine({ item }: { item: Item }) {
+  const t = useT()
+  const { now, canMutate } = useBoardContext()
+  const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const line = switchLine(item, now, t, gaveUp)
+  if (!line) return null
+  return (
+    <div className={classNames('now switch', line.kind)} title={line.title}>
+      {line.kind === 'moving' ? (
+        <SpinGlyph />
+      ) : line.kind === 'moved' ? (
+        <CheckGlyph />
+      ) : line.kind === 'failed' ? (
+        <CrossGlyph />
+      ) : (
+        <ClockGlyph />
+      )}
+      <span className="tool">{line.label}</span>
+      {line.detail && <span className="detail">{line.detail}</span>}
+      {line.kind === 'kept' && (
+        <button type="button" className="button switch-give-up" data-act="giveUp" disabled={!canMutate}>
+          {t('switch.card.giveUp')}
+        </button>
+      )}
+    </div>
+  )
+}
+
 function CardActions({ item }: { item: Item }) {
   const t = useT()
   const { canMutate, canEdit, data, now } = useBoardContext()
+  // A move to the other agent holds it (#1119): what types into its pane says why it waits.
+  const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const held = switchHeld(item, t, gaveUp) || undefined
   const q = (s: string) => t('q', { s })
   // A MokuPilot call agent (#326) runs in MokuPilot, not in a pane: nothing to focus, put to sleep
   // or type into from the board.
@@ -684,13 +725,18 @@ function CardActions({ item }: { item: Item }) {
         </button>
       )}
       {!item.sleeping && !!item.session && !inTurn(item) && !away && (
-        <button type="button" data-act="sleep" title={why ?? t('card.sleep')} disabled={!canMutate || !!why}>
+        <button
+          type="button"
+          data-act="sleep"
+          title={why ?? held ?? t('card.sleep')}
+          disabled={!canMutate || !!why || !!held}
+        >
           <MoonGlyph />
         </button>
       )}
       {/* A day session (#331) takes messages: MokuPilot types its day's inbox into it. */}
       {(!away || item.day) && (
-        <button type="button" data-act="write" title={t('card.write')}>
+        <button type="button" data-act="write" title={held ?? t('card.write')} disabled={!!held}>
           <WriteGlyph />
         </button>
       )}

@@ -160,3 +160,13 @@
 }
 .now.bg-task.stuck svg { width: 12px; height: 12px; }
 .bgtask-value.stuck { color: var(--orange); font-weight: 600; }
+
+/* A move to the other agent (#1119, Card.tsx SwitchLine): under way in the accent with its spinner;
+   kept as it is in orange with its Give up; how it ended, quiet, for ten minutes after. */
+.now.switch svg { width: 12px; height: 12px; stroke-width: 1.7; color: var(--label-3); }
+.now.switch .tool { color: var(--label-2); }
+.now.switch.moving svg, .now.switch.moving .tool { color: var(--accent); }
+.now.switch.moved svg { color: var(--green); }
+.now.switch.failed svg, .now.switch.failed .tool, .now.switch.kept svg, .now.switch.kept .tool { color: var(--orange); }
+.now.switch.kept { padding: 2px 2px 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--orange) 12%, transparent); }
+.now.switch .switch-give-up { flex: none; margin-left: auto; padding: 1px 8px; font-size: 11.5px; }
