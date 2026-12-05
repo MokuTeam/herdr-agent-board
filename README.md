@@ -1313,6 +1313,21 @@ the session's thread question or decision. Every other write of the board into t
 tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
 the pane alone until the move ends (`src/adapters/pane-guard.ts`).
 
+A session asleep moves too, without being woken: the move finds it where wake would wake it, from
+wake's own records, and has wake hold it meanwhile (by its pane, or by its session id where wake
+closed its pane). Asleep in its pane (labelled `💤 <name>`), nothing is asked to leave and the
+target's line is typed there; where wake closed its pane, the target starts in a new tab where it
+was (its workspace, its tab's label, its folder), opened the way a wake opens one. Once the target
+runs, the card follows it as for any move, wake forgets the sleeper and the pane's 💤 label goes: the
+session ends awake. A failure leaves it asleep as wake keeps it: the target's files are removed, its
+wake line is typed back at the prompt of its own pane (not run), or the tab opened for it is
+closed. It is refused, with nothing changed, when wake is off (what wake keeps of it would outlast
+the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
+runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
+and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
+own wake, sleep and Telegram router leave it alone, by its pane, session id or name. A node's
+sleeper moves on the node the same way.
+
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
 its start, and looks again every 30 seconds while that folder is there (it goes with its last
 record), and `board switch` asks it to before every move of the card (`POST /api/switch/recover`;
