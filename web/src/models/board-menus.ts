@@ -290,7 +290,8 @@ function movable(board: BoardMenuDeps): MenuProfile[] | undefined {
 function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: Point): BoardMenu {
   const t = board.t()
   const state = board.state()
-  const nameEl = el.matches?.('.card') ? el.querySelector('.name') : el
+  const onCard = !!el.matches?.('.card')
+  const nameEl = onCard ? el.querySelector('.name') : el
   const profiles = movable(board)
   // A card of another device (#502); none for this computer's.
   const node = it.device ? nodeLook(it, state.data.devices, Date.now(), t) : null
@@ -322,6 +323,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       gaveUp: board.gaveUp?.(key) ?? false,
       schedules: state.data.schedules,
       nodePage: !!state.data.nodeMaster,
+      ...(!onCard && { fromSheet: true }),
     }),
     pick: id => {
       const [what, arg = ''] = id.split(/:(.*)/s)

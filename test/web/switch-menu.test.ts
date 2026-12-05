@@ -210,7 +210,8 @@ describe('where a card can move (models/switch.ts switchTargetsOf)', () => {
 
 describe('what the picks do (models/board-menus.ts)', () => {
   const PAGE = `<section class="lane" data-cat="acme"><article class="card" data-key="a" id="card-a"><span class="name">a</span></article>
-    <article class="card" data-key="b" id="card-b"><span class="name">b</span></article></section>`
+    <article class="card" data-key="b" id="card-b"><span class="name">b</span></article></section>
+    <aside class="sheet" id="sheet"><header class="sheet-head"><h2 id="sheet-name" tabindex="0">b</h2></header></aside>`
   const how = 'board switch a --give-up'
   const items: Item[] = [
     item({ key: 'a', agent: 'claude', session: 'a', category: 'acme' }),
@@ -224,7 +225,11 @@ describe('what the picks do (models/board-menus.ts)', () => {
     }),
   ]
 
-  function page(data: { switchTo?: { agy?: true; claude?: true }; nodeMaster?: unknown }, gaveUp = false) {
+  function page(
+    data: { switchTo?: { agy?: true; claude?: true }; nodeMaster?: unknown },
+    gaveUp = false,
+    open: string | null = null,
+  ) {
     const world = new FakeWorld({ viewport: { w: 1000, h: 800 } })
     world.install()
     for (const node of parseHtml(PAGE)) if (node.kind === 'element') world.mount(node)
@@ -237,7 +242,7 @@ describe('what the picks do (models/board-menus.ts)', () => {
       column: () => 'idle',
       category: i => i.category,
       state: () => ({
-        open: null,
+        open,
         filter: ALL_LANES,
         sleepers: true,
         data: { categories: [{ id: 'acme', title: 'Acme', color: '', configured: true }], ...data },
@@ -270,6 +275,32 @@ describe('what the picks do (models/board-menus.ts)', () => {
       ])
     } finally {
       world.uninstall()
+    }
+  })
+
+  test('Give up only in a menu opened from the card, whose button it arms; from the sheet none, its command still to copy', () => {
+    const at = { x: 10, y: 10 }
+    const kept = page({ switchTo: BOTH }, false, 'b')
+    try {
+      const fromCard = menuFor(kept.el('card-b'), at, kept.deps)?.items
+      const fromSheet = menuFor(kept.el('sheet-name'), at, kept.deps)?.items
+      expect(find(fromCard, 'giveUp')?.label).toBe('Give up the move')
+      expect(find(fromSheet, 'giveUp')).toBeUndefined()
+      for (const items of [fromCard, fromSheet])
+        expect(find(find(items, 'copy')?.submenu, 'copy:giveUp')?.label).toBe('Command that gives the move up')
+      // Nothing else differs between the two.
+      expect(fromSheet).toEqual(fromCard?.filter(i => !('id' in i) || i.id !== 'giveUp'))
+    } finally {
+      kept.world.uninstall()
+    }
+    // A card with no kept move: the same menu from either place, with no Give up.
+    const free = page({ switchTo: BOTH }, false, 'a')
+    try {
+      const fromCard = menuFor(free.el('card-a'), at, free.deps)?.items
+      expect(find(fromCard, 'giveUp')).toBeUndefined()
+      expect(menuFor(free.el('sheet-name'), at, free.deps)?.items).toEqual(fromCard)
+    } finally {
+      free.world.uninstall()
     }
   })
 

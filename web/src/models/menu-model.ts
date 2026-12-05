@@ -317,6 +317,11 @@ export interface CardMenuContext extends MenuContext {
    * which the node's board says when asked (switch.err.node); its menu offers neither.
    */
   nodePage?: boolean | undefined
+  /**
+   * Opened from the sheet's head, not from the card (#1119): its Give up arms the card's own button,
+   * which may be behind the sheet or out of view, so this menu does not offer it.
+   */
+  fromSheet?: boolean | undefined
 }
 
 /** What a card's menu reads of the board item. */
@@ -559,7 +564,7 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
     },
     // A move kept as it is (#1119): given up here, by its record, as board switch --give-up does; on a
     // node's own page through its master alone (its command still to copy).
-    kept && !ctx.nodePage && { id: 'giveUp', label: t('switch.menu.giveUp'), ...herdr() },
+    kept && !ctx.nodePage && !ctx.fromSheet && { id: 'giveUp', label: t('switch.menu.giveUp'), ...herdr() },
     dismissable && { id: 'dismiss', label: t(it.attention === 'later' ? 'asked.seen' : 'card.noReply'), ...edit() },
     SEP,
     it.cwd && !ctx.remote && here && { id: 'reveal', label: t('menu.openFolder'), ...edit() },

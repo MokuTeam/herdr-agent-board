@@ -1386,10 +1386,11 @@ Stop, Sleep and Write and the sheet's Wake, Sleep, Restart, Archive and send box
 gray what types into the pane, ends or moves the session (the service's own list, `MOVING_REFUSED`
 in `src/core/switch-block.ts`), with the service's words said once under the menu. A kept move
 offers **Give up** (on a node's own page, only its master does), pressed twice as Stop is: the first
-press, or the menu's item, arms it and says what giving up does (while the source runs nowhere, its
-card leaves the board and its schedule entries can be missed); and the command that gives it up to
-copy where the board names one; once given up, the card shows so until the board's next look drops
-the move. The moved card offers the move back; there is no undo. Code: `web/src/models/switch.ts`,
+press, or the item of a menu opened from the card (a menu opened from the sheet offers only the
+command to copy), arms it and says what giving up does (while the source runs nowhere, its card
+leaves the board and its schedule entries can be missed); and the command that gives it up to copy
+where the board names one; once given up, the card shows so until the board's next look drops the
+move. The moved card offers the move back; there is no undo. Code: `web/src/models/switch.ts`,
 `web/src/hooks/useSwitch.ts`, `web/src/components/fork/SwitchPop.tsx`.
 
 A session of another device moves on that device, asked through the master (`board switch` on the
