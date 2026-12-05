@@ -2335,7 +2335,7 @@ export async function startServer({
       log,
     })
     nodeUpdate = update
-    const uplink = createNodeUplink({ log })
+    const uplink = createNodeUplink({ items: board.items, log })
     nodeUplink = uplink
     localCallRoutes = nodeCallRoutes(uplink)
     const pilotCall = ensureLocalPilotCall()
