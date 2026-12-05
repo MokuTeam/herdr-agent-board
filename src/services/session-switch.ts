@@ -598,14 +598,14 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
         return { ok: false, begun: true, error: [t('switch.err.stayed', { name }), out].filter(Boolean).join(': ') }
       }
       if (!(await stopped(p, source, pane)))
-        return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no('switch.err.stuck'))
+        return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no('switch.err.stuck'), rec)
     }
     step(rec, 'asleep')
 
     // What it wrote since, up to its exit; then the target's files.
     const second = readSource(src, mark, p)
     if ('refuse' in second)
-      return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no(second.refuse, second.params))
+      return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no(second.refuse, second.params), rec)
     rec.sourceUpTo = keepRead(log, source, second, mark)
     addLeft(left, second.left)
     const written = writeTarget(p, rec, left)
@@ -613,12 +613,13 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       return fail(
         (await undo(p, held ? wake.wake : null, rec, true)).notes,
         no(slept ? 'switch.err.writeAsleep' : 'switch.err.write', { target: targetName(target), why: written.error }),
+        rec,
       )
 
     if (slept) {
       // Woken after all by a wake under way as the move began: undone, with nothing typed.
       if ((await stillAsleep(p, source, pane)) === 'awake')
-        return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no('switch.err.woke'))
+        return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no('switch.err.woke'), rec)
       // No pane: a new tab where it was, as wake would open one, recorded before anything is typed
       // there; the pane guard holds it for the move from then on.
       if (place) {
@@ -642,7 +643,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     const prompt = fresh ? null : await atPrompt(p.io, pane).catch(() => null)
     const line = lineOf(target)
     if ((!fresh && !prompt) || !line)
-      return fail((await undo(p, held ? wake.wake : null, rec, false)).notes, no('switch.err.paneTaken', { pane }))
+      return fail((await undo(p, held ? wake.wake : null, rec, false)).notes, no('switch.err.paneTaken', { pane }), rec)
     // Recorded before the line is typed: a move cut short from here on may have a target starting.
     rec.typedAt = p.now()
     step(rec, 'starting')
@@ -667,6 +668,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       return fail(
         (await undo(p, held ? wake.wake : null, rec, true)).notes,
         no(slept ? 'switch.err.notReadyAsleep' : 'switch.err.notReady', { target: targetName(target), pane }),
+        rec,
       )
     }
 
@@ -713,7 +715,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     return {
       ok: false,
       error: messageOf(err),
-      ...(kept ? { kept: true as const } : rec.phase !== 'checked' && { begun: true as const }),
+      ...(kept ? { kept: true as const } : rec.phase !== 'checked' && began(rec) && { begun: true as const }),
     }
   }
 }
@@ -763,13 +765,21 @@ const NO_AGY_MARKS = { going() {}, stayed() {} }
 const targetName = (s: MoveSide): string =>
   s.agent === AGY_AGENT ? 'agy' : `Claude Code${s.profile ? ` (${s.profile})` : ''}`
 
-/** A failure once the source was touched (`begun`), with what the undo could not do after it. */
-function fail(notes: string[], refusal: SwitchResult): SwitchResult {
+/** A failure, with what the undo could not do after it; `begun` once the move touched anything (began). */
+function fail(notes: string[], refusal: SwitchResult, rec: MoveRecord): SwitchResult {
   if (refusal.ok) return refusal
-  return notes.length
-    ? { ...refusal, begun: true, error: `${refusal.error}. ${t('switch.undone', { list: notes.join('; ') })}` }
-    : { ...refusal, begun: true }
+  const error = notes.length ? `${refusal.error}. ${t('switch.undone', { list: notes.join('; ') })}` : refusal.error
+  return { ...refusal, error, ...(began(rec) && { begun: true as const }) }
 }
+
+/**
+ * Whether a failure of the move began it (#1119): a session that runs was asked out of its pane
+ * before any failure past its checks; a sleeper (#1129) once its target's files were written whole
+ * or a tab was opened for it, which the undo takes back. A sleeper's refusal before that (its second
+ * read, a write that failed, something thrown) changed nothing.
+ */
+const began = (rec: MoveRecord): boolean =>
+  !rec.slept || rec.phase === 'written' || rec.phase === 'starting' || rec.phase === 'committing' || !!rec.slept.opened
 
 /** The record at its next phase. */
 function step(rec: MoveRecord, phase: SwitchPhase): void {
@@ -978,7 +988,12 @@ async function commitAndFinish(
     const old = rec.source.session
     if (rec.slept.hold !== old) {
       if (wake) {
-        await wake.hold(rec.slept.hold, old, true).catch(() => null)
+        // Not let go of: that hold on the target's pane runs out by itself in ten minutes, and no look
+        // renews it (the record names the id from here on).
+        const off = await wake
+          .hold(rec.slept.hold, old, true)
+          .catch((err): WakeCall => ({ ok: false, error: messageOf(err) }))
+        if (!off.ok) c.log(`switch ${rec.name}: wake's hold on ${rec.slept.hold} not let go of: ${off.error}`)
         await wake.hold(old, old).catch(() => null)
       }
       rec.slept = { ...rec.slept, hold: old }
@@ -1051,14 +1066,17 @@ async function undo(
       )
     } else notes.push(`${rec.name} was not started again: pane ${rec.pane} shows no shell prompt`)
   }
+  if (mine && !rec.slept?.opened) await c.io.rename(rec.pane, rec.label).catch(() => {})
+  // The record goes before wake's hold: a look that renews the hold of a move under way and then
+  // finds its record gone lets go of what it renewed (renewHold). Stopped between the two, the hold
+  // runs out by itself in ten minutes.
+  dropMoveRecord(rec.key)
   if (wake) {
     const r = await wake
       .hold(holdKey(rec), rec.source.session, true)
       .catch((err): WakeCall => ({ ok: false, error: messageOf(err) }))
     if (!r.ok) c.log(`switch ${rec.name}: wake's hold on ${holdKey(rec)} not let go of: ${r.error}`)
   }
-  if (mine && !rec.slept?.opened) await c.io.rename(rec.pane, rec.label).catch(() => {})
-  dropMoveRecord(rec.key)
   for (const n of notes) c.log(`switch ${rec.name}: ${n}`)
   return { notes, started }
 }
@@ -1163,9 +1181,8 @@ export async function recoverSwitches(
   for (const rec of listMoveRecords()) {
     if (only !== undefined && rec.key !== only) continue
     if (await moveRuns(rec, c.stampOf)) {
-      // A sleeper's move under way: held again, as a wake started meanwhile holds nothing. Not before
-      // the move took its own hold (checked), nor as it ends (committing: its `moved` may come first).
-      if (rec.phase !== 'checked' && rec.phase !== 'committing') await renewHold(c, rec)
+      // A sleeper's move under way: held again, as a wake started meanwhile holds nothing.
+      if (renewable(rec)) await renewHold(c, rec, true)
       continue
     }
     // Never taken for a move under way again, whatever runs under its pid later.
@@ -1200,17 +1217,32 @@ export async function recoverSwitches(
  * out after ten minutes and a wake started again holds none; else wake could wake it beside the
  * target. A renewal wake does not answer in time leaves the hold as it is; one refused, the next look
  * asks again. A pane hold whose pane shows another terminal now (herdr gave its id out again) is let
- * go of instead: that pane is not the old session's.
+ * go of instead: that pane is not the old session's. `running`: the move's process still runs, and
+ * may let go of its hold meanwhile (its `moved`, its undo), so its record is read again on both
+ * sides of the renewal.
  */
-async function renewHold(c: RecoverPorts, rec: MoveRecord): Promise<void> {
+async function renewHold(c: RecoverPorts, rec: MoveRecord, running = false): Promise<void> {
   const now = rec.slept && c.wake ? readMoveRecord(rec.key) : null
-  if (!c.wake || !now?.slept) return
+  if (!c.wake || !now?.slept || (running && !renewable(now))) return
   const key = holdKey(now)
   const session = now.source.session
-  if (key === now.pane && now.terminal && !(await paneShows(c.io)(now.pane, now.terminal)))
+  if (key === now.pane && now.terminal && !(await paneShows(c.io)(now.pane, now.terminal))) {
     await c.wake.hold(key, session, true).catch(() => null)
-  else await c.wake.hold(key, session, false, true).catch(() => null)
+    return
+  }
+  await c.wake.hold(key, session, false, true).catch(() => null)
+  // Its record gone meanwhile (its undo lets go of the hold once the record is gone), or holding
+  // another key: the hold just renewed would hold the target's pane for ten minutes.
+  const after = running ? readMoveRecord(rec.key) : now
+  if (!after || holdKey(after) !== key) await c.wake.hold(key, session, true).catch(() => null)
 }
+
+/**
+ * A move under way whose hold a look renews: past its checks (`checked`: the move has no hold of its
+ * own yet), not at its end (`committing`: its `moved` may come first), not ended.
+ */
+const renewable = (rec: MoveRecord): boolean =>
+  rec.phase !== 'checked' && rec.phase !== 'committing' && rec.ended === undefined
 
 /** What a look did with one move: its line; settled (finished or undone); told (the line is new). */
 interface Looked {

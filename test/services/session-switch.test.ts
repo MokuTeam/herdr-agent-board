@@ -2463,6 +2463,116 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(readMoveRecord(SID)?.phase).toBe('starting')
   })
 
+  test("a look's renewal reads the move again: none once it reached its end, ended or went; one whose record went meanwhile is let go of", async () => {
+    const w = world('claude', SID)
+    sleepsIn(w, 'claude', SID)
+    const under = (): MoveRecord =>
+      stale(w, 'starting', {
+        pid: process.pid,
+        started: "the move's start",
+        terminal: 'term-1',
+        label: DOZE,
+        slept: { hold: 'w1:p1' },
+      })
+    // What the move does between the look's list and its renewal (its stamp is read in between).
+    const meanwhile: [string, () => void, string[]][] = [
+      ['committing', () => saveMoveRecord({ ...under(), phase: 'committing' }), []],
+      ['ended', () => saveMoveRecord({ ...under(), ended: Date.now() }), []],
+      ['gone', () => dropMoveRecord(SID), []],
+    ]
+    for (const [what, act, calls] of meanwhile) {
+      createMoveRecord(under())
+      w.wakeCalls.length = 0
+      const stampOf = async () => {
+        act()
+        return "the move's start"
+      }
+      await recoverSwitches({ ...w.ports, wake: w.wake, stampOf })
+      expect([what, w.wakeCalls]).toEqual([what, calls])
+      dropMoveRecord(SID)
+    }
+    // Its undo drops the record while the renewal is on its way: what was renewed is let go of.
+    createMoveRecord(under())
+    const hold = w.wake.hold
+    w.wake.hold = async (pane, session, release, renew) => {
+      if (renew) dropMoveRecord(SID)
+      return hold(pane, session, release, renew)
+    }
+    w.wakeCalls.length = 0
+    await recoverSwitches({ ...w.ports, wake: w.wake, stampOf: async () => "the move's start" })
+    expect(w.wakeCalls).toEqual([`renew w1:p1 ${SID}`, `release w1:p1 ${SID}`])
+  })
+
+  test("the undo drops the record before it lets go of wake's hold", async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      claudeSource(w)
+      sleepsIn(w, 'claude', SID)
+      w.starts = false
+      const seen: string[] = []
+      const hold = w.wake.hold
+      w.wake.hold = async (pane, session, release, renew) => {
+        if (release) seen.push(readMoveRecord(SID) ? 'record there' : 'record gone')
+        return hold(pane, session, release, renew)
+      }
+      const out = await switchSession(w.ports, {
+        item: sleeper('claude', SID, 'w1:p1'),
+        to: { agent: 'agy' },
+        trust: false,
+        caller: {},
+      })
+      expect(out.ok).toBe(false)
+      expect(seen).toEqual(['record gone'])
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test("the pane's hold wake does not let go of as the old session is held by its id: said, in one line", async () => {
+    const w = world('claude', SID)
+    const hold = w.wake.hold
+    w.wake.hold = async (pane, session, release, renew) => {
+      if (release && pane === 'w1:p1') return { ok: false, error: 'wake did not answer /hold in time', timeout: true }
+      return hold(pane, session, release, renew)
+    }
+    await doneButWake(w)
+    expect(w.logs.filter(l => l.includes("wake's hold on w1:p1 not let go of"))).toEqual([
+      `switch ${NAME}: wake's hold on w1:p1 not let go of: wake did not answer /hold in time`,
+    ])
+    expect(readMoveRecord(SID)?.slept?.hold).toBe(SID)
+  })
+
+  test("a failure before anything was written, opened or typed: a sleeper's is not begun; a session that runs, begun as before", async () => {
+    const tries: ['asleep' | 'runs', 'refuse' | 'throw'][] = [
+      ['asleep', 'refuse'],
+      ['asleep', 'throw'],
+      ['runs', 'refuse'],
+      ['runs', 'throw'],
+    ]
+    for (const [state, how] of tries) {
+      const w = world('claude', SID)
+      const file = claudeSource(w)
+      if (state === 'asleep') sleepsIn(w, 'claude', SID)
+      // The third chunk read is the second read's, once the source is out of its pane or held asleep.
+      let calls = 0
+      w.ports.reading = {
+        collect: () => {
+          if (++calls !== 3) return
+          if (how === 'throw') throw new Error('the disk went away')
+          writeFileSync(file, `${CLAUDE_LINES[0]}\n`)
+        },
+        every: 1,
+      }
+      const item = state === 'asleep' ? sleeper('claude', SID, 'w1:p1') : w.item()
+      const out = await switchSession(w.ports, { item, to: { agent: 'agy' }, trust: false, caller: {} })
+      expect([state, how, out.ok, out.ok ? null : (out.begun ?? false)]).toEqual([state, how, false, state === 'runs'])
+      expect(listMoveRecords()).toEqual([])
+      // A sleeper: nothing typed, its pane as wake left it.
+      if (state === 'asleep') expect([runs(w), w.pane.label]).toEqual([[], DOZE])
+    }
+  })
+
   test('a move of a session that runs asks wake to forget it once, as before, and ends whatever wake answers', async () => {
     const w = world('claude', SID)
     claudeSource(w)

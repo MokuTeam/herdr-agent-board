@@ -1337,7 +1337,9 @@ pane: wake holds the old session by its id instead, so the target can be message
 as any session, and each look asks wake once more until it forgets (the card carries the move
 meanwhile, with that line). A move of that card is refused meanwhile with the same line. Give-up
 asks wake once more; when wake still does not forget, or is off, the record goes at your word, and
-the answer says that wake still keeps the old session, which must not be woken. A node's sleeper
+the answer says that wake still keeps the old session, which must not be woken (nothing holds it
+from then on, so a Telegram message to its topic can wake it; keeping it asleep without wake's
+answer is #1172). A node's sleeper
 moves on the node the same way.
 
 A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
