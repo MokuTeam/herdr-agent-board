@@ -17,6 +17,7 @@ import { reportToDay, runningDay } from '../adapters/mokupilot-day.ts'
 import { pause } from '../adapters/pacing.ts'
 import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-panes.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
 import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
@@ -730,6 +731,9 @@ export async function send(
   })
   if (boundTerminal !== undefined && (!item.session || !item.pane || item.day || item.sleeping)) return changed()
   if (item?.day) return toDay(item, text)
+  // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
+  if (item?.key && switchUnderWay(item.key))
+    return { ok: false, error: t('switch.moving', { name: item.name }), busy: true }
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
   const expectedSession = item.session ?? null

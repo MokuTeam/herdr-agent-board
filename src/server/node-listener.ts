@@ -84,8 +84,9 @@ const RETRY_MS = 30_000
 const WRONG_TOKENS = { perAddress: 5, overall: 5, windowMs: 60_000 }
 
 /**
- * The master a request to one of the door's own routes came with, as the door verified its token
- * (#510): `POST /api/node/leave` forgets that one and no other.
+ * The master a request through the door came with, as the door verified its token (#510): `POST
+ * /api/node/leave` forgets that one and no other, and a board route the master asked through the
+ * door is told apart from the node's own page (#1117, board switch).
  */
 const callers = new WeakMap<Request, MasterRecord>()
 export const doorMaster = (req: Request): MasterRecord | null => callers.get(req) ?? null
@@ -290,7 +291,7 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
           }
         }
       }
-      if (route.door) callers.set(req, master)
+      callers.set(req, master)
       const res = await dispatch(route.door ? o.doorRoutes : o.routes, req, url, path, o.guards, () => peerOf(srv, req))
       const id = master.id
       const isEventStream =

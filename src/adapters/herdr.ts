@@ -85,8 +85,41 @@ export interface HerdrSnapshot {
 
 const asString = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+/** The herdr commands that type into a pane or close it, by their first two words; the pane is the third. */
+const WRITES = new Map<string, ReadonlySet<string>>([
+  ['pane', new Set(['run', 'send-keys', 'send-text', 'close'])],
+  ['agent', new Set(['prompt', 'send-keys'])],
+])
+
+/**
+ * The pane a herdr command types into or closes, or starts an agent in (`agent start --pane`); null
+ * for every other command (a read, a rename).
+ */
+export function paneWritten(args: readonly string[]): string | null {
+  if (args[0] === 'agent' && args[1] === 'start') {
+    const end = args.indexOf('--')
+    const own = end < 0 ? args : args.slice(0, end)
+    const at = own.indexOf('--pane')
+    return at > 1 ? (own[at + 1] ?? null) : null
+  }
+  const pane = args[2]
+  return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
+}
+
 /** `env`: herdr's environment instead of this process's. */
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
+  const pane = paneWritten(args)
+  if (pane === null) return exec(args, timeoutMs, env)
+  // Nothing is typed into a pane whose session is being moved to the other agent (#1117), but by the
+  // move. The guard loads with the first such write: a hook and a read load and look at nothing.
+  return import('./pane-guard.ts').then(async guard => {
+    const refused = await guard.paneHeld(pane)
+    if (refused !== null) throw new HerdrError(args, 'moving', refused)
+    return exec(args, timeoutMs, env)
+  })
+}
+
+function exec(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       herdrBin(env),
