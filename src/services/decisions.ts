@@ -18,13 +18,15 @@ import {
   insertDecision,
   openDecisions,
   openThreadDecisions,
+  updateDecisionQuestion,
   type Via,
 } from '../adapters/decision-store.ts'
-import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
+import { isRecord, readJson, replaceFile, withLock } from '../adapters/json-store.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, getEntry, readLog, removeEntry } from '../adapters/schedule-store.ts'
-import { entriesOf, getThread } from '../adapters/work-thread-store.ts'
+import { entriesOf, getThread, listThreads } from '../adapters/work-thread-store.ts'
+import { columnOf, isPin } from '../core/board.ts'
 import {
   type AskSpec,
   answerText,
@@ -47,8 +49,8 @@ import { parseNodeKey } from '../core/nodes.ts'
 import { cardsWaiting } from '../core/owner-watch.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Card, Item } from '../core/types.ts'
-import { isOpen, isSession, type Party, threadsConfig } from '../core/work-threads.ts'
-import { beforeAsk, openAsk, postEntry, withThreadsDb } from './work-threads.ts'
+import { isOpen, isSession, type Party, threadLink, threadsConfig } from '../core/work-threads.ts'
+import { beforeAsk, openAsk, ownerDecisionTarget, ownerPostAction, postEntry, withThreadsDb } from './work-threads.ts'
 
 /** The board's database for one call (the web board's kept connection, else one of its own). */
 export function withDecisionsDb<T>(fn: (db: BoardDb) => T): T {
@@ -90,7 +92,7 @@ export interface AskInput {
   spec: AskSpec
   /** The card's ask: the question, or a thread's waitingOn. */
   ask: string
-  thread?: { id: string; key: string; ask?: string }
+  thread?: CardDecision['thread']
   now: number
   by?: string
   schedule?: DecisionSchedule
@@ -330,8 +332,9 @@ export function ownThreadAsk(db: BoardDb, thread: NonNullable<CardDecision['thre
   const head = getThread(db, thread.id)
   if (!head || !isOpen(head.status)) return false
   if (head.proposed && isSession(head.proposed.by, key)) return false
-  const ask = openAsk(head, entriesOf(db, head.id))
+  const ask = openAsk(head, entriesOf(db, head.id), thread.owner === true)
   if (!ask) return false
+  if (thread.owner) return ask.type !== 'ask' && ask.id === thread.ask && ownerDecisionTarget(head, ask)?.key === key
   return thread.ask ? ask.id === thread.ask : ask.author.kind === 'session' && ask.author.key === key
 }
 
@@ -550,7 +553,7 @@ export function settleNodeDecisions(
   for (const [key, card] of cards) {
     if (!parseNodeKey(key)) continue
     const cd = cardDecisionOf(card.decision)
-    if (!cd || !card.ask) continue
+    if (!cd || !card.ask || cd.thread?.owner) continue
     const askedAt = typeof card.askSince === 'number' ? card.askSince : 0
     const item = byKey.get(key)
     if (nodeDecisionState(item, cd.id, askedAt, now) !== 'gone' || answeringOf(card, now)) continue
@@ -579,10 +582,23 @@ export function nodeItemsDecisions<T extends Pick<Item, 'key' | 'decision'>>(
   on: boolean,
 ): T[] {
   return items.map(item => {
-    if (item.decision === undefined) return item
-    const { decision, ...rest } = item
     const held = cards.get(item.key)
     const kept = on && held?.ask ? cardDecisionOf(held.decision) : null
+    if (kept?.thread?.owner && held?.ask && 'status' in item && typeof item.status === 'string') {
+      const column = columnOf(item.status, { ...held, ...('pin' in item && isPin(item.pin) && { pin: item.pin }) })
+      if (column === 'me')
+        return {
+          ...item,
+          column,
+          auto: column,
+          attention: 'ask',
+          question: held.ask,
+          askSince: held.askSince,
+          decision: kept,
+        }
+    }
+    if (item.decision === undefined) return item
+    const { decision, ...rest } = item
     return (kept && kept.id === cardDecisionOf(decision)?.id ? { ...rest, decision: kept } : rest) as T
   })
 }
@@ -603,6 +619,7 @@ function viewOf(key: string, who: string, card: Card | undefined, question: stri
     defaultAt: cd?.defaultAt ?? null,
     held: cd?.held !== undefined,
     ...(cd?.thread && { thread: cd.thread.key }),
+    ...(cd?.thread?.owner && { owner: true as const }),
     ...(!card?.ask && { board: true }),
   }
 }
@@ -616,6 +633,68 @@ const defaultedOf = (db: BoardDb, since: number): DefaultedView[] =>
     answer: r.answer ?? '',
     at: r.answeredAt ?? 0,
   }))
+
+/**
+ * Uses the same session card and decision row as a thread ask. Re-read the head under the lock
+ * so concurrent posts and a startup scan cannot reopen an older owner entry.
+ */
+export function syncOwnerDecision(db: BoardDb, id: string, now: number, port?: unknown): void {
+  withLock(`${db.path}.owner-decision`, () => {
+    const head = getThread(db, id)
+    if (head?.status !== 'owner') {
+      settleThreadDecisions(db, id, now, { by: 'board' })
+      return
+    }
+    const ask = openAsk(head, entriesOf(db, id), true)
+    const target = ask && ask.type !== 'ask' ? ownerDecisionTarget(head, ask) : null
+    const rows = openThreadDecisions(db, id)
+    for (const row of rows) {
+      const current = cardDecisionOf(readCard(row.session)?.decision)
+      if (current?.id !== row.id || !current.thread?.owner) continue
+      if (target?.key !== row.session || head.proposed) {
+        closeCardDecision(
+          db,
+          row.session,
+          { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now },
+          { id: row.id, ask: true },
+        )
+      }
+    }
+    if (!ask || !target || head.proposed) return
+    const card = readCard(target.key)
+    const current = cardDecisionOf(card?.decision)
+    // shortcut: the existing #487 card has one ask slot. Preserve an unrelated live ask.
+    if (card?.ask && (!current?.thread?.owner || current.thread.id !== id)) return
+    const link = threadLink(`http://127.0.0.1:${typeof port === 'number' ? port : 12422}/`, head.key)
+    const entryLink = `${link}&entry=${encodeURIComponent(ask.id)}`
+    const links = (ask.links ?? []).map(l => l.url)
+    const action = [ownerPostAction(ask), ...links, entryLink].join(' · ')
+    const thread = { id, key: head.key, ask: ask.id, owner: true as const }
+    if (current && rows.some(r => r.id === current.id)) {
+      if (current.thread?.ask === ask.id && card?.ask === action) return
+      updateDecisionQuestion(db, current.id, action, ask.at)
+      writeCard(target.key, { ask: action, askSince: ask.at, decision: { ...current, thread } })
+      return
+    }
+    askDecision(db, {
+      key: target.key,
+      name: target.name,
+      lane: head.lane,
+      spec: { question: action, options: [], recommend: null, defaultMs: null },
+      ask: action,
+      thread,
+      now: ask.at,
+      device: !!parseNodeKey(target.key),
+      by: 'board',
+    })
+  })
+}
+
+export function reconcileOwnerDecisions(now: number, port?: number): void {
+  readDecisionsDb(db => {
+    for (const head of listThreads(db, { status: 'owner' })) syncOwnerDecision(db, head.id, now, port)
+  }, undefined)
+}
 
 /**
  * Withdraws open decisions for `threadId` (optionally scoped to `o.session`), cancels their
@@ -734,10 +813,18 @@ export function decisionsPayload(
   // A node's card (#781) is in the queue only while this board holds a question of it: its plain asks
   // stay on its card, as before.
   const own = items.filter(i => !parseNodeKey(i.key) || cardDecisionOf(liveCards.get(i.key)?.decision))
-  const items_ = orderQueue(
-    cardsWaiting(own, liveCards).map(w => viewOf(w.card?.key ?? '', w.who, liveCards.get(w.card?.key ?? ''), w.text)),
-  )
-  return { items: items_, defaulted, defaults: o.defaults }
+  const visible = new Set(own.map(item => item.key))
+  const waiting = cardsWaiting(own, liveCards).map(w => {
+    const key = w.card?.key ?? ''
+    const card = liveCards.get(key)
+    const question = cardDecisionOf(card?.decision)?.thread?.owner ? (card?.ask ?? w.text) : w.text
+    return viewOf(key, w.who, card, question)
+  })
+  for (const [key, card] of liveCards) {
+    if (visible.has(key) || !card.ask || !cardDecisionOf(card.decision)?.thread?.owner) continue
+    waiting.push(viewOf(key, card.name || key.slice(0, 8), card, card.ask))
+  }
+  return { items: orderQueue(waiting), defaulted, defaults: o.defaults }
 }
 
 /** `board decisions`: the same from the cards alone (no herdr), for a day assistant. */

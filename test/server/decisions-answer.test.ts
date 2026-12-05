@@ -9,7 +9,7 @@ import { readCard } from '../../src/adapters/cards.ts'
 import { getDecision } from '../../src/adapters/decision-store.ts'
 import { getEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, getThread } from '../../src/adapters/work-thread-store.ts'
-import type { AskSpec } from '../../src/core/decisions.ts'
+import { type AskSpec, cardDecisionOf } from '../../src/core/decisions.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import type { Item } from '../../src/core/types.ts'
 import { type Party, threadsConfig } from '../../src/core/work-threads.ts'
@@ -20,6 +20,7 @@ import {
   defaultDue,
   defaulted,
   seenAt,
+  syncOwnerDecision,
   withDecisionsDb,
 } from '../../src/services/decisions.ts'
 import { askOwner, keepOpen, newThread, postEntry, type ThreadsCtx } from '../../src/services/work-threads.ts'
@@ -367,4 +368,42 @@ test("the thread's question asked again with no decision written (its write fail
   expect(res.status).toBe(409)
   expect(told).toEqual([])
   expect(readCard(ANNA)?.decision).toBeUndefined()
+})
+
+test('answering an assigned owner status decision sends to the assignee and replies to the status entry', async () => {
+  isolatedHome()
+  const posted = withDecisionsDb(db => {
+    const cfg = threadsConfig(true)
+    if (!cfg) throw new Error('Threads disabled in test')
+    const ctx: ThreadsCtx = {
+      db,
+      cfg,
+      now: Date.now(),
+      actor: { kind: 'session', key: ANNA, name: 'anna' },
+      ownerDecision: syncOwnerDecision,
+    }
+    const made = newThread(ctx, {
+      title: 'Release',
+      lane: 'atlas',
+      to: { kind: 'session', key: BEN, name: 'ben' },
+    })
+    return postEntry(ctx, made.head, { status: 'owner', summary: 'Confirm the checklist' })
+  })
+  const decision = cardDecisionOf(readCard(BEN)?.decision)
+  expect(decision?.thread?.ask).toBe(posted.entry.id)
+  if (!decision) throw new Error('No owner decision was stored')
+  const told: [string, string][] = []
+  const post = route(async (key, text) => {
+    told.push([key, text])
+    return { ok: true }
+  })
+  const reply = await post({ op: 'answer', key: BEN, id: decision.id, text: 'Confirmed' })
+  expect(reply.status).toBe(200)
+  expect(told).toEqual([[BEN, `[board thread ${posted.head.key}] Confirmed`]])
+  expect(row(decision.id)).toMatchObject({ answeredBy: 'owner', answer: 'Confirmed' })
+  expect(readCard(BEN)?.ask).toBeUndefined()
+  withDecisionsDb(db => {
+    expect(getThread(db, posted.head.id)?.status).toBe('doing')
+    expect(entriesOf(db, posted.head.id).at(-1)).toMatchObject({ type: 'answer', replyTo: posted.entry.id })
+  })
 })

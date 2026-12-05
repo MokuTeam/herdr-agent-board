@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { safeLink } from '../models/web-link.ts'
+import { entryInHash, threadInHash } from '../models/work-threads.ts'
 
 // Match a URL at a word boundary in prose. Quotes and markup delimiters end the URL.
 const WEB_URL = /(?:^|[\s([{<«“‘"'`])(https?:\/\/[^\s<>"'`«»“”‘’]+)/gi
@@ -28,17 +29,20 @@ export function plainWebLinks(text: string): ReactNode[] | null {
   for (const match of text.matchAll(WEB_URL)) {
     const token = match[1]
     if (!token) continue
-    const url = trimUrl(token)
-    const href = safeLink(url)
+    const label = trimUrl(token)
+    const href = safeLink(label)
     if (!href) continue
+    const url = new URL(href)
+    const boardEntry =
+      url.hostname === '127.0.0.1' && url.pathname === '/' && threadInHash(url.hash) && entryInHash(url.hash)
     const start = match.index + match[0].length - token.length
     parts.push(
       text.slice(end, start),
-      <a key={start} className="ask-link" href={href} target="_blank" rel="noopener noreferrer">
-        {url}
+      <a key={start} className="ask-link" href={boardEntry ? url.hash : href} target="_blank" rel="noopener noreferrer">
+        {boardEntry ? threadInHash(url.hash) : label}
       </a>,
     )
-    end = start + url.length
+    end = start + label.length
   }
   return end ? [...parts, text.slice(end)] : null
 }

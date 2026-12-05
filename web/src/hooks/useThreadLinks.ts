@@ -4,7 +4,7 @@
 // is open; and a click on a link to this page's own #thread= or #session= anywhere in it (an entry,
 // a bubble, a key turned into a link), which stays on the page instead of going to the browser.
 import { useEffect, useRef } from 'react'
-import { boardLinkOf, threadInHash } from '../models/work-threads.ts'
+import { boardLinkOf, entryInHash, threadInHash } from '../models/work-threads.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
 import { useThreadsContext } from './useThreads.tsx'
@@ -13,19 +13,20 @@ export function useThreadLinks(): void {
   const { threadOpen, dispatch } = useBoardContext()
   const threads = useThreadsContext()
   const latest = useLatest({ threads, dispatch })
-  const onLoad = useRef<string | null>(null)
+  const onLoad = useRef<{ key: string; entry: string | undefined } | null>(null)
 
   // The page opened for a thread: its address says which (read as the page starts)…
   useEffect(() => {
-    onLoad.current = threadInHash(location.hash)
+    const key = threadInHash(location.hash)
+    if (key) onLoad.current = { key, entry: entryInHash(location.hash) }
   }, [])
   // …shown once threads are in, and the address forgets it.
   useEffect(() => {
-    const key = onLoad.current
-    if (!threads || !key) return
+    const target = onLoad.current
+    if (!threads || !target) return
     onLoad.current = null
     history.replaceState(history.state, '', location.pathname + location.search)
-    threads.open(key)
+    threads.open(target.key, target.entry)
   }, [threads])
 
   // Told while open: each ask once, by its count.
@@ -42,8 +43,9 @@ export function useThreadLinks(): void {
     const onHash = () => {
       const key = threadInHash(location.hash)
       if (!key) return
+      const entry = entryInHash(location.hash)
       history.replaceState(history.state, '', location.pathname + location.search)
-      latest.current.threads?.open(key)
+      latest.current.threads?.open(key, entry)
     }
     addEventListener('hashchange', onHash)
     return () => removeEventListener('hashchange', onHash)
@@ -57,7 +59,7 @@ export function useThreadLinks(): void {
       if (!link) return
       e.preventDefault()
       e.stopPropagation()
-      if ('thread' in link) latest.current.threads?.open(link.thread)
+      if ('thread' in link) latest.current.threads?.open(link.thread, link.entry)
       else latest.current.dispatch({ type: 'open', key: link.session })
     }
     // Before the board's own link handling (hooks/useFileLinks.ts), which sends links to the browser.

@@ -47,7 +47,7 @@ export interface CardDecision {
   /** When the owner pressed Hold. */
   held?: number
   /** A `board thread ask`: the thread's id and key, and its question's entry (the open ask it answers). */
-  thread?: { id: string; key: string; ask?: string }
+  thread?: { id: string; key: string; ask?: string; owner?: true }
 }
 
 /** What `board ask` asks. */
@@ -208,6 +208,7 @@ export interface DecisionView {
   defaultAt: number | null
   held: boolean
   thread?: string
+  owner?: true
   /** The board's own "needs the user" (a secret request): answered in its own form, not here. */
   board?: boolean
 }
@@ -287,7 +288,12 @@ export function cardDecisionOf(raw: unknown): CardDecision | null {
   const th = r.thread as Record<string, unknown> | undefined
   const thread =
     th && typeof th === 'object' && typeof th.id === 'string' && typeof th.key === 'string'
-      ? { id: th.id, key: th.key, ...(typeof th.ask === 'string' && th.ask && { ask: th.ask }) }
+      ? {
+          id: th.id,
+          key: th.key,
+          ...(typeof th.ask === 'string' && th.ask && { ask: th.ask }),
+          ...(th.owner === true && { owner: true as const }),
+        }
       : undefined
   const recommend = num(r.recommend)
   const defaultAt = num(r.defaultAt)

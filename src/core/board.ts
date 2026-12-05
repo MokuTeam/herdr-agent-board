@@ -30,7 +30,7 @@ export function statusText(status: string): string {
 
 /** Columns the user can drag a card to. "Working" is herdr's to say. */
 export const PINS: ReadonlySet<Pin> = new Set<Pin>(['me', 'ext', 'done', 'idle'])
-const isPin = (v: unknown): v is Pin => PINS.has(v as Pin)
+export const isPin = (v: unknown): v is Pin => PINS.has(v as Pin)
 
 /** A secret request of the session's (#273) waits for the user now; a card without any asks nothing more. */
 const secretWaits = (card?: Card | null): boolean =>

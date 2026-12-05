@@ -4,6 +4,7 @@
 // only the node's own sessions, their keys as the node names them. The node shows a question its
 // master holds as the master has it (Hold, when the default goes), and only while both agree it is
 // open: its card still carries it and the master still lists it. No I/O.
+import { columnOf, isPin } from './board.ts'
 import {
   type CardDecision,
   cardDecisionOf,
@@ -56,7 +57,7 @@ const orNull = <T>(v: unknown, ok: (v: unknown) => v is T): v is T | null => v =
 
 function viewOf(raw: unknown): DecisionView | null {
   if (!isObject(raw)) return null
-  const { key, id, who, lane, question, options, recommend, askedAt, defaultAt, held, thread, board } = raw
+  const { key, id, who, lane, question, options, recommend, askedAt, defaultAt, held, thread, board, owner } = raw
   if (!word(key, KEY_MAX) || !orNull(id, (v): v is string => word(v, ID_MAX))) return null
   if (!text(who, NAME_MAX) || !text(question, TEXT_MAX) || typeof held !== 'boolean') return null
   if (!Array.isArray(options) || options.length > OPTIONS_MAX || !options.every(o => text(o, OPTION_MAX))) return null
@@ -76,6 +77,7 @@ function viewOf(raw: unknown): DecisionView | null {
     held,
     ...(thread !== undefined && { thread }),
     ...(board === true && { board: true }),
+    ...(owner === true && { owner: true }),
   }
 }
 
@@ -142,17 +144,35 @@ export function withMasterDecisions<T extends Pick<Item, 'key' | 'decision'>>(
   const open = new Map<string, DecisionView>()
   for (const r of master.items) {
     const c = carried.get(r.key)
-    if (r.id && c?.master && c.id === r.id) open.set(r.key, r)
+    if (r.id && (r.owner || (c?.master && c.id === r.id))) open.set(r.key, r)
   }
   const shown = items.map(item => {
+    const row = open.get(item.key)
+    if (row?.owner && row.id && 'status' in item && typeof item.status === 'string') {
+      const pin = 'pin' in item && isPin(item.pin) ? item.pin : ''
+      const column = columnOf(item.status, { key: item.key, ask: row.question, pin })
+      if (column === 'me')
+        return {
+          ...item,
+          column,
+          auto: column,
+          attention: 'ask',
+          question: row.question,
+          askSince: row.askedAt,
+          decision: { id: row.id, options: row.options },
+        }
+    }
     if (item.decision === undefined) return item
     const { decision, ...rest } = item
-    const row = open.get(item.key)
     return (row && row.id === decision.id ? { ...rest, decision: asMasterHolds(decision, row) } : rest) as T
   })
-  if (!own) return { items: shown, decisions: null }
+  if (!own) {
+    const ownerRows = [...open.values()].filter(r => r.owner)
+    return { items: shown, decisions: ownerRows.length ? { ...master, items: ownerRows } : null }
+  }
   const mine = own.items.flatMap(r => {
     const c = r.id ? carried.get(r.key) : undefined
+    if (open.get(r.key)?.owner && r.id === open.get(r.key)?.id) return []
     if (!c) return [r]
     return c.master ? [] : [plainRow(r)]
   })

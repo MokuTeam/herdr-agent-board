@@ -41,6 +41,7 @@ const SHARE_OPS = new Set(['share', 'unshare', 'decline-share', 'take', 'decline
 
 export interface ThreadPaneProps {
   view: ThreadView
+  focusEntry?: string | undefined
   onOpen(key: string): void
   onBack(): void
 }
@@ -111,7 +112,7 @@ function OutMark({ entry, busy, onSend }: { entry: ThreadEntryView; busy: boolea
   )
 }
 
-export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
+export function ThreadPane({ view, onOpen, onBack, focusEntry }: ThreadPaneProps) {
   const t = useT()
   const { data, canEdit, toast } = useBoardContext()
   const { head } = view
@@ -131,8 +132,15 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: another thread or a new entry is when to scroll, not what it reads
   useLayoutEffect(() => {
     const el = scroll.current
+    if (focusEntry) {
+      const row = el?.querySelector(`[data-line="${CSS.escape(focusEntry)}"]`)
+      if (row) {
+        row.scrollIntoView({ block: 'center' })
+        return
+      }
+    }
     if (el) el.scrollTop = el.scrollHeight
-  }, [head.id, last])
+  }, [head.id, last, focusEntry])
   // biome-ignore lint/correctness/useExhaustiveDependencies: another thread is when the reply and the Share picker go
   useEffect(() => {
     setReply(null)

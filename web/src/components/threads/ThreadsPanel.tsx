@@ -401,7 +401,12 @@ export function ThreadsPanel({ open, onClose, menu }: ThreadsPanelProps) {
           onPointerCancel={onPointerUp}
         >
           {selected && view ? (
-            <ThreadPane view={view} onOpen={openKey} onBack={() => setPane('list')} />
+            <ThreadPane
+              view={view}
+              onOpen={openKey}
+              onBack={() => setPane('list')}
+              focusEntry={asked?.key === selected ? asked.entry : undefined}
+            />
           ) : (
             <p className="hint wt-pick">
               {gone ? t('wt.gone', { key: selected ?? '' }) : selected ? '' : t('wt.pick')}

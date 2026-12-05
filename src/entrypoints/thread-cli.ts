@@ -22,6 +22,7 @@
 //   board thread share <key> <name|team|channel> [--history]   a request the owner confirms (#394)
 //   board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"   the verifier's alone (#492)
 // <key>: a key (atlas-12), the first 8 characters of an id, or a bare number in the session's lane.
+
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
@@ -81,6 +82,7 @@ import {
   type Watch,
   writeLine,
 } from '../core/work-threads.ts'
+import { syncOwnerDecision } from '../services/decisions.ts'
 import { importTaskFile } from '../services/thread-import.ts'
 import { type CaseResolvers, readCase } from '../services/work-cases.ts'
 import { requestShare } from '../services/work-share.ts'
@@ -624,6 +626,7 @@ class Run {
       // Outside a session the command writes as the owner; on a shared thread that waits for the
       // owner's Send on the page (#394), since any program can run the command.
       ownerHolds: true,
+      ...(this.ctx.decisions && { ownerDecision: (db, id, now) => syncOwnerDecision(db, id, now, this.ctx.cfg.port) }),
     }
   }
 
