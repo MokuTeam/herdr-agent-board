@@ -82,7 +82,7 @@ import { SESSION_ID } from '../core/resume.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { ChangedWhileReadError, type ImportResult, type LogHead, markKey, RewoundError } from '../core/session-log.ts'
 import { AGY_VIEW_LIMIT, agyViewSize, importAgy, renderAgy } from '../core/session-log-agy.ts'
-import { importClaude, renderClaude } from '../core/session-log-claude.ts'
+import { claudeNameLines, importClaude, renderClaude } from '../core/session-log-claude.ts'
 import {
   giveUpHow,
   liveBlock,
@@ -692,7 +692,11 @@ function writeTarget(
       now: new Date(p.now()).toISOString(),
       blob,
     })
-    const w = writeClaudeSession(claudeSessionFile(target.dir, rec.cwd, target.session), out.lines)
+    // The card's name goes along as Claude Code's own records of it (#1164): without them the
+    // resumed session gets a name derived from its folder, and the card would show that one. A
+    // card without a name (the record holds its key's start then) leaves the naming to Claude Code.
+    const named = rec.name && rec.name !== rec.key.slice(0, 8) ? claudeNameLines(target.session, rec.name) : []
+    const w = writeClaudeSession(claudeSessionFile(target.dir, rec.cwd, target.session), [...out.lines, ...named])
     if (!w.ok) return w
     addLeft(left, out.left)
     rec.written = { claude: w.written, upTo: out.upTo }

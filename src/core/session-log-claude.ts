@@ -740,6 +740,17 @@ export interface ClaudeRendered {
 }
 
 /**
+ * Claude Code's own records of a session's name, as it writes them at a session's start and again
+ * after a turn (#1164; Claude Code 2.1.337). A session resumed from a file that ends with them
+ * carries the name; without them Claude Code derives one from the folder. They carry no uuid, as
+ * Claude Code's own do: no part of the conversation, and the next turn links past them.
+ */
+export const claudeNameLines = (session: string, name: string): string[] => [
+  JSON.stringify({ type: 'custom-title', customTitle: name, sessionId: session }),
+  JSON.stringify({ type: 'agent-name', agentName: name, sessionId: session }),
+]
+
+/**
  * The lines of a new Claude Code session file that holds the model's view of a log (modelView).
  * The first line is ours (LOG_LINE) and names the log; then user and assistant records chained by
  * parentUuid (null on the first), each with its events' heads under LOG_KEY. An assistant event
@@ -749,6 +760,7 @@ export interface ClaudeRendered {
  * isCompactSummary, a note one with isMeta (both kept and sent to the model by Claude Code); a note
  * from another provider's harness is wrapped in a reminder that says so (wrapNote).
  * Record uuids are derived from the session, so the same events and options give the same lines.
+ * The session's name is not among them (claudeNameLines).
  *
  * Counted in `left`, not printed as they were: a result whose call is not before it (printed as
  * user text after a label), an image whose bytes are missing or of a type the API does not take

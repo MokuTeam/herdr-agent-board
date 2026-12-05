@@ -1258,7 +1258,9 @@ failure, the old session stays untouched.
 `--session <id|name|pane>`) moves a live Claude Code session to Antigravity (`agy`), or an agy
 session to Claude Code, in its own pane and with its whole conversation, not a summary as Handoff
 gives. The card stays the same card under the new session's id: its lane, note, threads, time,
-schedule and chain go along (`sessionLog` names the log the conversation is kept in).
+schedule and chain go along (`sessionLog` names the log the conversation is kept in). Its name goes
+along too: the file a move writes for Claude Code ends with Claude Code's own records of the name,
+so the session it resumes is not named after its folder.
 
 The move runs in the command's own process, never in the web board's (a session file can be
 hundreds of megabytes): it reads the source into the session log while it still runs, has it

@@ -627,6 +627,35 @@ describe('a move that goes through', () => {
     expect(existsSync(claudeSessionFile(w.claudeDir, PROJECT, out.session))).toBe(true)
   })
 
+  test("agy to Claude: the card's name goes along as Claude Code's own records of it, at the file's end; a card without a name gets none", async () => {
+    const w = world('agy', AGY)
+    agySource(w)
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const written = [...linesOf(claudeSessionFile(w.claudeDir, PROJECT, out.session))].map(l => JSON.parse(l))
+    expect(written.slice(-2)).toEqual([
+      { type: 'custom-title', customTitle: NAME, sessionId: out.session },
+      { type: 'agent-name', agentName: NAME, sessionId: out.session },
+    ])
+    // No part of the conversation: no uuid, and the lines before them are the conversation's own.
+    expect(written.filter(r => r.type === 'custom-title' || r.type === 'agent-name')).toHaveLength(2)
+    expect(written.at(-3)?.uuid).toBeString()
+
+    // A card the board has no name for: Claude Code names the session itself, as before.
+    const bare = world('agy', AGY)
+    agySource(bare)
+    const moved = await switchSession(bare.ports, {
+      item: { ...bare.item(), name: '' },
+      to: { agent: 'claude' },
+      trust: false,
+      caller: {},
+    })
+    if (!moved.ok) throw new Error(moved.error)
+    const plain = [...linesOf(claudeSessionFile(bare.claudeDir, PROJECT, moved.session))].map(l => JSON.parse(l))
+    expect(plain.filter(r => r.type === 'custom-title' || r.type === 'agent-name')).toEqual([])
+    expect(plain.at(-1)?.uuid).toBeString()
+  })
+
   test('what did not travel as it was is in the report, by kind and count', async () => {
     const w = world('claude', SID)
     claudeSource(w, [
@@ -677,8 +706,15 @@ describe('a move that goes through', () => {
 const hashOf = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex')
 /** A turn the owner and Claude took in session `session`'s file, after its last line. */
 function claudeTurn(file: string, session: string, q: string, a: string): void {
+  // As Claude Code links a turn: to the last record of the conversation, past its own lines without
+  // a uuid (the name records a move writes are among them).
   const last =
-    (JSON.parse(readFileSync(file, 'utf8').trim().split('\n').at(-1) ?? '{}') as { uuid?: string }).uuid ?? null
+    readFileSync(file, 'utf8')
+      .trim()
+      .split('\n')
+      .map(l => (JSON.parse(l) as { uuid?: string }).uuid)
+      .filter(Boolean)
+      .at(-1) ?? null
   const u = `q-${tick}`
   const line = (uuid: string, parent: string | null, extra: Rec) => rec(uuid, parent, { ...extra, sessionId: session })
   appendFileSync(
