@@ -15,6 +15,7 @@ import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Switcher } from '../../web/src/hooks/useSwitch.ts'
+import { SETTLE_MS } from '../../web/src/models/stop-guard.ts'
 import type { BoardAction } from '../../web/src/state/board-ui.ts'
 import { board, item, payload } from './support/board.tsx'
 
@@ -24,6 +25,7 @@ let SwitchPop: typeof import('../../web/src/components/fork/SwitchPop.tsx').Swit
 let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvider
 let BoardContext: typeof import('../../web/src/state/BoardProvider.tsx').BoardContext
 let gaveUpMoves: typeof import('../../web/src/state/switch-gave-up.ts').gaveUpMoves
+let giveUpArmed: typeof import('../../web/src/state/switch-gave-up.ts').giveUpArmed
 let Board: typeof import('../../web/src/components/Board.tsx').Board
 let stopAllSprings: typeof import('../../web/src/models/spring.ts').stopAllSprings
 
@@ -101,7 +103,7 @@ beforeAll(async () => {
   ;({ SwitchPop } = await import('../../web/src/components/fork/SwitchPop.tsx'))
   ;({ I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx'))
   ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
-  ;({ gaveUpMoves } = await import('../../web/src/state/switch-gave-up.ts'))
+  ;({ gaveUpMoves, giveUpArmed } = await import('../../web/src/state/switch-gave-up.ts'))
   ;({ Board } = await import('../../web/src/components/Board.tsx'))
   ;({ stopAllSprings } = await import('../../web/src/models/spring.ts'))
 })
@@ -125,6 +127,7 @@ afterEach(async () => {
   asked = []
   answers = []
   gaveUpMoves.set(new Map())
+  giveUpArmed.set(new Map())
 })
 
 const t = translator('en')
@@ -145,8 +148,13 @@ const PROFILES = [
   { id: 'work', title: 'Work', color: '#FF9500', hidden: false },
 ]
 
-/** The window's hook on a board of `items`; what it dispatched and toasted. */
-async function mount(items: Item[] = [CLAUDE], extra: Record<string, unknown> = {}) {
+const CATEGORIES: BoardCategory[] = [
+  { id: 'other', title: 'Other', color: '#8E8E93', colorName: 'gray', paths: [], configured: true, fallback: true },
+]
+const wait = (ms: number) => act(async () => void (await new Promise(r => setTimeout(r, ms))))
+
+/** The window's hook on a board of `items` (with the board's cards: `cards`); what it dispatched and toasted. */
+async function mount(items: Item[] = [CLAUDE], extra: Record<string, unknown> = {}, cards = false) {
   const sw: { now: Switcher | null } = { now: null }
   const actions: BoardAction[] = []
   const toasts: [string, boolean][] = []
@@ -166,6 +174,7 @@ async function mount(items: Item[] = [CLAUDE], extra: Record<string, unknown> = 
         <I18nProvider lang="en">
           <BoardContext.Provider value={value}>
             <Harness />
+            {cards && <Board onGiveUp={key => void sw.now?.giveUp(key)} />}
           </BoardContext.Provider>
         </I18nProvider>,
       ),
@@ -442,24 +451,62 @@ test('Give up pressed again while the first is on its way: asked once; once answ
   ])
 })
 
-test('the card’s Give up on the board goes by its card’s key (components/Board.tsx data-act="giveUp")', async () => {
-  const categories: BoardCategory[] = [
-    { id: 'other', title: 'Other', color: '#8E8E93', colorName: 'gray', paths: [], configured: true, fallback: true },
-  ]
-  const keys: string[] = []
-  const value = board({ data: payload({ items: [KEPT], categories }) })
-  root = createRoot(document.getElementById('root') as HTMLElement)
-  await act(async () =>
-    root?.render(
-      <I18nProvider lang="en">
-        <BoardContext.Provider value={value}>
-          <Board onGiveUp={key => void keys.push(key)} />
-        </BoardContext.Provider>
-      </I18nProvider>,
-    ),
+test('the card’s Give up: the first press arms it and says what giving up does; the second gives up by the card’s key (Board.tsx data-act="giveUp")', async () => {
+  const s = await mount([KEPT], { categories: CATEGORIES }, true)
+  answers = [reply(200, { ok: true, gaveUp: true, text: 'Gave up' })]
+  const button = () => document.querySelector('[data-act="giveUp"]') as HTMLButtonElement | null
+  const status = () => button()?.parentElement?.querySelector('[role="status"]')?.textContent
+  const hint = t('switch.card.giveUpArmed')
+  const why = status()
+  expect([button()?.textContent, why === hint]).toEqual(['Give up', false])
+  await act(async () => button()?.click())
+  expect([asked.length, button()?.textContent, button()?.classList.contains('armed'), status()]).toEqual([
+    0,
+    'Give up?',
+    true,
+    hint,
+  ])
+  // Escape takes it back; so does the focus leaving it.
+  await act(
+    async () => void button()?.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
   )
-  const giveUp = document.querySelector('[data-act="giveUp"]') as HTMLButtonElement | null
-  expect(giveUp?.textContent).toBe('Give up')
-  await act(async () => giveUp?.click())
-  expect(keys).toEqual(['k1'])
+  expect([button()?.textContent, status()]).toEqual(['Give up', why])
+  await act(async () => button()?.click())
+  await act(async () => {
+    button()?.focus()
+    s.from.focus()
+  })
+  expect([button()?.textContent, asked.length]).toEqual(['Give up', 0])
+  // Armed, a second press as soon as the first is the same gesture (a double click): nothing yet.
+  await act(async () => button()?.click())
+  await act(async () => button()?.click())
+  expect(asked.length).toBe(0)
+  await wait(SETTLE_MS + 20)
+  await act(async () => {
+    button()?.click()
+    await tick()
+  })
+  expect([asked.map(([path, body]) => [path.endsWith('/k1/switch'), body]), s.toasts]).toEqual([
+    [[true, { giveUp: true }]],
+    [['Gave up', false]],
+  ])
+  // Given up here: the card says so and offers it no more.
+  expect(button()).toBeNull()
+})
+
+test('the menu’s Give up arms the card’s button with the focus on it and gives up nothing; its next press does', async () => {
+  const s = await mount([KEPT], { categories: CATEGORIES }, true)
+  answers = [reply(200, { ok: true, gaveUp: true, text: 'Gave up' })]
+  const button = () => document.querySelector('[data-act="giveUp"]') as HTMLButtonElement | null
+  // The menu gave the focus back to where it was opened from, then ran the pick.
+  s.from.focus()
+  await act(async () => s.sw.now?.armGiveUp('k1'))
+  expect([asked.length, document.activeElement === button(), button()?.textContent]).toEqual([0, true, 'Give up?'])
+  expect(button()?.parentElement?.querySelector('[role="status"]')?.textContent).toBe(t('switch.card.giveUpArmed'))
+  await wait(SETTLE_MS + 20)
+  await act(async () => {
+    button()?.click()
+    await tick()
+  })
+  expect(asked.map(([, body]) => body)).toEqual([{ giveUp: true }])
 })

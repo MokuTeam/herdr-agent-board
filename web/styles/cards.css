@@ -170,3 +170,4 @@
 .now.switch.failed svg, .now.switch.failed .tool, .now.switch.kept svg, .now.switch.kept .tool { color: var(--orange); }
 .now.switch.kept { padding: 2px 2px 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--orange) 12%, transparent); }
 .now.switch .switch-give-up { flex: none; margin-left: auto; padding: 1px 8px; font-size: 11.5px; }
+.now.switch .switch-give-up.armed { background: color-mix(in srgb, var(--red) 18%, var(--fill)); color: var(--red); }

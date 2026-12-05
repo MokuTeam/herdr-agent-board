@@ -12,7 +12,7 @@ import { pressAway } from '../models/click-away.ts'
 import { reducedMotion } from '../models/spring.ts'
 import { type SwitchOutcome, switchOutcome, switchTargetOf } from '../models/switch.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
-import { gaveUpMoves, markGaveUp, settleGaveUp } from '../state/switch-gave-up.ts'
+import { armGiveUp, gaveUpMoves, markGaveUp, settleGaveUp } from '../state/switch-gave-up.ts'
 import { place } from './useHandoff.ts'
 import { useLatest } from './useLatest.ts'
 import { useSessionActions } from './useSessionActions.ts'
@@ -54,6 +54,11 @@ export interface Switcher {
   submit(fields: SwitchFields): Promise<void>
   /** A move kept as it is given up, by its record (board switch --give-up). */
   giveUp(key: string): Promise<void>
+  /**
+   * The menu's Give up: arms the card's own button, with the focus, so that it says what giving up does
+   * and its next press gives up (Card.tsx GiveUpButton).
+   */
+  armGiveUp(key: string): void
   /** Its kept move was given up here, and the board has not dropped it yet. */
   gaveUp(key: string): boolean
   isOpen(): boolean
@@ -179,6 +184,16 @@ export function useSwitch(): Switcher {
     [latest, toast],
   )
 
+  const armGiveUpButton = useCallback((key: string) => {
+    // The menu gave the focus back to where it was opened from; the button takes it before it arms,
+    // as it puts itself back when the focus leaves it.
+    const button = [...document.querySelectorAll<HTMLElement>('[data-act="giveUp"]')].find(
+      b => b.closest<HTMLElement>('[data-key]')?.dataset.key === key,
+    )
+    button?.focus()
+    armGiveUp(key)
+  }, [])
+
   // A give-up's card stays drawn until the refresh it asked for lands: settled by each new board.
   useEffect(() => {
     if (data) settleGaveUp(data.items)
@@ -227,6 +242,7 @@ export function useSwitch(): Switcher {
     close,
     submit,
     giveUp,
+    armGiveUp: armGiveUpButton,
     gaveUp: key => gaveUpMoves.get().has(key),
     isOpen: () => latest.current.open,
   }

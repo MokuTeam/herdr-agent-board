@@ -11,6 +11,7 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  useEffect,
   useRef,
 } from 'react'
 import { foldModeOf } from '../../../src/core/fold-mode.ts'
@@ -46,11 +47,12 @@ import { nameParts } from '../models/card-head.ts'
 import { type NodeLook, nodeLook, nodeOffline } from '../models/devices.ts'
 import { pendingQuestions } from '../models/question-model.ts'
 import { restartOf, restartView } from '../models/restart.ts'
+import { ARM_MS, pressStop } from '../models/stop-guard.ts'
 import { heldFor, switchHeld, switchLine } from '../models/switch.ts'
 import { COLUMN_COLORS } from '../models/toolbar.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useStore } from '../state/store.ts'
-import { gaveUpMoves } from '../state/switch-gave-up.ts'
+import { armGiveUp, disarmGiveUp, gaveUpMoves, giveUpArmed } from '../state/switch-gave-up.ts'
 import { AlarmBadge } from './AlarmBadge.tsx'
 import { classNames } from './class-names.ts'
 import { DecisionButtons } from './decisions/DecisionButtons.tsx'
@@ -673,10 +675,16 @@ function SwitchLine({ item }: { item: Item }) {
   const t = useT()
   const { now, canMutate, data } = useBoardContext()
   const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const armedAt = useStore(giveUpArmed).get(item.key) ?? null
   const line = switchLine(item, now, t, gaveUp)
   if (!line) return null
+  // On a node's own page a kept move is given up through its master alone (switch.err.node).
+  const offer = line.kind === 'kept' && !data?.nodeMaster
+  // Give up pressed once: the line says what giving up does, and a screen reader hears it.
+  const armed = offer && armedAt !== null
+  const hint = t('switch.card.giveUpArmed')
   return (
-    <div className={classNames('now switch', line.kind)} title={line.title}>
+    <div className={classNames('now switch', line.kind)} title={armed ? hint : line.title}>
       {line.kind === 'moving' ? (
         <SpinGlyph />
       ) : line.kind === 'moved' ? (
@@ -687,14 +695,63 @@ function SwitchLine({ item }: { item: Item }) {
         <ClockGlyph />
       )}
       <span className="tool">{line.label}</span>
-      {line.detail && <span className="detail">{line.detail}</span>}
-      {/* On a node's own page a kept move is given up through its master alone (switch.err.node). */}
-      {line.kind === 'kept' && !data?.nodeMaster && (
-        <button type="button" className="button switch-give-up" data-act="giveUp" disabled={!canMutate}>
-          {t('switch.card.giveUp')}
-        </button>
+      {offer ? (
+        <span className="detail" role="status">
+          {armed ? hint : line.detail}
+        </span>
+      ) : (
+        line.detail && <span className="detail">{line.detail}</span>
       )}
+      {offer && <GiveUpButton item={item} armedAt={armedAt} disabled={!canMutate} />}
     </div>
+  )
+}
+
+/**
+ * Give up on a kept move's line (#1119), armed as Stop is (StopButton.tsx, models/stop-guard.ts):
+ * giving up can take the card off the board while its source runs nowhere and leaves the target a
+ * session of its own, so the first press (or the menu's Give up, hooks/useSwitch.ts armGiveUp) only
+ * arms it, and a second one goes on to the board (Board.tsx onGiveUp). Left alone, Escape, the
+ * pointer or the focus going elsewhere puts it back.
+ */
+function GiveUpButton({ item, armedAt, disabled }: { item: Item; armedAt: number | null; disabled: boolean }) {
+  const t = useT()
+  const armed = armedAt !== null
+  useEffect(() => {
+    if (armedAt === null) return
+    const id = setTimeout(() => disarmGiveUp(item.key), Math.max(0, ARM_MS - (Date.now() - armedAt)))
+    return () => clearTimeout(id)
+  }, [armedAt, item.key])
+  const disarm = () => disarmGiveUp(item.key)
+  return (
+    <button
+      type="button"
+      className={classNames('button switch-give-up', armed && 'armed')}
+      data-act="giveUp"
+      disabled={disabled}
+      onClick={(e: MouseEvent<HTMLButtonElement>) => {
+        const now = Date.now()
+        const press = pressStop(armedAt, now, e.detail)
+        // The second press goes on to the board, which gives the move up; any other stays here.
+        if (press === 'fire') return disarm()
+        e.stopPropagation()
+        if (press === 'arm') armGiveUp(item.key, now)
+      }}
+      onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+        // A held Enter repeats its click: it presses once.
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) return e.preventDefault()
+        if (e.key !== 'Escape' || !armed) return
+        e.stopPropagation()
+        disarm()
+      }}
+      onBlur={disarm}
+      // A mouse that leaves takes the press back; a finger lifting leaves too, and keeps it.
+      onPointerLeave={(e: PointerEvent<HTMLButtonElement>) => {
+        if (e.pointerType === 'mouse') disarm()
+      }}
+    >
+      {t(armed ? 'switch.card.giveUpSure' : 'switch.card.giveUp')}
+    </button>
   )
 }
 

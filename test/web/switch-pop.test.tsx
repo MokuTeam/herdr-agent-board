@@ -25,6 +25,7 @@ const switcher = (fields: Partial<Switcher> = {}): Switcher => ({
   close() {},
   submit: async () => {},
   giveUp: async () => {},
+  armGiveUp() {},
   gaveUp: () => false,
   isOpen: () => true,
   ...fields,

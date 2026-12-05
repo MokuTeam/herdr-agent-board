@@ -13,6 +13,24 @@ export function markGaveUp(key: string, at = Date.now()): void {
   gaveUpMoves.set(new Map([...gaveUpMoves.get(), [key, at]]))
 }
 
+/**
+ * Give up pressed once (#1119): the card's button armed, by key, with when. The menu's Give up arms it
+ * too (hooks/useSwitch.ts armGiveUp); the button puts itself back after models/stop-guard.ts ARM_MS.
+ */
+export const giveUpArmed = new Store<ReadonlyMap<string, number>>(new Map())
+
+export function armGiveUp(key: string, at = Date.now()): void {
+  giveUpArmed.set(new Map([...giveUpArmed.get(), [key, at]]))
+}
+
+export function disarmGiveUp(key: string): void {
+  const was = giveUpArmed.get()
+  if (!was.has(key)) return
+  const next = new Map(was)
+  next.delete(key)
+  giveUpArmed.set(next)
+}
+
 /** Those the board dropped the move of (or no longer shows), and those it did not in GAVE_UP_MS, go. */
 export function settleGaveUp(
   items: readonly { key: string; switching?: ItemSwitching | undefined }[],

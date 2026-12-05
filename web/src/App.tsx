@@ -309,7 +309,8 @@ export function App() {
     fork: fork.show,
     handoff: handoff.show,
     switchAgent: switcher.show,
-    giveUpMove: key => void switcher.giveUp(key),
+    // Arms the card's Give up, whose next press gives up (#1119): giving up cannot be taken back.
+    giveUpMove: key => switcher.armGiveUp(key),
     gaveUp: switcher.gaveUp,
     archive,
   })

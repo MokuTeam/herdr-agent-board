@@ -152,6 +152,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.card.moving': 'Moving to {target}',
     'switch.card.kept': 'Move kept',
     'switch.card.giveUp': 'Give up',
+    'switch.card.giveUpSure': 'Give up?',
+    'switch.card.giveUpArmed':
+      'Press again to give the move up: the card stays with the source; while the source runs nowhere, its card is off the board and its schedule entries can be missed. The target stays a session of its own',
     'switch.card.gaveUp': 'Move given up: the card follows at the board’s next look',
     'switch.card.moved': 'Moved to {target}',
     'switch.card.notMoved': 'Not moved to {target}',
@@ -311,6 +314,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.card.moving': 'Переносится в {target}',
     'switch.card.kept': 'Перенос оставлен',
     'switch.card.giveUp': 'Отказаться',
+    'switch.card.giveUpSure': 'Отказаться?',
+    'switch.card.giveUpArmed':
+      'Нажмите ещё раз, чтобы отказаться от переноса: карточка остаётся у исходной сессии; пока та нигде не запущена, карточки нет на доске и записи расписания могут не сработать. Целевая сессия остаётся отдельной',
     'switch.card.gaveUp': 'От переноса отказались: карточка догонит при следующем взгляде доски',
     'switch.card.moved': 'Перенесена в {target}',
     'switch.card.notMoved': 'Не перенесена в {target}',
