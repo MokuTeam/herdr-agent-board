@@ -388,6 +388,13 @@ const switching = shape(
   },
   ['to', 'phase', 'at'],
 )
+/** How its last move asked through the node's page or its master ended (#1119, core/switch-block.ts ItemSwitchEnd). */
+const switchEnd = shape({ ok: bool, to: oneOf(...SWITCH_AGENTS), at: num, lines: list(str(LEN.text), 8) }, [
+  'ok',
+  'to',
+  'at',
+  'lines',
+])
 
 /** The optional fields of an item (core/types.ts Item). Server-only ones (transcript, pipe, ...) are not among them. */
 const ITEM: Record<string, Check> = {
@@ -456,6 +463,7 @@ const ITEM: Record<string, Check> = {
   decisionAnswer: v => decisionAnswerOf(v) ?? undefined,
   chain,
   switching,
+  switchEnd,
 }
 
 /** One item of a node, or null when it has no usable key or name, or is not the node's own. */

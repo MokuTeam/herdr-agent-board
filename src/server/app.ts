@@ -174,6 +174,7 @@ import { pwaPage } from '../core/pwa.ts'
 import { ownerTeam } from '../core/remote.ts'
 import { heldByDevice } from '../core/schedule-rules.ts'
 import type { SetupFacts } from '../core/setup.ts'
+import { SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { toastBody } from '../core/team-unread.ts'
 import { MAX_NAME } from '../core/team-wire.ts'
@@ -356,7 +357,7 @@ import { setupRoute } from './routes/setup.ts'
 import { sleepRoute } from './routes/sleep.ts'
 import { spendRoutes } from './routes/spend.ts'
 import { staticRoute } from './routes/static.ts'
-import { runSwitchChild, switchRoutes } from './routes/switch.ts'
+import { createSwitchEnds, runSwitchChild, switchRoutes } from './routes/switch.ts'
 import { teamRoutes } from './routes/team.ts'
 import { teamNotifyRoutes, teamReveal } from './routes/team-notify.ts'
 import { terminalRoute } from './routes/terminal.ts'
@@ -1344,6 +1345,8 @@ export async function startServer({
   // this board in the last two looks), so a board that moves no card reads nothing more.
   const switchLookMs = knobMs('BOARD_SWITCH_LOOK_MS', 30_000)
   const movesShown = createMovesShown(2 * switchLookMs, undefined, undefined, log)
+  // How the moves asked through this board ended (#1119): on their cards for ten minutes.
+  const switchEnds = createSwitchEnds(SWITCH_END_MS)
   const board = createBoardState({
     deps,
     launches,
@@ -1373,6 +1376,7 @@ export async function startServer({
     journal,
     turnResume,
     moves: movesShown.read,
+    switchEnds: switchEnds.read,
     allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
     nodeMaster: nodeMasterNow,
     // A node's master-owned features (#775): only once its master sent them; Settings shows them as the master's.
@@ -1916,6 +1920,7 @@ export async function startServer({
         return name === null ? null : { name, door: doorMaster(req) !== null }
       },
       changed: refresh,
+      ended: switchEnds.note,
     }),
     // Updated once `nodes` starts so MokuPilot link calls can recognize registered node viewers.
     ...sessionRoutes({

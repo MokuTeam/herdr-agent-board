@@ -1074,7 +1074,11 @@ const withWayOut = (text: string, rec: MoveRecord): string =>
  */
 export function keptReason(rec: MoveRecord): string | null {
   // Kept only by a look that found no process running the move, or by the move as it ended.
-  return rec.kept ? t(rec.kept.why, paramsOf(rec)) : null
+  if (!rec.kept) return null
+  // A `kept` written from outside that does not read (#1119): kept all the same, saying so, never a
+  // throw where the card's actions are refused.
+  const why: unknown = (rec.kept as { why?: unknown }).why
+  return t(typeof why === 'string' ? why : 'switch.keptUnread', paramsOf(rec))
 }
 
 /** A text of a record a card shows, or a path the board looks at: not empty, at most `most` long, nothing unprintable. */

@@ -57,6 +57,7 @@ import { heldByDevice, type ScheduleEntry } from '../core/schedule-rules.ts'
 import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
+import type { ItemSwitchEnd } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
@@ -176,6 +177,8 @@ interface Options {
    * moveView): their cards carry them. Null while there are none: the collect is the one before.
    */
   moves?: () => readonly MoveView[] | null
+  /** How the moves asked through this board ended in the last ten minutes, by card key (#1119, server/routes/switch.ts). */
+  switchEnds?: () => ReadonlyMap<string, ItemSwitchEnd>
   /** Continue mid-turn Claude sessions after a restart (#633, services/turn-resume.ts). */
   turnResume?: Pick<TurnResumeService, 'observe' | 'observeFailure'>
   /** Whether a node item is allowed to set `call.parent` to another device's card (#730). */
@@ -359,6 +362,7 @@ export function createBoardState({
   agyLimits: readAgyLimits,
   claudeOnPath = () => commandOnPathCached('claude'),
   moves,
+  switchEnds,
   turnResume,
   allowCallParent,
   nodeMaster,
@@ -778,6 +782,13 @@ export function createBoardState({
         ...(observeSessions && { observed: observeSessions }),
         ...(moving && moving.length > 0 && { moves: moving }),
       })
+      // How a move asked here ended (#1119): on its card for ten minutes.
+      const ends = switchEnds?.()
+      if (ends?.size)
+        items = items.map(it => {
+          const end = ends.get(it.key)
+          return end ? { ...it, switchEnd: end } : it
+        })
       logEdges()
       launches.observe(items)
       journal?.observe(items)

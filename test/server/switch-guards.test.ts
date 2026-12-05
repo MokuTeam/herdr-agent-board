@@ -163,6 +163,22 @@ describe("the page's actions on a session being moved", () => {
       moving(box, key, false)
     }
   }, 30_000)
+
+  test('a kept part written from outside that does not read: refused all the same, saying so, never a 500 (#1119)', async () => {
+    const before = typing(box).length
+    for (const kept of ['broken', 5, {}, { why: 5 }, []]) {
+      moving(box, key, true, { kept: kept as unknown as NonNullable<MoveRecord['kept']> })
+      try {
+        const r = await post('wake')
+        expect([JSON.stringify(kept), r.status, r.body.code]).toEqual([JSON.stringify(kept), 409, 'moving'])
+        expect(String(r.body.error)).toStartWith(t('switch.keptUnread', { name: 'Anna' }))
+        expect((await fetch(`${base}/api/board`)).status).toBe(200)
+      } finally {
+        moving(box, key, false)
+      }
+    }
+    expect(typing(box).length).toBe(before)
+  }, 30_000)
 })
 
 describe('a move begun through this board, on its card from the next refresh (#1119)', () => {

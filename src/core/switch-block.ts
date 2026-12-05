@@ -121,3 +121,22 @@ export interface ItemSwitching {
    */
   kept?: { why: string; how?: string }
 }
+
+/** How long a card shows how its move ended (#1119): ten minutes. */
+export const SWITCH_END_MS = 10 * 60_000
+
+/**
+ * How the card's last move asked through the web board ended (#1119, server/routes/switch.ts), for
+ * SWITCH_END_MS after: on the moved card under its new key, or on the card that did not move. The
+ * page asked it, but the request may have been cut or the page reloaded meanwhile.
+ */
+export interface ItemSwitchEnd {
+  /** Moved. */
+  ok: boolean
+  /** The agent it was to move to. */
+  to: SwitchAgent
+  /** When it ended (ms). */
+  at: number
+  /** The outcome's lines as the move worded them: what did not travel, or why it did not move. */
+  lines: string[]
+}
