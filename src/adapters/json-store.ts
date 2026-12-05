@@ -142,11 +142,12 @@ export function replaceFile(
  * `text` written to `path` only where there is no file yet, and whole: to a temporary file beside it,
  * then linked to its name, which fails when a file is there, so a reader never sees half of it.
  * False when a file is there. Where the file system has no hard links, written in place ('wx'). A
- * temporary file a crash left behind is not `path`: it stands in no one's way.
+ * temporary file a crash left behind is not `path`: it stands in no one's way. `mode` (POSIX): the
+ * permissions the file gets; without it, as before.
  */
-export function createFile(path: string, text: string): boolean {
+export function createFile(path: string, text: string, mode?: number): boolean {
   const tmp = `${path}.${process.pid}.new`
-  writeFileSync(tmp, text)
+  writeFileSync(tmp, text, mode === undefined ? undefined : { mode })
   try {
     linkSync(tmp, path)
     return true
@@ -158,7 +159,7 @@ export function createFile(path: string, text: string): boolean {
     } catch {}
   }
   try {
-    writeFileSync(path, text, { flag: 'wx' })
+    writeFileSync(path, text, { flag: 'wx', ...(mode !== undefined && { mode }) })
     return true
   } catch (err) {
     if (errorCode(err) === 'EEXIST') return false

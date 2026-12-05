@@ -15,7 +15,7 @@ import { herdr } from '../adapters/herdr.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
 import { listEntries } from '../adapters/schedule-store.ts'
 import { findCommand } from '../adapters/setup-facts.ts'
-import { findMoveRecords, readMoveRecord } from '../adapters/switch-records.ts'
+import { findMoveRecords, moveRecordUnreadable, readMoveRecord } from '../adapters/switch-records.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { t } from '../core/lang.ts'
 import { agyCommand, CLAUDE_AGENT } from '../core/launch/agents.ts'
@@ -196,6 +196,9 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     if (recs.length > 1) return { ok: false, error: whichMove(asked, recs) }
     const rec = recs[0]
     if (rec) return giveUp(port, rec.key)
+    // A record that does not read is found by its card's key alone: the web board removes it.
+    const broken = [word, item?.key].find((k): k is string => !!k && moveRecordUnreadable(k))
+    if (broken) return giveUp(port, broken)
     const at = parsed.session && c.remote ? await c.remote(parsed.session, true) : null
     if (at) return viaBoard(port, at, { giveUp: true })
     return { ok: true, gaveUp: true, text: t('switch.giveUp.none', { key: word }) }

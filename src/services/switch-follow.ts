@@ -36,7 +36,8 @@ export interface SwitchFollow {
   /**
    * The moves a node's payload shows, each followed once in this process; how many were new. `items`:
    * the device's as the master's aggregate checked them (core/node-items.ts nodePart), keys under the
-   * device's prefix and chains checked, never the payload as it came.
+   * device's prefix and chains checked, never the payload as it came. It never throws: a follow that
+   * fails is logged once and tried again at the next payload.
    */
   node(device: string, items: readonly Pick<Item, 'key' | 'name' | 'chain'>[]): number
   /** A move the master's own request was answered for; false when it was followed already. */
@@ -89,6 +90,8 @@ export function createSwitchFollow(
     keep(key)
     return true
   }
+  // The moves whose follow threw, each said once.
+  const failed = new Set<string>()
   return {
     node(device, items) {
       // As nodeMoves reads a node's cards: their keys as the node has them.
@@ -98,7 +101,20 @@ export function createSwitchFollow(
         if (at?.device === device) own.push({ key: at.key, name: it.name, ...(it.chain && { chain: it.chain }) })
       }
       let n = 0
-      for (const m of nodeMoves(device, own)) if (once(m.from, m.to, m.name)) n++
+      for (const m of nodeMoves(device, own)) {
+        // Never thrown at what brought the payload (the node's link and its other listeners): a
+        // follow that fails (a store that does not open) is tried again at the node's next payload.
+        try {
+          if (once(m.from, m.to, m.name)) n++
+        } catch (err) {
+          const key = `${m.from}\n${m.to}`
+          if (!failed.has(key))
+            log(
+              `switch: ${m.from} not followed to ${m.to}, tried again at the node's next payload: ${err instanceof Error ? err.message : String(err)}`,
+            )
+          failed.add(key)
+        }
+      }
       return n
     },
     moved: once,
