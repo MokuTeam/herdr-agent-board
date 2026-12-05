@@ -151,9 +151,9 @@ describe('SettingsPanel static rendering (#651)', () => {
       const sysTab = tabs[4]
       if (!sysTab) throw new Error('expected System tab')
       expect(findAll([sysTab], el => hasClass(el, 'set-tab-dot'))).toHaveLength(1)
-      // Display section renders inline theme/look/cardText/panel controls and Sleepers + Snow switches.
+      // Display section renders inline theme/look/cardText/panel controls and Sleepers + Snow + Sleigh bells switches.
       expect(findAll([panel], el => hasClass(el, 'set-seg')).length).toBeGreaterThanOrEqual(4)
-      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(2)
+      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(3)
       // Zero em or en dashes anywhere in the rendered text.
       const fullText = textOf(panel)
       expect(fullText).not.toContain('\u2014')
@@ -511,6 +511,40 @@ describe('SettingsPanel interactive navigation (#651)', () => {
     expect(findAll([panel], el => hasClass(el, 'set-pane'))).toHaveLength(1)
     const css = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'settings-panel.css'), 'utf8')
     expect(css).toContain('grid-template-columns: 192px minmax(0, 1fr);')
+  })
+
+  test('Sleigh bells toggle persists board.bells; summer default is off, winter on (#1091)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
+
+    dom.window.localStorage.removeItem('board.bells')
+    const host = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <I18nProvider lang="ru">
+          <BoardContext.Provider value={board({ data: fullPayload(), now: NOW })}>
+            <PanelProvider viewport={() => VP}>
+              <SettingsPanel {...baseProps()} />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+    })
+    const sw = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Бубенцы"]')
+    expect(sw).not.toBeNull()
+    const was = sw?.getAttribute('aria-checked') === 'true'
+    await act(async () => {
+      sw?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.bells')).toBe(was ? '0' : '1')
+    await act(async () => {
+      sw?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.bells')).toBe(was ? '1' : '0')
+    await act(async () => root.unmount())
+    host.remove()
   })
 
   test('Snow toggle in Display persists board.snow in localStorage in both English and Russian', async () => {

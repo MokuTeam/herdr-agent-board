@@ -278,7 +278,11 @@ test('a start the placer keeps on this computer prints spawn-agent’s own line,
 
 /** What a run printed and asked herdr, with the sandbox's folder written as <box>. */
 const seen = (box: Sandbox, r: { code: number; stdout: string; stderr: string }) => {
-  const norm = (s: string) => s.split(box.dir).join('<box>')
+  const norm = (s: string) =>
+    s
+      .split(box.dir)
+      .join('<box>')
+      .replace(/--seq \d+/g, '--seq <seq>')
   return {
     code: r.code,
     stdout: norm(r.stdout),

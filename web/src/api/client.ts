@@ -15,7 +15,7 @@ import type { PublicHelper, WorkflowRun } from '../../../src/core/helpers.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { QueuedPrompt } from '../../../src/core/queue.ts'
 import type { SlashCommand } from '../../../src/core/slash-commands.ts'
-import type { SessionSpend, SpendCounts } from '../../../src/core/spend.ts'
+import type { CardSpend, ChainSpendCover, SpendCounts } from '../../../src/core/spend.ts'
 import type { ConversationTurn } from '../../../src/core/transcript.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { offlineAnswer } from '../models/devices.ts'
@@ -47,8 +47,8 @@ export interface SessionDetail {
   /** Its subagents, forks, workflow agents and teammates, newest first, and its workflow runs. */
   helpers?: PublicHelper[]
   workflows?: WorkflowRun[]
-  /** Token spend across this session's transcript (#636); omitted when absent or 0. */
-  spend?: SessionSpend | null
+  /** Token spend across this session's transcript (#636), or its card's chain (#1119); omitted when absent or 0. */
+  spend?: CardSpend | null
 }
 
 // A notice: a background task reporting back, a board reminder, or a MokuPilot call's results
@@ -79,11 +79,21 @@ export const isSpendCounts: Guard<SpendCounts> = (value): value is SpendCounts =
   numField(value.total) &&
   numField(value.responses)
 
-export const isSessionSpend: Guard<SessionSpend> = (value): value is SessionSpend =>
+/** What a card's spend covers over its chain (src/core/spend.ts ChainSpendCover). */
+const isChainSpendCover: Guard<ChainSpendCover> = (value): value is ChainSpendCover =>
+  isReply(value) &&
+  numField(value.sessions) &&
+  numField(value.counted) &&
+  numField(value.agy) &&
+  numField(value.missing) &&
+  numField(value.elsewhere)
+
+export const isSessionSpend: Guard<CardSpend> = (value): value is CardSpend =>
   isReply(value) &&
   isSpendCounts(value.total) &&
   isReply(value.byDay) &&
-  Object.values(value.byDay).every(isSpendCounts)
+  Object.values(value.byDay).every(isSpendCounts) &&
+  (value.chain === undefined || isChainSpendCover(value.chain))
 
 export const isSessionDetail: Guard<SessionDetail> = (value): value is SessionDetail =>
   isReply(value) &&

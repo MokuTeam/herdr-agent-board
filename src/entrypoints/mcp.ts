@@ -26,8 +26,8 @@ export interface AgentsMcpOptions {
   version: string
   /** Lists all reachable sessions on the board (`board agents`). */
   listAgents: () => Promise<ThreadRun>
-  /** Queues a message to a session on the board (`board send <to> <message>`). */
-  sendMessage: (to: string, message: string) => Promise<ThreadRun>
+  /** Queues a message to a session on the board (`board send [--now] <to> <message>`). */
+  sendMessage: (to: string, message: string, opts?: { now?: boolean }) => Promise<ThreadRun>
 }
 
 const STATUSES = ['next', 'doing', 'waiting', 'owner', 'done', 'dropped']
@@ -47,12 +47,16 @@ export const AGENT_TOOLS = [
   {
     name: 'SendMessage',
     description:
-      'Send a message to another session on the board (Claude, Antigravity, pi, Codex, or on a connected device). The board types it in once the target session is free, waking it first if it sleeps; the reply comes back as a board reminder.',
+      'Send a message to another session on the board (Claude, Antigravity, pi, Codex, or on a connected device). The board types it in once the target session is free, waking it first if it sleeps; the reply comes back as a board reminder. Set now: true for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
         to: { type: 'string', description: 'Target session name, "Name [ref]", or key from ListAgents' },
         message: { type: 'string', description: 'Message text to send (at most 2000 characters)' },
+        now: {
+          type: 'boolean',
+          description: 'urgent only: type in mid-turn right away; falls back to the queue if not possible',
+        },
       },
       required: ['to', 'message'],
       additionalProperties: false,
@@ -309,9 +313,12 @@ export function createAgentsMcpServer(o: AgentsMcpOptions): { handle(line: strin
         if (name === 'SendMessage') {
           const to = str(args.to, 'to')?.trim()
           const message = str(args.message, 'message')
+          if (args.now !== undefined && typeof args.now !== 'boolean') throw new Bad('now must be a boolean')
           if (!to) throw new Bad('SendMessage needs to: the target session name or key')
           if (!message?.trim()) throw new Bad('SendMessage needs message: the text to send')
-          return toToolAnswer(await o.sendMessage(to, message))
+          return toToolAnswer(
+            args.now === true ? await o.sendMessage(to, message, { now: true }) : await o.sendMessage(to, message),
+          )
         }
         throw new Bad(`no tool "${String(name)}": ListAgents or SendMessage`)
       } catch (err) {

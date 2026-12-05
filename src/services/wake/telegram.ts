@@ -86,6 +86,11 @@ export const BUSY: RouteResult = {
   retry: 120,
   note: '⏳ Панель сессии занята другой программой. Доставлю, когда она освободится.',
 }
+/** A pane a move to another agent holds (#1117): retried once the session is in its new agent. */
+export const MOVING: RouteResult = {
+  retry: 60,
+  note: '⏳ Сессию сейчас переносят в другой агент. Доставлю, когда перенос закончится.',
+}
 export const LATE: RouteResult = { retry: 60, note: '⏳ Сессия не успела запуститься, попробую ещё раз.' }
 export const DIALOG: RouteResult = { retry: 30, note: '⏳ В сессии открыт диалог. Доставлю, когда закроется.' }
 export const DRAFT: RouteResult = {
@@ -310,13 +315,16 @@ export function createTelegram(o: TelegramDeps): Telegram {
       else timer = setTimeout(done, ms)
     })
 
+  // A pane a move to another agent holds (#1117) gets nothing until the move is over.
   const deliver = (target: RouteTarget, items: RouteItem[]): Promise<RouteResult> =>
-    deliverTarget(target, items, {
-      herdr: o.herdr,
-      wakePane: t => o.engine.wakePane(t.pane),
-      timing,
-      log: o.log,
-    })
+    o.engine.held(target.pane)
+      ? Promise.resolve(MOVING)
+      : deliverTarget(target, items, {
+          herdr: o.herdr,
+          wakePane: t => o.engine.wakePane(t.pane),
+          timing,
+          log: o.log,
+        })
 
   function routeLocal(
     items: RouteItem[],

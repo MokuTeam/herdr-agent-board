@@ -139,7 +139,7 @@ export interface PlacerOptions {
    */
   checkout?: (
     source: Extract<NodeSource, { kind: 'repo' }>,
-  ) => Promise<{ ok: true; cwd: string } | { ok: false; why: string }>
+  ) => Promise<{ ok: true; cwd: string; worktreeDone?: true } | { ok: false; why: string }>
 }
 
 export interface Placer extends LaunchPlacer {
@@ -458,6 +458,7 @@ export function createPlacer(o: PlacerOptions): Placer {
         }
         if (got.ok) {
           h.l.cwd = got.cwd
+          if (got.worktreeDone) h.l.worktree = null
           delete h.l.remote
         } else {
           why = got.why
@@ -913,7 +914,7 @@ export function createPlacer(o: PlacerOptions): Placer {
   ): { task: Task; source: NodeSource } {
     const stay = (p: Portable): { task: Task; source: NodeSource } => ({
       task: { ...base, origin, portable: p },
-      source: { kind: 'path', cwd: l.cwd, worktree: l.worktree },
+      source: { kind: 'path', cwd: l.cwd, worktree: l.worktree, ...(l.newFolder && { newFolder: true }) },
     })
     const c = facts.checkout
     const verdict = portable({
@@ -962,13 +963,14 @@ export function createPlacer(o: PlacerOptions): Placer {
       // A folder of the pinned node: it starts there or nowhere.
       return {
         task: { ...base, origin: l.remote, portable: { ok: true } },
-        source: { kind: 'path', cwd: l.cwd, worktree: l.worktree },
+        source: { kind: 'path', cwd: l.cwd, worktree: l.worktree, ...(l.newFolder && { newFolder: true }) },
       }
     }
     const home = (p: Portable): { task: Task; source: null } => ({
       task: { ...base, origin: LOCAL, portable: p },
       source: null,
     })
+    if (l.newFolder) return home({ ok: false, why: { kind: 'no-remote' } })
     if (!laneLeaves(l.category, cfg.lanes)) return home({ ok: false, why: { kind: 'lane' } })
     const [facts, info] = await Promise.all([git.checkout(l.cwd), git.info(l.cwd)])
     const branch = info && info.branch !== 'HEAD' ? info.branch : ''

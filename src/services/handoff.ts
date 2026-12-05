@@ -27,7 +27,7 @@ import { isPiItem, PI_AGENT, parsePiConversation, piSessionId } from '../core/pi
 import { shownProfiles } from '../core/profiles.ts'
 import { type ConversationTurn, parseConversation } from '../core/transcript.ts'
 import type { Item, LaunchView } from '../core/types.ts'
-import { askArchive, undoMs } from './archive.ts'
+import { type AskArchive, askArchive, undoMs } from './archive.ts'
 import type { Deps } from './deps.ts'
 import type { Launches } from './launch/launches.ts'
 
@@ -314,7 +314,10 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
   writeCard(item.key, { handoffTo })
 
   const by = b.by === 'agent' ? 'agent' : 'user'
-  const arch = await askArchive(deps, item, { by, grace: undoMs(deps.cfg), now, handoffTo })
+  // Keep a pane-only source session open on handoff: closing it without a session id destroys it for good.
+  const arch: AskArchive = item.session
+    ? await askArchive(deps, item, { by, grace: undoMs(deps.cfg), now, handoffTo })
+    : { ok: false, why: 'archive.why.notClaude' }
   const archiveError = arch.ok ? undefined : t(arch.why, { name: item.name, why: arch.detail ?? '' })
 
   deps.log(

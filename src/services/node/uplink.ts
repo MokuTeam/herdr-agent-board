@@ -20,6 +20,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
+import { agentGet } from '../../adapters/herdr.ts'
 import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-outbox.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { packSendBundle } from '../../adapters/send-files.ts'
@@ -35,6 +36,7 @@ import {
   uplinkCallOf,
   uplinkResultOf,
 } from '../../core/node-uplink.ts'
+import type { Item } from '../../core/types.ts'
 import { FILES_MAX } from '../../core/work-threads.ts'
 
 /** A write waits this long for the master before the command says it is kept. */
@@ -70,6 +72,7 @@ export interface NodeUplink {
 
 export interface NodeUplinkOptions {
   outbox?: Outbox
+  items?(): readonly Pick<Item, 'key' | 'session' | 'pane' | 'agent'>[]
   log(text: string): void
 }
 
@@ -98,6 +101,8 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
   const waiters = new Map<string, Set<(r: UplinkResult) => void>>()
   let ping: ReturnType<typeof setInterval> | null = null
   let closed = false
+  // Keep the accepted order on replay, including writes in the same millisecond.
+  let lastQueuedAt = outbox.list().at(-1)?.at ?? 0
 
   function write(client: ReadableStreamDefaultController<Uint8Array>, text: string): void {
     try {
@@ -194,6 +199,46 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         validatedSelf = { why: self.why }
       }
     }
+    const turn = cmd === 'thread' && argv[0] === 'turn'
+    let forwarded = argv as string[]
+    if (turn) {
+      const [, phase, stamp, wait, pane, nativeSid = session] = forwarded
+      if (
+        session.startsWith('@') ||
+        !nativeSid ||
+        nativeSid.startsWith('@') ||
+        (argv.length !== 5 && argv.length !== 6) ||
+        !pane ||
+        pane.length > 256 ||
+        (phase !== 'start' && phase !== 'stop') ||
+        !/^\d{1,15}$/.test(stamp ?? '') ||
+        Number(stamp) <= 0 ||
+        (wait !== '0' && wait !== '1') ||
+        (Array.isArray(files) && files.length)
+      )
+        return { status: 200, body: answered({ code: 126, out: [], err: ['invalid thread turn session'] }) }
+      const agent = await agentGet(pane, 1500, true).catch(() => null)
+      let knownKey = session === nativeSid
+      if (agent?.kind === 'claude' && agent.session === nativeSid && !knownKey) {
+        knownKey =
+          session === `pane-${pane}` ||
+          (!!agent.terminal && session === `term-${agent.terminal}`) ||
+          !!o
+            .items?.()
+            .some(
+              item =>
+                item.agent === 'claude' && item.pane === pane && item.session === nativeSid && item.key === session,
+            )
+      }
+      if (closed) return { status: 503, body: { error: 'node' } }
+      if (!agent?.kind || agent.session !== nativeSid || !knownKey)
+        return {
+          status: 200,
+          body: answered({ code: 126, out: [], err: ['thread turn does not match the pane session'] }),
+        }
+      // Native identity is checked locally. The master receives the existing card-key wire format.
+      forwarded = forwarded.slice(0, 5)
+    }
     // Kept or not by what the command is, not by what the caller says.
     const keep = isKeptCall(cmd, argv)
     if (!keep && !clients.size) return { status: 200, body: { state: 'unreachable' } satisfies CallAnswer }
@@ -208,14 +253,14 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
       const kept: OutboxCall = {
         id,
         cmd,
-        argv: argv as string[],
+        argv: forwarded,
         session,
         lane: (lane as string | null | undefined) ?? null,
         files: got.files,
         ...(validatedSelf && { self: validatedSelf }),
         ...(claimed !== undefined && { claimed }),
         keep,
-        at: Date.now(),
+        at: Math.max(Date.now(), lastQueuedAt + 1),
       }
       // What the master would not take (too many or too long arguments, a session's key it cannot
       // read) is refused now, not kept to be refused later where nobody reads it.
@@ -228,9 +273,11 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
       }
       // Written before the command waits: a board that stops now still has it.
       outbox.write(kept)
+      lastQueuedAt = kept.at
       const event = callEvent(publicOf(kept))
       for (const client of [...clients]) write(client, event)
     }
+    if (turn) return { status: 200, body: { state: 'kept', id } satisfies CallAnswer }
     const verdict = (cmd === 'thread' || cmd === 'threads') && argv[0] === 'verdict'
     // spawn-agent's start (#760): the master follows it until it shows, up to SPAWN_FOLLOW_MAX_SEC.
     const spawn = cmd === 'spawn'

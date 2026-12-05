@@ -119,7 +119,7 @@ export const HTTP_TOOLS = [
   {
     name: 'agents',
     description:
-      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in once it is free; the reply comes back as a board reminder.',
+      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in once it is free; the reply comes back as a board reminder. Set now: true on send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -130,6 +130,10 @@ export const HTTP_TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description: 'send: file or folder paths to deliver (30 MB total)',
+        },
+        now: {
+          type: 'boolean',
+          description: 'send (urgent only): type in mid-turn right away; falls back to the queue if not possible',
         },
         turns: { type: 'integer', minimum: 1, maximum: MAX_TAIL_TURNS, description: 'tail: last N turns (default 6)' },
         lines: { type: 'integer', minimum: 1, maximum: MAX_TAIL_TURNS, description: 'tail: alias for turns' },
@@ -316,11 +320,13 @@ function agentsArgv(a: Record<string, unknown>): string[] {
   if (a.op === 'list') return ['agents']
   if (a.op === 'send') {
     const to = need(targetWord(a.to, 'to'), 'send needs to: a session name or key')
+    if (a.now !== undefined && typeof a.now !== 'boolean') throw new Bad('now must be a boolean')
     const files = a.files === undefined ? [] : a.files
     if (!Array.isArray(files) || !files.every(f => typeof f === 'string' && f.trim() !== ''))
       throw new Bad('files must be paths')
     return [
       'send',
+      ...(a.now === true ? ['--now'] : []),
       ...files.flatMap(f => ['--file', f as string]),
       '--',
       to,

@@ -59,6 +59,10 @@
 //                            Claude profile, keeping their conversation (#250, services/move.ts): put
 //                            to sleep first when free (--when-free: the busy ones once they are),
 //                            their conversation copied there, card and wake switched; a line each
+//   board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut]   moves a live
+//                            session to the other agent in its own pane, its whole conversation
+//                            with it (#1117, entrypoints/switch-cli.ts, services/session-switch.ts);
+//                            --give-up gives up a move the web board keeps as it is
 //   board fork [--name <Name>] [note]   a fork of this session (or --session's): a new session in
 //                            a new tab with a copy of its conversation, started by the web board as
 //                            its Fork does (services/launch/fork.ts); the note is its first message
@@ -113,12 +117,12 @@
 //                            CLAUDE_CODE_AUTO_COMPACT_WINDOW for new and resumed Claude sessions;
 //                            never: not even Settings' default; --clear: Settings' default applies;
 //                            no flags: shows it
-//   board resume <session id> [--profile <id>]   resumes that session here, in the profile its
-//                            card says it ran in (else the one named): what herdr types into a
-//                            restored pane for a session in another profile than the default one
-//                            (core/resume.ts); runs Claude in the foreground, exits with its code;
-//                            in the session's project folder, found from its transcript, when
-//                            this folder is not it
+//   board resume <session id> [--profile <id>] [--model <name>]   resumes that session here, in
+//                            the profile its card says it ran in (else the one named): what herdr
+//                            types into a restored pane for a session in another profile than the
+//                            default one (core/resume.ts); runs Claude in the foreground, exits
+//                            with its code; in the session's project folder, found from its
+//                            transcript, when this folder is not it; with --model, on that model
 //   board resume --pi <pi session id>   resumes a pi session wake put to sleep (#178) here: pi
 //                            on its session file with the command line it had, without what would
 //                            start another conversation, and the Claude account folder it had
@@ -168,7 +172,7 @@ import {
   reportIdentity,
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
-import { createClaudeHome, cwdOf } from '../adapters/claude-home.ts'
+import { createClaudeHome, cwdOf, transcriptCwd } from '../adapters/claude-home.ts'
 import { noDaemonArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
@@ -229,7 +233,16 @@ import { withMasterFlags } from '../core/master-flags.ts'
 import { RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
-import { isNodeOnly, LOCAL, type NodesConfig, nodeConfig, nodeKey, nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import {
+  isNodeOnly,
+  LOCAL,
+  type NodesConfig,
+  nodeConfig,
+  nodeErrorLine,
+  nodeKey,
+  nodesConfig,
+  parseNodeKey,
+} from '../core/nodes.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
@@ -251,7 +264,7 @@ import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } 
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
-import { agyResumeArgv, parseAgyResume } from '../core/wake/agy.ts'
+import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake/agy.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
@@ -285,7 +298,7 @@ import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | secret request --title "<what for>" --sink <id> [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret list | secret sinks | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -452,13 +465,6 @@ let cachedMasterNodes: NodesConfig | null | undefined
 function masterNodes(): NodesConfig | null {
   if (cachedMasterNodes === undefined) cachedMasterNodes = cfg.nodes ? nodesConfig(cfg.nodes, hostname()) : null
   return cachedMasterNodes
-}
-
-function nodeErrorLine(raw: string, device: string): string {
-  if (raw === 'node-offline') return `node "${device}" is not reachable now`
-  if (raw === 'node-api') return `node "${device}" runs an incompatible board version: update it first`
-  if (raw === 'gone') return 'that session is no longer on the board'
-  return raw
 }
 
 type MasterHit =
@@ -911,11 +917,16 @@ async function boardProfiles(): Promise<ProfileSet> {
   return isRecord(own) && typeof own.dir === 'string' ? profileSet(set.list, own.dir) : set
 }
 
-/** Shared implementation of `board send` (#619, #1035) and MCP `SendMessage` (#628). */
+/** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
 async function runSend(
   to: string,
   message: string,
-  { files = [], fresh = false, config = cfg }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg } = {},
+  {
+    files = [],
+    fresh = false,
+    config = cfg,
+    now: urgent = false,
+  }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg; now?: boolean } = {},
 ): Promise<{ code: number; out: string[]; err: string[] }> {
   if (!to.trim() || !message.trim())
     return { code: 1, out: [], err: ['usage: board send <name|key> "<text>" [--file <path>]...'] }
@@ -924,7 +935,7 @@ async function runSend(
   const node = nodeConfig(config.node)
   if (node) {
     const { callBoard } = await import('./node-call.ts')
-    let argv: string[] = [to, message]
+    let argv: string[] = urgent ? ['--now', '--', to, message] : [to, message]
     let absFiles: string[] = []
     if (files.length) {
       const [{ statSendFiles }, A] = await Promise.all([
@@ -951,12 +962,12 @@ async function runSend(
       }
       const paths = stated.items.map(i => i.abs)
       if (sameDevice) {
-        argv = ['--', to, A.appendSendFiles(message, paths)]
+        argv = [...(urgent ? ['--now'] : []), '--', to, A.appendSendFiles(message, paths)]
       } else {
         const msgErr = A.checkSendFilesMessage(message)
         if (msgErr) return { code: 1, out: [], err: [msgErr] }
         absFiles = paths
-        argv = [...absFiles.flatMap(f => ['--file', f]), '--', to, message]
+        argv = [...(urgent ? ['--now'] : []), ...absFiles.flatMap(f => ['--file', f]), '--', to, message]
       }
     }
     const answer = await callBoard(config.port)({
@@ -1019,6 +1030,22 @@ async function runSend(
     plan = make(A.appendSendFiles(message, delivered, slot || undefined))
     if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   }
+  if (urgent) {
+    const [{ deliverUrgent }, { promptOf }] = await Promise.all([
+      import('../adapters/send-urgent.ts'),
+      import('../core/schedule-rules.ts'),
+    ])
+    const prompt = promptOf({ ...plan.entry, id: '' }, now)
+    const port = typeof config.port === 'number' ? config.port : 12422
+    const r = await deliverUrgent({ target: plan.target, prompt, port, offline: A.offlineDevices(body) })
+    if (r.ok) return { code: 0, out: [A.typedNowLine(plan.target, own)], err: [] }
+    if (!r.queue) return { code: 1, out: [], err: [r.error] }
+    addEntry(plan.entry)
+    const note = (await schedulerRuns(config, async () => body))
+      ? ''
+      : ' · note: no board with the scheduler is running now; this goes out once one runs (late, with a note)'
+    return { code: 0, out: [`${A.queuedFallbackLine(plan.target, own, r.why)}${note}`], err: [] }
+  }
   addEntry(plan.entry)
   const note = (await schedulerRuns(config, async () => body))
     ? ''
@@ -1027,17 +1054,21 @@ async function runSend(
 }
 
 /**
- * `board send <name|key> "<text>" [--file <path>]...` (#619, #1035, core/agent-send.ts): a message
- * to a session on the board, this computer's or a node's, typed in once it is free and waking it
- * first if it sleeps; the answer comes back the same way. A name two sessions share takes the ref
- * the list shows ("Name [1a2b3c4d]"). On a node it goes to the master, which holds the board
- * (services/nodes/uplink.ts), and is not kept when the master is not there.
+ * `board send [--now] <name|key> "<text>" [--file <path>]...` (#619, #1035, #1126, core/agent-send.ts):
+ * a message to a session on the board, this computer's or a node's, typed in once it is free and
+ * waking it first if it sleeps; the answer comes back the same way. With `--now`, types directly
+ * into a Claude Code pane even mid-turn (falling back to the queue if not possible). A name two
+ * sessions share takes the ref the list shows ("Name [1a2b3c4d]"). On a node it goes to the master,
+ * which holds the board (services/nodes/uplink.ts), and is not kept when the master is not there.
  */
 async function sendCmd(): Promise<void> {
   const { parseSendArgs } = await import('../core/agent-send.ts')
   const parsed = parseSendArgs(rest)
   if ('error' in parsed) throw new Error(parsed.error)
-  const r = await runSend(parsed.to, parsed.message, { files: parsed.files })
+  const r = await runSend(parsed.to, parsed.message, {
+    files: parsed.files,
+    ...(parsed.now && { now: true }),
+  })
   for (const l of r.out) console.log(l)
   if (r.code !== 0) {
     // Preserve direct CLI error format (`board: ...`) for local errors, while keeping master lines verbatim.
@@ -1877,6 +1908,25 @@ async function main(): Promise<void> {
   if (cmd === 'move') return move()
   if (cmd === 'fork') return fork()
   if (cmd === 'handoff') return handoff()
+  if (cmd === 'switch') {
+    const { switchCli, masterRemote } = await import('./switch-cli.ts')
+    return switchCli({
+      cfg,
+      deps,
+      words,
+      target,
+      collect: () => collect(deps),
+      remote: (word, giveUp) =>
+        masterRemote(word, giveUp, {
+          onNode: !!nodeConfig(cfg.node),
+          ownId: masterNodes()?.id ?? null,
+          resolve: async w => {
+            const hit = await resolveMasterSession(w)
+            return hit.kind === 'remote' ? hit.key : null
+          },
+        }),
+    })
+  }
   if (cmd === 'resume')
     return flagWords.includes('--pi')
       ? resumePi()
@@ -2506,9 +2556,24 @@ async function handoff(): Promise<void> {
   )
 }
 
+async function runResume(
+  file: string,
+  argv: string[],
+  env: Record<string, string | undefined>,
+  cwd: string | null | undefined,
+): ReturnType<typeof runHere> {
+  const node = nodeConfig(cfg.node)
+  if (node?.folders !== 'strict') return runHere(file, argv, env, cwd ?? undefined)
+  const { projectFolders } = await import('../services/launch/project-folders.ts')
+  const checked = await projectFolders(node).cwd(cwd)
+  if (!checked.ok) throw new Error(checked.why)
+  return runHere(file, argv, env, checked.path, false)
+}
+
 /**
- * `board resume <session id> [--profile <id>]`: the session resumed in this terminal, in its own
- * profile (core/resume.ts resumePlan), with Claude in the foreground; exits with Claude's code.
+ * `board resume <session id> [--profile <id>] [--model <name>]`: the session resumed in this
+ * terminal, in its own profile (core/resume.ts resumePlan), on the model named if one is, with
+ * Claude in the foreground; exits with Claude's code.
  * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
  * project folder (resumeFolder), so a wake into a pane in another folder types no `cd`.
  */
@@ -2535,7 +2600,7 @@ async function resume(): Promise<void> {
     env,
     readNodeEnv(resumeProfileId(input), msg => console.error(`board resume: ${msg}`)),
   )
-  const ran = await runHere(file, argv, env, (await resumeFolder(o.session, dir)) ?? undefined)
+  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir))
   if (ran.error) throw new Error(`${file} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2557,18 +2622,21 @@ async function resumePi(): Promise<void> {
   const [program = 'pi', ...argv] = 'argv' in plan ? plan.argv : ['pi', '--session', file]
   const env = piResumeEnv(process.env, sleeper?.account, homedir())
   const cwd = sleeper?.cwd && statSync(sleeper.cwd, { throwIfNoEntry: false })?.isDirectory() ? sleeper.cwd : undefined
-  const ran = await runHere(program, argv, env, cwd)
+  const ran = await runResume(program, argv, env, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
 
 /**
- * `board resume --agy <id>`: an Antigravity (`agy`) session wake put to sleep resumed in this
- * terminal (#631), using the command line wake kept (falling back to `launch.agy`, default `agy`),
- * with `--conversation <id>` in the session's folder. Asks herdr nothing; exits with `agy`'s code.
+ * `board resume --agy <id> [--model <name>]`: an Antigravity (`agy`) session wake put to sleep
+ * resumed in this terminal (#631), using the command line wake kept (falling back to `launch.agy`,
+ * default `agy`), on the model named if one is (#1117), with `--conversation <id>` in the session's
+ * folder: the sleeper's, else conversation_summaries.db's, else the one the conversation itself names
+ * (a conversation `board switch` has just written has no summaries row until agy opens it, #1117).
+ * Asks herdr nothing; exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
-  const id = parseAgyResume(rest)
+  const { session: id, model } = parseAgyResumeArgs(rest)
   const lower = id.toLowerCase()
   const sleeper = Object.values(peekAgySleepers()).find(s => s.session.toLowerCase() === lower)
   const session = sleeper?.session ?? id
@@ -2578,14 +2646,25 @@ async function resumeAgy(): Promise<void> {
   try {
     fallback = agyCommand(cfg.launch?.agy)
   } catch {}
-  const plan = agyResumeArgv(sleeper?.argv ?? [], session, fallback)
+  const plan = agyResumeArgv(sleeper?.argv ?? [], session, fallback, model)
   if ('error' in plan) console.error(`board resume --agy: ${plan.error}; agy starts with --conversation only`)
-  const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : [...fallback, '--conversation', session]
-  const rawCwd = sleeper?.cwd || deps.agy.sessionCwd(session)
+  const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : agyFallbackArgv(fallback, session, model)
+  const rawCwd = sleeper?.cwd || deps.agy.sessionCwd(session) || (await agyOwnWorkspace(session))
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
-  const ran = await runHere(program, argv, process.env, cwd)
+  const ran = await runResume(program, argv, process.env, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
+}
+
+/** The workspace the conversation's own database names, '' when it has none or cannot be read. */
+async function agyOwnWorkspace(session: string): Promise<string> {
+  const dbPath = deps.agy.conversationDbPath(session)
+  if (!dbPath) return ''
+  try {
+    return (await import('../adapters/agy-conversation.ts')).readAgyWorkspace(dbPath)
+  } catch {
+    return ''
+  }
 }
 
 /** Resume in the rollout's Codex home, even when launched from a new shell. */
@@ -2603,7 +2682,7 @@ async function resumeCodex(): Promise<void> {
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
   const argv = [...options, ...(await noDaemonArgs(command)), 'resume', id.toLowerCase()]
-  const ran = await runHere(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
+  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2638,6 +2717,10 @@ async function resumeFolder(session: string, dir: string): Promise<string | null
     const transcriptHere = !!statSync(here, { throwIfNoEntry: false })?.isFile()
     // Else the first projects/*/<id>.jsonl.
     const file = transcriptHere ? null : createClaudeHome(dir).transcriptPath(session, cwd)
+    if (nodeConfig(cfg.node)?.folders === 'strict') {
+      const known = await transcriptCwd(transcriptHere ? here : file)
+      return known && resolve(known, dir) === resolve(cwd, dir) ? known : null
+    }
     const recorded = file ? await cwdOf(file) : null
     const to = resumeDir({
       cwd,
@@ -2775,8 +2858,15 @@ async function archiveViaBoard(key: string, fallbackName: string, device: string
   const d = doneList[0]
   const who = typeof d?.name === 'string' && d.name ? d.name : fallbackName
   const heldCount = typeof d?.held === 'number' ? d.held : 0
+  const state = d?.closed === false || d?.closed === 0 ? 'its pane closes in a moment' : 'its pane is closed'
+  if (d?.noReturn === true) {
+    const dropped = heldCount ? ` · ${heldCount} schedule ${heldCount === 1 ? 'entry' : 'entries'} dropped` : ''
+    console.log(
+      `ok · closed ${who}: ${state}; it has no session id, so it cannot be brought back from the archive${dropped}`,
+    )
+    return
+  }
   const held = heldCount ? ` · ${heldCount} schedule ${heldCount === 1 ? 'entry waits' : 'entries wait'} with it` : ''
-  const state = d?.closed === false ? 'its pane closes in a moment' : 'its pane is closed'
   console.log(
     `ok · archived ${who}: ${state}; the user can bring it back from the board's archive (Archive on the toolbar)${held}`,
   )
@@ -2835,7 +2925,11 @@ async function archive(): Promise<void> {
     throw new Error(`${item.name} stays on the board: ${lower(en(r.why, { name: item.name, why: r.detail ?? '' }))}`)
   // Closed here and now; a board's scheduler that gets to it first does the same.
   const { closed } = await closeDue(deps, { keys: [item.key] })
-  if (!getArchived(item.key)) {
+  const finished =
+    closed > 0 ||
+    !!getArchived(item.key) ||
+    readArchiveLog(20).some(e => e.key === item.key && e.result === 'closed' && e.at >= r.record.archivedAt)
+  if (!finished) {
     // Called off at the last moment: the session got to work, or herdr would not close it.
     const kept = readArchiveLog(20).find(e => e.key === item.key && e.result === 'kept')
     // The log says a profile's doubt in the board's language (the page reads it): told anew here.
@@ -2846,8 +2940,15 @@ async function archive(): Promise<void> {
     const why = kept ? en(kept.why ?? '', { why: detail }) : 'it is not in the archive'
     throw new Error(`${item.name} stays on the board: ${lower(why)}`)
   }
-  const held = r.held ? ` · ${r.held} schedule ${r.held === 1 ? 'entry waits' : 'entries wait'} with it` : ''
   const state = closed ? 'its pane is closed' : 'its pane closes in a moment'
+  if (!item.session) {
+    const dropped = r.held ? ` · ${r.held} schedule ${r.held === 1 ? 'entry' : 'entries'} dropped` : ''
+    console.log(
+      `ok · closed ${item.name}: ${state}; it has no session id, so it cannot be brought back from the archive${dropped}`,
+    )
+    return
+  }
+  const held = r.held ? ` · ${r.held} schedule ${r.held === 1 ? 'entry waits' : 'entries wait'} with it` : ''
   console.log(
     `ok · archived ${item.name}: ${state}; the user can bring it back from the board's archive (Archive on the toolbar)${held}`,
   )
@@ -4878,9 +4979,13 @@ async function mcpCommand(): Promise<void> {
           return { code: 1, out: [], err: [messageOf(e)] }
         }
       },
-      sendMessage: async (to, message) => {
+      sendMessage: async (to, message, opts) => {
         try {
-          return await runSend(to, message, { fresh: true, config: loadConfig() })
+          return await runSend(to, message, {
+            fresh: true,
+            config: loadConfig(),
+            ...(opts?.now && { now: true }),
+          })
         } catch (e) {
           return { code: 1, out: [], err: [messageOf(e)] }
         }
@@ -5021,6 +5126,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return { kind: 'session', key: word, name: at.key.slice(0, 8) }
       return null
     },
+    sessionAgent: async key => (await sessions()).find(i => i.key === key && i.session === key)?.agent ?? null,
     sessionLane: async key => {
       if (foundLanes.has(key)) return foundLanes.get(key) ?? null
       return itemLane({ category: readCard(key)?.category, categorySet: true })

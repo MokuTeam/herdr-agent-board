@@ -73,6 +73,8 @@ export interface NodeProxyApp {
   pilotCall?(req: Request, ctx: RouteContext, p: KeyedPath): Promise<Response>
   /** Move master-side threads and time entries when a node session completes a handoff (#634). */
   onNodeHandoff?(from: string, to: string, name: string): { threads: number; time: number }
+  /** A node session moved to the other agent (#1117): this board's threads, time and schedule follow its new key. */
+  onNodeSwitch?(from: string, to: string, name: string): void
   /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
   openThreads?(key: string): string[]
   /** Remove master-held schedule entries for a node session (`board unschedule all`, #997). */
@@ -191,6 +193,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     init: RequestInit,
     req?: Request,
     limit?: AbortSignal,
+    opts?: { markNotSent?: boolean; uncertainOnDrop?: boolean },
   ): Promise<Response> {
     const ac = new AbortController()
     const end = (): void => ac.abort()
@@ -223,13 +226,15 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         if (isRecord(said) && said.error === 'node-offline' && !('device' in said)) {
           await res.body?.cancel()
           done()
-          return offline(device)
+          return opts?.markNotSent ? json(503, { error: 'node-offline', device, notSent: true }) : offline(device)
         }
       }
       return passed(res, done)
     } catch {
       done()
-      return offline(device)
+      return opts?.uncertainOnDrop
+        ? json(503, { error: 'node-offline', device, deliveryUnknown: true })
+        : offline(device)
     }
   }
 
@@ -294,6 +299,48 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         })
       }
       return json(res.status, isRecord(answer) ? answer : { ok: false, error: `HTTP ${res.status}` })
+    }
+    // board switch on a node (#1117): the move runs there, as the node's own board switch; the
+    // master maps a Claude profile to the node's, and its own threads and time follow the new key.
+    if (p.area === 'session' && p.rest === '/switch' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r) return r.refused
+      const rawBody = await ctx.rawBody()
+      const sent: Record<string, unknown> = isRecord(rawBody) ? { ...rawBody } : {}
+      if (typeof sent.to === 'string' && /^claude:/i.test(sent.to.trim())) {
+        const pid = sent.to.trim().slice(7).trim()
+        sent.to = `claude:${conf()?.devices[p.device]?.profiles?.[pid] ?? pid}`
+      }
+      const oldMasterKey = nodeKey(p.device, p.key)
+      const name = app.find(oldMasterKey)?.name ?? ''
+      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req)
+      const answer = await answerOf(res)
+      if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.to === 'string') {
+        const newMasterKey = nodeKey(p.device, answer.to)
+        app.onNodeSwitch?.(oldMasterKey, newMasterKey, name)
+        return json(res.status, { ...answer, from: oldMasterKey, to: newMasterKey })
+      }
+      return json(res.status, isRecord(answer) ? answer : { ok: false, error: `HTTP ${res.status}` })
+    }
+    if (p.area === 'session' && p.rest === '/urgent' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r)
+        return r.code === 'node-offline'
+          ? json(503, { error: 'node-offline', device: p.device, notSent: true })
+          : r.refused
+      return forward(
+        p.device,
+        r.link,
+        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+        jsonInit(await ctx.rawBody()),
+        req,
+        undefined,
+        { markNotSent: true, uncertainOnDrop: true },
+      )
     }
     const stream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
     // A terminal's other requests are POSTs, as on this board (routes/terminal.ts).
@@ -715,6 +762,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
         ...(a.draft === true && { draft: true }),
+        // Being moved to the other agent there (#1117): it waits as for a session at work.
+        ...(a.code === 'moving' && { busy: true, moving: true }),
       }
     },
   }

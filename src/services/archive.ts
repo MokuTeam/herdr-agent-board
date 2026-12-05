@@ -40,17 +40,20 @@ import {
 import { readCard } from '../adapters/cards.ts'
 import { transcriptCwd } from '../adapters/claude-home.ts'
 import { liveClaudeSessions, removeSessionTempDir, resolveClaudeTempRoots } from '../adapters/claude-tmp.ts'
-import { agentGet, herdr, workspaceList } from '../adapters/herdr.ts'
+import { agentGet, herdr, herdrText, workspaceList } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { pause } from '../adapters/pacing.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../adapters/pane-facts.ts'
 import { listEntries, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { type ArchiveRecord, type ArchiveReturning, archiveBlock } from '../core/archive.ts'
 import { noteOf } from '../core/board.ts'
 import { isSidebarPane } from '../core/board-pane.ts'
 import { categoryInfo } from '../core/categories.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
+import { codexDraft } from '../core/dialogs/codex-input.ts'
+import { inputDraft } from '../core/dialogs/input-box.ts'
 import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
@@ -198,6 +201,36 @@ function sleeperLabel(label: string, item: ArchiveSubject): boolean {
 export type FreeToClose = { ok: true; pane: PaneFacts | null } | { ok: false; why: string; detail?: string }
 
 /**
+ * Whether a pane-only Claude or Codex session (no session id) is free to close: still in its
+ * pane with no session id, idle or done (not working/blocked/unknown), and nothing typed in its input box.
+ */
+async function freePaneOnlyAgent(
+  pane: string,
+  isCodex: boolean,
+): Promise<{ ok: true } | { ok: false; why: string; detail?: string }> {
+  try {
+    const agent = await agentGet(pane)
+    const expected = isCodex ? CODEX_AGENT : 'claude'
+    if (!agent || agent.kind !== expected || agent.session !== null) return { ok: false, why: 'archive.why.gone' }
+    if (agent.status === 'blocked') return { ok: false, why: 'archive.why.dialog' }
+    if (agent.status !== 'idle' && agent.status !== 'done') return { ok: false, why: 'archive.why.working' }
+    // shortcut: pane-only Claude sessions have no session id to look up in Claude's live registry (sessions/<pid>.json), so background commands or Monitor tasks are not checked here; upgrade when pane-to-pid matching is exposed.
+    const screen = await herdrText(
+      isCodex
+        ? ['agent', 'read', pane, '--source', 'visible', '--ansi']
+        : ['agent', 'read', pane, '--source', 'recent', '--lines', '40', '--ansi'],
+      10_000,
+    )
+    const draft = isCodex ? codexDraft(screen) : inputDraft(screen)
+    if (draft === null) return { ok: false, why: 'archive.why.dialog' }
+    if (draft !== '') return { ok: false, why: 'archive.why.draft' }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, why: 'archive.why.herdr', detail: messageOf(err) }
+  }
+}
+
+/**
  * Whether the session can be closed now, from herdr itself: { ok, pane } (herdr's pane, or null
  * when it is gone already) or { ok: false, why, detail }. Its profile must be one the board can
  * tell, or it could not come back in the right account. Claude in it must be this session and
@@ -218,14 +251,15 @@ export async function freeToClose(
   const table = processTable === undefined ? (platform === 'win32' ? memoryTable : null) : processTable
   const isAgy = item.agent === AGY_AGENT
   const isCodex = item.agent === CODEX_AGENT
-  if (!isAgy && !isCodex) {
+  const paneOnly = !item.session
+  if (!paneOnly && !isAgy && !isCodex) {
     const doubt = profileDoubt(item, deps.profiles(), tr)
     if (doubt !== null) return { ok: false, why: 'archive.why.profile', detail: doubt }
   }
-  if (isCodex && (!item.session || !deps.codex.transcriptPath(item.session)))
+  if (!paneOnly && isCodex && (!item.session || !deps.codex.transcriptPath(item.session)))
     return { ok: false, why: 'archive.err.noTranscript', detail: tr('archive.err.noTranscript', { name: item.name }) }
-  // A sleeper whose pane wake closed (#204): nothing to close.
-  if (!item.pane) return { ok: true, pane: null }
+  // A sleeper whose pane wake closed (#204): nothing to close. A pane-only session needs its pane.
+  if (!item.pane) return paneOnly ? { ok: false, why: 'archive.why.noPane' } : { ok: true, pane: null }
   const target = item.pane
   let pane: PaneFacts | null
   try {
@@ -236,6 +270,7 @@ export async function freeToClose(
   }
   if (!pane) return { ok: true, pane: null }
   if (!pane.agent) {
+    if (paneOnly) return { ok: false, why: 'archive.why.exited' }
     const namedSleeper =
       (isCodex || (platform === 'win32' && (isAgy || item.agent === 'pi'))) && pane.label === `💤 ${item.name}`
     if (!namedSleeper && !sleeperLabel(pane.label, item)) return { ok: false, why: 'archive.why.exited' }
@@ -256,11 +291,11 @@ export async function freeToClose(
     return { ok: true, pane }
   }
   if (isAgy) {
-    if (pane.agent !== AGY_AGENT || pane.session !== (item.session ?? null))
+    if (pane.agent !== AGY_AGENT || pane.session !== (item.session || null))
       return { ok: false, why: 'archive.why.gone' }
     try {
       const agent = await agentGet(target)
-      if (!agent || agent.session !== (item.session ?? null)) return { ok: false, why: 'archive.why.gone' }
+      if (!agent || agent.session !== (item.session || null)) return { ok: false, why: 'archive.why.gone' }
       if (agent.status === 'blocked') return { ok: false, why: 'archive.why.dialog' }
       if (agent.status === 'working') return { ok: false, why: 'archive.why.working' }
       return { ok: true, pane }
@@ -268,8 +303,12 @@ export async function freeToClose(
       return { ok: false, why: 'archive.why.herdr', detail: messageOf(err) }
     }
   }
-  if (pane.agent !== (isCodex ? CODEX_AGENT : 'claude') || pane.session !== (item.session ?? null))
+  if (pane.agent !== (isCodex ? CODEX_AGENT : 'claude') || pane.session !== (item.session || null))
     return { ok: false, why: 'archive.why.gone' }
+  if (paneOnly) {
+    const ready = await freePaneOnlyAgent(target, isCodex)
+    return ready.ok ? { ok: true, pane } : ready
+  }
   const ready = await readyToSleep(deps, item)
   if (ready.ok) return { ok: true, pane }
   if (ready.profile)
@@ -313,6 +352,7 @@ export async function askArchive(
 ): Promise<AskArchive> {
   const block = archiveBlock(item, listEntries())
   if (block) return { ok: false, why: block }
+  if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
   const free = await freeToClose(deps, item, tr)
   if (!free.ok) return free
   const record: ArchiveRecord = {
@@ -430,6 +470,8 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   // came for it meanwhile keeps it on the board, to be delivered.
   holdEntries(key)
   if (listEntries().some(e => e.key === key && e.receipt)) return keep(r, 'archive.why.report', '', log, zone)
+  // A move to the other agent began in the undo window (#1117): the pane is the move's, the card stays.
+  if (switchUnderWay(key)) return keep(r, 'archive.why.moving', '', log, zone)
   const free = await freeToClose(deps, r)
   if (!free.ok) {
     // herdr not answering is tried again; the session itself not being free calls it off.
@@ -458,6 +500,14 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
     }
   }
   await cleanupArchivedClaudeTemp(deps, r, !!pane, log)
+  if (!r.session) {
+    // Pane-only session: nothing to resume, so drop its archive record and card once the pane closes.
+    update(key, () => null)
+    removeSessionFiles(key)
+    logArchive({ key, name: r.name, at: Date.now(), result: 'closed' })
+    log(`archive ${r.name}: closed pane-only ${pane ? r.pane : '(its pane was gone already)'}`)
+    return 'closed'
+  }
   update(key, rec => {
     const { claim: c, tries, ...rest } = rec
     return { ...rest, state: 'archived', closedAt: Date.now() }
@@ -791,6 +841,7 @@ export async function bringBack(deps: Deps, app: ReturnApp, key: string): Promis
     markReturning(key, null)
     return { ok: false, error }
   }
+  if (!rec.session) return fail(t('archive.err.noSession', { name: rec.name }))
   // Its own profile (Claude), or Antigravity's conversation folder (agy needs no Claude profile).
   const isAgy = rec.agent === AGY_AGENT
   const isCodex = rec.agent === CODEX_AGENT

@@ -7,6 +7,7 @@ import { readFileSync, readlinkSync } from 'node:fs'
 import { connect } from 'node:net'
 import { win32 } from 'node:path'
 import { type PortOwner, type ServerSays, type Stranger, saysRoot, strangerOf } from '../core/board-port.ts'
+import { resolveProcessCwd } from './herdr.ts'
 import { isRecord } from './json-store.ts'
 import { boardFile } from './paths.ts'
 import { run } from './process.ts'
@@ -99,21 +100,26 @@ async function windowsPid(port: number): Promise<number | null> {
   return listenerIn(r.stdout, port)
 }
 
-async function windowsInfo(pid: number): Promise<Omit<PortOwner, 'pid'>> {
+/** Win32_Process's command line and CreationDate (in UTC, as PowerShell writes it) of `pid`; nulls when it has none. */
+async function windowsProcess(pid: number): Promise<{ command: string | null; started: string | null }> {
   const ps = process.env.BOARD_POWERSHELL_BIN_PATH || system32('WindowsPowerShell', 'v1.0', 'powershell.exe')
   const r = await run(ps, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_INFO(pid)], { timeout: 15_000 })
   try {
     const v: unknown = JSON.parse(r.stdout.trim())
     if (!isRecord(v)) throw new Error('no process')
-    const started = typeof v.started === 'string' ? Date.parse(v.started) : Number.NaN
     return {
       command: typeof v.command === 'string' ? v.command : null,
-      cwd: null,
-      startedAt: Number.isFinite(started) ? started : null,
+      started: typeof v.started === 'string' && v.started ? v.started : null,
     }
   } catch {
-    return { command: null, cwd: null, startedAt: null }
+    return { command: null, started: null }
   }
+}
+
+async function windowsInfo(pid: number): Promise<Omit<PortOwner, 'pid'>> {
+  const p = await windowsProcess(pid)
+  const started = p.started === null ? Number.NaN : Date.parse(p.started)
+  return { command: p.command, cwd: null, startedAt: Number.isFinite(started) ? started : null }
 }
 
 async function unixPid(port: number): Promise<number | null> {
@@ -127,11 +133,11 @@ async function unixPid(port: number): Promise<number | null> {
 
 async function unixCwd(pid: number): Promise<string | null> {
   try {
-    return readlinkSync(`/proc/${pid}/cwd`)
+    return resolveProcessCwd(readlinkSync(`/proc/${pid}/cwd`))
   } catch {}
   const r = await run('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { timeout: 5000 })
   const line = r.stdout.split('\n').find(l => l.startsWith('n'))
-  return line ? line.slice(1) : null
+  return line ? resolveProcessCwd(line.slice(1)) : null
 }
 
 async function unixInfo(pid: number): Promise<Omit<PortOwner, 'pid'>> {
@@ -143,6 +149,44 @@ async function unixInfo(pid: number): Promise<Omit<PortOwner, 'pid'>> {
     cwd: await unixCwd(pid),
     startedAt: ms === null ? null : Date.now() - ms,
   }
+}
+
+/**
+ * The start time field (22nd, clock ticks since boot) of a line of /proc/<pid>/stat, as written; null
+ * when the line has none. The command's name, in parentheses, may hold spaces and parentheses itself:
+ * the fields are counted from the last `)`.
+ */
+export function procStartTicks(stat: string): string | null {
+  const close = stat.lastIndexOf(')')
+  if (close < 0) return null
+  const ticks = stat
+    .slice(close + 1)
+    .trim()
+    .split(/\s+/)[19]
+  return ticks && /^\d+$/.test(ticks) ? ticks : null
+}
+
+/**
+ * The system's own stamp of when process `pid` started, as text that is the same every time it is
+ * asked for that process (#1117, a move's record: another process under the same pid since has
+ * another). Linux: the start time in /proc/<pid>/stat; Windows: Win32_Process's CreationDate
+ * (PowerShell, slow); elsewhere (macOS) what `ps -o lstart=` prints, asked in UTC and in C's
+ * locale so that every process asking gets the same text. Compared as it is, never as a time: no
+ * clock is read. Null when the system does not say: no such process, no ps.
+ */
+export async function processStamp(pid: number, platform = process.platform): Promise<string | null> {
+  if (!isPid(pid)) return null
+  if (platform === 'win32') return (await windowsProcess(pid)).started
+  if (platform === 'linux') {
+    try {
+      return procStartTicks(readFileSync(`/proc/${pid}/stat`, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+  const env = { ...process.env, TZ: 'UTC', LC_ALL: 'C' }
+  const ps = await run('ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 5000, env })
+  return ps.stdout.trim().split('\n')[0]?.trim() || null
 }
 
 /**

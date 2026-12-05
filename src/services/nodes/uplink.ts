@@ -152,6 +152,8 @@ export interface UplinkRunnerOptions {
   ) => number
   /** Tests: settles open thread decisions when a node thread post/done settles an ask. */
   settleThreadDecisions?: (threadId: string, now: number, o: { session?: string; by?: string }) => void
+  /** Tests: urgent send client helper (`board send --now`, #1126). */
+  sendUrgent?: typeof import('../../adapters/send-urgent.ts').deliverUrgent
 }
 
 /** A stream that ended is asked for again after this long (paced), while the link is online. */
@@ -583,6 +585,28 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       }
     }
     const sub = call.argv[0] ?? 'help'
+    if (sub === 'turn') {
+      const [, phase, stamp, wait] = call.argv
+      const at = Number(stamp)
+      if (
+        call.session.startsWith('@') ||
+        call.files.length ||
+        call.argv.length !== 5 ||
+        (phase !== 'start' && phase !== 'stop') ||
+        !/^\d{1,15}$/.test(stamp ?? '') ||
+        at <= 0 ||
+        (wait !== '0' && wait !== '1')
+      )
+        return refused('invalid thread turn')
+      const who = sessionOf(id, call.session)
+      if (!who) return refused('not a session of the node')
+      if (threadsConfig(o.cfg.threads)) {
+        const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
+        if (phase === 'start') beginThreadTurn(who.key, at)
+        else stopThreadTurn(who.key, at, false, wait === '1')
+      }
+      return { code: 0, out: [], err: [] }
+    }
     const not = Object.hasOwn(NOT_FROM_NODE, sub) ? NOT_FROM_NODE[sub] : undefined
     if (not) return refused(not)
     const who = sessionOf(id, call.session)
@@ -771,9 +795,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   }
 
   /**
-   * `board send <name|key> "<text>" [--file <path>]...` in a session of the node (#619, #1035):
-   * queued here for the card it names, signed with the node's session. On another device, files
-   * travel through the master to the target's uploads; on the same device no bytes travel.
+   * `board send [--now] <name|key> "<text>" [--file <path>]...` in a session of the node (#619, #1035, #1126):
+   * queued here for the card it names, signed with the node's session (or delivered immediately with `--now`).
+   * On another device, files travel through the master to the target's uploads; on the same device no bytes travel.
    */
   async function sendFrom(id: string, call: UplinkCall): Promise<UplinkResult | null> {
     let key: string
@@ -783,9 +807,16 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       return refused('not a session of the node')
     }
     const item = o.find(key)
-    const { appendSendFiles, checkSendFilesMessage, parseSendArgs, planSend, sendTooBig, targetsOf } = await import(
-      '../../core/agent-send.ts'
-    )
+    const {
+      appendSendFiles,
+      checkSendFilesMessage,
+      parseSendArgs,
+      planSend,
+      queuedFallbackLine,
+      sendTooBig,
+      targetsOf,
+      typedNowLine,
+    } = await import('../../core/agent-send.ts')
     const parsed = parseSendArgs(call.argv)
     if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
@@ -825,6 +856,29 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         if ('error' in plan && !targetLink) rmSync(res.path, { recursive: true, force: true })
       }
       if ('error' in plan) return failed(plan.error)
+    }
+    if (parsed.now) {
+      const [{ deliverUrgent }, { promptOf }] = await Promise.all([
+        import('../../adapters/send-urgent.ts'),
+        import('../../core/schedule-rules.ts'),
+      ])
+      const prompt = promptOf({ ...plan.entry, id: '' }, now)
+      const port = o.webPort?.() ?? (typeof o.cfg.port === 'number' ? o.cfg.port : 12422)
+      const r = await (o.sendUrgent ?? deliverUrgent)({
+        target: plan.target,
+        prompt,
+        port,
+        offline: offlineOf(targets),
+      })
+      if (r.ok) return { code: 0, out: [typedNowLine(plan.target, own)], err: [] }
+      if (!r.queue) return failed(r.error)
+      try {
+        const { addEntry } = await import('../../adapters/schedule-store.ts')
+        addEntry(plan.entry)
+      } catch (err) {
+        return failed(`the board could not take the message: ${messageOf(err)}`)
+      }
+      return { code: 0, out: [queuedFallbackLine(plan.target, own, r.why)], err: [] }
     }
     try {
       const { addEntry } = await import('../../adapters/schedule-store.ts')

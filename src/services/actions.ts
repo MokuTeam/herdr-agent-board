@@ -17,8 +17,10 @@ import { reportToDay, runningDay } from '../adapters/mokupilot-day.ts'
 import { pause } from '../adapters/pacing.ts'
 import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-panes.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
 import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
+import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft } from '../core/dialogs/agy-dialogs.ts'
@@ -74,6 +76,7 @@ export type ActionResult =
       code?: 'stale'
       wakeBusy?: boolean
       herdrDown?: boolean
+      unsupported?: boolean
       deliveryUnknown?: true
     }
 
@@ -705,6 +708,8 @@ export async function send(
     look = false,
     anyway = false,
     verifyDelivery = false,
+    permitCodexDelivery,
+    requireAgent,
   }: {
     free?: boolean
     draft?: boolean
@@ -714,6 +719,8 @@ export async function send(
     look?: boolean
     anyway?: boolean
     verifyDelivery?: boolean
+    permitCodexDelivery?: () => boolean
+    requireAgent?: string
   } = {},
 ): Promise<ActionResult> {
   const text = String(message ?? '').trim()
@@ -724,6 +731,9 @@ export async function send(
   })
   if (boundTerminal !== undefined && (!item.session || !item.pane || item.day || item.sleeping)) return changed()
   if (item?.day) return toDay(item, text)
+  // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
+  if (item?.key && switchUnderWay(item.key))
+    return { ok: false, error: t('switch.moving', { name: item.name }), busy: true }
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
   const expectedSession = item.session ?? null
@@ -753,6 +763,7 @@ export async function send(
     pane = r.pane ?? pane
   }
   if (!pane) return { ok: false, error: t('err.noPane') }
+  let prompting = false
   try {
     // Only a Claude session just woken waits for its name; pi's names its session file at once.
     const named = (item.sleeping || woken) && !isPiItem(item)
@@ -777,6 +788,13 @@ export async function send(
       }
       // herdr no longer says blocked: the usual send below.
     } else if (before) return before
+    if (requireAgent) {
+      const actualKind = agent?.kind ?? item.agent ?? null
+      if (actualKind !== requireAgent) {
+        const label = actualKind || 'unknown agent'
+        return { ok: false, unsupported: true, error: `${label} does not support mid-turn delivery` }
+      }
+    }
     if (agent?.kind === 'claude' || item.agent === 'claude') {
       // Herdr can miss a dialog (e.g. Teach auto mode). Require the visible prompt for every
       // send; recent scrollback could still contain an old input box. Only scheduled messages
@@ -841,12 +859,72 @@ export async function send(
       if (after) return after
     }
     if (probe) return { ok: true }
-    if (verifyDelivery && isCodexItem(item)) return await submitCodexReminder(deps, item, pane, text, free)
+    if (verifyDelivery && isCodexItem(item))
+      return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
+    prompting = true
     await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])
     return { ok: true }
   } catch (err) {
-    return { ok: false, error: t('err.send', { name: item.name, why: messageOf(err) }) }
+    return {
+      ok: false,
+      error: t('err.send', { name: item.name, why: messageOf(err) }),
+      ...(requireAgent && prompting && { deliveryUnknown: true as const }),
+    }
+  }
+}
+
+export type UrgentResult =
+  | { ok: true }
+  | {
+      ok: false
+      error: string
+      why: string
+      busy?: boolean
+      dialog?: boolean
+      draft?: boolean
+      unsupported?: boolean
+      deliveryUnknown?: true
+    }
+
+/**
+ * Type an urgent message (`board send --now`, #1126) into a live Claude Code pane via `send()`,
+ * even mid-turn, preserving multi-line text and file paths. Sleeping sessions, unsupported
+ * harnesses, open dialogs, and input-box drafts fall back to the normal queue.
+ */
+export async function sendUrgent(deps: Deps, item: Item, message: string): Promise<UrgentResult> {
+  const text = String(message ?? '').trim()
+  if (!text) return { ok: false, error: t('err.emptyMessage'), why: 'empty message' }
+  if (item.day || item.call || item.service || (!item.pane && !item.sleeping))
+    return { ok: false, error: t('err.noPane'), why: 'session has no pane', unsupported: true }
+  if (item.agent && !canSendNowAgent(item.agent)) {
+    return {
+      ok: false,
+      error: `${item.agent} does not support mid-turn delivery`,
+      why: `${item.agent} does not support mid-turn delivery`,
+      unsupported: true,
+    }
+  }
+  if (item.sleeping) return { ok: false, error: `${item.name} is asleep`, why: 'session is asleep' }
+
+  const r = await send(deps, item, text, { free: false, draft: true, requireAgent: 'claude' })
+  if (r.ok) return { ok: true }
+  const why = r.dialog
+    ? 'dialog open'
+    : r.draft
+      ? 'draft in input box'
+      : r.error === t('err.sessionChanged', { name: item.name })
+        ? 'session changed in pane'
+        : r.error
+  return {
+    ok: false,
+    error: r.error,
+    why,
+    ...(r.busy && { busy: true }),
+    ...(r.dialog && { dialog: true }),
+    ...(r.draft && { draft: true }),
+    ...(r.unsupported && { unsupported: true }),
+    ...(r.deliveryUnknown && { deliveryUnknown: true as const }),
   }
 }

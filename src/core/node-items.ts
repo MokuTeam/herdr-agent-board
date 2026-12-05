@@ -18,8 +18,11 @@ import { decisionAnswerOf } from './decisions.ts'
 import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
 import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
-import type { DeviceLane } from './payload.ts'
+import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts'
+import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
+import { giveUpHow, isMoveKey } from './session-switch.ts'
+import { SWITCH_AGENTS, SWITCH_PHASES } from './switch-block.ts'
 import type { Item, LaunchView } from './types.ts'
 
 /** What a node's payload gives the master's: never its fsToken, profiles, setup or limits. */
@@ -35,10 +38,12 @@ export interface NodePart {
   mokupilotStatus?: MokupilotStatus
   /** Whether Antigravity CLI forks are available on this node (#960). */
   agyFork?: true
+  /** What board switch can move a session to on this node (#1119). */
+  switchTo?: SwitchTargets
 }
 
-/** The longest strings kept, as long as the board's own items carry. */
-const LEN = {
+/** The longest strings kept, as long as the board's own items carry (a move's record too, services/session-switch.ts moveView). */
+export const LEN = {
   /** A key: a Claude session id, `pane-<id>`, a pi session file's path. Longer: the item is left out. */
   key: 1024,
   /** A session, pane, workspace, profile or helper id. */
@@ -349,6 +354,41 @@ const LAUNCH_REQUIRED = [
 ]
 const launch = shape(LAUNCH, LAUNCH_REQUIRED)
 
+/**
+ * A link of a card's chain (#1118, core/card-chain.ts ChainLinkView): board switch's, so a session id
+ * of Claude Code or agy as the node has it, like an item's `session`. Anything else (a node's
+ * prefix, a path, a line break) is no link.
+ */
+const chainLink = shape(
+  {
+    provider: oneOf(...SWITCH_AGENTS),
+    profile: str(LEN.id),
+    session: v => (typeof v === 'string' && SESSION_ID.test(v) ? v : undefined),
+    from: num,
+    to: num,
+  },
+  ['provider', 'session'],
+)
+/** A card's chain whole or not at all (a link left out would give the card another session's past), its last links when long. */
+const chain: Check = (v, k) => {
+  if (!Array.isArray(v) || !v.length) return undefined
+  const links = v.slice(-MOST.list).map(x => chainLink(x, k))
+  return links.every(l => l !== undefined) ? links : undefined
+}
+/**
+ * Its move to the other agent (#1119, core/switch-block.ts ItemSwitching). Of a move kept as it is,
+ * only why: the way out is a command the page offers to run, which itemOf writes from the key.
+ */
+const switching = shape(
+  {
+    to: oneOf(...SWITCH_AGENTS),
+    phase: oneOf(...SWITCH_PHASES),
+    at: num,
+    kept: shape({ why: str(LEN.text) }, ['why']),
+  },
+  ['to', 'phase', 'at'],
+)
+
 /** The optional fields of an item (core/types.ts Item). Server-only ones (transcript, pipe, ...) are not among them. */
 const ITEM: Record<string, Check> = {
   by: str(LEN.name),
@@ -414,6 +454,8 @@ const ITEM: Record<string, Check> = {
   decision: v => linkDecisionOf(v) ?? undefined,
   // The owner's answer typed at the node to the question the master held (#784): the master records it.
   decisionAnswer: v => decisionAnswerOf(v) ?? undefined,
+  chain,
+  switching,
 }
 
 /** One item of a node, or null when it has no usable key or name, or is not the node's own. */
@@ -453,6 +495,14 @@ function itemOf(
       more.call = { ...more.call, parent: null }
     }
   }
+  // A kept move's way out, which the page offers to run on this board: written here from the key this
+  // board knows the card by, never the node's text, and only for a key a move's card can have (a
+  // session id or a pane's key, core/session-switch.ts isMoveKey); otherwise, and with no device, none.
+  if (isObject(more.switching) && isObject(more.switching.kept))
+    more.switching = {
+      ...more.switching,
+      kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
+    }
   Object.assign(item, more)
   if (device) item.device = device
   return item
@@ -582,6 +632,8 @@ export function nodePart(
   // The offline copy keeps them as `lanes`.
   const lanes = list(LANE)(raw.ownLanes ?? raw.lanes ?? raw.categories, k) as DeviceLane[] | undefined
   const mokupilotStatus = mokupilotStatusOf(raw.mokupilotStatus)
+  const to = isObject(raw.switchTo) ? raw.switchTo : {}
+  const switchTo = switchTargets(to.agy === true, to.claude === true)
   return {
     items,
     launches,
@@ -590,5 +642,6 @@ export function nodePart(
     ...(lanes && lanes.length > 0 && { lanes }),
     ...(mokupilotStatus && { mokupilotStatus }),
     ...(raw.agyFork === true && { agyFork: true as const }),
+    ...(switchTo && { switchTo }),
   }
 }

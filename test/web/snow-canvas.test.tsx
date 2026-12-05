@@ -645,6 +645,252 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       bare.undo()
     }
   })
+
+  test('the frog-on-snowblower button mounts only with snow on, sits outside aria-hidden, and drives to clear on click (#1088)', async () => {
+    const { setSnowEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+    const { settle, unmount } = await mount()
+    try {
+      const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btn).not.toBeNull()
+      expect(btn?.getAttribute('aria-label')).toBeTruthy()
+      expect(btn?.closest('[aria-hidden="true"]')).toBeNull()
+      expect(btn?.querySelector('svg')).not.toBeNull()
+      expect(counts.scrollListeners).toBe(0)
+
+      await frames(30)
+      const homeTransform = btn?.style.transform ?? ''
+      expect(homeTransform).toContain('translate3d(')
+      const putsBefore = seen.puts
+
+      await act(async () => {
+        btn?.click()
+      })
+      expect(btn?.dataset.clearing).toBe('1')
+
+      // Advance ~40 frames (midpoint of drive), check movement & tile redraws, then finish return.
+      await frames(40)
+      expect(btn?.style.transform).not.toBe(homeTransform)
+      expect(seen.puts).toBeGreaterThan(putsBefore)
+
+      await frames(260)
+      expect(btn?.dataset.clearing).toBeUndefined()
+      expect(btn?.style.transform).toContain(homeTransform.split(' ')[0] ?? '')
+
+      // Turning snow off removes the frog button immediately.
+      await act(async () => {
+        setSnowEnabled(false)
+      })
+      await settle()
+      expect(win.document.querySelector('button.snow-frog')).toBeNull()
+    } finally {
+      win.localStorage.setItem(SNOW_KEY, '1')
+      await unmount()
+    }
+  })
+
+  test('clearing drives multiple passes back and forth, ignores extra clicks, and never triggers easter eggs while idle (#1092)', async () => {
+    const realRand = Math.random
+    // Force 'none' easter egg so timing is exact and verify idle never shows any egg.
+    Math.random = () => 0.95
+    const { unmount } = await mount()
+    try {
+      const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      const snowman = win.document.querySelector<HTMLElement>('.snow-frog-snowman')
+      const beanie = win.document.querySelector<SVGGElement>('.snow-frog-beanie')
+      const armWave = win.document.querySelector<SVGGElement>('.snow-frog-arm-wave')
+      expect(btn).not.toBeNull()
+      expect(snowman?.hidden).toBe(true)
+      expect(beanie?.style.display).toBe('none')
+      expect(armWave?.style.display).toBe('none')
+
+      await frames(30)
+      expect(btn?.dataset.egg).toBeUndefined()
+
+      await act(async () => {
+        btn?.click()
+      })
+      expect(btn?.dataset.clearing).toBe('1')
+
+      // Sample scaleX sign across the multi-pass drive: Pass 1 faces left (+), Pass 2 turns & faces right (-).
+      let sawLeftPass = false
+      let sawRightPass = false
+      let clickedMidClear = false
+      for (let step = 0; step < 30; step++) {
+        await frames(10)
+        const m = btn?.style.transform.match(/scale\(([-\d.]+),\s*([-\d.]+)\)/)
+        if (m) {
+          const sx = Number(m[1])
+          if (sx > 0.7) sawLeftPass = true
+          if (sx < -0.7) {
+            sawRightPass = true
+            if (!clickedMidClear) {
+              clickedMidClear = true
+              await act(async () => {
+                btn?.click()
+              })
+              expect(btn?.dataset.clearing).toBe('1')
+            }
+          }
+        }
+        if (btn?.dataset.clearing === undefined) break
+      }
+
+      expect(sawLeftPass).toBe(true)
+      expect(sawRightPass).toBe(true)
+      expect(btn?.dataset.clearing).toBeUndefined()
+      expect(btn?.dataset.egg).toBeUndefined()
+    } finally {
+      Math.random = realRand
+      await unmount()
+    }
+  })
+
+  test('easter eggs (snowman, wave, beanie) appear only after a clear with reduced motion off (#1092)', async () => {
+    const realRand = Math.random
+    try {
+      for (const [roll, expectedEgg] of [
+        [0.01, 'snowman'],
+        [0.1, 'wave'],
+        [0.17, 'beanie'],
+      ] as const) {
+        Math.random = () => roll
+        const { unmount } = await mount()
+        try {
+          const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+          await frames(10)
+          await act(async () => {
+            btn?.click()
+          })
+          // Run until clear finishes (for 'wave', capture dataset.egg mid-wave too).
+          let sawEgg = false
+          for (let i = 0; i < 45; i++) {
+            await frames(10)
+            if (btn?.dataset.egg === expectedEgg) {
+              sawEgg = true
+              if (expectedEgg === 'snowman') {
+                expect(win.document.querySelector<HTMLElement>('.snow-frog-snowman')?.hidden).toBe(false)
+              } else if (expectedEgg === 'beanie') {
+                expect(win.document.querySelector<SVGGElement>('.snow-frog-beanie')?.style.display).toBe('')
+              } else if (expectedEgg === 'wave') {
+                expect(win.document.querySelector<SVGGElement>('.snow-frog-arm-wave')?.style.display).toBe('')
+              }
+            }
+            if (btn?.dataset.clearing === undefined && expectedEgg !== 'wave') break
+          }
+          expect(sawEgg).toBe(true)
+          if (expectedEgg === 'wave') {
+            expect(btn?.dataset.clearing).toBeUndefined()
+            expect(btn?.dataset.egg).toBeUndefined()
+          }
+        } finally {
+          await unmount()
+        }
+      }
+
+      // Reduced motion never triggers moving/pop easter eggs even with a low random roll.
+      page.reducedMotion = true
+      Math.random = () => 0.01
+      const { unmount } = await mount()
+      try {
+        await frames(10)
+        const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+        await act(async () => {
+          btn?.click()
+        })
+        await wait(320)
+        expect(btn?.dataset.egg).toBeUndefined()
+        expect(win.document.querySelector<HTMLElement>('.snow-frog-snowman')?.hidden).toBe(true)
+        expect(win.document.querySelector<SVGGElement>('.snow-frog-beanie')?.style.display).toBe('none')
+        expect(win.document.querySelector<SVGGElement>('.snow-frog-arm-wave')?.style.display).toBe('none')
+      } finally {
+        page.reducedMotion = false
+        await unmount()
+      }
+    } finally {
+      Math.random = realRand
+    }
+  })
+
+  test('under prefers-reduced-motion, clicking the frog fades out floor snow without driving (#1088)', async () => {
+    page.reducedMotion = true
+    const { settle, unmount } = await mount()
+    try {
+      await frames(60)
+      const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btn).not.toBeNull()
+      const homeTransform = btn?.style.transform ?? ''
+      const putsBefore = seen.puts
+
+      await act(async () => {
+        btn?.click()
+      })
+      expect(btn?.dataset.clearing).toBeUndefined()
+      expect(btn?.style.transform).toBe(homeTransform)
+
+      // Fade timer steps through ~250ms; drain any queued rAFs.
+      await wait(320)
+      await frames(10)
+      expect(seen.puts).toBeGreaterThan(putsBefore)
+      expect(btn?.style.transform).toBe(homeTransform)
+      await settle()
+    } finally {
+      page.reducedMotion = false
+      await unmount()
+    }
+  })
+
+  test('the frog button label localizes via I18nProvider and falls back cleanly outside it (#1088)', async () => {
+    win.localStorage.setItem(SNOW_KEY, '1')
+    const { createRoot } = await import('react-dom/client')
+    const { I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx')
+    const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+    const host = win.document.getElementById('snow')
+    if (!host) throw new Error('no host')
+    const rootRu = createRoot(host)
+    try {
+      await act(async () => {
+        rootRu.render(
+          <I18nProvider lang="ru">
+            <BoardContext.Provider value={board()}>
+              <SnowCanvas />
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      const btnRu = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btnRu?.getAttribute('aria-label')).toBe('Убрать снег внизу')
+      expect(btnRu?.getAttribute('title')).toBe('Убрать снег внизу')
+    } finally {
+      await act(async () => {
+        rootRu.unmount()
+      })
+    }
+
+    const rootEn = createRoot(host)
+    try {
+      await act(async () => {
+        rootEn.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board()}>
+              <SnowCanvas />
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      const btnEn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      expect(btnEn?.getAttribute('aria-label')).toBe('Clear floor snow')
+    } finally {
+      await act(async () => {
+        rootEn.unmount()
+      })
+    }
+  })
 })
 
 describe('snow cost optimizations (#1072)', () => {

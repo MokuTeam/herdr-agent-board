@@ -13,6 +13,7 @@
 // reduced motion there are none.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useOptionalT } from '../i18n/I18nProvider.tsx'
 import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
 import {
   BRUSH_RADIUS_PX,
@@ -20,20 +21,27 @@ import {
   type CardCol,
   type CardRect,
   CELL,
+  type ClearEasterEgg,
+  clearFloorRange,
   createSnowWorld,
   drainDirty,
   FADE_IN_SEC,
   FADE_OUT_SEC,
   type FlakeLayer,
+  fadeClearFloor,
+  finishFloorClear,
   flakeOpacity,
   floorInView,
+  floorMaxHeight,
   frostTransitionFrom,
   IDLE_TIMEOUT_MS,
   MAX_COLS,
   markAllDirty,
   paintTile,
+  planClearPasses,
   resizeGrid,
   resolveSnowEnabled,
+  rollClearEasterEgg,
   SCALE,
   SLOW_REST_MS,
   SNOW_KEY,
@@ -43,6 +51,7 @@ import {
   shouldAnimateSnow,
   smoothFade,
   stepFade,
+  stepFloorFade,
   stepSnow,
   syncCards,
   TILE,
@@ -53,6 +62,16 @@ import {
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { storage } from '../state/storage.ts'
 import { Store, useStore } from '../state/store.ts'
+import {
+  CHUTE_OFFSET_X,
+  CHUTE_OFFSET_Y,
+  FROG_H,
+  FROG_MARGIN,
+  FROG_W,
+  SNOWMAN_GAP,
+  SNOWMAN_W,
+  SnowFrog,
+} from './SnowFrog.tsx'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
 const RELAYOUT_MS = 160
@@ -204,6 +223,33 @@ function drawFlakes(
     const f = world.flakes[i]
     if (!f) continue
     drawFlake(ctx, f.x, f.y, f.radius, flakeOpacity(f, world.height, fadeBottom) * masterAlpha, sprites[f.layer], dark)
+  }
+  if (world.sprayCount > 0) {
+    const spraySprite = sprites[2] ?? sprites[1]
+    for (let i = 0; i < world.sprayCount; i++) {
+      const sx = (world.sprayX[i] as number) - world.viewX
+      const sy = (world.sprayY[i] as number) - world.viewY
+      if (sx < -20 || sx > world.width + 20 || sy < -20 || sy > world.height + 20) continue
+      const t = Math.min(1, (world.sprayAge[i] as number) / Math.max(0.01, world.sprayLife[i] as number))
+      drawFlake(ctx, sx, sy, world.sprayR[i] as number, (1 - t) ** 1.4 * 0.92 * masterAlpha, spraySprite, dark)
+    }
+  }
+}
+
+interface SpringVar {
+  v: number
+  vel: number
+}
+
+function stepSpringVar(s: SpringVar, target: number, damping: number, response: number, dt: number): void {
+  const omega = (2 * Math.PI) / response
+  const k = omega * omega
+  const c = 2 * damping * omega
+  for (let left = dt; left > 0; left -= 1 / 240) {
+    const h = Math.min(left, 1 / 240)
+    const f = -k * (s.v - target) - c * s.vel
+    s.vel += f * h
+    s.v += s.vel * h
   }
 }
 
@@ -380,11 +426,28 @@ function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
 export function SnowCanvas() {
   const enabled = useSnowEnabled()
   const reducedMotion = useReducedMotion()
+  const t = useOptionalT()
+  const clearLabel = t ? t('snow.clearFloor') : 'Clear floor snow'
   const { data, ui, dropped } = useBoardContext()
   const anchorRef = useRef<HTMLDivElement>(null)
   const heapsRef = useRef<HTMLDivElement>(null)
   const heapCanvasRef = useRef<HTMLCanvasElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const frogStageRef = useRef<HTMLDivElement>(null)
+  const frogTrackRef = useRef<HTMLDivElement>(null)
+  const frogBtnRef = useRef<HTMLButtonElement>(null)
+  const augerRef = useRef<SVGGElement>(null)
+  const wheelFrontRef = useRef<SVGGElement>(null)
+  const wheelBackRef = useRef<SVGGElement>(null)
+  const beanieRef = useRef<SVGGElement>(null)
+  const armDriveRef = useRef<SVGGElement>(null)
+  const armWaveRef = useRef<SVGGElement>(null)
+  const sparkleRef = useRef<SVGGElement>(null)
+  const snowmanRef = useRef<HTMLDivElement>(null)
+  const frogActionsRef = useRef<{ press: (down: boolean) => void; click: () => void }>({
+    press: () => {},
+    click: () => {},
+  })
   const measureTriggerRef = useRef<(() => void) | null>(null)
   const ensureRunningRef = useRef<(() => void) | null>(null)
   const frostColsRef = useRef(new Map<string, CardCol>())
@@ -457,8 +520,92 @@ export function SnowCanvas() {
     let hadCards = false
     let stale = false
     let relayoutTimer: ReturnType<typeof setTimeout> | undefined
+    let fadeTimer: ReturnType<typeof setInterval> | undefined
+    let eggHideTimer: ReturnType<typeof setTimeout> | undefined
+    let eggFadeTimer: ReturnType<typeof setTimeout> | undefined
     let disposed = false
     let brushAt: { x: number; y: number } | undefined
+
+    type FrogPhase = 'idle' | 'pass' | 'turn' | 'return' | 'turnHome' | 'wave'
+    const frog = {
+      phase: 'idle' as FrogPhase,
+      x: { v: 0, vel: 0 } as SpringVar,
+      y: { v: 0, vel: 0 } as SpringVar,
+      facing: { v: 1, vel: 0 } as SpringVar,
+      scale: { v: 1, vel: 0 } as SpringVar,
+      scaleTarget: 1,
+      homeX: 0,
+      layerW: 0,
+      layerH: 0,
+      passIndex: 0,
+      passCount: 2,
+      passDir: -1 as -1 | 1,
+      lastClearX: 0,
+      wheelAngle: 0,
+      augerAngle: 0,
+      pauseLeft: 0,
+      egg: 'none' as ClearEasterEgg,
+      eggTime: 0,
+      eggPop: { v: 0, vel: 0 } as SpringVar,
+      eggTarget: 0,
+      eggActive: 'none' as ClearEasterEgg,
+    }
+    const clearOpts = { chutePx: 0, chuteYPx: 0, sprayDir: 1 as -1 | 1, fraction: 1 }
+
+    const setSvgHidden = (el: SVGGElement | null, hidden: boolean) => {
+      if (el) el.style.display = hidden ? 'none' : ''
+    }
+
+    const clearEgg = () => {
+      clearTimeout(eggHideTimer)
+      clearTimeout(eggFadeTimer)
+      eggHideTimer = undefined
+      eggFadeTimer = undefined
+      frog.eggActive = 'none'
+      frog.eggPop.v = 0
+      frog.eggPop.vel = 0
+      frog.eggTarget = 0
+      if (snowmanRef.current) {
+        snowmanRef.current.hidden = true
+        delete snowmanRef.current.dataset.fading
+        snowmanRef.current.style.transform = ''
+      }
+      if (beanieRef.current) {
+        setSvgHidden(beanieRef.current, true)
+        delete beanieRef.current.dataset.fading
+        beanieRef.current.style.transform = ''
+      }
+      if (armWaveRef.current) {
+        setSvgHidden(armWaveRef.current, true)
+        armWaveRef.current.style.transform = ''
+      }
+      if (sparkleRef.current) {
+        setSvgHidden(sparkleRef.current, true)
+        sparkleRef.current.style.opacity = ''
+      }
+      setSvgHidden(armDriveRef.current, false)
+      if (frogBtnRef.current) delete frogBtnRef.current.dataset.egg
+    }
+
+    const applyFrogTransform = (bobY: number) => {
+      const btn = frogBtnRef.current
+      if (!btn) return
+      const sx = frog.scale.v * frog.facing.v
+      const sy = frog.scale.v
+      const ty = frog.y.v + bobY
+      btn.style.transform = `translate3d(${frog.x.v.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
+      const wheelSpin = frog.phase === 'idle' || frog.phase === 'wave' ? '' : `rotate(${frog.wheelAngle.toFixed(1)}deg)`
+      const augerSpin = frog.phase === 'pass' || frog.phase === 'turn' ? `rotate(${frog.augerAngle.toFixed(1)}deg)` : ''
+      if (augerRef.current) augerRef.current.style.transform = augerSpin
+      if (wheelFrontRef.current) wheelFrontRef.current.style.transform = wheelSpin
+      if (wheelBackRef.current) wheelBackRef.current.style.transform = wheelSpin
+      if (frog.eggActive === 'snowman' && snowmanRef.current) {
+        const sxPos = Math.max(8, frog.homeX - SNOWMAN_W - SNOWMAN_GAP)
+        snowmanRef.current.style.transform = `translate3d(${sxPos.toFixed(2)}px, 0, 0) scale(${frog.eggPop.v.toFixed(4)})`
+      } else if (frog.eggActive === 'beanie' && beanieRef.current) {
+        beanieRef.current.style.transform = `scale(${frog.eggPop.v.toFixed(4)})`
+      }
+    }
 
     /**
      * The tiles that changed: painted by the model, put on the layer. With `most`, at most that many
@@ -545,6 +692,25 @@ export function SnowCanvas() {
       }
       heaps.style.width = `${layerW}px`
       heaps.style.height = `${layerH}px`
+      if (frogTrackRef.current) {
+        frogTrackRef.current.style.width = `${layerW}px`
+        frogTrackRef.current.style.height = `${layerH}px`
+      }
+      if (frogStageRef.current) frogStageRef.current.hidden = world.floor === null
+      frog.layerW = layerW
+      frog.layerH = layerH
+      frog.homeX = Math.max(8, layerW - FROG_MARGIN - FROG_W)
+      if (frog.phase === 'idle') {
+        frog.x.v = frog.homeX
+        frog.x.vel = 0
+        applyFrogTransform(0)
+      } else {
+        frog.x.v = Math.min(frog.x.v, Math.max(8, layerW - FROG_W))
+        if (frog.eggActive === 'snowman' && snowmanRef.current) {
+          const sxPos = Math.max(8, frog.homeX - SNOWMAN_W - SNOWMAN_GAP)
+          snowmanRef.current.style.transform = `translate3d(${sxPos.toFixed(2)}px, 0, 0) scale(${frog.eggPop.v.toFixed(4)})`
+        }
+      }
 
       const rects: CardRect[] = []
       let frostLead: HTMLElement | undefined
@@ -616,7 +782,20 @@ export function SnowCanvas() {
 
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
 
-      if (!awake && world.fade <= 0.001 && (!isEnabled || world.nextLen === 0 || now - lastAwakeAt > LAND_MS)) {
+      const frogBusy =
+        frog.phase !== 'idle' ||
+        Math.abs(frog.scale.v - frog.scaleTarget) > 0.002 ||
+        Math.abs(frog.scale.vel) > 0.01 ||
+        Math.abs(frog.eggPop.v - frog.eggTarget) > 0.002 ||
+        Math.abs(frog.eggPop.vel) > 0.01
+
+      if (
+        !awake &&
+        world.fade <= 0.001 &&
+        !frogBusy &&
+        world.sprayCount === 0 &&
+        (!isEnabled || world.nextLen === 0 || now - lastAwakeAt > LAND_MS)
+      ) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx.clearRect(0, 0, world.width, world.height)
         // No flakes, no layer over the window for the browser to put together.
@@ -632,6 +811,169 @@ export function SnowCanvas() {
       world.still = false
       world.viewX = (window.scrollX || 0) - origin.x
       world.viewY = (window.scrollY || 0) - origin.y
+
+      if (frogBusy) {
+        stepSpringVar(frog.scale, frog.scaleTarget, 1.0, 0.22, dt)
+        if (
+          (frog.eggActive === 'snowman' || frog.eggActive === 'beanie') &&
+          (Math.abs(frog.eggPop.v - frog.eggTarget) > 0.002 || Math.abs(frog.eggPop.vel) > 0.01)
+        ) {
+          stepSpringVar(frog.eggPop, frog.eggTarget, 0.78, 0.34, dt)
+          if (Math.abs(frog.eggPop.v - frog.eggTarget) <= 0.002 && Math.abs(frog.eggPop.vel) <= 0.01) {
+            frog.eggPop.v = frog.eggTarget
+            frog.eggPop.vel = 0
+          }
+        }
+        let bobY = 0
+        if (frog.phase === 'pass') {
+          const dir = frog.passDir
+          const targetFacing = dir === -1 ? 1 : -1
+          stepSpringVar(frog.facing, targetFacing, 0.85, 0.22, dt)
+          const endX = dir === -1 ? 8 : frog.homeX
+          const remaining = (endX - frog.x.v) * dir
+          const baseCruise = Math.max(460, Math.min(1150, frog.layerW / 1.15))
+          const passFactor = 0.85 + 0.3 * (frog.passIndex / Math.max(1, frog.passCount - 1))
+          const targetSpeed =
+            remaining < 56
+              ? Math.max(110, baseCruise * passFactor * (Math.max(0, remaining) / 56))
+              : baseCruise * passFactor
+          frog.x.vel += (dir * targetSpeed - frog.x.vel) * Math.min(1, dt * 10)
+          frog.x.v += frog.x.vel * dt
+          const passesLeft = frog.passCount - frog.passIndex
+          const fraction = passesLeft <= 1 ? 1 : 1 / passesLeft
+          const frontX = dir === -1 ? Math.max(0, frog.x.v + 10) : Math.min(frog.layerW, frog.x.v + FROG_W - 10)
+          clearOpts.chutePx = dir === -1 ? frog.x.v + CHUTE_OFFSET_X : frog.x.v + (FROG_W - CHUTE_OFFSET_X)
+          clearOpts.chuteYPx = frog.layerH - FROG_H + CHUTE_OFFSET_Y
+          clearOpts.sprayDir = dir === -1 ? 1 : -1
+          clearOpts.fraction = fraction
+          let removed = 0
+          if ((frontX - frog.lastClearX) * dir > 0) {
+            removed = clearFloorRange(world, frog.lastClearX, frontX, clearOpts)
+            frog.lastClearX = frontX
+          }
+          frog.wheelAngle -= Math.abs(frog.x.vel) * dt * 8
+          frog.augerAngle -= 540 * dt
+          if (removed > 0) bobY = Math.sin(world.time * 42) * 0.85
+          if (remaining <= 2) {
+            const flushTo = dir === -1 ? 0 : frog.layerW
+            if ((flushTo - frog.lastClearX) * dir > 0) {
+              clearFloorRange(world, frog.lastClearX, flushTo, clearOpts)
+            }
+            frog.passIndex++
+            if (frog.passIndex < frog.passCount) {
+              frog.passDir = dir === -1 ? 1 : -1
+              frog.lastClearX = frog.passDir === 1 ? 0 : frog.layerW
+              frog.phase = 'turn'
+              frog.pauseLeft = 0.12
+            } else {
+              finishFloorClear(world)
+              if (dir === -1) {
+                frog.passDir = 1
+                frog.phase = 'turn'
+                frog.pauseLeft = 0.1
+              } else {
+                frog.phase = 'turnHome'
+              }
+            }
+          }
+        } else if (frog.phase === 'turn') {
+          const endX = frog.passDir === 1 ? 8 : frog.homeX
+          const nextFacing = frog.passDir === -1 ? 1 : -1
+          stepSpringVar(frog.x, endX, 1.0, 0.22, dt)
+          stepSpringVar(frog.facing, nextFacing, 0.82, 0.24, dt)
+          frog.augerAngle -= 420 * dt
+          frog.pauseLeft -= dt
+          if (frog.pauseLeft <= 0 && Math.abs(frog.facing.v - nextFacing) < 0.08) {
+            frog.phase = frog.passIndex < frog.passCount ? 'pass' : 'return'
+          }
+        } else if (frog.phase === 'return') {
+          stepSpringVar(frog.x, frog.homeX, 1.0, 0.44, dt)
+          stepSpringVar(frog.facing, -1, 0.85, 0.22, dt)
+          frog.wheelAngle -= Math.abs(frog.x.vel) * dt * 8
+          if (Math.abs(frog.x.v - frog.homeX) < 0.7 && Math.abs(frog.x.vel) < 12) {
+            frog.x.v = frog.homeX
+            frog.x.vel = 0
+            frog.phase = 'turnHome'
+          }
+        } else if (frog.phase === 'turnHome') {
+          stepSpringVar(frog.x, frog.homeX, 1.0, 0.24, dt)
+          stepSpringVar(frog.facing, 1, 0.82, 0.24, dt)
+          if (
+            Math.abs(frog.facing.v - 1) < 0.015 &&
+            Math.abs(frog.facing.vel) < 0.05 &&
+            Math.abs(frog.x.v - frog.homeX) < 0.7 &&
+            Math.abs(frog.x.vel) < 12
+          ) {
+            frog.x.v = frog.homeX
+            frog.x.vel = 0
+            frog.facing.v = 1
+            frog.facing.vel = 0
+            frog.scale.v = frog.scaleTarget
+            frog.scale.vel = 0
+            if (frog.egg === 'wave') {
+              frog.phase = 'wave'
+              frog.eggTime = 0
+              frog.y.v = 0
+              frog.y.vel = -125
+              setSvgHidden(armDriveRef.current, true)
+              setSvgHidden(armWaveRef.current, false)
+              setSvgHidden(sparkleRef.current, false)
+              if (frogBtnRef.current) frogBtnRef.current.dataset.egg = 'wave'
+            } else if (frog.egg === 'snowman' || frog.egg === 'beanie') {
+              frog.eggActive = frog.egg
+              frog.eggPop.v = 0
+              frog.eggPop.vel = 0
+              frog.eggTarget = 1
+              if (frog.egg === 'snowman' && snowmanRef.current) {
+                snowmanRef.current.hidden = false
+                delete snowmanRef.current.dataset.fading
+              } else if (frog.egg === 'beanie' && beanieRef.current) {
+                setSvgHidden(beanieRef.current, false)
+                delete beanieRef.current.dataset.fading
+              }
+              if (frogBtnRef.current) frogBtnRef.current.dataset.egg = frog.egg
+              frog.phase = 'idle'
+              if (frogBtnRef.current) delete frogBtnRef.current.dataset.clearing
+              const holdMs = frog.egg === 'snowman' ? 12_000 : 20_000
+              eggHideTimer = setTimeout(() => {
+                if (disposed) return
+                if (frog.eggActive === 'snowman' && snowmanRef.current) snowmanRef.current.dataset.fading = '1'
+                if (frog.eggActive === 'beanie' && beanieRef.current) beanieRef.current.dataset.fading = '1'
+                eggFadeTimer = setTimeout(() => {
+                  if (!disposed) clearEgg()
+                }, 400)
+              }, holdMs)
+            } else {
+              frog.phase = 'idle'
+              if (frogBtnRef.current) delete frogBtnRef.current.dataset.clearing
+            }
+          }
+        } else if (frog.phase === 'wave') {
+          frog.eggTime += dt
+          stepSpringVar(frog.y, 0, 0.72, 0.34, dt)
+          const fadeEnv = Math.max(0, 1 - frog.eggTime / 1.35)
+          const waveDeg = Math.sin(frog.eggTime * Math.PI * 5.2) * 18 * fadeEnv
+          if (armWaveRef.current) armWaveRef.current.style.transform = `rotate(${waveDeg.toFixed(2)}deg)`
+          if (sparkleRef.current) {
+            const spOp =
+              frog.eggTime < 0.2
+                ? frog.eggTime / 0.2
+                : frog.eggTime > 0.9
+                  ? Math.max(0, (1.35 - frog.eggTime) / 0.45)
+                  : 1
+            sparkleRef.current.style.opacity = spOp.toFixed(3)
+          }
+          if (frog.eggTime >= 1.35 && Math.abs(frog.y.v) < 0.4 && Math.abs(frog.y.vel) < 5) {
+            frog.y.v = 0
+            frog.y.vel = 0
+            clearEgg()
+            frog.phase = 'idle'
+            if (frogBtnRef.current) delete frogBtnRef.current.dataset.clearing
+          }
+        }
+        applyFrogTransform(bobY)
+      }
+
       stepSnow(world, dt)
       // The screen's frames tell a computer that cannot keep up, not the drawings: on a 40 Hz screen
       // every second frame comes 50 ms after the last on any computer.
@@ -672,6 +1014,54 @@ export function SnowCanvas() {
       rafId = requestAnimationFrame(tick)
     }
     ensureRunningRef.current = ensureRunning
+
+    frogActionsRef.current = {
+      press(down) {
+        if (disposed || reducedMotion) return
+        frog.scaleTarget = down ? 0.92 : 1
+        if (down) {
+          lastInputAt = performance.now()
+          ensureRunning()
+        }
+      },
+      click() {
+        if (disposed || !enabledRef.current) return
+        if (reducedMotion) {
+          if (fadeTimer !== undefined) {
+            clearInterval(fadeTimer)
+            fadeTimer = undefined
+          }
+          if (fadeClearFloor(world) > 0) {
+            drawHeaps()
+            fadeTimer = setInterval(() => {
+              const more = stepFloorFade(world)
+              drawHeaps()
+              if (!more) {
+                clearInterval(fadeTimer)
+                fadeTimer = undefined
+              }
+            }, 36)
+          }
+          return
+        }
+        if (frog.phase !== 'idle') {
+          frog.scale.vel = Math.min(frog.scale.vel, -1.8)
+          return
+        }
+        clearEgg()
+        world.floorClearing = true
+        frog.passIndex = 0
+        frog.passCount = planClearPasses(floorMaxHeight(world))
+        frog.passDir = -1
+        frog.lastClearX = frog.layerW
+        frog.egg = rollClearEasterEgg()
+        frog.phase = 'pass'
+        frog.scaleTarget = 1
+        if (frogBtnRef.current) frogBtnRef.current.dataset.clearing = '1'
+        lastInputAt = performance.now()
+        ensureRunning()
+      },
+    }
 
     const stopLoop = () => {
       if (rafId !== 0) {
@@ -762,11 +1152,15 @@ export function SnowCanvas() {
       disposed = true
       measureTriggerRef.current = null
       ensureRunningRef.current = null
+      frogActionsRef.current = { press: () => {}, click: () => {} }
       stopLoop()
       frost.stop()
       if (drainId !== 0) cancelAnimationFrame(drainId)
       delete root.dataset.snowRest
       clearTimeout(relayoutTimer)
+      clearInterval(fadeTimer)
+      clearTimeout(eggHideTimer)
+      clearTimeout(eggFadeTimer)
       clearInterval(idleCheck)
       observer.disconnect()
       schemeMql?.removeEventListener?.('change', refreshTheme)
@@ -827,11 +1221,33 @@ export function SnowCanvas() {
   if (!mounted) return null
 
   return (
-    <div ref={anchorRef} className="snow-layer" aria-hidden="true">
-      <div ref={heapsRef} className="snow-heaps away">
-        <canvas ref={heapCanvasRef} />
+    <>
+      <div ref={anchorRef} className="snow-layer" aria-hidden="true">
+        <div ref={heapsRef} className="snow-heaps away">
+          <canvas ref={heapCanvasRef} />
+        </div>
+        <canvas ref={canvasRef} className="snow-canvas" />
       </div>
-      <canvas ref={canvasRef} className="snow-canvas" />
-    </div>
+      {enabled && (
+        <SnowFrog
+          label={clearLabel}
+          stageRef={frogStageRef}
+          trackRef={frogTrackRef}
+          buttonRef={frogBtnRef}
+          augerRef={augerRef}
+          wheelFrontRef={wheelFrontRef}
+          wheelBackRef={wheelBackRef}
+          beanieRef={beanieRef}
+          armDriveRef={armDriveRef}
+          armWaveRef={armWaveRef}
+          sparkleRef={sparkleRef}
+          snowmanRef={snowmanRef}
+          onPointerDown={() => frogActionsRef.current.press(true)}
+          onPointerUp={() => frogActionsRef.current.press(false)}
+          onPointerCancel={() => frogActionsRef.current.press(false)}
+          onClick={() => frogActionsRef.current.click()}
+        />
+      )}
+    </>
   )
 }

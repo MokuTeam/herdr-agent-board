@@ -135,6 +135,9 @@ export function withPane<T>(pane: string, fn: () => Promise<T>): Promise<T> {
   return next
 }
 
+/** Whether an operation of this process holds the pane now (withPane), or waits for it. */
+export const paneBusy = (pane: string): boolean => locks.has(pane)
+
 /**
  * Waits until the pane's Claude is ready for input: 'ready', 'trust', 'blocked' or 'timeout'
  * ('timeout' at once when herdr no longer has the pane: it will not start there).

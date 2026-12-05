@@ -1,30 +1,12 @@
 // A start on a board without `nodes` (#504, docs/design/nodes 17): the launch pipeline in this
 // process, against a sandbox's fake herdr, with every way a program starts and fetch spied. It runs
 // no git command and no fetch, and its tab is created with the arguments it had before the placer.
-import { afterEach, spyOn, test } from 'bun:test'
+import { spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import * as childProcess from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-
-const kept: Record<string, string | undefined> = {}
-afterEach(() => {
-  for (const [k, v] of Object.entries(kept)) {
-    if (v === undefined) delete process.env[k]
-    else process.env[k] = v
-    delete kept[k]
-  }
-})
-/** This process takes the sandbox's herdr, folders and pace, as a board started in it would. */
-function into(box: Sandbox): void {
-  const vars = { ...box.env, BOARD_TEST_PACE: '0.02' }
-  for (const [k, v] of Object.entries(vars)) {
-    if (k === 'PATH' || k === 'TZ') continue
-    if (!(k in kept)) kept[k] = process.env[k]
-    process.env[k] = v
-  }
-}
+import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const HERDR = {
@@ -44,7 +26,7 @@ const HERDR = {
 test('without nodes a start runs no git command and no fetch, and its tab is created with main’s arguments', async () => {
   const box = await sandbox()
   box.state(HERDR)
-  into(box)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
   const dir = join(box.dir, 'Gamma')
   mkdirSync(join(dir, '.git'), { recursive: true }) // a checkout's look: still nothing asks git about it
   const home = box.env.HOME ?? ''
@@ -105,4 +87,45 @@ test('without nodes a start runs no git command and no fetch, and its tab is cre
     bunSpawns.mockRestore()
     fetches.mockRestore()
   }
+}, 40_000)
+
+test('#1145 UI launch and options use the same local folder rule', async () => {
+  const box = await sandbox()
+  box.state(HERDR)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
+  const shared = join(box.dir, 'Shared')
+  const outside = join(box.dir, 'Other')
+  mkdirSync(shared)
+  mkdirSync(outside)
+  const { createLaunches } = await import('../../src/services/launch/launches.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const { profileSet } = await import('../../src/core/profiles.ts')
+  const cfg = normalizeConfig({ node: { id: 'target', folders: 'strict', workRoot: shared } })
+  const own = join(box.env.HOME ?? '', '.claude')
+  mkdirSync(own, { recursive: true })
+  const deps = {
+    cfg,
+    profiles: () => profileSet([{ id: 'default', title: 'Default', dir: own, color: 'blue', hidden: false }], own),
+    homes: { recentFolders: async () => [outside, shared] },
+    log: () => {},
+  } as unknown as Parameters<typeof createLaunches>[0]['deps']
+  const launches = createLaunches({ deps })
+  const body = { name: 'Gamma job', cwd: outside, workspace: { id: 'wA', label: 'Alpha' } }
+  const rejected = await launches.start(body)
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.ok ? '' : rejected.error, /outside the configured roots/)
+  assert.equal(
+    box.calls().some(a => a[0] === 'tab' || a[0] === 'pane'),
+    false,
+  )
+  const options = await launches.options()
+  assert.equal(options.folders, 'strict')
+  assert.deepEqual(options.recent, [realpathSync.native(shared)])
+  const wanted = join(shared, 'New')
+  assert.equal((await launches.start({ ...body, cwd: wanted })).ok, false)
+  const accepted = await launches.start({ ...body, cwd: wanted, newFolder: true })
+  assert.ok(accepted.ok, JSON.stringify(accepted))
+  await until(() => ['done', 'failed'].includes(launches.list()[0]?.state ?? ''), 20_000)
+  assert.equal(launches.list()[0]?.state, 'done', launches.list()[0]?.error ?? '')
+  assert.ok(box.calls().some(a => a[0] === 'tab' && a[1] === 'create' && a.includes(realpathSync.native(wanted))))
 }, 40_000)

@@ -466,7 +466,23 @@ describe('what the toasts say', () => {
   const t = translator('en')
   test('a tidy-up, one or many; a Return, put back or resumed', () => {
     expect(archivedManyText([{ name: 'Probe' }], t)).toBe(t('archive.done', { name: 'Probe' }))
+    expect(archivedManyText([{ name: 'Probe', noReturn: true }], t)).toBe(t('archive.doneNoReturn', { name: 'Probe' }))
+    expect(archivedManyText([{ name: 'Probe', noReturn: true, held: 2 }], t)).toBe(
+      t('archive.doneNoReturnHeld', { name: 'Probe', n: 2 }),
+    )
     expect(archivedManyText([{ name: 'a' }, { name: 'b' }], t)).toBe(t('archive.doneMany', { n: 2 }))
+    expect(
+      archivedManyText(
+        [
+          { name: 'a', noReturn: true },
+          { name: 'b', noReturn: true },
+        ],
+        t,
+      ),
+    ).toBe(t('archive.doneManyNoReturn', { n: 2 }))
+    expect(archivedManyText([{ name: 'a' }, { name: 'b', noReturn: true }], t)).toBe(
+      t('archive.doneManyMixed', { n: 2, k: 1 }),
+    )
     const nameOf = (key: string) => (key === 'k' ? 'From the board' : undefined)
     expect(returnedText([{ key: 'k', name: 'Probe', back: true }], nameOf, t)).toBe(
       t('archive.back', { name: 'Probe' }),

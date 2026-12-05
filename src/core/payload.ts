@@ -10,6 +10,7 @@ import type { LimitWindow } from './limits.ts'
 import type { MokupilotStatus } from './mokupilot.ts'
 import type { DeviceView, LinkStatus, NodeMasterPayload } from './nodes.ts'
 import type { PresenceView } from './presence.ts'
+import type { QuietWindowView } from './quiet-window.ts'
 import type { RemoteView } from './remote.ts'
 import type { ScheduleEntry } from './schedule-rules.ts'
 import type { SetupSummary } from './setup.ts'
@@ -134,6 +135,8 @@ export interface BoardPayload {
   codexFork?: boolean
   /** Antigravity CLI forks use on-disk cloning and `agy --conversation` when `agy >= 1.5.18` is available. */
   agyFork?: boolean
+  /** What board switch can move a session to on this computer (#1119); absent when neither. */
+  switchTo?: SwitchTargets
   /** Whether the board can ask a session a side question here (services/aside.ts: /btw typed into the session). */
   aside?: boolean
   /** What of the board is not set up on this computer (core/setup.ts); null before the first check. */
@@ -148,6 +151,8 @@ export interface BoardPayload {
   foldWaiting?: FoldMode
   /** Auto-compact's default limit as written (#1052, core/compact.ts: `300k`, `400k`), '' for off (profile default); a board before it sent none. */
   compactDefault?: string
+  /** The quiet window (#1096, core/quiet-window.ts): on or off, its hours and zone, this machine's zone; a board before it sent none. */
+  quietWindow?: QuietWindowView
   /** Continue mid-turn Claude sessions after a restart (#633): absent when on (the default), false when off. */
   turnResume?: false
   /** The limits on agent starts on this computer (#815, core/spawn-limits.ts); a board before them sent none. */
@@ -297,10 +302,27 @@ export interface BoardDevice extends DeviceView {
   mokupilotStatus?: MokupilotStatus
   /** Whether Antigravity CLI forks are available on this device (#960); absent when no agy session can fork there. */
   agyFork?: boolean
+  /** What board switch can move a session to on this device (#1119); absent when neither, or from a node older than that. */
+  switchTo?: SwitchTargets
   /** The thresholds placement holds it to; null until the board writes them from its first status. */
   maxSessions: number | null
   minFreeMemMb: number | null
   maxLoad: number | null
+}
+
+/**
+ * What board switch (#1119) can move a session to on a computer: agy where it is installed, Claude Code
+ * where it is on PATH, said only where an agy card could move to it (its look on PATH is not made for
+ * a board without one).
+ */
+export interface SwitchTargets {
+  agy?: true
+  claude?: true
+}
+
+/** The targets as the payload says them: absent when neither. */
+export function switchTargets(agy: boolean, claude: boolean): SwitchTargets | undefined {
+  return agy || claude ? { ...(agy && { agy: true }), ...(claude && { claude: true }) } : undefined
 }
 
 /** What the board's payload says of the backup (#233). */

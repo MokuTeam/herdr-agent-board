@@ -153,6 +153,8 @@ export interface NodeConfig {
    * `<worktreeRoot>/<checkout's folder name>/<branch>`. Absent: `<workRoot>/worktree`.
    */
   worktreeRoot?: string
+  /** Require new processes to use verified project folders on this device (#1145). */
+  folders?: 'strict'
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -211,6 +213,7 @@ const NODE_KEYS = [
   'ownProfiles',
   'repos',
   'worktreeRoot',
+  'folders',
 ]
 
 /** `node.repos` (#816) as given, or null when it does not check out: an address each key, a folder each value. */
@@ -583,6 +586,7 @@ function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesPro
   if (given(raw.ownProfiles) && typeof raw.ownProfiles !== 'boolean') flag('ownProfiles', 'type')
   const repos = given(raw.repos) ? reposOf(raw.repos) : null
   if (given(raw.repos) && !repos) flag('repos', 'type')
+  if (given(raw.folders) && raw.folders !== 'strict') flag('folders', 'type')
   if (given(raw.worktreeRoot) && !isText(raw.worktreeRoot, 1024)) flag('worktreeRoot', 'type')
   const relay = given(raw.relay)
     ? (relayOf(raw.relay, [...RELAY_KEYS, 'socket'], problems) as NodeConfig['relay'])
@@ -600,6 +604,7 @@ function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesPro
       ...(raw.pilotBridge === false && { pilotBridge: false as const }),
       ...(raw.ownProfiles === true && { ownProfiles: true as const }),
       ...(repos && Object.keys(repos).length > 0 && { repos }),
+      ...(raw.folders === 'strict' && { folders: 'strict' as const }),
       ...(typeof raw.worktreeRoot === 'string' && { worktreeRoot: raw.worktreeRoot }),
     },
     problems,
@@ -636,6 +641,14 @@ export function nodeKey(device: string, key: string): string {
   if (!isDevice(device)) throw new Error(`not a device id: ${JSON.stringify(device)}`)
   if (!key) throw new Error('an empty key')
   return `@${device}:${key}`
+}
+
+/** A node's error code (the master's door or the node's own answer) put into words; any other as it is. */
+export function nodeErrorLine(raw: string, device: string): string {
+  if (raw === 'node-offline') return `node "${device}" is not reachable now`
+  if (raw === 'node-api') return `node "${device}" runs an incompatible board version: update it first`
+  if (raw === 'gone') return 'that session is no longer on the board'
+  return raw
 }
 
 /** Whether a session of this lane may run on another device: `nodes.lanes` is "all" or names it. */

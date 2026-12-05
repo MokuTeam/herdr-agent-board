@@ -27,6 +27,7 @@ import { NS_SESSIONS_STRINGS } from './ns-sessions-strings.ts'
 import { ONESHOT_STRINGS } from './oneshot-strings.ts'
 import { PRESENCE_STRINGS } from './presence-strings.ts'
 import { PROFILE_STRINGS } from './profile-strings.ts'
+import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
@@ -35,6 +36,7 @@ import { SETUP_STRINGS } from './setup-strings.ts'
 import { SLASH_STRINGS } from './slash-strings.ts'
 import { SPAWN_STRINGS } from './spawn-strings.ts'
 import { SPEND_STRINGS } from './spend-strings.ts'
+import { SWITCH_STRINGS } from './switch-strings.ts'
 import { TEAM_STRINGS } from './team-strings.ts'
 import { TERMINAL_STRINGS } from './terminal-strings.ts'
 import { THREAD_STRINGS } from './thread-strings.ts'
@@ -269,6 +271,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sent.to': 'Sent to {name}',
     'sent.files': ['{n} file', '{n} files'],
     'msg.files': ['File', 'Files'],
+    'chan.via': 'Sent through {via}',
+    'chan.voice': 'voice',
+    'chan.transcribed': 'transcribed',
+    'chan.attached': '(file attached)',
+    'chan.attached.named': '({name} attached)',
+    'chan.attached.photo': '(photo attached)',
+    'chan.attached.voice': '(voice message)',
+    'chan.attached.audio': '(audio attached)',
+    'chan.attached.video': '(video attached)',
+    'chan.attached.document': '(document attached)',
+    'chan.attached.sticker': '(sticker)',
     'msg.err.file': 'A file the board did not take in its uploads',
     'busy.waking': 'Waking…',
     'busy.sleeping': 'Putting to sleep…',
@@ -1032,6 +1045,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sent.to': 'Отправлено в {name}',
     'sent.files': ['{n} файл', '{n} файла', '{n} файлов'],
     'msg.files': ['Файл', 'Файлы', 'Файлы'],
+    'chan.via': 'Отправлено через {via}',
+    'chan.voice': 'голосовое',
+    'chan.transcribed': 'расшифровано',
+    'chan.attached': '(файл во вложении)',
+    'chan.attached.named': '({name} во вложении)',
+    'chan.attached.photo': '(фото во вложении)',
+    'chan.attached.voice': '(голосовое сообщение)',
+    'chan.attached.audio': '(аудио во вложении)',
+    'chan.attached.video': '(видео во вложении)',
+    'chan.attached.document': '(документ во вложении)',
+    'chan.attached.sticker': '(стикер)',
     'msg.err.file': 'Файла нет среди загруженных на доску',
     'busy.waking': 'Бужу…',
     'busy.sleeping': 'Усыпляю…',
@@ -1607,6 +1631,7 @@ for (const code of Object.keys(ARCHIVE_STRINGS) as Lang[]) Object.assign(STRINGS
 // And a fork of a session.
 for (const code of Object.keys(FORK_STRINGS) as Lang[]) Object.assign(STRINGS[code], FORK_STRINGS[code])
 for (const code of Object.keys(HANDOFF_STRINGS) as Lang[]) Object.assign(STRINGS[code], HANDOFF_STRINGS[code])
+for (const code of Object.keys(SWITCH_STRINGS) as Lang[]) Object.assign(STRINGS[code], SWITCH_STRINGS[code])
 // And Stop and Send now on a working session (#330).
 for (const code of Object.keys(TURN_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_STRINGS[code])
 // And a side question to a session.
@@ -1659,3 +1684,5 @@ for (const code of Object.keys(SPEND_STRINGS) as Lang[]) Object.assign(STRINGS[c
 // And background task tracking (#676).
 for (const code of Object.keys(BG_TASK_STRINGS) as Lang[]) Object.assign(STRINGS[code], BG_TASK_STRINGS[code])
 for (const code of Object.keys(SPAWN_STRINGS) as Lang[]) Object.assign(STRINGS[code], SPAWN_STRINGS[code])
+// And the quiet window (#1096).
+for (const code of Object.keys(QUIET_WINDOW_STRINGS) as Lang[]) Object.assign(STRINGS[code], QUIET_WINDOW_STRINGS[code])

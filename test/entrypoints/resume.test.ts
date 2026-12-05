@@ -303,3 +303,21 @@ test('a profile folder named from the pane’s folder (a relative CLAUDE_CONFIG_
   expect(r.claude).toEqual({ args: ['--resume', session], configDir: '.claude-work', cwd: realpathSync(home) })
   expect(box.calls()).toEqual([])
 })
+
+test('#1145 strict Claude resume requires a recorded local folder and never starts in the caller’s folder', async () => {
+  const box = await sandbox()
+  const project = join(box.dir, 'Project % с пробелами')
+  const s = setUp(box, { node: { id: 'target', workRoot: project, folders: 'strict' } })
+  mkdirSync(project)
+  const unknown = await boardResume(box, [SID], s, {}, project)
+  expect(unknown.code).toBe(1)
+  expect(unknown.out).toContain('working folder is unknown')
+  expect(unknown.claude).toBeNull()
+
+  const projectDir = join(box.env.USERPROFILE as string, '.claude', 'projects', projectFolderName(project))
+  mkdirSync(projectDir, { recursive: true })
+  writeFileSync(join(projectDir, `${SID}.jsonl`), `${JSON.stringify({ cwd: project, sessionId: SID })}\n`)
+  const resumed = await boardResume(box, [SID], s)
+  expect(resumed.code).toBe(7)
+  expect(realpathSync(resumed.claude?.cwd ?? '')).toBe(realpathSync(project))
+})

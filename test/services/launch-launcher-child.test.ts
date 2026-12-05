@@ -8,27 +8,12 @@ import { afterEach, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
-const kept: Record<string, string | undefined> = {}
 const servers: { stop(force?: boolean): unknown }[] = []
 afterEach(() => {
-  for (const [k, v] of Object.entries(kept)) {
-    if (v === undefined) delete process.env[k]
-    else process.env[k] = v
-    delete kept[k]
-  }
   for (const s of servers.splice(0)) s.stop(true)
 })
-/** This process takes the sandbox's herdr, folders and pace, as a board started in it would. */
-function into(box: Sandbox): void {
-  const vars = { ...box.env, BOARD_TEST_PACE: '0.02', CLAUDE_CODE_SESSION_ID: '' }
-  for (const [k, v] of Object.entries(vars)) {
-    if (k === 'PATH' || k === 'TZ') continue
-    if (!(k in kept)) kept[k] = process.env[k]
-    process.env[k] = v
-  }
-}
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const HERDR = {
@@ -59,7 +44,7 @@ async function startOnce(nodes: boolean) {
   servers.push(board)
   const box = await sandbox()
   box.state(HERDR)
-  into(box)
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02', CLAUDE_CODE_SESSION_ID: '' })
   const launch = { claude: ['claude', '--continue'] }
   // What the child reads: a master's config, with the board's port.
   const cfgDir = join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board')

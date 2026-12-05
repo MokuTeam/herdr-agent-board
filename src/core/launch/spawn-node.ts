@@ -51,6 +51,7 @@ export interface SpawnCall {
   lane?: string
   /** --trust (#798): the board that runs it answers Claude's folder-trust dialog for its folder. */
   trust?: true
+  newFolder?: true
   timeoutSec: number
   /** The herdr workspace label it opens in: the caller's, as the node shows it. */
   workspace: string
@@ -104,7 +105,8 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     return null
   }
   if (!isObject(raw)) return null
-  const { name, cwd, label, message, model, agent, profile, device, lane, timeoutSec, workspace, trust } = raw
+  const { name, cwd, label, message, model, agent, profile, device, lane, timeoutSec, workspace, trust, newFolder } =
+    raw
   if (!text(name, 60) || !name.trim() || !text(cwd, 4096) || !cwd.trim()) return null
   if (typeof message !== 'string' || message.length > 64 * 1024) return null
   if (label !== undefined && !text(label, 200)) return null
@@ -114,6 +116,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
   if (device !== undefined && (typeof device !== 'string' || (device !== LOCAL && !DEVICE_ID.test(device)))) return null
   if (lane !== undefined && (typeof lane !== 'string' || !LANE_ID.test(lane))) return null
   if (typeof timeoutSec !== 'number' || !Number.isFinite(timeoutSec) || timeoutSec <= 0) return null
+  if (newFolder !== undefined && newFolder !== true) return null
   if (trust !== undefined && trust !== true) return null
   if (!text(workspace, 200)) return null
   const facts = factsOf(raw.facts)
@@ -131,6 +134,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     ...(profile !== undefined && { profile }),
     ...(device !== undefined && { device }),
     ...(lane !== undefined && { lane }),
+    ...(newFolder === true && { newFolder: true as const }),
     ...(trust === true && { trust: true as const }),
   }
 }

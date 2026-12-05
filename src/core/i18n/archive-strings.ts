@@ -9,6 +9,8 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.menu': 'Archive',
     'archive.sheetHint':
       'Take it off the board: its tab in herdr closes, Claude keeps the conversation. Return brings it back',
+    'archive.sheetHintNoReturn':
+      'Close its tab in herdr and remove the card: it has no session id, so it cannot be brought back and its reminders are dropped',
     'archive.open': 'Archive',
     'archive.openHint': 'Archive: sessions taken off the board, to find and bring back',
     'archive.menuOpen': 'Archive…',
@@ -28,15 +30,26 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.exited': 'It no longer runs in its pane',
     'archive.why.shellBusy': 'Something else runs in its pane now',
     'archive.why.herdr': 'herdr did not answer ({why})',
+    'archive.why.moving': 'It is being moved to the other agent; it can go once the move ends',
     'archive.why.already': 'It is in the archive already',
 
     // toasts
     'archive.done': '“{name}” archived',
+    'archive.doneNoReturn': 'Closing “{name}”: it has no session id, so it cannot be brought back once closed',
+    'archive.doneNoReturnHeld': [
+      'Closing “{name}”: it has no session id and cannot come back; its reminder will be dropped',
+      'Closing “{name}”: it has no session id and cannot come back; its {n} reminders will be dropped',
+    ],
     'archive.doneHeld': [
       '“{name}” archived, its reminder waits with it',
       '“{name}” archived, its {n} reminders wait with it',
     ],
     'archive.doneMany': ['{n} session archived', '{n} sessions archived'],
+    'archive.doneManyNoReturn': [
+      '{n} session closing (no session id, cannot come back)',
+      '{n} sessions closing (no session id, cannot come back)',
+    ],
+    'archive.doneManyMixed': '{n} archived ({k} without session id, cannot come back)',
     'archive.stayed': ['{n} stayed on the board: {why}', '{n} stayed on the board, e.g.: {why}'],
     'archive.return': 'Return',
     'archive.back': '“{name}” is back',
@@ -98,6 +111,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.err.busy': 'Its tab is closing right now: try again in a moment',
     'archive.err.closing': 'Its tab closes in a moment: Return it now, or remove it once it is closed',
     'archive.err.noTranscript': '“{name}” cannot come back: its conversation is not on this computer any more',
+    'archive.err.noSession': '“{name}” cannot come back: it had no session id',
     'archive.err.herdr': 'herdr did not answer ({why})',
     'archive.err.heldGone': 'That reminder is not in the archive any more',
     'archive.err.heldArchived': '“{name}” is in the archive too: move it to a session on the board',
@@ -110,6 +124,8 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.menu': 'В архив',
     'archive.sheetHint':
       'Убрать с доски: вкладка в herdr закроется, переписку хранит Claude. «Вернуть» поднимет сессию снова',
+    'archive.sheetHintNoReturn':
+      'Закрыть вкладку в herdr и убрать карточку: у неё нет id сессии, вернуть её не получится, а её напоминания удалятся',
     'archive.open': 'Архив',
     'archive.openHint': 'Архив: убранные с доски сессии, найти и вернуть',
     'archive.menuOpen': 'Архив…',
@@ -128,15 +144,28 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.exited': 'Она больше не работает в своей панели',
     'archive.why.shellBusy': 'В её панели теперь работает что-то другое',
     'archive.why.herdr': 'herdr не ответил ({why})',
+    'archive.why.moving': 'Переносится в другой агент; убрать можно, когда перенос закончится',
     'archive.why.already': 'Она уже в архиве',
 
     'archive.done': '«{name}» в архиве',
+    'archive.doneNoReturn': 'Закрываю «{name}»: у неё нет id сессии, после закрытия вернуть не получится',
+    'archive.doneNoReturnHeld': [
+      'Закрываю «{name}»: у неё нет id сессии, вернуть не получится; её напоминание удалится',
+      'Закрываю «{name}»: у неё нет id сессии, вернуть не получится; {n} напоминания удалятся',
+      'Закрываю «{name}»: у неё нет id сессии, вернуть не получится; {n} напоминаний удалятся',
+    ],
     'archive.doneHeld': [
       '«{name}» в архиве, её напоминание ждёт с ней',
       '«{name}» в архиве, {n} напоминания ждут с ней',
       '«{name}» в архиве, {n} напоминаний ждут с ней',
     ],
     'archive.doneMany': ['{n} сессия в архиве', '{n} сессии в архиве', '{n} сессий в архиве'],
+    'archive.doneManyNoReturn': [
+      '{n} сессия закрывается (без id, не вернуть)',
+      '{n} сессии закрываются (без id, не вернуть)',
+      '{n} сессий закрываются (без id, не вернуть)',
+    ],
+    'archive.doneManyMixed': '{n} в архив ({k} без id сессии, не вернуть)',
     'archive.stayed': [
       '{n} осталась на доске: {why}',
       '{n} остались на доске, например: {why}',
@@ -201,6 +230,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.err.busy': 'Её вкладка как раз закрывается: попробуй чуть позже',
     'archive.err.closing': 'Её вкладка вот-вот закроется: верни её сейчас или убери, когда закроется',
     'archive.err.noTranscript': '«{name}» не вернуть: её переписки больше нет на этом компьютере',
+    'archive.err.noSession': '«{name}» не вернуть: у неё не было id сессии',
     'archive.err.herdr': 'herdr не ответил ({why})',
     'archive.err.heldGone': 'Этого напоминания уже нет в архиве',
     'archive.err.heldArchived': '«{name}» тоже в архиве: перенеси напоминание в сессию на доске',

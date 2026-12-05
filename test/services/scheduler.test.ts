@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { openDb } from '../../src/adapters/db.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -104,6 +105,20 @@ describe('startScheduler', () => {
     await until(() => prompts(box).length === 1 && runs(box).length === 1)
     assert.deepEqual(prompts(box), ['[board reminder] check the CI run'])
     assert.equal(read(box, 'aaaaa1'), null)
+    assert.equal(runs(box)[0]?.result, 'sent')
+  })
+
+  test('continuation recovery failure leaves an ordinary reminder deliverable', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'aaaaa7', text: 'ordinary reminder', next: Date.now() - 1000 })
+    const db = openDb({ path: join(dirOf(box), '..', 'board.db') })
+    assert.ok(db)
+    db.db.exec('DROP TABLE thread_continuations')
+    db.close()
+    await scheduler(box, { threads: true })
+    await until(() => prompts(box).length === 1 && runs(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] ordinary reminder'])
     assert.equal(runs(box)[0]?.result, 'sent')
   })
 
@@ -803,4 +818,58 @@ test('a call report waits for a working session, then goes in as information; th
   assert.ok(prompt.startsWith(`[mokupilot call report]\n${text}\n\nThis is for your information`), prompt)
   assert.deepEqual([runs(box)[0]?.result, runs(box)[0]?.kind, runs(box)[0]?.text], ['sent', 'call', 'Release 2.4 call'])
   assert.equal(read(box, 'dddd01'), null)
+})
+
+describe('quiet window', () => {
+  const hhmm = (ms: number): string => new Date(ms).toISOString().slice(11, 16)
+  const around = (): Record<string, string> => ({
+    start: hhmm(Date.now() - HOUR),
+    end: hhmm(Date.now() + HOUR),
+    timeZone: 'UTC',
+  })
+
+  test('a reminder due inside the quiet window waits, not sent and not counted as waiting; it goes once the window is gone', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee1', text: 'not at night', at: Date.now() - 1000, next: Date.now() - 1000 })
+    const proc = await scheduler(box, { quietWindow: around() })
+    await sleep(1500)
+    assert.deepEqual(prompts(box), [])
+    assert.deepEqual(runs(box), [])
+    const held = read(box, 'eeeee1')
+    assert.ok(held)
+    assert.equal(held?.why, undefined)
+    assert.equal(held?.pendingSince, undefined)
+    assert.ok(
+      proc.messages.some(m => /quiet window .* due runs held until it ends/.test(String((m as { log?: string }).log))),
+    )
+    // The owner turns the window off in Settings: the held reminder goes on the next tick.
+    proc.send({ cfg: { quietWindow: null } })
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] not at night'])
+  })
+
+  test('outside the quiet window a due reminder goes as usual', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee2', text: 'by day', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box, {
+      quietWindow: { start: hhmm(Date.now() + HOUR), end: hhmm(Date.now() + 2 * HOUR), timeZone: 'UTC' },
+    })
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] by day'])
+  })
+
+  test('a window with a bad zone is ignored with a line in the log, and the reminder goes', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee3', text: 'bad zone', at: Date.now() - 1000, next: Date.now() - 1000 })
+    const proc = await scheduler(box, { quietWindow: { ...around(), timeZone: 'Mars/Olympus' } })
+    await until(() => prompts(box).length === 1)
+    assert.ok(
+      proc.messages.some(
+        m => (m as { log?: string }).log === 'schedule: quietWindow ignored: unknown time zone Mars/Olympus',
+      ),
+    )
+  })
 })

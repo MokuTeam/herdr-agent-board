@@ -36,6 +36,7 @@ export async function submitCodexReminder(
   pane: string,
   text: string,
   free: boolean,
+  permit?: () => boolean,
 ): Promise<ActionResult> {
   const session = item.session
   const path = deps.codex.transcriptPath(session ?? null)
@@ -55,6 +56,7 @@ export async function submitCodexReminder(
     if (status !== 'idle' && status !== 'done' && (free || status !== 'working'))
       return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
 
+    if (permit && !permit()) return { ok: false, error: 'Thread continuation cancelled' }
     // Even an RPC error can arrive after typing. Confirm from the journal before deciding the outcome.
     await cliWakeHerdr.prompt(pane, text).catch(() => {})
     const unknown = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const

@@ -145,6 +145,20 @@ describe('the tools', () => {
       'anna',
       'files',
     ])
+    expect(toolRun('agents', { op: 'send', to: 'anna', message: 'urgent', now: true }).argv).toEqual([
+      'send',
+      '--now',
+      '--',
+      'anna',
+      'urgent',
+    ])
+    expect(toolRun('agents', { op: 'send', to: 'anna', message: 'normal', now: false }).argv).toEqual([
+      'send',
+      '--',
+      'anna',
+      'normal',
+    ])
+    expect(bad('agents', { op: 'send', to: 'anna', message: 'hi', now: 'yes' })).toBe('now must be a boolean')
     expect(bad('agents', { op: 'send', to: 'anna', message: 'hi', files: [''] })).toMatch(/files must be paths/)
     expect(bad('agents', { op: 'send', to: 'anna', message: 'hi', files: 'x' })).toMatch(/files must be paths/)
     expect(toolRun('agents', { op: 'tail', to: 'anna [1a2b3c4d]' }).argv).toEqual(['tail', '--', 'anna [1a2b3c4d]'])

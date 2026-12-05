@@ -35,6 +35,15 @@ type Env = Record<string, string | undefined>
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // A word herdr takes as a command's first word, and types as it is.
 const PLAIN = /^[A-Za-z0-9_.-]+$/
+// A model name a resume line may carry (#1117): typed into a pane as one word, so letters, digits,
+// `.`, `_`, `:` and `-` only, and not a dash first, which would read as an option.
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/
+
+/** Whether `model` is a model name `board resume --model` takes and a wake line carries as it is. */
+export const plainModel = (model: string): boolean => MODEL.test(model)
+
+/** The usage's words for a model name that is not one. */
+export const MODEL_NEEDED = '--model needs a model name (letters, digits, . _ : -)'
 
 /** herdr's own Claude integration: the board's report stands in for it, with the command added. */
 export const RESUME_SOURCE = 'herdr:claude'
@@ -46,7 +55,7 @@ export const RESUME_AGENT = 'claude'
  */
 export const REPORT_DELAYS_MS: readonly number[] = [1000, 2000, 3000, 5000, 8000]
 
-export const RESUME_USAGE = 'board resume <session id> [--profile <id>]'
+export const RESUME_USAGE = 'board resume <session id> [--profile <id>] [--model <name>]'
 
 /** What the SessionStart hook knows of the session that starts. */
 export interface ResumeFacts {
@@ -95,8 +104,8 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
   return ['board', 'resume', f.session, ...(id && PLAIN.test(id) ? ['--profile', id] : [])]
 }
 
-/** The herdr command that reports `command` as the pane's resume command for the session. */
-export function reportArgs(pane: string, session: string, seq: number, command: readonly string[]): string[] {
+/** The herdr command that reports a Claude session id for `pane` (when herdr's own hook has not). */
+export function sessionReportArgs(pane: string, session: string, seq: number): string[] {
   return [
     'pane',
     'report-agent-session',
@@ -109,9 +118,12 @@ export function reportArgs(pane: string, session: string, seq: number, command: 
     String(seq),
     '--agent-session-id',
     session,
-    '--',
-    ...command,
   ]
+}
+
+/** The herdr command that reports `command` as the pane's resume command for the session. */
+export function reportArgs(pane: string, session: string, seq: number, command: readonly string[]): string[] {
+  return [...sessionReportArgs(pane, session, seq), '--', ...command]
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -134,21 +146,26 @@ export function herdrWakeResumes(settings: unknown, wakeConfig: unknown): boolea
 }
 
 /** `board resume`'s arguments; throws with the usage. */
-export function parseResume(args: readonly string[]): { session: string; profile?: string } {
+export function parseResume(args: readonly string[]): { session: string; profile?: string; model?: string } {
   let session: string | undefined
   let profile: string | undefined
+  let model: string | undefined
   for (let i = 0; i < args.length; i++) {
     const arg = String(args[i])
     if (arg === '--profile') {
       const value = args[++i]
       if (value === undefined) throw new Error(`--profile needs a profile id. ${RESUME_USAGE}`)
       profile = value
+    } else if (arg === '--model') {
+      const value = args[++i]
+      if (value === undefined || !plainModel(value)) throw new Error(`${MODEL_NEEDED}. ${RESUME_USAGE}`)
+      model = value
     } else if (arg.startsWith('-') || session !== undefined) throw new Error(`unexpected "${arg}". ${RESUME_USAGE}`)
     else session = arg
   }
   if (!session) throw new Error(`which session? ${RESUME_USAGE}`)
   if (!SESSION_ID.test(session)) throw new Error(`"${session}" is not a session id. ${RESUME_USAGE}`)
-  return { session, ...(profile !== undefined && { profile }) }
+  return { session, ...(profile !== undefined && { profile }), ...(model !== undefined && { model }) }
 }
 
 /** What `board resume` is asked, and what it finds. */
@@ -156,6 +173,8 @@ export interface ResumeInput {
   session: string
   /** The profile the report named. */
   profile?: string
+  /** The model to resume with (#1117, `--model`), a plainModel; none: what Claude would pick. */
+  model?: string
   /** The session's card: the folder its hooks reported decides, and its compact limit. */
   card: Pick<Card, 'profileDir' | 'compactAt'> | null
   profiles: readonly Profile[]
@@ -175,9 +194,9 @@ export interface ResumeInput {
  * env points to already leaves it as it is (`~/.claude` as the owner's shell spells it); the
  * default folder otherwise unsets it, any other sets it, spelled as its profile has it. Claude is
  * what the board starts sessions with (`launch.claude`, default `claude`) and the profile's `args`,
- * then `--resume <id>`; the profile's own start command is not run, as it may be an alias that
+ * then `--model <name>` when one is given (in place of a `--model` those had), then `--resume <id>`; the profile's own start command is not run, as it may be an alias that
  * only a shell knows, and its folder is the one set here. Throws when `launch.claude` is not valid
- * or picks its own session.
+ * or picks its own session, and when the model is not a plainModel.
  */
 export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: string | null } {
   const platform = o.platform ?? process.platform
@@ -186,7 +205,8 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   const program = [...claudeCommand(o.launch?.claude, o.launch?.args), ...(profile?.args ?? [])]
   if (choosesSession(program))
     throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot resume ${o.session}`)
-  const argv = [...program, '--resume', o.session]
+  if (o.model !== undefined && !plainModel(o.model)) throw new Error(`"${o.model}" is not a model name`)
+  const argv = [...(o.model === undefined ? program : withModel(program, o.model)), '--resume', o.session]
   const compactTokens = compactWindowTokens(o.card, o.compact)
   const dropCompact = compactTokens === null && Object.hasOwn(o.env, COMPACT_WINDOW_ENV)
   const dirChanged = !!dir && !sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir)
@@ -201,6 +221,17 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   if (compactTokens !== null) env[COMPACT_WINDOW_ENV] = String(compactTokens)
   else delete env[COMPACT_WINDOW_ENV]
   return { argv, env, dir }
+}
+
+/** `program` with `--model <model>` last, and without a `--model` it had (#1117). */
+function withModel(program: readonly string[], model: string): string[] {
+  const kept: string[] = []
+  for (let i = 0; i < program.length; i++) {
+    const word = String(program[i])
+    if (word === '--model') i++
+    else if (!word.startsWith('--model=')) kept.push(word)
+  }
+  return [...kept, '--model', model]
 }
 
 /** The profile a resume runs in, and the folder the card names: the card decides, else the profile named. */

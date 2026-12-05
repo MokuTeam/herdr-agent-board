@@ -61,3 +61,41 @@ afterAll(() => {
   expect(outside()).toEqual(OUTSIDE)
   for (const dir of dirs) expect(existsSync(dir)).toBe(false)
 })
+
+describe('isolatedHome() strips inherited HERDR_* vars and guards HERDR_BIN_PATH/HERDR_SOCKET_PATH (#1094)', () => {
+  let prev: Record<string, string | undefined> | null = null
+  const created: string[] = []
+
+  test('strips inherited HERDR_* vars and points bin and socket into temp dir', () => {
+    prev = {
+      HERDR_ENV: process.env.HERDR_ENV,
+      HERDR_PANE_ID: process.env.HERDR_PANE_ID,
+      HERDR_BIN_PATH: process.env.HERDR_BIN_PATH,
+      HERDR_SOCKET_PATH: process.env.HERDR_SOCKET_PATH,
+    }
+    process.env.HERDR_ENV = '1'
+    process.env.HERDR_PANE_ID = 'w9:p9'
+    process.env.HERDR_BIN_PATH = '/real/herdr'
+    process.env.HERDR_SOCKET_PATH = '/real/herdr.sock'
+    const dir = isolatedHome()
+    created.push(dir)
+    expect(process.env.HERDR_ENV).toBeUndefined()
+    expect(process.env.HERDR_PANE_ID).toBeUndefined()
+    expect(process.env.HERDR_BIN_PATH).toBe(join(dir, 'no-herdr.exe'))
+    expect(process.env.HERDR_SOCKET_PATH).toBe(join(dir, 'no-herdr.sock'))
+  })
+
+  afterAll(() => {
+    if (prev) {
+      expect(process.env.HERDR_ENV).toBe('1')
+      expect(process.env.HERDR_PANE_ID).toBe('w9:p9')
+      expect(process.env.HERDR_BIN_PATH).toBe('/real/herdr')
+      expect(process.env.HERDR_SOCKET_PATH).toBe('/real/herdr.sock')
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+    for (const dir of created) expect(existsSync(dir)).toBe(false)
+  })
+})

@@ -18,8 +18,10 @@ import { herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
+import { paneHolder } from '../../adapters/pane-guard.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
+import { readMoveRecord } from '../../adapters/switch-records.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
@@ -38,6 +40,7 @@ import { isPiItem } from '../../core/pi.ts'
 import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
+import { giveUpHow } from '../../core/session-switch.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
@@ -48,6 +51,7 @@ import {
   NAMED_POLL_MS,
   namedWaitMs,
   send,
+  sendUrgent,
   sleepSession,
   wake,
   wakeAnswers,
@@ -74,6 +78,7 @@ import { forkSession } from '../../services/launch/fork.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
+import { keptReason } from '../../services/session-switch.ts'
 import { sessionSpend } from '../../services/spend.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
 import { sendNow, stopTurn, turnIO } from '../../services/turn.ts'
@@ -251,6 +256,21 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       free,
       ...(draft && { draft: true }),
     })
+  })
+}
+
+function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
+  const { deps } = app
+  if ((body.session ?? null) !== (item.session ?? null))
+    return Promise.resolve({ ...changed(item), why: 'session changed in pane' })
+  const text = String(body.text ?? '').trim()
+  if (!text) return Promise.resolve({ ok: false, error: t('err.emptyMessage'), why: 'empty message' })
+  return app.gate(item.key, body.requestId ?? randomUUID(), ['urgent', body.session ?? null, text], async () => {
+    const fresh = await freshItem(deps, item)
+    const moved = item.sleeping && !!item.session
+    if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved))
+      return { ...changed(item), why: 'session changed in pane' }
+    return sendUrgent(deps, fresh, text)
   })
 }
 
@@ -442,6 +462,7 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
   'handoff',
   'stop',
   'sendnow',
+  'urgent',
 ])
 
 /**
@@ -449,6 +470,45 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
  * it lives in its own program and reads Team through the board's MCP.
  */
 const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
+
+/**
+ * What waits for the end of a move of the session to the other agent (#1117, services/session-switch.ts):
+ * what types into its pane, presses its keys, or ends or wakes it. Refused meanwhile, saying so;
+ * what goes through the schedule (a reminder, board send, a call's start) waits there instead, and
+ * `board send --now` (#1126), refused here with a `why`, falls back to it and follows the move.
+ */
+const MOVING_REFUSED: ReadonlySet<string> = new Set([
+  'wake',
+  'sleep',
+  'restart',
+  'message',
+  'answer',
+  'permit',
+  'stop',
+  'sendnow',
+  'urgent',
+  'archive',
+  'handoff',
+])
+/**
+ * The refusal while a move holds the card (its record) or its pane (another card's move, the target
+ * of a move kept as it is running there, say): a kept one names why and the way out. Null: none.
+ */
+async function moving(item: Item): Promise<Result | null> {
+  const own = readMoveRecord(item.key)
+  const held = !own && item.pane ? await paneHolder(item.pane) : null
+  const rec = own ?? (held ? readMoveRecord(held.key) : null)
+  if (!rec) return null
+  const kept = keptReason(rec)
+  return {
+    ok: false,
+    code: 'moving',
+    error: kept
+      ? t('switch.kept', { why: kept, how: giveUpHow(rec) })
+      : t('switch.moving', { name: rec.key === item.key ? item.name : rec.name }),
+    why: 'session is being moved to the other agent',
+  }
+}
 
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
@@ -465,6 +525,10 @@ async function act(
   if ((item.call || item.day) && !item.pane && IN_MOKUPILOT_REFUSED.has(action))
     return { ok: false, error: t('err.noPane') }
   if (item.service && !item.pane && SERVICE_REFUSED.has(action)) return { ok: false, error: t('err.noPane') }
+  if (MOVING_REFUSED.has(action)) {
+    const held = await moving(item)
+    if (held) return held
+  }
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })
@@ -476,6 +540,8 @@ async function act(
       return restart(deps, item, await body())
     case 'message':
       return message(app, item, await body())
+    case 'urgent':
+      return urgent(app, item, await body())
     case 'answer':
     case 'permit':
       return answer(app, item, action, await body())
@@ -501,7 +567,13 @@ async function act(
       deps.log(
         `archive ${item.name}: asked, its pane closes in ${grace / 1000} s${r.held ? `, ${r.held} schedule entries held` : ''}`,
       )
-      return { ok: true, held: r.held, dropped: r.dropped, closeAt: r.record.closeAt }
+      return {
+        ok: true,
+        held: r.held,
+        dropped: r.dropped,
+        closeAt: r.record.closeAt,
+        ...(!item.session && { noReturn: true }),
+      }
     }
     // A MokuPilot call whose agent is a fork of this session, in the session's own profile; no herdr in it.
     // Here or on the viewer's computer by the mode, and under `auto` by who asks (core/mokupilot-mode.ts).
@@ -798,6 +870,8 @@ export function sessionRoutes(app: SessionApp): Route[] {
       path: /^\/api\/session\/([^/]+)\/aside$/,
       guard: ['board-header', 'origin', 'fresh-data'],
       handle: withItem(async (item, req, ctx) => {
+        const held = await moving(item)
+        if (held) return json(409, held)
         const r = await askAside(app.deps, item, (await ctx.body()).question, { signal: req.signal })
         return json(r.ok ? 200 : 409, r)
       }),
@@ -805,7 +879,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
     // Actions that go through herdr wait for a board that can reach it; card edits and the rest do not.
     {
       method: 'POST',
-      path: /^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message)$/,
+      path: /^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message|urgent)$/,
       guard: ['board-header', 'fresh-data'],
       handle: action,
     },

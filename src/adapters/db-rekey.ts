@@ -1,7 +1,7 @@
 // SQLite schema scan and single-transaction rekey for board.db (#696).
 import type { Database } from 'bun:sqlite'
 import { closeSync, fsyncSync, openSync, writeSync } from 'node:fs'
-import { DB_SCHEMA_COLUMNS, rekeyColumnValue, rekeyKey, type TableRekeyCount } from '../core/db-rekey.ts'
+import { DB_SCHEMA_COLUMNS, type KeyMap, mapColumnValue, rekeyKey, type TableRekeyCount } from '../core/db-rekey.ts'
 import { type WatchWhat, wider } from '../core/work-threads.ts'
 import { type BoardDb, integrityOf } from './db.ts'
 
@@ -99,6 +99,11 @@ export interface DbRekeySummary {
 export function planDbRekey(db: Database, from: string, to: string): DbRekeySummary {
   const last = lastDbRekey(db)
   if (last?.from === from && last?.to === to) return { already: true, total: 0, tables: [] }
+  return { already: false, ...countDbKeys(db, key => rekeyKey(key, from, to)) }
+}
+
+/** Every row/column of `board.db` that `map` would change, counted; writes nothing. */
+export function countDbKeys(db: Database, map: KeyMap): { total: number; tables: TableRekeyCount[] } {
   const present = new Set(tableNames(db))
   const tables: TableRekeyCount[] = []
   let total = 0
@@ -114,7 +119,7 @@ export function planDbRekey(db: Database, from: string, to: string): DbRekeySumm
       let changed = 0
       for (const r of rows) {
         const str = typeof r.val === 'string' ? r.val : String(r.val)
-        if (rekeyColumnValue(kind, str, from, to).changed) changed++
+        if (mapColumnValue(kind, str, map).changed) changed++
       }
       if (changed > 0) {
         tables.push({ table, column: col, rows: changed })
@@ -123,7 +128,7 @@ export function planDbRekey(db: Database, from: string, to: string): DbRekeySumm
     }
   }
 
-  return { already: false, total, tables }
+  return { total, tables }
 }
 
 interface WatchDbRow {
@@ -144,14 +149,14 @@ interface CursorDbRow {
   asked: number
 }
 
-function rekeyThreadWatch(db: Database, from: string, to: string): number {
+function rekeyThreadWatch(db: Database, map: KeyMap): number {
   const rows = db
     .query('SELECT session, target, what, idle, wake, name, at, since FROM thread_watch')
     .all() as WatchDbRow[]
   let changed = 0
   const merged = new Map<string, WatchDbRow>()
   for (const r of rows) {
-    const nextSession = rekeyKey(r.session, from, to)
+    const nextSession = map(r.session)
     if (nextSession !== r.session) changed++
     const mapKey = `${nextSession}\0${r.target}`
     const prev = merged.get(mapKey)
@@ -179,12 +184,12 @@ function rekeyThreadWatch(db: Database, from: string, to: string): number {
   return changed
 }
 
-function rekeyThreadCursor(db: Database, from: string, to: string): number {
+function rekeyThreadCursor(db: Database, map: KeyMap): number {
   const rows = db.query('SELECT session, seq, at, asked FROM thread_cursor').all() as CursorDbRow[]
   let changed = 0
   const merged = new Map<string, CursorDbRow>()
   for (const r of rows) {
-    const nextSession = rekeyKey(r.session, from, to)
+    const nextSession = map(r.session)
     if (nextSession !== r.session) changed++
     const prev = merged.get(nextSession)
     if (!prev) {
@@ -225,67 +230,7 @@ export function applyDbRekey(
       if (!whole.ok) throw new Error(`backup verification failed: ${whole.detail}`)
     }
 
-    const present = new Set(tableNames(tx.db))
-    const tables: TableRekeyCount[] = []
-    let total = 0
-
-    for (const [table, spec] of Object.entries(DB_SCHEMA_COLUMNS)) {
-      if (!present.has(table)) continue
-      if (table === 'thread_watch') {
-        const rows = rekeyThreadWatch(tx.db, from, to)
-        if (rows > 0) {
-          tables.push({ table, column: 'session', rows })
-          total += rows
-        }
-        continue
-      }
-      if (table === 'thread_cursor') {
-        const rows = rekeyThreadCursor(tx.db, from, to)
-        if (rows > 0) {
-          tables.push({ table, column: 'session', rows })
-          total += rows
-        }
-        continue
-      }
-
-      const actualCols = new Set(tableColumns(tx.db, table))
-      const active = Object.entries(spec.columns).filter(([, kind]) => kind !== 'none')
-      const cols = active.filter(([col]) => actualCols.has(col))
-      if (!cols.length) continue
-
-      const colCounts = new Map<string, number>(cols.map(([c]) => [c, 0]))
-      const selectCols = cols.map(([c]) => q(c)).join(', ')
-      const rows = tx.db.query(`SELECT rowid AS _rowid, ${selectCols} FROM ${q(table)}`).all() as Record<
-        string,
-        unknown
-      >[]
-
-      for (const row of rows) {
-        const updates: { col: string; value: string }[] = []
-        for (const [col, kind] of cols) {
-          const raw = row[col]
-          if (raw === null || raw === undefined) continue
-          const str = typeof raw === 'string' ? raw : String(raw)
-          const r = rekeyColumnValue(kind, str, from, to)
-          if (r.changed && r.value !== null) {
-            updates.push({ col, value: r.value })
-            colCounts.set(col, (colCounts.get(col) ?? 0) + 1)
-          }
-        }
-        if (updates.length) {
-          const sets = updates.map(u => `${q(u.col)} = ?`).join(', ')
-          const vals = updates.map(u => u.value)
-          tx.db.query(`UPDATE ${q(table)} SET ${sets} WHERE rowid = ?`).run(...vals, row._rowid as number)
-        }
-      }
-
-      for (const [col, count] of colCounts) {
-        if (count > 0) {
-          tables.push({ table, column: col, rows: count })
-          total += count
-        }
-      }
-    }
+    const { total, tables } = rewriteDbKeys(tx.db, key => rekeyKey(key, from, to))
 
     tx.journal({
       store: 'db',
@@ -297,4 +242,72 @@ export function applyDbRekey(
 
     return { already: false, total, tables }
   })
+}
+
+/**
+ * Rewrites every session-key column of `board.db` (DB_SCHEMA_COLUMNS) through `map`; a watch or
+ * cursor that lands on a session's existing one is merged into it. Run it inside a write
+ * transaction (BoardDb.write): it commits whole or not at all with it.
+ */
+export function rewriteDbKeys(db: Database, map: KeyMap): { total: number; tables: TableRekeyCount[] } {
+  const present = new Set(tableNames(db))
+  const tables: TableRekeyCount[] = []
+  let total = 0
+
+  for (const [table, spec] of Object.entries(DB_SCHEMA_COLUMNS)) {
+    if (!present.has(table)) continue
+    if (table === 'thread_watch') {
+      const rows = rekeyThreadWatch(db, map)
+      if (rows > 0) {
+        tables.push({ table, column: 'session', rows })
+        total += rows
+      }
+      continue
+    }
+    if (table === 'thread_cursor') {
+      const rows = rekeyThreadCursor(db, map)
+      if (rows > 0) {
+        tables.push({ table, column: 'session', rows })
+        total += rows
+      }
+      continue
+    }
+
+    const actualCols = new Set(tableColumns(db, table))
+    const active = Object.entries(spec.columns).filter(([, kind]) => kind !== 'none')
+    const cols = active.filter(([col]) => actualCols.has(col))
+    if (!cols.length) continue
+
+    const colCounts = new Map<string, number>(cols.map(([c]) => [c, 0]))
+    const selectCols = cols.map(([c]) => q(c)).join(', ')
+    const rows = db.query(`SELECT rowid AS _rowid, ${selectCols} FROM ${q(table)}`).all() as Record<string, unknown>[]
+
+    for (const row of rows) {
+      const updates: { col: string; value: string }[] = []
+      for (const [col, kind] of cols) {
+        const raw = row[col]
+        if (raw === null || raw === undefined) continue
+        const str = typeof raw === 'string' ? raw : String(raw)
+        const r = mapColumnValue(kind, str, map)
+        if (r.changed && r.value !== null) {
+          updates.push({ col, value: r.value })
+          colCounts.set(col, (colCounts.get(col) ?? 0) + 1)
+        }
+      }
+      if (updates.length) {
+        const sets = updates.map(u => `${q(u.col)} = ?`).join(', ')
+        const vals = updates.map(u => u.value)
+        db.query(`UPDATE ${q(table)} SET ${sets} WHERE rowid = ?`).run(...vals, row._rowid as number)
+      }
+    }
+
+    for (const [col, count] of colCounts) {
+      if (count > 0) {
+        tables.push({ table, column: col, rows: count })
+        total += count
+      }
+    }
+  }
+
+  return { total, tables }
 }

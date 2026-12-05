@@ -1,3 +1,4 @@
 [test]
 root = "./test"
+preload = ["./test/support/herdr-guard.ts"]
 # Bun 1.4 reads no test timeout here: `bun run test` passes --timeout=30000 (AGENTS.md, #358).

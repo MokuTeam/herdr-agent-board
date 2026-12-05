@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -583,4 +584,153 @@ test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude prof
   assert.equal(created.status, 202)
   assert.deepEqual(starts[1]?.body.workspace, { create: 'atlas' })
   assert.equal(starts[1]?.body.agent, 'agy')
+})
+
+test('#1145 remote path outside the target roots is refused before a start', async () => {
+  const root = tmp()
+  const { deps, starts, node } = nodeWith(root)
+  Object.assign(node, { folders: 'strict' })
+  mkdirSync(node.workRoot)
+  const outside = join(root, 'outside')
+  mkdirSync(outside)
+  const answer = await createNodeLaunch(deps).answer(repoBody({ source: { kind: 'path', cwd: outside } }))
+  assert.notEqual(answer.status, 202, JSON.stringify(answer))
+  assert.match(JSON.stringify(answer), /outside the configured roots/)
+  assert.equal(starts.length, 0)
+  assert.equal(existsSync(join(root, 'launches')), false)
+})
+
+test('#1145 missing mapped checkout stops before fallback, clone or fetch', async () => {
+  const root = tmp()
+  const { deps, starts, node } = nodeWith(root)
+  Object.assign(node, { folders: 'strict', repos: { 'example.test/acme/atlas': join(root, 'missing') } })
+  mkdirSync(node.workRoot)
+  const gitCalls: string[] = []
+  deps.known = () => {
+    gitCalls.push('known')
+    return []
+  }
+  deps.repo = {
+    clone: async () => {
+      gitCalls.push('clone')
+      return { ok: false, why: 'fixture' }
+    },
+    fetch: async () => {
+      gitCalls.push('fetch')
+      return { ok: false, why: 'fixture' }
+    },
+    state: async () => {
+      gitCalls.push('state')
+      return { ok: false, why: 'fixture' }
+    },
+    move: moveTo,
+    identity: repoIdentity,
+    setIdentity: setRepoIdentity,
+  }
+  const answer = await createNodeLaunch(deps).answer(repoBody())
+  assert.notEqual(answer.status, 202)
+  assert.deepEqual(gitCalls, [])
+  assert.match(JSON.stringify(answer), /configured checkout.*unavailable/)
+  assert.equal(starts.length, 0)
+  assert.deepEqual(readdirSync(node.workRoot), [])
+})
+
+test('#1145 a registered checkout uses its actual origin and preserves allowed worktree isolation', async () => {
+  const root = tmp()
+  const { deps, starts, node } = nodeWith(root)
+  const { bare } = remote(root)
+  mkdirSync(node.workRoot)
+  const own = join(root, 'My Atlas % checkout')
+  const worktreeRoot = join(root, 'worktrees')
+  mkdirSync(worktreeRoot)
+  git(root, 'clone', '--quiet', bare, own)
+  git(own, 'remote', 'set-url', 'origin', 'https://example.test/foreign/atlas.git')
+  Object.assign(node, { folders: 'strict', repos: { 'example.test/acme/atlas': own }, worktreeRoot })
+  const req = repoBody({
+    source: {
+      kind: 'repo',
+      url: 'https://example.test/acme/atlas.git',
+      ref: 'main',
+      subdir: 'src',
+      worktree: { branch: 'fix/one' },
+    },
+  })
+  const denied = await createNodeLaunch(deps).answer(req)
+  assert.match(JSON.stringify(denied), /must be the checkout.*Check its Git origin/)
+  assert.equal(starts.length, 0)
+  assert.deepEqual(readdirSync(worktreeRoot), [])
+  assert.equal(existsSync(join(own, '.git', 'FETCH_HEAD')), false)
+
+  git(own, 'remote', 'set-url', 'origin', 'https://example.test/acme/atlas.git')
+  const allowed = await createNodeLaunch(deps).answer(req)
+  assert.equal(allowed.status, 202, JSON.stringify(allowed))
+  const wanted = join(realpathSync(worktreeRoot), 'My Atlas % checkout', 'fix-one')
+  assert.equal(starts[0]?.body.cwd, join(wanted, 'src'))
+  assert.equal(starts[0]?.body.worktree, null)
+  assert.equal(git(wanted, 'branch', '--show-current'), 'fix/one')
+  assert.equal(git(own, 'branch', '--show-current'), 'main')
+})
+
+test('#1145 Win32 target accepts native aliases and refuses C: paths before writes or a pane', async () => {
+  const root = tmp()
+  const native: Record<string, string> = {
+    'd:\\work': 'D:\\Work',
+    'd:\\work\\project files': 'D:\\Work\\Project Files',
+    'd:\\work\\projec~1': 'D:\\Work\\Project Files',
+    'd:\\work\\link': 'C:\\Outside',
+    'd:\\work\\worktree': 'C:\\Outside',
+    'c:\\outside': 'C:\\Outside',
+  }
+  const { deps, starts, node } = nodeWith(root, {
+    platform: 'win32',
+    realDir: path => {
+      const resolved = native[path.toLowerCase()]
+      if (!resolved) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      return resolved
+    },
+  })
+  Object.assign(node, { folders: 'strict', workRoot: 'd:\\work' })
+  const launch = createNodeLaunch(deps)
+  for (const cwd of ['c:\\OUTSIDE', 'D:\\Work\\link', 'D:\\Work\\worktree', 'D:relative']) {
+    const res = await launch.answer(repoBody({ profile: '', agent: 'codex', source: { kind: 'path', cwd } }))
+    assert.equal(res.status, 400, JSON.stringify(res))
+  }
+  const escaped = await launch.answer(
+    repoBody({
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'D:\\Work\\link\\new', newFolder: true },
+    }),
+  )
+  assert.equal(escaped.status, 400)
+  assert.equal(starts.length, 0)
+  assert.equal(existsSync(join(root, 'launches')), false)
+  const unselected = await launch.answer(
+    repoBody({
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'D:\\Work\\new' },
+    }),
+  )
+  assert.equal(unselected.status, 400)
+  const selected = await launch.answer(
+    repoBody({
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'D:\\Work\\new', newFolder: true },
+    }),
+  )
+  assert.equal(selected.status, 202)
+  assert.equal(starts[0]?.body.cwd, 'D:\\Work\\new')
+  assert.equal(starts[0]?.body.newFolder, true)
+  const accepted = await launch.answer(
+    repoBody({
+      id: OTHER,
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'd:\\WORK\\PROJEC~1' },
+    }),
+  )
+  assert.equal(accepted.status, 202)
+  assert.equal(starts[1]?.body.cwd, 'D:\\Work\\Project Files')
 })

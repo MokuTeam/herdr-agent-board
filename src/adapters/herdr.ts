@@ -2,6 +2,7 @@
 // (Unix socket or Windows named pipe), so plugins should call herdr through it.
 
 import { execFile } from 'node:child_process'
+import { statSync } from 'node:fs'
 import { isAgentStatus } from '../core/board.ts'
 import type { PaneProcesses } from '../core/board-pane.ts'
 import { CODEX_AGENT, resumedCodexSession } from '../core/codex.ts'
@@ -9,7 +10,8 @@ import type { AgentStatus } from '../core/types.ts'
 import { stableWorkdeskSid, workdeskAgent } from '../core/workdesk-topology.ts'
 import { isRecord } from './json-store.ts'
 
-const BIN = process.env.HERDR_BIN_PATH || 'herdr'
+/** The herdr CLI to run: HERDR_BIN_PATH (set by herdr or a test sandbox), else `herdr` from PATH. */
+export const herdrBin = (env: NodeJS.ProcessEnv = process.env): string => env.HERDR_BIN_PATH || 'herdr'
 
 export class HerdrError extends Error {
   code: string | undefined
@@ -83,11 +85,44 @@ export interface HerdrSnapshot {
 
 const asString = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+/** The herdr commands that type into a pane or close it, by their first two words; the pane is the third. */
+const WRITES = new Map<string, ReadonlySet<string>>([
+  ['pane', new Set(['run', 'send-keys', 'send-text', 'close'])],
+  ['agent', new Set(['prompt', 'send-keys'])],
+])
+
+/**
+ * The pane a herdr command types into or closes, or starts an agent in (`agent start --pane`); null
+ * for every other command (a read, a rename).
+ */
+export function paneWritten(args: readonly string[]): string | null {
+  if (args[0] === 'agent' && args[1] === 'start') {
+    const end = args.indexOf('--')
+    const own = end < 0 ? args : args.slice(0, end)
+    const at = own.indexOf('--pane')
+    return at > 1 ? (own[at + 1] ?? null) : null
+  }
+  const pane = args[2]
+  return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
+}
+
 /** `env`: herdr's environment instead of this process's. */
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
+  const pane = paneWritten(args)
+  if (pane === null) return exec(args, timeoutMs, env)
+  // Nothing is typed into a pane whose session is being moved to the other agent (#1117), but by the
+  // move. The guard loads with the first such write: a hook and a read load and look at nothing.
+  return import('./pane-guard.ts').then(async guard => {
+    const refused = await guard.paneHeld(pane)
+    if (refused !== null) throw new HerdrError(args, 'moving', refused)
+    return exec(args, timeoutMs, env)
+  })
+}
+
+function exec(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      BIN,
+      herdrBin(env),
       args,
       { encoding: 'utf8', timeout: timeoutMs ?? 0, windowsHide: true, maxBuffer: 32 << 20, ...(env && { env }) },
       (err, stdout, stderr) => {
@@ -135,10 +170,40 @@ const PANE_STRINGS = [
   'terminal_id',
 ]
 
+const DELETED_CWD_SUFFIX = ' (deleted)'
+
+function isExistingDir(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Linux `/proc/<pid>/cwd` appends ` (deleted)` once a process's folder is unlinked, even after
+ * another folder is created at the same path (#1106). Strip that suffix when the recreated folder
+ * exists now (and the raw name itself is not a real folder); leave non-Linux and other paths
+ * untouched with no filesystem calls.
+ */
+export function resolveProcessCwd(
+  cwd: string,
+  opts?: { platform?: NodeJS.Platform; isDir?: (path: string) => boolean },
+): string {
+  const platform = opts?.platform ?? process.platform
+  if (platform !== 'linux' || !cwd.endsWith(DELETED_CWD_SUFFIX)) return cwd
+  const stripped = cwd.slice(0, -DELETED_CWD_SUFFIX.length)
+  if (!stripped) return cwd
+  const isDir = opts?.isDir ?? isExistingDir
+  if (isDir(cwd)) return cwd
+  return isDir(stripped) ? stripped : cwd
+}
+
 /** A pane in herdr's answers as the board reads it (asSnapshot's); null without a `pane_id`. */
 export function asPane(v: unknown): HerdrPane | null {
   if (!isRecord(v) || typeof v.pane_id !== 'string') return null
   const pane: HerdrPane = stringsOnly({ ...v, pane_id: v.pane_id }, PANE_STRINGS)
+  if (pane.cwd) pane.cwd = resolveProcessCwd(pane.cwd)
   const session = pane.agent_session
   if (isRecord(session))
     pane.agent_session = { ...session, value: typeof session.value === 'string' ? session.value : null }
@@ -248,12 +313,19 @@ export function asAgent(answer: unknown): HerdrAgent | null {
 }
 
 /** The agent in a pane, or null when the pane has none. */
-export async function agentGet(pane: string, timeoutMs = 30_000): Promise<HerdrAgent | null> {
+export async function agentGet(
+  pane: string,
+  timeoutMs = 30_000,
+  includeTerminal = false,
+): Promise<(HerdrAgent & { terminal?: string | null }) | null> {
   const answer = await herdr(['agent', 'get', pane], timeoutMs)
   const agent = asAgent(answer)
-  if (agent?.kind !== CODEX_AGENT || agent.session) return agent
+  if (!agent) return null
+  if (!includeTerminal && (agent.kind !== CODEX_AGENT || agent.session)) return agent
   const terminal = isRecord(answer) && isRecord(answer.agent) ? stringAt(answer.agent, 'terminal_id') : null
-  return { ...agent, session: (await resumedSession(pane, terminal ?? '')) ?? null }
+  const session =
+    agent.kind === CODEX_AGENT && !agent.session ? await resumedSession(pane, terminal ?? '') : agent.session
+  return { ...agent, session, ...(includeTerminal && { terminal }) }
 }
 
 const isPid = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0

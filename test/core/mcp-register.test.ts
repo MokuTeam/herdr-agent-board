@@ -104,7 +104,7 @@ describe('planCodexToml', () => {
     expect(next).toBe(`model = "gpt-5"\n\n[mcp_servers.figma]\nurl = "https://mcp.figma.com/mcp"\n\n${block}\n`)
     expect(planCodexToml(next, URL)).toBeNull()
   })
-  test('an older table of ours is replaced where it stood, sub-tables too; the comment of the next table stays', () => {
+  test('an older table gets the new URL and missing headers without dropping other settings', () => {
     const text = [
       'a = 1',
       '[mcp_servers."agent-board"]',
@@ -119,8 +119,31 @@ describe('planCodexToml', () => {
       '',
     ].join('\n')
     expect(planCodexToml(text, URL)).toBe(
-      ['a = 1', block, '', '# the projects', '[projects."/w"]', 'trust_level = "trusted"', ''].join('\n'),
+      text.replace('url = "http://127.0.0.1:1/mcp"', `${codexMcpBlock(URL)[2]}\nurl = "${URL}"`),
     )
+  })
+  test('changing only the URL keeps the original formatting of correct headers', () => {
+    const text =
+      "[mcp_servers.agent-board]\nurl = 'old#url' # endpoint\nenv_http_headers = {'X-Board-Pane'='HERDR_PANE_ID'}"
+    expect(planCodexToml(text, URL)).toBe(text.replace("'old#url'", `"${URL}"`))
+  })
+  test('an implicit parent can be added without removing its existing tools', () => {
+    const text = '[mcp_servers.agent-board.tools.team]\napproval_mode = "approve"\n'
+    expect(planCodexToml(text, URL)).toBe(`${block}\n${text}`)
+    expect(planCodexToml(`${block}\n${text}`, null)).toBe('')
+  })
+  test('a multiline URL is replaced without editing the adjoining multiline owner value', () => {
+    const url = 'url = """\nold#url\n""" # endpoint'
+    const text = [
+      '[mcp_servers.agent-board]',
+      'enabled_tools = [',
+      '  "team", # team only',
+      ']',
+      url,
+      'env_http_headers = { "X-Board-Pane" = "HERDR_PANE_ID" }',
+      '',
+    ].join('\n')
+    expect(planCodexToml(text, URL)).toBe(text.replace(url, `url = "${URL}" # endpoint`))
   })
   test('CRLF files keep CRLF', () => {
     const text = 'a = 1\r\n'

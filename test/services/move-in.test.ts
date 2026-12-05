@@ -603,3 +603,59 @@ test('node move-in resolves Windows-style paths with spaces from node.repos and 
     cwd: 'C:\\Users\\Roman\\212.132.106.55\\srv\\git\\centium-liferemembered',
   })
 })
+
+test('#1145 move-in rechecks the target checkout before fetch, writes or resume', async () => {
+  const worktreeRoot = join(home, 'worktrees')
+  mkdirSync(worktreeRoot)
+  const profile = join(home, '.claude')
+  mkdirSync(profile, { recursive: true })
+  writeFileSync(join(profile, '.credentials.json'), '{}')
+  const address = 'github.com/anna/atlas'
+  const node = {
+    id: 'target',
+    port: 12430,
+    listen: 'loopback' as const,
+    tls: false,
+    relay: null,
+    folders: 'strict' as const,
+    workRoot: join(home, 'shared'),
+    worktreeRoot,
+    repos: { [address]: co },
+  }
+  const real = defaultMoveRepo()
+  let writes = 0
+  let origin = 'github.com/another/atlas'
+  const m = moveIn({
+    node: () => node,
+    exists: path => path.includes('.credentials.json') || existsSync(path),
+    repo: {
+      ...real,
+      origin: async () => ({ root: co, origin }),
+      fetch: async dir => {
+        writes++
+        return real.fetch(dir)
+      },
+      clone: async () => {
+        throw new Error('strict move must not clone')
+      },
+      addWorktree: async () => {
+        throw new Error('the existing branch already has a checkout')
+      },
+    },
+  })
+  const p = await pack(m, {})
+  expect(await m.check(p)).toMatchObject({ ok: false, why: expect.stringContaining('Check its Git origin') })
+  expect(await m.commit(p)).toMatchObject({ ok: false, error: 'repo' })
+  expect(writes).toBe(0)
+  expect(started).toEqual([])
+
+  origin = address
+  const allowed = await m.check(p)
+  expect(allowed).toMatchObject({ ok: true, cwd: realpathSync(co) })
+  expect(writes).toBe(1)
+  // The check is not an authorization receipt: the next call checks the current origin again.
+  origin = 'github.com/other/atlas'
+  expect(await m.commit(p)).toMatchObject({ ok: false, error: 'repo' })
+  expect(writes).toBe(1)
+  expect(started).toEqual([])
+})

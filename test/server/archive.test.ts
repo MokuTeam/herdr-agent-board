@@ -1910,3 +1910,117 @@ if (process.platform !== 'win32') {
     }
   }, 60_000)
 }
+
+test('pane-only session (no session id): refused while working or with a draft, closed and removed when done', async () => {
+  const box = await sandbox()
+  const dir = join(box.dir, 'verify-work')
+  mkdirSync(dir, { recursive: true })
+  const paneId = 'w5:p5E'
+  const paneKey = `pane-${paneId}`
+  const cardPath = join(box.cards, `${paneKey.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(cardPath, JSON.stringify({ key: paneKey, name: 'verify-agent-board-180', category: 'personal' }))
+
+  const paneOnlyHerdr = (opts: { status?: string; typed?: string; gone?: boolean } = {}) => {
+    const { status = 'done', typed = '', gone = false } = opts
+    const pane = {
+      pane_id: paneId,
+      tab_id: 'w5:t5E',
+      workspace_id: 'w5',
+      agent: 'claude',
+      agent_session: null,
+      agent_status: status,
+      cwd: dir,
+      terminal_title_stripped: 'verify-agent-board-180',
+      label: 'verify-agent-board-180',
+    }
+    const panes = gone ? [] : [pane]
+    box.state({
+      'api snapshot': {
+        result: { snapshot: { panes, tabs: [], workspaces: [{ workspace_id: 'w5', label: 'Personal' }] } },
+      },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr replies not_found once closed
+      'pane get': gone ? NOT_FOUND : { until: ['tab close', 'pane close'], then: NOT_FOUND, result: { pane } },
+      'pane list': { result: { panes } },
+      'agent get': {
+        result: { agent: gone ? null : { agent: 'claude', agent_status: status, agent_session: null } },
+      },
+      'agent read': { text: screen(typed) },
+      'tab close': { result: null },
+      'pane close': { result: null },
+      'workspace list': { result: { workspaces: [{ workspace_id: 'w5', label: 'Personal' }] } },
+    })
+  }
+
+  // Multi-profile config with unknown profile on the card: pane-only does not require profile resolution.
+  const work = join(box.env.HOME as string, '.claude-work')
+  mkdirSync(join(box.env.HOME as string, '.claude'), { recursive: true })
+  mkdirSync(work, { recursive: true })
+  boardConfig(box, {
+    language: 'en',
+    port: 9,
+    wakeUrl: null,
+    categories: CATEGORIES,
+    profiles: [
+      { id: 'default', title: 'Default', dir: join(box.env.HOME as string, '.claude') },
+      { id: 'work', title: 'Work', dir: work },
+    ],
+  })
+
+  const cli = async (args: string[], env: Record<string, string> = {}) => {
+    const out = await box.run('cli', { args, env }).exited
+    return { code: out.code, out: `${out.stdout}${out.stderr}`.trim() }
+  }
+
+  // 1. Working pane-only session is refused by both CLI and HTTP API.
+  paneOnlyHerdr({ status: 'working' })
+  const workingCli = await cli(['archive', '--session', 'verify-agent-board-180'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  assert.equal(workingCli.code, 1)
+  assert.match(workingCli.out, /verify-agent-board-180 stays on the board: it is working/)
+  assert.equal(existsSync(cardPath), true)
+
+  const b = await board(box, {
+    categories: CATEGORIES,
+    profiles: [
+      { id: 'default', title: 'Default', dir: join(box.env.HOME as string, '.claude') },
+      { id: 'work', title: 'Work', dir: work },
+    ],
+  })
+  try {
+    const workingRes = await b.post('/api/archive', { op: 'archive', keys: [paneKey], immediate: true })
+    assert.equal(workingRes.status, 409)
+    assert.equal((workingRes.body.failed as { why?: string }[])[0]?.why, 'archive.why.working')
+
+    // 2. Pane-only session with draft text is refused.
+    paneOnlyHerdr({ status: 'done', typed: 'unsent draft' })
+    await b.refresh()
+    const draftRes = await b.post('/api/archive', { op: 'archive', keys: [paneKey], immediate: true })
+    assert.equal(draftRes.status, 409)
+    assert.equal((draftRes.body.failed as { why?: string }[])[0]?.why, 'archive.why.draft')
+
+    // 3. Done pane-only session via HTTP POST /api/archive (immediate): closes tab, removes card, no archive record left.
+    paneOnlyHerdr({ status: 'done' })
+    await b.refresh()
+    const doneRes = await b.post('/api/archive', { op: 'archive', keys: [paneKey], immediate: true })
+    assert.equal(doneRes.status, 200, JSON.stringify(doneRes.body))
+    assert.equal(doneRes.body.done?.[0]?.noReturn, true)
+    assert.ok(calls(box).includes('tab close w5:t5E'), JSON.stringify(calls(box)))
+    assert.equal(existsSync(cardPath), false)
+    assert.deepEqual((await b.list()).records, [])
+
+    // 4. Done pane-only session via `board archive --session verify-agent-board-180`: clear message, pane closed, card gone.
+    writeFileSync(cardPath, JSON.stringify({ key: paneKey, name: 'verify-agent-board-180', category: 'personal' }))
+    paneOnlyHerdr({ status: 'done' })
+    const okCli = await cli(['archive', '--session', 'verify-agent-board-180'], { CLAUDE_CODE_SESSION_ID: OTHER })
+    assert.equal(okCli.code, 0, okCli.out)
+    assert.match(
+      okCli.out,
+      /^ok · closed verify-agent-board-180: its pane is closed; it has no session id, so it cannot be brought back from the archive/,
+    )
+    assert.equal(existsSync(cardPath), false)
+    assert.equal(existsSync(join(stateDir(box), 'archive', `${paneKey.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)), false)
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 40_000)
