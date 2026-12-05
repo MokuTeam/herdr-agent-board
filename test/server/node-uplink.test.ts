@@ -14,6 +14,7 @@
 // - A thread notice the master holds for the node's session is typed into the node's fake herdr.
 // - Without `node`: no `/api/node/call`, and `board thread` writes this board's own database.
 import { expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1292,6 +1293,87 @@ test('Claude thread turn verifies the native SID independently of fork, term and
   ])
   expect(replay[0]?.argv).toEqual(['turn', 'start', '100', '0', 'p1'])
 })
+
+test('paired Codex continuation reserves one revision and dispatches to its authenticated device', async () => {
+  const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: { on: true, cases: true }, scheduleTickSec: 0.2 },
+    panes: (_id, box) =>
+      pane(box).map(p => ({ ...p, agent: 'codex', agent_session: { value: sid }, agent_status: 'working' })),
+  })
+  const [node, other] = pair.nodes
+  if (!node || !other) throw new Error('need both nodes')
+  const target = `@${node.id}:${sid}`
+  for (const n of [node, other]) {
+    nodeConfigFile(n)
+    await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+  }
+  writeConfig(pair.master.box, pair.masterConfig)
+  const made = await cli(other.box, [
+    '--session',
+    sid,
+    'thread',
+    'new',
+    '--lane',
+    'atlas',
+    '--to',
+    target,
+    'Partial scan',
+  ])
+  expect(made.code, made.stderr).toBe(0)
+  // Seed the existing flag to exercise the lifecycle and dispatcher before the CLI opt-in is implemented.
+  const db = new Database(join(stateFolder(pair.master.box), 'board.db'))
+  try {
+    db.query("UPDATE threads SET continue_local = 1 WHERE key = 'atlas-1'").run()
+    const runs = () => db.query('SELECT phase FROM thread_continuations').all()
+    async function turn(n: PairNode, event: 'UserPromptSubmit' | 'Stop') {
+      await nativeHook(n, 'codex-hook', { hook_event_name: event, session_id: sid, prompt: 'Scan' })
+      const dir = join(stateFolder(n.box), 'node', 'outbox')
+      await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+    }
+    await turn(node, 'UserPromptSubmit')
+    const post = await cli(node.box, [
+      '--session',
+      sid,
+      'thread',
+      'post',
+      'atlas-1',
+      '--state',
+      '9 checked, 0 submitted',
+    ])
+    expect(post.code, post.stderr).toBe(0)
+    await turn(other, 'Stop')
+    expect(runs()).toEqual([])
+    await turn(node, 'Stop')
+    expect(runs()).toHaveLength(1)
+    await turn(node, 'Stop')
+    expect(runs()).toHaveLength(1)
+    node.box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: pane(node.box).map(p => ({ ...p, agent: 'codex', agent_session: { value: sid } })),
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+      'agent get': {
+        result: { agent: { pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, agent_status: 'idle' } },
+      },
+      'agent prompt': { result: {} },
+      'agent read': { text: SCREEN },
+    })
+    await waitFor('continuation delivered to opted-in device', async () =>
+      prompts(node.box).some(p => p[3]?.includes('atlas-1 checkpoint rev')),
+    )
+    expect(prompts(other.box)).toHaveLength(0)
+  } finally {
+    db.close()
+  }
+}, 60_000)
 
 async function nativeHook(
   node: PairNode,
