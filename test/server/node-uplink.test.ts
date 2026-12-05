@@ -13,10 +13,20 @@
 //   without their paths; `POST /api/node/call` is not on the door.
 // - A thread notice the master holds for the node's session is typed into the node's fake herdr.
 // - Without `node`: no `/api/node/call`, and `board thread` writes this board's own database.
-import { expect, test } from 'bun:test'
+
 import { Database } from 'bun:sqlite'
+import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
@@ -1296,12 +1306,29 @@ test('Claude thread turn verifies the native SID independently of fork, term and
 
 test('paired Codex continuation reserves one revision and dispatches to its authenticated device', async () => {
   const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const codexPane = (box: Sandbox, status: 'working' | 'idle') => ({
+    ...pane(box)[0],
+    pane_id: 'p1',
+    terminal_id: 'term-original',
+    agent: 'codex',
+    agent_session: { value: sid },
+    agent_status: status,
+  })
+  const rollout = (box: Sandbox) =>
+    join(box.dir, 'codex', 'sessions', '2026', '12', '05', `rollout-2026-12-05T09-00-00-${sid}.jsonl`)
   const pair = await nodePair({
     count: 2,
     env: ENV,
     masterCfg: { threads: { on: true, cases: true }, scheduleTickSec: 0.2 },
-    panes: (_id, box) =>
-      pane(box).map(p => ({ ...p, agent: 'codex', agent_session: { value: sid }, agent_status: 'working' })),
+    masterPanes: () => [],
+    panes: (_id, box) => [codexPane(box, 'working')],
+    nodeCfg: () => ({ refreshSec: 0.2 }),
+    nodeEnv: () => ({ BOARD_CODEX_DELIVERY_MS: '5000' }),
+    nodeSetup: (_id, box) => {
+      box.env.CODEX_HOME = join(box.dir, 'codex')
+      mkdirSync(join(box.env.CODEX_HOME, 'sessions', '2026', '12', '05'), { recursive: true })
+      writeFileSync(rollout(box), `${JSON.stringify({ type: 'session_meta', payload: { id: sid, cwd: box.dir } })}\n`)
+    },
   })
   const [node, other] = pair.nodes
   if (!node || !other) throw new Error('need both nodes')
@@ -1337,8 +1364,8 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
   try {
     db.query("UPDATE threads SET continue_local = 1 WHERE key = 'atlas-1'").run()
     const runs = () => db.query('SELECT phase FROM thread_continuations').all()
-    async function turn(n: PairNode, event: 'UserPromptSubmit' | 'Stop') {
-      await nativeHook(n, 'codex-hook', { hook_event_name: event, session_id: sid, prompt: 'Scan' })
+    async function turn(n: PairNode, event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') {
+      await nativeHook(n, 'codex-hook', { hook_event_name: event, session_id: sid, prompt })
       const dir = join(stateFolder(n.box), 'node', 'outbox')
       await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
     }
@@ -1360,25 +1387,38 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     expect(runs()).toHaveLength(1)
     await turn(node, 'Stop')
     expect(runs()).toHaveLength(1)
+    const idle = codexPane(node.box, 'idle')
     node.box.state({
       'api snapshot': {
         result: {
           snapshot: {
-            panes: pane(node.box).map(p => ({ ...p, agent: 'codex', agent_session: { value: sid } })),
+            panes: [idle],
             tabs: [],
             workspaces: [],
           },
         },
       },
-      'agent get': {
-        result: { agent: { pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, agent_status: 'idle' } },
-      },
+      'agent get': { result: { agent: idle } },
+      'pane get': { result: { pane: idle } },
       'agent prompt': { result: {} },
-      'agent read': { text: SCREEN },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
     })
-    await waitFor('continuation delivered to opted-in device', async () =>
-      prompts(node.box).some(p => p[3]?.includes('atlas-1 checkpoint rev')),
+    const prompt = await waitFor(
+      'continuation delivered to opted-in device',
+      async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
     )
+    appendFileSync(
+      rollout(node.box),
+      `${JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+      })}\n`,
+    )
+    await turn(other, 'UserPromptSubmit', prompt)
+    expect(runs()).toEqual([{ phase: 'dispatching' }])
+    await turn(node, 'UserPromptSubmit', prompt)
+    expect(runs()).toEqual([{ phase: 'started' }])
+    expect(prompts(node.box)).toHaveLength(1)
     expect(prompts(other.box)).toHaveLength(0)
   } finally {
     db.close()
