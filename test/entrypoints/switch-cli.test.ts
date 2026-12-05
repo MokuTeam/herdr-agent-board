@@ -411,8 +411,14 @@ describe("board switch for another device's session, on a master", () => {
       remote: async word => (word === 'far away' ? '@server-1:abc' : null),
     })
     expect(out).toMatchObject({ ok: true, text: 'moved there' })
+    await runSwitch({
+      ...ctx({ port: web.port }, ['--to', 'agy', '--allow-cut']),
+      target: 'far away',
+      remote: async word => (word === 'far away' ? '@server-1:abc' : null),
+    })
     expect(web.recovered).toEqual([
       { path: '/api/session/%40server-1%3Aabc/switch', body: { to: 'claude:work', model: 'opus', trust: true } },
+      { path: '/api/session/%40server-1%3Aabc/switch', body: { to: 'agy', allowCut: true } },
     ])
   })
 

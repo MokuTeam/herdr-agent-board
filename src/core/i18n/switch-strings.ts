@@ -68,6 +68,13 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.rewound':
       'Refused: the conversation of “{name}” was rewound to before the point the log read last, so what follows is a fork',
     'switch.err.changedWhileRead': 'Refused: the conversation of “{name}” changed on disk while it was read. Try again',
+    'switch.err.agyCut':
+      'Refused: “{name}” would hand agy {size} bytes of conversation, above the limit of {limit}: agy may not show its model the start of the conversation, and would not say so. Compact it in Claude Code with /compact and move again, or move anyway with --allow-cut',
+    'switch.cut': 'agy may not show its model the start of the conversation: {size} bytes, above the limit of {limit}',
+    'switch.err.imageMissing':
+      'Refused: the log of “{name}” does not hold an image of the conversation ({image}), so the conversation cannot be written for agy',
+    'switch.toolsCut':
+      'Tool results agy will show its model cut after their first 48 KiB (agy tells the model so): {count}',
     'switch.err.agyRunning':
       'Refused: step {step} (type {type}) of “{name}” still runs in agy. Wait for it, then switch',
     'switch.err.agyGate': 'Refused: the board does not read or write agy conversations here: {reasons}',
@@ -182,6 +189,13 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.rewound':
       'Отказ: разговор «{name}» откатили раньше места, до которого лог читал в прошлый раз, дальше уже развилка',
     'switch.err.changedWhileRead': 'Отказ: разговор «{name}» изменился на диске, пока его читали. Попробуй ещё раз',
+    'switch.err.agyCut':
+      'Отказ: «{name}» передал бы agy {size} байт разговора, больше предела {limit}: agy может не показать модели начало разговора и не скажет об этом. Сожми его в Claude Code командой /compact и перенеси снова, или перенеси всё равно с --allow-cut',
+    'switch.cut': 'agy может не показать модели начало разговора: {size} байт, больше предела {limit}',
+    'switch.err.imageMissing':
+      'Отказ: в логе «{name}» нет картинки из разговора ({image}), поэтому разговор не записать для agy',
+    'switch.toolsCut':
+      'Результатов инструментов, которые agy покажет модели обрезанными после первых 48 КиБ (agy скажет ей об этом): {count}',
     'switch.err.agyRunning': 'Отказ: шаг {step} (тип {type}) у «{name}» ещё идёт в agy. Дождись его, потом переноси',
     'switch.err.agyGate': 'Отказ: доска здесь не читает и не пишет разговоры agy: {reasons}',
     'switch.err.agyNoDb':

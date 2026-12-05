@@ -1254,7 +1254,7 @@ failure, the old session stays untouched.
 
 ## Switch
 
-`board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust]` (or
+`board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut]` (or
 `--session <id|name|pane>`) moves a live Claude Code session to Antigravity (`agy`), or an agy
 session to Claude Code, in its own pane and with its whole conversation, not a summary as Handoff
 gives. The card stays the same card under the new session's id: its lane, note, threads, time,
@@ -1274,7 +1274,17 @@ box or helpers running, is in another agent than Claude Code or agy, has a turn-
 sleep waiting in the schedule, when the separate herdr-wake plugin runs (turn it off, or use
 Handoff), when the web board is off or does not answer, when the log's head cannot be read or lost
 its mark of a session the board wrote, when an agy step still runs, or when agy's storage is of a
-version the board does not know. Once the source left its pane, a failure undoes the move: the
+version the board does not know. A move to agy also refuses when the conversation's view (after
+its last compaction) is longer than the limit, 1.4 MB as agy counts it (measured on agy 1.5.24:
+text as UTF-8 bytes, a tool result's text as agy shows it, its first 48 KiB, and an image by its
+pixels, width x height / 250 and at least 3,400, one whose PNG or JPEG header cannot be read as
+2000 x 2000): agy may not show its model the start, and would not say so. The limit sits under
+agy's own cut (1,475,648 by this measure was still shown whole), so a conversation a little over
+it may be shown whole. Compact it with `/compact` and move again, or move anyway with
+`--allow-cut`, and the outcome says agy may not show the start. The outcome also says how many
+tool results agy will show its model cut after their first 48 KiB (agy tells the model so); that
+is never a refusal. A move to agy is refused too, `--allow-cut` or not, when the log does not hold
+an image of the conversation (its file is gone): agy could not be written. Once the source left its pane, a failure undoes the move: the
 target's files are removed (an agy conversation through `agy conversations clean`), the source is
 started again in the pane. While a move is under way, the page's actions that type into the pane
 (a message, Stop, Send now, an answer, wake, sleep, restart, archive, handoff, a side question)
@@ -1312,7 +1322,7 @@ process that started the move has it: the record holds the system's stamp of tha
 Windows), compared as text, no clock read. A record without a stamp (from an earlier build, or
 written where the system does not say) and a machine where the stamp cannot be read go by the pid
 alone: a pid given out again reads as the move's until that process ends.
-`POST /api/session/<key>/switch` with `{ to, model?, trust? }`
+`POST /api/session/<key>/switch` with `{ to, model?, trust?, allowCut? }`
 runs `board switch --json` as a child of the web board; `{ giveUp: true }` gives the move up there,
 by its record.
 

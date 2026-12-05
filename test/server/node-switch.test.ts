@@ -83,6 +83,12 @@ describe("board switch for a node's session", () => {
     expect(switched).toEqual([])
   })
 
+  test('--allow-cut goes to the node as it came, as --trust does', async () => {
+    const { proxy, asked } = proxyWith(() => Response.json({ ok: false, error: 'Refused: x' }, { status: 409 }))
+    await post(proxy, { to: 'agy', allowCut: true })
+    expect(asked).toEqual([{ path: `/api/session/${OLD}/switch`, body: { to: 'agy', allowCut: true } }])
+  })
+
   test('a refusal there comes back as it is, and nothing moves here', async () => {
     const { proxy, switched } = proxyWith(() => Response.json({ ok: false, error: 'Refused: x' }, { status: 409 }))
     expect(await post(proxy, { to: 'agy' })).toEqual({ status: 409, body: { ok: false, error: 'Refused: x' } })

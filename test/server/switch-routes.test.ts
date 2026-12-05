@@ -149,6 +149,8 @@ describe('the routes', () => {
       ['switch', '--to', 'claude:work', '--model', 'opus', '--trust', '--json', '--session', KEY],
     ])
     expect(f.changed).toBe(1)
+    await call(f, path, { to: 'agy', allowCut: true })
+    expect(f.runs.at(-1)).toEqual(['switch', '--to', 'agy', '--allow-cut', '--json', '--session', KEY])
   })
 
   test("on a node a master claimed: refused from the node's own page; the master's door runs it as the master's", async () => {

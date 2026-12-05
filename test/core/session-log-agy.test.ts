@@ -23,7 +23,17 @@ import {
   RewoundError,
   type SessionEvent,
 } from '../../src/core/session-log.ts'
-import { importAgy, renderAgy, SUMMARY_PREFIX } from '../../src/core/session-log-agy.ts'
+import {
+  AGY_TOOL_SHOWN,
+  AGY_VIEW_LIMIT,
+  agyImageCost,
+  agyViewSize,
+  importAgy,
+  renderAgy,
+  SUMMARY_PREFIX,
+  utf8Bytes,
+} from '../../src/core/session-log-agy.ts'
+import { jpegHeader, pngHeader } from '../support/image-headers.ts'
 
 const SRC = 'f7d3c2a1-0000-4000-8000-00000000000a'
 const NEW = '0b1e2d3c-0000-4000-8000-00000000000b'
@@ -124,6 +134,161 @@ function agyRow(idx: number, type: number, status: number, body: Field[], meta: 
   }
 }
 const agyCall = [str(1, 'call_42'), str(2, 'run_command'), str(3, '{"CommandLine":"ls"}')]
+
+const bytesOf = (s: string): number => new TextEncoder().encode(s).length
+/** A blob reader for a view with no images. */
+const none = (): undefined => undefined
+
+describe('what a move hands agy, as agy counts it', () => {
+  test("the view's UTF-8 bytes, 90 for each event and its images; what the summary covers is not counted", () => {
+    // The summary and the note as the renderer writes them.
+    const written = (e: SessionEvent): string => JSON.parse(renderAgy([e], opts).transcript[0] ?? '{}').content
+    const note = log.at(-1) as SessionEvent
+    const text = [
+      SUMMARY_PREFIX,
+      'We looked at notes.txt.',
+      'Read notes.txt and chip.png, Привет 50%',
+      'Reading both.',
+      'Bash',
+      JSON.stringify({ command: 'cat "a b.txt"', timeout: 5 }),
+      'passphrase: OPAL-7',
+      'Read',
+      JSON.stringify({ file_path: 'C:\\Work\\chip.png' }),
+      'chip.png',
+      'OPAL-7, and the chip is green.',
+      written(note),
+    ]
+    expect(written(note)).toContain('Skill body: always answer briefly.')
+    // The summary and the 7 events after it; the user's message before it is out of the view. The
+    // chip's 11 bytes hold no header to read: it counts as 2000 x 2000.
+    expect(agyViewSize(log, opts.blob)).toEqual({ bytes: bytesOf(text.join('')) + 8 * 90 + 16_000, toolsCut: 0 })
+    expect(agyViewSize(log.slice(1), opts.blob)).toEqual(agyViewSize(log, opts.blob))
+    // Without the summary, every event is in the view.
+    const plain = log.filter(e => e.kind !== 'summary')
+    expect(agyViewSize(plain, opts.blob).bytes).toBe(
+      agyViewSize(log, opts.blob).bytes -
+        bytesOf(`${SUMMARY_PREFIX}We looked at notes.txt.`) +
+        bytesOf('before the summary'),
+    )
+    expect(AGY_VIEW_LIMIT).toBe(1_400_000)
+  })
+
+  test('a note and a summary count as the renderer writes them: the note in its system wrapper, the summary after its prefix', () => {
+    const shown = (e: SessionEvent): string => JSON.parse(renderAgy([e], opts).transcript[0] ?? '{}').content
+    const note: SessionEvent = { ...base('n2', 9), kind: 'note', text: 'n'.repeat(100), source: 'skill' }
+    expect(agyViewSize([note], none)).toEqual({ bytes: bytesOf(shown(note)) + 90, toolsCut: 0 })
+    expect(bytesOf(shown(note))).toBeGreaterThan(100)
+    // A summary is written as a user's message, its prefix first.
+    const summary: SessionEvent = { ...base('s2', 9), kind: 'summary', text: 's'.repeat(100) }
+    expect(shown(summary)).toContain(`${SUMMARY_PREFIX}${'s'.repeat(100)}`)
+    expect(agyViewSize([summary], none)).toEqual({ bytes: bytesOf(SUMMARY_PREFIX) + 100 + 90, toolsCut: 0 })
+  })
+
+  test('UTF-8 bytes are counted as an encoder writes them, without its copy', () => {
+    const mixed = [
+      'plain ASCII',
+      'Привет, мир',
+      '中文字符',
+      'a 🙂 b',
+      'lone \ud800 high',
+      'lone \udc00 low',
+      'end \ud83d',
+      '',
+    ]
+    for (const s of [...mixed, mixed.join('')]) expect(utf8Bytes(s)).toBe(new TextEncoder().encode(s).length)
+    // 1, 2, 3 and 4 bytes, and 3 for a lone surrogate.
+    expect(['a', 'я', '中', '🙂', '\ud800'].map(utf8Bytes)).toEqual([1, 2, 3, 4, 3])
+  })
+
+  test('Cyrillic text counts its bytes, not its characters: agy budgets bytes', () => {
+    const said: SessionEvent = { ...base('u9', 9), kind: 'user', parts: [{ type: 'text', text: 'Привет, мир' }] }
+    // Nine letters of two bytes each, a comma and a space.
+    expect(agyViewSize([said], none)).toEqual({ bytes: 9 * 2 + 2 + 90, toolsCut: 0 })
+  })
+
+  test("a tool result counts as agy shows it, its first 48 KiB and the notice, and is counted cut; a user's or an assistant's text is not cut", () => {
+    const result = (ref: string, text: string): SessionEvent => ({
+      ...base(ref, 9),
+      kind: 'tool_result',
+      call: 'toolu_01AbC',
+      parts: [{ type: 'text', text }],
+    })
+    // 24,576 letters of two bytes: 49,152 bytes, as much as agy shows of one result.
+    const atCap = 'я'.repeat(24_576)
+    expect(AGY_TOOL_SHOWN).toBe(49_152)
+    expect(agyViewSize([result('r8', atCap)], none)).toEqual({ bytes: 49_152 + 90, toolsCut: 0 })
+    expect(agyViewSize([result('r8', `${atCap}a`)], none)).toEqual({ bytes: 49_182 + 90, toolsCut: 1 })
+    expect(agyViewSize([result('r8', 'x'.repeat(100_000)), result('r9', 'y')], none)).toEqual({
+      bytes: 49_182 + 90 + 1 + 90,
+      toolsCut: 1,
+    })
+    const long = 'x'.repeat(100_000)
+    const talk: SessionEvent[] = [
+      { ...base('u8', 8), kind: 'user', parts: [{ type: 'text', text: long }] },
+      { ...base('a8', 9), kind: 'assistant', text: long, calls: [] },
+    ]
+    expect(agyViewSize(talk, none)).toEqual({ bytes: 2 * (100_000 + 90), toolsCut: 0 })
+  })
+
+  test('an image costs its pixels / 250, at least 3,400, by the size in its header', () => {
+    expect(agyImageCost(pngHeader(1, 1))).toBe(3_400)
+    expect(agyImageCost(pngHeader(500, 500))).toBe(3_400)
+    expect(agyImageCost(pngHeader(1000, 1000))).toBe(4_000)
+    expect(agyImageCost(pngHeader(2000, 1000))).toBe(8_000)
+    expect(agyImageCost(jpegHeader(2000, 1000))).toBe(8_000)
+    expect(agyImageCost(jpegHeader(3000, 3000, 0xc2))).toBe(36_000)
+  })
+
+  test('an image of the view whose blob is not there is named, the first one, for the move to refuse', () => {
+    const shots = new Map([['wide', pngHeader(2000, 1000)]])
+    const image = (name: string) => ({ type: 'image' as const, mime: 'image/png', blob: name })
+    const view: SessionEvent[] = [
+      { ...base('u7', 7), kind: 'user', parts: [image('wide')] },
+      { ...base('r7', 8), kind: 'tool_result', call: 'toolu_01AbC', parts: [image('gone-1'), image('gone-2')] },
+    ]
+    expect(agyViewSize(view, name => shots.get(name))).toMatchObject({ missing: 'gone-1' })
+    expect(agyViewSize(view.slice(0, 1), name => shots.get(name))).not.toHaveProperty('missing')
+  })
+
+  test('an image whose size cannot be read counts as 2000 x 2000: another format, a cut header, no blob', () => {
+    expect(agyImageCost(new TextEncoder().encode('GIF89a\x20\x03\x58\x02'))).toBe(16_000)
+    expect(agyImageCost(pngHeader(3000, 3000).subarray(0, 20))).toBe(16_000)
+    // A PNG that claims a side past what any image has: not a 17-digit cost.
+    expect(agyImageCost(pngHeader(2 ** 32 - 1, 2 ** 32 - 1))).toBe(16_000)
+    expect(agyImageCost(undefined)).toBe(16_000)
+  })
+
+  test("a view's images count on top of its text, a user's as a tool result's, and a tool result's past its cut", () => {
+    const shots = new Map([
+      ['wide', pngHeader(2000, 1000)],
+      ['big', jpegHeader(3000, 3000)],
+      ['small', pngHeader(100, 100)],
+      ['gif', new TextEncoder().encode('GIF89a\x20\x03\x58\x02')],
+    ])
+    const blob = (name: string) => shots.get(name)
+    const image = (name: string) => ({ type: 'image' as const, mime: 'image/png', blob: name })
+    const view: SessionEvent[] = [
+      { ...base('u7', 7), kind: 'user', parts: [{ type: 'text', text: 'look' }, image('small')] },
+      {
+        ...base('r7', 8),
+        kind: 'tool_result',
+        call: 'toolu_01AbC',
+        parts: [{ type: 'text', text: 'shot' }, image('wide')],
+      },
+      {
+        ...base('r8', 9),
+        kind: 'tool_result',
+        call: 'toolu_01AbC',
+        parts: [{ type: 'text', text: 'x'.repeat(60_000) }, image('big')],
+      },
+      { ...base('u9', 10), kind: 'user', parts: [image('gif')] },
+    ]
+    expect(agyViewSize(view, blob)).toEqual({
+      bytes: 4 + 90 + 3_400 + (4 + 90 + 8_000) + (49_182 + 90 + 36_000) + (90 + 16_000),
+      toolsCut: 1,
+    })
+  })
+})
 
 describe('render, then import', () => {
   const out = renderAgy(log, opts)
