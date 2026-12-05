@@ -1924,6 +1924,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           }
           const a = Object.values(agys).find(s => agySleeperPane(snap, s)?.pane_id === pane)
           if (a) {
+            // Held by its id: a move that waits for wake to forget it (#1129), its pane the target's no more.
+            if (heldSession(a.session)) return { ok: false, why: 'busy', error: MOVING }
             const r = await wakeAgyNow(a, snap)
             return r.ok ? { ok: true } : { ok: false, why: 'line', error: r.error }
           }

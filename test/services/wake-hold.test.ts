@@ -402,6 +402,40 @@ test("a sleeper's move that waits for wake to forget it (#1129): its old session
   expect(await engine.wake('Notes')).not.toEqual({ ok: false, error: MOVING })
 })
 
+test("an agy sleeper held by its id (#1129): the router's wakePane of its own pane refused, nothing typed; let go of, woken there as before", async () => {
+  const at = Date.now() - MINUTE
+  // Moved to Claude Code, wake did not forget it; the target exited, and its pane shows a shell again.
+  const w = world({
+    panes: [{ pane_id: 'w1:p3', tab_id: 't1', workspace_id: 'w1', cwd: PROJECT }],
+    agys: {
+      [AGY]: { session: AGY, name: 'Notes', pane: 'w1:p3', workspace: 'w1', cwd: PROJECT, argv: [], slept_at: at },
+    },
+  })
+  const agy: AgyOps = {
+    newTab: async () => {
+      throw new Error('no new tab in this test')
+    },
+    newWorkspace: async () => {
+      throw new Error('no new workspace in this test')
+    },
+    exists: () => true,
+    home: w.dir,
+    herdr: w.io,
+    hasConversation: () => true,
+    agyProcess: async () => null,
+    hasRunningHelpers: () => false,
+    reportSession: async () => {},
+  }
+  const engine = createWakeEngine({ ...w.deps, agy })
+  expect(engine.hold(AGY, AGY)).toMatchObject({ ok: true })
+  expect(await engine.wakePane('w1:p3')).toEqual({ ok: false, why: 'busy', error: MOVING })
+  expect(touched(w.io)).toEqual([])
+  // Let go of: the router wakes it in its own pane, as before.
+  expect(engine.release(AGY, AGY)).toEqual({ ok: true, released: true })
+  expect(await engine.wakePane('w1:p3')).not.toEqual({ ok: false, why: 'busy', error: MOVING })
+  expect(touched(w.io).length).toBeGreaterThan(0)
+})
+
 test('a hold runs out after ten minutes; release lets go only of the session it names', async () => {
   const w = world({ panes: [claudePane('w1:p1', SID)] })
   const engine = createWakeEngine(w.deps)
