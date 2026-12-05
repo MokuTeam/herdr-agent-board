@@ -55,8 +55,9 @@ export const same = (a: string | null | undefined, b: string | null | undefined)
 
 /**
  * Why the session cannot move to `to` now, as an i18n key, or '' when it can, from what the card
- * says: another agent than Claude Code or agy, still starting, asleep, in no pane, no native session
- * id (a card keyed pane-<id>: its conversation cannot be found), the session that
+ * says: another agent than Claude Code or agy, still starting, in no pane while it runs (one asleep
+ * moves without waking, #1129: in its own pane, or in a new tab where wake closed it), no native
+ * session id (a card keyed pane-<id>: its conversation cannot be found), the session that
  * asks (it is mid-turn running this command), already in that agent (Claude to Claude is board
  * move), then handoff's checks: no folder, mid-turn, a dialog, helpers running.
  */
@@ -64,8 +65,7 @@ export function switchBlock(it: SwitchCandidate, to: SwitchTarget, caller: Switc
   const from = switchAgentOf(it)
   if (!from) return 'switch.err.otherAgent'
   if (it.launchOnly || it.launch) return 'switch.err.starting'
-  if (it.sleeping) return 'switch.err.asleep'
-  if (!it.pane) return 'switch.err.noPane'
+  if (!it.pane && !it.sleeping) return 'switch.err.noPane'
   if (!it.session) return 'switch.err.noSession'
   if (same(caller.by, it.key) || same(caller.pane, it.pane)) return 'switch.err.self'
   if (from === to.agent) return from === CLAUDE_AGENT ? 'switch.err.sameClaude' : 'switch.err.sameAgy'
@@ -142,6 +142,12 @@ export interface ItemSwitching {
    * for a node's card the master cannot name, core/node-items.ts).
    */
   kept?: { why: string; how?: string }
+  /**
+   * The card moved already, and its move, kept, waits only for wake to forget the old session (#1129,
+   * services/session-switch.ts): it holds no pane, so what types into the card's pane goes on, as the
+   * service lets it; another move of the card waits (switch.err.kept).
+   */
+  waitsForWake?: true
 }
 
 /** How long a card shows how its move ended (#1119): ten minutes. */

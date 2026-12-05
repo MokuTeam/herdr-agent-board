@@ -81,13 +81,12 @@ describe("a card's menu", () => {
     expect(cardMenu(call, { ...ctx, switchTo: BOTH })).toEqual(cardMenu(call, ctx))
   })
 
-  test('gray with the reason the move refuses with: mid-turn, a dialog, helpers, asleep, no session id', () => {
+  test('gray with the reason the move refuses with: mid-turn, a dialog, helpers, no session id', () => {
     for (const [fields, key] of [
       [{ status: 'working' }, 'switch.err.working'],
       [{ status: 'blocked' }, 'switch.err.dialog'],
       [{ helpers: { running: 1 } }, 'switch.err.helpers'],
       [{ helpers: { workflows: 2 } }, 'switch.err.helpers'],
-      [{ sleeping: true, status: 'sleeping' }, 'switch.err.asleep'],
       [{ session: null }, 'switch.err.noSession'],
     ] as const) {
       const it = { ...claude, ...fields }
@@ -95,10 +94,6 @@ describe("a card's menu", () => {
       const sw = find(cardMenu(it, { ...ctx, switchTo: BOTH }), 'switch')
       expect([key, sw?.disabled, sw?.reason]).toEqual([key, true, t(key, { name: NAME, agent: 'claude' })])
     }
-    // Asleep, in the words a move asked of it says (review point 3).
-    expect(find(cardMenu({ ...claude, sleeping: true }, { ...ctx, switchTo: BOTH }), 'switch')?.reason).toBe(
-      `Refused: “${NAME}” is asleep. Wake it, then switch`,
-    )
     // An agy card names its own agent; in Russian too.
     const ru1 = find(cardMenu({ ...agy, status: 'working' }, { ...ctx, t: ru, switchTo: BOTH }), 'switch')
     expect(ru1?.reason).toBe(ru('switch.err.working', { name: NAME, agent: 'agy' }))
@@ -108,6 +103,39 @@ describe("a card's menu", () => {
       'switch',
     )
     expect([away?.disabled, away?.reason]).toEqual([true, 's1 is offline'])
+  })
+
+  test('a sleeping card (#1129): offered, in its pane or in none (wake closed it); wake off is the service’s refusal, at run time', () => {
+    for (const pane of ['w1:p1', null]) {
+      const it = { ...claude, pane, sleeping: true, status: 'sleeping' }
+      expect(switchBlock(it, { agent: 'agy' })).toBe('')
+      const sw = find(cardMenu(it, { ...ctx, switchTo: BOTH }), 'switch')
+      expect([pane, sw?.label, sw?.disabled, sw?.reason]).toEqual([pane, 'Switch to agy…', undefined, undefined])
+    }
+    const a = find(
+      cardMenu({ ...agy, sleeping: true, status: 'sleeping' }, { ...ctx, t: ru, switchTo: BOTH }),
+      'switch',
+    )
+    expect([a?.label, a?.disabled]).toEqual(['Перенести в Claude…', undefined])
+    // Awake in no pane: nowhere to move it, as before.
+    expect(switchBlock({ ...claude, pane: null }, { agent: 'agy' })).toBe('switch.err.noPane')
+  })
+
+  test('moved, its move waiting for wake to forget the old session (#1129): what goes into its pane is free, as the service lets it; Switch gray with the service’s refusal; Give up there', () => {
+    const why = t('switch.wakeUnforgotten', { name: NAME, target: 'agy', why: 'wake is busy' })
+    const how = 'board switch 0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b --give-up'
+    const mark = { to: 'agy', phase: 'committing', at: 1, kept: { why, how } } as const
+    const waits = { ...agy, switching: { ...mark, waitsForWake: true } } as const
+    const m = cardMenu(waits, { ...ctx, switchTo: BOTH, archiveWhy: '' })
+    for (const id of ['write', 'sleep', 'restart', 'handoff', 'archive'])
+      expect([id, find(m, id)?.disabled, find(m, id)?.reason]).toEqual([id, undefined, undefined])
+    const sw = find(m, 'switch')
+    expect([sw?.disabled, sw?.reason]).toEqual([true, t('switch.err.kept', { why, how })])
+    expect([find(m, 'giveUp')?.label, find(m, 'giveUp')?.disabled]).toEqual(['Give up the move', undefined])
+    expect(find(find(m, 'copy')?.submenu, 'copy:giveUp')?.label).toBe('Command that gives the move up')
+    // The same move with no flag: held as any kept move.
+    const kept = cardMenu({ ...agy, switching: mark }, { ...ctx, switchTo: BOTH, archiveWhy: '' })
+    expect([find(kept, 'write')?.disabled, find(kept, 'write')?.reason]).toEqual([true, t('switch.kept', { why, how })])
   })
 
   test('an entry of the schedule that acts on the session holds the move back, in the service’s words, after its own rules', () => {

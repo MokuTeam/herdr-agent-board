@@ -8,7 +8,12 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.otherAgent':
       'Refused: board switch moves Claude Code and agy sessions only. For {agent}, use board handoff',
     'switch.err.starting': 'Refused: “{name}” is still starting',
-    'switch.err.asleep': 'Refused: “{name}” is asleep. Wake it, then switch',
+    'switch.err.asleep':
+      'Refused: “{name}” is asleep and wake is off, so what wake keeps of it would outlast the move. Turn wake on (Settings → Sleep and wake), or wake it, then switch',
+    'switch.err.woke':
+      'Not moved: “{name}” is no longer asleep as wake left it (woken, or its pane taken meanwhile). Nothing was changed; switch it again',
+    'switch.err.folderGone':
+      'Refused: the folder of “{name}” is gone ({cwd}), and its pane was closed when it went to sleep: there is nowhere to start it',
     'switch.err.noPane': 'Refused: “{name}” does not run in a herdr pane, so there is no pane to move it in',
     'switch.err.self':
       'Refused: “{name}” cannot move itself while it runs this command. Run board switch from another terminal',
@@ -57,6 +62,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.gaveUp.wake': 'Wake no longer holds pane {pane}',
     'switch.err.nodeLost':
       'The answer of node "{device}" did not come back: the link dropped after the move was asked, so it may still run there. Its card shows how it ends',
+    'switch.gaveUp.wakeSession': 'Wake no longer holds session {session}',
     'switch.err.scheduled':
       'Refused: “{name}” has a {kind} waiting in the schedule ({id}). Let it run or remove it, then switch',
     'switch.err.plugin':
@@ -93,6 +99,10 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Not moved: the conversation for {target} could not be written: {why}. “{name}” was started again',
     'switch.err.paneTaken': 'Not moved: pane {pane} no longer shows a shell prompt, so nothing was typed there',
     'switch.err.notReady': 'Not moved: {target} did not come up in pane {pane} in time. “{name}” was started again',
+    'switch.err.writeAsleep':
+      'Not moved: the conversation for {target} could not be written: {why}. “{name}” sleeps on as it did',
+    'switch.err.notReadyAsleep':
+      'Not moved: {target} did not come up in pane {pane} in time. “{name}” sleeps on as it did',
     'switch.err.notReadyKept':
       '{target} did not come up in pane {pane} in time and still runs there: the move stays open, and the web board looks at it again in a while to finish or undo it',
     'switch.err.commit':
@@ -112,10 +122,20 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.ok': 'ok · moved “{name}” to {target} in pane {pane} ({session})',
     'switch.left': 'Not carried over as it was: {list}',
     'switch.undone': 'Also: {list}',
+    'switch.undone.tabLeft': 'pane {pane}, opened for the move, was left open: it shows no shell prompt',
+    'switch.undone.tabClose': 'pane {pane}, opened for the move, could not be closed: {why}',
+    'switch.undone.lineLeft': 'the wake line of “{name}” was not typed back into pane {pane}: it shows no shell prompt',
     'switch.recover.rolledBack': 'A move of “{name}” was cut short: undone{woken}',
     'switch.recover.resume': '“{name}” runs nowhere now; to start it again: {resume}',
+    'switch.recover.asleep': '“{name}” sleeps on as it did, and wakes as before',
     'switch.recover.woken': ', and “{name}” started again in pane {pane}',
     'switch.recover.committed': 'A move of “{name}” to {target} was cut short after {target} came up: finished',
+    'switch.wakeUnforgotten':
+      '“{name}” moved to {target}, but wake did not forget its old session ({why}): the web board asks wake again at every look, and has it hold the old session meanwhile',
+    'switch.wakeIsOff': 'wake is off',
+    'switch.recover.forgot': 'Wake forgot the old session of “{name}”: its move to {target} is finished',
+    'switch.gaveUp.unforgotten':
+      'Gave up waiting for wake: “{name}” moved to {target}, and the record of the move is removed. Wake still keeps its old session {session} asleep ({why}): do not wake it, as its conversation goes on in {target}',
     'switch.recover.targetUsed':
       'A move of “{name}” to {target} was cut short after {target} had been used: nothing was removed. Check pane {pane}',
     'switch.recover.notYet':
@@ -134,6 +154,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.title': 'Switch “{name}” to {target}',
     'switch.about':
       'Moves the session to {target} in its own pane, with its whole conversation, not a summary. The card stays the same card: its lane, note, threads, time, schedule and chain go along.',
+    'switch.aboutAsleep':
+      'It is asleep, and the move does not wake it: {target} starts with its conversation in its pane, or in a new tab where wake closed it.',
     'switch.profile': 'Profile',
     'switch.profileAuto': 'Its last one in Claude Code, else the default',
     'switch.model': 'Model',
@@ -158,6 +180,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.card.giveUpArmed':
       'Press again to give the move up: the card stays with the source; while the source runs nowhere, its card is off the board and its schedule entries can be missed. The target stays a session of its own',
     'switch.card.gaveUp': 'Move given up: the card follows at the board’s next look',
+    'switch.card.giveUpArmedWake':
+      'Press again to stop waiting for wake: the card stays where it moved. Wake is asked once more to forget the old session; if it does not, the record of the move goes, and wake still keeps the old session asleep: do not wake it',
+    'switch.card.gaveUpWake': 'Stopped waiting for wake: the line goes at the board’s next look',
     'switch.card.moved': 'Moved to {target}',
     'switch.card.notMoved': 'Not moved to {target}',
     'switch.phase.checked': 'reading the conversation',
@@ -174,7 +199,12 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.otherAgent':
       'Отказ: board switch переносит только сессии Claude Code и agy. Для {agent} есть board handoff',
     'switch.err.starting': 'Отказ: «{name}» ещё запускается',
-    'switch.err.asleep': 'Отказ: «{name}» спит. Разбуди её, потом переноси',
+    'switch.err.asleep':
+      'Отказ: «{name}» спит, а wake выключен, и то, что wake о ней хранит, переживёт перенос. Включи wake (Settings → Sleep and wake) или разбуди её, потом переноси',
+    'switch.err.woke':
+      'Не перенесено: «{name}» уже не спит так, как её оставил wake (её разбудили или заняли её панель). Ничего не изменено; перенеси снова',
+    'switch.err.folderGone':
+      'Отказ: папки «{name}» больше нет ({cwd}), а её панель закрыли, когда она уснула: запустить её негде',
     'switch.err.noPane': 'Отказ: «{name}» работает не в панели herdr, переносить её некуда',
     'switch.err.self':
       'Отказ: «{name}» не может перенести сама себя, пока выполняет эту команду. Запусти board switch из другого терминала',
@@ -224,6 +254,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.gaveUp.wake': 'Wake больше не держит панель {pane}',
     'switch.err.nodeLost':
       'Ответ узла «{device}» не дошёл: связь оборвалась уже после запроса переноса, так что он, возможно, ещё идёт там. Чем он кончится, покажет его карточка',
+    'switch.gaveUp.wakeSession': 'Wake больше не держит сессию {session}',
     'switch.err.scheduled':
       'Отказ: у «{name}» в расписании ждёт {kind} ({id}). Дай ему выполниться или удали, потом переноси',
     'switch.err.plugin':
@@ -257,6 +288,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.write': 'Не перенесено: разговор для {target} не записался: {why}. «{name}» запустили снова',
     'switch.err.paneTaken': 'Не перенесено: в панели {pane} больше нет приглашения оболочки, туда ничего не набрано',
     'switch.err.notReady': 'Не перенесено: {target} не поднялся в панели {pane} вовремя. «{name}» запустили снова',
+    'switch.err.writeAsleep': 'Не перенесено: разговор для {target} не записался: {why}. «{name}» спит, как спала',
+    'switch.err.notReadyAsleep':
+      'Не перенесено: {target} не поднялся в панели {pane} вовремя. «{name}» спит, как спала',
     'switch.err.notReadyKept':
       '{target} не поднялся в панели {pane} вовремя и всё ещё там: перенос остаётся открытым, веб-доска посмотрит на него снова чуть позже и доделает или отменит',
     'switch.err.commit':
@@ -276,10 +310,21 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.ok': 'ok · «{name}» перенесена в {target} в панели {pane} ({session})',
     'switch.left': 'Перенесено не как было: {list}',
     'switch.undone': 'Ещё: {list}',
+    'switch.undone.tabLeft': 'панель {pane}, открытая для переноса, оставлена: в ней нет приглашения оболочки',
+    'switch.undone.tabClose': 'панель {pane}, открытая для переноса, не закрылась: {why}',
+    'switch.undone.lineLeft':
+      'строка пробуждения «{name}» не набрана снова в панели {pane}: в ней нет приглашения оболочки',
     'switch.recover.rolledBack': 'Перенос «{name}» прервался: отменён{woken}',
     'switch.recover.resume': '«{name}» сейчас нигде не запущена; запустить снова: {resume}',
+    'switch.recover.asleep': '«{name}» спит, как спала, и просыпается как раньше',
     'switch.recover.woken': ', «{name}» снова запущена в панели {pane}',
     'switch.recover.committed': 'Перенос «{name}» в {target} прервался, когда {target} уже поднялся: доделан',
+    'switch.wakeUnforgotten':
+      '«{name}» перенесена в {target}, но wake не забыл её старую сессию ({why}): веб-доска просит wake снова при каждом просмотре и тем временем велит ему держать старую сессию',
+    'switch.wakeIsOff': 'wake выключен',
+    'switch.recover.forgot': 'Wake забыл старую сессию «{name}»: её перенос в {target} закончен',
+    'switch.gaveUp.unforgotten':
+      'Ждать wake больше не стали: «{name}» перенесена в {target}, запись о переносе удалена. Wake всё ещё хранит её старую сессию {session} спящей ({why}): не буди её, разговор продолжается в {target}',
     'switch.recover.targetUsed':
       'Перенос «{name}» в {target} прервался, когда в {target} уже работали: ничего не удалено. Проверь панель {pane}',
     'switch.recover.notYet':
@@ -297,6 +342,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.title': 'Перенести «{name}» в {target}',
     'switch.about':
       'Переносит сессию в {target} в её же панели, со всем разговором, а не пересказом. Карточка остаётся той же: полоса, заметка, треды, время, расписание и цепочка идут с ней.',
+    'switch.aboutAsleep':
+      'Она спит, и перенос её не будит: {target} запускается с её разговором в её панели или в новой вкладке, если wake её панель закрыл.',
     'switch.profile': 'Профиль',
     'switch.profileAuto': 'Последний в Claude Code, иначе по умолчанию',
     'switch.model': 'Модель',
@@ -322,6 +369,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.card.giveUpArmed':
       'Нажмите ещё раз, чтобы отказаться от переноса: карточка остаётся у исходной сессии; пока та нигде не запущена, карточки нет на доске и записи расписания могут не сработать. Целевая сессия остаётся отдельной',
     'switch.card.gaveUp': 'От переноса отказались: карточка догонит при следующем взгляде доски',
+    'switch.card.giveUpArmedWake':
+      'Нажмите ещё раз, чтобы больше не ждать wake: карточка остаётся там, куда перенесена. Wake ещё раз попросят забыть старую сессию; если он не забудет, запись о переносе удаляется, а wake по-прежнему хранит старую сессию спящей: не будите её',
+    'switch.card.gaveUpWake': 'Ждать wake больше не стали: строка уйдёт при следующем взгляде доски',
     'switch.card.moved': 'Перенесена в {target}',
     'switch.card.notMoved': 'Не перенесена в {target}',
     'switch.phase.checked': 'чтение разговора',

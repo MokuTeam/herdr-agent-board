@@ -573,19 +573,34 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   /**
    * Whether `target` names a held pane: by its id, the session held there, or the pane of the session
-   * it names, found as sleep finds it (Claude's, else the pi, agy or Codex session a pane runs).
+   * it names, found as sleep finds it (Claude's, else the pi, agy or Codex session a pane runs), or
+   * an agy sleeper a move holds (#1129), found as wake finds it.
    */
   function heldTarget(target: unknown, snap: HerdrSnapshot): boolean {
     if (!holds.size) return false
     const want = String(target ?? '')
       .trim()
       .toLowerCase()
-    for (const [pane, h] of [...holds])
-      if ((pane.toLowerCase() === want || h.session.toLowerCase() === want) && holdOf(pane)) return true
+    const sleeper = findAgySleeper(target, agys)?.session.toLowerCase()
+    for (const [pane, h] of [...holds]) {
+      const held = h.session.toLowerCase()
+      if ((pane.toLowerCase() === want || held === want || held === sleeper) && holdOf(pane)) return true
+    }
+    const found = find(target, snap)
+    if (heldSession(found?.session)) return true
     const named =
-      find(target, snap)?.pane ??
-      (piPane(target, snap) ?? agyPane(target, snap) ?? agyPane(target, snap, CODEX_AGENT))?.pane_id
+      found?.pane ?? (piPane(target, snap) ?? agyPane(target, snap) ?? agyPane(target, snap, CODEX_AGENT))?.pane_id
     return !!holdOf(named)
+  }
+
+  /**
+   * Whether a move holds `session` itself, by whatever key: a sleeper's move that waits for wake to
+   * forget it holds it by its id, not the pane its entry is kept under (#1129).
+   */
+  function heldSession(session: string | undefined): boolean {
+    if (!session || !holds.size) return false
+    const id = session.toLowerCase()
+    return [...holds].some(([pane, h]) => h.session.toLowerCase() === id && !!holdOf(pane))
   }
 
   /** Sleepers whose pane wake closed or moved to another device, or whose session went to the archive: forgotten (#204, #631, #888). */
@@ -905,13 +920,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       if (terminal && !terminalRecorded) due.push({ ...sleep, note: terminal })
       if (!exited && !keptShells.has(sleep.shell) && freePlan(snap, pane, now(), { label, held })) due.push(sleep)
     }
+    // A sleeper's pane a move holds (#1129) is the move's until it ends.
     for (const [pane, s] of Object.entries(sessions)) {
-      if (!s.slept_at || isFreed(s) || !SESSION_ID.test(s.session) || going.has(pane)) continue
+      if (!s.slept_at || isFreed(s) || !SESSION_ID.test(s.session) || going.has(pane) || holdOf(pane)) continue
       consider('claude', pane, pane, s.session, s.session, s.slept_at, s.terminal, !!s.exited, sleepLabels(s))
     }
     if (platform === 'win32') {
       for (const [id, s] of Object.entries(agys)) {
-        if (s.freed || agyGoing.has(id)) continue
+        if (s.freed || agyGoing.has(id) || holdOf(s.pane)) continue
         consider('agy', id, s.pane, s.session, s.session, s.slept_at, s.terminal, false, [agySleepLabel(s)])
       }
       for (const [id, s] of Object.entries(codexes)) {
@@ -1660,7 +1676,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         return { ok: false, error: `wake is busy with ${p} right now: try again in a minute` }
       const until = now() + HOLD_MS
       holds.set(p, { session: id, until })
-      deps.log(`${p} held for ${id}: it moves to another agent`)
+      // Held again by a look while a sleeper's move stays (#1129): said once.
+      if (!other) deps.log(`${p} held for ${id}: it moves to another agent`)
       return { ok: true, until }
     },
 
@@ -1885,8 +1902,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     wakePane: pane =>
       during(async (): Promise<WakeOutcome> => {
-        if (holdOf(pane)) return { ok: false, why: 'busy', error: MOVING }
         const entry = sessions[pane]
+        if (holdOf(pane) || heldSession(entry?.session)) return { ok: false, why: 'busy', error: MOVING }
         // A sleeper whose pane wake closed (#204), under its session id: it wakes in a new tab.
         if (isFreed(entry)) return wakeFreed(pane, deps.profiles())
         // Its pane given back by a look a moment ago, after the router picked it (#243): the same.
@@ -1895,7 +1912,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           : Object.entries(sessions).find(
               ([, e]) => isFreed(e) && e.freed.pane === pane && now() - e.freed.at < JUST_FREED_MS,
             )
-        if (moved) return wakeFreed(moved[0], deps.profiles())
+        if (moved)
+          return holdOf(moved[0]) ? { ok: false, why: 'busy', error: MOVING } : wakeFreed(moved[0], deps.profiles())
         if (!entry || !SESSION_ID.test(entry.session)) {
           // A pi or agy sleeper whose own pane it is (#178, #631): the Telegram router types its message there.
           const snap = await snapshotNow()
@@ -1906,6 +1924,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           }
           const a = Object.values(agys).find(s => agySleeperPane(snap, s)?.pane_id === pane)
           if (a) {
+            // Held by its id: a move that waits for wake to forget it (#1129), its pane the target's no more.
+            if (heldSession(a.session)) return { ok: false, why: 'busy', error: MOVING }
             const r = await wakeAgyNow(a, snap)
             return r.ok ? { ok: true } : { ok: false, why: 'line', error: r.error }
           }

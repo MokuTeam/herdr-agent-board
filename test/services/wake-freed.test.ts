@@ -732,6 +732,25 @@ test('#243: kept while its tab was looked at, its pane goes once the user looks 
   expect(w.log).toContain('Billing: gave back the pane w1:p2 it slept in')
 })
 
+test('#1129: a kept sleeper whose pane a move holds is not looked at; given back once it is let go of', async () => {
+  const w = afterTidy({
+    panes: [withTerminal(shellPane('w1:p2', 't2', '💤 Billing'), 'term-a')],
+    sessions: work => ({ 'w1:p2': asleep(work, SID, 'Billing') }),
+  })
+  w.io.screens['w1:p2'] = lineScreen(SID)
+  const engine = createWakeEngine(w.deps)
+  expect(engine.hold('w1:p2', SID)).toMatchObject({ ok: true })
+  await engine.remember()
+  expect(closes(w.io)).toEqual([])
+  expect(asked(w.io, 'w1:p2')).toEqual([])
+  expect(readSessions(w.file)['w1:p2']).toMatchObject({ session: SID, slept_at: ASLEEP_AT })
+  expect(readSessions(w.file)[SID]).toBeUndefined()
+
+  expect(engine.release('w1:p2', SID)).toEqual({ ok: true, released: true })
+  await engine.remember()
+  expect(closes(w.io)).toEqual([['tab', 'close', 't2']])
+})
+
 test('#243: the same shell at an empty prompt (the user may have run something there) stays, and is not asked again', async () => {
   const w = afterTidy({
     panes: [withTerminal(shellPane('w1:p2', 't2', '💤 Billing'), 'term-a')],

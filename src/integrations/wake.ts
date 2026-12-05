@@ -27,9 +27,9 @@ export interface BoardWake extends SleepProvider {
   /**
    * A session moved to another agent in its pane (#1117, `board switch`): wake holds the pane for
    * it (POST /hold), or lets go of it with `release`. A wake started before board switch existed
-   * has no such path: `old` says so.
+   * has no such path: `old` says so. `renew`: a hold the move has taken already, taken again (#1129).
    */
-  hold(pane: string, session: string, release?: boolean): Promise<WakeCall>
+  hold(pane: string, session: string, release?: boolean, renew?: boolean): Promise<WakeCall>
   /** The move done (#1117): wake lets go of the pane and forgets the old session `from` (POST /moved). */
   moved(pane: string, from: string): Promise<WakeCall>
   readonly mode: 'new'
@@ -227,10 +227,11 @@ export function createBoardWake(o: {
       return api.sleep(item)
     },
     reach,
-    async hold(pane, session, release) {
+    async hold(pane, session, release, renew) {
       const answer = await call('/hold', { pane, session, ...(release && { release: true }) })
-      // A hold wake may have taken though its answer did not come: let go of it, as the move does not go on.
-      if (!release && !answer.ok && answer.timeout) await call('/hold', { pane, session, release: true })
+      // A hold wake may have taken though its answer did not come: let go of it, as the move does not
+      // go on. Not a renewal: that would let go of the hold the move still has.
+      if (!release && !renew && !answer.ok && answer.timeout) await call('/hold', { pane, session, release: true })
       return answer
     },
     moved: (pane, from) => call('/moved', { pane, from }),

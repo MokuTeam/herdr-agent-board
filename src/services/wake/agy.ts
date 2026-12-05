@@ -30,7 +30,7 @@ import {
 import type { FreedPlace, FreeRules } from '../../core/wake/freed.ts'
 import { CANNOT_WAKE, clearKeyFor } from '../../core/wake/rules.ts'
 import { atPrompt, freePane, type Timing, type WakeOutcome, waitPrompt, withPane } from './pane-ops.ts'
-import { defaultTabOps, openTab, type TabOps } from './tabs.ts'
+import { defaultTabOps, openTab, type TabOps, type TabPlace } from './tabs.ts'
 
 interface ShellAgentOps extends TabOps {
   herdr: WakeHerdr
@@ -300,6 +300,25 @@ async function runCodexWakeLine(
   await io.sendKeys(pane, 'enter')
 }
 
+/**
+ * Where an agy (or Codex) sleeper wakes when its own pane is not as it was left: a new tab where it
+ * was, by where wake closed its pane, else by the workspace it slept in (tabs.ts openTab). `label`:
+ * its name, or the agent's. A move of it to the other agent opens the same (#1129).
+ */
+export function agyTabPlace(sleeper: AgySleeper, label: string): TabPlace {
+  const was = sleeper.freed
+  const workspace = was?.workspace ?? sleeper.workspace
+  const workspaceLabel = was?.workspaceLabel ?? sleeper.workspaceLabel
+  return {
+    ...(workspace !== undefined && { workspace }),
+    ...(workspaceLabel !== undefined && { workspaceLabel }),
+    cwd: sleeper.cwd,
+    label,
+    ...(was?.tabLabel !== undefined && { tabLabel: was.tabLabel }),
+    ...(was?.worktree && { worktree: was.worktree }),
+  }
+}
+
 export type AgyWakeOutcome = { ok: true; pane: string } | Exclude<WakeOutcome, { ok: true }>
 
 /**
@@ -336,21 +355,7 @@ export async function wakeAgy(
     })
   }
   if (!pane) {
-    const was = sleeper.freed
-    const workspace = was?.workspace ?? sleeper.workspace
-    const workspaceLabel = was?.workspaceLabel ?? sleeper.workspaceLabel
-    const fresh = await openTab(
-      ops,
-      {
-        ...(workspace !== undefined && { workspace }),
-        ...(workspaceLabel !== undefined && { workspaceLabel }),
-        cwd: sleeper.cwd,
-        label,
-        ...(was?.tabLabel !== undefined && { tabLabel: was.tabLabel }),
-        ...(was?.worktree && { worktree: was.worktree }),
-      },
-      snap,
-    )
+    const fresh = await openTab(ops, agyTabPlace(sleeper, label), snap)
     c.log(`waking ${label} (${kind}) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
     await withPane(fresh, async () => {
       if (!ops.codex) return ops.herdr.run(fresh, line)

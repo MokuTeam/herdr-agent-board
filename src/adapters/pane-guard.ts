@@ -13,10 +13,19 @@ import { giveUpHow } from '../core/session-switch.ts'
 import { herdr } from './herdr.ts'
 import { switchesDir } from './paths.ts'
 
-const own = new AsyncLocalStorage<string>()
+const own = new AsyncLocalStorage<{ pane: string }>()
 
 /** `fn` as the move of the session in `pane`: its own writes into that pane pass the guard. */
-export const asMove = <T>(pane: string, fn: () => T): T => own.run(pane, fn)
+export const asMove = <T>(pane: string, fn: () => T): T => own.run({ pane }, fn)
+
+/**
+ * The pane of the move `asMove` runs from now on: a sleeper's own pane, or the tab opened for it
+ * where wake closed its pane (#1129). Outside a move, nothing.
+ */
+export const moveRunsIn = (pane: string): void => {
+  const store = own.getStore()
+  if (store) store.pane = pane
+}
 
 /** A move's record as the guard reads it (adapters/switch-records.ts MoveRecord). */
 export interface PaneHolder {
@@ -46,7 +55,7 @@ async function holds(pane: string, terminal: string): Promise<boolean> {
  */
 export async function paneHolder(pane: string): Promise<PaneHolder | null> {
   const dir = switchesDir()
-  if (!existsSync(dir) || own.getStore() === pane) return null
+  if (!existsSync(dir) || own.getStore()?.pane === pane) return null
   let names: string[]
   try {
     names = readdirSync(dir)

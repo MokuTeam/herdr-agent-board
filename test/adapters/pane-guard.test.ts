@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { HerdrError, herdr, paneWritten } from '../../src/adapters/herdr.ts'
-import { asMove, paneHeld } from '../../src/adapters/pane-guard.ts'
+import { asMove, moveRunsIn, paneHeld } from '../../src/adapters/pane-guard.ts'
 import { listEntries } from '../../src/adapters/schedule-store.ts'
 import { createMoveRecord, dropMoveRecord, type MoveRecord, switchesDir } from '../../src/adapters/switch-records.ts'
 import { t } from '../../src/core/lang.ts'
@@ -87,6 +87,23 @@ describe('the guard every write into a pane passes', () => {
       }),
     ).toBeNull()
     expect(await asMove('w1:p2', () => paneHeld('w1:p1'))).toBe(moving)
+    // A sleeper's move learns its pane as it goes (#1129): from then on that pane is its own, the
+    // one it ran under no longer is; outside a move, naming a pane changes nothing.
+    expect(
+      await asMove('w1:p2', async () => {
+        moveRunsIn('w1:p1')
+        await new Promise(r => setTimeout(r, 1))
+        return [await paneHeld('w1:p1'), await paneHeld('w1:p2')]
+      }),
+    ).toEqual([null, null])
+    expect(
+      await asMove('w1:p1', () => {
+        moveRunsIn('w1:p2')
+        return paneHeld('w1:p1')
+      }),
+    ).toBe(moving)
+    moveRunsIn('w1:p1')
+    expect(await paneHeld('w1:p1')).toBe(moving)
     // Through the herdr adapter: refused before herdr runs, unless it is the move's own.
     for (const args of WRITES) {
       const err = await herdr(args, 1_000).catch(e => e)

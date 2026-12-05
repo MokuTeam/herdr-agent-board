@@ -55,13 +55,17 @@ export function switchTargetsOf(
  * agent, or where the other agent is not there.
  */
 export function switchOffer(
-  it: SwitchCandidate & { name?: string | undefined },
+  it: SwitchCandidate & { name?: string | undefined; switching?: ItemSwitching | undefined },
   targets: SwitchTargets | undefined,
   t: Translator,
   schedules: readonly { key?: unknown; kind?: unknown; id?: unknown }[] = [],
 ): { to: SwitchAgent; why: string } | null {
   const to = switchTargetOf(it)
   if (!to || !targets?.[to]) return null
+  // Moved, its move waiting for wake to forget the old session (#1129): the service refuses another
+  // move with the move's line until it ends or is given up; nothing else of the card waits.
+  const waits = it.switching?.waitsForWake ? it.switching.kept : undefined
+  if (waits) return { to, why: waits.how ? t('switch.err.kept', { why: waits.why, how: waits.how }) : waits.why }
   const params = { name: it.name ?? '', agent: it.agent ?? 'claude' }
   const why = switchBlock(it, { agent: to })
   if (why) return { to, why: t(why, params) }
@@ -82,12 +86,13 @@ export interface SwitchCard {
 /**
  * Why a card that a move holds (under way, or kept as it is) offers nothing that types into its pane:
  * the service's own refusal of those actions (server/routes/session.ts), a kept move's with why and
- * the way out when its board names one. '' for any other card, and for a kept move given up from this
- * page while its card waits for the refresh (`gaveUp`).
+ * the way out when its board names one. '' for any other card, for a kept move given up from this
+ * page while its card waits for the refresh (`gaveUp`), and for a card whose move waits only for wake
+ * to forget the old session, which holds no pane (#1129: the service lets its actions through).
  */
 export function switchHeld(it: SwitchCard, t: Translator, gaveUp = false): string {
   const m = it.switching
-  if (!m) return ''
+  if (!m || m.waitsForWake) return ''
   if (!m.kept) return t('switch.moving', { name: it.name })
   if (gaveUp) return ''
   return m.kept.how ? t('switch.kept', { why: m.kept.why, how: m.kept.how }) : m.kept.why
@@ -120,7 +125,8 @@ export function switchLine(it: SwitchCard, now: number, t: Translator, gaveUp = 
       return { kind: 'moving', label, detail, title: `${label}: ${detail}` }
     }
     if (gaveUp) {
-      const label = t('switch.card.gaveUp')
+      // Moved already, its move waiting only for wake (#1129): nothing follows but the line going.
+      const label = t(m.waitsForWake ? 'switch.card.gaveUpWake' : 'switch.card.gaveUp')
       return { kind: 'gaveUp', label, detail: '', title: label }
     }
     const title = m.kept.how ? t('switch.kept', { why: m.kept.why, how: m.kept.how }) : m.kept.why
