@@ -1556,7 +1556,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     const shown = await thread(restarted.url, 'atlas-2')
     expect(shown?.entries.filter(e => e.text.includes('no native start for atlas-2'))).toHaveLength(1)
     expect(prompts(node.box)).toHaveLength(1)
-    expect(node.proxy.requests.filter(req => req.includes('/message'))).toHaveLength(1)
+    expect(messages()).toHaveLength(2)
 
     const replacement = { ...idle, agent: 'claude' }
     node.box.state({
