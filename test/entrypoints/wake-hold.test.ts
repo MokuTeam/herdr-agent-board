@@ -121,6 +121,14 @@ test('a hold wake did not answer in time may have been taken: told apart, and le
       `/hold {"pane":"w1:p1","session":"${SID}"}`,
       `/hold {"pane":"w1:p1","session":"${SID}","release":true}`,
     ])
+    // A renewal of the hold a move has (#1129): not let go of, as the hold before it stands.
+    slow.asked.length = 0
+    expect(await slow.wake.hold('w1:p1', SID, false, true)).toEqual({
+      ok: false,
+      error: 'wake did not answer /hold in time',
+      timeout: true,
+    })
+    expect(slow.asked).toEqual([`/hold {"pane":"w1:p1","session":"${SID}"}`])
   } finally {
     if (before === undefined) delete process.env.BOARD_WAKE_ANSWER_MS
     else process.env.BOARD_WAKE_ANSWER_MS = before
