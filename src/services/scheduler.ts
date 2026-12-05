@@ -158,6 +158,7 @@ export type RemoteSent =
       offline?: boolean
       end?: boolean
       deliveryUnknown?: true
+      beforeSend?: true
     }
 
 /**
@@ -469,7 +470,14 @@ export function startScheduler({
         if (continuation && at) {
           if (flying.has(entry.key) || headBlocked(entry)) continue
           const item = remoteItems?.().find(i => i.key === entry.key)
-          if (via?.deviceState?.(at.device) === 'online' && item?.status === 'working') continue
+          if (!via || via.deviceState?.(at.device) !== 'online' || !item) {
+            holdPairedContinuation(entry, now)
+            continue
+          }
+          if (item.status === 'working') {
+            if (entry.pendingSince !== undefined) updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
+            continue
+          }
           flying.add(entry.key)
           void continueOnNode(entry, via)
             .catch(err => log(`thread continuation ${entry.id}: ${messageOf(err)}`))
@@ -755,19 +763,30 @@ export function startScheduler({
   const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
     r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
 
-  async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery | null): Promise<void> {
+  function holdPairedContinuation(entry: ScheduleEntry, now: number): void {
+    const since = entry.pendingSince
+    if (since === undefined) updateEntry(entry.id, e => ({ ...e, pendingSince: now }))
+    else if (now - since >= CONTINUATION_TIMEOUT_MS && continuationReady(entry, listEntries()))
+      settleContinuation(entry, 'missed')
+  }
+
+  async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
     const text = continuationPrompt(entry)
     if (!continuationReady(entry, listEntries(), text)) return
     // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
-    const result = await via?.send(entry.key, text, {
+    const result = await via.send(entry.key, text, {
       requestId: `${entry.id}-${entry.next}`,
       idle: true,
       noWake: false,
       verifyDelivery: true,
       continuationDeadline: Date.now() + CONTINUATION_TIMEOUT_MS,
     })
-    // An explicit busy refusal means the node did not insert the input.
-    if (result && !result.ok && result.busy && !result.deliveryUnknown) settleContinuation(entry, 'retry')
+    // A pre-link refusal or explicit busy response proves the native input was never inserted.
+    if (result.ok || result.deliveryUnknown) return
+    if (result.beforeSend || result.busy) settleContinuation(entry, 'retry')
+    if (result.beforeSend) holdPairedContinuation(entry, Date.now())
+    else if (result.busy && entry.pendingSince !== undefined)
+      updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
   }
 
   /**

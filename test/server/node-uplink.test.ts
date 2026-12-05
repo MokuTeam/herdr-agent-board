@@ -1394,6 +1394,24 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     expect(runs()).toHaveLength(1)
     await turn(node, 'Stop')
     expect(runs()).toHaveLength(1)
+    const messages = () => node.proxy.requests.filter(req => req.includes('/message'))
+    await node.proxy.cut('drop')
+    await pair.waitDevice(node.id, d => d.link?.state === 'offline', 10_000)
+    expect(runs()).toEqual([{ phase: 'queued' }])
+    expect(messages()).toHaveLength(0)
+    node.proxy.restore()
+    await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+
+    // The node inserts the prompt, then its HTTP response is lost. Only the exact native
+    // occurrence can settle this run, even after the master restarts.
+    let responseLost = false
+    node.proxy.intercept = async (method, path, forward) => {
+      if (method !== 'POST' || !path.endsWith('/message')) return null
+      const response = await forward()
+      expect(response.status).toBe(200)
+      responseLost = true
+      return new Response('delivery response lost', { status: 502 })
+    }
     const idle = codexPane(node.box, 'idle')
     node.box.state({
       'api snapshot': {
@@ -1410,6 +1428,11 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       'agent prompt': { result: {} },
       'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
     })
+    node.proc.send('refresh')
+    await waitFor('master sees the recovered device idle', async () => {
+      const { items } = await fetch(`${pair.master.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'idle')
+    })
     const prompt = await waitFor(
       'continuation delivered to opted-in device',
       async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
@@ -1421,6 +1444,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
         payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
       })}\n`,
     )
+    await waitFor('node sent the uncertain result', async () => responseLost)
     await turn(other, 'UserPromptSubmit', prompt)
     expect(runs()).toEqual([{ phase: 'dispatching' }])
     pair.master.proc.kill()
@@ -1430,6 +1454,8 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
       return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
     })
+    expect(messages()).toHaveLength(1)
+    node.proxy.intercept = undefined
     await turn(node, 'UserPromptSubmit', prompt)
     expect(runs()).toEqual([{ phase: 'started' }])
     expect(prompts(node.box)).toHaveLength(1)
@@ -1438,6 +1464,12 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     await turn(node, 'Stop')
     expect(prompts(node.box)).toHaveLength(1)
 
+    const schedule = join(stateFolder(pair.master.box), 'schedule')
+    await waitFor('previous continuation retired', async () =>
+      !readdirSync(schedule).some(f =>
+        f.endsWith('.json') && readFileSync(join(schedule, f), 'utf8').includes('atlas-1 checkpoint rev'),
+      ),
+    )
     const created = await cli(other.box, [
       '--session',
       sid,
@@ -1482,12 +1514,15 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       async () => (offlineRun() as { phase?: string } | null)?.phase === 'queued',
     )
     await node.proxy.cut('drop')
-    await waitFor(
-      'offline attempt reserved',
-      async () => (offlineRun() as { phase?: string } | null)?.phase === 'dispatching',
-    )
-    // Advance only this occurrence across the receipt deadline.
-    db.query("UPDATE thread_continuations SET reserved_at = ? WHERE phase = 'dispatching'").run(Date.now() - 31_000)
+    const heldFile = await waitFor('offline candidate remains queued before dispatch', async () => {
+      if ((offlineRun() as { phase?: string } | null)?.phase !== 'queued') return
+      return readdirSync(schedule).filter(f => f.endsWith('.json')).map(f => join(schedule, f)).find(f => {
+        const entry = JSON.parse(readFileSync(f, 'utf8'))
+        return entry.kind === 'thread-continuation' && entry.key === target && typeof entry.pendingSince === 'number'
+      })
+    })
+    const held = JSON.parse(readFileSync(heldFile, 'utf8'))
+    writeFileSync(heldFile, JSON.stringify({ ...held, pendingSince: Date.now() - 31_000 }))
     await waitFor(
       'offline attempt expired',
       async () => (offlineRun() as { phase?: string } | null)?.phase === 'missed',

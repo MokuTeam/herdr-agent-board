@@ -680,15 +680,16 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     route,
     deviceState,
     async send(key, text, o): Promise<RemoteSent> {
+      const beforeSend = o.continuationDeadline !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
-      if (!at) return { ok: false, gone: true, error: 'gone' }
+      if (!at) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       // Device and link state come before cached session data so an offline snapshot never expires entries.
       const state = deviceState(at.device)
       if (state === 'forgotten') return { ok: false, end: true, error: 'node-forgotten' }
       if (state === 'revoked') return { ok: false, end: true, error: 'node-revoked' }
-      if (state === 'offline') return { ok: false, offline: true, error: 'node-offline' }
+      if (state === 'offline') return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const item = app.find(key)
-      if (!item) return { ok: false, gone: true, error: 'gone' }
+      if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       if (
         o.continuationDeadline !== undefined &&
         (!isCodexItem(item) || item.session !== at.key || !isCodexSession(at.key))
@@ -698,7 +699,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
       if (o.idle && item.status === 'working') return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
-      if (!link) return { ok: false, offline: true, error: 'node-offline' }
+      if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
       const limit = AbortSignal.timeout(sendMs())
