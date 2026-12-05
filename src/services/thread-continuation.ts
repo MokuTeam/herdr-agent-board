@@ -65,14 +65,13 @@ export function pairedContinuationStart(db: BoardDb, key: string, marker: string
   const { sid, device } = identity(key)
   if (!device || !marker.startsWith('codex:') || db.newer) return
   const runs = db.db
-    .query("SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND phase IN ('dispatching', 'started')")
+    .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND prompt IS NOT NULL')
     .all(device, sid) as Run[]
   const run = runs.find(r => r.prompt && `codex:${createHash('sha256').update(r.prompt).digest('hex')}` === marker)
   if (!run) return
-  if (run.phase === 'dispatching') {
-    if (Date.now() - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS || !phase(db, run, 'started'))
-      return
-  }
+  if (run.phase === 'dispatching' && Date.now() - (run.reserved_at ?? run.created_at) < CONTINUATION_TIMEOUT_MS)
+    phase(db, run, 'started')
+  // An exact late receipt still belongs to this run. Its Stop must not create a fresh chain.
   return { thread: run.thread, rev: run.rev }
 }
 
@@ -120,7 +119,7 @@ function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: st
       !run ||
       keyOf(run) !== sid ||
       run.rev !== from.rev ||
-      (run.phase !== 'started' && run.phase !== 'dispatching'))
+      (run.phase !== 'started' && (run.device !== null || run.phase !== 'dispatching')))
   )
     return 0
   if (
