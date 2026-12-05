@@ -3,10 +3,16 @@
 // other windows; what it asks the route; a refusal and the outcome in it, "Move anyway" as the same move
 // with allowCut; a window closed while the move runs gets its answer as a toast; Give up goes by the
 // card's key and holds the card as given up until the board drops the move. The route is a fake fetch.
+// What the follow-up review asked (points 4, 5, 8, 9, 10, 12): a move on its way holds its own card's
+// window only; no answer of the board's is said so and offers no second try; the focus after an answer
+// is where the next step is; Give up asks once; a kept answer grays Switch; the card's Give up on the
+// board goes by its key.
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
+import { translator } from '../../src/core/i18n/translator.ts'
+import type { BoardCategory } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Switcher } from '../../web/src/hooks/useSwitch.ts'
 import type { BoardAction } from '../../web/src/state/board-ui.ts'
@@ -18,6 +24,7 @@ let SwitchPop: typeof import('../../web/src/components/fork/SwitchPop.tsx').Swit
 let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvider
 let BoardContext: typeof import('../../web/src/state/BoardProvider.tsx').BoardContext
 let gaveUpMoves: typeof import('../../web/src/state/switch-gave-up.ts').gaveUpMoves
+let Board: typeof import('../../web/src/components/Board.tsx').Board
 
 const dom = new JSDOM('<!doctype html><html><body><button id="from">More</button><div id="root"></div></body></html>', {
   url: 'http://localhost/',
@@ -45,6 +52,7 @@ const NAMES = [
   'innerWidth',
   'innerHeight',
   'fetch',
+  'getSelection',
   'IS_REACT_ACT_ENVIRONMENT',
 ] as const
 const saved = new Map<string, PropertyDescriptor | undefined>()
@@ -76,6 +84,7 @@ beforeAll(async () => {
   set('removeEventListener', dom.window.removeEventListener.bind(dom.window))
   set('requestAnimationFrame', dom.window.requestAnimationFrame.bind(dom.window))
   set('cancelAnimationFrame', dom.window.cancelAnimationFrame.bind(dom.window))
+  set('getSelection', dom.window.getSelection.bind(dom.window))
   set('matchMedia', (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }))
   set('innerWidth', 1200)
   set('innerHeight', 800)
@@ -92,6 +101,7 @@ beforeAll(async () => {
   ;({ I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx'))
   ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
   ;({ gaveUpMoves } = await import('../../web/src/state/switch-gave-up.ts'))
+  ;({ Board } = await import('../../web/src/components/Board.tsx'))
 })
 
 afterAll(() => {
@@ -111,8 +121,19 @@ afterEach(async () => {
   gaveUpMoves.set(new Map())
 })
 
+const t = translator('en')
 const NAME = 'Счёт 50% x'
 const CLAUDE = item({ key: 'k1', name: NAME, agent: 'claude', session: 'k1', pane: 'w1:p1', cwd: '/w' })
+const OTHER = item({ key: 'k2', name: 'Другая 50%', agent: 'claude', session: 'k2', pane: 'w1:p2', cwd: '/w' })
+const KEPT = item({
+  key: 'k1',
+  name: NAME,
+  agent: 'claude',
+  session: 'k1',
+  pane: null,
+  switching: { to: 'agy', phase: 'committing', at: 1, kept: { why: 'kept' } },
+})
+const tick = () => new Promise(r => setTimeout(r, 0))
 const PROFILES = [
   { id: 'default', title: 'Personal', color: '#007AFF', hidden: false },
   { id: 'work', title: 'Work', color: '#FF9500', hidden: false },
@@ -169,7 +190,25 @@ async function mount(items: Item[] = [CLAUDE], extra: Record<string, unknown> = 
   /** Closed: asked to go (it fades out on its spring, then leaves the page). */
   const closed = () => sw.now?.open === false
   const lines = (role: string) => [...(pop()?.querySelectorAll(`[role="${role}"] li`) ?? [])].map(li => li.textContent)
-  return { sw, actions, toasts, draw, from, show, pop, field, buttons, press, pressEscape, lines, closed }
+  const submit = () => pop()?.querySelector('button[type="submit"]') as HTMLButtonElement | null
+  const focused = () => (document.activeElement as HTMLElement | null)?.textContent?.trim()
+  return {
+    sw,
+    actions,
+    toasts,
+    draw,
+    from,
+    show,
+    pop,
+    field,
+    buttons,
+    press,
+    pressEscape,
+    lines,
+    closed,
+    submit,
+    focused,
+  }
 }
 
 test('it opens with the focus on what to type, Escape closes it and gives the focus back where it was asked', async () => {
@@ -203,6 +242,8 @@ test('a refusal for agy’s view in the window; Move anyway is the same move wit
   expect(asked).toEqual([['/api/session/k1/switch', { to: 'agy', model: 'gemini-3-pro' }]])
   expect(s.lines('alert')).toEqual(['Refused: too big for agy'])
   expect(s.buttons()).toEqual(['Cancel', 'Move anyway', 'Switch to agy'])
+  // The focus is not lost with the button that waited: on what comes next.
+  expect(s.focused()).toBe('Move anyway')
   await s.press('Move anyway')
   expect(asked[1]).toEqual(['/api/session/k1/switch', { to: 'agy', model: 'gemini-3-pro', allowCut: true }])
   expect(s.lines('status')).toEqual(['Moved to agy', 'Not carried: 1 image'])
@@ -290,4 +331,129 @@ test('Give up by the card’s key: the card counts as given up until the board d
   const { switching: _, ...settled } = kept
   await s.draw([settled])
   expect(gaveUpMoves.get().has('k1')).toBe(false)
+})
+
+test('a move on its way holds its own card’s window, not another card’s; a plain refusal gives the focus back to Switch', async () => {
+  const s = await mount([CLAUDE, OTHER])
+  let answer: (r: Response) => void = () => {}
+  answers = [() => new Promise<Response>(r => (answer = r)), reply(409, { ok: false, error: 'Refused: it works' })]
+  await s.show('k1')
+  await s.press('Switch to agy')
+  await s.pressEscape()
+  // Another card's window meanwhile: free, and it says nothing of the move of the first.
+  await s.show('k2')
+  expect([s.sw.now?.busy, s.submit()?.disabled, s.pop()?.textContent?.includes(t('switch.going'))]).toEqual([
+    false,
+    false,
+    false,
+  ])
+  await s.press('Switch to agy')
+  expect(asked.map(([path]) => path)).toEqual(['/api/session/k1/switch', '/api/session/k2/switch'])
+  expect(s.lines('alert')).toEqual(['Refused: it works'])
+  expect([s.submit()?.disabled, document.activeElement]).toEqual([false, s.submit()])
+  // The first card's window again while its move runs: it waits, saying so.
+  await s.pressEscape()
+  await s.show('k1')
+  expect([s.sw.now?.busy, s.submit()?.disabled]).toEqual([true, true])
+  await act(async () => {
+    answer(reply(200, { ok: true, text: 'Moved to agy' }))
+    await tick()
+  })
+  // Answered for the window that asked, which is gone: a toast; this one is free again.
+  expect([s.toasts, s.sw.now?.busy, s.lines('status')]).toEqual([[['Moved to agy', false]], false, []])
+})
+
+test('no answer of the board’s (a dropped connection, a proxy’s page): said so, the move may still run, no second try', async () => {
+  const s = await mount()
+  const lost = t('switch.lost')
+  answers = [
+    () => Promise.reject(new TypeError('Failed to fetch')),
+    new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+    reply(504, { ok: false, error: 'board switch did not end in time: stopped' }),
+  ]
+  for (const _ of [1, 2]) {
+    await s.show()
+    await s.press('Switch to agy')
+    const alert = s.pop()?.querySelector('[role="alert"]')
+    expect(alert?.textContent?.startsWith(lost)).toBe(true)
+    expect([s.buttons(), s.submit()?.disabled, s.focused()]).toEqual([['Close', 'Switch to agy'], true, 'Close'])
+    await s.pressEscape()
+  }
+  // The board's own answer that the move was stopped is an answer: its words, and Switch again.
+  await s.show()
+  await s.press('Switch to agy')
+  expect([s.lines('alert'), s.buttons(), s.submit()?.disabled]).toEqual([
+    ['board switch did not end in time: stopped'],
+    ['Cancel', 'Switch to agy'],
+    false,
+  ])
+  expect(s.pop()?.textContent?.includes(lost)).toBe(false)
+  // Closed while it runs: the toast says it.
+  let fail: (err: unknown) => void = () => {}
+  answers = [() => new Promise<Response>((_, no) => (fail = no))]
+  await s.pressEscape()
+  await s.show()
+  await s.press('Switch to agy')
+  await s.pressEscape()
+  await act(async () => {
+    fail(new TypeError('Failed to fetch'))
+    await tick()
+  })
+  const [said, error] = s.toasts.at(-1) ?? []
+  expect([said?.split('\n')[0], error]).toEqual([lost, true])
+})
+
+test('kept as it is: Switch gray (the card offers Give up), Close in place of Cancel and in focus', async () => {
+  const s = await mount()
+  answers = [reply(202, { ok: false, kept: true, error: 'Kept as it is\nboard switch k1 --give-up' })]
+  await s.show()
+  await s.press('Switch to agy')
+  expect(s.lines('alert')).toEqual(['Kept as it is', 'board switch k1 --give-up'])
+  expect([s.buttons(), s.submit()?.disabled, s.focused()]).toEqual([['Close', 'Switch to agy'], true, 'Close'])
+})
+
+test('Give up pressed again while the first is on its way: asked once; once answered, it can be asked again', async () => {
+  const s = await mount([KEPT])
+  let answer: (r: Response) => void = () => {}
+  answers = [() => new Promise<Response>(r => (answer = r)), reply(409, { ok: false, error: 'nothing kept' })]
+  await act(async () => {
+    void s.sw.now?.giveUp('k1')
+    void s.sw.now?.giveUp('k1')
+    await tick()
+  })
+  expect(asked.length).toBe(1)
+  await act(async () => {
+    answer(reply(200, { ok: true, gaveUp: true, text: 'Gave up' }))
+    await tick()
+  })
+  await act(async () => s.sw.now?.giveUp('k1'))
+  expect([asked.length, s.toasts]).toEqual([
+    2,
+    [
+      ['Gave up', false],
+      ['nothing kept', true],
+    ],
+  ])
+})
+
+test('the card’s Give up on the board goes by its card’s key (components/Board.tsx data-act="giveUp")', async () => {
+  const categories: BoardCategory[] = [
+    { id: 'other', title: 'Other', color: '#8E8E93', colorName: 'gray', paths: [], configured: true, fallback: true },
+  ]
+  const keys: string[] = []
+  const value = board({ data: payload({ items: [KEPT], categories }) })
+  root = createRoot(document.getElementById('root') as HTMLElement)
+  await act(async () =>
+    root?.render(
+      <I18nProvider lang="en">
+        <BoardContext.Provider value={value}>
+          <Board onGiveUp={key => void keys.push(key)} />
+        </BoardContext.Provider>
+      </I18nProvider>,
+    ),
+  )
+  const giveUp = document.querySelector('[data-act="giveUp"]') as HTMLButtonElement | null
+  expect(giveUp?.textContent).toBe('Give up')
+  await act(async () => giveUp?.click())
+  expect(keys).toEqual(['k1'])
 })

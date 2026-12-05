@@ -1,6 +1,7 @@
 // The window that moves a session to the other agent in its own pane (#1119), after HandoffPop: the
 // profile (a Claude Code target), the model, the trust box, what will not travel; the answer as the
-// move words it, with "Move anyway" for a refusal for agy's view.
+// move words it, with "Move anyway" for a refusal for agy's view. Once nothing more is to be asked here
+// (moved, kept as it is, or no answer came back) its Switch is gone or gray and the focus is on Close.
 import { useEffect, useRef, useState } from 'react'
 import type { Switcher, SwitchView } from '../../hooks/useSwitch.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -33,13 +34,21 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
   const target = SWITCH_AGENT_NAMES[view.to]
   const out = switcher.outcome
   const done = out?.ok === true
+  // Nothing more to ask here: moved; kept as it is (the card offers Give up); or no answer came back,
+  // and the move may still run (its card shows how it ends).
+  const over = !!out && (out.ok || out.kept || out.lost)
   const closeRef = useRef<HTMLButtonElement>(null)
+  const anywayRef = useRef<HTMLButtonElement>(null)
+  const submitRef = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState('')
 
-  // Moved: its Switch button is gone, so the focus goes to Close.
+  // An answer: the button pressed waited gray and lost the focus. It goes to what comes next: Close
+  // once nothing more is to be asked, Move anyway for agy's view, else Switch for another try.
   useEffect(() => {
-    if (done) closeRef.current?.focus({ preventScroll: true })
-  }, [done])
+    if (!out) return
+    const next = out.ok || out.kept || out.lost ? closeRef : out.allowCut ? anywayRef : submitRef
+    next.current?.focus({ preventScroll: true })
+  }, [out])
 
   const submit = (form: HTMLFormElement | null, allowCut = false) => {
     if (!form) return
@@ -57,7 +66,7 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
       className="fork-form"
       onSubmit={e => {
         e.preventDefault()
-        if (!done) submit(e.currentTarget)
+        if (!over) submit(e.currentTarget)
       }}
     >
       <header className="fork-head">
@@ -119,27 +128,38 @@ function SwitchForm({ view, switcher }: { view: SwitchView; switcher: Switcher }
           {t('switch.going')}
         </p>
       )}
-      {out && out.lines.length > 0 && (
-        <ul className={classNames('switch-out', out.ok ? 'ok' : 'fork-error')} role={out.ok ? 'status' : 'alert'}>
-          {out.lines.map((line, i) => (
-            // The lines as the move gave them, in their order: the same line twice is two lines.
-            // biome-ignore lint/suspicious/noArrayIndexKey: a line's place is its identity here
-            <li key={i}>{line}</li>
-          ))}
-        </ul>
+      {out && (out.lost || out.lines.length > 0) && (
+        <div className="switch-answer" role={out.ok ? 'status' : 'alert'}>
+          {out.lost && <p className="switch-note switch-lost">{t('switch.lost')}</p>}
+          {out.lines.length > 0 && (
+            <ul className={classNames('switch-out', out.ok ? 'ok' : 'fork-error')}>
+              {out.lines.map((line, i) => (
+                // The lines as the move gave them, in their order: the same line twice is two lines.
+                // biome-ignore lint/suspicious/noArrayIndexKey: a line's place is its identity here
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {out?.allowCut && !switcher.busy && <p className="switch-note switch-cut">{t('switch.anywayNote')}</p>}
       <footer className="fork-foot">
         <button type="button" className="button" ref={closeRef} onClick={() => switcher.close(true)}>
-          {t(done ? 'switch.close' : 'switch.cancel')}
+          {t(over ? 'switch.close' : 'switch.cancel')}
         </button>
         {out?.allowCut && !switcher.busy && (
-          <button type="button" className="button" onClick={e => submit(e.currentTarget.form, true)}>
+          <button type="button" className="button" ref={anywayRef} onClick={e => submit(e.currentTarget.form, true)}>
             {t('switch.anyway')}
           </button>
         )}
         {!done && (
-          <button type="submit" className="button primary" disabled={switcher.busy} aria-busy={switcher.busy}>
+          <button
+            type="submit"
+            className="button primary"
+            ref={submitRef}
+            disabled={switcher.busy || over}
+            aria-busy={switcher.busy}
+          >
             <ArrowIcon />
             <span>{t('switch.start', { target })}</span>
           </button>

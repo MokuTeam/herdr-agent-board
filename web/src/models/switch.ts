@@ -137,12 +137,20 @@ export function switchLine(it: SwitchCard, now: number, t: Translator, gaveUp = 
   }
 }
 
-/** The move's answer as the page reads it: moved, kept as it is, or not (with "move anyway"), in its lines. */
+/**
+ * The move's answer as the page reads it: moved, kept as it is, not (with "move anyway"), or no answer
+ * at all, in its lines.
+ */
 export interface SwitchOutcome {
   ok: boolean
   kept: boolean
   /** The refusal for agy's view: the same move with allowCut goes through. */
   allowCut: boolean
+  /**
+   * No answer of the board's came (the connection dropped, a proxy's page in its place): the move may
+   * still run, and its card shows how it ends. Its lines: what the page got instead.
+   */
+  lost: boolean
   lines: string[]
 }
 
@@ -150,6 +158,7 @@ const linesOf = (v: unknown): string[] => (typeof v === 'string' ? v.split('\n')
 
 /** POST /api/session/<key>/switch's answer, as the session actions give it (hooks/useSessionActions.ts act). */
 export function switchOutcome(r: { ok: boolean; [field: string]: unknown }): SwitchOutcome {
-  if (r.ok) return { ok: true, kept: false, allowCut: false, lines: linesOf(r.text) }
-  return { ok: false, kept: r.kept === true, allowCut: r.allowCut === true, lines: linesOf(r.error) }
+  if (r.ok) return { ok: true, kept: false, allowCut: false, lost: false, lines: linesOf(r.text) }
+  if (r.lost === true) return { ok: false, kept: false, allowCut: false, lost: true, lines: linesOf(r.error) }
+  return { ok: false, kept: r.kept === true, allowCut: r.allowCut === true, lost: false, lines: linesOf(r.error) }
 }

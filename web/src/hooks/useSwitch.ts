@@ -44,6 +44,7 @@ export interface Switcher {
   view: SwitchView | null
   open: boolean
   hidden: boolean
+  /** A move of the window's card is on its way (one asked from this page: another card's is its own). */
   busy: boolean
   /** The move's answer, while the window that asked for it is open. */
   outcome: SwitchOutcome | null
@@ -69,11 +70,14 @@ export function useSwitch(): Switcher {
   const [view, setView] = useState<SwitchView | null>(null)
   const [open, setOpen] = useState(false)
   const [hidden, setHidden] = useState(true)
-  const [busy, setBusy] = useState(false)
+  // The cards whose move asked here is on its way: the window of another card is free meanwhile.
+  const [moving, setMoving] = useState<ReadonlySet<string>>(() => new Set())
   const [outcome, setOutcome] = useState<SwitchOutcome | null>(null)
   const popRef = useRef<HTMLDivElement>(null)
   const anchor = useRef<MenuOrigin | null>(null)
-  const latest = useLatest({ open, view, busy, t, data, actions })
+  // The cards whose give-up is on its way: a second press waits for the first.
+  const givingUp = useRef(new Set<string>())
+  const latest = useLatest({ open, view, moving, t, data, actions })
 
   const motion = useSpring({
     value: 0,
@@ -131,8 +135,8 @@ export function useSwitch(): Switcher {
     async (f: SwitchFields) => {
       const now = latest.current
       const asked = now.view
-      if (!asked || now.busy) return
-      setBusy(true)
+      if (!asked || now.moving.has(asked.key)) return
+      setMoving(m => new Set(m).add(asked.key))
       setOutcome(null)
       dispatch({ type: 'busy', key: asked.key, label: now.t('switch.busy') })
       try {
@@ -144,11 +148,16 @@ export function useSwitch(): Switcher {
           ...(f.allowCut && { allowCut: true }),
         })
         const out = switchOutcome(r)
-        // The window that asked, still open: the answer there, line by line; else a toast.
+        // The window that asked, still open: the answer there, line by line; else a toast. No answer:
+        // the move may still run, and its card shows how it ends.
         if (latest.current.open && latest.current.view?.id === asked.id) setOutcome(out)
-        else toast(out.lines.join('\n'), !out.ok)
+        else toast([...(out.lost ? [latest.current.t('switch.lost')] : []), ...out.lines].join('\n'), !out.ok)
       } finally {
-        setBusy(false)
+        setMoving(m => {
+          const left = new Set(m)
+          left.delete(asked.key)
+          return left
+        })
         dispatch({ type: 'busy', key: asked.key, label: null })
       }
     },
@@ -157,9 +166,15 @@ export function useSwitch(): Switcher {
 
   const giveUp = useCallback(
     async (key: string) => {
-      const r = await latest.current.actions.act(key, 'switch', { giveUp: true })
-      if (r.ok) markGaveUp(key)
-      toast(r.ok ? String(r.text ?? '') : r.error, !r.ok)
+      if (givingUp.current.has(key)) return
+      givingUp.current.add(key)
+      try {
+        const r = await latest.current.actions.act(key, 'switch', { giveUp: true })
+        if (r.ok) markGaveUp(key)
+        toast(r.ok ? String(r.text ?? '') : r.error, !r.ok)
+      } finally {
+        givingUp.current.delete(key)
+      }
     },
     [latest, toast],
   )
@@ -205,7 +220,7 @@ export function useSwitch(): Switcher {
     view,
     open,
     hidden,
-    busy,
+    busy: !!view && moving.has(view.key),
     outcome,
     popRef,
     show,

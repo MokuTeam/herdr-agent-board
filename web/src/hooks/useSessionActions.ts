@@ -3,14 +3,18 @@
 // of it. Each says how it went in a toast.
 import { useMemo } from 'react'
 import type { Item, Translator } from '../../../src/core/types.ts'
-import { ApiError, api, errorText, type Reply } from '../api/client.ts'
+import { ApiError, answerLost, api, errorText, type Reply } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { categoryInfo, type DropTarget } from '../models/board-view.ts'
 import { inTurn } from '../models/card.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
 
-export type ActResult = Reply & ({ ok: true } | { ok: false; error: string })
+/**
+ * `lost`: no answer of the board's came (api/client.ts answerLost), so what was asked may have run all
+ * the same (#1119: a move to the other agent says so instead of a failure).
+ */
+export type ActResult = Reply & ({ ok: true } | { ok: false; error: string; lost?: true })
 
 export interface SessionActions {
   /** POST /api/session/<key>/<action>; refused here first when the board cannot do it now. */
@@ -127,7 +131,12 @@ export function useSessionActions(): SessionActions {
         const reply = await api.post(`/api/session/${encodeURIComponent(key)}/${action}`, body)
         return { ...reply, ok: true }
       } catch (err) {
-        return { ...(err instanceof ApiError ? err.reply : {}), ok: false, error: errorText(err, latest.current.t) }
+        return {
+          ...(err instanceof ApiError ? err.reply : {}),
+          ok: false,
+          error: errorText(err, latest.current.t),
+          ...(answerLost(err) && { lost: true as const }),
+        }
       }
     }
 

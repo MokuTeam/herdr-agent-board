@@ -130,6 +130,16 @@ export function errorText(err: unknown, t: Translator): string {
 }
 
 /**
+ * A failed call that got no answer of the board's: none at all (the connection dropped, the page went
+ * offline, a proxy cut it), or a server error with no board reply in it (a proxy's own page in its
+ * place). What it asked for may have run all the same.
+ */
+export function answerLost(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true
+  return err.status >= 500 && typeof err.reply.ok !== 'boolean' && typeof err.reply.error !== 'string'
+}
+
+/**
  * A refusal's words as a panel shows them: an offline device's card or the shared board away (#780)
  * in plain words, else the answer's own error, else `fallback`.
  */

@@ -38,9 +38,11 @@ const outcome = (fields: Partial<NonNullable<Switcher['outcome']>>) => ({
   ok: false,
   kept: false,
   allowCut: false,
+  lost: false,
   lines: [],
   ...fields,
 })
+const submitOf = (nodes: Node[]) => all(nodes, el => el.attrs.get('type') === 'submit')[0]
 
 test('a dialog named by its title and told by what the move does: the model, trust off, what will not travel', () => {
   const nodes = renderInBoard(<SwitchPop switcher={switcher()} />, value)
@@ -105,15 +107,18 @@ test('a refusal as the move words it, line by line, as an alert; agy’s view re
   )
   const alert = all(refused, el => el.attrs.get('role') === 'alert')
   expect(alert.length).toBe(1)
+  // The live region wraps the list, which keeps its own list semantics (review point 8).
+  expect([alert[0]?.tag, all(alert, el => el.tag === 'ul')[0]?.attrs.has('role')]).toEqual(['div', false])
   expect(all(alert, el => el.tag === 'li').map(li => text([li]))).toEqual(['Refused: “x” is mid-turn', 'Wait for it'])
   expect(buttons(refused)).toEqual(['Cancel', 'Switch to agy'])
+  expect(submitOf(refused)?.attrs.has('disabled')).toBe(false)
   const cut = renderInBoard(
     <SwitchPop switcher={switcher({ outcome: outcome({ allowCut: true, lines: ['Refused: too big for agy'] }) })} />,
     value,
   )
   expect(buttons(cut)).toEqual(['Cancel', 'Move anyway', 'Switch to agy'])
   expect(text(cut)).toContain('If you move it anyway, agy’s model will not see the start of the conversation.')
-  // Kept as it is: its lines, as an alert too.
+  // Kept as it is: its lines, as an alert too; Switch gray (the card offers Give up), Close in place of Cancel.
   const kept = renderInBoard(
     <SwitchPop
       switcher={switcher({ outcome: outcome({ kept: true, lines: ['Kept as it is', 'board switch k1 --give-up'] }) })}
@@ -121,6 +126,19 @@ test('a refusal as the move words it, line by line, as an alert; agy’s view re
     value,
   )
   expect(text(all(kept, el => el.attrs.get('role') === 'alert'))).toBe('Kept as it isboard switch k1 --give-up')
+  expect([buttons(kept), submitOf(kept)?.attrs.has('disabled')]).toEqual([['Close', 'Switch to agy'], true])
+})
+
+test('no answer came back: said so, the move may still run and its card shows how it ends; nothing to try again', () => {
+  const nodes = renderInBoard(
+    <SwitchPop switcher={switcher({ outcome: outcome({ lost: true, lines: ['Not connected: Failed to fetch'] }) })} />,
+    value,
+  )
+  const alert = all(nodes, el => el.attrs.get('role') === 'alert')
+  expect(text(alert)).toBe(
+    'The board’s answer did not come back (the connection dropped, or something on the way answered in its place). The move may still be running: the card shows how it ends.Not connected: Failed to fetch',
+  )
+  expect([buttons(nodes), submitOf(nodes)?.attrs.has('disabled')]).toEqual([['Close', 'Switch to agy'], true])
 })
 
 test('moved: its lines as a status, Close in place of Cancel, no Switch', () => {
@@ -146,13 +164,23 @@ test('what the route is asked, and how its answer reads (hooks/useSwitch.ts, mod
     ok: true,
     kept: false,
     allowCut: false,
+    lost: false,
     lines: ['Moved', 'Not carried: x'],
   })
   expect(switchOutcome({ ok: false, error: 'Refused: big', allowCut: true })).toEqual({
     ok: false,
     kept: false,
     allowCut: true,
+    lost: false,
     lines: ['Refused: big'],
+  })
+  // No answer of the board's (hooks/useSessionActions.ts act, api/client.ts answerLost): only that.
+  expect(switchOutcome({ ok: false, lost: true, kept: true, error: 'Not connected: x' })).toEqual({
+    ok: false,
+    kept: false,
+    allowCut: false,
+    lost: true,
+    lines: ['Not connected: x'],
   })
   expect(switchOutcome({ ok: false, kept: true, error: 'open' })).toMatchObject({ kept: true, lines: ['open'] })
   // An answer with no words: no lines, never a throw.

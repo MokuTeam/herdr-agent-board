@@ -147,6 +147,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.going': 'Moving. It goes on if you close this window or reload the page, and the card shows how it went.',
     'switch.anyway': 'Move anyway',
     'switch.anywayNote': 'If you move it anyway, agy’s model will not see the start of the conversation.',
+    'switch.lost':
+      'The board’s answer did not come back (the connection dropped, or something on the way answered in its place). The move may still be running: the card shows how it ends.',
     'switch.card.moving': 'Moving to {target}',
     'switch.card.kept': 'Move kept',
     'switch.card.giveUp': 'Give up',
@@ -304,6 +306,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Переношу. Перенос продолжится, если закрыть это окно или перезагрузить страницу, а карточка покажет, чем он кончился.',
     'switch.anyway': 'Перенести всё равно',
     'switch.anywayNote': 'Если перенести всё равно, модель agy не увидит начало разговора.',
+    'switch.lost':
+      'Ответ доски не дошёл (связь оборвалась, или вместо доски ответил кто-то по дороге). Перенос, возможно, ещё идёт: карточка покажет, чем он кончится.',
     'switch.card.moving': 'Переносится в {target}',
     'switch.card.kept': 'Перенос оставлен',
     'switch.card.giveUp': 'Отказаться',
