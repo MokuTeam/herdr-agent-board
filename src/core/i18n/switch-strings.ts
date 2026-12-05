@@ -55,6 +55,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.gaveUp.waiting':
       '{count} schedule entries wait for “{name}”: they go once it runs again, else a one-off entry is missed after {minutes} minutes of trying',
     'switch.gaveUp.wake': 'Wake no longer holds pane {pane}',
+    'switch.err.nodeLost':
+      'The answer of node "{device}" did not come back: the link dropped after the move was asked, so it may still run there. Its card shows how it ends',
     'switch.err.scheduled':
       'Refused: “{name}” has a {kind} waiting in the schedule ({id}). Let it run or remove it, then switch',
     'switch.err.plugin':
@@ -124,6 +126,47 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'A move of “{name}” was cut short, and pane {pane} now runs something else: nothing was undone',
     'switch.recover.slow':
       'A move of “{name}” was cut short after the line of {target} was typed, and something still runs in pane {pane} in front of the shell: nothing was removed',
+    // The page's (#1119): the card's menu, its dialog, and the move on the card.
+    'switch.menu.agy': 'Switch to agy…',
+    'switch.menu.claude': 'Switch to Claude…',
+    'switch.menu.giveUp': 'Give up the move',
+    'switch.menu.copyGiveUp': 'Command that gives the move up',
+    'switch.title': 'Switch “{name}” to {target}',
+    'switch.about':
+      'Moves the session to {target} in its own pane, with its whole conversation, not a summary. The card stays the same card: its lane, note, threads, time, schedule and chain go along.',
+    'switch.profile': 'Profile',
+    'switch.profileAuto': 'Its last one in Claude Code, else the default',
+    'switch.model': 'Model',
+    'switch.modelDefault': 'the default of {target}',
+    'switch.trust': 'Trust the folder',
+    'switch.trustNote': 'Answers Yes if {target} asks whether to trust the session’s own folder',
+    'switch.travel':
+      'What does not travel as it was (an image the other agent does not take, an agy step that had not settled) is listed by kind and count when the move ends. There is no undo: the same item on the moved card moves it back.',
+    'switch.start': 'Switch to {target}',
+    'switch.cancel': 'Cancel',
+    'switch.close': 'Close',
+    'switch.busy': 'Switching…',
+    'switch.going': 'Moving. It goes on if you close this window or reload the page, and the card shows how it went.',
+    'switch.anyway': 'Move anyway',
+    'switch.anywayNote': 'If you move it anyway, agy’s model will not see the start of the conversation.',
+    'switch.lost':
+      'The board’s answer did not come back (the connection dropped, or something on the way answered in its place). The move may still be running: the card shows how it ends.',
+    'switch.card.moving': 'Moving to {target}',
+    'switch.card.kept': 'Move kept',
+    'switch.card.giveUp': 'Give up',
+    'switch.card.giveUpSure': 'Give up?',
+    'switch.card.giveUpArmed':
+      'Press again to give the move up: the card stays with the source; while the source runs nowhere, its card is off the board and its schedule entries can be missed. The target stays a session of its own',
+    'switch.card.gaveUp': 'Move given up: the card follows at the board’s next look',
+    'switch.card.moved': 'Moved to {target}',
+    'switch.card.notMoved': 'Not moved to {target}',
+    'switch.phase.checked': 'reading the conversation',
+    'switch.phase.exiting': 'leaving its pane',
+    'switch.phase.asleep': 'writing it for {target}',
+    'switch.phase.written': 'written for {target}',
+    'switch.phase.starting': 'starting {target}',
+    'switch.phase.committing': 'the card follows',
+    'switch.keptUnread': 'A move of “{name}” is kept as it is, and its record does not say why',
   },
   ru: {
     'switch.err.otherTarget':
@@ -179,6 +222,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.gaveUp.waiting':
       'В расписании для «{name}» ждут записей: {count}. Они уйдут, когда она снова заработает, а разовая запись пропадёт как пропущенная после {minutes} минут попыток',
     'switch.gaveUp.wake': 'Wake больше не держит панель {pane}',
+    'switch.err.nodeLost':
+      'Ответ узла «{device}» не дошёл: связь оборвалась уже после запроса переноса, так что он, возможно, ещё идёт там. Чем он кончится, покажет его карточка',
     'switch.err.scheduled':
       'Отказ: у «{name}» в расписании ждёт {kind} ({id}). Дай ему выполниться или удали, потом переноси',
     'switch.err.plugin':
@@ -244,5 +289,47 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.recover.paneTaken': 'Перенос «{name}» прервался, а в панели {pane} теперь другое: ничего не отменено',
     'switch.recover.slow':
       'Перенос «{name}» прервался, когда строку {target} уже набрали, а в панели {pane} перед оболочкой ещё что-то работает: ничего не удалено',
+    // The page's (#1119): the card's menu, its dialog, and the move on the card.
+    'switch.menu.agy': 'Перенести в agy…',
+    'switch.menu.claude': 'Перенести в Claude…',
+    'switch.menu.giveUp': 'Отказаться от переноса',
+    'switch.menu.copyGiveUp': 'Команда отказа от переноса',
+    'switch.title': 'Перенести «{name}» в {target}',
+    'switch.about':
+      'Переносит сессию в {target} в её же панели, со всем разговором, а не пересказом. Карточка остаётся той же: полоса, заметка, треды, время, расписание и цепочка идут с ней.',
+    'switch.profile': 'Профиль',
+    'switch.profileAuto': 'Последний в Claude Code, иначе по умолчанию',
+    'switch.model': 'Модель',
+    'switch.modelDefault': 'как по умолчанию в {target}',
+    'switch.trust': 'Доверять папке',
+    'switch.trustNote': 'Ответит «да», если {target} спросит, доверять ли собственной папке сессии',
+    'switch.travel':
+      'Что не перенеслось как было (картинка, которую другой агент не берёт, шаг agy, который не закончился), перечисляется по видам и числу в конце переноса. Отмены нет: тот же пункт на перенесённой карточке переносит её обратно.',
+    'switch.start': 'Перенести в {target}',
+    'switch.cancel': 'Отмена',
+    'switch.close': 'Закрыть',
+    'switch.busy': 'Переношу…',
+    'switch.going':
+      'Переношу. Перенос продолжится, если закрыть это окно или перезагрузить страницу, а карточка покажет, чем он кончился.',
+    'switch.anyway': 'Перенести всё равно',
+    'switch.anywayNote': 'Если перенести всё равно, модель agy не увидит начало разговора.',
+    'switch.lost':
+      'Ответ доски не дошёл (связь оборвалась, или вместо доски ответил кто-то по дороге). Перенос, возможно, ещё идёт: карточка покажет, чем он кончится.',
+    'switch.card.moving': 'Переносится в {target}',
+    'switch.card.kept': 'Перенос оставлен',
+    'switch.card.giveUp': 'Отказаться',
+    'switch.card.giveUpSure': 'Отказаться?',
+    'switch.card.giveUpArmed':
+      'Нажмите ещё раз, чтобы отказаться от переноса: карточка остаётся у исходной сессии; пока та нигде не запущена, карточки нет на доске и записи расписания могут не сработать. Целевая сессия остаётся отдельной',
+    'switch.card.gaveUp': 'От переноса отказались: карточка догонит при следующем взгляде доски',
+    'switch.card.moved': 'Перенесена в {target}',
+    'switch.card.notMoved': 'Не перенесена в {target}',
+    'switch.phase.checked': 'чтение разговора',
+    'switch.phase.exiting': 'выход из панели',
+    'switch.phase.asleep': 'запись для {target}',
+    'switch.phase.written': 'записано для {target}',
+    'switch.phase.starting': 'запуск {target}',
+    'switch.phase.committing': 'карточка переезжает',
+    'switch.keptUnread': 'Перенос «{name}» оставлен как есть, а в его записи не сказано почему',
   },
 }

@@ -15,17 +15,22 @@ const OLD = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const NEW = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
 const MASTER_OLD = `@server-1:${OLD}`
 
-function proxyWith(answer: (path: string, body: unknown) => Response) {
+function proxyWith(answer: (path: string, body: unknown) => Response, state = 'online') {
   const asked: { path: string; body: unknown }[] = []
   const switched: [string, string, string][] = []
   const link = {
-    state: () => ({ state: 'online', since: 0, heardAt: null }),
+    state: () => ({ state, since: 0, heardAt: null }),
     payload: () => ({ stale: false }),
     onState: () => () => {},
     fetch: (path: string, init: RequestInit): Promise<Response> => {
       const body = init.body ? JSON.parse(String(init.body)) : null
       asked.push({ path, body })
-      return Promise.resolve(answer(path, body))
+      // A link that drops while it carries the request: its fetch fails.
+      try {
+        return Promise.resolve(answer(path, body))
+      } catch (err) {
+        return Promise.reject(err)
+      }
     },
   }
   const proxy = createNodeProxy({
@@ -93,6 +98,23 @@ describe("board switch for a node's session", () => {
     const { proxy, switched } = proxyWith(() => Response.json({ ok: false, error: 'Refused: x' }, { status: 409 }))
     expect(await post(proxy, { to: 'agy' })).toEqual({ status: 409, body: { ok: false, error: 'Refused: x' } })
     expect(switched).toEqual([])
+  })
+
+  test('the link dropping once the move was asked: the answer is lost, the move may run on there (#1119); a node down before it was sent: not reachable, nothing asked', async () => {
+    const dropped = proxyWith(() => {
+      throw new Error('the link went down')
+    })
+    expect(await post(dropped.proxy, { to: 'agy' })).toEqual({
+      status: 503,
+      body: { error: 'node-offline', device: 'server-1', deliveryUnknown: true },
+    })
+    expect([dropped.asked.length, dropped.switched]).toEqual([1, []])
+    const down = proxyWith(() => Response.json({ ok: true }), 'offline')
+    expect(await post(down.proxy, { to: 'agy' })).toEqual({
+      status: 503,
+      body: { error: 'node-offline', device: 'server-1' },
+    })
+    expect([down.asked, down.switched]).toEqual([[], []])
   })
 
   test('a delivery refused because the session is being moved waits, as for one at work', async () => {

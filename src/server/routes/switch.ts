@@ -7,7 +7,9 @@
 import { join } from 'node:path'
 import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'
+import { LEN } from '../../core/node-items.ts'
 import { parseSwitchTarget } from '../../core/session-switch.ts'
+import { type ItemSwitchEnd, SWITCH_END_LINES } from '../../core/switch-block.ts'
 import type { Item } from '../../core/types.ts'
 import type { CommitAnswer } from '../../services/session-switch.ts'
 import { json, type Route } from '../http.ts'
@@ -28,6 +30,36 @@ export interface SwitchApp {
   masterOf(req: Request): { name: string; door: boolean } | null
   /** The card moved, or a move was undone: the board reads its sessions again. */
   changed(): void
+  /**
+   * How a move asked here ended (#1119), for the card under `key` (the moved card's new key, or the
+   * card that did not move): the page that asked may be gone by then. Only for a move that began
+   * (moved, undone once it touched the source, or a child that ended with no outcome or past its
+   * time): a refusal that changed nothing leaves the card as it was, and a move kept as it is shows
+   * on its card from the move's record.
+   */
+  ended?(key: string, end: ItemSwitchEnd): void
+}
+
+/**
+ * The ends of the moves asked through this board (#1119): one per card key, the last, each for `ms`
+ * after it. shortcut: in this process only, so a restart of the web board within the ten minutes
+ * forgets them (the outcome is in board switch's log); keep them in the state folder if a card must
+ * say how its move ended across a restart.
+ */
+export function createSwitchEnds(
+  ms: number,
+  now: () => number = Date.now,
+): { note(key: string, end: ItemSwitchEnd): void; read(): ReadonlyMap<string, ItemSwitchEnd> } {
+  const ends = new Map<string, ItemSwitchEnd>()
+  return {
+    note(key, end) {
+      ends.set(key, end)
+    },
+    read() {
+      for (const [key, end] of ends) if (now() - end.at >= ms) ends.delete(key)
+      return ends
+    },
+  }
 }
 
 export interface ChildRun {
@@ -158,18 +190,37 @@ export function switchRoutes(app: SwitchApp): Route[] {
           item.key,
         ]
         const run = await app.run(argv, master !== null)
+        // How it ended, on the card for ten minutes (#1119): the page that asked may be gone.
+        // Its lines cut as a node's are (core/node-items.ts switchEnd): a child's stderr can be any length.
+        const ended = (key: string, ok: boolean, text: string): void =>
+          app.ended?.(key, {
+            ok,
+            to: to.target.agent,
+            at: Date.now(),
+            lines: text
+              .split('\n')
+              .filter(Boolean)
+              .slice(0, SWITCH_END_LINES)
+              .map(line => line.slice(0, LEN.text)),
+          })
         if (run.late) {
           const after = await app.recover(item.key).catch(() => ({ lines: [] as string[] }))
-          app.changed()
           const error = [`board switch did not end in time: stopped`, ...after.lines].join('. ')
+          ended(item.key, false, error)
+          app.changed()
           return json(504, { ok: false, error })
         }
         const out = outcomeOf(run.out)
-        app.changed()
         if (!out) {
           const why = run.err.trim().split('\n').at(-1) || `board switch exited with ${run.code}`
+          ended(item.key, false, why)
+          app.changed()
           return json(500, { ok: false, error: why })
         }
+        if (out.ok === true) ended(textOf(out.to) || item.key, true, textOf(out.text))
+        // The move's own marker (services/session-switch.ts SwitchResult begun): a refusal changed nothing.
+        else if (out.begun === true) ended(item.key, false, textOf(out.error))
+        app.changed()
         return json(out.ok === true ? 200 : out.kept === true ? 202 : 409, out)
       },
     },

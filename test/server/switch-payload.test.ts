@@ -19,6 +19,16 @@ const AT = 1_765_000_000_000
 
 const src = join(root, 'src').replaceAll('\\', '/')
 
+const PI_WIN = 'C:\\Users\\o w\\.pi\\sessions\\Тест 50%.jsonl'
+const END = { ok: true, to: 'agy', at: AT, lines: ['Moved', 'Not carried: 2 images'] }
+/** Ends of moves for a Claude id, a pane key, a Windows pi path and a card the board does not show. */
+const ENDS: [string, unknown][] = [
+  [SID, END],
+  ['pane-1', { ...END, ok: false, lines: ['Refused: 50% x'] }],
+  [PI_WIN, { ...END, to: 'claude' }],
+  ['gone', END],
+]
+
 /**
  * The script: one board state per way of being asked, each refreshed once; their payloads, how often
  * Claude Code was looked for, how often the flag-down look listed the records, and what was logged.
@@ -42,6 +52,8 @@ const make = (name, extra = {}) => {
 }
 const MOVES = ${JSON.stringify(moves)}
 const RECORDS = ${JSON.stringify(records)}
+// How moves asked through the page ended (#1119, server/routes/switch.ts createSwitchEnds), by card key.
+const ENDS = new Map(${JSON.stringify(ENDS)})
 let listed = 0
 // The web board's look at moves (services/session-switch.ts): down (no folder seen, no move begun), or up.
 const FILES = RECORDS.map((rec, i) => ({ file: 'r' + i + '.json', rec }))
@@ -58,6 +70,8 @@ const boards = {
   throws: make('throws', { moves: () => { throw new Error('a look that fails') } }),
   moving: make('moving', { moves: () => MOVES }),
   records: make('records', { moves: up.read }),
+  ended: make('ended', { switchEnds: () => ENDS }),
+  endsNone: make('endsNone', { switchEnds: () => new Map() }),
 }
 for (const b of Object.values(boards)) await b.refresh()
 const payload = b => {
@@ -71,7 +85,7 @@ process.exit(0)
 
 type Payload = Record<string, unknown>
 type Boards = Record<
-  'now' | 'agy' | 'noClaude' | 'nullMoves' | 'none' | 'down' | 'throws' | 'moving' | 'records',
+  'now' | 'agy' | 'noClaude' | 'nullMoves' | 'none' | 'down' | 'throws' | 'moving' | 'records' | 'ended' | 'endsNone',
   Payload
 >
 type Got = { boards: Boards; looked: Record<string, number>; listed: number; logs: string[] }
@@ -156,6 +170,25 @@ test('no agy card, no move: the payload of a board without the moves option, Cla
   expect(boards.agy.switchTo).toEqual({ agy: true })
   expect(without(boards.agy, 'switchTo', 'agyLimits')).toEqual(boards.now)
   expect(Object.values(looked)).toEqual(Object.values(looked).map(() => 0))
+}, 30_000)
+
+test('how a move asked through the page ended (#1119): on the card of that key, field for field; none noted, the payload as without', async () => {
+  const box = await sandbox()
+  const { boards } = await payloads(box, PANES(box.dir))
+  same(boards.endsNone, boards.now)
+  const ended = keyed(boards.ended)
+  const ends = new Map(ENDS)
+  // Every card as before, the ones of a noted key with how it ended; a key no card has: nothing.
+  expect([...ended.keys()]).toEqual([...keyed(boards.now).keys()])
+  expect([...ended.values()].filter(i => 'switchEnd' in i).map(i => i.key)).toEqual(
+    [...ended.keys()].filter(k => ends.has(k)),
+  )
+  for (const [key, it] of ended) {
+    expect(without(it, 'switchEnd')).toEqual(keyed(boards.now).get(key) ?? {})
+    if (ends.has(key)) expect(it.switchEnd).toEqual(ends.get(key))
+  }
+  expect([SID, 'pane-1', PI_WIN].every(k => ended.get(k)?.switchEnd)).toBe(true)
+  expect(without(boards.ended, 'items')).toEqual(without(boards.now, 'items'))
 }, 30_000)
 
 test('an agy card: Claude Code is looked for, and switchTo says where it can go; nothing else changes', async () => {

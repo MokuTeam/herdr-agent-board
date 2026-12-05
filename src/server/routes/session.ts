@@ -41,6 +41,7 @@ import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
 import { giveUpHow } from '../../core/session-switch.ts'
+import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
@@ -500,25 +501,6 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
  */
 const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
 
-/**
- * What waits for the end of a move of the session to the other agent (#1117, services/session-switch.ts):
- * what types into its pane, presses its keys, or ends or wakes it. Refused meanwhile, saying so;
- * what goes through the schedule (a reminder, board send, a call's start) waits there instead, and
- * `board send --now` (#1126), refused here with a `why`, falls back to it and follows the move.
- */
-const MOVING_REFUSED: ReadonlySet<string> = new Set([
-  'wake',
-  'sleep',
-  'restart',
-  'message',
-  'answer',
-  'permit',
-  'stop',
-  'sendnow',
-  'urgent',
-  'archive',
-  'handoff',
-])
 /**
  * The refusal while a move holds the card (its record) or its pane (another card's move, the target
  * of a move kept as it is running there, say): a kept one names why and the way out. Null: none.

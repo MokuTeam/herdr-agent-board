@@ -6,9 +6,17 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../../src/core/lang.ts'
+import { LEN } from '../../src/core/node-items.ts'
+import { SWITCH_END_LINES, SWITCH_END_MS } from '../../src/core/switch-block.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Route, RouteContext } from '../../src/server/http.ts'
-import { type ChildRun, runSwitchChild, type SwitchApp, switchRoutes } from '../../src/server/routes/switch.ts'
+import {
+  type ChildRun,
+  createSwitchEnds,
+  runSwitchChild,
+  type SwitchApp,
+  switchRoutes,
+} from '../../src/server/routes/switch.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const KEY = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
@@ -261,5 +269,106 @@ describe('the child runner', () => {
     const r = await runSwitchChild(root, ['switch'], 300)
     expect(r.late).toBe(true)
     expect(Date.now() - at).toBeLessThan(10_000)
+  })
+})
+
+describe('how the page’s move ended, for its card (#1119)', () => {
+  /** The fake board, noting what the route says ended and when it asks for a refresh. */
+  const noting = (child: ChildRun) => {
+    const f = fake(child)
+    const seq: unknown[] = []
+    f.app.ended = (key, end) => void seq.push([key, end])
+    const changed = f.app.changed
+    f.app.changed = () => {
+      seq.push('changed')
+      changed()
+    }
+    return { f, seq }
+  }
+  const path = `/api/session/${encodeURIComponent(KEY)}/switch`
+  const at = expect.any(Number)
+
+  test('moved: on the card under its new key, the outcome line by line, before the board reads its sessions again', async () => {
+    const { f, seq } = noting({
+      code: 0,
+      out: JSON.stringify({ ok: true, to: 'next', text: 'Moved\n\nNot carried: 2' }),
+      err: '',
+    })
+    expect((await call(f, path, { to: 'claude:Тест 50%' })).status).toBe(200)
+    expect(seq).toEqual([['next', { ok: true, to: 'claude', at, lines: ['Moved', 'Not carried: 2'] }], 'changed'])
+    // No new key said: the card it was asked for.
+    const same = noting({ code: 0, out: JSON.stringify({ ok: true, text: 'Moved' }), err: '' })
+    await call(same.f, path, { to: 'agy' })
+    expect(same.seq[0]).toEqual([KEY, { ok: true, to: 'agy', at, lines: ['Moved'] }])
+  })
+
+  test('not moved: failed once it began, a child with no outcome, one stopped for its time; a refusal, kept as it is and given up: nothing noted', async () => {
+    const failed = noting({
+      code: 1,
+      out: JSON.stringify({ ok: false, begun: true, error: 'Not moved: x\nThe source is awake again' }),
+      err: '',
+    })
+    expect((await call(failed.f, path, { to: 'agy' })).status).toBe(409)
+    expect(failed.seq).toEqual([
+      [KEY, { ok: false, to: 'agy', at, lines: ['Not moved: x', 'The source is awake again'] }],
+      'changed',
+    ])
+    // A refusal that changed nothing (the checks, agy's view): the card as it was, nothing on it.
+    for (const out of [
+      { ok: false, error: 'Refused: it works' },
+      { ok: false, error: 'Refused: too big for agy', allowCut: true },
+      // Through a master, the node's answer lost on the way (entrypoints/switch-cli.ts viaBoard): not known.
+      { ok: false, deliveryUnknown: true, error: 'The answer of node "server-1" did not come back' },
+    ]) {
+      const refused = noting({ code: 1, out: JSON.stringify(out), err: '' })
+      expect((await call(refused.f, path, { to: 'agy' })).status).toBe(409)
+      expect(refused.seq).toEqual(['changed'])
+    }
+    const broken = noting({ code: 2, out: '', err: 'board: it broke\n' })
+    await call(broken.f, path, { to: 'agy' })
+    expect(broken.seq[0]).toEqual([KEY, { ok: false, to: 'agy', at, lines: ['board: it broke'] }])
+    const late = noting({ code: 143, out: '', err: '', late: true })
+    await call(late.f, path, { to: 'agy' })
+    const [key, end] = late.seq[0] as [string, { ok: boolean; lines: string[] }]
+    expect([key, end.ok, end.lines.join('\n')]).toEqual([KEY, false, expect.stringContaining(`recovered ${KEY}`)])
+    const kept = noting({ code: 1, out: JSON.stringify({ ok: false, kept: true, error: 'open' }), err: '' })
+    expect((await call(kept.f, path, { to: 'agy' })).status).toBe(202)
+    expect(kept.seq).toEqual(['changed'])
+    const gaveUp = noting({ code: 0, out: '', err: '' })
+    await call(gaveUp.f, path, { giveUp: true })
+    expect(gaveUp.seq).toEqual(['changed'])
+    // Refused before any child (an unknown card, a target that is not one): nothing noted either.
+    const early = noting({ code: 0, out: '', err: '' })
+    await call(early.f, '/api/session/nope/switch', { to: 'agy' })
+    await call(early.f, path, { to: 'codex' })
+    expect(early.seq).toEqual([])
+  })
+
+  test('its lines cut as a node’s are: a child’s last stderr line of any length, an error of many lines', async () => {
+    const broken = noting({ code: 2, out: '', err: `board: ${'x'.repeat(3 * LEN.text)}\n` })
+    const answer = await call(broken.f, path, { to: 'agy' })
+    const [, end] = broken.seq[0] as [string, { lines: string[] }]
+    expect([end.lines.length, end.lines[0]?.length, SWITCH_END_LINES]).toEqual([1, LEN.text, 8])
+    expect(String(answer.body.error).startsWith('board: xxx')).toBe(true)
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i}`)
+    const many = noting({ code: 1, out: JSON.stringify({ ok: false, begun: true, error: lines.join('\n') }), err: '' })
+    await call(many.f, path, { to: 'agy' })
+    expect((many.seq[0] as [string, { lines: string[] }])[1].lines).toEqual(lines.slice(0, 8))
+  })
+
+  test('kept ten minutes, then gone; a later end of the same card replaces it', () => {
+    let now = 1_000
+    const ends = createSwitchEnds(SWITCH_END_MS, () => now)
+    const end = { ok: true, to: 'agy' as const, at: now, lines: ['Moved'] }
+    ends.note(KEY, end)
+    ends.note('pane-w1:p1', { ...end, ok: false })
+    expect([...ends.read().keys()]).toEqual([KEY, 'pane-w1:p1'])
+    now += SWITCH_END_MS - 1
+    ends.note('pane-w1:p1', { ...end, at: now, lines: ['again'] })
+    expect(ends.read().get('pane-w1:p1')?.lines).toEqual(['again'])
+    now += 1
+    expect([...ends.read().keys()]).toEqual(['pane-w1:p1'])
+    now += SWITCH_END_MS
+    expect(ends.read().size).toBe(0)
   })
 })

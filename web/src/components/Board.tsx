@@ -37,6 +37,8 @@ export interface BoardProps {
   archive?: Pick<Archive, 'archiveSession'>
   /** Continue the session in another agent or profile (#634). */
   onHandoff?: (key: string, from: HTMLElement | null) => void
+  /** Give up the card's move to the other agent kept as it is (#1119, its Give up). */
+  onGiveUp?: (key: string) => void
 }
 
 const buttonOf = (e: MouseEvent<HTMLElement>): HTMLElement | null | undefined =>
@@ -52,6 +54,7 @@ export function Board({
   roomBelow,
   archive,
   onHandoff,
+  onGiveUp,
 }: BoardProps) {
   const t = useT()
   const { data, ui, canMutate, canEdit, dispatch, toast } = useBoardContext()
@@ -114,6 +117,7 @@ export function Board({
     else if (act === 'dismiss') void actions.dismissAsk(key)
     else if (act === 'sleep') void actions.sleepSession(key)
     else if (act === 'handoff') onHandoff?.(key, button ?? null)
+    else if (act === 'giveUp') onGiveUp?.(key)
     else if (act === 'rel') goToSession(button?.dataset.key ?? '')
     // Stop takes its own presses (StopButton.tsx): the card opens nothing.
     else if (act === 'stop') return

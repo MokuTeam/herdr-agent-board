@@ -480,4 +480,47 @@ describe("board switch for another device's session, on a master", () => {
     })
     expect(out).toEqual({ ok: false, error: 'Refused: too big for agy', allowCut: true })
   })
+
+  test("the node's failure once its move began comes back marked so, for its card's end (#1119)", async () => {
+    isolatedHome()
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: req =>
+        new URL(req.url).pathname === '/api/process'
+          ? Response.json({ board: 'agent-board', pid: 1 })
+          : Response.json({ ok: false, error: 'Not moved: agy did not come up', begun: true }, { status: 409 }),
+    })
+    servers.push(server)
+    const out = await runSwitch({
+      ...ctx({ port: server.port as number }, ['--to', 'agy']),
+      target: 'far away',
+      remote: async word => (word === 'far away' ? '@server-1:abc' : null),
+    })
+    expect(out).toEqual({ ok: false, error: 'Not moved: agy did not come up', begun: true })
+  })
+
+  test('the link to the node dropping once the move was asked: the move may run on there, not said to have failed, and marked so for the page (#1119)', async () => {
+    isolatedHome()
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: req =>
+        new URL(req.url).pathname === '/api/process'
+          ? Response.json({ board: 'agent-board', pid: 1 })
+          : Response.json({ error: 'node-offline', device: 'server-1', deliveryUnknown: true }, { status: 503 }),
+    })
+    servers.push(server)
+    const out = await runSwitch({
+      ...ctx({ port: server.port as number }, ['--to', 'agy']),
+      target: 'far away',
+      remote: async word => (word === 'far away' ? '@server-1:abc' : null),
+    })
+    expect(out).toEqual({
+      ok: false,
+      deliveryUnknown: true,
+      error:
+        'The answer of node "server-1" did not come back: the link dropped after the move was asked, so it may still run there. Its card shows how it ends',
+    })
+  })
 })

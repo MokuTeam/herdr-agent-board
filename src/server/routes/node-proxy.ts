@@ -315,7 +315,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       }
       const oldMasterKey = nodeKey(p.device, p.key)
       const name = app.find(oldMasterKey)?.name ?? ''
-      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req)
+      // The link dropping once the move was asked is not "not reachable": the move may run on there
+      // (deliveryUnknown, as the urgent send's, #1126). One down before it was sent still is.
+      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req, undefined, {
+        uncertainOnDrop: true,
+      })
       const answer = await answerOf(res)
       if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.to === 'string') {
         const newMasterKey = nodeKey(p.device, answer.to)

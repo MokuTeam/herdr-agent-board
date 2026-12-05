@@ -72,6 +72,28 @@ export function switchBlock(it: SwitchCandidate, to: SwitchTarget, caller: Switc
   return handoffBlock(it).replace(/^handoff\./, 'switch.')
 }
 
+/**
+ * What waits for the end of a move of the session to the other agent (#1117, services/session-switch.ts),
+ * by the names of the session route's actions (server/routes/session.ts): what types into its pane,
+ * presses its keys, or ends or wakes it. The route refuses them meanwhile, saying so, and the page grays
+ * them with the same words (#1119, web/src/models/switch.ts heldFor). What goes through the schedule (a
+ * reminder, board send, a call's start) waits there instead, and `board send --now` (#1126), refused
+ * with a `why`, falls back to it and follows the move.
+ */
+export const MOVING_REFUSED: ReadonlySet<string> = new Set([
+  'wake',
+  'sleep',
+  'restart',
+  'message',
+  'answer',
+  'permit',
+  'stop',
+  'sendnow',
+  'urgent',
+  'archive',
+  'handoff',
+])
+
 /** Schedule entries that act on the session itself: a move waits until they ran or were removed. */
 const PENDING_KINDS: ReadonlySet<string> = new Set([TURN_RESUME_KIND, 'restart', 'sleep'])
 
@@ -120,4 +142,25 @@ export interface ItemSwitching {
    * for a node's card the master cannot name, core/node-items.ts).
    */
   kept?: { why: string; how?: string }
+}
+
+/** How long a card shows how its move ended (#1119): ten minutes. */
+export const SWITCH_END_MS = 10 * 60_000
+/** The most lines of a move's end a card carries (each at most core/node-items.ts LEN.text long). */
+export const SWITCH_END_LINES = 8
+
+/**
+ * How the card's last move asked through the web board ended (#1119, server/routes/switch.ts), for
+ * SWITCH_END_MS after: on the moved card under its new key, or on the card that did not move. The
+ * page asked it, but the request may have been cut or the page reloaded meanwhile.
+ */
+export interface ItemSwitchEnd {
+  /** Moved. */
+  ok: boolean
+  /** The agent it was to move to. */
+  to: SwitchAgent
+  /** When it ended (ms). */
+  at: number
+  /** The outcome's lines as the move worded them: what did not travel, or why it did not move. */
+  lines: string[]
 }

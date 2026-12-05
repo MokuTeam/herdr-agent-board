@@ -14,6 +14,7 @@ import { PictureLook } from './components/files/PictureLook.tsx'
 import { QuickLook } from './components/files/QuickLook.tsx'
 import { ForkPop } from './components/fork/ForkPop.tsx'
 import { HandoffPop } from './components/fork/HandoffPop.tsx'
+import { SwitchPop } from './components/fork/SwitchPop.tsx'
 import { HelpersWindow } from './components/helpers/HelpersWindow.tsx'
 import { AwayStrip } from './components/journal/AwayStrip.tsx'
 import { closeLimits, LimitsPop } from './components/LimitsPop.tsx'
@@ -57,6 +58,7 @@ import { useSchedule } from './hooks/useSchedule.ts'
 import { useSegmentPicks } from './hooks/useSegmentPicks.ts'
 import { useSettingsMenu } from './hooks/useSettingsMenu.ts'
 import { useSetupNote } from './hooks/useSetupNote.ts'
+import { useSwitch } from './hooks/useSwitch.ts'
 import { useTerminal } from './hooks/useTerminal.ts'
 import { useTerminalKeys } from './hooks/useTerminalKeys.ts'
 import { useThreadLinks } from './hooks/useThreadLinks.ts'
@@ -263,6 +265,8 @@ export function App() {
   const fork = useFork()
   // Hand off a session to another agent or Claude profile (#634).
   const handoff = useHandoff()
+  // Move a session to the other agent in its own pane, with its whole conversation (#1119).
+  const switcher = useSwitch()
   // The launch window, and the cards of sessions on their way; without fresh data the board says why.
   // Retry on a fork opens its window again with what it was given.
   const launch = useLaunch({
@@ -304,6 +308,10 @@ export function App() {
     terminal: terminal.openTerminal,
     fork: fork.show,
     handoff: handoff.show,
+    switchAgent: switcher.show,
+    // Arms the card's Give up, whose next press gives up (#1119): giving up cannot be taken back.
+    giveUpMove: key => switcher.armGiveUp(key),
+    gaveUp: switcher.gaveUp,
     archive,
   })
   // Settings (the gear): light or dark, the language, where the panels sit, sleeping sessions, the profiles.
@@ -391,7 +399,12 @@ export function App() {
     newSession,
     // They take their keys first; the terminal window too, even while its screen has not the keys.
     layerOpen: () =>
-      menus.menu.isOpen() || launch.isOpen() || terminal.engine.blocksBoardKeys() || helpers.isOpen() || fork.isOpen(),
+      menus.menu.isOpen() ||
+      launch.isOpen() ||
+      terminal.engine.blocksBoardKeys() ||
+      helpers.isOpen() ||
+      fork.isOpen() ||
+      switcher.isOpen(),
     quickLookOpen: () => quickLook.isOpen() || pictureOpen(),
     panelOpen: () => !!panels.place.openPanel(),
     closePanel: () => {
@@ -541,6 +554,7 @@ export function App() {
           takeovers={launch.takeovers}
           archive={archive}
           onHandoff={handoff.show}
+          onGiveUp={key => void switcher.giveUp(key)}
         />
       </div>
       <SidePanels
@@ -740,6 +754,7 @@ export function App() {
       {/* Only while it is open or folding away: the page is as it was otherwise. */}
       {!fork.hidden && <ForkPop fork={fork} />}
       {!handoff.hidden && <HandoffPop handoff={handoff} />}
+      {!switcher.hidden && <SwitchPop switcher={switcher} />}
       <ContextMenu engine={menus.menu} />
       <RenameField rename={rename} />
       {data?.calendar && <Reminders onOpen={showEvent} />}

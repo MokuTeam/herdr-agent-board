@@ -10,6 +10,7 @@ import { ago, dismissable, inTurn } from './card.ts'
 import type { DetailStatus, DetailValue } from './detail-resource.ts'
 import { chainNames, providerName } from './provider.ts'
 import { restartOf, restartPending, restartText } from './restart.ts'
+import { heldFor } from './switch.ts'
 
 /** The time of a turn, or of the last read: hours and minutes in the board's language. */
 export const clockText = (ms: number | null | undefined, t: Translator): string =>
@@ -330,6 +331,12 @@ export interface SheetAvailability {
   newHereTitle: string
   /** Changes and History. */
   files: boolean
+  /**
+   * Why what types into the open session's pane, ends or wakes it waits: a move to the other agent
+   * holds it (#1119, models/switch.ts switchHeld), as the service words it; '' when none does. The
+   * buttons it grays (wake, sleep, restart, archive, send) by heldFor.
+   */
+  held: string
 }
 
 export interface AvailabilityScene {
@@ -345,6 +352,8 @@ export interface AvailabilityScene {
   archiveBlocked?: boolean
   /** The open session is on a device the master does not hear (#502): why ("server-1 is not reachable"). */
   unreachable?: string
+  /** A move to the other agent holds the open session (#1119, models/switch.ts switchHeld): why. */
+  held?: string
 }
 
 /**
@@ -361,6 +370,7 @@ export function sheetAvailability(
     restarting = false,
     archiveBlocked = false,
     unreachable = '',
+    held = '',
   }: AvailabilityScene,
   t: Translator,
 ): SheetAvailability {
@@ -368,19 +378,21 @@ export function sheetAvailability(
   const blocked = !canMutate || !!unreachable
   const herdr = blocked || missing
   const noEdit = !canEdit || missing || !!unreachable
+  const waits = (action: string): boolean => !!heldFor(action, held)
   return {
     blocked,
     banner: canMutate && unreachable ? unreachable : t(canEdit ? 'mobile.readOnly' : 'live.off'),
     focus: herdr,
-    wake: herdr,
-    sleep: herdr || turn,
-    restart: herdr || restarting,
-    archive: herdr || archiveBlocked,
+    wake: herdr || waits('wake'),
+    sleep: herdr || turn || waits('sleep'),
+    restart: herdr || restarting || waits('restart'),
+    archive: herdr || archiveBlocked || waits('archive'),
     edit: noEdit,
     dismiss: noEdit,
     newHere: herdr,
     newHereTitle: canMutate && unreachable ? unreachable : t(blocked ? 'mobile.readOnly' : 'launch.hereHint'),
     files: missing,
+    held,
   }
 }
 

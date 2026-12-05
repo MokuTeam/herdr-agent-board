@@ -103,3 +103,48 @@ describe("a node's card that moved, or moves", () => {
       })
   })
 })
+
+describe("how a node's card's last move ended (#1119, switchEnd)", () => {
+  const S2 = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
+  const END = { ok: false, to: 'agy', at: 20, lines: ['Refused: “Счёт 50%” is mid-turn', 'The source is awake again'] }
+  const only = (switchEnd: unknown) =>
+    nodePart({ items: [{ key: S2, name: 'Счёт 50%', session: S2, switchEnd }] }, 'server-1')?.items[0]
+
+  test('comes through as the node says it, under the key this board names the card by', () => {
+    const it = only(END)
+    expect(it?.key).toBe(`@server-1:${S2}`)
+    expect(it?.switchEnd).toEqual(END as never)
+    expect(only({ ...END, ok: true, to: 'claude' })?.switchEnd).toEqual({ ...END, ok: true, to: 'claude' } as never)
+  })
+
+  test('left out when it is not what the type says; its lines only strings, eight at most', () => {
+    for (const bad of [
+      { ...END, to: 'codex' },
+      { ...END, ok: 'yes' },
+      { ...END, at: '20' },
+      { ...END, lines: 'Refused' },
+      { ok: true, to: 'agy', at: 20 },
+      'moved',
+      [],
+    ])
+      expect(only(bad)).not.toHaveProperty('switchEnd')
+    expect(only({ ...END, lines: ['a', 5, null, 'b'] })?.switchEnd?.lines).toEqual(['a', 'b'])
+    const many = Array.from({ length: 12 }, (_, i) => `line ${i}`)
+    expect(only({ ...END, lines: many })?.switchEnd?.lines).toEqual(many.slice(0, 8))
+  })
+
+  test("a node's clock ahead of this board's: the end is never later than this board's now", () => {
+    const now = 1_000_000
+    const read = (at: number) =>
+      nodePart({ items: [{ key: S2, name: 'Счёт 50%', session: S2, switchEnd: { ...END, at } }] }, 'server-1', {
+        now,
+      })?.items[0]?.switchEnd?.at
+    // Three hours ahead: now here, so it goes ten minutes after this read.
+    expect(read(now + 3 * 3_600_000)).toBe(now)
+    // Behind or the same: as the node says it.
+    expect([read(now - 60_000), read(now)]).toEqual([now - 60_000, now])
+    // No clock given: this board's own.
+    const ahead = nodePart({ items: [{ key: S2, name: 'x', session: S2, switchEnd: { ...END, at: 9e15 } }] }, null)
+    expect(ahead?.items[0]?.switchEnd?.at).toBeLessThanOrEqual(Date.now())
+  })
+})

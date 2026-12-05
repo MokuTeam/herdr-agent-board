@@ -11,6 +11,7 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  useEffect,
   useRef,
 } from 'react'
 import { foldModeOf } from '../../../src/core/fold-mode.ts'
@@ -46,8 +47,12 @@ import { nameParts } from '../models/card-head.ts'
 import { type NodeLook, nodeLook, nodeOffline } from '../models/devices.ts'
 import { pendingQuestions } from '../models/question-model.ts'
 import { restartOf, restartView } from '../models/restart.ts'
+import { ARM_MS, pressStop } from '../models/stop-guard.ts'
+import { heldFor, switchHeld, switchLine } from '../models/switch.ts'
 import { COLUMN_COLORS } from '../models/toolbar.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useStore } from '../state/store.ts'
+import { armGiveUp, disarmGiveUp, gaveUpMoves, giveUpArmed } from '../state/switch-gave-up.ts'
 import { AlarmBadge } from './AlarmBadge.tsx'
 import { classNames } from './class-names.ts'
 import { DecisionButtons } from './decisions/DecisionButtons.tsx'
@@ -56,6 +61,7 @@ import { HelpersChip, Relations } from './helpers/CardHelpers.tsx'
 import {
   CheckGlyph,
   ClockGlyph,
+  CrossGlyph,
   FocusGlyph,
   MoonGlyph,
   PhoneGlyph,
@@ -471,6 +477,7 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
         bgTask && <BgTaskLine task={bgTask} />
       )}
       <RestartLine item={item} />
+      <SwitchLine item={item} />
       <HelpersChip item={item} />
       <Relations item={item} />
       <MeterLine item={item} />
@@ -659,9 +666,103 @@ function RestartLine({ item }: { item: Item }) {
   )
 }
 
+/**
+ * Its move to the other agent (#1119), a line like the restart's: under way and where it stands,
+ * kept as it is and why with Give up, or for ten minutes how it ended. The move goes on whatever
+ * the page does, so a page drawn anew shows it as it is.
+ */
+function SwitchLine({ item }: { item: Item }) {
+  const t = useT()
+  const { now, canMutate, data } = useBoardContext()
+  const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const armedAt = useStore(giveUpArmed).get(item.key) ?? null
+  const line = switchLine(item, now, t, gaveUp)
+  if (!line) return null
+  // On a node's own page a kept move is given up through its master alone (switch.err.node).
+  const offer = line.kind === 'kept' && !data?.nodeMaster
+  // Give up pressed once: the line says what giving up does, and a screen reader hears it.
+  const armed = offer && armedAt !== null
+  const hint = t('switch.card.giveUpArmed')
+  return (
+    <div className={classNames('now switch', line.kind)} title={armed ? hint : line.title}>
+      {line.kind === 'moving' ? (
+        <SpinGlyph />
+      ) : line.kind === 'moved' ? (
+        <CheckGlyph />
+      ) : line.kind === 'failed' ? (
+        <CrossGlyph />
+      ) : (
+        <ClockGlyph />
+      )}
+      <span className="tool">{line.label}</span>
+      {offer ? (
+        <span className="detail" role="status">
+          {armed ? hint : line.detail}
+        </span>
+      ) : (
+        line.detail && <span className="detail">{line.detail}</span>
+      )}
+      {offer && <GiveUpButton item={item} armedAt={armedAt} disabled={!canMutate} />}
+    </div>
+  )
+}
+
+/**
+ * Give up on a kept move's line (#1119), armed as Stop is (StopButton.tsx, models/stop-guard.ts):
+ * giving up can take the card off the board while its source runs nowhere and leaves the target a
+ * session of its own, so the first press (or the menu's Give up, hooks/useSwitch.ts armGiveUp) only
+ * arms it, and a second one goes on to the board (Board.tsx onGiveUp). Left alone, Escape, the
+ * pointer or the focus going elsewhere puts it back.
+ */
+function GiveUpButton({ item, armedAt, disabled }: { item: Item; armedAt: number | null; disabled: boolean }) {
+  const t = useT()
+  const armed = armedAt !== null
+  useEffect(() => {
+    if (armedAt === null) return
+    const id = setTimeout(() => disarmGiveUp(item.key), Math.max(0, ARM_MS - (Date.now() - armedAt)))
+    return () => clearTimeout(id)
+  }, [armedAt, item.key])
+  const disarm = () => disarmGiveUp(item.key)
+  return (
+    <button
+      type="button"
+      className={classNames('button switch-give-up', armed && 'armed')}
+      data-act="giveUp"
+      disabled={disabled}
+      onClick={(e: MouseEvent<HTMLButtonElement>) => {
+        const now = Date.now()
+        const press = pressStop(armedAt, now, e.detail)
+        // The second press goes on to the board, which gives the move up; any other stays here.
+        if (press === 'fire') return disarm()
+        e.stopPropagation()
+        if (press === 'arm') armGiveUp(item.key, now)
+      }}
+      onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+        // A held Enter repeats its click: it presses once.
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) return e.preventDefault()
+        if (e.key !== 'Escape' || !armed) return
+        e.stopPropagation()
+        disarm()
+      }}
+      onBlur={disarm}
+      // A mouse that leaves takes the press back; a finger lifting leaves too, and keeps it.
+      onPointerLeave={(e: PointerEvent<HTMLButtonElement>) => {
+        if (e.pointerType === 'mouse') disarm()
+      }}
+    >
+      {t(armed ? 'switch.card.giveUpSure' : 'switch.card.giveUp')}
+    </button>
+  )
+}
+
 function CardActions({ item }: { item: Item }) {
   const t = useT()
   const { canMutate, canEdit, data, now } = useBoardContext()
+  // A move to the other agent holds it (#1119): what types into its pane says why it waits, as the
+  // service refuses it (models/switch.ts heldFor, by the route's name for the action).
+  const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const held = switchHeld(item, t, gaveUp)
+  const heldWhy = (action: string): string | undefined => heldFor(action, held) || undefined
   const q = (s: string) => t('q', { s })
   // A MokuPilot call agent (#326) runs in MokuPilot, not in a pane: nothing to focus, put to sleep
   // or type into from the board.
@@ -672,7 +773,7 @@ function CardActions({ item }: { item: Item }) {
   return (
     <div className="card-actions">
       {/* Its turn interrupted with its program's own key, where the board knows it (#330). */}
-      {canStop(item) && !away && <StopButton item={item} />}
+      {canStop(item) && !away && <StopButton item={item} held={heldWhy('stop')} />}
       {dismissable(item) && (
         <button
           type="button"
@@ -684,13 +785,23 @@ function CardActions({ item }: { item: Item }) {
         </button>
       )}
       {!item.sleeping && !!item.session && !inTurn(item) && !away && (
-        <button type="button" data-act="sleep" title={why ?? t('card.sleep')} disabled={!canMutate || !!why}>
+        <button
+          type="button"
+          data-act="sleep"
+          title={why ?? heldWhy('sleep') ?? t('card.sleep')}
+          disabled={!canMutate || !!why || !!heldWhy('sleep')}
+        >
           <MoonGlyph />
         </button>
       )}
       {/* A day session (#331) takes messages: MokuPilot types its day's inbox into it. */}
       {(!away || item.day) && (
-        <button type="button" data-act="write" title={t('card.write')}>
+        <button
+          type="button"
+          data-act="write"
+          title={heldWhy('message') ?? t('card.write')}
+          disabled={!!heldWhy('message')}
+        >
           <WriteGlyph />
         </button>
       )}

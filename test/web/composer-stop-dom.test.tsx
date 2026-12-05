@@ -112,7 +112,7 @@ const working = {
 } as Item
 
 /** The sheet's message box around `it`: the box keeps its text; a message sent leaves it, as useComposer does. */
-function Box({ it, messages }: { it: Item; messages: string[] }) {
+function Box({ it, messages, held = '' }: { it: Item; messages: string[]; held?: string }) {
   const [text, setText] = useState('')
   const messageRef = useRef<HTMLTextAreaElement>(null)
   const composer: ComposerControls = {
@@ -136,7 +136,7 @@ function Box({ it, messages }: { it: Item; messages: string[] }) {
     <Composer
       composer={composer}
       item={it}
-      availability={sheet.sheetAvailability({ canMutate: true, canEdit: true, missing: false, turn: true }, t)}
+      availability={sheet.sheetAvailability({ canMutate: true, canEdit: true, missing: false, turn: true, held }, t)}
       buttons={sheet.NO_HEAD_BUTTONS}
       changesHidden
       present
@@ -145,7 +145,7 @@ function Box({ it, messages }: { it: Item; messages: string[] }) {
   )
 }
 
-async function mount(it: Item = working) {
+async function mount(it: Item = working, held = '') {
   const posted: string[] = []
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') posted.push(url)
@@ -168,7 +168,7 @@ async function mount(it: Item = working) {
               toast: text => toasts.push(text),
             })}
           >
-            <Box it={now} messages={messages} />
+            <Box it={now} messages={messages} held={held} />
           </BoardContext.Provider>
         </I18nProvider>,
       )
@@ -204,6 +204,20 @@ test('typed text: Send again, and Enter or the button sends the message into the
   await click(send())
   expect(messages).toEqual(['one more thing', 'and this'])
   expect(stops()).toEqual([])
+  await act(async () => root.unmount())
+})
+
+test('a move to the other agent holds the session (#1119): Send gray with the service’s words, and Enter sends nothing either', async () => {
+  const held = 'Refused: “Acme” is being moved to the other agent'
+  const { messages, stops, root } = await mount(working, held)
+  await type('one more thing')
+  expect([send()?.disabled, send()?.getAttribute('title'), send()?.classList.contains('stop')]).toEqual([
+    true,
+    held,
+    false,
+  ])
+  await enter()
+  expect([messages, box()?.value, stops()]).toEqual([[], 'one more thing', []])
   await act(async () => root.unmount())
 })
 

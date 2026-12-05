@@ -98,6 +98,28 @@ test('only native unambiguous current SIDs produce transitions; no dialog replay
   }
 })
 
+test('a card a move to the other agent draws from its record is not taken for a running session (#1119)', () => {
+  // The board draws it where herdr shows its session nowhere (services/board.ts, movesOnBoard): the
+  // source's id, its pane while the move is under way, no pane once the move is kept as it is.
+  const started = '71a1f8aa-2b3c-4d5e-8f60-718293a4b5c6'
+  const keptTarget = '71a1f8ab-2b3c-4d5e-8f60-718293a4b5c6'
+  const moving = item(worker, 'p1', { switching: { to: 'agy', phase: 'starting', at: 1 } })
+  const kept = item(other, 'p2', {
+    pane: null,
+    switching: { to: 'agy', phase: 'committing', at: 1, kept: { why: 'kept' } },
+  })
+  // In its pane meanwhile: what the move started, at work, or a bare shell.
+  for (const first of [live(started, 'p1', 'working'), { pane_id: 'p1', terminal_id: 'term-p1' }]) {
+    const now = snapshot(first, live(keptTarget, 'p2', 'working'))
+    expect(sessionObservations(now, [moving, kept])).toEqual([])
+  }
+  // The same panes are read for a card of what runs in them.
+  const now = snapshot(live(started, 'p1', 'working'), live(keptTarget, 'p2', 'working'))
+  expect(sessionObservations(now, [moving, kept, item(keptTarget, 'p2')]).map(o => [o.sid, o.phase])).toEqual([
+    [keptTarget, 'running'],
+  ])
+})
+
 test('only the configured current coordinator receives decision events, with crash-safe dedup and rate limiting', async () => {
   isolatedHome()
   const cfg = normalizeConfig({ boardEvents: { coordinatorSid: coordinator } })
