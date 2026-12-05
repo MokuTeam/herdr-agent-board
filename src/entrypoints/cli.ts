@@ -113,12 +113,12 @@
 //                            CLAUDE_CODE_AUTO_COMPACT_WINDOW for new and resumed Claude sessions;
 //                            never: not even Settings' default; --clear: Settings' default applies;
 //                            no flags: shows it
-//   board resume <session id> [--profile <id>]   resumes that session here, in the profile its
-//                            card says it ran in (else the one named): what herdr types into a
-//                            restored pane for a session in another profile than the default one
-//                            (core/resume.ts); runs Claude in the foreground, exits with its code;
-//                            in the session's project folder, found from its transcript, when
-//                            this folder is not it
+//   board resume <session id> [--profile <id>] [--model <name>]   resumes that session here, in
+//                            the profile its card says it ran in (else the one named): what herdr
+//                            types into a restored pane for a session in another profile than the
+//                            default one (core/resume.ts); runs Claude in the foreground, exits
+//                            with its code; in the session's project folder, found from its
+//                            transcript, when this folder is not it; with --model, on that model
 //   board resume --pi <pi session id>   resumes a pi session wake put to sleep (#178) here: pi
 //                            on its session file with the command line it had, without what would
 //                            start another conversation, and the Claude account folder it had
@@ -251,7 +251,7 @@ import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } 
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
-import { agyResumeArgv, parseAgyResume } from '../core/wake/agy.ts'
+import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake/agy.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
@@ -2546,8 +2546,9 @@ async function runResume(
 }
 
 /**
- * `board resume <session id> [--profile <id>]`: the session resumed in this terminal, in its own
- * profile (core/resume.ts resumePlan), with Claude in the foreground; exits with Claude's code.
+ * `board resume <session id> [--profile <id>] [--model <name>]`: the session resumed in this
+ * terminal, in its own profile (core/resume.ts resumePlan), on the model named if one is, with
+ * Claude in the foreground; exits with Claude's code.
  * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
  * project folder (resumeFolder), so a wake into a pane in another folder types no `cd`.
  */
@@ -2602,12 +2603,13 @@ async function resumePi(): Promise<void> {
 }
 
 /**
- * `board resume --agy <id>`: an Antigravity (`agy`) session wake put to sleep resumed in this
- * terminal (#631), using the command line wake kept (falling back to `launch.agy`, default `agy`),
- * with `--conversation <id>` in the session's folder. Asks herdr nothing; exits with `agy`'s code.
+ * `board resume --agy <id> [--model <name>]`: an Antigravity (`agy`) session wake put to sleep
+ * resumed in this terminal (#631), using the command line wake kept (falling back to `launch.agy`,
+ * default `agy`), on the model named if one is (#1117), with `--conversation <id>` in the session's
+ * folder. Asks herdr nothing; exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
-  const id = parseAgyResume(rest)
+  const { session: id, model } = parseAgyResumeArgs(rest)
   const lower = id.toLowerCase()
   const sleeper = Object.values(peekAgySleepers()).find(s => s.session.toLowerCase() === lower)
   const session = sleeper?.session ?? id
@@ -2617,9 +2619,9 @@ async function resumeAgy(): Promise<void> {
   try {
     fallback = agyCommand(cfg.launch?.agy)
   } catch {}
-  const plan = agyResumeArgv(sleeper?.argv ?? [], session, fallback)
+  const plan = agyResumeArgv(sleeper?.argv ?? [], session, fallback, model)
   if ('error' in plan) console.error(`board resume --agy: ${plan.error}; agy starts with --conversation only`)
-  const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : [...fallback, '--conversation', session]
+  const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : agyFallbackArgv(fallback, session, model)
   const rawCwd = sleeper?.cwd || deps.agy.sessionCwd(session)
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
   const ran = await runResume(program, argv, process.env, cwd)

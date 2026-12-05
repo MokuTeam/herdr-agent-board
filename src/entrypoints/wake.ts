@@ -321,6 +321,16 @@ async function api(req: Request, url: URL): Promise<unknown> {
     const body = await bodyOf(req)
     return engine.moveProfile(body.session, body.dir)
   }
+  // A session moved to another agent in its pane (#1117, `board switch`): the pane held while the
+  // move runs ({ pane, session }, or let go of with release: true), then the old session forgotten.
+  if (req.method === 'POST' && path === '/hold') {
+    const body = await bodyOf(req)
+    return body.release === true ? engine.release(body.pane, body.session) : engine.hold(body.pane, body.session)
+  }
+  if (req.method === 'POST' && path === '/moved') {
+    const body = await bodyOf(req)
+    return engine.moved(body.pane, body.from)
+  }
   // Master-to-node Telegram delivery (#701): local match only, never on a standalone board.
   if (req.method === 'POST' && path === '/route' && nodeConfig(cfg.node) !== null) {
     const parsed = parseRouteItemsBody(await bodyOf(req))
@@ -346,7 +356,7 @@ const failed = (status: number, error: string): Response =>
 
 /**
  * 200 with the answer pretty-printed (a one-space indent, as the old router's), 404 with an empty
- * body, 500 { ok: false, error }; 403 for a web page, 503 for a new sleep or wake on the way out.
+ * body, 500 { ok: false, error }; 403 for a web page, 503 for a new sleep, wake or hold on the way out.
  * GET /alive is this process's pid, the engine and herdr never asked.
  */
 async function answer(req: Request, port: number): Promise<Response> {
@@ -356,7 +366,11 @@ async function answer(req: Request, port: number): Promise<Response> {
     const path = url.pathname
     if (req.method === 'GET' && path === '/alive')
       return new Response(JSON.stringify({ pid: process.pid }, null, 1), { headers: JSON_HEADERS })
-    if (leaving && req.method === 'POST' && (path === '/wake' || path === '/sleep' || path === '/route'))
+    if (
+      leaving &&
+      req.method === 'POST' &&
+      (path === '/wake' || path === '/sleep' || path === '/route' || path === '/hold')
+    )
       return failed(503, leaving.why)
     const out = await api(req, url)
     if (out === null) return new Response(null, { status: 404 })
