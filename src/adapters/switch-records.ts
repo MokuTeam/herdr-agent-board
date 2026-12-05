@@ -32,6 +32,7 @@ export interface MoveRecord {
   /** The card's key before the move. */
   key: string
   name: string
+  /** The pane the target starts in; '' while a sleeper with no pane has none yet (slept). */
   pane: string
   cwd: string
   /** The pane's label before the move, given back at its end; null: it had none. */
@@ -70,6 +71,12 @@ export interface MoveRecord {
    * node's session as the master knows it (@<node>:<key>), on that master.
    */
   giveUpAt?: { key: string; master?: string }
+  /**
+   * The source was asleep when the move began (#1129): it is moved without being woken. `hold`: the
+   * key wake holds it under, its pane or, where wake closed its pane, its session id; `opened`: the
+   * move opened `pane` as a new tab for the target, as a wake would.
+   */
+  slept?: { hold: string; opened?: true }
 }
 
 export { switchesDir }

@@ -308,7 +308,8 @@ export interface MoveCandidate {
  * nowhere (its source left the pane; a kept move's card is on no board otherwise). While a move is
  * under way, what else runs in its pane (the target starting, under a key of its own) is not a card
  * of its own (`hide`): a pane herdr gave out again (it shows another terminal than the move's) and
- * a sleeper that only remembers the pane are left alone. Once the card followed the target (the
+ * a sleeper that only remembers the pane are left alone, and a sleeper's move with no pane yet
+ * (#1129) hides by the target's session alone. Once the card followed the target (the
  * source is an earlier session of a chain, `earlier`), the target's card carries the move until its
  * record goes. A kept move hides nothing: the target that runs is a session of its own.
  */
@@ -333,7 +334,10 @@ export function movesOnBoard(
     const now = terminalOf(m.pane)
     const ownPane = !m.terminal || !now || now === m.terminal
     for (const i of items)
-      if (i.key !== m.key && (same(i.session, m.target.session) || (ownPane && !i.sleeping && i.pane === m.pane)))
+      if (
+        i.key !== m.key &&
+        (same(i.session, m.target.session) || (ownPane && !i.sleeping && !!m.pane && i.pane === m.pane))
+      )
         hide.add(i.key)
   }
   return { draw, hide, marks }

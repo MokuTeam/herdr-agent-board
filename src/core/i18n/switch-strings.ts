@@ -8,7 +8,12 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.otherAgent':
       'Refused: board switch moves Claude Code and agy sessions only. For {agent}, use board handoff',
     'switch.err.starting': 'Refused: “{name}” is still starting',
-    'switch.err.asleep': 'Refused: “{name}” is asleep. Wake it, then switch',
+    'switch.err.asleep':
+      'Refused: “{name}” is asleep and wake is off, so what wake keeps of it would outlast the move. Turn wake on (Settings → Sleep and wake), or wake it, then switch',
+    'switch.err.woke':
+      'Not moved: “{name}” is no longer asleep as wake left it (woken, or its pane taken meanwhile). Nothing was changed; switch it again',
+    'switch.err.folderGone':
+      'Refused: the folder of “{name}” is gone ({cwd}), and its pane was closed when it went to sleep: there is nowhere to start it',
     'switch.err.noPane': 'Refused: “{name}” does not run in a herdr pane, so there is no pane to move it in',
     'switch.err.self':
       'Refused: “{name}” cannot move itself while it runs this command. Run board switch from another terminal',
@@ -93,6 +98,10 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Not moved: the conversation for {target} could not be written: {why}. “{name}” was started again',
     'switch.err.paneTaken': 'Not moved: pane {pane} no longer shows a shell prompt, so nothing was typed there',
     'switch.err.notReady': 'Not moved: {target} did not come up in pane {pane} in time. “{name}” was started again',
+    'switch.err.writeAsleep':
+      'Not moved: the conversation for {target} could not be written: {why}. “{name}” sleeps on as it did',
+    'switch.err.notReadyAsleep':
+      'Not moved: {target} did not come up in pane {pane} in time. “{name}” sleeps on as it did',
     'switch.err.notReadyKept':
       '{target} did not come up in pane {pane} in time and still runs there: the move stays open, and the web board looks at it again in a while to finish or undo it',
     'switch.err.commit':
@@ -112,8 +121,12 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.ok': 'ok · moved “{name}” to {target} in pane {pane} ({session})',
     'switch.left': 'Not carried over as it was: {list}',
     'switch.undone': 'Also: {list}',
+    'switch.undone.tabLeft': 'pane {pane}, opened for the move, was left open: it shows no shell prompt',
+    'switch.undone.tabClose': 'pane {pane}, opened for the move, could not be closed: {why}',
+    'switch.undone.lineLeft': 'the wake line of “{name}” was not typed back into pane {pane}: it shows no shell prompt',
     'switch.recover.rolledBack': 'A move of “{name}” was cut short: undone{woken}',
     'switch.recover.resume': '“{name}” runs nowhere now; to start it again: {resume}',
+    'switch.recover.asleep': '“{name}” sleeps on as it did, and wakes as before',
     'switch.recover.woken': ', and “{name}” started again in pane {pane}',
     'switch.recover.committed': 'A move of “{name}” to {target} was cut short after {target} came up: finished',
     'switch.recover.targetUsed':
@@ -174,7 +187,12 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.otherAgent':
       'Отказ: board switch переносит только сессии Claude Code и agy. Для {agent} есть board handoff',
     'switch.err.starting': 'Отказ: «{name}» ещё запускается',
-    'switch.err.asleep': 'Отказ: «{name}» спит. Разбуди её, потом переноси',
+    'switch.err.asleep':
+      'Отказ: «{name}» спит, а wake выключен, и то, что wake о ней хранит, переживёт перенос. Включи wake (Settings → Sleep and wake) или разбуди её, потом переноси',
+    'switch.err.woke':
+      'Не перенесено: «{name}» уже не спит так, как её оставил wake (её разбудили или заняли её панель). Ничего не изменено; перенеси снова',
+    'switch.err.folderGone':
+      'Отказ: папки «{name}» больше нет ({cwd}), а её панель закрыли, когда она уснула: запустить её негде',
     'switch.err.noPane': 'Отказ: «{name}» работает не в панели herdr, переносить её некуда',
     'switch.err.self':
       'Отказ: «{name}» не может перенести сама себя, пока выполняет эту команду. Запусти board switch из другого терминала',
@@ -257,6 +275,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.write': 'Не перенесено: разговор для {target} не записался: {why}. «{name}» запустили снова',
     'switch.err.paneTaken': 'Не перенесено: в панели {pane} больше нет приглашения оболочки, туда ничего не набрано',
     'switch.err.notReady': 'Не перенесено: {target} не поднялся в панели {pane} вовремя. «{name}» запустили снова',
+    'switch.err.writeAsleep': 'Не перенесено: разговор для {target} не записался: {why}. «{name}» спит, как спала',
+    'switch.err.notReadyAsleep':
+      'Не перенесено: {target} не поднялся в панели {pane} вовремя. «{name}» спит, как спала',
     'switch.err.notReadyKept':
       '{target} не поднялся в панели {pane} вовремя и всё ещё там: перенос остаётся открытым, веб-доска посмотрит на него снова чуть позже и доделает или отменит',
     'switch.err.commit':
@@ -276,8 +297,13 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.ok': 'ok · «{name}» перенесена в {target} в панели {pane} ({session})',
     'switch.left': 'Перенесено не как было: {list}',
     'switch.undone': 'Ещё: {list}',
+    'switch.undone.tabLeft': 'панель {pane}, открытая для переноса, оставлена: в ней нет приглашения оболочки',
+    'switch.undone.tabClose': 'панель {pane}, открытая для переноса, не закрылась: {why}',
+    'switch.undone.lineLeft':
+      'строка пробуждения «{name}» не набрана снова в панели {pane}: в ней нет приглашения оболочки',
     'switch.recover.rolledBack': 'Перенос «{name}» прервался: отменён{woken}',
     'switch.recover.resume': '«{name}» сейчас нигде не запущена; запустить снова: {resume}',
+    'switch.recover.asleep': '«{name}» спит, как спала, и просыпается как раньше',
     'switch.recover.woken': ', «{name}» снова запущена в панели {pane}',
     'switch.recover.committed': 'Перенос «{name}» в {target} прервался, когда {target} уже поднялся: доделан',
     'switch.recover.targetUsed':

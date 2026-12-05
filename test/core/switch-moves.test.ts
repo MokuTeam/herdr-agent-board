@@ -66,6 +66,17 @@ describe('a move under way', () => {
     ])
   })
 
+  test("a sleeper's move with no pane yet (#1129): its card carries the move; only the target's session is hidden", () => {
+    const sleeper = card(K, null, { sleeping: true })
+    // A card that runs where herdr names no pane (MokuPilot's day session, say).
+    const paneless = card('5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d', '')
+    const target = card(T, 'w2:p5')
+    const out = movesOnBoard([move({ pane: '', terminal: undefined })], [sleeper, paneless, target], NONE, shows(null))
+    expect(out.draw).toEqual([])
+    expect([...out.hide]).toEqual([T])
+    expect(out.marks.get(K)).toEqual({ to: 'agy', phase: 'asleep', at: AT })
+  })
+
   test('once the card followed the target, the target carries the move until its record goes', () => {
     const out = movesOnBoard([move({ phase: 'committing' })], [card(T, 'w1:p1')], new Set([K]), shows('term-1'))
     expect(out.draw).toEqual([])

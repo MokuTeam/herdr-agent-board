@@ -883,8 +883,9 @@ export async function collect(
       add({
         key: m.key,
         session: m.source.session,
-        // A kept move's pane is the target's, which runs there as a session of its own.
-        pane: m.kept ? null : m.pane,
+        // A kept move's pane is the target's, which runs there as a session of its own; a sleeper's
+        // move has none until it opens one (#1129).
+        pane: m.kept || !m.pane ? null : m.pane,
         workspace: labels.get(panes.get(m.pane)?.workspace_id ?? '') ?? '',
         agent: m.source.agent,
         name: m.name,
