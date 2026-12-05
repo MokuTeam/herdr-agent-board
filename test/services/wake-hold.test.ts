@@ -166,6 +166,20 @@ test('while a move holds the pane, wake and sleep refuse it by pane, session id 
   expect(exits(w.io)).toEqual(['w1:p1'])
 })
 
+test('a held pane is refused by the name of the agy session in it too, and nothing is typed', async () => {
+  const pane: FakePane = { ...claudePane('w1:p1', AGY), agent: 'agy', terminal_title_stripped: 'Notes' }
+  const w = world({ panes: [pane] })
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+  expect(engine.hold('w1:p1', AGY)).toMatchObject({ ok: true })
+
+  for (const target of ['w1:p1', AGY, 'Notes', 'notes']) {
+    expect(await engine.wake(target)).toEqual({ ok: false, error: MOVING })
+    expect(await engine.sleep(target)).toEqual({ ok: false, error: MOVING })
+  }
+  expect(touched(w.io)).toEqual([])
+})
+
 test('a hold runs out after ten minutes; release lets go only of the session it names', async () => {
   const w = world({ panes: [claudePane('w1:p1', SID)] })
   const engine = createWakeEngine(w.deps)
