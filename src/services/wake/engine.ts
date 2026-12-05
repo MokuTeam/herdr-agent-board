@@ -586,10 +586,21 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const held = h.session.toLowerCase()
       if ((pane.toLowerCase() === want || held === want || held === sleeper) && holdOf(pane)) return true
     }
+    const found = find(target, snap)
+    if (heldSession(found?.session)) return true
     const named =
-      find(target, snap)?.pane ??
-      (piPane(target, snap) ?? agyPane(target, snap) ?? agyPane(target, snap, CODEX_AGENT))?.pane_id
+      found?.pane ?? (piPane(target, snap) ?? agyPane(target, snap) ?? agyPane(target, snap, CODEX_AGENT))?.pane_id
     return !!holdOf(named)
+  }
+
+  /**
+   * Whether a move holds `session` itself, by whatever key: a sleeper's move that waits for wake to
+   * forget it holds it by its id, not the pane its entry is kept under (#1129).
+   */
+  function heldSession(session: string | undefined): boolean {
+    if (!session || !holds.size) return false
+    const id = session.toLowerCase()
+    return [...holds].some(([pane, h]) => h.session.toLowerCase() === id && !!holdOf(pane))
   }
 
   /** Sleepers whose pane wake closed or moved to another device, or whose session went to the archive: forgotten (#204, #631, #888). */
@@ -1891,8 +1902,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     wakePane: pane =>
       during(async (): Promise<WakeOutcome> => {
-        if (holdOf(pane)) return { ok: false, why: 'busy', error: MOVING }
         const entry = sessions[pane]
+        if (holdOf(pane) || heldSession(entry?.session)) return { ok: false, why: 'busy', error: MOVING }
         // A sleeper whose pane wake closed (#204), under its session id: it wakes in a new tab.
         if (isFreed(entry)) return wakeFreed(pane, deps.profiles())
         // Its pane given back by a look a moment ago, after the router picked it (#243): the same.

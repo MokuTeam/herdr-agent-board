@@ -373,6 +373,35 @@ test("a sleeper's move kept as it is (#1129): held again at every look, past the
   expect(w.log.filter(l => l === `w1:p2 held for ${SID2}: it moves to another agent`)).toHaveLength(2)
 })
 
+test("a sleeper's move that waits for wake to forget it (#1129): its old session held by its id; the target in its pane sleeps as any, the old session wakes by nothing", async () => {
+  const long = Date.now() - 60 * MINUTE
+  // Claude sleeper Notes moved to agy in its own pane; wake keeps its entry there.
+  const target: FakePane = { ...claudePane('w1:p2', AGY), agent: 'agy', terminal_title_stripped: 'Agy' }
+  const w = world({
+    panes: [target],
+    sessions: { 'w1:p2': { session: SID2, name: 'Notes', cwd: PROJECT, seen_at: long, slept_at: long } },
+  })
+  const engine = createWakeEngine(w.deps)
+  expect(engine.hold(SID2, SID2)).toMatchObject({ ok: true })
+  // The pane is the target's: nothing holds it.
+  expect(engine.held('w1:p2')).toBe(false)
+  expect(await engine.sleep('w1:p2')).not.toEqual({ ok: false, error: MOVING })
+  // The old session, by its id or the pane wake keeps it under; by its name once the pane is at a shell.
+  expect(await engine.wake(SID2)).toEqual({ ok: false, error: MOVING })
+  expect(await engine.wakePane('w1:p2')).toEqual({ ok: false, why: 'busy', error: MOVING })
+  delete target.agent
+  delete target.agent_status
+  delete target.agent_session
+  w.io.calls.length = 0
+  for (const name of ['Notes', 'w1:p2', SID2])
+    expect([name, await engine.wake(name)]).toEqual([name, { ok: false, error: MOVING }])
+  expect(await engine.wakePane('w1:p2')).toEqual({ ok: false, why: 'busy', error: MOVING })
+  expect(touched(w.io)).toEqual([])
+  // Let go of: as before.
+  expect(engine.release(SID2, SID2)).toEqual({ ok: true, released: true })
+  expect(await engine.wake('Notes')).not.toEqual({ ok: false, error: MOVING })
+})
+
 test('a hold runs out after ten minutes; release lets go only of the session it names', async () => {
   const w = world({ panes: [claudePane('w1:p1', SID)] })
   const engine = createWakeEngine(w.deps)
