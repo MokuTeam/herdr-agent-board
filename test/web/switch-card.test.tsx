@@ -4,12 +4,14 @@
 // types into its pane gray with the service's words. A card with no move: as before.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
+import type { BoardPayload } from '../../src/core/payload.ts'
 import { type ItemSwitchEnd, SWITCH_END_MS } from '../../src/core/switch-block.ts'
 import type { Item } from '../../src/core/types.ts'
+import { Board } from '../../web/src/components/Board.tsx'
 import { switchHeld, switchLine } from '../../web/src/models/switch.ts'
 import { GAVE_UP_MS, gaveUpMoves, markGaveUp, settleGaveUp } from '../../web/src/state/switch-gave-up.ts'
-import { item } from './support/board.tsx'
-import { bothCards, drawBoth } from './support/board-scene.tsx'
+import { board, item, payload, renderInBoard } from './support/board.tsx'
+import { bothCards, CATEGORIES, drawBoth } from './support/board-scene.tsx'
 import { type Element, find, findAll, hasClass, type Node } from './support/markup.ts'
 
 const t = translator('en')
@@ -25,6 +27,15 @@ const text = (nodes: Node[]): string => nodes.map(n => (n.kind === 'text' ? n.te
 function drawn(it: Item, lang = 'en'): Element {
   const { react } = drawBoth({ items: [it], lang })
   return find(react, el => el.tag === 'article' && el.attrs.get('data-key') === it.key)
+}
+/** The card as the React board draws it on a node's own page (#744). */
+function onNodePage(it: Item): Element {
+  const nodeMaster = { name: 'Office' } as BoardPayload['nodeMaster']
+  const data = payload({ items: [it], categories: CATEGORIES, ...(nodeMaster && { nodeMaster }) })
+  return find(
+    renderInBoard(<Board />, board({ data })),
+    el => el.tag === 'article' && el.attrs.get('data-key') === it.key,
+  )
 }
 const lineOf = (el: Element): Element | undefined => findAll([el], x => hasClass(x, 'switch') && hasClass(x, 'now'))[0]
 const button = (el: Element, act: string): Element | undefined =>
@@ -67,6 +78,22 @@ describe('the line', () => {
     const bare = drawn(card({ pane: null, switching: { to: 'agy', phase: 'committing', at: 1, kept: { why } } }))
     expect(lineOf(bare)?.attrs.get('title')).toBe(why)
     expect(button(bare, 'giveUp')).toBeDefined()
+    // On a node's own page its master gives it up (the route refuses it there): why and how, no Give up.
+    const node = onNodePage(
+      card({ pane: null, switching: { to: 'agy', phase: 'committing', at: 1, kept: { why, how } } }),
+    )
+    expect([lineOf(node)?.attrs.get('title'), button(node, 'giveUp')]).toEqual([
+      t('switch.kept', { why, how }),
+      undefined,
+    ])
+  })
+
+  test('Stop gray with the service’s words while a move holds the card; with none, as before', () => {
+    const working = { status: 'working', column: 'work', pane: 'w1:p1' } as const
+    const stop = button(drawn(card({ ...working, switching: { to: 'agy', phase: 'exiting', at: Date.now() } })), 'stop')
+    expect([stop?.attrs.has('disabled'), stop?.attrs.get('title')]).toEqual([true, t('switch.moving', { name: NAME })])
+    const free = button(drawn(card(working)), 'stop')
+    expect([free?.attrs.has('disabled'), free?.attrs.get('title')]).toEqual([false, t('turn.stop.hint')])
   })
 
   test('given up from this page: said so, no Give up, nothing held, until the board drops the move (review point 6)', () => {

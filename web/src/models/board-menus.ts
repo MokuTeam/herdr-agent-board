@@ -320,6 +320,8 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       ...(devices.length >= 2 && { devices, deviceAt: it.device ?? 'local' }),
       switchTo: switchTargetsOf(it, state.data),
       gaveUp: board.gaveUp?.(key) ?? false,
+      schedules: state.data.schedules,
+      nodePage: !!state.data.nodeMaster,
     }),
     pick: id => {
       const [what, arg = ''] = id.split(/:(.*)/s)

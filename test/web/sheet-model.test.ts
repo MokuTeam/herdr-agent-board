@@ -222,6 +222,7 @@ describe('what works now', () => {
       files: false,
       restart: false,
       archive: false,
+      held: '',
     })
     expect(sheetAvailability({ ...scene, turn: true }, t).sleep).toBe(true)
     // A turn does not gray Restart (it waits for the turn by itself); a restart on its way does.
@@ -230,6 +231,21 @@ describe('what works now', () => {
     expect(sheetAvailability({ ...scene, canMutate: false }, t).restart).toBe(true)
     expect(sheetAvailability({ ...scene, missing: true }, t).restart).toBe(true)
   })
+  test('a move to the other agent holds it: what types into its pane, ends or wakes it waits, saying why (#1119)', () => {
+    const held = t('switch.moving', { name: 'x' })
+    const av = sheetAvailability({ ...scene, held }, t)
+    expect([av.wake, av.sleep, av.restart, av.archive, av.held]).toEqual([true, true, true, true, held])
+    // Looking, its fields, a new session beside it: as before.
+    expect([av.focus, av.edit, av.dismiss, av.newHere, av.files, av.blocked]).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
+  })
+
   test('without fresh herdr data the herdr actions stop; without the board the edits too', () => {
     const stale = sheetAvailability({ ...scene, canMutate: false }, t)
     expect([stale.blocked, stale.focus, stale.wake, stale.sleep, stale.newHere, stale.edit, stale.files]).toEqual([

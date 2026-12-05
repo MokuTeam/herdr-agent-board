@@ -42,8 +42,11 @@ import {
   threadPlaceholder,
 } from '../../models/sheet.ts'
 import { reducedMotion } from '../../models/spring.ts'
+import { switchHeld } from '../../models/switch.ts'
 import { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import { useStore } from '../../state/store.ts'
+import { gaveUpMoves } from '../../state/switch-gave-up.ts'
 import { classNames } from '../class-names.ts'
 import { DecisionButtons } from '../decisions/DecisionButtons.tsx'
 import { DecisionRecord } from '../decisions/DecisionRecord.tsx'
@@ -322,6 +325,9 @@ export function SheetView(props: SheetViewProps) {
   const shownMissing = sessionMissing(detail.key, onBoard(detail.key), detail.status)
   const openItem = open ? data?.items.find(i => i.key === open) : undefined
   const schedules = data?.schedules ?? []
+  // A move to the other agent holds it (#1119): what types into its pane waits, saying why.
+  const gaveUp = useStore(gaveUpMoves).has(open ?? '')
+  const held = openItem ? switchHeld(openItem, t, gaveUp) : ''
   const availability = sheetAvailability(
     {
       canMutate,
@@ -332,6 +338,7 @@ export function SheetView(props: SheetViewProps) {
       archiveBlocked: !!archiveBlock(openItem, schedules),
       // A session of an offline device (#502); nothing for this computer's.
       ...(openItem?.device && { unreachable: nodeLook(openItem, data?.devices, now, t)?.why ?? '' }),
+      held,
     },
     t,
   )

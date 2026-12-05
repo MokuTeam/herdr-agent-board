@@ -6,11 +6,13 @@ import type { SwitchTargets } from '../../../src/core/payload.ts'
 import {
   type ItemSwitchEnd,
   type ItemSwitching,
+  MOVING_REFUSED,
   SWITCH_END_MS,
   type SwitchAgent,
   type SwitchCandidate,
   switchAgentOf,
   switchBlock,
+  switchScheduled,
 } from '../../../src/core/switch-block.ts'
 import type { Translator } from '../../../src/core/types.ts'
 
@@ -47,19 +49,27 @@ export function switchTargetsOf(
 
 /**
  * The card's move as its menu offers it: to the other agent where that agent is on its computer
- * (`targets`), with why it cannot move now in the service's words (switchBlock, naming the session
- * and its agent as the service does), '' when it can. Null for a card of another agent, or where the
- * other agent is not there.
+ * (`targets`), with why it cannot move now in the service's words, '' when it can: its rules in its
+ * order (switchBlock, then an entry of the board's `schedules` that acts on the session,
+ * switchScheduled), naming the session and its agent as the service does. Null for a card of another
+ * agent, or where the other agent is not there.
  */
 export function switchOffer(
   it: SwitchCandidate & { name?: string | undefined },
   targets: SwitchTargets | undefined,
   t: Translator,
+  schedules: readonly { key?: unknown; kind?: unknown; id?: unknown }[] = [],
 ): { to: SwitchAgent; why: string } | null {
   const to = switchTargetOf(it)
   if (!to || !targets?.[to]) return null
+  const params = { name: it.name ?? '', agent: it.agent ?? 'claude' }
   const why = switchBlock(it, { agent: to })
-  return { to, why: why && t(why, { name: it.name ?? '', agent: it.agent ?? 'claude' }) }
+  if (why) return { to, why: t(why, params) }
+  const due = switchScheduled(it.key, schedules)
+  return {
+    to,
+    why: due ? t('switch.err.scheduled', { ...params, kind: String(due.kind), id: String(due.id ?? '') }) : '',
+  }
 }
 
 /** What a card carries of a move. */
@@ -82,6 +92,13 @@ export function switchHeld(it: SwitchCard, t: Translator, gaveUp = false): strin
   if (gaveUp) return ''
   return m.kept.how ? t('switch.kept', { why: m.kept.why, how: m.kept.how }) : m.kept.why
 }
+
+/**
+ * Why `action` (the session route's name for it: message, stop, wake…) waits while a move holds the
+ * card: the service refuses those in MOVING_REFUSED (core/switch-block.ts) with these words (`held`,
+ * switchHeld); '' for any other action, and for a card no move holds.
+ */
+export const heldFor = (action: string, held: string): string => (held && MOVING_REFUSED.has(action) ? held : '')
 
 /** The move's line on a card: under way and where, kept as it is and why, given up here, or how it ended. */
 export interface SwitchLine {

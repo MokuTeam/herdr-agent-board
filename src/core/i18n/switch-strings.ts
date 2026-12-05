@@ -284,7 +284,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.menu.agy': 'Перенести в agy…',
     'switch.menu.claude': 'Перенести в Claude…',
     'switch.menu.giveUp': 'Отказаться от переноса',
-    'switch.menu.copyGiveUp': 'Команду отказа от переноса',
+    'switch.menu.copyGiveUp': 'Команда отказа от переноса',
     'switch.title': 'Перенести «{name}» в {target}',
     'switch.about':
       'Переносит сессию в {target} в её же панели, со всем разговором, а не пересказом. Карточка остаётся той же: полоса, заметка, треды, время, расписание и цепочка идут с ней.',

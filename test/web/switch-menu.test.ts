@@ -6,12 +6,13 @@
 // node's own page: the menu as it was.
 import { describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
-import { switchBlock } from '../../src/core/switch-block.ts'
+import { MOVING_REFUSED, switchBlock } from '../../src/core/switch-block.ts'
+import { TURN_RESUME_KIND } from '../../src/core/turn-resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import { type BoardMenuDeps, menuFor } from '../../web/src/models/board-menus.ts'
 import { ALL_LANES } from '../../web/src/models/lane-picks.ts'
 import { cardMenu, type MenuEntry, type MenuItem, shareReasons } from '../../web/src/models/menu-model.ts'
-import { switchTargetsOf } from '../../web/src/models/switch.ts'
+import { heldFor, switchTargetsOf } from '../../web/src/models/switch.ts'
 import { item } from './support/board.tsx'
 import { FakeWorld } from './support/fake-dom.ts'
 import { parseHtml } from './support/markup.ts'
@@ -107,6 +108,38 @@ describe("a card's menu", () => {
       'switch',
     )
     expect([away?.disabled, away?.reason]).toEqual([true, 's1 is offline'])
+  })
+
+  test('an entry of the schedule that acts on the session holds the move back, in the service’s words, after its own rules', () => {
+    for (const kind of [TURN_RESUME_KIND, 'restart', 'sleep']) {
+      const due = [{ id: 'e1', key: claude.key, kind, text: '', next: 1 }]
+      const sw = find(cardMenu(claude, { ...ctx, switchTo: BOTH, schedules: due }), 'switch')
+      expect([kind, sw?.disabled, sw?.reason]).toEqual([
+        kind,
+        true,
+        t('switch.err.scheduled', { name: NAME, agent: 'claude', kind, id: 'e1' }),
+      ])
+    }
+    // Another card's entry, or one that does not act on the session: the move as before.
+    const other = [
+      { id: 'e2', key: agy.key, kind: 'restart' },
+      { id: 'e3', key: claude.key, kind: 'reminder' },
+    ]
+    expect(find(cardMenu(claude, { ...ctx, switchTo: BOTH, schedules: other }), 'switch')?.disabled).toBeUndefined()
+    // The card's own rules first, as the service asks them.
+    const busy = cardMenu(
+      { ...claude, status: 'working' },
+      { ...ctx, switchTo: BOTH, schedules: [{ id: 'e1', key: claude.key, kind: 'sleep' }] },
+    )
+    expect(find(busy, 'switch')?.reason).toBe(t('switch.err.working', { name: NAME, agent: 'claude' }))
+  })
+
+  test('what waits while a move holds the card is the service’s own list (core/switch-block.ts MOVING_REFUSED)', () => {
+    const held = t('switch.moving', { name: NAME })
+    for (const action of MOVING_REFUSED) expect([action, heldFor(action, held)]).toEqual([action, held])
+    for (const action of ['focus', 'rename', 'card', 'fork', 'mokupilot'])
+      expect([action, heldFor(action, held)]).toEqual([action, ''])
+    expect(heldFor('message', '')).toBe('')
   })
 
   test('a card a move holds: what types into its pane, ends or moves it is gray with the service’s words, said once', () => {
@@ -240,7 +273,7 @@ describe('what the picks do (models/board-menus.ts)', () => {
     }
   })
 
-  test("given up from this page: no Give up until the board drops the move; a node's own page: no Switch", () => {
+  test("given up from this page: no Give up until the board drops the move; a node's own page: no Switch, no Give up", () => {
     const given = page({ switchTo: BOTH }, true)
     try {
       expect(find(menuFor(given.el('card-b'), { x: 10, y: 10 }, given.deps)?.items, 'giveUp')).toBeUndefined()
@@ -250,6 +283,11 @@ describe('what the picks do (models/board-menus.ts)', () => {
     const node = page({ switchTo: BOTH, nodeMaster: { name: 'Office' } })
     try {
       expect(find(menuFor(node.el('card-a'), { x: 10, y: 10 }, node.deps)?.items, 'switch')).toBeUndefined()
+      // Its kept move is given up through the master alone (the route refuses it here): no Give up,
+      // its command still to copy.
+      const kept = menuFor(node.el('card-b'), { x: 10, y: 10 }, node.deps)?.items
+      expect(find(kept, 'giveUp')).toBeUndefined()
+      expect(find(find(kept, 'copy')?.submenu, 'copy:giveUp')?.label).toBe('Command that gives the move up')
       // The card's menu there is the one with no switchTo at all.
       const none = page({})
       try {

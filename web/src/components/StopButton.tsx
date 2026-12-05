@@ -13,9 +13,10 @@ import { StopGlyph } from './icons.tsx'
 
 /**
  * A glyph among the card's hover buttons that says more only once armed. (In the sheet, Stop is the
- * message box's send button: sheet/SendButton.tsx, #340.)
+ * message box's send button: sheet/SendButton.tsx, #340.) `held`: why it waits, in the service's
+ * words, while a move to the other agent holds the card (#1119, models/switch.ts heldFor).
  */
-export function StopButton({ item }: { item: Item }) {
+export function StopButton({ item, held }: { item: Item; held?: string | undefined }) {
   const t = useT()
   const { canMutate, ui } = useBoardContext()
   const actions = useSessionActions()
@@ -32,10 +33,10 @@ export function StopButton({ item }: { item: Item }) {
       type="button"
       data-act="stop"
       className={classNames('stop-turn', armed && 'armed')}
-      title={t(armed ? 'turn.stop.confirmHint' : 'turn.stop.hint')}
+      title={held || t(armed ? 'turn.stop.confirmHint' : 'turn.stop.hint')}
       aria-label={armed ? t('turn.stop.confirmHint') : t('turn.stop')}
       // Not again while a stop of this session is on its way (its card says "Stopping…").
-      disabled={!canMutate || ui.busy.has(item.key)}
+      disabled={!canMutate || ui.busy.has(item.key) || !!held}
       onClick={(e: MouseEvent<HTMLButtonElement>) => {
         // The card under it opens nothing (Board.tsx leaves data-act="stop" to this button).
         e.stopPropagation()

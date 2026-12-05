@@ -72,6 +72,28 @@ export function switchBlock(it: SwitchCandidate, to: SwitchTarget, caller: Switc
   return handoffBlock(it).replace(/^handoff\./, 'switch.')
 }
 
+/**
+ * What waits for the end of a move of the session to the other agent (#1117, services/session-switch.ts),
+ * by the names of the session route's actions (server/routes/session.ts): what types into its pane,
+ * presses its keys, or ends or wakes it. The route refuses them meanwhile, saying so, and the page grays
+ * them with the same words (#1119, web/src/models/switch.ts heldFor). What goes through the schedule (a
+ * reminder, board send, a call's start) waits there instead, and `board send --now` (#1126), refused
+ * with a `why`, falls back to it and follows the move.
+ */
+export const MOVING_REFUSED: ReadonlySet<string> = new Set([
+  'wake',
+  'sleep',
+  'restart',
+  'message',
+  'answer',
+  'permit',
+  'stop',
+  'sendnow',
+  'urgent',
+  'archive',
+  'handoff',
+])
+
 /** Schedule entries that act on the session itself: a move waits until they ran or were removed. */
 const PENDING_KINDS: ReadonlySet<string> = new Set([TURN_RESUME_KIND, 'restart', 'sleep'])
 
