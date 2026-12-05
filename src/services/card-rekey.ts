@@ -461,15 +461,32 @@ export function rekeyCardBack(ctx: CardRekeyCtx, key: string, at: number): CardR
 
 /**
  * The move the marker says did not finish, finished; null when there is none. For the web board's
- * start and its timer after a failed step, only in its process, as rekeyCard.
+ * start and its timer after a failed step, only in its process, as rekeyCard. It never throws: a
+ * try that fails is its report and a line in the log, and the marker stays for the next one.
  */
 export function finishCardRekey(ctx: CardRekeyCtx): CardRekeyReport | null {
   const m = pendingCardRekey()
   if (!m) {
-    if (existsSync(cardRekeyFile())) ctx.log?.('card rekey: card-rekey.json does not read as a move, left as it is')
+    if (existsSync(cardRekeyFile()))
+      ctx.log?.(
+        'card rekey: card-rekey.json does not read as a move and is left as it is: no card can move until it is removed',
+      )
     return null
   }
-  const out = run(ctx, m, true)
+  let out: CardRekeyReport
+  try {
+    out = run(ctx, m, true)
+  } catch (err) {
+    // What run does not catch itself ends this try, not the web board's start or its timer.
+    out = {
+      ok: false,
+      why: 'failed',
+      error: err instanceof Error ? err.message : String(err),
+      db: m.done.includes('db') ? 'new' : 'old',
+      moved: STEPS.filter(s => m.done.includes(s)),
+      left: STEPS.filter(s => !m.done.includes(s)),
+    }
+  }
   ctx.log?.(
     out.ok
       ? `card rekey: finished the move of ${m.from} to ${m.to}`
@@ -530,8 +547,6 @@ function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardReke
     if (!done.size) moveOver(m)
     return report('refused', err.message, err.holders)
   }
-  const holders = holdersOf(m, checked)
-  if (holders.length) return refuse(new Refused(`${to} took something of its own meanwhile`, holders))
   const step = (name: string, fn: () => number): void => {
     if (done.has(name)) return
     files.push({ store: name, changed: fn() })
@@ -540,6 +555,10 @@ function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardReke
     saveMarker(m)
   }
   try {
+    // Inside the try, as the steps are: a store that does not read (a board.db that does not open)
+    // stops the move as a failed step does, and is not thrown at the web board's start or timer.
+    const holders = holdersOf(m, checked)
+    if (holders.length) throw new Refused(`${to} took something of its own meanwhile`, holders)
     if (!done.has('db')) {
       db = withThreadsDb(false, d => {
         if (!d) return db
