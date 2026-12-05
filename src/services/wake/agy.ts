@@ -47,10 +47,10 @@ export interface AgyOps extends ShellAgentOps {
   /** Report the resumed conversation UUID when its PreInvocation hook has not run yet. */
   reportSession(pane: string, session: string): Promise<void>
   /**
-   * The conversation's title as the board reads it for an agy card's name ('' for none), for the
-   * name a session goes to sleep under (#1180); none: the name is made without it.
+   * The conversation's title (its preview when it has none, '' when neither) as the board reads it
+   * for an agy card's name: part of the name a session goes to sleep under (#1180).
    */
-  sessionTitle?(session: string): string
+  sessionTitle(session: string): string
 }
 
 /** Codex readiness requires a session ID, reported by herdr or verified from foreground argv. */

@@ -260,6 +260,7 @@ function world(from: 'claude' | 'agy', session: string): World {
     hasConversation: (id: string) => existsSync(join(agyRoot, 'conversations', `${id}.db`)),
     hasRunningHelpers: () => false,
     reportSession: async () => {},
+    sessionTitle: () => '',
     newTab: async () => {
       throw new Error('no new tab in this test')
     },

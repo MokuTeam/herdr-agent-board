@@ -233,6 +233,7 @@ test('a sleeper a move holds (#1129) by its session id: refused by its id or nam
     agyProcess: async () => null,
     hasRunningHelpers: () => false,
     reportSession: async () => {},
+    sessionTitle: () => '',
   }
   const engine = createWakeEngine({ ...w.deps, tabs, agy })
   expect(engine.hold(AGY, AGY)).toMatchObject({ ok: true })
@@ -299,6 +300,7 @@ test("a sleeper's move kept as it is (#1129): held again at every look, past the
     agyProcess: async () => null,
     hasRunningHelpers: () => false,
     reportSession: async () => {},
+    sessionTitle: () => '',
   }
   const record = (
     key: string,
@@ -425,6 +427,7 @@ test("an agy sleeper held by its id (#1129): the router's wakePane of its own pa
     agyProcess: async () => null,
     hasRunningHelpers: () => false,
     reportSession: async () => {},
+    sessionTitle: () => '',
   }
   const engine = createWakeEngine({ ...w.deps, agy })
   expect(engine.hold(AGY, AGY)).toMatchObject({ ok: true })

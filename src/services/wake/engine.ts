@@ -1219,7 +1219,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * keep the name it had while it ran.
    */
   function agyName(id: string, pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): string {
-    return agyCard(id).name || agyPaneName(snap, pane, agyOps.sessionTitle?.(id))
+    return agyCard(id).name || agyPaneName(snap, pane, agyOps.sessionTitle(id))
   }
 
   /** The name a Codex session is put to sleep under: its card's, else herdr's title/label/pane. */
