@@ -25,7 +25,7 @@ import { readMoveRecord } from '../../adapters/switch-records.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
-import { isCodexItem } from '../../core/codex.ts'
+import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { limitText, parseCompactLimit } from '../../core/compact.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
@@ -80,6 +80,8 @@ import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { keptReason } from '../../services/session-switch.ts'
 import { sessionSpend } from '../../services/spend.ts'
+import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
+import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
 import { sendNow, stopTurn, turnIO } from '../../services/turn.ts'
 import { type Body, type Handler, json, type Route } from '../http.ts'
@@ -230,17 +232,37 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   // The card is for one session: a pane that holds another one now gets nothing. Panes with
   // no Claude session id (other agents) are matched by the card alone.
   if ((body.session ?? null) !== (item.session ?? null)) return Promise.resolve(changed(item))
+  const budget = body.continuationBudgetMs
+  const legacyDeadline = body.continuationDeadline
+  const continued = budget !== undefined || legacyDeadline !== undefined
+  const deadline =
+    typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
+      ? Date.now() + budget
+      : budget === undefined && typeof legacyDeadline === 'number'
+        ? legacyDeadline
+        : null
+  const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
+  if (
+    continued &&
+    (!item.session ||
+      item.key !== item.session ||
+      !isCodexSession(item.session) ||
+      !isCodexItem(item) ||
+      !canContinue())
+  )
+    return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
   const draft = body.draft === true
-  const verifyDelivery = body.verifyDelivery === true && isCodexItem(item)
-  const free = verifyDelivery && body.idleOnly === true
+  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
+  const free = verifyDelivery && (continued || body.idleOnly === true)
   const payload = [
     body.session ?? null,
     body.text,
     files,
     ...(anyway ? [true] : []),
     ...(verifyDelivery ? ['verify-delivery', free] : []),
+    ...(continued ? [budget ?? legacyDeadline] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -248,13 +270,20 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     const fresh = await freshItem(deps, item)
     // A card shown asleep is for its session wherever it woke meanwhile: a new tab (#204) too.
     const moved = item.sleeping && !!item.session
-    if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved)) return changed(item)
+    if (
+      !fresh ||
+      fresh.session !== item.session ||
+      (fresh.pane !== item.pane && !moved) ||
+      (continued && (fresh.key !== item.key || !isCodexItem(fresh) || !canContinue()))
+    )
+      return changed(item)
     return send(deps, fresh, [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n'), {
       look: true,
       anyway,
       verifyDelivery,
       free,
       ...(draft && { draft: true }),
+      ...(continued && { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }),
     })
   })
 }

@@ -469,7 +469,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   if (input.status !== undefined) set.status = input.status
   if (input.summary !== undefined) set.summary = lineOf(input.summary, SUMMARY_MAX, 'summary')
   if (input.state !== undefined) {
-    casesOn(ctx)
+    if (!pairedCheckpointWriter(head, ctx.actor)) casesOn(ctx)
     set.state = caseStateOf(input.state)
   }
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()
@@ -527,6 +527,10 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   let done: { written: Written; heads: ThreadHead[] }
   try {
     done = ctx.db.write(byOf(ctx.actor), tx => {
+      if (set.state !== undefined && !ctx.cfg.cases) {
+        const live = getThread(ctx.db, head.id)
+        if (!live || !pairedCheckpointWriter(live, ctx.actor)) casesOn(ctx)
+      }
       const entryInput: EntryInput = {
         id: entryId,
         at: ctx.now,
@@ -603,22 +607,40 @@ export function askOwner(ctx: ThreadsCtx, head: ThreadHead, question: string): W
 }
 
 /** The flags `board thread set` takes on this board: --ref with case files, --verify with verified done. */
-function settable(ctx: Pick<ThreadsCtx, 'cfg'>): string {
+function settable(ctx: Pick<ThreadsCtx, 'cfg'>, head: ThreadHead): string {
   const flags = [
     '--title',
     '--assignee',
     '--lane',
     '--parent',
-    ...(ctx.cfg.cases ? ['--ref', '--continue'] : []),
+    ...(ctx.cfg.cases ? ['--ref'] : []),
+    ...(ctx.cfg.cases || (head.assignee?.kind === 'session' && parseNodeKey(head.assignee.key)) ? ['--continue'] : []),
     ...(ctx.cfg.verify ? ['--verify'] : []),
   ]
   return `${flags.slice(0, -1).join(', ')} or ${flags.at(-1)}`
 }
 
+export function pairedCheckpointWriter(head: ThreadHead, actor: Party): boolean {
+  return (
+    head.scope === 'local' &&
+    head.continueLocal === true &&
+    actor.kind === 'session' &&
+    !!parseNodeKey(actor.key) &&
+    isSession(head.assignee, actor.key)
+  )
+}
+
 function mayEnableContinuation(ctx: ThreadsCtx, assignee: Party | null | undefined, agent?: string | null): void {
-  casesOn(ctx)
-  if (assignee?.kind !== 'session' || !isCodexSession(assignee.key) || agent !== CODEX_AGENT)
-    throw new ThreadError('unsupported_assignee', '--continue requires an assigned local Codex session')
+  const key = assignee?.kind === 'session' ? assignee.key : ''
+  const paired = parseNodeKey(key)
+  if (!paired) casesOn(ctx)
+  if (!isCodexSession(paired?.key ?? key) || agent !== CODEX_AGENT)
+    throw new ThreadError(
+      'unsupported_assignee',
+      paired
+        ? '--continue requires a verified paired Codex session'
+        : '--continue requires an assigned local Codex session',
+    )
 }
 
 /** `board thread set`: the head's own fields, as an entry with no text. */
@@ -642,12 +664,13 @@ export function setFields(
 ): Written {
   const set: EntrySet = {}
   if (input.continueLocal !== undefined) {
-    casesOn(ctx)
+    const holder = input.assignee === undefined ? head.assignee : input.assignee
+    const paired = (p: Party | null | undefined) => p?.kind === 'session' && parseNodeKey(p.key)
+    if (!paired(holder) && !paired(head.assignee)) casesOn(ctx)
     if (ctx.actor.kind !== 'owner' && (ctx.actor.kind !== 'session' || !isSession(head.createdBy, ctx.actor.key)))
       throw new ThreadError('owner_only', `${head.key}: only its creator or the owner sets --continue`)
     if (head.scope !== 'local') throw new ThreadError('local_only', `${head.key}: --continue is for local threads`)
-    if (input.continueLocal)
-      mayEnableContinuation(ctx, input.assignee === undefined ? head.assignee : input.assignee, input.continuationAgent)
+    if (input.continueLocal) mayEnableContinuation(ctx, holder, input.continuationAgent)
     set.continueLocal = input.continueLocal
   }
   if (input.ref !== undefined) {
@@ -675,7 +698,7 @@ export function setFields(
     if (input.parent) parentFor(ctx, input.parent, head)
     set.parent = input.parent?.id ?? null
   }
-  if (!Object.keys(set).length) throw new ThreadError('empty', `nothing to set: ${settable(ctx)}`)
+  if (!Object.keys(set).length) throw new ThreadError('empty', `nothing to set: ${settable(ctx, head)}`)
   const same = set.ref && isOpen(head.status) ? sameRefOpen(ctx, set.ref, set.lane ?? head.lane, head.id) : undefined
   const w = postEntry(ctx, head, { set })
   return same ? { ...w, sameRef: same } : w

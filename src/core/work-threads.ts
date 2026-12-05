@@ -12,7 +12,7 @@
 
 import { switched, switchedOff, withField } from './feature-switch.ts'
 import { readModel } from './launch/model.ts'
-import { DEVICE_ID, LOCAL } from './node-key.ts'
+import { DEVICE_ID, LOCAL, parseNodeKey } from './node-key.ts'
 import { MAX_TEXT } from './schedule-rules.ts'
 import type { CaseSessionView } from './work-cases.ts'
 
@@ -747,7 +747,16 @@ export function applyEntry(head: ThreadHead, entry: ThreadEntry): ThreadHead {
   if (s.title !== undefined) next.title = s.title
   if (s.summary !== undefined && !proposes) next.summary = s.summary
   if (s.lane !== undefined) next.lane = s.lane
-  if (s.assignee !== undefined) next.assignee = s.assignee
+  if (s.assignee !== undefined) {
+    next.assignee = s.assignee
+    if (
+      head.continueLocal &&
+      head.assignee?.kind === 'session' &&
+      parseNodeKey(head.assignee.key) &&
+      !isSession(s.assignee, head.assignee.key)
+    )
+      next.continueLocal = false
+  }
   if (s.parent !== undefined) next.parent = s.parent
   if (s.status !== undefined) {
     if (proposes) {

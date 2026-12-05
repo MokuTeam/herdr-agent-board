@@ -13,9 +13,20 @@
 //   without their paths; `POST /api/node/call` is not on the door.
 // - A thread notice the master holds for the node's session is typed into the node's fake herdr.
 // - Without `node`: no `/api/node/call`, and `board thread` writes this board's own database.
+
+import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
@@ -1292,6 +1303,335 @@ test('Claude thread turn verifies the native SID independently of fork, term and
   ])
   expect(replay[0]?.argv).toEqual(['turn', 'start', '100', '0', 'p1'])
 })
+
+test('paired Codex continuation reserves one revision and dispatches to its authenticated device', async () => {
+  const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const codexPane = (box: Sandbox, status: 'working' | 'idle') => ({
+    ...pane(box)[0],
+    pane_id: 'p1',
+    terminal_id: 'term-original',
+    agent: 'codex',
+    agent_session: { value: sid },
+    agent_status: status,
+  })
+  const rollout = (box: Sandbox) =>
+    join(box.dir, 'codex', 'sessions', '2026', '12', '05', `rollout-2026-12-05T09-00-00-${sid}.jsonl`)
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: { on: true, cases: true }, scheduleTickSec: 0.2 },
+    masterPanes: () => [],
+    panes: (_id, box) => [codexPane(box, 'working')],
+    nodeCfg: () => ({ refreshSec: 0.2 }),
+    nodeEnv: () => ({ BOARD_CODEX_DELIVERY_MS: '5000' }),
+    nodeSetup: (_id, box) => {
+      box.env.CODEX_HOME = join(box.dir, 'codex')
+      mkdirSync(join(box.env.CODEX_HOME, 'sessions', '2026', '12', '05'), { recursive: true })
+      writeFileSync(rollout(box), `${JSON.stringify({ type: 'session_meta', payload: { id: sid, cwd: box.dir } })}\n`)
+    },
+  })
+  const [node, other] = pair.nodes
+  if (!node || !other) throw new Error('need both nodes')
+  const target = `@${node.id}:${sid}`
+  for (const n of [node, other]) {
+    nodeConfigFile(n)
+    n.box.state({
+      'agent get': {
+        result: { agent: { pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, agent_status: 'working' } },
+      },
+    })
+    await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+    await waitFor('threads feature flag', async () => {
+      const path = join(stateFolder(n.box), 'node', 'master-flags.json')
+      return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).on.includes('threads')
+    })
+  }
+  writeConfig(pair.master.box, pair.masterConfig)
+  const made = await cli(other.box, [
+    '--session',
+    sid,
+    'thread',
+    'new',
+    '--lane',
+    'atlas',
+    '--to',
+    target,
+    'Partial scan',
+  ])
+  expect(made.code, made.stderr).toBe(0)
+  // Seed the existing flag to exercise the lifecycle and dispatcher before the CLI opt-in is implemented.
+  const db = new Database(join(stateFolder(pair.master.box), 'board.db'))
+  try {
+    db.query("UPDATE threads SET continue_local = 1 WHERE key = 'atlas-1'").run()
+    const runs = () => db.query('SELECT phase FROM thread_continuations').all()
+    async function turn(n: PairNode, event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') {
+      await nativeHook(n, 'codex-hook', { hook_event_name: event, session_id: sid, prompt })
+      const dir = join(stateFolder(n.box), 'node', 'outbox')
+      await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+    }
+    await turn(node, 'UserPromptSubmit')
+    expect(readdirSync(join(stateFolder(pair.master.box), 'thread-turns'))).toHaveLength(1)
+    expect(
+      await call(node, {
+        cmd: 'thread',
+        argv: ['turn', 'stop', String(Date.now()), '0', 'p1', S, 'codex'],
+        session: S,
+      }),
+    ).toMatchObject({ state: 'answered', code: 126 })
+    const post = await cli(node.box, [
+      '--session',
+      sid,
+      'thread',
+      'post',
+      'atlas-1',
+      '--state',
+      '9 checked, 0 submitted',
+    ])
+    expect(post.code, post.stderr).toBe(0)
+    await turn(other, 'Stop')
+    expect(runs()).toEqual([])
+    await turn(node, 'Stop')
+    expect(runs()).toHaveLength(1)
+    await turn(node, 'Stop')
+    expect(runs()).toHaveLength(1)
+    const messages = () => node.proxy.requests.filter(req => req.includes('/message'))
+    await node.proxy.cut('drop')
+    await pair.waitDevice(node.id, d => d.link?.state === 'offline', 10_000)
+    expect(runs()).toEqual([{ phase: 'queued' }])
+    expect(messages()).toHaveLength(0)
+    node.proxy.restore()
+    await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+
+    // A move refuses the first send before native insertion. The scheduler retries the
+    // same reservation after the refusal, then loses the successful HTTP response.
+    let movingRefused = false
+    let responseLost = false
+    node.proxy.intercept = async (method, path, forward) => {
+      if (method !== 'POST' || !path.endsWith('/message')) return null
+      if (!movingRefused) {
+        movingRefused = true
+        return Response.json({ ok: false, code: 'moving', error: 'it is being moved' }, { status: 409 })
+      }
+      const response = await forward()
+      expect(response.status).toBe(200)
+      responseLost = true
+      return new Response('delivery response lost', { status: 502 })
+    }
+    const idle = codexPane(node.box, 'idle')
+    node.box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: [idle],
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+      'agent get': { result: { agent: idle } },
+      'pane get': { result: { pane: idle } },
+      'agent prompt': { result: {} },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+    })
+    node.proc.send('refresh')
+    await waitFor('master sees the recovered device idle', async () => {
+      const { items } = await fetch(`${pair.master.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'idle')
+    })
+    const prompt = await waitFor(
+      'continuation delivered to opted-in device',
+      async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
+    )
+    appendFileSync(
+      rollout(node.box),
+      `${JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+      })}\n`,
+    )
+    await waitFor('node sent the uncertain result', async () => responseLost)
+    await turn(other, 'UserPromptSubmit', prompt)
+    expect(runs()).toEqual([{ phase: 'dispatching' }])
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    await waitFor('uplink after master restart', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
+    })
+    expect(messages()).toHaveLength(2)
+    node.proxy.intercept = null
+    await turn(node, 'UserPromptSubmit', prompt)
+    expect(runs()).toEqual([{ phase: 'started' }])
+    expect(prompts(node.box)).toHaveLength(1)
+    expect(prompts(other.box)).toHaveLength(0)
+    await turn(node, 'UserPromptSubmit', prompt)
+    await turn(node, 'Stop')
+    expect(prompts(node.box)).toHaveLength(1)
+
+    const schedule = join(stateFolder(pair.master.box), 'schedule')
+    await waitFor(
+      'previous continuation retired',
+      async () =>
+        !readdirSync(schedule).some(
+          f => f.endsWith('.json') && readFileSync(join(schedule, f), 'utf8').includes('atlas-1 checkpoint rev'),
+        ),
+    )
+    const created = await cli(other.box, [
+      '--session',
+      sid,
+      'thread',
+      'new',
+      '--lane',
+      'atlas',
+      '--to',
+      target,
+      'Stop after next checkpoint',
+    ])
+    expect(created.code, created.stderr).toBe(0)
+    const state = (text: string) => cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-2', '--state', text])
+    expect((await state('checkpoint without opt-in')).code).not.toBe(0)
+    const wrongActor = await cli(node.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
+    expect(wrongActor.stderr).toContain('only its creator or the owner')
+    const optedIn = await cli(other.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
+    expect(optedIn.code, optedIn.stderr).toBe(0)
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('OWNER_STOP\n9 checked, 0 submitted')).code).toBe(0)
+    await turn(node, 'Stop')
+    expect(runs()).toEqual([{ phase: 'started' }])
+
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('checkpoint while waiting')).code).toBe(0)
+    expect((await cli(node.box, ['--session', sid, 'wait', 'CI'])).code).toBe(0)
+    await turn(node, 'Stop')
+    expect(runs()).toEqual([{ phase: 'started' }])
+    expect((await cli(node.box, ['--session', sid, 'doing', 'Next checkpoint'])).code).toBe(0)
+
+    const working = codexPane(node.box, 'working')
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [working], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: working } },
+    })
+    await waitFor('master sees worker busy', async () => {
+      const { items } = await fetch(`${restarted.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'working')
+    })
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('checkpoint before offline delivery')).code).toBe(0)
+    await turn(node, 'Stop')
+    const offlineRun = () =>
+      db
+        .query("SELECT phase FROM thread_continuations WHERE thread = (SELECT id FROM threads WHERE key = 'atlas-2')")
+        .get()
+    await waitFor(
+      'offline candidate queued while busy',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'queued',
+    )
+    await node.proxy.cut('drop')
+    const heldFile = await waitFor('offline candidate remains queued before dispatch', async () => {
+      if ((offlineRun() as { phase?: string } | null)?.phase !== 'queued') return
+      return readdirSync(schedule)
+        .filter(f => f.endsWith('.json'))
+        .map(f => join(schedule, f))
+        .find(f => {
+          const entry = JSON.parse(readFileSync(f, 'utf8'))
+          return entry.kind === 'thread-continuation' && entry.key === target && typeof entry.pendingSince === 'number'
+        })
+    })
+    const held = JSON.parse(readFileSync(heldFile, 'utf8'))
+    writeFileSync(heldFile, JSON.stringify({ ...held, pendingSince: Date.now() - 31_000 }))
+    await waitFor(
+      'offline attempt expired',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'missed',
+    )
+    node.proxy.restore()
+    await waitFor('worker link returned', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.some(
+        (d: { id: string; link?: { state: string } }) => d.id === node.id && d.link?.state === 'online',
+      )
+    })
+    await turn(node, 'Stop')
+    expect(offlineRun()).toEqual({ phase: 'missed' })
+    const shown = await thread(restarted.url, 'atlas-2')
+    expect(shown?.entries.filter(e => e.text.includes('no native start for atlas-2'))).toHaveLength(1)
+    expect(prompts(node.box)).toHaveLength(1)
+    expect(messages()).toHaveLength(2)
+
+    const replacement = { ...idle, agent: 'claude' }
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [replacement], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: replacement } },
+    })
+    await waitFor(
+      'new agent revokes paired opt-in',
+      async () =>
+        (db.query("SELECT continue_local AS enabled FROM threads WHERE key = 'atlas-2'").get() as { enabled: number })
+          .enabled === 0,
+    )
+    expect((await state('checkpoint from replacement agent')).code).not.toBe(0)
+
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [idle], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: idle } },
+      'pane get': { result: { pane: idle } },
+      'agent prompt': { result: {} },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+    })
+    node.proc.send('refresh')
+    await waitFor('node sees the restored Codex pane', async () => {
+      const { items } = await fetch(`${node.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; agent: string }) => i.key === sid && i.agent === 'codex')
+    })
+
+    const nodeMessage = (text: string, legacyDeadline: number) =>
+      fetch(`${node.url}/api/session/${sid}/message`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({
+          text,
+          session: sid,
+          draft: true,
+          continuationBudgetMs: 30_000,
+          continuationDeadline: legacyDeadline,
+        }),
+      }).then(r => r.json())
+    for (const [command, label] of [
+      ['wait', 'Waiting for CI'],
+      ['ask', 'Approve checkpoint?'],
+    ] as const) {
+      expect((await cli(node.box, ['--session', sid, command, label])).code).toBe(0)
+      expect(await nodeMessage(label, Date.now() + 30_000)).toMatchObject({ ok: false })
+      expect(prompts(node.box)).toHaveLength(1)
+      expect((await cli(node.box, ['--session', sid, 'doing', 'Ready'])).code).toBe(0)
+    }
+
+    // A legacy timestamp from a clock one minute behind must not override the node's local budget.
+    const skewPrompt = '[board reminder; thread continuation] node-local budget test'
+    const delivery = nodeMessage(skewPrompt, Date.now() - 30_000)
+    try {
+      await waitFor(
+        'native input with clock skew',
+        async () => {
+          return prompts(node.box).some(p => p[3] === skewPrompt)
+        },
+        5000,
+      )
+      appendFileSync(
+        rollout(node.box),
+        `${JSON.stringify({
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: skewPrompt }] },
+        })}\n`,
+      )
+      expect(await delivery).toMatchObject({ ok: true, codexDeliveryConfirmed: true })
+    } finally {
+      await delivery
+    }
+  } finally {
+    db.close()
+  }
+}, 60_000)
 
 async function nativeHook(
   node: PairNode,

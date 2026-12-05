@@ -5126,7 +5126,18 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return { kind: 'session', key: word, name: at.key.slice(0, 8) }
       return null
     },
-    sessionAgent: async key => (await sessions()).find(i => i.key === key && i.session === key)?.agent ?? null,
+    sessionAgent: async key => {
+      const { parseNodeKey } = await import('../core/node-key.ts')
+      const paired = parseNodeKey(key)
+      if (!paired) return (await sessions()).find(i => i.key === key && i.session === key)?.agent ?? null
+      boardPayload ??= c.web === false ? Promise.resolve(null) : c === cfg ? boardAnswer() : fetchBoard(c.port)
+      const body = await boardPayload
+      if ((await import('../core/agent-send.ts')).offlineDevices(body).has(paired.device)) return null
+      const item = Array.isArray(body?.items)
+        ? body.items.find(i => isRecord(i) && i.key === key && i.session === paired.key)
+        : null
+      return item?.agent === CODEX_AGENT ? CODEX_AGENT : null
+    },
     sessionLane: async key => {
       if (foundLanes.has(key)) return foundLanes.get(key) ?? null
       return itemLane({ category: readCard(key)?.category, categorySet: true })

@@ -92,6 +92,7 @@ import {
   filePath,
   newThread,
   openAsk,
+  pairedCheckpointWriter,
   postEntry,
   setFields,
   type ThreadsCtx,
@@ -140,9 +141,9 @@ board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
-board thread new [--lane <id>] [--ref <ticket id or link>] [--to <local Codex> --continue] "<title>"
+board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Codex session> --continue] "<title>"
 board thread set <key> --ref <r|none>
-board thread set <key> --continue on|off      local Codex checkpoint continuation, creator or owner
+board thread set <key> --continue on|off      Codex checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too
 board thread post <key> --state "<where it stands, what is next, what it waits on>"
 board thread done <key> --state "<where it stands>" ["<summary>"]
@@ -195,12 +196,17 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
 
 /** The flags case files add (#488), only while they are on: off, every command takes what it took. */
 const CASE_FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
-  new: { values: ['--ref'], bare: ['--continue'] },
-  set: { values: ['--ref', '--continue'], bare: [] },
+  new: { values: ['--ref'], bare: [] },
+  set: { values: ['--ref'], bare: [] },
   list: { values: ['--ref'], bare: [] },
+  brief: { values: [], bare: [] },
+}
+
+const CONTINUATION_FLAGS: typeof CASE_FLAGS = {
+  new: { values: [], bare: ['--continue'] },
+  set: { values: ['--continue'], bare: [] },
   post: { values: ['--state'], bare: [] },
   done: { values: ['--state'], bare: [] },
-  brief: { values: [], bare: [] },
 }
 
 /** The flags and the command verified done adds (#492), only while threads.verify is on: off, every command takes what it took. */
@@ -215,11 +221,14 @@ function flagsOf(
   sub: string,
   cases: boolean,
   verify = false,
+  paired = false,
 ): { values: readonly string[]; bare: readonly string[] } | undefined {
   const own = FLAGS[sub]
-  const more = [cases ? CASE_FLAGS[sub] : undefined, verify ? VERIFY_FLAGS[sub] : undefined].filter(
-    (m): m is { values: readonly string[]; bare: readonly string[] } => !!m,
-  )
+  const more = [
+    cases ? CASE_FLAGS[sub] : undefined,
+    cases || paired ? CONTINUATION_FLAGS[sub] : undefined,
+    verify ? VERIFY_FLAGS[sub] : undefined,
+  ].filter((m): m is { values: readonly string[]; bare: readonly string[] } => !!m)
   if (!more.length) return own
   return {
     values: [...(own?.values ?? []), ...more.flatMap(m => m.values)],
@@ -248,9 +257,9 @@ export function parseArgs(
   sub: string,
   rest: readonly string[],
   cases = false,
-  o: { decisions?: boolean; verify?: boolean } = {},
+  o: { decisions?: boolean; verify?: boolean; paired?: boolean } = {},
 ): Args {
-  const flags = flagsOf(sub, cases, o.verify)
+  const flags = flagsOf(sub, cases, o.verify, o.paired)
   // Decisions off (#487): `ask` takes no value flag, as on main, so what it prints is main's.
   const known = (sub === 'ask' && !o.decisions ? undefined : flags) ?? { values: [], bare: [] }
   const words: string[] = []
@@ -268,11 +277,14 @@ export function parseArgs(
       values.set(a, [...(values.get(a) ?? []), v])
       i++
     } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
-    else if (a.startsWith('--') && flags)
-      throw new Usage(`board thread ${sub} does not take ${a} (put -- before text that starts with --)`)
+    else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
   return { words, one: f => values.get(f)?.at(-1), all: f => values.get(f) ?? [], has: f => bare.has(f) }
+}
+
+function unknownFlag(sub: string, flag: string): Usage {
+  return new Usage(`board thread ${sub} does not take ${flag} (put -- before text that starts with --)`)
 }
 
 export interface ThreadAskSettled {
@@ -284,7 +296,7 @@ export interface ThreadAskSettled {
 
 export interface ThreadCmdContext {
   /** `node`: this board is a node, and every command goes to its master (#508). */
-  cfg: Pick<Config, 'threads' | 'port' | 'node'>
+  cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
   actor: Party
   /** The session's lane (its card's category, else the folder's), null outside one. */
@@ -428,7 +440,11 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     // and the node's board passes the reveal on to the master's page in it (#841).
     if (nodeConfig(ctx.cfg.node) && sub === 'open') return await openOnNode(args, ctx, out, json)
     if (nodeConfig(ctx.cfg.node)) return await forward(sub, args, ctx, out, json)
-    const a = parseArgs(sub, args, !!cfg?.cases, { decisions: !!ctx.decisions, verify: !!cfg?.verify })
+    const a = parseArgs(sub, args, !!cfg?.cases, {
+      decisions: !!ctx.decisions,
+      verify: !!cfg?.verify,
+      paired: !!ctx.cfg.nodes || (ctx.actor.kind === 'session' && !!parseNodeKey(ctx.actor.key)),
+    })
     const base = `http://127.0.0.1:${typeof ctx.cfg.port === 'number' ? ctx.cfg.port : 12422}/`
 
     // How MokuPilot finds the board (9.1): its address and whether threads are on, on or off.
@@ -735,6 +751,8 @@ class Run {
         const note = sub === 'done' && a.one('--summary') === undefined ? '' : text
         const waiting = a.one('--waiting')
         const state = a.one('--state')
+        if (state !== undefined && !this.cfg.cases && !pairedCheckpointWriter(head, this.ctx.actor))
+          throw unknownFlag(sub, '--state')
         const needPrev = settle || head.status === 'owner' || status === 'done' || status === 'dropped'
         const prevEntries = needPrev ? entriesOf(this.db, head.id) : []
         const prevAsk = needPrev ? openAsk(head, prevEntries) : null

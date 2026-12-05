@@ -36,6 +36,7 @@ import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/sch
 import { postUpload } from '../../adapters/send-files.ts'
 import { formatListLines } from '../../core/board-list.ts'
 import { categoryInfo, itemLane } from '../../core/categories.ts'
+import { CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import {
   type CardDecision,
   cardDecisionOf,
@@ -586,12 +587,16 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     }
     const sub = call.argv[0] ?? 'help'
     if (sub === 'turn') {
-      const [, phase, stamp, wait] = call.argv
+      const [, phase, stamp, wait, , marker] = call.argv
       const at = Number(stamp)
       if (
         call.session.startsWith('@') ||
         call.files.length ||
-        call.argv.length !== 5 ||
+        (call.argv.length !== 5 && call.argv.length !== 6) ||
+        (marker !== undefined &&
+          (!CODEX_THREAD_TURN.test(marker) ||
+            !isCodexSession(call.session) ||
+            (phase === 'stop' && marker !== 'codex'))) ||
         (phase !== 'start' && phase !== 'stop') ||
         !/^\d{1,15}$/.test(stamp ?? '') ||
         at <= 0 ||
@@ -602,8 +607,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       if (!who) return refused('not a session of the node')
       if (threadsConfig(o.cfg.threads)) {
         const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
-        if (phase === 'start') beginThreadTurn(who.key, at)
-        else stopThreadTurn(who.key, at, false, wait === '1')
+        if (phase === 'start') beginThreadTurn(who.key, at, undefined, marker)
+        else stopThreadTurn(who.key, at, marker === 'codex', wait === '1')
       }
       return { code: 0, out: [], err: [] }
     }
@@ -678,6 +683,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         ...(decided?.ctx ?? {}),
         ...settleCtx,
         findSession: async word => findSession(word),
+        sessionAgent: async key => {
+          const item = o.find(key) ?? o.items().find(i => i.key === key)
+          const paired = parseNodeKey(key)
+          if (paired && o.links.link(paired.device)?.state().state !== 'online') return null
+          return item?.session === (paired?.key ?? key) ? (item?.agent ?? null) : null
+        },
         sessionLane: async k => {
           const item = o.find(k) ?? o.items().find(i => i.key === k)
           const fromItem = itemLane(item, o.cfg)

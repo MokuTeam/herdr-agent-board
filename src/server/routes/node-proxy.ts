@@ -27,7 +27,7 @@
 
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
-import { isCodexItem } from '../../core/codex.ts'
+import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import {
   type Asked,
@@ -706,23 +706,29 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     route,
     deviceState,
     async send(key, text, o): Promise<RemoteSent> {
+      const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
-      if (!at) return { ok: false, gone: true, error: 'gone' }
+      if (!at) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       // Device and link state come before cached session data so an offline snapshot never expires entries.
       const state = deviceState(at.device)
       if (state === 'forgotten') return { ok: false, end: true, error: 'node-forgotten' }
       if (state === 'revoked') return { ok: false, end: true, error: 'node-revoked' }
-      if (state === 'offline') return { ok: false, offline: true, error: 'node-offline' }
+      if (state === 'offline') return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const item = app.find(key)
-      if (!item) return { ok: false, gone: true, error: 'gone' }
+      if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
+      if (
+        o.continuationBudgetMs !== undefined &&
+        (!isCodexItem(item) || item.session !== at.key || !isCodexSession(at.key))
+      )
+        return { ok: false, gone: true, error: 'Codex continuation session changed' }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
       if (o.idle && item.status === 'working') return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
-      if (!link) return { ok: false, offline: true, error: 'node-offline' }
+      if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
-      const limit = AbortSignal.timeout(sendMs())
+      const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(
         at.device,
         link,
@@ -733,6 +739,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
+          ...(o.continuationBudgetMs !== undefined && {
+            continuationBudgetMs: o.continuationBudgetMs,
+            // Older nodes enforce the original deadline. Updated nodes use their own clock.
+            continuationDeadline: Date.now() + o.continuationBudgetMs,
+          }),
         }),
         undefined,
         limit,

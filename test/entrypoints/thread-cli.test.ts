@@ -4,6 +4,7 @@
 // test against the fake herdr sends (test/services/thread-events.test.ts).
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
@@ -1019,6 +1020,86 @@ test.each([
   expect(listEntries().filter(e => e.key === master.key && e.text.includes('no native start'))).toHaveLength(
     accepted ? 0 : 1,
   )
+})
+
+test.each([
+  ['device', `@desktop:${worker.key}`],
+  ['SID', '@laptop:aaaaaaaa-1111-4111-8111-111111111111'],
+] as const)('paired continuation · changing %s clears opt-in', async (_changed, key) => {
+  const { run } = setUp({ threads: true })
+  const paired = { ...worker, key: `@laptop:${worker.key}` }
+  const replacement = { ...worker, key }
+  const opts = {
+    cfg: { threads: true, nodes: {} },
+    findSession: async (name: string) => (name === 'replacement' ? replacement : paired),
+    sessionAgent: async () => 'codex',
+  }
+  expect((await run(master, ['new', '--continue', '--to', 'worker', 'Partial scan'], opts)).code).toBe(0)
+  expect((await run(master, ['new', '--to', 'replacement', 'Plain thread'], opts)).code).toBe(0)
+  const checked: string[] = []
+  recoverContinuations(defaultDeps(DEFAULT_CONFIG), listEntries(), Date.now(), key => {
+    checked.push(key)
+    return false
+  })
+  expect(checked).toEqual([paired.key])
+  expect((await run(master, ['set', 'atlas-1', '--assignee', 'replacement'], opts)).code).toBe(0)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    expect(findThread(db, 'atlas-1', 'atlas')).toMatchObject({ assignee: replacement, continueLocal: false })
+  } finally {
+    db.close()
+  }
+  expect((await run(replacement, ['post', 'atlas-1', '--state', 'checkpoint'])).err).toContain('does not take --state')
+})
+
+test('cases off with nodes configured preserves local --state usage error', async () => {
+  const { run } = setUp({ threads: true })
+  const opts = { cfg: { threads: true, nodes: {} } }
+  expect((await run(master, ['new', 'Plain thread'], opts)).code).toBe(0)
+  expect((await run(master, ['post', 'atlas-1', '--state', 'checkpoint'], opts)).err).toContain('does not take --state')
+})
+
+test.each([false, true])('paired continuation · late receipt cannot restart the chain, swept=%s', async swept => {
+  const { run } = setUp({ threads: true })
+  const paired = { ...worker, key: `@laptop:${worker.key}` }
+  const opts = {
+    cfg: { threads: true, nodes: {} },
+    findSession: async () => paired,
+    sessionAgent: async () => 'codex',
+  }
+  const made = await run(master, ['new', '--continue', '--to', 'worker', 'Partial scan'], opts)
+  expect(made.code, made.err).toBe(0)
+  beginThreadTurn(paired.key, Date.now(), undefined, 'codex:human')
+  expect((await run(paired, ['post', 'atlas-1', '--state', 'checkpoint 1'])).code).toBe(0)
+  expect(stopThreadTurn(paired.key, Date.now(), true)).toBe(true)
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  recoverContinuations(deps, listEntries(), Date.now())
+  const [entry] = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  assert.ok(entry)
+  const prompt = continuationPrompt(entry)
+  expect(continuationReady(entry, listEntries(), prompt)).toBe(true)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    db.db.query('UPDATE thread_continuations SET reserved_at = ?').run(Date.now() - 31_000)
+    const expire = () => {
+      recoverContinuations(deps, listEntries(), Date.now())
+      expect(retireContinuation(entry)).toBe(true)
+      recoverContinuations(deps, listEntries(), Date.now())
+    }
+    if (swept) expire()
+    const marker = `codex:${createHash('sha256').update(prompt).digest('hex')}`
+    beginThreadTurn(paired.key, Date.now() + 1, undefined, marker)
+    expect((await run(paired, ['post', 'atlas-1', '--state', 'checkpoint 2'])).code).toBe(0)
+    if (!swept) expire()
+    expect(stopThreadTurn(paired.key, Date.now() + 1, true)).toBe(false)
+    recoverContinuations(deps, listEntries(), Date.now())
+    expect(db.db.query('SELECT phase, depth FROM thread_continuations').all()).toEqual([{ phase: 'missed', depth: 1 }])
+    expect((await run(master, ['show', 'atlas-1'])).out.match(/no native start/g)).toHaveLength(1)
+  } finally {
+    db.close()
+  }
 })
 
 test('local continuation · native chain uses exact receipt independently of creator name and caps once', async () => {
