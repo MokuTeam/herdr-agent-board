@@ -25,6 +25,7 @@ let I18nProvider: typeof import('../../web/src/i18n/I18nProvider.tsx').I18nProvi
 let BoardContext: typeof import('../../web/src/state/BoardProvider.tsx').BoardContext
 let gaveUpMoves: typeof import('../../web/src/state/switch-gave-up.ts').gaveUpMoves
 let Board: typeof import('../../web/src/components/Board.tsx').Board
+let stopAllSprings: typeof import('../../web/src/models/spring.ts').stopAllSprings
 
 const dom = new JSDOM('<!doctype html><html><body><button id="from">More</button><div id="root"></div></body></html>', {
   url: 'http://localhost/',
@@ -102,9 +103,13 @@ beforeAll(async () => {
   ;({ BoardContext } = await import('../../web/src/state/BoardProvider.tsx'))
   ;({ gaveUpMoves } = await import('../../web/src/state/switch-gave-up.ts'))
   ;({ Board } = await import('../../web/src/components/Board.tsx'))
+  ;({ stopAllSprings } = await import('../../web/src/models/spring.ts'))
 })
 
+// The springs share one frame loop in a module the files after this one import too: a frame asked of
+// this window, which closes, would hold that loop for them (as phone-card-window and sheet-compact-dom).
 afterAll(() => {
+  stopAllSprings()
   for (const [k, d] of saved) {
     if (d) Object.defineProperty(g, k, d)
     else Reflect.deleteProperty(g, k)
@@ -116,6 +121,7 @@ let root: Root | null = null
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
+  stopAllSprings()
   asked = []
   answers = []
   gaveUpMoves.set(new Map())
