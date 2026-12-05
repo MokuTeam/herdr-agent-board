@@ -1,0 +1,305 @@
+// agy's side of the session log (#1108, #1116): the importer reads the steps of an agy conversation
+// into events, the renderer writes the model's view of a log as the steps of a new conversation and
+// the lines of its brain/<id>/.system_generated/logs/transcript.jsonl, which agy does not write for
+// steps it did not run. Pure: the database and the files live with adapters/agy-conversation.ts.
+//
+// What reaches the model was read from gen_metadata, where agy keeps each request it sent: a user
+// input, a response with its calls, each tool result with its images inline, and a checkpoint (agy's
+// compaction: its summary replaces every step before it). System messages reach the model as well,
+// wrapped as "<SYSTEM_MESSAGE>" text: the ones that carry work (a subagent's message, a background
+// task's notice) become notes, the harness's own (hook output, reminders, plan mode) are left out
+// and counted, as the target's harness gives its own. Error messages are left out and counted.
+import {
+  type AgyCall,
+  type AgyMedia,
+  type AgyStep,
+  type AgyStepRow,
+  decodeStep,
+  encodeStep,
+  plannerStep,
+  readStep,
+  STEP_STATUS,
+  type StepIds,
+  stepWatermark,
+  systemMessageStep,
+  toolResultStep,
+  userInputStep,
+  watermarkIdx,
+} from './agy-steps.ts'
+import {
+  blobName,
+  eventId,
+  type ImportResult,
+  leave,
+  modelView,
+  type Origin,
+  type Part,
+  RewoundError,
+  type SessionEvent,
+} from './session-log.ts'
+
+export const AGY_PROVIDER = 'agy'
+
+/** How a summary is written to agy: a user's message that says what it is (agy's own checkpoint step is not written). */
+export const SUMMARY_PREFIX = '[Summary of the earlier conversation, carried over]\n'
+
+/** System message sources that are the harness's own context: dropped and counted. Any other source is a note. */
+const HARNESS_SOURCE = /^(|hook_.*|plan_mode_.*|work_efficiently_reminder)$/
+
+/** The source a note gets in agy when it has none. */
+const NOTE_SOURCE = 'note'
+
+const SYSTEM_WRAP =
+  'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n'
+
+const iso = (ms: number): string => new Date(ms).toISOString()
+
+/** The furthest a Date reaches from 1970, in ms: a step's time beyond it is counted and the time before it kept. */
+const MAX_DATE_MS = 8.64e15
+
+/** The statuses agy 1.5.24 leaves steps in at rest (done, 5, canceled, error, 8); 2 is running, any other is taken as not settled. */
+const SETTLED: ReadonlySet<number> = new Set([STEP_STATUS.DONE, 5, STEP_STATUS.CANCELED, STEP_STATUS.ERROR, 8])
+
+/**
+ * The events of an agy conversation's steps after `since` (a watermark this module gave), with the
+ * images they name and counts of what was left out. Throws RewoundError when the step `since` names
+ * is gone or changed. An unknown step type, a field the codec does not know or a step that cannot be
+ * read is counted ('unknown_step:<type>', 'unknown_field:<path>', 'unreadable_step'), never thrown:
+ * the gate is what refuses them. A step not settled (a response being written, a call under way) is
+ * not read and is counted ('unsettled_step:<type>:<status>'); the steps after it are read, and `upTo`
+ * names the last settled step, so a step that settles later is not taken for a rewind. The board moves
+ * a session only while agy is idle with no background task running, so a step not settled then is
+ * one agy died in.
+ */
+export function importAgy(session: string, rows: readonly AgyStepRow[], since: string | null): ImportResult {
+  const ordered = [...rows].sort((a, b) => a.idx - b.idx)
+  let start = 0
+  if (since !== null) {
+    const idx = watermarkIdx(since)
+    if (idx === null) throw new Error(`not an agy watermark: ${since}`)
+    const at = ordered.findIndex(r => r.idx === idx)
+    const row = ordered[at]
+    if (!row || stepWatermark(row) !== since) throw new RewoundError(since)
+    start = at + 1
+  }
+  const events: SessionEvent[] = []
+  const blobs = new Map<string, Uint8Array>()
+  const left: Record<string, number> = {}
+  let lastAt = 0
+  let last: AgyStepRow | undefined
+  for (const row of ordered.slice(start)) {
+    if (!SETTLED.has(row.status)) {
+      // shortcut: a step that settles after a later step was read stays out of every later import of
+      // this conversation (counted here once); a move happens only while agy is idle, when it is a dead step.
+      leave(left, `unsettled_step:${row.step_type}:${row.status}`)
+      continue
+    }
+    last = row
+    let view: ReturnType<typeof readStep>
+    try {
+      view = readStep(decodeStep(row))
+    } catch {
+      leave(left, 'unreadable_step')
+      continue
+    }
+    for (const path of view.unknown) leave(left, `unknown_field:${path}`)
+    if (view.at !== null) {
+      if (Math.abs(view.at) <= MAX_DATE_MS) lastAt = view.at
+      else leave(left, 'bad_timestamp')
+    }
+    const origin: Origin = { provider: AGY_PROVIDER, session, ref: String(row.idx) }
+    const base = { id: eventId(origin), at: iso(lastAt), origin }
+    const c = view.content
+    const done = row.status === STEP_STATUS.DONE
+    const skip = () => leave(left, `step_status:${row.step_type}:${row.status}`)
+    switch (c.kind) {
+      case 'user':
+        if (done) for (const item of c.left) leave(left, item)
+        if (!done) skip()
+        // A carried summary is the first step, where renderAgy writes it; later the prefix is the user's own text.
+        else if (row.idx === 0 && c.text.startsWith(SUMMARY_PREFIX))
+          events.push({ ...base, kind: 'summary', text: c.text.slice(SUMMARY_PREFIX.length) })
+        else if (c.text) events.push({ ...base, kind: 'user', parts: [{ type: 'text', text: c.text }] })
+        else leave(left, 'empty_user_input')
+        break
+      case 'planner': {
+        if (!done && row.status !== STEP_STATUS.CANCELED) {
+          skip()
+          break
+        }
+        if (c.thinking) leave(left, 'thinking')
+        if (c.signatures) leave(left, 'thought_signature', c.signatures)
+        // The store takes a call only with an id, a result only with its call's id.
+        const calls = c.calls.filter(k => k.id)
+        if (calls.length < c.calls.length) leave(left, 'call_without_id', c.calls.length - calls.length)
+        if (c.text || calls.length)
+          events.push({
+            ...base,
+            kind: 'assistant',
+            text: c.text,
+            calls: calls.map(k => ({ id: k.id, name: k.name, input: inputOf(k.args) })),
+          })
+        else if (!c.calls.length) leave(left, 'empty_response')
+        break
+      }
+      case 'tool': {
+        if (!done && row.status !== STEP_STATUS.CANCELED && row.status !== STEP_STATUS.ERROR) {
+          skip()
+          break
+        }
+        if (!c.call.id) {
+          leave(left, 'tool_result_without_call')
+          break
+        }
+        const parts: Part[] = []
+        // A failed call's error text is what the model was given when there is no output (all 43 such steps checked).
+        const text = c.error && !c.output.includes(c.error) ? [c.output, c.error].filter(Boolean).join('\n') : c.output
+        if (text) parts.push({ type: 'text', text })
+        for (const m of c.media) {
+          if (!m.mime) {
+            leave(left, 'media_without_mime')
+            continue
+          }
+          const blob = blobName(m.bytes)
+          blobs.set(blob, m.bytes)
+          parts.push({ type: 'image', mime: m.mime, blob })
+        }
+        events.push({ ...base, kind: 'tool_result', call: c.call.id, parts, ...(!done && { error: true }) })
+        break
+      }
+      case 'system':
+        if (!done) skip()
+        else if (HARNESS_SOURCE.test(c.source)) leave(left, `system_message:${c.source || '(none)'}`)
+        else events.push({ ...base, kind: 'note', text: c.text, source: c.source })
+        break
+      case 'checkpoint':
+        if (done) events.push({ ...base, kind: 'summary', text: c.text })
+        else skip()
+        break
+      case 'error':
+        leave(left, 'error_message')
+        break
+      case 'unknown':
+        leave(left, `unknown_step:${row.step_type}`)
+        break
+    }
+  }
+  return { events, blobs, upTo: last ? stepWatermark(last) : since, left }
+}
+
+/** A call's input from agy's JSON text: the parsed value, the text itself when it is not JSON, {} when empty. */
+function inputOf(args: string): unknown {
+  if (!args) return {}
+  try {
+    return JSON.parse(args)
+  } catch {
+    return args
+  }
+}
+
+export interface AgyRenderOptions extends StepIds {
+  /** The bytes of a blob an image names. */
+  blob: (name: string) => Uint8Array | undefined
+}
+
+/** A conversation to write: its step rows, the lines of its transcript.jsonl, the watermark of its last step, and what could not be written. */
+export interface AgyRender {
+  rows: AgyStepRow[]
+  transcript: string[]
+  upTo: string | null
+  left: Record<string, number>
+}
+
+const textOfParts = (parts: readonly Part[]): string =>
+  parts
+    .filter(p => p.type === 'text')
+    .map(p => p.text)
+    .join('\n')
+
+const createdAt = (ms: number): string => iso(ms).replace(/\.\d+Z$/, 'Z')
+
+/**
+ * The model's view of `events` as the steps of a new agy conversation (ids in `opts`), one step per
+ * event, with its transcript.jsonl lines. A tool call keeps its name, id and input; thinking is not
+ * there to write. Times are the events' own, kept in order. Left out and counted: images in a user's
+ * message ('user_image'; part of #1120), a tool result whose call is not in the view ('orphan_result'),
+ * an assistant event with neither text nor calls ('empty_assistant'), the error flag of a tool result
+ * ('error_flag'). Throws when an image's blob is missing. The same events and options give the same bytes.
+ */
+export function renderAgy(events: readonly SessionEvent[], opts: AgyRenderOptions): AgyRender {
+  const steps: AgyStep[] = []
+  const transcript: string[] = []
+  const left: Record<string, number> = {}
+  const calls = new Map<string, AgyCall>()
+  let prev = Number.NEGATIVE_INFINITY
+  const put = (step: AgyStep, at: number, source: string, type: string, rest: Record<string, unknown>) => {
+    steps.push(step)
+    transcript.push(
+      JSON.stringify({ step_index: step.idx, source, type, status: 'DONE', created_at: createdAt(at), ...rest }),
+    )
+  }
+  for (const ev of modelView(events)) {
+    const idx = steps.length
+    const t = Date.parse(ev.at)
+    const next = Number.isFinite(prev) ? prev + 1 : 0
+    const at = Number.isFinite(t) ? Math.max(t, next) : next
+    switch (ev.kind) {
+      case 'user': {
+        const images = ev.parts.filter(p => p.type === 'image').length
+        if (images) leave(left, 'user_image', images)
+        const text = textOfParts(ev.parts)
+        if (!text) continue
+        put(userInputStep(idx, at, opts, text), at, 'USER_EXPLICIT', 'USER_INPUT', userContent(text))
+        break
+      }
+      case 'summary': {
+        const text = SUMMARY_PREFIX + ev.text
+        put(userInputStep(idx, at, opts, text), at, 'USER_EXPLICIT', 'USER_INPUT', userContent(text))
+        break
+      }
+      case 'assistant': {
+        if (!ev.text && !ev.calls.length) {
+          leave(left, 'empty_assistant')
+          continue
+        }
+        const agyCalls = ev.calls.map(k => ({ id: k.id, name: k.name, args: JSON.stringify(k.input ?? {}) }))
+        for (const k of agyCalls) calls.set(k.id, k)
+        put(plannerStep(idx, at, opts, ev.text, agyCalls), at, 'MODEL', 'PLANNER_RESPONSE', {
+          ...(ev.model && { model: ev.model }),
+          ...(ev.text && { content: ev.text }),
+          ...(ev.calls.length && { tool_calls: ev.calls.map(k => ({ name: k.name, args: k.input ?? {} })) }),
+        })
+        break
+      }
+      case 'tool_result': {
+        const call = calls.get(ev.call)
+        if (!call) {
+          leave(left, 'orphan_result')
+          continue
+        }
+        if (ev.error) leave(left, 'error_flag')
+        const media: AgyMedia[] = []
+        for (const p of ev.parts) {
+          if (p.type !== 'image') continue
+          const bytes = opts.blob(p.blob)
+          if (!bytes) throw new Error(`the image ${p.blob} of ${ev.id} is not in the log's blobs`)
+          media.push({ mime: p.mime, bytes })
+        }
+        const output = textOfParts(ev.parts)
+        put(toolResultStep(idx, at, opts, call, output, media), at, 'MODEL', 'GENERIC', { content: output })
+        break
+      }
+      case 'note':
+        put(systemMessageStep(idx, at, opts, ev.text, ev.source || NOTE_SOURCE), at, 'SYSTEM', 'SYSTEM_MESSAGE', {
+          content: `${SYSTEM_WRAP}<SYSTEM_MESSAGE>\n${ev.text}\n</SYSTEM_MESSAGE>`,
+        })
+        break
+    }
+    prev = at
+  }
+  const rows = steps.map(encodeStep)
+  const last = rows[rows.length - 1]
+  return { rows, transcript, upTo: last ? stepWatermark(last) : null, left }
+}
+
+const userContent = (text: string): Record<string, unknown> => ({ content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` })
