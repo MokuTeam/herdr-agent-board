@@ -32,6 +32,9 @@ const EXEC = 'c0bab960-0000-4000-8000-000000000003'
 const ids = { cascade: CASCADE, trajectory: TRAJ, execution: EXEC }
 const AT = Date.parse('2026-12-04T10:00:00.250Z')
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+/** step_payload of userInputStep(3, AT, ids, 'Run cat notes.txt, Привет 50%') as 567f044b wrote it, before images. */
+const TEXT_STEP_567F044B =
+  '080e20032aa9010a0b08a09ecad8061080e59a771804420c08a09ecad8061080e9c9d601622463306261623936302d303030302d343030302d383030302d303030303030303030303033a2014e0a2465636366303631652d303030302d343030302d383030302d3030303030303030303030321003222435626362646563302d303030302d343030302d383030302d303030303030303030303031d201120a100803120c08a09ecad8061080e9c9d6019a014c122352756e20636174206e6f7465732e7478742c20d09fd180d0b8d0b2d0b5d182203530251a250a2352756e20636174206e6f7465732e7478742c20d09fd180d0b8d0b2d0b5d18220353025'
 const SIG = new Uint8Array(40).map((_, i) => (i * 37) & 255)
 
 const ts = (n: number, s: number, nanos: number): Field => msg(n, [num(1, s), num(2, nanos)])
@@ -181,7 +184,7 @@ describe('readStep', () => {
 
   test('what each type says, thinking and signatures only counted', () => {
     expect(views.map(v => v.content)).toEqual([
-      { kind: 'user', text: 'Run cat notes.txt, Привет 50%', left: [] },
+      { kind: 'user', text: 'Run cat notes.txt, Привет 50%', left: [], media: [] },
       {
         kind: 'planner',
         text: '',
@@ -228,6 +231,78 @@ describe('readStep', () => {
       },
     ])
     expect(views[0]?.at).toBe(1796388786735)
+  })
+
+  test("a user input's images (19.9: mime, path, bytes) are known and read; the board writes them without the path", () => {
+    const upload = `/home/u/.gemini/antigravity-cli/brain/${CASCADE}/.user_uploaded/uploaded_media_1796388786000.png`
+    const row = nativeRow(0, STEP.USER_INPUT, 3, nativeMeta(0, 4), [
+      msg(19, [
+        str(2, 'What colour is it?'),
+        msg(3, [str(1, 'What colour is it?')]),
+        bytesField(4, new Uint8Array()),
+        msg(9, [str(1, 'image/png'), str(5, upload), bytesField(2, PNG)]),
+        msg(12, [msg(1, [num(1, 1)])]),
+        msg(18, [msg(3, [msg(1, [num(1, 1), num(3, 2), num(5, 3)])])]),
+      ]),
+    ])
+    expect(encodeStep(decodeStep(row))).toEqual(row)
+    const view = readStep(decodeStep(row))
+    expect(view.unknown).toEqual([])
+    expect(view.content).toEqual({
+      kind: 'user',
+      text: 'What colour is it?',
+      left: [],
+      media: [{ mime: 'image/png', bytes: PNG }],
+    })
+
+    const JPG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9])
+    const media = [
+      { mime: 'image/png', bytes: PNG },
+      { mime: 'image/jpeg', bytes: JPG },
+    ]
+    const written = userInputStep(0, AT, ids, 'Two of them.', media)
+    const body = decodeFields((written.payload?.find(f => f.n === 19)?.value as Uint8Array) ?? new Uint8Array())
+    expect(body.map(f => f.n)).toEqual([2, 3, 9, 9])
+    expect(body.filter(f => f.n === 9).map(f => decodeFields(f.value as Uint8Array).map(x => x.n))).toEqual([
+      [1, 2],
+      [1, 2],
+    ])
+    const back = readStep(decodeStep(encodeStep(written)))
+    expect(back.content).toEqual({ kind: 'user', text: 'Two of them.', left: [], media })
+    expect(back.unknown).toEqual([])
+    // Only images: no text and no items, as agy writes its own.
+    const only = userInputStep(0, AT, ids, '', [{ mime: 'image/png', bytes: PNG }])
+    const onlyBody = decodeFields((only.payload?.find(f => f.n === 19)?.value as Uint8Array) ?? new Uint8Array())
+    expect(onlyBody.map(f => f.n)).toEqual([9])
+    expect(readStep(decodeStep(encodeStep(only))).content).toEqual({
+      kind: 'user',
+      text: '',
+      left: [],
+      media: [{ mime: 'image/png', bytes: PNG }],
+    })
+    // Without images the step is what it was.
+    expect(encodeStep(userInputStep(0, AT, ids, 'hi', []))).toEqual(encodeStep(userInputStep(0, AT, ids, 'hi')))
+    const textOnly = encodeStep(userInputStep(3, AT, ids, 'Run cat notes.txt, Привет 50%'))
+    expect(Buffer.from(textOnly.step_payload as Uint8Array).toString('hex')).toBe(TEXT_STEP_567F044B)
+  })
+
+  test('an image agy scaled carries 19.9.23 {2: byte length, 3: width, 4: height}: known, read back, not unknown', () => {
+    const row = nativeRow(0, STEP.USER_INPUT, 3, nativeMeta(0, 4), [
+      msg(19, [
+        bytesField(4, new Uint8Array()),
+        msg(9, [
+          str(1, 'image/png'),
+          str(5, `/home/u/.gemini/antigravity-cli/brain/${CASCADE}/.user_uploaded/uploaded_media_1796388786000.png`),
+          bytesField(2, PNG),
+          msg(23, [num(2, 79249), num(3, 2000), num(4, 2000)]),
+        ]),
+        msg(12, [msg(1, [num(1, 1)])]),
+      ]),
+    ])
+    expect(encodeStep(decodeStep(row))).toEqual(row)
+    const view = readStep(decodeStep(row))
+    expect(view.unknown).toEqual([])
+    expect(view.content).toEqual({ kind: 'user', text: '', left: [], media: [{ mime: 'image/png', bytes: PNG }] })
   })
 
   test('fields outside the known map are named, the known ones are not', () => {

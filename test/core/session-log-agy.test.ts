@@ -3,14 +3,17 @@
 // the other reads back. Every conversation here is synthetic.
 import { describe, expect, test } from 'bun:test'
 import { parseAgyConversation, parseAgyTail } from '../../src/core/agy.ts'
+import { unknownLeft } from '../../src/core/agy-conversation.ts'
 import { type AgyStepRow, encodeStep, STEP, stepWatermark, userInputStep } from '../../src/core/agy-steps.ts'
 import {
   bytesField,
+  decodeFields,
   encodeFields,
   type Field,
   messageField as msg,
   varintField as num,
   stringField as str,
+  textOf,
 } from '../../src/core/protobuf.ts'
 import {
   blobName,
@@ -31,6 +34,19 @@ const ids = {
 }
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7])
 const PNG_BLOB = blobName(PNG)
+/** Two 32x32 one-colour PNGs. */
+const MAGENTA = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAMUlEQVR4nGP4z/CfpggERy0YDaLRVDSaD0aLitHSdLQ+GK0yR1sVo+2i0aYjw1DIBwBg7vhqjM6aRwAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+)
+const TEAL = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAMElEQVR4nGNgaGigLRq1YDSIRlPRaD4YLSpGS9PR+mC0yhxtVYy2i0abjg1DJB8AAHfRAD0VMkv4AAAAAElFTkSuQmCC',
+    'base64',
+  ),
+)
 const blobs = new Map([[PNG_BLOB, PNG]])
 const opts = { ...ids, blob: (name: string) => blobs.get(name) }
 
@@ -42,7 +58,14 @@ const base = (ref: string, s: number) => ({ id: `claude:${SRC}:${ref}`, at: at(s
 const log: SessionEvent[] = [
   { ...base('u0', 0), kind: 'user', parts: [{ type: 'text', text: 'before the summary' }] },
   { ...base('s1', 1), kind: 'summary', text: 'We looked at notes.txt.', upTo: `claude:${SRC}:u0` },
-  { ...base('u1', 2), kind: 'user', parts: [{ type: 'text', text: 'Read notes.txt and chip.png, Привет 50%' }] },
+  {
+    ...base('u1', 2),
+    kind: 'user',
+    parts: [
+      { type: 'text', text: 'Read notes.txt and chip.png, Привет 50%' },
+      { type: 'image', mime: 'image/png', blob: PNG_BLOB },
+    ],
+  },
   {
     ...base('a1', 3),
     kind: 'assistant',
@@ -393,6 +416,76 @@ describe('import what agy wrote', () => {
     expect(res.left).toEqual({ bad_timestamp: 2 })
   })
 
+  test("a user input's images are image parts after its text, their bytes in the blobs", () => {
+    const image = (bytes: Uint8Array, n: number) =>
+      msg(9, [
+        str(1, 'image/png'),
+        str(5, `/r/brain/${SRC}/.user_uploaded/uploaded_media_${n}.png`),
+        bytesField(2, bytes),
+      ])
+    const rows = [
+      agyRow(0, STEP.USER_INPUT, 3, [
+        msg(19, [
+          str(2, 'What colour?'),
+          msg(3, [str(1, 'What colour?')]),
+          bytesField(4, new Uint8Array()),
+          image(MAGENTA, 1),
+        ]),
+      ]),
+      agyRow(1, STEP.PLANNER_RESPONSE, 3, [msg(20, [str(1, 'Magenta.')])]),
+      agyRow(2, STEP.USER_INPUT, 3, [msg(19, [str(2, 'And these two?'), image(TEAL, 2), image(MAGENTA, 3)])]),
+      agyRow(3, STEP.USER_INPUT, 3, [msg(19, [image(TEAL, 4)])]),
+      agyRow(4, STEP.USER_INPUT, 3, [
+        msg(19, [str(2, 'Broken.'), msg(9, [bytesField(2, TEAL)]), msg(9, [str(1, 'image/png')])]),
+      ]),
+    ]
+    const res = importAgy(SRC, rows, null)
+    const img = (bytes: Uint8Array) => ({ type: 'image' as const, mime: 'image/png', blob: blobName(bytes) })
+    expect(res.events.map(e => (e.kind === 'user' ? e.parts : e.kind))).toEqual([
+      [{ type: 'text', text: 'What colour?' }, img(MAGENTA)],
+      'assistant',
+      [{ type: 'text', text: 'And these two?' }, img(TEAL), img(MAGENTA)],
+      [img(TEAL)],
+      [{ type: 'text', text: 'Broken.' }],
+    ])
+    expect(res.events.every(isSessionEvent)).toBe(true)
+    expect(res.blobs).toEqual(
+      new Map([
+        [blobName(MAGENTA), MAGENTA],
+        [blobName(TEAL), TEAL],
+      ]),
+    )
+    expect(res.left).toEqual({ media_without_mime: 1, media_without_bytes: 1 })
+    // Nothing in it is unknown to the gate any more.
+    expect(unknownLeft(res.left)).toEqual([])
+  })
+
+  test("a tool result's media without bytes is counted, not an image part of no bytes", () => {
+    const rows = [
+      agyRow(
+        0,
+        STEP.GENERIC,
+        3,
+        [
+          msg(140, [
+            msg(2, [
+              str(1, 'two pictures'),
+              msg(4, [str(1, 'image/png')]),
+              msg(4, [str(1, 'image/png'), bytesField(2, new Uint8Array())]),
+            ]),
+          ]),
+        ],
+        [msg(4, agyCall)],
+      ),
+    ]
+    const res = importAgy(SRC, rows, null)
+    expect(res.events).toMatchObject([
+      { kind: 'tool_result', call: 'call_42', parts: [{ type: 'text', text: 'two pictures' }] },
+    ])
+    expect(res.blobs.size).toBe(0)
+    expect(res.left).toEqual({ media_without_bytes: 2 })
+  })
+
   test('an unknown step type, an unknown field and a step that cannot be read are counted, never thrown', () => {
     const broken = { ...agyRow(2, STEP.USER_INPUT, 3, []), step_payload: new Uint8Array([0x0a, 0x09, 1]) }
     const rows = [
@@ -416,31 +509,93 @@ describe('import what agy wrote', () => {
   })
 })
 
-describe('what the renderer cannot write is counted', () => {
-  test("a user's image, a result without its call, an empty answer, an error flag; a missing blob throws", () => {
+describe("a user's images", () => {
+  const userBlobs = new Map([
+    [blobName(MAGENTA), MAGENTA],
+    [blobName(TEAL), TEAL],
+  ])
+  const uopts = { ...ids, blob: (name: string) => userBlobs.get(name) }
+  const img = (bytes: Uint8Array) => ({ type: 'image' as const, mime: 'image/png', blob: blobName(bytes) })
+  const bodyOf = (row: AgyStepRow) =>
+    decodeFields(
+      (decodeFields(row.step_payload as Uint8Array).find(f => f.n === 19)?.value as Uint8Array) ?? new Uint8Array(),
+    )
+
+  test('are written as 19.9 {mime, bytes} after the text, and read back as the same events and blobs', () => {
+    const events: SessionEvent[] = [
+      { ...base('u1', 1), kind: 'user', parts: [{ type: 'text', text: 'What colour is it?' }, img(MAGENTA)] },
+      { ...base('a1', 2), kind: 'assistant', text: 'Magenta.', calls: [] },
+      { ...base('u2', 3), kind: 'user', parts: [img(TEAL)] },
+    ]
+    const out = renderAgy(events, uopts)
+    expect(out.left).toEqual({})
+    expect(out.rows.map(r => r.step_type)).toEqual([14, 15, 14])
+    expect(bodyOf(out.rows[0] as AgyStepRow).map(f => f.n)).toEqual([2, 3, 9])
+    const image = bodyOf(out.rows[0] as AgyStepRow).find(f => f.n === 9)?.value as Uint8Array
+    expect(decodeFields(image).map(f => [f.n, f.n === 1 ? textOf(f) : (f.value as Uint8Array).length])).toEqual([
+      [1, 'image/png'],
+      [2, MAGENTA.length],
+    ])
+    const back = importAgy(NEW, out.rows, null)
+    expect(back.left).toEqual({})
+    expect(back.events.map(content)).toEqual(events.map(content))
+    expect(back.blobs).toEqual(userBlobs)
+    expect(renderAgy(events, uopts).rows).toEqual(out.rows)
+  })
+
+  test('parts that interleave text and images: the texts joined in order, the images after, an image moved counted', () => {
     const events: SessionEvent[] = [
       {
         ...base('u1', 1),
         kind: 'user',
-        parts: [
-          { type: 'text', text: 'look' },
-          { type: 'image', mime: 'image/png', blob: PNG_BLOB },
-        ],
+        parts: [img(MAGENTA), { type: 'text', text: 'this one' }, img(TEAL), { type: 'text', text: 'and this' }],
       },
-      { ...base('u2', 2), kind: 'user', parts: [{ type: 'image', mime: 'image/png', blob: PNG_BLOB }] },
+      {
+        ...base('u2', 2),
+        kind: 'user',
+        parts: [{ type: 'text', text: 'last' }, img(TEAL), { type: 'text', text: '' }],
+      },
+    ]
+    const out = renderAgy(events, uopts)
+    expect(out.left).toEqual({ user_image_before_text: 2 })
+    const back = importAgy(NEW, out.rows, null)
+    expect(back.events.map(e => e.kind === 'user' && e.parts)).toEqual([
+      [{ type: 'text', text: 'this one\nand this' }, img(MAGENTA), img(TEAL)],
+      [{ type: 'text', text: 'last\n' }, img(TEAL)],
+    ])
+  })
+
+  test('an image whose blob is missing throws, naming it', () => {
+    const events: SessionEvent[] = [
+      { ...base('u1', 1), kind: 'user', parts: [{ type: 'text', text: 'hi' }, img(TEAL)] },
+    ]
+    expect(() => renderAgy(events, opts)).toThrow(
+      `the image ${blobName(TEAL)} of claude:${SRC}:u1 is not in the log's blobs`,
+    )
+  })
+})
+
+describe('what the renderer cannot write is counted', () => {
+  test('a result without its call, an empty answer, an error flag; a missing blob throws', () => {
+    const events: SessionEvent[] = [
       { ...base('r0', 3), kind: 'tool_result', call: 'toolu_gone', parts: [{ type: 'text', text: 'orphan' }] },
       { ...base('a1', 4), kind: 'assistant', text: '', calls: [] },
       { ...base('a2', 5), kind: 'assistant', text: '', calls: [{ id: 'toolu_1', name: 'Bash', input: null }] },
       { ...base('r1', 6), kind: 'tool_result', call: 'toolu_1', parts: [], error: true },
     ]
     const out = renderAgy(events, opts)
-    expect(out.rows.map(r => r.step_type)).toEqual([14, 15, 132])
-    expect(out.left).toEqual({ user_image: 2, orphan_result: 1, empty_assistant: 1, error_flag: 1 })
+    expect(out.rows.map(r => r.step_type)).toEqual([15, 132])
+    expect(out.left).toEqual({ orphan_result: 1, empty_assistant: 1, error_flag: 1 })
     const back = importAgy(NEW, out.rows, null)
-    expect(back.events[1]).toMatchObject({ calls: [{ id: 'toolu_1', name: 'Bash', input: {} }] })
-    expect(back.events[2]).toMatchObject({ call: 'toolu_1', parts: [] })
+    expect(back.events[0]).toMatchObject({ calls: [{ id: 'toolu_1', name: 'Bash', input: {} }] })
+    expect(back.events[1]).toMatchObject({ call: 'toolu_1', parts: [] })
     const missing = { ...opts, blob: () => undefined }
     expect(() => renderAgy(log, missing)).toThrow(/is not in the log's blobs/)
+    // The tool result's image alone, without the user's image before it.
+    const toolImageOnly = log.filter(e => e.kind !== 'user')
+    expect(() => renderAgy(toolImageOnly, missing)).toThrow(
+      `the image ${PNG_BLOB} of claude:${SRC}:r2 is not in the log's blobs`,
+    )
     expect(renderAgy([], opts)).toEqual({ rows: [], transcript: [], upTo: null, left: {} })
   })
 })

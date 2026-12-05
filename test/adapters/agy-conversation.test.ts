@@ -42,6 +42,7 @@ const ids = {
   execution: '7f6e5d4c-0000-4000-8000-0000000000dd',
 }
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+const SHOT = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 4, 5, 6])
 const at = (s: number) => new Date(Date.parse('2026-12-04T10:00:00.000Z') + s * 1000).toISOString()
 const base = (ref: string, s: number) => ({
   id: `claude:${SRC}:${ref}`,
@@ -49,7 +50,14 @@ const base = (ref: string, s: number) => ({
   origin: { provider: 'claude', session: SRC, ref },
 })
 const log: SessionEvent[] = [
-  { ...base('u1', 0), kind: 'user', parts: [{ type: 'text', text: 'Show me chip.png' }] },
+  {
+    ...base('u1', 0),
+    kind: 'user',
+    parts: [
+      { type: 'text', text: 'Show me chip.png, it looks like this one' },
+      { type: 'image', mime: 'image/png', blob: blobName(SHOT) },
+    ],
+  },
   {
     ...base('a1', 1),
     kind: 'assistant',
@@ -64,7 +72,11 @@ const log: SessionEvent[] = [
   },
   { ...base('a2', 3), kind: 'assistant', text: 'A green chip.', calls: [] },
 ]
-const render = () => renderAgy(log, { ...ids, blob: name => (name === blobName(PNG) ? PNG : undefined) })
+const blobs = new Map([
+  [blobName(PNG), PNG],
+  [blobName(SHOT), SHOT],
+])
+const render = () => renderAgy(log, { ...ids, blob: name => blobs.get(name) })
 
 function tempRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), 'board-agy-conv-'))
@@ -143,14 +155,13 @@ describe('writeAgyConversation', () => {
     const rows = readAgyStepRows(res.dbPath)
     expect(rows).toEqual(r.rows)
     expect(readAgyStepRows(res.dbPath, 2).map(x => x.idx)).toEqual([2, 3])
-    expect(importAgy(ids.cascade, rows, null).events.map(e => e.kind)).toEqual([
-      'user',
-      'assistant',
-      'tool_result',
-      'assistant',
-    ])
+    const back = importAgy(ids.cascade, rows, null)
+    expect(back.events.map(e => e.kind)).toEqual(['user', 'assistant', 'tool_result', 'assistant'])
+    expect(back.events[0]).toMatchObject({ parts: log[0]?.kind === 'user' ? log[0].parts : [] })
+    expect(back.blobs).toEqual(blobs)
+    expect(back.left).toEqual({})
     expect(fingerprintProblems(readAgyFingerprint(res.dbPath))).toEqual([])
-    expect(agyGate({ version: '1.5.24', fingerprint: readAgyFingerprint(res.dbPath) }).ok).toBe(true)
+    expect(agyGate({ version: '1.5.24', fingerprint: readAgyFingerprint(res.dbPath), left: back.left }).ok).toBe(true)
 
     // The brain folder: both transcripts with the rendered lines, the folders agy keeps.
     const logs = join(res.brainDir, '.system_generated', 'logs')

@@ -4,7 +4,8 @@
 // steps it did not run. Pure: the database and the files live with adapters/agy-conversation.ts.
 //
 // What reaches the model was read from gen_metadata, where agy keeps each request it sent: a user
-// input, a response with its calls, each tool result with its images inline, and a checkpoint (agy's
+// input with its images inline (#1120: mime and bytes are enough for agy's model to see one again), a
+// response with its calls, each tool result with its images inline, and a checkpoint (agy's
 // compaction: its summary replaces every step before it). System messages reach the model as well,
 // wrapped as "<SYSTEM_MESSAGE>" text: the ones that carry work (a subagent's message, a background
 // task's notice) become notes, the harness's own (hook output, reminders, plan mode) are left out
@@ -85,6 +86,20 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
   const events: SessionEvent[] = []
   const blobs = new Map<string, Uint8Array>()
   const left: Record<string, number> = {}
+  /** Image parts of inline media, the bytes into blobs; media without a mime type or bytes is counted. */
+  const imageParts = (media: readonly AgyMedia[]): Part[] => {
+    const parts: Part[] = []
+    for (const m of media) {
+      if (!m.mime) leave(left, 'media_without_mime')
+      else if (!m.bytes.length) leave(left, 'media_without_bytes')
+      else {
+        const blob = blobName(m.bytes)
+        blobs.set(blob, m.bytes)
+        parts.push({ type: 'image', mime: m.mime, blob })
+      }
+    }
+    return parts
+  }
   let lastAt = 0
   let last: AgyStepRow | undefined
   for (const row of ordered.slice(start)) {
@@ -113,15 +128,27 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
     const done = row.status === STEP_STATUS.DONE
     const skip = () => leave(left, `step_status:${row.step_type}:${row.status}`)
     switch (c.kind) {
-      case 'user':
-        if (done) for (const item of c.left) leave(left, item)
-        if (!done) skip()
+      case 'user': {
+        if (!done) {
+          skip()
+          break
+        }
+        for (const item of c.left) leave(left, item)
         // A carried summary is the first step, where renderAgy writes it; later the prefix is the user's own text.
-        else if (row.idx === 0 && c.text.startsWith(SUMMARY_PREFIX))
+        if (row.idx === 0 && !c.media.length && c.text.startsWith(SUMMARY_PREFIX)) {
           events.push({ ...base, kind: 'summary', text: c.text.slice(SUMMARY_PREFIX.length) })
-        else if (c.text) events.push({ ...base, kind: 'user', parts: [{ type: 'text', text: c.text }] })
+          break
+        }
+        const parts: Part[] = c.text ? [{ type: 'text', text: c.text }] : []
+        // shortcut: an image agy would hold by its path only (19.9.5, no bytes) is counted as
+        // media_without_bytes and not carried; agy 1.5.24 was never seen to write one (small, large and
+        // scaled images are all inline, and its own compact reclaims nothing from them); read the file
+        // 19.9.5 names if one ever appears.
+        parts.push(...imageParts(c.media))
+        if (parts.length) events.push({ ...base, kind: 'user', parts })
         else leave(left, 'empty_user_input')
         break
+      }
       case 'planner': {
         if (!done && row.status !== STEP_STATUS.CANCELED) {
           skip()
@@ -155,15 +182,7 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
         // A failed call's error text is what the model was given when there is no output (all 43 such steps checked).
         const text = c.error && !c.output.includes(c.error) ? [c.output, c.error].filter(Boolean).join('\n') : c.output
         if (text) parts.push({ type: 'text', text })
-        for (const m of c.media) {
-          if (!m.mime) {
-            leave(left, 'media_without_mime')
-            continue
-          }
-          const blob = blobName(m.bytes)
-          blobs.set(blob, m.bytes)
-          parts.push({ type: 'image', mime: m.mime, blob })
-        }
+        parts.push(...imageParts(c.media))
         events.push({ ...base, kind: 'tool_result', call: c.call.id, parts, ...(!done && { error: true }) })
         break
       }
@@ -221,16 +240,32 @@ const createdAt = (ms: number): string => iso(ms).replace(/\.\d+Z$/, 'Z')
 /**
  * The model's view of `events` as the steps of a new agy conversation (ids in `opts`), one step per
  * event, with its transcript.jsonl lines. A tool call keeps its name, id and input; thinking is not
- * there to write. Times are the events' own, kept in order. Left out and counted: images in a user's
- * message ('user_image'; part of #1120), a tool result whose call is not in the view ('orphan_result'),
- * an assistant event with neither text nor calls ('empty_assistant'), the error flag of a tool result
- * ('error_flag'). Throws when an image's blob is missing. The same events and options give the same bytes.
+ * there to write. Times are the events' own, kept in order. A user's message is written as agy keeps
+ * one: a text with its images after it (19.9, mime and bytes inline, what agy's model is given), so the
+ * text parts are joined in order and the images follow; an image a text came after has moved, and is
+ * counted ('user_image_before_text'). An image is written as it is, while agy scales its own to 2000
+ * pixels a side, so a larger image from another agent goes in unscaled. Left out and counted: a tool
+ * result whose call is not in the view
+ * ('orphan_result'), an assistant event with neither text nor calls ('empty_assistant'), the error flag
+ * of a tool result ('error_flag'). Throws when an image's blob is missing. The same events and options
+ * give the same bytes.
  */
 export function renderAgy(events: readonly SessionEvent[], opts: AgyRenderOptions): AgyRender {
   const steps: AgyStep[] = []
   const transcript: string[] = []
   const left: Record<string, number> = {}
   const calls = new Map<string, AgyCall>()
+  /** The images of an event's parts, inline, in order; a blob not in the log throws. */
+  const mediaOfParts = (ev: { id: string; parts: readonly Part[] }): AgyMedia[] => {
+    const media: AgyMedia[] = []
+    for (const p of ev.parts) {
+      if (p.type !== 'image') continue
+      const bytes = opts.blob(p.blob)
+      if (!bytes) throw new Error(`the image ${p.blob} of ${ev.id} is not in the log's blobs`)
+      media.push({ mime: p.mime, bytes })
+    }
+    return media
+  }
   let prev = Number.NEGATIVE_INFINITY
   const put = (step: AgyStep, at: number, source: string, type: string, rest: Record<string, unknown>) => {
     steps.push(step)
@@ -245,11 +280,15 @@ export function renderAgy(events: readonly SessionEvent[], opts: AgyRenderOption
     const at = Number.isFinite(t) ? Math.max(t, next) : next
     switch (ev.kind) {
       case 'user': {
-        const images = ev.parts.filter(p => p.type === 'image').length
-        if (images) leave(left, 'user_image', images)
         const text = textOfParts(ev.parts)
-        if (!text) continue
-        put(userInputStep(idx, at, opts, text), at, 'USER_EXPLICIT', 'USER_INPUT', userContent(text))
+        const media = mediaOfParts(ev)
+        if (!text && !media.length) continue
+        // agy keeps one text and the images after it: an image a text followed has moved.
+        const moved = ev.parts.filter(
+          (p, i) => p.type === 'image' && ev.parts.slice(i + 1).some(q => q.type === 'text' && q.text),
+        ).length
+        if (moved) leave(left, 'user_image_before_text', moved)
+        put(userInputStep(idx, at, opts, text, media), at, 'USER_EXPLICIT', 'USER_INPUT', userContent(text))
         break
       }
       case 'summary': {
@@ -278,15 +317,8 @@ export function renderAgy(events: readonly SessionEvent[], opts: AgyRenderOption
           continue
         }
         if (ev.error) leave(left, 'error_flag')
-        const media: AgyMedia[] = []
-        for (const p of ev.parts) {
-          if (p.type !== 'image') continue
-          const bytes = opts.blob(p.blob)
-          if (!bytes) throw new Error(`the image ${p.blob} of ${ev.id} is not in the log's blobs`)
-          media.push({ mime: p.mime, bytes })
-        }
         const output = textOfParts(ev.parts)
-        put(toolResultStep(idx, at, opts, call, output, media), at, 'MODEL', 'GENERIC', { content: output })
+        put(toolResultStep(idx, at, opts, call, output, mediaOfParts(ev)), at, 'MODEL', 'GENERIC', { content: output })
         break
       }
       case 'note':
