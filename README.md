@@ -1376,18 +1376,21 @@ box that trusts the session's folder (off), and says what will not travel. A ref
 move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
 start of the conversation. The outcome shows line by line. The move goes on when the window closes
 or the page reloads: its answer then comes as a toast. An answer lost on the way (a dropped
-connection) is said so, with no second try: the move may still run. The card shows the move's phase
-while it runs and, for ten minutes after, how a move that began ended (the payload's `switchEnd`,
-kept in the web board's memory, which a node passes on to its master, never later than the master's
-clock): a failed move's lines say what failed and that the source was started again; a refusal that
-changed nothing leaves the card as it was. While a move holds the card, its menu, its Stop, Sleep and
-Write and the sheet's Wake, Sleep, Restart, Archive and send box gray what types into the pane, ends
-or moves the session (the service's own list, `MOVING_REFUSED` in `src/core/switch-block.ts`), with
-the service's words said once under the menu. A kept move offers **Give up** (on a node's own page,
-only its master does), and the command that gives it up to copy where the board names one; once
-given up, the card shows so until the board's next look drops the move. The moved card offers the move
-back; there is no undo. Code: `web/src/models/switch.ts`, `web/src/hooks/useSwitch.ts`,
-`web/src/components/fork/SwitchPop.tsx`.
+connection, or a master's link to the node that dropped once it had asked; `board switch` on the
+master says so too) is said so, with no second try: the move may still run. The card shows the
+move's phase while it runs and, for ten minutes after, how a move that began ended (the payload's
+`switchEnd`, kept in the web board's memory, which a node passes on to its master, never later than
+the master's clock): a failed move's lines say what failed and that the source was started again; a
+refusal that changed nothing leaves the card as it was. While a move holds the card, its menu, its
+Stop, Sleep and Write and the sheet's Wake, Sleep, Restart, Archive and send box (its Enter too)
+gray what types into the pane, ends or moves the session (the service's own list, `MOVING_REFUSED`
+in `src/core/switch-block.ts`), with the service's words said once under the menu. A kept move
+offers **Give up** (on a node's own page, only its master does), pressed twice as Stop is: the first
+press, or the menu's item, arms it and says what giving up does (while the source runs nowhere, its
+card leaves the board and its schedule entries can be missed); and the command that gives it up to
+copy where the board names one; once given up, the card shows so until the board's next look drops
+the move. The moved card offers the move back; there is no undo. Code: `web/src/models/switch.ts`,
+`web/src/hooks/useSwitch.ts`, `web/src/components/fork/SwitchPop.tsx`.
 
 A session of another device moves on that device, asked through the master (`board switch` on the
 master, or its page). A node a master claimed refuses `board switch` typed on it and from its own
