@@ -9,7 +9,14 @@ import { type ItemSwitchEnd, SWITCH_END_MS } from '../../src/core/switch-block.t
 import type { Item } from '../../src/core/types.ts'
 import { Board } from '../../web/src/components/Board.tsx'
 import { switchHeld, switchLine } from '../../web/src/models/switch.ts'
-import { GAVE_UP_MS, gaveUpMoves, markGaveUp, settleGaveUp } from '../../web/src/state/switch-gave-up.ts'
+import {
+  armGiveUp,
+  disarmGiveUp,
+  GAVE_UP_MS,
+  gaveUpMoves,
+  markGaveUp,
+  settleGaveUp,
+} from '../../web/src/state/switch-gave-up.ts'
 import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { bothCards, CATEGORIES, drawBoth } from './support/board-scene.tsx'
 import { type Element, find, findAll, hasClass, type Node } from './support/markup.ts'
@@ -123,6 +130,19 @@ describe('the line', () => {
         t(act === 'sleep' ? 'card.sleep' : 'card.write'),
       ])
     expect(switchHeld({ name: NAME, switching }, t)).toBe('')
+    // Give up pressed once: what giving up does in this state, where the card has moved already.
+    armGiveUp(KEY)
+    try {
+      expect(lineOf(drawn(card({ agent: 'agy', pane: 'w1:p1', switching })))?.attrs.get('title')).toBe(
+        t('switch.card.giveUpArmedWake'),
+      )
+    } finally {
+      disarmGiveUp(KEY)
+    }
+    // Given up here, until the board drops the line; any other kept move, as before.
+    expect(switchLine({ name: NAME, switching }, 0, t, true)?.label).toBe(t('switch.card.gaveUpWake'))
+    const other = { to: 'agy', phase: 'committing', at: 1, kept: { why, how } } as const
+    expect(switchLine({ name: NAME, switching: other }, 0, t, true)?.label).toBe(t('switch.card.gaveUp'))
   })
 
   test('Stop gray with the service’s words while a move holds the card; with none, as before', () => {

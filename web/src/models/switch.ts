@@ -125,7 +125,8 @@ export function switchLine(it: SwitchCard, now: number, t: Translator, gaveUp = 
       return { kind: 'moving', label, detail, title: `${label}: ${detail}` }
     }
     if (gaveUp) {
-      const label = t('switch.card.gaveUp')
+      // Moved already, its move waiting only for wake (#1129): nothing follows but the line going.
+      const label = t(m.waitsForWake ? 'switch.card.gaveUpWake' : 'switch.card.gaveUp')
       return { kind: 'gaveUp', label, detail: '', title: label }
     }
     const title = m.kept.how ? t('switch.kept', { why: m.kept.why, how: m.kept.how }) : m.kept.why

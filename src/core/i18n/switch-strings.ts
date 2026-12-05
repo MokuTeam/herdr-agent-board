@@ -180,6 +180,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.card.giveUpArmed':
       'Press again to give the move up: the card stays with the source; while the source runs nowhere, its card is off the board and its schedule entries can be missed. The target stays a session of its own',
     'switch.card.gaveUp': 'Move given up: the card follows at the board’s next look',
+    'switch.card.giveUpArmedWake':
+      'Press again to stop waiting for wake: the card stays where it moved. Wake is asked once more to forget the old session; if it does not, the record of the move goes, and wake still keeps the old session asleep: do not wake it',
+    'switch.card.gaveUpWake': 'Stopped waiting for wake: the line goes at the board’s next look',
     'switch.card.moved': 'Moved to {target}',
     'switch.card.notMoved': 'Not moved to {target}',
     'switch.phase.checked': 'reading the conversation',
@@ -366,6 +369,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.card.giveUpArmed':
       'Нажмите ещё раз, чтобы отказаться от переноса: карточка остаётся у исходной сессии; пока та нигде не запущена, карточки нет на доске и записи расписания могут не сработать. Целевая сессия остаётся отдельной',
     'switch.card.gaveUp': 'От переноса отказались: карточка догонит при следующем взгляде доски',
+    'switch.card.giveUpArmedWake':
+      'Нажмите ещё раз, чтобы больше не ждать wake: карточка остаётся там, куда перенесена. Wake ещё раз попросят забыть старую сессию; если он не забудет, запись о переносе удаляется, а wake по-прежнему хранит старую сессию спящей: не будите её',
+    'switch.card.gaveUpWake': 'Ждать wake больше не стали: строка уйдёт при следующем взгляде доски',
     'switch.card.moved': 'Перенесена в {target}',
     'switch.card.notMoved': 'Не перенесена в {target}',
     'switch.phase.checked': 'чтение разговора',

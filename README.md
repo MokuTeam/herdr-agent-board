@@ -1422,8 +1422,8 @@ command to copy), arms it and says what giving up does (while the source runs no
 leaves the board and its schedule entries can be missed); and the command that gives it up to copy
 where the board names one; once given up, the card shows so until the board's next look drops the
 move. A sleeper's card is drawn whole while it moves and while it shows how its move ended. A card
-that moved while wake did not forget its old sleeper carries that move, kept, with **Give up**; it
-holds no pane, so only another move of the card waits (gray with the service's refusal), and its
+that moved while wake did not forget its old sleeper carries that move, kept, with **Give up**, whose
+armed line says that the card stays where it is and wake is asked once more; it holds no pane, so only another move of the card waits (gray with the service's refusal), and its
 Sleep, Write, send box (its Enter too) and the rest go on. The moved card offers the move back;
 there is no undo. Code: `web/src/models/switch.ts`,
 `web/src/hooks/useSwitch.ts`, `web/src/components/fork/SwitchPop.tsx`.
