@@ -1,0 +1,773 @@
+// Claude Code's session files and the session log (#1108, #1115): the importer (the lines of a
+// session file in, the events the model saw out) and the renderer (events in, the lines of a new
+// session file out). Pure: the caller reads and writes the files.
+//
+// How the importer's rules were checked, to do again for a new Claude Code version: a session file
+// also records each API request it made ('api-request' lines, without agentId for the main thread,
+// querySource repl_main_thread or sdk; a request's messages are the first `keep` hashes of its
+// `base` request's list, rebuilt the same way, then its `tail`, each hash an 'api-request-blob'
+// line). For each session file, take the last such request whose blobs are all in the file, import
+// the lines before the first assistant record after it (its response), and compare the model view
+// of the events with the request's messages: the tool_use ids in order, the tool_result ids in
+// order, the assistant texts, the number of images, and the user texts (each text of a user message
+// is an event's text, wraps one, lies inside one, or is a <system-reminder> of an attachment the
+// importer leaves out; each event's text is in a user message, a tool_result (a task notification
+// absorbed mid turn) or a system message). System messages, harness context Claude Code joins into
+// one text without the reminder tags, are not compared otherwise. Read the files one at a time,
+// line by line. On 2026-12-04, the 60 most recent files of one machine (every one with records of
+// Claude Code 2.1.330, some of older versions back to 2.1.283): 47 compared (1156 tool calls, 25
+// with a compaction), all 47 the same; 12 had no request with all its blobs in the file; 1 (549 MB)
+// was not compared.
+import {
+  blobName,
+  type Call,
+  type EventBody,
+  type EventOf,
+  eventId,
+  type ImportResult,
+  isSessionEvent,
+  leave,
+  modelView,
+  type Origin,
+  type Part,
+  RewoundError,
+  type SessionEvent,
+} from './session-log.ts'
+
+export const CLAUDE = 'claude'
+/** The extra key every rendered record carries: the log, the events it holds, and the tool ids it rewrote (clean to original). */
+export const LOG_KEY = 'boardLog'
+/** The type of the first line of a rendered file, which names the log. */
+export const LOG_LINE = 'board-session-log'
+
+type Rec = Record<string, unknown>
+const CHAIN_TYPES = new Set(['user', 'assistant', 'attachment', 'system'])
+const rec = (v: unknown): Rec | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Rec) : null)
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+
+/** A record's kind as `left` counts it: its type, with the subtype or attachment type. */
+const kindOf = (r: Rec): string => {
+  const att = rec(r.attachment)
+  return [str(r.type) || 'untyped', str(r.subtype) || str(att?.type)].filter(Boolean).join(':')
+}
+
+/**
+ * What a rendered record holds of each of its events besides the content the record itself
+ * carries: the event without its parts, text and calls (its id, origin, kind and the like). When
+ * the record could not print the parts or calls as they were (an image Claude does not take, a
+ * call input that is not an object), the head keeps them too, and an import takes them from it.
+ */
+export type EventHead = SessionEvent extends infer E
+  ? E extends SessionEvent
+    ? Omit<E, 'parts' | 'text' | 'calls'>
+    : never
+  : never
+/** Our mark on a rendered record: the log, the heads of the events it holds, and the tool ids it rewrote (clean to original). */
+export interface LogMark {
+  log: string
+  events: EventHead[]
+  ids?: Record<string, string>
+}
+const markOf = (r: Rec): { events: Rec[]; ids: Record<string, string> } | null => {
+  const m = rec(r[LOG_KEY])
+  if (!m || !Array.isArray(m.events)) return null
+  // No events: a record of results the render made up for calls that had none.
+  const events = list(m.events)
+    .map(rec)
+    .filter((e): e is Rec => !!e && typeof e.id === 'string' && !!e.id)
+  const ids: Record<string, string> = {}
+  for (const [k, v] of Object.entries(rec(m.ids) ?? {})) if (typeof v === 'string') ids[k] = v
+  return { events, ids }
+}
+
+// A line that starts with a type of no chain record (api-request-blob, the largest, and the like) is
+// skipped unread: the records of the chain start with their parentUuid or their type.
+const NOT_CHAIN = /^\{"type":"(?!(?:user|assistant|attachment|system)")/
+
+/**
+ * The records of a session file that can be on the chain, in order; lines that are not a JSON
+ * object are counted. toolUseResult (a copy of a tool's result for the terminal) is let go at once.
+ */
+function parseLines(lines: string | Iterable<string>, left: Record<string, number>): Rec[] {
+  const out: Rec[] = []
+  for (const line of typeof lines === 'string' ? lines.split('\n') : lines) {
+    if (!line.trim() || NOT_CHAIN.test(line)) continue
+    let r: Rec | null = null
+    try {
+      r = rec(JSON.parse(line))
+    } catch {}
+    if (!r) {
+      leave(left, 'unreadable line')
+      continue
+    }
+    // A record of the chain has a parentUuid (null on the first); the lines without one (titles,
+    // modes, queue operations, file history) say nothing the model saw.
+    if (!('parentUuid' in r) && !CHAIN_TYPES.has(str(r.type))) continue
+    delete r.toolUseResult
+    out.push(carries(r) ? r : slim(r))
+  }
+  return out
+}
+
+/** Whether a record can give an event, so the importer reads more of it than its place and kind. */
+const carries = (r: Rec): boolean => {
+  if (r.isSidechain === true) return false
+  if (r.type === 'user' || r.type === 'assistant') return r.isVirtual !== true
+  if (r.type === 'system') return r.subtype === 'local_command' || r.subtype === 'compact_boundary'
+  const att = rec(r.attachment)
+  return att?.type === 'queued_command' || att?.type === 'file' || (att?.type === 'poll_events' && !att.deliveredVia)
+}
+
+// Of a record that gives no event, what the importer reads: its place on the chain and its kind.
+// The rest (a virtual call's input and result, an attachment's text) is let go at once: a session
+// file reaches hundreds of megabytes, most of it such records.
+const PLACE = ['type', 'subtype', 'uuid', 'parentUuid', 'logicalParentUuid', 'isSidechain', 'isVirtual', 'timestamp']
+const slim = (r: Rec): Rec => {
+  const out: Rec = {}
+  for (const k of [...PLACE, LOG_KEY]) if (k in r) out[k] = r[k]
+  const att = rec(r.attachment)
+  if (att) out.attachment = { type: att.type, deliveredVia: att.deliveredVia }
+  return out
+}
+
+/**
+ * The main chain the model saw, oldest first: from the last record that is not a helper's, back by
+ * parentUuid, and past a compaction (a boundary has no parent) by its logicalParentUuid.
+ */
+function mainChain(records: readonly Rec[], left: Record<string, number>): Rec[] {
+  const byUuid = new Map<string, Rec>()
+  let leaf: Rec | undefined
+  for (const r of records) {
+    const uuid = str(r.uuid)
+    if (!uuid) continue
+    byUuid.set(uuid, r)
+    if (r.isSidechain !== true) leaf = r
+  }
+  const chain: Rec[] = []
+  const seen = new Set<string>()
+  for (let cur = leaf; cur && !seen.has(str(cur.uuid)); ) {
+    seen.add(str(cur.uuid))
+    chain.push(cur)
+    const parent = str(cur.parentUuid) || str(cur.logicalParentUuid)
+    if (!parent) break
+    cur = byUuid.get(parent)
+    if (!cur) leave(left, 'missing parent')
+  }
+  return chain.reverse()
+}
+
+/** The parts of a content array's text and image blocks; images go to `blobs`, any other block is counted. */
+function partsOf(
+  blocks: readonly unknown[],
+  blobs: Map<string, Uint8Array>,
+  left: Record<string, number>,
+  where: string,
+): Part[] {
+  const parts: Part[] = []
+  for (const raw of blocks) {
+    const b = rec(raw)
+    if (b?.type === 'text') parts.push({ type: 'text', text: str(b.text) })
+    else if (b?.type === 'image') {
+      const src = rec(b.source)
+      if (src?.type === 'base64' && str(src.data)) {
+        const bytes = Uint8Array.from(Buffer.from(str(src.data), 'base64'))
+        const blob = blobName(bytes)
+        blobs.set(blob, bytes)
+        parts.push({ type: 'image', mime: str(src.media_type) || 'application/octet-stream', blob })
+      } else leave(left, `${where}:image:${str(src?.type) || 'unknown'}`)
+    } else leave(left, `${where}:${str(b?.type) || typeof raw}`)
+  }
+  return parts
+}
+
+const textOf = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : list(content)
+        .map(b => (rec(b)?.type === 'text' ? str(rec(b)?.text) : ''))
+        .filter(Boolean)
+        .join('\n')
+
+const EPOCH = '1970-01-01T00:00:00.000Z'
+
+/** Options of importClaude. */
+export interface ClaudeImport {
+  /** The native session: the file's name without .jsonl. */
+  session: string
+  /** The watermark: the uuid of the last record an earlier import read or a render wrote. */
+  after?: string | null
+}
+
+/**
+ * The events of a Claude Code session file after the watermark, as the model saw them.
+ *
+ * - The main chain only (mainChain); helpers' transcripts are their own files and are not carried.
+ * - A compaction: the history before the boundary stays in the log as it was; the isCompactSummary
+ *   record becomes a summary event whose upTo is the last event before the records Claude Code
+ *   kept verbatim (compactMetadata.preservedMessages, or preservedSegment.headUuid).
+ * - isVirtual records are skipped: Code Mode writes a script's inner calls as virtual pairs for
+ *   the transcript view, and they never go to the model.
+ * - Assistant records of one message.id are one assistant event (its text and parallel calls), at
+ *   the place of its first record; thinking is dropped.
+ * - A user record gives a tool_result event per tool_result block, then a user event of its text
+ *   and images; isMeta user records (a skill's body, a peer's message) are note events.
+ * - Attachments are harness context the target's harness gives again, dropped and counted, except
+ *   queued_command (a message sent while the agent worked: a user event, a note when it was not
+ *   the owner's), file (a file named with @ or read again after a compaction, sent to the model as
+ *   user text: a note of that text) and a poll_events of the harness' own Poll call (Code Mode: an
+ *   assistant event with the call poll_<the uuid of the first record of the message it follows>
+ *   and its result). A poll_events delivered through the model's own Poll call repeats that call's
+ *   result.
+ * - Records a render wrote (LOG_KEY) give back the events they print, ids and all (a store holds
+ *   each id once), and a tool id they rewrote is mapped back in the results Claude Code added.
+ * - system:local_command records (a slash command and its output) are notes: Claude Code sends them.
+ *
+ * `upTo`: the last record of the chain, the watermark for the next import. Throws RewoundError
+ * when `after` is no longer on the chain. Every record of the chain after the watermark that
+ * gives no event, and every block left out of one that does, is counted in `left` by kind.
+ */
+export function importClaude(lines: string | Iterable<string>, { session, after = null }: ClaudeImport): ImportResult {
+  const left: Record<string, number> = {}
+  const blobs = new Map<string, Uint8Array>()
+  const records = parseLines(lines, left)
+  const chain = mainChain(records, left)
+  const start = after ? chain.findIndex(r => r.uuid === after) + 1 : 0
+  if (after && start === 0) throw new RewoundError(after)
+  // A helper's records in this file (older Claude Code wrote them here) are never on the main chain.
+  const from = after ? records.findIndex(r => r.uuid === after) : -1
+  records.forEach((r, k) => {
+    if (r.isSidechain === true && k > from) leave(left, 'sidechain')
+  })
+  // Every record is turned into events (so a summary's upTo can name an event before the watermark);
+  // only those after it are returned, and only their records are counted in `left`.
+  const counted: Record<string, number> = {}
+  const events: SessionEvent[] = []
+  const fresh = new Set<SessionEvent>()
+  // The chain index of the record each event came from, and the summaries whose upTo is named once
+  // it is known which events are kept (a thinking-only message is not).
+  const where = new Map<SessionEvent, number>()
+  const summaries: [EventOf<'summary'>, number][] = []
+  const assistants = new Map<string, EventOf<'assistant'>>()
+  const firstOfMessage = new Map<string, string>()
+  const ids: Record<string, string> = {}
+  let boundary: Rec | null = null
+  let at = EPOCH
+
+  // One record of the chain: its events, or what it leaves out counted.
+  const step = (r: Rec, i: number): void => {
+    const isNew = i >= start
+    const count = (kind: string, n = 1) => isNew && leave(counted, kind, n)
+    const uuid = str(r.uuid)
+    if (Number.isFinite(Date.parse(str(r.timestamp)))) at = str(r.timestamp)
+    const origin: Origin = { provider: CLAUDE, session, ref: uuid }
+    let n = 0
+    const add = (e: EventBody): SessionEvent => {
+      const ev = { id: eventId(origin, n++), at, origin, ...e } as SessionEvent
+      events.push(ev)
+      if (isNew) fresh.add(ev)
+      where.set(ev, i)
+      return ev
+    }
+    // A record a render wrote: its events come back as they were in the log, ids and all.
+    const mark = markOf(r)
+    if (mark) {
+      Object.assign(ids, mark.ids)
+      const back = unrender(r, mark.events, ids, blobs)
+      for (const ev of back) {
+        events.push(ev)
+        if (isNew) fresh.add(ev)
+        where.set(ev, i)
+        if (ev.kind === 'assistant') {
+          const msgId = str(rec(r.message)?.id) || uuid
+          firstOfMessage.set(msgId, uuid)
+          assistants.set(msgId, ev)
+        }
+      }
+      if (back.length < mark.events.length) count('rendered record unreadable', mark.events.length - back.length)
+      return
+    }
+    const type = str(r.type)
+    const message = rec(r.message)
+    if ((type === 'user' || type === 'assistant') && r.isVirtual === true) {
+      count('virtual')
+      return
+    }
+    if (type === 'assistant') {
+      if (r.isApiErrorMessage === true) {
+        count('assistant:api error')
+        return
+      }
+      const msgId = str(message?.id) || uuid
+      let ev = assistants.get(msgId)
+      const text: string[] = []
+      const calls: Call[] = []
+      for (const raw of list(message?.content)) {
+        const b = rec(raw)
+        if (b?.type === 'text' && str(b.text)) text.push(str(b.text))
+        else if (b?.type === 'tool_use') {
+          // An event's call always has an input (a line without one would not read back as an event).
+          if (b.input === undefined) count('assistant:tool_use without an input')
+          calls.push({ id: str(b.id), name: str(b.name), input: b.input === undefined ? {} : b.input })
+        } else if (b?.type === 'thinking' || b?.type === 'redacted_thinking') count('thinking')
+        else if (b?.type !== 'text') count(`assistant:${str(b?.type) || typeof raw}`)
+      }
+      if (!ev) {
+        firstOfMessage.set(msgId, uuid)
+        const model = str(message?.model)
+        ev = add({ kind: 'assistant', ...(model && { model }), text: '', calls: [] }) as EventOf<'assistant'>
+        assistants.set(msgId, ev)
+      } else if (isNew && !fresh.has(ev)) count('assistant:joined to an event before the watermark')
+      if (text.length) ev.text = ev.text ? `${ev.text}\n\n${text.join('\n\n')}` : text.join('\n\n')
+      ev.calls.push(...calls)
+      return
+    }
+    if (type === 'user') {
+      const content = message?.content
+      if (r.isCompactSummary === true) {
+        const summary = add({ kind: 'summary', text: textOf(content) }) as EventOf<'summary'>
+        if (boundary) summaries.push([summary, summaryUntil(boundary, chain, i)])
+        boundary = null
+        return
+      }
+      if (r.isMeta === true) {
+        const source = str(rec(r.origin)?.kind) || (r.sourceToolUseID ? 'skill' : 'meta')
+        const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : list(content)
+        const parts = partsOf(blocks, new Map(), isNew ? counted : {}, 'meta')
+        const images = parts.filter(p => p.type === 'image').length
+        if (images) count('meta:image', images)
+        const text = parts.flatMap(p => (p.type === 'text' ? [p.text] : [])).join('\n')
+        if (text) add({ kind: 'note', text, source })
+        else count('user:empty meta')
+        return
+      }
+      if (typeof content === 'string') {
+        add({ kind: 'user', parts: [{ type: 'text', text: content }] })
+        return
+      }
+      const rest: unknown[] = []
+      for (const raw of list(content)) {
+        const b = rec(raw)
+        if (b?.type !== 'tool_result') {
+          rest.push(raw)
+          continue
+        }
+        const c = b.content
+        const parts =
+          typeof c === 'string'
+            ? [{ type: 'text' as const, text: c }]
+            : partsOf(list(c), blobs, isNew ? counted : {}, 'tool_result')
+        const call = str(b.tool_use_id)
+        add({ kind: 'tool_result', call: ids[call] ?? call, parts, ...(b.is_error === true && { error: true }) })
+      }
+      if (rest.length) {
+        const parts = partsOf(rest, blobs, isNew ? counted : {}, 'user')
+        if (parts.length) add({ kind: 'user', parts })
+      }
+      return
+    }
+    if (type === 'attachment') {
+      const a = rec(r.attachment)
+      const kind = str(a?.type)
+      if (kind === 'queued_command') {
+        const prompt = a?.prompt
+        const parts =
+          typeof prompt === 'string'
+            ? [{ type: 'text' as const, text: prompt }]
+            : partsOf(list(prompt), blobs, isNew ? counted : {}, 'queued_command')
+        const from = str(rec(a?.origin)?.kind)
+        if (!parts.length) count('attachment:queued_command:empty')
+        else if (a?.isMeta === true || str(a?.commandMode) !== 'prompt' || (from && from !== 'human')) {
+          const images = parts.filter(p => p.type === 'image').length
+          if (images) count('queued_command:image', images)
+          add({ kind: 'note', text: textOf(prompt), source: `queued:${from || str(a?.commandMode)}` })
+        } else add({ kind: 'user', parts })
+        return
+      }
+      // A file the user named with @, or one Claude Code read again after a compaction: the model got
+      // its content as user text (`rendered`), and the target's harness does not give it again.
+      if (kind === 'file') {
+        const text = list(r.rendered)
+          .map(x => str(rec(x)?.content))
+          .filter(Boolean)
+          .join('\n')
+        if (text) add({ kind: 'note', text, source: 'file' })
+        else count('attachment:file:not rendered')
+        return
+      }
+      if (kind === 'poll_events' && !a?.deliveredVia) {
+        const anchor = pollAnchor(chain, i, firstOfMessage, assistants)
+        if (anchor === null) {
+          count('attachment:poll_events:no assistant before it')
+          return
+        }
+        // The message it follows called Poll itself: the events went into that call's result.
+        if (anchor === false) {
+          count('attachment:poll_events:model Poll')
+          return
+        }
+        const call = `poll_${anchor}`
+        add({ kind: 'assistant', text: '', calls: [{ id: call, name: 'Poll', input: {} }] })
+        const envelopes = list(a?.envelopes).map(e => (typeof e === 'string' ? e : JSON.stringify(e)))
+        // media: per envelope, the images (and documents) it delivered.
+        const media = partsOf(list(a?.media).flatMap(list), blobs, isNew ? counted : {}, 'poll_events')
+        add({ kind: 'tool_result', call, parts: [{ type: 'text', text: envelopes.join('\n') }, ...media] })
+        return
+      }
+      count(
+        kind === 'poll_events' ? `attachment:poll_events:${str(a?.deliveredVia)}` : `attachment:${kind || 'untyped'}`,
+      )
+      return
+    }
+    if (type === 'system' && r.subtype === 'local_command' && str(r.content)) {
+      add({ kind: 'note', text: str(r.content), source: 'command' })
+      return
+    }
+    if (type === 'system' && r.subtype === 'compact_boundary') boundary = r
+    count(kindOf(r))
+  }
+  chain.forEach(step)
+
+  // An assistant record holding nothing but thinking gives no event.
+  const kept = (e: SessionEvent): boolean => !(e.kind === 'assistant' && !e.text && !e.calls.length)
+  // A summary covers up to the last kept event before the records its compaction kept verbatim.
+  for (const [summary, until] of summaries) {
+    const last = events.findLast(e => (where.get(e) ?? until) < until && kept(e))
+    if (last) summary.upTo = last.id
+  }
+  const out = events.filter(e => fresh.has(e) && kept(e))
+  const empty = [...fresh].filter(e => !kept(e)).length
+  if (empty) leave(counted, 'assistant:thinking only', empty)
+  for (const [k, v] of Object.entries(counted)) leave(left, k, v)
+  return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
+}
+
+/** The chain index of the first record a compaction kept verbatim, or of its boundary when it kept none. */
+function summaryUntil(boundary: Rec, chain: readonly Rec[], here: number): number {
+  const meta = rec(boundary.compactMetadata)
+  const kept = list(rec(meta?.preservedMessages)?.uuids).filter((u): u is string => typeof u === 'string')
+  const head = kept[0] ?? str(rec(meta?.preservedSegment)?.headUuid)
+  const first = head ? chain.findIndex(r => r.uuid === head) : -1
+  return first >= 0 && first < here ? first : chain.indexOf(boundary)
+}
+
+/**
+ * The uuid of the first record of the assistant message a harness Poll follows (the nearest one
+ * before it that the model saw), false when that message called Poll itself, null when there is none.
+ */
+function pollAnchor(
+  chain: readonly Rec[],
+  here: number,
+  firstOfMessage: ReadonlyMap<string, string>,
+  assistants: ReadonlyMap<string, EventOf<'assistant'>>,
+): string | false | null {
+  for (let i = here - 1; i >= 0; i--) {
+    const r = chain[i]
+    if (r?.type !== 'assistant' || r.isVirtual === true || r.isApiErrorMessage === true) continue
+    const msgId = str(rec(r.message)?.id) || str(r.uuid)
+    if (assistants.get(msgId)?.calls.some(c => c.name === 'Poll' && !c.id.startsWith('poll_'))) return false
+    return firstOfMessage.get(msgId) ?? str(r.uuid)
+  }
+  return null
+}
+
+/** The events a rendered record holds, from the heads in its mark and the content of the record. */
+const pick = (r: Rec, key: string): Rec => (key in r ? { [key]: r[key] } : {})
+
+function unrender(
+  r: Rec,
+  heads: readonly Rec[],
+  ids: Readonly<Record<string, string>>,
+  blobs: Map<string, Uint8Array>,
+): SessionEvent[] {
+  const content = rec(r.message)?.content
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : list(content)
+  const results = blocks.map(rec).filter(b => b?.type === 'tool_result')
+  const none: Record<string, number> = {}
+  const out: SessionEvent[] = []
+  heads.forEach((head, k) => {
+    let body: Rec = {}
+    if (head.kind === 'assistant') {
+      const text = blocks.map(rec).filter(b => b?.type === 'text')
+      const calls = blocks.map(rec).filter(b => b?.type === 'tool_use')
+      body = {
+        text: text.map(b => str(b?.text)).join('\n\n'),
+        calls: calls.map(b => ({ id: ids[str(b?.id)] ?? str(b?.id), name: str(b?.name), input: b?.input })),
+      }
+    } else if (head.kind === 'tool_result') {
+      const b = results[k]
+      const c = b?.content
+      body = {
+        parts: !b
+          ? partsOf(blocks.slice(1), blobs, none, 'rendered') // a result whose call is not in the file: text after our label
+          : typeof c === 'string'
+            ? [{ type: 'text', text: c }]
+            : partsOf(list(c), blobs, none, 'rendered'),
+      }
+    } else if (head.kind === 'user') body = { parts: partsOf(blocks, blobs, none, 'rendered') }
+    else body = { text: head.kind === 'note' ? unwrapNote(textOf(content), head) : textOf(content) }
+    // Content the record could not print as it was is in the mark itself.
+    const ev: unknown = { ...head, ...body, ...pick(head, 'parts'), ...pick(head, 'calls') }
+    if (isSessionEvent(ev)) out.push(ev)
+  })
+  return out
+}
+
+// ---------------------------------------------------------------------------------------- render
+
+const ID_OK = /^[a-zA-Z0-9_-]{1,64}$/
+/** The image types the API takes. */
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
+/** The key a call input that is not an object is written under. */
+export const INPUT_KEY = 'input'
+const sha = (s: string): string => blobName(new TextEncoder().encode(s))
+
+/**
+ * A tool id as Claude accepts it: as it is when it is 1 to 64 of [a-zA-Z0-9_-], or else its other
+ * characters as `_`, cut to 40, and 16 hex digits of its sha256, so two ids never become one.
+ */
+export const claudeToolId = (id: string): string =>
+  ID_OK.test(id) ? id : `${id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}_${sha(id).slice(0, 16)}`
+
+/**
+ * The text a rendered note shows Claude. A note from another provider's harness would read as if
+ * the user had typed it, so it goes inside a reminder that says where it came from; a note from
+ * Claude Code keeps its text as it was.
+ */
+const noteWrap = (provider: string, source: string): [string, string] => [
+  `<system-reminder>\nA note from the harness of the agent this session ran in before (${provider}, source: ${source}). The user did not write it.\n\n`,
+  '\n</system-reminder>',
+]
+const wrapNote = (e: EventOf<'note'>): string => {
+  if (e.origin.provider === CLAUDE) return e.text
+  const [pre, post] = noteWrap(e.origin.provider, e.source)
+  return `${pre}${e.text}${post}`
+}
+/** The note's own text again, from a record the render wrote: the wrapper wrapNote put around it taken off. */
+const unwrapNote = (text: string, head: Rec): string => {
+  const provider = str(rec(head.origin)?.provider)
+  if (provider === CLAUDE) return text
+  const [pre, post] = noteWrap(provider, str(head.source))
+  return text.length >= pre.length + post.length && text.startsWith(pre) && text.endsWith(post)
+    ? text.slice(pre.length, text.length - post.length)
+    : text
+}
+
+/** A uuid derived from `seed` (the layout of a version 4 uuid), so a render is the same every time. */
+const uuidOf = (seed: string): string => {
+  const h = sha(seed)
+  const variant = ((Number.parseInt(h[16] ?? '0', 16) & 3) | 8).toString(16)
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
+/** An event without its content: what a rendered record's mark keeps of it. */
+const headOf = (e: SessionEvent): EventHead => {
+  const head: Rec = { ...e }
+  delete head.parts
+  delete head.text
+  delete head.calls
+  return head as EventHead
+}
+
+/** Options of renderClaude. */
+export interface ClaudeRender {
+  /** The log the file prints. */
+  log: string
+  /** The new native session: the file's name and every record's sessionId. */
+  session: string
+  /** The folder the session runs in. */
+  cwd: string
+  /** When the render is made (ISO 8601), for the first line. */
+  now: string
+  /** The bytes of an image an event names, by sha256. */
+  blob: (sha: string) => Uint8Array | null | undefined
+}
+
+/** A new session file: its lines (without line breaks), the uuid of its last record (the watermark), and what could not be printed as it was. */
+export interface ClaudeRendered {
+  lines: string[]
+  upTo: string | null
+  left: Record<string, number>
+}
+
+/**
+ * The lines of a new Claude Code session file that holds the model's view of a log (modelView).
+ * The first line is ours (LOG_LINE) and names the log; then user and assistant records chained by
+ * parentUuid (null on the first), each with its events' heads under LOG_KEY. An assistant event
+ * is one record; all results of its calls follow it in one user record, whatever stood between
+ * them in the log after it, and a call without a result gets an error result made up for it. A tool id Claude would refuse is rewritten (claudeToolId) the same way
+ * in the call and its result, the original kept in the mark. A summary is a user record with
+ * isCompactSummary, a note one with isMeta (both kept and sent to the model by Claude Code); a note
+ * from another provider's harness is wrapped in a reminder that says so (wrapNote).
+ * Record uuids are derived from the session, so the same events and options give the same lines.
+ *
+ * Counted in `left`, not printed as they were: a result whose call is not before it (printed as
+ * user text after a label), an image whose bytes are missing or of a type the API does not take
+ * (a line of text in its place), a call input that is not an object ({} for none, else the value
+ * under INPUT_KEY), an event with nothing to print, and a call without a result (an error result
+ * in its place). The mark keeps the parts and calls that were not printed as they were.
+ */
+export function renderClaude(events: readonly SessionEvent[], o: ClaudeRender): ClaudeRendered {
+  const view = modelView(events)
+  const left: Record<string, number> = {}
+  const lines = [
+    JSON.stringify({ type: LOG_LINE, v: 1, log: o.log, sessionId: o.session, at: o.now, events: view.length }),
+  ]
+  let parent: string | null = null
+  let n = 0
+  const put = (
+    type: 'user' | 'assistant',
+    message: Rec,
+    heads: EventHead[],
+    at: string,
+    extra: Rec = {},
+    ids: Record<string, string> = {},
+  ) => {
+    const uuid = uuidOf(`${o.session}:${n++}`)
+    const mark: LogMark = { log: o.log, events: heads, ...(Object.keys(ids).length && { ids }) }
+    const record = {
+      parentUuid: parent,
+      isSidechain: false,
+      userType: 'external',
+      cwd: o.cwd,
+      sessionId: o.session,
+      type,
+      ...extra,
+      message,
+      uuid,
+      timestamp: at,
+      [LOG_KEY]: mark,
+    }
+    lines.push(JSON.stringify(record))
+    parent = uuid
+  }
+  // Whether the parts or calls last printed differ from the event's: its head then keeps them. Only
+  // ever set within one print (headWith clears it before), so a later part that prints fine keeps it.
+  let altered = false
+  const blocks = (parts: readonly Part[]): Rec[] =>
+    parts.map(p => {
+      if (p.type === 'text') return { type: 'text', text: p.text }
+      // The API refuses an image of another type in every request after it.
+      if (!IMAGE_TYPES.has(p.mime)) {
+        altered = true
+        leave(left, 'image of a type Claude does not take')
+        return { type: 'text', text: `[a file of type ${p.mime}, ${p.blob}: Claude does not take it as an image]` }
+      }
+      const bytes = o.blob(p.blob)
+      if (!bytes) {
+        altered = true
+        leave(left, 'image without its bytes')
+        return { type: 'text', text: `[image ${p.mime} ${p.blob}: its bytes are missing]` }
+      }
+      return {
+        type: 'image',
+        source: { type: 'base64', media_type: p.mime, data: Buffer.from(bytes).toString('base64') },
+      }
+    })
+  const single = (parts: readonly Part[]): string | Rec[] =>
+    parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : blocks(parts)
+  // The head of an event with parts, with them when they were not printed as they were.
+  const headWith = (e: EventOf<'user'> | EventOf<'tool_result'>, print: () => unknown): [unknown, EventHead] => {
+    altered = false
+    const printed = print()
+    return [printed, altered ? Object.assign(headOf(e), { parts: e.parts }) : headOf(e)]
+  }
+  const done = new Set<number>()
+
+  // One event of the view: its record, or with its results the two records of an assistant event.
+  const step = (e: SessionEvent, i: number): void => {
+    if (done.has(i)) return
+    if (e.kind === 'assistant') {
+      if (!e.text && !e.calls.length) {
+        leave(left, 'assistant event with nothing in it')
+        return
+      }
+      const ids: Record<string, string> = {}
+      const content: Rec[] = e.text ? [{ type: 'text', text: e.text }] : []
+      let inputs = false
+      for (const c of e.calls) {
+        const id = claudeToolId(c.id)
+        if (id !== c.id) ids[id] = c.id
+        // The API takes only an object: {} for none, any other value under one key.
+        let input = rec(c.input)
+        if (!input) {
+          leave(left, 'call input not an object')
+          inputs = true
+          input = c.input === null || c.input === undefined ? {} : { [INPUT_KEY]: c.input }
+        }
+        content.push({ type: 'tool_use', id, name: c.name, input })
+      }
+      const message = {
+        id: `msg_board_${sha(`${o.session}:${e.id}`).slice(0, 24)}`,
+        type: 'message',
+        role: 'assistant',
+        model: e.model || 'unknown',
+        content,
+        stop_reason: e.calls.length ? 'tool_use' : 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 0, output_tokens: 0 },
+      }
+      put('assistant', message, [inputs ? Object.assign(headOf(e), { calls: e.calls }) : headOf(e)], e.at, {}, ids)
+      // Its results: those of its calls before the next assistant event, together.
+      const calls = new Set(e.calls.map(c => c.id))
+      const results: EventOf<'tool_result'>[] = []
+      for (let k = i + 1; k < view.length && view[k]?.kind !== 'assistant'; k++) {
+        const r = view[k]
+        if (r?.kind !== 'tool_result' || !calls.has(r.call) || done.has(k)) continue
+        results.push(r)
+        done.add(k)
+        calls.delete(r.call)
+      }
+      // A call without a result gets one made up, after the real ones: the API refuses a tool_use
+      // whose result does not follow it. The mark holds only the real ones, so it is not imported.
+      if (calls.size) leave(left, 'call without a result', calls.size)
+      const printed = results.map(r => headWith(r, () => single(r.parts)))
+      const content2 = [
+        ...results.map((r, k) => ({
+          type: 'tool_result',
+          tool_use_id: claudeToolId(r.call),
+          content: printed[k]?.[0],
+          ...(r.error && { is_error: true }),
+        })),
+        ...[...calls].map(c => ({
+          type: 'tool_result',
+          tool_use_id: claudeToolId(c),
+          content: 'The result of this call was not recorded.',
+          is_error: true,
+        })),
+      ]
+      if (content2.length)
+        put(
+          'user',
+          { role: 'user', content: content2 },
+          printed.map(p => p[1]),
+          results[results.length - 1]?.at ?? e.at,
+        )
+      return
+    }
+    if (e.kind === 'tool_result') {
+      leave(left, 'tool_result without its call')
+      const label = {
+        type: 'text',
+        text: `[The result of tool call ${e.call}, whose call is not in this conversation]`,
+      }
+      const [content, head] = headWith(e, () => [label, ...blocks(e.parts)])
+      put('user', { role: 'user', content }, [head], e.at)
+      return
+    }
+    if (e.kind === 'user') {
+      if (!e.parts.length) {
+        leave(left, 'user event with nothing in it')
+        return
+      }
+      const [content, head] = headWith(e, () => single(e.parts))
+      put('user', { role: 'user', content }, [head], e.at)
+      return
+    }
+    if (e.kind === 'summary')
+      put('user', { role: 'user', content: e.text }, [headOf(e)], e.at, { isCompactSummary: true })
+    else put('user', { role: 'user', content: wrapNote(e) }, [headOf(e)], e.at, { isMeta: true })
+  }
+  view.forEach(step)
+  return { lines, upTo: parent, left }
+}
