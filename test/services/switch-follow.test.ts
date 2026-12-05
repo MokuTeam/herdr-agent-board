@@ -57,6 +57,32 @@ describe("a node's move, on the master", () => {
     expect(calls).toHaveLength(2)
   })
 
+  test('a follow that throws is not thrown at the payload that brought it: said once, tried again at the next', () => {
+    isolatedHome()
+    const log: string[] = []
+    const calls: string[] = []
+    let opens = false
+    const follow = createSwitchFollow(
+      (from, to) => {
+        if (!opens) throw new Error('the store does not open')
+        calls.push(`${from} > ${to}`)
+        return { threads: 0, time: 0, schedule: 0 }
+      },
+      line => {
+        log.push(line)
+      },
+    )
+    const items = checked({ key: NEW, name: 'Счёт 50%', chain: chain(OLD, NEW) })
+    expect(follow.node('server-1', items)).toBe(0)
+    expect(follow.node('server-1', items)).toBe(0)
+    expect(log).toHaveLength(1)
+    expect(log[0]).toContain('the store does not open')
+    opens = true
+    expect(follow.node('server-1', items)).toBe(1)
+    expect(calls).toEqual([`${at(OLD)} > ${at(NEW)}`])
+    expect(follow.node('server-1', items)).toBe(0)
+  })
+
   test('one its own request was answered for: the payload does not follow it again; run again, nothing changes', () => {
     const s = seed()
     let n = 0

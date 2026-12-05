@@ -5,8 +5,9 @@
 
 import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adapters/agy-conversation.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
@@ -26,6 +27,7 @@ import {
   type MoveRecord,
   readMoveRecord,
   saveMoveRecord,
+  switchesDir,
 } from '../../src/adapters/switch-records.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
@@ -1738,5 +1740,56 @@ describe("a node's session moved: the master's schedule follows it", () => {
     const byId = new Map(listEntries().map(e => [e.id, e.key]))
     expect([byId.get(mine.id), byId.get(other.id)]).toEqual([to, '@server-1:other'])
     expect(scheduleFollows(from, to)).toBe(0)
+  })
+})
+
+describe('a record that does not read (#1162)', () => {
+  /** The record of SID's move, cut short mid-write as a write in place would leave it. */
+  const broken = (w: World): void => {
+    expect(createMoveRecord(stale(w, 'checked'))).toBe(true)
+    const dir = switchesDir()
+    writeFileSync(join(dir, readdirSync(dir)[0] as string), '{"v":1,"pid":0,"key":"0f3c')
+  }
+
+  test("give-up by the card's key removes it and says that nothing else was touched", async () => {
+    const w = world('claude', SID)
+    broken(w)
+    const out = await giveUpMove({ ...w.ports, wake: w.wake }, SID)
+    expect(out).toEqual({ ok: true, lines: [t('switch.gaveUp.unreadable', { key: SID })] })
+    expect(out.lines[0]).toContain(SID)
+    expect(existsSync(switchesDir())).toBe(false)
+    expect(w.io.calls.filter(c => c[1] === 'prompt' || c[1] === 'run' || c[1] === 'rename')).toEqual([])
+    expect(w.wakeCalls).toEqual([])
+    // Gone: nothing to give up any more.
+    expect(await giveUpMove({ ...w.ports, wake: w.wake }, SID)).toEqual({
+      ok: true,
+      lines: [t('switch.giveUp.none', { key: SID })],
+    })
+  })
+
+  test('a new move of the card is refused with the way out, and nothing is touched', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    broken(w)
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    expect(out).toEqual({
+      ok: false,
+      error: t('switch.err.unreadable', { name: NAME, how: `board switch ${SID} --give-up` }),
+    })
+    expect(w.io.calls.filter(c => c[1] === 'prompt' || c[1] === 'run')).toEqual([])
+    expect(w.wakeCalls.filter(c => c.startsWith('hold'))).toEqual([])
+    // Given up, the card moves.
+    expect((await giveUpMove({ ...w.ports, wake: w.wake }, SID)).ok).toBe(true)
+    expect(readMoveRecord(SID)).toBeNull()
+  })
+
+  test("the web board's look removes a temporary file a crash left, and the folder with it", async () => {
+    const w = world('claude', SID)
+    const dir = switchesDir()
+    mkdirSync(dir, { recursive: true })
+    const gone = spawnSync(process.execPath, ['-e', '']).pid
+    writeFileSync(join(dir, `${'a'.repeat(32)}.json.${gone}.tmp`), '{"v":1')
+    expect(await recoverSwitches({ ...w.ports, wake: null })).toEqual({ lines: [], again: null, settled: 0 })
+    expect(existsSync(dir)).toBe(false)
   })
 })

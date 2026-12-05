@@ -120,13 +120,16 @@ export function removeClaudeSession(w: ClaudeWritten): { ok: true } | { ok: fals
   return { ok: true }
 }
 
-/** Whether agy opened a conversation a move wrote: it holds steps past the ones written. */
+/**
+ * Whether agy opened a conversation a move wrote: it holds steps past the ones written. A database
+ * that does not read counts as used: what nobody can look into is not cleaned.
+ */
 export function agyTargetUsed(written: AgyWriteResult): boolean {
   if (!written.ok || !existsSync(written.dbPath)) return false
   try {
     return readAgyStepRows(written.dbPath, written.steps).length > 0
   } catch {
-    return false
+    return true
   }
 }
 

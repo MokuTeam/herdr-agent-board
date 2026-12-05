@@ -129,7 +129,7 @@ const LOG: SessionEvent[] = [
   { ...base('a1', 1), kind: 'assistant', text: 'Hello.', calls: [] },
 ]
 
-test('an agy target is used once agy added a step past those written; its files go whatever they hold', () => {
+test('an agy target is used once agy added a step past those written, or when its database does not read; its files go whatever they hold', () => {
   const root = temp()
   const ids = newAgyIds()
   const w = writeAgyConversation(root, ids, renderAgy(LOG, { ...ids, blob: () => undefined }), { cwd: temp() })
@@ -147,6 +147,9 @@ test('an agy target is used once agy added a step past those written; its files 
   dropAgyFiles(w)
   expect([w.dbPath, w.brainDir].map(existsSync)).toEqual([false, false])
   expect(agyTargetUsed(w)).toBe(false)
+  // A database nobody can look into: not said to hold no turns, so agy's clean never runs on it.
+  writeFileSync(w.dbPath, 'not a database')
+  expect(agyTargetUsed(w)).toBe(true)
 })
 
 test('newestAgyDb: the conversation database written last; none without one', () => {

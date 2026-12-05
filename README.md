@@ -1312,7 +1312,10 @@ finds the move by its record (the card's key, either session's id, the pane or t
 pane only while it holds the move's terminal as the pane guard reads it: herdr names that terminal
 there, names none, or does not answer, as herdr gives a pane's id out again). A word
 that names more than one move is refused with each one's name and the command that gives it up
-(on a node a master claimed, its `@<node>:<key>` on the master): give-up never picks one. It
+(on a node a master claimed, its `@<node>:<key>` on the master): give-up never picks one. A
+record that does not read (damaged from outside) is no move: it holds no card back, a new move of
+its card is refused until it is gone, and give-up by the card's key removes it and changes nothing
+else. Give-up
 leaves everything where it is (the card, its threads and the log with the source; the target as a
 session of its own with its files), has wake let go of the pane and gives the pane its label back.
 Its line says where each side runs now, the line that starts the source again (`board resume <id>

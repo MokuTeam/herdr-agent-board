@@ -3,12 +3,12 @@
 // removed when the move is done or undone. A record whose process is gone is a move cut short: the
 // web board finishes or undoes it (services/session-switch.ts recoverSwitches).
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { StepIds } from '../core/agy-steps.ts'
 import { SWITCH_PHASES, type SwitchAgent, type SwitchPhase } from '../core/session-switch.ts'
 import type { AgyWriteResult } from './agy-conversation.ts'
-import { readJson, replaceFile } from './json-store.ts'
+import { createFile, readJson, replaceFile } from './json-store.ts'
 import { switchesDir } from './paths.ts'
 import type { ClaudeWritten } from './session-switch-files.ts'
 
@@ -79,10 +79,12 @@ const recordFile = (key: string): string =>
   join(switchesDir(), `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.json`)
 
 /**
- * Whether a move of the card is under way or was cut short (its record is there): the board's own
- * writers leave its pane alone meanwhile. One look at a folder on a board that never moved one.
+ * Whether a move of the card is under way or was cut short (its record is there and reads): the
+ * board's own writers leave its pane alone meanwhile. One look at a folder on a board that never
+ * moved one. A record that does not read names no move, so it holds no card back: give-up removes
+ * it (moveRecordUnreadable).
  */
-export const switchUnderWay = (key: string): boolean => existsSync(switchesDir()) && existsSync(recordFile(key))
+export const switchUnderWay = (key: string): boolean => existsSync(switchesDir()) && readMoveRecord(key) !== null
 
 const isRecord = (v: unknown): v is MoveRecord => {
   const r = v as MoveRecord | null
@@ -102,6 +104,14 @@ const isRecord = (v: unknown): v is MoveRecord => {
 
 /** The record of the card's move, when one is under way or was cut short. */
 export const readMoveRecord = (key: string): MoveRecord | null => readJson(recordFile(key), isRecord)
+
+/**
+ * Whether the card's record is there and does not read as one (damaged from outside, or cut short
+ * where the file system has no hard links): no move can be finished or undone from it, and no new
+ * move of the card starts while it is there.
+ */
+export const moveRecordUnreadable = (key: string): boolean =>
+  existsSync(recordFile(key)) && readMoveRecord(key) === null
 
 /**
  * The records of moves the owner may mean by `word` (the source of a move kept as it is has no card
@@ -150,12 +160,10 @@ export function createMoveRecord(r: MoveRecord): boolean {
   for (let i = 0; ; i++) {
     mkdirSync(switchesDir(), { recursive: true, mode: 0o700 })
     try {
-      writeFileSync(recordFile(r.key), JSON.stringify(r), { flag: 'wx', mode: 0o600 })
-      return true
+      // Whole or not at all: a write cut short leaves no record that does not read.
+      return createFile(recordFile(r.key), JSON.stringify(r), 0o600)
     } catch (err) {
-      const code = (err as { code?: unknown }).code
-      if (code === 'EEXIST') return false
-      if (code !== 'ENOENT' || i > 0) throw err
+      if ((err as { code?: unknown }).code !== 'ENOENT' || i > 0) throw err
     }
   }
 }
@@ -170,8 +178,33 @@ export const saveMoveRecord = (r: MoveRecord): void =>
  */
 export function dropMoveRecord(key: string): void {
   rmSync(recordFile(key), { force: true })
+  tidyMoveRecords()
+}
+
+/** A temporary file a record's write keeps beside it while it runs (json-store.ts replaceFile, createFile). */
+const TEMP = /\.json\.(\d+)\.(?:tmp|new)$/
+
+/**
+ * The folder without what a crash left in it, and gone once it is empty. A temporary file whose
+ * process is gone is no one's (nor is this process's own: its writes are over when this runs), and
+ * would keep the folder, and the web board's look at it, for good.
+ * shortcut: a pid the system gave to another process since counts as running, and its file stays
+ * until that process ends; a check of the process's start time if that is seen.
+ */
+export function tidyMoveRecords(): void {
+  const dir = switchesDir()
+  let names: string[]
   try {
-    rmdirSync(switchesDir())
+    names = readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const n of names) {
+    const pid = Number(TEMP.exec(n)?.[1])
+    if (pid && (pid === process.pid || !pidAlive(pid))) rmSync(join(dir, n), { force: true })
+  }
+  try {
+    rmdirSync(dir)
   } catch {}
 }
 

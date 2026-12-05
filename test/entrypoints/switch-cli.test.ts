@@ -3,7 +3,7 @@
 // cut short is handed to the web board's recovery before anything else. A stand-in web board on a
 // free port answers; nothing here reaches herdr, Claude or agy.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Glob } from 'bun'
 import { createNodeStore } from '../../src/adapters/node-store.ts'
@@ -13,6 +13,7 @@ import {
   listMoveRecords,
   type MoveRecord,
   readMoveRecord,
+  switchesDir,
 } from '../../src/adapters/switch-records.ts'
 import { t } from '../../src/core/lang.ts'
 import type { Config, Item } from '../../src/core/types.ts'
@@ -287,6 +288,16 @@ describe('board switch --give-up', () => {
       ['another terminal', false, false],
       ['the pane gone', false, false],
     ])
+  })
+
+  test("a record that does not read is found by its card's key: the web board is asked to remove it", async () => {
+    isolatedHome()
+    const web = webBoard()
+    kept()
+    const dir = switchesDir()
+    writeFileSync(join(dir, readdirSync(dir)[0] as string), '{"v":1,"pid":0,"key":"0f3c')
+    expect(await runSwitch(ctx({ port: web.port }, ['--give-up']))).toMatchObject({ ok: true, gaveUp: true })
+    expect(web.recovered).toEqual([{ key: KEY, giveUp: true }])
   })
 
   test('no move open: said so, the web board not asked', async () => {

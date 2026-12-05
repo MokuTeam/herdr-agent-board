@@ -35,10 +35,13 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.unfinished':
       'Refused: an earlier move of “{name}” was cut short. The web board finishes or undoes it at its next look, then switch again',
     'switch.err.kept': 'Refused: {why}. To give that move up: {how}',
+    'switch.err.unreadable': 'Refused: the record of an earlier move of “{name}” does not read. To remove it: {how}',
     'switch.kept': '{why}. Nothing is typed into its pane until the move ends; to give it up: {how}',
     'switch.paneKept':
       'A move of “{name}” to the other agent is kept as it is: nothing is typed into pane {pane} until it is given up. To give it up: {how}',
     'switch.giveUp.none': 'No move of {key} is open: nothing to give up',
+    'switch.gaveUp.unreadable':
+      'Removed the record of a move of {key}: it did not read, so nothing was finished or undone, and what that move left in its pane is as it is',
     'switch.err.giveUpWhich': 'Refused: {key} names more than one move. Give one up by its own command: {list}',
     'switch.err.giveUpHalf':
       'Refused: the card of “{name}” stopped half way while following {target} (card-rekey.json), so the move cannot be given up until that ends',
@@ -154,10 +157,13 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.unfinished':
       'Отказ: прошлый перенос «{name}» прервался. Веб-доска доделает или отменит его, когда посмотрит снова, потом переноси снова',
     'switch.err.kept': 'Отказ: {why}. Отказаться от того переноса: {how}',
+    'switch.err.unreadable': 'Отказ: запись о прежнем переносе «{name}» не читается. Убрать её: {how}',
     'switch.kept': '{why}. Пока перенос не закончится, в панель ничего не вводится; отказаться от него: {how}',
     'switch.paneKept':
       'Перенос «{name}» в другой агент оставлен как есть: в панель {pane} ничего не вводится, пока от него не откажутся. Отказаться: {how}',
     'switch.giveUp.none': 'Открытого переноса {key} нет: отказываться не от чего',
+    'switch.gaveUp.unreadable':
+      'Запись о переносе {key} удалена: она не читалась, поэтому ничего не доделано и не отменено, а то, что перенос оставил в панели, осталось как есть',
     'switch.err.giveUpWhich':
       'Отказ: {key} подходит к нескольким переносам. Откажись от одного его собственной командой: {list}',
     'switch.err.giveUpHalf':

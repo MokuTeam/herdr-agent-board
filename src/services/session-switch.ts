@@ -59,11 +59,13 @@ import {
   type MoveRecord,
   type MoveSide,
   moveRecordFiles,
+  moveRecordUnreadable,
   pidAlive,
   readMoveRecord,
   saveMoveRecord,
   switchesDir,
   switchUnderWay,
+  tidyMoveRecords,
 } from '../adapters/switch-records.ts'
 import type { WakeHerdr } from '../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../core/agy.ts'
@@ -437,7 +439,8 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     source,
     target,
   }
-  if (!createMoveRecord(rec)) return no('switch.err.moving')
+  if (!createMoveRecord(rec))
+    return moveRecordUnreadable(it.key) ? no('switch.err.unreadable', { how: giveUpHow(rec) }) : no('switch.err.moving')
   const left: Record<string, number> = {}
   let held = false
   try {
@@ -874,7 +877,8 @@ async function removeTarget(c: SwitchBase, rec: MoveRecord): Promise<string[]> {
   }
   if (opened) {
     // Turns taken in it are the user's: never cleaned (a move that sees them keeps itself open).
-    if (agyTargetUsed(w.agy)) return [`agy's conversation ${w.agy.id} holds turns the move did not write: kept`]
+    if (agyTargetUsed(w.agy))
+      return [`agy's conversation ${w.agy.id} holds turns the move did not write, or does not read: kept`]
     // agy may have opened it: agy's own clean removes its database and its summary, then the
     // brain folder it leaves behind goes.
     const r = await cleanAgyConversation(c.agyProgram, w.agy.id)
@@ -926,6 +930,8 @@ export async function recoverSwitches(
       again = Math.min(again ?? RECOVER_AGAIN_MS, RECOVER_AGAIN_MS)
     }
   }
+  // What a crash left beside the records goes, and the folder with it once no record is left.
+  if (only === undefined) tidyMoveRecords()
   return { lines, again, settled }
 }
 
@@ -1202,7 +1208,14 @@ export async function giveUpMove(c: RecoverPorts, word: string): Promise<{ ok: b
   const found = await findMoveRecords(word, paneShows(c.io))
   if (found.length > 1) return { ok: false, lines: [whichMove(word, found)] }
   const rec = found[0]
-  if (!rec) return { ok: true, lines: [t('switch.giveUp.none', { key: word })] }
+  if (!rec) {
+    // A record that does not read names no move to finish or undo: it goes, and its card is free.
+    const broken = word.trim()
+    if (!moveRecordUnreadable(broken)) return { ok: true, lines: [t('switch.giveUp.none', { key: word })] }
+    dropMoveRecord(broken)
+    c.log(`switch: the record of a move of ${broken} did not read and was removed`)
+    return { ok: true, lines: [t('switch.gaveUp.unreadable', { key: broken })] }
+  }
   const key = rec.key
   if (await moveRuns(rec, c.stampOf)) return { ok: false, lines: [t('switch.err.moving', paramsOf(rec))] }
   // The card went with the target already (the move's answer was lost): finished, nothing to give up.
