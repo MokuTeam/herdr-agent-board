@@ -26,11 +26,10 @@ export async function threadTurn(
   if (parseNodeKey(assignee) || !at) return false
   if (nodeConfig(cfg.node)) {
     if (!pane) return false
-    const prompt = phase === 'start' && codex?.prompt
-    const marker =
-      prompt && prompt.startsWith(CONTINUATION_HEADER)
-        ? `codex:${createHash('sha256').update(prompt).digest('hex')}`
-        : 'codex'
+    const prompt = phase === 'start' ? codex?.prompt : undefined
+    const marker = prompt?.startsWith(CONTINUATION_HEADER)
+      ? `codex:${createHash('sha256').update(prompt).digest('hex')}`
+      : 'codex'
     await callBoard(
       cfg.port,
       2500,

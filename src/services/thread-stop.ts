@@ -7,7 +7,6 @@ import { isRecord, updateJson } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
-import { parseNodeKey } from '../core/node-key.ts'
 import { EVENT_FROM, isOpen, isSession } from '../core/work-threads.ts'
 import {
   type ContinuationTurn,
@@ -57,7 +56,7 @@ export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?:
           sent: openSent(db, state?.sent ?? []),
           cursor: state?.cursor ?? 0,
           turn: { since: threadsRev(db), at, ...(continuation && { continuation }) },
-          ...(parseNodeKey(assignee) && { pairedStart: at }),
+          ...(pairedCodex !== undefined && { pairedStart: at }),
         }
       },
       isState,

@@ -274,7 +274,7 @@ export function startScheduler({
       const all = listEntries()
       if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) {
         try {
-          const via = remote?.()
+          const via = remoteItems ? remote?.() : null
           const changedAssignees =
             via && remoteItems
               ? remoteItems().flatMap(item => {
