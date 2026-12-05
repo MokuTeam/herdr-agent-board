@@ -7,6 +7,7 @@
 // inline and offers anything else as a download. Nothing is opened, run or handed to a session.
 // A broken connection starts both over on the next welcome: uploads where the hub stopped,
 // downloads from the start.
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { uploadsDir } from '../adapters/paths.ts'
@@ -235,6 +236,7 @@ export function createFileTransfer(deps: FileTransferDeps): FileTransfer {
     }
     const done: InFile = {
       state: 'ready',
+      plaintextSha256: createHash('sha256').update(opened.bytes).digest('hex'),
       name: opened.meta.name,
       type: opened.meta.type,
       size: opened.meta.size,

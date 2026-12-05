@@ -200,6 +200,20 @@ test('the window words each action from the board’s description', () => {
   expect(confirmLines({ kind: 'passkey-remove', label: 'Edge on Windows' }, t).title).toBe(
     'team.confirm.remove {"label":"Edge on Windows"}',
   )
+  expect(
+    confirmLines(
+      {
+        kind: 'owner-service-attachment-grant',
+        name: 'Tripio',
+        thread: 'team/general',
+        title: 'Inbox',
+      },
+      t,
+    ),
+  ).toEqual({
+    title: 'ownerServices.attachmentGrant {"name":"Tripio"}',
+    items: ['team.confirm.thread {"title":"Inbox"}', 'ownerServices.attachmentScope', 'team/general'],
+  })
   expect(confirmLines({ kind: 'what' }, t).title).toBe('team.confirm.unknown')
 })
 

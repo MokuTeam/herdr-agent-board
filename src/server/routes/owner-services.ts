@@ -1,5 +1,12 @@
 import { isRecord } from '../../adapters/json-store.ts'
-import { ownerServiceNameError, ownerServices, revokeOwnerService } from '../../adapters/owner-services.ts'
+import {
+  ownerServiceNameError,
+  ownerServices,
+  revokeOwnerService,
+  setAttachmentGrant,
+} from '../../adapters/owner-services.ts'
+import { readThreads } from '../../adapters/team-store.ts'
+import { isAttachmentThread, isOwnerServiceKey } from '../../core/owner-services.ts'
 import { validName } from '../../core/team.ts'
 import type { OwnerAction } from '../../core/team-confirm.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
@@ -34,6 +41,12 @@ export function ownerServicesRoutes(
           return json(200, { ok: true })
         }
 
+        if (raw.op === 'attachment-remove' && isOwnerServiceKey(raw.key) && isAttachmentThread(raw.thread)) {
+          if (!setAttachmentGrant(raw.key, raw.thread, false)) return json(404, { ok: false, error: 'service' })
+          changed()
+          return json(200, { ok: true })
+        }
+
         let action: OwnerAction
         if (raw.op === 'passkey' && !confirm.hasPasskey()) action = { kind: 'passkey-add' }
         else if (raw.op === 'add') {
@@ -43,6 +56,17 @@ export function ownerServicesRoutes(
           const error = ownerServiceNameError(ownerServices(), name)
           if (error) return json(400, { ok: false, error })
           action = { kind: 'owner-service-add', name }
+        } else if (raw.op === 'attachment-grant' && isOwnerServiceKey(raw.key) && isAttachmentThread(raw.thread)) {
+          if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
+          if (!ownerServices().some(s => s.key === raw.key)) return json(404, { ok: false, error: 'service' })
+          const thread = readThreads()[raw.thread]
+          if (!thread || thread.archived) return json(404, { ok: false, error: 'thread' })
+          action = {
+            kind: 'owner-service-attachment-grant',
+            key: raw.key,
+            thread: raw.thread,
+            createdAt: thread.createdAt,
+          }
         } else return json(400, { ok: false, error: 'body' })
         openConfirmation()
         // A node's page (#887) confirms on its own localhost, through the relay.

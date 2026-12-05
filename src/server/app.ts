@@ -292,6 +292,7 @@ import {
 import { createSetupChecks } from '../services/setup-check.ts'
 import { sleepMany } from '../services/sleep.ts'
 import { createSwitchFollow, followSwitch } from '../services/switch-follow.ts'
+import { readTeamAttachment } from '../services/team-attachment-read.ts'
 import { createTeamConfirm } from '../services/team-confirm.ts'
 import { createTeam } from '../services/team-hub.ts'
 import { createTeamNotify, type TeamNotify } from '../services/team-notify.ts'
@@ -1934,6 +1935,7 @@ export async function startServer({
       ownerServicesEnabled: () => !isNodeOnly(cfg),
       mcp: createHttpMcp({
         version: PLUGIN_VERSION || 'dev',
+        readAttachment: request => readTeamAttachment(team, request, log),
         run: childRunner({
           root: ROOT,
           env: () => process.env,

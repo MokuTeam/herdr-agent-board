@@ -11,7 +11,9 @@
 // pin `changed`, as a new key does). A post with a file seals it once, wraps its key for each member
 // whose board takes files, and sends the copies only once the hub has the blob (team-files.ts); the
 // others get the post's text with FILE_LINE. A file that came in is fetched and opened there too.
+
 import { readFileSync, statSync } from 'node:fs'
+import { dropAttachmentGrants } from '../adapters/owner-services.ts'
 import { dropRead } from '../adapters/team-reads.ts'
 import {
   addChannelNotices,
@@ -456,6 +458,7 @@ export interface TeamService {
   threads(): ThreadView[]
   /** One thread's lines by its key; empty while off or for no thread. */
   threadLines(key: string): ThreadLine[]
+  incomingAttachment(key: string, line: string): InFile | undefined
   /** Each thread's latest message, by its key (#370); empty while off. */
   lasts?(): Record<string, ThreadLast>
   /** What this board calls a peer: its roster's name, its pins', else the short fingerprint (#216). */
@@ -1202,6 +1205,8 @@ export function createTeam({
         log('team: dropped a channel delete notice (sender did not start the channel)')
         return
       }
+      if (have.archived) return
+      dropAttachmentGrants(key)
       const did = changeThreads(threads => {
         const t = Object.hasOwn(threads, key) ? threads[key] : undefined
         if (!t?.members || t.by !== msg.from || t.archived) return false
@@ -1785,6 +1790,7 @@ export function createTeam({
 
   /** Removes a channel and all its local messages, reactions, drafts, agent switches and read mark (#854). */
   function purgeChannel(key: string): void {
+    dropAttachmentGrants(key)
     changeThreads(threads => {
       delete threads[key]
     })
@@ -2134,6 +2140,19 @@ export function createTeam({
         .sort((a, b) => b.lastAt - a.lastAt)
     },
     threadLines: key => (config() ? threadLines(key) : []),
+    incomingAttachment(key, line) {
+      if (!config()) return undefined
+      const thread = readThreads()[key]
+      if (!thread || thread.archived) return undefined
+      if (thread.members && !thread.members.includes(me?.peer ?? readKey()?.pub ?? '')) return undefined
+      const lists =
+        thread.scope === TEAM ? Object.entries(readAllInbox()) : [[thread.scope, readInbox(thread.scope)] as const]
+      for (const [peer, list] of lists) {
+        const item = list.find(i => keyOf(i.thread, peer) === key && i.id === line)
+        if (item) return item.held ? undefined : item.file
+      }
+      return undefined
+    },
     lasts() {
       if (!config()) return {}
       const best = new Map<string, { id: string; last: ThreadLast }>()

@@ -8,6 +8,7 @@
 // - Peers cannot delete a channel they did not start (local refusal and inbound auth drop).
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { addOwnerService, authenticateOwnerService, setAttachmentGrant } from '../../src/adapters/owner-services.ts'
 import { stateDir, teamAuditFile } from '../../src/adapters/paths.ts'
 import { readReads } from '../../src/adapters/team-reads.ts'
 import {
@@ -135,7 +136,12 @@ test('creator deletes a channel: purges local state and sends a signed notice ov
   notify.read(key)
   expect(readReads(Date.now()).threads[key]).toBeDefined()
 
+  const service = addOwnerService('Channel attachment reader')
+  if (!service.ok) throw new Error(service.error)
+  expect(setAttachmentGrant(service.service.key, key, true)).toBe(true)
+  expect(setAttachmentGrant(service.service.key, 'team/general', true)).toBe(true)
   const del = await team.deleteChannel(key)
+  expect(authenticateOwnerService(service.token)?.attachmentThreads).toEqual(['team/general'])
   expect(del).toEqual({ ok: true, copies: 2, skipped: [] })
   expect(readThreads()[key]).toBeUndefined()
   expect(readInbox(B.pub).some(i => i.thread === key)).toBe(false)
@@ -169,6 +175,9 @@ test('member copy moves to read-only archive on creator delete notice, preserves
   await until(() => team.threadLines(key).length === 1, 'channel created from ben', 4000)
   expect(notify.unreadByThread()[key]).toBe(1)
 
+  const service = addOwnerService('Channel attachment reader')
+  if (!service.ok) throw new Error(service.error)
+  expect(setAttachmentGrant(service.service.key, key, true)).toBe(true)
   // Ben deletes the channel over the hub.
   const delEnv = await question(B, A.pub, 'channel notice', {
     body: { text: 'channel notice', channel: { id, op: 'delete' } },
@@ -176,6 +185,7 @@ test('member copy moves to read-only archive on creator delete notice, preserves
   b.send({ t: 'send', env: delEnv })
   await until(() => !!readThreads()[key]?.archived, 'channel archived', 4000)
 
+  expect(authenticateOwnerService(service.token)?.attachmentThreads).toEqual([])
   const rec = readThreads()[key]
   expect(rec?.archived).toMatchObject({ by: B.pub })
   expect(rec?.archived?.restored).toBeUndefined()
@@ -245,7 +255,11 @@ test('member leaves a channel: local removal, creator membership updated, creato
   })
   await until(() => !!readThreads()[key1], 'peer channel arrived', 4000)
 
+  const service = addOwnerService('Channel attachment reader')
+  if (!service.ok) throw new Error(service.error)
+  expect(setAttachmentGrant(service.service.key, key1, true)).toBe(true)
   const left = await team.leaveChannel(key1)
+  expect(authenticateOwnerService(service.token)?.attachmentThreads).toEqual([])
   expect(left).toEqual({ ok: true, copies: 2, skipped: [] })
   expect(readThreads()[key1]).toBeUndefined()
   expect(readAudits().some(a => a.action === 'channel_leave')).toBe(true)
