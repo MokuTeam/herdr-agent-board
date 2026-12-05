@@ -12,9 +12,10 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { translator } from '../../src/core/i18n/translator.ts'
-import type { BoardCategory } from '../../src/core/payload.ts'
+import type { BoardCategory, BoardDevice } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { Switcher } from '../../web/src/hooks/useSwitch.ts'
+import { knowDevices } from '../../web/src/models/devices.ts'
 import { SETTLE_MS } from '../../web/src/models/stop-guard.ts'
 import type { BoardAction } from '../../web/src/state/board-ui.ts'
 import { board, item, payload } from './support/board.tsx'
@@ -106,6 +107,8 @@ beforeAll(async () => {
   ;({ gaveUpMoves, giveUpArmed } = await import('../../web/src/state/switch-gave-up.ts'))
   ;({ Board } = await import('../../web/src/components/Board.tsx'))
   ;({ stopAllSprings } = await import('../../web/src/models/spring.ts'))
+  // A loop another file left running holds the shared one: the springs here would never rest.
+  stopAllSprings()
 })
 
 // The springs share one frame loop in a module the files after this one import too: a frame asked of
@@ -419,6 +422,24 @@ test('no answer of the board’s (a dropped connection, a proxy’s page): said 
 })
 
 test('a node’s link dropping once the move was asked (node-proxy deliveryUnknown): a lost answer, not “not reachable”; a node down before it was sent: not reachable, as before', async () => {
+  // The answer names server-1 as the page's last devices did (models/devices.ts knowDevices), which a
+  // file before this one may have filled (nodes-page: "Hetzner box"): here a server-1 with no title of
+  // its own, named by its id.
+  const server1: BoardDevice = {
+    id: 'server-1',
+    title: '',
+    kind: 'ssh',
+    link: null,
+    status: null,
+    sameCommit: null,
+    payloadAt: null,
+    paused: false,
+    drain: false,
+    maxSessions: null,
+    minFreeMemMb: null,
+    maxLoad: null,
+  }
+  knowDevices([server1])
   const s = await mount()
   answers = [
     reply(503, { error: 'node-offline', device: 'server-1', deliveryUnknown: true }),
