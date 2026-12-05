@@ -471,6 +471,7 @@ function itemOf(
   raw: unknown,
   k: Rekey,
   device: string | null,
+  now: number,
   allowParent?: (parentKey: string) => boolean,
 ): Item | null {
   if (!isObject(raw) || Object.hasOwn(raw, 'device')) return null
@@ -512,6 +513,10 @@ function itemOf(
       kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
     }
   Object.assign(item, more)
+  // How its last move ended, by the node's clock (#1119): never later than this board's now, so a
+  // node whose clock runs ahead cannot keep it on a card it no longer updates (its offline copy)
+  // past the ten minutes this board counts from the read.
+  if (item.switchEnd && item.switchEnd.at > now) item.switchEnd = { ...item.switchEnd, at: now }
   if (device) item.device = device
   return item
 }
@@ -601,12 +606,12 @@ export function dropMovedCards(items: readonly Item[], masterId = ''): Item[] {
 /**
  * The part of a node's payload the master shows, checked; null when it is not a payload's shape
  * at all. `device`: the node's id, for the master's payload; null for the offline copy, which keeps
- * the node's own keys.
+ * the node's own keys. `now`: this board's clock, which no time the node gives runs ahead of.
  */
 export function nodePart(
   raw: unknown,
   device: string | null,
-  options?: { allowParent?: (parentKey: string) => boolean },
+  options?: { allowParent?: (parentKey: string) => boolean; now?: number },
 ): NodePart | null {
   if (!isObject(raw)) return null
   const k: Rekey = device ? key => nodeKey(device, key) : key => key
@@ -615,9 +620,10 @@ export function nodePart(
   const launches: LaunchView[] = []
   const schedules: ScheduleEntry[] = []
   const seen = new Set<string>()
+  const now = options?.now ?? Date.now()
   for (const x of Array.isArray(raw.items) ? raw.items : []) {
     if (items.length >= MOST.items) break
-    const item = itemOf(x, k, device, options?.allowParent)
+    const item = itemOf(x, k, device, now, options?.allowParent)
     // Two items with one key: the first, as find() on the node would.
     if (item && !seen.has(item.key)) {
       seen.add(item.key)

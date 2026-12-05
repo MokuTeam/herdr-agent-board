@@ -116,6 +116,7 @@ async function viaBoard(
     error,
     ...(r.kept === true && { kept: true as const }),
     ...(r.allowCut === true && { allowCut: true as const }),
+    ...(r.begun === true && { begun: true as const }),
   }
 }
 

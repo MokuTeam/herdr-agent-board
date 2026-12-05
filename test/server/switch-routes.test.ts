@@ -301,17 +301,26 @@ describe('how the page’s move ended, for its card (#1119)', () => {
     expect(same.seq[0]).toEqual([KEY, { ok: true, to: 'agy', at, lines: ['Moved'] }])
   })
 
-  test('not moved: refused, a child with no outcome, one stopped for its time; kept as it is and given up: nothing noted', async () => {
-    const refused = noting({
+  test('not moved: failed once it began, a child with no outcome, one stopped for its time; a refusal, kept as it is and given up: nothing noted', async () => {
+    const failed = noting({
       code: 1,
-      out: JSON.stringify({ ok: false, error: 'Refused: x\nThe source is awake again' }),
+      out: JSON.stringify({ ok: false, begun: true, error: 'Not moved: x\nThe source is awake again' }),
       err: '',
     })
-    await call(refused.f, path, { to: 'agy' })
-    expect(refused.seq).toEqual([
-      [KEY, { ok: false, to: 'agy', at, lines: ['Refused: x', 'The source is awake again'] }],
+    expect((await call(failed.f, path, { to: 'agy' })).status).toBe(409)
+    expect(failed.seq).toEqual([
+      [KEY, { ok: false, to: 'agy', at, lines: ['Not moved: x', 'The source is awake again'] }],
       'changed',
     ])
+    // A refusal that changed nothing (the checks, agy's view): the card as it was, nothing on it.
+    for (const out of [
+      { ok: false, error: 'Refused: it works' },
+      { ok: false, error: 'Refused: too big for agy', allowCut: true },
+    ]) {
+      const refused = noting({ code: 1, out: JSON.stringify(out), err: '' })
+      expect((await call(refused.f, path, { to: 'agy' })).status).toBe(409)
+      expect(refused.seq).toEqual(['changed'])
+    }
     const broken = noting({ code: 2, out: '', err: 'board: it broke\n' })
     await call(broken.f, path, { to: 'agy' })
     expect(broken.seq[0]).toEqual([KEY, { ok: false, to: 'agy', at, lines: ['board: it broke'] }])

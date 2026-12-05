@@ -215,6 +215,12 @@ export type SwitchResult =
       kept?: true
       /** The refusal for agy's view (switch.err.agyCut): the move goes with --allow-cut (`allowCut` in the route's body). */
       allowCut?: true
+      /**
+       * It failed once it had asked the source to leave its pane, and was undone (#1119): the move
+       * began. Absent on a refusal that changed nothing (the checks, the reads, agy's view, wake's
+       * hold), which leaves the card as it was, and on a move kept as it is (`kept`).
+       */
+      begun?: true
     }
 
 /**
@@ -515,7 +521,7 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
           }).then(o => (o.ok ? null : o.error))
     if (out !== null) {
       await undo(p, held ? wake.wake : null, rec, false)
-      return { ok: false, error: [t('switch.err.stayed', { name }), out].filter(Boolean).join(': ') }
+      return { ok: false, begun: true, error: [t('switch.err.stayed', { name }), out].filter(Boolean).join(': ') }
     }
     if (!(await stopped(p, source, pane)))
       return fail((await undo(p, held ? wake.wake : null, rec, true)).notes, no('switch.err.stuck'))
@@ -594,10 +600,11 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       dropMoveRecord(it.key)
     } else if (rec.phase !== 'starting' && rec.phase !== 'committing')
       await undo(p, held ? wake.wake : null, rec, true).catch(e => p.log(`switch ${name}: undo: ${messageOf(e)}`))
+    const kept = rec.phase === 'starting' || rec.phase === 'committing'
     return {
       ok: false,
       error: messageOf(err),
-      ...((rec.phase === 'starting' || rec.phase === 'committing') && { kept: true as const }),
+      ...(kept ? { kept: true as const } : rec.phase !== 'checked' && { begun: true as const }),
     }
   }
 }
@@ -647,11 +654,12 @@ const NO_AGY_MARKS = { going() {}, stayed() {} }
 const targetName = (s: MoveSide): string =>
   s.agent === AGY_AGENT ? 'agy' : `Claude Code${s.profile ? ` (${s.profile})` : ''}`
 
-/** The refusal, with what the undo could not do after it. */
+/** A failure once the source was touched (`begun`), with what the undo could not do after it. */
 function fail(notes: string[], refusal: SwitchResult): SwitchResult {
-  return refusal.ok || !notes.length
-    ? refusal
-    : { ...refusal, error: `${refusal.error}. ${t('switch.undone', { list: notes.join('; ') })}` }
+  if (refusal.ok) return refusal
+  return notes.length
+    ? { ...refusal, begun: true, error: `${refusal.error}. ${t('switch.undone', { list: notes.join('; ') })}` }
+    : { ...refusal, begun: true }
 }
 
 /** The record at its next phase. */

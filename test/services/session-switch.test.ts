@@ -999,6 +999,8 @@ describe('a move that fails once the source left: undone', () => {
       const agyId = /--agy (\S+)/.exec(typed[0] ?? '')?.[1] ?? ''
       expect(typed[1]).toBe(`board resume ${SID} --profile default`)
       expect(out.ok ? '' : out.error).toBe(t('switch.err.notReady', { name: NAME, target: 'agy', pane: 'w1:p1' }))
+      // Failed once it touched the source (#1119): marked so, which a refusal before it never is.
+      expect(out.ok ? undefined : out.begun).toBe(true)
       expect(JSON.parse(readFileSync(w.agyLog, 'utf8'))).toEqual(['conversations', 'clean', '--yes', agyId])
       expect(existsSync(join(w.agyRoot, 'conversations', `${agyId}.db`))).toBe(false)
       expect(existsSync(join(w.agyRoot, 'brain', agyId))).toBe(false)

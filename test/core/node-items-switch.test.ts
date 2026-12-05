@@ -132,4 +132,19 @@ describe("how a node's card's last move ended (#1119, switchEnd)", () => {
     const many = Array.from({ length: 12 }, (_, i) => `line ${i}`)
     expect(only({ ...END, lines: many })?.switchEnd?.lines).toEqual(many.slice(0, 8))
   })
+
+  test("a node's clock ahead of this board's: the end is never later than this board's now", () => {
+    const now = 1_000_000
+    const read = (at: number) =>
+      nodePart({ items: [{ key: S2, name: 'Счёт 50%', session: S2, switchEnd: { ...END, at } }] }, 'server-1', {
+        now,
+      })?.items[0]?.switchEnd?.at
+    // Three hours ahead: now here, so it goes ten minutes after this read.
+    expect(read(now + 3 * 3_600_000)).toBe(now)
+    // Behind or the same: as the node says it.
+    expect([read(now - 60_000), read(now)]).toEqual([now - 60_000, now])
+    // No clock given: this board's own.
+    const ahead = nodePart({ items: [{ key: S2, name: 'x', session: S2, switchEnd: { ...END, at: 9e15 } }] }, null)
+    expect(ahead?.items[0]?.switchEnd?.at).toBeLessThanOrEqual(Date.now())
+  })
 })

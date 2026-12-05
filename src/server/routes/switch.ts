@@ -31,8 +31,10 @@ export interface SwitchApp {
   changed(): void
   /**
    * How a move asked here ended (#1119), for the card under `key` (the moved card's new key, or the
-   * card that did not move): the page that asked may be gone by then. Not for a move kept as it is,
-   * which its card shows from the move's record.
+   * card that did not move): the page that asked may be gone by then. Only for a move that began
+   * (moved, undone once it touched the source, or a child that ended with no outcome or past its
+   * time): a refusal that changed nothing leaves the card as it was, and a move kept as it is shows
+   * on its card from the move's record.
    */
   ended?(key: string, end: ItemSwitchEnd): void
 }
@@ -205,7 +207,8 @@ export function switchRoutes(app: SwitchApp): Route[] {
           return json(500, { ok: false, error: why })
         }
         if (out.ok === true) ended(textOf(out.to) || item.key, true, textOf(out.text))
-        else if (out.kept !== true) ended(item.key, false, textOf(out.error))
+        // The move's own marker (services/session-switch.ts SwitchResult begun): a refusal changed nothing.
+        else if (out.begun === true) ended(item.key, false, textOf(out.error))
         app.changed()
         return json(out.ok === true ? 200 : out.kept === true ? 202 : 409, out)
       },
