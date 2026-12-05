@@ -290,6 +290,13 @@ Archive & Return (`agy --conversation <id>`). Without `--session`, `board` resol
 reported root `agy` conversation via `ANTIGRAVITY_CONVERSATION_ID`, keeping mixed Claude/Antigravity
 environments and subagents separated.
 
+An agy card goes by the name given it on the board, else by herdr's agent name, its tab's label
+when that is not a number (`spawn-agent --name` sets both), its pane's label or the conversation's
+title, and by the terminal's title only when it has none of these: agy does not set the terminal's
+title, so that one is the shell's. Wake puts an agy session to sleep under the same name, so its card
+asleep, its pane's `💤 <name>` label, the tab a wake opens for it and a move to Claude Code all
+keep it. A session already asleep keeps the name it went to sleep under.
+
 To remove these hooks, delete the `"agent-board"` key from `~/.gemini/config/hooks.json`, keeping
 `"herdr"` and any other keys, and the `agent-board` entry under `mcpServers` in
 `~/.gemini/config/mcp_config.json`.
