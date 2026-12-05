@@ -45,7 +45,8 @@ export type EventBody = SessionEvent extends infer E ? (E extends SessionEvent ?
 
 /**
  * What an importer returns: the events after the watermark it was given; the image bytes they
- * name, by sha256; the native watermark it reached (a Claude record uuid, what the agy codec
+ * name, by sha256, and no others (the blobs of the events before the watermark went into the log
+ * with them); the native watermark it reached (a Claude record uuid, what the agy codec
  * writes for a step), null when the source had nothing; and how many of each kind of native
  * record or block it left out. Nothing is dropped without being counted in `left`.
  */
@@ -64,6 +65,21 @@ export class RewoundError extends Error {
   constructor(readonly watermark: string) {
     super(`the session's history no longer holds ${watermark}, the point the log was last read to`)
     this.name = 'RewoundError'
+  }
+}
+
+/**
+ * The second read of one import did not give the lines of the first: a record is not where the
+ * first read found it. The session file was rewritten or cut between the reads, or the source did
+ * not give its lines anew (a function that returned an iterator it had given before). Reading the
+ * file again can succeed; `ref` names the record the second read did not find.
+ */
+export class ChangedWhileReadError extends Error {
+  constructor(readonly ref: string) {
+    super(
+      `the second read of the session's history did not give the lines of the first (at ${ref}): the file was rewritten or cut, or the source did not give its lines anew`,
+    )
+    this.name = 'ChangedWhileReadError'
   }
 }
 

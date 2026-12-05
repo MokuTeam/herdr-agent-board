@@ -21,6 +21,7 @@
 import {
   blobName,
   type Call,
+  ChangedWhileReadError,
   type EventBody,
   type EventOf,
   eventId,
@@ -86,28 +87,114 @@ const markOf = (r: Rec): { events: Rec[]; ids: Record<string, string> } | null =
 const NOT_CHAIN = /^\{"type":"(?!(?:user|assistant|attachment|system)")/
 
 /**
- * The records of a session file that can be on the chain, in order; lines that are not a JSON
- * object are counted. toolUseResult (a copy of a tool's result for the terminal) is let go at once.
+ * A line as a record that can be on the chain, or null; a line that is not a JSON object is
+ * counted. toolUseResult (a copy of a tool's result for the terminal) is let go at once.
  */
-function parseLines(lines: string | Iterable<string>, left: Record<string, number>): Rec[] {
-  const out: Rec[] = []
-  for (const line of typeof lines === 'string' ? lines.split('\n') : lines) {
-    if (!line.trim() || NOT_CHAIN.test(line)) continue
-    let r: Rec | null = null
-    try {
-      r = rec(JSON.parse(line))
-    } catch {}
-    if (!r) {
-      leave(left, 'unreadable line')
-      continue
-    }
-    // A record of the chain has a parentUuid (null on the first); the lines without one (titles,
-    // modes, queue operations, file history) say nothing the model saw.
-    if (!('parentUuid' in r) && !CHAIN_TYPES.has(str(r.type))) continue
-    delete r.toolUseResult
-    out.push(carries(r) ? r : slim(r))
+function recordOf(line: string, left: Record<string, number>): Rec | null {
+  if (!line.trim() || NOT_CHAIN.test(line)) return null
+  let r: Rec | null = null
+  try {
+    r = rec(JSON.parse(line))
+  } catch {}
+  if (!r) {
+    leave(left, 'unreadable line')
+    return null
   }
-  return out
+  // A record of the chain has a parentUuid (null on the first); the lines without one (titles,
+  // modes, queue operations, file history) say nothing the model saw.
+  if (!('parentUuid' in r) && !CHAIN_TYPES.has(str(r.type))) return null
+  delete r.toolUseResult
+  return r
+}
+
+/** A record that can be on the chain: its uuid, its parent, whether it is a helper's, its line, and itself when it gives no event (slim). */
+interface Place {
+  uuid: string
+  parent: string
+  side: boolean
+  line: number
+  slim: Rec | null
+}
+
+/**
+ * The first read: the place of every record that can be on the chain, with the record itself slim
+ * when it gives no event (its line is not parsed again), and in `whole` the records that give
+ * events when the lines cannot be read again. Counted: lines that are not a JSON object, and a
+ * helper's records after the first record of `after` (older Claude Code wrote them here; they are
+ * never on the main chain). `read`: how many lines there were.
+ */
+function indexLines(
+  lines: Iterable<string>,
+  after: string | null,
+  whole: Map<number, Rec> | null,
+  left: Record<string, number>,
+): { places: Place[]; read: number; helpers: number } {
+  const places: Place[] = []
+  let read = 0
+  let helpers = 0
+  let past = !after
+  for (const line of lines) {
+    const r = recordOf(line, left)
+    if (r) {
+      if (past && r.isSidechain === true) helpers++
+      if (after && r.uuid === after) past = true
+      const gives = carries(r)
+      const parent = str(r.parentUuid) || str(r.logicalParentUuid)
+      places.push({ uuid: str(r.uuid), parent, side: r.isSidechain === true, line: read, slim: gives ? null : slim(r) })
+      if (gives) whole?.set(read, r)
+    }
+    read++
+  }
+  return { places, read, helpers }
+}
+
+/**
+ * The records of the chain, in its order: from `whole` when the lines were read once. Else the
+ * lines are read again, as many as the first read found (a file that grew since is read as it
+ * was), and only those of records that give events are parsed; a record the file holds before the
+ * one it follows on the chain waits for it. A record not where the first read found it (the
+ * file was rewritten or cut, or `again` gave an iterator already read) throws ChangedWhileReadError.
+ */
+function* chainRecords(
+  chain: readonly Place[],
+  again: (() => Iterable<string>) | null,
+  whole: ReadonlyMap<number, Rec>,
+  read: number,
+): Generator<Rec> {
+  if (!again) {
+    for (const p of chain) yield p.slim ?? (whole.get(p.line) as Rec)
+    return
+  }
+  const place = (i: number): Place => chain[i] as Place
+  // The chain indexes of the records to parse, in the order of their lines.
+  const order = chain.flatMap((p, i) => (p.slim ? [] : [i])).sort((a, b) => place(a).line - place(b).line)
+  const parsed = new Map<number, Rec>()
+  let next = 0
+  // The chain's next record, once it is at hand.
+  const take = (): Rec | undefined => {
+    const r = chain[next]?.slim ?? parsed.get(next)
+    if (r) {
+      parsed.delete(next)
+      next++
+    }
+    return r
+  }
+  for (let r = take(); r; r = take()) yield r
+  let k = 0
+  let n = 0
+  for (const line of again()) {
+    if (next >= chain.length || n >= read) break
+    const i = order[k]
+    if (i !== undefined && place(i).line === n) {
+      k++
+      const r = recordOf(line, {})
+      if (!r || r.uuid !== place(i).uuid) throw new ChangedWhileReadError(place(i).uuid)
+      parsed.set(i, r)
+      for (let w = take(); w; w = take()) yield w
+    }
+    n++
+  }
+  if (next < chain.length) throw new ChangedWhileReadError(place(next).uuid)
 }
 
 /** Whether a record can give an event, so the importer reads more of it than its place and kind. */
@@ -135,23 +222,21 @@ const slim = (r: Rec): Rec => {
  * The main chain the model saw, oldest first: from the last record that is not a helper's, back by
  * parentUuid, and past a compaction (a boundary has no parent) by its logicalParentUuid.
  */
-function mainChain(records: readonly Rec[], left: Record<string, number>): Rec[] {
-  const byUuid = new Map<string, Rec>()
-  let leaf: Rec | undefined
-  for (const r of records) {
-    const uuid = str(r.uuid)
-    if (!uuid) continue
-    byUuid.set(uuid, r)
-    if (r.isSidechain !== true) leaf = r
+function mainChain(places: readonly Place[], left: Record<string, number>): Place[] {
+  const byUuid = new Map<string, Place>()
+  let leaf: Place | undefined
+  for (const p of places) {
+    if (!p.uuid) continue
+    byUuid.set(p.uuid, p)
+    if (!p.side) leaf = p
   }
-  const chain: Rec[] = []
+  const chain: Place[] = []
   const seen = new Set<string>()
-  for (let cur = leaf; cur && !seen.has(str(cur.uuid)); ) {
-    seen.add(str(cur.uuid))
+  for (let cur = leaf; cur && !seen.has(cur.uuid); ) {
+    seen.add(cur.uuid)
     chain.push(cur)
-    const parent = str(cur.parentUuid) || str(cur.logicalParentUuid)
-    if (!parent) break
-    cur = byUuid.get(parent)
+    if (!cur.parent) break
+    cur = byUuid.get(cur.parent)
     if (!cur) leave(left, 'missing parent')
   }
   return chain.reverse()
@@ -191,6 +276,11 @@ const textOf = (content: unknown): string =>
 
 const EPOCH = '1970-01-01T00:00:00.000Z'
 
+/** The lines of a session file: its text, its lines, or a function that gives either anew on each call (importClaude says which is read how). */
+export type ClaudeLines = string | Iterable<string> | (() => string | Iterable<string>)
+/** A text as its lines; lines as they are. */
+const asLines = (v: string | Iterable<string>): Iterable<string> => (typeof v === 'string' ? v.split('\n') : v)
+
 /** Options of importClaude. */
 export interface ClaudeImport {
   /** The native session: the file's name without .jsonl. */
@@ -223,27 +313,52 @@ export interface ClaudeImport {
  *   each id once), and a tool id they rewrote is mapped back in the results Claude Code added.
  * - system:local_command records (a slash command and its output) are notes: Claude Code sends them.
  *
+ * `blobs`: the images the returned events name, and only those. An image before the watermark is
+ * in the log already, with the events that name it; one no returned event holds (in a queued
+ * message that becomes a note, counted in `left`, or in a rendered record that cannot be read
+ * back) is not kept either.
+ *
  * `upTo`: the last record of the chain, the watermark for the next import. Throws RewoundError
  * when `after` is no longer on the chain. Every record of the chain after the watermark that
  * gives no event, and every block left out of one that does, is counted in `left` by kind.
+ *
+ * The source: a function is called twice (each time it gives the text or its lines), a string or
+ * an array is read twice. The first read
+ * keeps an index of the records that can be on the chain (where each is, and a record that gives
+ * no event slim); the second parses only the lines of the chain's records that give events, as
+ * many lines as the first read found. So a session file is never held whole, only the index, the
+ * events and their blobs. A file that only grew between the reads is read as it was at the first.
+ * A second read that does not give the lines of the first (the file was rewritten or cut, or the
+ * function did not return a fresh iterable) throws ChangedWhileReadError; a file gone between the
+ * reads is the reader's own error. Any other iterable (a generator) can be read once: the records
+ * that give events are held until the import ends.
  */
-export function importClaude(lines: string | Iterable<string>, { session, after = null }: ClaudeImport): ImportResult {
+export function importClaude(lines: ClaudeLines, { session, after = null }: ClaudeImport): ImportResult {
   const left: Record<string, number> = {}
   const blobs = new Map<string, Uint8Array>()
-  const records = parseLines(lines, left)
-  const chain = mainChain(records, left)
-  const start = after ? chain.findIndex(r => r.uuid === after) + 1 : 0
+  const source = typeof lines === 'function' ? lines : asLines(lines)
+  const again = typeof source === 'function' ? () => asLines(source()) : Array.isArray(source) ? () => source : null
+  const whole = new Map<number, Rec>()
+  const index = indexLines(again ? again() : (source as Iterable<string>), after, again ? null : whole, left)
+  const chain = mainChain(index.places, left)
+  index.places.length = 0 // the records off the chain go
+  const start = after ? chain.findIndex(p => p.uuid === after) + 1 : 0
   if (after && start === 0) throw new RewoundError(after)
-  // A helper's records in this file (older Claude Code wrote them here) are never on the main chain.
-  const from = after ? records.findIndex(r => r.uuid === after) : -1
-  records.forEach((r, k) => {
-    if (r.isSidechain === true && k > from) leave(left, 'sidechain')
-  })
+  if (index.helpers) leave(left, 'sidechain', index.helpers)
   // Every record is turned into events (so a summary's upTo can name an event before the watermark);
   // only those after it are returned, and only their records are counted in `left`.
   const counted: Record<string, number> = {}
   const events: SessionEvent[] = []
   const fresh = new Set<SessionEvent>()
+  // The bytes of a returned event's images, from the record that holds them: the result holds no others.
+  const keepImages = (e: SessionEvent, found: ReadonlyMap<string, Uint8Array>): void => {
+    if (e.kind !== 'user' && e.kind !== 'tool_result') return
+    for (const p of e.parts) {
+      if (p.type !== 'image') continue
+      const bytes = found.get(p.blob)
+      if (bytes) blobs.set(p.blob, bytes)
+    }
+  }
   // The chain index of the record each event came from, and the summaries whose upTo is named once
   // it is known which events are kept (a thinking-only message is not).
   const where = new Map<SessionEvent, number>()
@@ -252,6 +367,9 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
   const firstOfMessage = new Map<string, string>()
   const ids: Record<string, string> = {}
   let boundary: Rec | null = null
+  let boundaryAt = -1
+  // The last assistant record of the chain before the one read now: the message a harness Poll follows.
+  let lastAssistant: { message: string; uuid: string } | null = null
   let at = EPOCH
 
   // One record of the chain: its events, or what it leaves out counted.
@@ -261,11 +379,16 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
     const uuid = str(r.uuid)
     if (Number.isFinite(Date.parse(str(r.timestamp)))) at = str(r.timestamp)
     const origin: Origin = { provider: CLAUDE, session, ref: uuid }
+    // The images this record holds: those of its returned events go into the result with them.
+    const found = new Map<string, Uint8Array>()
     let n = 0
     const add = (e: EventBody): SessionEvent => {
       const ev = { id: eventId(origin, n++), at, origin, ...e } as SessionEvent
       events.push(ev)
-      if (isNew) fresh.add(ev)
+      if (isNew) {
+        fresh.add(ev)
+        keepImages(ev, found)
+      }
       where.set(ev, i)
       return ev
     }
@@ -273,10 +396,13 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
     const mark = markOf(r)
     if (mark) {
       Object.assign(ids, mark.ids)
-      const back = unrender(r, mark.events, ids, blobs)
+      const back = unrender(r, mark.events, ids, found)
       for (const ev of back) {
         events.push(ev)
-        if (isNew) fresh.add(ev)
+        if (isNew) {
+          fresh.add(ev)
+          keepImages(ev, found)
+        }
         where.set(ev, i)
         if (ev.kind === 'assistant') {
           const msgId = str(rec(r.message)?.id) || uuid
@@ -326,7 +452,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       const content = message?.content
       if (r.isCompactSummary === true) {
         const summary = add({ kind: 'summary', text: textOf(content) }) as EventOf<'summary'>
-        if (boundary) summaries.push([summary, summaryUntil(boundary, chain, i)])
+        if (boundary) summaries.push([summary, summaryUntil(boundary, boundaryAt, chain, i)])
         boundary = null
         return
       }
@@ -356,12 +482,12 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
         const parts =
           typeof c === 'string'
             ? [{ type: 'text' as const, text: c }]
-            : partsOf(list(c), blobs, isNew ? counted : {}, 'tool_result')
+            : partsOf(list(c), found, isNew ? counted : {}, 'tool_result')
         const call = str(b.tool_use_id)
         add({ kind: 'tool_result', call: ids[call] ?? call, parts, ...(b.is_error === true && { error: true }) })
       }
       if (rest.length) {
-        const parts = partsOf(rest, blobs, isNew ? counted : {}, 'user')
+        const parts = partsOf(rest, found, isNew ? counted : {}, 'user')
         if (parts.length) add({ kind: 'user', parts })
       }
       return
@@ -374,7 +500,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
         const parts =
           typeof prompt === 'string'
             ? [{ type: 'text' as const, text: prompt }]
-            : partsOf(list(prompt), blobs, isNew ? counted : {}, 'queued_command')
+            : partsOf(list(prompt), found, isNew ? counted : {}, 'queued_command')
         const from = str(rec(a?.origin)?.kind)
         if (!parts.length) count('attachment:queued_command:empty')
         else if (a?.isMeta === true || str(a?.commandMode) !== 'prompt' || (from && from !== 'human')) {
@@ -396,7 +522,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
         return
       }
       if (kind === 'poll_events' && !a?.deliveredVia) {
-        const anchor = pollAnchor(chain, i, firstOfMessage, assistants)
+        const anchor = pollAnchor(lastAssistant, firstOfMessage, assistants)
         if (anchor === null) {
           count('attachment:poll_events:no assistant before it')
           return
@@ -410,7 +536,7 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
         add({ kind: 'assistant', text: '', calls: [{ id: call, name: 'Poll', input: {} }] })
         const envelopes = list(a?.envelopes).map(e => (typeof e === 'string' ? e : JSON.stringify(e)))
         // media: per envelope, the images (and documents) it delivered.
-        const media = partsOf(list(a?.media).flatMap(list), blobs, isNew ? counted : {}, 'poll_events')
+        const media = partsOf(list(a?.media).flatMap(list), found, isNew ? counted : {}, 'poll_events')
         add({ kind: 'tool_result', call, parts: [{ type: 'text', text: envelopes.join('\n') }, ...media] })
         return
       }
@@ -423,10 +549,27 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
       add({ kind: 'note', text: str(r.content), source: 'command' })
       return
     }
-    if (type === 'system' && r.subtype === 'compact_boundary') boundary = r
+    if (type === 'system' && r.subtype === 'compact_boundary') {
+      boundary = r
+      boundaryAt = i
+    }
     count(kindOf(r))
   }
-  chain.forEach(step)
+  let i = 0
+  for (const r of chainRecords(chain, again, whole, index.read)) {
+    const from = events.length
+    const message = str(rec(r.message)?.id) || str(r.uuid)
+    step(r, i)
+    if (i < start) {
+      for (let k = from; k < events.length; k++) shed(events[k] as SessionEvent)
+      // The message an assistant record before the watermark went on.
+      const joined = r.type === 'assistant' && assistants.get(message)
+      if (joined) shed(joined)
+    }
+    if (r.type === 'assistant' && r.isVirtual !== true && r.isApiErrorMessage !== true)
+      lastAssistant = { message, uuid: str(r.uuid) }
+    i++
+  }
 
   // An assistant record holding nothing but thinking gives no event.
   const kept = (e: SessionEvent): boolean => !(e.kind === 'assistant' && !e.text && !e.calls.length)
@@ -442,33 +585,39 @@ export function importClaude(lines: string | Iterable<string>, { session, after 
   return { events: out, blobs, upTo: str(chain[chain.length - 1]?.uuid) || after || null, left }
 }
 
-/** The chain index of the first record a compaction kept verbatim, or of its boundary when it kept none. */
-function summaryUntil(boundary: Rec, chain: readonly Rec[], here: number): number {
+/**
+ * An event before the watermark once its record is read: never returned, it is kept only for what
+ * the records after it and the summaries read (its id and kind, an assistant's text, the ids and
+ * names of its calls). Its parts, its other text and its calls' inputs go.
+ */
+function shed(e: SessionEvent): void {
+  if (e.kind === 'assistant') e.calls = e.calls.map(c => ({ id: c.id, name: c.name, input: null }))
+  else if (e.kind === 'user' || e.kind === 'tool_result') e.parts = []
+  else e.text = ''
+}
+
+/** The chain index of the first record a compaction kept verbatim, or of its boundary (at `at`) when it kept none. */
+function summaryUntil(boundary: Rec, at: number, chain: readonly Place[], here: number): number {
   const meta = rec(boundary.compactMetadata)
   const kept = list(rec(meta?.preservedMessages)?.uuids).filter((u): u is string => typeof u === 'string')
   const head = kept[0] ?? str(rec(meta?.preservedSegment)?.headUuid)
-  const first = head ? chain.findIndex(r => r.uuid === head) : -1
-  return first >= 0 && first < here ? first : chain.indexOf(boundary)
+  const first = head ? chain.findIndex(p => p.uuid === head) : -1
+  return first >= 0 && first < here ? first : at
 }
 
 /**
- * The uuid of the first record of the assistant message a harness Poll follows (the nearest one
- * before it that the model saw), false when that message called Poll itself, null when there is none.
+ * The uuid of the first record of the assistant message a harness Poll follows (`last`: the
+ * record of it nearest before the Poll that the model saw), false when that message called Poll
+ * itself, null when there is none.
  */
 function pollAnchor(
-  chain: readonly Rec[],
-  here: number,
+  last: { message: string; uuid: string } | null,
   firstOfMessage: ReadonlyMap<string, string>,
   assistants: ReadonlyMap<string, EventOf<'assistant'>>,
 ): string | false | null {
-  for (let i = here - 1; i >= 0; i--) {
-    const r = chain[i]
-    if (r?.type !== 'assistant' || r.isVirtual === true || r.isApiErrorMessage === true) continue
-    const msgId = str(rec(r.message)?.id) || str(r.uuid)
-    if (assistants.get(msgId)?.calls.some(c => c.name === 'Poll' && !c.id.startsWith('poll_'))) return false
-    return firstOfMessage.get(msgId) ?? str(r.uuid)
-  }
-  return null
+  if (!last) return null
+  if (assistants.get(last.message)?.calls.some(c => c.name === 'Poll' && !c.id.startsWith('poll_'))) return false
+  return firstOfMessage.get(last.message) ?? last.uuid
 }
 
 /** The events a rendered record holds, from the heads in its mark and the content of the record. */
