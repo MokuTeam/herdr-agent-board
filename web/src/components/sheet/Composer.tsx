@@ -153,6 +153,8 @@ export function Composer({
     )
       return
     e.preventDefault()
+    // A move to the other agent holds the session (#1119): its Send is gray, and Enter sends nothing.
+    if (heldFor('message', av.held)) return
     e.currentTarget.form?.requestSubmit()
   }
 
