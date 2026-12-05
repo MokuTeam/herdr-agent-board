@@ -2149,6 +2149,24 @@ describe('a sleeper moved without waking it (#1129)', () => {
     nothing(woke)
   })
 
+  test('its own pane runs something else now: refused once held, wake let go of, nothing typed', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsIn(w, 'claude', SID)
+    Object.assign(w.pane, { agent: 'codex', agent_status: 'idle' })
+    const out = await switchSession(w.ports, {
+      item: sleeper('claude', SID, 'w1:p1'),
+      to: { agent: 'agy' },
+      trust: false,
+      caller: {},
+    })
+    expect(out).toEqual({ ok: false, error: t('switch.err.paneTaken', { name: NAME, pane: 'w1:p1' }) })
+    expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `release w1:p1 ${SID}`])
+    expect(typedIn(w, 'w1:p1')).toEqual([])
+    expect(w.pane.label).toBe(DOZE)
+    expect(listMoveRecords()).toEqual([])
+  })
+
   test('a move of a session that runs reads nothing of wake: a stale sleeper record of it changes nothing', async () => {
     const w = world('claude', SID)
     claudeSource(w)
@@ -2186,6 +2204,20 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(existsSync(join(w.agyRoot, 'conversations', `${AGY}.db`))).toBe(false)
     expect(w.wakeCalls).toEqual([`release ${SID} ${SID}`])
     expect(w.io.calls.filter(c => c[0] === 'pane' && c[1] !== 'get')).toEqual([])
+    expect(listMoveRecords()).toEqual([])
+  })
+
+  test('cut short in its own pane before its line was typed: the files go, nothing typed there, its 💤 label stays', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsIn(w, 'claude', SID)
+    createMoveRecord(stale(w, 'written', { label: DOZE, terminal: 'term-1', slept: { hold: 'w1:p1' } }))
+    const out = await recoverSwitches({ ...w.ports, wake: w.wake })
+    expect(out.settled).toBe(1)
+    expect(out.lines[0]).toEndWith(t('switch.recover.asleep', { name: NAME }))
+    expect(typedIn(w, 'w1:p1')).toEqual([])
+    expect(w.pane.label).toBe(DOZE)
+    expect(w.wakeCalls).toEqual([`release w1:p1 ${SID}`])
     expect(listMoveRecords()).toEqual([])
   })
 
@@ -2233,6 +2265,7 @@ describe('a sleeper moved without waking it (#1129)', () => {
     )
     const out = await giveUpMove({ ...w.ports, wake: w.wake }, SID)
     expect(out.ok).toBe(true)
+    expect(out.lines.at(-1)).toEndWith(t('switch.gaveUp.wakeSession', { session: SID }))
     expect(w.wakeCalls).toEqual([`release ${SID} ${SID}`])
     expect(w.io.panes.find(p => p.pane_id === pane)?.label).toBeUndefined()
     expect(listMoveRecords()).toEqual([])

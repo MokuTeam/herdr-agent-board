@@ -187,7 +187,16 @@ test('a sleeper a move holds (#1129) by its session id: refused by its id or nam
   const freed = { pane: 'w1:p7', workspace: 'w1', workspaceLabel: 'Main', topic: 'Billing', at }
   const w = world({
     panes: [],
-    sessions: { [SID]: { session: SID, name: 'Billing', cwd: PROJECT, seen_at: at, slept_at: at, freed } },
+    sessions: {
+      [SID]: {
+        session: SID,
+        name: 'Billing',
+        cwd: PROJECT,
+        seen_at: at,
+        slept_at: at,
+        freed: { ...freed, at: Date.now() },
+      },
+    },
     agys: {
       [AGY]: {
         session: AGY,
@@ -228,6 +237,8 @@ test('a sleeper a move holds (#1129) by its session id: refused by its id or nam
   for (const target of [AGY, 'Notes', 'notes', SID, 'Billing'])
     expect(await engine.wake(target)).toEqual({ ok: false, error: MOVING })
   expect(await engine.wakePane(SID)).toEqual({ ok: false, why: 'busy', error: MOVING })
+  // Its pane closed a moment ago, picked by the router before that (#243): held as well.
+  expect(await engine.wakePane('w1:p7')).toEqual({ ok: false, why: 'busy', error: MOVING })
   expect(opened).toEqual([])
   expect(touched(w.io)).toEqual([])
 

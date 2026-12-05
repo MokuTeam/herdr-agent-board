@@ -1900,7 +1900,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           : Object.entries(sessions).find(
               ([, e]) => isFreed(e) && e.freed.pane === pane && now() - e.freed.at < JUST_FREED_MS,
             )
-        if (moved) return wakeFreed(moved[0], deps.profiles())
+        if (moved)
+          return holdOf(moved[0]) ? { ok: false, why: 'busy', error: MOVING } : wakeFreed(moved[0], deps.profiles())
         if (!entry || !SESSION_ID.test(entry.session)) {
           // A pi or agy sleeper whose own pane it is (#178, #631): the Telegram router types its message there.
           const snap = await snapshotNow()

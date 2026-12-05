@@ -1271,9 +1271,9 @@ failure, the old session stays untouched.
 ## Switch
 
 `board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut]` (or
-`--session <id|name|pane>`) moves a live Claude Code session to Antigravity (`agy`), or an agy
-session to Claude Code, in its own pane and with its whole conversation, not a summary as Handoff
-gives. The card stays the same card under the new session's id: its lane, note, threads, time,
+`--session <id|name|pane>`) moves a Claude Code session to Antigravity (`agy`), or an agy session
+to Claude Code, in its own pane (one asleep without being woken, below) and with its whole
+conversation, not a summary as Handoff gives. The card stays the same card under the new session's id: its lane, note, threads, time,
 schedule and chain go along (`sessionLog` names the log the conversation is kept in). Its name goes
 along too: the file a move writes for Claude Code ends with Claude Code's own records of the name,
 so the session it resumes is not named after its folder.

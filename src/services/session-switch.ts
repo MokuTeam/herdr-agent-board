@@ -537,6 +537,9 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
     addLeft(left, first.left)
 
     if (wake.wake) {
+      // shortcut: wake keeps its holds in memory and lets go of one after ten minutes; a sleeper whose
+      // pane wake closed can then be woken by wake into a tab of its own while a move kept as it is
+      // still holds its target's tab. Keep the hold in wake's files if kept moves of sleepers show up.
       const h = await wake.wake.hold(holdKey(rec), session)
       if (!h.ok) {
         dropMoveRecord(it.key)
@@ -606,13 +609,17 @@ async function moveSession(p: SwitchPorts, r: SwitchRequest): Promise<SwitchResu
       // there; the pane guard holds it for the move from then on.
       if (place) {
         const opened = await openTab(p.agyOps, place, await p.io.snapshot())
-        const there = await p.io.pane(opened).catch(() => null)
         pane = opened
         rec.pane = opened
         rec.slept = { ...slept, opened: true }
-        if (there?.terminal_id) rec.terminal = there.terminal_id
         saveMoveRecord(rec)
         moveRunsIn(opened)
+        // Its terminal, so a pane id herdr gives out again is not taken for the move's.
+        const there = await p.io.pane(opened).catch(() => null)
+        if (there?.terminal_id) {
+          rec.terminal = there.terminal_id
+          saveMoveRecord(rec)
+        }
       }
     }
 
@@ -774,6 +781,8 @@ interface Bed {
  * as the board's wake reads them: Claude in the pane its entry is kept under, or in a new tab where
  * wake closed its pane (#204); agy in its own pane while it is as it was left, else in a new tab
  * (services/wake/agy.ts wakeAgy). Null when wake keeps it asleep nowhere.
+ * shortcut: a wake already opening a new tab for it, its session not yet named there by herdr, is
+ * not seen here (stillAsleep narrows it); ask wake for its wakes under way if two sessions show up.
  */
 async function bedOf(p: SwitchPorts, from: SwitchAgent, session: string): Promise<Bed | null> {
   if (from === CLAUDE_AGENT) {
@@ -1440,7 +1449,11 @@ export async function giveUpMove(c: RecoverPorts, word: string): Promise<{ ok: b
       ? t('switch.gaveUp.targetIn', { ...params, session: left.target.session, pane: targetAt })
       : t('switch.gaveUp.targetOff', { ...params, session: left.target.session }),
     waiting ? t('switch.gaveUp.waiting', { ...params, count: waiting, minutes: c.waitMin ?? 240 }) : '',
-    c.wake ? t('switch.gaveUp.wake', params) : '',
+    !c.wake
+      ? ''
+      : left.slept && left.slept.hold !== left.pane
+        ? t('switch.gaveUp.wakeSession', { session: left.source.session })
+        : t('switch.gaveUp.wake', params),
   ]
     .filter(Boolean)
     .join('. ')
