@@ -30,6 +30,7 @@ import {
 } from '../core/owner-watch.ts'
 import type { Card, Item } from '../core/types.ts'
 import type { Party, ThreadEntry, ThreadHead, ThreadsConfig } from '../core/work-threads.ts'
+import { cardMoving } from './card-moving.ts'
 import { type EventSchedule, fileSchedule, openAsk } from './work-threads.ts'
 
 /**
@@ -116,8 +117,13 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
   const state: State = {}
   const told: string[] = []
   const log = ctx.log ?? (() => {})
-  // An unwatched session's line that has not gone out yet goes with its watch.
+  // An unwatched session's line that has not gone out yet goes with its watch. A card half moved to
+  // another key (#1118) keeps what it was told and its line: its watch and this file move apart.
   for (const session of Object.keys(before)) {
+    if (cardMoving(session)) {
+      state[session] = before[session] as Heard
+      continue
+    }
     if (owners.some(w => w.session === session)) continue
     try {
       const targetKey = ctx.resolveKey ? ctx.resolveKey(session) : session
@@ -135,6 +141,7 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
       ...threadsWaiting(heads.map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) }))),
     ]
     for (const w of owners) {
+      if (cardMoving(w.session)) continue
       const had = before[w.session]
       try {
         const now = toldOf(waitingFor(waiting, w.session, all))

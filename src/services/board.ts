@@ -23,6 +23,7 @@ import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-t
 import { attentionOf, busy, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait } from '../core/call-start.ts'
+import { chainField, earlierSessions } from '../core/card-chain.ts'
 import { categoryFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
@@ -596,6 +597,7 @@ export async function collect(
       pin, // the column the user dragged it to, or ''
       auto: columnOf(base.status, { ...card, pin: '' }, told), // where it would be without the pin
       ...(card.favorite === true && { favorite: true }), // the user keeps it in sight
+      ...(card.chain !== undefined && chainField(card)), // the native sessions it was the card of (#1118)
       ...todosField(card), // its tasks (#202), when it has any
       ...(checklist && { checklist }), // its active TodoWrite checklist (#637), Claude only
       ...(base.bgTasks && !base.sleeping && { bgTasks: base.bgTasks }), // running background tasks (#676), agy only
@@ -750,8 +752,11 @@ export async function collect(
 
   const panes = new Map(snap.panes.map(p => [p.pane_id, p]))
   let wakeEntries: ReturnType<typeof peekWakeSessions> | null = null
+  // A card that followed its session to another id (#1118): the sessions it was before are its
+  // past, not cards, unless one has a card of its own again. No card with a chain: an empty set.
+  const earlier = earlierSessions(cards)
   for (const s of asleep) {
-    if (!s.session || seen.has(s.session)) continue
+    if (!s.session || seen.has(s.session) || earlier.has(s.session)) continue
     if (s.agent === PI_AGENT) {
       // A pi session asleep (#178), from wake's answer or its file: shown whether its pane is
       // still its own (then with it) or not (it wakes in a new tab), under its session file's key.

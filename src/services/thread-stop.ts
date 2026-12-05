@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb } from '../adapters/db.ts'
-import { isRecord, updateJson } from '../adapters/json-store.ts'
+import { isRecord, renameWithRetry, updateJson } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
@@ -28,6 +28,21 @@ const isState = (v: unknown): v is State =>
 
 const turnsDir = () => join(stateDir(), 'thread-turns')
 const turnFile = (assignee: string) => join(turnsDir(), `${createHash('sha256').update(assignee).digest('hex')}.json`)
+
+/**
+ * A session's turn file under another key (#1118: its card moved there), when it has one and the
+ * other key has none; true when it moved. Moves happen between turns, so no turn holds it.
+ */
+export function moveThreadTurn(from: string, to: string): boolean {
+  const src = turnFile(from)
+  const dst = turnFile(to)
+  if (!existsSync(src) || existsSync(dst)) return false
+  renameWithRetry(src, dst)
+  return true
+}
+
+/** Whether a session has a turn file. */
+export const hasThreadTurn = (key: string): boolean => existsSync(turnFile(key))
 
 function openSent(db: BoardDb, sent: readonly string[]): string[] {
   return sent.filter(id => {

@@ -12,7 +12,13 @@
 // While config.json has no `journal`, observe returns at the config check: no file, no query.
 
 import type { BoardDb } from '../adapters/db.ts'
-import { type JournalStore, journalStore, openJournalDb, type StripMark } from '../adapters/journal-store.ts'
+import {
+  fileKeyJournal,
+  type JournalStore,
+  journalStore,
+  openJournalDb,
+  type StripMark,
+} from '../adapters/journal-store.ts'
 import {
   awaySince,
   diffStates,
@@ -21,6 +27,7 @@ import {
   journalConfig,
   journalList,
   KEEP_MS,
+  type KeyJournal,
   moved,
   type StateRow,
   withRecord,
@@ -40,6 +47,11 @@ export interface JournalService {
   awaySince(): number | null
   /** The strip dismissed (every page's and the phone's); false when none was on show. */
   dismiss(): boolean
+  /**
+   * journal.db's side of a card that moves to another key (#1118, services/card-rekey.ts), with
+   * the states the next refresh compares with following it. Errors are the caller's.
+   */
+  keys: KeyJournal
   stop(): void
 }
 
@@ -215,6 +227,19 @@ export function createJournal({ cfg, log, presence, viewers, onChange, now = Dat
       strip = next
       onChange?.()
       return true
+    },
+    keys: {
+      prior: (from, to) => (store ? store.priorOf(from, to) : fileKeyJournal.prior(from, to)),
+      rekey(from, to) {
+        if (!store) return fileKeyJournal.rekey(from, to)
+        store.rekey(from, to)
+        states = store.states()
+      },
+      rekeyBack(key, earlier, prior) {
+        if (!store) return fileKeyJournal.rekeyBack(key, earlier, prior)
+        store.rekeyBack(key, earlier, prior)
+        states = store.states()
+      },
     },
     stop: close,
   }

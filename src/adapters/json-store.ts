@@ -1,6 +1,16 @@
 // JSON files shared by several processes (cards, schedule entries): read with a type guard,
 // changed under a lock.
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { knobMs } from './pacing.ts'
 
 export type Guard<T> = (value: unknown) => value is T
@@ -124,6 +134,34 @@ export function replaceFile(
     renameWithRetry(tmp, path, rename)
   } catch (err) {
     unlinkIfThere(tmp)
+    throw err
+  }
+}
+
+/**
+ * `text` written to `path` only where there is no file yet, and whole: to a temporary file beside it,
+ * then linked to its name, which fails when a file is there, so a reader never sees half of it.
+ * False when a file is there. Where the file system has no hard links, written in place ('wx'). A
+ * temporary file a crash left behind is not `path`: it stands in no one's way.
+ */
+export function createFile(path: string, text: string): boolean {
+  const tmp = `${path}.${process.pid}.new`
+  writeFileSync(tmp, text)
+  try {
+    linkSync(tmp, path)
+    return true
+  } catch (err) {
+    if (errorCode(err) === 'EEXIST') return false
+  } finally {
+    try {
+      unlinkSync(tmp)
+    } catch {}
+  }
+  try {
+    writeFileSync(path, text, { flag: 'wx' })
+    return true
+  } catch (err) {
+    if (errorCode(err) === 'EEXIST') return false
     throw err
   }
 }
