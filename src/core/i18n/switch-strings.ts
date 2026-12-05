@@ -132,6 +132,10 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.recover.committed': 'A move of “{name}” to {target} was cut short after {target} came up: finished',
     'switch.wakeUnforgotten':
       '“{name}” moved to {target}, but wake did not forget its old session ({why}): the web board asks wake again at every look, and has it hold the old session meanwhile',
+    'switch.wakeIsOff': 'wake is off',
+    'switch.recover.forgot': 'Wake forgot the old session of “{name}”: its move to {target} is finished',
+    'switch.gaveUp.unforgotten':
+      'Gave up waiting for wake: “{name}” moved to {target}, and the record of the move is removed. Wake still keeps its old session {session} asleep ({why}): do not wake it, as its conversation goes on in {target}',
     'switch.recover.targetUsed':
       'A move of “{name}” to {target} was cut short after {target} had been used: nothing was removed. Check pane {pane}',
     'switch.recover.notYet':
@@ -312,6 +316,10 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.recover.committed': 'Перенос «{name}» в {target} прервался, когда {target} уже поднялся: доделан',
     'switch.wakeUnforgotten':
       '«{name}» перенесена в {target}, но wake не забыл её старую сессию ({why}): веб-доска просит wake снова при каждом просмотре и тем временем велит ему держать старую сессию',
+    'switch.wakeIsOff': 'wake выключен',
+    'switch.recover.forgot': 'Wake забыл старую сессию «{name}»: её перенос в {target} закончен',
+    'switch.gaveUp.unforgotten':
+      'Ждать wake больше не стали: «{name}» перенесена в {target}, запись о переносе удалена. Wake всё ещё хранит её старую сессию {session} спящей ({why}): не буди её, разговор продолжается в {target}',
     'switch.recover.targetUsed':
       'Перенос «{name}» в {target} прервался, когда в {target} уже работали: ничего не удалено. Проверь панель {pane}',
     'switch.recover.notYet':
