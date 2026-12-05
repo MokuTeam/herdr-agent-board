@@ -160,8 +160,9 @@ describe('what a move hands agy, as agy counts it', () => {
     ]
     expect(written(note)).toContain('Skill body: always answer briefly.')
     // The summary and the 7 events after it; the user's message before it is out of the view. The
-    // chip's 11 bytes hold no header to read: it counts as 2000 x 2000.
-    expect(agyViewSize(log, opts.blob)).toEqual({ bytes: bytesOf(text.join('')) + 8 * 90 + 16_000, toolsCut: 0 })
+    // chip is in the view twice, in the user's message and in the tool result; its 11 bytes hold no
+    // header to read, so each counts as 2000 x 2000.
+    expect(agyViewSize(log, opts.blob)).toEqual({ bytes: bytesOf(text.join('')) + 8 * 90 + 2 * 16_000, toolsCut: 0 })
     expect(agyViewSize(log.slice(1), opts.blob)).toEqual(agyViewSize(log, opts.blob))
     // Without the summary, every event is in the view.
     const plain = log.filter(e => e.kind !== 'summary')
