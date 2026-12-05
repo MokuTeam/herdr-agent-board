@@ -38,6 +38,8 @@ export interface NodeCall {
   self?: { key: string } | { why: string }
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** Optional opt-out for send; legacy peers ignore it and use their reply hint. */
+  reply?: false
 }
 
 /** What the node's board answered (services/node/uplink.ts CallAnswer); null when it did not. */

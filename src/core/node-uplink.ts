@@ -207,6 +207,8 @@ export interface UplinkCall {
   self?: UplinkSelf
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** Optional opt-out for send; legacy peers ignore it and use their reply hint. */
+  reply?: false
 }
 
 /** A thread ask settled on the master (#844): the node clears the matching ask/decision on its own card. */
@@ -269,12 +271,13 @@ function selfOf(v: unknown): UplinkSelf | null {
 /** A call as it came on the stream, or null when it is not one. */
 export function uplinkCallOf(raw: unknown): UplinkCall | null {
   if (!isObject(raw)) return null
-  const { id, cmd, argv, session, lane, files, self: rawSelf, claimed } = raw
+  const { id, cmd, argv, session, lane, files, self: rawSelf, claimed, reply } = raw
   if (!isCallId(id) || !isText(cmd, 64)) return null
   if (!Array.isArray(argv) || argv.length > ARGV_MAX || !argv.every(a => isText(a, ARG_MAX))) return null
   if (!isText(session, 1024) || hasUnprintable(session)) return null
   if (lane !== null && lane !== undefined && !isText(lane, 64)) return null
   if (claimed !== undefined && typeof claimed !== 'boolean') return null
+  if (reply !== undefined && (cmd !== 'send' || reply !== false)) return null
   const list = files === undefined ? [] : Array.isArray(files) && files.length <= FILES_MAX ? files.map(fileOf) : null
   if (!list || list.some(f => f === null)) return null
   const got = list as UplinkFile[]
@@ -290,6 +293,7 @@ export function uplinkCallOf(raw: unknown): UplinkCall | null {
     files: got,
     ...(self && { self }),
     ...(claimed !== undefined && { claimed }),
+    ...(reply === false && { reply }),
   }
 }
 

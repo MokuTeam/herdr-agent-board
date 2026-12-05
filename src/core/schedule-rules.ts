@@ -78,9 +78,11 @@ export type ScheduleEntry = {
   replyTo?: string
   /**
    * A message sent through the board (#619, core/agent-send.ts): answered with `board send` to
-   * `replyTo`; `fromDevice` names the computer it came from when that is not the receiver's.
+   * `replyTo` when an answer is needed. An explicit no-reply send omits `replyTo`.
+   * `fromDevice` names the computer it came from when that is not the receiver's.
    */
   replyBy?: 'board'
+  reply?: false
   fromDevice?: string
   /**
    * A sleeping session is not woken for it: it waits until the session is awake (a thread's event,
@@ -176,12 +178,14 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
         : t('sched.prompt.messageNoReply', { profile: entry.fromProfile }),
     )
   // A message through the board (#619, core/agent-send.ts): answered the same way, from any computer.
-  else if (setter && entry.replyBy === 'board' && typeof entry.replyTo === 'string' && entry.replyTo)
-    notes.unshift(
-      typeof entry.fromDevice === 'string' && entry.fromDevice
-        ? t('sched.prompt.sendFrom', { device: entry.fromDevice, name: entry.replyTo })
-        : t('sched.prompt.send', { name: entry.replyTo }),
-    )
+  else if (setter && entry.replyBy === 'board') {
+    const device = typeof entry.fromDevice === 'string' ? entry.fromDevice : ''
+    const name = entry.replyTo
+    if (entry.reply === false)
+      notes.unshift(device ? t('sched.prompt.sendFromNoReply', { device }) : t('sched.prompt.sendNoReply'))
+    else if (typeof name === 'string' && name)
+      notes.unshift(device ? t('sched.prompt.sendFrom', { device, name }) : t('sched.prompt.send', { name }))
+  }
   // The tag stays in English: the hook knows a board prompt by it (entrypoints/hook.ts).
   const from = setter ? ` from ${setter}` : ''
   if (entry.kind === 'call')

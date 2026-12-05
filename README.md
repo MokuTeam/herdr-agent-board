@@ -1722,15 +1722,16 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   the session herdr says runs there now) or `X-Board-Session`; with neither it is the owner. Only
   this computer's loopback clients reach it: not a remote listener, the master door or a relayed
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
-- `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this
+- `board send [--now] [--no-reply] <name|key> "<text>"` (#619, #1114) sends a message to any session on the board, this
   computer's or a node's, due now and typed in once it is free, waking it first if it sleeps.
   `board send --now <name|key> "<text>"` (and MCP `agents` `send` with `now: true`, #1126) is for
   urgent messages only: types directly into a Claude Code pane even mid-turn when no dialog or
   draft is open, falling back to the normal queue with a reason otherwise.
   A name two sessions share takes the ref the error lists (`"Name [1a2b3c4d]"`). The receiver's
-  prompt says how to answer: `board send "<sender> [<ref>]" "<answer>"`, from whichever computer
-  it runs on. On a node the command goes to the master over the uplink; with the master away it
-  fails and says so.
+  prompt gives the command to use if a reply is needed: `board send "<sender> [<ref>]" "<answer>"`.
+  Use `--no-reply` or set `reply: false` on MCP `agents` for a message that needs no answer.
+  A node sends through its master. An older master still delivers with its legacy reply hint.
+  With the master away, the command fails and says so.
 - `--session` sets one for another session; the tag then names who set it,
   `[board reminder from <name>] <text>`, since the receiver takes it as a prompt. Control
   characters are taken out of the text.
@@ -2184,7 +2185,7 @@ ListAgents also lists the sessions on the nodes, each with its node, its ref and
 live or asleep, and `SendMessage` to a name that only a node's session has (nothing on this
 computer, in any profile) goes through the board the same way: a reminder due now for its key,
 which the scheduler sends through the node, "[board reminder from <caller's name on the board>;
-from <this computer>, answer with board send "<name> [<ref>]" "<your answer>"] <text>". A card
+from <this computer>, if a reply is needed: board send "<name> [<ref>]" "<your answer>"] <text>". A card
 whose pane an awake card of another session holds now is not offered. A name nothing on this
 computer has makes SendMessage read the board's payload once, and a name a node's session shares
 with something Claude Code alone knows (a teammate in the same process) goes to the node's.

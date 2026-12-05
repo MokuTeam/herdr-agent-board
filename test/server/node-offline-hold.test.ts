@@ -163,7 +163,7 @@ describe('offline node hold (#695)', () => {
     expect(sent[0]).toMatch(/^\[board reminder; 5 min late, due .+\] first offline$/)
     expect(sent[1]).toMatch(/^\[board reminder; 3 min late, due .+\] second offline$/)
     expect(sent[2]).toMatch(
-      /^\[board reminder from atlas; answer with board send "atlas \[12345678\]" "<your answer>"\] third notice$/,
+      /^\[board reminder from atlas; if a reply is needed: board send "atlas \[12345678\]" "<your answer>"\] third notice$/,
     )
     for (const id of ['a00001', 'a00002', 'a00003']) expect(readEntry(pair.master.box, id)).toBeNull()
     expect(readRuns(pair.master.box).every(r => r.result === 'sent')).toBe(true)

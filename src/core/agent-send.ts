@@ -360,9 +360,13 @@ export function messageText(message: unknown): { text: string } | { error: strin
 }
 
 /** The schedule entry that carries `text` from `from` to `target`, due at `now`. */
-export function messageEntry(target: Target, text: string, from: Sender, now: number) {
+export function messageEntry(target: Target, text: string, from: Sender, now: number, reply = true) {
   const name = cleanName(from.name)
   const id = idOf(from.key, null)
+  // A name with its ref, or the whole sender key when a ref is unavailable.
+  const answer: { replyTo?: string; reply?: false } = reply
+    ? { replyTo: name && HEX_REF.test(id) ? `${name} [${id.slice(0, 8)}]` : from.key }
+    : { reply: false }
   return {
     key: target.key,
     name: target.name,
@@ -375,8 +379,7 @@ export function messageEntry(target: Target, text: string, from: Sender, now: nu
     idle: true,
     by: 'agent' as const,
     from: { key: from.key, name },
-    // A name with its ref, or the whole key for a sender with no name or no hex id: either finds it again.
-    replyTo: name && HEX_REF.test(id) ? `${name} [${id.slice(0, 8)}]` : from.key,
+    ...answer,
     replyBy: 'board' as const,
     ...(from.device && { fromDevice: cleanName(from.device) }),
   }
@@ -388,6 +391,7 @@ export const whereOf = (t: Target, own: string): string =>
 
 /** What `board send` asks: whom, what, who sends and from which computer (null: the board's own). */
 export interface SendAsk {
+  reply?: false
   targets: readonly Target[]
   to: string
   message: unknown
@@ -397,13 +401,18 @@ export interface SendAsk {
   now: number
 }
 
-/** Parsed arguments of `board send` (#619, #1035, #1126). */
+export const SEND_USAGE = 'board send [--now] [--no-reply] <name|key> "<text>" [--file <path>]...'
+export const SEND_REPLY_RECEIPT = '; the answer comes back as a board reminder'
+
+/** Parsed arguments of `board send`. The uplink carries the option outside argv. */
 export function parseSendArgs(
   argv: readonly string[],
-): { to: string; message: string; files: string[]; now?: true } | { error: string } {
+  allowNoReply = true,
+): { to: string; message: string; files: string[]; now?: true; reply?: false } | { error: string } {
   const files: string[] = []
   const positional: string[] = []
   let now = false
+  let noReply = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string
     if (a === '--') {
@@ -412,6 +421,10 @@ export function parseSendArgs(
     }
     if (a === '--now') {
       now = true
+      continue
+    }
+    if (allowNoReply && a === '--no-reply') {
+      noReply = true
       continue
     }
     if (a === '--file') {
@@ -425,8 +438,8 @@ export function parseSendArgs(
   }
   const [to = '', ...more] = positional
   const message = more.join(' ').trim()
-  if (!to.trim() || !message) return { error: 'usage: board send <name|key> "<text>" [--file <path>]...' }
-  return { to, message, files, ...(now && { now: true }) }
+  if (!to.trim() || !message) return { error: `usage: ${SEND_USAGE}` }
+  return { to, message, files, ...(now && { now: true }), ...(noReply && { reply: false as const }) }
 }
 
 /** Appends delivered file or folder paths to a session message (#1035). */
@@ -475,24 +488,32 @@ export function planSend(
   const m = messageText(a.message)
   if ('error' in m) return { error: `not sent: ${m.error}` }
   const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''
-  const entry = messageEntry(target, m.text, { key: a.from.key, name: a.from.name, device: fromDevice }, a.now)
+  const entry = messageEntry(
+    target,
+    m.text,
+    { key: a.from.key, name: a.from.name, device: fromDevice },
+    a.now,
+    a.reply !== false,
+  )
   return {
     target,
     entry,
     line:
       `ok · queued for ${labelOf(target)} ${whereOf(target, a.own)}: the board types it in once it is free, waking ` +
-      'it first if it sleeps; the answer comes back as a board reminder',
+      'it first if it sleeps' +
+      (a.reply === false ? '' : SEND_REPLY_RECEIPT),
   }
 }
 
-export function typedNowLine(target: Target, own: string): string {
-  return `ok · typed in now for ${labelOf(target)} ${whereOf(target, own)}; the answer comes back as a board reminder`
+export function typedNowLine(target: Target, own: string, reply?: false): string {
+  return `ok · typed in now for ${labelOf(target)} ${whereOf(target, own)}${reply === false ? '' : SEND_REPLY_RECEIPT}`
 }
 
-export function queuedFallbackLine(target: Target, own: string, why: string): string {
+export function queuedFallbackLine(target: Target, own: string, why: string, reply?: false): string {
   return (
     `ok · queued for ${labelOf(target)} ${whereOf(target, own)} (queued: ${why}): the board types it in once it is ` +
-    'free, waking it first if it sleeps; the answer comes back as a board reminder'
+    'free, waking it first if it sleeps' +
+    (reply === false ? '' : SEND_REPLY_RECEIPT)
   )
 }
 

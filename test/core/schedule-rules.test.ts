@@ -1,5 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { planSend, targetsOf } from '../../src/core/agent-send.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import {
@@ -191,6 +192,94 @@ test('prompt: a restart says how it went as upstream’s promptOf at #51 does, i
     try {
       const was = theirs(lang)
       for (const e of cases) assert.equal(promptOf(e, now), was(e, now), `${lang} ${JSON.stringify(e)}`)
+    } finally {
+      // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
+      useLanguage('en')
+    }
+  }
+})
+
+for (const lang of ['en', 'ru']) {
+  for (const fromDevice of [undefined, 'server-1']) {
+    const title = `#1114 prompt ${lang} ${fromDevice ?? 'local'}`
+    const prompt = (fields: Partial<ScheduleEntry>) => {
+      useLanguage(lang)
+      try {
+        return promptOf(
+          entry({
+            from: { key: 'sender', name: 'Lead % Тест' },
+            replyBy: 'board',
+            ...(fromDevice && { fromDevice }),
+            ...fields,
+          }),
+          now,
+        )
+      } finally {
+        // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
+        useLanguage('en')
+      }
+    }
+    test(`${title} offers a conditional answer for existing entries`, () => {
+      const shown = prompt({ replyTo: 'Lead % Тест [aabbccdd]' })
+      assert.match(shown, /^\[board reminder from Lead % Тест;/)
+      assert.match(shown, lang === 'en' ? /if a reply is needed: board send/i : /если нужен ответ: board send/i)
+      assert.ok(shown.includes('board send "Lead % Тест [aabbccdd]"'))
+      if (fromDevice) assert.ok(shown.includes(fromDevice))
+    })
+    test(`${title} preserves the tag and names no reply path for a no-reply entry`, () => {
+      const shown = prompt({ reply: false })
+      assert.match(shown, /^\[board reminder from Lead % Тест;/)
+      assert.match(shown, lang === 'en' ? /no (?:answer|reply) (?:is )?needed/i : /ответ не нужен/i)
+      assert.doesNotMatch(shown, /board send|SendMessage/)
+      if (fromDevice) assert.ok(shown.includes(fromDevice))
+    })
+    test(`${title} leaves cross-profile SendMessage and plain old entries alone`, () => {
+      const legacy =
+        lang === 'en'
+          ? [
+              'SendMessage from profile Work, answer with SendMessage to Lead',
+              'SendMessage from profile Work, no reply path',
+            ]
+          : [
+              'SendMessage из профиля Work, ответ: SendMessage для Lead',
+              'SendMessage из профиля Work, ответить этим путём нельзя',
+            ]
+      assert.equal(
+        prompt({ fromProfile: 'Work', replyTo: 'Lead' }),
+        `[board reminder from Lead % Тест; ${legacy[0]}] check the CI run`,
+      )
+      assert.equal(prompt({ fromProfile: 'Work' }), `[board reminder from Lead % Тест; ${legacy[1]}] check the CI run`)
+      assert.equal(prompt({}), '[board reminder from Lead % Тест] check the CI run')
+      assert.equal(promptOf(entry({}), now), '[board reminder] check the CI run')
+    })
+  }
+}
+
+test('#1114 Claude, Codex, pi and agy use the same local and cross-device prompt', () => {
+  for (const lang of ['en', 'ru']) {
+    // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
+    useLanguage(lang)
+    try {
+      for (const fromDevice of [null, 'server-1']) {
+        const rendered = ['claude', 'codex', 'pi', 'agy'].map(agent => {
+          const key = agent === 'codex' ? 'pane-w2:p3' : 'abcdef01-0000-4000-8000-000000000001'
+          const targets = targetsOf([{ key, name: 'Приёмник %', pane: 'w2:p3', cwd: 'C:\\Work\\Проект %', agent }])
+          assert.equal(targets[0]?.agent, agent)
+          const planned = planSend({
+            targets,
+            to: 'Приёмник %',
+            message: 'Receipt',
+            own: 'laptop',
+            now,
+            from: { key: 'sender', name: 'Lead % Тест', device: fromDevice },
+          })
+          if ('error' in planned) assert.fail(planned.error)
+          return promptOf({ id: 'one', ...planned.entry }, now)
+        })
+        assert.equal(new Set(rendered).size, 1)
+        assert.match(rendered[0] ?? '', /^\[board reminder from Lead % Тест;/)
+        if (fromDevice) assert.ok(rendered[0]?.includes(fromDevice))
+      }
     } finally {
       // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
       useLanguage('en')

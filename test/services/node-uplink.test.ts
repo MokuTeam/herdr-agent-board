@@ -146,6 +146,42 @@ describe("the node's side", () => {
     up.close()
   })
 
+  test('#1114 node outbox and SSE preserve the optional reply flag outside legacy argv', async () => {
+    const dir = isolatedHome()
+    const outbox = createOutbox({ dir: join(dir, 'outbox') })
+    const up = createNodeUplink({ outbox, log: () => {} })
+    const signal = new AbortController()
+    try {
+      const feed = calls(up.stream(new Request('http://x/', { signal: signal.signal })), 1)
+      const pending = up.call({
+        id: 'notice-1',
+        cmd: 'send',
+        argv: ['--', 'Monitor', 'Receipt'],
+        session: 's-1',
+        lane: null,
+        reply: false,
+      })
+      expect(await feed).toEqual([
+        {
+          id: 'notice-1',
+          cmd: 'send',
+          argv: ['--', 'Monitor', 'Receipt'],
+          session: 's-1',
+          lane: null,
+          files: [],
+          reply: false,
+        },
+      ])
+      expect(outbox.read('notice-1')?.reply).toBe(false)
+      up.answer('notice-1', { code: 0, out: ['queued'], err: [] })
+      expect((await pending).body).toMatchObject({ state: 'answered', code: 0 })
+      expect(outbox.read('notice-1')).toBeNull()
+    } finally {
+      signal.abort()
+      up.close()
+    }
+  })
+
   test("files a post could not take are refused here, in a local post's words, before anything is kept", async () => {
     const dir = isolatedHome()
     const outbox = createOutbox({ dir: join(dir, 'outbox') })
@@ -466,6 +502,72 @@ describe("the master's side", () => {
     expect(existsSync(join(dir, 'nodes', 'server-1', 'uplink'))).toBe(false)
   })
 
+  test('#1114 master sendFrom keeps the sender device and omits the reply target', async () => {
+    const dir = isolatedHome()
+    const sender = {
+      key: '@server-1:n-1',
+      session: 'n-1',
+      name: 'Lead % Тест',
+      device: 'server-1',
+      pane: 'w1:p1',
+    } as Item
+    const target = { key: N1, session: N1, name: 'Monitor', pane: 'w2:p3', cwd: 'C:\\Work' } as Item
+    const posted: UplinkResult[] = []
+    const link = standIn((path, init) => {
+      if (path === '/api/node/uplink')
+        return streamOf(
+          [
+            {
+              id: 'no-reply',
+              cmd: 'send',
+              argv: ['--', 'Monitor', 'Receipt'],
+              reply: false,
+              session: 'n-1',
+              lane: null,
+            },
+            { id: 'old', cmd: 'send', argv: ['Monitor', '--no-reply'], session: 'n-1', lane: null },
+          ],
+          init.signal,
+        )
+      posted.push(JSON.parse(String(init.body)))
+      return new Response('{}')
+    })
+    const runner = createUplinkRunner({
+      links: link.links,
+      find: key => (key === sender.key ? sender : undefined),
+      items: () => [sender, target],
+      cfg: { threads: true, nodes: { id: 'laptop' } } as never,
+      log: () => {},
+      store: createDeviceStore({ dir: join(dir, 'nodes') }),
+      run: async () => {
+        throw new Error('not a thread command')
+      },
+    })
+    link.changed('online')
+    try {
+      await until(() => posted.length === 2, 5000)
+    } finally {
+      await runner.close()
+    }
+    expect(posted).toMatchObject([
+      { code: 0, err: [] },
+      { code: 0, err: [] },
+    ])
+    expect(posted.filter(result => result.out.join(' ').includes('the answer comes back'))).toHaveLength(1)
+    expect(listEntries()).toHaveLength(2)
+    const legacy = listEntries().find(entry => entry.text === '--no-reply')
+    expect(legacy?.replyTo).toBe(sender.key)
+    const optOut = listEntries().find(entry => entry.text === 'Receipt')
+    expect(optOut).toMatchObject({
+      key: N1,
+      text: 'Receipt',
+      fromDevice: 'server-1',
+      from: { key: sender.key, name: sender.name },
+      replyBy: 'board',
+    })
+    expect(optOut).not.toHaveProperty('replyTo')
+  })
+
   test("#619 #772 a node session's board send is queued here once for the card it names, signed with its prefixed key; another node's session too", async () => {
     const dir = isolatedHome()
     const store = createDeviceStore({ dir: join(dir, 'nodes') })
@@ -585,6 +687,22 @@ describe("the master's side", () => {
       { id: 'u-3', cmd: 'send', argv: ['--now', '--', 'Elsewhere', 'older node'], session: 'n-1', lane: null },
       { id: 'u-4', cmd: 'send', argv: ['--now', '--', 'Monitor', 'delivery unknown'], session: 'n-1', lane: null },
       { id: 'u-5', cmd: 'send', argv: ['--now', '--', 'Sleeper', 'wake from node'], session: 'n-1', lane: null },
+      {
+        id: 'u-6',
+        cmd: 'send',
+        argv: ['--now', '--', 'Monitor', 'urgent ok no-reply'],
+        reply: false,
+        session: 'n-1',
+        lane: null,
+      },
+      {
+        id: 'u-7',
+        cmd: 'send',
+        argv: ['--now', '--', 'Monitor', 'urgent dialog no-reply'],
+        reply: false,
+        session: 'n-1',
+        lane: null,
+      },
     ]
     const urgentSeen: string[] = []
     const posted: [string, UplinkResult][] = []
@@ -668,6 +786,17 @@ describe("the master's side", () => {
       out: [],
       err: ['delivery interrupted: check the session'],
     })
+    expect(answer('u-6')).toEqual({
+      code: 0,
+      out: ['ok · typed in now for Monitor [3e4f5a6b] on laptop'],
+      err: [],
+    })
+    expect(answer('u-7')?.out[0]).toContain('(queued: dialog open)')
+    expect(answer('u-7')?.out[0]).not.toContain('the answer comes back')
+    expect(urgentSeen.some(prompt => prompt.includes('from server-1, no reply needed] urgent ok no-reply'))).toBe(true)
+    const noReply = listEntries().find(entry => entry.text === 'urgent dialog no-reply')
+    expect(noReply).toMatchObject({ reply: false })
+    expect(noReply).not.toHaveProperty('replyTo')
     expect(answer('u-5')).toEqual({
       code: 0,
       out: [
@@ -675,13 +804,13 @@ describe("the master's side", () => {
       ],
       err: [],
     })
-    expect(urgentSeen).toHaveLength(4)
-    expect(urgentSeen[0]).toContain('from worker; from server-1, answer with board send "@server-1:n-1"')
+    expect(urgentSeen).toHaveLength(6)
+    expect(urgentSeen[0]).toContain('from worker; from server-1, if a reply is needed: board send "@server-1:n-1"')
     expect(
       listEntries()
         .map(e => e.text)
         .sort(),
-    ).toEqual(['older node', 'urgent dialog', 'wake from node'])
+    ).toEqual(['older node', 'urgent dialog', 'urgent dialog no-reply', 'wake from node'])
   })
 
   test('#628 #772 board agents from a node lists every machine, a node not online marked, and is not remembered', async () => {

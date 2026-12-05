@@ -24,6 +24,8 @@ export interface OutboxCall {
   self?: UplinkSelf
   /** For `board team post|reply --session <target>` (#698): session was named explicitly with --session. */
   claimed?: boolean
+  /** Optional opt-out for send; legacy peers ignore it and use their reply hint. */
+  reply?: false
   /** A write that waits for the master (core/node-uplink.ts KEPT_SUBS). */
   keep: boolean
   at: number
@@ -46,6 +48,7 @@ function callOf(v: unknown): OutboxCall | null {
   if (!isText(v.session) || (v.lane !== null && !isText(v.lane)) || !Array.isArray(v.files)) return null
   if (typeof v.at !== 'number' || typeof v.keep !== 'boolean') return null
   if (v.claimed !== undefined && typeof v.claimed !== 'boolean') return null
+  if (v.reply !== undefined && (v.cmd !== 'send' || v.reply !== false)) return null
   const files = v.files.filter(
     (f): f is OutboxCall['files'][number] =>
       isRecord(f) &&
@@ -79,6 +82,7 @@ function callOf(v: unknown): OutboxCall | null {
     files,
     ...(self && { self }),
     ...(v.claimed !== undefined && { claimed: v.claimed }),
+    ...(v.reply === false && { reply: v.reply }),
     keep: v.keep,
     at: v.at,
   }
