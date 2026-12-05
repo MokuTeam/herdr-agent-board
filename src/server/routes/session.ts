@@ -76,6 +76,7 @@ import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { sessionSpend } from '../../services/spend.ts'
+import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
 import { sendNow, stopTurn, turnIO } from '../../services/turn.ts'
@@ -227,8 +228,15 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   // The card is for one session: a pane that holds another one now gets nothing. Panes with
   // no Claude session id (other agents) are matched by the card alone.
   if ((body.session ?? null) !== (item.session ?? null)) return Promise.resolve(changed(item))
-  const deadline = typeof body.continuationDeadline === 'number' ? body.continuationDeadline : null
-  const continued = deadline !== null
+  const budget = body.continuationBudgetMs
+  const legacyDeadline = body.continuationDeadline
+  const continued = budget !== undefined || legacyDeadline !== undefined
+  const deadline =
+    typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
+      ? Date.now() + budget
+      : budget === undefined && typeof legacyDeadline === 'number'
+        ? legacyDeadline
+        : null
   const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
   if (
     continued &&
@@ -250,7 +258,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     files,
     ...(anyway ? [true] : []),
     ...(verifyDelivery ? ['verify-delivery', free] : []),
-    ...(continued ? [deadline] : []),
+    ...(continued ? [budget ?? legacyDeadline] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a

@@ -1455,7 +1455,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
       return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
     })
     expect(messages()).toHaveLength(1)
-    node.proxy.intercept = undefined
+    node.proxy.intercept = null
     await turn(node, 'UserPromptSubmit', prompt)
     expect(runs()).toEqual([{ phase: 'started' }])
     expect(prompts(node.box)).toHaveLength(1)
@@ -1465,10 +1465,12 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     expect(prompts(node.box)).toHaveLength(1)
 
     const schedule = join(stateFolder(pair.master.box), 'schedule')
-    await waitFor('previous continuation retired', async () =>
-      !readdirSync(schedule).some(f =>
-        f.endsWith('.json') && readFileSync(join(schedule, f), 'utf8').includes('atlas-1 checkpoint rev'),
-      ),
+    await waitFor(
+      'previous continuation retired',
+      async () =>
+        !readdirSync(schedule).some(
+          f => f.endsWith('.json') && readFileSync(join(schedule, f), 'utf8').includes('atlas-1 checkpoint rev'),
+        ),
     )
     const created = await cli(other.box, [
       '--session',
@@ -1493,6 +1495,13 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     await turn(node, 'Stop')
     expect(runs()).toEqual([{ phase: 'started' }])
 
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('checkpoint while waiting')).code).toBe(0)
+    expect((await cli(node.box, ['--session', sid, 'wait', 'CI'])).code).toBe(0)
+    await turn(node, 'Stop')
+    expect(runs()).toEqual([{ phase: 'started' }])
+    expect((await cli(node.box, ['--session', sid, 'doing', 'Next checkpoint'])).code).toBe(0)
+
     const working = codexPane(node.box, 'working')
     node.box.state({
       'api snapshot': { result: { snapshot: { panes: [working], tabs: [], workspaces: [] } } },
@@ -1516,10 +1525,13 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     await node.proxy.cut('drop')
     const heldFile = await waitFor('offline candidate remains queued before dispatch', async () => {
       if ((offlineRun() as { phase?: string } | null)?.phase !== 'queued') return
-      return readdirSync(schedule).filter(f => f.endsWith('.json')).map(f => join(schedule, f)).find(f => {
-        const entry = JSON.parse(readFileSync(f, 'utf8'))
-        return entry.kind === 'thread-continuation' && entry.key === target && typeof entry.pendingSince === 'number'
-      })
+      return readdirSync(schedule)
+        .filter(f => f.endsWith('.json'))
+        .map(f => join(schedule, f))
+        .find(f => {
+          const entry = JSON.parse(readFileSync(f, 'utf8'))
+          return entry.kind === 'thread-continuation' && entry.key === target && typeof entry.pendingSince === 'number'
+        })
     })
     const held = JSON.parse(readFileSync(heldFile, 'utf8'))
     writeFileSync(heldFile, JSON.stringify({ ...held, pendingSince: Date.now() - 31_000 }))
@@ -1553,6 +1565,64 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
           .enabled === 0,
     )
     expect((await state('checkpoint from replacement agent')).code).not.toBe(0)
+
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [idle], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: idle } },
+      'pane get': { result: { pane: idle } },
+      'agent prompt': { result: {} },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+    })
+    node.proc.send('refresh')
+    await waitFor('node sees the restored Codex pane', async () => {
+      const { items } = await fetch(`${node.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; agent: string }) => i.key === sid && i.agent === 'codex')
+    })
+
+    const nodeMessage = (text: string, legacyDeadline: number) =>
+      fetch(`${node.url}/api/session/${sid}/message`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({
+          text,
+          session: sid,
+          draft: true,
+          continuationBudgetMs: 30_000,
+          continuationDeadline: legacyDeadline,
+        }),
+      }).then(r => r.json())
+    for (const [command, label] of [
+      ['wait', 'Waiting for CI'],
+      ['ask', 'Approve checkpoint?'],
+    ] as const) {
+      expect((await cli(node.box, ['--session', sid, command, label])).code).toBe(0)
+      expect(await nodeMessage(label, Date.now() + 30_000)).toMatchObject({ ok: false })
+      expect(prompts(node.box)).toHaveLength(1)
+      expect((await cli(node.box, ['--session', sid, 'doing', 'Ready'])).code).toBe(0)
+    }
+
+    // A legacy timestamp from a clock one minute behind must not override the node's local budget.
+    const skewPrompt = '[board reminder; thread continuation] node-local budget test'
+    const delivery = nodeMessage(skewPrompt, Date.now() - 30_000)
+    try {
+      await waitFor(
+        'native input with clock skew',
+        async () => {
+          return prompts(node.box).some(p => p[3] === skewPrompt)
+        },
+        5000,
+      )
+      appendFileSync(
+        rollout(node.box),
+        `${JSON.stringify({
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: skewPrompt }] },
+        })}\n`,
+      )
+      expect(await delivery).toMatchObject({ ok: true, codexDeliveryConfirmed: true })
+    } finally {
+      await delivery
+    }
   } finally {
     db.close()
   }

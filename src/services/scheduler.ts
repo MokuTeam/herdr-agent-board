@@ -177,7 +177,7 @@ export interface RemoteDelivery {
       noWake: boolean
       draft?: boolean
       verifyDelivery?: boolean
-      continuationDeadline?: number
+      continuationBudgetMs?: number
     },
   ): Promise<RemoteSent>
 }
@@ -783,7 +783,7 @@ export function startScheduler({
       idle: true,
       noWake: false,
       verifyDelivery: true,
-      continuationDeadline: Date.now() + CONTINUATION_TIMEOUT_MS,
+      continuationBudgetMs: CONTINUATION_TIMEOUT_MS,
     })
     // A pre-link refusal or explicit busy response proves the native input was never inserted.
     if (result.ok || result.deliveryUnknown) return
