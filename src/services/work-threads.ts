@@ -607,14 +607,14 @@ export function askOwner(ctx: ThreadsCtx, head: ThreadHead, question: string): W
 }
 
 /** The flags `board thread set` takes on this board: --ref with case files, --verify with verified done. */
-function settable(ctx: Pick<ThreadsCtx, 'cfg'>): string {
+function settable(ctx: Pick<ThreadsCtx, 'cfg'>, head: ThreadHead): string {
   const flags = [
     '--title',
     '--assignee',
     '--lane',
     '--parent',
     ...(ctx.cfg.cases ? ['--ref'] : []),
-    '--continue',
+    ...(ctx.cfg.cases || (head.assignee?.kind === 'session' && parseNodeKey(head.assignee.key)) ? ['--continue'] : []),
     ...(ctx.cfg.verify ? ['--verify'] : []),
   ]
   return `${flags.slice(0, -1).join(', ')} or ${flags.at(-1)}`
@@ -635,7 +635,12 @@ function mayEnableContinuation(ctx: ThreadsCtx, assignee: Party | null | undefin
   const paired = parseNodeKey(key)
   if (!paired) casesOn(ctx)
   if (!isCodexSession(paired?.key ?? key) || agent !== CODEX_AGENT)
-    throw new ThreadError('unsupported_assignee', '--continue requires a verified Codex session')
+    throw new ThreadError(
+      'unsupported_assignee',
+      paired
+        ? '--continue requires a verified paired Codex session'
+        : '--continue requires an assigned local Codex session',
+    )
 }
 
 /** `board thread set`: the head's own fields, as an entry with no text. */
@@ -693,7 +698,7 @@ export function setFields(
     if (input.parent) parentFor(ctx, input.parent, head)
     set.parent = input.parent?.id ?? null
   }
-  if (!Object.keys(set).length) throw new ThreadError('empty', `nothing to set: ${settable(ctx)}`)
+  if (!Object.keys(set).length) throw new ThreadError('empty', `nothing to set: ${settable(ctx, head)}`)
   const same = set.ref && isOpen(head.status) ? sameRefOpen(ctx, set.ref, set.lane ?? head.lane, head.id) : undefined
   const w = postEntry(ctx, head, { set })
   return same ? { ...w, sameRef: same } : w
