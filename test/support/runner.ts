@@ -65,6 +65,18 @@ if (mode === 'open') {
   const { startServer } = await import('../../src/server/app.ts')
   const { defaultDeps } = await import('../../src/services/deps.ts')
   const given = input<Config>()
+  // Redirect only the Bot API request to the test's loopback fixture.
+  const telegramFixture = process.env.TEST_TELEGRAM_HTTP
+  if (telegramFixture) {
+    const http = fetch
+    globalThis.fetch = Object.assign(
+      (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+        typeof input === 'string' && input.startsWith('https://api.telegram.org/bot')
+          ? http(telegramFixture, init)
+          : http(input, init),
+      { preconnect: http.preconnect },
+    )
+  }
   // TEST_LIVE_CONFIG: the config.json the test wrote, read again as it changes (as
   // entrypoints/server.ts has it); each reload is signalled. The port is still the one handed in.
   const live = !!process.env.TEST_LIVE_CONFIG

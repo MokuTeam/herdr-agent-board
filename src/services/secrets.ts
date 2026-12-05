@@ -6,6 +6,7 @@
 // Every step leaves an audit line in secrets/audit.jsonl in the state folder: who asked, the sink,
 // the field names, the parameters, when, what came of it. Never a value: the values are in the
 // submit's memory only, until the sink is written.
+
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -15,6 +16,7 @@ import { allCards, readCard, updateCard } from '../adapters/cards.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { writeSink } from '../adapters/secret-sinks.ts'
+import { ensureTelegramSecretDir, telegramSecretDir } from '../adapters/telegram-notifications.ts'
 import { calendarConfig, SOURCE_ID } from '../core/calendar.ts'
 import { t } from '../core/lang.ts'
 import {
@@ -40,11 +42,36 @@ import {
   writingNow,
 } from '../core/secrets.ts'
 import type { SetupCheck } from '../core/setup.ts'
+import { telegramNotificationsConfig } from '../core/telegram-notifications.ts'
 import { cleanText } from '../core/time.ts'
 import type { Config, Translator } from '../core/types.ts'
 
-export const secretsOf = (cfg: Pick<Config, 'secrets'> & { calendar?: unknown }): SecretsConfig =>
-  secretsConfig(withCalendarSink(cfg), { home: homedir() })
+export function secretsOf(cfg: Pick<Config, 'secrets' | 'calendar' | 'telegramNotifications'>): SecretsConfig {
+  const raw = withCalendarSink(cfg)
+  const destination = telegramNotificationsConfig(cfg.telegramNotifications)
+  if (!destination || (raw != null && !isRecord(raw))) return secretsConfig(raw, { home: homedir() })
+  const own = isRecord(raw) ? raw : {}
+  if (own.sinks !== undefined && !isRecord(own.sinks)) return secretsConfig(raw, { home: homedir() })
+  const sinks = isRecord(own.sinks) ? own.sinks : {}
+  if (Object.hasOwn(sinks, 'telegram-notifications')) return secretsConfig(raw, { home: homedir() })
+  return secretsConfig(
+    {
+      ...own,
+      sinks: {
+        ...sinks,
+        'telegram-notifications': {
+          kind: 'file',
+          title: 'Board Telegram notification bot',
+          folder: telegramSecretDir(),
+          name: `${destination.profile}.json`,
+          format: 'json',
+          template: { token: '{{token}}' },
+        },
+      },
+    },
+    { home: homedir() },
+  )
+}
 
 /**
  * config.json's `secrets` with the calendar's own sink (#328) beside the owner's: while the
@@ -170,7 +197,7 @@ export interface AskInput {
 
 /** An agent's request on its card, once the sink takes it. */
 export function askSecret(
-  cfg: Pick<Config, 'secrets'>,
+  cfg: Pick<Config, 'secrets' | 'calendar' | 'telegramNotifications'>,
   by: { key: string; name: string },
   input: AskInput,
   now = Date.now(),
@@ -330,7 +357,7 @@ export interface Submit {
  * the first), and the request is ok, or stays pending with why it failed.
  */
 export async function submitSecret(
-  cfg: Pick<Config, 'secrets'> & { calendar?: unknown },
+  cfg: Pick<Config, 'secrets' | 'calendar' | 'telegramNotifications'>,
   id: string,
   input: Submit,
   now = Date.now(),
@@ -369,6 +396,8 @@ export async function submitSecret(
   // the claim goes whatever happens after it: settled ok, or freed for another try
   let settled = false
   try {
+    if (sink.id === 'telegram-notifications' && sink.kind === 'file' && sink.folder === telegramSecretDir())
+      ensureTelegramSecretDir()
     const result = await writeSink({ sink, params: r.params, fields, values, bwSession: session })
     const at = Date.now()
     if (result.ok) {

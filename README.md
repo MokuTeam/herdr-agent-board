@@ -181,6 +181,26 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+### Outgoing Telegram notices
+
+Each Board installation can opt in to a private Telegram chat and, optionally, one topic. Add
+`"telegramNotifications": { "on": true, "profile": "default", "chatId": 123456789, "boardUrl": "https://board.example/" }`
+to its Board configuration, with an optional numeric `threadId`. For a paired installation,
+`boardUrl` is the owner's authenticated master Board origin. An unpaired installation uses its
+own authenticated origin. Use the existing owner access rules on that origin.
+
+Request the token field with `board secret request --title "Telegram notification bot" --sink telegram-notifications --field token`
+and enter it in Board's masked form. Use the built-in sink ID for this integration. The token is
+stored in that installation's private sink file. Turning `on` off stops outbound notifications.
+
+Board sends a generic summary and a session link for a Board ask or an open terminal dialog with
+a stable tool-call ID. It omits question text, dialog content and session names from messages.
+Unidentified blocked panes stay visible in Board. When a send has an uncertain outcome, the
+local delivery ledger keeps it as unknown and Board suppresses replays. The notice marker
+can help compare a delivered message with the ledger. The Bot API has no built-in
+reconciliation of these unknown sends. Team desktop notifications and Wake replies keep their
+existing routes.
+
 ## Codex
 
 For panes herdr reports as `codex`, the board reads the rollout in
