@@ -240,6 +240,15 @@ test('below 512 MB available the node answers full; a profile it lacks or that i
   assert.equal(n.starts.length, 0)
 })
 
+test('Windows admits a placed Claude start when the default launch environment has OAuth', async () => {
+  const root = tmp()
+  const node = nodeWith(root, { platform: 'win32', hasClaudeOAuth: async () => true })
+  rmSync(join(node.profileDir, '.credentials.json'))
+  const source = { kind: 'path', cwd: root, worktree: null }
+  assert.equal((await createNodeLaunch(node.deps).answer(repoBody({ source }))).status, 202)
+  assert.equal(node.starts.length, 1)
+})
+
 test('a repository missing on the node is cloned under <workRoot>/<host>/<path>; a checkout with changes answers repo', async () => {
   const root = tmp()
   const { seed } = remote(root)
