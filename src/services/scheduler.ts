@@ -57,7 +57,7 @@ import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
-import { isCodexItem, isCodexSession } from '../core/codex.ts'
+import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
@@ -276,21 +276,25 @@ export function startScheduler({
       if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) {
         try {
           const via = remoteItems ? remote?.() : null
-          const changedAssignees =
-            via && remoteItems
-              ? remoteItems().flatMap(item => {
-                  const at = parseNodeKey(item.key)
-                  return at &&
-                    isCodexSession(at.key) &&
-                    item.agent &&
+          const byKey = via && remoteItems ? new Map(remoteItems().map(item => [item.key, item])) : null
+          recoverContinuations(
+            deps,
+            all,
+            now,
+            via && byKey
+              ? key => {
+                  const at = parseNodeKey(key)
+                  const item = byKey.get(key)
+                  return !!(
+                    at &&
+                    item?.agent &&
                     item.session &&
                     via.deviceState?.(at.device) === 'online' &&
                     (!isCodexItem(item) || item.session !== at.key)
-                    ? [item.key]
-                    : []
-                })
-              : []
-          recoverContinuations(deps, all, now, changedAssignees)
+                  )
+                }
+              : undefined,
+          )
         } catch (err) {
           log(`thread continuation recovery: ${messageOf(err)}`)
         }
@@ -470,7 +474,7 @@ export function startScheduler({
         if (continuation && at) {
           if (flying.has(entry.key) || headBlocked(entry)) continue
           const item = remoteItems?.().find(i => i.key === entry.key)
-          if (!via || via.deviceState?.(at.device) !== 'online' || !item) {
+          if (via?.deviceState?.(at.device) !== 'online' || !item) {
             holdPairedContinuation(entry, now)
             continue
           }
@@ -765,7 +769,7 @@ export function startScheduler({
 
   function holdPairedContinuation(entry: ScheduleEntry, now: number): void {
     const since = entry.pendingSince
-    if (since === undefined) updateEntry(entry.id, e => ({ ...e, pendingSince: now }))
+    if (typeof since !== 'number') updateEntry(entry.id, e => ({ ...e, pendingSince: now }))
     else if (now - since >= CONTINUATION_TIMEOUT_MS && continuationReady(entry, listEntries()))
       settleContinuation(entry, 'missed')
   }

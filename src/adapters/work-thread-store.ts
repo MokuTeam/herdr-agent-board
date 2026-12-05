@@ -321,6 +321,17 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
   return (db.db.query(sql).all(...params) as HeadRow[]).map(headOf)
 }
 
+export function pairedContinuationThreads(db: BoardDb): ThreadHead[] {
+  return (
+    db.db
+      .query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE continue_local = 1
+        AND json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') LIKE '@%:%'`)
+      .all() as HeadRow[]
+  )
+    .map(headOf)
+    .filter(head => head.scope === 'local')
+}
+
 /** The threads that carry an outside reference (#488), whatever their status; the caller matches them (core/work-cases.ts sameRef). */
 export function threadsWithRef(db: BoardDb): ThreadHead[] {
   return (

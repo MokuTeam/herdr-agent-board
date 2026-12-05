@@ -92,6 +92,7 @@ import {
   filePath,
   newThread,
   openAsk,
+  pairedCheckpointWriter,
   postEntry,
   setFields,
   type ThreadsCtx,
@@ -276,11 +277,14 @@ export function parseArgs(
       values.set(a, [...(values.get(a) ?? []), v])
       i++
     } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
-    else if (a.startsWith('--') && flags)
-      throw new Usage(`board thread ${sub} does not take ${a} (put -- before text that starts with --)`)
+    else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
   return { words, one: f => values.get(f)?.at(-1), all: f => values.get(f) ?? [], has: f => bare.has(f) }
+}
+
+function unknownFlag(sub: string, flag: string): Usage {
+  return new Usage(`board thread ${sub} does not take ${flag} (put -- before text that starts with --)`)
 }
 
 export interface ThreadAskSettled {
@@ -747,6 +751,8 @@ class Run {
         const note = sub === 'done' && a.one('--summary') === undefined ? '' : text
         const waiting = a.one('--waiting')
         const state = a.one('--state')
+        if (state !== undefined && !this.cfg.cases && !pairedCheckpointWriter(head, this.ctx.actor))
+          throw unknownFlag(sub, '--state')
         const needPrev = settle || head.status === 'owner' || status === 'done' || status === 'dropped'
         const prevEntries = needPrev ? entriesOf(this.db, head.id) : []
         const prevAsk = needPrev ? openAsk(head, prevEntries) : null

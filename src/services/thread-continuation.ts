@@ -3,7 +3,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
-import { appendEntry, getThread, listThreads } from '../adapters/work-thread-store.ts'
+import { appendEntry, getThread, pairedContinuationThreads } from '../adapters/work-thread-store.ts'
 import { CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
@@ -276,13 +276,14 @@ export function recoverContinuations(
   deps: Deps,
   entries: ScheduleEntry[],
   now: number,
-  changedAssignees: readonly string[] = [],
+  pairedIdentityChanged?: (key: string) => boolean,
 ): void {
   withThreadsDb(false, db => {
     if (!db || db.newer) return
-    for (const key of changedAssignees) {
-      for (const head of listThreads(db, { assignee: key, closed: true })) {
-        if (head.scope !== 'local' || !head.continueLocal) continue
+    if (pairedIdentityChanged) {
+      for (const head of pairedContinuationThreads(db)) {
+        const key = head.assignee?.kind === 'session' ? head.assignee.key : ''
+        if (!parseNodeKey(key) || !pairedIdentityChanged(key)) continue
         db.write('thread-continuation', tx => {
           const live = getThread(db, head.id)
           if (!live?.continueLocal || !isSession(live.assignee, key)) return

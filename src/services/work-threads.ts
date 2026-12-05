@@ -620,7 +620,7 @@ function settable(ctx: Pick<ThreadsCtx, 'cfg'>, head: ThreadHead): string {
   return `${flags.slice(0, -1).join(', ')} or ${flags.at(-1)}`
 }
 
-function pairedCheckpointWriter(head: ThreadHead, actor: Party): boolean {
+export function pairedCheckpointWriter(head: ThreadHead, actor: Party): boolean {
   return (
     head.scope === 'local' &&
     head.continueLocal === true &&
