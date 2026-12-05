@@ -45,7 +45,7 @@ function workdeskExecutor(raw: unknown, session: string | undefined): boolean {
 }
 
 const workdeskQuestion =
-  '- Workdesk rule 8: ask the owner only on the Workdesk task card via report_task with status "waiting" and 2–4 options. Notify the Orchestrator that the question is on the card. Keep the question out of Board cards, threads and notifications.'
+  '- Workdesk rule 8: Put one question on the Workdesk task card via `report_task` with `status: "waiting"` and `waiting_on: "owner"`, with 2–4 options. Put the same question and a link to the task card on the Board card via `board ask`. After the owner answers on either card, clear both with `board doing "<next step>"` and `report_task` with `status: "doing"`. No questions in threads and no notification to the Orchestrator.'
 
 const claudeReminder =
   "  Claude's CronCreate and ScheduleWakeup reminders disappear when the Claude session sleeps or restarts. Board reminders survive both."

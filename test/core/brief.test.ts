@@ -185,11 +185,11 @@ test('MCP-first brief (#911): names MCP tools first, fallback once, and stays no
   assert.match(waitReminder({ wait: 'CI' }, false), /board doing \/ done \/ wait/)
 })
 
-test('only explicitly configured native executors get Workdesk guidance in both brief modes', () => {
-  const env = { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p3' }
-  const configured = { ...cfg, workdesk: { workerBriefSessions: ['worker-id'] } }
-  for (const agent of ['Claude', 'Codex'] as const) {
-    for (const mcp of [true, false]) {
+const env = { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p3' }
+const configured = { ...cfg, workdesk: { workerBriefSessions: ['worker-id'] } }
+for (const agent of ['Claude', 'Codex'] as const) {
+  for (const mcp of [true, false]) {
+    test(`#1122 ${agent} ${mcp ? 'MCP' : 'CLI'} mirrors Workdesk questions on both cards`, () => {
       const say = (session: string, settings = configured) =>
         brief(settings, null, 'C:\\Work 50%', env, agent, null, null, [], false, null, false, null, {
           mcp,
@@ -197,8 +197,15 @@ test('only explicitly configured native executors get Workdesk guidance in both 
         })
       const worker = say('worker-id')
       const other = say('another-id')
-      assert.match(worker, /report_task with status "waiting" and 2–4 options/)
-      assert.match(worker, /Notify the Orchestrator/)
+      const questions = worker.split('\n').filter(line => line.includes('Workdesk rule 8'))
+      assert.equal(questions.length, 1)
+      const question = questions.join('')
+      assert.match(question, /report_task.*status: "waiting".*waiting_on: "owner".*2–4 options/)
+      assert.match(question, /same question.*link to the task card.*board ask/)
+      assert.match(question, /answers on either card.*board doing "<next step>".*report_task.*status: "doing"/)
+      assert.match(question, /No questions in threads/)
+      assert.match(question, /no notification to the Orchestrator/)
+      assert.doesNotMatch(question, /ask the owner only on the Workdesk|Notify the Orchestrator that/)
       assert.match(worker, /Workdesk rule 10/)
       assert.doesNotMatch(worker, /short question|^- board ask/m)
       assert.doesNotMatch(other, /Workdesk rule|report_task/)
@@ -214,6 +221,6 @@ test('only explicitly configured native executors get Workdesk guidance in both 
           /CronCreate and ScheduleWakeup reminders disappear when the Claude session sleeps or restarts/,
         )
       }
-    }
+    })
   }
-})
+}
