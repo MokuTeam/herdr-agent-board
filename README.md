@@ -1252,6 +1252,79 @@ failure, the old session stays untouched.
 `src/core/handoff.ts`, `src/services/handoff.ts`, `web/src/hooks/useHandoff.ts`,
 `web/src/components/fork/HandoffPop.tsx`.
 
+## Switch
+
+`board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust]` (or
+`--session <id|name|pane>`) moves a live Claude Code session to Antigravity (`agy`), or an agy
+session to Claude Code, in its own pane and with its whole conversation, not a summary as Handoff
+gives. The card stays the same card under the new session's id: its lane, note, threads, time,
+schedule and chain go along (`sessionLog` names the log the conversation is kept in).
+
+The move runs in the command's own process, never in the web board's (a session file can be
+hundreds of megabytes): it reads the source into the session log while it still runs, has it
+leave its pane (`/exit`), reads what it wrote up to then, writes the target's session (a Claude
+Code session file, or an agy conversation database), types the target's `board resume` line in
+the pane, waits for it to come up on its own session id (`--trust` answers Yes to a folder trust
+dialog for the session's own folder, and leaves one for another folder to you), and then asks the web board to take the card along (`POST /api/switch/commit`). What did
+not travel as it was (an image Claude does not take, an agy step that had not settled) is listed in
+the outcome by kind and count.
+
+It refuses, with nothing changed, when the session is mid-turn, in a dialog, has text in its input
+box or helpers running, is in another agent than Claude Code or agy, has a turn-resume, restart or
+sleep waiting in the schedule, when the separate herdr-wake plugin runs (turn it off, or use
+Handoff), when the web board is off or does not answer, when the log's head cannot be read or lost
+its mark of a session the board wrote, when an agy step still runs, or when agy's storage is of a
+version the board does not know. Once the source left its pane, a failure undoes the move: the
+target's files are removed (an agy conversation through `agy conversations clean`), the source is
+started again in the pane. While a move is under way, the page's actions that type into the pane
+(a message, Stop, Send now, an answer, wake, sleep, restart, archive, handoff, a side question)
+are refused with a line that says so, and so is `board archive`; reminders, `board send` and
+other scheduled runs wait and go to the session the card ends up with, and so do `board send
+--now`, which falls back to the schedule as it does for a session in a dialog, and your answer to
+the session's thread question or decision. Every other write of the board into the pane (wake, a
+tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
+the pane alone until the move ends (`src/adapters/pane-guard.ts`).
+
+A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
+its start, and looks again every 30 seconds while that folder is there (it goes with its last
+record), and `board switch` asks it to before a new move of the card (`POST
+/api/switch/recover`), from what the pane shows, without reading the conversation again. What it
+cannot settle by itself (the target was used, the pane runs something else, the card cannot take
+the new session's id as that id holds something of its own) it keeps as it is, says once in its
+log, and names in each refusal of the card's actions, with the way out. While a move is kept, the
+board shows what runs in the pane (the target, as a card of its own, or whatever took the pane), and
+the card that moved is on no board: its source runs nowhere. Actions on the pane's card are refused
+with the kept move's reason, and so is a new move into that pane. `board switch <word> --give-up`
+finds the move by its record (the card's key, either session's id, the pane or the card's name; a
+pane only while it holds the move's terminal as the pane guard reads it: herdr names that terminal
+there, names none, or does not answer, as herdr gives a pane's id out again). A word
+that names more than one move is refused with each one's name and the command that gives it up
+(on a node a master claimed, its `@<node>:<key>` on the master): give-up never picks one. It
+leaves everything where it is (the card, its threads and the log with the source; the target as a
+session of its own with its files), has wake let go of the pane and gives the pane its label back.
+Its line says where each side runs now, the line that starts the source again (`board resume <id>
+--profile <p>` or `board resume --agy <id>`), and how many schedule entries wait for the card: they
+go once the source runs again, or a one-off is missed after `scheduleWaitMin`. It is refused while
+the move's process runs, and a move whose card went with the target already is finished instead. A
+record holds its pane only while herdr shows the move's terminal there, and a pid only while the
+process that started the move has it: the record holds the system's stamp of that process's start
+(the start time in `/proc/<pid>/stat` on Linux, `ps -o lstart` on macOS, the CreationDate on
+Windows), compared as text, no clock read. A record without a stamp (from an earlier build, or
+written where the system does not say) and a machine where the stamp cannot be read go by the pid
+alone: a pid given out again reads as the move's until that process ends.
+`POST /api/session/<key>/switch` with `{ to, model?, trust? }`
+runs `board switch --json` as a child of the web board; `{ giveUp: true }` gives the move up there,
+by its record.
+
+A session of another device moves on that device, asked through the master (`board switch` on the
+master, or its page). A node a master claimed refuses `board switch` typed on it and from its own
+page: only what comes through the master's door runs there, so a kept move there names the
+master's command (`board switch @<node>:<key> --give-up` on the master). The master takes its own threads, time
+and schedule of the session along to the new key when its request is answered, and also from the
+chain the moved card shows in the node's payload, so a move whose answer it lost, or one cut short
+that the node finished later, is followed too. Code: `src/core/session-switch.ts`, `src/services/session-switch.ts`,
+`src/entrypoints/switch-cli.ts`, `src/server/routes/switch.ts`.
+
 ## When a card is under "Needs me"
 
 1. A dialog holds the session in the terminal (permission prompt, question form, MCP input, a pi

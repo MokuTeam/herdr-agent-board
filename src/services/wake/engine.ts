@@ -571,15 +571,21 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return panes
   }
 
-  /** Whether `target` names a held pane: by its id, the session held there, or the pane of the session it names. */
-  function heldTarget(target: unknown, snap: SeenSnapshot): boolean {
+  /**
+   * Whether `target` names a held pane: by its id, the session held there, or the pane of the session
+   * it names, found as sleep finds it (Claude's, else the pi, agy or Codex session a pane runs).
+   */
+  function heldTarget(target: unknown, snap: HerdrSnapshot): boolean {
     if (!holds.size) return false
     const want = String(target ?? '')
       .trim()
       .toLowerCase()
     for (const [pane, h] of [...holds])
       if ((pane.toLowerCase() === want || h.session.toLowerCase() === want) && holdOf(pane)) return true
-    return !!holdOf(find(target, snap)?.pane)
+    const named =
+      find(target, snap)?.pane ??
+      (piPane(target, snap) ?? agyPane(target, snap) ?? agyPane(target, snap, CODEX_AGENT))?.pane_id
+    return !!holdOf(named)
   }
 
   /** Sleepers whose pane wake closed or moved to another device, or whose session went to the archive: forgotten (#204, #631, #888). */

@@ -643,6 +643,14 @@ export function nodeKey(device: string, key: string): string {
   return `@${device}:${key}`
 }
 
+/** A node's error code (the master's door or the node's own answer) put into words; any other as it is. */
+export function nodeErrorLine(raw: string, device: string): string {
+  if (raw === 'node-offline') return `node "${device}" is not reachable now`
+  if (raw === 'node-api') return `node "${device}" runs an incompatible board version: update it first`
+  if (raw === 'gone') return 'that session is no longer on the board'
+  return raw
+}
+
 /** Whether a session of this lane may run on another device: `nodes.lanes` is "all" or names it. */
 export function laneMayLeave(cfg: NodesConfig, lane: string): boolean {
   return cfg.lanes === 'all' || cfg.lanes.includes(lane.trim().toLowerCase())

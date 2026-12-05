@@ -1,6 +1,6 @@
 import { expect, onTestFinished, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { updateArchived } from '../../src/adapters/archive-store.ts'
 import { addBoardEvent as addCalEvent } from '../../src/adapters/calendar-store.ts'
@@ -654,4 +654,66 @@ test('the marker is made whole and once: a second one is refused, a temporary fi
   writeFileSync(`${file}.12345.new`, '{"from":"')
   expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: true })
   expect(markers()).toEqual(['card-rekey.json.12345.new'])
+})
+
+test("a move cut short whose board.db does not open stops as a failed step, not at the web board's start, and finishes once it opens", async () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  const root = isolatedHome()
+  seed(from, to, true)
+  setEnv('BOARD_CARD_REKEY_RETRY_MS', '40')
+  // A stop cut the move short before its first step, and board.db does not open meanwhile.
+  createFile(cardRekeyFile(), JSON.stringify({ id: 'm1', from, to, at: AT, done: [] }))
+  const parts = ['', '-wal', '-shm'].map(s => `${dbFile()}${s}`).filter(f => existsSync(f))
+  for (const f of parts) renameSync(f, `${f}.good`)
+  mkdirSync(dbFile())
+  const logs: string[] = []
+  const r = finishCardRekey({ log: line => logs.push(line) })
+  expect(r).toMatchObject({ ok: false, why: 'failed', db: 'old', moved: [] })
+  expect(r && !r.ok ? r.retryAt : undefined).toBeGreaterThan(Date.now() - 1000)
+  expect(logs.filter(l => l.startsWith(`card rekey: the move of ${from} to ${to} stopped: `))).toHaveLength(1)
+  expect(pendingCardRekey()).toMatchObject({ from, to, done: [] })
+
+  rmdirSync(dbFile())
+  for (const f of parts) renameSync(`${f}.good`, f)
+  for (let i = 0; i < 300 && pendingCardRekey(); i++) await Bun.sleep(10)
+  expect(pendingCardRekey()).toBeNull()
+  expect(leftovers(snapshot(root), from, to)).toEqual([])
+})
+
+test("what the finishing of a move throws past its own handling ends that try, not the web board's start", () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  isolatedHome()
+  seed(from, to, true)
+  setEnv('BOARD_LOCK_TIMEOUT_MS', '50')
+  mkdirSync(`${teamAgentsFile()}.lock`)
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'failed' })
+  // The step fails again, and this time the log it is told to throws as well.
+  const logs: string[] = []
+  const r = finishCardRekey({
+    log: line => {
+      if (line.includes(' stopped: ')) throw new Error('the log is gone')
+      logs.push(line)
+    },
+  })
+  expect(r).toMatchObject({ ok: false, why: 'failed', error: 'the log is gone', db: 'new' })
+  expect(r && !r.ok ? r.left.slice(0, 1) : []).toEqual(['team-agents'])
+  expect(logs).toEqual([`card rekey: the move of ${from} to ${to} did not finish: the log is gone`])
+  expect(pendingCardRekey()).toMatchObject({ from, to })
+
+  rmdirSync(`${teamAgentsFile()}.lock`)
+  expect(finishCardRekey(ctx)).toMatchObject({ ok: true })
+})
+
+test('a marker that does not read as a move is left as it is, and the log says what it costs', () => {
+  const [from, to] = SHAPES[0] as [string, string]
+  isolatedHome()
+  seed(from, to, true)
+  writeFileSync(cardRekeyFile(), '{"from":')
+  const logs: string[] = []
+  expect(finishCardRekey({ log: line => logs.push(line) })).toBeNull()
+  expect(logs).toEqual([
+    'card rekey: card-rekey.json does not read as a move and is left as it is: no card can move until it is removed',
+  ])
+  expect(readFileSync(cardRekeyFile(), 'utf8')).toBe('{"from":')
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'refused' })
 })

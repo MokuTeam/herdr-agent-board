@@ -10,8 +10,10 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { defaultAgyRoot } from '../adapters/agy-home.ts'
 import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
+import { agyProcessIn } from '../adapters/agy-processes.ts'
 import { listArchive } from '../adapters/archive-store.ts'
 import { allCards, readCard } from '../adapters/cards.ts'
 import {
@@ -98,7 +100,9 @@ import {
   sshVersion,
   writePidRecord,
 } from '../adapters/ssh.ts'
+import { switchesDir } from '../adapters/switch-records.ts'
 import { rekeyTimeSession } from '../adapters/time-store.ts'
+import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
 import { boardPatcher } from '../core/board-patch.ts'
@@ -114,6 +118,7 @@ import { itemLane } from '../core/categories.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { journalConfig } from '../core/journal.ts'
 import { t } from '../core/lang.ts'
+import { agyCommand } from '../core/launch/agents.ts'
 import {
   BOARD_SLICES_PATH,
   BULK_FIELD,
@@ -272,8 +277,20 @@ import { startScheduler } from '../services/scheduler.ts'
 import { auditBundle, giveSecret } from '../services/secrets.ts'
 import { createSelfUpdate } from '../services/self-update.ts'
 import { createServerSetup } from '../services/server-setup.ts'
+import {
+  boardWakeOf,
+  commitRecorded,
+  commitSwitch,
+  giveUpMove,
+  type RecoverPorts,
+  recoverSwitches,
+  switchMaster,
+  switchRunMs,
+  tellAfterMove,
+} from '../services/session-switch.ts'
 import { createSetupChecks } from '../services/setup-check.ts'
 import { sleepMany } from '../services/sleep.ts'
+import { createSwitchFollow, followSwitch } from '../services/switch-follow.ts'
 import { createTeamConfirm } from '../services/team-confirm.ts'
 import { createTeam } from '../services/team-hub.ts'
 import { createTeamNotify, type TeamNotify } from '../services/team-notify.ts'
@@ -290,6 +307,7 @@ import {
   type TunnelPlan,
 } from '../services/tunnel.ts'
 import { createTurnResume } from '../services/turn-resume.ts'
+import { reportAgySession } from '../services/wake/agy.ts'
 import { createWakeControl, startWakeStart } from '../services/wake/control.ts'
 import { createWorkHub, type WorkHub } from '../services/work-hub.ts'
 import { keepThreadsDb, threadsPayload, withThreadsDb } from '../services/work-threads.ts'
@@ -300,7 +318,7 @@ import { workdeskNodeReminderDoor } from '../services/workdesk-node-reminders.ts
 import { createWorkdeskWatcher } from '../services/workdesk-watcher.ts'
 import { createBoardState } from './board-state.ts'
 import { dispatch, json, peerOf, type Route } from './http.ts'
-import { createNodeListener, type NodeListener } from './node-listener.ts'
+import { createNodeListener, doorMaster, type NodeListener } from './node-listener.ts'
 import { createRemoteListener } from './remote.ts'
 import { accessRoutes } from './routes/access.ts'
 import { archiveRoutes } from './routes/archive.ts'
@@ -336,6 +354,7 @@ import { setupRoute } from './routes/setup.ts'
 import { sleepRoute } from './routes/sleep.ts'
 import { spendRoutes } from './routes/spend.ts'
 import { staticRoute } from './routes/static.ts'
+import { runSwitchChild, switchRoutes } from './routes/switch.ts'
 import { teamRoutes } from './routes/team.ts'
 import { teamNotifyRoutes, teamReveal } from './routes/team-notify.ts'
 import { terminalRoute } from './routes/terminal.ts'
@@ -1531,6 +1550,67 @@ export async function startServer({
     ) ?? { threads: 0, time: 0 }
   const openThreads = (key: string): string[] => withThreadsDb(false, db => (db ? openThreadKeys(db, key) : [])) ?? []
 
+  // A move to the other agent (#1117, services/session-switch.ts): the card follows it here, and a
+  // move cut short is finished or undone here, one at a time: at the start, then on a timer while
+  // <state>/switches is there (a target that comes up late, a record a command stopped after the
+  // start left). A round with no record is one look at that folder. No conversation is read or
+  // rendered in this process.
+  const rekeyCtx = { journal: journal.keys, log }
+  let switchTurn: Promise<unknown> = Promise.resolve()
+  const recoverPorts = (): RecoverPorts => {
+    let agyProgram: string[] = ['agy']
+    try {
+      agyProgram = agyCommand(cfg.launch?.agy)
+    } catch {}
+    return {
+      io: cliWakeHerdr,
+      agyRoot: defaultAgyRoot(),
+      agyProgram,
+      commit: async m => commitSwitch(rekeyCtx, m),
+      log,
+      now: Date.now,
+      wake: boardWakeOf(deps.wake),
+      // As the scheduler reads it (services/scheduler.ts patience).
+      waitMin: Number(cfg.scheduleWaitMin) > 0 ? Number(cfg.scheduleWaitMin) : 240,
+      agyOps: {
+        agyProcess: pane => agyProcessIn(pane),
+        reportSession: (pane, session) => reportAgySession(pane, session, deps.agy.transcriptPath(session)),
+      },
+    }
+  }
+  /** One at a time: a look, a give-up and a commit never cross on the same record. */
+  const inSwitchTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = switchTurn.then(fn)
+    switchTurn = next.catch(() => {})
+    return next
+  }
+  const recoverSwitch = (key?: string) => inSwitchTurn(() => recoverSwitches(recoverPorts(), key))
+  // A master follows its nodes' moves (services/switch-follow.ts), each once in this process.
+  const switchFollow = createSwitchFollow(followSwitch, log)
+  const switchLookMs = knobMs('BOARD_SWITCH_LOOK_MS', 30_000)
+  let switchLook: ReturnType<typeof setTimeout> | null = null
+  let switchLooking = true
+  const lookAtSwitches = (): void => {
+    const again = (ms: number): void => {
+      if (switchLooking) switchLook = setTimeout(lookAtSwitches, Math.max(1, Math.min(ms, switchLookMs)))
+    }
+    if (!existsSync(switchesDir())) {
+      again(switchLookMs)
+      return
+    }
+    recoverSwitch().then(
+      r => {
+        if (r.settled) refresh()
+        again(r.again ?? switchLookMs)
+      },
+      err => {
+        log(`switch: ${messageOf(err)}`)
+        again(switchLookMs)
+      },
+    )
+  }
+  lookAtSwitches()
+
   const htmlTickets = createHtmlTickets()
 
   // The order of main's `if` chain: the first route that answers wins.
@@ -1604,17 +1684,21 @@ export async function startServer({
         changed: () => board.publish(),
         async tell(key, text) {
           key = resolveSessionKey(key)
-          if (parseNodeKey(key) && nodeProxy) {
-            const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-            return r.ok ? { ok: true } : { ok: false, error: r.error }
-          }
-          const { t } = await import('../core/lang.ts')
-          const { collect } = await import('../services/board.ts')
-          const { send } = await import('../services/actions.ts')
-          const item = (await collect(deps)).find(i => i.key === key)
-          if (!item) return { ok: false, error: t('err.gone') }
-          const r = await send(deps, item, text)
-          return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+          const to = key
+          // During a move to the other agent (#1117), kept for the session the card ends up with.
+          return tellAfterMove(to, text, async () => {
+            if (parseNodeKey(to) && nodeProxy) {
+              const r = await nodeProxy.send(to, text, { requestId: randomUUID(), idle: false, noWake: false })
+              return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+            }
+            const { t } = await import('../core/lang.ts')
+            const { collect } = await import('../services/board.ts')
+            const { send } = await import('../services/actions.ts')
+            const item = (await collect(deps)).find(i => i.key === to)
+            if (!item) return { ok: false, error: t('err.gone') }
+            const r = await send(deps, item, text)
+            return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+          })
         },
         async clearAsk(key, question, answer) {
           const { readCard, writeCard } = await import('../adapters/cards.ts')
@@ -1685,18 +1769,21 @@ export async function startServer({
       confirm: teamConfirm,
       async tell(key, text) {
         const { t } = await import('../core/lang.ts')
-        // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
-        if (parseNodeKey(key)) {
-          if (!nodeProxy) return { ok: false, error: t('err.gone') }
-          const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-          return r.ok ? { ok: true } : { ok: false, error: r.error }
-        }
-        const { collect } = await import('../services/board.ts')
-        const { send } = await import('../services/actions.ts')
-        const item = (await collect(deps)).find(i => i.key === key)
-        if (!item) return { ok: false, error: t('err.gone') }
-        const r = await send(deps, item, text)
-        return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+        // During a move to the other agent (#1117), kept for the session the card ends up with.
+        return tellAfterMove(key, text, async () => {
+          // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
+          if (parseNodeKey(key)) {
+            if (!nodeProxy) return { ok: false, error: t('err.gone') }
+            const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
+            return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+          }
+          const { collect } = await import('../services/board.ts')
+          const { send } = await import('../services/actions.ts')
+          const item = (await collect(deps)).find(i => i.key === key)
+          if (!item) return { ok: false, error: t('err.gone') }
+          const r = await send(deps, item, text)
+          return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+        })
       },
     }),
     // Secret requests (#273): the owner's submit writes the sink, or the owner declines; the phone too.
@@ -1801,6 +1888,19 @@ export async function startServer({
     ),
     ...launchRoutes(launches, board.items),
     terminalRoute({ cfg, terminals, find: board.find, publish: board.publish }),
+    // board switch (#1117, routes/switch.ts): before the session routes, which do not know it.
+    ...switchRoutes({
+      find: board.find,
+      commit: (from, to) => commitRecorded(rekeyCtx, from, to, Date.now()),
+      recover: key => recoverSwitch(key),
+      giveUp: key => inSwitchTurn(() => giveUpMove(recoverPorts(), key)),
+      run: (argv, fromMaster) => runSwitchChild(ROOT, argv, switchRunMs(), fromMaster),
+      masterOf: req => {
+        const name = switchMaster(cfg)
+        return name === null ? null : { name, door: doorMaster(req) !== null }
+      },
+      changed: refresh,
+    }),
     // Updated once `nodes` starts so MokuPilot link calls can recognize registered node viewers.
     ...sessionRoutes({
       deps,
@@ -2759,7 +2859,12 @@ export async function startServer({
       void computerSetupInstance().sweepExpired()
     }
     nodeLinks = createNodeLinks({ cfg, log, commit: runningCommit, boardUrl: () => masterBoardUrl(cfg.tunnel) })
-    nodeLinks.onChange(id => scheduler?.wakeDevice(id))
+    const masterLinks = nodeLinks
+    masterLinks.onChange(id => {
+      scheduler?.wakeDevice(id)
+      // A node's session moved to the other agent (#1117): followed from the chain its card shows.
+      if (switchFollow.node(id, masterLinks.link(id)?.payload()?.items ?? [])) refresh()
+    })
     // Where a new session runs (#504), and the Devices row of this computer (#500): this computer's
     // own status by the code a node answers with.
     const ownStatus = createNodeStatus({
@@ -2904,6 +3009,9 @@ export async function startServer({
         const r = rekeyCardState(from, to, name)
         board.publish()
         return r
+      },
+      onNodeSwitch(from, to, name) {
+        if (switchFollow.moved(from, to, name)) refresh()
       },
       openThreads,
       cancelMasterSchedule(key) {
@@ -3371,6 +3479,8 @@ export async function startServer({
       clearInterval(selfUpdateTick)
       clearInterval(directoryTick)
       if (directoryTimer) clearTimeout(directoryTimer)
+      switchLooking = false
+      if (switchLook) clearTimeout(switchLook)
       housekeeping.close()
       for (const watcher of watchers) watcher.close()
       watchesWatcher?.close()

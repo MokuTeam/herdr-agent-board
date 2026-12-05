@@ -45,6 +45,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { pause } from '../adapters/pacing.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../adapters/pane-facts.ts'
 import { listEntries, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { type ArchiveRecord, type ArchiveReturning, archiveBlock } from '../core/archive.ts'
 import { noteOf } from '../core/board.ts'
@@ -351,6 +352,7 @@ export async function askArchive(
 ): Promise<AskArchive> {
   const block = archiveBlock(item, listEntries())
   if (block) return { ok: false, why: block }
+  if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
   const free = await freeToClose(deps, item, tr)
   if (!free.ok) return free
   const record: ArchiveRecord = {
@@ -468,6 +470,8 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   // came for it meanwhile keeps it on the board, to be delivered.
   holdEntries(key)
   if (listEntries().some(e => e.key === key && e.receipt)) return keep(r, 'archive.why.report', '', log, zone)
+  // A move to the other agent began in the undo window (#1117): the pane is the move's, the card stays.
+  if (switchUnderWay(key)) return keep(r, 'archive.why.moving', '', log, zone)
   const free = await freeToClose(deps, r)
   if (!free.ok) {
     // herdr not answering is tried again; the session itself not being free calls it off.
