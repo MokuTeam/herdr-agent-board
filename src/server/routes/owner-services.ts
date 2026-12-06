@@ -4,11 +4,13 @@ import {
   ownerServices,
   revokeOwnerService,
   setAttachmentGrant,
+  setLocalAttachmentGrant,
 } from '../../adapters/owner-services.ts'
 import { readThreads } from '../../adapters/team-store.ts'
-import { isAttachmentThread, isOwnerServiceKey } from '../../core/owner-services.ts'
+import { isAttachmentThread, isOwnerServiceKey, localAttachmentScope } from '../../core/owner-services.ts'
 import { validName } from '../../core/team.ts'
 import type { OwnerAction } from '../../core/team-confirm.ts'
+import { localAttachment } from '../../services/local-attachment-read.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import { json, type Route } from '../http.ts'
 import { isLoopback } from './mcp.ts'
@@ -18,6 +20,7 @@ export function ownerServicesRoutes(
   openConfirmation: () => void,
   changed: () => void,
   enabled: () => boolean,
+  localThreadsOn: () => boolean,
 ): Route[] {
   return [
     {
@@ -47,6 +50,13 @@ export function ownerServicesRoutes(
           return json(200, { ok: true })
         }
 
+        const scope = localAttachmentScope(raw)
+        if (raw.op === 'local-attachment-remove' && isOwnerServiceKey(raw.key) && scope) {
+          if (!setLocalAttachmentGrant(raw.key, scope, false)) return json(404, { ok: false, error: 'service' })
+          changed()
+          return json(200, { ok: true })
+        }
+
         let action: OwnerAction
         if (raw.op === 'passkey' && !confirm.hasPasskey()) action = { kind: 'passkey-add' }
         else if (raw.op === 'add') {
@@ -56,6 +66,13 @@ export function ownerServicesRoutes(
           const error = ownerServiceNameError(ownerServices(), name)
           if (error) return json(400, { ok: false, error })
           action = { kind: 'owner-service-add', name }
+        } else if (raw.op === 'local-attachment-grant' && isOwnerServiceKey(raw.key) && scope) {
+          if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
+          if (!localThreadsOn() || !ownerServices().some(s => s.key === raw.key))
+            return json(404, { ok: false, error: 'not found' })
+          const sha256 = localAttachment(scope)?.file.plaintextSha256
+          if (!sha256) return json(404, { ok: false, error: 'not found' })
+          action = { kind: 'owner-service-local-attachment-grant', key: raw.key, ...scope, sha256 }
         } else if (raw.op === 'attachment-grant' && isOwnerServiceKey(raw.key) && isAttachmentThread(raw.thread)) {
           if (!confirm.hasPasskey()) return json(403, { ok: false, error: 'passkey' })
           if (!ownerServices().some(s => s.key === raw.key)) return json(404, { ok: false, error: 'service' })

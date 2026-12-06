@@ -4,6 +4,7 @@
 // itself is found by its address, tells only the board's own origins, and words each action from
 // the board's description.
 import { beforeEach, expect, test } from 'bun:test'
+import { translator } from '../../src/core/i18n/translator.ts'
 import type { Translator } from '../../src/core/types.ts'
 import { ApiError } from '../../web/src/api/client.ts'
 import { confirmLines } from '../../web/src/components/team/ConfirmScreen.tsx'
@@ -307,3 +308,24 @@ test("the master's action for a node's page (#887): the window opens on this pag
   expect(confirmPath(ID, 'master')).toBe(`/api/master/team/confirm/${ID}`)
   expect(confirmPath(ID)).toBe(`/api/team/confirm/${ID}`)
 })
+
+for (const [language, title, thread, file] of [
+  ['en', 'Allow Tripio to read one local MP3 attachment', 'In the thread “Inbox”.', 'Only this attachment: sample.mp3'],
+  [
+    'ru',
+    'Разрешить сервису Tripio читать одно локальное MP3-вложение',
+    'В теме «Inbox».',
+    'Только это вложение: sample.mp3',
+  ],
+] as const) {
+  test(`the passkey names one local MP3 in ${language}`, () => {
+    const action = {
+      kind: 'owner-service-local-attachment-grant',
+      name: 'Tripio',
+      title: 'Inbox',
+      file: 'sample.mp3',
+      attachment: '22c4db45-d06e-4e5e-8f02-dbc748a2b05e',
+    }
+    expect(confirmLines(action, translator(language))).toEqual({ title, items: [thread, file, action.attachment] })
+  })
+}
