@@ -121,7 +121,7 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
       }
     case 'owner-service-local-attachment-grant':
       return {
-        title: t('ownerServices.attachmentGrant', { name: String(a.name ?? '') }),
+        title: t('ownerServices.localAttachmentConsent', { name: String(a.name ?? '') }),
         items: [
           typeof a.title === 'string' && a.title
             ? t('team.confirm.thread', { title: a.title })

@@ -3,9 +3,16 @@
 // caller), the caller's variables in the child's env with the board's own taken out, and the
 // JSON-RPC around it with the caller passed per call.
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  addOwnerService,
+  authenticateOwnerService,
+  revokeOwnerService,
+  setLocalAttachmentGrant,
+} from '../../src/adapters/owner-services.ts'
+import { teamAuditFile } from '../../src/adapters/paths.ts'
 import { TOOLS } from '../../src/entrypoints/mcp.ts'
 import {
   callerEnv,
@@ -15,6 +22,7 @@ import {
   type Runner,
   toolRun,
 } from '../../src/entrypoints/mcp-http.ts'
+import { isolatedHome } from '../support/env.ts'
 
 const bad = (name: string, args: Record<string, unknown>): string => {
   try {
@@ -523,3 +531,66 @@ test('threads/file refuses mismatched scopes before invoking the local attachmen
   await mcp.handle(input(), { ownerService })
   expect(reads).toBe(1)
 })
+
+for (const revoke of ['attachment', 'service'] as const) {
+  test(`threads/file withholds bytes and success audit when ${revoke} is revoked during the read`, async () => {
+    isolatedHome()
+    const result = addOwnerService('Fixture')
+    if (!result.ok) throw new Error(result.error)
+    const scope = {
+      thread: '6506fb34-85ed-410b-98b0-a8317c5677de',
+      entry: '7d149904-081c-46c1-8bd5-3d3b3dbbb048',
+      attachment: '22c4db45-d06e-4e5e-8f02-dbc748a2b05e',
+    }
+    const sibling = { ...scope, attachment: 'bb74e800-611f-4f12-82f7-e2c1622f4271' }
+    const { key } = result.service
+    expect(setLocalAttachmentGrant(key, scope, true)).toBe(true)
+    expect(setLocalAttachmentGrant(key, sibling, true)).toBe(true)
+    const ownerService = authenticateOwnerService(result.token)
+    if (!ownerService) throw new Error('fixture authentication failed')
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const mcp = createHttpMcp({
+      version: 'test',
+      run: async () => {
+        throw new Error('must not dispatch')
+      },
+      readLocalAttachment: async request => {
+        if (request.attachment === scope.attachment) {
+          entered.resolve()
+          await release.promise
+        }
+        return { size: 4, sha256: 'a'.repeat(64), mime: 'audio/mpeg', offset: 0, bytes_b64: '//uQAA==' }
+      },
+    })
+    const call = (attachment: string) =>
+      mcp.handle(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'threads', arguments: { op: 'file', ...scope, attachment, offset: 0 } },
+        }),
+        { ownerService },
+      )
+    const pending = call(scope.attachment)
+    await entered.promise
+    try {
+      expect(revoke === 'attachment' ? setLocalAttachmentGrant(key, scope, false) : revokeOwnerService(key)).toBe(true)
+    } finally {
+      release.resolve()
+    }
+    const response = JSON.parse((await pending) ?? '').result
+    const reads = readFileSync(teamAuditFile(), 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line))
+      .filter(entry => entry.op === 'local-attachment-read')
+    expect({ response, reads }).toEqual({
+      response: { isError: true, content: [{ type: 'text', text: 'not found' }] },
+      reads: [],
+    })
+    if (revoke === 'attachment')
+      expect(JSON.parse((await call(sibling.attachment)) ?? '').result.isError).toBeUndefined()
+  })
+}

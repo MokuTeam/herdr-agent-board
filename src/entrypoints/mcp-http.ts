@@ -18,6 +18,7 @@
 
 import { join } from 'node:path'
 import { uploadsCheck } from '../adapters/own-files.ts'
+import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
@@ -536,6 +537,10 @@ export function createHttpMcp(o: {
             localReads.add(service.key)
             try {
               const fragment = await o.readLocalAttachment(scope, offset)
+              // A grant can be revoked while the file read or digest is pending. Keep the final
+              // registry check, audit and success response synchronous on the board's request loop.
+              const current = ownerServices().find(candidate => candidate.key === service.key)
+              if (!current?.localAttachments?.some(grant => sameLocalAttachment(grant, scope))) return fail('not found')
               if (typeof fragment === 'string') return fail(fragment)
               try {
                 audit('owner-service', null, {
