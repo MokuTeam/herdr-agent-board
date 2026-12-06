@@ -20,9 +20,10 @@ import { join } from 'node:path'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { audit } from '../adapters/team-store.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
-import { type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
+import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import { isMessageId } from '../core/team.ts'
+import type { readLocalAttachment } from '../services/local-attachment-read.ts'
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
 import {
   Bad,
@@ -142,7 +143,25 @@ export const HTTP_TOOLS = [
       additionalProperties: false,
     },
   },
-  ...THREAD_TOOLS,
+  ...THREAD_TOOLS.map(tool =>
+    tool.name === 'threads'
+      ? {
+          ...tool,
+          description: `${tool.description} HTTP owner services with an exact grant can read one local MP3 with file.`,
+          inputSchema: {
+            ...tool.inputSchema,
+            properties: {
+              ...tool.inputSchema.properties,
+              op: { type: 'string', enum: ['list', 'show', 'changes', 'file'] },
+              thread: { type: 'string', description: 'file: exact local thread UUID' },
+              entry: { type: 'string', description: 'file: exact entry UUID' },
+              attachment: { type: 'string', description: 'file: opaque attachment UUID' },
+              offset: { type: 'integer', minimum: 0, description: 'file: plaintext byte offset' },
+            },
+          },
+        }
+      : tool,
+  ),
   {
     name: 'team',
     description:
@@ -488,15 +507,53 @@ export interface HttpMcp {
 export function createHttpMcp(o: {
   version: string
   run: Runner
+  readLocalAttachment?: typeof readLocalAttachment
   readAttachment?: (request: TeamAttachmentRequest) => ReturnType<typeof readTeamAttachment>
 }): HttpMcp {
   const attachmentReads = new Set<string>()
+  const localReads = new Set<string>()
   return {
     handle(text, caller) {
       return jsonRpcServer({
         version: o.version,
         tools: HTTP_TOOLS,
         async call(name, args): Promise<ToolAnswer> {
+          if (name === 'threads' && args.op === 'file') {
+            const fail = (text: string): ToolAnswer => ({ isError: true, content: [{ type: 'text', text }] })
+            const service = caller?.ownerService
+            const scope = localAttachmentScope(args)
+            if (
+              !scope ||
+              !service?.localAttachments?.some(grant => sameLocalAttachment(grant, scope)) ||
+              !o.readLocalAttachment
+            )
+              return fail('not found')
+            if (Object.keys(args).some(key => !['op', 'thread', 'entry', 'attachment', 'offset'].includes(key)))
+              return fail('not found')
+            const { offset } = args
+            if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return fail('invalid offset')
+            if (localReads.has(service.key) || localReads.size >= 4) return fail('attachment read busy')
+            localReads.add(service.key)
+            try {
+              const fragment = await o.readLocalAttachment(scope, offset)
+              if (typeof fragment === 'string') return fail(fragment)
+              try {
+                audit('owner-service', null, {
+                  op: 'local-attachment-read',
+                  key: service.key,
+                  by: ownerServiceBy(service.name),
+                  ...scope,
+                  size: fragment.size,
+                  offset: fragment.offset,
+                })
+              } catch {
+                return fail('attachment audit unavailable')
+              }
+              return { content: [{ type: 'text', text: JSON.stringify(fragment) }] }
+            } finally {
+              localReads.delete(service.key)
+            }
+          }
           if (name === 'team' && args.op === 'file') {
             const fail = (text: string): ToolAnswer => ({ isError: true, content: [{ type: 'text', text }] })
             const { thread, line, attachment, offset } = args

@@ -197,6 +197,23 @@ The file limit is 10 MiB. Access requires a grant on every call. Request fragmen
 If the board returns `attachment read busy`, retry the same offset after a short delay. Files received
 before Board stored the verified digest return `verified digest unavailable`.
 
+#### Read one local thread MP3
+
+In Owner Services, find the local thread by key or UUID, choose one attachment and one service,
+and confirm with the owner's passkey. Remove the individual grant from the same settings. The
+owner HTTP actions are `local-attachment-grant` and `local-attachment-remove`, both with the service
+`key` plus exact `thread`, `entry`, and `attachment` UUIDs.
+
+At the issuing board's local HTTP MCP endpoint, call `threads` with `op: "file"`, those three
+UUIDs and a nonnegative byte `offset`. The response has the same five fragment fields as Team.
+The local thread's 5 MiB limit applies, chunks are at most 188 KiB, and offset equal to size
+returns an empty fragment. A grant is checked on every call, and a digest failure or an audit
+failure returns no bytes. The local attachment's storage path is never part of this MCP response.
+
+Existing browser access to local attachments continues. For an older attachment with no verified
+digest and ID, attach a new copy to a local thread before granting service access. This operation
+is for attachments on local threads and uses a separate grant from incoming Team attachments.
+
 ## Codex
 
 For panes herdr reports as `codex`, the board reads the rollout in

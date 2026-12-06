@@ -38,7 +38,12 @@ describe('the tools', () => {
       'cal',
       'move',
     ])
-    expect(HTTP_TOOLS.filter(t => t.name === 'threads' || t.name === 'thread')).toEqual([...TOOLS])
+    const [stdioRead, stdioWrite] = TOOLS
+    const threadRead = HTTP_TOOLS.find(t => t.name === 'threads')
+    expect(threadRead?.inputSchema.properties.op.enum).toEqual([...stdioRead.inputSchema.properties.op.enum, 'file'])
+    const { op: _op, ...stdioFields } = stdioRead.inputSchema.properties
+    expect(threadRead?.inputSchema.properties).toMatchObject(stdioFields)
+    expect(HTTP_TOOLS.find(t => t.name === 'thread')).toEqual(stdioWrite)
     for (const t of HTTP_TOOLS) expect(t.inputSchema.additionalProperties).toBe(false)
   })
 
@@ -479,4 +484,42 @@ describe('JSON-RPC', () => {
       isError: true,
     })
   })
+})
+
+test('threads/file refuses mismatched scopes before invoking the local attachment reader', async () => {
+  const thread = '6506fb34-85ed-410b-98b0-a8317c5677de'
+  const entry = '7d149904-081c-46c1-8bd5-3d3b3dbbb048'
+  const attachment = '22c4db45-d06e-4e5e-8f02-dbc748a2b05e'
+  const scope = { thread, entry, attachment }
+  let reads = 0
+  const mcp = createHttpMcp({
+    version: 'test',
+    run: async () => {
+      throw new Error('must not dispatch')
+    },
+    readLocalAttachment: async () => {
+      reads++
+      return 'attachment unavailable'
+    },
+  })
+  const ownerService = { key: 'fixture', name: 'Fixture', localAttachments: [scope] }
+  const input = (overrides = {}) =>
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'threads', arguments: { op: 'file', ...scope, offset: 0, ...overrides } },
+    })
+  for (const response of [
+    await mcp.handle(input(), null),
+    await mcp.handle(input(), { ownerService: { ...ownerService, localAttachments: [] } }),
+    await mcp.handle(input({ thread: entry }), { ownerService }),
+    await mcp.handle(input({ entry: thread }), { ownerService }),
+    await mcp.handle(input({ attachment: entry }), { ownerService }),
+    await mcp.handle(input({ path: '/irrelevant' }), { ownerService }),
+  ])
+    expect(JSON.parse(response ?? '').result).toEqual({ isError: true, content: [{ type: 'text', text: 'not found' }] })
+  expect(reads).toBe(0)
+  await mcp.handle(input(), { ownerService })
+  expect(reads).toBe(1)
 })

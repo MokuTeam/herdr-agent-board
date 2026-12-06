@@ -14,7 +14,7 @@ export interface TeamAttachmentRequest {
   offset: number
 }
 
-function isMp3(bytes: Buffer): boolean {
+export function isMp3(bytes: Buffer): boolean {
   if (bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return true
   if (bytes.length < 4) return false
   const first = bytes.readUInt8(0)

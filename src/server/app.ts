@@ -213,6 +213,7 @@ import { createHousekeeping } from '../services/housekeeping.ts'
 import { createJournal } from '../services/journal.ts'
 import { createLaunches } from '../services/launch/launches.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
+import { readLocalAttachment } from '../services/local-attachment-read.ts'
 import { launchMokupilot, mokupilotCheck, mokupilotStatusCheck } from '../services/mokupilot.ts'
 import { createMoveIn, type MoveIn } from '../services/move-in.ts'
 import { createMoveOut, type MoveOut } from '../services/move-out.ts'
@@ -1682,6 +1683,7 @@ export async function startServer({
       },
       refresh,
       () => !isNodeOnly(cfg),
+      () => !!threadsConfig(cfg.threads),
     ),
     // The owner read a thread, or clicked a team notification on the desktop (#355).
     ...teamNotifyRoutes({
@@ -1940,6 +1942,8 @@ export async function startServer({
       ownerServicesEnabled: () => !isNodeOnly(cfg),
       mcp: createHttpMcp({
         version: PLUGIN_VERSION || 'dev',
+        readLocalAttachment: (scope, offset) =>
+          threadsConfig(cfg.threads) ? readLocalAttachment(scope, offset) : Promise.resolve('not found'),
         readAttachment: request => readTeamAttachment(team, request, log),
         run: childRunner({
           root: ROOT,

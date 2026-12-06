@@ -19,8 +19,8 @@
 // lost as the old one went out; a removed entry's claim fails and the scheduler sends the new one.
 // One already claimed is on its way and stays; the new entry follows it.
 
-import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BoardDb, dbFile, openDb, type Tx } from '../adapters/db.ts'
 import { stateDir } from '../adapters/paths.ts'
@@ -407,7 +407,13 @@ function linkOf(raw: string): ThreadLink {
 }
 
 /** Files copied into thread-files/<thread id>/ in the state folder, named after the entry; nothing is copied when one is refused. */
-function copyFiles(ctx: ThreadsCtx, thread: string, entry: string, paths: readonly string[]): ThreadFile[] {
+function copyFiles(
+  ctx: ThreadsCtx,
+  thread: string,
+  entry: string,
+  paths: readonly string[],
+  local: boolean,
+): ThreadFile[] {
   if (paths.length > FILES_MAX) throw new ThreadError('files', `${paths.length} files; ${FILES_MAX} at most`)
   const found = paths.map(path => {
     let size: number
@@ -430,7 +436,26 @@ function copyFiles(ctx: ThreadsCtx, thread: string, entry: string, paths: readon
       let name = `${entry.slice(0, 8)}-${f.name}`
       for (let i = 2; out.some(o => o.ref.endsWith(`/${name}`)); i++) name = `${entry.slice(0, 8)}-${i}-${f.name}`
       copyFileSync(f.path, join(dir, name))
-      out.push({ name: f.name, size: f.size, ref: `thread-files/${thread}/${name}` })
+      const file: ThreadFile = { name: f.name, size: f.size, ref: `thread-files/${thread}/${name}` }
+      out.push(file)
+      if (local) {
+        const fd = openSync(join(dir, name), 'r')
+        try {
+          const bytes = Buffer.alloc(f.size + 1)
+          let length = 0
+          while (length < bytes.length) {
+            const n = readSync(fd, bytes, length, bytes.length - length, length)
+            if (!n) break
+            length += n
+          }
+          if (length === f.size) {
+            file.id = randomUUID()
+            file.plaintextSha256 = createHash('sha256').update(bytes.subarray(0, length)).digest('hex')
+          }
+        } finally {
+          closeSync(fd)
+        }
+      }
     }
   } catch (err) {
     for (const o of out) rmSync(join(ctx.state ?? stateDir(), o.ref), { force: true })
@@ -523,7 +548,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   const out = input.out ?? outOf(ctx, head, priv)
   const me = shared || input.out ? meOf(ctx) : undefined
   const entryId = randomUUID()
-  const files = input.files?.length ? copyFiles(ctx, head.id, entryId, input.files) : []
+  const files = input.files?.length ? copyFiles(ctx, head.id, entryId, input.files, head.scope === 'local') : []
   let done: { written: Written; heads: ThreadHead[] }
   try {
     done = ctx.db.write(byOf(ctx.actor), tx => {
