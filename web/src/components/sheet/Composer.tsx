@@ -16,6 +16,7 @@ import type { ComposerControls } from '../../hooks/useComposer.ts'
 import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { useSlash } from '../../hooks/useSlash.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import type { BrowserButtonView } from '../../models/browser.ts'
 import { inMokupilot } from '../../models/call.ts'
 import {
   canReadClipboard,
@@ -30,6 +31,7 @@ import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
 import { heldFor } from '../../models/switch.ts'
 import type { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import { BrowserIcon } from '../browser/BrowserView.tsx'
 import { classNames } from '../class-names.ts'
 import {
   ArchiveIcon,
@@ -60,6 +62,8 @@ export interface SessionButtons {
   focus?: () => void
   /** The terminal window: a shell in the session's folder, or its own terminal (hooks/useTerminal.ts). */
   terminal?: (button: HTMLElement) => void
+  /** The live browser viewer of the session (hooks/useBrowserView.ts). */
+  browser?: (button: HTMLElement) => void
   /** A MokuPilot call whose agent is a fork of the session. */
   mokupilot?: () => void
   /** A fork of the session in a new tab (its window grows out of the button). */
@@ -88,6 +92,8 @@ export interface ComposerProps {
   buttons: HeadButtons
   /** The Terminal button: where the board offers one, with a dot while a shell is open. */
   term?: ReturnType<typeof termButton> | undefined
+  /** The Browser viewer button: shown while the session has active browser tabs (#1185). */
+  browser?: BrowserButtonView | undefined
   /** Until the detail says the folder is in git. */
   changesHidden: boolean
   /** The open session is on the board and its detail does not say it is gone. */
@@ -109,6 +115,7 @@ export function Composer({
   availability: av,
   buttons,
   term = { hidden: false, hasShell: false, title: '' },
+  browser = { show: false, active: false, count: 0, label: '', title: '' },
   changesHidden,
   present,
   canMutate,
@@ -227,6 +234,18 @@ export function Composer({
           <TermIcon />
           <span>{t('term.open')}</span>
         </button>
+        {browser.show && (
+          <button
+            type="button"
+            className={classNames('button', browser.active && 'is-active', over('sheet-browser'))}
+            id="sheet-browser"
+            title={browser.title || t('browser.hint')}
+            onClick={e => on.browser?.(e.currentTarget)}
+          >
+            <BrowserIcon />
+            <span>{t('browser.open')}</span>
+          </button>
+        )}
         <button
           type="button"
           className={classNames('button', over('sheet-changes'))}

@@ -32,7 +32,7 @@ export const draftKey = (it: Pick<Item, 'session' | 'key'> | null | undefined): 
  * changes the sheet too, while the session itself may wait for it.
  */
 export const detailStamp = (it: Item): string =>
-  `${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}`
+  `${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}${it.browser ? `|${it.browser.holder}` : ''}`
 
 export interface BoardTurn {
   /** The board before this one (none yet: the page starts out of date). */

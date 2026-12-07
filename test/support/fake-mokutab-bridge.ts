@@ -44,6 +44,7 @@ export interface FakeMokutabBridge {
   pushFrame(profile: string, tabId: number, frame?: Partial<Extract<BrowserStreamEvent, { type: 'frame' }>>): void
   pushMeta(profile: string, tabId: number, url: string, title: string): void
   pushControl(profile: string, tabId: number, holder: 'agent' | 'person'): void
+  pushError(profile: string, tabId: number, code: string, message: string, close?: boolean): void
   closeTab(profile: string, tabId: number): void
   close(): Promise<void>
 }
@@ -248,6 +249,14 @@ export async function fakeMokutabBridge(opts: FakeBridgeOptions = {}): Promise<F
         if (c.profile === profile && c.tabId === tabId) {
           c.ws.send(JSON.stringify({ type: 'error', code: 'tab_closed', message: 'tab closed' }))
           c.ws.close()
+        }
+      }
+    },
+    pushError(profile, tabId, code, message, close = true) {
+      for (const c of [...conns]) {
+        if (c.profile === profile && c.tabId === tabId) {
+          c.ws.send(JSON.stringify({ type: 'error', code, message }))
+          if (close) c.ws.close()
         }
       }
     },

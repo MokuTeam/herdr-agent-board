@@ -209,6 +209,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const queued = alive ? thread.queued : []
   // Token spend from this session's transcript (#636); omitted when absent or unreadable.
   const spend = await sessionSpend(deps, item).catch(() => null)
+  const browserLog = readCard(item.key)?.browserLog
   return {
     item: shown,
     conversation,
@@ -219,6 +220,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
     dialog,
     checkout,
     ...(spend ? { spend } : {}),
+    ...(browserLog?.length ? { browserLog } : {}),
   }
 }
 

@@ -349,7 +349,12 @@ export function createBrowserView({
             resolve({ ok: false, code: ev.code, message: ev.message })
           }
           stream.sendSse(ev)
-          if (ev.code === 'tab_closed' || ev.code === 'no_tab' || ev.code === 'no_profile') {
+          if (
+            ev.code === 'tab_closed' ||
+            ev.code === 'no_tab' ||
+            ev.code === 'no_profile' ||
+            ev.code === 'profile_gone'
+          ) {
             stream.stop('bridge')
             stream.onEnd()
           }
@@ -585,7 +590,7 @@ export function createBrowserView({
         return { ok: true, holder: 'agent' }
       }
 
-      if (!stream.held) return { ok: false, status: 409, error: t('browser.err.notHeld') }
+      if (!stream.held) return { ok: false, status: 409, code: 'not_held', error: t('browser.err.notHeld') }
       stream.handle.send(parsed.msg)
       okResult = true
       return { ok: true }

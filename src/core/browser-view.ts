@@ -8,13 +8,24 @@ export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:12306'
 export const DEFAULT_POLL_MS = 5_000
 export const MAX_BROWSER_LOG = 50
 export const MAX_BROWSER_TEXT = 16_384
+export const MAX_BROWSER_PROFILE = 128
 
-const PROFILE_RE = /^[A-Za-z0-9._-]{1,128}$/
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 const MOUSE_EVENTS = new Set(['down', 'up', 'move'])
 const MOUSE_BUTTONS = new Set(['left', 'middle', 'right', 'none'])
 const KEY_EVENTS = new Set(['down', 'up'])
 const HOLDERS = new Set(['agent', 'person'])
+
+/** Valid Chrome profile name: trimmed non-empty, up to 128 chars, no ASCII control characters. */
+export function isValidProfile(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length === 0 || v.length > MAX_BROWSER_PROFILE) return false
+  if (!v.trim()) return false
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i)
+    if (c < 0x20 || c === 0x7f) return false
+  }
+  return true
+}
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -54,6 +65,8 @@ export type BrowserStreamEvent =
       viewport_width?: number
       viewport_height?: number
       device_scale: number
+      page_scale_factor?: number
+      offset_top?: number
       ts: number
     }
   | { type: 'meta'; url: string; title: string }
@@ -159,7 +172,7 @@ export function parseBrowserTabs(raw: unknown): BrowserTab[] | null {
   const tabs: BrowserTab[] = []
   for (const t of raw.tabs) {
     if (!isRecord(t)) continue
-    if (typeof t.profile !== 'string' || !PROFILE_RE.test(t.profile)) continue
+    if (!isValidProfile(t.profile)) continue
     if (!isIntIn(t.tab_id, 1, Number.MAX_SAFE_INTEGER)) continue
     tabs.push({
       pane: asNullableStr(t.pane),
@@ -189,6 +202,9 @@ export function parseBridgeEvent(raw: unknown): BrowserStreamEvent | null {
       const ts = isFiniteNum(raw.ts) ? raw.ts : 0
       const vw = isFiniteNum(raw.viewport_width) && raw.viewport_width > 0 ? raw.viewport_width : undefined
       const vh = isFiniteNum(raw.viewport_height) && raw.viewport_height > 0 ? raw.viewport_height : undefined
+      const pageScale =
+        isFiniteNum(raw.page_scale_factor) && raw.page_scale_factor > 0 ? raw.page_scale_factor : undefined
+      const offsetTop = isFiniteNum(raw.offset_top) ? raw.offset_top : undefined
       return {
         type: 'frame',
         data: raw.data,
@@ -197,6 +213,8 @@ export function parseBridgeEvent(raw: unknown): BrowserStreamEvent | null {
         ...(vw !== undefined && { viewport_width: vw }),
         ...(vh !== undefined && { viewport_height: vh }),
         device_scale: deviceScale,
+        ...(pageScale !== undefined && { page_scale_factor: pageScale }),
+        ...(offsetTop !== undefined && { offset_top: offsetTop }),
         ts,
       }
     }
@@ -314,7 +332,7 @@ export function parseStreamParams(
   search: URLSearchParams,
 ): { ok: true; params: BrowserStreamParams } | { ok: false; error: string } {
   const profile = search.get('profile') ?? ''
-  if (!PROFILE_RE.test(profile)) return { ok: false, error: 'profile' }
+  if (!isValidProfile(profile)) return { ok: false, error: 'profile' }
   const rawTab = search.get('tab_id') ?? ''
   if (!/^[1-9]\d{0,15}$/.test(rawTab)) return { ok: false, error: 'tab_id' }
   const tabId = Number(rawTab)
@@ -337,7 +355,7 @@ export function parseStreamParams(
   }
 }
 
-function isTakeoverEntry(v: unknown): v is BrowserTakeoverEntry {
+export function isTakeoverEntry(v: unknown): v is BrowserTakeoverEntry {
   return (
     isRecord(v) &&
     (v.op === 'take' || v.op === 'release') &&

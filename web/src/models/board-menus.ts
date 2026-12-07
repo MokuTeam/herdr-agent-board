@@ -85,6 +85,8 @@ export interface BoardMenuActions {
   history(key: string, from: MenuOrigin): unknown
   /** The terminal window of the session (hooks/useTerminal.ts). */
   terminal(key: string, from: MenuOrigin): unknown
+  /** The browser viewer window of the session (hooks/useBrowserView.ts). */
+  browser?(key: string, from: MenuOrigin): unknown
   /** A MokuPilot call whose agent is a fork of the session. */
   mokupilot(key: string, from: MenuOrigin): unknown
   /** A fork of the session in a new tab: its window (hooks/useFork.ts). */
@@ -152,6 +154,7 @@ export interface BoardMenuDeps {
     data: {
       categories: readonly MenuCategory[]
       terminal?: boolean | undefined
+      browserView?: boolean | undefined
       mokupilot?: boolean | undefined
       fork?: boolean | undefined
       codexFork?: boolean | undefined
@@ -307,6 +310,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
     items: cardMenu(it, {
       ...ctxOf(board),
       terminal: state.data.terminal !== false,
+      browserView: state.data.browserView !== false,
       mokupilot: !!state.data.mokupilot,
       fork: !!state.data.fork,
       codexFork: !!state.data.codexFork,
@@ -355,6 +359,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (id === 'handoff') return void board.do.handoff?.(key, from)
       if (id === 'switch') return void board.do.switchAgent?.(key, from)
       if (id === 'giveUp') return void board.do.giveUpMove?.(key)
+      if (id === 'browser') return void board.do.browser?.(key, from)
       if (isCardAction(id)) board.do[id](key, from)
     },
   }
@@ -490,7 +495,7 @@ export function keyPoint(r: { left: number; top: number; width: number; height: 
  * decides; the buttons stay in the row, hidden, and keep their state).
  */
 export const SHEET_MORE: readonly (readonly string[])[] = [
-  ['sheet-mokupilot', 'sheet-fork', 'sheet-term', 'sheet-changes', 'sheet-history'],
+  ['sheet-mokupilot', 'sheet-fork', 'sheet-term', 'sheet-browser', 'sheet-changes', 'sheet-history'],
   ['sheet-new'],
   ['sheet-wake', 'sheet-sleep', 'sheet-restart', 'sheet-archive'],
 ]

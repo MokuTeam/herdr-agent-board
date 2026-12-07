@@ -39,6 +39,12 @@ export const BROWSER_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'browser.err.params': 'Invalid browser stream parameters ({why})',
     'browser.err.late': 'Browser input arrived out of order',
     'browser.err.sessionChanged': 'Another session is in that pane now',
+    'browser.log': 'Browser control',
+    'browser.log.take': 'Took over',
+    'browser.log.release': 'Handed back',
+    'browser.log.reason.close': 'closed',
+    'browser.log.reason.bridge': 'bridge',
+    'browser.log.reason.ownership': 'tab gone',
   },
 
   ru: {
@@ -80,5 +86,11 @@ export const BROWSER_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'browser.err.params': 'Некорректные параметры потока ({why})',
     'browser.err.late': 'Ввод браузера пришёл не по порядку',
     'browser.err.sessionChanged': 'В панели теперь другая сессия',
+    'browser.log': 'Управление браузером',
+    'browser.log.take': 'Перехват ввода',
+    'browser.log.release': 'Возвращено агенту',
+    'browser.log.reason.close': 'окно закрыто',
+    'browser.log.reason.bridge': 'мост',
+    'browser.log.reason.ownership': 'вкладка ушла',
   },
 }
