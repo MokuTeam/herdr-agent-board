@@ -802,6 +802,75 @@ describe('startScheduler', () => {
     await sleep(300)
     assert.equal(read(box, 'fffff1'), null)
   })
+
+  test('#1183 idle entry reaches a working Claude card once lastStopAt > lastPromptAt; real working, blocked, and non-Claude still hold', async () => {
+    const box = await sandbox()
+    mkdirSync(box.cards, { recursive: true })
+    const cardPath = join(box.cards, 's1.json')
+    writeFileSync(cardPath, JSON.stringify({ key: 's1', lastPromptAt: 2000, lastStopAt: 1000 }))
+    herdrWith(box, 'working')
+    put(box, { id: 'f11830', idle: true, text: 'when stop newer', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box, { scheduleWaitMin: 1 })
+    await until(() => read(box, 'f11830')?.pendingSince)
+    await sleep(600)
+    assert.deepEqual(prompts(box), [])
+    assert.equal(read(box, 'f11830')?.why, 'busy')
+
+    writeFileSync(cardPath, JSON.stringify({ key: 's1', lastPromptAt: 2000, lastStopAt: 3000 }))
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] when stop newer'])
+
+    // Blocked Claude session with lastStopAt > lastPromptAt still holds on dialog.
+    const blocked = await sandbox()
+    mkdirSync(blocked.cards, { recursive: true })
+    writeFileSync(join(blocked.cards, 's1.json'), JSON.stringify({ key: 's1', lastPromptAt: 2000, lastStopAt: 3000 }))
+    herdrWith(blocked, 'blocked')
+    put(blocked, { id: 'f11831', idle: true, text: 'dialog waits', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(blocked, { scheduleWaitMin: 1 })
+    await until(() => read(blocked, 'f11831')?.pendingSince)
+    await sleep(400)
+    assert.deepEqual(prompts(blocked), [])
+    assert.equal(read(blocked, 'f11831')?.why, 'dialog')
+
+    // Non-Claude (codex) working session still holds even if card has lastStopAt > lastPromptAt.
+    const codex = await sandbox()
+    mkdirSync(codex.cards, { recursive: true })
+    writeFileSync(join(codex.cards, 'c1.json'), JSON.stringify({ key: 'c1', lastPromptAt: 2000, lastStopAt: 3000 }))
+    codex.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: [
+              {
+                pane_id: 'p1',
+                agent: 'codex',
+                agent_session: { value: 'c1' },
+                agent_status: 'working',
+                cwd: codex.dir,
+              },
+            ],
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+      'agent get': { result: { agent: { agent: 'codex', agent_status: 'working', agent_session: { value: 'c1' } } } },
+      'agent prompt': { result: {} },
+    })
+    put(codex, {
+      id: 'f11832',
+      key: 'c1',
+      idle: true,
+      text: 'codex waits',
+      at: Date.now() - 1000,
+      next: Date.now() - 1000,
+    })
+    await scheduler(codex, { scheduleWaitMin: 1 })
+    await until(() => read(codex, 'f11832')?.pendingSince)
+    await sleep(400)
+    assert.deepEqual(prompts(codex), [])
+    assert.equal(read(codex, 'f11832')?.why, 'busy')
+  })
 })
 
 test('a call report waits for a working session, then goes in as information; the log keeps its title', async () => {

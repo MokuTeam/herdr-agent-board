@@ -20,7 +20,7 @@ import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
 import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
-import { attentionOf, busy, columnOf, isAgentStatus, PINS } from '../core/board.ts'
+import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait } from '../core/call-start.ts'
 import { chainField, earlierSessions } from '../core/card-chain.ts'
@@ -574,6 +574,12 @@ export async function collect(
       ...todosField(card), // its tasks (#202), when it has any
       ...(checklist && { checklist }), // its active TodoWrite checklist (#637), Claude only
       ...(base.bgTasks && !base.sleeping && { bgTasks: base.bgTasks }), // running background tasks (#676), agy only
+      ...(base.agent === 'claude' &&
+        !base.sleeping &&
+        !base.day &&
+        !call &&
+        base.status === 'working' &&
+        claudeTurnStopped(card) && { promptFree: true as const }),
       ...(compact && { compact }), // its auto-compact (#378), when there is any
       ...secretsField(cfg, card), // what it asks the user to fill in (#273), when it does
       ...decisionField(cfg, card), // its open question's options and default (#487), while decisions are on

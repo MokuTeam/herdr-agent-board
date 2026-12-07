@@ -27,6 +27,7 @@
 
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { busyForIdle } from '../../core/board.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import {
@@ -727,7 +728,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         return { ok: false, gone: true, error: 'Codex continuation session changed' }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
-      if (o.idle && item.status === 'working') return { ok: false, busy: true, error: 'busy' }
+      if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
       if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)

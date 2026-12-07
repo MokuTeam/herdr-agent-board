@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { attentionOf, COLUMNS, columnOf, noteOf } from '../../src/core/board.ts'
+import { attentionOf, busyForIdle, COLUMNS, claudeTurnStopped, columnOf, noteOf } from '../../src/core/board.ts'
 import { t, useLanguage } from '../../src/core/lang.ts'
 import type { Item } from '../../src/core/types.ts'
 
@@ -115,4 +115,29 @@ test('the board switches language in place: columns and notes follow', () => {
   assert.equal(t('lane.other'), 'Прочее')
   useLanguage('en')
   assert.equal(COLUMNS.find(c => c.id === 'me')?.title, 'Needs me')
+})
+
+test('claudeTurnStopped and busyForIdle (#1183)', () => {
+  assert.equal(claudeTurnStopped(null), false)
+  assert.equal(claudeTurnStopped(undefined), false)
+  assert.equal(claudeTurnStopped({}), false)
+  assert.equal(claudeTurnStopped({ lastPromptAt: 1000 }), false)
+  assert.equal(claudeTurnStopped({ lastPromptAt: 2000, lastStopAt: 1000 }), false)
+  assert.equal(claudeTurnStopped({ lastPromptAt: 2000, lastStopAt: 2000 }), false)
+  assert.equal(claudeTurnStopped({ lastPromptAt: 2000, lastStopAt: 2001 }), true)
+  assert.equal(claudeTurnStopped({ lastStopAt: 1000 }), true)
+  assert.equal(claudeTurnStopped({ lastStopAt: 0 }), false)
+  assert.equal(claudeTurnStopped({ lastStopAt: -1 }), false)
+  assert.equal(claudeTurnStopped({ lastStopAt: Number.NaN }), false)
+  assert.equal(claudeTurnStopped({ lastPromptAt: 0, lastStopAt: 100 }), true)
+
+  assert.equal(busyForIdle({ status: 'working', agent: 'claude' }), true)
+  assert.equal(busyForIdle({ status: 'working', agent: 'claude', promptFree: true }), false)
+  assert.equal(busyForIdle({ status: 'working', agent: 'agy', promptFree: true }), true)
+  assert.equal(busyForIdle({ status: 'working', agent: 'codex', promptFree: true }), true)
+  assert.equal(busyForIdle({ status: 'working', agent: 'pi', promptFree: true }), true)
+  assert.equal(busyForIdle({ status: 'working', promptFree: true }), true)
+  assert.equal(busyForIdle({ status: 'idle', agent: 'claude' }), false)
+  assert.equal(busyForIdle({ status: 'done', agent: 'claude' }), false)
+  assert.equal(busyForIdle({ status: 'blocked', agent: 'claude', promptFree: true }), false)
 })

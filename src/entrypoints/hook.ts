@@ -117,11 +117,13 @@ async function main(): Promise<void> {
     return
   }
   if (event === 'Stop' || event === 'StopFailure') {
+    const now = Date.now()
+    if (!input.agent_id) writeCard(sid, { lastStopAt: now })
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
       const bridgeKey = await boardKeyOf(pane, sid)
       const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
-      await threadTurn(cfg, key, 'stop', pane, Date.now(), undefined, bridgeKey ?? sid).catch(() => {})
+      await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid).catch(() => {})
     }
     return
   }
@@ -131,6 +133,7 @@ async function main(): Promise<void> {
   const dir = inheritedProfileDir()
   const profiles = loadProfiles()
   const patch: CardPatch = profileReport(card, dir, profiles)
+  if (event === 'UserPromptSubmit' && !input.agent_id) patch.lastPromptAt = Date.now()
   // Code Mode runs UserPromptSubmit on its background code's output too, with source poll_event
   // (#424): nobody wrote, so the ask and the pin stay, and no brief or line goes in.
   if (event === 'UserPromptSubmit' && input.source === 'poll_event') {
