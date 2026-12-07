@@ -10,6 +10,7 @@ import { ARCHIVE_STRINGS } from './archive-strings.ts'
 import { ASIDE_STRINGS } from './aside-strings.ts'
 import { BACKUP_STRINGS } from './backup-strings.ts'
 import { BG_TASK_STRINGS } from './bg-task-strings.ts'
+import { BROWSER_STRINGS } from './browser-strings.ts'
 import { CAL_STRINGS } from './cal-strings.ts'
 import { CALL_STRINGS } from './call-strings.ts'
 import { COMPACT_STRINGS } from './compact-strings.ts'
@@ -1617,6 +1618,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
 for (const code of Object.keys(LAUNCH_STRINGS) as Lang[]) Object.assign(STRINGS[code], LAUNCH_STRINGS[code])
 // So do the web board's terminal's.
 for (const code of Object.keys(TERMINAL_STRINGS) as Lang[]) Object.assign(STRINGS[code], TERMINAL_STRINGS[code])
+// And the live browser viewer's (#1185).
+for (const code of Object.keys(BROWSER_STRINGS) as Lang[]) Object.assign(STRINGS[code], BROWSER_STRINGS[code])
 // A session's helpers and the sessions it works with, likewise.
 for (const code of Object.keys(HELPER_STRINGS) as Lang[]) Object.assign(STRINGS[code], HELPER_STRINGS[code])
 // So does the setup check.

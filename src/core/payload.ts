@@ -125,6 +125,8 @@ export interface BoardPayload {
   terminal?: boolean
   /** The sessions the board has a shell open for (services/terminals.ts). */
   shells?: string[]
+  /** Whether the board offers live browser viewing (config `browserView`); the page reads a missing one as on. */
+  browserView?: boolean
   /** Whether a session's sheet offers a MokuPilot call with a fork of it (services/mokupilot.ts). */
   mokupilot?: boolean
   /** Local MokuPilot installation and running state (`~/.meeting-copilot/launcher.json` & `app.json`). */

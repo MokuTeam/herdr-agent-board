@@ -202,6 +202,7 @@ import { askArchive, dropHeld } from '../services/archive.ts'
 import { backupView, startBackups } from '../services/backup.ts'
 import { createBackupServer } from '../services/backup-server.ts'
 import { createBoardEvents } from '../services/board-events.ts'
+import { type BrowserViewService, createBrowserView } from '../services/browser-view.ts'
 import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
 import { cardRekeyFile, finishCardRekey } from '../services/card-rekey.ts'
@@ -328,6 +329,7 @@ import { archiveRoutes } from './routes/archive.ts'
 import { backupRoutes } from './routes/backup.ts'
 import { boardRoutes } from './routes/board.ts'
 import { boardEventRoutes } from './routes/board-events.ts'
+import { browserRoute } from './routes/browser.ts'
 import { calendarRoutes, eventReveal } from './routes/calendar.ts'
 import { decisionsRoutes } from './routes/decisions.ts'
 import { createHtmlTickets, fsRoutes } from './routes/fs.ts'
@@ -681,6 +683,9 @@ export async function startServer({
   const teamShown = teamReveal()
   // `board thread open` asks for a thread the same way (#392).
   const threadShown = threadOpenState()
+  let browserView: BrowserViewService | null = null
+  let remoteViewing = (): boolean => false
+  let viewersToNodes = (): void => {}
   // The ping keeps a quiet stream open, and tells a master's link a node is there (#499): every
   // 20 s, sooner only in a test that sets BOARD_EVENTS_PING_MS (adapters/pacing.ts).
   const events = createBroadcaster(() => board.payload(), {
@@ -688,6 +693,19 @@ export async function startServer({
     greet: () => reveals.greet() + eventsShown.greet() + teamShown.greet() + threadShown.greet(),
     // The page and a master reading this node ask for what changed only (#1075).
     patch: boardPatcher(),
+    isViewer: req => doorMaster(req) === null,
+    onClients: () => {
+      browserView?.syncPolling()
+      viewersToNodes()
+    },
+  })
+  // Live browser tab viewer (#1185, services/browser-view.ts): polls MokuTab only while a board page is open.
+  browserView = createBrowserView({
+    cfg,
+    items: () => board.items(),
+    viewers: () => events.viewers() + (remoteViewing() ? 1 : 0),
+    onChange: () => board.publish(),
+    log,
   })
   // GET /api/threads/events (#392): its own stream, made on its first client. The routes use the
   // connection the payload keeps.
@@ -1351,6 +1369,10 @@ export async function startServer({
     deps,
     launches,
     terminals,
+    browserView: {
+      summaryFor: k => browserView?.summaryFor(k),
+      stopAll: () => browserView?.stopAll(),
+    },
     version: bundle.version,
     push: payload => events.send(payload),
     setup: setup.summary,
@@ -1901,6 +1923,7 @@ export async function startServer({
     ),
     ...launchRoutes(launches, board.items),
     terminalRoute({ cfg, terminals, find: board.find, publish: board.publish }),
+    browserRoute({ cfg, browserView, find: board.find }),
     // board switch (#1117, routes/switch.ts): before the session routes, which do not know it.
     ...switchRoutes({
       find: board.find,
@@ -2633,6 +2656,7 @@ export async function startServer({
           take(raw) {
             const answer = upFlags.take(raw)
             upSlices.poke()
+            browserView?.syncPolling()
             return answer
           },
         },
@@ -2667,9 +2691,14 @@ export async function startServer({
         void relayDial?.sync()
         board.publish()
       },
-      onMasterChange: () => board.publish(),
+      onMasterChange: () => {
+        browserView?.syncPolling()
+        board.publish()
+      },
     })
+    remoteViewing = () => (door?.connectedMasters().size ?? 0) > 0 && nodeFlags?.current()?.pageOpen === true
     void door.sync()
+    browserView?.syncPolling()
     relayDialFollows()
     board.publish()
   }
@@ -3011,9 +3040,17 @@ export async function startServer({
       },
       replay: (req, from) => replayRelayed(req, from),
       // The master-owned features for the nodes (#775).
-      flags: () => masterFlagsFor(cfg, nodesConfig(cfg.nodes, hostname())?.id ?? '', presence.view()),
+      flags: () =>
+        masterFlagsFor(cfg, nodesConfig(cfg.nodes, hostname())?.id ?? '', presence.view(), events.viewers() > 0),
     })
     presenceToNodes = () => masterRelayRunner?.flagsChanged()
+    let lastPageOpen = events.viewers() > 0
+    viewersToNodes = () => {
+      const open = events.viewers() > 0
+      if (open === lastPageOpen) return
+      lastPageOpen = open
+      masterRelayRunner?.flagsChanged()
+    }
     nodeProxy = createNodeProxy({
       cfg,
       links: nodeLinks,
@@ -3224,6 +3261,7 @@ export async function startServer({
     localNodeRoutes = null
     localTelegramRoutes = null
     presenceToNodes = () => {}
+    viewersToNodes = () => {}
     const aggregate = nodeAggregate
     const bridge = pilotBridgeRunner
     const relay = masterRelayRunner
@@ -3524,6 +3562,7 @@ export async function startServer({
       reminders.stop()
       team.stop()
       terminals.stopAll()
+      browserView.stopAll()
       setup.stop()
       accessOut.cancel()
       events.close()
