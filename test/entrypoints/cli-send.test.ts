@@ -122,7 +122,7 @@ test('#619 board send on the board’s computer: to a node’s session and to on
       code: 1,
       out: 'board: that is this session: nothing was sent',
     })
-    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>"')
+    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>" [--file <path>]...')
     expect(board.calls).toEqual([])
     expect(scheduled(box)).toHaveLength(2)
   } finally {
