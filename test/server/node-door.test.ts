@@ -250,6 +250,14 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
     ['POST', '/api/term/x1/agent/focus', 'refused'],
     ['POST', '/api/term/x1/agent/stream', 'refused'],
   ],
+  'ANY ^\\/api\\/browser\\/': [
+    ['GET', '/api/browser/x1/tabs', 'door'],
+    ['GET', '/api/browser/x1/stream', 'door'],
+    ['POST', '/api/browser/x1/input', 'door'],
+    ['POST', '/api/browser/x1/tabs', 'refused'],
+    ['GET', '/api/browser/x1/input', 'refused'],
+    ['GET', '/api/browser/x1/other', 'refused'],
+  ],
   'ANY ^\\/api\\/session\\/([^/]+)(?:\\/(\\w+))?$': [
     ['GET', '/api/session/x1', 'door'],
     ['POST', '/api/session/x1/wake', 'door'],

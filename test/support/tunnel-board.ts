@@ -190,6 +190,7 @@ export const SAMPLES: Record<string, string> = Object.fromEntries(
       [/^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message|urgent)$/, '/api/session/s1/message'],
       [/^\/api\/session\/([^/]+)\/(\w+)$/, '/api/session/s1/rename'],
       [/^\/api\/term\//, '/api/term/s1/agent/stream'],
+      [/^\/api\/browser\//, '/api/browser/s1/tabs'],
       [/^\/api\/secret\/([0-9a-f]{12})$/, '/api/secret/0123456789ab'],
       [/^\/uploads\/(\d{4}-\d{2}-\d{2})\/([^/]+)$/, '/uploads/2026-10-20/a.png'],
     ] as const

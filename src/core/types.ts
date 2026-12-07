@@ -1,6 +1,7 @@
 // Types shared across the board. Grows with each ported module.
 
 import type { BgTaskSummary, RunningBgTask } from './bg-task.ts'
+import type { BrowserTakeoverEntry, ItemBrowserView } from './browser-view.ts'
 import type { CallView } from './call-agent.ts'
 import type { CardCallWait } from './call-start.ts'
 import type { ChainLink, ChainLinkView } from './card-chain.ts'
@@ -119,6 +120,8 @@ export interface Card {
   lastStopAt?: number
   /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
   chain?: ChainLink[]
+  /** Browser tab takeover and release entries (#1185, core/browser-view.ts). */
+  browserLog?: BrowserTakeoverEntry[]
   [extra: string]: unknown
 }
 
@@ -307,6 +310,8 @@ export interface Config {
   bgTaskStuckMin?: unknown
   /** Limits on the starts sessions make (#815, an object): read through core/spawn-limits.ts spawnLimitsOf. */
   spawnLimits?: unknown
+  /** Live browser viewer (#1185): `false` disables all browser view routes and polling; object overrides bridge `url`/`dataDir`. */
+  browserView?: unknown
   [extra: string]: unknown
 }
 
@@ -457,6 +462,8 @@ export interface Item {
   /** Its Claude process: whether it runs, since when, the pipe other sessions write to (server only). */
   alive?: boolean
   since?: number | null
+  /** When its current herdr pane started, when known (server only, #1185). */
+  paneStartedAt?: number | null
   pipe?: string
   transcript?: string | null
   /** Its known profile's id (core/profiles.ts sessionProfile); null when not known. */
@@ -503,5 +510,7 @@ export interface Item {
   movedAt?: number
   /** The Telegram routing key (`topic:...` or cwd) for this session, populated on nodes (#701). */
   tgKey?: string
+  /** Browser tabs currently held by this session (#1185), omitted when none. */
+  browser?: ItemBrowserView
   [extra: string]: unknown
 }

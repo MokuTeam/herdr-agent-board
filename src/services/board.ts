@@ -60,6 +60,14 @@ import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
+const paneTime = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
+  if (typeof value === 'string' && value) {
+    const ms = Date.parse(value)
+    return Number.isFinite(ms) ? ms : null
+  }
+  return null
+}
 
 /** MokuPilot's call agents (#326), read only where it is not turned off and has run here (looked up once a minute). */
 const callAgentsHere = callAgentsGate()
@@ -328,6 +336,7 @@ type Base = Pick<
   | 'activity'
   | 'alive'
   | 'since'
+  | 'paneStartedAt'
   | 'pipe'
   | 'fromFile'
   | 'day'
@@ -655,6 +664,7 @@ export async function collect(
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.
         alive: !!reg,
         since: numberOf(reg?.startedAt) ?? null,
+        paneStartedAt: paneTime(p.started_at ?? p.created_at),
         pipe: typeof reg?.messagingSocketPath === 'string' ? reg.messagingSocketPath : '',
         ...(bgTasks && { bgTasks }),
         ...(tgKey && { tgKey }),

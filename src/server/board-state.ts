@@ -18,6 +18,7 @@ import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
 import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
+import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneRank, PALETTE } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
@@ -69,6 +70,7 @@ import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { collect } from '../services/board.ts'
+import type { BrowserViewService } from '../services/browser-view.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
@@ -116,6 +118,8 @@ interface Options {
   launches: Launches
   /** The terminal's shells (services/terminals.ts): the sessions the board opened one for. */
   terminals?: Pick<Terminals, 'keys' | 'stopAll'>
+  /** Live browser tab summaries and stream lifecycle (#1185, services/browser-view.ts). */
+  browserView?: Pick<BrowserViewService, 'summaryFor' | 'stopAll'>
   /** The page's version (web-bundle.ts): open pages reload when it changes. */
   version: () => string
   /** Pushes a payload to the live clients. */
@@ -333,6 +337,7 @@ export function createBoardState({
   deps,
   launches,
   terminals,
+  browserView,
   version,
   push,
   setup,
@@ -427,9 +432,27 @@ export function createBoardState({
     // process and its pipe.
     // Tasks (#202) only while config.json turns them on: off, the page sees none.
     const todos = todosConfig(cfg.todos)
+    const bvOn = browserViewOn(cfg)
     const mine = items.map(
-      ({ transcript, claudeRoot, alive, since, pipe, apiError, apiErrorAt, todos: own, ...rest }) =>
-        launches.decorate(todos && own ? { ...rest, todos: own } : rest),
+      ({
+        transcript,
+        claudeRoot,
+        alive,
+        since,
+        paneStartedAt: _p,
+        pipe,
+        apiError,
+        apiErrorAt,
+        todos: own,
+        ...rest
+      }) => {
+        const browser = bvOn ? browserView?.summaryFor(rest.key) : undefined
+        return launches.decorate({
+          ...rest,
+          ...(todos && own && { todos: own }),
+          ...(browser && { browser }),
+        })
+      },
     )
     // A node's own cards show its questions with options as its master holds them (#784).
     const fromMaster = masterDecisions?.() ?? null
@@ -555,6 +578,8 @@ export function createBoardState({
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
       shells: terminalOn(cfg) ? (terminals?.keys() ?? []) : [],
+      // browserView: whether live browser viewing is on (config `browserView`).
+      browserView: bvOn,
       // mokupilot: whether a session's sheet offers a MokuPilot call with a fork of it.
       mokupilot: mokupilot?.() ?? false,
       ...(mpStatus && { mokupilotStatus: mpStatus }),
@@ -661,6 +686,7 @@ export function createBoardState({
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
     if (!terminalOn(cfg)) terminals?.stopAll()
+    if (!browserViewOn(cfg)) browserView?.stopAll()
     const next = board()
     lastSlices = slicesOf(next)
     lastItems = next.items

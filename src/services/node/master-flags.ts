@@ -79,7 +79,7 @@ export function createNodeMasterFlags(deps: NodeMasterFlagsDeps): NodeMasterFlag
           deps.log(`master flags: presence not kept: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
-      if (!sameFlags(was, current, { presence: false })) {
+      if (!sameFlags(was, current, { presence: false, pageOpen: false })) {
         apply()
         deps.changed()
       }

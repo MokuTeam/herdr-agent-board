@@ -44,6 +44,7 @@ export async function serveBoard(
       categories: [{ id: 'other', title: 'Other', color: 'gray' }],
       wakeUrl: null,
       refreshSec: 3600,
+      browserView: false,
       ...cfg,
     },
     extra,

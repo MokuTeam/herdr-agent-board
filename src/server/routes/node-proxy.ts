@@ -28,6 +28,7 @@
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { busyForIdle } from '../../core/board.ts'
+import { browserViewOn } from '../../core/browser-view.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import {
@@ -132,7 +133,7 @@ function refusal(ctx: RouteContext, guards: readonly Guard[]): Response | null {
 }
 
 /** `res` with only the headers the page reads; `done` once its body ended or was dropped. */
-function passed(res: Response, done: () => void): Response {
+function passed(res: Response, done: () => void, onCancel?: () => void): Response {
   const headers = answerHeaders(res.headers)
   if (!res.body) {
     done()
@@ -152,6 +153,7 @@ function passed(res: Response, done: () => void): Response {
       controller.enqueue(next.value)
     },
     cancel() {
+      onCancel?.()
       done()
       return reader.cancel().catch(() => {})
     },
@@ -230,7 +232,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           return opts?.markNotSent ? json(503, { error: 'node-offline', device, notSent: true }) : offline(device)
         }
       }
-      return passed(res, done)
+      return passed(res, done, end)
     } catch {
       done()
       return opts?.uncertainOnDrop
@@ -246,6 +248,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
 
   async function keyed(req: Request, ctx: RouteContext, p: KeyedPath): Promise<Response> {
     if (p.area === 'term' && !terminalOn(app.cfg)) return json(404, { error: t('term.off') })
+    if (p.area === 'browser' && !browserViewOn(app.cfg)) return json(404, { error: t('browser.off') })
     if (desktopRest(p.area, p.rest)) return desktop()
     if (req.method !== 'GET' && req.method !== 'POST') return json(405, { error: 'method' })
     // MokuPilot runs on the master computer, with the call agent running on the node (#618).
@@ -347,26 +350,39 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         { markNotSent: true, uncertainOnDrop: true },
       )
     }
-    const stream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
+    const termStream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
+    const browserStream = p.area === 'browser' && req.method === 'GET' && p.rest === '/stream'
+    const browserTabs = p.area === 'browser' && req.method === 'GET' && p.rest === '/tabs'
+    const stream = termStream || browserStream
     // A terminal's other requests are POSTs, as on this board (routes/terminal.ts).
-    if (p.area === 'term' && req.method === 'GET' && !stream) return json(405, { error: 'method' })
-    // The stream: this board's token on the way in, EventSource sending no header (routes/terminal.ts).
-    const refused = stream ? ctx.refuse('fs-token') : req.method === 'POST' ? refusal(ctx, WRITE) : null
+    if (p.area === 'term' && req.method === 'GET' && !termStream) return json(405, { error: 'method' })
+    if (p.area === 'browser' && req.method === 'GET' && !browserStream && !browserTabs)
+      return json(405, { error: 'method' })
+    if (p.area === 'browser' && req.method === 'POST' && p.rest !== '/input') return json(405, { error: 'method' })
+    // The stream and /tabs carry sensitive tab metadata and pixels: require fs-token on the way
+    // in and swap for the node's own fsToken on the way across.
+    const refused =
+      stream || browserTabs
+        ? (ctx.refuse('fs-token') ?? (browserTabs ? ctx.refuse('origin') : null))
+        : req.method === 'POST'
+          ? refusal(ctx, WRITE)
+          : null
     if (refused) return refused
     const r = reach(p.device)
     if ('refused' in r) return r.refused
-    if (stream) {
+    if (stream || browserTabs) {
       const token = r.link.payload()?.fsToken
       if (!token) return offline(p.device)
       return forward(
         p.device,
         r.link,
         `${nodePath(p)}${nodeQuery(ctx.url.searchParams, [], { t: token })}`,
-        { method: 'GET' },
+        stream ? { method: 'GET' } : { method: 'GET', headers: pickHeaders(req.headers, FORWARDED_REQUEST_HEADERS) },
         req,
       )
     }
     const termOrder = p.area === 'term' ? req.headers.get('x-term-order') : null
+    const browserOrder = p.area === 'browser' ? req.headers.get('x-browser-order') : null
     const init: RequestInit =
       req.method === 'GET'
         ? { method: 'GET', headers: pickHeaders(req.headers, FORWARDED_REQUEST_HEADERS) }
@@ -375,6 +391,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
             headers: {
               'content-type': 'application/json',
               ...(termOrder && { 'x-term-order': termOrder }),
+              ...(browserOrder && { 'x-browser-order': browserOrder }),
             },
             body: JSON.stringify(await ctx.rawBody()),
           }

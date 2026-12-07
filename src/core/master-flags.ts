@@ -55,6 +55,8 @@ export interface MasterFlagsWire {
    * the master), and Settings' mode, while presence is on at the master.
    */
   presence?: { state: Presence['state']; since: number; by: Presence['by']; mode: PresenceMode }
+  /** Whether the master currently has at least one real board page open (`browserView` node polling). */
+  pageOpen?: true
 }
 
 /** As the node keeps them: the wire, and when they came (ms). */
@@ -68,7 +70,7 @@ const DEVICE = /^[A-Za-z0-9._-]{1,64}$/
 /** The flags as a master sent them, or null: only known keys, each field of its kind. */
 export function masterFlagsWireOf(raw: unknown): MasterFlagsWire | null {
   if (!isObject(raw)) return null
-  const { master, on, threads, todos, decisions, presence } = raw
+  const { master, on, threads, todos, decisions, presence, pageOpen } = raw
   if (typeof master !== 'string' || !DEVICE.test(master) || !Array.isArray(on)) return null
   const keys = MASTER_FLAG_KEYS.filter(k => on.includes(k))
   const out: MasterFlagsWire = { master, on: keys }
@@ -94,6 +96,7 @@ export function masterFlagsWireOf(raw: unknown): MasterFlagsWire | null {
     isPresenceMode(presence.mode)
   )
     out.presence = { state: presence.state, since: presence.since, by: presence.by, mode: presence.mode }
+  if (pageOpen === true) out.pageOpen = true
   return out
 }
 
@@ -108,11 +111,12 @@ export function masterFlagsOf(raw: unknown): MasterFlags | null {
 export function sameFlags(
   a: MasterFlagsWire | null,
   b: MasterFlagsWire | null,
-  o: { presence?: boolean } = {},
+  o: { presence?: boolean; pageOpen?: boolean } = {},
 ): boolean {
   const shown = (f: MasterFlagsWire | null): string => {
     const w = f && masterFlagsWireOf(f)
     if (w && o.presence === false) delete w.presence
+    if (w && o.pageOpen === false) delete w.pageOpen
     return JSON.stringify(w)
   }
   return shown(a) === shown(b)

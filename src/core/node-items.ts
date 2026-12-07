@@ -275,6 +275,12 @@ const bgTasks: Check = (v, k) => {
   if (!got || !Number.isInteger(got.count) || got.count <= 0 || got.stuckMin < 0) return undefined
   return got
 }
+const rawBrowser = shape({ count: num, holder: oneOf('agent', 'person') }, ['count', 'holder'])
+const browser: Check = (v, k) => {
+  const got = rawBrowser(v, k) as { count: number; holder: 'agent' | 'person' } | undefined
+  if (!got || !Number.isInteger(got.count) || got.count <= 0) return undefined
+  return got
+}
 const secret = shape(
   {
     id: str(LEN.id),
@@ -464,6 +470,7 @@ const ITEM: Record<string, Check> = {
   chain,
   switching,
   switchEnd,
+  browser,
 }
 
 /** One item of a node, or null when it has no usable key or name, or is not the node's own. */
