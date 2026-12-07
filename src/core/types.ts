@@ -113,6 +113,10 @@ export interface Card {
   compactAt?: number | string
   /** Active mid-turn mark (#633, core/turn-resume.ts): present while a Claude turn runs, cleared when it ends. */
   midTurn?: TurnMark
+  /** When Claude Code's UserPromptSubmit hook last fired for this session (#1183). */
+  lastPromptAt?: number
+  /** When Claude Code's Stop or StopFailure hook last fired for this session (#1183). */
+  lastStopAt?: number
   /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
   chain?: ChainLink[]
   [extra: string]: unknown
@@ -469,6 +473,12 @@ export interface Item {
   checklist?: Checklist
   /** Active background tasks keeping the session busy or potentially stuck (#676); absent when none. */
   bgTasks?: BgTaskSummary
+  /**
+   * A Claude session whose hooks reported Stop after its last UserPromptSubmit while herdr still
+   * reports `working` (e.g. background tasks running, #1183): idle deliveries may proceed while
+   * the card stays in Working.
+   */
+  promptFree?: true
   /** Its open question's options, recommendation and default (#487), while config.json turns decisions on; absent when none. */
   decision?: CardDecision
   /**

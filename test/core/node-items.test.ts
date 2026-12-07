@@ -348,4 +348,24 @@ describe('nodePart', () => {
     )
     expect(malformed?.mokupilotStatus).toBeUndefined()
   })
+
+  test('nodePart preserves promptFree: true and drops non-true values (#1183)', () => {
+    const got = nodePart(
+      {
+        items: [
+          item({ key: 'yes', promptFree: true }),
+          item({ key: 'false', promptFree: false }),
+          item({ key: 'str', promptFree: 'true' }),
+          item({ key: 'num', promptFree: 1 }),
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.items.map(i => [i.key, i.promptFree])).toEqual([
+      ['@server-1:yes', true],
+      ['@server-1:false', undefined],
+      ['@server-1:str', undefined],
+      ['@server-1:num', undefined],
+    ])
+  })
 })

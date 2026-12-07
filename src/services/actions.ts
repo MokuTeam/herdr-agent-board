@@ -3,6 +3,7 @@
 
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { readCard } from '../adapters/cards.ts'
 import {
   agentGet,
   asAgent,
@@ -22,6 +23,7 @@ import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile } from
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
+import { claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft } from '../core/dialogs/agy-dialogs.ts'
 import { codexDraft } from '../core/dialogs/codex-input.ts'
@@ -749,7 +751,12 @@ export async function send(
       return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }) }
     if (
       free &&
-      (agent.status === 'working' ||
+      ((agent.status === 'working' &&
+        !(
+          (agent.kind ?? item.agent) === 'claude' &&
+          expectedSession &&
+          claudeTurnStopped(readCard(expectedSession))
+        )) ||
         (agent.kind === AGY_AGENT && expectedSession && deps.agy.hasRunningSubagent(expectedSession)))
     )
       return { ok: false, busy: true, error: t('err.working', { name: item.name }) }

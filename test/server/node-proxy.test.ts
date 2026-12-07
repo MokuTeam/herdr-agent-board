@@ -582,3 +582,66 @@ describe('without nodes', () => {
     expect(prompts(box)).toEqual([])
   }, 30_000)
 })
+
+describe('node proxy idle delivery with Claude hook turn timestamps (#1183)', () => {
+  const RULE = '─'.repeat(40)
+  const claudeScreen = ['● done', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on'].join('\n')
+
+  test('idle entry reaches a working node Claude card once lastStopAt > lastPromptAt while card stays in working', async () => {
+    const claudePane = (box: Sandbox): FakePane => ({
+      pane_id: 'c',
+      agent: 'claude',
+      agent_session: { value: SID },
+      agent_status: 'working',
+      cwd: box.dir,
+    })
+    const pair = await nodePair({
+      panes: (_id, box) => [claudePane(box)],
+      masterCfg: { scheduleTickSec: 0.2 },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [claudePane(node.box)], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'working', agent_session: { value: SID } } } },
+      'agent read': { text: claudeScreen },
+      'agent prompt': { result: {} },
+    })
+    herdrOf(pair.master.box, [])
+    mkdirSync(node.box.cards, { recursive: true })
+    const cardPath = join(node.box.cards, `${SID}.json`)
+    writeFileSync(cardPath, JSON.stringify({ key: SID, lastPromptAt: 2000, lastStopAt: 1000 }))
+
+    const remoteSid = `@server-1:${SID}`
+    const whileBusy = await boardWhen(
+      pair.master.url,
+      b => !!b.items.find(i => i.key === remoteSid && i.status === 'working'),
+    )
+    const busyItem = whileBusy.items.find(i => i.key === remoteSid)
+    expect(busyItem?.column).toBe('work')
+    expect(busyItem?.promptFree).toBeUndefined()
+
+    const held = entry(pair.master.box, {
+      id: 'a11830',
+      key: remoteSid,
+      idle: true,
+      text: 'node idle message',
+      next: Date.now() - 1000,
+    })
+    await until(() => JSON.parse(readFileSync(held, 'utf8')).why === 'busy', 10_000)
+    await Bun.sleep(400)
+    expect(prompts(node.box)).toEqual([])
+
+    writeFileSync(cardPath, JSON.stringify({ key: SID, lastPromptAt: 2000, lastStopAt: 3000 }))
+    const whileFree = await boardWhen(
+      pair.master.url,
+      b => !!b.items.find(i => i.key === remoteSid && i.promptFree === true),
+    )
+    const freeItem = whileFree.items.find(i => i.key === remoteSid)
+    expect(freeItem?.status).toBe('working')
+    expect(freeItem?.column).toBe('work')
+
+    await until(() => prompts(node.box).length === 1, 10_000)
+    expect(prompts(node.box)).toEqual([['agent', 'prompt', 'c', '[board reminder] node idle message']])
+  }, 30_000)
+})

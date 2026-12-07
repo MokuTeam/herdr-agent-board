@@ -58,6 +58,7 @@ import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
+import { busyForIdle } from '../core/board.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
@@ -648,7 +649,7 @@ export function startScheduler({
     // On time (the default) goes into a working session too, queued into its turn as the user's
     // own mid-turn messages are; `idle` entries wait until it is free. A dialog always waits:
     // typing would answer it.
-    const held = item && !item.sleeping && (item.status === 'blocked' || (entry.idle && item.status === 'working'))
+    const held = item && !item.sleeping && (item.status === 'blocked' || (entry.idle && busyForIdle(item)))
     let why = !item ? other || 'gone' : held ? (item.status === 'blocked' ? 'dialog' : 'busy') : ''
     // All of them wait together, so they are tried together again.
     let batch = [entry, ...more]

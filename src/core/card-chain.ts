@@ -62,6 +62,8 @@ export const NATIVE_FIELDS = [
   'forkOf',
   'forkAt',
   'midTurn',
+  'lastPromptAt',
+  'lastStopAt',
   'briefedAt',
   'briefV',
   'presenceSeen',

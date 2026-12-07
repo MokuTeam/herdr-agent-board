@@ -443,6 +443,7 @@ const ITEM: Record<string, Check> = {
   todos: list(todo),
   checklist,
   bgTasks,
+  promptFree: yes,
   compact,
   secrets: list(secret, 20),
   launch: orNull(launch),
