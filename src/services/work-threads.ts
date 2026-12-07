@@ -80,9 +80,12 @@ import {
   LINKS_MAX,
   laneIsDefault,
   MINE,
+  NOTIFY_BY,
+  notifyLine,
   OWNER as OWNER_PARTY,
   oneLine,
   type Party,
+  type SessionParty,
   SUMMARY_MAX,
   sharedOf,
   statusChanged,
@@ -251,6 +254,81 @@ function parentFor(ctx: ThreadsCtx, parent: ThreadHead, child?: ThreadHead): voi
 const sessionWatch = (p: Party, target: string, what: WatchWhat): Omit<Watch, 'since'> | null =>
   p.kind === 'session' ? { session: p.key, name: p.name, target, what, idle: false, wake: false } : null
 
+/** A session to notify directly on write (#1192), with optional pane/cwd for local /clear following. */
+export interface NotifyTarget {
+  key: string
+  name: string
+  pane?: string
+  cwd?: string
+}
+
+/** Validate and deduplicate direct `--notify` targets before any DB or file write. */
+function resolveNotifyList(
+  raw: readonly (NotifyTarget | Party)[] | undefined,
+  priv: boolean,
+  actor: Party,
+): { targets: NotifyTarget[]; parties: SessionParty[] } {
+  if (!raw?.length) return { targets: [], parties: [] }
+  const seen = new Set<string>()
+  const targets: NotifyTarget[] = []
+  const parties: SessionParty[] = []
+  for (const item of raw) {
+    if ('kind' in item) {
+      if (item.kind === 'peer') {
+        throw new ThreadError(
+          priv ? 'private_notify' : 'notify',
+          priv
+            ? 'a private entry may notify only sessions of this board, never a hub peer'
+            : 'only sessions of this board can be notified, never a hub peer',
+        )
+      }
+      if (item.kind !== 'session') throw new ThreadError('notify', 'only sessions of this board can be notified')
+    }
+    const key = typeof item.key === 'string' ? item.key.trim() : ''
+    if (!key) throw new ThreadError('notify', 'a notified session needs a key')
+    if (actor.kind === 'session' && key === actor.key) continue
+    if (seen.has(key)) continue
+    seen.add(key)
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : key.slice(0, 8)
+    const pane = !('kind' in item) && typeof item.pane === 'string' && item.pane ? item.pane : undefined
+    const cwd = !('kind' in item) && typeof item.cwd === 'string' && item.cwd ? item.cwd : undefined
+    targets.push({ key, name, ...(pane && { pane }), ...(cwd && { cwd }) })
+    parties.push({ kind: 'session', key, name })
+  }
+  return { targets, parties }
+}
+
+/**
+ * Deliver an entry immediately to directly notified sessions (#1192), waking sleepers and
+ * bypassing the watch digest and its 60 s gap.
+ */
+function notifySessions(ctx: ThreadsCtx, head: ThreadHead, entry: ThreadEntry, targets: readonly NotifyTarget[]): Told {
+  if (!targets.length) return { told: [], untold: 0 }
+  const schedule = ctx.schedule ?? fileSchedule
+  const text = notifyLine(head, entry)
+  const out: Told = { told: [], untold: 0 }
+  for (const t of targets) {
+    try {
+      const targetKey = ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
+      schedule.add({
+        key: targetKey,
+        ...(t.name && { name: t.name }),
+        ...(t.pane && { pane: t.pane }),
+        ...(t.cwd && { cwd: t.cwd }),
+        text,
+        at: ctx.now,
+        next: ctx.now,
+        by: NOTIFY_BY,
+        from: { ...EVENT_FROM },
+      })
+      out.told.push(t.key)
+    } catch {
+      out.untold++
+    }
+  }
+  return out
+}
+
 // ------------------------------------------------------------------ writes
 
 interface NewThreadInput {
@@ -266,6 +344,8 @@ interface NewThreadInput {
   accept?: readonly string[]
   /** Lane was only the creator's default (#903). */
   laneDefault?: boolean
+  /** Sessions to notify directly on creation (#1192). */
+  notify?: readonly (NotifyTarget | Party)[]
 }
 
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
@@ -273,10 +353,20 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   if (input.ref !== undefined) casesOn(ctx)
   if (input.continueLocal) mayEnableContinuation(ctx, input.to, input.continuationAgent)
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()
-  const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
+  const { targets, parties } = resolveNotifyList(input.notify, false, ctx.actor)
+  const done = ctx.db.write(byOf(ctx.actor), tx =>
+    newThreadIn(tx, ctx, { ...input, ...(parties.length && { notified: parties }) }),
+  )
   const { id, ref, lane } = done.head
   const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
-  return { ...done, ...tellWatchers(ctx, [done.head]), ...(same && { sameRef: same }) }
+  const directNotified = notifySessions(ctx, done.head, done.entry, targets)
+  const watched = tellWatchers(ctx, [done.head])
+  return {
+    ...done,
+    told: [...new Set([...directNotified.told, ...watched.told])],
+    untold: directNotified.untold + watched.untold,
+    ...(same && { sameRef: same }),
+  }
 }
 
 /**
@@ -286,7 +376,7 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
 export function newThreadIn(
   tx: Tx,
   ctx: ThreadsCtx,
-  input: NewThreadInput & { note?: { text: string; links: readonly string[] } },
+  input: NewThreadInput & { note?: { text: string; links: readonly string[] }; notified?: SessionParty[] },
 ): Pick<Written, 'head' | 'entry'> {
   mayWrite(ctx)
   const lane = String(input.lane ?? '').toLowerCase()
@@ -311,6 +401,7 @@ export function newThreadIn(
     ...(input.continueLocal && { continueLocal: true }),
     ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
     ...(input.laneDefault && { laneDefault: true }),
+    ...(input.notified?.length && { notified: input.notified }),
   })
   if (input.note)
     made.head = appendEntry(tx, made.head.id, {
@@ -359,6 +450,8 @@ export interface PostInput {
   directOwner?: boolean
   /** Suppresses direct wake/delivery on internal owner transitions (#693). */
   noDirect?: boolean
+  /** Sessions to notify directly when this entry is written (#1192). */
+  notify?: readonly (NotifyTarget | Party)[]
 }
 
 /** Verified done is off on this board (#492). */
@@ -520,6 +613,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   const fieldsOnly = !text && !links.length && !input.files?.length && keys.length > 0
   const home = fieldsOnly && keys.every(k => caseKey(k) || verifyKey(k)) && (keys.every(caseKey) || !!shared)
   const priv = !!input.private || home
+  const { targets, parties } = resolveNotifyList(input.notify, priv, ctx.actor)
   const out = input.out ?? outOf(ctx, head, priv)
   const me = shared || input.out ? meOf(ctx) : undefined
   const entryId = randomUUID()
@@ -543,6 +637,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
         ...(input.replyTo && { replyTo: input.replyTo }),
         ...(priv && { private: true }),
         ...(out && { out }),
+        ...(parties.length && { notified: parties }),
       }
       let r = appendEntry(tx, head.id, entryInput, me)
       for (const line of moreAccept) {
@@ -584,18 +679,20 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     for (const f of files) rmSync(filePath(f.ref, ctx.state), { force: true })
     throw err
   }
+  const directNotified = notifySessions(ctx, done.written.head, done.written.entry, targets)
+  const directOwnerTarget =
+    input.directOwner && !input.noDirect && isOwnerPostContent(done.written.entry)
+      ? (() => {
+          const target = ownerPostTarget(done.written.head)
+          if (!target || targets.some(t => t.key === target.key)) return undefined
+          return { session: target.key, name: target.name, seq: done.written.entry.seq }
+        })()
+      : undefined
+  const watched = tellWatchers(ctx, done.heads, directOwnerTarget)
   return {
     ...done.written,
-    ...tellWatchers(
-      ctx,
-      done.heads,
-      input.directOwner && !input.noDirect && isOwnerPostContent(done.written.entry)
-        ? (() => {
-            const target = ownerPostTarget(done.written.head)
-            return target ? { session: target.key, name: target.name, seq: done.written.entry.seq } : undefined
-          })()
-        : undefined,
-    ),
+    told: [...new Set([...directNotified.told, ...watched.told])],
+    untold: directNotified.untold + watched.untold,
   }
 }
 
@@ -878,6 +975,7 @@ export function heardSince(
   until: number,
   all = false,
   directSeqs?: ReadonlySet<number>,
+  resolvedSession?: string,
 ): Heard {
   const watches = watchesOf(db, session)
   const matched = new Set<Watch>()
@@ -918,6 +1016,11 @@ export function heardSince(
     let ownerNote: string | undefined
     let local = saidBy === null || isLocal(saidBy)
     for (const e of list) {
+      if (
+        !all &&
+        e.notified?.some(p => p.key === session || (resolvedSession !== undefined && p.key === resolvedSession))
+      )
+        continue
       const st = states.get(e.id)
       // A failed verification (#492) is the held done's writer's to hear, as an answer is.
       const fails = e.set?.verdict === 'fail' && isSession(st?.before?.proposed?.by, session)
@@ -1048,7 +1151,7 @@ function tellOne(
   }
   const pendingSince = typeof pending?.threadsSince === 'number' ? pending.threadsSince : undefined
   let since = pendingSince ?? cursor.seq
-  let heard = heardSince(ctx.db, session, since, rev, false, directSeqs)
+  let heard = heardSince(ctx.db, session, since, rev, false, directSeqs, targetKey)
   if (!heard.items.length) return false
   let text = digestLine(heard.items)
   let hasOwnerPost = heard.ownerPosts.length > 0
@@ -1061,7 +1164,7 @@ function tellOne(
   if (pending && !replaced) {
     since = cursor.seq
     const freshSeqs = new Set<number>(direct ? [direct.seq] : [])
-    heard = heardSince(ctx.db, session, since, rev, false, freshSeqs)
+    heard = heardSince(ctx.db, session, since, rev, false, freshSeqs, targetKey)
     if (!heard.items.length) return false
     text = digestLine(heard.items)
     hasOwnerPost = heard.ownerPosts.length > 0

@@ -14,7 +14,7 @@ import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-
 import { appendEntry, findThread } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
@@ -1202,4 +1202,158 @@ test('thread Stop · ordinary #1039 report and native prompt without pending wor
     db.db.exec('ROLLBACK')
     db.close()
   }
+})
+
+test('#1192 --notify delivers a plain note immediately with waking, records on entry, and avoids digest double-hearing', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const ben: Party = { kind: 'session', key: '44444444-4444-4444-8444-444444444444', name: 'ben' }
+  const { run, json } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  const find = async (w: string) =>
+    w === 'anna' || w === anna.key
+      ? anna
+      : w === 'ben' || w === ben.key
+        ? ben
+        : w === 'master'
+          ? master
+          : w === 'atlas-mapper'
+            ? mapper
+            : null
+
+  await run(master, ['new', 'Notify test'], { findSession: find })
+  // Both anna and ben watch all entries on atlas-1.
+  await run(anna, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+  await run(ben, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+
+  // Mapper posts a plain note notifying only anna (repeated --notify anna deduplicates).
+  const posted = await run(
+    mapper,
+    ['post', 'atlas-1', '--notify', 'anna', '--notify', 'anna', 'ready, please set up the test profile'],
+    { findSession: find },
+  )
+  assert.deepEqual(posted, { code: 0, out: 'ok · atlas-1 · next · notified: anna', err: '' })
+
+  // anna receives an immediate, waking delivery outside the digest.
+  const annaDirect = listEntries().filter(e => e.key === anna.key && e.by === NOTIFY_BY)
+  assert.equal(annaDirect.length, 1)
+  assert.equal(annaDirect[0]?.noWake, undefined)
+  assert.equal(annaDirect[0]?.idle, undefined)
+  assert.equal(annaDirect[0]?.next, NOW)
+  assert.deepEqual(annaDirect[0]?.from, { key: 'threads', name: 'threads' })
+  assert.equal(
+    promptOf(annaDirect[0] as ScheduleEntry, NOW),
+    '[board reminder from threads] atlas-mapper in atlas-1 #2: ready, please set up the test profile (reply: board thread post atlas-1 ...; full: board thread show atlas-1 --since 1)',
+  )
+
+  // anna does NOT get a digest entry for #2, while un-notified watcher ben STILL gets a digest entry.
+  assert.deepEqual(events(anna.key), [])
+  assert.equal(events(ben.key).length, 1)
+  assert.equal(events(ben.key)[0]?.text, 'atlas-1 +1. More: board thread changes')
+
+  // Later un-notified entry still reaches anna in her digest.
+  await run(mapper, ['post', 'atlas-1', 'second note without notify'], { findSession: find, now: NOW + 1000 })
+  assert.equal(events(anna.key).length, 1)
+  assert.equal(events(anna.key)[0]?.text, 'atlas-1 +1. More: board thread changes')
+
+  // Recorded on the entry in show and JSON.
+  const shown = (await run(master, ['show', 'atlas-1'])).out
+  expect(shown).toContain('notified: anna')
+  const shownJson = await json(master, ['show', 'atlas-1'])
+  expect(shownJson.entries[1]?.notified).toEqual([anna])
+
+  // done and new also support --notify.
+  const doneRes = await run(mapper, ['done', 'atlas-1', '--notify', 'ben', 'all set'], {
+    findSession: find,
+    now: NOW + 2000,
+  })
+  assert.deepEqual(doneRes, { code: 0, out: 'ok · atlas-1 · done · notified: ben', err: '' })
+  const newRes = await run(master, ['new', '--notify', 'anna', '--notify', 'ben', 'Follow-up thread'], {
+    findSession: find,
+    now: NOW + 3000,
+  })
+  assert.deepEqual(newRes, { code: 0, out: 'ok · atlas-2 · next · notified: anna, ben', err: '' })
+  expect(
+    listEntries().some(e => e.key === ben.key && e.by === NOTIFY_BY && e.text.includes('atlas-1 #4: done: all set')),
+  ).toBe(true)
+  expect(
+    listEntries().some(
+      e => e.key === anna.key && e.by === NOTIFY_BY && e.text.includes('atlas-2 #1: created (next): Follow-up thread'),
+    ),
+  ).toBe(true)
+  // Help mentions --notify.
+  expect((await run(master, ['--help'])).out).toContain('--notify')
+})
+
+test('#1192 --notify errors: unknown or ambiguous refuses whole post; private refuses hub peer; node session resolves', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const nodePeer: Party = {
+    kind: 'session',
+    key: '@server-2:55555555-5555-4555-8555-555555555555',
+    name: 'worker-remote',
+  }
+  const hubPeer: Party = {
+    kind: 'peer',
+    peer: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    name: 'dmitrii',
+    agent: 'atlas',
+  }
+  const { run, json } = setUp()
+  const find = async (w: string) => {
+    if (w === 'anna') return anna
+    if (w === 'ambig') throw new Error('"ambig" fits more than one session: give its name with its ref')
+    if (w === 'dmitrii' || w === 'atlas@dmitrii') return hubPeer
+    if (w === 'worker-remote' || w === nodePeer.key) return nodePeer
+    return null
+  }
+  await run(master, ['new', 'Validation'], { findSession: find })
+  const beforeEntries = (await json(master, ['show', 'atlas-1'])).entries.length
+
+  // Unknown session: nothing written, error names it.
+  const unknown = await run(mapper, ['post', 'atlas-1', '--notify', 'anna', '--notify', 'ghost', 'should fail'], {
+    findSession: find,
+  })
+  assert.equal(unknown.code, 1)
+  expect(unknown.err).toContain('ghost')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+  assert.deepEqual(listEntries(), [])
+
+  // Ambiguous session: nothing written.
+  const ambig = await run(mapper, ['post', 'atlas-1', '--notify', 'ambig', 'should fail'], { findSession: find })
+  assert.equal(ambig.code, 1)
+  expect(ambig.err).toContain('ambig')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+
+  // Private entry refuses hub peer (both resolved peer and unresolved agent@peer); local session allowed.
+  const privPeer = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'atlas@dmitrii', 'secret'], {
+    findSession: find,
+  })
+  assert.equal(privPeer.code, 1)
+  expect(privPeer.err).toContain('private entry may notify only sessions of this board')
+  const privAt = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'atlas@peer', 'secret'], {
+    findSession: find,
+  })
+  assert.equal(privAt.code, 1)
+  expect(privAt.err).toContain('private entry may notify only sessions of this board')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+
+  const privLocal = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'anna', 'local private note'], {
+    findSession: find,
+  })
+  assert.equal(privLocal.code, 0)
+
+  // Node session receives waking schedule entry under its @device:key.
+  const remote = await run(mapper, ['post', 'atlas-1', '--notify', 'worker-remote', 'ping node'], {
+    findSession: find,
+  })
+  assert.equal(remote.code, 0)
+  const [remoteSched] = listEntries().filter(e => e.key === nodePeer.key && e.by === NOTIFY_BY)
+  assert.ok(remoteSched)
+  assert.equal(remoteSched.noWake, undefined)
+
+  // Direct owner post to assignee with --notify on same assignee does not double-deliver.
+  await run(master, ['new', '--to', 'anna', 'Owner direct'], { findSession: find })
+  const countBefore = listEntries().filter(e => e.key === anna.key).length
+  await run({ kind: 'owner' }, ['post', 'atlas-2', '--notify', 'anna', 'owner note'], { findSession: find })
+  const annaEntriesAfter = listEntries().filter(e => e.key === anna.key)
+  assert.equal(annaEntriesAfter.length, countBefore + 1)
+  assert.equal(annaEntriesAfter.at(-1)?.by, NOTIFY_BY)
 })

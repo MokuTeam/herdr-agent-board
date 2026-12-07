@@ -87,7 +87,7 @@ export const TOOLS = [
   {
     name: 'thread',
     description:
-      "Write to the board's threads: new (a thread), post (progress, status, summary, files), ask (a question for the owner), set (title, assignee, parent), watch. Returns the one line `board thread` prints.",
+      "Write to the board's threads: new (a thread), post (progress, status, summary, files, notify), ask (a question for the owner), set (title, assignee, parent), watch. Returns the one line `board thread` prints.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -100,6 +100,11 @@ export const TOOLS = [
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
         parent: { type: 'string', description: 'new, set: the parent thread key' },
         files: { type: 'array', items: { type: 'string' }, maxItems: 5, description: 'post: paths of reports' },
+        notify: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'post, new: sessions to notify at once (name or key)',
+        },
       },
       required: ['op'],
       additionalProperties: false,
@@ -174,6 +179,15 @@ export function writeArgv(a: Record<string, unknown>): string[] {
   const summary = str(a.summary, 'summary')
   const files = a.files === undefined ? [] : a.files
   if (!Array.isArray(files) || !files.every(f => typeof f === 'string')) throw new Bad('files must be paths')
+  if (a.notify !== undefined && !Array.isArray(a.notify)) throw new Bad('notify must be session names or keys')
+  const notify = Array.isArray(a.notify)
+    ? a.notify.map(n => {
+        const s = targetWord(n, 'notify')
+        if (s === undefined) throw new Bad('notify cannot contain blank entries')
+        return s
+      })
+    : []
+  if (notify.length && op !== 'post' && op !== 'new') throw new Bad('notify goes with post or new')
   if (op === 'new') {
     if (!title?.trim()) throw new Bad('new needs a title')
     return [
@@ -181,6 +195,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       ...(parent ? ['--parent', parent] : []),
       ...(to ? ['--to', to] : []),
       ...(status === 'doing' && !to ? ['--doing'] : []),
+      ...notify.flatMap(n => ['--notify', n]),
       '--',
       title,
     ]
@@ -192,6 +207,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       ...(status ? ['--status', status] : []),
       ...(summary !== undefined ? ['--summary', summary] : []),
       ...files.flatMap(f => ['--file', f as string]),
+      ...notify.flatMap(n => ['--notify', n]),
       ...(text ? ['--', text] : []),
     ]
   if (op === 'ask') {

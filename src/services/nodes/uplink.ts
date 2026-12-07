@@ -683,6 +683,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         ...(decided?.ctx ?? {}),
         ...settleCtx,
         findSession: async word => findSession(word),
+        findNotify: async word => findNotify(word),
         sessionAgent: async key => {
           const item = o.find(key) ?? o.items().find(i => i.key === key)
           const paired = parseNodeKey(key)
@@ -1375,6 +1376,22 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return UUID.test(word) || /^pane-\S+$/.test(word) ? { kind: 'session', key: word, name: word.slice(0, 8) } : null
   }
 
+  /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
+  async function findNotify(word: string) {
+    const { resolveTarget, targetsOf } = await import('../../core/agent-send.ts')
+    const { ThreadError } = await import('../../adapters/work-thread-store.ts')
+    const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    const hit = resolveTarget(targetsOf(visibleItems(), own), word, own)
+    if (hit && 'error' in hit) throw new ThreadError('ambiguous', hit.error)
+    if (!hit) return null
+    return {
+      key: hit.target.key,
+      name: hit.target.name,
+      ...(hit.target.device === null && hit.target.pane && { pane: hit.target.pane }),
+      ...(hit.target.device === null && hit.target.cwd && { cwd: hit.target.cwd }),
+    }
+  }
+
   /** An entry of a shared thread, sent by this board as `board thread` on this computer has it sent (#394). */
   async function sendOut(thread: string, entry: string): Promise<{ out: string; why?: string } | null> {
     const port = webPort()
@@ -1453,6 +1470,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             lane: null,
             idle: false,
             findSession: async word => findSession(word),
+            findNotify: async word => findNotify(word),
             out: l => out.push(l),
             err: l => err.push(l),
             ...((sub === 'show' || sub === 'brief') && {

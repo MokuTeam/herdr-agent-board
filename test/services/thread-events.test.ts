@@ -288,3 +288,39 @@ test('with --idle, ten changes during a busy turn wait for its end and arrive as
     '[board reminder from threads] atlas-1 done: part 1 mapped · atlas-2 done: part 2 mapped · atlas-3 done: part 3 mapped · and 7 more. More: board thread changes',
   ])
 })
+
+test('#1192 a plain note with --notify wakes a sleeping session at once and skips duplicate digest', async () => {
+  const box = await sandbox()
+  const { work, list } = twoProfiles(box)
+  const cwd = projectDir(box)
+  transcript(work, cwd)
+  asleepInFile(box, { cwd, profileDir: work, profile: 'work' })
+  herdrAsleep(box, cwd)
+  config(box, { threads: true, wake: false, profiles: list })
+  const sleeper: Party = { kind: 'session', key: SID, name: 'Report' }
+  const worker: Party = { kind: 'session', key: 'worker-1', name: 'worker' }
+  await inProcess(box, sleeper, ['new', 'Weekly numbers'], true)
+  // Sleeper watches all entries on atlas-1, but --notify wakes it at once and avoids duplicate digest.
+  await inProcess(box, sleeper, ['watch', 'atlas-1', '--what', 'all'], true)
+
+  const posted = await board(box, worker.key, null, [
+    'thread',
+    'post',
+    'atlas-1',
+    '--notify',
+    'Report',
+    'ready, please set up the test profile',
+  ])
+  assert.deepEqual(posted, { code: 0, out: 'ok · atlas-1 · next · notified: Report' })
+
+  await scheduler(box, { wake: false, profiles: list }, boardOnPath(box))
+  await until(() => prompts(box).length === 1, 30_000)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  assert.deepEqual(
+    paneCalls(box).filter(c => c[1] === 'run'),
+    [['pane', 'run', 'p1', `board resume ${SID} --profile work`]],
+  )
+  assert.deepEqual(prompts(box), [
+    '[board reminder from threads] worker-1 in atlas-1 #2: ready, please set up the test profile (reply: board thread post atlas-1 ...; full: board thread show atlas-1 --since 1)',
+  ])
+})

@@ -178,6 +178,7 @@ test('fileArgs: the value of each --file of a post or a done, as the command rea
   expect(fileArgs('done', ['k', '--file', 'a', 'summary'])).toEqual([2])
   // A value of another flag, and text after a lone --, are none.
   expect(fileArgs('post', ['k', '--summary', '--file', '--waiting', 'x'])).toEqual([])
+  expect(fileArgs('post', ['k', '--notify', '--file', '--file', 'a'])).toEqual([4])
   expect(fileArgs('post', ['k', '--', '--file', 'a'])).toEqual([])
   expect(fileArgs('post', ['k', '--file'])).toEqual([])
   // Commands that take no file.

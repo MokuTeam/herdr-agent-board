@@ -90,6 +90,7 @@ import {
   changesFor,
   type EventSchedule,
   filePath,
+  type NotifyTarget,
   newThread,
   openAsk,
   pairedCheckpointWriter,
@@ -106,10 +107,10 @@ import { callBoard, forwardNodeCall, type NodeCall, type NodeCallAnswer, type Ow
 export type { NodeCall, NodeCallAnswer }
 export { callBoard }
 
-export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] "<title>"
+export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] [--notify <session>]... "<title>"
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
-                        [--file <path>]... [--link <url>]... [--reply <entry>] [--private] [--settle] ["<text>"]
-board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]...
+                        [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
+board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
 board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on)
 board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
 board thread show <key> [--last <n>] [--since <n>] [--full]
@@ -125,6 +126,7 @@ board thread share <key> <name|team|channel> [--history]
   <key>: a key (atlas-12), the first 8 characters of an id, or a bare number in your lane. Every
   command takes --json. A thread's creator hears of its status changes, its assignee of the owner's
   answers: one line, "[board reminder from threads] atlas-13 done: <summary>", never its own changes.
+  --notify <session>: delivers the entry to that session at once, waking it if it sleeps (repeatable; name or key, as board send takes).
   watch --owner: whatever starts or stops waiting on the owner, any lane, a card's board ask too, as
   "[board reminder from asks] anna asks the owner: <question> · ben: settled"; not your own.
   share asks the owner to share the thread with a teammate's board; on a shared thread every entry
@@ -157,12 +159,12 @@ const usageText = (cfg: ThreadsConfig | null): string =>
 
 /** The flags each command takes: with a value, and bare. `--json` and `--help` go with every one. */
 const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
-  new: { values: ['--lane', '--parent', '--to'], bare: ['--doing'] },
+  new: { values: ['--lane', '--parent', '--to', '--notify'], bare: ['--doing'] },
   post: {
-    values: ['--status', '--summary', '--waiting', '--file', '--link', '--reply'],
+    values: ['--status', '--summary', '--waiting', '--file', '--link', '--reply', '--notify'],
     bare: ['--private', '--settle'],
   },
-  done: { values: ['--summary', '--file', '--link', '--reply'], bare: ['--private'] },
+  done: { values: ['--summary', '--file', '--link', '--reply', '--notify'], bare: ['--private'] },
   // --option, --recommend, --default-after: decisions (#487), only while they are on (parseArgs).
   ask: { values: ['--option', '--recommend', '--default-after'], bare: [] },
   set: { values: ['--title', '--assignee', '--lane', '--parent'], bare: [] },
@@ -303,6 +305,8 @@ export interface ThreadCmdContext {
   lane: string | null
   /** A session on the board by its name, pane or key, for --to and --assignee; null when none is. */
   findSession: (word: string) => Promise<Party | null>
+  /** A session on the board for --notify, resolved like `board send` (with pane/cwd when local); falls back to findSession when omitted. */
+  findNotify?: (word: string) => Promise<NotifyTarget | Party | null>
   /** A session's lane by its key (#903), used when `--to` or `--assignee` picks a session without `--lane`. */
   sessionAgent?: (key: string) => Promise<string | null>
   sessionLane?: (key: string) => Promise<string | null> | string | null
@@ -617,6 +621,8 @@ function hideVerifiers(db: BoardDb, line: string, self: string): string {
   return out
 }
 
+const looksLikePeer = (word: string): boolean => word.includes('@') && !parseNodeKey(word)
+
 class Run {
   constructor(
     readonly db: BoardDb,
@@ -660,6 +666,44 @@ class Run {
     const p = await this.ctx.findSession(word)
     if (!p) throw new ThreadError('no_session', `${flag}: no session "${word}" on the board`)
     return p
+  }
+
+  async notifyTargets(words: readonly string[], priv: boolean): Promise<NotifyTarget[]> {
+    const seen = new Set<string>()
+    const out: NotifyTarget[] = []
+    for (const raw of words) {
+      const word = raw.trim()
+      if (!word) throw new Usage('--notify needs a session')
+      const found = this.ctx.findNotify ? await this.ctx.findNotify(word) : await this.ctx.findSession(word)
+      if (!found) {
+        if (priv && looksLikePeer(word))
+          throw new ThreadError(
+            'private_notify',
+            `--notify: a private entry may notify only sessions of this board, never a hub peer ("${word}")`,
+          )
+        throw new ThreadError('no_session', `--notify: no session "${word}" on the board`)
+      }
+      if ('kind' in found) {
+        if (found.kind === 'peer')
+          throw new ThreadError(
+            priv ? 'private_notify' : 'notify',
+            priv
+              ? `--notify: a private entry may notify only sessions of this board, never a hub peer ("${word}")`
+              : `--notify: "${word}" is a hub peer; only sessions of this board can be notified`,
+          )
+        if (found.kind !== 'session')
+          throw new ThreadError('notify', `--notify: "${word}" is not a session of this board`)
+      }
+      if (seen.has(found.key)) continue
+      seen.add(found.key)
+      out.push({
+        key: found.key,
+        name: found.name,
+        ...(!('kind' in found) && found.pane ? { pane: found.pane } : {}),
+        ...(!('kind' in found) && found.cwd ? { cwd: found.cwd } : {}),
+      })
+    }
+    return out
   }
 
   /** A write's one line, or its JSON; an entry of a shared thread is sent first (#394), and how it went said. */
@@ -713,6 +757,7 @@ class Run {
         const laneDefault = !explicitLane && !toLane
         const ref = a.one('--ref')
         const accept = a.all('--accept')
+        const notify = await this.notifyTargets(a.all('--notify'), false)
         const w = newThread(this.write, {
           lane,
           title,
@@ -727,8 +772,12 @@ class Run {
           ...(ref !== undefined && { ref }),
           ...(a.has('--verify') && { verify: true }),
           ...(accept.length && { accept }),
+          ...(notify.length && { notify }),
         })
-        return this.wrote(w, w.head.assignee ? [partyName(w.head.assignee)] : [])
+        return this.wrote(w, [
+          ...(w.head.assignee ? [partyName(w.head.assignee)] : []),
+          ...(w.entry.notified?.length ? [`notified: ${w.entry.notified.map(partyName).join(', ')}`] : []),
+        ])
       }
       case 'post':
       case 'done': {
@@ -772,6 +821,7 @@ class Run {
           effectiveStatus = before.status
           if (before.status === 'waiting' && before.waitingOn) effectiveWaiting = before.waitingOn
         }
+        const notify = await this.notifyTargets(a.all('--notify'), a.has('--private'))
         const w = postEntry(this.write, head, {
           ...(state !== undefined && { state }),
           text: note,
@@ -784,6 +834,7 @@ class Run {
           ...(a.has('--private') && { private: true }),
           ...(a.all('--accept').length && { accept: a.all('--accept') }),
           ...(sub === 'post' && this.write.actor.kind === 'owner' && { directOwner: true }),
+          ...(notify.length && { notify }),
         })
         const askInfo =
           prevAsk?.author.kind === 'session'
@@ -814,7 +865,10 @@ class Run {
           })
         }
         const n = w.entry.files?.length ?? 0
-        return this.wrote(w, n ? [`${n} ${n === 1 ? 'file' : 'files'}`] : [])
+        return this.wrote(w, [
+          ...(n ? [`${n} ${n === 1 ? 'file' : 'files'}`] : []),
+          ...(w.entry.notified?.length ? [`notified: ${w.entry.notified.map(partyName).join(', ')}`] : []),
+        ])
       }
       case 'ask': {
         const [key, ...words] = a.words

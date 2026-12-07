@@ -39,6 +39,7 @@ const SAMPLES: Record<ColumnRekeyKind, (key: string) => string> = {
   key: key => key,
   'key-pk': key => key,
   'json-party': key => JSON.stringify(party(key)),
+  'json-parties': key => JSON.stringify([party(OTHER), party(key)]),
   'json-actor': key => JSON.stringify({ key, name: 'Anna' }),
   'json-proposed': key => JSON.stringify({ by: party(key), at: 1 }),
   'json-state': key => JSON.stringify({ text: 'x', by: party(key) }),

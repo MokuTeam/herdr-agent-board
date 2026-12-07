@@ -24,6 +24,7 @@ import {
   MINE,
   type Party,
   type Proposed,
+  type SessionParty,
   type SharedScope,
   sharedOf,
   sharingOf,
@@ -93,11 +94,13 @@ interface EntryRow {
   private: number
   closed: number | null
   out: string | null
+  notified: string | null
 }
 
 const HEAD_COLUMNS =
   'id, key, lane, title, summary, status, waiting_on, proposed, assignee, parent, scope, created_by, created_at, updated_at, done_at, rev, origin, ref, state, verify, continue_local'
-const ENTRY_COLUMNS = 'id, thread, n, seq, at, author, type, text, fields, links, files, reply_to, private, closed, out'
+const ENTRY_COLUMNS =
+  'id, thread, n, seq, at, author, type, text, fields, links, files, reply_to, private, closed, out, notified'
 
 const parse = (s: string | null): unknown => {
   if (s === null) return null
@@ -202,6 +205,10 @@ function entryOf(r: EntryRow): ThreadEntry {
   const set = parse(r.fields) as EntrySet | null
   const links = parse(r.links) as ThreadLink[] | null
   const files = parse(r.files) as ThreadFile[] | null
+  const rawNotified = parse(r.notified)
+  const notified = Array.isArray(rawNotified)
+    ? rawNotified.filter((p): p is SessionParty => isParty(p) && p.kind === 'session')
+    : null
   return {
     id: r.id,
     thread: r.thread,
@@ -218,6 +225,7 @@ function entryOf(r: EntryRow): ThreadEntry {
     ...(r.private === 1 && { private: true }),
     ...(r.closed !== null && { closed: r.closed }),
     ...(isEntryOut(r.out) && { out: r.out }),
+    ...(notified?.length && { notified }),
   }
 }
 
@@ -589,11 +597,13 @@ export interface EntryInput {
   out?: EntryOut
   /** Its counter, when another board gave it (#394); else one above the thread's. */
   n?: number
+  /** Sessions directly notified when this entry was written (#1192). */
+  notified?: SessionParty[]
 }
 
 const insertEntry = (tx: Tx, e: ThreadEntry): void => {
   tx.db
-    .query(`INSERT INTO thread_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .query(`INSERT INTO thread_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       e.id,
       e.thread,
@@ -610,6 +620,7 @@ const insertEntry = (tx: Tx, e: ThreadEntry): void => {
       e.private ? 1 : 0,
       e.closed ?? null,
       e.out ?? null,
+      json(e.notified?.length ? e.notified : null),
     )
 }
 
@@ -702,6 +713,8 @@ export function createThread(
     continueLocal?: true
     /** Lane was only the creator's default (not given by --lane or --to) (#903). */
     laneDefault?: boolean
+    /** Sessions directly notified on creation (#1192). */
+    notified?: SessionParty[]
   },
 ): { head: ThreadHead; entry: ThreadEntry } {
   const id = input.id ?? randomUUID()
@@ -760,6 +773,7 @@ export function createThread(
     type: 'system',
     text: input.text ?? '',
     set,
+    ...(input.notified?.length && { notified: input.notified }),
   }
   insertEntry(tx, entry)
   return { head, entry }
@@ -809,6 +823,7 @@ export function appendEntry(
     ...((input.private || home) && { private: true }),
     ...(input.closed !== undefined && { closed: input.closed }),
     ...(input.out && { out: input.out }),
+    ...(input.notified?.length && { notified: input.notified }),
   }
   // A shared thread (#394): every entry it holds, this one among them, in the order every board
   // folds it in; an entry that came late lands where it belongs.

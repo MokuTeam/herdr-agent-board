@@ -7,7 +7,9 @@ import {
   type DigestItem,
   digestLine,
   EVENT_MAX,
+  entryWords,
   listLine,
+  notifyLine,
   SHOW_MAX,
   showText,
   type ThreadEntry,
@@ -137,12 +139,14 @@ test("a peer's words never go into the line: its clause is the key and the statu
 test('the brief block stays within 600 characters', () => {
   expect(threadsBrief().length).toBeLessThanOrEqual(BRIEF_MAX)
   expect(threadsBrief()).toContain('board thread post <key>')
+  expect(threadsBrief()).toContain('--notify')
   expect(threadsBrief()).toContain('board thread ask <key>')
   expect(threadsBrief()).toContain('board thread --help')
   expect(threadsBrief()).toContain('agent-board-threads')
   expect(threadsBrief(null, true).length).toBeLessThanOrEqual(BRIEF_MAX)
   expect(threadsBrief(null, true)).toContain('`threads` op `list`')
   expect(threadsBrief(null, true)).toContain('`thread` op `new`')
+  expect(threadsBrief(null, true)).toContain('notify')
   expect(threadsBrief(null, true)).toContain('agent-board-threads')
 })
 
@@ -164,5 +168,36 @@ test('a list line: key, status, assignee, title, summary', () => {
   assert.equal(
     listLine(head({ status: 'done', summary: '217 rows mapped' })),
     'atlas-13 · done · atlas-mapper · Map the 2019 price columns · 217 rows mapped',
+  )
+})
+
+test('notifyLine formats direct notifications within MAX_TEXT and entryWords lists notified sessions', () => {
+  const h = head()
+  const note = entry({ n: 4, text: 'ready, please set up the test profile\x1b[31m' })
+  assert.equal(
+    notifyLine(h, note),
+    'atlas-mapper in atlas-13 #4: ready, please set up the test profile[31m (reply: board thread post atlas-13 ...; full: board thread show atlas-13 --since 3)',
+  )
+  const done = entry({ n: 5, text: '', set: { status: 'done', summary: '217 rows mapped' } })
+  assert.equal(
+    notifyLine(h, done),
+    'atlas-mapper in atlas-13 #5: done: 217 rows mapped (reply: board thread post atlas-13 ...; full: board thread show atlas-13 --since 4)',
+  )
+  const created = entry({
+    n: 1,
+    type: 'system',
+    text: '',
+    set: { title: 'Map the 2019 price columns', status: 'doing' },
+  })
+  assert.equal(
+    notifyLine(h, created),
+    'atlas-mapper in atlas-13 #1: created (doing): Map the 2019 price columns (reply: board thread post atlas-13 ...; full: board thread show atlas-13 --since 0)',
+  )
+  const long = notifyLine(h, entry({ n: 9, text: 'z'.repeat(3000) }))
+  expect(long.length).toBeLessThanOrEqual(2000)
+  expect(long).toContain('board thread show atlas-13 --since 8')
+  expect(long).toContain('reply: board thread post atlas-13 ...')
+  expect(entryWords(entry({ n: 4, text: 'ready', notified: [master, mapper] }))).toBe(
+    'atlas-mapper: ready · notified: master, atlas-mapper',
   )
 })
