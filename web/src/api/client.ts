@@ -10,6 +10,7 @@ import type {
   RemovedOne,
   ReturnedOne,
 } from '../../../src/core/archive.ts'
+import { type BrowserTakeoverEntry, isTakeoverEntry } from '../../../src/core/browser-view.ts'
 import type { PublicDialog } from '../../../src/core/dialogs/questions.ts'
 import type { PublicHelper, WorkflowRun } from '../../../src/core/helpers.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
@@ -49,6 +50,8 @@ export interface SessionDetail {
   workflows?: WorkflowRun[]
   /** Token spend across this session's transcript (#636), or its card's chain (#1119); omitted when absent or 0. */
   spend?: CardSpend | null
+  /** Brief history of browser takeover and hand-back actions recorded on the card (#1185). */
+  browserLog?: BrowserTakeoverEntry[]
 }
 
 // A notice: a background task reporting back, a board reminder, or a MokuPilot call's results
@@ -108,7 +111,8 @@ export const isSessionDetail: Guard<SessionDetail> = (value): value is SessionDe
   typeof value.checkout === 'boolean' &&
   isListOf(value.helpers, isHelper) &&
   isListOf(value.workflows, isWorkflowRun) &&
-  (value.spend === undefined || value.spend === null || isSessionSpend(value.spend))
+  (value.spend === undefined || value.spend === null || isSessionSpend(value.spend)) &&
+  isListOf(value.browserLog, isTakeoverEntry)
 
 /** The server said no (status, or `ok: false`); `message` is its `error` when it gave one. */
 export class ApiError extends Error {

@@ -140,11 +140,14 @@ export function createMokutabViewerClient({
     u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
     const base = u.pathname.replace(/\/+$/, '')
     u.pathname = `${base}/view/stream`
-    u.searchParams.set('profile', params.profile)
-    u.searchParams.set('tab_id', String(params.tab_id))
-    if (params.max_width !== undefined) u.searchParams.set('max_width', String(params.max_width))
-    if (params.max_height !== undefined) u.searchParams.set('max_height', String(params.max_height))
-    if (params.quality !== undefined) u.searchParams.set('quality', String(params.quality))
+    const query = [
+      `profile=${encodeURIComponent(params.profile)}`,
+      `tab_id=${encodeURIComponent(String(params.tab_id))}`,
+      ...(params.max_width !== undefined ? [`max_width=${encodeURIComponent(String(params.max_width))}`] : []),
+      ...(params.max_height !== undefined ? [`max_height=${encodeURIComponent(String(params.max_height))}`] : []),
+      ...(params.quality !== undefined ? [`quality=${encodeURIComponent(String(params.quality))}`] : []),
+    ].join('&')
+    u.search = `?${query}`
     return u.toString()
   }
 

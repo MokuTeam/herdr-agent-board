@@ -139,14 +139,23 @@ describe('matching tabs to cards', () => {
 })
 
 describe('contract parsers & validation', () => {
-  test('parseBrowserTabs handles version 1 and drops invalid entries', () => {
+  test('parseBrowserTabs handles version 1, spaces in profiles, and drops invalid entries', () => {
     expect(parseBrowserTabs({ version: 2, tabs: [] })).toBeNull()
     const got = parseBrowserTabs({
       version: 1,
-      tabs: [tab(), { profile: '../bad', tab_id: 1 }, { profile: 'work', tab_id: 0 }],
+      tabs: [
+        tab(),
+        tab({ profile: 'Profile 1', tab_id: 102 }),
+        { profile: 'bad\nname', tab_id: 1 },
+        { profile: '   ', tab_id: 2 },
+        { profile: 'a'.repeat(129), tab_id: 3 },
+        { profile: 'work', tab_id: 0 },
+      ],
     })
-    expect(got?.length).toBe(1)
-    expect(got?.[0]?.tab_id).toBe(101)
+    expect(got?.map(t => [t.profile, t.tab_id])).toEqual([
+      ['work', 101],
+      ['Profile 1', 102],
+    ])
   })
 
   test('parseBridgeEvent parses frame, meta, control, error', () => {
@@ -159,6 +168,8 @@ describe('contract parsers & validation', () => {
         viewport_width: 1200,
         viewport_height: 900,
         device_scale: 2,
+        page_scale_factor: 1.5,
+        offset_top: 24,
         ts: 42,
       }),
     ).toEqual({
@@ -169,6 +180,8 @@ describe('contract parsers & validation', () => {
       viewport_width: 1200,
       viewport_height: 900,
       device_scale: 2,
+      page_scale_factor: 1.5,
+      offset_top: 24,
       ts: 42,
     })
     expect(parseBridgeEvent({ type: 'control', holder: 'person' })).toEqual({ type: 'control', holder: 'person' })
@@ -205,9 +218,14 @@ describe('contract parsers & validation', () => {
     })
   })
 
-  test('parseStreamParams validates profile, tab_id and clamps optional size/quality', () => {
-    expect(parseStreamParams(new URLSearchParams('profile=../x&tab_id=1')).ok).toBe(false)
+  test('parseStreamParams validates profile (incl. spaces), tab_id and clamps optional size/quality', () => {
+    expect(parseStreamParams(new URLSearchParams('profile=bad%0Ax&tab_id=1')).ok).toBe(false)
+    expect(parseStreamParams(new URLSearchParams('profile=%20%20&tab_id=1')).ok).toBe(false)
     expect(parseStreamParams(new URLSearchParams('profile=work&tab_id=0')).ok).toBe(false)
+    expect(parseStreamParams(new URLSearchParams('profile=Profile%201&tab_id=5'))).toEqual({
+      ok: true,
+      params: { profile: 'Profile 1', tab_id: 5 },
+    })
     expect(parseStreamParams(new URLSearchParams('profile=work&tab_id=55&max_width=99999&quality=0'))).toEqual({
       ok: true,
       params: { profile: 'work', tab_id: 55, max_width: 4096, quality: 1 },

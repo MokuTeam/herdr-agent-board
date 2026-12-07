@@ -339,6 +339,23 @@ describe('browser view server routes & poller', () => {
     expect(frame.ts).toBe(777)
     await until(() => bridge.acks.some(a => a.ts === 777), 3000)
 
+    // Missing or mismatched session on input is refused while a stream is open.
+    const noSession = await post('/api/browser/s1/input', {
+      profile: 'work',
+      tab_id: 11,
+      type: 'take',
+    })
+    expect(noSession.status).toBe(409)
+    expect(noSession.body.error).toBe('Another session is in that pane now')
+
+    const wrongSession = await post('/api/browser/s1/input', {
+      session: 'other-session',
+      profile: 'work',
+      tab_id: 11,
+      type: 'take',
+    })
+    expect(wrongSession.status).toBe(409)
+
     // Input rejected before takeover.
     const notHeld = await post('/api/browser/s1/input', {
       session: 's1',
@@ -348,6 +365,7 @@ describe('browser view server routes & poller', () => {
       text: 'secret',
     })
     expect(notHeld.status).toBe(409)
+    expect(notHeld.body.code).toBe('not_held')
 
     // held_by_other_viewer surfaced cleanly.
     bridge.setHeldByOtherViewer('work', 11, true)
@@ -500,6 +518,10 @@ describe('browser view server routes & poller', () => {
       ['release', 'close'],
     ])
     expect(saved.browserLog[0]).toMatchObject({ profile: 'work', tabId: 11, by: 'owner' })
+    const sessionDetail = (await (await fetch(`${url}/api/session/s1?t=${fsToken}`)).json()) as {
+      browserLog?: unknown[]
+    }
+    expect(sessionDetail.browserLog).toEqual(saved.browserLog)
   }, 30_000)
 
   test('backpressure defers bridge frame acks until SSE consumer pulls, and poll re-checks tab ownership', async () => {
@@ -601,6 +623,82 @@ describe('browser view server routes & poller', () => {
     if (!afterDrop.ok) expect(afterDrop.status).toBe(409)
 
     viewers = 0
+    ac.abort()
+    await reader.cancel().catch(() => {})
+  }, 15_000)
+
+  test('encodes profile names with spaces as %20 on WS /view/stream and stops on profile_gone', async () => {
+    const bridge = await fakeMokutabBridge({ tabs: [tab({ profile: 'Profile 1', tab_id: 21 })] })
+    onTestFinished(() => bridge.close())
+
+    const recorded: { key: string; entry: unknown }[] = []
+    const cfg = { browserView: { url: bridge.url, dataDir: bridge.dataDir } }
+    const item = {
+      key: 's1',
+      session: 's1',
+      pane: 'w1:p1',
+      workspace: null,
+      cwd: '/tmp',
+      status: 'idle' as const,
+      name: 's1',
+      autoName: 's1',
+      category: 'other',
+      categorySet: true,
+      column: 'idle' as const,
+      attention: '' as const,
+      sleeping: false,
+    }
+    const service = createBrowserView({
+      cfg: cfg as never,
+      items: () => [item],
+      viewers: () => 1,
+      onChange: () => {},
+      pollMs: 50,
+      recordCard: (key, entry) => recorded.push({ key, entry }),
+    })
+    onTestFinished(() => service.stopAll())
+    service.syncPolling()
+
+    const route = browserRoute({
+      cfg: cfg as never,
+      browserView: service,
+      find: key => (key === 's1' ? item : undefined),
+    })
+
+    const ac = new AbortController()
+    const streamUrl = new URL('http://127.0.0.1/api/browser/s1/stream?profile=Profile%201&tab_id=21&t=ok')
+    const res = await route.handle(new Request(streamUrl, { method: 'GET', signal: ac.signal }), {
+      url: streamUrl,
+      rawPath: '/api/browser/s1/stream',
+      refuse: () => null,
+      rawBody: async () => ({}),
+      peer: () => '127.0.0.1',
+    } as never)
+    expect(res?.status).toBe(200)
+    expect(bridge.streamQueries[0]).toBe('?profile=Profile%201&tab_id=21')
+
+    const reader = res?.body?.getReader()
+    if (!reader) throw new Error('missing reader')
+    const dec = new TextDecoder()
+    let seen = ''
+    while (!seen.includes('"type":"meta"')) {
+      const next = await reader.read()
+      if (next.done) throw new Error('stream closed early')
+      seen += dec.decode(next.value, { stream: true })
+    }
+
+    const took = await service.sendInput(item, { session: 's1', profile: 'Profile 1', tab_id: 21, type: 'take' })
+    expect(took.ok).toBe(true)
+
+    bridge.pushError('Profile 1', 21, 'profile_gone', 'Profile disconnected', false)
+    await until(() => recorded.some(r => (r.entry as { reason?: string }).reason === 'bridge'), 3000)
+
+    while (!seen.includes('"code":"profile_gone"')) {
+      const next = await reader.read()
+      if (next.done) break
+      seen += dec.decode(next.value, { stream: true })
+    }
+    expect(seen).toContain('"code":"profile_gone"')
     ac.abort()
     await reader.cancel().catch(() => {})
   }, 15_000)

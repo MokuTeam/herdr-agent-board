@@ -16,6 +16,7 @@ export const PRIORITY: readonly string[] = [
   'sheet-mokupilot',
   'sheet-fork',
   'sheet-term',
+  'sheet-browser',
   'sheet-changes',
   'sheet-history',
   'sheet-wake',

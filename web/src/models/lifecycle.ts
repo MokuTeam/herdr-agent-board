@@ -217,3 +217,10 @@ export type PageLayer = (typeof PAGE_LAYERS)[number]
 /** The page's layers in that order. */
 export const pageLayers = (layers: Record<PageLayer, DialogLayer>): DialogLayer[] =>
   PAGE_LAYERS.map(name => layers[name])
+
+/** Insert an extra dialog layer right after a named `PageLayer` without altering `PAGE_LAYERS`. */
+export function withLayerAfter(layers: readonly DialogLayer[], after: PageLayer, extra: DialogLayer): DialogLayer[] {
+  const idx = PAGE_LAYERS.indexOf(after)
+  if (idx < 0) return [extra, ...layers]
+  return [...layers.slice(0, idx + 1), extra, ...layers.slice(idx + 1)]
+}

@@ -277,6 +277,8 @@ export interface CardMenuContext extends MenuContext {
   category: string
   /** The board offers its terminal (config `terminal`). */
   terminal?: boolean | undefined
+  /** The board offers the live browser viewer (config `browserView`). */
+  browserView?: boolean | undefined
   /** MokuPilot is here for calls with a fork of a session. */
   mokupilot?: boolean | undefined
   /** The board can fork a session into a new tab. */
@@ -341,6 +343,8 @@ export interface MenuSession {
   call?: object | null | undefined
   /** Its move to the other agent, under way or kept as it is (#1119); absent otherwise. */
   switching?: ItemSwitching | undefined
+  /** Active browser tabs held by this session (#1185). */
+  browser?: { count: number; holder: 'agent' | 'person' } | undefined
   [extra: string]: unknown
 }
 
@@ -455,6 +459,7 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       },
     // Looking needs no fresh data; typing and opening a shell wait for it in the window itself.
     own && ctx.terminal && (it.cwd || it.pane) && { id: 'terminal', label: t('term.open'), hint: 'Ctrl+`' },
+    own && ctx.browserView !== false && (it.browser?.count ?? 0) > 0 && { id: 'browser', label: t('browser.open') },
     // A MokuPilot call with a fork of the session: needs the board, not fresh herdr data.
     own &&
       ctx.mokupilot &&

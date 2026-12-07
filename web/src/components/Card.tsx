@@ -23,6 +23,7 @@ import { useHeadFit } from '../hooks/useHeadFit.ts'
 import { useWordClip } from '../hooks/useWordClip.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { unseenResult } from '../models/attention.ts'
+import { browserButton } from '../models/browser.ts'
 import { type CallLines as CallView, callLines, inMokupilot } from '../models/call.ts'
 import {
   ago,
@@ -54,6 +55,7 @@ import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useStore } from '../state/store.ts'
 import { armGiveUp, disarmGiveUp, gaveUpMoves, giveUpArmed } from '../state/switch-gave-up.ts'
 import { AlarmBadge } from './AlarmBadge.tsx'
+import { BrowserIcon } from './browser/BrowserView.tsx'
 import { classNames } from './class-names.ts'
 import { DecisionButtons } from './decisions/DecisionButtons.tsx'
 import { CardDeviceCorner } from './devices/DeviceChip.tsx'
@@ -771,8 +773,20 @@ function CardActions({ item }: { item: Item }) {
   // A card of another device (#502): its herdr pane is not on this computer, so no Go to herdr;
   // while the master does not hear the device, what goes there answers that it is not reachable.
   const why = item.device ? nodeLook(item, data?.devices, now, t)?.why || undefined : undefined
+  const bv = browserButton(item, data, t)
   return (
     <div className="card-actions">
+      {bv.show && (
+        <button
+          type="button"
+          className={classNames('card-browser-btn', bv.active && 'is-active')}
+          data-act="browser"
+          title={bv.title}
+          aria-label={bv.title}
+        >
+          <BrowserIcon />
+        </button>
+      )}
       {/* Its turn interrupted with its program's own key, where the board knows it (#330). */}
       {canStop(item) && !away && <StopButton item={item} held={heldWhy('stop')} />}
       {dismissable(item) && (

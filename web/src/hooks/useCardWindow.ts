@@ -9,7 +9,7 @@ export function useCardWindow(kind: CardWindowKind | undefined) {
   if (!kind) return undefined
   const view = readCardWindow(kind, choices[kind])
   return {
-    view: phone ? (kind === 'terminal' ? 'modal' : 'panel') : view,
+    view: phone ? (kind === 'terminal' || kind === 'browser' ? 'modal' : 'panel') : view,
     toggle: phone
       ? undefined
       : () => {

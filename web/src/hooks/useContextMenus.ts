@@ -191,6 +191,8 @@ export interface ActionDeps {
   rename(key: string, el: Element | null, kind?: RenameKind): void
   /** The terminal window of a session, grown from `el` (hooks/useTerminal.ts). */
   terminal?: ((key: string, el: Element | null) => void) | undefined
+  /** The browser viewer of a session, grown from `el` (hooks/useBrowserView.ts). */
+  browser?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of a session: its window, grown from `from` (hooks/useFork.ts). */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** Continue a session in another agent or profile (#634). */
@@ -283,6 +285,7 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     changes: (key, from) => deps.quickLook.lookChanges(key, elementFrom(from)),
     history: (key, from) => deps.quickLook.lookHistory(key, deps.item(key)?.cwd ?? '', elementFrom(from)),
     terminal: (key, from) => deps.terminal?.(key, elementFrom(from)),
+    browser: (key, from) => deps.browser?.(key, elementFrom(from)),
     mokupilot: key => actions().callMokuPilot(key),
     fork: (key, from) => deps.fork?.(key, from),
     handoff: (key, from) => deps.handoff?.(key, from),
@@ -330,6 +333,8 @@ export interface SheetMoreDeps {
   newSession: OpenLaunch
   /** The terminal window of the open session, out of the button. */
   terminal?: ((key: string, el: Element | null) => void) | undefined
+  /** The browser viewer window of the open session, out of the button. */
+  browser?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of the open session, its window out of the button. */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** The pointer is a finger. */
@@ -369,6 +374,7 @@ export function sheetMoreMenuFrom(deps: SheetMoreDeps): (button: HTMLElement, ke
           return void (open && deps.quickLook.lookHistory(open, deps.item(open)?.cwd ?? '', button))
         if (id === 'sheet-changes') return void (open && deps.quickLook.lookChanges(open, button))
         if (id === 'sheet-term') return void (open && deps.terminal?.(open, button))
+        if (id === 'sheet-browser') return void (open && deps.browser?.(open, button))
         if (id === 'sheet-fork') return void (open && deps.fork?.(open, button))
         if (id === 'sheet-new') {
           const it = open ? deps.item(open) : undefined
@@ -429,6 +435,8 @@ export interface ContextMenusOptions {
   launch?: LaunchMenus | null
   /** The terminal window of a session (hooks/useTerminal.ts). */
   terminal?: ((key: string, el: Element | null) => void) | undefined
+  /** The browser viewer of a session (hooks/useBrowserView.ts). */
+  browser?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of a session: its window (hooks/useFork.ts). */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** Continue a session in another agent or profile (#634). */
@@ -512,6 +520,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
           data: {
             categories: data?.categories ?? [],
             terminal: data?.terminal,
+            browserView: data?.browserView,
             mokupilot: data?.mokupilot,
             fork: data?.fork,
             codexFork: data?.codexFork,
@@ -552,6 +561,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
         openCategories: id => page().options.openCategories(id),
         rename: (key, el, kind) => page().options.rename(key, el, kind),
         terminal: (key, el) => page().options.terminal?.(key, el),
+        browser: (key, el) => page().options.browser?.(key, el),
         fork: (key, from) => page().options.fork?.(key, from),
         handoff: (key, from) => page().options.handoff?.(key, from),
         switchAgent: (key, from) => page().options.switchAgent?.(key, from),
@@ -579,6 +589,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
       },
       newSession: (ctx, from) => latest.current.options.newSession(ctx, from),
       terminal: (key, el) => latest.current.options.terminal?.(key, el),
+      browser: (key, el) => latest.current.options.browser?.(key, el),
       fork: (key, from) => latest.current.options.fork?.(key, from),
       coarse: () => matchMedia('(pointer: coarse)').matches,
     }),
