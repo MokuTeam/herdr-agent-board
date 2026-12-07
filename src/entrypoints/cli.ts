@@ -5126,6 +5126,40 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return { kind: 'session', key: word, name: at.key.slice(0, 8) }
       return null
     },
+    findNotify: async word => {
+      const A = await import('../core/agent-send.ts')
+      const { findNotifyTarget } = await import('../services/work-threads.ts')
+      let own = ''
+      let allItems: unknown[]
+      if (c.nodes) {
+        const { LOCAL, nodesConfig } = await import('../core/nodes.ts')
+        const nodesCfg = nodesConfig(c.nodes, (await import('node:os')).hostname())
+        if (nodesCfg) {
+          boardPayload ??= c.web === false ? Promise.resolve(null) : c === cfg ? boardAnswer() : fetchBoard(c.port)
+          const body = await boardPayload
+          if (body) {
+            own = A.ownDeviceOf(body)
+            allItems = Array.isArray(body.items) ? body.items : []
+          } else {
+            const { createDeviceStore } = await import('../adapters/node-store.ts')
+            const { nodePart } = await import('../core/node-items.ts')
+            const store = createDeviceStore()
+            const remote = Object.entries(nodesCfg.devices).flatMap(([id, dev]) => {
+              if (id === LOCAL || dev.revoked) return []
+              const snap = store.snapshot(id)
+              return snap ? (nodePart(snap.part, id)?.items ?? []) : []
+            })
+            own = nodesCfg.id
+            allItems = [...(await sessions()), ...remote]
+          }
+        } else {
+          allItems = await sessions()
+        }
+      } else {
+        allItems = await sessions()
+      }
+      return findNotifyTarget(allItems, word, own)
+    },
     sessionAgent: async key => {
       const { parseNodeKey } = await import('../core/node-key.ts')
       const paired = parseNodeKey(key)

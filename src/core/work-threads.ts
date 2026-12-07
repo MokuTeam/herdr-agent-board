@@ -32,6 +32,8 @@ export type Party =
   | { kind: 'session'; key: string; name: string }
   | { kind: 'peer'; peer: string; name: string; agent?: string }
 
+export type SessionParty = Extract<Party, { kind: 'session' }>
+
 export type EntryType = 'note' | 'ask' | 'answer' | 'system'
 
 /** The head fields an entry may change. `assignee` and `parent` null: cleared. */
@@ -101,6 +103,8 @@ export interface ThreadEntry {
   closed?: number
   /** On a shared thread (#394): how far it got to the peers, or where it came from (EntryOut). */
   out?: EntryOut
+  /** Sessions directly notified when this entry was written (#1192). */
+  notified?: SessionParty[]
 }
 
 /**
@@ -910,6 +914,7 @@ export function entryWords(
   if (s.verify !== undefined) parts.push(`verify ${s.verify ? 'on' : 'off'}`)
   if (s.accept) parts.push(`accept: ${s.accept}`)
   if (s.verifier) parts.push(`starting verifier ${s.verifier.name}`)
+  if (e.notified?.length) parts.push(`notified: ${e.notified.map(partyName).join(', ')}`)
   const peer = e.author.kind === 'peer'
   const said = (t: string): string => (peer ? quotedPeer(t) : t)
   if (e.type === 'ask') parts.push(`asks the owner: ${said(e.text)}`)
@@ -1103,6 +1108,47 @@ export function digestLine(items: readonly DigestItem[]): string {
 
 /** The tag a thread event is typed with, from the scheduler's `from`: `[board reminder from threads]`. */
 export const EVENT_FROM = { key: 'threads', name: 'threads' } as const
+/** The `by` of a direct `--notify` delivery (#1192): does not collide with the watch digest's pending entry. */
+export const NOTIFY_BY = 'threads-notify'
+
+/**
+ * The immediate notification line for a `--notify` entry (#1192):
+ * `<author> in <key> #<n>: <body> (reply: board thread post <key> ...; full: board thread show <key> --since <n-1>)`
+ * Bounded to `MAX_TEXT` with control characters stripped.
+ */
+export function notifyLine(
+  head: Pick<ThreadHead, 'key' | 'title' | 'status'>,
+  entry: Pick<ThreadEntry, 'n' | 'author' | 'type' | 'text' | 'set' | 'files' | 'links'>,
+): string {
+  const author = partyName(entry.author) || 'owner'
+  const prefix = `${author} in ${head.key} #${entry.n}: `
+  const since = Math.max(0, entry.n - 1)
+  const suffix = ` (reply: board thread post ${head.key} ...; full: board thread show ${head.key} --since ${since})`
+  const s = entry.set ?? {}
+  let body: string
+  if (entry.type === 'system' && entry.n === 1 && s.title) {
+    body = `created (${s.status ?? head.status}): ${s.title}${entry.text ? ` · ${entry.text}` : ''}`
+  } else {
+    const statusWord = s.status ? (s.hold ? `${s.status} (held for verification)` : s.status) : ''
+    if (entry.text) {
+      if (statusWord && s.summary) body = `${statusWord}: ${s.summary} · ${entry.text}`
+      else if (statusWord) body = `${statusWord}: ${entry.text}`
+      else if (s.summary) body = `${s.summary} · ${entry.text}`
+      else body = entry.text
+    } else if (statusWord && s.summary) body = `${statusWord}: ${s.summary}`
+    else if (statusWord && s.waitingOn) body = `${statusWord}: ${s.waitingOn}`
+    else if (statusWord) body = statusWord
+    else if (s.summary) body = s.summary
+    else if (s.waitingOn) body = `waiting on: ${s.waitingOn}`
+    else if (entry.files?.length)
+      body = `attached ${entry.files.length === 1 ? `file ${entry.files[0]?.name}` : `${entry.files.length} files`}`
+    else if (entry.links?.length) body = `link ${entry.links[0]?.url}`
+    else body = head.title || 'update'
+  }
+  const cleanBody = cleanText(body, Number.POSITIVE_INFINITY) || head.title || 'update'
+  const bodyMax = Math.max(8, MAX_TEXT - prefix.length - suffix.length)
+  return `${prefix}${clip(cleanBody, bodyMax)}${suffix}`
+}
 
 // ------------------------------------------------------------------ the routes (5.3)
 
@@ -1148,7 +1194,7 @@ export function threadsBrief(cfg?: Pick<ThreadsConfig, 'cases'> | null, mcp = fa
   if (mcp) {
     return [
       '- threads / thread: work handed to you as a thread (a key like atlas-12) is reported there, not by messaging whoever handed it out; they hear one line.',
-      '  `threads` op `list` (mine, lane), `show` (key, last, since), `changes`; `thread` op `new`, `post` (key, status, summary, text, files), `ask` (key, text), `set`, `watch`. See the agent-board-threads skill.',
+      '  `threads` op `list` (mine, lane), `show` (key, last, since), `changes`; `thread` op `new`, `post` (key, status, summary, text, files, notify to ping sessions at once), `ask` (key, text), `set`, `watch`. See the agent-board-threads skill.',
       ...(cfg?.cases
         ? [
             '  A case you hold (CLI): `board thread post <key> --state "<where it stands, what next>"` before stopping; `board thread brief <key>` reads one.',
@@ -1158,7 +1204,7 @@ export function threadsBrief(cfg?: Pick<ThreadsConfig, 'cases'> | null, mcp = fa
   }
   return [
     '- board thread: work handed to you as a thread (a key like atlas-12) is reported in that thread, not in a message to whoever handed it out; they hear one line.',
-    '  board thread post <key> [--status doing|waiting|done] [--summary "<one line>"] [--file <report>] ["<note>"]: progress and results, a long report as --file. board thread ask <key> "<question>": it needs the owner. board thread --help for the rest; the agent-board-threads skill for handing work out by thread.',
+    '  board thread post <key> [--status doing|waiting|done] [--summary "<one line>"] [--file <report>] [--notify <session>] ["<note>"]: progress, results, or ping a session at once. board thread ask <key> "<question>": needs the owner. board thread --help for more; agent-board-threads skill for handing work out.',
     ...(cfg?.cases ? [CASES_BRIEF] : []),
   ].join('\n')
 }

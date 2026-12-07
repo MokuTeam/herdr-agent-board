@@ -4,7 +4,8 @@
 // call the server cannot read come back as errors, never as a crash; nothing but the protocol is
 // written.
 import { describe, expect, test } from 'bun:test'
-import type { Party } from '../../src/core/work-threads.ts'
+import { listEntries } from '../../src/adapters/schedule-store.ts'
+import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import {
   AGENT_TOOLS,
   createAgentsMcpServer,
@@ -20,6 +21,7 @@ import { isolatedHome } from '../support/env.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
 const worker: Party = { kind: 'session', key: '22222222-2222-4222-8222-222222222222', name: 'atlas-mapper' }
+const lead = { kind: 'session' as const, key: '11111111-1111-4111-8111-111111111111', name: 'Agent-board Master' }
 
 /** A server whose calls run `board thread` as `worker` in lane atlas, threads on or off. */
 function server(threads: unknown = true) {
@@ -33,7 +35,9 @@ function server(threads: unknown = true) {
       cfg: { ...(threads !== undefined && { threads }), port: 12422 },
       actor: worker,
       lane: 'atlas',
-      findSession: async () => null,
+      findSession: async w => (w === 'Agent-board Master' || w === lead.key ? lead : null),
+      findNotify: async w =>
+        w === 'Agent-board Master' || w === lead.key ? { key: lead.key, name: lead.name, agent: 'claude' } : null,
       out: l => out.push(l),
       err: l => err.push(l),
       now: NOW,
@@ -217,6 +221,52 @@ describe('board mcp', () => {
     expect(() => writeArgv({ op: 'new', title: 'Task', to: '--flag' })).toThrow()
     expect(() => writeArgv({ op: 'post', key: 'atlas 2' })).toThrow()
     expect(() => readArgv({ op: 'show' })).toThrow('show needs key')
+    expect(
+      writeArgv({ op: 'post', key: 'atlas-2', notify: ['Agent-board Master', 'anna [1a2b3c4d]'], text: 'ready' }),
+    ).toEqual(['post', 'atlas-2', '--notify', 'Agent-board Master', '--notify', 'anna [1a2b3c4d]', '--', 'ready'])
+    expect(writeArgv({ op: 'new', title: 'Task', notify: ['Agent-board Master'] })).toEqual([
+      'new',
+      '--notify',
+      'Agent-board Master',
+      '--',
+      'Task',
+    ])
+    expect(() => writeArgv({ op: 'set', key: 'atlas-2', notify: ['Agent-board Master'] })).toThrow(
+      'notify goes with post or new',
+    )
+    expect(() => writeArgv({ op: 'post', key: 'atlas-2', notify: 'Agent-board Master' })).toThrow()
+    expect(() => writeArgv({ op: 'post', key: 'atlas-2', notify: ['--bad'] })).toThrow()
+  })
+
+  test('thread post and new with notify deliver immediately like CLI --notify', async () => {
+    const { mcp, runs } = server()
+    const answers = (await exchange(
+      mcp,
+      call(1, 'thread', { op: 'new', title: 'Setup profile', notify: ['Agent-board Master'] }),
+      call(2, 'thread', {
+        op: 'post',
+        key: 'atlas-1',
+        text: 'ready, please set up the test profile',
+        notify: ['Agent-board Master'],
+      }),
+      call(3, 'threads', { op: 'show', key: 'atlas-1' }),
+    )) as Answer[]
+    expect(answers.every(a => a.result?.isError === undefined)).toBe(true)
+    expect(answers[0]?.result?.content?.[0]?.text).toBe('ok · atlas-1 · next · notified: Agent-board Master')
+    expect(answers[1]?.result?.content?.[0]?.text).toBe('ok · atlas-1 · next · notified: Agent-board Master')
+    expect(answers[2]?.result?.content?.[0]?.text).toContain('notified: Agent-board Master')
+    expect(runs[1]).toEqual([
+      'post',
+      'atlas-1',
+      '--notify',
+      'Agent-board Master',
+      '--',
+      'ready, please set up the test profile',
+    ])
+    const entries = listEntries().filter(e => e.key === lead.key && e.by === NOTIFY_BY)
+    expect(entries).toHaveLength(2)
+    expect(entries.every(e => e.noWake === undefined && e.idle === undefined && e.next === NOW)).toBe(true)
+    expect(entries[1]?.text).toContain('atlas-mapper in atlas-1 #2: ready, please set up the test profile')
   })
 })
 

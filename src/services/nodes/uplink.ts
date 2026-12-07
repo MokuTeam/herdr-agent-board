@@ -683,6 +683,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         ...(decided?.ctx ?? {}),
         ...settleCtx,
         findSession: async word => findSession(word),
+        findNotify: async word => findNotify(word),
         sessionAgent: async key => {
           const item = o.find(key) ?? o.items().find(i => i.key === key)
           const paired = parseNodeKey(key)
@@ -1375,6 +1376,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return UUID.test(word) || /^pane-\S+$/.test(word) ? { kind: 'session', key: word, name: word.slice(0, 8) } : null
   }
 
+  /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
+  async function findNotify(word: string) {
+    const { findNotifyTarget } = await import('../work-threads.ts')
+    const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    return findNotifyTarget(visibleItems(), word, own)
+  }
+
   /** An entry of a shared thread, sent by this board as `board thread` on this computer has it sent (#394). */
   async function sendOut(thread: string, entry: string): Promise<{ out: string; why?: string } | null> {
     const port = webPort()
@@ -1453,6 +1461,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             lane: null,
             idle: false,
             findSession: async word => findSession(word),
+            findNotify: async word => findNotify(word),
             out: l => out.push(l),
             err: l => err.push(l),
             ...((sub === 'show' || sub === 'brief') && {

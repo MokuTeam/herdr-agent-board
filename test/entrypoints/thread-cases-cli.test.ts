@@ -5,11 +5,12 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { openDb } from '../../src/adapters/db.ts'
+import { addEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, findThread, setScope } from '../../src/adapters/work-thread-store.ts'
 import { liveWords, type SessionLive } from '../../src/core/work-cases.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { THREAD_USAGE, type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
-import { caseItems, liveOf } from '../../src/services/case-sessions.ts'
+import { caseItems, liveOf, remindersOf } from '../../src/services/case-sessions.ts'
 import { holderFolder, nudgesFor, readCase } from '../../src/services/work-cases.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -439,4 +440,21 @@ test("a master's cards for a case: a device it does not hear gives its copy with
   assert.equal(caseItems(own, null).length, 1)
   assert.equal(liveWords(live.get('@laptop-2:s-2') as SessionLive, NOW), 'last seen asleep on laptop-2, 13:45')
   assert.equal(liveWords(live.get('@server-1:s-1') as SessionLive, NOW), 'up on server-1')
+})
+
+test('#1192 remindersOf excludes threads-notify schedule entries while keeping own reminders', () => {
+  isolatedHome()
+  const sid = keyOf(anna)
+  addEntry({ key: sid, name: 'anna', text: 'check PR', at: NOW + 1000, next: NOW + 1000, by: 'agent' })
+  addEntry({
+    key: sid,
+    name: 'anna',
+    text: 'mapper in atlas-1 #2: ping',
+    at: NOW,
+    next: NOW,
+    by: NOTIFY_BY,
+  })
+  const got = remindersOf([sid])
+  assert.equal(got.length, 1)
+  assert.equal(got[0]?.text, 'check PR')
 })

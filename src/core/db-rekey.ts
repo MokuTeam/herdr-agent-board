@@ -22,6 +22,7 @@ export type ColumnRekeyKind =
   | 'key'
   | 'key-pk'
   | 'json-party'
+  | 'json-parties'
   | 'json-actor'
   | 'json-proposed'
   | 'json-scope'
@@ -159,6 +160,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       private: 'none',
       closed: 'none',
       out: 'none',
+      notified: 'json-parties',
     },
   },
   thread_seq: {
@@ -386,6 +388,17 @@ export function mapColumnValue(
   if (kind === 'json-party') {
     const r = mapParty(val, map)
     return r.changed ? { value: JSON.stringify(r.value), changed: true } : { value: raw, changed: false }
+  }
+
+  if (kind === 'json-parties') {
+    if (!Array.isArray(val)) return { value: raw, changed: false }
+    let changed = false
+    const mapped = val.map(item => {
+      const r = mapParty(item, map)
+      if (r.changed) changed = true
+      return r.value
+    })
+    return changed ? { value: JSON.stringify(mapped), changed: true } : { value: raw, changed: false }
   }
 
   if (!isObj(val)) return { value: raw, changed: false }

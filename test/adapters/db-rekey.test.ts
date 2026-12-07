@@ -125,6 +125,11 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
         author: { kind: 'session', key: `@server-1:${S2}`, name: 'Ben' },
         type: 'note',
         text: 'handoff',
+        notified: [
+          { kind: 'session', key: S1, name: 'Anna' },
+          { kind: 'session', key: `@server-1:${PANE}`, name: 'Verifier' },
+          { kind: 'session', key: `@box-2:${S2}`, name: 'Remote' },
+        ],
         set: {
           assignee: { kind: 'session', key: WIN_PI, name: 'Cleo' },
           verifier: { key: `@server-1:${PANE}`, name: 'Verifier', at: 201, until: 999 },
@@ -265,6 +270,11 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
     expect(entries[1]?.author).toEqual({ kind: 'session', key: S2, name: 'Ben' })
     expect(entries[1]?.set?.assignee).toEqual({ kind: 'session', key: `@laptop:${WIN_PI}`, name: 'Cleo' })
     expect(entries[1]?.set?.verifier?.key).toBe(PANE)
+    expect(entries[1]?.notified).toEqual([
+      { kind: 'session', key: `@laptop:${S1}`, name: 'Anna' },
+      { kind: 'session', key: PANE, name: 'Verifier' },
+      { kind: 'session', key: `@box-2:${S2}`, name: 'Remote' },
+    ])
 
     expect(watchesOf(db, `@laptop:${S1}`).map(w => w.what)).toEqual(['status'])
     expect(watchesOf(db, S1).map(w => w.what)).toEqual(['all'])
@@ -303,6 +313,11 @@ test('applyDbRekey rewrites every session-key column atomically with backup, bid
     expect(cursorOf(db, `@server-1:${S1}`)?.seq).toBe(20)
     expect(getThread(db, t1)?.verify?.run?.key).toBe(`@server-1:${PANE}`)
     expect(getThread(db, t1)?.assignee).toEqual({ kind: 'session', key: WIN_PI, name: 'Cleo' })
+    expect(entriesOf(db, t1)[1]?.notified).toEqual([
+      { kind: 'session', key: S1, name: 'Anna' },
+      { kind: 'session', key: `@server-1:${PANE}`, name: 'Verifier' },
+      { kind: 'session', key: `@box-2:${S2}`, name: 'Remote' },
+    ])
   } finally {
     db.close()
   }

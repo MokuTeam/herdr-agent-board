@@ -305,6 +305,11 @@ export const MIGRATIONS: readonly Migration[] = [
     store: 'threads',
     sql: 'ALTER TABLE thread_continuations ADD COLUMN device TEXT;',
   },
+  {
+    version: 13,
+    store: 'threads',
+    sql: 'ALTER TABLE thread_entries ADD COLUMN notified TEXT;',
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

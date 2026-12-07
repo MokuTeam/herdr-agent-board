@@ -11,10 +11,10 @@ import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
 import { configDir, stateDir } from '../../src/adapters/paths.ts'
 import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
-import { appendEntry, findThread } from '../../src/adapters/work-thread-store.ts'
+import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
-import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
@@ -25,6 +25,7 @@ import {
   retireContinuation,
 } from '../../src/services/thread-continuation.ts'
 import { beginThreadTurn, stopThreadTurn } from '../../src/services/thread-stop.ts'
+import { heardSince, type NotifyTarget, postEntry } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
 import { root, sandbox } from '../support/sandbox.ts'
 
@@ -1200,6 +1201,322 @@ test('thread Stop · ordinary #1039 report and native prompt without pending wor
     expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
   } finally {
     db.db.exec('ROLLBACK')
+    db.close()
+  }
+})
+
+test('#1192 --notify delivers a plain note immediately with waking, records on entry, avoids digest double-hearing, and uses idle for non-Claude', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const ben: Party = { kind: 'session', key: '44444444-4444-4444-8444-444444444444', name: 'ben' }
+  const gemini: Party = { kind: 'session', key: '66666666-6666-4666-8666-666666666666', name: 'gemini' }
+  const { run, json } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  const find = async (w: string) =>
+    w === 'anna' || w === anna.key
+      ? anna
+      : w === 'ben' || w === ben.key
+        ? ben
+        : w === 'gemini' || w === gemini.key
+          ? gemini
+          : w === 'master'
+            ? master
+            : w === 'atlas-mapper'
+              ? mapper
+              : null
+  const findNotify = async (w: string): Promise<NotifyTarget | null> => {
+    const p = await find(w)
+    if (p?.kind !== 'session') return null
+    return { key: p.key, name: p.name, agent: p.key === gemini.key ? 'agy' : 'claude' }
+  }
+
+  await run(master, ['new', 'Notify test'], { findSession: find })
+  // Both anna and ben watch all entries on atlas-1.
+  await run(anna, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+  await run(ben, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+
+  // Mapper posts a plain note notifying only anna (repeated --notify anna deduplicates).
+  const posted = await run(
+    mapper,
+    ['post', 'atlas-1', '--notify', 'anna', '--notify', 'anna', 'ready, please set up the test profile'],
+    { findSession: find, findNotify },
+  )
+  assert.deepEqual(posted, { code: 0, out: 'ok · atlas-1 · next · notified: anna', err: '' })
+
+  // anna (claude) receives an immediate, waking, mid-turn delivery outside the digest.
+  const annaDirect = listEntries().filter(e => e.key === anna.key && e.by === NOTIFY_BY)
+  assert.equal(annaDirect.length, 1)
+  assert.equal(annaDirect[0]?.noWake, undefined)
+  assert.equal(annaDirect[0]?.idle, undefined)
+  assert.equal(annaDirect[0]?.next, NOW)
+  assert.deepEqual(annaDirect[0]?.from, { key: 'threads', name: 'threads' })
+  assert.equal(
+    promptOf(annaDirect[0] as ScheduleEntry, NOW),
+    '[board reminder from threads] atlas-mapper in atlas-1 #2: ready, please set up the test profile (reply: board thread post atlas-1 ...; full: board thread show atlas-1 --since 1)',
+  )
+
+  // anna does NOT get a digest entry for #2, while un-notified watcher ben STILL gets a digest entry.
+  assert.deepEqual(events(anna.key), [])
+  assert.equal(events(ben.key).length, 1)
+  assert.equal(events(ben.key)[0]?.text, 'atlas-1 +1. More: board thread changes')
+
+  // Later un-notified entry still reaches anna in her digest.
+  await run(mapper, ['post', 'atlas-1', 'second note without notify'], { findSession: find, now: NOW + 1000 })
+  assert.equal(events(anna.key).length, 1)
+  assert.equal(events(anna.key)[0]?.text, 'atlas-1 +1. More: board thread changes')
+
+  // Recorded on the entry in show and JSON.
+  const shown = (await run(master, ['show', 'atlas-1'])).out
+  expect(shown).toContain('notified: anna')
+  const shownJson = await json(master, ['show', 'atlas-1'])
+  expect(shownJson.entries[1]?.notified).toEqual([anna])
+
+  // Non-Claude targets (agy, pi, codex, or unknown agent) get idle: true and still noWake: undefined.
+  for (const agent of ['agy', 'pi', 'codex', null] as const) {
+    const res = await run(mapper, ['post', 'atlas-1', '--notify', 'gemini', `ping ${agent ?? 'unknown'}`], {
+      findSession: find,
+      findNotify: async w => (w === 'gemini' ? { key: gemini.key, name: gemini.name, agent } : findNotify(w)),
+      now: NOW + 1500,
+    })
+    assert.equal(res.code, 0)
+  }
+  const gemDirect = listEntries().filter(e => e.key === gemini.key && e.by === NOTIFY_BY)
+  assert.equal(gemDirect.length, 4)
+  assert.equal(
+    gemDirect.every(e => e.idle === true && e.noWake === undefined),
+    true,
+  )
+
+  // done and new also support --notify.
+  const doneRes = await run(mapper, ['done', 'atlas-1', '--notify', 'ben', 'all set'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 2000,
+  })
+  assert.deepEqual(doneRes, { code: 0, out: 'ok · atlas-1 · done · notified: ben', err: '' })
+  const newRes = await run(master, ['new', '--notify', 'anna', '--notify', 'ben', 'Follow-up thread'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 3000,
+  })
+  assert.deepEqual(newRes, { code: 0, out: 'ok · atlas-2 · next · notified: anna, ben', err: '' })
+  expect(
+    listEntries().some(e => e.key === ben.key && e.by === NOTIFY_BY && e.text.includes('atlas-1 #8: done: all set')),
+  ).toBe(true)
+  expect(
+    listEntries().some(
+      e => e.key === anna.key && e.by === NOTIFY_BY && e.text.includes('atlas-2 #1: created (next): Follow-up thread'),
+    ),
+  ).toBe(true)
+  // Help mentions --notify.
+  expect((await run(master, ['--help'])).out).toContain('--notify')
+})
+
+test('#1192 --notify errors: unknown, ambiguous, self, hub peer (public and private); node session resolves', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const nodePeer: Party = {
+    kind: 'session',
+    key: '@server-2:55555555-5555-4555-8555-555555555555',
+    name: 'worker-remote',
+  }
+  const { run, json } = setUp()
+  const find = async (w: string) => {
+    if (w === 'anna') return anna
+    if (w === 'atlas-mapper') return mapper
+    if (w === 'ambig') throw new Error('"ambig" fits more than one session: give its name with its ref')
+    if (w === 'worker-remote' || w === nodePeer.key) return nodePeer
+    return null
+  }
+  const findNotify = async (w: string): Promise<NotifyTarget | null> => {
+    const p = await find(w)
+    if (p?.kind !== 'session') return null
+    return { key: p.key, name: p.name, agent: 'claude' }
+  }
+  await run(master, ['new', 'Validation'], { findSession: find })
+  const beforeEntries = (await json(master, ['show', 'atlas-1'])).entries.length
+
+  // Unknown session: nothing written, error names it.
+  const unknown = await run(mapper, ['post', 'atlas-1', '--notify', 'anna', '--notify', 'ghost', 'should fail'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(unknown.code, 1)
+  expect(unknown.err).toContain('ghost')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+  assert.deepEqual(listEntries(), [])
+
+  // Ambiguous session: nothing written.
+  const ambig = await run(mapper, ['post', 'atlas-1', '--notify', 'ambig', 'should fail'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(ambig.code, 1)
+  expect(ambig.err).toContain('ambig')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+
+  // Self-notify refused on post and new with nothing written.
+  const selfPost = await run(mapper, ['post', 'atlas-1', '--notify', 'atlas-mapper', 'self'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(selfPost.code, 1)
+  expect(selfPost.err).toContain('cannot notify this session itself')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+  const selfNew = await run(mapper, ['new', '--notify', 'atlas-mapper', 'Self thread'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(selfNew.code, 1)
+  expect(selfNew.err).toContain('cannot notify this session itself')
+
+  // Public and private entries refuse hub peers with a clear peer error (not "no session").
+  const pubPeer = await run(mapper, ['post', 'atlas-1', '--notify', 'atlas@dmitrii', 'public note'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(pubPeer.code, 1)
+  expect(pubPeer.err).toContain('hub peer')
+  expect(pubPeer.err).not.toContain('no session')
+  const privAt = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'atlas@dmitrii', 'secret'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(privAt.code, 1)
+  expect(privAt.err).toContain('private entry may notify only sessions of this board')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+
+  const privLocal = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'anna', 'local private note'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(privLocal.code, 0)
+
+  // Node session receives waking schedule entry under its @device:key.
+  const remote = await run(mapper, ['post', 'atlas-1', '--notify', 'worker-remote', 'ping node'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(remote.code, 0)
+  const [remoteSched] = listEntries().filter(e => e.key === nodePeer.key && e.by === NOTIFY_BY)
+  assert.ok(remoteSched)
+  assert.equal(remoteSched.noWake, undefined)
+
+  // Direct owner post to assignee with --notify on same assignee does not double-deliver.
+  await run(master, ['new', '--to', 'anna', 'Owner direct'], { findSession: find })
+  const countBefore = listEntries().filter(e => e.key === anna.key).length
+  await run({ kind: 'owner' }, ['post', 'atlas-2', '--notify', 'anna', 'owner note'], {
+    findSession: find,
+    findNotify,
+  })
+  const annaEntriesAfter = listEntries().filter(e => e.key === anna.key)
+  assert.equal(annaEntriesAfter.length, countBefore + 1)
+  assert.equal(annaEntriesAfter.at(-1)?.by, NOTIFY_BY)
+})
+
+test('#1192 schedule.add failure only records delivered targets, keeps failed in digest, prints not delivered, exits 1, does not inflate untold', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const ben: Party = { kind: 'session', key: '44444444-4444-4444-8444-444444444444', name: 'ben' }
+  const carl: Party = { kind: 'session', key: '77777777-7777-4777-8777-777777777777', name: 'carl' }
+  const { run, json } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  const find = async (w: string) =>
+    w === 'anna'
+      ? anna
+      : w === 'ben'
+        ? ben
+        : w === 'carl'
+          ? carl
+          : w === 'master'
+            ? master
+            : w === 'atlas-mapper'
+              ? mapper
+              : null
+  const findNotify = async (w: string): Promise<NotifyTarget | null> => {
+    const p = await find(w)
+    return p?.kind === 'session' ? { key: p.key, name: p.name, agent: 'claude' } : null
+  }
+
+  await run(master, ['new', 'Cap failure test'], { findSession: find })
+
+  // Non-watcher carl is at the MAX_PER_SESSION (30) cap: notify fails for carl, succeeds for anna.
+  for (let i = 0; i < MAX_PER_SESSION; i++) {
+    addEntry({ key: carl.key, name: 'carl', text: `rem ${i}`, at: NOW, next: NOW, by: 'agent' })
+  }
+  const partial = await run(mapper, ['post', 'atlas-1', '--notify', 'anna', '--notify', 'carl', 'partial notify'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(partial.code, 1)
+  assert.equal(partial.out, 'ok · atlas-1 · next · notified: anna')
+  assert.equal(partial.err, 'not delivered to carl')
+  const afterPartial = await json(master, ['show', 'atlas-1'])
+  expect(afterPartial.entries.at(-1)?.notified).toEqual([anna])
+
+  // Watcher ben has 29 agent entries + 1 pending threads digest (= 30 cap). Direct notify fails,
+  // but tellWatchers replaces ben's pending digest so ben STILL sees the entry in his digest!
+  await run(ben, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+  await run(mapper, ['post', 'atlas-1', 'warm up watcher'], { findSession: find, now: NOW + 500 })
+  assert.equal(events(ben.key).length, 1)
+  for (let i = 0; i < MAX_PER_SESSION - 1; i++) {
+    addEntry({ key: ben.key, name: 'ben', text: `fill ${i}`, at: NOW, next: NOW, by: 'agent' })
+  }
+  const failWatcher = await run(mapper, ['post', 'atlas-1', '--notify', 'ben', 'must stay in ben digest'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 1000,
+  })
+  assert.equal(failWatcher.code, 1)
+  assert.equal(failWatcher.out, 'ok · atlas-1 · next')
+  assert.equal(failWatcher.err, 'not delivered to ben')
+  const shownAfter = await json(master, ['show', 'atlas-1'])
+  expect(shownAfter.entries.at(-1)?.notified).toBeUndefined()
+  const benDigest = events(ben.key)
+  assert.equal(benDigest.length, 1)
+  assert.equal(benDigest[0]?.text, 'atlas-1 +2. More: board thread changes')
+
+  // JSON output reports partial delivery failure and exit 1 while keeping the entry.
+  const jsonFail = await run(mapper, ['new', '--notify', 'carl', '--json', 'New cap thread'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 2000,
+  })
+  assert.equal(jsonFail.code, 1)
+  const parsed = JSON.parse(jsonFail.out)
+  assert.equal(parsed.ok, false)
+  assert.equal(parsed.error, 'notify_failed')
+  assert.equal(parsed.message, 'not delivered to carl')
+  assert.deepEqual(parsed.notDelivered, [{ kind: 'session', key: carl.key, name: 'carl' }])
+  assert.equal(parsed.untold, 0)
+  assert.equal(parsed.entry.notified, undefined)
+})
+
+test('#1192 heardSince skips entry notified under resolvedSession (@device:key) for bare watcher key', async () => {
+  const bareSid = '88888888-8888-4888-8888-888888888888'
+  const resolved = `@server-2:${bareSid}`
+  const { run } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  await run({ kind: 'session', key: bareSid, name: 'node-worker' }, ['new', 'Node watch key'])
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    const head = findThread(db, 'atlas-1', null)
+    const revBefore = threadsRev(db)
+    const written = postEntry(
+      {
+        db,
+        cfg: { agents: true, gapSec: 60, share: false },
+        actor: mapper,
+        now: NOW + 1000,
+        resolveKey: k => (k === bareSid ? resolved : k),
+      },
+      head,
+      {
+        text: 'ping via resolved node key',
+        notify: [{ key: resolved, name: 'node-worker', agent: 'claude' }],
+      },
+    )
+    expect(written.entry.notified).toEqual([{ kind: 'session', key: resolved, name: 'node-worker' }])
+    expect(events(bareSid)).toEqual([])
+    expect(events(resolved)).toEqual([])
+    const heard = heardSince(db, bareSid, revBefore, threadsRev(db), false, undefined, resolved)
+    expect(heard.items).toEqual([])
+  } finally {
     db.close()
   }
 })
