@@ -914,6 +914,7 @@ export function entryWords(
   if (s.verify !== undefined) parts.push(`verify ${s.verify ? 'on' : 'off'}`)
   if (s.accept) parts.push(`accept: ${s.accept}`)
   if (s.verifier) parts.push(`starting verifier ${s.verifier.name}`)
+  if (e.notified?.length) parts.push(`notified: ${e.notified.map(partyName).join(', ')}`)
   const peer = e.author.kind === 'peer'
   const said = (t: string): string => (peer ? quotedPeer(t) : t)
   if (e.type === 'ask') parts.push(`asks the owner: ${said(e.text)}`)
@@ -930,7 +931,6 @@ export function entryWords(
   if (e.text && e.type !== 'ask' && e.type !== 'answer' && !(e.type === 'system' && e.closed)) parts.push(said(e.text))
   for (const f of e.files ?? []) parts.push(`file ${f.name} (${sizeText(f.size)}) ${fileAt(f)}`)
   for (const l of e.links ?? []) parts.push(`link ${l.url}`)
-  if (e.notified?.length) parts.push(`notified: ${e.notified.map(partyName).join(', ')}`)
   if (e.private) parts.push('private')
   if (e.out === 'held') parts.push('waits for the owner to send')
   else if (e.out === 'queued') parts.push('not sent yet')

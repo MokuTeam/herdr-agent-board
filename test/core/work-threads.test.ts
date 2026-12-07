@@ -198,6 +198,8 @@ test('notifyLine formats direct notifications within MAX_TEXT and entryWords lis
   expect(long).toContain('board thread show atlas-13 --since 8')
   expect(long).toContain('reply: board thread post atlas-13 ...')
   expect(entryWords(entry({ n: 4, text: 'ready', notified: [master, mapper] }))).toBe(
-    'atlas-mapper: ready · notified: master, atlas-mapper',
+    'atlas-mapper: notified: master, atlas-mapper · ready',
   )
+  const clipped = showText(h, [entry({ n: 4, text: 'x'.repeat(400), notified: [master, mapper] })], { now: NOW })
+  expect(clipped).toContain('notified: master, atlas-mapper')
 })

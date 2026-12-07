@@ -36,6 +36,8 @@ function server(threads: unknown = true) {
       actor: worker,
       lane: 'atlas',
       findSession: async w => (w === 'Agent-board Master' || w === lead.key ? lead : null),
+      findNotify: async w =>
+        w === 'Agent-board Master' || w === lead.key ? { key: lead.key, name: lead.name, agent: 'claude' } : null,
       out: l => out.push(l),
       err: l => err.push(l),
       now: NOW,

@@ -710,7 +710,7 @@ describe("the master's side", () => {
         pane: 'w1:p1',
         status: 'idle',
       },
-    ] as unknown as Item[]
+    ] as Item[]
     const posted = new Map<string, UplinkResult>()
     const link = standIn((path, init) => {
       if (path === '/api/node/uplink')
@@ -1649,7 +1649,7 @@ describe("the master's side", () => {
         pane: 'w2:p1',
         status: 'idle',
       },
-    ] as unknown as Item[]
+    ] as Item[]
     const link = standIn(() => new Response('{}'))
     const runner = createUplinkRunner({
       links: link.links,
@@ -1691,62 +1691,67 @@ describe("the master's side", () => {
     const OTHER = '8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f'
     const THIRD = '9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a'
     const FOURTH = 'ae1f2a3b-4c5d-4e6f-9a7b-8c9d0e1f2a3b'
-    const items = [
+    const baseItem = {
+      workspace: null,
+      cwd: '',
+      autoName: '',
+      category: 'atlas',
+      categorySet: true,
+      column: 'idle' as const,
+      attention: '' as const,
+    }
+    const items: Item[] = [
       {
+        ...baseItem,
         key: N1,
         session: N1,
         agent: 'claude',
         name: 'Master Lead',
-        category: 'atlas',
-        column: 'working',
+        column: 'work',
         pane: 'w1:p1',
         cwd: '/srv/work/master',
         status: 'working',
       },
       {
+        ...baseItem,
         key: `@server-1:${OTHER}`,
         session: OTHER,
         agent: 'claude',
         name: 'Node Sender',
-        category: 'atlas',
-        column: 'idle',
-        device: 'server-1',
         pane: 'w2:p1',
         status: 'idle',
-      },
+        device: 'server-1',
+      } as Item,
       {
+        ...baseItem,
         key: `@server-2:${THIRD}`,
         session: THIRD,
         agent: 'agy',
         name: 'Node Target',
-        category: 'atlas',
-        column: 'idle',
-        device: 'server-2',
         pane: 'w3:p1',
         status: 'idle',
-      },
+        device: 'server-2',
+      } as Item,
       {
+        ...baseItem,
         key: `@server-2:${FOURTH}`,
         session: FOURTH,
         agent: 'claude',
         name: 'Dup Name',
-        category: 'atlas',
-        column: 'idle',
-        device: 'server-2',
         pane: 'w3:p2',
         status: 'idle',
-      },
+        device: 'server-2',
+      } as Item,
       {
+        ...baseItem,
         key: '0f1a2b3c-4d5e-4f6a-8b7c-9d0e1f2a3b4c',
         session: '0f1a2b3c-4d5e-4f6a-8b7c-9d0e1f2a3b4c',
         agent: 'claude',
         name: 'Dup Name',
-        category: 'atlas',
-        column: 'idle',
         pane: 'w1:p2',
         status: 'idle',
       },
-    ] as unknown as Item[]
+    ]
     const sent = [
       { id: 'n-new', cmd: 'thread', argv: ['new', '--lane', 'atlas', 'Cross node'], session: OTHER, lane: 'atlas' },
       {
@@ -1804,9 +1809,21 @@ describe("the master's side", () => {
 
     const sched = listEntries()
       .filter(e => e.by === 'threads-notify')
-      .map(e => ({ key: e.key, pane: e.pane, cwd: e.cwd, noWake: e.noWake }))
+      .map(e => ({ key: e.key, pane: e.pane, cwd: e.cwd, noWake: e.noWake, idle: e.idle }))
     expect(sched).toHaveLength(2)
-    expect(sched).toContainEqual({ key: N1, pane: 'w1:p1', cwd: '/srv/work/master', noWake: undefined })
-    expect(sched).toContainEqual({ key: `@server-2:${THIRD}`, pane: undefined, cwd: undefined, noWake: undefined })
+    expect(sched).toContainEqual({
+      key: N1,
+      pane: 'w1:p1',
+      cwd: '/srv/work/master',
+      noWake: undefined,
+      idle: undefined,
+    })
+    expect(sched).toContainEqual({
+      key: `@server-2:${THIRD}`,
+      pane: undefined,
+      cwd: undefined,
+      noWake: undefined,
+      idle: true,
+    })
   })
 })

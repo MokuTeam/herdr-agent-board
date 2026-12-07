@@ -515,6 +515,14 @@ export function setOut(db: BoardDb | Tx, id: string, out: EntryOut | null): bool
   return db.db.query('UPDATE thread_entries SET out = ? WHERE id = ?').run(out, id).changes > 0
 }
 
+/** Sessions actually notified of an entry (#1192). Bookkeeping, as `setOut` is: no journal row, the revision stays. */
+export function setNotified(db: BoardDb | Tx, id: string, notified: readonly SessionParty[]): boolean {
+  return (
+    db.db.query('UPDATE thread_entries SET notified = ? WHERE id = ?').run(json(notified.length ? notified : null), id)
+      .changes > 0
+  )
+}
+
 /** A thread's scope (#394), changed with the entry that says so. */
 export function setScope(tx: Tx, id: string, scope: ThreadScope): void {
   tx.db.query('UPDATE threads SET scope = ? WHERE id = ?').run(JSON.stringify(scope), id)

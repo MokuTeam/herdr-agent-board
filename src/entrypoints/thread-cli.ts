@@ -306,7 +306,7 @@ export interface ThreadCmdContext {
   /** A session on the board by its name, pane or key, for --to and --assignee; null when none is. */
   findSession: (word: string) => Promise<Party | null>
   /** A session on the board for --notify, resolved like `board send` (with pane/cwd when local); falls back to findSession when omitted. */
-  findNotify?: (word: string) => Promise<NotifyTarget | Party | null>
+  findNotify?: (word: string) => Promise<NotifyTarget | null>
   /** A session's lane by its key (#903), used when `--to` or `--assignee` picks a session without `--lane`. */
   sessionAgent?: (key: string) => Promise<string | null>
   sessionLane?: (key: string) => Promise<string | null> | string | null
@@ -470,7 +470,7 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     const said = cfg.verify && self ? (line: string) => out(hideVerifiers(db as BoardDb, line, self)) : out
     const run = new Run(db, cfg, { ...ctx, lane }, a, base, now, said, json)
     await run.dispatch(sub)
-    return 0
+    return run.exitCode
   } catch (err) {
     const code = err instanceof ThreadError ? err.code : err instanceof DbError ? `db_${err.problem}` : 'failed'
     const message = err instanceof Error ? err.message : String(err)
@@ -624,6 +624,8 @@ function hideVerifiers(db: BoardDb, line: string, self: string): string {
 const looksLikePeer = (word: string): boolean => word.includes('@') && !parseNodeKey(word)
 
 class Run {
+  exitCode = 0
+
   constructor(
     readonly db: BoardDb,
     readonly cfg: ThreadsConfig,
@@ -669,55 +671,47 @@ class Run {
   }
 
   async notifyTargets(words: readonly string[], priv: boolean): Promise<NotifyTarget[]> {
-    const seen = new Set<string>()
     const out: NotifyTarget[] = []
     for (const raw of words) {
       const word = raw.trim()
       if (!word) throw new Usage('--notify needs a session')
-      const found = this.ctx.findNotify ? await this.ctx.findNotify(word) : await this.ctx.findSession(word)
+      const found = this.ctx.findNotify
+        ? await this.ctx.findNotify(word)
+        : await this.ctx.findSession(word).then(p => (p?.kind === 'session' ? { key: p.key, name: p.name } : null))
       if (!found) {
-        if (priv && looksLikePeer(word))
-          throw new ThreadError(
-            'private_notify',
-            `--notify: a private entry may notify only sessions of this board, never a hub peer ("${word}")`,
-          )
-        throw new ThreadError('no_session', `--notify: no session "${word}" on the board`)
-      }
-      if ('kind' in found) {
-        if (found.kind === 'peer')
+        if (looksLikePeer(word))
           throw new ThreadError(
             priv ? 'private_notify' : 'notify',
             priv
               ? `--notify: a private entry may notify only sessions of this board, never a hub peer ("${word}")`
               : `--notify: "${word}" is a hub peer; only sessions of this board can be notified`,
           )
-        if (found.kind !== 'session')
-          throw new ThreadError('notify', `--notify: "${word}" is not a session of this board`)
+        throw new ThreadError('no_session', `--notify: no session "${word}" on the board`)
       }
-      if (seen.has(found.key)) continue
-      seen.add(found.key)
-      out.push({
-        key: found.key,
-        name: found.name,
-        ...(!('kind' in found) && found.pane ? { pane: found.pane } : {}),
-        ...(!('kind' in found) && found.cwd ? { cwd: found.cwd } : {}),
-      })
+      out.push(found)
     }
     return out
   }
 
   /** A write's one line, or its JSON; an entry of a shared thread is sent first (#394), and how it went said. */
   async wrote(w: Written, extra: string[] = []): Promise<void> {
+    const failed = w.notifyFailed ?? []
+    if (failed.length) this.exitCode = 1
     const sent =
       w.entry.out === 'queued'
         ? await (this.ctx.sendOut?.(w.head.id, w.entry.id) ?? Promise.resolve(null)).catch(() => null)
         : w.entry.out === 'held'
           ? { out: 'held', reason: "the owner's own: send it from the board's page" }
           : undefined
-    if (this.json)
+    if (this.json) {
       this.out(
         JSON.stringify({
-          ok: true,
+          ok: failed.length === 0,
+          ...(failed.length && {
+            error: 'notify_failed',
+            message: `not delivered to ${failed.map(partyName).join(', ')}`,
+            notDelivered: failed,
+          }),
           thread: w.head,
           entry: w.entry,
           told: w.told.length,
@@ -726,15 +720,17 @@ class Run {
           ...(w.sameRef && { sameRef: w.sameRef }),
         }),
       )
-    else
-      this.out(
-        writeLine(w.head, [
-          ...extra,
-          ...(sent !== undefined ? [sentWords(sent)] : []),
-          ...(w.untold ? [`${w.untold} watching not told: they read board thread changes`] : []),
-          ...sameRefNote(w.sameRef),
-        ]),
-      )
+      return
+    }
+    this.out(
+      writeLine(w.head, [
+        ...extra,
+        ...(sent !== undefined ? [sentWords(sent)] : []),
+        ...(w.untold ? [`${w.untold} watching not told: they read board thread changes`] : []),
+        ...sameRefNote(w.sameRef),
+      ]),
+    )
+    if (failed.length) (this.ctx.err ?? console.error)(`not delivered to ${failed.map(partyName).join(', ')}`)
   }
 
   async dispatch(sub: string): Promise<void> {

@@ -5128,6 +5128,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     },
     findNotify: async word => {
       const A = await import('../core/agent-send.ts')
+      const { findNotifyTarget } = await import('../services/work-threads.ts')
       let own = ''
       let allItems: unknown[]
       if (c.nodes) {
@@ -5157,18 +5158,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       } else {
         allItems = await sessions()
       }
-      const hit = A.resolveTarget(A.targetsOf(allItems, own), word, own)
-      if (hit && 'error' in hit) {
-        const { ThreadError } = await import('../adapters/work-thread-store.ts')
-        throw new ThreadError('ambiguous', hit.error)
-      }
-      if (!hit) return null
-      return {
-        key: hit.target.key,
-        name: hit.target.name,
-        ...(hit.target.device === null && hit.target.pane && { pane: hit.target.pane }),
-        ...(hit.target.device === null && hit.target.cwd && { cwd: hit.target.cwd }),
-      }
+      return findNotifyTarget(allItems, word, own)
     },
     sessionAgent: async key => {
       const { parseNodeKey } = await import('../core/node-key.ts')

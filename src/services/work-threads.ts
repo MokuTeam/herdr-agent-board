@@ -43,12 +43,14 @@ import {
   needsOwner,
   putWatch,
   setCursor,
+  setNotified,
   ThreadError,
   threadsRev,
   threadsWithRef,
   watchesFor,
   watchesOf,
 } from '../adapters/work-thread-store.ts'
+import { canSendNowAgent, resolveTarget, targetsOf } from '../core/agent-send.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
@@ -159,6 +161,8 @@ export interface Written {
   /** Sessions told of it, by key; watchers that could not be told. */
   told: string[]
   untold: number
+  /** Directly named sessions whose notification could not be scheduled (#1192); only when non-empty. */
+  notifyFailed?: SessionParty[]
   /** Open threads with the same outside reference (#488), the lane's own first; only when there are any. The write was done anyway. */
   sameRef?: { key: string; title: string; lane: string }[]
 }
@@ -254,62 +258,82 @@ function parentFor(ctx: ThreadsCtx, parent: ThreadHead, child?: ThreadHead): voi
 const sessionWatch = (p: Party, target: string, what: WatchWhat): Omit<Watch, 'since'> | null =>
   p.kind === 'session' ? { session: p.key, name: p.name, target, what, idle: false, wake: false } : null
 
-/** A session to notify directly on write (#1192), with optional pane/cwd for local /clear following. */
+/** A session to notify directly on write (#1192), with optional pane/cwd for local /clear following and agent kind. */
 export interface NotifyTarget {
   key: string
   name: string
   pane?: string
   cwd?: string
+  /** The target's agent kind (`claude`, `agy`, `pi`, `codex`, ...); non-Claude harnesses get `idle: true`. */
+  agent?: string | null
+}
+
+/**
+ * Resolves a `--notify` session reference against board items using the same rules as `board send`
+ * (`targetsOf` + `resolveTarget`, including `/clear` chain fallback), carrying `agent` and local
+ * `pane`/`cwd`, and throwing `ThreadError('ambiguous', ...)` on ambiguity (#1192).
+ */
+export function findNotifyTarget(items: readonly unknown[], word: string, own = ''): NotifyTarget | null {
+  const hit = resolveTarget(targetsOf(items, own), word, own)
+  if (hit && 'error' in hit) throw new ThreadError('ambiguous', hit.error)
+  if (!hit) return null
+  return {
+    key: hit.target.key,
+    name: hit.target.name,
+    agent: hit.target.agent,
+    ...(hit.target.device === null && hit.target.pane && { pane: hit.target.pane }),
+    ...(hit.target.device === null && hit.target.cwd && { cwd: hit.target.cwd }),
+  }
 }
 
 /** Validate and deduplicate direct `--notify` targets before any DB or file write. */
-function resolveNotifyList(
-  raw: readonly (NotifyTarget | Party)[] | undefined,
-  priv: boolean,
-  actor: Party,
-): { targets: NotifyTarget[]; parties: SessionParty[] } {
-  if (!raw?.length) return { targets: [], parties: [] }
+function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Party): NotifyTarget[] {
+  if (!raw?.length) return []
   const seen = new Set<string>()
   const targets: NotifyTarget[] = []
-  const parties: SessionParty[] = []
   for (const item of raw) {
-    if ('kind' in item) {
-      if (item.kind === 'peer') {
-        throw new ThreadError(
-          priv ? 'private_notify' : 'notify',
-          priv
-            ? 'a private entry may notify only sessions of this board, never a hub peer'
-            : 'only sessions of this board can be notified, never a hub peer',
-        )
-      }
-      if (item.kind !== 'session') throw new ThreadError('notify', 'only sessions of this board can be notified')
-    }
     const key = typeof item.key === 'string' ? item.key.trim() : ''
     if (!key) throw new ThreadError('notify', 'a notified session needs a key')
-    if (actor.kind === 'session' && key === actor.key) continue
+    if (actor.kind === 'session' && key === actor.key)
+      throw new ThreadError('notify', 'cannot notify this session itself')
     if (seen.has(key)) continue
     seen.add(key)
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : key.slice(0, 8)
-    const pane = !('kind' in item) && typeof item.pane === 'string' && item.pane ? item.pane : undefined
-    const cwd = !('kind' in item) && typeof item.cwd === 'string' && item.cwd ? item.cwd : undefined
-    targets.push({ key, name, ...(pane && { pane }), ...(cwd && { cwd }) })
-    parties.push({ kind: 'session', key, name })
+    const pane = typeof item.pane === 'string' && item.pane ? item.pane : undefined
+    const cwd = typeof item.cwd === 'string' && item.cwd ? item.cwd : undefined
+    targets.push({
+      key,
+      name,
+      ...(pane && { pane }),
+      ...(cwd && { cwd }),
+      ...(item.agent !== undefined && { agent: item.agent }),
+    })
   }
-  return { targets, parties }
+  return targets
 }
 
 /**
  * Deliver an entry immediately to directly notified sessions (#1192), waking sleepers and
- * bypassing the watch digest and its 60 s gap.
+ * bypassing the watch digest and its 60 s gap. Only Claude sessions are delivered mid-turn;
+ * non-Claude harnesses (`agy`, `pi`, `codex`, ...) wait until idle.
  */
-function notifySessions(ctx: ThreadsCtx, head: ThreadHead, entry: ThreadEntry, targets: readonly NotifyTarget[]): Told {
-  if (!targets.length) return { told: [], untold: 0 }
+function notifySessions(
+  ctx: ThreadsCtx,
+  head: ThreadHead,
+  entry: ThreadEntry,
+  targets: readonly NotifyTarget[],
+): { told: string[]; delivered: SessionParty[]; failed: SessionParty[] } {
+  if (!targets.length) return { told: [], delivered: [], failed: [] }
   const schedule = ctx.schedule ?? fileSchedule
   const text = notifyLine(head, entry)
-  const out: Told = { told: [], untold: 0 }
+  const told: string[] = []
+  const delivered: SessionParty[] = []
+  const failed: SessionParty[] = []
   for (const t of targets) {
+    const party: SessionParty = { kind: 'session', key: t.key, name: t.name }
     try {
       const targetKey = ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
+      const idle = !canSendNowAgent(t.agent)
       schedule.add({
         key: targetKey,
         ...(t.name && { name: t.name }),
@@ -320,13 +344,15 @@ function notifySessions(ctx: ThreadsCtx, head: ThreadHead, entry: ThreadEntry, t
         next: ctx.now,
         by: NOTIFY_BY,
         from: { ...EVENT_FROM },
+        ...(idle && { idle: true }),
       })
-      out.told.push(t.key)
+      told.push(t.key)
+      delivered.push(party)
     } catch {
-      out.untold++
+      failed.push(party)
     }
   }
-  return out
+  return { told, delivered, failed }
 }
 
 // ------------------------------------------------------------------ writes
@@ -345,7 +371,7 @@ interface NewThreadInput {
   /** Lane was only the creator's default (#903). */
   laneDefault?: boolean
   /** Sessions to notify directly on creation (#1192). */
-  notify?: readonly (NotifyTarget | Party)[]
+  notify?: readonly NotifyTarget[]
 }
 
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
@@ -353,18 +379,20 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   if (input.ref !== undefined) casesOn(ctx)
   if (input.continueLocal) mayEnableContinuation(ctx, input.to, input.continuationAgent)
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()
-  const { targets, parties } = resolveNotifyList(input.notify, false, ctx.actor)
-  const done = ctx.db.write(byOf(ctx.actor), tx =>
-    newThreadIn(tx, ctx, { ...input, ...(parties.length && { notified: parties }) }),
-  )
+  const targets = resolveNotifyList(input.notify, ctx.actor)
+  const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
   const { id, ref, lane } = done.head
   const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
-  const directNotified = notifySessions(ctx, done.head, done.entry, targets)
+  const direct = notifySessions(ctx, done.head, done.entry, targets)
+  const entry: ThreadEntry = direct.delivered.length ? { ...done.entry, notified: direct.delivered } : done.entry
+  if (direct.delivered.length) setNotified(ctx.db, done.entry.id, direct.delivered)
   const watched = tellWatchers(ctx, [done.head])
   return {
-    ...done,
-    told: [...new Set([...directNotified.told, ...watched.told])],
-    untold: directNotified.untold + watched.untold,
+    head: done.head,
+    entry,
+    told: [...new Set([...direct.told, ...watched.told])],
+    untold: watched.untold,
+    ...(direct.failed.length && { notifyFailed: direct.failed }),
     ...(same && { sameRef: same }),
   }
 }
@@ -451,7 +479,7 @@ export interface PostInput {
   /** Suppresses direct wake/delivery on internal owner transitions (#693). */
   noDirect?: boolean
   /** Sessions to notify directly when this entry is written (#1192). */
-  notify?: readonly (NotifyTarget | Party)[]
+  notify?: readonly NotifyTarget[]
 }
 
 /** Verified done is off on this board (#492). */
@@ -613,7 +641,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   const fieldsOnly = !text && !links.length && !input.files?.length && keys.length > 0
   const home = fieldsOnly && keys.every(k => caseKey(k) || verifyKey(k)) && (keys.every(caseKey) || !!shared)
   const priv = !!input.private || home
-  const { targets, parties } = resolveNotifyList(input.notify, priv, ctx.actor)
+  const targets = resolveNotifyList(input.notify, ctx.actor)
   const out = input.out ?? outOf(ctx, head, priv)
   const me = shared || input.out ? meOf(ctx) : undefined
   const entryId = randomUUID()
@@ -637,7 +665,6 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
         ...(input.replyTo && { replyTo: input.replyTo }),
         ...(priv && { private: true }),
         ...(out && { out }),
-        ...(parties.length && { notified: parties }),
       }
       let r = appendEntry(tx, head.id, entryInput, me)
       for (const line of moreAccept) {
@@ -679,20 +706,26 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     for (const f of files) rmSync(filePath(f.ref, ctx.state), { force: true })
     throw err
   }
-  const directNotified = notifySessions(ctx, done.written.head, done.written.entry, targets)
+  const direct = notifySessions(ctx, done.written.head, done.written.entry, targets)
+  const entry: ThreadEntry = direct.delivered.length
+    ? { ...done.written.entry, notified: direct.delivered }
+    : done.written.entry
+  if (direct.delivered.length) setNotified(ctx.db, done.written.entry.id, direct.delivered)
   const directOwnerTarget =
-    input.directOwner && !input.noDirect && isOwnerPostContent(done.written.entry)
+    input.directOwner && !input.noDirect && isOwnerPostContent(entry)
       ? (() => {
           const target = ownerPostTarget(done.written.head)
-          if (!target || targets.some(t => t.key === target.key)) return undefined
-          return { session: target.key, name: target.name, seq: done.written.entry.seq }
+          if (!target || direct.delivered.some(p => p.key === target.key)) return undefined
+          return { session: target.key, name: target.name, seq: entry.seq }
         })()
       : undefined
   const watched = tellWatchers(ctx, done.heads, directOwnerTarget)
   return {
-    ...done.written,
-    told: [...new Set([...directNotified.told, ...watched.told])],
-    untold: directNotified.untold + watched.untold,
+    head: done.written.head,
+    entry,
+    told: [...new Set([...direct.told, ...watched.told])],
+    untold: watched.untold,
+    ...(direct.failed.length && { notifyFailed: direct.failed }),
   }
 }
 

@@ -1378,18 +1378,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
   async function findNotify(word: string) {
-    const { resolveTarget, targetsOf } = await import('../../core/agent-send.ts')
-    const { ThreadError } = await import('../../adapters/work-thread-store.ts')
+    const { findNotifyTarget } = await import('../work-threads.ts')
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const hit = resolveTarget(targetsOf(visibleItems(), own), word, own)
-    if (hit && 'error' in hit) throw new ThreadError('ambiguous', hit.error)
-    if (!hit) return null
-    return {
-      key: hit.target.key,
-      name: hit.target.name,
-      ...(hit.target.device === null && hit.target.pane && { pane: hit.target.pane }),
-      ...(hit.target.device === null && hit.target.cwd && { cwd: hit.target.cwd }),
-    }
+    return findNotifyTarget(visibleItems(), word, own)
   }
 
   /** An entry of a shared thread, sent by this board as `board thread` on this computer has it sent (#394). */
