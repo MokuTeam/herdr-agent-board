@@ -78,6 +78,8 @@ export interface ThreadLink {
 
 /** A file of an entry: copied into the state folder (`ref`, relative to it), so a deleted worktree does not take it along. */
 export interface ThreadFile {
+  id?: string
+  plaintextSha256?: string
   name: string
   size: number
   ref: string

@@ -5,8 +5,11 @@ import { join } from 'node:path'
 import {
   isAttachmentThread,
   isOwnerServiceKey,
+  type LocalAttachmentScope,
+  localAttachmentScope,
   OWNER_SERVICE_PREFIX,
   type OwnerService,
+  sameLocalAttachment,
 } from '../core/owner-services.ts'
 import { validName } from '../core/team.ts'
 import { MAX_SERVICES } from '../core/team-services.ts'
@@ -14,8 +17,9 @@ import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 import { audit } from './team-store.ts'
 
-interface Stored extends Omit<OwnerService, 'attachmentThreads'> {
+interface Stored extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments'> {
   hash: string
+  localAttachments?: unknown
   attachmentThreads?: unknown
 }
 
@@ -36,11 +40,23 @@ const stored = (value: unknown): value is Stored[] =>
 const read = () => readJson(file(), stored) ?? []
 const grantsOf = (s: Stored): string[] =>
   Array.isArray(s.attachmentThreads) ? s.attachmentThreads.filter(isAttachmentThread) : []
-const identityOf = ({ key, name, attachmentThreads }: Stored): OwnerService => ({
-  key,
-  name,
-  ...(Array.isArray(attachmentThreads) && { attachmentThreads: attachmentThreads.filter(isAttachmentThread) }),
-})
+const localGrantsOf = (s: Stored): LocalAttachmentScope[] =>
+  Array.isArray(s.localAttachments)
+    ? s.localAttachments.flatMap(value => {
+        const scope = localAttachmentScope(isRecord(value) ? value : null)
+        return scope ? [scope] : []
+      })
+    : []
+const identityOf = (s: Stored): OwnerService => {
+  const { key, name, attachmentThreads } = s
+  const localAttachments = localGrantsOf(s)
+  return {
+    key,
+    name,
+    ...(Array.isArray(attachmentThreads) && { attachmentThreads: attachmentThreads.filter(isAttachmentThread) }),
+    ...(localAttachments.length > 0 && { localAttachments }),
+  }
+}
 export const ownerServices = (): OwnerService[] => read().map(identityOf)
 
 export function authenticateOwnerService(token: string): OwnerService | null {
@@ -132,4 +148,27 @@ export function dropAttachmentGrants(thread: string): void {
     { mode: 0o600 },
   )
   for (const key of keys) audit('owner-service', null, { op: 'attachment-remove', key, thread })
+}
+
+export function setLocalAttachmentGrant(key: string, scope: LocalAttachmentScope, allow: boolean): boolean {
+  let found = false
+  let removed = false
+  updateJson(
+    file(),
+    current => {
+      const service = current?.find(s => s.key === key)
+      if (!service) return undefined
+      found = true
+      const grants = localGrantsOf(service)
+      if (grants.some(grant => sameLocalAttachment(grant, scope)) === allow) return undefined
+      if (allow) audit('owner-service', null, { op: 'local-attachment-grant', key, ...scope })
+      else removed = true
+      service.localAttachments = allow ? [...grants, scope] : grants.filter(grant => !sameLocalAttachment(grant, scope))
+      return current
+    },
+    stored,
+    { mode: 0o600 },
+  )
+  if (removed) audit('owner-service', null, { op: 'local-attachment-remove', key, ...scope })
+  return found
 }

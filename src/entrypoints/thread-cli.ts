@@ -1087,7 +1087,7 @@ class Run {
           children: kids.map(k => ({ key: k.key, status: k.status, title: k.title })),
           entries: entries.map(e => ({
             ...e,
-            ...(e.files && { files: e.files.map(f => ({ ...f, path: fileAt(f) })) }),
+            ...(e.files && { files: e.files.map(f => ({ name: f.name, size: f.size, ref: f.ref, path: fileAt(f) })) }),
           })),
           earlier: Math.max(0, total - entries.length),
         }),

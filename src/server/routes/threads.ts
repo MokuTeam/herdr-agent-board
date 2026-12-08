@@ -229,7 +229,9 @@ const changedSince = (db: BoardDb, rev: number): string[] =>
 /** An entry as the page reads it: each file with where it is on this computer. */
 function entryView(e: ThreadEntry, state?: string): ThreadEntryView {
   const { files, ...rest } = e
-  return files?.length ? { ...rest, files: files.map(f => ({ ...f, path: filePath(f.ref, state) })) } : rest
+  return files?.length
+    ? { ...rest, files: files.map(({ plaintextSha256: _digest, ...f }) => ({ ...f, path: filePath(f.ref, state) })) }
+    : rest
 }
 
 /** A body's string list (links, files): strings only. */
@@ -530,7 +532,14 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     if ('settle' in done && done.settle) await app.settleThread?.(done.settle.thread, done.settle.prev)
     app.changed()
     const { written } = done
-    let out: Record<string, unknown> = { ok: true, key: written.head.key, head: written.head, entry: written.entry }
+    const { files: entryFiles, ...entry } = written.entry
+    const publicFiles = entryFiles?.map(({ plaintextSha256: _digest, ...file }) => file)
+    let out: Record<string, unknown> = {
+      ok: true,
+      key: written.head.key,
+      head: written.head,
+      entry: { ...entry, ...(publicFiles && { files: publicFiles }) },
+    }
     const answered = 'answered' in done ? done.answered : undefined
     if (answered?.asker) {
       // The owner's own words, typed in full into the session that asked (6.6); its card's question goes.
