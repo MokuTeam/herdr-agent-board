@@ -444,31 +444,32 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
   test('caps stay within 48 alive, 3 falling, and 64 shards under heavy stress', () => {
     const { snow, world, rand } = makeBoard(2400, 1400)
     world.growthScale = FAST_GROWTH_SCALE
-    const rects: IcicleCardInput[] = []
-    for (let i = 0; i < 60; i++) {
-      const id = findCardIdWithIcicles(4) + `-${i}`
-      // Use varied ids so many cards get icicles.
-      rects.push(card(`stress-${i}`, (i % 6) * 260 + 10, Math.floor(i / 6) * 140 + 20, 'done', 240, 70))
-      void id
-    }
+    const seededIds = findCardIdsWithIcicles(60, 1)
+    const rects: IcicleCardInput[] = seededIds.map((id, i) =>
+      card(id, (i % 6) * 260 + 10, Math.floor(i / 6) * 140 + 20, 'done', 240, 70),
+    )
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    expect(world.aliveCount).toBeLessThanOrEqual(MAX_ICICLES)
+    expect(world.aliveCount).toBe(MAX_ICICLES)
     expect(world.fallingCount).toBeLessThanOrEqual(MAX_FALLING)
     expect(world.shardCount).toBeLessThanOrEqual(MAX_SHARDS)
 
-    // Move all cards slightly/violently to trigger simultaneous snaps and verify hard caps.
-    const moved = rects.map((r, idx) => ({
-      ...r,
-      col: (idx % 2 === 0 ? 'ext' : 'idle') as CardCol,
-      left: r.left + 260,
-      vx: 200,
-      vy: 40,
-    }))
+    // Move 6 seeded cards (<= MASS_LIMIT) with long icicles to another column so >3 snap simultaneously.
+    const movedIds = new Set<string>()
+    for (let i = 0; i < MAX_ICICLES && movedIds.size < 6; i++) {
+      const ic = world.icicles[i]
+      if (!ic?.active) continue
+      ic.length = Math.max(ic.fullLength * 0.85, 24)
+      movedIds.add(ic.cardId)
+    }
+    const moved = rects.map(r =>
+      movedIds.has(r.id) ? { ...r, col: 'ext' as CardCol, left: r.left + 260, vx: 200, vy: 40 } : r,
+    )
     syncCards(snow, moved)
     syncIcicles(world, snow, moved, { rand })
     expect(world.aliveCount).toBeLessThanOrEqual(MAX_ICICLES)
-    expect(world.fallingCount).toBeLessThanOrEqual(MAX_FALLING)
+    expect(world.fallingCount).toBe(MAX_FALLING)
+    expect(world.shardCount).toBeGreaterThan(0)
     expect(world.shardCount).toBeLessThanOrEqual(MAX_SHARDS)
 
     for (let step = 0; step < 300; step++) {

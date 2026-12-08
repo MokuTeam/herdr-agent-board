@@ -97,7 +97,8 @@ interface SpriteSlot {
 
 export interface IcicleSpriteCache {
   slots: SpriteSlot[]
-  fallingSprite: SpriteSlot
+  fallingSprites: SpriteSlot[]
+  stuckSprites: SpriteSlot[]
 }
 
 function makeSlot(): SpriteSlot {
@@ -119,7 +120,11 @@ function makeSlot(): SpriteSlot {
 export function createIcicleSpriteCache(): IcicleSpriteCache {
   const slots: SpriteSlot[] = []
   for (let i = 0; i < MAX_ICICLES; i++) slots.push(makeSlot())
-  return { slots, fallingSprite: makeSlot() }
+  const fallingSprites: SpriteSlot[] = []
+  for (let i = 0; i < MAX_FALLING; i++) fallingSprites.push(makeSlot())
+  const stuckSprites: SpriteSlot[] = []
+  for (let i = 0; i < MAX_STUCK; i++) stuckSprites.push(makeSlot())
+  return { slots, fallingSprites, stuckSprites }
 }
 
 function hashStep(seed: number, n: number): number {
@@ -409,12 +414,13 @@ export function drawStaticIcicles(
   }
 
   for (let i = 0; i < MAX_STUCK; i++) {
-    const st = world.stuck[i]!
-    if (!st.active) continue
+    const st = world.stuck[i]
+    const slot = cache.stuckSprites[i]
+    if (!st?.active || !slot) continue
     const progress = st.age / Math.max(0.1, st.life)
     const meltScale = Math.max(0.1, 1 - progress * 0.75)
     const alpha = Math.max(0, 1 - Math.max(0, progress - 0.65) / 0.35)
-    const sprite = renderSprite(cache.fallingSprite, st.length, st.baseWidth, st.seed, dark, dpr, false)
+    const sprite = renderSprite(slot, st.length, st.baseWidth, st.seed, dark, dpr, false)
     drawSpriteAt(ctx, sprite, st.x, st.y - st.length * 0.72 * meltScale, st.angle, alpha, meltScale)
   }
 
@@ -521,9 +527,10 @@ export function drawDynamicIcicles(
 
   // Falling icicles rotating around their center of mass.
   for (let i = 0; i < MAX_FALLING; i++) {
-    const f = world.falling[i]!
-    if (!f.active) continue
-    const sprite = renderSprite(cache.fallingSprite, f.length, f.baseWidth, f.seed, dark, dpr, false)
+    const f = world.falling[i]
+    const slot = cache.fallingSprites[i]
+    if (!f?.active || !slot) continue
+    const sprite = renderSprite(slot, f.length, f.baseWidth, f.seed, dark, dpr, false)
     if (!sprite?.canvas) continue
     ctx.save()
     ctx.globalAlpha = masterAlpha

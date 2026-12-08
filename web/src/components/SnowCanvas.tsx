@@ -607,6 +607,7 @@ export function SnowCanvas() {
       eggActive: 'none' as ClearEasterEgg,
     }
     const clearOpts = { chutePx: 0, chuteYPx: 0, sprayDir: 1 as -1 | 1, fraction: 1 }
+    const icicleStepOpts = { allowSpawns: true }
 
     const setSvgHidden = (el: SVGGElement | null, hidden: boolean) => {
       if (el) el.style.display = hidden ? 'none' : ''
@@ -1076,7 +1077,8 @@ export function SnowCanvas() {
 
       stepSnow(world, dt)
       const iciclesActive = isEnabled && iciclesOnRef.current
-      const shatters = iciclesActive ? stepIcicles(icicles, world, dt, { allowSpawns: awake }) : 0
+      icicleStepOpts.allowSpawns = awake
+      const shatters = iciclesActive ? stepIcicles(icicles, world, dt, icicleStepOpts) : 0
       if (shatters > 0 && bellsOnRef.current) tinkle.play()
       if (iciclesActive && icicles.staticDirty && icicleCtx) {
         drawStaticIcicles(
