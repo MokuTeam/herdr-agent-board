@@ -980,7 +980,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
     }
     expect(seededId).not.toBe('')
     const specs = seedSpecsForCard(seededId, 260)
-    const first = specs[0]!
+    const first = specs[0]
+    if (!first) throw new Error('expected at least one seeded icicle spec')
 
     const dom = new JSDOM(
       `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
@@ -1104,7 +1105,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       win.localStorage.setItem(ICICLES_KEY, '1')
       const { createRoot } = await import('react-dom/client')
       const { SnowCanvas, setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
-      const host = win.document.getElementById('snow')!
+      const host = win.document.getElementById('snow')
+      if (!host) throw new Error('missing #snow host')
       const root = createRoot(host)
       await act(async () => {
         root.render(
@@ -1136,7 +1138,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       })
 
       // Card click fires normally and is never blocked by icicles.
-      const cardEl = win.document.querySelector<HTMLElement>('.card')!
+      const cardEl = win.document.querySelector<HTMLElement>('.card')
+      if (!cardEl) throw new Error('missing .card')
       let cardClicks = 0
       cardEl.addEventListener('click', () => {
         cardClicks++

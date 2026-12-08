@@ -88,6 +88,15 @@ function activeIciclesFor(world: IcicleWorld, cardId: string): Icicle[] {
   return world.icicles.filter(ic => ic.active && ic.cardId === cardId)
 }
 
+function must<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`missing ${label}`)
+  return value
+}
+
+function firstIcicle(world: IcicleWorld, cardId: string): Icicle {
+  return must(activeIciclesFor(world, cardId)[0], `icicle for ${cardId}`)
+}
+
 function advance(world: IcicleWorld, snow: SnowWorld, seconds: number, rand: () => number, step = 1 / 60): number {
   let shatters = 0
   const steps = Math.ceil(seconds / step)
@@ -173,7 +182,7 @@ describe('icicles seeding and growth (#1197)', () => {
       const rects = [card(id, 40, 40, col)]
       syncCards(snow, rects, { seed: true })
       syncIcicles(w, snow, rects, { seed: false, rand })
-      const ic = activeIciclesFor(w, id)[0]!
+      const ic = firstIcicle(w, id)
       ic.length = 4
       const before = ic.length
       advance(w, snow, 30, rand)
@@ -193,7 +202,7 @@ describe('icicles seeding and growth (#1197)', () => {
     const workRects = [card(id, 40, 40, 'done')]
     syncCards(snow, workRects, { seed: true })
     syncIcicles(world, snow, workRects, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     ic.length = 22
     const movedToWork = [card(id, 40, 40, 'work')]
     syncCards(snow, movedToWork)
@@ -215,7 +224,7 @@ describe('icicles seeding and growth (#1197)', () => {
     ]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     const expectedCap = gap - FREE_SPACE_CLEARANCE
     expect(ic.length).toBeLessThanOrEqual(expectedCap + 0.01)
 
@@ -233,7 +242,7 @@ describe('icicles seeding and growth (#1197)', () => {
     const rects = [card(id, 40, 40, 'done', 240, 100)]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     ic.length = ic.breakLength - 0.5
 
     // One growth tick (~0.5 s) pushes it past breakLength into cracking shiver.
@@ -264,8 +273,8 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncIcicles(world, snow, initial, { seed: true, rand })
 
     const list = activeIciclesFor(world, id)
-    const longIc = list[0]!
-    const shortIc = list[1]!
+    const longIc = must(list[0], 'first icicle')
+    const shortIc = must(list[1], 'second icicle')
     longIc.length = Math.max(longIc.fullLength * 0.75, 22)
     shortIc.length = Math.min(shortIc.fullLength * 0.25, 6)
 
@@ -274,7 +283,10 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncIcicles(world, snow, moved, { rand })
 
     expect(world.fallingCount).toBeGreaterThanOrEqual(1)
-    const falling = world.falling.find(f => f.active)!
+    const falling = must(
+      world.falling.find(f => f.active),
+      'active falling icicle',
+    )
     // Inherits the card's velocity (with only tiny seeded jitter).
     expect(falling.vx).toBeGreaterThan(150)
     expect(falling.vy).toBe(-90)
@@ -292,8 +304,8 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncCards(snow, initial, { seed: true })
     syncIcicles(world, snow, initial, { seed: true, rand })
 
-    const icA = activeIciclesFor(world, idA)[0]!
-    const icB = activeIciclesFor(world, idB)[0]!
+    const icA = firstIcicle(world, idA)
+    const icB = firstIcicle(world, idB)
     icA.length = Math.max(icA.fullLength * 0.75, 22)
     icB.length = Math.max(icB.fullLength * 0.75, 22)
 
@@ -324,7 +336,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     const initial = [card(id, 40, 60, 'done', 240, 90)]
     syncCards(snow, initial, { seed: true })
     syncIcicles(world, snow, initial, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     ic.length = Math.max(ic.fullLength * 0.75, 22)
 
     const jolted = [card(id, 40, 60 + JOLT_SNAP_PX + 20, 'done', 240, 90, { lift: -(JOLT_SNAP_PX + 20) })]
@@ -339,7 +351,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     const initial = [card(id, 40, 40, 'done', 240, 100)] // bottom = 140
     syncCards(snow, initial, { seed: true })
     syncIcicles(world, snow, initial, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     ic.length = 34
 
     // A card moves in right underneath, shrinking free space to 6 px.
@@ -358,7 +370,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       const rects = [card(id, 40, 40, 'done', 240, 80), card('catcher', 40, 260, 'done', 240, 100)]
       syncCards(snow, rects, { seed: true })
       syncIcicles(world, snow, rects, { seed: true, rand })
-      const ic = activeIciclesFor(world, id)[0]!
+      const ic = firstIcicle(world, id)
       ic.length = 26
       ic.breakLength = 25
       advance(world, snow, 1.0, rand)
@@ -377,7 +389,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       const rects = [card(id, 40, 120, 'done', 240, 80)]
       syncCards(snow, rects, { seed: true })
       syncIcicles(world, snow, rects, { seed: true, rand })
-      const ic = activeIciclesFor(world, id)[0]!
+      const ic = firstIcicle(world, id)
       ic.length = 26
       ic.breakLength = 25
       const grainsBefore = snow.grains
@@ -398,7 +410,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       const rects = [card(id, 40, 120, 'done', 240, 80)]
       syncCards(snow, rects, { seed: true })
       syncIcicles(world, snow, rects, { seed: true, rand })
-      const ic = activeIciclesFor(world, id)[0]!
+      const ic = firstIcicle(world, id)
       ic.length = 26
       ic.breakLength = 25
       const grainsBefore = snow.grains
@@ -416,10 +428,10 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     const rects = [card(id, 40, 40, 'done', 240, 80), card('deep-catcher', 40, 260, 'done', 240, 100)]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand: () => 0.5 })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     // Ensure a deep heap (>= 8 px = 4+ cells) right underneath the icicle.
     const gx = Math.floor(ic.rootX / CELL)
-    const catcher = snow.ledges.get('deep-catcher')!
+    const catcher = must(snow.ledges.get('deep-catcher'), 'deep-catcher ledge')
     for (let dx = -3; dx <= 3; dx++) {
       for (let h = 1; h <= 6; h++) placeGrain(snow, gx + dx, catcher.row - h, 180)
     }
@@ -489,7 +501,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     const rects = [card(id, 40, 40, 'done', 240, 100)]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     const initialLen = ic.length
     expect(initialLen).toBeGreaterThan(0)
 
@@ -514,7 +526,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     const rects = [card(id, 40, 40, 'done', 240, 80)]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: false, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
     ic.length = 2
     const shatters = advance(world, snow, 55, () => 0.6)
     expect(shatters).toBeGreaterThanOrEqual(1)
@@ -526,7 +538,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     const rects = [card(id, 40, 40, 'done', 240, 100)] // y: 40..140
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = activeIciclesFor(world, id)[0]!
+    const ic = firstIcicle(world, id)
 
     // Short icicle (<= 40% of fullLength) does not snap on tap.
     ic.length = ic.fullLength * LONG_ICICLE_RATIO * 0.8

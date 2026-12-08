@@ -8,7 +8,6 @@
 // zero per-frame object allocations.
 
 import {
-  type Icicle,
   type IcicleWorld,
   MAX_DRIPS,
   MAX_FALLING,
@@ -403,12 +402,13 @@ export function drawStaticIcicles(
   ctx.clearRect(0, 0, cssW, cssH)
 
   for (let i = 0; i < MAX_ICICLES; i++) {
-    const ic = world.icicles[i]!
-    if (!ic.active || ic.isDynamic || ic.length < 1) {
-      if (ic.active && !ic.isDynamic) ic.drawnLen = Math.round(ic.length)
+    const ic = world.icicles[i]
+    const slot = cache.slots[i]
+    if (!ic?.active || ic.isDynamic || ic.length < 1 || !slot) {
+      if (ic?.active && !ic.isDynamic) ic.drawnLen = Math.round(ic.length)
       continue
     }
-    const sprite = renderSprite(cache.slots[i]!, ic.length, ic.baseWidth, ic.seed, dark, dpr, false)
+    const sprite = renderSprite(slot, ic.length, ic.baseWidth, ic.seed, dark, dpr, false)
     drawSpriteAt(ctx, sprite, ic.rootX, ic.rootY, 0, 1)
     ic.drawnLen = Math.round(ic.length)
   }
@@ -450,8 +450,9 @@ export function drawDynamicIcicles(
 
   // Dynamic attached icicles (riding, swinging, cracking shiver, melting) and sliding glints.
   for (let i = 0; i < MAX_ICICLES; i++) {
-    const ic = world.icicles[i]!
-    if (!ic.active || ic.length < 1) continue
+    const ic = world.icicles[i]
+    const slot = cache.slots[i]
+    if (!ic?.active || ic.length < 1 || !slot) continue
     if (ic.drawY + ic.length < viewTop || ic.drawY > viewBottom) continue
 
     if (ic.isDynamic) {
@@ -466,7 +467,7 @@ export function drawDynamicIcicles(
       } else if (ic.phase === 'melting') {
         alpha *= Math.max(0, 1 - ic.meltAge / Math.max(0.05, ic.meltDuration))
       }
-      const sprite = renderSprite(cache.slots[i]!, ic.length, ic.baseWidth, ic.seed, dark, dpr, ic.phase === 'cracking')
+      const sprite = renderSprite(slot, ic.length, ic.baseWidth, ic.seed, dark, dpr, ic.phase === 'cracking')
       drawSpriteAt(ctx, sprite, drawX, drawY, angle, alpha)
     } else if (ic.glintProgress > 0) {
       const gx = ic.rootX - ic.baseWidth * 0.14
@@ -491,8 +492,8 @@ export function drawDynamicIcicles(
 
   // Swelling and falling water drops.
   for (let i = 0; i < MAX_DRIPS; i++) {
-    const d = world.drips[i]!
-    if (!d.active) continue
+    const d = world.drips[i]
+    if (!d?.active) continue
     if (d.y < viewTop || d.y > viewBottom) continue
     ctx.save()
     ctx.globalAlpha = 0.85 * masterAlpha
@@ -509,8 +510,8 @@ export function drawDynamicIcicles(
 
   // Drip splash rings.
   for (let i = 0; i < MAX_SPLASHES; i++) {
-    const sp = world.splashes[i]!
-    if (!sp.active) continue
+    const sp = world.splashes[i]
+    if (!sp?.active) continue
     const t = sp.age / Math.max(0.05, sp.life)
     const alpha = (1 - t) * 0.65 * masterAlpha
     if (alpha <= 0.01) continue
@@ -544,19 +545,21 @@ export function drawDynamicIcicles(
   const shardFill = dark ? 'rgba(205, 232, 255, 0.88)' : 'rgba(146, 188, 236, 0.9)'
   const shardEdge = dark ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 255, 255, 0.95)'
   for (let i = 0; i < MAX_SHARDS; i++) {
-    const s = world.shards[i]!
-    if (!s.active) continue
+    const s = world.shards[i]
+    if (!s?.active) continue
     const rem = s.life - s.age
     const alpha = (rem < 0.4 ? Math.max(0, rem / 0.4) : 1) * masterAlpha
     if (alpha <= 0.01) continue
-    const poly = SHARD_SHAPES[s.shapeId % SHARD_SHAPES.length]!
+    const poly = SHARD_SHAPES[s.shapeId % SHARD_SHAPES.length]
+    if (!poly) continue
     ctx.save()
     ctx.globalAlpha = alpha
     ctx.translate(s.x, s.y)
     ctx.rotate(s.angle)
     ctx.beginPath()
     for (let v = 0; v < poly.length; v++) {
-      const pt = poly[v]!
+      const pt = poly[v]
+      if (!pt) continue
       const px = pt[0] * s.size
       const py = pt[1] * s.size
       if (v === 0) ctx.moveTo(px, py)
@@ -608,7 +611,7 @@ export function createIceTinkle(): IceTinkle {
       } catch {}
     },
     play() {
-      if (!ctx || ctx.state !== 'running') return
+      if (ctx?.state !== 'running') return
       const nowMs = performance.now()
       if (nowMs - lastAt < TINKLE_COOLDOWN_MS) return
       lastAt = nowMs

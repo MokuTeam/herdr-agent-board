@@ -884,7 +884,7 @@ function handoffVelocity(
       vy: clamp(rect.vy ?? 0, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
     }
   }
-  if (prev && prev.riding && (Math.abs(prev.velX) > 1 || Math.abs(prev.velY) > 1)) {
+  if (prev?.riding && (Math.abs(prev.velX) > 1 || Math.abs(prev.velY) > 1)) {
     return {
       vx: clamp(prev.velX, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
       vy: clamp(prev.velY, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
