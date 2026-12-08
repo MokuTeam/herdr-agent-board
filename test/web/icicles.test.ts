@@ -984,4 +984,37 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     expect(world.shardCount).toBe(0)
     expect(ic.swingAngle).toBe(0)
   })
+
+  test('120 px same-column card push keeps #1197 0.8 damping while pointer pushes use 0.45 wobble damping', () => {
+    const { snow, world, rand } = makeBoard()
+    const id = 'ride-damping-card'
+    const initial = [card(id, 40, 60, 'done', 240, 90)]
+    syncCards(snow, initial, { seed: true })
+    syncIcicles(world, snow, initial, { seed: true, rand })
+    const ic = firstIcicle(world, id)
+    ic.length = 30
+    ic.fullLength = 35
+    ic.breakLength = 38
+
+    const pushed = [card(id, 40, 180, 'done', 240, 90, { lift: -120 })]
+    syncCards(snow, pushed)
+    syncIcicles(world, snow, pushed, { rand })
+
+    expect(world.fallingCount).toBe(0)
+    expect(ic.pushWobble).toBe(false)
+    expect(PENDULUM_DAMPING).toBe(0.8)
+
+    let maxPos = 0
+    let maxNeg = 0
+    for (let f = 0; f < 90; f++) {
+      stepIcicles(world, snow, 1 / 60, { rand })
+      if (ic.swingAngle > maxPos) maxPos = ic.swingAngle
+      if (-ic.swingAngle > maxNeg) maxNeg = -ic.swingAngle
+    }
+    const primaryPeak = Math.max(maxPos, maxNeg)
+    const rebound = Math.min(maxPos, maxNeg)
+    expect(primaryPeak).toBeGreaterThan(0.05)
+    expect(primaryPeak).toBeLessThan(0.105)
+    expect(rebound).toBeLessThan(0.008)
+  })
 })
