@@ -46,8 +46,8 @@ export const CRACK_SHIVER_SEC = 0.25
 export const MELT_SHORT_SEC = 0.6
 export const GROWTH_TICK_SEC = 0.5
 
-// Lively wobble with a small (~20%) rebound that still settles under ~0.6 s.
-export const PENDULUM_DAMPING = 0.45
+export const PENDULUM_DAMPING = 0.8
+export const PUSH_WOBBLE_DAMPING = 0.45
 export const PENDULUM_RESPONSE = 0.35
 export const JOLT_SNAP_PX = 140
 export const JOLT_VEL_THRESHOLD = 380
@@ -240,6 +240,7 @@ export interface Icicle {
   regrowCooldown: number
   drawnLen: number
   isDynamic: boolean
+  pushWobble: boolean
 }
 
 export interface FrostFringe {
@@ -417,6 +418,7 @@ function makeIcicleSlot(slot: number): Icicle {
     regrowCooldown: 0,
     drawnLen: -1,
     isDynamic: false,
+    pushWobble: false,
   }
 }
 
@@ -580,6 +582,7 @@ export function clearDynamicIcicles(w: IcicleWorld): void {
     if (!ic?.active) continue
     ic.swingAngle = 0
     ic.swingVel = 0
+    ic.pushWobble = false
     ic.glintProgress = 0
     ic.drawX = ic.rootX
     ic.drawY = ic.rootY
@@ -915,6 +918,7 @@ function snapIcicle(
   if (deactivate) {
     ic.active = false
     ic.isDynamic = false
+    ic.pushWobble = false
     w.aliveCount = Math.max(0, w.aliveCount - 1)
   } else {
     ic.length = 2
@@ -922,6 +926,7 @@ function snapIcicle(
     ic.crackTimer = 0
     ic.swingAngle = 0
     ic.swingVel = 0
+    ic.pushWobble = false
     ic.glintProgress = 0
     ic.regrowCooldown = REGROW_COOLDOWN_SEC
     ic.drawnLen = -1
@@ -1140,6 +1145,7 @@ function resetDynamicForCard(w: IcicleWorld, cardId: string): void {
     }
     ic.swingAngle = 0
     ic.swingVel = 0
+    ic.pushWobble = false
     ic.glintProgress = 0
     ic.drawX = ic.rootX
     ic.drawY = ic.rootY
@@ -1345,6 +1351,7 @@ export function syncIcicles(
     if (mass || w.still) {
       ic.swingAngle = 0
       ic.swingVel = 0
+      ic.pushWobble = false
       ic.isDynamic = false
       if (ic.phase !== 'attached') {
         ic.phase = 'attached'
@@ -1392,6 +1399,7 @@ export function syncIcicles(
       }
       const kick = clamp((card.rideFromY * 0.035 + card.rideFromX * 0.025) * ic.swingSign, -4.5, 4.5)
       ic.swingVel += kick
+      ic.pushWobble = false
       ic.isDynamic = true
       w.staticDirty = true
     } else if (!card.riding) {
@@ -1535,6 +1543,7 @@ export function syncIcicles(
         ic.regrowCooldown = 0
         ic.drawnLen = -1
         ic.isDynamic = card.riding
+        ic.pushWobble = false
         w.aliveCount++
         w.staticDirty = true
       }
@@ -1611,10 +1620,10 @@ export function syncIcicles(
 
 // ------------------------------------------------------------------ simulation step
 
-function stepPendulum(ic: Icicle, accY: number, accX: number, dt: number): void {
+function stepPendulum(ic: Icicle, accY: number, accX: number, dt: number, damping = PENDULUM_DAMPING): void {
   const omega = (2 * Math.PI) / PENDULUM_RESPONSE
   const k = omega * omega
-  const c = 2 * PENDULUM_DAMPING * omega
+  const c = 2 * damping * omega
   const drive = (accY * 0.0014 * ic.swingSign + accX * 0.0022) / Math.max(12, ic.length * 0.5)
   for (let left = dt; left > 0; left -= 1 / 240) {
     const h = Math.min(left, 1 / 240)
@@ -1668,10 +1677,12 @@ export function stepIcicles(
       ic.drawX = ic.rootX + card.offsetX
       ic.drawY = ic.rootY + card.offsetY
       if (card.riding || Math.abs(ic.swingAngle) > 0.003 || Math.abs(ic.swingVel) > 0.02) {
-        stepPendulum(ic, card.accY, card.accX, dt)
+        const damping = ic.pushWobble && !card.riding ? PUSH_WOBBLE_DAMPING : PENDULUM_DAMPING
+        stepPendulum(ic, card.accY, card.accX, dt, damping)
         if (!card.riding && Math.abs(ic.swingAngle) <= 0.003 && Math.abs(ic.swingVel) <= 0.02) {
           ic.swingAngle = 0
           ic.swingVel = 0
+          ic.pushWobble = false
         }
       }
     }
@@ -2057,6 +2068,7 @@ function chipIcicle(w: IcicleWorld, snow: SnowWorld, ic: Icicle, vx: number, vy:
   ic.crackTimer = 0
   ic.swingAngle = 0
   ic.swingVel = 0
+  ic.pushWobble = false
   ic.glintProgress = 0
   ic.regrowCooldown = REGROW_COOLDOWN_SEC
   ic.drawnLen = -1
@@ -2321,9 +2333,12 @@ export function swipeIcicles(
         const spin = clamp(ic.swingVel * 0.75, -7, 7)
         snapIcicle(w, snow, ic, snapVx, snapVy, rand, false, spin, SWIPE_MAX_HANDOFF_SPEED, true)
         knocked++
-      } else if (!ic.isDynamic) {
-        ic.isDynamic = true
-        w.staticDirty = true
+      } else {
+        ic.pushWobble = true
+        if (!ic.isDynamic) {
+          ic.isDynamic = true
+          w.staticDirty = true
+        }
       }
     }
 

@@ -30,7 +30,9 @@ import {
   MIN_FULL_LEN,
   MIN_HIT_LEN,
   MIN_STAR_WIDTH,
+  PENDULUM_DAMPING,
   PUSH_SNAP_ANGLE,
+  PUSH_WOBBLE_DAMPING,
   resolveIciclesEnabled,
   SHARD_MAX,
   STAR_MIN_SPACE_PX,
@@ -826,6 +828,9 @@ describe('mouse swipe and click knock-off (#1200)', () => {
       }
     }
     expect(Math.max(...peaksAt120) - Math.min(...peaksAt120)).toBeLessThan(0.02)
+    expect(PENDULUM_DAMPING).toBe(0.8)
+    expect(PUSH_WOBBLE_DAMPING).toBe(0.45)
+    expect(ic.pushWobble).toBe(true)
 
     // Wobble settles cleanly back to rest on the spring.
     advance(world, snow, 1.2, rand)
