@@ -1,10 +1,11 @@
-// Winter icicles (#1197): hanging under some cards, growing while still, snapping when too long,
-// falling and shattering into shards and ice powder on the heaps or the floor below.
+// Winter icicles (#1197): star icicles hang under cards with room below (>= 24 px) and grow
+// long, drip, crack, snap, fall, and shatter into shards and ice powder; tight gaps get a seeded
+// frost fringe of tiny irregular teeth (2 to 7 px) that melt when a card moves or works.
 //
 // Everything here is pure (no DOM) and all pools are pre-allocated in createIcicleWorld so a
-// running frame never allocates. Attached icicles live in board content pixels and scroll with the
-// cards on a static layer; only swinging, cracking, melting, falling, dripping, and shattering
-// icicles draw into the viewport frame loop.
+// running frame never allocates. Attached icicles and calm fringes live in board content pixels
+// and scroll with the cards on a static layer; only swinging, cracking, melting, falling,
+// dripping, and shattering pieces draw into the viewport overlay canvas behind the 30 fps gate.
 
 import {
   CARD_EDGE_INSET,
@@ -20,6 +21,7 @@ import {
 
 export const ICICLES_KEY = 'board.icicles'
 export const MAX_ICICLES = 48
+export const MAX_FRINGES = 48
 export const MAX_FALLING = 3
 export const MAX_SHARDS = 64
 export const MAX_DRIPS = 12
@@ -27,9 +29,15 @@ export const MAX_SPLASHES = 16
 export const MAX_STUCK = 4
 export const FAST_GROWTH_SCALE = 60
 
-export const CARD_ICICLE_ODDS = 0.4
+export const STAR_MIN_SPACE_PX = 24
+export const CARD_FRINGE_ODDS = 0.4
+export const FRINGE_MIN_PX = 2
+export const FRINGE_MAX_PX = 7
+
 export const MIN_FULL_LEN = 18
 export const MAX_FULL_LEN = 56
+export const MIN_STAR_WIDTH = 5
+export const MAX_STAR_WIDTH = 10
 export const BREAK_RATIO_MIN = 0.85
 export const BREAK_RATIO_MAX = 1.1
 export const LONG_ICICLE_RATIO = 0.4
@@ -119,19 +127,25 @@ export interface IcicleSpec {
   seedFill: number
 }
 
+/** True on about 40% of cards (deterministic by id) for tight-gap frost fringes. */
+export function shouldHaveFringe(cardId: string): boolean {
+  return unit(mix(hashString(cardId), 1)) < CARD_FRINGE_ODDS
+}
+
 /**
- * Deterministic icicle layout along the bottom edge of a card: about 40% of cards get 1 to 4
- * icicles inside CARD_EDGE_INSET, never at the rounded corners.
+ * Deterministic star icicle layout along the bottom edge of a card with room below:
+ * 2 to 4 tapered icicles inside CARD_EDGE_INSET, never at the rounded corners, root width 5 to 10 px.
  */
-export function seedSpecsForCard(cardId: string, cardWidth: number): IcicleSpec[] {
+export function seedSpecsForCard(cardId: string, cardWidth: number, freeSpace?: number): IcicleSpec[] {
   const margin = CARD_EDGE_INSET + 6
   const usable = cardWidth - margin * 2
-  if (usable < 14) return []
-  const salt = hashString(cardId)
-  if (unit(mix(salt, 1)) >= CARD_ICICLE_ODDS) return []
+  if (usable < 28) return []
+  const room = freeSpace ?? MAX_FULL_LEN * BREAK_RATIO_MAX
+  if (room < STAR_MIN_SPACE_PX) return []
 
-  const rawCount = 1 + (mix(salt, 2) % 4)
-  const count = Math.min(rawCount, Math.max(1, Math.floor(usable / 14)))
+  const salt = hashString(cardId)
+  const rawCount = 2 + (mix(salt, 2) % 3)
+  const count = Math.min(rawCount, Math.max(2, Math.floor(usable / 18)))
   const band = usable / count
   const specs: IcicleSpec[] = []
   for (let i = 0; i < count; i++) {
@@ -143,13 +157,16 @@ export function seedSpecsForCard(cardId: string, cardWidth: number): IcicleSpec[
     const u4 = unit(mix(seed, 5))
     const u5 = unit(mix(seed, 6))
 
-    const pad = Math.min(band * 0.2, 5)
+    const pad = Math.min(band * 0.2, 6)
     const offsetX = margin + band * i + pad + u0 * Math.max(1, band - pad * 2)
-    const fullLength = MIN_FULL_LEN + u1 * (MAX_FULL_LEN - MIN_FULL_LEN)
-    const baseWidth = clamp(4.5 + fullLength * 0.145 + (u2 - 0.5) * 1.8, 5.5, 13.5)
+    const rawFull = MIN_FULL_LEN + u1 * (MAX_FULL_LEN - MIN_FULL_LEN)
+    const fullLength = Number.isFinite(room) ? Math.min(rawFull, Math.max(MIN_FULL_LEN, room - 2)) : rawFull
+    const lenT = (fullLength - MIN_FULL_LEN) / Math.max(1, MAX_FULL_LEN - MIN_FULL_LEN)
+    const baseWidth = clamp(MIN_STAR_WIDTH + lenT * 4.2 + (u2 - 0.5) * 1.1, MIN_STAR_WIDTH, MAX_STAR_WIDTH)
     const breakRatio = BREAK_RATIO_MIN + u3 * (BREAK_RATIO_MAX - BREAK_RATIO_MIN)
-    const breakLength = fullLength * breakRatio
-    // Full growth takes 10 to 25 minutes (600 to 1500 s) on a cold card.
+    const rawBreak = fullLength * breakRatio
+    const breakLength = Number.isFinite(room) ? Math.min(Math.max(15, room - 0.5), rawBreak) : rawBreak
+    // Full growth takes 10 to 25 minutes (600 to 1500 s) on a cold card (10 to 25 s under ?icicles=fast).
     const growSeconds = 600 + u4 * 900
     const growRate = fullLength / growSeconds
     const seedFill = 0.3 + u5 * 0.5
@@ -160,7 +177,14 @@ export function seedSpecsForCard(cardId: string, cardWidth: number): IcicleSpec[
 
 function initialSeedFill(col: CardCol, spec: IcicleSpec): number {
   if (col === 'done' || col === 'idle') return spec.seedFill
-  if (col === 'ext' || col === 'me') return 0.1 + unit(mix(spec.seed, 9)) * 0.15
+  if (col === 'ext') return 0.2 + unit(mix(spec.seed, 9)) * 0.25
+  if (col === 'me') return 0.18 + unit(mix(spec.seed, 9)) * 0.22
+  return 0
+}
+
+function initialFringeProgress(col: CardCol, seed: number): number {
+  if (col === 'done' || col === 'idle') return 0.75 + unit(mix(seed, 19)) * 0.25
+  if (col === 'ext' || col === 'me') return 0.45 + unit(mix(seed, 19)) * 0.3
   return 0
 }
 
@@ -200,6 +224,26 @@ export interface Icicle {
   glintProgress: number
   regrowCooldown: number
   drawnLen: number
+  isDynamic: boolean
+}
+
+export interface FrostFringe {
+  active: boolean
+  slot: number
+  cardId: string
+  col: CardCol
+  seed: number
+  rootX: number
+  rootY: number
+  drawX: number
+  drawY: number
+  width: number
+  maxToothPx: number
+  progress: number
+  melting: boolean
+  meltAge: number
+  meltStart: number
+  drawnStep: number
   isDynamic: boolean
 }
 
@@ -297,12 +341,14 @@ export interface SurfaceHit {
 
 export interface IcicleWorld {
   icicles: Icicle[]
+  fringes: FrostFringe[]
   falling: FallingIcicle[]
   shards: IceShard[]
   drips: WaterDrip[]
   splashes: DripSplash[]
   stuck: StuckIcicle[]
   aliveCount: number
+  fringeCount: number
   fallingCount: number
   shardCount: number
   dripCount: number
@@ -332,7 +378,7 @@ function makeIcicleSlot(slot: number): Icicle {
     drawY: 0,
     length: 0,
     fullLength: MIN_FULL_LEN,
-    baseWidth: 6,
+    baseWidth: MIN_STAR_WIDTH,
     breakLength: MIN_FULL_LEN,
     growRate: 0.02,
     phase: 'attached',
@@ -349,6 +395,28 @@ function makeIcicleSlot(slot: number): Icicle {
     glintProgress: 0,
     regrowCooldown: 0,
     drawnLen: -1,
+    isDynamic: false,
+  }
+}
+
+function makeFringeSlot(slot: number): FrostFringe {
+  return {
+    active: false,
+    slot,
+    cardId: '',
+    col: 'idle',
+    seed: 0,
+    rootX: 0,
+    rootY: 0,
+    drawX: 0,
+    drawY: 0,
+    width: 0,
+    maxToothPx: 5,
+    progress: 0,
+    melting: false,
+    meltAge: 0,
+    meltStart: 0,
+    drawnStep: -1,
     isDynamic: false,
   }
 }
@@ -417,6 +485,8 @@ export function createIcicleWorld(opts?: {
 }): IcicleWorld {
   const icicles: Icicle[] = []
   for (let i = 0; i < MAX_ICICLES; i++) icicles.push(makeIcicleSlot(i))
+  const fringes: FrostFringe[] = []
+  for (let i = 0; i < MAX_FRINGES; i++) fringes.push(makeFringeSlot(i))
   const falling: FallingIcicle[] = []
   for (let i = 0; i < MAX_FALLING; i++) falling.push(makeFallingSlot())
   const shards: IceShard[] = []
@@ -430,12 +500,14 @@ export function createIcicleWorld(opts?: {
 
   return {
     icicles,
+    fringes,
     falling,
     shards,
     drips,
     splashes,
     stuck,
     aliveCount: 0,
+    fringeCount: 0,
     fallingCount: 0,
     shardCount: 0,
     dripCount: 0,
@@ -500,6 +572,22 @@ export function clearDynamicIcicles(w: IcicleWorld): void {
       dirty = true
     }
   }
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = at(w.fringes, i)
+    if (!fr?.active) continue
+    fr.drawX = fr.rootX
+    fr.drawY = fr.rootY
+    if (fr.melting) {
+      fr.melting = false
+      fr.progress = 0
+      fr.drawnStep = -1
+      dirty = true
+    }
+    if (fr.isDynamic) {
+      fr.isDynamic = false
+      dirty = true
+    }
+  }
   if (dirty) w.staticDirty = true
 }
 
@@ -509,6 +597,10 @@ export function iciclesHasDynamic(w: IcicleWorld): boolean {
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = at(w.icicles, i)
     if (ic?.active && (ic.isDynamic || ic.glintProgress > 0)) return true
+  }
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = at(w.fringes, i)
+    if (fr?.active && fr.isDynamic) return true
   }
   return false
 }
@@ -522,10 +614,14 @@ export function iciclesInFlight(w: IcicleWorld): boolean {
       return true
     }
   }
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = at(w.fringes, i)
+    if (fr?.active && fr.melting) return true
+  }
   return false
 }
 
-// ------------------------------------------------------------------ surface lookup
+// ------------------------------------------------------------------ surface & free-space lookup
 
 function heapColumnAt(snow: SnowWorld, id: string, xPx: number): number {
   const ledge = snow.ledges.get(id)
@@ -535,12 +631,13 @@ function heapColumnAt(snow: SnowWorld, id: string, xPx: number): number {
 }
 
 /**
- * Finds the nearest physical surface below `startYPx` at horizontal coordinate `xPx`:
- * a card's heap or top edge, the floor drift, or the bottom of the viewport.
+ * Physical obstacle surface strictly below `rootYPx` at `xPx` (cards/heaps and floor drift).
+ * Unlike `surfaceBelow`, this ignores the viewport bottom so cards below the initial scroll fold
+ * still grow full icicles cleanly.
  */
-export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, startYPx: number): SurfaceHit {
+function physicalSurfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: number): SurfaceHit {
   const hit = w.surfaceHit
-  let bestY = snow.height > 0 ? snow.viewY + snow.height : Infinity
+  let bestY = Infinity
   let bestKind: SurfaceKind = 'viewBottom'
   let bestHeap = 0
 
@@ -548,11 +645,11 @@ export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, start
     const c = w.cards[i]
     if (!c) continue
     if (xPx < c.left || xPx > c.left + c.width) continue
-    if (c.top < startYPx - 2) continue
+    if (c.top < rootYPx - 2) continue
     const cardVisualTop = c.top + c.offsetY
     const hPx = heapColumnAt(snow, c.id, xPx)
     const sy = cardVisualTop - hPx
-    if (sy >= startYPx - 2 && sy < bestY) {
+    if (sy >= rootYPx - 2 && sy < bestY) {
       bestY = sy
       bestKind = hPx >= 2 ? 'heap' : 'card'
       bestHeap = hPx
@@ -564,7 +661,7 @@ export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, start
     const floorBaseY = snow.floor.row * CELL
     const hPx = heapHeight(snow, snow.floor, gx) * CELL
     const sy = floorBaseY - hPx
-    if (sy >= startYPx - 2 && sy < bestY) {
+    if (sy >= rootYPx - 2 && sy < bestY) {
       bestY = sy
       bestKind = 'floor'
       bestHeap = hPx
@@ -577,10 +674,46 @@ export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, start
   return hit
 }
 
+/**
+ * Finds the nearest impact surface below `startYPx` at horizontal coordinate `xPx`:
+ * a card's heap or top edge, the floor drift below, or the bottom of the viewport.
+ */
+export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, startYPx: number): SurfaceHit {
+  const hit = physicalSurfaceBelow(w, snow, xPx, startYPx)
+  if (snow.height > 0) {
+    const viewBottom = snow.viewY + snow.height
+    if (viewBottom >= startYPx - 2 && viewBottom < hit.surfaceY) {
+      hit.surfaceY = viewBottom
+      hit.kind = 'viewBottom'
+      hit.heapDepthPx = 0
+    }
+  }
+  return hit
+}
+
+/** Free vertical room below a single horizontal point on a card, ignoring viewport fold. */
 function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: number): number {
-  const hit = surfaceBelow(w, snow, xPx, rootYPx + 1)
+  const hit = physicalSurfaceBelow(w, snow, xPx, rootYPx + 1)
   if (!Number.isFinite(hit.surfaceY)) return MAX_FULL_LEN * BREAK_RATIO_MAX
   return Math.max(0, hit.surfaceY - rootYPx - FREE_SPACE_CLEARANCE)
+}
+
+/**
+ * Physical vertical room under a card across left/center/right probes, used to decide between
+ * star icicles (>= 24 px) and tight-gap frost fringe (< 24 px).
+ */
+function cardFreeRoom(w: IcicleWorld, snow: SnowWorld, card: TrackedCard): number {
+  const inset = Math.min(card.width * 0.25, CARD_EDGE_INSET + 12)
+  const a = freeSpaceUnder(w, snow, card.left + inset, card.bottom)
+  const b = freeSpaceUnder(w, snow, card.left + card.width * 0.5, card.bottom)
+  const c = freeSpaceUnder(w, snow, card.left + card.width - inset, card.bottom)
+  return Math.min(a, b, c)
+}
+
+function rawGapUnder(w: IcicleWorld, snow: SnowWorld, card: TrackedCard): number {
+  const hit = physicalSurfaceBelow(w, snow, card.left + card.width * 0.5, card.bottom + 1)
+  if (!Number.isFinite(hit.surfaceY)) return FRINGE_MAX_PX + 2
+  return Math.max(0, hit.surfaceY - card.bottom)
 }
 
 // ------------------------------------------------------------------ shatter & impacts
@@ -916,6 +1049,14 @@ function startMelt(ic: Icicle): void {
   ic.isDynamic = true
 }
 
+function startFringeMelt(fr: FrostFringe): void {
+  if (fr.progress <= 0) return
+  fr.melting = true
+  fr.meltAge = 0
+  fr.meltStart = fr.progress
+  fr.isDynamic = true
+}
+
 function resetDynamicForCard(w: IcicleWorld, cardId: string): void {
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
@@ -931,10 +1072,40 @@ function resetDynamicForCard(w: IcicleWorld, cardId: string): void {
     ic.drawY = ic.rootY
     ic.isDynamic = nextDyn
   }
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = w.fringes[i]
+    if (!fr?.active || fr.cardId !== cardId) continue
+    if (fr.isDynamic !== fr.melting) w.staticDirty = true
+    fr.drawX = fr.rootX
+    fr.drawY = fr.rootY
+    fr.isDynamic = fr.melting
+  }
+}
+
+function clearCardStarIcicles(w: IcicleWorld, cardId: string): void {
+  for (let i = 0; i < MAX_ICICLES; i++) {
+    const ic = w.icicles[i]
+    if (!ic?.active || ic.cardId !== cardId) continue
+    ic.active = false
+    ic.isDynamic = false
+    w.aliveCount = Math.max(0, w.aliveCount - 1)
+    w.staticDirty = true
+  }
+}
+
+function clearCardFringe(w: IcicleWorld, cardId: string): void {
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = w.fringes[i]
+    if (!fr?.active || fr.cardId !== cardId) continue
+    fr.active = false
+    fr.isDynamic = false
+    w.fringeCount = Math.max(0, w.fringeCount - 1)
+    w.staticDirty = true
+  }
 }
 
 /**
- * Updates tracked cards and icicles from layout measurements (`rects`).
+ * Updates tracked cards, star icicles (cards with >= 24 px room below), and tight-gap frost fringes.
  * Detects column changes, reorders, same-column rides/jolts, and shrinking free space.
  */
 export function syncIcicles(
@@ -946,7 +1117,6 @@ export function syncIcicles(
   const rand = opts?.rand ?? Math.random
   const prevById = w.cardById
 
-  // Count how many cards moved/fly at once to distinguish layout resets from individual moves.
   let movedCount = 0
   let flyingCount = 0
   for (const r of rects) {
@@ -957,7 +1127,6 @@ export function syncIcicles(
   const mass = opts?.seed === true || movedCount > MASS_LIMIT || flyingCount > MASS_LIMIT
   const reordered = mass || w.still ? new Set<string>() : findReorderedCards(prevById, rects)
 
-  // Assign vertical order index per column so the next sync can spot reorders.
   const colRank = new Map<CardCol, number>()
   const sortedForOrder = [...rects].sort((a, b) => a.top - b.top)
   const orderById = new Map<string, number>()
@@ -994,7 +1163,6 @@ export function syncIcicles(
       Math.abs(r.top - prev.top) > 1 &&
       !reordered.has(r.id)
     ) {
-      // Card pushed up/down in its column without a CSS transform lift yet: ride from previous visual position.
       const prevVisualY = prev.top + prev.offsetY
       const dy = prevVisualY - r.top
       if (Math.abs(dy) > 0.75) {
@@ -1033,7 +1201,6 @@ export function syncIcicles(
   w.cardById = nextById
 
   if (mass) {
-    // Layout reset / first seed: reset dynamic animations cleanly and rebuild static icicles.
     for (let i = 0; i < MAX_FALLING; i++) {
       const f = w.falling[i]
       if (f) f.active = false
@@ -1061,7 +1228,8 @@ export function syncIcicles(
     w.stuckCount = 0
   }
 
-  const cardHasSlots = new Set<string>()
+  // Update existing star icicles.
+  const cardHasStars = new Set<string>()
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
     if (!ic?.active) continue
@@ -1084,7 +1252,7 @@ export function syncIcicles(
       continue
     }
 
-    cardHasSlots.add(card.id)
+    cardHasStars.add(card.id)
     const prev = prevById.get(card.id)
     const rect = nextRectById.get(card.id)
     if (!rect) continue
@@ -1147,7 +1315,6 @@ export function syncIcicles(
         w.staticDirty = true
         continue
       }
-      // Gentle ride: kick pendulum swing proportionally to the push.
       const kick = clamp((card.rideFromY * 0.035 + card.rideFromX * 0.025) * ic.swingSign, -4.5, 4.5)
       ic.swingVel += kick
       ic.isDynamic = true
@@ -1157,73 +1324,57 @@ export function syncIcicles(
     }
   }
 
-  // Allocate icicle slots for cards that do not yet have any (within MAX_ICICLES).
-  for (const card of nextCards) {
-    if (cardHasSlots.has(card.id)) continue
-    if (w.aliveCount >= MAX_ICICLES) break
-    const specs = seedSpecsForCard(card.id, card.width)
-    if (specs.length === 0) continue
-    for (let k = 0; k < specs.length && w.aliveCount < MAX_ICICLES; k++) {
-      const spec = specs[k]
-      if (!spec) continue
-      let slot = -1
-      for (let i = 0; i < MAX_ICICLES; i++) {
-        if (!w.icicles[i]?.active) {
-          slot = i
-          break
-        }
-      }
-      const ic = slot >= 0 ? w.icicles[slot] : undefined
-      if (!ic) break
-      const rootX = card.left + spec.offsetX
-      const rootY = card.bottom
-      const cap = freeSpaceUnder(w, snow, rootX, rootY)
-      const fill = opts?.seed || w.still ? initialSeedFill(card.col, spec) : card.col === 'work' ? 0 : 0.08
-      const len = Math.min(cap, spec.fullLength * fill)
-
-      ic.active = true
-      ic.id = `${card.id}#${k}`
-      ic.cardId = card.id
-      ic.col = card.col
-      ic.seed = spec.seed
-      ic.offsetX = spec.offsetX
-      ic.rootX = rootX
-      ic.rootY = rootY
-      ic.drawX = rootX + card.offsetX
-      ic.drawY = rootY + card.offsetY
-      ic.length = len
-      ic.fullLength = spec.fullLength
-      ic.baseWidth = spec.baseWidth
-      ic.breakLength = spec.breakLength
-      ic.growRate = spec.growRate
-      ic.phase = 'attached'
-      ic.crackTimer = 0
-      ic.meltAge = 0
-      ic.meltDuration = MELT_SHORT_SEC
-      ic.meltStartLen = 0
-      ic.meltDropsLeft = 0
-      ic.swingAngle = 0
-      ic.swingVel = 0
-      ic.swingSign = (mix(spec.seed, 99) & 1) === 0 ? 1 : -1
-      ic.dripCooldown = 12 + unit(mix(spec.seed, 101)) * 38
-      ic.glintCooldown = 10 + unit(mix(spec.seed, 102)) * 30
-      ic.glintProgress = 0
-      ic.regrowCooldown = 0
-      ic.drawnLen = -1
-      ic.isDynamic = card.riding
-      w.aliveCount++
+  // Update existing tight-gap frost fringes.
+  const cardHasFringe = new Set<string>()
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = w.fringes[i]
+    if (!fr?.active) continue
+    const card = nextById.get(fr.cardId)
+    if (!card) {
+      fr.active = false
+      fr.isDynamic = false
+      w.fringeCount = Math.max(0, w.fringeCount - 1)
       w.staticDirty = true
+      continue
+    }
+    cardHasFringe.add(card.id)
+    const prev = prevById.get(card.id)
+    const changedCol = prev !== undefined && (prev.col !== card.col || Math.abs(prev.left - card.left) > 4)
+    const wasReordered = reordered.has(card.id)
+    fr.col = card.col
+    fr.rootX = card.left + CARD_EDGE_INSET
+    fr.rootY = card.bottom
+    fr.width = Math.max(16, card.width - CARD_EDGE_INSET * 2)
+    fr.drawX = fr.rootX + card.offsetX
+    fr.drawY = fr.rootY + card.offsetY
+
+    if (mass || w.still) {
+      fr.melting = false
+      fr.isDynamic = false
+      if (opts?.seed) fr.progress = initialFringeProgress(card.col, fr.seed)
+      w.staticDirty = true
+      continue
+    }
+
+    if ((changedCol || wasReordered) && !fr.melting) {
+      startFringeMelt(fr)
+      w.staticDirty = true
+    } else if (card.riding) {
+      fr.isDynamic = true
+      w.staticDirty = true
+    } else if (!card.riding) {
+      resetDynamicForCard(w, card.id)
     }
   }
 
-  // Enforce shrinking free space across all attached icicles (e.g. a card moved in underneath).
+  // Enforce shrinking free space across attached star icicles BEFORE switching card modes.
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
     if (!ic?.active || ic.phase !== 'attached' || ic.length <= 0) continue
     const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
     if (ic.length > cap + 2) {
       if (!w.still && !mass && ic.length >= 8) {
-        const hit = surfaceBelow(w, snow, ic.rootX, ic.rootY + 1)
+        const hit = physicalSurfaceBelow(w, snow, ic.rootX, ic.rootY + 1)
         const sy = Number.isFinite(hit.surfaceY) ? hit.surfaceY : ic.rootY + cap
         shatterAt(
           w,
@@ -1248,6 +1399,114 @@ export function syncIcicles(
       w.staticDirty = true
     }
   }
+
+  // Match each card's attachment to room below: >= 24 px gets 2..4 star icicles, tight gaps get frost fringe.
+  for (const card of nextCards) {
+    const room = cardFreeRoom(w, snow, card)
+    if (room >= STAR_MIN_SPACE_PX) {
+      if (cardHasFringe.has(card.id)) clearCardFringe(w, card.id)
+      if (cardHasStars.has(card.id) || w.aliveCount >= MAX_ICICLES) continue
+      const specs = seedSpecsForCard(card.id, card.width, room)
+      for (let k = 0; k < specs.length && w.aliveCount < MAX_ICICLES; k++) {
+        const spec = specs[k]
+        if (!spec) continue
+        let slot = -1
+        for (let i = 0; i < MAX_ICICLES; i++) {
+          if (!w.icicles[i]?.active) {
+            slot = i
+            break
+          }
+        }
+        const ic = slot >= 0 ? w.icicles[slot] : undefined
+        if (!ic) break
+        const rootX = card.left + spec.offsetX
+        const rootY = card.bottom
+        const cap = freeSpaceUnder(w, snow, rootX, rootY)
+        const fill = opts?.seed || w.still ? initialSeedFill(card.col, spec) : card.col === 'work' ? 0 : 0.08
+        const len = Math.min(cap, spec.fullLength * fill)
+
+        ic.active = true
+        ic.id = `${card.id}#${k}`
+        ic.cardId = card.id
+        ic.col = card.col
+        ic.seed = spec.seed
+        ic.offsetX = spec.offsetX
+        ic.rootX = rootX
+        ic.rootY = rootY
+        ic.drawX = rootX + card.offsetX
+        ic.drawY = rootY + card.offsetY
+        ic.length = len
+        ic.fullLength = spec.fullLength
+        ic.baseWidth = spec.baseWidth
+        ic.breakLength = spec.breakLength
+        ic.growRate = spec.growRate
+        ic.phase = 'attached'
+        ic.crackTimer = 0
+        ic.meltAge = 0
+        ic.meltDuration = MELT_SHORT_SEC
+        ic.meltStartLen = 0
+        ic.meltDropsLeft = 0
+        ic.swingAngle = 0
+        ic.swingVel = 0
+        ic.swingSign = (mix(spec.seed, 99) & 1) === 0 ? 1 : -1
+        ic.dripCooldown = 12 + unit(mix(spec.seed, 101)) * 38
+        ic.glintCooldown = 10 + unit(mix(spec.seed, 102)) * 30
+        ic.glintProgress = 0
+        ic.regrowCooldown = 0
+        ic.drawnLen = -1
+        ic.isDynamic = card.riding
+        w.aliveCount++
+        w.staticDirty = true
+      }
+      continue
+    }
+
+    // Tight gap (< 24 px): clear any short/broken star icicles and keep/seed a frost fringe on ~40% of cards.
+    if (cardHasStars.has(card.id)) {
+      let anyFallingOrMelting = false
+      for (let i = 0; i < MAX_ICICLES; i++) {
+        const ic = w.icicles[i]
+        if (ic?.active && ic.cardId === card.id && ic.phase !== 'attached') {
+          anyFallingOrMelting = true
+          break
+        }
+      }
+      if (!anyFallingOrMelting) clearCardStarIcicles(w, card.id)
+    }
+    if (cardHasFringe.has(card.id) || !shouldHaveFringe(card.id) || w.fringeCount >= MAX_FRINGES) continue
+    const gap = rawGapUnder(w, snow, card)
+    const maxToothPx = clamp(Math.floor(gap - 1), FRINGE_MIN_PX, FRINGE_MAX_PX)
+    const width = card.width - CARD_EDGE_INSET * 2
+    if (width < 20) continue
+    let slot = -1
+    for (let i = 0; i < MAX_FRINGES; i++) {
+      if (!w.fringes[i]?.active) {
+        slot = i
+        break
+      }
+    }
+    const fr = slot >= 0 ? w.fringes[slot] : undefined
+    if (!fr) break
+    const seed = mix(hashString(card.id), 77)
+    fr.active = true
+    fr.cardId = card.id
+    fr.col = card.col
+    fr.seed = seed
+    fr.rootX = card.left + CARD_EDGE_INSET
+    fr.rootY = card.bottom
+    fr.drawX = fr.rootX + card.offsetX
+    fr.drawY = fr.rootY + card.offsetY
+    fr.width = width
+    fr.maxToothPx = maxToothPx
+    fr.progress = opts?.seed || w.still ? initialFringeProgress(card.col, seed) : card.col === 'work' ? 0 : 0.25
+    fr.melting = false
+    fr.meltAge = 0
+    fr.meltStart = 0
+    fr.drawnStep = -1
+    fr.isDynamic = card.riding
+    w.fringeCount++
+    w.staticDirty = true
+  }
 }
 
 // ------------------------------------------------------------------ simulation step
@@ -1267,7 +1526,7 @@ function stepPendulum(ic: Icicle, accY: number, accX: number, dt: number): void 
 }
 
 /**
- * Advances icicles, drips, falling pieces, shards, and stuck icicles by `dtSeconds`.
+ * Advances star icicles, frost fringes, drips, falling pieces, shards, and stuck icicles by `dtSeconds`.
  * Returns the number of shatters that occurred in this step (used for optional glass tinkle).
  */
 export function stepIcicles(
@@ -1299,7 +1558,7 @@ export function stepIcicles(
     }
   }
 
-  // 2. Step attached dynamic states (riding, pendulum, cracking, melting, glints).
+  // 2. Step attached star icicles (riding, pendulum, cracking, melting, glints).
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
     if (!ic?.active) continue
@@ -1360,6 +1619,36 @@ export function stepIcicles(
     }
   }
 
+  // 2b. Step tight-gap frost fringes (riding and short melts).
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = w.fringes[i]
+    if (!fr?.active) continue
+    const card = w.cardById.get(fr.cardId)
+    const prevDyn = fr.isDynamic
+    if (card) {
+      fr.drawX = fr.rootX + card.offsetX
+      fr.drawY = fr.rootY + card.offsetY
+    }
+    if (fr.melting) {
+      fr.meltAge += dt
+      const t = clamp(fr.meltAge / MELT_SHORT_SEC, 0, 1)
+      fr.progress = fr.meltStart * (1 - t)
+      if (t >= 1) {
+        fr.progress = 0
+        fr.melting = false
+        fr.isDynamic = false
+        fr.drawnStep = -1
+        w.staticDirty = true
+        continue
+      }
+    }
+    const nextDyn = fr.melting || (card?.riding ?? false)
+    if (nextDyn !== prevDyn) {
+      fr.isDynamic = nextDyn
+      w.staticDirty = true
+    }
+  }
+
   // 3. Throttled growth, work melting, shrinking-space check, and rare drips/glints (~2 Hz).
   w.growthAcc += dt
   if (w.growthAcc >= GROWTH_TICK_SEC) {
@@ -1382,7 +1671,7 @@ export function stepIcicles(
       const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
       if (ic.length > cap + 2) {
         if (ic.length >= 8) {
-          const hit = surfaceBelow(w, snow, ic.rootX, ic.rootY + 1)
+          const hit = physicalSurfaceBelow(w, snow, ic.rootX, ic.rootY + 1)
           const sy = Number.isFinite(hit.surfaceY) ? hit.surfaceY : ic.rootY + cap
           if (
             shatterAt(
@@ -1451,6 +1740,21 @@ export function stepIcicles(
           ic.glintCooldown = 18 + rand() * 27
           ic.glintProgress = 0.01
         }
+      }
+    }
+
+    for (let i = 0; i < MAX_FRINGES; i++) {
+      const fr = w.fringes[i]
+      if (!fr?.active || fr.melting) continue
+      if (snow.height > 0 && (fr.rootY + fr.maxToothPx < viewTop || fr.rootY > viewBottom)) continue
+      if (fr.col === 'work') {
+        if (fr.progress > 0) {
+          fr.progress = Math.max(0, fr.progress - 0.35 * dtGrowth)
+          if (Math.round(fr.progress * 10) !== fr.drawnStep) w.staticDirty = true
+        }
+      } else if (allowSpawns && fr.progress < 1) {
+        fr.progress = Math.min(1, fr.progress + 0.008 * ICICLE_STATE_RATE[fr.col] * w.growthScale * dtGrowth)
+        if (Math.round(fr.progress * 10) !== fr.drawnStep) w.staticDirty = true
       }
     }
   }
@@ -1570,7 +1874,7 @@ export function stepIcicles(
 // ------------------------------------------------------------------ pointer hit test
 
 /**
- * Returns the first attached long icicle hit at `(contentX, contentY)` strictly outside every
+ * Returns the first attached long star icicle hit at `(contentX, contentY)` strictly outside every
  * card rect, or null when reduced motion is active or the point falls inside a card.
  */
 export function hitTestIcicle(w: IcicleWorld, contentX: number, contentY: number): Icicle | null {
@@ -1596,13 +1900,15 @@ export function hitTestIcicle(w: IcicleWorld, contentX: number, contentY: number
     const ly = dx * sin + dy * cos
     if (ly < 1 || ly > ic.length + HIT_PAD_PX) continue
     const t = clamp(ly / Math.max(1, ic.length), 0, 1)
-    const halfW = ic.baseWidth * 0.5 * (1 - t) ** 1.15 + HIT_PAD_PX
+    const growFrac = Math.min(1, ic.length / Math.max(1, ic.fullLength))
+    const drawWidth = ic.baseWidth * (0.45 + 0.55 * growFrac)
+    const halfW = drawWidth * 0.5 * (1 - t) ** 1.32 + HIT_PAD_PX
     if (Math.abs(lx) <= halfW) return ic
   }
   return null
 }
 
-/** Snaps a long icicle at `(contentX, contentY)` if hit outside cards. */
+/** Snaps a long star icicle at `(contentX, contentY)` if hit outside cards. */
 export function tapSnapIcicle(
   w: IcicleWorld,
   snow: SnowWorld,
