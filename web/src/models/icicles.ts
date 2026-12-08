@@ -71,7 +71,8 @@ export const SHARD_MAX = 24
 const IMPACT_GRAINS_MIN = 6
 const IMPACT_GRAINS_MAX = 18
 const VIEW_MARGIN_PX = 40
-const HIT_PAD_PX = 4
+const HIT_PAD_PX = 0
+const FLIP_BREAK_T = 0.025
 
 /** Default icicles state: on unless explicitly disabled ('0'). */
 export function resolveIciclesEnabled(raw: string | null): boolean {
@@ -286,11 +287,6 @@ export interface TrackedCard {
   accX: number
   accY: number
   riding: boolean
-}
-
-export interface IcicleCardInput extends CardRect {
-  vx?: number | undefined
-  vy?: number | undefined
 }
 
 export interface SurfaceHit {
@@ -843,7 +839,7 @@ function markMonotonic(orders: number[], outInLis: Uint8Array): void {
 
 const lisMaskScratch = new Uint8Array(256)
 
-function findReorderedCards(prevCards: Map<string, TrackedCard>, rects: readonly IcicleCardInput[]): Set<string> {
+function findReorderedCards(prevCards: Map<string, TrackedCard>, rects: readonly CardRect[]): Set<string> {
   const reordered = new Set<string>()
   const byCol = new Map<CardCol, { id: string; prevOrder: number; nextTop: number }[]>()
   for (const r of rects) {
@@ -872,29 +868,28 @@ function findReorderedCards(prevCards: Map<string, TrackedCard>, rects: readonly
   return reordered
 }
 
-function handoffVelocity(
-  prev: TrackedCard | undefined,
-  rect: IcicleCardInput,
-  lift: number,
-  slide: number,
-): { vx: number; vy: number } {
-  if (rect.vx !== undefined || rect.vy !== undefined) {
-    return {
-      vx: clamp(rect.vx ?? 0, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
-      vy: clamp(rect.vy ?? 0, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
-    }
-  }
-  if (prev?.riding && (Math.abs(prev.velX) > 1 || Math.abs(prev.velY) > 1)) {
-    return {
-      vx: clamp(prev.velX, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
-      vy: clamp(prev.velY, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
-    }
-  }
-  // FLIP starts at (slide, lift) and accelerates toward (0, 0): release moves in (-slide, -lift).
-  return {
-    vx: clamp(-slide * 1.2, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
-    vy: clamp(-lift * 1.2, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED),
-  }
+/** Velocity of a critically damped FLIP spring starting at `offset` early in its flight. */
+function flipVelocity(offset: number): number {
+  if (Math.abs(offset) < 0.75) return 0
+  const omega = (2 * Math.PI) / RIDE_RESPONSE
+  const v = -offset * omega * omega * FLIP_BREAK_T * Math.exp(-omega * FLIP_BREAK_T)
+  return clamp(v, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED)
+}
+
+function handoffVelocity(prev: TrackedCard | undefined, lift: number, slide: number): { vx: number; vy: number } {
+  const vx =
+    Math.abs(slide) > 0.75
+      ? flipVelocity(slide)
+      : prev?.riding
+        ? clamp(prev.velX, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED)
+        : 0
+  const vy =
+    Math.abs(lift) > 0.75
+      ? flipVelocity(lift)
+      : prev?.riding
+        ? clamp(prev.velY, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED)
+        : 0
+  return { vx, vy }
 }
 
 function computeRideKinematics(card: TrackedCard): void {
@@ -925,12 +920,16 @@ function resetDynamicForCard(w: IcicleWorld, cardId: string): void {
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
     if (!ic?.active || ic.cardId !== cardId) continue
+    const nextDyn = ic.phase !== 'attached'
+    if (ic.isDynamic !== nextDyn || ic.swingAngle !== 0 || ic.swingVel !== 0 || ic.glintProgress !== 0) {
+      w.staticDirty = true
+    }
     ic.swingAngle = 0
     ic.swingVel = 0
     ic.glintProgress = 0
     ic.drawX = ic.rootX
     ic.drawY = ic.rootY
-    ic.isDynamic = ic.phase !== 'attached'
+    ic.isDynamic = nextDyn
   }
 }
 
@@ -941,8 +940,8 @@ function resetDynamicForCard(w: IcicleWorld, cardId: string): void {
 export function syncIcicles(
   w: IcicleWorld,
   snow: SnowWorld,
-  rects: readonly IcicleCardInput[],
-  opts?: { seed?: boolean | undefined; rand?: (() => number) | undefined },
+  rects: readonly CardRect[],
+  opts?: { seed?: boolean | undefined; instantRemove?: boolean | undefined; rand?: (() => number) | undefined },
 ): void {
   const rand = opts?.rand ?? Math.random
   const prevById = w.cardById
@@ -971,7 +970,7 @@ export function syncIcicles(
 
   const nextCards: TrackedCard[] = []
   const nextById = new Map<string, TrackedCard>()
-  const nextRectById = new Map<string, IcicleCardInput>()
+  const nextRectById = new Map<string, CardRect>()
   for (const r of rects) {
     if (r.width < 20 || r.height === undefined || r.height < 10) continue
     const col = r.col ?? 'idle'
@@ -1068,7 +1067,13 @@ export function syncIcicles(
     if (!ic?.active) continue
     const card = nextById.get(ic.cardId)
     if (!card) {
-      if (!w.still && !mass && ic.phase === 'attached' && ic.length > ic.fullLength * LONG_ICICLE_RATIO) {
+      if (
+        !w.still &&
+        !mass &&
+        !opts?.instantRemove &&
+        ic.phase === 'attached' &&
+        ic.length > ic.fullLength * LONG_ICICLE_RATIO
+      ) {
         snapIcicle(w, snow, ic, 0, 0, rand, true)
       } else {
         ic.active = false
@@ -1120,7 +1125,7 @@ export function syncIcicles(
     }
 
     if ((changedCol || wasReordered) && ic.phase !== 'melting') {
-      const { vx, vy } = handoffVelocity(prev, rect, rect.lift ?? 0, rect.slide ?? 0)
+      const { vx, vy } = handoffVelocity(prev, rect.lift ?? 0, rect.slide ?? 0)
       if (ic.length > ic.fullLength * LONG_ICICLE_RATIO) {
         snapIcicle(w, snow, ic, vx, vy, rand, false)
         ic.regrowCooldown = REGROW_COOLDOWN_SEC
@@ -1135,9 +1140,10 @@ export function syncIcicles(
 
     if (card.riding && ic.phase === 'attached') {
       const jump = Math.hypot(card.rideFromX, card.rideFromY)
-      const speedJump = Math.hypot(card.velX, card.velY)
-      if ((jump >= JOLT_SNAP_PX || speedJump >= JOLT_VEL_THRESHOLD) && ic.length > ic.fullLength * LONG_ICICLE_RATIO) {
-        snapIcicle(w, snow, ic, card.velX, card.velY, rand, false)
+      const prevSpeed = prev?.riding ? Math.hypot(prev.velX, prev.velY) : 0
+      if ((jump >= JOLT_SNAP_PX || prevSpeed >= JOLT_VEL_THRESHOLD) && ic.length > ic.fullLength * LONG_ICICLE_RATIO) {
+        const { vx, vy } = handoffVelocity(prev, card.rideFromY, card.rideFromX)
+        snapIcicle(w, snow, ic, vx, vy, rand, false)
         w.staticDirty = true
         continue
       }
@@ -1250,7 +1256,7 @@ function stepPendulum(ic: Icicle, accY: number, accX: number, dt: number): void 
   const omega = (2 * Math.PI) / PENDULUM_RESPONSE
   const k = omega * omega
   const c = 2 * PENDULUM_DAMPING * omega
-  const drive = (accY * 0.0014 * ic.swingSign + accX * 0.0022) / Math.max(12, ic.length * 0.04)
+  const drive = (accY * 0.0014 * ic.swingSign + accX * 0.0022) / Math.max(12, ic.length * 0.5)
   for (let left = dt; left > 0; left -= 1 / 240) {
     const h = Math.min(left, 1 / 240)
     const force = -k * ic.swingAngle - c * ic.swingVel + drive
@@ -1361,6 +1367,8 @@ export function stepIcicles(
     w.growthAcc = 0
     const viewTop = snow.viewY - VIEW_MARGIN_PX
     const viewBottom = snow.height > 0 ? snow.viewY + snow.height + VIEW_MARGIN_PX : Infinity
+
+    if (w.stuckCount > 0) w.staticDirty = true
 
     for (let i = 0; i < MAX_ICICLES; i++) {
       const ic = w.icicles[i]

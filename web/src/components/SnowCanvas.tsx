@@ -498,6 +498,7 @@ export function SnowCanvas() {
   const bellsOnRef = useRef(bellsEnabled)
   bellsOnRef.current = bellsEnabled
   const icicleToggleTriggerRef = useRef<((on: boolean) => void) | null>(null)
+  const filterChangedRef = useRef(false)
 
   const [fadingOut, setFadingOut] = useState(false)
   const prevEnabledRef = useRef(enabled)
@@ -749,18 +750,23 @@ export function SnowCanvas() {
       }
       heaps.style.width = `${layerW}px`
       heaps.style.height = `${layerH}px`
-      icicleDpr = layerW * layerH * dpr * dpr <= 8_000_000 ? dpr : 1
-      const icicleW = Math.max(1, Math.ceil(layerW * icicleDpr))
-      const icicleH = Math.max(1, Math.ceil(layerH * icicleDpr))
-      if (icicleCanvas.width !== icicleW || icicleCanvas.height !== icicleH) {
-        icicleCanvas.width = icicleW
-        icicleCanvas.height = icicleH
-        icicleCanvas.style.width = `${layerW}px`
-        icicleCanvas.style.height = `${layerH}px`
-        icicles.staticDirty = true
+      if (iciclesOnRef.current) {
+        icicleDpr = layerW * layerH * dpr * dpr <= 8_000_000 ? dpr : 1
+        const icicleW = Math.max(1, Math.ceil(layerW * icicleDpr))
+        const icicleH = Math.max(1, Math.ceil(layerH * icicleDpr))
+        if (icicleCanvas.width !== icicleW || icicleCanvas.height !== icicleH) {
+          icicleCanvas.width = icicleW
+          icicleCanvas.height = icicleH
+          icicleCanvas.style.width = `${layerW}px`
+          icicleCanvas.style.height = `${layerH}px`
+          icicles.staticDirty = true
+        }
+        icicleLayer.style.width = `${layerW}px`
+        icicleLayer.style.height = `${layerH}px`
+      } else if (icicleCanvas.width !== 0 || icicleCanvas.height !== 0) {
+        icicleCanvas.width = 0
+        icicleCanvas.height = 0
       }
-      icicleLayer.style.width = `${layerW}px`
-      icicleLayer.style.height = `${layerH}px`
       if (frogTrackRef.current) {
         frogTrackRef.current.style.width = `${layerW}px`
         frogTrackRef.current.style.height = `${layerH}px`
@@ -813,11 +819,13 @@ export function SnowCanvas() {
       if (frostLead) frost.fit(frostLead.clientWidth)
       // With no frames running, what changed is simply there: nothing pours while nobody looks.
       world.still = reducedMotion || rafId === 0
-      icicles.still = reducedMotion
+      icicles.still = reducedMotion || rafId === 0
       const seedNow = sized === 'reset' || !hadCards
+      const instantRemove = filterChangedRef.current
+      filterChangedRef.current = false
       syncCards(world, rects, { seed: seedNow })
       if (iciclesOnRef.current) {
-        syncIcicles(icicles, world, rects, { seed: seedNow })
+        syncIcicles(icicles, world, rects, { seed: seedNow, instantRemove })
         if (icicles.staticDirty && icicleCtx) {
           drawStaticIcicles(
             icicleCtx,
@@ -910,6 +918,7 @@ export function SnowCanvas() {
       }
 
       world.still = false
+      icicles.still = false
       world.viewX = (window.scrollX || 0) - origin.x
       world.viewY = (window.scrollY || 0) - origin.y
 
@@ -1100,8 +1109,8 @@ export function SnowCanvas() {
       }
       const hasDynamicIcicles = iciclesActive && iciclesHasDynamic(icicles)
       const due = now - lastDrawAt >= DRAW_FRAME_MS
-      if (due || hasDynamicIcicles) {
-        if (due) lastDrawAt = now
+      if (due) {
+        lastDrawAt = now
         const masterAlpha = smoothFade(world.fade)
         drawFlakes(ctx, world, sprites, dark, dpr, masterAlpha)
         if (hasDynamicIcicles) drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, masterAlpha)
@@ -1233,6 +1242,8 @@ export function SnowCanvas() {
         clearDynamicIcicles(icicles)
         icicleLayer.classList.add('away')
         if (icicleCtx) icicleCtx.clearRect(0, 0, icicleCanvas.width, icicleCanvas.height)
+        icicleCanvas.width = 0
+        icicleCanvas.height = 0
       } else {
         icicles.staticDirty = true
         scheduleMeasure()
@@ -1391,6 +1402,12 @@ export function SnowCanvas() {
       if (!alive.has(id)) known.delete(id)
     }
   }, [mounted, reducedMotion, data, dropped, ui.filter, ui.sleepers, ui.column, ui.query])
+
+  // When the board's filter/search changes, cards leaving view drop icicles silently without snapping.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: filter/search inputs mark instantRemove for the next measure
+  useEffect(() => {
+    filterChangedRef.current = true
+  }, [ui.filter, ui.sleepers, ui.column, ui.query])
 
   // The cards again when the board draws anew (a card moved, a filter): once, after the commit.
   // biome-ignore lint/correctness/useExhaustiveDependencies: board layout inputs trigger re-measurement

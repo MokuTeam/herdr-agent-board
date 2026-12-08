@@ -968,12 +968,13 @@ describe('snow cost optimizations (#1072)', () => {
 })
 
 describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', () => {
-  test('icicles layer is pointer-events none, card clicks still fire, and clicking outside a card snaps a long icicle', async () => {
-    // Pick a card id that deterministically seeds icicles at width 260.
+  test('icicles layer is pointer-events none, card clicks still fire, clicking an icicle pixel snaps it, and 30 fps gate holds', async () => {
+    // Pick a card id that deterministically seeds icicles at width 260 with >= 45% initial fill.
     let seededId = ''
-    for (let i = 1; i < 200; i++) {
+    for (let i = 1; i < 400; i++) {
       const id = `click-icicle-${i}`
-      if (seedSpecsForCard(id, 260).length > 0) {
+      const specs = seedSpecsForCard(id, 260)
+      if (specs[0] && specs[0].seedFill >= 0.45) {
         seededId = id
         break
       }
@@ -988,7 +989,7 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
         <div id="board"><div class="col">
           <div class="card" data-key="${seededId}" data-col="done"></div>
         </div></div></div></body></html>`,
-      { url: 'http://localhost/?icicles=fast', pretendToBeVisual: true },
+      { url: 'http://localhost/', pretendToBeVisual: true },
     )
     const win = dom.window
     const g = globalThis as Record<string, unknown>
@@ -1051,8 +1052,9 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
     own('addEventListener', win.addEventListener.bind(win))
     own('removeEventListener', win.removeEventListener.bind(win))
 
+    let cardTop = 80
     const place = (el: Element) => {
-      if (el.classList.contains('card')) return { left: 40, top: 80, width: 260, height: 100 }
+      if (el.classList.contains('card')) return { left: 40, top: cardTop, width: 260, height: 100 }
       if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
       if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
       return { left: 0, top: 0, width: 1000, height: 700 }
@@ -1080,25 +1082,39 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
         },
       })
     }
-    let drawnSprites = 0
-    const ctx: unknown = new Proxy(
-      {},
-      {
-        get: (_t, key) => {
-          if (key === 'createImageData')
-            return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
-          if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
-          if (key === 'drawImage')
-            return () => {
-              drawnSprites++
-            }
-          return () => {}
+
+    let overlayDraws = 0
+    let overlayRotates = 0
+    let staticSprites = 0
+    const makeCtx = (canvasEl: HTMLCanvasElement) =>
+      new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            if (key === 'createImageData')
+              return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+            if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+            if (key === 'clearRect')
+              return () => {
+                if (canvasEl.classList.contains('snow-canvas')) overlayDraws++
+              }
+            if (key === 'rotate')
+              return () => {
+                if (canvasEl.classList.contains('snow-canvas')) overlayRotates++
+              }
+            if (key === 'drawImage')
+              return () => {
+                if (canvasEl.parentElement?.classList.contains('snow-icicles')) staticSprites++
+              }
+            return () => {}
+          },
+          set: () => true,
         },
-        set: () => true,
-      },
-    )
+      )
     const origGetCtx = win.HTMLCanvasElement.prototype.getContext
-    win.HTMLCanvasElement.prototype.getContext = (() => ctx) as typeof origGetCtx
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return makeCtx(this)
+    } as unknown as typeof origGetCtx
 
     try {
       win.localStorage.setItem(SNOW_KEY, '1')
@@ -1120,24 +1136,27 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       })
 
       const iciclesLayer = win.document.querySelector<HTMLElement>('.snow-icicles')
+      const icicleCanvas = iciclesLayer?.querySelector<HTMLCanvasElement>('canvas')
       expect(iciclesLayer).not.toBeNull()
       expect(iciclesLayer?.classList.contains('away')).toBe(false)
+      expect(staticSprites).toBeGreaterThan(0)
       expect(readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8')).toContain(
         '.snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none;',
       )
 
-      // Advance enough fast-mode frames so the seeded icicle is > 40% full length.
       let clock = performance.now()
-      await act(async () => {
-        for (let i = 0; i < 40; i++) {
-          clock += 20
-          const run = [...pending.values()]
-          pending.clear()
-          for (const cb of run) cb(clock)
-        }
-      })
+      const stepFrames = async (count: number, stepMs = 1000 / 60) => {
+        await act(async () => {
+          for (let i = 0; i < count; i++) {
+            clock += stepMs
+            const run = [...pending.values()]
+            pending.clear()
+            for (const cb of run) cb(clock)
+          }
+        })
+      }
 
-      // Card click fires normally and is never blocked by icicles.
+      // 1. Card click fires normally and produces zero falling-icicle rotations.
       const cardEl = win.document.querySelector<HTMLElement>('.card')
       if (!cardEl) throw new Error('missing .card')
       let cardClicks = 0
@@ -1146,23 +1165,39 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       })
       cardEl.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 80, clientY: 120 }))
       expect(cardClicks).toBe(1)
+      await stepFrames(10)
+      expect(overlayRotates).toBe(0)
 
-      // Click directly on the icicle hanging below the card (rootY = 180 in content px -> viewport y = 180).
-      const beforeSprites = drawnSprites
+      // 2. Clicking empty space away from the icicle does not snap anything.
+      win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 12, clientY: 220 }))
+      await stepFrames(10)
+      expect(overlayRotates).toBe(0)
+
+      // 3. Clicking directly on the seeded long icicle pixel below the card snaps it (falling rotates on overlay).
+      // Also verify the 30 fps draw gate holds during dynamic motion: 60 frames at 60 Hz draw <= 35 times.
       const clickX = 40 + first.offsetX
       const clickY = 180 + Math.max(6, first.fullLength * first.seedFill * 0.5)
+      const drawsBefore = overlayDraws
       win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: clickX, clientY: clickY }))
-      await act(async () => {
-        for (let i = 0; i < 15; i++) {
-          clock += 20
-          const run = [...pending.values()]
-          pending.clear()
-          for (const cb of run) cb(clock)
-        }
-      })
-      expect(drawnSprites).toBeGreaterThan(beforeSprites)
+      await stepFrames(60, 1000 / 60)
+      expect(overlayRotates).toBeGreaterThan(0)
+      expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(35)
 
-      // Turning icicles off hides the icicles layer without removing snow.
+      // 4. When the loop rests (tooSlow -> data-snow-rest), a card push via resize still draws static icicles
+      // instead of hiding them into dynamic mode with no running frame.
+      await stepFrames(SLOW_AFTER, 50)
+      expect(win.document.documentElement.getAttribute('data-snow-rest')).toBe('1')
+      await stepFrames(400, 50)
+      expect(pending.size).toBe(0)
+      const staticBeforeRestMove = staticSprites
+      cardTop = 110
+      win.dispatchEvent(new win.Event('resize'))
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      expect(staticSprites).toBeGreaterThan(staticBeforeRestMove)
+
+      // 5. Turning icicles off hides the icicles layer and drops its canvas bitmap.
       await act(async () => {
         setIciclesEnabled(false)
       })
@@ -1170,6 +1205,7 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
         await new Promise(r => setTimeout(r, 5))
       })
       expect(iciclesLayer?.classList.contains('away')).toBe(true)
+      expect(icicleCanvas?.width).toBe(0)
 
       await act(async () => {
         root.unmount()

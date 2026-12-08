@@ -11,7 +11,6 @@ import {
   hitTestIcicle,
   ICICLES_KEY,
   type Icicle,
-  type IcicleCardInput,
   type IcicleWorld,
   isFastIcicles,
   JOLT_SNAP_PX,
@@ -27,12 +26,14 @@ import {
   STICK_MIN_LEN,
   seedSpecsForCard,
   stepIcicles,
+  surfaceBelow,
   syncIcicles,
   tapSnapIcicle,
 } from '../../web/src/models/icicles.ts'
 import {
   CARD_EDGE_INSET,
   type CardCol,
+  type CardRect,
   CELL,
   createSnowWorld,
   placeGrain,
@@ -65,8 +66,8 @@ function card(
   col: CardCol = 'done',
   width = 240,
   height = 100,
-  extra?: Partial<IcicleCardInput>,
-): IcicleCardInput {
+  extra?: Partial<CardRect>,
+): CardRect {
   return { id, left, top, width, height, col, ...extra }
 }
 
@@ -278,7 +279,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     longIc.length = Math.max(longIc.fullLength * 0.75, 22)
     shortIc.length = Math.min(shortIc.fullLength * 0.25, 6)
 
-    const moved = [card(id, 340, 160, 'ext', 240, 100, { vx: 185, vy: -90 })]
+    const moved = [card(id, 340, 160, 'ext', 240, 100, { slide: -300, lift: -80 })]
     syncCards(snow, moved)
     syncIcicles(world, snow, moved, { rand })
 
@@ -287,9 +288,9 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       world.falling.find(f => f.active),
       'active falling icicle',
     )
-    // Inherits the card's velocity (with only tiny seeded jitter).
-    expect(falling.vx).toBeGreaterThan(150)
-    expect(falling.vy).toBe(-90)
+    // Inherits the FLIP spring velocity in (-slide, -lift) direction without test-only overrides.
+    expect(falling.vx).toBeGreaterThan(200)
+    expect(falling.vy).toBeGreaterThan(100)
 
     expect(shortIc.phase).toBe('melting')
     advance(world, snow, MELT_SHORT_SEC + 0.1, rand)
@@ -320,17 +321,33 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     advance(world, snow, 0.1, rand)
     expect(Math.abs(icA.swingAngle) + Math.abs(icA.swingVel)).toBeGreaterThan(0.01)
 
-    // Reorder: B moves above A in the same column -> B's long icicle snaps.
+    // Reorder: B moves above A in the same column -> B's long icicle snaps with FLIP lift velocity.
     const reordered = [
-      card(idB, 40, 60, 'done', 240, 90, { lift: 150, vy: -140 }),
+      card(idB, 40, 60, 'done', 240, 90, { lift: 150 }),
       card(idA, 40, 180, 'done', 240, 90, { lift: -90 }),
     ]
     syncCards(snow, reordered)
     syncIcicles(world, snow, reordered, { rand })
     expect(world.fallingCount).toBeGreaterThanOrEqual(1)
+    const fell = must(
+      world.falling.find(f => f.active),
+      'reordered falling icicle',
+    )
+    expect(fell.vy).toBeLessThan(-100)
+
+    // Landing on a second sync resets dynamic swing and marks staticDirty.
+    const swingCard = firstIcicle(world, idA)
+    swingCard.isDynamic = true
+    swingCard.swingAngle = 0.08
+    world.staticDirty = false
+    const settled = [card(idB, 40, 60, 'done', 240, 90), card(idA, 40, 180, 'done', 240, 90)]
+    syncCards(snow, settled)
+    syncIcicles(world, snow, settled, { rand })
+    expect(swingCard.isDynamic).toBe(false)
+    expect(world.staticDirty).toBe(true)
   })
 
-  test('a jolt over threshold on a same-column ride snaps long icicles', () => {
+  test('a jolt over threshold on a same-column ride snaps long icicles with handoff velocity', () => {
     const { snow, world, rand } = makeBoard()
     const id = findCardIdWithIcicles(1)
     const initial = [card(id, 40, 60, 'done', 240, 90)]
@@ -343,6 +360,11 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncCards(snow, jolted)
     syncIcicles(world, snow, jolted, { rand })
     expect(world.fallingCount).toBe(1)
+    const fell = must(
+      world.falling.find(f => f.active),
+      'jolted falling icicle',
+    )
+    expect(fell.vy).toBeGreaterThan(200)
   })
 
   test('shrinking free space breaks an icicle against the encroaching card below', () => {
@@ -363,20 +385,27 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
   })
 
   test('impact shatters on a card heap, on the floor drift, and at the viewport bottom', () => {
-    // 1. Card heap impact: spawns shards + adds grains to snow.
+    // 1. Card heap impact: place snow grains on catcher, verify surfaceBelow sees 'heap', then shatter.
     {
-      const { snow, world, rand } = makeBoard(800, 600)
+      const { snow, world } = makeBoard(800, 600)
       const id = findCardIdWithIcicles(1)
       const rects = [card(id, 40, 40, 'done', 240, 80), card('catcher', 40, 260, 'done', 240, 100)]
       syncCards(snow, rects, { seed: true })
-      syncIcicles(world, snow, rects, { seed: true, rand })
+      syncIcicles(world, snow, rects, { seed: true, rand: () => 0.6 })
       const ic = firstIcicle(world, id)
+      const catcher = must(snow.ledges.get('catcher'), 'catcher ledge')
+      const gx = Math.floor(ic.rootX / CELL)
+      for (let dx = -3; dx <= 3; dx++) {
+        for (let h = 1; h <= 4; h++) placeGrain(snow, gx + dx, catcher.row - h, 180)
+      }
+      const hit = surfaceBelow(world, snow, ic.rootX, ic.rootY + 1)
+      expect(hit.kind).toBe('heap')
+      expect(hit.heapDepthPx).toBeGreaterThanOrEqual(4)
+
       ic.length = 26
       ic.breakLength = 25
-      advance(world, snow, 1.0, rand)
       const grainsBefore = snow.grains
-      // Step until impact.
-      const shatters = advance(world, snow, 1.0, rand)
+      const shatters = advance(world, snow, 2.0, () => 0.6)
       expect(shatters).toBeGreaterThanOrEqual(1)
       expect(world.shardCount).toBeGreaterThanOrEqual(8)
       expect(snow.grains).toBeGreaterThan(grainsBefore)
@@ -384,33 +413,33 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
 
     // 2. Floor drift impact: grains placed on the floor.
     {
-      const { snow, world, rand } = makeBoard(800, 420)
+      const { snow, world } = makeBoard(800, 420)
       const id = findCardIdWithIcicles(1)
       const rects = [card(id, 40, 120, 'done', 240, 80)]
       syncCards(snow, rects, { seed: true })
-      syncIcicles(world, snow, rects, { seed: true, rand })
+      syncIcicles(world, snow, rects, { seed: true, rand: () => 0.6 })
       const ic = firstIcicle(world, id)
+      expect(surfaceBelow(world, snow, ic.rootX, ic.rootY + 1).kind).toBe('floor')
       ic.length = 26
       ic.breakLength = 25
       const grainsBefore = snow.grains
-      // Non-stick roll (> 0.15) so it always shatters.
-      const nonStickRand = () => 0.6
-      const shatters = advance(world, snow, 2.0, nonStickRand)
+      const shatters = advance(world, snow, 2.0, () => 0.6)
       expect(shatters).toBeGreaterThanOrEqual(1)
       expect(snow.grains).toBeGreaterThan(grainsBefore)
     }
 
     // 3. Viewport bottom impact (tall page scrolled so floor is off-screen below viewport).
     {
-      const { snow, world, rand } = makeBoard(800, 400)
+      const { snow, world } = makeBoard(800, 400)
       resizeGrid(snow, 800, 2000)
       snow.height = 400
       snow.viewY = 0
       const id = findCardIdWithIcicles(1)
       const rects = [card(id, 40, 120, 'done', 240, 80)]
       syncCards(snow, rects, { seed: true })
-      syncIcicles(world, snow, rects, { seed: true, rand })
+      syncIcicles(world, snow, rects, { seed: true, rand: () => 0.6 })
       const ic = firstIcicle(world, id)
+      expect(surfaceBelow(world, snow, ic.rootX, ic.rootY + 1).kind).toBe('viewBottom')
       ic.length = 26
       ic.breakLength = 25
       const grainsBefore = snow.grains
@@ -446,6 +475,10 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     }
     advance(world, snow, 1.0, () => 0.05)
     expect(world.stuckCount).toBe(1)
+    // Growth ticks mark staticDirty so the stuck icicle redraws as it melts down.
+    world.staticDirty = false
+    advance(world, snow, GROWTH_TICK_SEC + 0.05, () => 0.5)
+    expect(world.staticDirty).toBe(true)
     // Melts away over STUCK_LIFE_SEC.
     advance(world, snow, 20, () => 0.5)
     expect(world.stuckCount).toBe(0)
@@ -457,7 +490,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     const { snow, world, rand } = makeBoard(2400, 1400)
     world.growthScale = FAST_GROWTH_SCALE
     const seededIds = findCardIdsWithIcicles(60, 1)
-    const rects: IcicleCardInput[] = seededIds.map((id, i) =>
+    const rects: CardRect[] = seededIds.map((id, i) =>
       card(id, (i % 6) * 260 + 10, Math.floor(i / 6) * 140 + 20, 'done', 240, 70),
     )
     syncCards(snow, rects, { seed: true })
@@ -475,7 +508,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
       movedIds.add(ic.cardId)
     }
     const moved = rects.map(r =>
-      movedIds.has(r.id) ? { ...r, col: 'ext' as CardCol, left: r.left + 260, vx: 200, vy: 40 } : r,
+      movedIds.has(r.id) ? { ...r, col: 'ext' as CardCol, left: r.left + 260, slide: -260, lift: -40 } : r,
     )
     syncCards(snow, moved)
     syncIcicles(world, snow, moved, { rand })
@@ -544,12 +577,28 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     ic.length = ic.fullLength * LONG_ICICLE_RATIO * 0.8
     expect(hitTestIcicle(world, ic.rootX, ic.rootY + 4)).toBeNull()
 
-    // Long icicle hits below card, never inside the card rect itself.
+    // Long icicle hits strictly on icicle pixels below card, never inside the card or 2px outside the profile.
     ic.length = Math.max(ic.fullLength * 0.8, 24)
     expect(hitTestIcicle(world, ic.rootX, 100)).toBeNull() // inside card [40..140]
+    expect(hitTestIcicle(world, ic.rootX + ic.baseWidth * 0.5 + 2, ic.rootY + 4)).toBeNull()
     expect(hitTestIcicle(world, ic.rootX, ic.rootY + 10)).toBe(ic)
 
     expect(tapSnapIcicle(world, snow, ic.rootX, ic.rootY + 10, rand)).toBe(true)
     expect(world.fallingCount).toBe(1)
+  })
+
+  test('instantRemove clears hidden cards silently without dropping icicles', () => {
+    const { snow, world, rand } = makeBoard()
+    const id = findCardIdWithIcicles(1)
+    const rects = [card(id, 40, 40, 'done', 240, 100)]
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+    const ic = firstIcicle(world, id)
+    ic.length = Math.max(ic.fullLength * 0.85, 24)
+
+    syncCards(snow, [])
+    syncIcicles(world, snow, [], { instantRemove: true, rand })
+    expect(world.aliveCount).toBe(0)
+    expect(world.fallingCount).toBe(0)
   })
 })
