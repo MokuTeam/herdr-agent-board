@@ -1334,6 +1334,13 @@ export function SnowCanvas() {
       ptrValid = true
     }
 
+    const onTouchEnd = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        ptrValid = false
+        swipePending = false
+      }
+    }
+
     icicleToggleTriggerRef.current = (on: boolean) => {
       if (disposed) return
       if (!on) {
@@ -1430,6 +1437,8 @@ export function SnowCanvas() {
     window.addEventListener('pointermove', onInput, { passive: true })
     window.addEventListener('pointermove', onBrush, { passive: true })
     window.addEventListener('pointermove', onIcicleMove, { passive: true })
+    window.addEventListener('pointerup', onTouchEnd, { passive: true })
+    window.addEventListener('pointercancel', onTouchEnd, { passive: true })
     window.addEventListener('click', onIcicleTap, { passive: true })
     window.addEventListener('blur', onPointerReset, { passive: true })
     document.addEventListener('pointerleave', onPointerReset, { passive: true })
@@ -1463,6 +1472,8 @@ export function SnowCanvas() {
       window.removeEventListener('pointermove', onInput)
       window.removeEventListener('pointermove', onBrush)
       window.removeEventListener('pointermove', onIcicleMove)
+      window.removeEventListener('pointerup', onTouchEnd)
+      window.removeEventListener('pointercancel', onTouchEnd)
       window.removeEventListener('click', onIcicleTap)
       window.removeEventListener('blur', onPointerReset)
       document.removeEventListener('pointerleave', onPointerReset)

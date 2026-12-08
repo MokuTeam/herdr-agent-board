@@ -46,8 +46,8 @@ export const CRACK_SHIVER_SEC = 0.25
 export const MELT_SHORT_SEC = 0.6
 export const GROWTH_TICK_SEC = 0.5
 
-// Lively wobble with a small rebound that settles under ~0.65 s.
-export const PENDULUM_DAMPING = 0.62
+// Lively wobble with a small (~20%) rebound that still settles under ~0.6 s.
+export const PENDULUM_DAMPING = 0.45
 export const PENDULUM_RESPONSE = 0.35
 export const JOLT_SNAP_PX = 140
 export const JOLT_VEL_THRESHOLD = 380
@@ -84,7 +84,7 @@ export const HIT_PAD_PX = 8
 export const HIT_MIN_WIDTH_PX = 14
 export const MIN_HIT_LEN = 3
 export const SWIPE_SNAP_SPEED = 250
-export const PUSH_SNAP_ANGLE = 0.42
+export const PUSH_SNAP_ANGLE = 0.44
 export const SWIPE_MAX_HANDOFF_SPEED = 460
 export const FRINGE_CLICK_RADIUS = 16
 const SWIPE_MIN_SPEED = 12
@@ -2222,7 +2222,7 @@ export function swipeIcicles(
   const dx = x1 - x0
   const dy = y1 - y0
   const dist = Math.hypot(dx, dy)
-  if (dist < 0.5) return 0
+  if (dist < 0.05) return 0
   const dt = clamp(dtSeconds, MIN_SWIPE_DT, MAX_SWIPE_DT)
   const vx = dx / dt
   const vy = dy / dt
@@ -2298,14 +2298,18 @@ export function swipeIcicles(
         continue
       }
 
-      const effLen = Math.max(18, ic.length * 0.85)
       const slowLever = clamp(hitLy / Math.max(8, ic.length), 0.35, 1)
       const pushDx = Math.abs(dx) >= Math.abs(dy) * 0.25 ? dx : (hitLx <= 0 ? 1 : -1) * dist * 0.6
-      const pushVx = pushDx / dt
-      const bend = clamp(-(pushDx / effLen) * 0.55 * slowLever, -0.32, 0.32)
-      ic.swingAngle = clamp(ic.swingAngle + bend, -0.65, 0.65)
-      const targetVel = clamp(-(pushVx / effLen) * 1.15 * slowLever, -14, 14)
-      ic.swingVel += (targetVel - ic.swingVel) * 0.65
+      const pushSign = pushDx >= 0 ? -1 : 1
+      const omega = (2 * Math.PI) / PENDULUM_RESPONSE
+      const k = omega * omega
+      const speedRatio = clamp(speed / SWIPE_SNAP_SPEED, 0, 1)
+      const baseTarget = 0.36 * speedRatio * (0.65 + 0.35 * slowLever)
+      const sameDir = ic.swingAngle * pushSign
+      // Once bent past 0.28 rad in the push direction, continued pushing overcomes the spring and snaps it.
+      const thetaTarget = sameDir > 0.28 ? sameDir + baseTarget * 1.15 : baseTarget
+      const effDt = Math.min(dt, 0.06)
+      ic.swingVel += pushSign * k * thetaTarget * effDt
 
       if (
         Math.abs(ic.swingAngle) >= PUSH_SNAP_ANGLE ||

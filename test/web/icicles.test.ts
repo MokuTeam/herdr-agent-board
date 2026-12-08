@@ -772,38 +772,101 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     expect(count).toBeGreaterThanOrEqual(2)
   })
 
-  test('slow push wobbles an icicle on its spring; a hard push snaps it', () => {
-    const { snow, world, rand } = makeBoard()
+  test('slow push wobbles an icicle on its spring frame-by-frame; a hard push snaps it', () => {
+    const { snow, world, rand } = makeBoard(1000, 800)
     const id = 'push-card'
     const rects = [card(id, 40, 40, 'done', 240, 100)]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = firstIcicle(world, id)
-    ic.length = Math.min(ic.breakLength - 4, Math.max(ic.fullLength * 0.7, 24))
+    const list = activeIciclesFor(world, id)
+    const ic = must(list[0], 'push icicle')
+    for (const other of list) {
+      if (other !== ic) other.active = false
+    }
 
-    // Gentle rightward push below SWIPE_SNAP_SPEED (100 px/s): bends without snapping and settles back.
-    const y = ic.rootY + ic.length * 0.65
-    const knockedSlow = swipeIcicles(world, snow, ic.rootX - 6, y, ic.rootX + 6, y, 0.12, rand)
-    expect(knockedSlow).toBe(0)
-    expect(world.fallingCount).toBe(0)
-    expect(ic.isDynamic).toBe(true)
-    expect(ic.swingAngle).toBeLessThan(0)
-    expect(ic.swingVel).toBeLessThan(0)
+    const runFramePass = (len: number, speed: number, hz: number) => {
+      ic.fullLength = Math.max(20, len)
+      ic.breakLength = ic.fullLength * 1.1
+      ic.length = len
+      ic.phase = 'attached'
+      ic.swingAngle = 0
+      ic.swingVel = 0
+      ic.isDynamic = false
+      const dt = 1 / hz
+      const dx = speed * dt
+      const y = ic.rootY + len * 0.6
+      let x = ic.rootX - 24
+      const endX = ic.rootX + 24
+      let knocked = 0
+      let maxAngle = 0
+      let minAngle = 0
+      while (x < endX) {
+        const nextX = x + dx
+        knocked += swipeIcicles(world, snow, x, y, nextX, y, dt, rand)
+        stepIcicles(world, snow, dt, { rand })
+        if (ic.swingAngle > maxAngle) maxAngle = ic.swingAngle
+        if (ic.swingAngle < minAngle) minAngle = ic.swingAngle
+        x = nextX
+      }
+      return { knocked, peak: Math.max(Math.abs(maxAngle), Math.abs(minAngle)), minAngle }
+    }
 
+    // Single pass below 250 px/s wobbles without snapping across 60/120/144 Hz and lengths 10..42 px.
+    const peaksAt120: number[] = []
+    for (const hz of [60, 120, 144]) {
+      for (const speed of [40, 60, 90, 120, 180, 220, 240]) {
+        for (const len of [10, 16, 22, 30, 42]) {
+          const res = runFramePass(len, speed, hz)
+          expect(res.knocked).toBe(0)
+          expect(world.fallingCount).toBe(0)
+          expect(res.peak).toBeGreaterThan(0.04)
+          expect(res.minAngle).toBeLessThan(-0.04)
+          if (speed === 120 && len === 22) peaksAt120.push(res.peak)
+        }
+      }
+    }
+    expect(Math.max(...peaksAt120) - Math.min(...peaksAt120)).toBeLessThan(0.02)
+
+    // Wobble settles cleanly back to rest on the spring.
     advance(world, snow, 1.2, rand)
     expect(Math.abs(ic.swingAngle)).toBeLessThan(0.01)
     expect(ic.isDynamic).toBe(false)
 
-    // Hard slow push: large displacement over 0.2 s bends past PUSH_SNAP_ANGLE and snaps with handoff.
-    ic.swingAngle = -(PUSH_SNAP_ANGLE - 0.08)
-    const knockedHard = swipeIcicles(world, snow, ic.rootX - 18, y, ic.rootX + 18, y, 0.2, rand)
-    expect(knockedHard).toBe(1)
+    // Hard slow push fed frame-by-frame (already deflected past 0.28 rad, pushed further at 180 px/s) snaps.
+    expect(PUSH_SNAP_ANGLE).toBeGreaterThan(0.32)
+    for (const hz of [60, 120]) {
+      ic.fullLength = 30
+      ic.breakLength = 33
+      ic.length = 30
+      ic.phase = 'attached'
+      ic.swingAngle = -0.32
+      ic.swingVel = 0
+      ic.isDynamic = true
+      const dt = 1 / hz
+      const dx = 180 * dt
+      const y = ic.rootY + 19.5
+      let x = ic.rootX - 2
+      let knocked = 0
+      const frames = Math.round(0.18 * hz)
+      for (let f = 0; f < frames && knocked === 0; f++) {
+        knocked += swipeIcicles(world, snow, x, y, x + dx, y, dt, rand)
+        stepIcicles(world, snow, dt, { rand })
+        x += dx
+      }
+      expect(knocked).toBe(1)
+      expect(world.fallingCount).toBe(1)
+      const fell = must(
+        world.falling.find(f => f.active),
+        'hard-pushed falling icicle',
+      )
+      expect(fell.vx).toBeGreaterThan(100)
+      advance(world, snow, 2.0, rand)
+    }
+
+    // Fast swipe (260 px/s) fed frame-by-frame at 60 Hz snaps cleanly.
+    const fastRes = runFramePass(30, SWIPE_SNAP_SPEED + 10, 60)
+    expect(fastRes.knocked).toBe(1)
     expect(world.fallingCount).toBe(1)
-    const fell = must(
-      world.falling.find(f => f.active),
-      'hard-pushed falling icicle',
-    )
-    expect(fell.vx).toBeGreaterThan(100)
   })
 
   test('click hit pad (8 px pad, 14 px min width) hits short icicles and ignores snapped 2 px stubs', () => {

@@ -1341,7 +1341,9 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
       ) {
         if (type === 'scroll') scrollListeners++
         const passive = typeof options === 'object' ? options?.passive : undefined
-        if (type === 'pointermove' || type === 'click') listenerOpts.push({ type, passive })
+        if (type === 'pointermove' || type === 'pointerup' || type === 'pointercancel' || type === 'click') {
+          listenerOpts.push({ type, passive })
+        }
         return origWinAdd(type, listener, options)
       } as typeof win.addEventListener
       own('addEventListener', win.addEventListener.bind(win))
@@ -1411,9 +1413,15 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
       const realPerfNow = performance.now
       performance.now = () => clock
 
-      const emitPointerMove = (target: EventTarget, clientX: number, clientY: number) => {
+      const emitPointerMove = (target: EventTarget, clientX: number, clientY: number, pointerType = 'mouse') => {
         const ev = new win.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX, clientY })
-        ;(ev as unknown as { pointerType: string }).pointerType = 'mouse'
+        ;(ev as unknown as { pointerType: string }).pointerType = pointerType
+        target.dispatchEvent(ev)
+        expect(ev.defaultPrevented).toBe(false)
+      }
+      const emitPointerUp = (target: EventTarget, pointerType = 'touch') => {
+        const ev = new win.MouseEvent('pointerup', { bubbles: true, cancelable: true })
+        ;(ev as unknown as { pointerType: string }).pointerType = pointerType
         target.dispatchEvent(ev)
         expect(ev.defaultPrevented).toBe(false)
       }
@@ -1491,6 +1499,16 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
         }
         await stepFrames(10)
         expect(overlayRotates).toBe(0)
+
+        // Two touch pointermove events separated by pointerup (< 500 ms) must not form a phantom swipe.
+        clock += 600
+        const rotatesBeforeTouch = overlayRotates
+        emitPointerMove(win, icAX - 30, icAY, 'touch')
+        emitPointerUp(win, 'touch')
+        clock += 40
+        emitPointerMove(win, icAX + 30, icAY, 'touch')
+        await stepFrames(10)
+        expect(overlayRotates).toBe(rotatesBeforeTouch)
 
         // Multiple pointermove events in a single frame defer the swipe check to tick (0 static redraws mid-move).
         clock += 600
