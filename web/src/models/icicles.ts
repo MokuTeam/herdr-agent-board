@@ -46,7 +46,8 @@ export const CRACK_SHIVER_SEC = 0.25
 export const MELT_SHORT_SEC = 0.6
 export const GROWTH_TICK_SEC = 0.5
 
-export const PENDULUM_DAMPING = 0.8
+// Lively wobble with a small rebound that settles under ~0.65 s.
+export const PENDULUM_DAMPING = 0.62
 export const PENDULUM_RESPONSE = 0.35
 export const JOLT_SNAP_PX = 140
 export const JOLT_VEL_THRESHOLD = 380
@@ -79,7 +80,21 @@ export const SHARD_MAX = 24
 const IMPACT_GRAINS_MIN = 6
 const IMPACT_GRAINS_MAX = 18
 const VIEW_MARGIN_PX = 40
-const HIT_PAD_PX = 0
+export const HIT_PAD_PX = 8
+export const HIT_MIN_WIDTH_PX = 14
+export const MIN_HIT_LEN = 3
+export const SWIPE_SNAP_SPEED = 250
+export const PUSH_SNAP_ANGLE = 0.42
+export const SWIPE_MAX_HANDOFF_SPEED = 460
+export const FRINGE_CLICK_RADIUS = 16
+const SWIPE_MIN_SPEED = 12
+const CHIP_SWIPE_MIN_SPEED = 40
+const MIN_SWIPE_DT = 0.004
+const MAX_SWIPE_DT = 0.5
+const FRINGE_BUCKETS = 32
+const BAND_STAR_H = MAX_FULL_LEN * BREAK_RATIO_MAX + HIT_PAD_PX
+const BAND_FRINGE_H = FRINGE_MAX_PX + HIT_PAD_PX
+const SWIPE_BAND_X_PAD = Math.ceil(MAX_FULL_LEN * 0.65) + HIT_PAD_PX
 const FLIP_BREAK_T = 0.025
 
 /** Default icicles state: on unless explicitly disabled ('0'). */
@@ -245,6 +260,9 @@ export interface FrostFringe {
   meltStart: number
   drawnStep: number
   isDynamic: boolean
+  chipMask: number
+  regrowCooldown: number
+  chipRegrowAcc: number
 }
 
 export interface FallingIcicle {
@@ -331,6 +349,8 @@ export interface TrackedCard {
   accX: number
   accY: number
   riding: boolean
+  icicleHead: number
+  fringeSlot: number
 }
 
 export interface SurfaceHit {
@@ -360,6 +380,7 @@ export interface IcicleWorld {
   staticDirty: boolean
   cards: TrackedCard[]
   cardById: Map<string, TrackedCard>
+  icicleNext: Int8Array
   surfaceHit: SurfaceHit
 }
 
@@ -418,6 +439,9 @@ function makeFringeSlot(slot: number): FrostFringe {
     meltStart: 0,
     drawnStep: -1,
     isDynamic: false,
+    chipMask: 0,
+    regrowCooldown: 0,
+    chipRegrowAcc: 0,
   }
 }
 
@@ -519,6 +543,7 @@ export function createIcicleWorld(opts?: {
     staticDirty: false,
     cards: [],
     cardById: new Map(),
+    icicleNext: new Int8Array(MAX_ICICLES).fill(-1),
     surfaceHit: { surfaceY: Infinity, kind: 'viewBottom', heapDepthPx: 0 },
   }
 }
@@ -580,6 +605,9 @@ export function clearDynamicIcicles(w: IcicleWorld): void {
     if (fr.melting) {
       fr.melting = false
       fr.progress = 0
+      fr.chipMask = 0
+      fr.regrowCooldown = 0
+      fr.chipRegrowAcc = 0
       fr.drawnStep = -1
       dirty = true
     }
@@ -827,6 +855,43 @@ function shatterAt(
   return true
 }
 
+function spawnChipShards(
+  w: IcicleWorld,
+  xPx: number,
+  yPx: number,
+  countWant: number,
+  vxBase: number,
+  vyBase: number,
+  surfaceY: number,
+  rand: () => number,
+): void {
+  const room = MAX_SHARDS - w.shardCount
+  const count = Math.min(countWant, room)
+  if (count <= 0) return
+  let slot = 0
+  for (let n = 0; n < count; n++) {
+    while (slot < MAX_SHARDS && w.shards[slot]?.active) slot++
+    const s = w.shards[slot]
+    if (!s) break
+    const spread = (rand() - 0.5) * 2
+    s.active = true
+    s.x = xPx + spread * 4
+    s.y = yPx + (rand() - 0.5) * 4
+    s.vx = clamp(vxBase * 0.45, -240, 240) + spread * (45 + rand() * 55)
+    s.vy = clamp(vyBase * 0.25, -120, 80) - (35 + rand() * 75)
+    s.angle = rand() * Math.PI * 2
+    s.angularVel = (rand() - 0.5) * 18
+    s.size = 1.2 + rand() * 1.8
+    s.shapeId = (rand() * 8) | 0
+    s.age = 0
+    s.life = 0.55 + rand() * 0.35
+    s.bouncesLeft = 1
+    s.surfaceY = surfaceY
+    w.shardCount++
+    slot++
+  }
+}
+
 function snapIcicle(
   w: IcicleWorld,
   snow: SnowWorld,
@@ -835,6 +900,9 @@ function snapIcicle(
   vy: number,
   rand: () => number,
   deactivate = false,
+  angularVel?: number,
+  maxSpeed = MAX_HANDOFF_SPEED,
+  crumbleInPlace = false,
 ): number {
   const len = ic.length
   const bw = ic.baseWidth
@@ -881,10 +949,10 @@ function snapIcicle(
       f.seed = seed
       f.cx = cx
       f.cy = cy
-      f.vx = clamp(vx + (u - 0.5) * 18, -MAX_HANDOFF_SPEED, MAX_HANDOFF_SPEED)
-      f.vy = Math.max(-140, Math.min(MAX_HANDOFF_SPEED, vy))
+      f.vx = clamp(vx + (angularVel === undefined ? (u - 0.5) * 18 : 0), -maxSpeed, maxSpeed)
+      f.vy = clamp(vy, angularVel === undefined ? -140 : -180, maxSpeed)
       f.angle = angle + (u - 0.5) * 0.14
-      f.angularVel = (u < 0.5 ? -1 : 1) * (1.2 + unit(mix(seed, 7)) * 1.9)
+      f.angularVel = angularVel ?? (u < 0.5 ? -1 : 1) * (1.2 + unit(mix(seed, 7)) * 1.9)
       f.length = len
       f.baseWidth = bw
       f.originBottomY = rootY
@@ -894,9 +962,14 @@ function snapIcicle(
     }
   }
 
-  // Falling cap is full: shatter against the nearest surface below so budgets hold.
+  // Falling cap is full: crumble in place for pointer knocks, or shatter at the surface below for card moves.
   const hit = surfaceBelow(w, snow, cx, rootY)
   const sy = Number.isFinite(hit.surfaceY) ? hit.surfaceY : rootY + len
+  if (crumbleInPlace) {
+    const want = Math.round(SHARD_MIN + clamp(len / MAX_FULL_LEN, 0, 1) * (SHARD_MAX - SHARD_MIN))
+    spawnChipShards(w, cx, cy, want, vx, vy, sy, rand)
+    return 1
+  }
   return shatterAt(w, snow, cx, sy, hit.kind, hit.heapDepthPx, len, bw, angle, vx, seed, rand) ? 1 : 0
 }
 
@@ -1190,6 +1263,8 @@ export function syncIcicles(
       accX: 0,
       accY: 0,
       riding,
+      icicleHead: -1,
+      fringeSlot: -1,
     }
     if (riding) computeRideKinematics(card)
     nextCards.push(card)
@@ -1351,6 +1426,11 @@ export function syncIcicles(
     if (mass || w.still) {
       fr.melting = false
       fr.isDynamic = false
+      if (opts?.seed || mass) {
+        fr.chipMask = 0
+        fr.regrowCooldown = 0
+        fr.chipRegrowAcc = 0
+      }
       if (opts?.seed) fr.progress = initialFringeProgress(card.col, fr.seed)
       w.staticDirty = true
       continue
@@ -1504,8 +1584,28 @@ export function syncIcicles(
     fr.meltStart = 0
     fr.drawnStep = -1
     fr.isDynamic = card.riding
+    fr.chipMask = 0
+    fr.regrowCooldown = 0
+    fr.chipRegrowAcc = 0
     w.fringeCount++
     w.staticDirty = true
+  }
+
+  // Rebuild per-card spatial index for zero-allocation pointer hit-testing and swipes.
+  w.icicleNext.fill(-1)
+  for (let i = MAX_ICICLES - 1; i >= 0; i--) {
+    const ic = w.icicles[i]
+    if (!ic?.active) continue
+    const card = nextById.get(ic.cardId)
+    if (!card) continue
+    w.icicleNext[i] = card.icicleHead
+    card.icicleHead = i
+  }
+  for (let i = 0; i < MAX_FRINGES; i++) {
+    const fr = w.fringes[i]
+    if (!fr?.active) continue
+    const card = nextById.get(fr.cardId)
+    if (card) card.fringeSlot = i
   }
 }
 
@@ -1637,6 +1737,9 @@ export function stepIcicles(
         fr.progress = 0
         fr.melting = false
         fr.isDynamic = false
+        fr.chipMask = 0
+        fr.regrowCooldown = 0
+        fr.chipRegrowAcc = 0
         fr.drawnStep = -1
         w.staticDirty = true
         continue
@@ -1750,11 +1853,31 @@ export function stepIcicles(
       if (fr.col === 'work') {
         if (fr.progress > 0) {
           fr.progress = Math.max(0, fr.progress - 0.35 * dtGrowth)
+          if (fr.progress === 0) {
+            fr.chipMask = 0
+            fr.regrowCooldown = 0
+            fr.chipRegrowAcc = 0
+          }
           if (Math.round(fr.progress * 10) !== fr.drawnStep) w.staticDirty = true
         }
-      } else if (allowSpawns && fr.progress < 1) {
-        fr.progress = Math.min(1, fr.progress + 0.008 * ICICLE_STATE_RATE[fr.col] * w.growthScale * dtGrowth)
-        if (Math.round(fr.progress * 10) !== fr.drawnStep) w.staticDirty = true
+      } else {
+        if (allowSpawns && fr.chipMask !== 0) {
+          if (fr.regrowCooldown > 0) {
+            fr.regrowCooldown = Math.max(0, fr.regrowCooldown - dtGrowth)
+          } else {
+            fr.chipRegrowAcc += dtGrowth * 0.12 * ICICLE_STATE_RATE[fr.col] * w.growthScale
+            while (fr.chipRegrowAcc >= 1 && fr.chipMask !== 0) {
+              fr.chipMask = (fr.chipMask & (fr.chipMask - 1)) >>> 0
+              fr.chipRegrowAcc -= 1
+              fr.drawnStep = -1
+              w.staticDirty = true
+            }
+          }
+        }
+        if (allowSpawns && fr.progress < 1) {
+          fr.progress = Math.min(1, fr.progress + 0.008 * ICICLE_STATE_RATE[fr.col] * w.growthScale * dtGrowth)
+          if (Math.round(fr.progress * 10) !== fr.drawnStep) w.staticDirty = true
+        }
       }
     }
   }
@@ -1871,44 +1994,190 @@ export function stepIcicles(
   return shatters
 }
 
-// ------------------------------------------------------------------ pointer hit test
+// ------------------------------------------------------------------ pointer hit test & swipe
 
-/**
- * Returns the first attached long star icicle hit at `(contentX, contentY)` strictly outside every
- * card rect, or null when reduced motion is active or the point falls inside a card.
- */
-export function hitTestIcicle(w: IcicleWorld, contentX: number, contentY: number): Icicle | null {
-  if (w.still) return null
+let clipLo = 0
+let clipHi = 1
+
+function clipRange(a: number, b: number, lo: number, hi: number): boolean {
+  const d = b - a
+  if (Math.abs(d) < 1e-6) {
+    if (a < lo || a > hi) return false
+    clipLo = 0
+    clipHi = 1
+    return true
+  }
+  let t0 = (lo - a) / d
+  let t1 = (hi - a) / d
+  if (t0 > t1) {
+    const tmp = t0
+    t0 = t1
+    t1 = tmp
+  }
+  clipLo = t0 > 0 ? t0 : 0
+  clipHi = t1 < 1 ? t1 : 1
+  return clipLo <= clipHi
+}
+
+function pointInAnyCard(w: IcicleWorld, contentX: number, contentY: number): boolean {
   for (let i = 0; i < w.cards.length; i++) {
     const c = w.cards[i]
     if (!c) continue
     const left = c.left + c.offsetX
     const top = c.top + c.offsetY
     if (contentX >= left && contentX <= left + c.width && contentY >= top && contentY <= top + c.height) {
-      return null
+      return true
     }
   }
-  for (let i = 0; i < MAX_ICICLES; i++) {
-    const ic = w.icicles[i]
-    if (!ic?.active || ic.phase !== 'attached') continue
-    if (ic.length <= ic.fullLength * LONG_ICICLE_RATIO) continue
-    const dx = contentX - ic.drawX
-    const dy = contentY - ic.drawY
-    const cos = Math.cos(-ic.swingAngle)
-    const sin = Math.sin(-ic.swingAngle)
-    const lx = dx * cos - dy * sin
-    const ly = dx * sin + dy * cos
-    if (ly < 1 || ly > ic.length + HIT_PAD_PX) continue
-    const t = clamp(ly / Math.max(1, ic.length), 0, 1)
-    const growFrac = Math.min(1, ic.length / Math.max(1, ic.fullLength))
-    const drawWidth = ic.baseWidth * (0.45 + 0.55 * growFrac)
-    const halfW = drawWidth * 0.5 * (1 - t) ** 1.32 + HIT_PAD_PX
-    if (Math.abs(lx) <= halfW) return ic
+  return false
+}
+
+function icicleHitHalfW(ic: Icicle, localY: number): number {
+  const t = clamp(localY / Math.max(1, ic.length), 0, 1)
+  const growFrac = Math.min(1, ic.length / Math.max(1, ic.fullLength))
+  const drawWidth = ic.baseWidth * (0.45 + 0.55 * growFrac)
+  return Math.max(HIT_MIN_WIDTH_PX * 0.5, drawWidth * 0.5 * (1 - t) ** 1.32 + HIT_PAD_PX)
+}
+
+function chipIcicle(w: IcicleWorld, snow: SnowWorld, ic: Icicle, vx: number, vy: number, rand: () => number): number {
+  for (let i = 0; i < MAX_DRIPS; i++) {
+    const d = w.drips[i]
+    if (d?.active && d.icicleSlot === ic.slot && d.phase === 'swell') {
+      d.active = false
+      w.dripCount = Math.max(0, w.dripCount - 1)
+    }
+  }
+  const hitY = ic.drawY + ic.length * 0.5
+  const hit = surfaceBelow(w, snow, ic.drawX, ic.drawY)
+  const sy = Number.isFinite(hit.surfaceY) ? hit.surfaceY : ic.drawY + ic.length + 24
+  const count = Math.round(3 + clamp(ic.length / 18, 0, 1) * 4)
+  spawnChipShards(w, ic.drawX, hitY, count, vx, vy, sy, rand)
+  ic.length = 0
+  ic.phase = 'attached'
+  ic.crackTimer = 0
+  ic.swingAngle = 0
+  ic.swingVel = 0
+  ic.glintProgress = 0
+  ic.regrowCooldown = REGROW_COOLDOWN_SEC
+  ic.drawnLen = -1
+  ic.isDynamic = false
+  w.staticDirty = true
+  return 1
+}
+
+function chipFringeSpan(
+  w: IcicleWorld,
+  snow: SnowWorld,
+  fr: FrostFringe,
+  spanMinX: number,
+  spanMaxX: number,
+  vx: number,
+  vy: number,
+  rand: () => number,
+): number {
+  if (fr.melting || fr.progress <= 0.05 || fr.width <= 0) return 0
+  const clampedMin = Math.max(fr.drawX, spanMinX)
+  const clampedMax = Math.min(fr.drawX + fr.width, spanMaxX)
+  if (clampedMax <= clampedMin) return 0
+  const b0 = clamp(Math.floor(((clampedMin - fr.drawX) / fr.width) * FRINGE_BUCKETS), 0, FRINGE_BUCKETS - 1)
+  const b1 = clamp(Math.floor(((clampedMax - fr.drawX) / fr.width) * FRINGE_BUCKETS), 0, FRINGE_BUCKETS - 1)
+  let mask = 0
+  for (let b = b0; b <= b1; b++) mask = (mask | (1 << b)) >>> 0
+  const newlyChipped = (mask & ~fr.chipMask) >>> 0
+  if (newlyChipped === 0) return 0
+  fr.chipMask = (fr.chipMask | newlyChipped) >>> 0
+  fr.regrowCooldown = REGROW_COOLDOWN_SEC
+  fr.drawnStep = -1
+  w.staticDirty = true
+
+  let bits = 0
+  let m = newlyChipped
+  while (m !== 0) {
+    m = (m & (m - 1)) >>> 0
+    bits++
+  }
+  const hitX = (clampedMin + clampedMax) * 0.5
+  const hitY = fr.drawY + Math.min(3, fr.maxToothPx * 0.5)
+  const hit = surfaceBelow(w, snow, hitX, fr.drawY + 1)
+  const sy = Number.isFinite(hit.surfaceY) ? hit.surfaceY : hitY + 24
+  const count = Math.min(8, Math.max(3, Math.ceil(bits * 1.2)))
+  spawnChipShards(w, hitX, hitY, count, vx, vy, sy, rand)
+  return 1
+}
+
+/**
+ * Returns the closest visible star icicle hit at `(contentX, contentY)` strictly outside every
+ * card rect, or null when reduced motion is active or the point falls inside a card.
+ */
+export function hitTestIcicle(w: IcicleWorld, contentX: number, contentY: number): Icicle | null {
+  if (w.still || pointInAnyCard(w, contentX, contentY)) return null
+  let best: Icicle | null = null
+  let bestDist = Infinity
+  for (let i = 0; i < w.cards.length; i++) {
+    const c = w.cards[i]
+    if (!c || c.icicleHead < 0) continue
+    const cardLeft = c.left + c.offsetX
+    const cardBottom = c.bottom + c.offsetY
+    if (
+      contentY < cardBottom ||
+      contentY > cardBottom + BAND_STAR_H ||
+      contentX < cardLeft - SWIPE_BAND_X_PAD ||
+      contentX > cardLeft + c.width + SWIPE_BAND_X_PAD
+    ) {
+      continue
+    }
+    for (let slot = c.icicleHead; slot >= 0; slot = w.icicleNext[slot] ?? -1) {
+      const ic = w.icicles[slot]
+      if (!ic?.active || (ic.phase !== 'attached' && ic.phase !== 'cracking')) continue
+      if (ic.length < MIN_HIT_LEN) continue
+      const dx = contentX - ic.drawX
+      const dy = contentY - ic.drawY
+      const cos = Math.cos(-ic.swingAngle)
+      const sin = Math.sin(-ic.swingAngle)
+      const lx = dx * cos - dy * sin
+      const ly = dx * sin + dy * cos
+      if (ly < 0 || ly > ic.length + HIT_PAD_PX) continue
+      const dist = Math.abs(lx)
+      if (dist <= icicleHitHalfW(ic, ly) && dist < bestDist) {
+        best = ic
+        bestDist = dist
+      }
+    }
+  }
+  return best
+}
+
+/**
+ * Returns the frost fringe hit at `(contentX, contentY)` outside cards when unchipped teeth exist
+ * around the point, or null otherwise.
+ */
+export function hitTestFringe(w: IcicleWorld, contentX: number, contentY: number): FrostFringe | null {
+  if (w.still || pointInAnyCard(w, contentX, contentY)) return null
+  for (let i = 0; i < w.cards.length; i++) {
+    const c = w.cards[i]
+    if (!c || c.fringeSlot < 0) continue
+    const fr = w.fringes[c.fringeSlot]
+    if (!fr?.active || fr.melting || fr.progress <= 0.05 || fr.width <= 0) continue
+    if (contentY <= fr.drawY || contentY > fr.drawY + fr.maxToothPx + HIT_PAD_PX) continue
+    if (contentX < fr.drawX - HIT_PAD_PX || contentX > fr.drawX + fr.width + HIT_PAD_PX) continue
+    const b0 = clamp(
+      Math.floor(((contentX - FRINGE_CLICK_RADIUS - fr.drawX) / fr.width) * FRINGE_BUCKETS),
+      0,
+      FRINGE_BUCKETS - 1,
+    )
+    const b1 = clamp(
+      Math.floor(((contentX + FRINGE_CLICK_RADIUS - fr.drawX) / fr.width) * FRINGE_BUCKETS),
+      0,
+      FRINGE_BUCKETS - 1,
+    )
+    let mask = 0
+    for (let b = b0; b <= b1; b++) mask = (mask | (1 << b)) >>> 0
+    if ((~fr.chipMask & mask) >>> 0 !== 0) return fr
   }
   return null
 }
 
-/** Snaps a long star icicle at `(contentX, contentY)` if hit outside cards. */
+/** Snaps or chips a star icicle or frost fringe patch at `(contentX, contentY)` if hit outside cards. */
 export function tapSnapIcicle(
   w: IcicleWorld,
   snow: SnowWorld,
@@ -1917,8 +2186,162 @@ export function tapSnapIcicle(
   rand: () => number = Math.random,
 ): boolean {
   const ic = hitTestIcicle(w, contentX, contentY)
-  if (!ic) return false
-  const vx = (contentX - ic.drawX < 0 ? 1 : -1) * (24 + rand() * 24)
-  snapIcicle(w, snow, ic, vx, 20, rand, false)
-  return true
+  if (ic) {
+    const vx = (contentX - ic.drawX < 0 ? 1 : -1) * (24 + rand() * 24)
+    if (ic.length > ic.fullLength * LONG_ICICLE_RATIO) {
+      snapIcicle(w, snow, ic, vx, 20, rand, false, undefined, MAX_HANDOFF_SPEED, true)
+    } else {
+      chipIcicle(w, snow, ic, vx, 10, rand)
+    }
+    return true
+  }
+  const fr = hitTestFringe(w, contentX, contentY)
+  if (fr) {
+    return chipFringeSpan(w, snow, fr, contentX - FRINGE_CLICK_RADIUS, contentX + FRINGE_CLICK_RADIUS, 0, 10, rand) > 0
+  }
+  return false
+}
+
+/**
+ * Sweeps a pointer segment `(x0, y0) -> (x1, y1)` over `dtSeconds` in board content space.
+ * Fast swipes snap long icicles with the pointer's velocity and spin; slow pushes bend and wobble
+ * them on their pendulum spring (or snap past PUSH_SNAP_ANGLE); short icicles and frost fringes chip.
+ * Returns the number of icicles/fringe spans broken off (used for rate-limited glass tinkle).
+ */
+export function swipeIcicles(
+  w: IcicleWorld,
+  snow: SnowWorld,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  dtSeconds: number,
+  rand: () => number = Math.random,
+): number {
+  if (w.still) return 0
+  const dx = x1 - x0
+  const dy = y1 - y0
+  const dist = Math.hypot(dx, dy)
+  if (dist < 0.5) return 0
+  const dt = clamp(dtSeconds, MIN_SWIPE_DT, MAX_SWIPE_DT)
+  const vx = dx / dt
+  const vy = dy / dt
+  const speed = dist / dt
+  if (speed < SWIPE_MIN_SPEED) return 0
+  if (pointInAnyCard(w, x0, y0) && pointInAnyCard(w, x1, y1)) return 0
+
+  const segMinX = x0 < x1 ? x0 : x1
+  const segMaxX = x0 > x1 ? x0 : x1
+  const segMinY = y0 < y1 ? y0 : y1
+  const segMaxY = y0 > y1 ? y0 : y1
+  let knocked = 0
+
+  for (let i = 0; i < w.cards.length; i++) {
+    const c = w.cards[i]
+    if (!c || (c.icicleHead < 0 && c.fringeSlot < 0)) continue
+    const cardLeft = c.left + c.offsetX
+    const cardBottom = c.bottom + c.offsetY
+    const bandH = c.icicleHead >= 0 ? BAND_STAR_H : BAND_FRINGE_H
+    if (segMaxY < cardBottom || segMinY > cardBottom + bandH) continue
+    if (segMaxX < cardLeft - SWIPE_BAND_X_PAD || segMinX > cardLeft + c.width + SWIPE_BAND_X_PAD) continue
+
+    for (let slot = c.icicleHead; slot >= 0; slot = w.icicleNext[slot] ?? -1) {
+      const ic = w.icicles[slot]
+      if (!ic?.active || (ic.phase !== 'attached' && ic.phase !== 'cracking')) continue
+      if (ic.length < MIN_HIT_LEN) continue
+
+      const cos = Math.cos(-ic.swingAngle)
+      const sin = Math.sin(-ic.swingAngle)
+      const dx0 = x0 - ic.drawX
+      const dy0 = y0 - ic.drawY
+      const dx1 = x1 - ic.drawX
+      const dy1 = y1 - ic.drawY
+      const lx0 = dx0 * cos - dy0 * sin
+      const ly0 = dx0 * sin + dy0 * cos
+      const lx1 = dx1 * cos - dy1 * sin
+      const ly1 = dx1 * sin + dy1 * cos
+
+      if (!clipRange(ly0, ly1, 0.5, ic.length + HIT_PAD_PX)) continue
+      const sLo = clipLo
+      const sHi = clipHi
+      const dlx = lx1 - lx0
+      const a = lx0 + sLo * dlx
+      const b = lx0 + sHi * dlx
+      let sHit: number
+      if ((a <= 0 && b >= 0) || (a >= 0 && b <= 0)) {
+        sHit = Math.abs(dlx) > 1e-6 ? clamp(-lx0 / dlx, sLo, sHi) : sLo
+      } else {
+        sHit = Math.abs(a) <= Math.abs(b) ? sLo : sHi
+      }
+      const hitLx = lx0 + sHit * dlx
+      const hitLy = ly0 + sHit * (ly1 - ly0)
+      if (Math.abs(hitLx) > icicleHitHalfW(ic, hitLy)) continue
+
+      const hx = x0 + sHit * dx
+      const hy = y0 + sHit * dy
+      if (pointInAnyCard(w, hx, hy)) continue
+
+      if (ic.length <= ic.fullLength * LONG_ICICLE_RATIO) {
+        if (speed >= CHIP_SWIPE_MIN_SPEED) knocked += chipIcicle(w, snow, ic, vx, vy, rand)
+        continue
+      }
+
+      const lever = clamp(hitLy / Math.max(8, ic.length), 0.3, 1)
+      if (speed >= SWIPE_SNAP_SPEED) {
+        // Canvas +angle swings the tip left (-sin(angle)), so rightward motion (vx > 0) spins negative.
+        const spin =
+          Math.abs(vx) >= 25
+            ? clamp(ic.swingVel * 0.6 - (vx / Math.max(24, ic.length)) * 0.45 * lever, -9, 9)
+            : (hitLx <= 0 ? -1 : 1) * clamp((speed / Math.max(24, ic.length)) * 0.25, 1.5, 5)
+        snapIcicle(w, snow, ic, vx, vy, rand, false, spin, SWIPE_MAX_HANDOFF_SPEED, true)
+        knocked++
+        continue
+      }
+
+      const effLen = Math.max(18, ic.length * 0.85)
+      const slowLever = clamp(hitLy / Math.max(8, ic.length), 0.35, 1)
+      const pushDx = Math.abs(dx) >= Math.abs(dy) * 0.25 ? dx : (hitLx <= 0 ? 1 : -1) * dist * 0.6
+      const pushVx = pushDx / dt
+      const bend = clamp(-(pushDx / effLen) * 0.55 * slowLever, -0.32, 0.32)
+      ic.swingAngle = clamp(ic.swingAngle + bend, -0.65, 0.65)
+      const targetVel = clamp(-(pushVx / effLen) * 1.15 * slowLever, -14, 14)
+      ic.swingVel += (targetVel - ic.swingVel) * 0.65
+
+      if (
+        Math.abs(ic.swingAngle) >= PUSH_SNAP_ANGLE ||
+        Math.abs(ic.swingAngle + ic.swingVel * 0.03) >= PUSH_SNAP_ANGLE
+      ) {
+        const fallbackDir = ic.swingAngle >= 0 ? -1 : 1
+        const snapVx = Math.abs(vx) >= 20 ? vx : fallbackDir * 120
+        const snapVy = Math.max(vy, 20)
+        const spin = clamp(ic.swingVel * 0.75, -7, 7)
+        snapIcicle(w, snow, ic, snapVx, snapVy, rand, false, spin, SWIPE_MAX_HANDOFF_SPEED, true)
+        knocked++
+      } else if (!ic.isDynamic) {
+        ic.isDynamic = true
+        w.staticDirty = true
+      }
+    }
+
+    if (c.fringeSlot >= 0 && speed >= CHIP_SWIPE_MIN_SPEED) {
+      const fr = w.fringes[c.fringeSlot]
+      if (fr?.active && !fr.melting && fr.progress > 0.05) {
+        if (clipRange(y0, y1, fr.drawY + 0.5, fr.drawY + fr.maxToothPx + HIT_PAD_PX)) {
+          const sLo = clipLo
+          const sHi = clipHi
+          const ax = x0 + sLo * dx
+          const bx = x0 + sHi * dx
+          const mx = (ax + bx) * 0.5
+          const my = y0 + (sLo + sHi) * 0.5 * dy
+          const minX = ax < bx ? ax : bx
+          const maxX = ax > bx ? ax : bx
+          if (maxX >= fr.drawX - HIT_PAD_PX && minX <= fr.drawX + fr.width + HIT_PAD_PX && !pointInAnyCard(w, mx, my)) {
+            knocked += chipFringeSpan(w, snow, fr, minX - 6, maxX + 6, vx, vy, rand)
+          }
+        }
+      }
+    }
+  }
+
+  return knocked
 }

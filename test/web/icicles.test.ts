@@ -6,10 +6,14 @@ import {
   CRACK_SHIVER_SEC,
   createIcicleWorld,
   FAST_GROWTH_SCALE,
+  FRINGE_CLICK_RADIUS,
   FRINGE_MAX_PX,
   FRINGE_MIN_PX,
   type FrostFringe,
   GROWTH_TICK_SEC,
+  HIT_MIN_WIDTH_PX,
+  HIT_PAD_PX,
+  hitTestFringe,
   hitTestIcicle,
   ICICLES_KEY,
   type Icicle,
@@ -24,15 +28,20 @@ import {
   MAX_STAR_WIDTH,
   MELT_SHORT_SEC,
   MIN_FULL_LEN,
+  MIN_HIT_LEN,
   MIN_STAR_WIDTH,
+  PUSH_SNAP_ANGLE,
   resolveIciclesEnabled,
   SHARD_MAX,
   STAR_MIN_SPACE_PX,
   STICK_MIN_LEN,
+  SWIPE_MAX_HANDOFF_SPEED,
+  SWIPE_SNAP_SPEED,
   seedSpecsForCard,
   shouldHaveFringe,
   stepIcicles,
   surfaceBelow,
+  swipeIcicles,
   syncIcicles,
   tapSnapIcicle,
 } from '../../web/src/models/icicles.ts'
@@ -664,7 +673,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     expect(sawShards).toBe(true)
   })
 
-  test('hit test snaps long icicles only outside card bounds and ignores short icicles or card interiors', () => {
+  test('hit test snaps visible icicles only outside card bounds and ignores tiny stubs or card interiors', () => {
     const { snow, world, rand } = makeBoard()
     const id = 'hit-card'
     const rects = [card(id, 40, 40, 'done', 240, 100)] // y: 40..140
@@ -672,8 +681,8 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     syncIcicles(world, snow, rects, { seed: true, rand })
     const ic = firstIcicle(world, id)
 
-    ic.length = ic.fullLength * LONG_ICICLE_RATIO * 0.8
-    expect(hitTestIcicle(world, ic.rootX, ic.rootY + 4)).toBeNull()
+    ic.length = MIN_HIT_LEN - 0.5
+    expect(hitTestIcicle(world, ic.rootX, ic.rootY + 2)).toBeNull()
 
     ic.length = Math.max(ic.fullLength * 0.8, 24)
     expect(hitTestIcicle(world, ic.rootX, 100)).toBeNull() // inside card [40..140]
@@ -681,6 +690,7 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
 
     expect(tapSnapIcicle(world, snow, ic.rootX, ic.rootY + 10, rand)).toBe(true)
     expect(world.fallingCount).toBe(1)
+    expect(ic.length).toBeLessThan(MIN_HIT_LEN)
   })
 
   test('instantRemove clears hidden cards silently without dropping icicles', () => {
@@ -696,5 +706,214 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     syncIcicles(world, snow, [], { instantRemove: true, rand })
     expect(world.aliveCount).toBe(0)
     expect(world.fallingCount).toBe(0)
+  })
+})
+
+describe('mouse swipe and click knock-off (#1200)', () => {
+  test('fast swipe across three icicles knocks off all three with swipe velocity and inside budgets', () => {
+    const { snow, world, rand } = makeBoard(1000, 800)
+    const id = 'swipe-three'
+    const rects = [card(id, 40, 40, 'done', 260, 100)]
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+
+    const list = activeIciclesFor(world, id)
+    expect(list.length).toBeGreaterThanOrEqual(2)
+    for (const ic of list) ic.length = Math.max(ic.fullLength * 0.85, 26)
+    const count = Math.min(3, list.length)
+    // Ensure exactly 3 long icicles on the card for deterministic assertion.
+    if (list.length < 3) {
+      const id2 = 'swipe-three-b'
+      const rects2 = [card(id, 40, 40, 'done', 260, 100), card(id2, 320, 40, 'done', 260, 100)]
+      syncCards(snow, rects2, { seed: true })
+      syncIcicles(world, snow, rects2, { seed: true, rand })
+    }
+    const allLong = world.icicles.filter(ic => ic.active).slice(0, 3)
+    expect(allLong.length).toBe(3)
+    for (const ic of allLong) ic.length = Math.max(ic.fullLength * 0.85, 28)
+
+    const minX = Math.min(...allLong.map(ic => ic.rootX)) - 15
+    const maxX = Math.max(...allLong.map(ic => ic.rootX)) + 15
+    const sweepY = 140 + 12
+    const dx = maxX - minX
+    const dt = dx / (SWIPE_SNAP_SPEED + 150) // 400 px/s rightward swipe
+
+    const knocked = swipeIcicles(world, snow, minX, sweepY, maxX, sweepY, dt, rand)
+    expect(knocked).toBe(3)
+    expect(world.fallingCount).toBe(3)
+    expect(world.fallingCount).toBeLessThanOrEqual(MAX_FALLING)
+    expect(world.shardCount).toBeLessThanOrEqual(MAX_SHARDS)
+
+    for (const f of world.falling) {
+      if (!f.active) continue
+      expect(f.vx).toBeGreaterThan(200)
+      expect(f.vx).toBeLessThanOrEqual(SWIPE_MAX_HANDOFF_SPEED)
+      // Rightward swipe tilts tip right, which is negative canvas rotation.
+      expect(f.angularVel).toBeLessThan(0)
+    }
+
+    // Swiping 5 icicles across two cards stays capped at 3 falling and crumbles extras directly to shards.
+    const fiveWorld = createIcicleWorld()
+    const fiveSnow = createSnowWorld(1200, 800, { rand, prefill: false })
+    resizeGrid(fiveSnow, 1200, 800)
+    const twoCards = [card('c1', 40, 40, 'done', 260, 100), card('c2', 320, 40, 'done', 260, 100)]
+    syncCards(fiveSnow, twoCards, { seed: true })
+    syncIcicles(fiveWorld, fiveSnow, twoCards, { seed: true, rand })
+    const five = fiveWorld.icicles.filter(ic => ic.active)
+    expect(five.length).toBeGreaterThanOrEqual(4)
+    for (const ic of five) ic.length = Math.max(ic.fullLength * 0.85, 28)
+    const spanX0 = Math.min(...five.map(ic => ic.rootX)) - 20
+    const spanX1 = Math.max(...five.map(ic => ic.rootX)) + 20
+    const knockedMany = swipeIcicles(fiveWorld, fiveSnow, spanX0, 152, spanX1, 152, (spanX1 - spanX0) / 420, rand)
+    expect(knockedMany).toBe(five.length)
+    expect(fiveWorld.fallingCount).toBe(MAX_FALLING)
+    expect(fiveWorld.shardCount).toBeGreaterThan(0)
+    expect(fiveWorld.shardCount).toBeLessThanOrEqual(MAX_SHARDS)
+    expect(count).toBeGreaterThanOrEqual(2)
+  })
+
+  test('slow push wobbles an icicle on its spring; a hard push snaps it', () => {
+    const { snow, world, rand } = makeBoard()
+    const id = 'push-card'
+    const rects = [card(id, 40, 40, 'done', 240, 100)]
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+    const ic = firstIcicle(world, id)
+    ic.length = Math.min(ic.breakLength - 4, Math.max(ic.fullLength * 0.7, 24))
+
+    // Gentle rightward push below SWIPE_SNAP_SPEED (100 px/s): bends without snapping and settles back.
+    const y = ic.rootY + ic.length * 0.65
+    const knockedSlow = swipeIcicles(world, snow, ic.rootX - 6, y, ic.rootX + 6, y, 0.12, rand)
+    expect(knockedSlow).toBe(0)
+    expect(world.fallingCount).toBe(0)
+    expect(ic.isDynamic).toBe(true)
+    expect(ic.swingAngle).toBeLessThan(0)
+    expect(ic.swingVel).toBeLessThan(0)
+
+    advance(world, snow, 1.2, rand)
+    expect(Math.abs(ic.swingAngle)).toBeLessThan(0.01)
+    expect(ic.isDynamic).toBe(false)
+
+    // Hard slow push: large displacement over 0.2 s bends past PUSH_SNAP_ANGLE and snaps with handoff.
+    ic.swingAngle = -(PUSH_SNAP_ANGLE - 0.08)
+    const knockedHard = swipeIcicles(world, snow, ic.rootX - 18, y, ic.rootX + 18, y, 0.2, rand)
+    expect(knockedHard).toBe(1)
+    expect(world.fallingCount).toBe(1)
+    const fell = must(
+      world.falling.find(f => f.active),
+      'hard-pushed falling icicle',
+    )
+    expect(fell.vx).toBeGreaterThan(100)
+  })
+
+  test('click hit pad (8 px pad, 14 px min width) hits short icicles and ignores snapped 2 px stubs', () => {
+    const { snow, world, rand } = makeBoard()
+    const id = 'pad-card'
+    const rects = [card(id, 40, 40, 'done', 240, 100)]
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+    const ic = firstIcicle(world, id)
+
+    // Short visible icicle (<= 40% fullLength, >= MIN_HIT_LEN): click near tip with 7 px horizontal offset.
+    ic.length = 6
+    expect(ic.length).toBeLessThan(ic.fullLength * LONG_ICICLE_RATIO)
+    const hitX = ic.rootX + HIT_MIN_WIDTH_PX * 0.5 - 1
+    const hitY = ic.rootY + ic.length + HIT_PAD_PX - 2
+    expect(hitTestIcicle(world, hitX, hitY)).toBe(ic)
+
+    expect(tapSnapIcicle(world, snow, hitX, hitY, rand)).toBe(true)
+    expect(ic.length).toBe(0)
+    expect(world.fallingCount).toBe(0)
+    expect(world.shardCount).toBeGreaterThanOrEqual(3)
+
+    // Freshly snapped 2 px stub is below MIN_HIT_LEN and cannot be clicked again immediately.
+    ic.length = 2
+    expect(MIN_HIT_LEN).toBeGreaterThan(2)
+    expect(hitTestIcicle(world, ic.rootX, ic.rootY + 2)).toBeNull()
+    expect(tapSnapIcicle(world, snow, ic.rootX, ic.rootY + 2, rand)).toBe(false)
+
+    // After cooldown it regrows past MIN_HIT_LEN.
+    advance(world, snow, 15, rand)
+    // Growth runs faster under FAST_GROWTH_SCALE; verify regrowCooldown dropped to 0.
+    expect(ic.regrowCooldown).toBe(0)
+  })
+
+  test('click and swipe on frost fringe chips only touched buckets and regrows later', () => {
+    const { snow, world, rand } = makeBoard()
+    world.growthScale = FAST_GROWTH_SCALE
+    const idTop = findFringeCardId()
+    const rects = [
+      card(idTop, 40, 40, 'done', 240, 100), // bottom = 140
+      card('below-tight', 40, 148, 'done', 240, 100), // 8 px gap
+    ]
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+    const fr = must(activeFringeFor(world, idTop), 'fringe')
+    expect(fr.chipMask).toBe(0)
+
+    const clickX = fr.rootX + fr.width * 0.25
+    const clickY = fr.rootY + 3
+    expect(hitTestFringe(world, clickX, clickY)).toBe(fr)
+    expect(tapSnapIcicle(world, snow, clickX, clickY, rand)).toBe(true)
+    expect(fr.chipMask).not.toBe(0)
+    expect(fr.chipMask).not.toBe(0xffffffff)
+    expect(world.shardCount).toBeGreaterThanOrEqual(3)
+    expect(world.fallingCount).toBe(0)
+
+    // Clicking the exact same already-chipped patch does nothing.
+    expect(FRINGE_CLICK_RADIUS).toBeGreaterThan(0)
+    expect(tapSnapIcicle(world, snow, clickX, clickY, rand)).toBe(false)
+
+    // Swiping across the right half chips additional buckets.
+    const beforeMask = fr.chipMask
+    const knocked = swipeIcicles(
+      world,
+      snow,
+      fr.rootX + fr.width * 0.6,
+      clickY,
+      fr.rootX + fr.width * 0.85,
+      clickY,
+      0.08,
+      rand,
+    )
+    expect(knocked).toBe(1)
+    expect(fr.chipMask).not.toBe(beforeMask)
+
+    // Regrows after cooldown at fast growth pace.
+    advance(world, snow, 45, rand)
+    expect(fr.chipMask).toBe(0)
+  })
+
+  test('click and swipe strictly inside a card rect hit nothing', () => {
+    const { snow, world, rand } = makeBoard()
+    const id = 'inside-card'
+    const rects = [card(id, 40, 40, 'done', 240, 100)] // bottom = 140
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+    const ic = firstIcicle(world, id)
+    ic.length = 30
+
+    expect(hitTestIcicle(world, ic.rootX, 139)).toBeNull()
+    expect(tapSnapIcicle(world, snow, ic.rootX, 139, rand)).toBe(false)
+    const knocked = swipeIcicles(world, snow, ic.rootX - 30, 120, ic.rootX + 30, 138, 0.08, rand)
+    expect(knocked).toBe(0)
+    expect(world.fallingCount).toBe(0)
+    expect(world.shardCount).toBe(0)
+  })
+
+  test('reduced motion blocks swipes as well as clicks', () => {
+    const { snow, world, rand } = makeBoard()
+    world.still = true
+    const id = 'still-swipe'
+    const rects = [card(id, 40, 40, 'done', 240, 100)]
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand })
+    const ic = firstIcicle(world, id)
+    ic.length = 30
+
+    expect(swipeIcicles(world, snow, ic.rootX - 20, ic.rootY + 12, ic.rootX + 20, ic.rootY + 12, 0.05, rand)).toBe(0)
+    expect(world.fallingCount).toBe(0)
+    expect(world.shardCount).toBe(0)
+    expect(ic.swingAngle).toBe(0)
   })
 })

@@ -25,6 +25,7 @@ import {
   isFastIcicles,
   resolveIciclesEnabled,
   stepIcicles,
+  swipeIcicles,
   syncIcicles,
   tapSnapIcicle,
 } from '../models/icicles.ts'
@@ -100,6 +101,7 @@ const LAND_MS = 4000
  * pace the drawings by the screen's own frame when somebody with such a screen minds.
  */
 const DRAW_FRAME_MS = 1000 / 30 - 3
+const INTERACTIVE_SEL = '.card, button, a, input, textarea, select, [role="button"]'
 
 const snowRev = new Store(0)
 const iciclesRev = new Store(0)
@@ -581,7 +583,20 @@ export function SnowCanvas() {
     let eggHideTimer: ReturnType<typeof setTimeout> | undefined
     let eggFadeTimer: ReturnType<typeof setTimeout> | undefined
     let disposed = false
-    let brushAt: { x: number; y: number } | undefined
+    let brushHasPrev = false
+    let brushPrevX = 0
+    let brushPrevY = 0
+    let ptrValid = false
+    let ptrX = 0
+    let ptrY = 0
+    let ptrAt = 0
+    let swipePending = false
+    let swipeX0 = 0
+    let swipeY0 = 0
+    let swipeAt0 = 0
+    let swipeX1 = 0
+    let swipeY1 = 0
+    let swipeAt1 = 0
 
     type FrogPhase = 'idle' | 'pass' | 'turn' | 'return' | 'turnHome' | 'wave'
     const frog = {
@@ -911,6 +926,9 @@ export function SnowCanvas() {
         canvas.hidden = true
         lastFrameAt = 0
         lastDrawAt = 0
+        ptrValid = false
+        swipePending = false
+        brushHasPrev = false
         // The last frame for now: whatever is still waiting to be drawn is drawn in the frames after it.
         drawSoon()
         if (!isEnabled) setFadingOut(false)
@@ -921,6 +939,24 @@ export function SnowCanvas() {
       icicles.still = false
       world.viewX = (window.scrollX || 0) - origin.x
       world.viewY = (window.scrollY || 0) - origin.y
+
+      const iciclesActive = isEnabled && iciclesOnRef.current
+      let knocked = 0
+      if (swipePending) {
+        swipePending = false
+        if (iciclesActive) {
+          const dtSwipe = (swipeAt1 - swipeAt0) / 1000
+          knocked = swipeIcicles(
+            icicles,
+            world,
+            swipeX0 + world.viewX,
+            swipeY0 + world.viewY,
+            swipeX1 + world.viewX,
+            swipeY1 + world.viewY,
+            dtSwipe,
+          )
+        }
+      }
 
       if (frogBusy) {
         stepSpringVar(frog.scale, frog.scaleTarget, 1.0, 0.22, dt)
@@ -1085,10 +1121,9 @@ export function SnowCanvas() {
       }
 
       stepSnow(world, dt)
-      const iciclesActive = isEnabled && iciclesOnRef.current
       icicleStepOpts.allowSpawns = awake
       const shatters = iciclesActive ? stepIcicles(icicles, world, dt, icicleStepOpts) : 0
-      if (shatters > 0 && bellsOnRef.current) tinkle.play()
+      if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       if (iciclesActive && icicles.staticDirty && icicleCtx) {
         drawStaticIcicles(
           icicleCtx,
@@ -1112,8 +1147,9 @@ export function SnowCanvas() {
       if (due) {
         lastDrawAt = now
         const masterAlpha = smoothFade(world.fade)
+        const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
         drawFlakes(ctx, world, sprites, dark, dpr, masterAlpha)
-        if (hasDynamicIcicles) drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, masterAlpha)
+        if (hasDynamicIcicles) drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
       }
       // The heaps in the same frames as the flakes. A heap in flight is drawn in every frame (its
       // tiles do not wait), and so is a board that changed all over, until it is drawn.
@@ -1198,6 +1234,15 @@ export function SnowCanvas() {
       }
       lastFrameAt = 0
       lastDrawAt = 0
+      ptrValid = false
+      swipePending = false
+      brushHasPrev = false
+    }
+
+    const onPointerReset = () => {
+      ptrValid = false
+      swipePending = false
+      brushHasPrev = false
     }
 
     const onInput = (e: Event) => {
@@ -1209,18 +1254,24 @@ export function SnowCanvas() {
     }
 
     const onIcicleTap = (e: MouseEvent) => {
-      if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion || rafId === 0) return
-      if (
-        e.target instanceof Element &&
-        e.target.closest('.card, button, a, input, textarea, select, [role="button"]')
-      ) {
-        return
+      if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion) return
+      if (e.target instanceof Element && e.target.closest(INTERACTIVE_SEL)) return
+      const now = performance.now()
+      if (rafId === 0) {
+        if (now < restUntil) return
+        lastInputAt = now
+        ensureRunning()
+        if (rafId === 0) return
       }
+      icicles.still = false
       const cx = e.clientX + (window.scrollX || 0) - origin.x
       const cy = e.clientY + (window.scrollY || 0) - origin.y
       if (tapSnapIcicle(icicles, world, cx, cy)) {
-        if (bellsOnRef.current) tinkle.unlock()
-        lastInputAt = performance.now()
+        if (bellsOnRef.current) {
+          tinkle.unlock()
+          tinkle.play()
+        }
+        lastInputAt = now
         if (icicles.staticDirty && icicleCtx) {
           drawStaticIcicles(
             icicleCtx,
@@ -1236,9 +1287,58 @@ export function SnowCanvas() {
       }
     }
 
+    const onIcicleMove = (e: PointerEvent) => {
+      if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion) return
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return
+      const now = performance.now()
+      const blocked = e.target instanceof Element && e.target.closest(INTERACTIVE_SEL) !== null
+      if (blocked) {
+        ptrX = e.clientX
+        ptrY = e.clientY
+        ptrAt = now
+        ptrValid = true
+        return
+      }
+      if (rafId === 0) {
+        if (now < restUntil) {
+          ptrX = e.clientX
+          ptrY = e.clientY
+          ptrAt = now
+          ptrValid = true
+          return
+        }
+        lastInputAt = now
+        ensureRunning()
+        if (rafId === 0) {
+          ptrX = e.clientX
+          ptrY = e.clientY
+          ptrAt = now
+          ptrValid = true
+          return
+        }
+      }
+      if (ptrValid && now - ptrAt <= 500) {
+        if (!swipePending) {
+          swipeX0 = ptrX
+          swipeY0 = ptrY
+          swipeAt0 = ptrAt
+        }
+        swipeX1 = e.clientX
+        swipeY1 = e.clientY
+        swipeAt1 = now
+        swipePending = true
+      }
+      ptrX = e.clientX
+      ptrY = e.clientY
+      ptrAt = now
+      ptrValid = true
+    }
+
     icicleToggleTriggerRef.current = (on: boolean) => {
       if (disposed) return
       if (!on) {
+        ptrValid = false
+        swipePending = false
         clearDynamicIcicles(icicles)
         icicleLayer.classList.add('away')
         if (icicleCtx) icicleCtx.clearRect(0, 0, icicleCanvas.width, icicleCanvas.height)
@@ -1252,12 +1352,16 @@ export function SnowCanvas() {
 
     /** The mouse through a heap ploughs it: along its whole way since the last event, not only where it is now. */
     const onBrush = (e: PointerEvent) => {
-      const from = brushAt
-      brushAt = { x: e.clientX, y: e.clientY }
+      const prevValid = brushHasPrev
+      const prevX = brushPrevX
+      const prevY = brushPrevY
+      brushPrevX = e.clientX
+      brushPrevY = e.clientY
+      brushHasPrev = true
       if (rafId === 0 || e.pointerType !== 'mouse' || !enabledRef.current) return
       if (!(e.target instanceof Element) || !e.target.closest('#board')) return
-      const dx = from ? e.clientX - from.x : 0
-      const dy = from ? e.clientY - from.y : 0
+      const dx = prevValid ? e.clientX - prevX : 0
+      const dy = prevValid ? e.clientY - prevY : 0
       const steps = Math.max(1, Math.min(8, Math.ceil(Math.hypot(dx, dy) / BRUSH_RADIUS_PX)))
       const dir = dx > 0 ? 1 : dx < 0 ? -1 : 0
       const left = (window.scrollX || 0) - origin.x
@@ -1325,7 +1429,10 @@ export function SnowCanvas() {
     window.addEventListener('pointerdown', onInput, { passive: true })
     window.addEventListener('pointermove', onInput, { passive: true })
     window.addEventListener('pointermove', onBrush, { passive: true })
+    window.addEventListener('pointermove', onIcicleMove, { passive: true })
     window.addEventListener('click', onIcicleTap, { passive: true })
+    window.addEventListener('blur', onPointerReset, { passive: true })
+    document.addEventListener('pointerleave', onPointerReset, { passive: true })
     window.addEventListener('keydown', onInput, { passive: true })
     window.addEventListener('wheel', onInput, { passive: true })
     window.addEventListener('touchstart', onInput, { passive: true })
@@ -1355,7 +1462,10 @@ export function SnowCanvas() {
       window.removeEventListener('pointerdown', onInput)
       window.removeEventListener('pointermove', onInput)
       window.removeEventListener('pointermove', onBrush)
+      window.removeEventListener('pointermove', onIcicleMove)
       window.removeEventListener('click', onIcicleTap)
+      window.removeEventListener('blur', onPointerReset)
+      document.removeEventListener('pointerleave', onPointerReset)
       window.removeEventListener('keydown', onInput)
       window.removeEventListener('wheel', onInput)
       window.removeEventListener('touchstart', onInput)

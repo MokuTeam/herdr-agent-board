@@ -90,6 +90,7 @@ interface SpriteSlot {
   drawnDark: boolean
   drawnDpr: number
   drawnCracked: boolean
+  drawnChipMask: number
   cssW: number
   cssH: number
   rootX: number
@@ -113,6 +114,7 @@ function makeSlot(): SpriteSlot {
     drawnDark: false,
     drawnDpr: 0,
     drawnCracked: false,
+    drawnChipMask: 0,
     cssW: 0,
     cssH: 0,
     rootX: 0,
@@ -399,6 +401,7 @@ function renderFringeSprite(
   seed: number,
   dark: boolean,
   dpr: number,
+  chipMask: number,
 ): SpriteSlot | null {
   const step = Math.max(0, Math.round(progress * 10))
   const roundedW = Math.max(16, Math.round(width))
@@ -409,7 +412,8 @@ function renderFringeSprite(
     slot.drawnWidth === roundedW &&
     slot.drawnSeed === seed &&
     slot.drawnDark === dark &&
-    slot.drawnDpr === dpr
+    slot.drawnDpr === dpr &&
+    slot.drawnChipMask === chipMask
   ) {
     return slot
   }
@@ -437,6 +441,7 @@ function renderFringeSprite(
   slot.drawnSeed = seed
   slot.drawnDark = dark
   slot.drawnDpr = dpr
+  slot.drawnChipMask = chipMask
   slot.cssW = cssW
   slot.cssH = cssH
   slot.rootX = 2
@@ -449,19 +454,39 @@ function renderFringeSprite(
   const rx = slot.rootX
   const ry = slot.rootY
 
-  // Thin undulating ice shelf along the bottom edge with occasional bare gaps.
+  // Thin undulating ice shelf along the bottom edge, broken cleanly at chipped buckets.
   ctx.fillStyle = dark ? 'rgba(218, 238, 255, 0.42)' : 'rgba(176, 208, 244, 0.56)'
-  ctx.beginPath()
-  ctx.moveTo(rx, ry)
   const shelfSteps = Math.max(12, Math.floor(roundedW / 9))
-  for (let s = 0; s <= shelfSteps; s++) {
-    const sx = rx + (s / shelfSteps) * roundedW
-    const sy = ry + (0.9 + hashStep(seed, 200 + s) * 1.4) * scale
-    ctx.lineTo(sx, sy)
+  let spanOpen = false
+  for (let s = 0; s < shelfSteps; s++) {
+    const bucket = Math.min(31, Math.floor(((s + 0.5) / shelfSteps) * 32))
+    const chipped = ((chipMask >>> bucket) & 1) !== 0
+    const sx0 = rx + (s / shelfSteps) * roundedW
+    const sx1 = rx + ((s + 1) / shelfSteps) * roundedW
+    const sy0 = ry + (0.9 + hashStep(seed, 200 + s) * 1.4) * scale
+    const sy1 = ry + (0.9 + hashStep(seed, 200 + s + 1) * 1.4) * scale
+    if (chipped) {
+      if (spanOpen) {
+        ctx.lineTo(sx0, ry)
+        ctx.closePath()
+        ctx.fill()
+        spanOpen = false
+      }
+      continue
+    }
+    if (!spanOpen) {
+      ctx.beginPath()
+      ctx.moveTo(sx0, ry)
+      ctx.lineTo(sx0, sy0)
+      spanOpen = true
+    }
+    ctx.lineTo(sx1, sy1)
   }
-  ctx.lineTo(rx + roundedW, ry)
-  ctx.closePath()
-  ctx.fill()
+  if (spanOpen) {
+    ctx.lineTo(rx + roundedW, ry)
+    ctx.closePath()
+    ctx.fill()
+  }
 
   // Seeded irregular row of many tiny tapered ice teeth (2..7 px).
   const teeth = Math.max(12, Math.min(34, Math.floor(roundedW / 7)))
@@ -471,9 +496,11 @@ function renderFringeSprite(
     const uLen = hashStep(seed, 400 + i)
     const uW = hashStep(seed, 500 + i)
     const uX = hashStep(seed, 600 + i)
+    const cx = rx + (i + 0.15 + uX * 0.7) * band
+    const bucket = Math.min(31, Math.floor(((cx - rx) / Math.max(1, roundedW)) * 32))
+    if (((chipMask >>> bucket) & 1) !== 0) continue
     const toothLen = Math.max(1.5, (2 + uLen * Math.max(0.5, maxToothPx - 2)) * scale)
     const toothW = 2.0 + uW * 2.2
-    const cx = rx + (i + 0.15 + uX * 0.7) * band
     const half = toothW * 0.5
 
     if (!dark) {
@@ -560,7 +587,7 @@ export function drawStaticIcicles(
       if (fr?.active && !fr.isDynamic) fr.drawnStep = Math.round(fr.progress * 10)
       continue
     }
-    const sprite = renderFringeSprite(slot, fr.width, fr.maxToothPx, fr.progress, fr.seed, dark, dpr)
+    const sprite = renderFringeSprite(slot, fr.width, fr.maxToothPx, fr.progress, fr.seed, dark, dpr, fr.chipMask)
     drawSpriteAt(ctx, sprite, fr.rootX, fr.rootY, 0, 1)
     fr.drawnStep = Math.round(fr.progress * 10)
   }
@@ -618,7 +645,7 @@ export function drawDynamicIcicles(
     const slot = cache.fringeSprites[i]
     if (!fr?.active || !fr.isDynamic || fr.progress <= 0.04 || !slot) continue
     if (fr.drawY + fr.maxToothPx < viewTop || fr.drawY > viewBottom) continue
-    const sprite = renderFringeSprite(slot, fr.width, fr.maxToothPx, fr.progress, fr.seed, dark, dpr)
+    const sprite = renderFringeSprite(slot, fr.width, fr.maxToothPx, fr.progress, fr.seed, dark, dpr, fr.chipMask)
     drawSpriteAt(ctx, sprite, fr.drawX, fr.drawY, 0, masterAlpha)
   }
 
