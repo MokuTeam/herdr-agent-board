@@ -271,6 +271,24 @@ function traceProfile(ctx: CanvasRenderingContext2D, rootX: number, rootY: numbe
   ctx.closePath()
 }
 
+/** The shaded side's colour at alpha `a`, fading out down an icicle `len` px long so its tip stays clear. */
+function shadeDown(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  len: number,
+  dark: boolean,
+  a: number,
+): CanvasGradient | string {
+  const g = ctx.createLinearGradient?.(rx, ry, rx, ry + len)
+  if (!g) return dark ? 'rgba(84, 136, 204, 0.3)' : 'rgba(58, 92, 140, 0.4)'
+  const rgb = dark ? '84, 136, 204' : '52, 86, 134'
+  g.addColorStop(0, `rgba(${rgb}, ${a})`)
+  g.addColorStop(0.72, `rgba(${rgb}, ${a * 0.8})`)
+  g.addColorStop(1, `rgba(${rgb}, 0)`)
+  return g
+}
+
 function renderSprite(
   slot: SpriteSlot,
   length: number,
@@ -363,16 +381,6 @@ function renderSprite(
   traceProfile(ctx, rx, ry, drawWidth)
   ctx.clip()
 
-  // Fades out down the shaft, so the tip stays clear.
-  const fade = (a: number): CanvasGradient | string => {
-    const g = ctx.createLinearGradient?.(rx, ry, rx, ry + roundedLen)
-    if (!g) return a > 0.3 ? (dark ? 'rgba(84, 136, 204, 0.3)' : 'rgba(58, 92, 140, 0.4)') : 'rgba(0, 0, 0, 0)'
-    const rgb = dark ? '84, 136, 204' : '52, 86, 134'
-    g.addColorStop(0, `rgba(${rgb}, ${a})`)
-    g.addColorStop(0.72, `rgba(${rgb}, ${a * 0.8})`)
-    g.addColorStop(1, `rgba(${rgb}, 0)`)
-    return g
-  }
   // The shaded side: a soft band inside the right edge, and a darker core line nearer the middle.
   if (roundedLen >= 6) {
     ctx.beginPath()
@@ -383,7 +391,7 @@ function renderSprite(
       if (i === 0) ctx.moveTo(sx, sy)
       else ctx.lineTo(sx, sy)
     }
-    ctx.strokeStyle = fade(dark ? 0.26 : 0.3)
+    ctx.strokeStyle = shadeDown(ctx, rx, ry, roundedLen, dark, dark ? 0.26 : 0.3)
     ctx.lineWidth = Math.max(1, drawWidth * 0.28)
     ctx.lineCap = 'round'
     ctx.stroke()
@@ -395,7 +403,7 @@ function renderSprite(
       if (i === 1) ctx.moveTo(sx, sy)
       else ctx.lineTo(sx, sy)
     }
-    ctx.strokeStyle = fade(dark ? 0.42 : 0.56)
+    ctx.strokeStyle = shadeDown(ctx, rx, ry, roundedLen, dark, dark ? 0.42 : 0.56)
     ctx.lineWidth = Math.max(0.55, drawWidth * 0.08)
     ctx.stroke()
   }
@@ -955,6 +963,29 @@ function renderLipSprite(
     }
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
     ctx.fill()
+    // Meltwater that ran down its face and froze: a tapering trail, a drop where it stopped.
+    const drips = Math.floor((b - a) / 44)
+    if (drips > 0 && h >= 5) {
+      ctx.beginPath()
+      for (let k = 0; k < drips; k++) {
+        const dx = a + end + (b - a - end * 2) * hashStep(seed, 1900 + k)
+        const dl = h * (0.5 + 0.3 * hashStep(seed, 1950 + k))
+        ctx.moveTo(dx - 1, top + 0.6)
+        ctx.quadraticCurveTo(dx - 0.45, top + dl * 0.7, dx, top + dl)
+        ctx.quadraticCurveTo(dx + 0.45, top + dl * 0.7, dx + 1, top + 0.6)
+        ctx.closePath()
+        const dr = 0.85 + 0.35 * hashStep(seed, 1980 + k)
+        ctx.moveTo(dx + dr, top + dl)
+        ctx.arc(dx, top + dl, dr, 0, Math.PI * 2)
+      }
+      ctx.fillStyle = dark ? 'rgba(244, 251, 255, 0.62)' : 'rgba(255, 255, 255, 0.8)'
+      ctx.fill()
+      if (!dark) {
+        ctx.strokeStyle = 'rgba(62, 92, 130, 0.32)'
+        ctx.lineWidth = 0.45
+        ctx.stroke()
+      }
+    }
     // Rime grown up from the card below into its foot.
     ctx.beginPath()
     ctx.rect(a, bottom - 1.3, b - a, 1.3)

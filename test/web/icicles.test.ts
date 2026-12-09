@@ -513,6 +513,14 @@ describe('ice that grows with idle time, organic clusters, fusing cards (#1203)'
     expect(threeDays.length).toBeGreaterThanOrEqual(16)
     expect(threeDays[0]).toBeGreaterThan(100)
     expect(threeDays[0]).toBeLessThanOrEqual(MAX_FULL_LEN)
+    // Not this card alone: the longest icicle of nearly every card three days cold is past 100 px.
+    const level = coldLevel('idle', NOW - 3 * DAY_MS, NOW)
+    let past100 = 0
+    for (let i = 0; i < 200; i++) {
+      const longest = Math.max(...seedSpecsForCard(`curtain-${i}`, 330).map(s => icicleLength(s, level)))
+      if (longest >= 100) past100++
+    }
+    expect(past100).toBeGreaterThanOrEqual(180)
     const short = threeDays.filter(l => l < 30).length
     const long = threeDays.filter(l => l >= 60).length
     expect(short).toBeGreaterThanOrEqual(4)
@@ -524,7 +532,7 @@ describe('ice that grows with idle time, organic clusters, fusing cards (#1203)'
     expect(main.baseWidth).toBeGreaterThan(8)
   })
 
-  test('a seam keeps within the narrower card, and a stack riding together keeps its columns and room', () => {
+  test('a seam keeps within the narrower card, and a stack riding together keeps its columns and its ice', () => {
     // A card a little narrower under it: the seam spans only where both are.
     const seamed = frozen([
       coldCard('wide-top', 40, 40, 3 * 86_400, 'idle', 240, 60),
@@ -555,10 +563,58 @@ describe('ice that grows with idle time, organic clusters, fusing cards (#1203)'
     expect(world.shardCount).toBe(0)
     for (const ic of columns) expect(ic.column).toBe(true)
     expect(activeIciclesFor(world, 'ride-top').map(ic => ic.length)).toEqual(before)
-    // Half a second into the ride the growth tick finds them whole too.
-    for (let i = 0; i < 40; i++) stepIcicles(world, snow, 1 / 60, { rand })
+    // A growth tick in the middle of the ride finds them whole too.
+    world.growthAcc = GROWTH_TICK_SEC - 0.05
+    for (let i = 0; i < 6; i++) stepIcicles(world, snow, 1 / 60, { rand })
+    expect(world.growthAcc).toBeLessThan(0.1)
     expect(world.shardCount).toBe(0)
     for (const ic of columns) expect(ic.column).toBe(true)
+    advance(world, snow, 1, rand)
+    expect(world.shardCount).toBe(0)
+
+    // The layout rounds the stack's next shift to 1 px for the top card and 2 px for the one below:
+    // only the lower one rides, by a px more than the top. Still one stack, at the sync and at a tick.
+    const rounded = [
+      { ...(rects[0] as CardRect), top: 91 },
+      { ...(rects[1] as CardRect), top: 232 },
+    ]
+    syncCards(snow, rounded)
+    syncIcicles(world, snow, rounded, { rand, now: world.nowMs })
+    world.growthAcc = GROWTH_TICK_SEC - 0.01
+    stepIcicles(world, snow, 1 / 60, { rand })
+    expect(world.growthAcc).toBeLessThan(0.1)
+    expect(world.fallingCount).toBe(0)
+    expect(world.shardCount).toBe(0)
+    for (const ic of columns) expect(ic.column).toBe(true)
+  })
+
+  test('a lip follows a gap that narrows at once and one that widens from 2 px, so a rounded px does not redraw it', () => {
+    const rects = [
+      coldCard('teeth-top', 40, 40, 86_400, 'idle', 240, 60),
+      coldCard('teeth-below', 40, 114, 300, 'idle', 240, 60),
+    ]
+    const { snow, world, rand } = frozen(rects)
+    const lip = must(activeFringeFor(world, 'teeth-top'), 'lip')
+    // Down to the snow on the card below.
+    const teeth = lip.maxToothPx
+    expect(teeth).toBeGreaterThan(FRINGE_MIN_PX + 1)
+    expect(teeth).toBeLessThan(LIP_TOOTH_MAX_PX - 3)
+    const shift = (top: number): boolean => {
+      const moved = [rects[0] as CardRect, { ...(rects[1] as CardRect), top }]
+      world.staticDirty = false
+      syncCards(snow, moved)
+      syncIcicles(world, snow, moved, { rand, now: NOW })
+      return world.staticDirty
+    }
+    // Narrower by a px: drawn again at once, so its teeth never reach the card below.
+    expect(shift(113)).toBe(true)
+    expect(lip.maxToothPx).toBe(teeth - 1)
+    // Back and forth by the px the layout rounds to: left alone.
+    for (const top of [114, 113, 114, 113, 114]) expect(shift(top)).toBe(false)
+    expect(lip.maxToothPx).toBe(teeth - 1)
+    // 2 px wider than its teeth were drawn for: they follow.
+    expect(shift(115)).toBe(true)
+    expect(lip.maxToothPx).toBe(teeth + 1)
   })
 
   test('a card that wakes sheds its ice: big pieces crack and fall, small ones melt, and none regrows while it works', () => {
@@ -676,6 +732,13 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       activeIciclesFor(world, 'reorder-a').find(ic => !ic.column),
       'free icicle on reorder-a',
     )
+    // Its columns out of the way, so what falls on the reorder is A's and B's own icicles.
+    for (const other of activeIciclesFor(world, 'reorder-a')) {
+      if (!other.column) continue
+      keepBare(other)
+      other.column = false
+      other.columnBelow = ''
+    }
     const icB = firstIcicle(world, 'reorder-b')
     icA.length = Math.min(Math.max(icA.fullLength * 0.75, 22), 40)
     icB.length = Math.min(Math.max(icB.fullLength * 0.75, 22), 40)
@@ -697,12 +760,8 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncCards(snow, reordered)
     syncIcicles(world, snow, reordered, { rand })
     expect(world.fallingCount).toBeGreaterThanOrEqual(1)
-    const fell = must(
-      world.falling.find(f => f.active),
-      'reordered falling icicle',
-    )
-    // It leaves with its card's speed: up with B, or down with A and the columns it had fused to B.
-    expect(Math.abs(fell.vy)).toBeGreaterThan(100)
+    // B's long icicle leaves with B's speed, up.
+    expect(world.falling.some(f => f.active && f.vy < -100)).toBe(true)
 
     const swingCard = firstIcicle(world, 'reorder-a')
     swingCard.isDynamic = true

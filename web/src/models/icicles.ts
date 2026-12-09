@@ -49,6 +49,8 @@ export const MAX_FULL_LEN = 160
 export const MIN_STAR_WIDTH = 3.5
 export const MAX_STAR_WIDTH = 14
 export const LONG_ICICLE_RATIO = 0.4
+// shortcut: a card's specs are one 32-bit mask (specMask), so MAX_SPECS stays at 31 at most; a
+// second mask word if a card ever needs more.
 export const MAX_SPECS = 28
 export const MAX_CLUSTERS = 3
 
@@ -85,8 +87,14 @@ export const SEAM_STEPS = 12
 export const COLUMN_LEVEL = 0.6
 export const COLUMN_LOWER_LEVEL = 0.5
 export const COLUMN_MAX_PX = 96
-/** How far a column's foot follows the card below's snow going away (it was frozen into it), px. */
+/**
+ * How far a column's foot follows the card below's snow going away (it was frozen into it), px.
+ * shortcut: snow more than this deep going at once cracks the column; follow it down to the card's
+ * top if drifts melting under columns crack them where they should not.
+ */
 const COLUMN_FOOT_PX = 18
+/** How far apart two cards of a stack may be drawn while riding and still go as one: a rounded px each, px. */
+const RIDE_TOGETHER_PX = 2
 /** Frost creeps up the card's sides from FROST_LEVEL on, at most FROST_UP_PX high, never inside its padding. */
 export const FROST_LEVEL = 0.5
 export const FROST_UP_PX = 30
@@ -345,7 +353,7 @@ export function seedSpecsForCard(cardId: string, cardWidth: number, freeSpace?: 
     const cx = specClusters.x[c] as number
     const weight = specClusters.weight[c] as number
     const seed = mix(salt, 10 + c * 17)
-    const fullLength = clamp((72 + unit(mix(seed, 1)) * 92) * (0.6 + 0.4 * weight), MIN_FULL_LEN, MAX_FULL_LEN)
+    const fullLength = clamp((80 + unit(mix(seed, 1)) * 88) * (0.64 + 0.36 * weight), MIN_FULL_LEN, MAX_FULL_LEN)
     const lenT = (fullLength - MIN_FULL_LEN) / (MAX_FULL_LEN - MIN_FULL_LEN)
     specs.push({
       offsetX: clamp(cx + (unit(mix(seed, 5)) - 0.5) * 4, lo, hi),
@@ -971,8 +979,8 @@ function physicalSurfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, root
     const c = w.cards[i]
     if (!c) continue
     if (xPx < c.left || xPx > c.left + c.width) continue
+    if (c.top < rootYPx - 2) continue
     const cardVisualTop = c.top + c.offsetY
-    if (cardVisualTop < rootYPx - 2) continue
     const hPx = heapColumnAt(snow, c.id, xPx)
     const sy = cardVisualTop - hPx
     if (sy >= rootYPx - 2 && sy < bestY) {
@@ -1022,16 +1030,13 @@ export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, start
 }
 
 /**
- * Free vertical room below a single horizontal point on a card whose bottom is at `rootYPx` and is
- * drawn `ownOffsetY` px off it while it rides: measured from where it is drawn, as the cards under it
- * are, so a stack riding together keeps its room. Ignores the viewport fold. What it hit stays in
- * `w.surfaceHit` (surfaceY Infinity when nothing is below).
+ * Free vertical room below a single horizontal point on a card, ignoring viewport fold. What it hit
+ * stays in `w.surfaceHit` (surfaceY Infinity when nothing is below).
  */
-function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: number, ownOffsetY = 0): number {
-  const drawnY = rootYPx + ownOffsetY
-  const hit = physicalSurfaceBelow(w, snow, xPx, drawnY + 1)
+function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: number): number {
+  const hit = physicalSurfaceBelow(w, snow, xPx, rootYPx + 1)
   if (!Number.isFinite(hit.surfaceY)) return MAX_ROOM_PX
-  return Math.max(0, hit.surfaceY - drawnY - FREE_SPACE_CLEARANCE)
+  return Math.max(0, hit.surfaceY - rootYPx - FREE_SPACE_CLEARANCE)
 }
 
 /**
@@ -1040,17 +1045,16 @@ function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: n
  */
 function cardFreeRoom(w: IcicleWorld, snow: SnowWorld, card: TrackedCard): number {
   const inset = Math.min(card.width * 0.25, CARD_EDGE_INSET + 12)
-  const a = freeSpaceUnder(w, snow, card.left + inset, card.bottom, card.offsetY)
-  const b = freeSpaceUnder(w, snow, card.left + card.width * 0.5, card.bottom, card.offsetY)
-  const c = freeSpaceUnder(w, snow, card.left + card.width - inset, card.bottom, card.offsetY)
+  const a = freeSpaceUnder(w, snow, card.left + inset, card.bottom)
+  const b = freeSpaceUnder(w, snow, card.left + card.width * 0.5, card.bottom)
+  const c = freeSpaceUnder(w, snow, card.left + card.width - inset, card.bottom)
   return Math.min(a, b, c)
 }
 
 function rawGapUnder(w: IcicleWorld, snow: SnowWorld, card: TrackedCard): number {
-  const drawnY = card.bottom + card.offsetY
-  const hit = physicalSurfaceBelow(w, snow, card.left + card.width * 0.5, drawnY + 1)
+  const hit = physicalSurfaceBelow(w, snow, card.left + card.width * 0.5, card.bottom + 1)
   if (!Number.isFinite(hit.surfaceY)) return LIP_TOOTH_MAX_PX + 2
-  return Math.max(0, hit.surfaceY - drawnY)
+  return Math.max(0, hit.surfaceY - card.bottom)
 }
 
 // ------------------------------------------------------------------ shatter & impacts
@@ -1498,8 +1502,11 @@ function crackSeam(w: IcicleWorld, fr: FrostFringe, vx: number, vy: number, rand
   if (!quiet && fr.seam > 0.04 && fr.seamGap > 0) {
     const pieces = Math.round(4 + 12 * fr.seam)
     const y = fr.drawY + fr.seamGap * 0.5
+    // Out of the bridge: about the middle of where both cards are, as wide as the seam had grown.
+    const from = fr.seamTo > fr.seamFrom ? fr.seamFrom : 0
+    const span = fr.seamTo > fr.seamFrom ? fr.seamTo - fr.seamFrom : fr.width
     for (let b = 0; b < 4; b++) {
-      const x = fr.drawX + fr.width * (0.14 + 0.24 * b)
+      const x = fr.drawX + from + span * (0.5 + (0.14 + 0.24 * b - 0.5) * fr.seam)
       spawnChipShards(w, x, y, Math.ceil(pieces / 4), vx, vy, fr.drawY + fr.seamGap + 1, rand)
     }
   }
@@ -1539,7 +1546,7 @@ function allocIcicle(w: IcicleWorld, snow: SnowWorld, card: TrackedCard, k: numb
   if (!spec || !ic) return false
   const rootX = card.left + spec.offsetX
   const rootY = card.bottom
-  const cap = freeSpaceUnder(w, snow, rootX, rootY, card.offsetY)
+  const cap = freeSpaceUnder(w, snow, rootX, rootY)
   ic.active = true
   ic.id = `${card.id}#${k}`
   ic.cardId = card.id
@@ -1969,14 +1976,14 @@ export function syncIcicles(
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
     if (!ic?.active || ic.phase !== 'attached' || ic.length <= 0) continue
-    const offY = nextById.get(ic.cardId)?.offsetY ?? 0
-    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY, offY)
+    const owner = nextById.get(ic.cardId)
+    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
     const hit = w.surfaceHit
-    const reach = Number.isFinite(hit.surfaceY) ? hit.surfaceY - ic.rootY - offY : Infinity
+    const reach = Number.isFinite(hit.surfaceY) ? hit.surfaceY - ic.rootY : Infinity
     if (ic.column) {
       // Riding with the card below (its snow lifted off while it rides), it holds as it is.
       const lower = nextById.get(ic.columnBelow)
-      if (rideTogether(nextById.get(ic.cardId), lower)) continue
+      if (rideTogether(owner, lower)) continue
       if (holdsColumn(ic, lower, hit.cardId, reach)) {
         w.staticDirty ||= Math.abs(reach - ic.length) >= 0.5
         ic.length = Math.max(0, reach)
@@ -1992,6 +1999,8 @@ export function syncIcicles(
       w.staticDirty = true
       continue
     }
+    // A riding card's ice keeps as it is till it lands: its room is judged where it comes to rest.
+    if (owner?.riding) continue
     // Growing down into a column with the card below: not in its way.
     const level = w.cardById.get(ic.cardId)?.level ?? 0
     if (ic.length <= reach + 0.5 && ic.col !== 'work' && columnFits(w, ic, level, hit.kind, hit.cardId, reach)) continue
@@ -2025,7 +2034,8 @@ export function syncIcicles(
   // Room below each card, and its icicles: none in a tight gap, its specs where there is room.
   for (const card of nextCards) {
     card.room = cardFreeRoom(w, snow, card)
-    if (card.room >= STAR_MIN_SPACE_PX) continue
+    // A tight gap clears a card's icicles once it is laid out there, not while it rides past one.
+    if (card.room >= STAR_MIN_SPACE_PX || card.riding) continue
     let busy = false
     for (let i = 0; i < MAX_ICICLES; i++) {
       const ic = w.icicles[i]
@@ -2050,6 +2060,8 @@ export function syncIcicles(
     const gap = below ? Math.max(0, below.top - card.bottom) : 0
     // While the page is still laying a card out it shifts without cracking anything: its seam is
     // simply there as the two cards' ages say.
+    // shortcut: a real crack in a card's first FRESH_CARD_MS on the page is swallowed too; tell layout
+    // shifts from moves (a settled ResizeObserver) if one is ever missed there.
     const settling = w.nowMs - card.seenAt < FRESH_CARD_MS && (!below || w.nowMs - below.seenAt < FRESH_CARD_MS)
     if (fr.seam > 0 && !settling) {
       const apart =
@@ -2058,19 +2070,28 @@ export function syncIcicles(
         disturbed.has(card.id) ||
         warmed.has(card.id) ||
         (below !== undefined && (disturbed.has(below.id) || warmed.has(below.id))) ||
-        (below !== undefined &&
-          (Math.abs(below.rideFromY - card.rideFromY) > 1 || Math.abs(below.rideFromX - card.rideFromX) > 1)) ||
+        (below !== undefined && !sameRide(card, below)) ||
         (below !== undefined && seamCover(card.level, below.level) === 0)
       if (apart) {
         const { vx, vy } = handoffVelocity(prevById.get(card.id), card.rideFromY, card.rideFromX)
         crackSeam(w, fr, vx, vy, rand, quiet || opts?.instantRemove === true)
       }
     }
+    const seam = settling ? (below ? seamCover(card.level, below.level) : 0) : fr.seam
+    const seamFrom = below ? clamp(below.left - card.left, 0, card.width) : 0
+    const seamTo = below ? clamp(below.left + below.width - card.left, 0, card.width) : 0
+    if (
+      seamFrom !== fr.seamFrom ||
+      seamTo !== fr.seamTo ||
+      Math.round(seam * SEAM_STEPS) !== Math.round(fr.seam * SEAM_STEPS)
+    ) {
+      w.staticDirty = true
+    }
     fr.seamBelow = belowId
     fr.seamGap = gap
-    if (settling) fr.seam = below ? seamCover(card.level, below.level) : 0
-    fr.seamFrom = below ? clamp(below.left - card.left, 0, card.width) : 0
-    fr.seamTo = below ? clamp(below.left + below.width - card.left, 0, card.width) : 0
+    fr.seam = seam
+    fr.seamFrom = seamFrom
+    fr.seamTo = seamTo
   }
 
   // A lip for every cold card, and icicles as its age says where there is room.
@@ -2364,13 +2385,6 @@ export function stepIcicles(
 }
 
 /**
- * The ice's slow life, every GROWTH_TICK_SEC: each card's level from its age, icicles growing (or
- * growing back after a knock) toward their age's length and fusing into columns, new icicles where
- * a card got colder, lips and seams following, work melting, drips on young ice. With `settle`
- * everything is set to what its age says at once, nothing falls and nothing drips (a page that
- * rests, reduced motion, a first look). Returns the shatters it caused.
- */
-/**
  * Whether icicle `ic` of a card at `level` may grow down to the card under it (`belowId`, its top
  * or the snow on it `reach` px below the root, `kind`) and fuse with its rime as a column.
  */
@@ -2397,7 +2411,7 @@ function columnFits(
 /**
  * Whether column `ic` still stands on `lower`, the card it fused with, whose snow or top lies `reach`
  * px under its root (`hitCard` what lies there): that card stays put, and the surface has not moved
- * further than its foot can follow, up as snow buries it, down to the card's top as snow goes.
+ * further than its foot can follow: up as snow buries it, down by up to COLUMN_FOOT_PX as snow goes.
  */
 function holdsColumn(ic: Icicle, lower: TrackedCard | undefined, hitCard: string, reach: number): boolean {
   return (
@@ -2409,16 +2423,19 @@ function holdsColumn(ic: Icicle, lower: TrackedCard | undefined, hitCard: string
   )
 }
 
-/** Whether `card` and `below` ride together, a stack shifting as one: a column between them holds. */
-function rideTogether(card: TrackedCard | undefined, below: TrackedCard | undefined): boolean {
+/** Whether `a` and `b` are drawn the same way off their places, within the px or two layout rounds to. */
+function sameRide(a: TrackedCard, b: TrackedCard): boolean {
   return (
-    card !== undefined &&
-    below !== undefined &&
-    card.riding &&
-    below.riding &&
-    Math.abs(below.rideFromY - card.rideFromY) <= 1 &&
-    Math.abs(below.rideFromX - card.rideFromX) <= 1
+    Math.abs(b.rideFromY - a.rideFromY) <= RIDE_TOGETHER_PX && Math.abs(b.rideFromX - a.rideFromX) <= RIDE_TOGETHER_PX
   )
+}
+
+/**
+ * Whether `card` and `below` ride together, a stack shifting as one (one of them may stay put when
+ * the layout rounded its shift to a px): a column between them holds.
+ */
+function rideTogether(card: TrackedCard | undefined, below: TrackedCard | undefined): boolean {
+  return card !== undefined && below !== undefined && (card.riding || below.riding) && sameRide(card, below)
 }
 
 /** Points lip `fr` of `card` at the card under it in its stack; `settle`: its seam at once as their ages say. */
@@ -2432,6 +2449,13 @@ function wireSeam(w: IcicleWorld, card: TrackedCard, fr: FrostFringe, settle: bo
   if (settle) fr.seam = seamCover(card.level, below.level)
 }
 
+/**
+ * The ice's slow life, every GROWTH_TICK_SEC: each card's level from its age, icicles growing (or
+ * growing back after a knock) toward their age's length and fusing into columns, new icicles where
+ * a card got colder, lips and seams following, work melting, drips on young ice. With `settle`
+ * everything is set to what its age says at once, nothing falls and nothing drips (a page that
+ * rests, reduced motion, a first look). Returns the shatters it caused.
+ */
 function tickIce(
   w: IcicleWorld,
   snow: SnowWorld,
@@ -2467,15 +2491,16 @@ function tickIce(
     if (culled && (ic.rootY + ic.fullLength < viewTop || ic.rootY > viewBottom)) continue
     if (ic.regrowCooldown > 0) ic.regrowCooldown = Math.max(0, ic.regrowCooldown - dtGrowth)
     const card = w.cardById.get(ic.cardId)
+    // A riding card's ice keeps as it is till it lands: room and columns are judged where it rests.
+    if (card?.riding) continue
 
-    const offY = card?.offsetY ?? 0
-    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY, offY)
+    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
     const hit = w.surfaceHit
     const surfaceY = hit.surfaceY
     const surfaceKind = hit.kind
     const surfaceCard = hit.cardId
     const heapDepth = hit.heapDepthPx
-    const reach = Number.isFinite(surfaceY) ? surfaceY - ic.rootY - offY : Infinity
+    const reach = Number.isFinite(surfaceY) ? surfaceY - ic.rootY : Infinity
     const level = card?.level ?? 0
     const canColumn = ic.col !== 'work' && columnFits(w, ic, level, surfaceKind, surfaceCard, reach)
 
