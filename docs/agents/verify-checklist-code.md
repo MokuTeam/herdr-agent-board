@@ -4,9 +4,9 @@ For lanes whose work is code: name this file in `threads.verify.brief` (`{ "<lan
 "docs/agents/verify-checklist-code.md" }`). It is the general checklist (`verify-checklist.md`)
 plus what experiment #308 found a code reviewer must check on the commit itself.
 
-Do not run tests or `bun run check`. The worker runs them while building, and the owner's gate runs
-the touched tests and `bun run check` once on the pull request merged with main (owner's rule,
-2026-12-09: tests are not run again in circles). Check the tests by reading them.
+Do not run tests or `bun run check`. The worker runs the touched tests and `bun run check` before
+the pull request and names the results in it; nobody runs them again (owner's rule, 2026-12-09:
+tests are not run in circles). Check the tests by reading them.
 
 - **Each acceptance line has evidence you looked at yourself**, each claim in the done entry checked
   against the commit, the run or the pull request it names; what you could not check said plainly
