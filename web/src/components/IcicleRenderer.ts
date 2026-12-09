@@ -5,8 +5,10 @@
 // the card's width that holds its ledge, teeth and beads, the frost on its sides and the seam to
 // the card under it. A sprite is redrawn only when what it shows changes by a step (a pixel of
 // length, a 1/LIP_STEPS of level, a chip, a seam's cover, theme or density). Calm attached ice
-// stamps onto a page-space layer (which scrolls natively with the cards); dynamic motion draws
-// onto the viewport overlay canvas with zero per-frame allocations.
+// stamps onto a page-space layer (which scrolls natively with the cards), and the layer remembers
+// what it holds: a pass repaints only the rects of the sprites that changed or moved, never the
+// whole page for one icicle (#1206). Dynamic motion draws onto the viewport overlay canvas with
+// zero per-frame allocations.
 
 import {
   createClusterLayout,
@@ -109,6 +111,8 @@ const SHARD_SHAPES: readonly (readonly [number, number][])[] = [
 interface SpriteSlot {
   canvas: HTMLCanvasElement | null
   ctx: CanvasRenderingContext2D | null
+  /** Counts its drawings: what the static layer compares to know its stamp is old. */
+  version: number
   drawnLen: number
   drawnWidth: number
   drawnSeed: number
@@ -132,17 +136,52 @@ interface SpriteSlot {
   rootY: number
 }
 
+/** The sprites the static layer may hold: the lips, then the icicles, then the ones stuck in a heap. */
+const STATIC_SPRITES = MAX_FRINGES + MAX_ICICLES + MAX_STUCK
+/**
+ * More rects than this to repaint in one pass, and the whole layer is drawn instead.
+ * shortcut: rects that touch are joined into the box around both, which may hold much that did not
+ * change; exact regions once a pass over a board of this many cards shows up in a profile.
+ */
+const MAX_DAMAGE = 24
+
+/** What the static layer holds, so a pass repaints only what changed (drawStaticIcicles). */
+interface StaticLayer {
+  /** Per sprite: its rect on the layer (px) and the drawing of it stamped there, -1 when it is not on it. */
+  x: Float64Array
+  y: Float64Array
+  w: Float64Array
+  h: Float64Array
+  version: Int32Array
+  /** Its canvas is new, resized or wiped: the next pass draws all of it. */
+  stale: boolean
+  /**
+   * How far (px) a sprite may be from where the layer holds it and stay as it is. 1 in the light
+   * winter: a card measured a rounded pixel off (the toolbar folds as the page scrolls) is not worth
+   * a canvas drawn into. 0 in the full one.
+   */
+  slack: number
+  dpr: number
+  cssW: number
+  cssH: number
+  /** The rects this pass repaints (x0, y0, x1, y1 each); -1 of them when they were too many. */
+  damage: Float64Array
+  damages: number
+}
+
 export interface IcicleSpriteCache {
   slots: SpriteSlot[]
   fringeSprites: SpriteSlot[]
   fallingSprites: SpriteSlot[]
   stuckSprites: SpriteSlot[]
+  layer: StaticLayer
 }
 
 function makeSlot(): SpriteSlot {
   return {
     canvas: null,
     ctx: null,
+    version: 0,
     drawnLen: -1,
     drawnWidth: -1,
     drawnSeed: -1,
@@ -176,7 +215,26 @@ export function createIcicleSpriteCache(): IcicleSpriteCache {
   for (let i = 0; i < MAX_FALLING; i++) fallingSprites.push(makeSlot())
   const stuckSprites: SpriteSlot[] = []
   for (let i = 0; i < MAX_STUCK; i++) stuckSprites.push(makeSlot())
-  return { slots, fringeSprites, fallingSprites, stuckSprites }
+  const layer: StaticLayer = {
+    x: new Float64Array(STATIC_SPRITES),
+    y: new Float64Array(STATIC_SPRITES),
+    w: new Float64Array(STATIC_SPRITES),
+    h: new Float64Array(STATIC_SPRITES),
+    version: new Int32Array(STATIC_SPRITES).fill(-1),
+    stale: true,
+    slack: 0,
+    dpr: 0,
+    cssW: 0,
+    cssH: 0,
+    damage: new Float64Array(MAX_DAMAGE * 4),
+    damages: 0,
+  }
+  return { slots, fringeSprites, fallingSprites, stuckSprites, layer }
+}
+
+/** The static layer's canvas was resized or wiped: its next pass draws everything again. */
+export function forgetStaticIcicles(cache: IcicleSpriteCache): void {
+  cache.layer.stale = true
 }
 
 function hashStep(seed: number, n: number): number {
@@ -204,6 +262,7 @@ function prepare(slot: SpriteSlot, cssW: number, cssH: number, dpr: number): Can
   }
   slot.cssW = cssW
   slot.cssH = cssH
+  slot.version++
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, cssW, cssH)
   return ctx
@@ -780,6 +839,7 @@ function renderLipSprite(
   corner: number,
   dark: boolean,
   dpr: number,
+  plain: boolean,
 ): SpriteSlot | null {
   const step = Math.max(0, Math.round(fr.progress * LIP_STEPS))
   if (step === 0) return null
@@ -791,7 +851,8 @@ function renderLipSprite(
   // The stretch a seam may cover: within both cards.
   const seamFrom = seamGap > 0 ? Math.round(Math.max(0, fr.seamFrom)) : 0
   const seamTo = seamGap > 0 ? Math.round(Math.min(w, fr.seamTo)) : 0
-  const frost = frostAmount(level)
+  // The light winter (world.plain) keeps the lip and leaves the frost off the card's sides.
+  const frost = plain ? 0 : frostAmount(level)
   const frostH = frost > 0.01 ? Math.round(Math.min(FROST_UP_PX, fr.cardH * 0.45) * frost) : 0
   const r = Math.max(2, Math.min(corner, w * 0.25))
   if (
@@ -1190,9 +1251,114 @@ function drawSpriteAt(
   ctx.restore()
 }
 
+/** One more rect of the layer to repaint: joined to one it touches, and all of the layer when they are too many. */
+function addDamage(layer: StaticLayer, x: number, y: number, w: number, h: number): void {
+  if (layer.damages < 0) return
+  const d = layer.damage
+  // A pixel around it: a sprite at a fraction of a pixel bleeds into the next one.
+  const x0 = x - 1
+  const y0 = y - 1
+  const x1 = x + w + 1
+  const y1 = y + h + 1
+  for (let i = 0; i < layer.damages; i++) {
+    const o = i * 4
+    if (x0 > (d[o + 2] as number) || x1 < (d[o] as number) || y0 > (d[o + 3] as number) || y1 < (d[o + 1] as number))
+      continue
+    d[o] = Math.min(d[o] as number, x0)
+    d[o + 1] = Math.min(d[o + 1] as number, y0)
+    d[o + 2] = Math.max(d[o + 2] as number, x1)
+    d[o + 3] = Math.max(d[o + 3] as number, y1)
+    return
+  }
+  if (layer.damages >= MAX_DAMAGE) {
+    layer.damages = -1
+    return
+  }
+  const o = layer.damages++ * 4
+  d[o] = x0
+  d[o + 1] = y0
+  d[o + 2] = x1
+  d[o + 3] = y1
+}
+
 /**
- * Draws calm, settled star icicles, lips (with their frost and seams), and stuck heap icicles onto
- * the page-space layer canvas. Only called when `world.staticDirty` is true or theme/size changes.
+ * Sprite `k` of the layer as this pass wants it: drawing `version` of it at this rect, or off the
+ * layer (-1). Where that differs from what the layer holds, the rect it leaves and the one it takes
+ * are repainted. `always`: it is drawn another way each pass (a stuck icicle melting).
+ */
+function stamp(
+  layer: StaticLayer,
+  k: number,
+  version: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  always = false,
+): void {
+  const was = layer.version[k] as number
+  if (was < 0 && version < 0) return
+  if (
+    !always &&
+    was === version &&
+    Math.abs((layer.x[k] as number) - x) <= layer.slack &&
+    Math.abs((layer.y[k] as number) - y) <= layer.slack
+  )
+    return
+  if (was >= 0) addDamage(layer, layer.x[k] as number, layer.y[k] as number, layer.w[k] as number, layer.h[k] as number)
+  if (version >= 0) addDamage(layer, x, y, w, h)
+  layer.version[k] = version
+  layer.x[k] = x
+  layer.y[k] = y
+  layer.w[k] = w
+  layer.h[k] = h
+}
+
+/** How far a stuck icicle has melted: its length's share left, and how solid it still is. */
+function stuckMelt(st: { age: number; life: number }): { scale: number; alpha: number } {
+  const progress = st.age / Math.max(0.1, st.life)
+  stuckNow.scale = Math.max(0.1, 1 - progress * 0.75)
+  stuckNow.alpha = Math.max(0, 1 - Math.max(0, progress - 0.65) / 0.35)
+  return stuckNow
+}
+const stuckNow = { scale: 1, alpha: 1 }
+
+/** Stamps every sprite the layer holds that reaches into the rect, in the layer's order: lips, icicles, stuck ones. */
+function paintStatic(
+  ctx: CanvasRenderingContext2D,
+  world: IcicleWorld,
+  cache: IcicleSpriteCache,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): void {
+  const layer = cache.layer
+  for (let k = 0; k < STATIC_SPRITES; k++) {
+    if ((layer.version[k] as number) < 0) continue
+    const x = layer.x[k] as number
+    const y = layer.y[k] as number
+    if (x > x1 || y > y1 || x + (layer.w[k] as number) < x0 || y + (layer.h[k] as number) < y0) continue
+    if (k < MAX_FRINGES + MAX_ICICLES) {
+      const slot = k < MAX_FRINGES ? cache.fringeSprites[k] : cache.slots[k - MAX_FRINGES]
+      if (slot?.canvas) ctx.drawImage(slot.canvas, x, y, slot.cssW, slot.cssH)
+      continue
+    }
+    const st = world.stuck[k - MAX_FRINGES - MAX_ICICLES]
+    const slot = cache.stuckSprites[k - MAX_FRINGES - MAX_ICICLES]
+    if (!st?.active || !slot) continue
+    const melt = stuckMelt(st)
+    drawSpriteAt(ctx, slot, st.x, st.y - st.length * 0.72 * melt.scale, st.angle, melt.alpha, melt.scale)
+  }
+}
+
+/**
+ * Brings the page-space layer canvas up to the calm, settled ice: star icicles, lips (with their
+ * frost and seams) and icicles stuck in a heap. Called when `world.staticDirty` is true or theme or
+ * size changes, and repaints only the rects of the sprites that changed, moved, came or went since
+ * the last pass: on a phone the layer is as long as the page, and drawing all of it for one icicle
+ * that grew a pixel cost the board its frames (#1206). All of it on a canvas that is new, resized or
+ * wiped (forgetStaticIcicles), and when more than MAX_DAMAGE places changed at once.
  */
 export function drawStaticIcicles(
   ctx: CanvasRenderingContext2D,
@@ -1203,22 +1369,30 @@ export function drawStaticIcicles(
   cssW: number,
   cssH: number,
 ): void {
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
+  const layer = cache.layer
+  const all = layer.stale || layer.dpr !== dpr || layer.cssW !== cssW || layer.cssH !== cssH
+  layer.damages = 0
+  layer.slack = world.plain && !all ? 1 : 0
 
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
     const slot = cache.fringeSprites[i]
-    if (!fr?.active || fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) continue
-    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr)
-    drawSpriteAt(ctx, sprite, fr.rootX, fr.rootY, 0, 1)
+    const sprite =
+      fr?.active && !fr.isDynamic && fr.progress > 0.5 / LIP_STEPS && slot
+        ? renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain)
+        : null
+    if (fr && sprite) {
+      stamp(layer, i, sprite.version, fr.rootX - sprite.rootX, fr.rootY - sprite.rootY, sprite.cssW, sprite.cssH)
+    } else stamp(layer, i, -1, 0, 0, 0, 0)
   }
 
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = world.icicles[i]
     const slot = cache.slots[i]
+    const k = MAX_FRINGES + i
     if (!ic?.active || ic.isDynamic || ic.length < 1 || !slot) {
       if (ic?.active && !ic.isDynamic) ic.drawnLen = Math.round(ic.length)
+      stamp(layer, k, -1, 0, 0, 0, 0)
       continue
     }
     const sprite = renderSprite(
@@ -1233,21 +1407,56 @@ export function drawStaticIcicles(
       ic.lean,
       ic.column,
     )
-    drawSpriteAt(ctx, sprite, ic.rootX, ic.rootY, 0, 1)
+    if (sprite) {
+      stamp(layer, k, sprite.version, ic.rootX - sprite.rootX, ic.rootY - sprite.rootY, sprite.cssW, sprite.cssH)
+    } else stamp(layer, k, -1, 0, 0, 0, 0)
     ic.drawnLen = Math.round(ic.length)
   }
 
   for (let i = 0; i < MAX_STUCK; i++) {
     const st = world.stuck[i]
     const slot = cache.stuckSprites[i]
-    if (!st?.active || !slot) continue
-    const progress = st.age / Math.max(0.1, st.life)
-    const meltScale = Math.max(0.1, 1 - progress * 0.75)
-    const alpha = Math.max(0, 1 - Math.max(0, progress - 0.65) / 0.35)
-    const sprite = renderSprite(slot, st.length, st.baseWidth, st.length, st.seed, dark, dpr, false)
-    drawSpriteAt(ctx, sprite, st.x, st.y - st.length * 0.72 * meltScale, st.angle, alpha, meltScale)
+    const k = MAX_FRINGES + MAX_ICICLES + i
+    const sprite =
+      st?.active && slot ? renderSprite(slot, st.length, st.baseWidth, st.length, st.seed, dark, dpr, false) : null
+    if (!st || !sprite) {
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    // It melts where it stands, turned and shrinking about its foot: all it can reach is repainted.
+    // shortcut: the square around its whole length at any angle, MAX_STUCK of them at most; its
+    // turned box if more ever stick at once.
+    const reach = Math.hypot(sprite.cssW, sprite.cssH) + 1
+    const footY = st.y - st.length * 0.72 * stuckMelt(st).scale
+    stamp(layer, k, sprite.version, st.x - reach, footY - reach, reach * 2, reach * 2, true)
   }
 
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  if (all || layer.damages < 0) {
+    ctx.clearRect(0, 0, cssW, cssH)
+    paintStatic(ctx, world, cache, 0, 0, cssW, cssH)
+  } else {
+    const d = layer.damage
+    for (let i = 0; i < layer.damages; i++) {
+      const o = i * 4
+      // Out to whole canvas pixels, so the clip's edge falls between two of them and blends nothing.
+      const x0 = Math.floor((d[o] as number) * dpr) / dpr
+      const y0 = Math.floor((d[o + 1] as number) * dpr) / dpr
+      const x1 = Math.ceil((d[o + 2] as number) * dpr) / dpr
+      const y1 = Math.ceil((d[o + 3] as number) * dpr) / dpr
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(x0, y0, x1 - x0, y1 - y0)
+      ctx.clip()
+      ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
+      paintStatic(ctx, world, cache, x0, y0, x1, y1)
+      ctx.restore()
+    }
+  }
+  layer.stale = false
+  layer.dpr = dpr
+  layer.cssW = cssW
+  layer.cssH = cssH
   world.staticDirty = false
 }
 
@@ -1278,7 +1487,7 @@ export function drawDynamicIcicles(
     const slot = cache.fringeSprites[i]
     if (!fr?.active || !fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) continue
     if (fr.drawY + LIP_TOOTH_MAX_PX + SEAM_MAX_GAP_PX < viewTop || fr.drawY - FROST_UP_PX > viewBottom) continue
-    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr)
+    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain)
     drawSpriteAt(ctx, sprite, fr.drawX, fr.drawY, 0, masterAlpha)
   }
 

@@ -56,7 +56,14 @@ import { classNames } from '../class-names.ts'
 import { ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { setBellsEnabled, useBellsEnabled } from '../SleighBells.tsx'
-import { setIciclesEnabled, setSnowEnabled, useIciclesEnabled, useSnowEnabled } from '../SnowCanvas.tsx'
+import {
+  setIciclesEnabled,
+  setSnowEnabled,
+  setSnowFull,
+  useIciclesEnabled,
+  useSnowEnabled,
+  useSnowLight,
+} from '../SnowCanvas.tsx'
 import { OwnerServices } from './OwnerServices.tsx'
 import { Segmented } from './Segmented.tsx'
 import { VerifySettings } from './VerifySettings.tsx'
@@ -241,6 +248,7 @@ export function SettingsPanel({
   const { data, ui, canEdit, dispatch, toast, now } = useBoardContext()
   const snowOn = useSnowEnabled()
   const iciclesOn = useIciclesEnabled()
+  const snowLight = useSnowLight()
   const bellsOn = useBellsEnabled()
   const place = usePanelPlace()
   const [ownerServicesOpen, showOwnerServices] = useState(false)
@@ -616,6 +624,18 @@ export function SettingsPanel({
                     disabled={!snowOn}
                     label={t('set.icicles')}
                     onToggle={() => setIciclesEnabled(!iciclesOn)}
+                  />
+                </div>
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.snowFull')}</b>
+                    <small>{t('set.snowFull.note')}</small>
+                  </div>
+                  <Switch
+                    checked={snowOn && !snowLight}
+                    disabled={!snowOn}
+                    label={t('set.snowFull')}
+                    onToggle={() => setSnowFull(snowLight)}
                   />
                 </div>
                 <div className="set-row">

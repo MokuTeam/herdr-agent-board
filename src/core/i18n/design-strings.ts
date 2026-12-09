@@ -39,6 +39,9 @@ export const DESIGN_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'set.snow.note': 'Soft snowfall that settles on board cards',
     'set.icicles': 'Icicles',
     'set.icicles.note': 'Grow under still cards, snap and shatter (with Snow)',
+    'set.snowFull': 'Full winter effects',
+    'set.snowFull.note':
+      'Ice that grows, drips, cracks and can be knocked off, thicker snow. Off: a light winter, as phones and slow computers get',
     'snow.clearFloor': 'Clear floor snow',
     'set.bells': 'Sleigh bells',
     'set.bells.note': 'Now and then, faint sleigh bells far away (New Year)',
@@ -110,6 +113,9 @@ export const DESIGN_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'set.snow.note': 'Мягкий снегопад с сугробами на карточках',
     'set.icicles': 'Сосульки',
     'set.icicles.note': 'Растут под спокойными карточками, отламываются и бьются (со снегом)',
+    'set.snowFull': 'Зима в полную силу',
+    'set.snowFull.note':
+      'Лёд растёт, капает, трескается и сбивается, снег гуще. Выключено: лёгкая зима, как на телефонах и медленных компьютерах',
     'snow.clearFloor': 'Убрать снег внизу',
     'set.bells': 'Бубенцы',
     'set.bells.note': 'Иногда вдалеке еле слышно звенят бубенцы (Новый год)',

@@ -72,6 +72,15 @@ export const WARM_CRACK_MIN_PX = 14
 export const REGROW_SEC = 120
 /** How long (ms) after the page first lays a card out its ice still appears at once, while the layout settles. */
 export const FRESH_CARD_MS = 2500
+/**
+ * Ice that is simply set to its length (a column's foot on the snow below, an icicle on a page that
+ * rests) keeps it while it is less than this off, px: a grain of snow is CELL px, a layout shift one.
+ * A page whose toolbar folds as it scrolls measures its cards a rounded pixel up and down, and each
+ * icicle a pixel longer or shorter was drawn anew (#1206).
+ * shortcut: a foot or a tip may stay under 2 px off its place for good, exact lengths again once
+ * the cards are measured without rounding.
+ */
+export const LENGTH_SLACK_PX = 2
 const REGROW_MIN_PX_PER_SEC = 0.12
 const LIP_REGROW_PER_SEC = 1 / 90
 /** Young ice still drips (water runs down and freezes at the tip); older ice is quiet. */
@@ -271,6 +280,11 @@ export function frostAmount(level: number): number {
 export function seamCover(a: number, b: number): number {
   const m = a < b ? a : b
   return m < SEAM_LEVEL ? 0 : 0.3 + 0.7 * smoothstep(SEAM_LEVEL, 1, m)
+}
+
+/** The seam the ice of `w` wants between two such cards: none in the light winter. */
+function seamWanted(w: IcicleWorld, a: number, b: number): number {
+  return w.plain ? 0 : seamCover(a, b)
 }
 
 // ------------------------------------------------------------------ clusters and icicle specs
@@ -668,6 +682,8 @@ export interface IcicleWorld {
   /** The cards' corner radius (px), which lips hug and frost stays inside. */
   cornerPx: number
   still: boolean
+  /** The light winter (#1206): no seams between cards and no frost up their sides, on ice that stands still. */
+  plain: boolean
   staticDirty: boolean
   cards: TrackedCard[]
   cardById: Map<string, TrackedCard>
@@ -809,6 +825,7 @@ function makeStuckSlot(): StuckIcicle {
 export function createIcicleWorld(opts?: {
   growthScale?: number | undefined
   still?: boolean | undefined
+  plain?: boolean | undefined
 }): IcicleWorld {
   const icicles: Icicle[] = []
   for (let i = 0; i < MAX_ICICLES; i++) icicles.push(makeIcicleSlot(i))
@@ -845,6 +862,7 @@ export function createIcicleWorld(opts?: {
     nowMs: 0,
     cornerPx: 8,
     still: opts?.still ?? false,
+    plain: opts?.plain ?? false,
     staticDirty: false,
     cards: [],
     cardById: new Map(),
@@ -1985,8 +2003,10 @@ export function syncIcicles(
       const lower = nextById.get(ic.columnBelow)
       if (rideTogether(owner, lower)) continue
       if (holdsColumn(ic, lower, hit.cardId, reach)) {
-        w.staticDirty ||= Math.abs(reach - ic.length) >= 0.5
-        ic.length = Math.max(0, reach)
+        if (Math.abs(reach - ic.length) >= LENGTH_SLACK_PX) {
+          ic.length = Math.max(0, reach)
+          w.staticDirty = true
+        }
         continue
       }
       // The card below moved or went: the column cracks off it (quietly when a filter hid it).
@@ -2071,13 +2091,13 @@ export function syncIcicles(
         warmed.has(card.id) ||
         (below !== undefined && (disturbed.has(below.id) || warmed.has(below.id))) ||
         (below !== undefined && !sameRide(card, below)) ||
-        (below !== undefined && seamCover(card.level, below.level) === 0)
+        (below !== undefined && seamWanted(w, card.level, below.level) === 0)
       if (apart) {
         const { vx, vy } = handoffVelocity(prevById.get(card.id), card.rideFromY, card.rideFromX)
         crackSeam(w, fr, vx, vy, rand, quiet || opts?.instantRemove === true)
       }
     }
-    const seam = settling ? (below ? seamCover(card.level, below.level) : 0) : fr.seam
+    const seam = settling ? (below ? seamWanted(w, card.level, below.level) : 0) : fr.seam
     const seamFrom = below ? clamp(below.left - card.left, 0, card.width) : 0
     const seamTo = below ? clamp(below.left + below.width - card.left, 0, card.width) : 0
     if (
@@ -2446,7 +2466,7 @@ function wireSeam(w: IcicleWorld, card: TrackedCard, fr: FrostFringe, settle: bo
   fr.seamGap = Math.max(0, below.top - card.bottom)
   fr.seamFrom = clamp(below.left - card.left, 0, card.width)
   fr.seamTo = clamp(below.left + below.width - card.left, 0, card.width)
-  if (settle) fr.seam = seamCover(card.level, below.level)
+  if (settle) fr.seam = seamWanted(w, card.level, below.level)
 }
 
 /**
@@ -2509,8 +2529,10 @@ function tickIce(
       if (rideTogether(card, lower)) continue
       if (holdsColumn(ic, lower, surfaceCard, reach)) {
         // Snow piling up on the card below buries the column's foot; snow gone from it bares it.
-        w.staticDirty ||= Math.abs(reach - ic.length) >= 0.5
-        ic.length = Math.max(0, reach)
+        if (Math.abs(reach - ic.length) >= LENGTH_SLACK_PX) {
+          ic.length = Math.max(0, reach)
+          w.staticDirty = true
+        }
         continue
       }
       if (settle) {
@@ -2571,7 +2593,10 @@ function tickIce(
     const target = icicleLength(ic, level)
     const maxLen = canColumn ? reach : Math.min(target, cap)
     if (settle) {
-      if (Math.abs(ic.length - maxLen) >= 0.25 || ic.column !== canColumn) {
+      // What its age says at once, but not for under LENGTH_SLACK_PX either way: the room below moves
+      // by a rounded px with the board (the toolbar folding as the page scrolls), and every icicle
+      // that fills its room would be drawn again on each measure, a px longer, a px shorter (#1206).
+      if (Math.abs(ic.length - maxLen) >= LENGTH_SLACK_PX || ic.column !== canColumn) {
         ic.length = Math.max(0, maxLen)
         w.staticDirty = true
       }
@@ -2672,7 +2697,7 @@ function tickIce(
       }
 
       const below = fr.seamBelow ? w.cardById.get(fr.seamBelow) : undefined
-      const want = below && card ? seamCover(card.level, below.level) : 0
+      const want = below && card ? seamWanted(w, card.level, below.level) : 0
       if (fr.seamCooldown > 0) fr.seamCooldown = settle ? 0 : Math.max(0, fr.seamCooldown - dtGrowth)
       if (fr.seam > 0 && want === 0) crackSeam(w, fr, 0, 0, rand, settle)
       else if (settle) fr.seam = want

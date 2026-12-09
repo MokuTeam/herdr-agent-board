@@ -55,15 +55,23 @@ import {
   floorMaxHeight,
   frostTransitionFrom,
   IDLE_TIMEOUT_MS,
+  iceLayerScale,
+  LIGHT_AFTER,
+  LIGHT_FRAME_MS,
+  LIGHT_MAX_FLAKES,
   MAX_COLS,
+  MAX_FLAKES,
   markAllDirty,
+  PHONE_QUERY,
   paintTile,
   planClearPasses,
   resizeGrid,
   resolveSnowEnabled,
+  resolveSnowLight,
   rollClearEasterEgg,
   SCALE,
   SLOW_REST_MS,
+  SNOW_FULL_KEY,
   SNOW_KEY,
   type SnowPace,
   type SnowWorld,
@@ -78,11 +86,18 @@ import {
   TILES_PER_FRAME,
   tileBudget,
   tooSlow,
+  viewScale,
 } from '../models/snow.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { storage } from '../state/storage.ts'
 import { Store, useStore } from '../state/store.ts'
-import { createIceTinkle, createIcicleSpriteCache, drawDynamicIcicles, drawStaticIcicles } from './IcicleRenderer.ts'
+import {
+  createIceTinkle,
+  createIcicleSpriteCache,
+  drawDynamicIcicles,
+  drawStaticIcicles,
+  forgetStaticIcicles,
+} from './IcicleRenderer.ts'
 import { useBellsEnabled } from './SleighBells.tsx'
 import {
   CHUTE_OFFSET_X,
@@ -108,9 +123,22 @@ const LAND_MS = 4000
  */
 const DRAW_FRAME_MS = 1000 / 30 - 3
 const INTERACTIVE_SEL = '.card, button, a, input, textarea, select, [role="button"]'
+/**
+ * How much longer than its layer the ice canvas is made (px), and may stay: a page that grows or
+ * shrinks by a few px (the toolbar folding, a card's second line) keeps its canvas, as a new one
+ * draws all the ice again (#1206).
+ */
+const ICE_SPARE_PX = 64
 
 const snowRev = new Store(0)
 const iciclesRev = new Store(0)
+const snowFullRev = new Store(0)
+/**
+ * Frames stayed slow under the full winter (LIGHT_FRAME_MS): the light one from then on.
+ * shortcut: it never goes back by itself, only when the snow is turned off and on or the page is
+ * loaded again; a way back once a computer that was busy for a while turns out to be common.
+ */
+const slowFrames = new Store(false)
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
@@ -169,6 +197,48 @@ export function useIciclesEnabled(): boolean {
     return () => window.removeEventListener('storage', onStorage)
   }, [])
   return resolveIciclesEnabled(storage.read(ICICLES_KEY))
+}
+
+function phoneNow(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia(PHONE_QUERY).matches
+}
+
+/**
+ * Persist the choice between the full winter and the light one for this browser, over what it would
+ * get by itself.
+ * shortcut: a choice once made stays one of the two, with no way back to the board's own; a third
+ * state of the switch when someone asks for it.
+ */
+export function setSnowFull(full: boolean): void {
+  storage.set(SNOW_FULL_KEY, full ? '1' : '0')
+  snowFullRev.set(snowFullRev.get() + 1)
+}
+
+/**
+ * Reactive: whether the winter is the light one (#1206). The choice in localStorage, else light on a
+ * phone and on a computer whose frames stayed slow under the full one.
+ */
+export function useSnowLight(): boolean {
+  useStore(snowFullRev)
+  const slow = useStore(slowFrames)
+  const [phone, setPhone] = useState(phoneNow)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === SNOW_FULL_KEY) snowFullRev.set(snowFullRev.get() + 1)
+    }
+    window.addEventListener('storage', onStorage)
+    const mql = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE_QUERY) : null
+    const onChange = () => setPhone(mql?.matches ?? false)
+    onChange()
+    mql?.addEventListener?.('change', onChange)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      mql?.removeEventListener?.('change', onChange)
+    }
+  }, [])
+  return resolveSnowLight(storage.read(SNOW_FULL_KEY), { phone, slow })
 }
 
 function isDarkTheme(): boolean {
@@ -494,6 +564,7 @@ function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
 export function SnowCanvas() {
   const enabled = useSnowEnabled()
   const iciclesEnabled = useIciclesEnabled()
+  const light = useSnowLight()
   const bellsEnabled = useBellsEnabled()
   const reducedMotion = useReducedMotion()
   const t = useOptionalT()
@@ -538,6 +609,12 @@ export function SnowCanvas() {
   iciclesOnRef.current = iciclesEnabled
   const bellsOnRef = useRef(bellsEnabled)
   bellsOnRef.current = bellsEnabled
+  const lightRef = useRef(light)
+  lightRef.current = light
+  // Slow frames bring the light winter only where the owner left the choice to the board.
+  const lightByPaceRef = useRef(true)
+  lightByPaceRef.current = storage.read(SNOW_FULL_KEY) === null
+  const lightTriggerRef = useRef<(() => void) | null>(null)
   const icicleToggleTriggerRef = useRef<((on: boolean) => void) | null>(null)
   const filterChangedRef = useRef(false)
 
@@ -563,6 +640,16 @@ export function SnowCanvas() {
     }
   }, [enabled])
 
+  // Which winter the page shows, for whoever looks (a test, a measurement): the light one is marked.
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    if (enabled && light) document.documentElement.dataset.snowLight = '1'
+    else delete document.documentElement.dataset.snowLight
+    return () => {
+      delete document.documentElement.dataset.snowLight
+    }
+  }, [enabled, light])
+
   const mounted = enabled || (fadingOut && !reducedMotion)
 
   useEffect(() => {
@@ -582,23 +669,34 @@ export function SnowCanvas() {
     const root = document.documentElement
     const frost = frostPainter()
 
-    let dpr = Math.min(window.devicePixelRatio || 1, 2)
+    let dpr = viewScale(window.devicePixelRatio || 1, lightRef.current)
     let icicleDpr = dpr
+    // The ice canvas in CSS px: its layer and ICE_SPARE_PX, as it was last made.
+    let iceW = 0
+    let iceH = 0
     const width = window.innerWidth || 0
     const height = window.innerHeight || 0
     canvas.width = Math.max(1, Math.floor(width * dpr))
     canvas.height = Math.max(1, Math.floor(height * dpr))
 
-    const world = createSnowWorld(width, height, { prefill: !reducedMotion })
+    const world = createSnowWorld(width, height, {
+      prefill: !reducedMotion,
+      maxFlakes: lightRef.current ? LIGHT_MAX_FLAKES : MAX_FLAKES,
+    })
     if (reducedMotion) seedStaticSnow(world)
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
     // A review of the ice (?icicles=age): the cards look cold for these ages in turn (#1203).
     const reviewAges = iceReviewAges(typeof window !== 'undefined' ? window.location.search : '')
     const icicles = createIcicleWorld({
       growthScale: fastIcicles ? FAST_GROWTH_SCALE : 1,
-      still: reducedMotion,
+      still: reducedMotion || lightRef.current,
+      plain: lightRef.current,
     })
     const icicleSprites = createIcicleSpriteCache()
+    /** The static ice layer up to date: only what changed on it is drawn (drawStaticIcicles). */
+    const paintIce = () => {
+      if (icicleCtx) drawStaticIcicles(icicleCtx, icicles, icicleSprites, dark, icicleDpr, iceW, iceH)
+    }
     const tinkle = createIceTinkle()
     const tile = heapCtx.createImageData(TILE * SCALE, TILE * SCALE)
     // Where the page's corner is in the document: what a scroll does not change.
@@ -611,6 +709,8 @@ export function SnowCanvas() {
     let drainAt = 0
     let lastDrawAt = 0
     const pace: SnowPace = { avg: 0, n: 0 }
+    // The same count for the full winter alone: too slow for it brings the light one (LIGHT_FRAME_MS).
+    const fullPace: SnowPace = { avg: 0, n: 0 }
     // Too slow to keep falling (tooSlow): no snow until then.
     let restUntil = 0
     let lastFrameAt = 0
@@ -763,7 +863,7 @@ export function SnowCanvas() {
         return
       }
       stale = false
-      const nextDpr = Math.min(window.devicePixelRatio || 1, 2)
+      const nextDpr = viewScale(window.devicePixelRatio || 1, lightRef.current)
       const nextW = window.innerWidth || 0
       const nextH = window.innerHeight || 0
       if (nextDpr !== dpr || nextW !== world.width || nextH !== world.height) {
@@ -807,14 +907,20 @@ export function SnowCanvas() {
       heaps.style.width = `${layerW}px`
       heaps.style.height = `${layerH}px`
       if (iciclesOnRef.current) {
-        icicleDpr = layerW * layerH * dpr * dpr <= 8_000_000 ? dpr : 1
-        const icicleW = Math.max(1, Math.ceil(layerW * icicleDpr))
-        const icicleH = Math.max(1, Math.ceil(layerH * icicleDpr))
-        if (icicleCanvas.width !== icicleW || icicleCanvas.height !== icicleH) {
-          icicleCanvas.width = icicleW
-          icicleCanvas.height = icicleH
-          icicleCanvas.style.width = `${layerW}px`
-          icicleCanvas.style.height = `${layerH}px`
+        // The canvas stays while its layer fits it with little to spare; its scale keeps it within
+        // its pixels however long the page is (iceLayerScale).
+        const kept = icicleCanvas.width !== 0 && layerW === iceW && layerH <= iceH && iceH - layerH <= ICE_SPARE_PX * 2
+        const nextIceH = kept ? iceH : layerH + ICE_SPARE_PX
+        const scale = iceLayerScale(layerW, nextIceH, window.devicePixelRatio || 1, lightRef.current)
+        if (!kept || scale !== icicleDpr) {
+          icicleDpr = scale
+          iceW = layerW
+          iceH = nextIceH
+          icicleCanvas.width = Math.max(1, Math.ceil(iceW * icicleDpr))
+          icicleCanvas.height = Math.max(1, Math.ceil(iceH * icicleDpr))
+          icicleCanvas.style.width = `${iceW}px`
+          icicleCanvas.style.height = `${iceH}px`
+          forgetStaticIcicles(icicleSprites)
           icicles.staticDirty = true
         }
         icicleLayer.style.width = `${layerW}px`
@@ -822,6 +928,7 @@ export function SnowCanvas() {
       } else if (icicleCanvas.width !== 0 || icicleCanvas.height !== 0) {
         icicleCanvas.width = 0
         icicleCanvas.height = 0
+        forgetStaticIcicles(icicleSprites)
       }
       if (frogTrackRef.current) {
         frogTrackRef.current.style.width = `${layerW}px`
@@ -882,7 +989,7 @@ export function SnowCanvas() {
       if (frostLead) frost.fit(frostLead.clientWidth)
       // With no frames running, what changed is simply there: nothing pours while nobody looks.
       world.still = reducedMotion || rafId === 0
-      icicles.still = reducedMotion || rafId === 0
+      icicles.still = reducedMotion || rafId === 0 || lightRef.current
       const seedNow = sized === 'reset' || !hadCards
       const instantRemove = filterChangedRef.current
       filterChangedRef.current = false
@@ -895,15 +1002,7 @@ export function SnowCanvas() {
           corner: frostLead ? cornerRadius(frostLead) : undefined,
         })
         if (icicles.staticDirty && icicleCtx) {
-          drawStaticIcicles(
-            icicleCtx,
-            icicles,
-            icicleSprites,
-            dark,
-            icicleDpr,
-            Math.max(1, layerW),
-            Math.max(1, layerH),
-          )
+          paintIce()
         }
       }
       if (rects.length) hadCards = true
@@ -963,15 +1062,7 @@ export function SnowCanvas() {
       ) {
         clearDynamicIcicles(icicles)
         if (iciclesOnRef.current && icicles.staticDirty && icicleCtx) {
-          drawStaticIcicles(
-            icicleCtx,
-            icicles,
-            icicleSprites,
-            dark,
-            icicleDpr,
-            Math.max(1, frog.layerW),
-            Math.max(1, frog.layerH),
-          )
+          paintIce()
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx.clearRect(0, 0, world.width, world.height)
@@ -989,7 +1080,7 @@ export function SnowCanvas() {
       }
 
       world.still = false
-      icicles.still = false
+      icicles.still = lightRef.current
       world.viewX = (window.scrollX || 0) - origin.x
       world.viewY = (window.scrollY || 0) - origin.y
 
@@ -1179,19 +1270,21 @@ export function SnowCanvas() {
       const shatters = iciclesActive ? stepIcicles(icicles, world, dt, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       if (iciclesActive && icicles.staticDirty && icicleCtx) {
-        drawStaticIcicles(
-          icicleCtx,
-          icicles,
-          icicleSprites,
-          dark,
-          icicleDpr,
-          Math.max(1, frog.layerW),
-          Math.max(1, frog.layerH),
-        )
+        paintIce()
       }
       // The screen's frames tell a computer that cannot keep up, not the drawings: on a 40 Hz screen
       // every second frame comes 50 ms after the last on any computer.
-      if (gap !== 0 && tooSlow(pace, gap)) {
+      if (
+        gap !== 0 &&
+        !lightRef.current &&
+        !slowFrames.get() &&
+        lightByPaceRef.current &&
+        tooSlow(fullPace, gap, LIGHT_FRAME_MS, LIGHT_AFTER)
+      ) {
+        // Too slow for the full winter: the light one, and the count for the rest begins anew with it.
+        pace.n = 0
+        slowFrames.set(true)
+      } else if (gap !== 0 && tooSlow(pace, gap)) {
         // Heaps and frost go with the flakes (styles/snow.css): the board is drawn as without snow.
         restUntil = now + SLOW_REST_MS
         root.dataset.snowRest = '1'
@@ -1317,7 +1410,7 @@ export function SnowCanvas() {
         ensureRunning()
         if (rafId === 0) return
       }
-      icicles.still = false
+      icicles.still = lightRef.current
       const cx = e.clientX + (window.scrollX || 0) - origin.x
       const cy = e.clientY + (window.scrollY || 0) - origin.y
       if (tapSnapIcicle(icicles, world, cx, cy)) {
@@ -1327,15 +1420,7 @@ export function SnowCanvas() {
         }
         lastInputAt = now
         if (icicles.staticDirty && icicleCtx) {
-          drawStaticIcicles(
-            icicleCtx,
-            icicles,
-            icicleSprites,
-            dark,
-            icicleDpr,
-            Math.max(1, frog.layerW),
-            Math.max(1, frog.layerH),
-          )
+          paintIce()
         }
         ensureRunning()
       }
@@ -1395,6 +1480,23 @@ export function SnowCanvas() {
       }
     }
 
+    // The winter went light or full (a choice in the settings, a phone turned, frames that stayed
+    // slow): the ice, the flakes and the canvases follow at the next measure, the snow lies as it lay.
+    lightTriggerRef.current = () => {
+      const lightNow = lightRef.current
+      if (disposed || icicles.plain === lightNow) return
+      icicles.plain = lightNow
+      world.maxFlakes = lightNow ? LIGHT_MAX_FLAKES : MAX_FLAKES
+      if (lightNow) {
+        clearDynamicIcicles(icicles)
+        // An icicle stuck in a heap melts frame by frame, and still ice gets no frames: it goes now.
+        for (const st of icicles.stuck) st.active = false
+        icicles.stuckCount = 0
+      }
+      icicles.staticDirty = true
+      scheduleMeasure()
+    }
+
     icicleToggleTriggerRef.current = (on: boolean) => {
       if (disposed) return
       if (!on) {
@@ -1405,6 +1507,7 @@ export function SnowCanvas() {
         if (icicleCtx) icicleCtx.clearRect(0, 0, icicleCanvas.width, icicleCanvas.height)
         icicleCanvas.width = 0
         icicleCanvas.height = 0
+        forgetStaticIcicles(icicleSprites)
       } else {
         icicles.staticDirty = true
         scheduleMeasure()
@@ -1453,15 +1556,7 @@ export function SnowCanvas() {
       markAllDirty(world)
       icicles.staticDirty = true
       if (iciclesOnRef.current && icicleCtx) {
-        drawStaticIcicles(
-          icicleCtx,
-          icicles,
-          icicleSprites,
-          dark,
-          icicleDpr,
-          Math.max(1, frog.layerW),
-          Math.max(1, frog.layerH),
-        )
+        paintIce()
       }
       if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
       drawSoon()
@@ -1483,19 +1578,17 @@ export function SnowCanvas() {
 
     const idleCheck = setInterval(() => {
       if (rafId !== 0 && performance.now() - lastInputAt >= IDLE_TIMEOUT_MS) ensureRunning()
-      // With no frames running (a quiet board, reduced motion) the ice still keeps up with the cards' age.
-      if (rafId === 0 && !disposed && enabledRef.current && iciclesOnRef.current && icicleCtx && !document.hidden) {
-        if (ageIcicles(icicles, world, Date.now())) {
-          drawStaticIcicles(
-            icicleCtx,
-            icicles,
-            icicleSprites,
-            dark,
-            icicleDpr,
-            Math.max(1, frog.layerW),
-            Math.max(1, frog.layerH),
-          )
-        }
+      // With no frames running (a quiet board, reduced motion) the ice still keeps up with the cards'
+      // age, and so does the light winter's, which no frame grows.
+      if (
+        (rafId === 0 || lightRef.current) &&
+        !disposed &&
+        enabledRef.current &&
+        iciclesOnRef.current &&
+        icicleCtx &&
+        !document.hidden
+      ) {
+        if (ageIcicles(icicles, world, Date.now())) paintIce()
       }
     }, 15_000)
 
@@ -1508,6 +1601,14 @@ export function SnowCanvas() {
     window.addEventListener('pointerup', onTouchEnd, { passive: true })
     window.addEventListener('pointercancel', onTouchEnd, { passive: true })
     window.addEventListener('click', onIcicleTap, { passive: true })
+    // A canvas that lost its pixels (a phone short of memory) holds nothing of what its layer
+    // remembers: all of the ice is drawn again.
+    const onIceRestored = () => {
+      forgetStaticIcicles(icicleSprites)
+      icicles.staticDirty = true
+      if (iciclesOnRef.current) paintIce()
+    }
+    icicleCanvas.addEventListener('contextrestored', onIceRestored)
     window.addEventListener('blur', onPointerReset, { passive: true })
     document.addEventListener('pointerleave', onPointerReset, { passive: true })
     window.addEventListener('keydown', onInput, { passive: true })
@@ -1521,6 +1622,9 @@ export function SnowCanvas() {
       measureTriggerRef.current = null
       ensureRunningRef.current = null
       icicleToggleTriggerRef.current = null
+      lightTriggerRef.current = null
+      // Snow turned off and on again gives the full winter another try.
+      slowFrames.set(false)
       frogActionsRef.current = { press: () => {}, click: () => {} }
       stopLoop()
       tinkle.dispose()
@@ -1543,6 +1647,7 @@ export function SnowCanvas() {
       window.removeEventListener('pointerup', onTouchEnd)
       window.removeEventListener('pointercancel', onTouchEnd)
       window.removeEventListener('click', onIcicleTap)
+      icicleCanvas.removeEventListener('contextrestored', onIceRestored)
       window.removeEventListener('blur', onPointerReset)
       document.removeEventListener('pointerleave', onPointerReset)
       window.removeEventListener('keydown', onInput)
@@ -1557,6 +1662,12 @@ export function SnowCanvas() {
     if (!mounted) return
     icicleToggleTriggerRef.current?.(iciclesEnabled)
   }, [mounted, iciclesEnabled])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the trigger reads the light winter from its ref
+  useEffect(() => {
+    if (!mounted) return
+    lightTriggerRef.current?.()
+  }, [mounted, light])
 
   // Tag remounted/updated cards with their previous column before paint so CSS frost transitions run.
   // biome-ignore lint/correctness/useExhaustiveDependencies: board items and filters trigger column moves

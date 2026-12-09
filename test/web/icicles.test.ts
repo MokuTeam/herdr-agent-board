@@ -1,4 +1,9 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import {
+  createIcicleSpriteCache,
+  drawStaticIcicles,
+  forgetStaticIcicles,
+} from '../../web/src/components/IcicleRenderer.ts'
 import {
   ageIcicles,
   COLUMN_MAX_PX,
@@ -24,6 +29,7 @@ import {
   iciclesHasDynamic,
   isFastIcicles,
   JOLT_SNAP_PX,
+  LENGTH_SLACK_PX,
   LIP_TOOTH_MAX_PX,
   LONG_ICICLE_RATIO,
   MARK_SIDE_LEFT,
@@ -1403,5 +1409,397 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     expect(primaryPeak).toBeGreaterThan(0.05)
     expect(primaryPeak).toBeLessThan(0.105)
     expect(rebound).toBeLessThan(0.008)
+  })
+})
+
+describe('the static layer draws only what changed, and the light winter (#1206)', () => {
+  type Calls = { clearRect: number[][]; drawImage: number }
+  /** A canvas context that counts the rects it clears and the pictures it stamps. */
+  function countingCtx(): { ctx: CanvasRenderingContext2D; calls: Calls; reset(): void } {
+    const calls: Calls = { clearRect: [], drawImage: 0 }
+    const ctx = new Proxy(
+      {},
+      {
+        get: (_t, key) => {
+          if (key === 'clearRect') return (...rect: number[]) => calls.clearRect.push(rect)
+          if (key === 'drawImage') return () => calls.drawImage++
+          if (key === 'createLinearGradient' || key === 'createRadialGradient') return () => ({ addColorStop() {} })
+          return () => {}
+        },
+        set: () => true,
+      },
+    ) as unknown as CanvasRenderingContext2D
+    return {
+      ctx,
+      calls,
+      reset() {
+        calls.clearRect = []
+        calls.drawImage = 0
+      },
+    }
+  }
+  // Every sprite's own canvas draws into this one: a clearRect on it is one sprite drawn anew.
+  const sprites = countingCtx()
+  const g = globalThis as { document?: unknown }
+  let had: PropertyDescriptor | undefined
+
+  /** A sprite's canvas: `drawn` counts the times its picture was drawn anew. */
+  type SpriteCanvas = { width: number; height: number; id: number; drawn: number; getContext(): unknown }
+  let made = 0
+  function spriteCanvas(): SpriteCanvas {
+    const ctx = new Proxy(sprites.ctx, {
+      get: (target, key) => {
+        if (key !== 'clearRect') return Reflect.get(target, key)
+        return (...rect: number[]) => {
+          canvas.drawn++
+          sprites.calls.clearRect.push(rect)
+        }
+      },
+    })
+    const canvas: SpriteCanvas = { width: 0, height: 0, id: ++made, drawn: 0, getContext: () => ctx }
+    return canvas
+  }
+
+  /**
+   * A layer canvas that keeps, pixel by pixel, which sprites were stamped on it, where and in what
+   * order: two of them alike hold the same picture. A sprite stamped turned (one stuck in a heap)
+   * marks all its length can reach around its foot.
+   */
+  function rasterLayer(pxW: number, pxH: number) {
+    const px = new Uint32Array(pxW * pxH)
+    type State = { clip: number[]; shift: number[]; turn: number; alpha: number }
+    let scale = 1
+    let now: State = { clip: [0, 0, pxW, pxH], shift: [0, 0], turn: 0, alpha: 1 }
+    let path = now.clip
+    const saved: State[] = []
+    const layer = { px, fullClears: 0, ctx: null as unknown as CanvasRenderingContext2D }
+    /** The canvas pixels a rect in CSS px touches, within the clip. */
+    const box = (x: number, y: number, w: number, h: number): number[] => [
+      Math.max(now.clip[0] as number, Math.floor(x * scale + 1e-6)),
+      Math.max(now.clip[1] as number, Math.floor(y * scale + 1e-6)),
+      Math.min(now.clip[2] as number, Math.ceil((x + w) * scale - 1e-6)),
+      Math.min(now.clip[3] as number, Math.ceil((y + h) * scale - 1e-6)),
+    ]
+    layer.ctx = {
+      setTransform(a: number) {
+        scale = a
+      },
+      save() {
+        saved.push(now)
+        now = { ...now }
+      },
+      restore() {
+        now = saved.pop() ?? now
+      },
+      beginPath() {},
+      rect(x: number, y: number, w: number, h: number) {
+        path = box(x, y, w, h)
+      },
+      clip() {
+        now.clip = path
+      },
+      translate(x: number, y: number) {
+        now.shift = [(now.shift[0] as number) + x, (now.shift[1] as number) + y]
+      },
+      rotate(angle: number) {
+        now.turn += 1 + angle
+      },
+      scale(_x: number, y: number) {
+        now.turn += 100 * y
+      },
+      set globalAlpha(alpha: number) {
+        now.alpha = alpha
+      },
+      clearRect(x: number, y: number, w: number, h: number) {
+        const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = box(x, y, w, h)
+        if (x0 === 0 && y0 === 0 && x1 === pxW && y1 === pxH) layer.fullClears++
+        for (let py = y0; py < y1; py++) px.fill(0, py * pxW + x0, py * pxW + x1)
+      },
+      drawImage(canvas: SpriteCanvas, x: number, y: number, w: number, h: number) {
+        const left = (now.shift[0] as number) + x
+        const top = (now.shift[1] as number) + y
+        const turned = now.turn !== 0 || now.alpha !== 1
+        const reach = Math.hypot(w, h)
+        const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = turned
+          ? box((now.shift[0] as number) - reach, (now.shift[1] as number) - reach, reach * 2, reach * 2)
+          : box(left, top, w, h)
+        let token = canvas.id * 7919 + canvas.drawn * 104_729
+        for (const part of [left * scale, top * scale, now.turn, now.alpha]) {
+          token = Math.imul(token ^ Math.round(part * 64), 0x9e3779b1)
+        }
+        const ox = Math.floor(left * scale)
+        const oy = Math.floor(top * scale)
+        for (let py = y0; py < y1; py++) {
+          for (let qx = x0; qx < x1; qx++) {
+            const i = py * pxW + qx
+            px[i] = Math.imul((px[i] as number) ^ token, 0x85ebca6b) + (py - oy) * 4099 + (qx - ox)
+          }
+        }
+      },
+    } as unknown as CanvasRenderingContext2D
+    return layer
+  }
+
+  beforeAll(() => {
+    had = Object.getOwnPropertyDescriptor(g, 'document')
+    Object.defineProperty(g, 'document', {
+      configurable: true,
+      writable: true,
+      value: { createElement: spriteCanvas },
+    })
+  })
+  afterAll(() => {
+    if (had) Object.defineProperty(g, 'document', had)
+    else delete g.document
+  })
+
+  /** Five stacks of eight cards days cold, and one more card 60 px under the last stack, which its icicles reach. */
+  function stacks(): CardRect[] {
+    const rects: CardRect[] = []
+    for (let c = 0; c < 5; c++) {
+      for (let r = 0; r < 8; r++)
+        rects.push(coldCard(`rest-${c}-${r}`, 20 + c * 260, 40 + r * 68, (2 + r) * 86_400, 'idle', 240, 60))
+    }
+    rects.push(coldCard('rest-under', 20 + 4 * 260, 40 + 7 * 68 + 60 + 60, 5 * 86_400, 'idle', 240, 60))
+    return rects
+  }
+
+  test('a resting board measured again and again draws nothing, and a card that got colder draws its own ice only', () => {
+    const rects = stacks()
+    const { snow, world, rand } = frozen(rects, 1400, 900)
+    // A page whose frames rest, as the light winter's ice always does.
+    world.still = true
+    const cache = createIcicleSpriteCache()
+    const layer = countingCtx()
+    let now = NOW
+    const measure = (next: CardRect[]) => {
+      syncIcicles(world, snow, next, { rand, now })
+      if (world.staticDirty) drawStaticIcicles(layer.ctx, world, cache, false, 1, 1400, 900)
+    }
+    world.staticDirty = true
+    measure(rects)
+    // The first pass is the whole layer: one clear of all of it, and every lip and icicle stamped.
+    expect(layer.calls.clearRect).toEqual([[0, 0, 1400, 900]])
+    const stamped = layer.calls.drawImage
+    expect(stamped).toBeGreaterThan(41)
+
+    // A toolbar folding as the page scrolls asks for a measure every frame. Two seconds of them: the ice
+    // has not grown a step, and nothing is cleared, stamped or drawn anew.
+    layer.reset()
+    sprites.reset()
+    for (let i = 0; i < 120; i++) {
+      now += 1000 / 60
+      measure(rects)
+    }
+    expect(layer.calls.clearRect).toEqual([])
+    expect(layer.calls.drawImage).toBe(0)
+    expect(sprites.calls.clearRect).toEqual([])
+
+    // One card got a week colder: its lip is drawn anew, and the layer clears and stamps only around it.
+    const colder = rects.map(r => (r.id === 'rest-0-0' ? { ...r, cold: NOW - 9 * DAY_MS } : r))
+    measure(colder)
+    expect(sprites.calls.clearRect.length).toBeGreaterThan(0)
+    expect(layer.calls.clearRect.length).toBeGreaterThan(0)
+    for (const [, , w = 0, h = 0] of layer.calls.clearRect) expect(w * h).toBeLessThan((1400 * 900) / 20)
+    expect(layer.calls.drawImage).toBeGreaterThan(0)
+    expect(layer.calls.drawImage).toBeLessThan(stamped / 4)
+  })
+
+  test('a card a rounded pixel off moves its ice with it and draws no icicle a pixel longer or shorter', () => {
+    const rects = stacks()
+    const { snow, world, rand } = frozen(rects, 1400, 900)
+    world.still = true
+    const cache = createIcicleSpriteCache()
+    const layer = countingCtx()
+    let now = NOW
+    const measure = (next: CardRect[]) => {
+      now += 1000 / 60
+      syncIcicles(world, snow, next, { rand, now })
+      if (world.staticDirty) drawStaticIcicles(layer.ctx, world, cache, false, 1, 1400, 900)
+    }
+    world.staticDirty = true
+    measure(rects)
+    const above = activeIciclesFor(world, 'rest-4-7')
+    // Some of its icicles stand on the card below as columns, the others end where its room does.
+    expect(above.some(ic => ic.column)).toBe(true)
+    expect(above.some(ic => !ic.column)).toBe(true)
+    const lengths = above.map(ic => ic.length)
+    const stamped = layer.calls.drawImage
+
+    // The card below is laid out a px lower, then where it was (layout rounds as the toolbar folds).
+    const lower = rects.map(r => (r.id === 'rest-under' ? { ...r, top: r.top + 1 } : r))
+    layer.reset()
+    sprites.reset()
+    for (let i = 0; i < 10; i++) {
+      measure(i % 2 === 0 ? lower : rects)
+      expect(above.map(ic => ic.length)).toEqual(lengths)
+    }
+    expect(sprites.calls.clearRect).toEqual([])
+    // Its own lip moved with it: each time that corner of the layer is stamped again, never all of it.
+    expect(layer.calls.drawImage).toBeGreaterThan(0)
+    expect(layer.calls.drawImage / 10).toBeLessThan(stamped / 4)
+    for (const [, , w = 0, h = 0] of layer.calls.clearRect) expect(w * h).toBeLessThan((1400 * 900) / 10)
+
+    // Further off than LENGTH_SLACK_PX the ice does follow: the columns stand on the card again.
+    const far = rects.map(r => (r.id === 'rest-under' ? { ...r, top: r.top + LENGTH_SLACK_PX + 1 } : r))
+    measure(far)
+    for (const ic of above) if (ic.column) expect(ic.length).toBeGreaterThan(lengths[above.indexOf(ic)] as number)
+  })
+
+  test('what a pass over the changes leaves on the layer is what a pass over all of it draws', () => {
+    const W = 1500
+    const H = 1000
+    // 28 cards far apart: the ice of each is a place of its own on the layer.
+    let rects: CardRect[] = []
+    for (let c = 0; c < 7; c++) {
+      for (let r = 0; r < 4; r++)
+        rects.push(coldCard(`px-${c}-${r}`, 20 + c * 210, 20 + r * 240, (1 + r + c) * 86_400, 'idle', 150, 40))
+    }
+    const { snow, world, rand } = frozen(rects, W, H)
+    world.still = true
+    const cache = createIcicleSpriteCache()
+    let dpr = 1
+    let dark = false
+    let part = rasterLayer(W * dpr, H * dpr)
+    let whole = rasterLayer(W * dpr, H * dpr)
+    let now = NOW
+    /** Brings one layer up to date by what changed and draws all of it on another: the two are alike. */
+    const check = (what: string) => {
+      drawStaticIcicles(part.ctx, world, cache, dark, dpr, W, H)
+      forgetStaticIcicles(cache)
+      drawStaticIcicles(whole.ctx, world, cache, dark, dpr, W, H)
+      let differ = 0
+      let ink = 0
+      for (let i = 0; i < whole.px.length; i++) {
+        if (whole.px[i] !== 0) ink++
+        if (whole.px[i] !== part.px[i]) differ++
+      }
+      expect(`${what}: ${differ} pixels differ`).toBe(`${what}: 0 pixels differ`)
+      expect(ink).toBeGreaterThan(1000)
+    }
+    const sync = (what: string) => {
+      now += 1000 / 60
+      syncIcicles(world, snow, rects, { rand, now })
+      check(what)
+    }
+    world.staticDirty = true
+    check('the first pass')
+    expect(part.fullClears).toBe(1)
+
+    rects = rects.map((r, i) => (i % 4 === 0 ? { ...r, top: r.top + 1 } : r))
+    sync('cards a rounded pixel off')
+    rects = rects.map(r => (r.id === 'px-0-0' ? { ...r, cold: NOW - 12 * DAY_MS } : r))
+    sync('a card got colder')
+    const gone = must(rects[9], 'card')
+    rects = rects.filter(r => r !== gone)
+    sync('a card gone')
+    rects = [...rects, coldCard('px-new', gone.left + 30, gone.top + 6, 6 * 86_400, 'idle', 150, 40)]
+    sync('a card come')
+    const a = must(rects[2], 'card')
+    const b = must(rects[20], 'card')
+    rects = rects.map(r =>
+      r === a ? { ...r, left: b.left, top: b.top } : r === b ? { ...r, left: a.left, top: a.top } : r,
+    )
+    sync('two cards swapped')
+    // All of these were passes over the changes alone.
+    expect(part.fullClears).toBe(1)
+
+    // More places changed at once than a pass keeps apart: it draws all of the layer.
+    rects = rects.map(r => ({ ...r, top: r.top + 7 }))
+    sync('every card moved')
+    expect(part.fullClears).toBe(2)
+
+    // An icicle stuck in a heap over a card's ice melts where it stands, and is gone.
+    const under = must(rects[3], 'card')
+    const stuck = must(world.stuck[0], 'stuck slot')
+    Object.assign(stuck, { active: true, seed: 77, angle: 0.7, length: 30, baseWidth: 8, age: 0, life: 10 })
+    stuck.x = under.left + 80
+    stuck.y = under.top + 40 + 20
+    world.stuckCount = 1
+    check('an icicle stuck in a heap')
+    stuck.age = 8
+    check('half melted')
+    stuck.active = false
+    world.stuckCount = 0
+    check('melted away')
+
+    // An icicle that swings is drawn elsewhere meanwhile, and comes back.
+    const swinging = firstIcicle(world, 'px-1-1')
+    swinging.isDynamic = true
+    check('an icicle in motion')
+    swinging.isDynamic = false
+    check('calm again')
+
+    // Every sprite is drawn anew for the other theme, which is all of the layer again.
+    dark = true
+    check('the other theme')
+    expect(part.fullClears).toBe(3)
+
+    // A denser screen: new canvases, and the layer is drawn at the new scale without being told.
+    dpr = 1.5
+    part = rasterLayer(W * dpr, H * dpr)
+    whole = rasterLayer(W * dpr, H * dpr)
+    check('a denser screen')
+    expect(part.fullClears).toBe(1)
+    rects = rects.map((r, i) => (i % 5 === 0 ? { ...r, top: r.top + 1, left: r.left + 1 } : r))
+    sync('a rounded pixel off on the denser screen')
+    expect(part.fullClears).toBe(1)
+  })
+
+  test('the light winter fuses no cards, frosts no sides and stands still, and ice that was fused parts without a shard', () => {
+    const rects = [coldCard('top', 40, 100, 5 * 86_400), coldCard('under', 40, 168, 5 * 86_400)]
+    const full = frozen(rects)
+    expect(must(activeFringeFor(full.world, 'top'), 'lip').seam).toBeGreaterThan(0)
+
+    const board = makeBoard()
+    const light = createIcicleWorld({ still: true, plain: true })
+    syncCards(board.snow, rects, { seed: true })
+    syncIcicles(light, board.snow, rects, { seed: true, rand: board.rand, now: NOW })
+    const lip = must(activeFringeFor(light, 'top'), 'lip')
+    expect(lip.seam).toBe(0)
+    expect(lip.progress).toBeGreaterThan(0.9)
+    expect(activeIciclesFor(light, 'under').length).toBeGreaterThan(0)
+
+    // The lip's sprite without the frost that creeps up the card's sides is that much lower.
+    const fullCache = createIcicleSpriteCache()
+    const lightCache = createIcicleSpriteCache()
+    full.world.staticDirty = true
+    const lightLayer = countingCtx()
+    drawStaticIcicles(countingCtx().ctx, full.world, fullCache, false, 1, 1000, 800)
+    drawStaticIcicles(lightLayer.ctx, light, lightCache, false, 1, 1000, 800)
+    const fullLip = must(fullCache.fringeSprites[must(activeFringeFor(full.world, 'under'), 'lip').slot], 'sprite')
+    const lightLip = must(lightCache.fringeSprites[must(activeFringeFor(light, 'under'), 'lip').slot], 'sprite')
+    expect(fullLip.cssH - lightLip.cssH).toBeGreaterThan(15)
+
+    // Ten seconds of frames grow nothing, drip nothing and move nothing.
+    const before = iceOf(light, 'under')
+    for (let i = 0; i < 600; i++) {
+      light.nowMs += 1000 / 60
+      stepIcicles(light, board.snow, 1 / 60, { rand: board.rand })
+    }
+    expect(iceOf(light, 'under')).toEqual(before)
+    expect(iciclesHasDynamic(light)).toBe(false)
+    expect(light.dripCount).toBe(0)
+
+    // A card measured a rounded pixel off keeps its ice where the layer has it: nothing is drawn. Three
+    // pixels off, the ice goes with it.
+    const nudged = (by: number) => rects.map(r => (r.id === 'under' ? { ...r, top: r.top + by } : r))
+    lightLayer.reset()
+    for (const by of [1, 0, 1, 0]) {
+      syncIcicles(light, board.snow, nudged(by), { rand: board.rand, now: NOW })
+      drawStaticIcicles(lightLayer.ctx, light, lightCache, false, 1, 1000, 800)
+    }
+    expect(lightLayer.calls.clearRect).toEqual([])
+    expect(lightLayer.calls.drawImage).toBe(0)
+    syncIcicles(light, board.snow, nudged(3), { rand: board.rand, now: NOW })
+    drawStaticIcicles(lightLayer.ctx, light, lightCache, false, 1, 1000, 800)
+    expect(lightLayer.calls.drawImage).toBeGreaterThan(0)
+
+    // A page that goes light (slow frames, the setting): its seams part quietly.
+    full.world.plain = true
+    full.world.still = true
+    syncIcicles(full.world, full.snow, rects, { rand: full.rand, now: NOW + 1000 })
+    expect(must(activeFringeFor(full.world, 'top'), 'lip').seam).toBe(0)
+    expect(full.world.shardCount).toBe(0)
   })
 })
