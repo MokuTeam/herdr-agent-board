@@ -1238,6 +1238,28 @@ describe('heaps and the layout (#1058)', () => {
     expect(w.floor).toBeNull()
   })
 
+  test('a long board keeps its floor at its end, panel open or folded, and on a phone (#1220)', () => {
+    // [layer width, page length] in CSS px: the board beside the open panel, the same board with
+    // the panel folded on a 2400 px window, and a phone's one long column.
+    for (const [width, height] of [
+      [1290, 7000],
+      [2340, 7000],
+      [2340, 9600],
+      [390, 20_000],
+    ] as const) {
+      const w = createSnowWorld(0, 0, { prefill: false })
+      resizeGrid(w, width, height)
+      expect(w.floor?.row).toBe(Math.floor(height / CELL) - 1)
+      // Its canvas stays within what a browser draws on a side.
+      expect(w.capRows * SCALE).toBeLessThanOrEqual(32_767)
+    }
+    // The longest grid there may be, a narrow one, too.
+    const w = createSnowWorld(0, 0, { prefill: false })
+    resizeGrid(w, 200, 100_000)
+    expect(w.rows).toBe(MAX_ROWS)
+    expect(w.capRows * SCALE).toBeLessThanOrEqual(32_767)
+  })
+
   test('a layout change of many cards at once is a new layout: nothing pours', () => {
     const { w, rand } = grid(1500, 900)
     const at = (dx: number) =>

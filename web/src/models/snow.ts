@@ -35,9 +35,16 @@ export const SCALE = 2
 const TILE_SHIFT = 4
 export const TILE = 1 << TILE_SHIFT
 export const MAX_COLS = 1536
-export const MAX_ROWS = 4096
-/** The most cells a grid may have: the layer's canvas is SCALE * SCALE pixels a cell, 64 MB at this many. */
-export const MAX_CELLS = 4_000_000
+/**
+ * The most rows a grid may have (30720 CSS px of page): with the spare rows (spareRows) its canvas
+ * stays under the 32767 px a browser draws on a side. A phone's one long column reaches it first.
+ */
+export const MAX_ROWS = 15_360
+/**
+ * The most cells a grid may have: the layer's canvas is SCALE * SCALE pixels a cell, 96 MB at this
+ * many. A board 2400 px wide keeps its floor (and its frog) down to about 9700 px of page (#1220).
+ */
+export const MAX_CELLS = 6_000_000
 /** Rows kept spare below the page's bottom, so a page that grows a little needs no new grid. */
 export const ROW_SLACK = 256
 export const MAX_GRAINS = 40_000
@@ -635,7 +642,7 @@ function wipe(w: SnowWorld): void {
 export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'same' | 'grown' | 'reset' {
   const cols = Math.max(0, Math.min(MAX_COLS, Math.ceil(widthPx / CELL)))
   const asked = Math.max(0, Math.floor(heightPx / CELL))
-  // shortcut: a page longer than the grid may be (MAX_ROWS, MAX_CELLS) has snow on its first rows only and no floor; draw the layer in strips if boards get that long
+  // shortcut: a page longer than the grid may be (MAX_ROWS, MAX_CELLS) has snow on its first rows only and no floor, nor frog; draw the layer in strips if boards outgrow it
   const most = Math.min(MAX_ROWS, cols > 0 ? Math.floor(MAX_CELLS / cols) - ROW_SLACK : 0)
   const rows = Math.max(0, Math.min(most, asked))
   const floored = asked <= most && rows > 8

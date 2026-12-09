@@ -53,7 +53,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   // The frames asked for and not yet run, the tiles put on the heap layer, and what a test moves.
   const pending = new Map<number, FrameRequestCallback>()
   const seen = { puts: 0 }
-  const page = { fold: 0, shift: 0, reducedMotion: false, phone: false }
+  const page = { fold: 0, shift: 0, reducedMotion: false, phone: false, width: 1000, height: 900 }
   let clock = performance.now()
 
   /** Runs the frames asked for, `n` times over, `stepMs` apart. */
@@ -129,9 +129,9 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         const top = (el.getAttribute('data-key') === 'a' ? 120 : 300) - page.fold + page.shift
         return { left: 40, top, width: 260, height: 140 }
       }
-      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 - page.fold }
-      if (el.classList.contains('snow-layer')) return { left: 0, top: 48 - page.fold, width: 1000, height: 0 }
-      return { left: 0, top: 0, width: 1000, height: 900 - page.fold }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: page.width, height: 48 - page.fold }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48 - page.fold, width: page.width, height: 0 }
+      return { left: 0, top: 0, width: page.width, height: page.height - page.fold }
     }
     const proto = win.HTMLElement.prototype
     const rect = win.Element.prototype.getBoundingClientRect
@@ -758,6 +758,62 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     } finally {
       win.localStorage.setItem(SNOW_KEY, '1')
       await unmount()
+    }
+  })
+
+  test('the frog and the floor stay at the end of a long board when the panel folds or opens, in both themes and on a phone (#1220)', async () => {
+    const html = win.document.documentElement
+    const theme = html.getAttribute('data-theme')
+    /** The board laid out `w` px wide and `h` px long, measured as after a fold: a width change settles first. */
+    const lay = async (w: number, h: number, settle: () => Promise<void>) => {
+      page.width = w
+      page.height = h
+      win.dispatchEvent(new win.Event('resize'))
+      await settle()
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 200))
+      })
+      await settle()
+    }
+    const frogAt = () => {
+      const btn = win.document.querySelector<HTMLElement>('button.snow-frog')
+      return Number(/translate3d\((-?[\d.]+)px/.exec(btn?.style.transform ?? '')?.[1] ?? Number.NaN)
+    }
+    try {
+      for (const look of ['dark', 'light']) {
+        html.setAttribute('data-theme', look)
+        page.width = 1290
+        page.height = 7000
+        const { settle, unmount } = await mount()
+        try {
+          const stage = win.document.querySelector<HTMLElement>('.snow-frog-stage')
+          const track = win.document.querySelector<HTMLElement>('.snow-frog-track')
+          // The panel open: the board beside it, 7000 px long.
+          await lay(1290, 7000, settle)
+          expect(stage?.hidden).toBe(false)
+          const open = frogAt()
+          // The panel folded on a 2400 px window: the board widens, the frog keeps to its right end.
+          await lay(2340, 7000, settle)
+          expect(stage?.hidden).toBe(false)
+          expect(track?.style.width).toBe('2340px')
+          expect(frogAt() - open).toBe(2340 - 1290)
+          // And opened again.
+          await lay(1290, 7000, settle)
+          expect(stage?.hidden).toBe(false)
+          expect(frogAt()).toBe(open)
+          // A phone: one column, 20000 px long.
+          await lay(390, 20_000, settle)
+          expect(stage?.hidden).toBe(false)
+          expect(track?.style.height).toBe(`${20_000 - 48}px`)
+        } finally {
+          await unmount()
+        }
+      }
+    } finally {
+      page.width = 1000
+      page.height = 900
+      if (theme === null) html.removeAttribute('data-theme')
+      else html.setAttribute('data-theme', theme)
     }
   })
 
