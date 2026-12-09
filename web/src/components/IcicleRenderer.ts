@@ -1,14 +1,29 @@
-// Cached offscreen sprites and canvas drawing for winter icicles (#1197), plus optional subtle
+// Cached offscreen sprites and canvas drawing for winter ice (#1197, #1203), plus optional subtle
 // glassy shatter tinkle when Sleigh bells sound is on.
 //
-// Each star icicle slot and tight-gap frost fringe slot keeps one small offscreen sprite redrawn
-// only when its rounded size changes by at least a pixel or when theme/density/crack changes.
-// Calm attached icicles and fringes stamp onto a page-space layer (which scrolls natively with the
-// cards); dynamic motion draws onto the viewport overlay canvas with zero per-frame allocations.
+// Each star icicle slot keeps one small offscreen sprite, and each card's lip one sprite of about
+// the card's width that holds its ledge, teeth and beads, the frost on its sides and the seam to
+// the card under it. A sprite is redrawn only when what it shows changes by a step (a pixel of
+// length, a 1/LIP_STEPS of level, a chip, a seam's cover, theme or density). Calm attached ice
+// stamps onto a page-space layer (which scrolls natively with the cards); dynamic motion draws
+// onto the viewport overlay canvas with zero per-frame allocations.
 
 import {
-  FRINGE_MAX_PX,
+  createClusterLayout,
+  FROST_BAND_PX,
+  FROST_UP_PX,
+  type FrostFringe,
+  frostAmount,
   type IcicleWorld,
+  LIP_STEPS,
+  LIP_TOOTH_MAX_PX,
+  layoutClusters,
+  lipThickness,
+  lipToothLength,
+  MARK_BOTTOM_LEFT,
+  MARK_BOTTOM_RIGHT,
+  MARK_SIDE_LEFT,
+  MARK_SIDE_RIGHT,
   MAX_DRIPS,
   MAX_FALLING,
   MAX_FRINGES,
@@ -16,6 +31,9 @@ import {
   MAX_SHARDS,
   MAX_SPLASHES,
   MAX_STUCK,
+  SEAM_MAX_GAP_PX,
+  SEAM_STEPS,
+  smoothstep,
 } from '../models/icicles.ts'
 import type { SnowWorld } from '../models/snow.ts'
 
@@ -23,11 +41,18 @@ const PROFILE_STATIONS = 14
 const PAD_X = 6
 const PAD_TOP = 5
 const PAD_BOTTOM = 4
+const LIP_PAD_X = 3
+const LIP_SAMPLES = 96
+const BUCKETS = 32
 
 // Pre-allocated scratch arrays for sprite silhouette building (never allocated per frame).
 const stationY = new Float32Array(PROFILE_STATIONS + 1)
 const leftEdge = new Float32Array(PROFILE_STATIONS + 1)
 const rightEdge = new Float32Array(PROFILE_STATIONS + 1)
+const lipX = new Float32Array(LIP_SAMPLES + 1)
+const lipTop = new Float32Array(LIP_SAMPLES + 1)
+const lipBottom = new Float32Array(LIP_SAMPLES + 1)
+const lipClusters = createClusterLayout()
 
 // Pre-allocated irregular shard polygon templates (normalized unit offsets).
 const SHARD_SHAPES: readonly (readonly [number, number][])[] = [
@@ -91,6 +116,16 @@ interface SpriteSlot {
   drawnDpr: number
   drawnCracked: boolean
   drawnChipMask: number
+  drawnLean: number
+  drawnColumn: boolean
+  drawnSeam: number
+  drawnGap: number
+  drawnSeamGap: number
+  drawnSeamFrom: number
+  drawnSeamTo: number
+  drawnFrostH: number
+  drawnMark: number
+  drawnCorner: number
   cssW: number
   cssH: number
   rootX: number
@@ -115,6 +150,16 @@ function makeSlot(): SpriteSlot {
     drawnDpr: 0,
     drawnCracked: false,
     drawnChipMask: 0,
+    drawnLean: 0,
+    drawnColumn: false,
+    drawnSeam: -1,
+    drawnGap: -1,
+    drawnSeamGap: -1,
+    drawnSeamFrom: -1,
+    drawnSeamTo: -1,
+    drawnFrostH: -1,
+    drawnMark: -1,
+    drawnCorner: -1,
     cssW: 0,
     cssH: 0,
     rootX: 0,
@@ -141,7 +186,35 @@ function hashStep(seed: number, n: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 0x100000000
 }
 
-function buildProfile(length: number, drawWidth: number, seed: number): void {
+/** A sprite's canvas and context, sized to `cssW` x `cssH` at `dpr`, cleared; null without a DOM. */
+function prepare(slot: SpriteSlot, cssW: number, cssH: number, dpr: number): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null
+  const pxW = Math.max(1, Math.ceil(cssW * dpr))
+  const pxH = Math.max(1, Math.ceil(cssH * dpr))
+  if (!slot.canvas) {
+    slot.canvas = document.createElement('canvas')
+    slot.ctx = slot.canvas.getContext('2d')
+  }
+  const canvas = slot.canvas
+  const ctx = slot.ctx
+  if (!ctx) return null
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW
+    canvas.height = pxH
+  }
+  slot.cssW = cssW
+  slot.cssH = cssH
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cssW, cssH)
+  return ctx
+}
+
+/**
+ * An icicle's silhouette: a slender taper with freeze-ring bulges down to a fine tip, its tip
+ * shifted `leanPx` sideways. A column (`column`) narrows to a waist and flares into a rime foot
+ * where it meets the card below.
+ */
+function buildProfile(length: number, drawWidth: number, seed: number, leanPx: number, column: boolean): void {
   const halfBase = drawWidth * 0.5
   const tipShift = (hashStep(seed, 30) - 0.5) * 0.85
   const phase1 = hashStep(seed, 31) * Math.PI * 2
@@ -150,12 +223,13 @@ function buildProfile(length: number, drawWidth: number, seed: number): void {
   for (let i = 0; i <= PROFILE_STATIONS; i++) {
     const t = i / PROFILE_STATIONS
     stationY[i] = t * length
-    // Visibly slender icicle taper with slight freeze-ring bulges down to a fine crystal tip.
-    const taper = (1 - t) ** 1.32
+    const taper = column ? 0.22 + 0.78 * (1 - t) ** 1.6 : (1 - t) ** 1.32
     const ring = 1 + 0.1 * Math.sin(t * Math.PI * 2 * rings + phase1) * (1 - t * 0.45)
     const ripple = 1 + 0.05 * Math.sin(t * Math.PI * 5.6 + phase2) * (1 - t * 0.65)
-    const half = i === PROFILE_STATIONS ? 0.35 : Math.max(0.45, halfBase * taper * ring * ripple)
-    const wobble = (hashStep(seed, 40 + i) - 0.5) * 0.48 * (1 - t * 0.35) + tipShift * t
+    const foot = column ? halfBase * 1.05 * smoothstep(0.55, 1, t) ** 1.5 : 0
+    const half = !column && i === PROFILE_STATIONS ? 0.35 : Math.max(0.45, halfBase * taper * ring * ripple + foot)
+    const bend = column ? leanPx * Math.sin(t * Math.PI) * 0.6 : leanPx * t ** 1.4
+    const wobble = (hashStep(seed, 40 + i) - 0.5) * 0.48 * (1 - t * 0.35) + tipShift * t * (column ? 0 : 1) + bend
     leftEdge[i] = wobble - half
     rightEdge[i] = wobble + half
   }
@@ -197,6 +271,24 @@ function traceProfile(ctx: CanvasRenderingContext2D, rootX: number, rootY: numbe
   ctx.closePath()
 }
 
+/** The shaded side's colour at alpha `a`, fading out down an icicle `len` px long so its tip stays clear. */
+function shadeDown(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  len: number,
+  dark: boolean,
+  a: number,
+): CanvasGradient | string {
+  const g = ctx.createLinearGradient?.(rx, ry, rx, ry + len)
+  if (!g) return dark ? 'rgba(84, 136, 204, 0.3)' : 'rgba(58, 92, 140, 0.4)'
+  const rgb = dark ? '84, 136, 204' : '52, 86, 134'
+  g.addColorStop(0, `rgba(${rgb}, ${a})`)
+  g.addColorStop(0.72, `rgba(${rgb}, ${a * 0.8})`)
+  g.addColorStop(1, `rgba(${rgb}, 0)`)
+  return g
+}
+
 function renderSprite(
   slot: SpriteSlot,
   length: number,
@@ -206,11 +298,14 @@ function renderSprite(
   dark: boolean,
   dpr: number,
   cracked: boolean,
+  lean = 0,
+  column = false,
 ): SpriteSlot | null {
   const roundedLen = Math.max(1, Math.round(length))
   const growFrac = Math.min(1, length / Math.max(1, fullLength))
   const drawWidth = baseWidth * (0.45 + 0.55 * growFrac)
   const roundedW = Math.max(3, Math.round(drawWidth * 2))
+  const leanPx = Math.round(lean * roundedLen * 2) / 2
   if (
     slot.canvas &&
     slot.drawnLen === roundedLen &&
@@ -218,28 +313,17 @@ function renderSprite(
     slot.drawnSeed === seed &&
     slot.drawnDark === dark &&
     slot.drawnDpr === dpr &&
-    slot.drawnCracked === cracked
+    slot.drawnCracked === cracked &&
+    slot.drawnLean === leanPx &&
+    slot.drawnColumn === column
   ) {
     return slot
   }
-  if (typeof document === 'undefined') return null
-
-  const cssW = Math.ceil(drawWidth + PAD_X * 2)
+  const footPad = column ? Math.ceil(drawWidth * 0.6) : 0
+  const cssW = Math.ceil(drawWidth + Math.abs(leanPx) + PAD_X * 2 + footPad * 2)
   const cssH = Math.ceil(roundedLen + PAD_TOP + PAD_BOTTOM)
-  const pxW = Math.max(1, Math.ceil(cssW * dpr))
-  const pxH = Math.max(1, Math.ceil(cssH * dpr))
-
-  if (!slot.canvas) {
-    slot.canvas = document.createElement('canvas')
-    slot.ctx = slot.canvas.getContext('2d')
-  }
-  const canvas = slot.canvas
-  const ctx = slot.ctx
+  const ctx = prepare(slot, cssW, cssH, dpr)
   if (!ctx) return null
-  if (canvas.width !== pxW || canvas.height !== pxH) {
-    canvas.width = pxW
-    canvas.height = pxH
-  }
 
   slot.drawnLen = roundedLen
   slot.drawnWidth = roundedW
@@ -247,42 +331,43 @@ function renderSprite(
   slot.drawnDark = dark
   slot.drawnDpr = dpr
   slot.drawnCracked = cracked
-  slot.cssW = cssW
-  slot.cssH = cssH
-  slot.rootX = cssW * 0.5
+  slot.drawnLean = leanPx
+  slot.drawnColumn = column
+  slot.rootX = PAD_X + footPad + drawWidth * 0.5 + Math.max(0, -leanPx)
   slot.rootY = PAD_TOP
-
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
 
   const rx = slot.rootX
   const ry = slot.rootY
-  buildProfile(roundedLen, drawWidth, seed)
+  buildProfile(roundedLen, drawWidth, seed, leanPx, column)
+  // A stub just starting to grow is a nub of clear ice: its shadow and rim come in as it lengthens.
+  const edge = 0.3 + 0.7 * smoothstep(3, 14, roundedLen)
 
   // Subtle cool drop shadow in light theme so translucent ice separates crisply from bright cards.
   if (!dark) {
     ctx.save()
     ctx.translate(0.6, 0.9)
     traceProfile(ctx, rx, ry, drawWidth)
-    ctx.fillStyle = 'rgba(48, 82, 134, 0.18)'
+    ctx.fillStyle = `rgba(48, 82, 134, ${(0.18 * edge).toFixed(3)})`
     ctx.fill()
     ctx.restore()
   }
 
-  // Main translucent body: clear frosted root to pale glacial blue toward the tip.
+  // Main translucent body: clear frosted root to glacial blue, the tip clear as glass.
   traceProfile(ctx, rx, ry, drawWidth)
   const bodyGrad = ctx.createLinearGradient?.(rx, ry, rx, ry + roundedLen)
   if (bodyGrad) {
     if (dark) {
       bodyGrad.addColorStop(0, 'rgba(244, 250, 255, 0.86)')
       bodyGrad.addColorStop(0.24, 'rgba(202, 230, 254, 0.76)')
-      bodyGrad.addColorStop(0.68, 'rgba(154, 202, 244, 0.66)')
-      bodyGrad.addColorStop(1, 'rgba(128, 186, 242, 0.54)')
+      bodyGrad.addColorStop(0.68, 'rgba(154, 202, 244, 0.64)')
+      bodyGrad.addColorStop(0.88, 'rgba(150, 200, 246, 0.42)')
+      bodyGrad.addColorStop(1, 'rgba(164, 208, 248, 0.22)')
     } else {
-      bodyGrad.addColorStop(0, 'rgba(232, 242, 255, 0.92)')
-      bodyGrad.addColorStop(0.28, 'rgba(186, 214, 246, 0.85)')
-      bodyGrad.addColorStop(0.72, 'rgba(146, 184, 232, 0.8)')
-      bodyGrad.addColorStop(1, 'rgba(116, 162, 220, 0.72)')
+      bodyGrad.addColorStop(0, 'rgba(224, 238, 253, 0.95)')
+      bodyGrad.addColorStop(0.3, 'rgba(184, 211, 243, 0.9)')
+      bodyGrad.addColorStop(0.7, 'rgba(150, 188, 234, 0.8)')
+      bodyGrad.addColorStop(0.88, 'rgba(156, 194, 238, 0.52)')
+      bodyGrad.addColorStop(1, 'rgba(170, 204, 242, 0.26)')
     }
     ctx.fillStyle = bodyGrad
   } else {
@@ -290,24 +375,37 @@ function renderSprite(
   }
   ctx.fill()
 
-  // Clipped interior refraction: darker core spear, frosted meniscus fillet, freeze rings, specular streak.
+  // Clipped interior refraction: the shaded side and its core line, frosted meniscus fillet, freeze
+  // rings, specular streak on the lit side.
   ctx.save()
   traceProfile(ctx, rx, ry, drawWidth)
   ctx.clip()
 
-  const coreGrad = ctx.createLinearGradient?.(rx - drawWidth * 0.4, ry, rx + drawWidth * 0.45, ry)
-  if (coreGrad) {
-    if (dark) {
-      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.12)')
-      coreGrad.addColorStop(0.54, 'rgba(84, 142, 208, 0.38)')
-      coreGrad.addColorStop(1, 'rgba(42, 84, 144, 0.22)')
-    } else {
-      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.22)')
-      coreGrad.addColorStop(0.54, 'rgba(68, 114, 180, 0.42)')
-      coreGrad.addColorStop(1, 'rgba(44, 82, 142, 0.26)')
+  // The shaded side: a soft band inside the right edge, and a darker core line nearer the middle.
+  if (roundedLen >= 6) {
+    ctx.beginPath()
+    for (let i = 0; i <= PROFILE_STATIONS - 1; i++) {
+      const l = leftEdge[i] as number
+      const sx = rx + l + ((rightEdge[i] as number) - l) * 0.84
+      const sy = ry + (stationY[i] as number)
+      if (i === 0) ctx.moveTo(sx, sy)
+      else ctx.lineTo(sx, sy)
     }
-    ctx.fillStyle = coreGrad
-    ctx.fillRect(rx - drawWidth, ry, drawWidth * 2, roundedLen + 2)
+    ctx.strokeStyle = shadeDown(ctx, rx, ry, roundedLen, dark, dark ? 0.26 : 0.3)
+    ctx.lineWidth = Math.max(1, drawWidth * 0.28)
+    ctx.lineCap = 'round'
+    ctx.stroke()
+    ctx.beginPath()
+    for (let i = 1; i <= PROFILE_STATIONS - 1; i++) {
+      const l = leftEdge[i] as number
+      const sx = rx + l + ((rightEdge[i] as number) - l) * 0.64
+      const sy = ry + (stationY[i] as number)
+      if (i === 1) ctx.moveTo(sx, sy)
+      else ctx.lineTo(sx, sy)
+    }
+    ctx.strokeStyle = shadeDown(ctx, rx, ry, roundedLen, dark, dark ? 0.42 : 0.56)
+    ctx.lineWidth = Math.max(0.55, drawWidth * 0.08)
+    ctx.stroke()
   }
 
   // Frosted meniscus fillet near the root where ice clings to the card bottom.
@@ -373,14 +471,41 @@ function renderSprite(
 
   ctx.restore()
 
-  // Subtle crystal rim so silhouette reads cleanly on both themes.
+  // A crystal rim so the silhouette reads on both themes: a cool blue-gray edge in light mode,
+  // fading toward the clear tip.
   traceProfile(ctx, rx, ry, drawWidth)
-  ctx.strokeStyle = dark ? 'rgba(218, 240, 255, 0.46)' : 'rgba(84, 128, 188, 0.54)'
-  ctx.lineWidth = 0.72
+  const rimGrad = ctx.createLinearGradient?.(rx, ry, rx, ry + roundedLen)
+  if (rimGrad) {
+    const rgb = dark ? '218, 240, 255' : '62, 92, 130'
+    const a = (dark ? 0.5 : 0.78) * edge
+    rimGrad.addColorStop(0, `rgba(${rgb}, ${a})`)
+    rimGrad.addColorStop(0.75, `rgba(${rgb}, ${a * 0.85})`)
+    rimGrad.addColorStop(1, `rgba(${rgb}, ${a * 0.35})`)
+    ctx.strokeStyle = rimGrad
+  } else {
+    ctx.strokeStyle = dark ? 'rgba(218, 240, 255, 0.46)' : 'rgba(62, 92, 130, 0.7)'
+  }
+  ctx.lineWidth = dark ? 0.72 : 0.85
   ctx.stroke()
 
+  // A column's foot: rime grown up from the card below, frosted white where it meets it.
+  if (column) {
+    const footH = Math.min(12, roundedLen * 0.32)
+    ctx.save()
+    traceProfile(ctx, rx, ry, drawWidth)
+    ctx.clip()
+    const footGrad = ctx.createLinearGradient?.(rx, ry + roundedLen - footH, rx, ry + roundedLen)
+    if (footGrad) {
+      footGrad.addColorStop(0, 'rgba(240, 248, 255, 0)')
+      footGrad.addColorStop(1, dark ? 'rgba(248, 252, 255, 0.78)' : 'rgba(250, 253, 255, 0.92)')
+      ctx.fillStyle = footGrad
+      ctx.fillRect(rx - drawWidth * 2, ry + roundedLen - footH, drawWidth * 4, footH + 1)
+    }
+    ctx.restore()
+  }
+
   // Pinpoint glint near tip.
-  if (roundedLen >= 12) {
+  if (!column && roundedLen >= 12) {
     const tipSparkY = ry + roundedLen * 0.86
     const tipSparkX =
       rx + ((leftEdge[PROFILE_STATIONS - 1] as number) + (rightEdge[PROFILE_STATIONS - 1] as number)) * 0.25
@@ -393,153 +518,654 @@ function renderSprite(
   return slot
 }
 
-function renderFringeSprite(
-  slot: SpriteSlot,
-  width: number,
-  maxToothPx: number,
-  progress: number,
+/** How far the card's bottom contour at `x` (px from its left edge) lies above its bottom edge: 0 but at the rounded corners. */
+function cornerLift(x: number, w: number, r: number): number {
+  const d = x < r ? r - x : x > w - r ? x - (w - r) : 0
+  if (d <= 0) return 0
+  return r - Math.sqrt(Math.max(0, r * r - d * d))
+}
+
+/** The ledge's sample nearest `lx` (px from the card's left edge). */
+function lipSample(lx: number, ox: number): number {
+  const x0 = (lipX[0] as number) - ox
+  const x1 = (lipX[LIP_SAMPLES] as number) - ox
+  return Math.max(0, Math.min(LIP_SAMPLES, Math.round(((lx - x0) / Math.max(1, x1 - x0)) * LIP_SAMPLES)))
+}
+
+function chippedAt(mask: number, x: number, w: number): boolean {
+  if (mask === 0) return false
+  const b = Math.min(BUCKETS - 1, Math.max(0, Math.floor((x / w) * BUCKETS)))
+  return ((mask >>> b) & 1) !== 0
+}
+
+function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.moveTo(x + r, y)
+  ctx.lineTo(x + w - r, y)
+  ctx.arcTo(x + w, y, x + w, y + r, r)
+  ctx.lineTo(x + w, y + h - r)
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
+  ctx.lineTo(x + r, y + h)
+  ctx.arcTo(x, y + h, x, y + h - r, r)
+  ctx.lineTo(x, y + r)
+  ctx.arcTo(x, y, x + r, y, r)
+  ctx.closePath()
+}
+
+/**
+ * Frost creeping up a long-cold card's sides from its bottom corners: a soft glaze and fern-like
+ * crystals inside a FROST_BAND_PX band along each side edge, within the card's padding, kept 3 px
+ * off its bottom edge (the checklist line there) and off a device mark in a bottom corner; none on a
+ * side with a status line along it.
+ */
+function drawSideFrost(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  ry: number,
+  w: number,
+  r: number,
+  frostH: number,
+  cardH: number,
+  frost: number,
   seed: number,
+  mark: number,
+  dark: boolean,
+): void {
+  const band = FROST_BAND_PX * (0.6 + 0.4 * frost)
+  for (let side = 0; side < 2; side++) {
+    const left = side === 0
+    // A status line along this side (a device stripe, a waiting card's accent): no frost over it.
+    if ((mark & (left ? MARK_SIDE_LEFT : MARK_SIDE_RIGHT)) !== 0) continue
+    const taken = (mark & (left ? MARK_BOTTOM_LEFT : MARK_BOTTOM_RIGHT)) !== 0
+    const y0 = ry - (taken ? 16 : 3)
+    const y1 = ry - 3 - frostH
+    if (y0 - y1 < 3) continue
+    const edgeX = left ? ox : ox + w
+    const dir = left ? 1 : -1
+    const salt = 800 + side * 300
+    ctx.save()
+    ctx.beginPath()
+    roundedRectPath(ctx, ox, ry - cardH, w, cardH, r)
+    ctx.clip()
+    ctx.beginPath()
+    ctx.rect(left ? edgeX : edgeX - band, y1, band, y0 - y1)
+    ctx.clip()
+
+    // A glaze that thins toward the top and away from the edge.
+    const glaze = ctx.createLinearGradient?.(edgeX, 0, edgeX + dir * band, 0)
+    if (glaze) {
+      glaze.addColorStop(0, dark ? 'rgba(226, 242, 255, 0.36)' : 'rgba(150, 188, 234, 0.34)')
+      glaze.addColorStop(1, dark ? 'rgba(226, 242, 255, 0)' : 'rgba(150, 188, 234, 0)')
+      ctx.fillStyle = glaze
+    } else {
+      ctx.fillStyle = dark ? 'rgba(226, 242, 255, 0.2)' : 'rgba(150, 188, 234, 0.2)'
+    }
+    ctx.beginPath()
+    ctx.moveTo(edgeX, y0)
+    for (let k = 0; k <= 8; k++) {
+      const t = k / 8
+      const reach = band * (1 - t ** 1.6) * (0.72 + 0.28 * hashStep(seed, salt + k))
+      ctx.lineTo(edgeX + dir * reach, y0 - (y0 - y1) * t)
+    }
+    ctx.lineTo(edgeX, y1)
+    ctx.closePath()
+    ctx.fill()
+
+    // Fern-like crystals: stems up along the edge with short branches reaching up and in.
+    ctx.beginPath()
+    const stems = 2 + Math.round(frost * 3)
+    for (let s = 0; s < stems; s++) {
+      let x = edgeX + dir * (0.7 + hashStep(seed, salt + 20 + s) * band * 0.55)
+      let y = y0 - hashStep(seed, salt + 40 + s) * 3
+      const len = (y0 - y1) * (0.4 + 0.6 * hashStep(seed, salt + 60 + s))
+      const steps = Math.max(2, Math.floor(len / 2.8))
+      ctx.moveTo(x, y)
+      for (let k = 1; k <= steps; k++) {
+        const nx = x + dir * (hashStep(seed, salt + 100 + s * 16 + k) - 0.4) * 0.9
+        const ny = y - len / steps
+        ctx.lineTo(nx, ny)
+        const arm = (1 + 1.7 * hashStep(seed, salt + 200 + s * 16 + k)) * (1 - (k / steps) * 0.55)
+        ctx.moveTo(nx, ny)
+        ctx.lineTo(nx + dir * arm * 0.8, ny - arm * 0.62)
+        ctx.moveTo(nx, ny)
+        ctx.lineTo(nx - dir * arm * 0.45, ny - arm * 0.7)
+        ctx.moveTo(nx, ny)
+        x = nx
+        y = ny
+      }
+    }
+    ctx.strokeStyle = dark ? 'rgba(236, 247, 255, 0.62)' : 'rgba(86, 130, 192, 0.5)'
+    ctx.lineWidth = 0.6
+    ctx.lineCap = 'round'
+    ctx.stroke()
+
+    // A few glints in the crystals.
+    ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.88)' : 'rgba(255, 255, 255, 0.95)'
+    const glints = 2 + Math.round(frost * 4)
+    for (let k = 0; k < glints; k++) {
+      const gx = edgeX + dir * hashStep(seed, salt + 260 + k) * band * 0.8
+      const gy = y0 - hashStep(seed, salt + 280 + k) * (y0 - y1)
+      ctx.fillRect(gx - 0.45, gy - 0.45, 0.9, 0.9)
+    }
+    ctx.restore()
+  }
+}
+
+/** The lip's ledge, one subpath per stretch not chipped off, shifted by `dx`, `dy`. */
+function traceLip(ctx: CanvasRenderingContext2D, mask: number, w: number, ox: number, dx: number, dy: number): void {
+  let open = -1
+  for (let s = 0; s <= LIP_SAMPLES + 1; s++) {
+    const live = s <= LIP_SAMPLES && !chippedAt(mask, (lipX[s] as number) - ox, w)
+    if (live && open < 0) open = s
+    if (!live && open >= 0) {
+      const last = s - 1
+      ctx.moveTo((lipX[open] as number) + dx, (lipTop[open] as number) + dy)
+      for (let k = open + 1; k <= last; k++) ctx.lineTo((lipX[k] as number) + dx, (lipTop[k] as number) + dy)
+      for (let k = last; k >= open; k--) {
+        const px = (lipX[k] as number) + dx
+        const py = (lipBottom[k] as number) + dy
+        if (k === last) ctx.lineTo(px, py)
+        else {
+          const nx = (lipX[k + 1] as number) + dx
+          const ny = (lipBottom[k + 1] as number) + dy
+          ctx.quadraticCurveTo(nx, ny, (nx + px) * 0.5, (ny + py) * 0.5)
+        }
+      }
+      ctx.closePath()
+      open = -1
+    }
+  }
+}
+
+const TEETH_BODY = 0
+const TEETH_GLINT = 1
+const TEETH_DRIPS = 2
+
+/**
+ * The ice under the lip's teeth, shifted by `dx`, `dy`, none past `floor` (the card below): one
+ * tapered subpath per tooth (TEETH_BODY), a glint down each (TEETH_GLINT), or a frozen drop at the
+ * tip of some of them once the ice is old (TEETH_DRIPS).
+ */
+function traceTeeth(
+  ctx: CanvasRenderingContext2D,
+  fr: FrostFringe,
+  level: number,
+  w: number,
+  ox: number,
+  toothMax: number,
+  dx: number,
+  dy: number,
+  mode: number,
+  floor: number,
+): void {
+  const seed = fr.seed
+  const xStart = (lipX[0] as number) - ox + 1.5
+  const span = (lipX[LIP_SAMPLES] as number) - ox - 1.5 - xStart
+  if (span < 8) return
+  const teeth = Math.max(8, Math.floor(span / 3.6))
+  const spacing = span / teeth
+  for (let i = 0; i < teeth; i++) {
+    const u1 = hashStep(seed, 300 + i)
+    const u2 = hashStep(seed, 400 + i)
+    const u3 = hashStep(seed, 500 + i)
+    const u4 = hashStep(seed, 600 + i)
+    const u5 = hashStep(seed, 700 + i)
+    if (u3 < 0.16) continue
+    const lx = xStart + (i + 0.2 + 0.6 * u4) * spacing
+    if (chippedAt(fr.chipMask, lx, w)) continue
+    let near = 0
+    for (let c = 0; c < lipClusters.count; c++) {
+      const d = (lx - (lipClusters.x[c] as number)) / 24
+      const e = (lipClusters.weight[c] as number) * Math.exp(-d * d)
+      if (e > near) near = e
+    }
+    // Teeth near a cluster show first and grow longest; the rest stay short and come late.
+    const th = 0.08 + 0.55 * u1 * (1 - 0.6 * near)
+    if (level <= th) continue
+    const grown = smoothstep(th, th + 0.35, level)
+    // A day or more on, the teeth between the clusters lengthen too: a curtain.
+    const base = 0.32 + 0.3 * smoothstep(0.75, 1, level)
+    const s = lipSample(lx, ox)
+    const top = lipTop[s] as number
+    const y = top + Math.max(0.4, ((lipBottom[s] as number) - top) * 0.75) + dy
+    const len = Math.min(toothMax * (base + (1 - base) * near ** 0.7) * (0.45 + 0.55 * u2) * grown, floor + dy - y)
+    if (len < 1.2) continue
+    const width = Math.min(4.2, 1.4 + len * 0.3 + u5 * 0.8)
+    const lean = (u5 - 0.5) * 0.24 * len
+    const x = ox + lx + dx
+    if (mode === TEETH_DRIPS) {
+      if (u5 < 0.62 || level < 0.6 || len < 3 || y + len + 2.4 > floor + dy) continue
+      const br = 0.75 + 0.6 * u4
+      ctx.moveTo(x + lean + br, y + len + br * 0.55)
+      ctx.arc(x + lean, y + len + br * 0.55, br, 0, Math.PI * 2)
+    } else if (mode === TEETH_GLINT) {
+      ctx.moveTo(x - width * 0.22, y + 0.3)
+      ctx.lineTo(x + lean * 0.7 - 0.1, y + len * 0.72)
+    } else {
+      ctx.moveTo(x - width * 0.5, y)
+      ctx.quadraticCurveTo(x - width * 0.2 + lean * 0.4, y + len * 0.55, x + lean, y + len)
+      ctx.quadraticCurveTo(x + width * 0.2 + lean * 0.4, y + len * 0.55, x + width * 0.5, y)
+      ctx.closePath()
+    }
+  }
+}
+
+/** A seam's bridge from `x0` to `x1`, `top` to `bottom`: its ends rounded with radius `end`. */
+function traceBridge(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  top: number,
+  bottom: number,
+  end: number,
+): void {
+  const mid = (top + bottom) * 0.5
+  ctx.moveTo(x0 + end, top)
+  ctx.lineTo(x1 - end, top)
+  ctx.quadraticCurveTo(x1, top, x1, mid)
+  ctx.quadraticCurveTo(x1, bottom, x1 - end, bottom)
+  ctx.lineTo(x0 + end, bottom)
+  ctx.quadraticCurveTo(x0, bottom, x0, mid)
+  ctx.quadraticCurveTo(x0, top, x0 + end, top)
+  ctx.closePath()
+}
+
+/**
+ * A card's lip sprite: frost on its sides, the seam down to the card under it, the ledge hugging its
+ * bottom edge (round its corners as it gets cold) with thick roots where icicles hang, its teeth,
+ * and early on the beads of the first rime. Redrawn only when one of these changes by a step.
+ */
+function renderLipSprite(
+  slot: SpriteSlot,
+  fr: FrostFringe,
+  corner: number,
   dark: boolean,
   dpr: number,
-  chipMask: number,
 ): SpriteSlot | null {
-  const step = Math.max(0, Math.round(progress * 10))
-  const roundedW = Math.max(16, Math.round(width))
+  const step = Math.max(0, Math.round(fr.progress * LIP_STEPS))
   if (step === 0) return null
+  const seamStep = fr.seamGap > 0 ? Math.round(fr.seam * SEAM_STEPS) : 0
+  const level = step / LIP_STEPS
+  const w = Math.max(16, Math.round(fr.width))
+  const gap = Math.round(fr.maxToothPx)
+  const seamGap = seamStep > 0 ? Math.round(Math.min(SEAM_MAX_GAP_PX, fr.seamGap)) : 0
+  // The stretch a seam may cover: within both cards.
+  const seamFrom = seamGap > 0 ? Math.round(Math.max(0, fr.seamFrom)) : 0
+  const seamTo = seamGap > 0 ? Math.round(Math.min(w, fr.seamTo)) : 0
+  const frost = frostAmount(level)
+  const frostH = frost > 0.01 ? Math.round(Math.min(FROST_UP_PX, fr.cardH * 0.45) * frost) : 0
+  const r = Math.max(2, Math.min(corner, w * 0.25))
   if (
     slot.canvas &&
     slot.drawnLen === step &&
-    slot.drawnWidth === roundedW &&
-    slot.drawnSeed === seed &&
+    slot.drawnWidth === w &&
+    slot.drawnSeed === fr.seed &&
     slot.drawnDark === dark &&
     slot.drawnDpr === dpr &&
-    slot.drawnChipMask === chipMask
+    slot.drawnChipMask === fr.chipMask &&
+    slot.drawnSeam === seamStep &&
+    slot.drawnGap === gap &&
+    slot.drawnSeamGap === seamGap &&
+    slot.drawnSeamFrom === seamFrom &&
+    slot.drawnSeamTo === seamTo &&
+    slot.drawnFrostH === frostH &&
+    slot.drawnMark === fr.mark &&
+    slot.drawnCorner === r
   ) {
     return slot
   }
-  if (typeof document === 'undefined') return null
-
-  const cssW = roundedW + 4
-  const cssH = FRINGE_MAX_PX + 5
-  const pxW = Math.max(1, Math.ceil(cssW * dpr))
-  const pxH = Math.max(1, Math.ceil(cssH * dpr))
-
-  if (!slot.canvas) {
-    slot.canvas = document.createElement('canvas')
-    slot.ctx = slot.canvas.getContext('2d')
-  }
-  const canvas = slot.canvas
-  const ctx = slot.ctx
+  const thick = lipThickness(level)
+  const toothMax = lipToothLength(level, gap)
+  const above = Math.ceil(Math.max(r, frostH + 3)) + 2
+  // Thick drapes where the clusters hang (at most the room below in a tight gap), and the teeth under them.
+  const drape = (0.9 + 1.5 * smoothstep(0.55, 1, level)) * smoothstep(0.28, 0.6, level)
+  const roomy = gap >= LIP_TOOTH_MAX_PX
+  const floor = roomy ? Number.POSITIVE_INFINITY : above + gap + 0.5
+  const below = Math.ceil(Math.max(thick * (2 + drape) + toothMax, seamGap + 3)) + 3
+  const ctx = prepare(slot, w + LIP_PAD_X * 2, above + below, dpr)
   if (!ctx) return null
-  if (canvas.width !== pxW || canvas.height !== pxH) {
-    canvas.width = pxW
-    canvas.height = pxH
-  }
-
   slot.drawnLen = step
-  slot.drawnWidth = roundedW
-  slot.drawnSeed = seed
+  slot.drawnWidth = w
+  slot.drawnSeed = fr.seed
   slot.drawnDark = dark
   slot.drawnDpr = dpr
-  slot.drawnChipMask = chipMask
-  slot.cssW = cssW
-  slot.cssH = cssH
-  slot.rootX = 2
-  slot.rootY = 1
+  slot.drawnChipMask = fr.chipMask
+  slot.drawnSeam = seamStep
+  slot.drawnGap = gap
+  slot.drawnSeamGap = seamGap
+  slot.drawnSeamFrom = seamFrom
+  slot.drawnSeamTo = seamTo
+  slot.drawnFrostH = frostH
+  slot.drawnMark = fr.mark
+  slot.drawnCorner = r
+  slot.rootX = LIP_PAD_X
+  slot.rootY = above
 
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
+  const ox = LIP_PAD_X
+  const ry = above
+  const seed = fr.seed
+  const mask = fr.chipMask
+  layoutClusters(seed, w, lipClusters)
 
-  const scale = step / 10
-  const rx = slot.rootX
-  const ry = slot.rootY
+  if (frostH > 0) drawSideFrost(ctx, ox, ry, w, r, frostH, fr.cardH, frost, seed, fr.mark, dark)
 
-  // Thin undulating ice shelf along the bottom edge, broken cleanly at chipped buckets.
-  ctx.fillStyle = dark ? 'rgba(218, 238, 255, 0.42)' : 'rgba(176, 208, 244, 0.56)'
-  const shelfSteps = Math.max(12, Math.floor(roundedW / 9))
-  let spanOpen = false
-  for (let s = 0; s < shelfSteps; s++) {
-    const bucket = Math.min(31, Math.floor(((s + 0.5) / shelfSteps) * 32))
-    const chipped = ((chipMask >>> bucket) & 1) !== 0
-    const sx0 = rx + (s / shelfSteps) * roundedW
-    const sx1 = rx + ((s + 1) / shelfSteps) * roundedW
-    const sy0 = ry + (0.9 + hashStep(seed, 200 + s) * 1.4) * scale
-    const sy1 = ry + (0.9 + hashStep(seed, 200 + s + 1) * 1.4) * scale
-    if (chipped) {
-      if (spanOpen) {
-        ctx.lineTo(sx0, ry)
-        ctx.closePath()
-        ctx.fill()
-        spanOpen = false
+  // The ledge's contour: along the card's bottom edge and, as it gets cold, up round its corners;
+  // a thick drape where icicles hang (their roots merge into it), ragged in between.
+  const wrap = smoothstep(0.35, 0.9, level)
+  const xStart = r * (0.95 - 0.85 * wrap)
+  const xEnd = w - xStart
+  const ledgeFloor = roomy ? Number.POSITIVE_INFINITY : ry + Math.max(thick, gap * 0.7)
+  const p1 = hashStep(seed, 1) * Math.PI * 2
+  const p2 = hashStep(seed, 2) * Math.PI * 2
+  for (let s = 0; s <= LIP_SAMPLES; s++) {
+    const x = xStart + ((xEnd - xStart) * s) / LIP_SAMPLES
+    const top = ry - cornerLift(x, w, r)
+    const rag = 0.7 + 0.3 * (0.5 + 0.5 * Math.sin(x * 0.13 + p1)) * (0.65 + 0.35 * Math.sin(x * 0.047 + p2))
+    let bump = 0
+    for (let c = 0; c < lipClusters.count; c++) {
+      const d = (x - (lipClusters.x[c] as number)) / (8 + 10 * (lipClusters.weight[c] as number))
+      bump += (lipClusters.weight[c] as number) * Math.exp(-d * d)
+    }
+    const ends = smoothstep(xStart, xStart + 6, x) * smoothstep(xEnd, xEnd - 6, x)
+    lipX[s] = ox + x
+    lipTop[s] = top
+    lipBottom[s] = Math.min(ledgeFloor, top + thick * rag * (1 + drape * bump) * (0.25 + 0.75 * ends))
+  }
+
+  // The seam: one bridge of clear ice across the gap, within both cards and clear of their rounded
+  // corners, grown out from one spot as they get colder, fused into the lip above and the rime below.
+  const spanLo = seamFrom + r * 0.9
+  const spanHi = seamTo - r * 0.9
+  if (seamGap > 0 && spanHi - spanLo > 8) {
+    const cover = seamStep / SEAM_STEPS
+    const c = spanLo + (spanHi - spanLo) * (0.3 + 0.4 * hashStep(seed, 1500))
+    const a = ox + spanLo + (c - spanLo) * (1 - cover)
+    const b = ox + spanHi - (spanHi - c) * (1 - cover)
+    const top = ry - 0.5
+    const bottom = ry + seamGap + 0.8
+    const h = bottom - top
+    const end = Math.min(h * 0.5, 7, (b - a) * 0.5)
+    ctx.save()
+    if (mask !== 0) {
+      ctx.beginPath()
+      const bw = w / BUCKETS
+      for (let k = 0; k < BUCKETS; k++) {
+        if (((mask >>> k) & 1) === 0) ctx.rect(ox + k * bw - 0.02, top - 1, bw + 0.04, h + 4)
       }
+      ctx.clip()
+    }
+    // Clear ice, lit where its face bulges out (a bright band high up), denser toward its foot.
+    ctx.beginPath()
+    traceBridge(ctx, a, b, top, bottom, end)
+    const bridgeGrad = ctx.createLinearGradient?.(0, top, 0, bottom)
+    if (bridgeGrad) {
+      if (dark) {
+        bridgeGrad.addColorStop(0, 'rgba(206, 232, 255, 0.6)')
+        bridgeGrad.addColorStop(0.3, 'rgba(242, 249, 255, 0.74)')
+        bridgeGrad.addColorStop(0.58, 'rgba(194, 225, 254, 0.52)')
+        bridgeGrad.addColorStop(1, 'rgba(162, 206, 248, 0.64)')
+      } else {
+        bridgeGrad.addColorStop(0, 'rgba(198, 222, 250, 0.84)')
+        bridgeGrad.addColorStop(0.3, 'rgba(244, 250, 255, 0.95)')
+        bridgeGrad.addColorStop(0.58, 'rgba(194, 219, 248, 0.8)')
+        bridgeGrad.addColorStop(1, 'rgba(148, 187, 236, 0.88)')
+      }
+      ctx.fillStyle = bridgeGrad
+    } else {
+      ctx.fillStyle = dark ? 'rgba(214, 236, 255, 0.62)' : 'rgba(200, 224, 250, 0.86)'
+    }
+    ctx.fill()
+
+    ctx.save()
+    ctx.clip()
+    const p = hashStep(seed, 1510) * Math.PI * 2
+    // The card below seen through the ice: its edge, bent into a wave near the foot.
+    if (h >= 5) {
+      ctx.beginPath()
+      for (let x = a; x <= b; x += 3) {
+        const y = bottom - 2.4 + Math.sin(x * 0.11 + p) * 0.7
+        if (x === a) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.strokeStyle = dark ? 'rgba(126, 176, 236, 0.5)' : 'rgba(64, 98, 146, 0.36)'
+      ctx.lineWidth = 0.7
+      ctx.stroke()
+      // The bulge's specular line.
+      ctx.beginPath()
+      for (let x = a; x <= b; x += 3) {
+        const y = top + h * 0.27 + Math.sin(x * 0.07 + p * 1.7) * 0.45
+        if (x === a) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'
+      ctx.lineWidth = 0.8
+      ctx.stroke()
+    }
+    // Refraction streaks slanting through it, and air trapped as it froze.
+    ctx.beginPath()
+    const streaks = Math.max(1, Math.floor((b - a) / 26))
+    for (let k = 0; k < streaks; k++) {
+      const sx = a + end + (b - a - end * 2) * ((k + hashStep(seed, 1520 + k)) / streaks)
+      const tilt = (hashStep(seed, 1560 + k) - 0.5) * 4
+      ctx.moveTo(sx, top + 1.5)
+      ctx.lineTo(sx + tilt, bottom - 1.5)
+    }
+    ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.5)'
+    ctx.lineWidth = 1.1
+    ctx.stroke()
+    ctx.beginPath()
+    const bubbles = Math.floor((b - a) / 20)
+    for (let k = 0; k < bubbles; k++) {
+      const bx = a + end + (b - a - end * 2) * hashStep(seed, 1600 + k)
+      const by = top + 2 + (h - 4) * hashStep(seed, 1650 + k)
+      const br = 0.4 + 0.45 * hashStep(seed, 1700 + k)
+      ctx.moveTo(bx + br, by)
+      ctx.arc(bx, by, br, 0, Math.PI * 2)
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
+    ctx.fill()
+    // Meltwater that ran down its face and froze: a tapering trail, a drop where it stopped.
+    const drips = Math.floor((b - a) / 44)
+    if (drips > 0 && h >= 5) {
+      ctx.beginPath()
+      for (let k = 0; k < drips; k++) {
+        const dx = a + end + (b - a - end * 2) * hashStep(seed, 1900 + k)
+        const dl = h * (0.5 + 0.3 * hashStep(seed, 1950 + k))
+        ctx.moveTo(dx - 1, top + 0.6)
+        ctx.quadraticCurveTo(dx - 0.45, top + dl * 0.7, dx, top + dl)
+        ctx.quadraticCurveTo(dx + 0.45, top + dl * 0.7, dx + 1, top + 0.6)
+        ctx.closePath()
+        const dr = 0.85 + 0.35 * hashStep(seed, 1980 + k)
+        ctx.moveTo(dx + dr, top + dl)
+        ctx.arc(dx, top + dl, dr, 0, Math.PI * 2)
+      }
+      ctx.fillStyle = dark ? 'rgba(244, 251, 255, 0.62)' : 'rgba(255, 255, 255, 0.8)'
+      ctx.fill()
+      if (!dark) {
+        ctx.strokeStyle = 'rgba(62, 92, 130, 0.32)'
+        ctx.lineWidth = 0.45
+        ctx.stroke()
+      }
+    }
+    // Rime grown up from the card below into its foot.
+    ctx.beginPath()
+    ctx.rect(a, bottom - 1.3, b - a, 1.3)
+    const spikes = Math.floor((b - a) / 3)
+    for (let k = 0; k < spikes; k++) {
+      const sx = a + (k + 0.5) * ((b - a) / spikes)
+      const sl = 0.7 + 1.6 * hashStep(seed, 1750 + k)
+      ctx.moveTo(sx - 0.7, bottom - 1.2)
+      ctx.lineTo(sx, bottom - 1.2 - sl)
+      ctx.lineTo(sx + 0.7, bottom - 1.2)
+    }
+    ctx.fillStyle = dark ? 'rgba(236, 247, 255, 0.82)' : 'rgba(170, 202, 242, 0.95)'
+    ctx.fill()
+    ctx.restore()
+
+    // Its rounded ends, rimmed like the icicles.
+    ctx.beginPath()
+    ctx.moveTo(b - end, top + 0.6)
+    ctx.quadraticCurveTo(b, top, b, top + h * 0.5)
+    ctx.quadraticCurveTo(b, bottom, b - end, bottom - 0.4)
+    ctx.moveTo(a + end, top + 0.6)
+    ctx.quadraticCurveTo(a, top, a, top + h * 0.5)
+    ctx.quadraticCurveTo(a, bottom, a + end, bottom - 0.4)
+    ctx.strokeStyle = dark ? 'rgba(226, 243, 255, 0.6)' : 'rgba(62, 92, 130, 0.62)'
+    ctx.lineWidth = 0.8
+    ctx.stroke()
+
+    // Glints where its face catches the light.
+    ctx.beginPath()
+    const glints = 1 + Math.floor((b - a) / 140)
+    for (let k = 0; k < glints; k++) {
+      const gx = a + end + (b - a - end * 2) * hashStep(seed, 1800 + k)
+      const gy = top + h * (0.2 + 0.2 * hashStep(seed, 1820 + k))
+      const gl = 1.6 + 1.4 * hashStep(seed, 1840 + k)
+      ctx.moveTo(gx - gl, gy)
+      ctx.lineTo(gx + gl, gy)
+      ctx.moveTo(gx, gy - gl * 0.8)
+      ctx.lineTo(gx, gy + gl * 0.8)
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
+    ctx.lineWidth = 0.6
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  // A cool shadow in light theme so the ice separates from bright cards and pages.
+  if (!dark) {
+    ctx.beginPath()
+    traceLip(ctx, mask, w, ox, 0.5, 0.8)
+    traceTeeth(ctx, fr, level, w, ox, toothMax, 0.5, 0.8, TEETH_BODY, floor)
+    ctx.fillStyle = 'rgba(48, 82, 134, 0.16)'
+    ctx.fill()
+  }
+
+  // The ledge.
+  ctx.beginPath()
+  traceLip(ctx, mask, w, ox, 0, 0)
+  // Down to the deepest drape, so a lump with nothing hanging from it yet is light ice too.
+  const lipGrad = ctx.createLinearGradient?.(0, ry - r, 0, ry + thick * (2 + drape) + 1)
+  if (lipGrad) {
+    if (dark) {
+      lipGrad.addColorStop(0, 'rgba(246, 251, 255, 0.92)')
+      lipGrad.addColorStop(0.5, 'rgba(204, 230, 254, 0.8)')
+      lipGrad.addColorStop(1, 'rgba(150, 198, 244, 0.68)')
+    } else {
+      lipGrad.addColorStop(0, 'rgba(238, 246, 255, 0.96)')
+      lipGrad.addColorStop(0.5, 'rgba(192, 218, 248, 0.92)')
+      lipGrad.addColorStop(1, 'rgba(140, 180, 230, 0.86)')
+    }
+    ctx.fillStyle = lipGrad
+  } else {
+    ctx.fillStyle = dark ? 'rgba(206, 232, 254, 0.8)' : 'rgba(180, 210, 244, 0.9)'
+  }
+  ctx.fill()
+
+  // Its teeth.
+  ctx.beginPath()
+  traceTeeth(ctx, fr, level, w, ox, toothMax, 0, 0, TEETH_BODY, floor)
+  const toothGrad = ctx.createLinearGradient?.(0, ry, 0, ry + thick + toothMax + 1)
+  if (toothGrad) {
+    if (dark) {
+      toothGrad.addColorStop(0, 'rgba(240, 249, 255, 0.84)')
+      toothGrad.addColorStop(1, 'rgba(150, 202, 248, 0.52)')
+    } else {
+      toothGrad.addColorStop(0, 'rgba(226, 239, 255, 0.92)')
+      toothGrad.addColorStop(1, 'rgba(132, 174, 228, 0.78)')
+    }
+    ctx.fillStyle = toothGrad
+  } else {
+    ctx.fillStyle = dark ? 'rgba(202, 230, 252, 0.7)' : 'rgba(164, 200, 240, 0.8)'
+  }
+  ctx.fill()
+  if (!dark) {
+    // A cool edge so the teeth read as glass on a light page too.
+    ctx.strokeStyle = 'rgba(62, 92, 130, 0.42)'
+    ctx.lineWidth = 0.55
+    ctx.stroke()
+  }
+
+  // The ledge's rim below, its glassy top edge, and a glint down each tooth.
+  ctx.beginPath()
+  let open = false
+  for (let s = 0; s <= LIP_SAMPLES; s++) {
+    const live = !chippedAt(mask, (lipX[s] as number) - ox, w)
+    if (!live) {
+      open = false
       continue
     }
-    if (!spanOpen) {
-      ctx.beginPath()
-      ctx.moveTo(sx0, ry)
-      ctx.lineTo(sx0, sy0)
-      spanOpen = true
-    }
-    ctx.lineTo(sx1, sy1)
+    if (!open) ctx.moveTo(lipX[s] as number, lipBottom[s] as number)
+    else ctx.lineTo(lipX[s] as number, lipBottom[s] as number)
+    open = true
   }
-  if (spanOpen) {
-    ctx.lineTo(rx + roundedW, ry)
-    ctx.closePath()
-    ctx.fill()
-  }
-
-  // Seeded irregular row of many tiny tapered ice teeth (2..7 px).
-  const teeth = Math.max(12, Math.min(34, Math.floor(roundedW / 7)))
-  const band = roundedW / teeth
-  for (let i = 0; i < teeth; i++) {
-    if (hashStep(seed, 300 + i) < 0.22) continue
-    const uLen = hashStep(seed, 400 + i)
-    const uW = hashStep(seed, 500 + i)
-    const uX = hashStep(seed, 600 + i)
-    const cx = rx + (i + 0.15 + uX * 0.7) * band
-    const bucket = Math.min(31, Math.floor(((cx - rx) / Math.max(1, roundedW)) * 32))
-    if (((chipMask >>> bucket) & 1) !== 0) continue
-    const toothLen = Math.max(1.5, (2 + uLen * Math.max(0.5, maxToothPx - 2)) * scale)
-    const toothW = 2.0 + uW * 2.2
-    const half = toothW * 0.5
-
-    if (!dark) {
-      ctx.fillStyle = 'rgba(56, 92, 144, 0.18)'
-      ctx.beginPath()
-      ctx.moveTo(cx - half + 0.5, ry + 0.6)
-      ctx.lineTo(cx + 0.5, ry + toothLen + 0.6)
-      ctx.lineTo(cx + half + 0.5, ry + 0.6)
-      ctx.closePath()
-      ctx.fill()
-    }
-
-    const grad = ctx.createLinearGradient?.(cx, ry, cx, ry + toothLen)
-    if (grad) {
-      if (dark) {
-        grad.addColorStop(0, 'rgba(240, 249, 255, 0.8)')
-        grad.addColorStop(1, 'rgba(156, 206, 248, 0.52)')
-      } else {
-        grad.addColorStop(0, 'rgba(226, 239, 255, 0.88)')
-        grad.addColorStop(1, 'rgba(136, 178, 230, 0.74)')
+  ctx.strokeStyle = dark ? 'rgba(218, 240, 255, 0.5)' : 'rgba(84, 128, 188, 0.55)'
+  ctx.lineWidth = 0.7
+  ctx.stroke()
+  if (thick > 1.4) {
+    ctx.beginPath()
+    open = false
+    for (let s = 0; s <= LIP_SAMPLES; s++) {
+      const live = !chippedAt(mask, (lipX[s] as number) - ox, w)
+      if (!live) {
+        open = false
+        continue
       }
-      ctx.fillStyle = grad
-    } else {
-      ctx.fillStyle = dark ? 'rgba(202, 230, 252, 0.7)' : 'rgba(164, 200, 240, 0.8)'
+      const y = (lipTop[s] as number) + Math.min(0.9, thick * 0.3)
+      if (!open) ctx.moveTo(lipX[s] as number, y)
+      else ctx.lineTo(lipX[s] as number, y)
+      open = true
     }
-    ctx.beginPath()
-    ctx.moveTo(cx - half, ry)
-    ctx.quadraticCurveTo(cx - half * 0.35, ry + toothLen * 0.55, cx, ry + toothLen)
-    ctx.quadraticCurveTo(cx + half * 0.35, ry + toothLen * 0.55, cx + half, ry)
-    ctx.closePath()
-    ctx.fill()
-
-    // Crisp left-edge specular highlight on each tiny tooth.
-    ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.85)'
-    ctx.lineWidth = 0.6
-    ctx.beginPath()
-    ctx.moveTo(cx - half * 0.45, ry + 0.4)
-    ctx.lineTo(cx - 0.15, ry + toothLen * 0.75)
+    ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.78)' : 'rgba(255, 255, 255, 0.9)'
+    ctx.lineWidth = 0.7
     ctx.stroke()
+  }
+  ctx.beginPath()
+  traceTeeth(ctx, fr, level, w, ox, toothMax, 0, 0, TEETH_GLINT, floor)
+  ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.85)'
+  ctx.lineWidth = 0.6
+  ctx.lineCap = 'round'
+  ctx.stroke()
+  // Old ice: drops of meltwater frozen at the tips of some teeth.
+  if (level >= 0.6) {
+    ctx.beginPath()
+    traceTeeth(ctx, fr, level, w, ox, toothMax, 0, 0, TEETH_DRIPS, floor)
+    ctx.fillStyle = dark ? 'rgba(226, 243, 255, 0.86)' : 'rgba(150, 188, 234, 0.94)'
+    ctx.fill()
+    if (!dark) {
+      ctx.strokeStyle = 'rgba(62, 92, 130, 0.45)'
+      ctx.lineWidth = 0.5
+      ctx.stroke()
+    }
+  }
+
+  // The first rime's beads: frozen droplets along the hairline, giving way to teeth.
+  const beads = 1 - smoothstep(0.24, 0.46, level)
+  if (beads > 0.02) {
+    const count = Math.max(3, Math.round(w / 15))
+    const grow = 0.6 + 0.4 * smoothstep(0.03, 0.2, level)
+    ctx.globalAlpha = beads
+    ctx.beginPath()
+    for (let i = 0; i < count; i++) {
+      const lx = xStart + (xEnd - xStart) * ((i + 0.15 + 0.7 * hashStep(seed, 1100 + i)) / count)
+      if (chippedAt(mask, lx, w) || hashStep(seed, 1150 + i) < 0.2) continue
+      const br = (0.75 + 0.85 * hashStep(seed, 1200 + i)) * grow
+      const by = (lipBottom[lipSample(lx, ox)] as number) + br * 0.7
+      ctx.moveTo(ox + lx + br, by)
+      ctx.arc(ox + lx, by, br, 0, Math.PI * 2)
+    }
+    ctx.fillStyle = dark ? 'rgba(224, 242, 255, 0.85)' : 'rgba(146, 186, 234, 0.92)'
+    ctx.fill()
+    ctx.beginPath()
+    for (let i = 0; i < count; i++) {
+      const lx = xStart + (xEnd - xStart) * ((i + 0.15 + 0.7 * hashStep(seed, 1100 + i)) / count)
+      if (chippedAt(mask, lx, w) || hashStep(seed, 1150 + i) < 0.2) continue
+      const br = (0.75 + 0.85 * hashStep(seed, 1200 + i)) * grow
+      const by = (lipBottom[lipSample(lx, ox)] as number) + br * 0.7
+      ctx.rect(ox + lx - br * 0.45, by - br * 0.5, Math.max(0.5, br * 0.4), Math.max(0.5, br * 0.4))
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.95)'
+    ctx.fill()
+    ctx.globalAlpha = 1
   }
 
   return slot
@@ -565,8 +1191,8 @@ function drawSpriteAt(
 }
 
 /**
- * Draws calm, settled star icicles, frost fringes, and stuck heap icicles onto the page-space layer canvas.
- * Only called when `world.staticDirty` is true or theme/size changes.
+ * Draws calm, settled star icicles, lips (with their frost and seams), and stuck heap icicles onto
+ * the page-space layer canvas. Only called when `world.staticDirty` is true or theme/size changes.
  */
 export function drawStaticIcicles(
   ctx: CanvasRenderingContext2D,
@@ -583,13 +1209,9 @@ export function drawStaticIcicles(
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
     const slot = cache.fringeSprites[i]
-    if (!fr?.active || fr.isDynamic || fr.progress <= 0.04 || !slot) {
-      if (fr?.active && !fr.isDynamic) fr.drawnStep = Math.round(fr.progress * 10)
-      continue
-    }
-    const sprite = renderFringeSprite(slot, fr.width, fr.maxToothPx, fr.progress, fr.seed, dark, dpr, fr.chipMask)
+    if (!fr?.active || fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) continue
+    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr)
     drawSpriteAt(ctx, sprite, fr.rootX, fr.rootY, 0, 1)
-    fr.drawnStep = Math.round(fr.progress * 10)
   }
 
   for (let i = 0; i < MAX_ICICLES; i++) {
@@ -599,7 +1221,18 @@ export function drawStaticIcicles(
       if (ic?.active && !ic.isDynamic) ic.drawnLen = Math.round(ic.length)
       continue
     }
-    const sprite = renderSprite(slot, ic.length, ic.baseWidth, ic.fullLength, ic.seed, dark, dpr, false)
+    const sprite = renderSprite(
+      slot,
+      ic.length,
+      ic.baseWidth,
+      ic.fullLength,
+      ic.seed,
+      dark,
+      dpr,
+      false,
+      ic.lean,
+      ic.column,
+    )
     drawSpriteAt(ctx, sprite, ic.rootX, ic.rootY, 0, 1)
     ic.drawnLen = Math.round(ic.length)
   }
@@ -619,7 +1252,7 @@ export function drawStaticIcicles(
 }
 
 /**
- * Draws active motion (riding/swinging/cracking/melting icicles & fringes, glints, drips, splashes,
+ * Draws active motion (riding/swinging/cracking/melting icicles & lips, glints, drips, splashes,
  * falling icicles, and ice shards) onto the viewport overlay canvas.
  */
 export function drawDynamicIcicles(
@@ -639,13 +1272,13 @@ export function drawDynamicIcicles(
   const viewTop = snow.viewY - 80
   const viewBottom = snow.height > 0 ? snow.viewY + snow.height + 80 : Infinity
 
-  // Dynamic frost fringes (riding with card or melting away).
+  // Dynamic lips (riding with their card or melting away).
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
     const slot = cache.fringeSprites[i]
-    if (!fr?.active || !fr.isDynamic || fr.progress <= 0.04 || !slot) continue
-    if (fr.drawY + fr.maxToothPx < viewTop || fr.drawY > viewBottom) continue
-    const sprite = renderFringeSprite(slot, fr.width, fr.maxToothPx, fr.progress, fr.seed, dark, dpr, fr.chipMask)
+    if (!fr?.active || !fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) continue
+    if (fr.drawY + LIP_TOOTH_MAX_PX + SEAM_MAX_GAP_PX < viewTop || fr.drawY - FROST_UP_PX > viewBottom) continue
+    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr)
     drawSpriteAt(ctx, sprite, fr.drawX, fr.drawY, 0, masterAlpha)
   }
 
@@ -677,6 +1310,8 @@ export function drawDynamicIcicles(
         dark,
         dpr,
         ic.phase === 'cracking',
+        ic.lean,
+        ic.column,
       )
       drawSpriteAt(ctx, sprite, drawX, drawY, angle, alpha)
     } else if (ic.glintProgress > 0) {
@@ -741,7 +1376,7 @@ export function drawDynamicIcicles(
     const f = world.falling[i]
     const slot = cache.fallingSprites[i]
     if (!f?.active || !slot) continue
-    const sprite = renderSprite(slot, f.length, f.baseWidth, f.length, f.seed, dark, dpr, false)
+    const sprite = renderSprite(slot, f.length, f.baseWidth, f.length, f.seed, dark, dpr, false, f.lean)
     if (!sprite?.canvas) continue
     ctx.save()
     ctx.globalAlpha = masterAlpha

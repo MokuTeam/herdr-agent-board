@@ -1,13 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  BREAK_RATIO_MAX,
-  BREAK_RATIO_MIN,
-  CARD_FRINGE_ODDS,
-  CRACK_SHIVER_SEC,
+  ageIcicles,
+  COLUMN_MAX_PX,
+  coldLevel,
   createIcicleWorld,
   FAST_GROWTH_SCALE,
+  FRESH_CARD_MS,
   FRINGE_CLICK_RADIUS,
-  FRINGE_MAX_PX,
   FRINGE_MIN_PX,
   type FrostFringe,
   GROWTH_TICK_SEC,
@@ -15,16 +14,25 @@ import {
   HIT_PAD_PX,
   hitTestFringe,
   hitTestIcicle,
+  ICE_REVIEW_AGES_SEC,
   ICICLES_KEY,
   type Icicle,
   type IcicleWorld,
+  iceLevel,
+  iceReviewAges,
+  icicleLength,
+  iciclesHasDynamic,
   isFastIcicles,
   JOLT_SNAP_PX,
+  LIP_TOOTH_MAX_PX,
   LONG_ICICLE_RATIO,
+  MARK_SIDE_LEFT,
   MAX_FALLING,
+  MAX_FRINGES,
   MAX_FULL_LEN,
   MAX_ICICLES,
   MAX_SHARDS,
+  MAX_SPECS,
   MAX_STAR_WIDTH,
   MELT_SHORT_SEC,
   MIN_FULL_LEN,
@@ -34,13 +42,14 @@ import {
   PUSH_SNAP_ANGLE,
   PUSH_WOBBLE_DAMPING,
   resolveIciclesEnabled,
+  SEAM_LEVEL,
+  SEAM_REFREEZE_SEC,
   SHARD_MAX,
   STAR_MIN_SPACE_PX,
   STICK_MIN_LEN,
   SWIPE_MAX_HANDOFF_SPEED,
   SWIPE_SNAP_SPEED,
   seedSpecsForCard,
-  shouldHaveFringe,
   stepIcicles,
   surfaceBelow,
   swipeIcicles,
@@ -85,7 +94,8 @@ function card(
   height = 100,
   extra?: Partial<CardRect>,
 ): CardRect {
-  return { id, left, top, width, height, col, ...extra }
+  // Six hours cold unless a test says otherwise (#1203: ice follows the card's age).
+  return { id, left, top, width, height, col, cold: Date.now() - 6 * 3_600_000, ...extra }
 }
 
 function activeIciclesFor(world: IcicleWorld, cardId: string): Icicle[] {
@@ -105,12 +115,45 @@ function firstIcicle(world: IcicleWorld, cardId: string): Icicle {
   return must(activeIciclesFor(world, cardId)[0], `icicle for ${cardId}`)
 }
 
-function findFringeCardId(): string {
-  for (let i = 1; i < 200; i++) {
-    const id = `fringe-card-${i}`
-    if (shouldHaveFringe(id)) return id
-  }
-  throw new Error('no fringe card id found')
+/** A fixed clock for the ice's age (#1203): cards go cold this long before it. */
+const NOW = Date.UTC(2026, 11, 9, 12)
+const DAY_MS = 86_400_000
+
+/** A card's rect, cold for `ageSec` at NOW. */
+function coldCard(
+  id: string,
+  left: number,
+  top: number,
+  ageSec: number,
+  col: CardCol = 'idle',
+  width = 240,
+  height = 60,
+): CardRect {
+  return card(id, left, top, col, width, height, { cold: NOW - ageSec * 1000 })
+}
+
+/** A board seeded at NOW with `rects`. */
+function frozen(
+  rects: CardRect[],
+  width = 1000,
+  height = 800,
+): { snow: SnowWorld; world: IcicleWorld; rand: () => number } {
+  const board = makeBoard(width, height)
+  syncCards(board.snow, rects, { seed: true })
+  syncIcicles(board.world, board.snow, rects, { seed: true, rand: board.rand, now: NOW })
+  return board
+}
+
+/** A card's ice as numbers a reload must reproduce: each icicle's length, the lip's level and seam. */
+function iceOf(world: IcicleWorld, cardId: string): number[] {
+  const fr = activeFringeFor(world, cardId)
+  return [
+    ...activeIciclesFor(world, cardId)
+      .map(ic => Math.round(ic.length * 100) / 100)
+      .sort((a, b) => a - b),
+    Math.round((fr?.progress ?? 0) * 1000) / 1000,
+    Math.round((fr?.seam ?? 0) * 1000) / 1000,
+  ]
 }
 
 function advance(world: IcicleWorld, snow: SnowWorld, seconds: number, rand: () => number, step = 1 / 60): number {
@@ -120,6 +163,53 @@ function advance(world: IcicleWorld, snow: SnowWorld, seconds: number, rand: () 
     shatters += stepIcicles(world, snow, Math.min(step, seconds - i * step), { rand })
   }
   return shatters
+}
+
+/** Steps until the first shatter (or `seconds` pass), so what it threw is still in the air. */
+function advanceToShatter(world: IcicleWorld, snow: SnowWorld, seconds: number, rand: () => number): number {
+  for (let t = 0; t < seconds; t += 1 / 60) {
+    const shatters = stepIcicles(world, snow, 1 / 60, { rand })
+    if (shatters > 0) return shatters
+  }
+  return 0
+}
+
+/** Chips every lip off for the rest of a test, so a test of the icicles' own hits counts only them. */
+function bareOfLips(world: IcicleWorld): void {
+  for (const fr of world.fringes) {
+    if (!fr.active) continue
+    fr.chipMask = 0xffffffff
+    fr.chipRegrowAcc = Number.NEGATIVE_INFINITY
+  }
+}
+
+/** Takes an icicle down to nothing for the rest of a test: it stays in its slot and never regrows. */
+function keepBare(ic: Icicle): void {
+  ic.length = 0
+  ic.regrowCooldown = Number.POSITIVE_INFINITY
+}
+
+/** Leaves `ic` the only icicle of its card: its twins and neighbours (#1203 hangs some within a few px) bare. */
+function alone(world: IcicleWorld, ic: Icicle): Icicle {
+  for (const other of activeIciclesFor(world, ic.cardId)) if (other !== ic) keepBare(other)
+  return ic
+}
+
+/** `n` of `list` at least 12 px apart, left to right, so a sweep across them meets no others between. */
+function spreadOut(list: Icicle[], n: number): Icicle[] {
+  const picked: Icicle[] = []
+  for (const ic of [...list].sort((a, b) => a.rootX - b.rootX)) {
+    const last = picked[picked.length - 1]
+    if (!last || ic.rootX - last.rootX >= 12) picked.push(ic)
+    if (picked.length === n) break
+  }
+  return picked
+}
+
+/** Cracks an icicle off its card: it shivers a moment, then falls. */
+function crack(ic: Icicle): void {
+  ic.phase = 'cracking'
+  ic.crackTimer = 0.05
 }
 
 describe('icicles preferences and URL flags (#1197)', () => {
@@ -139,193 +229,463 @@ describe('icicles preferences and URL flags (#1197)', () => {
   })
 })
 
-describe('icicles seeding, room-below stars, tight-gap fringes, and growth (#1197)', () => {
-  test('every card with >= 24 px room gets 2 to 4 deterministic star icicles of root width 5 to 10 px', () => {
+describe('ice that grows with idle time, organic clusters, fusing cards (#1203)', () => {
+  test('the ice follows how long the card has been cold, and a reload draws the same ice', () => {
+    expect(iceLevel(0)).toBe(0)
+    expect(iceLevel(30)).toBe(0)
+    const levels = ICE_REVIEW_AGES_SEC.map(sec => iceLevel(sec))
+    for (let i = 1; i < levels.length; i++) expect(levels[i] as number).toBeGreaterThan(levels[i - 1] as number)
+    expect(levels[0] as number).toBeGreaterThan(0.05)
+    expect(levels[0] as number).toBeLessThan(0.25)
+    expect(levels[4] as number).toBeGreaterThan(0.9)
+    // A time not known gives none by itself, nor does a working card.
+    expect(coldLevel('idle', Number.NaN, NOW)).toBe(0)
+    expect(coldLevel('idle', 0, NOW)).toBe(0)
+    expect(coldLevel('work', NOW - 3 * DAY_MS, NOW)).toBe(0)
+    expect(coldLevel('me', NOW - DAY_MS, NOW)).toBeLessThan(coldLevel('done', NOW - DAY_MS, NOW))
+
+    let lastTotal = -1
+    let lastLip = -1
+    for (const sec of ICE_REVIEW_AGES_SEC) {
+      const rects = [coldCard('aging', 40, 40, sec, 'done', 320, 60)]
+      const first = frozen(rects)
+      const ice = iceOf(first.world, 'aging')
+      // A reload: a new world, the same timestamps, the same ice.
+      const again = frozen(rects)
+      expect(iceOf(again.world, 'aging')).toEqual(ice)
+      // A card the page lays out only after its first look (data arriving after a reload) too.
+      const late = makeBoard()
+      syncCards(late.snow, [], { seed: true })
+      syncIcicles(late.world, late.snow, [], { seed: true, rand: late.rand, now: NOW })
+      syncCards(late.snow, rects)
+      syncIcicles(late.world, late.snow, rects, { rand: late.rand, now: NOW })
+      expect(iceOf(late.world, 'aging')).toEqual(iceOf(frozen(rects).world, 'aging'))
+
+      const total = activeIciclesFor(first.world, 'aging').reduce((sum, ic) => sum + ic.length, 0)
+      const lip = must(activeFringeFor(first.world, 'aging'), 'lip').progress
+      expect(total).toBeGreaterThanOrEqual(lastTotal)
+      expect(lip).toBeGreaterThan(lastLip)
+      lastTotal = total
+      lastLip = lip
+      if (sec === 300) expect(total).toBe(0) // minutes: a rime line and beads, no icicles yet
+      if (sec === 3600) expect(total).toBeGreaterThan(0) // an hour: the first real icicles
+    }
+    // Days: many icicles, the longest near their full length.
+    const days = frozen([coldCard('days', 40, 40, 3 * 86_400, 'done', 320, 60)])
+    const hung = activeIciclesFor(days.world, 'days')
+    expect(hung.length).toBeGreaterThanOrEqual(8)
+    expect(Math.max(...hung.map(ic => ic.length / ic.fullLength))).toBeGreaterThan(0.9)
+  })
+
+  test('ice keeps growing with the clock, also when frames rest (reduced motion, a quiet board)', () => {
+    const rects = [coldCard('rested', 40, 40, 3600, 'idle', 320, 60)]
+    const { snow, world } = frozen(rects)
+    world.still = true
+    const before = activeIciclesFor(world, 'rested').reduce((sum, ic) => sum + ic.length, 0)
+    const lipBefore = must(activeFringeFor(world, 'rested'), 'lip').progress
+    world.staticDirty = false
+    expect(ageIcicles(world, snow, NOW + DAY_MS)).toBe(true)
+    const after = activeIciclesFor(world, 'rested').reduce((sum, ic) => sum + ic.length, 0)
+    expect(after).toBeGreaterThan(before)
+    expect(must(activeFringeFor(world, 'rested'), 'lip').progress).toBeGreaterThan(lipBefore)
+    expect(world.fallingCount).toBe(0)
+    expect(world.shardCount).toBe(0)
+    // Nothing to change: nothing to redraw.
+    world.staticDirty = false
+    expect(ageIcicles(world, snow, NOW + DAY_MS)).toBe(false)
+  })
+
+  test('icicles hang in seeded clusters, not in evenly spaced rows', () => {
+    let unevenCards = 0
     for (let i = 0; i < 40; i++) {
-      const id = `open-card-${i}`
-      const a = seedSpecsForCard(id, 240)
-      const b = seedSpecsForCard(id, 240)
-      expect(a).toEqual(b)
-      expect(a.length).toBeGreaterThanOrEqual(2)
-      expect(a.length).toBeLessThanOrEqual(4)
-      for (const spec of a) {
+      const id = `cluster-card-${i}`
+      const specs = seedSpecsForCard(id, 320)
+      expect(seedSpecsForCard(id, 320)).toEqual(specs)
+      expect(specs.length).toBeGreaterThanOrEqual(4)
+      expect(specs.length).toBeLessThanOrEqual(MAX_SPECS)
+      for (const spec of specs) {
         expect(spec.offsetX).toBeGreaterThanOrEqual(CARD_EDGE_INSET + 6)
-        expect(spec.offsetX).toBeLessThanOrEqual(240 - CARD_EDGE_INSET - 6)
+        expect(spec.offsetX).toBeLessThanOrEqual(320 - CARD_EDGE_INSET - 6)
         expect(spec.fullLength).toBeGreaterThanOrEqual(MIN_FULL_LEN)
         expect(spec.fullLength).toBeLessThanOrEqual(MAX_FULL_LEN)
         expect(spec.baseWidth).toBeGreaterThanOrEqual(MIN_STAR_WIDTH)
         expect(spec.baseWidth).toBeLessThanOrEqual(MAX_STAR_WIDTH)
-        expect(spec.baseWidth / spec.fullLength).toBeLessThanOrEqual(0.56)
-        expect(spec.breakLength).toBeGreaterThanOrEqual(spec.fullLength * BREAK_RATIO_MIN - 0.01)
-        expect(spec.breakLength).toBeLessThanOrEqual(spec.fullLength * BREAK_RATIO_MAX + 0.01)
       }
+      // The icicles of an hour (the clusters) sit unevenly: their gaps vary far more than a row's.
+      const hour = specs
+        .filter(spec => icicleLength(spec, iceLevel(6 * 3600)) > 0)
+        .map(spec => spec.offsetX)
+        .sort((a, b) => a - b)
+      const gaps = hour.slice(1).map((x, k) => x - (hour[k] as number))
+      if (gaps.length >= 2) {
+        const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length
+        const sd = Math.sqrt(gaps.reduce((a, b) => a + (b - mean) ** 2, 0) / gaps.length)
+        if (sd / mean > 0.6) unevenCards++
+      }
+      // Each cluster's main icicle shows first and is its longest.
+      const main = specs[0] as (typeof specs)[number]
+      for (const spec of specs)
+        if (spec.rank > 0 && Math.abs(spec.offsetX - main.offsetX) < 20)
+          expect(spec.threshold).toBeGreaterThan(main.threshold)
     }
+    expect(unevenCards).toBeGreaterThanOrEqual(34)
     expect(seedSpecsForCard('tight-card', 240, STAR_MIN_SPACE_PX - 1)).toEqual([])
   })
 
-  test('tight gaps get frost fringes (2 to 7 px) on ~40% of cards, never snap, and melt on move or work', () => {
-    let hit = 0
-    const total = 300
-    for (let i = 0; i < total; i++) {
-      if (shouldHaveFringe(`session-${i}`)) hit++
-    }
-    const ratio = hit / total
-    expect(ratio).toBeGreaterThan(CARD_FRINGE_ODDS - 0.1)
-    expect(ratio).toBeLessThan(CARD_FRINGE_ODDS + 0.1)
-
-    const { snow, world, rand } = makeBoard()
-    const idTop = findFringeCardId()
+  test('every cold card gets a lip, tight gaps get no icicles, and a working card stays clear', () => {
     const rects = [
-      card(idTop, 40, 40, 'done', 240, 100), // bottom = 140
-      card('below-tight', 40, 148, 'done', 240, 100), // 8 px gap (< STAR_MIN_SPACE_PX)
+      coldCard('stack-top', 40, 40, 3600, 'idle', 240, 60), // bottom = 100
+      coldCard('stack-below', 40, 108, 3600, 'idle', 240, 60), // 8 px gap
+      coldCard('working', 320, 40, 3 * 86_400, 'work', 240, 60),
     ]
-    syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
-    expect(activeIciclesFor(world, idTop)).toHaveLength(0)
-    const fr = must(activeFringeFor(world, idTop), 'tight-gap frost fringe')
-    expect(fr.maxToothPx).toBeGreaterThanOrEqual(FRINGE_MIN_PX)
-    expect(fr.maxToothPx).toBeLessThanOrEqual(FRINGE_MAX_PX)
-    expect(fr.progress).toBeGreaterThan(0.7)
-
-    // Moving to work melts the fringe away cleanly without falling icicles.
-    const movedToWork = [card(idTop, 40, 40, 'work', 240, 100), card('below-tight', 40, 148, 'done', 240, 100)]
-    syncCards(snow, movedToWork)
-    syncIcicles(world, snow, movedToWork, { rand })
-    advance(world, snow, 6, rand)
-    expect(fr.progress).toBe(0)
-    expect(world.fallingCount).toBe(0)
-
-    // Moving column (staying in a tight gap) melts a fringe over ~600 ms.
-    fr.progress = 0.9
-    const movedCol = [
-      card(idTop, 320, 40, 'idle', 240, 100),
-      card('below-tight', 40, 148, 'done', 240, 100),
-      card('below-tight-2', 320, 148, 'done', 240, 100),
-    ]
-    syncCards(snow, movedCol)
-    syncIcicles(world, snow, movedCol, { rand })
-    expect(fr.melting).toBe(true)
-    advance(world, snow, MELT_SHORT_SEC + 0.1, rand)
-    expect(fr.progress).toBe(0)
-    expect(world.fallingCount).toBe(0)
+    const { world } = frozen(rects)
+    expect(activeIciclesFor(world, 'stack-top')).toHaveLength(0)
+    const lip = must(activeFringeFor(world, 'stack-top'), 'tight-gap lip')
+    expect(lip.width).toBe(240)
+    expect(lip.maxToothPx).toBeGreaterThanOrEqual(FRINGE_MIN_PX)
+    expect(lip.maxToothPx).toBeLessThanOrEqual(LIP_TOOTH_MAX_PX + 2)
+    expect(lip.progress).toBeCloseTo(iceLevel(3600), 2)
+    expect(lip.seam).toBe(0) // an hour is not long enough to fuse
+    expect(activeIciclesFor(world, 'stack-below').length).toBeGreaterThan(0)
+    expect(activeIciclesFor(world, 'working')).toHaveLength(0)
+    expect(activeFringeFor(world, 'working')).toBeUndefined()
   })
 
-  test('cards below the viewport fold still get full star icicles', () => {
-    const { snow, world, rand } = makeBoard(1000, 700)
-    resizeGrid(snow, 1000, 1600)
-    snow.height = 700
-    snow.viewY = 0
-    const rects = [card('below-fold-card', 40, 920, 'idle', 240, 100)]
-    syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
-    const list = activeIciclesFor(world, 'below-fold-card')
-    expect(list.length).toBeGreaterThanOrEqual(2)
-    expect(list.length).toBeLessThanOrEqual(4)
-  })
-
-  test('done and idle cards seed at 30-80% length on initial sync while work cards start at 0', () => {
-    const { snow, world, rand } = makeBoard()
+  test('long-cold stacked cards fuse with a seam that cracks into shards when one moves, then refreezes', () => {
     const rects = [
-      card('seed-done', 20, 40, 'done'),
-      card('seed-idle', 300, 40, 'idle'),
-      card('seed-work', 580, 40, 'work'),
+      coldCard('fused-top', 40, 40, 3 * 86_400, 'idle', 240, 60),
+      coldCard('fused-below', 40, 108, 2 * 86_400, 'idle', 240, 60),
     ]
-    syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
+    const { snow, world, rand } = frozen(rects)
+    const lip = must(activeFringeFor(world, 'fused-top'), 'lip')
+    expect(coldLevel('idle', NOW - 2 * DAY_MS, NOW)).toBeGreaterThan(SEAM_LEVEL)
+    expect(lip.seamBelow).toBe('fused-below')
+    expect(lip.seamGap).toBe(8)
+    expect(lip.seam).toBeGreaterThan(0.5)
 
-    for (const ic of activeIciclesFor(world, 'seed-done')) {
-      const ratio = ic.length / ic.fullLength
-      expect(ratio).toBeGreaterThanOrEqual(0.29)
-      expect(ratio).toBeLessThanOrEqual(0.81)
-    }
-    for (const ic of activeIciclesFor(world, 'seed-idle')) {
-      const ratio = ic.length / ic.fullLength
-      expect(ratio).toBeGreaterThanOrEqual(0.29)
-      expect(ratio).toBeLessThanOrEqual(0.81)
-    }
-    for (const ic of activeIciclesFor(world, 'seed-work')) {
-      expect(ic.length).toBe(0)
-    }
+    // While the page still lays them out, a shift of a few px cracks nothing.
+    const settling = [rects[0] as CardRect, { ...(rects[1] as CardRect), top: 111 }]
+    syncCards(snow, settling)
+    syncIcicles(world, snow, settling, { rand, now: NOW + 500 })
+    expect(lip.seam).toBeGreaterThan(0.5)
+    expect(world.shardCount).toBe(0)
+    syncCards(snow, rects)
+    syncIcicles(world, snow, rects, { rand, now: NOW + 1000 })
+
+    // Later the card below is dragged to another column: the seam cracks and throws shards.
+    const later = NOW + FRESH_CARD_MS + 1000
+    const moved = [rects[0] as CardRect, { ...(rects[1] as CardRect), left: 320, slide: -280 }]
+    syncCards(snow, moved)
+    syncIcicles(world, snow, moved, { rand, now: later })
+    expect(lip.seam).toBe(0)
+    expect(world.shardCount).toBeGreaterThan(0)
+
+    // Back under it, the seam stays open while the crack is fresh and freezes again after.
+    syncCards(snow, rects)
+    syncIcicles(world, snow, rects, { rand, now: later })
+    world.nowMs = later
+    advance(world, snow, 2, rand)
+    expect(lip.seam).toBe(0)
+    advance(world, snow, SEAM_REFREEZE_SEC + 2, rand)
+    expect(lip.seam).toBeGreaterThan(0)
   })
 
-  test('growth rates follow state (done/idle fastest, ext slower, me slowest) and work melts', () => {
-    const { snow, world, rand } = makeBoard()
-    const id = 'rate-card'
-
-    const measureGrowth = (col: CardCol): number => {
-      const w = createIcicleWorld()
-      const rects = [card(id, 40, 40, col)]
-      syncCards(snow, rects, { seed: true })
-      syncIcicles(w, snow, rects, { seed: false, rand })
-      const ic = firstIcicle(w, id)
-      ic.length = 4
-      const before = ic.length
-      advance(w, snow, 30, rand)
-      return ic.length - before
-    }
-
-    const doneGain = measureGrowth('done')
-    const idleGain = measureGrowth('idle')
-    const extGain = measureGrowth('ext')
-    const meGain = measureGrowth('me')
-    expect(doneGain).toBeGreaterThan(0.3)
-    expect(idleGain).toBeGreaterThan(extGain)
-    expect(extGain).toBeGreaterThan(meGain)
-    expect(meGain).toBeGreaterThan(0)
-
-    // Work card melts existing icicles away.
-    const workRects = [card(id, 40, 40, 'done')]
-    syncCards(snow, workRects, { seed: true })
-    syncIcicles(world, snow, workRects, { seed: true, rand })
-    const ic = firstIcicle(world, id)
-    ic.length = 22
-    const movedToWork = [card(id, 40, 40, 'work')]
-    syncCards(snow, movedToWork)
-    syncIcicles(world, snow, movedToWork, { rand })
-    ic.phase = 'attached'
-    ic.length = 20
-    advance(world, snow, 5, rand)
-    expect(ic.length).toBe(0)
-  })
-
-  test('card with 24+ px room above another card caps icicle length below that obstacle', () => {
-    const { snow, world, rand } = makeBoard()
-    const id = 'room-capped'
-    const gap = 42
+  test('an icicle meets the rime of a long-cold card below and forms a column, which breaks when one moves', () => {
     const rects = [
-      card(id, 40, 40, 'done', 240, 100), // bottom = 140
-      card('below-card', 40, 140 + gap, 'done', 240, 100), // top = 182 (minus ~12 px heap = 170 -> >= 24 px room)
+      coldCard('col-top', 40, 40, 3 * 86_400, 'idle', 240, 60), // bottom = 100
+      coldCard('col-below', 40, 140, 3 * 86_400, 'idle', 240, 60), // 40 px of room
     ]
-    syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = firstIcicle(world, id)
-    expect(ic.length).toBeLessThanOrEqual(gap - 4 + 0.01)
-    expect(ic.fullLength).toBeLessThanOrEqual(gap - 2)
+    const { snow, world, rand } = frozen(rects)
+    const columns = activeIciclesFor(world, 'col-top').filter(ic => ic.column)
+    expect(columns.length).toBeGreaterThan(0)
+    for (const ic of columns) {
+      expect(ic.columnBelow).toBe('col-below')
+      expect(ic.length).toBeLessThanOrEqual(Math.min(COLUMN_MAX_PX, 40) + 0.01)
+      expect(ic.length).toBeGreaterThan(30)
+    }
+    // Other icicles stop short of the card below.
+    for (const ic of activeIciclesFor(world, 'col-top')) if (!ic.column) expect(ic.length).toBeLessThan(40)
+
+    const moved = [rects[0] as CardRect, { ...(rects[1] as CardRect), left: 320, slide: -280 }]
+    syncCards(snow, moved)
+    syncIcicles(world, snow, moved, { rand, now: NOW })
+    for (const ic of columns) expect(ic.column).toBe(false)
+    expect(world.fallingCount + world.shardCount).toBeGreaterThan(0)
   })
 
-  test('an unobstructed icicle past breakLength shivers for ~250 ms, snaps, falls, and shatters', () => {
-    const { snow, world, rand } = makeBoard()
-    world.growthScale = FAST_GROWTH_SCALE
-    const id = 'snap-card'
-    const rects = [card(id, 40, 40, 'done', 240, 100)]
-    syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = firstIcicle(world, id)
-    ic.length = ic.breakLength - 0.5
+  test('a card of unknown age freezes from when the page first saw it', () => {
+    const rects = [card('ageless', 40, 40, 'idle', 320, 60, { cold: undefined })]
+    const { snow, world } = frozen(rects)
+    expect(activeFringeFor(world, 'ageless')).toBeUndefined()
+    // Six hours later on the same page: as cold as six hours.
+    world.still = true
+    ageIcicles(world, snow, NOW + 6 * 3_600_000)
+    expect(must(activeFringeFor(world, 'ageless'), 'lip').progress).toBeCloseTo(iceLevel(6 * 3600), 2)
+    // A new page does not know it either: it starts clear.
+    const again = makeBoard()
+    syncCards(again.snow, rects, { seed: true })
+    syncIcicles(again.world, again.snow, rects, { seed: true, rand: again.rand, now: NOW + 6 * 3_600_000 })
+    expect(activeFringeFor(again.world, 'ageless')).toBeUndefined()
+  })
 
-    advance(world, snow, GROWTH_TICK_SEC + 0.05, rand)
-    expect(ic.phase).toBe('cracking')
+  test('an icicle growing live down to a long-cold card below fuses into a column without breaking on it', () => {
+    // An hour cold at first: no columns. Then the clock moves on three days while the page is open.
+    const rects = [
+      coldCard('live-top', 40, 40, 3600, 'idle', 240, 60), // bottom = 100
+      coldCard('live-below', 40, 140, 3600, 'idle', 240, 60), // 40 px of room
+    ]
+    const { snow, world, rand } = frozen(rects)
+    expect(activeIciclesFor(world, 'live-top').some(ic => ic.column)).toBe(false)
+    world.nowMs = NOW + 3 * DAY_MS
+    let shatters = 0
+    for (let i = 0; i < 240 * 30; i++) shatters += stepIcicles(world, snow, 1 / 30, { rand })
+    expect(shatters).toBe(0)
+    const columns = activeIciclesFor(world, 'live-top').filter(ic => ic.column)
+    expect(columns.length).toBeGreaterThan(0)
+    for (const ic of columns) expect(ic.columnBelow).toBe('live-below')
+    // A sync while a column grows (the board's data changed) leaves it be.
+    syncCards(snow, rects)
+    syncIcicles(world, snow, rects, { rand, now: NOW + 3 * DAY_MS })
+    expect(activeIciclesFor(world, 'live-top').filter(ic => ic.column).length).toBe(columns.length)
+    expect(world.shardCount).toBe(0)
+  })
+
+  test('a seam chips under a click and a swipe, and cracks quietly when a filter hides the card below', () => {
+    const rects = [
+      coldCard('seam-top', 40, 40, 3 * 86_400, 'idle', 240, 60),
+      coldCard('seam-below', 40, 108, 3 * 86_400, 'idle', 240, 60),
+    ]
+    const { snow, world, rand } = frozen(rects)
+    const lip = must(activeFringeFor(world, 'seam-top'), 'lip')
+    expect(lip.seam).toBeGreaterThan(0.5)
+    expect(tapSnapIcicle(world, snow, 40 + 60, 104, rand)).toBe(true)
+    expect(lip.chipMask).not.toBe(0)
+    expect(world.shardCount).toBeGreaterThan(0)
+    const chipped = lip.chipMask
+    expect(swipeIcicles(world, snow, 40 + 150, 104, 40 + 210, 104, 0.08, rand)).toBeGreaterThan(0)
+    expect(lip.chipMask).not.toBe(chipped)
+
+    const quiet = frozen(rects)
+    const quietLip = must(activeFringeFor(quiet.world, 'seam-top'), 'lip')
+    const hidden = [rects[0] as CardRect]
+    syncCards(quiet.snow, hidden)
+    syncIcicles(quiet.world, quiet.snow, hidden, { instantRemove: true, rand: quiet.rand, now: NOW })
+    expect(quietLip.seam).toBe(0)
+    expect(quiet.world.shardCount).toBe(0)
+  })
+
+  test('frost keeps off a side with a status line, and a new mark or width redraws the lip', () => {
+    const rects = [coldCard('marked', 40, 40, 3 * 86_400, 'me', 240, 60)]
+    const { snow, world, rand } = frozen(rects)
+    world.staticDirty = false
+    const marked = [{ ...(rects[0] as CardRect), mark: MARK_SIDE_LEFT }]
+    syncCards(snow, marked)
+    syncIcicles(world, snow, marked, { rand, now: NOW })
+    expect(must(activeFringeFor(world, 'marked'), 'lip').mark).toBe(MARK_SIDE_LEFT)
+    expect(world.staticDirty).toBe(true)
+    world.staticDirty = false
+    const wider = [{ ...(marked[0] as CardRect), width: 252 }]
+    syncCards(snow, wider)
+    syncIcicles(world, snow, wider, { rand, now: NOW })
+    expect(world.staticDirty).toBe(true)
+  })
+
+  test('a card days cold with room below hangs a heavy curtain: many lengths, the longest past 100 px, fat fused roots', () => {
+    const lengthsAt = (ageSec: number): number[] => {
+      const rects = [coldCard('curtain', 40, 40, ageSec, 'idle', 330, 60)]
+      const { world } = frozen(rects, 1000, 800)
+      return activeIciclesFor(world, 'curtain')
+        .map(ic => ic.length)
+        .filter(l => l >= 2)
+        .sort((a, b) => b - a)
+    }
+    const hour = lengthsAt(3600)
+    const sixHours = lengthsAt(6 * 3600)
+    const threeDays = lengthsAt(3 * 86_400)
+    // An hour: a few small icicles where the clusters hang.
+    expect(hour.length).toBeGreaterThan(0)
+    expect(hour.length).toBeLessThanOrEqual(10)
+    expect(hour[0]).toBeLessThan(50)
+    // Six hours: clusters of real icicles.
+    expect(sixHours.length).toBeGreaterThan(hour.length)
+    expect(sixHours[0]).toBeGreaterThan(hour[0] as number)
+    // Three days: a heavy curtain of every length.
+    expect(threeDays.length).toBeGreaterThanOrEqual(16)
+    expect(threeDays[0]).toBeGreaterThan(100)
+    expect(threeDays[0]).toBeLessThanOrEqual(MAX_FULL_LEN)
+    // Not this card alone: the longest icicle of nearly every card three days cold is past 100 px.
+    const level = coldLevel('idle', NOW - 3 * DAY_MS, NOW)
+    let past100 = 0
+    for (let i = 0; i < 200; i++) {
+      const longest = Math.max(...seedSpecsForCard(`curtain-${i}`, 330).map(s => icicleLength(s, level)))
+      if (longest >= 100) past100++
+    }
+    expect(past100).toBeGreaterThanOrEqual(180)
+    const short = threeDays.filter(l => l < 30).length
+    const long = threeDays.filter(l => l >= 60).length
+    expect(short).toBeGreaterThanOrEqual(4)
+    expect(long).toBeGreaterThanOrEqual(3)
+    // The heaviest cluster's main has a twin hanging within a few px: one fat root.
+    const specs = seedSpecsForCard('curtain', 330)
+    const main = must(specs[0], 'main')
+    expect(specs.some(s => s !== main && Math.abs(s.offsetX - main.offsetX) <= 4.5)).toBe(true)
+    expect(main.baseWidth).toBeGreaterThan(8)
+  })
+
+  test('a seam keeps within the narrower card, and a stack riding together keeps its columns and its ice', () => {
+    // A card a little narrower under it: the seam spans only where both are.
+    const seamed = frozen([
+      coldCard('wide-top', 40, 40, 3 * 86_400, 'idle', 240, 60),
+      coldCard('narrow-below', 42, 108, 3 * 86_400, 'idle', 236, 60),
+    ])
+    const lip = must(activeFringeFor(seamed.world, 'wide-top'), 'lip')
+    expect(lip.seam).toBeGreaterThan(0.5)
+    expect(lip.seamFrom).toBe(2)
+    expect(lip.seamTo).toBe(238)
+
+    // Two cards 50 px apart, fused by columns, pushed down together by a card put in above them.
+    const rects = [
+      coldCard('ride-top', 40, 60, 3 * 86_400, 'idle', 240, 90),
+      coldCard('ride-below', 40, 200, 3 * 86_400, 'idle', 240, 90),
+    ]
+    const { snow, world, rand } = frozen(rects)
+    const columns = activeIciclesFor(world, 'ride-top').filter(ic => ic.column)
+    expect(columns.length).toBeGreaterThan(0)
+    const before = activeIciclesFor(world, 'ride-top').map(ic => ic.length)
+    const pushed = [
+      { ...(rects[0] as CardRect), top: 90, lift: -30 },
+      { ...(rects[1] as CardRect), top: 230, lift: -30 },
+    ]
+    world.nowMs = NOW + FRESH_CARD_MS + 1000
+    syncCards(snow, pushed)
+    syncIcicles(world, snow, pushed, { rand, now: world.nowMs })
     expect(world.fallingCount).toBe(0)
+    expect(world.shardCount).toBe(0)
+    for (const ic of columns) expect(ic.column).toBe(true)
+    expect(activeIciclesFor(world, 'ride-top').map(ic => ic.length)).toEqual(before)
+    // A growth tick in the middle of the ride finds them whole too.
+    world.growthAcc = GROWTH_TICK_SEC - 0.05
+    for (let i = 0; i < 6; i++) stepIcicles(world, snow, 1 / 60, { rand })
+    expect(world.growthAcc).toBeLessThan(0.1)
+    expect(world.shardCount).toBe(0)
+    for (const ic of columns) expect(ic.column).toBe(true)
+    advance(world, snow, 1, rand)
+    expect(world.shardCount).toBe(0)
 
-    advance(world, snow, CRACK_SHIVER_SEC + 0.05, rand)
-    expect(world.fallingCount).toBeGreaterThanOrEqual(1)
-    expect(ic.length).toBeLessThanOrEqual(2)
-
-    const grainsBefore = snow.grains
-    const shatters = advance(world, snow, 2.0, rand)
-    expect(shatters).toBeGreaterThanOrEqual(1)
+    // The layout rounds the stack's next shift to 1 px for the top card and 2 px for the one below:
+    // only the lower one rides, by a px more than the top. Still one stack, at the sync and at a tick.
+    const rounded = [
+      { ...(rects[0] as CardRect), top: 91 },
+      { ...(rects[1] as CardRect), top: 232 },
+    ]
+    syncCards(snow, rounded)
+    syncIcicles(world, snow, rounded, { rand, now: world.nowMs })
+    world.growthAcc = GROWTH_TICK_SEC - 0.01
+    stepIcicles(world, snow, 1 / 60, { rand })
+    expect(world.growthAcc).toBeLessThan(0.1)
     expect(world.fallingCount).toBe(0)
-    expect(snow.grains).toBeGreaterThan(grainsBefore)
+    expect(world.shardCount).toBe(0)
+    for (const ic of columns) expect(ic.column).toBe(true)
+  })
+
+  test('a lip follows a gap that narrows at once and one that widens from 2 px, so a rounded px does not redraw it', () => {
+    const rects = [
+      coldCard('teeth-top', 40, 40, 86_400, 'idle', 240, 60),
+      coldCard('teeth-below', 40, 114, 300, 'idle', 240, 60),
+    ]
+    const { snow, world, rand } = frozen(rects)
+    const lip = must(activeFringeFor(world, 'teeth-top'), 'lip')
+    // Down to the snow on the card below.
+    const teeth = lip.maxToothPx
+    expect(teeth).toBeGreaterThan(FRINGE_MIN_PX + 1)
+    expect(teeth).toBeLessThan(LIP_TOOTH_MAX_PX - 3)
+    const shift = (top: number): boolean => {
+      const moved = [rects[0] as CardRect, { ...(rects[1] as CardRect), top }]
+      world.staticDirty = false
+      syncCards(snow, moved)
+      syncIcicles(world, snow, moved, { rand, now: NOW })
+      return world.staticDirty
+    }
+    // Narrower by a px: drawn again at once, so its teeth never reach the card below.
+    expect(shift(113)).toBe(true)
+    expect(lip.maxToothPx).toBe(teeth - 1)
+    // Back and forth by the px the layout rounds to: left alone.
+    for (const top of [114, 113, 114, 113, 114]) expect(shift(top)).toBe(false)
+    expect(lip.maxToothPx).toBe(teeth - 1)
+    // 2 px wider than its teeth were drawn for: they follow.
+    expect(shift(115)).toBe(true)
+    expect(lip.maxToothPx).toBe(teeth + 1)
+  })
+
+  test('a card that wakes sheds its ice: big pieces crack and fall, small ones melt, and none regrows while it works', () => {
+    const rects = [coldCard('waking', 40, 40, 3 * 86_400, 'idle', 320, 60)]
+    const { snow, world, rand } = frozen(rects)
+    const before = activeIciclesFor(world, 'waking')
+    expect(before.length).toBeGreaterThan(0)
+
+    // It works again: same place, warm now.
+    const awake = [card('waking', 40, 40, 'idle', 320, 60, { cold: NOW })]
+    syncCards(snow, awake)
+    syncIcicles(world, snow, awake, { rand, now: NOW })
+    expect(before.some(ic => ic.phase === 'cracking')).toBe(true)
+    expect(before.some(ic => ic.phase === 'melting')).toBe(true)
+    world.nowMs = NOW
+    let fell = 0
+    for (let i = 0; i < 180; i++) {
+      stepIcicles(world, snow, 1 / 60, { rand })
+      fell = Math.max(fell, world.fallingCount)
+    }
+    expect(fell).toBeGreaterThan(0)
+    for (const ic of activeIciclesFor(world, 'waking')) expect(ic.length).toBeLessThanOrEqual(2)
+    expect(must(activeFringeFor(world, 'waking'), 'lip').progress).toBeLessThan(0.05)
+
+    // Into the work column: whatever is left goes, and nothing grows back while it works.
+    const working = [card('waking', 40, 40, 'work', 320, 60, { cold: NOW - 3 * DAY_MS })]
+    syncCards(snow, working)
+    syncIcicles(world, snow, working, { rand, now: NOW })
+    advance(world, snow, 8, rand)
+    for (const ic of activeIciclesFor(world, 'waking')) expect(ic.length).toBe(0)
+    expect(activeFringeFor(world, 'waking')?.progress ?? 0).toBe(0)
+  })
+
+  test('40 cards asleep for days stay inside the pools and leave the static layer alone frame to frame', () => {
+    const rects: CardRect[] = []
+    for (let c = 0; c < 5; c++) {
+      for (let r = 0; r < 8; r++)
+        rects.push(coldCard(`sleep-${c}-${r}`, 20 + c * 260, 40 + r * 68, (2 + r) * 86_400, 'idle', 240, 60))
+    }
+    const { snow, world, rand } = frozen(rects, 1400, 900)
+    expect(world.aliveCount).toBeLessThanOrEqual(MAX_ICICLES)
+    expect(world.fringeCount).toBe(40)
+    expect(world.fringeCount).toBeLessThanOrEqual(MAX_FRINGES)
+    for (const r of rects) expect(activeFringeFor(world, r.id)).toBeDefined()
+    // Stacked pairs fuse; the last card of each stack hangs its icicles.
+    expect(must(activeFringeFor(world, 'sleep-0-0'), 'lip').seam).toBeGreaterThan(0)
+    expect(activeIciclesFor(world, 'sleep-0-7').length).toBeGreaterThan(0)
+    expect(iciclesHasDynamic(world)).toBe(false)
+
+    world.nowMs = NOW
+    world.staticDirty = false
+    let redraws = 0
+    for (let i = 0; i < 600; i++) {
+      world.nowMs += 1000 / 60
+      stepIcicles(world, snow, 1 / 60, { rand, allowSpawns: false })
+      if (world.staticDirty) {
+        redraws++
+        world.staticDirty = false
+      }
+      expect(world.aliveCount).toBeLessThanOrEqual(MAX_ICICLES)
+      expect(world.shardCount).toBeLessThanOrEqual(MAX_SHARDS)
+    }
+    expect(redraws).toBeLessThanOrEqual(1)
+  })
+
+  test('the review flag shows the ice of 5 min, 1 h, 6 h, 1 d and 3 d, or the ages it names', () => {
+    expect(iceReviewAges('')).toBeNull()
+    expect(iceReviewAges('?icicles=fast')).toBeNull()
+    expect(iceReviewAges('?icicles=age')).toEqual([300, 3600, 21_600, 86_400, 259_200])
+    expect(iceReviewAges('?x=1&icicles=age:1d,5m,90s')).toEqual([86_400, 300, 90])
+    expect(iceReviewAges('?icicles=age:soon')).toBeNull()
   })
 })
 
@@ -367,10 +727,21 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncCards(snow, initial, { seed: true })
     syncIcicles(world, snow, initial, { seed: true, rand })
 
-    const icA = firstIcicle(world, 'reorder-a')
+    // Free icicles (#1203 fuses some of A's with B as columns), long but within the 50 px between the cards.
+    const icA = must(
+      activeIciclesFor(world, 'reorder-a').find(ic => !ic.column),
+      'free icicle on reorder-a',
+    )
+    // Its columns out of the way, so what falls on the reorder is A's and B's own icicles.
+    for (const other of activeIciclesFor(world, 'reorder-a')) {
+      if (!other.column) continue
+      keepBare(other)
+      other.column = false
+      other.columnBelow = ''
+    }
     const icB = firstIcicle(world, 'reorder-b')
-    icA.length = Math.max(icA.fullLength * 0.75, 22)
-    icB.length = Math.max(icB.fullLength * 0.75, 22)
+    icA.length = Math.min(Math.max(icA.fullLength * 0.75, 22), 40)
+    icB.length = Math.min(Math.max(icB.fullLength * 0.75, 22), 40)
 
     const pushed = [
       card('reorder-a', 40, 90, 'done', 240, 90, { lift: -30 }),
@@ -389,11 +760,8 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     syncCards(snow, reordered)
     syncIcicles(world, snow, reordered, { rand })
     expect(world.fallingCount).toBeGreaterThanOrEqual(1)
-    const fell = must(
-      world.falling.find(f => f.active),
-      'reordered falling icicle',
-    )
-    expect(fell.vy).toBeLessThan(-100)
+    // B's long icicle leaves with B's speed, up.
+    expect(world.falling.some(f => f.active && f.vy < -100)).toBe(true)
 
     const swingCard = firstIcicle(world, 'reorder-a')
     swingCard.isDynamic = true
@@ -439,7 +807,7 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
     const squeezed = [card(id, 40, 40, 'done', 240, 100), card('intruder', 40, 150, 'done', 240, 100)]
     syncCards(snow, squeezed)
     syncIcicles(world, snow, squeezed, { rand })
-    expect(ic.length).toBeLessThanOrEqual(6)
+    for (const left of activeIciclesFor(world, id)) expect(left.length).toBeLessThanOrEqual(6)
     expect(world.shardCount).toBeGreaterThanOrEqual(8)
   })
 
@@ -462,9 +830,9 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       expect(hit.heapDepthPx).toBeGreaterThanOrEqual(4)
 
       ic.length = 26
-      ic.breakLength = 25
+      crack(ic)
       const grainsBefore = snow.grains
-      const shatters = advance(world, snow, 2.0, () => 0.6)
+      const shatters = advanceToShatter(world, snow, 2.0, () => 0.6)
       expect(shatters).toBeGreaterThanOrEqual(1)
       expect(world.shardCount).toBeGreaterThanOrEqual(8)
       expect(snow.grains).toBeGreaterThan(grainsBefore)
@@ -480,9 +848,9 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       const ic = firstIcicle(world, id)
       expect(surfaceBelow(world, snow, ic.rootX, ic.rootY + 1).kind).toBe('floor')
       ic.length = 26
-      ic.breakLength = 25
+      crack(ic)
       const grainsBefore = snow.grains
-      const shatters = advance(world, snow, 2.0, () => 0.6)
+      const shatters = advanceToShatter(world, snow, 2.0, () => 0.6)
       expect(shatters).toBeGreaterThanOrEqual(1)
       expect(snow.grains).toBeGreaterThan(grainsBefore)
     }
@@ -500,9 +868,9 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       const ic = firstIcicle(world, id)
       expect(surfaceBelow(world, snow, ic.rootX, ic.rootY + 1).kind).toBe('viewBottom')
       ic.length = 26
-      ic.breakLength = 25
+      crack(ic)
       const grainsBefore = snow.grains
-      const shatters = advance(world, snow, 2.0, () => 0.6)
+      const shatters = advanceToShatter(world, snow, 2.0, () => 0.6)
       expect(shatters).toBeGreaterThanOrEqual(1)
       expect(snow.grains).toBe(grainsBefore)
       expect(world.shardCount).toBeGreaterThanOrEqual(8)
@@ -522,8 +890,8 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
       for (let h = 1; h <= 6; h++) placeGrain(snow, gx + dx, catcher.row - h, 180)
     }
     ic.length = STICK_MIN_LEN + 8
-    ic.breakLength = STICK_MIN_LEN + 7
-    advance(world, snow, 1.0, () => 0.05)
+    crack(ic)
+    advance(world, snow, 0.1, () => 0.05)
     const f = world.falling.find(item => item.active)
     if (f) {
       f.angle = 0.05
@@ -540,15 +908,15 @@ describe('icicles reacting to card moves and impacts (#1197)', () => {
 })
 
 describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () => {
-  test('caps stay within 48 alive, 3 falling, and 64 shards under heavy stress', () => {
+  test('caps stay within the icicle, falling and shard pools under heavy stress', () => {
     const { snow, world, rand } = makeBoard(2400, 1400)
     world.growthScale = FAST_GROWTH_SCALE
     const rects: CardRect[] = []
     for (let i = 0; i < 30; i++) {
-      rects.push(card(`stress-${i}`, (i % 6) * 260 + 10, Math.floor(i / 6) * 160 + 20, 'done', 240, 70))
+      rects.push(coldCard(`stress-${i}`, (i % 6) * 260 + 10, Math.floor(i / 6) * 160 + 20, 3 * 86_400, 'done', 240, 70))
     }
     syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
+    syncIcicles(world, snow, rects, { seed: true, rand, now: NOW })
     expect(world.aliveCount).toBe(MAX_ICICLES)
     expect(world.fallingCount).toBeLessThanOrEqual(MAX_FALLING)
     expect(world.shardCount).toBeLessThanOrEqual(MAX_SHARDS)
@@ -604,84 +972,13 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     expect(world.shardCount).toBe(0)
   })
 
-  test('24-card board at ?icicles=fast: column-end idle and me cards get stars, and within 60 s an icicle snaps, hits and throws shards', () => {
-    // Realistic 24-card sandbox layout (15 idle, 3 me, 6 work).
-    const rand = lcg(99)
-    const snow = createSnowWorld(1200, 700, { rand, prefill: false })
-    resizeGrid(snow, 1200, 800)
-    syncCards(snow, [], { seed: true })
-    const world = createIcicleWorld({ growthScale: FAST_GROWTH_SCALE })
-
-    const rects: CardRect[] = []
-    // 15 idle cards in 3 stacks of 5 (8 px gaps), leaving column-end cards at bottom of each stack.
-    for (let i = 0; i < 15; i++) {
-      const colIdx = Math.floor(i / 5)
-      const rowIdx = i % 5
-      rects.push(card(`idle-${i}`, 20 + colIdx * 260, 40 + rowIdx * 108, 'idle', 240, 100))
-    }
-    // 3 me cards stacked with 8 px gaps, last one has plenty of room below.
-    for (let i = 0; i < 3; i++) {
-      rects.push(card(`me-${i}`, 800, 40 + i * 108, 'me', 240, 100))
-    }
-    // 6 work cards in their own column.
-    for (let i = 0; i < 6; i++) {
-      rects.push(card(`work-${i}`, 1060, 40 + i * 108, 'work', 240, 100))
-    }
-
-    syncCards(snow, rects, { seed: true })
-    syncIcicles(world, snow, rects, { seed: true, rand })
-
-    // Every column-end card (idle-4, idle-9, idle-14, me-2) always gets 2..4 star icicles.
-    for (const endId of ['idle-4', 'idle-9', 'idle-14', 'me-2']) {
-      const stars = activeIciclesFor(world, endId)
-      expect(stars.length).toBeGreaterThanOrEqual(2)
-      expect(stars.length).toBeLessThanOrEqual(4)
-    }
-    // Stacked cards with 8 px gaps do not waste star icicle slots.
-    expect(activeIciclesFor(world, 'idle-0')).toHaveLength(0)
-
-    // Also verify a card above a mid-page 380 px floor band (e.g. y=240..320 -> room ~52 px) gets stars and shatters onto it.
-    const aboveFloor = [card('above-floor', 20, 240, 'idle', 240, 80)]
-    const snowAbove = createSnowWorld(1200, 700, { rand, prefill: false })
-    resizeGrid(snowAbove, 1200, 380)
-    syncCards(snowAbove, aboveFloor, { seed: true })
-    const worldAbove = createIcicleWorld({ growthScale: FAST_GROWTH_SCALE })
-    syncIcicles(worldAbove, snowAbove, aboveFloor, { seed: true, rand })
-    expect(activeIciclesFor(worldAbove, 'above-floor').length).toBeGreaterThanOrEqual(2)
-    let aboveShattered = false
-    for (let s = 0; s < 55 * 60; s++) {
-      if (stepIcicles(worldAbove, snowAbove, 1 / 60, { rand: () => 0.6 }) > 0) {
-        aboveShattered = true
-        break
-      }
-    }
-    expect(aboveShattered).toBe(true)
-
-    // Step the 24-card board at 60x fast mode for 55 s (with view scrolled down so end cards are in view).
-    snow.viewY = 200
-    let sawShatter = false
-    let sawShards = false
-    let sawFallback = false
-    const totalSteps = 55 * 60
-    for (let s = 0; s < totalSteps; s++) {
-      const shatters = stepIcicles(world, snow, 1 / 60, { rand: () => 0.6 })
-      if (shatters > 0) sawShatter = true
-      if (world.shardCount > 0) sawShards = true
-      if (world.fallingCount > 0) sawFallback = true
-      if (sawShatter && sawShards) break
-    }
-    expect(sawFallback).toBe(true)
-    expect(sawShatter).toBe(true)
-    expect(sawShards).toBe(true)
-  })
-
   test('hit test snaps visible icicles only outside card bounds and ignores tiny stubs or card interiors', () => {
     const { snow, world, rand } = makeBoard()
     const id = 'hit-card'
     const rects = [card(id, 40, 40, 'done', 240, 100)] // y: 40..140
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = firstIcicle(world, id)
+    const ic = alone(world, firstIcicle(world, id))
 
     ic.length = MIN_HIT_LEN - 0.5
     expect(hitTestIcicle(world, ic.rootX, ic.rootY + 2)).toBeNull()
@@ -709,6 +1006,91 @@ describe('icicles budgets, reduced motion, fast mode, and hit test (#1197)', () 
     expect(world.aliveCount).toBe(0)
     expect(world.fallingCount).toBe(0)
   })
+
+  test('24-card board at ?icicles=fast: column-end idle and me cards hang icicles, tight stacks a lip only, and the drift or a wake snaps, hits and throws shards', () => {
+    // Realistic 24-card sandbox layout (15 idle, 3 me, 6 work), cold five minutes: at the fast pace, five hours (#1203).
+    const rand = lcg(99)
+    const snow = createSnowWorld(1200, 700, { rand, prefill: false })
+    resizeGrid(snow, 1200, 800)
+    syncCards(snow, [], { seed: true })
+    const world = createIcicleWorld({ growthScale: FAST_GROWTH_SCALE })
+
+    const rects: CardRect[] = []
+    // 15 idle cards in 3 stacks of 5 (8 px gaps), leaving column-end cards at bottom of each stack.
+    for (let i = 0; i < 15; i++) {
+      const colIdx = Math.floor(i / 5)
+      const rowIdx = i % 5
+      rects.push(coldCard(`idle-${i}`, 20 + colIdx * 260, 40 + rowIdx * 108, 300, 'idle', 240, 100))
+    }
+    // 3 me cards stacked with 8 px gaps, last one has plenty of room below.
+    for (let i = 0; i < 3; i++) rects.push(coldCard(`me-${i}`, 800, 40 + i * 108, 300, 'me', 240, 100))
+    // 6 work cards in their own column.
+    for (let i = 0; i < 6; i++) rects.push(coldCard(`work-${i}`, 1060, 40 + i * 108, 300, 'work', 240, 100))
+
+    syncCards(snow, rects, { seed: true })
+    syncIcicles(world, snow, rects, { seed: true, rand, now: NOW })
+
+    // Every column-end card (idle-4, idle-9, idle-14, me-2) hangs icicles.
+    for (const endId of ['idle-4', 'idle-9', 'idle-14', 'me-2']) {
+      expect(activeIciclesFor(world, endId).length).toBeGreaterThanOrEqual(2)
+    }
+    // Stacked cards with 8 px gaps do not waste icicle slots: a lip only. Working cards stay clear.
+    expect(activeIciclesFor(world, 'idle-0')).toHaveLength(0)
+    expect(activeFringeFor(world, 'idle-0')).toBeDefined()
+    for (let i = 0; i < 6; i++) {
+      expect(activeIciclesFor(world, `work-${i}`)).toHaveLength(0)
+      expect(activeFringeFor(world, `work-${i}`)).toBeUndefined()
+    }
+
+    // A card above a mid-page 380 px floor band (y=240..320, room ~52 px) hangs icicles, and as the
+    // drift rises under them they break on it.
+    const aboveFloor = [coldCard('above-floor', 20, 240, 300, 'idle', 240, 80)]
+    const snowAbove = createSnowWorld(1200, 700, { rand, prefill: false })
+    resizeGrid(snowAbove, 1200, 380)
+    syncCards(snowAbove, aboveFloor, { seed: true })
+    const worldAbove = createIcicleWorld({ growthScale: FAST_GROWTH_SCALE })
+    syncIcicles(worldAbove, snowAbove, aboveFloor, { seed: true, rand, now: NOW })
+    const hanging = activeIciclesFor(worldAbove, 'above-floor')
+    expect(hanging.length).toBeGreaterThanOrEqual(2)
+    const longest = hanging.reduce((a, b) => (b.length > a.length ? b : a))
+    expect(longest.length).toBeGreaterThanOrEqual(8)
+    const gx = Math.floor(longest.rootX / CELL)
+    for (let h = 1; h < 40; h++) {
+      const drift = surfaceBelow(worldAbove, snowAbove, longest.rootX, longest.rootY + 1)
+      if (drift.surfaceY - longest.rootY < longest.length - 4) break
+      const row = Math.floor(drift.surfaceY / CELL) - 1
+      for (let dx = -3; dx <= 3; dx++) placeGrain(snowAbove, gx + dx, row, 180)
+    }
+    const risen = surfaceBelow(worldAbove, snowAbove, longest.rootX, longest.rootY + 1)
+    expect(risen.surfaceY - longest.rootY).toBeLessThan(longest.length - 2)
+    let aboveShattered = false
+    for (let s = 0; s < 55 * 60; s++) {
+      if (stepIcicles(worldAbove, snowAbove, 1 / 60, { rand: () => 0.6 }) > 0) {
+        aboveShattered = true
+        break
+      }
+    }
+    expect(aboveShattered).toBe(true)
+
+    // Two column-end cards wake: within 55 s their big icicles crack, fall, hit and throw shards.
+    const woken = rects.map(r => (r.id === 'idle-14' || r.id === 'me-2' ? { ...r, cold: NOW } : r))
+    syncCards(snow, woken)
+    syncIcicles(world, snow, woken, { rand, now: NOW })
+    snow.viewY = 200
+    let sawShatter = false
+    let sawShards = false
+    let sawFallback = false
+    for (let s = 0; s < 55 * 60; s++) {
+      const shatters = stepIcicles(world, snow, 1 / 60, { rand: () => 0.6 })
+      if (shatters > 0) sawShatter = true
+      if (world.shardCount > 0) sawShards = true
+      if (world.fallingCount > 0) sawFallback = true
+      if (sawShatter && sawShards) break
+    }
+    expect(sawFallback).toBe(true)
+    expect(sawShatter).toBe(true)
+    expect(sawShards).toBe(true)
+  })
 })
 
 describe('mouse swipe and click knock-off (#1200)', () => {
@@ -730,8 +1112,13 @@ describe('mouse swipe and click knock-off (#1200)', () => {
       syncCards(snow, rects2, { seed: true })
       syncIcicles(world, snow, rects2, { seed: true, rand })
     }
-    const allLong = world.icicles.filter(ic => ic.active).slice(0, 3)
+    const allLong = spreadOut(
+      world.icicles.filter(ic => ic.active),
+      3,
+    )
     expect(allLong.length).toBe(3)
+    for (const ic of world.icicles) if (ic.active && !allLong.includes(ic)) keepBare(ic)
+    bareOfLips(world)
     for (const ic of allLong) ic.length = Math.max(ic.fullLength * 0.85, 28)
 
     const minX = Math.min(...allLong.map(ic => ic.rootX)) - 15
@@ -761,6 +1148,7 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     const twoCards = [card('c1', 40, 40, 'done', 260, 100), card('c2', 320, 40, 'done', 260, 100)]
     syncCards(fiveSnow, twoCards, { seed: true })
     syncIcicles(fiveWorld, fiveSnow, twoCards, { seed: true, rand })
+    bareOfLips(fiveWorld)
     const five = fiveWorld.icicles.filter(ic => ic.active)
     expect(five.length).toBeGreaterThanOrEqual(4)
     for (const ic of five) ic.length = Math.max(ic.fullLength * 0.85, 28)
@@ -783,12 +1171,12 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     const list = activeIciclesFor(world, id)
     const ic = must(list[0], 'push icicle')
     for (const other of list) {
-      if (other !== ic) other.active = false
+      if (other !== ic) keepBare(other)
     }
+    bareOfLips(world)
 
     const runFramePass = (len: number, speed: number, hz: number) => {
       ic.fullLength = Math.max(20, len)
-      ic.breakLength = ic.fullLength * 1.1
       ic.length = len
       ic.phase = 'attached'
       ic.swingAngle = 0
@@ -841,7 +1229,6 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     expect(PUSH_SNAP_ANGLE).toBeGreaterThan(0.32)
     for (const hz of [60, 120]) {
       ic.fullLength = 30
-      ic.breakLength = 33
       ic.length = 30
       ic.phase = 'attached'
       ic.swingAngle = -0.32
@@ -880,7 +1267,8 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     const rects = [card(id, 40, 40, 'done', 240, 100)]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const ic = firstIcicle(world, id)
+    bareOfLips(world)
+    const ic = alone(world, firstIcicle(world, id))
 
     // Short visible icicle (<= 40% fullLength, >= MIN_HIT_LEN): click near tip with 7 px horizontal offset.
     ic.length = 6
@@ -906,17 +1294,17 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     expect(ic.regrowCooldown).toBe(0)
   })
 
-  test('click and swipe on frost fringe chips only touched buckets and regrows later', () => {
+  test('click and swipe on the lip chips only touched buckets and regrows later', () => {
     const { snow, world, rand } = makeBoard()
     world.growthScale = FAST_GROWTH_SCALE
-    const idTop = findFringeCardId()
+    const idTop = 'lip-card'
     const rects = [
       card(idTop, 40, 40, 'done', 240, 100), // bottom = 140
       card('below-tight', 40, 148, 'done', 240, 100), // 8 px gap
     ]
     syncCards(snow, rects, { seed: true })
     syncIcicles(world, snow, rects, { seed: true, rand })
-    const fr = must(activeFringeFor(world, idTop), 'fringe')
+    const fr = must(activeFringeFor(world, idTop), 'lip')
     expect(fr.chipMask).toBe(0)
 
     const clickX = fr.rootX + fr.width * 0.25
@@ -994,7 +1382,6 @@ describe('mouse swipe and click knock-off (#1200)', () => {
     const ic = firstIcicle(world, id)
     ic.length = 30
     ic.fullLength = 35
-    ic.breakLength = 38
 
     const pushed = [card(id, 40, 180, 'done', 240, 90, { lift: -120 })]
     syncCards(snow, pushed)
