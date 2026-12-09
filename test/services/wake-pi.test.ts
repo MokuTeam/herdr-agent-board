@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import type { ProcRow, ProcSys } from '../../src/adapters/pi-processes.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
+import type { StartGate } from '../../src/adapters/start-gate.ts'
 import { piSessionName } from '../../src/core/pi.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
@@ -578,4 +579,26 @@ test('closes pi tab on sleep on win32 when closePanes is on, leaves pane open on
   expect(await engine.wake(ID)).toEqual({ ok: true, pane: 'w1:p10', name: 'Billing' })
   expect(w.tabs).toEqual([['tab', 'w1', w.project, 'Pi Work']])
   expect(readPis(w)).toEqual({})
+})
+
+test('#1207: a wake that waited for its turn finds pi woken meanwhile: up already, no second pi started', async () => {
+  const w = world()
+  let released = 0
+  const startGate: StartGate = {
+    async take(o) {
+      o.onWait?.({ kind: 'starts', running: 2, max: 2 })
+      // Woken by hand while this wake waited.
+      w.pane.agent = 'pi'
+      w.pane.agent_status = 'idle'
+      w.pane.agent_session = { value: w.file }
+      return { ok: true, release: () => void released++ }
+    },
+  }
+  const engine = createWakeEngine({ ...w.deps, startGate })
+  await engine.sleep('w1:p1')
+  w.io.calls.length = 0
+  expect(await engine.wake(w.file)).toMatchObject({ ok: true, pane: 'w1:p1', already: true })
+  expect(typed(w.io)).toEqual([])
+  expect(w.tabs).toEqual([])
+  expect(released).toBe(1)
 })

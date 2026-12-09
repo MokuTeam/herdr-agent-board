@@ -15,6 +15,7 @@ import {
   useRef,
 } from 'react'
 import { foldModeOf } from '../../../src/core/fold-mode.ts'
+import { turnText } from '../../../src/core/start-gate.ts'
 import { canStop } from '../../../src/core/turn-keys.ts'
 import type { Item, LaunchView, ToolCall } from '../../../src/core/types.ts'
 import { useDecisions } from '../hooks/useDecisions.ts'
@@ -182,6 +183,8 @@ function CardContent({ item, launch, folding }: { item: Item; launch: LaunchSlot
       {node && <CardDeviceCorner node={node} />}
       <CardTop item={item} node={node} />
       {item.teamMaster && <div className="card-meter">{t('card.teamMaster')}</div>}
+      {/* A wake asked for that waits for its turn to start (#1207). */}
+      {item.queued && <div className="card-meter">{turnText(item.queued, t)}</div>}
       {item.by && <div className="card-meter">{t('ownerServices.by', { by: item.by })}</div>}
       {item.service && !item.by && <div className="card-meter">{t('card.service')}</div>}
       {item.agent === 'codex' && item.model && item.effort && (

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cmdArg, cmdLine, run, runHere, runTree } from '../../src/adapters/process.ts'
+import { cmdArg, cmdLine, execHere, run, runHere, runTree } from '../../src/adapters/process.ts'
 import { fakePiOn } from '../support/fake-pi-program.ts'
 import { root, until } from '../support/sandbox.ts'
 
@@ -100,6 +100,43 @@ test('runHere starts the program in this folder when the one it is given is gone
     const none = await runHere('board-no-such-program', [], env, join(dir, 'gone'))
     expect(none.code).toBe(127)
     expect(none.error?.code).toBe('ENOENT')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+})
+
+test('execHere (#1207): the program takes the process’s place, in this folder when the one given is gone; found nowhere, its error and nothing changed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-exec-'))
+  try {
+    const here = process.cwd()
+    // Found nowhere: 127 with the error, as runHere's, and this process is still in its folder.
+    const none = await execHere('board-no-such-program', [], process.env, join(dir, 'gone'))
+    expect(none.code).toBe(127)
+    expect(none.error?.code).toBe('ENOENT')
+    const strict = await execHere('board-no-such-program', [], process.env, dir, false)
+    expect(strict.code).toBe(127)
+    expect(process.cwd()).toBe(here)
+    if (process.platform === 'win32') return
+    // The handover itself, in a bun of its own: sh takes its pid, the folder gone falls back to the
+    // bun's own, a variable set to undefined is not passed, and the exit code is the program's.
+    const script = join(dir, 'exec.ts')
+    writeFileSync(
+      script,
+      [
+        `import { execHere } from ${JSON.stringify(join(root, 'src/adapters/process.ts'))}`,
+        `const r = await execHere('sh', ['-c', 'echo "$$ $(pwd -P) [$GONE]"; exit 5'], { ...process.env, GONE: undefined }, process.argv[2])`,
+        "console.log('returned ' + JSON.stringify(r))",
+      ].join('\n'),
+    )
+    const proc = Bun.spawn([process.execPath, script, join(dir, 'gone')], {
+      cwd: dir,
+      env: { ...process.env, GONE: 'x' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+    expect(code).toBe(5)
+    expect(out.trim()).toBe(`${proc.pid} ${realpathSync(dir)} []`)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }

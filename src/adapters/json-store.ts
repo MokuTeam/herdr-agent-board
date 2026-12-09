@@ -37,6 +37,8 @@ export function readJson<T>(path: string, guard: Guard<T>): T | null {
 // again. Two writers taking over the same dead lock at the same instant is the one race left.
 const LOCK_TIMEOUT_MS = 2000
 const LOCK_STALE_MS = 30_000
+/** The code of lockFile's refusal (lockBusy). */
+const LOCK_BUSY = 'ELOCKBUSY'
 const pause = new Int32Array(new SharedArrayBuffer(4))
 
 function lockAge(lock: string): number {
@@ -47,10 +49,10 @@ function lockAge(lock: string): number {
   }
 }
 
-function lockFile(path: string, recoverStale = true): () => void {
+function lockFile(path: string, recoverStale = true, timeoutMs = LOCK_TIMEOUT_MS): () => void {
   const lock = `${path}.lock`
   // BOARD_LOCK_TIMEOUT_MS (tests only): a test of a lock that stays held needs the refusal, not the 2 s.
-  const deadline = performance.now() + knobMs('BOARD_LOCK_TIMEOUT_MS', LOCK_TIMEOUT_MS)
+  const deadline = performance.now() + knobMs('BOARD_LOCK_TIMEOUT_MS', timeoutMs)
   for (;;) {
     try {
       mkdirSync(lock)
@@ -64,19 +66,23 @@ function lockFile(path: string, recoverStale = true): () => void {
         continue
       }
       if (performance.now() >= deadline) {
-        throw new Error(`Timed out waiting for lock: ${lock}`)
+        throw Object.assign(new Error(`Timed out waiting for lock: ${lock}`), { code: LOCK_BUSY })
       }
       Atomics.wait(pause, 0, 0, 10)
     }
   }
 }
 
+/** Whether `err` is lockFile's refusal: another still held the lock when its wait ran out. */
+export const lockBusy = (err: unknown): boolean => errorCode(err) === LOCK_BUSY
+
 /**
  * `fn` under `path`'s lock, the one updateJson takes: a writer in another process that takes it
- * too waits until `fn` is done (config.json's edits: config-file.ts withConfigFile).
+ * too waits until `fn` is done (config.json's edits: config-file.ts withConfigFile). `timeoutMs`:
+ * how long it waits for the lock (blocking) before it throws (lockBusy).
  */
-export function withLock<T>(path: string, fn: () => T): T {
-  const unlock = lockFile(path)
+export function withLock<T>(path: string, fn: () => T, timeoutMs = LOCK_TIMEOUT_MS): T {
+  const unlock = lockFile(path, true, timeoutMs)
   try {
     return fn()
   } finally {

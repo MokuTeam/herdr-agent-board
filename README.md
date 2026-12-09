@@ -2544,7 +2544,31 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude
-starts. `wakeUrl` is used only while wake is off or held by the separate plugin.
+starts. `wakeUrl` is used only while wake is off or held by the separate plugin. On Linux and
+macOS `board resume` hands its process over to the agent (exec, #1207), so no bun process stays
+alive beside the session; on Windows, where there is no exec, it keeps the agent as its child, as
+before.
+
+Wakes and starts take turns (#1207). A wake (by wake, by the board while wake does not answer)
+and a new session's start (the board's launches, spawn-agent run without the board) wait in one
+queue, in the order they asked: at most `starts.atOnce` of them run at once (2; 0 for no limit),
+and while the memory guard is on (`housekeeping.memory.on`) none begins below its warn level,
+measured as the guard measures it (the host's free memory, or its cgroup slice's headroom when
+that is lower). A wake or start that waits says why (wake's log, the card of a wake asked for on
+the board, a start's card, spawn-agent's stderr) and gives up after `starts.waitSec` (40) with
+that reason, for example `waiting for memory: 812 MB free, the memory guard warns below 2253 MB`;
+a Telegram message for a sleeper that gave up waiting is tried again later, and Telegram is told
+the session waits for its turn. A start dismissed on the board while it waits opens nothing. Keep
+`waitSec` and `wake.wakeTimeoutSec` together well under the 165 s that a wake asked for over the
+network waits for its answer, or the asker hears a timeout instead of the reason. A launch on the
+board waits up to 10 minutes whatever `waitSec` says: its card says why, and dismissing it stops it.
+The queue is a folder of tickets in the board's state folder (`starts/`), so the wake process,
+the board and spawn-agent share it; a ticket whose process ended is dropped by the next look.
+
+| `starts` key | default | |
+| --- | --- | --- |
+| `atOnce` | `2` | wakes and starts under way at once, at most (up to 50); `0`: no limit |
+| `waitSec` | `40` | how long a wake or spawn-agent waits for its turn before it gives up (10 to 600) |
 
 ## Archive
 

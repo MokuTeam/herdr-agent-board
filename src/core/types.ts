@@ -14,6 +14,7 @@ import type { FailureKind } from './launch/launcher-command.ts'
 import type { ItemLinks } from './links.ts'
 import type { LostAccess } from './lost-access.ts'
 import type { LaunchPlace } from './placement.ts'
+import type { StartWait } from './start-gate.ts'
 import type { ItemSwitchEnd, ItemSwitching } from './switch-block.ts'
 import type { Todo } from './todos.ts'
 
@@ -176,6 +177,8 @@ export type LaunchState = 'starting' | 'waiting' | 'trust' | 'done' | 'failed' |
 /** The step a launch is at, shown on its card (`launch.step.<step>`). */
 export type LaunchStep =
   | 'prepare'
+  /** Waits for its turn to start (#1207, core/start-gate.ts): `turn` says why. */
+  | 'queue'
   | 'worktree'
   | 'workspace'
   | 'tab'
@@ -231,6 +234,8 @@ export interface LaunchView {
   device?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
   place?: LaunchPlace
+  /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
+  turn?: StartWait
 }
 
 export interface Config {
@@ -276,6 +281,8 @@ export interface Config {
   backup?: unknown
   /** Node housekeeping (#652: memory guard and leftover browser tab sweep), off by default: read through core/housekeeping.ts. */
   housekeeping?: unknown
+  /** How many starts and wakes run at once, and how long one waits its turn (core/start-gate.ts startRuleOf, #1207). */
+  starts?: unknown
   /** The board's update of itself from git (#617), as config.json has it: read through core/self-update.ts autoUpdateConfig. */
   autoUpdate?: unknown
   /** Time tracking (#233), as config.json has it: read through core/time.ts timeConfig. */
@@ -380,6 +387,8 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
+  queued?: StartWait
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
   chain?: ChainLinkView[]
   /** Its move to the other agent, under way or kept as it is (#1119, core/switch-block.ts); absent otherwise. */

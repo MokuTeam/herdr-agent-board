@@ -2,10 +2,14 @@
 import { liveConfig } from '../adapters/config-file.ts'
 import { type BoardServer, startServer } from '../server/app.ts'
 import { defaultDeps } from '../services/deps.ts'
+import { startGateFor } from '../services/start-gate.ts'
 
 let server: BoardServer | undefined
 const cfg = liveConfig(() => void server?.refresh())
-startServer({ deps: defaultDeps(cfg, msg => console.error(msg)) })
+const deps = defaultDeps(cfg, msg => console.error(msg))
+// The board's launches and its own wakes wait their turn with the wake process's (#1207).
+deps.startGate = startGateFor(() => deps.cfg)
+startServer({ deps })
   .then(s => {
     server = s
     console.log(`agent board: ${s.url}`)

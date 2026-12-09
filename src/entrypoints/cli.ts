@@ -120,8 +120,9 @@
 //   board resume <session id> [--profile <id>] [--model <name>]   resumes that session here, in
 //                            the profile its card says it ran in (else the one named): what herdr
 //                            types into a restored pane for a session in another profile than the
-//                            default one (core/resume.ts); runs Claude in the foreground, exits
-//                            with its code; in the session's project folder, found from its
+//                            default one (core/resume.ts); Claude takes this process's place
+//                            (Linux, macOS; on Windows it runs in the foreground as a child), the
+//                            exit code its own; in the session's project folder, found from its
 //                            transcript, when this folder is not it; with --model, on that model
 //   board resume --pi <pi session id>   resumes a pi session wake put to sleep (#178) here: pi
 //                            on its session file with the command line it had, without what would
@@ -190,7 +191,7 @@ import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
-import { runHere } from '../adapters/process.ts'
+import { execHere } from '../adapters/process.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import {
   addEntry,
@@ -2561,19 +2562,21 @@ async function runResume(
   argv: string[],
   env: Record<string, string | undefined>,
   cwd: string | null | undefined,
-): ReturnType<typeof runHere> {
+): ReturnType<typeof execHere> {
   const node = nodeConfig(cfg.node)
-  if (node?.folders !== 'strict') return runHere(file, argv, env, cwd ?? undefined)
+  if (node?.folders !== 'strict') return execHere(file, argv, env, cwd ?? undefined)
   const { projectFolders } = await import('../services/launch/project-folders.ts')
   const checked = await projectFolders(node).cwd(cwd)
   if (!checked.ok) throw new Error(checked.why)
-  return runHere(file, argv, env, checked.path, false)
+  return execHere(file, argv, env, checked.path, false)
 }
 
 /**
  * `board resume <session id> [--profile <id>] [--model <name>]`: the session resumed in this
- * terminal, in its own profile (core/resume.ts resumePlan), on the model named if one is, with
- * Claude in the foreground; exits with Claude's code.
+ * terminal, in its own profile (core/resume.ts resumePlan), on the model named if one is. Claude
+ * takes this process's place on Linux and macOS (adapters/process.ts execHere, #1207), so no bun
+ * stays resident under the session; on Windows it runs in the foreground as this process's child.
+ * Either way the exit code is Claude's.
  * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
  * project folder (resumeFolder), so a wake into a pane in another folder types no `cd`.
  */

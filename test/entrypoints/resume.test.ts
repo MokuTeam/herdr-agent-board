@@ -105,7 +105,12 @@ async function boardResume(
   { bin, log }: { bin: string; log: string },
   env: Record<string, string> = {},
   cwd: string = box.dir,
-): Promise<{ code: number; out: string; claude: { args: string[]; configDir: string | null; cwd: string } | null }> {
+): Promise<{
+  code: number
+  out: string
+  pid: number
+  claude: { args: string[]; configDir: string | null; cwd: string; pid?: number; ppid?: number } | null
+}> {
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
     cwd,
     env: { ...box.env, PATH: `${bin}${delimiter}${box.env.PATH}`, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_EXIT: '7', ...env },
@@ -118,7 +123,7 @@ async function boardResume(
     proc.exited,
   ])
   const claude = existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : null
-  return { code, out: `${stdout}${stderr}`.trim(), claude }
+  return { code, out: `${stdout}${stderr}`.trim(), pid: proc.pid, claude }
 }
 
 test('board resume: Claude in the profile the card names, with launch.claude and the profile’s args', async () => {
@@ -152,6 +157,24 @@ test('board resume: no card, the profile named; neither, the env as it is', asyn
   expect(named.claude?.configDir).toBe(s.work)
   const none = await boardResume(box, [SID], s)
   expect(none.claude?.configDir).toBeNull()
+})
+
+test('#1207 board resume hands the terminal to Claude: no bun stays as its parent (Linux, macOS)', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const r = await boardResume(box, [SID, '--profile', 'work'], s, { FAKE_CLAUDE_PIDS: '1' })
+  // Claude's exit code is board resume's, its arguments and profile as before.
+  expect(r.code).toBe(7)
+  expect(r.claude).toMatchObject({ args: ['--resume', SID], configDir: s.work })
+  if (process.platform === 'win32') {
+    // No exec on Windows: Claude runs as a child, under the bun that runs board resume.
+    expect(r.claude?.pid).not.toBe(r.pid)
+    return
+  }
+  // The fake claude is the process the test started (it took bun's place), and its parent is the test.
+  expect(r.claude?.pid).toBe(r.pid)
+  expect(r.claude?.ppid).toBe(process.pid)
+  expect(box.calls()).toEqual([])
 })
 
 test('board resume refuses what is not a session id, and says so', async () => {

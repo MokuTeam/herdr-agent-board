@@ -7,6 +7,7 @@ import { type CodexHome, createCodexHome } from '../adapters/codex-home.ts'
 import { createPiHome, type PiHome } from '../adapters/pi-home.ts'
 import { createProfileHomes, type ProfileHomes } from '../adapters/profile-homes.ts'
 import { findProfileDirs, inheritedProfileDir } from '../adapters/profiles.ts'
+import type { StartGate } from '../adapters/start-gate.ts'
 import { wakeAgyFile, wakeCodexFile, wakePiFile, wakeSessionsFile } from '../adapters/wake-files.ts'
 import { mergeProfiles, type ProfileSet, profileSet } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
@@ -37,6 +38,12 @@ export interface Deps {
    * sleepers wake's session file still has while wake is off.
    */
   wake: SleepProvider
+  /**
+   * The start gate (#1207, services/start-gate.ts): the board's launches and its own wakes wait their
+   * turn there, in one queue with the wake process's. Set by the board's server; absent elsewhere, a
+   * start goes at once.
+   */
+  startGate?: StartGate
   log: (text: string) => void
 }
 

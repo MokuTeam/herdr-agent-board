@@ -14,6 +14,7 @@ import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
 import { commandOnPathCached } from '../adapters/setup-facts.ts'
+import { readStartTickets, startGateDir } from '../adapters/start-gate.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
@@ -58,6 +59,7 @@ import { heldByDevice, type ScheduleEntry } from '../core/schedule-rules.ts'
 import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
+import type { StartWait } from '../core/start-gate.ts'
 import type { ItemSwitchEnd } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
@@ -220,6 +222,14 @@ const isFolder = (path: string): boolean => {
   } catch {
     return false
   }
+}
+
+/** The sleepers whose wake waits for its turn to start (#1207, adapters/start-gate.ts), by session, with why. */
+function queuedWakes(): Map<string, StartWait> {
+  const out = new Map<string, StartWait>()
+  for (const t of readStartTickets(startGateDir()))
+    if (t.kind === 'wake' && t.since === undefined && t.session && t.wait) out.set(t.session, t.wait)
+  return out
 }
 
 /**
@@ -433,6 +443,9 @@ export function createBoardState({
     // Tasks (#202) only while config.json turns them on: off, the page sees none.
     const todos = todosConfig(cfg.todos)
     const bvOn = browserViewOn(cfg)
+    // A sleeper whose wake waits for its turn to start (#1207): its card says why. Read only where the
+    // board has the gate (its server, the TUI): a board built without one reads no folder for it.
+    const queued = deps.startGate ? queuedWakes() : null
     const mine = items.map(
       ({
         transcript,
@@ -447,10 +460,12 @@ export function createBoardState({
         ...rest
       }) => {
         const browser = bvOn ? browserView?.summaryFor(rest.key) : undefined
+        const turn = rest.sleeping && rest.session ? queued?.get(rest.session) : undefined
         return launches.decorate({
           ...rest,
           ...(todos && own && { todos: own }),
           ...(browser && { browser }),
+          ...(turn && { queued: turn }),
         })
       },
     )

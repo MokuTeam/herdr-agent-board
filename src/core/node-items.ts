@@ -22,6 +22,7 @@ import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts
 import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
 import { giveUpHow, isMoveKey } from './session-switch.ts'
+import { waitOf } from './start-gate.ts'
 import { SWITCH_AGENTS, SWITCH_END_LINES, SWITCH_PHASES } from './switch-block.ts'
 import type { Item, LaunchView } from './types.ts'
 
@@ -314,6 +315,7 @@ const LAUNCH: Record<string, Check> = {
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
   step: oneOf(
     'prepare',
+    'queue',
     'worktree',
     'workspace',
     'tab',
@@ -326,6 +328,7 @@ const LAUNCH: Record<string, Check> = {
     'trusting',
   ),
   error: str(LEN.text),
+  turn: v => waitOf(v) ?? undefined,
   kind: str(32),
   pane: orNull(str(LEN.id)),
   key: orNull(ref),
@@ -405,6 +408,7 @@ const switchEnd = shape(
 const ITEM: Record<string, Check> = {
   by: str(LEN.name),
   sleeping: bool,
+  queued: v => waitOf(v) ?? undefined,
   movedTo: nonEmpty(LEN.id),
   movedAt: num,
   formerPanes: list(str(LEN.id), 20),
