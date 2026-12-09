@@ -341,13 +341,76 @@ export interface SnowPace {
  * count then begins anew. A gap of over a second is a tab put aside or a computer asleep, not a
  * frame rate, and one long gap counts as a tenth of a second at most.
  */
-export function tooSlow(pace: SnowPace, gapMs: number): boolean {
+export function tooSlow(pace: SnowPace, gapMs: number, frameMs = SLOW_FRAME_MS, after = SLOW_AFTER): boolean {
   if (gapMs > 1000) return false
   const gap = Math.min(gapMs, 100)
   pace.avg = pace.n === 0 ? gap : pace.avg + (gap - pace.avg) * 0.05
-  if (++pace.n <= SLOW_AFTER || pace.avg <= SLOW_FRAME_MS) return false
+  if (++pace.n <= after || pace.avg <= frameMs) return false
   pace.n = 0
   return true
+}
+
+/**
+ * The light winter (#1206): what a phone and a computer that cannot keep up get instead of the full
+ * one. The ice stands as its age says, with no growth to watch, no drips, seams or frost bands
+ * (models/icicles.ts `plain`), fewer flakes fall, and the canvases hold fewer pixels. Under
+ * SNOW_FULL_KEY '1' asks for the full winter anyway and '0' for the light one anywhere.
+ */
+export const SNOW_FULL_KEY = 'board.snowFull'
+/** A phone: a finger for a pointer and a small screen, whichever way it is held. A tablet lying on its side is no phone. */
+export const PHONE_QUERY = '(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)'
+/**
+ * Frames further apart than LIGHT_FRAME_MS on average (25 a second) for LIGHT_AFTER of them running
+ * (three seconds and more, tooSlow): the full winter is too much here, and the light one takes over
+ * until the snow is turned off or the page is loaded again. It comes before the rest of SLOW_AFTER,
+ * which the light winter may still need.
+ */
+export const LIGHT_FRAME_MS = 40
+export const LIGHT_AFTER = 75
+/** The most flakes the light winter keeps in the air. */
+export const LIGHT_MAX_FLAKES = 32
+
+/** Whether the winter is the light one: the owner's choice, else on a phone and after frames that stayed slow. */
+export function resolveSnowLight(
+  raw: string | null,
+  opts?: { phone?: boolean | undefined; slow?: boolean | undefined },
+): boolean {
+  if (raw === '1') return false
+  if (raw === '0') return true
+  return (opts?.phone ?? false) || (opts?.slow ?? false)
+}
+
+/** The most canvas pixels to a CSS pixel: the flakes over the window (full, light), and the light winter's ice. */
+export const VIEW_DPR = 2
+export const VIEW_LIGHT_DPR = 1
+export const ICE_LIGHT_DPR = 1.5
+/** The most pixels the ice layer, which is as long as the page, may hold: full and light. */
+export const ICE_MAX_PIXELS = 8_000_000
+export const ICE_LIGHT_MAX_PIXELS = 3_000_000
+/** The scales the ice layer steps down by when it would hold more: in steps, as each one draws every sprite anew. */
+const ICE_SCALES: readonly number[] = [1.5, 1.25, 1, 0.75, 0.5, 0.35, 0.25]
+
+/** The scale the flakes' canvas over the window is drawn at on a screen of `deviceDpr`. */
+export function viewScale(deviceDpr: number, light: boolean): number {
+  return Math.min(deviceDpr > 0 ? deviceDpr : 1, light ? VIEW_LIGHT_DPR : VIEW_DPR)
+}
+
+/**
+ * The scale the ice layer of `layerW` x `layerH` CSS px is drawn at, so that its canvas keeps within
+ * its pixels however long the page is. Full: the view's own scale where that fits, else 1 (as before
+ * #1206), and on a page too long even for that the first of ICE_SCALES under 1 that fits. Light: at
+ * most ICE_LIGHT_DPR, and the first of ICE_SCALES that fits ICE_LIGHT_MAX_PIXELS. Never more than fits.
+ */
+export function iceLayerScale(layerW: number, layerH: number, deviceDpr: number, light: boolean): number {
+  const area = Math.max(1, layerW * layerH)
+  const most = light ? ICE_LIGHT_MAX_PIXELS : ICE_MAX_PIXELS
+  const top = Math.min(deviceDpr > 0 ? deviceDpr : 1, light ? ICE_LIGHT_DPR : VIEW_DPR)
+  if (area * top * top <= most) return top
+  for (const scale of ICE_SCALES) {
+    if (scale < top && (light || scale <= 1) && area * scale * scale <= most) return scale
+  }
+  // A page beyond the last step: whatever fits.
+  return Math.sqrt(most / area)
 }
 
 /** Whether the rAF animation loop should stay active right now. */

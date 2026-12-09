@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
-import { IDLE_TIMEOUT_MS, SLOW_AFTER, SNOW_KEY } from '../../web/src/models/snow.ts'
+import { IDLE_TIMEOUT_MS, LIGHT_AFTER, SLOW_AFTER, SNOW_FULL_KEY, SNOW_KEY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
 
@@ -53,7 +53,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   // The frames asked for and not yet run, the tiles put on the heap layer, and what a test moves.
   const pending = new Map<number, FrameRequestCallback>()
   const seen = { puts: 0 }
-  const page = { fold: 0, shift: 0, reducedMotion: false }
+  const page = { fold: 0, shift: 0, reducedMotion: false, phone: false }
   let clock = performance.now()
 
   /** Runs the frames asked for, `n` times over, `stepMs` apart. */
@@ -96,7 +96,8 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       pending.delete(id)
     })
     const matchMedia = (query: string) => ({
-      matches: page.reducedMotion && query.includes('reduced-motion'),
+      matches:
+        (page.reducedMotion && query.includes('reduced-motion')) || (page.phone && query.includes('pointer: coarse')),
       addEventListener() {},
       removeEventListener() {},
     })
@@ -355,8 +356,13 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(root.hasAttribute('data-snow-rest')).toBe(false)
       expect(flakes?.hidden).toBe(false)
       expect(pending.size).toBe(1)
-      // 20 frames a second.
-      await frames(SLOW_AFTER, 50)
+      // 20 frames a second: first the light winter, which may be all this computer needs (#1206)...
+      await frames(LIGHT_AFTER, 50)
+      expect(root.getAttribute('data-snow-light')).toBe('1')
+      expect(root.hasAttribute('data-snow-rest')).toBe(false)
+      expect(flakes?.hidden).toBe(false)
+      // ...and with its frames still as slow, the rest.
+      await frames(SLOW_AFTER + 1, 50)
       expect(root.getAttribute('data-snow-rest')).toBe('1')
       // The flakes fade out, what is in the air lands, the last tiles are drawn, and no frame is asked for.
       await frames(400, 50)
@@ -370,6 +376,71 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       await unmount()
     }
     expect(root.hasAttribute('data-snow-rest')).toBe(false)
+  })
+
+  test('the full winter chosen in the settings: slow frames bring the rest and never the light winter (#1206)', async () => {
+    win.localStorage.setItem(SNOW_FULL_KEY, '1')
+    const root = win.document.documentElement
+    try {
+      const { unmount } = await mount()
+      try {
+        await frames(240)
+        await frames(SLOW_AFTER, 50)
+        expect(root.hasAttribute('data-snow-light')).toBe(false)
+        expect(root.getAttribute('data-snow-rest')).toBe('1')
+      } finally {
+        await unmount()
+      }
+    } finally {
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
+  test('a phone gets the light winter with fewer canvas pixels, and the settings bring the full one back (#1206)', async () => {
+    const screen = win as unknown as { devicePixelRatio: number }
+    const root = win.document.documentElement
+    page.phone = true
+    screen.devicePixelRatio = 3
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        const { setSnowFull } = await import('../../web/src/components/SnowCanvas.tsx')
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles > canvas')
+        expect(root.getAttribute('data-snow-light')).toBe('1')
+        // Over the window one canvas pixel to a CSS pixel, whatever the screen has; the ice at 1.5.
+        const view = [win.innerWidth, win.innerHeight]
+        expect([flakes?.width, flakes?.height]).toEqual(view)
+        expect(ice?.width).toBe(1500)
+        expect((ice?.width ?? 0) * (ice?.height ?? 0)).toBeLessThanOrEqual(3_000_000)
+
+        // The full winter asked for in the settings comes at once, at the screen's density (2 at most).
+        await act(async () => {
+          setSnowFull(true)
+        })
+        await settle()
+        expect(win.localStorage.getItem(SNOW_FULL_KEY)).toBe('1')
+        expect(root.hasAttribute('data-snow-light')).toBe(false)
+        expect([flakes?.width, flakes?.height]).toEqual(view.map(px => px * 2))
+        expect(ice?.width).toBe(2000)
+
+        // And the light one asked for is the light one on any computer.
+        page.phone = false
+        await act(async () => {
+          setSnowFull(false)
+        })
+        await settle()
+        expect(root.getAttribute('data-snow-light')).toBe('1')
+        expect([flakes?.width, flakes?.height]).toEqual(view)
+      } finally {
+        await unmount()
+      }
+      expect(root.hasAttribute('data-snow-light')).toBe(false)
+    } finally {
+      page.phone = false
+      screen.devicePixelRatio = 1
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
   })
 
   test('a 40 Hz screen keeps its snow: its frames say the computer keeps up, though the drawings are 50 ms apart (#1065)', async () => {
@@ -1053,11 +1124,12 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
     own('removeEventListener', win.removeEventListener.bind(win))
 
     let cardTop = 80
+    let pageH = 700
     const place = (el: Element) => {
       if (el.classList.contains('card')) return { left: 40, top: cardTop, width: 260, height: 100 }
       if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
       if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
-      return { left: 0, top: 0, width: 1000, height: 700 }
+      return { left: 0, top: 0, width: 1000, height: pageH }
     }
     const proto = win.HTMLElement.prototype
     const origRect = win.Element.prototype.getBoundingClientRect
@@ -1086,6 +1158,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
     let overlayDraws = 0
     let overlayRotates = 0
     let staticSprites = 0
+    // What was cleared on the ice layer's canvas: all of it at once is the whole layer drawn anew.
+    const iceClears: number[][] = []
     const makeCtx = (canvasEl: HTMLCanvasElement) =>
       new Proxy(
         {},
@@ -1095,8 +1169,9 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
               return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
             if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
             if (key === 'clearRect')
-              return () => {
+              return (...rect: number[]) => {
                 if (canvasEl.classList.contains('snow-canvas')) overlayDraws++
+                if (canvasEl.parentElement?.classList.contains('snow-icicles')) iceClears.push(rect)
               }
             if (key === 'rotate')
               return () => {
@@ -1189,7 +1264,8 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
 
       // 4. When the loop rests (tooSlow -> data-snow-rest), a card push via resize still draws static icicles
       // instead of hiding them into dynamic mode with no running frame.
-      await stepFrames(SLOW_AFTER, 50)
+      // Slow frames bring the light winter first (#1206), and the rest when they stay slow.
+      await stepFrames(LIGHT_AFTER + SLOW_AFTER + 1, 50)
       expect(win.document.documentElement.getAttribute('data-snow-rest')).toBe('1')
       await stepFrames(400, 50)
       expect(pending.size).toBe(0)
@@ -1210,6 +1286,56 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       })
       expect(iciclesLayer?.classList.contains('away')).toBe(true)
       expect(icicleCanvas?.width).toBe(0)
+
+      const settled = async () => {
+        await act(async () => {
+          await new Promise(r => setTimeout(r, 5))
+        })
+      }
+      const allOfIt = () => iceClears.some(([x, y, w = 0, h = 0]) => x === 0 && y === 0 && w >= 1000 && h >= 600)
+
+      // 6. Turned on again, with the page as it was: the new bitmap gets all of the ice (#1206).
+      iceClears.length = 0
+      let stampedBefore = staticSprites
+      await act(async () => {
+        setIciclesEnabled(true)
+      })
+      await settled()
+      expect(icicleCanvas?.width).toBe(1000)
+      expect(allOfIt()).toBe(true)
+      expect(staticSprites).toBeGreaterThan(stampedBefore)
+
+      // 7. A page a pixel longer keeps its ice canvas, and nothing is drawn on it; one much longer
+      // gets a canvas of its length, and all of the ice again.
+      pageH = 900
+      win.dispatchEvent(new win.Event('resize'))
+      await settled()
+      const iceHeight = icicleCanvas?.height ?? 0
+      // The layer under the toolbar, and what the canvas has to spare.
+      expect(iceHeight).toBe(900 - 48 + 64)
+      iceClears.length = 0
+      stampedBefore = staticSprites
+      pageH += 1
+      win.dispatchEvent(new win.Event('resize'))
+      await settled()
+      expect(icicleCanvas?.height).toBe(iceHeight)
+      expect(iceClears).toEqual([])
+      expect(staticSprites).toBe(stampedBefore)
+      pageH += 200
+      win.dispatchEvent(new win.Event('resize'))
+      await settled()
+      expect(icicleCanvas?.height).toBe(iceHeight + 201)
+      expect(allOfIt()).toBe(true)
+      expect(staticSprites).toBeGreaterThan(stampedBefore)
+
+      // 8. A canvas that lost its pixels and has its context back is drawn all over.
+      iceClears.length = 0
+      stampedBefore = staticSprites
+      await act(async () => {
+        icicleCanvas?.dispatchEvent(new win.Event('contextrestored'))
+      })
+      expect(allOfIt()).toBe(true)
+      expect(staticSprites).toBeGreaterThan(stampedBefore)
 
       await act(async () => {
         root.unmount()
