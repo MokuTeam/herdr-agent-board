@@ -37,6 +37,8 @@ const WIN_PI = 'C:\\Users\\anna\\.pi\\sessions\\my session 50% тест.jsonl'
 const TIME_CFG: TimeConfig = {
   zone: 'UTC',
   excludeTags: [],
+  masterPattern: null,
+  billingMasters: [],
   clients: {
     atlas: {
       on: true,

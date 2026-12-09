@@ -34,6 +34,8 @@ const NEW = 'b9c068ec-1111-4222-8333-944455556666'
 const TIME_CFG: TimeConfig = {
   zone: 'UTC',
   excludeTags: [],
+  masterPattern: null,
+  billingMasters: [],
   clients: {
     atlas: {
       on: true,

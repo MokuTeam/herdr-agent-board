@@ -19,7 +19,7 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.err.when':
       '"{value}" is not a time: ISO with an offset (2026-10-28T09:00:00+03:00), HH:MM or YYYY-MM-DD HH:MM.',
     'time.err.notYours':
-      'Entry {id} is {by}’s, not this session’s: change it with --force only when the owner asked for it.',
+      'Entry {id} is {by}’s, not this session’s: the master of lane {lane} can change it; use --force only when the owner asked for it.',
     'time.err.gone': 'There is no entry {id}.',
     'time.err.removed': 'Entry {id} is removed: board time restore {id} first.',
     'time.err.changedSince': 'Entry {id} changed since it was read (now rev {rev}): read it again.',
@@ -317,7 +317,7 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.err.noDuration': 'Сколько? --minutes <n>, --hours <ч> или --stop <время>.',
     'time.err.when': '"{value}" не время: ISO со смещением (2026-10-28T09:00:00+03:00), ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ.',
     'time.err.notYours':
-      'Запись {id} принадлежит {by}, а не этой сессии: меняйте её с --force, только если владелец попросил.',
+      'Запись {id} принадлежит {by}, а не этой сессии: её может изменить мастер лейна {lane}; с --force меняйте, только если владелец попросил.',
     'time.err.gone': 'Записи {id} нет.',
     'time.err.removed': 'Запись {id} удалена: сначала board time restore {id}.',
     'time.err.changedSince': 'Запись {id} изменилась после чтения (теперь rev {rev}): прочитайте заново.',

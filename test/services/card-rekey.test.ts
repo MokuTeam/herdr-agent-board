@@ -62,6 +62,8 @@ const AT = 1_800_000_000_000
 const TIME_CFG: TimeConfig = {
   zone: 'UTC',
   excludeTags: [],
+  masterPattern: null,
+  billingMasters: [],
   clients: {
     atlas: {
       on: true,
