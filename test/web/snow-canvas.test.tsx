@@ -761,7 +761,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
-  test('the frog and the floor stay at the end of a long board when the panel folds or opens, in both themes and on a phone (#1220)', async () => {
+  test('the frog stays at the end of a long board when the panel folds or opens, in both themes and on a phone (#1220)', async () => {
     const html = win.document.documentElement
     const theme = html.getAttribute('data-theme')
     /** The board laid out `w` px wide and `h` px long, measured as after a fold: a width change settles first. */
@@ -792,11 +792,27 @@ describe('SnowCanvas and scrolling (#1058)', () => {
           await lay(1290, 7000, settle)
           expect(stage?.hidden).toBe(false)
           const open = frogAt()
-          // The panel folded on a 2400 px window: the board widens, the frog keeps to its right end.
+          // The panel folded on a 2400 px window: the board widens past what the grid may cover
+          // (MAX_CELLS), the frog keeps to its right end at the page's end all the same.
           await lay(2340, 7000, settle)
           expect(stage?.hidden).toBe(false)
           expect(track?.style.width).toBe('2340px')
-          expect(frogAt() - open).toBe(2340 - 1290)
+          expect(track?.style.height).toBe(`${7000 - 48}px`)
+          const home = frogAt()
+          expect(home - open).toBe(2340 - 1290)
+          // No drifts to clear there: a click makes it wave where it stands, and it is idle again.
+          const btn = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+          await act(async () => {
+            btn?.click()
+          })
+          expect(btn?.dataset.egg).toBe('wave')
+          expect(btn?.dataset.clearing).toBe('1')
+          await frames(30)
+          expect(frogAt()).toBe(home)
+          await frames(120)
+          expect(btn?.dataset.clearing).toBeUndefined()
+          expect(btn?.dataset.egg).toBeUndefined()
+          expect(frogAt()).toBe(home)
           // And opened again.
           await lay(1290, 7000, settle)
           expect(stage?.hidden).toBe(false)
