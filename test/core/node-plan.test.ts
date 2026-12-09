@@ -390,11 +390,11 @@ describe('TMPDIR drop-in and masking tmp.mount (#1049)', () => {
     expect(tmpdirDropIn()).toContain('[Service]\nEnvironment=TMPDIR=/home/agent-board/.cache/tmp\n')
   })
 
-  test('herdrUnit protects the board and wake processes under pressure without root privileges (#1208)', () => {
+  test('herdrUnit keeps OOMPolicy=continue without putting CPUWeight or MemoryLow on shared session cgroup (#1208)', () => {
     const unit = herdrUnit()
-    expect(unit).toContain('CPUWeight=200')
-    expect(unit).toContain('MemoryLow=256M')
     expect(unit).toContain('OOMPolicy=continue')
+    expect(unit).not.toContain('CPUWeight=')
+    expect(unit).not.toContain('MemoryLow=')
     expect(unit).not.toMatch(/OOMScoreAdjust=-/)
   })
 

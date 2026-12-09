@@ -14,11 +14,10 @@ export const PROFILE_END = '# <<< agent-board node'
 
 /**
  * herdr's user systemd unit for Linux nodes.
- * Both tui.ts (web/board) and wake.ts run inside this unit; keeping the memory guard in the board
- * preserves live board/thread state without touching wake (#1207). CPUWeight=200 and MemoryLow=256M
- * protect herdr, web and wake from sibling user services (browsers, bridges, test scopes) under
- * contention, while OOMPolicy=continue avoids tearing down the whole service if a child pane is
- * OOM-killed. Negative OOMScoreAdjust/Nice are omitted because --user units lack CAP_SYS_RESOURCE.
+ * Every Claude and agy session runs inside herdr.service too, so CPUWeight/MemoryLow belong on the
+ * dedicated agent-board-web-*.scope and agent-board-wake-*.scope transient scopes
+ * (adapters/process-scope.ts), not on herdr.service (where they would protect agent sessions equally
+ * with the board). OOMPolicy=continue prevents one OOM-killed session from tearing down herdr.service.
  */
 export function herdrUnit(note = 'Added by "Add a server"; its Undo removes it.'): string {
   return [
@@ -31,8 +30,6 @@ export function herdrUnit(note = 'Added by "Add a server"; its Undo removes it.'
     'Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin',
     'Environment=TERM=xterm-256color',
     'Environment=DISABLE_AUTOUPDATER=1',
-    'CPUWeight=200',
-    'MemoryLow=256M',
     'OOMPolicy=continue',
     'Restart=on-failure',
     'RestartSec=5',
