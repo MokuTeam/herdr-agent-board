@@ -28,10 +28,10 @@ import {
 
 export const ICICLES_KEY = 'board.icicles'
 // shortcut: a board of more cold cards than MAX_FRINGES leaves the last ones bare, and one with
-// more cards with room below than about MAX_ICICLES / 14 (a card days cold hangs 13 to 16) gives the
-// last ones in page order fewer icicles; raise both when boards of 100+ cards are common (each lip
-// is one sprite of about the card's size).
-export const MAX_ICICLES = 160
+// more cards with room below than about MAX_ICICLES / 26 (a card days cold hangs up to MAX_SPECS)
+// gives the last ones in page order fewer icicles; raise both when boards of 100+ cards are common
+// (each lip is one sprite of about the card's size).
+export const MAX_ICICLES = 256
 export const MAX_FRINGES = 96
 export const MAX_FALLING = 3
 export const MAX_SHARDS = 96
@@ -42,14 +42,14 @@ export const FAST_GROWTH_SCALE = 60
 
 export const STAR_MIN_SPACE_PX = 24
 export const FRINGE_MIN_PX = 2
-export const LIP_TOOTH_MAX_PX = 14
+export const LIP_TOOTH_MAX_PX = 16
 
 export const MIN_FULL_LEN = 10
-export const MAX_FULL_LEN = 72
+export const MAX_FULL_LEN = 160
 export const MIN_STAR_WIDTH = 3.5
-export const MAX_STAR_WIDTH = 10
+export const MAX_STAR_WIDTH = 14
 export const LONG_ICICLE_RATIO = 0.4
-export const MAX_SPECS = 16
+export const MAX_SPECS = 28
 export const MAX_CLUSTERS = 3
 
 export const CRACK_SHIVER_SEC = 0.25
@@ -81,10 +81,12 @@ export const SEAM_MAX_GAP_PX = 16
 export const SEAM_REFREEZE_SEC = 30
 /** The steps a seam's cover is drawn in (IcicleRenderer.ts): a change within one redraws nothing. */
 export const SEAM_STEPS = 12
-/** Columns: an icicle of a card this cold fuses with rime on the card below it, within COLUMN_MAX_PX (as far as an icicle reaches). */
+/** Columns: an icicle of a card this cold fuses with rime on the card below it, within COLUMN_MAX_PX. */
 export const COLUMN_LEVEL = 0.6
 export const COLUMN_LOWER_LEVEL = 0.5
-export const COLUMN_MAX_PX = MAX_FULL_LEN
+export const COLUMN_MAX_PX = 96
+/** How far a column's foot follows the card below's snow going away (it was frozen into it), px. */
+const COLUMN_FOOT_PX = 18
 /** Frost creeps up the card's sides from FROST_LEVEL on, at most FROST_UP_PX high, never inside its padding. */
 export const FROST_LEVEL = 0.5
 export const FROST_UP_PX = 30
@@ -117,12 +119,12 @@ export const STICK_ODDS = 0.15
 export const STUCK_LIFE_SEC = 18
 export const WORK_MELT_RATE = 5
 
-/** Cold pace by card state: idle and done cards freeze at full pace, waiting ones slower, working ones never. */
+/** Cold pace by card state: idle and done cards freeze at full pace, waiting ones a little slower, working ones never. */
 export const ICICLE_STATE_RATE: Readonly<Record<CardCol, number>> = {
   done: 1,
   idle: 1,
-  ext: 0.5,
-  me: 0.35,
+  ext: 0.9,
+  me: 0.8,
   work: 0,
 }
 
@@ -314,7 +316,7 @@ export interface IcicleSpec {
   threshold: number
   /** How far its tip leans sideways, as a share of its length. */
   lean: number
-  /** 0 for a cluster's long main icicle, 1.. for the shorter ones beside it. */
+  /** 0 for a cluster's long main icicle, 1 for its twins, 2.. for the shorter ones beside it, 9 for the curtain. */
   rank: number
   seed: number
 }
@@ -323,10 +325,10 @@ const specClusters = createClusterLayout()
 
 /**
  * Deterministic icicles of a card with room below (`freeSpace` px, unbounded when not given):
- * a long main icicle at each cluster centre and one to four shorter ones beside it, leaning
- * outward, each showing from its own level on, and late, short ones between the clusters that close
- * them into a curtain. Mains come first. None with less room than
- * STAR_MIN_SPACE_PX: tight gaps get the lip alone.
+ * a long main icicle at each cluster centre, up to two twins fused to its root into one fat one on
+ * the heavier clusters, two to five shorter ones beside it leaning outward, each showing from its
+ * own level on, and later icicles of every length between the clusters that close them into a
+ * curtain. Mains come first. None with less room than STAR_MIN_SPACE_PX: tight gaps get the lip alone.
  */
 export function seedSpecsForCard(cardId: string, cardWidth: number, freeSpace?: number): IcicleSpec[] {
   if ((freeSpace ?? Infinity) < STAR_MIN_SPACE_PX) return []
@@ -335,21 +337,21 @@ export function seedSpecsForCard(cardId: string, cardWidth: number, freeSpace?: 
   const lo = CARD_EDGE_INSET + 6
   const hi = cardWidth - CARD_EDGE_INSET - 6
   const specs: IcicleSpec[] = []
-  const far = (x: number): boolean => {
-    for (const s of specs) if (Math.abs(s.offsetX - x) < 3.2) return false
+  const far = (x: number, min = 3.2): boolean => {
+    for (const s of specs) if (Math.abs(s.offsetX - x) < min) return false
     return true
   }
   for (let c = 0; c < n; c++) {
     const cx = specClusters.x[c] as number
     const weight = specClusters.weight[c] as number
     const seed = mix(salt, 10 + c * 17)
-    const fullLength = clamp((30 + unit(mix(seed, 1)) * 40) * (0.55 + 0.45 * weight), MIN_FULL_LEN, MAX_FULL_LEN)
+    const fullLength = clamp((72 + unit(mix(seed, 1)) * 92) * (0.6 + 0.4 * weight), MIN_FULL_LEN, MAX_FULL_LEN)
     const lenT = (fullLength - MIN_FULL_LEN) / (MAX_FULL_LEN - MIN_FULL_LEN)
     specs.push({
       offsetX: clamp(cx + (unit(mix(seed, 5)) - 0.5) * 4, lo, hi),
       fullLength,
-      baseWidth: clamp(5.2 + lenT * 4.6 + (unit(mix(seed, 2)) - 0.5) * 1.2, MIN_STAR_WIDTH, MAX_STAR_WIDTH),
-      threshold: 0.27 + unit(mix(seed, 3)) * 0.08 + (1 - weight) * 0.12,
+      baseWidth: clamp(6 + lenT * 7.4 + (unit(mix(seed, 2)) - 0.5) * 1.4, MIN_STAR_WIDTH, MAX_STAR_WIDTH),
+      threshold: 0.2 + unit(mix(seed, 3)) * 0.07 + (1 - weight) * 0.1,
       lean: (unit(mix(seed, 4)) - 0.5) * 0.08,
       rank: 0,
       seed,
@@ -360,47 +362,66 @@ export function seedSpecsForCard(cardId: string, cardWidth: number, freeSpace?: 
     if (!main) continue
     const weight = specClusters.weight[c] as number
     const salt2 = mix(main.seed, 50)
-    const count = 1 + Math.min(3, Math.floor(weight * 2.2 + unit(mix(salt2, 1)) * 1.4))
+    // Heavier clusters: one or two twins hang so close to the main that their roots fuse into one fat icicle.
+    const twins = weight > 0.8 ? 2 : weight > 0.62 ? 1 : 0
+    for (let t = 0; t < twins && specs.length < MAX_SPECS; t++) {
+      const seed = mix(salt2, 90 + t)
+      const x = main.offsetX + (t === 0 ? 1 : -1) * (2.6 + unit(mix(seed, 1)) * 1.6)
+      if (x < lo || x > hi || !far(x, 2.4)) continue
+      const fullLength = clamp(main.fullLength * (0.5 + 0.3 * unit(mix(seed, 2))), MIN_FULL_LEN, MAX_FULL_LEN)
+      specs.push({
+        offsetX: x,
+        fullLength,
+        baseWidth: clamp(main.baseWidth * (0.7 + 0.15 * unit(mix(seed, 3))), MIN_STAR_WIDTH, MAX_STAR_WIDTH),
+        threshold: Math.min(0.9, main.threshold + 0.03 + unit(mix(seed, 4)) * 0.05),
+        lean: (t === 0 ? 1 : -1) * (0.015 + unit(mix(seed, 5)) * 0.03),
+        rank: 1,
+        seed,
+      })
+    }
+    const count = 2 + Math.min(3, Math.floor(weight * 2.6 + unit(mix(salt2, 1)) * 1.6))
     let side = unit(mix(salt2, 2)) < 0.5 ? -1 : 1
     for (let k = 1; k <= count && specs.length < MAX_SPECS; k++) {
       const seed = mix(salt2, 10 + k)
       const u = unit(mix(seed, 1))
-      const dist = 4.5 + Math.ceil(k / 2) * 5 + u * 4
+      const dist = 6 + Math.ceil(k / 2) * 5.5 + u * 4
       const x = main.offsetX + side * dist
       side = -side
       if (x < lo || x > hi || !far(x)) continue
       const fullLength = clamp(
-        main.fullLength * (0.66 - 0.1 * k + (unit(mix(seed, 2)) - 0.5) * 0.3),
+        main.fullLength * (0.7 - 0.09 * k + (unit(mix(seed, 2)) - 0.5) * 0.34),
         MIN_FULL_LEN,
-        main.fullLength * 0.8,
+        main.fullLength * 0.82,
       )
       const lenT = (fullLength - MIN_FULL_LEN) / (MAX_FULL_LEN - MIN_FULL_LEN)
       specs.push({
         offsetX: x,
         fullLength,
-        baseWidth: clamp(3.8 + lenT * 4.4 + (unit(mix(seed, 3)) - 0.5), MIN_STAR_WIDTH, MAX_STAR_WIDTH - 1),
-        threshold: Math.min(0.9, main.threshold + 0.07 + 0.08 * k + unit(mix(seed, 4)) * 0.08),
+        baseWidth: clamp(4 + lenT * 6.4 + (unit(mix(seed, 3)) - 0.5), MIN_STAR_WIDTH, MAX_STAR_WIDTH - 1),
+        threshold: Math.min(0.9, main.threshold + 0.05 + 0.06 * k + unit(mix(seed, 4)) * 0.07),
         lean: -side * (0.02 + unit(mix(seed, 5)) * 0.06),
-        rank: k,
+        rank: 1 + k,
         seed,
       })
     }
   }
-  // A day or more on: shorter icicles fill the stretches between the clusters into a curtain.
+  // From about six hours on: icicles of every length, most of them short, fill the stretches
+  // between the clusters into a curtain.
   const room = Math.max(0, MAX_SPECS - specs.length)
-  const slots = Math.min(room, Math.floor((hi - lo) / 26))
+  const slots = Math.min(room, Math.floor((hi - lo) / 15))
   for (let k = 0; k < slots; k++) {
     const seed = mix(salt, 300 + k)
     const x = lo + ((hi - lo) * (k + 0.2 + 0.6 * unit(mix(seed, 1)))) / slots
     if (!far(x) || !farFromMains(specs, n, x)) continue
-    const fullLength = MIN_FULL_LEN + unit(mix(seed, 2)) * 16
+    const fullLength = MIN_FULL_LEN + unit(mix(seed, 2)) ** 1.7 * 58
+    const lenT = (fullLength - MIN_FULL_LEN) / (MAX_FULL_LEN - MIN_FULL_LEN)
     specs.push({
       offsetX: x,
       fullLength,
-      baseWidth: clamp(3.6 + unit(mix(seed, 3)) * 1.8, MIN_STAR_WIDTH, MAX_STAR_WIDTH - 2),
-      threshold: 0.72 + unit(mix(seed, 4)) * 0.16,
+      baseWidth: clamp(3.4 + lenT * 6 + unit(mix(seed, 3)) * 1.6, MIN_STAR_WIDTH, MAX_STAR_WIDTH - 2),
+      threshold: 0.5 + unit(mix(seed, 4)) * 0.32,
       lean: (unit(mix(seed, 5)) - 0.5) * 0.06,
-      rank: 5,
+      rank: 9,
       seed,
     })
   }
@@ -494,6 +515,9 @@ export interface FrostFringe {
   seam: number
   seamGap: number
   seamBelow: string
+  /** Where the card under it starts and ends, px from its own left edge: the seam keeps within both. */
+  seamFrom: number
+  seamTo: number
   seamCooldown: number
   /** Device marks in its bottom corners and status lines along its sides (MARK_*) its frost keeps off. */
   mark: number
@@ -701,6 +725,8 @@ function makeFringeSlot(slot: number): FrostFringe {
     seam: 0,
     seamGap: 0,
     seamBelow: '',
+    seamFrom: 0,
+    seamTo: 0,
     seamCooldown: 0,
     mark: 0,
     melting: false,
@@ -945,8 +971,8 @@ function physicalSurfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, root
     const c = w.cards[i]
     if (!c) continue
     if (xPx < c.left || xPx > c.left + c.width) continue
-    if (c.top < rootYPx - 2) continue
     const cardVisualTop = c.top + c.offsetY
+    if (cardVisualTop < rootYPx - 2) continue
     const hPx = heapColumnAt(snow, c.id, xPx)
     const sy = cardVisualTop - hPx
     if (sy >= rootYPx - 2 && sy < bestY) {
@@ -996,13 +1022,16 @@ export function surfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, start
 }
 
 /**
- * Free vertical room below a single horizontal point on a card, ignoring viewport fold. What it hit
- * stays in `w.surfaceHit` (surfaceY Infinity when nothing is below).
+ * Free vertical room below a single horizontal point on a card whose bottom is at `rootYPx` and is
+ * drawn `ownOffsetY` px off it while it rides: measured from where it is drawn, as the cards under it
+ * are, so a stack riding together keeps its room. Ignores the viewport fold. What it hit stays in
+ * `w.surfaceHit` (surfaceY Infinity when nothing is below).
  */
-function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: number): number {
-  const hit = physicalSurfaceBelow(w, snow, xPx, rootYPx + 1)
+function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: number, ownOffsetY = 0): number {
+  const drawnY = rootYPx + ownOffsetY
+  const hit = physicalSurfaceBelow(w, snow, xPx, drawnY + 1)
   if (!Number.isFinite(hit.surfaceY)) return MAX_ROOM_PX
-  return Math.max(0, hit.surfaceY - rootYPx - FREE_SPACE_CLEARANCE)
+  return Math.max(0, hit.surfaceY - drawnY - FREE_SPACE_CLEARANCE)
 }
 
 /**
@@ -1011,16 +1040,17 @@ function freeSpaceUnder(w: IcicleWorld, snow: SnowWorld, xPx: number, rootYPx: n
  */
 function cardFreeRoom(w: IcicleWorld, snow: SnowWorld, card: TrackedCard): number {
   const inset = Math.min(card.width * 0.25, CARD_EDGE_INSET + 12)
-  const a = freeSpaceUnder(w, snow, card.left + inset, card.bottom)
-  const b = freeSpaceUnder(w, snow, card.left + card.width * 0.5, card.bottom)
-  const c = freeSpaceUnder(w, snow, card.left + card.width - inset, card.bottom)
+  const a = freeSpaceUnder(w, snow, card.left + inset, card.bottom, card.offsetY)
+  const b = freeSpaceUnder(w, snow, card.left + card.width * 0.5, card.bottom, card.offsetY)
+  const c = freeSpaceUnder(w, snow, card.left + card.width - inset, card.bottom, card.offsetY)
   return Math.min(a, b, c)
 }
 
 function rawGapUnder(w: IcicleWorld, snow: SnowWorld, card: TrackedCard): number {
-  const hit = physicalSurfaceBelow(w, snow, card.left + card.width * 0.5, card.bottom + 1)
+  const drawnY = card.bottom + card.offsetY
+  const hit = physicalSurfaceBelow(w, snow, card.left + card.width * 0.5, drawnY + 1)
   if (!Number.isFinite(hit.surfaceY)) return LIP_TOOTH_MAX_PX + 2
-  return Math.max(0, hit.surfaceY - card.bottom)
+  return Math.max(0, hit.surfaceY - drawnY)
 }
 
 // ------------------------------------------------------------------ shatter & impacts
@@ -1509,7 +1539,7 @@ function allocIcicle(w: IcicleWorld, snow: SnowWorld, card: TrackedCard, k: numb
   if (!spec || !ic) return false
   const rootX = card.left + spec.offsetX
   const rootY = card.bottom
-  const cap = freeSpaceUnder(w, snow, rootX, rootY)
+  const cap = freeSpaceUnder(w, snow, rootX, rootY, card.offsetY)
   ic.active = true
   ic.id = `${card.id}#${k}`
   ic.cardId = card.id
@@ -1577,6 +1607,8 @@ function allocLip(w: IcicleWorld, snow: SnowWorld, card: TrackedCard, progress: 
   fr.seam = 0
   fr.seamGap = 0
   fr.seamBelow = ''
+  fr.seamFrom = 0
+  fr.seamTo = 0
   fr.seamCooldown = 0
   fr.mark = card.mark
   fr.melting = false
@@ -1846,11 +1878,17 @@ export function syncIcicles(
     if (card.riding && ic.phase === 'attached') {
       const jump = Math.hypot(card.rideFromX, card.rideFromY)
       const prevSpeed = prev?.riding ? Math.hypot(prev.velX, prev.velY) : 0
+      if (ic.column && rideTogether(card, nextById.get(ic.columnBelow))) {
+        // The card below rides with it: the column goes along, it cannot swing.
+        ic.isDynamic = true
+        w.staticDirty = true
+        continue
+      }
       if (
         ic.column ||
         ((jump >= JOLT_SNAP_PX || prevSpeed >= JOLT_VEL_THRESHOLD) && ic.length > ic.fullLength * LONG_ICICLE_RATIO)
       ) {
-        // A column cannot swing: a ride cracks it off the card below.
+        // A column cannot swing: a ride on its own cracks it off the card below.
         const { vx, vy } = handoffVelocity(prev, card.rideFromY, card.rideFromX)
         snapIcicle(w, snow, ic, vx, vy, rand, false)
         w.staticDirty = true
@@ -1885,14 +1923,18 @@ export function syncIcicles(
     fr.rootX = card.left
     fr.rootY = card.bottom
     const toothPx = clamp(Math.floor(rawGapUnder(w, snow, card) - 1), FRINGE_MIN_PX, LIP_TOOTH_MAX_PX)
+    // The teeth follow the gap under the card: at once when it narrows, as they must not reach the
+    // card below, and from 2 px when it widens, so a board shifting by a rounded px (the toolbar
+    // folding as the page scrolls) does not draw every lip again on each measure.
+    const teeth = toothPx < fr.maxToothPx || toothPx >= fr.maxToothPx + 2 ? toothPx : fr.maxToothPx
     // What its sprite is drawn from changed: the static layer draws it again.
-    if (fr.width !== card.width || fr.mark !== card.mark || fr.maxToothPx !== toothPx || fr.cardH !== card.height) {
+    if (fr.width !== card.width || fr.mark !== card.mark || fr.maxToothPx !== teeth || fr.cardH !== card.height) {
       w.staticDirty = true
     }
     fr.width = card.width
     fr.cardH = card.height
     fr.mark = card.mark
-    fr.maxToothPx = toothPx
+    fr.maxToothPx = teeth
     fr.drawX = fr.rootX + card.offsetX
     fr.drawY = fr.rootY + card.offsetY
 
@@ -1927,15 +1969,17 @@ export function syncIcicles(
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
     if (!ic?.active || ic.phase !== 'attached' || ic.length <= 0) continue
-    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
+    const offY = nextById.get(ic.cardId)?.offsetY ?? 0
+    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY, offY)
     const hit = w.surfaceHit
-    const reach = Number.isFinite(hit.surfaceY) ? hit.surfaceY - ic.rootY : Infinity
+    const reach = Number.isFinite(hit.surfaceY) ? hit.surfaceY - ic.rootY - offY : Infinity
     if (ic.column) {
-      if (hit.cardId === ic.columnBelow && reach <= ic.length + 3 && reach >= ic.length - 6) {
-        if (reach < ic.length - 0.5) {
-          ic.length = Math.max(0, reach)
-          w.staticDirty = true
-        }
+      // Riding with the card below (its snow lifted off while it rides), it holds as it is.
+      const lower = nextById.get(ic.columnBelow)
+      if (rideTogether(nextById.get(ic.cardId), lower)) continue
+      if (holdsColumn(ic, lower, hit.cardId, reach)) {
+        w.staticDirty ||= Math.abs(reach - ic.length) >= 0.5
+        ic.length = Math.max(0, reach)
         continue
       }
       // The card below moved or went: the column cracks off it (quietly when a filter hid it).
@@ -2004,7 +2048,10 @@ export function syncIcicles(
     const below = card.col === 'work' ? undefined : cardBelowInStack(w, card)
     const belowId = below?.id ?? ''
     const gap = below ? Math.max(0, below.top - card.bottom) : 0
-    if (fr.seam > 0) {
+    // While the page is still laying a card out it shifts without cracking anything: its seam is
+    // simply there as the two cards' ages say.
+    const settling = w.nowMs - card.seenAt < FRESH_CARD_MS && (!below || w.nowMs - below.seenAt < FRESH_CARD_MS)
+    if (fr.seam > 0 && !settling) {
       const apart =
         belowId !== fr.seamBelow ||
         Math.abs(gap - fr.seamGap) > 1.5 ||
@@ -2021,6 +2068,9 @@ export function syncIcicles(
     }
     fr.seamBelow = belowId
     fr.seamGap = gap
+    if (settling) fr.seam = below ? seamCover(card.level, below.level) : 0
+    fr.seamFrom = below ? clamp(below.left - card.left, 0, card.width) : 0
+    fr.seamTo = below ? clamp(below.left + below.width - card.left, 0, card.width) : 0
   }
 
   // A lip for every cold card, and icicles as its age says where there is room.
@@ -2344,12 +2394,41 @@ function columnFits(
   )
 }
 
+/**
+ * Whether column `ic` still stands on `lower`, the card it fused with, whose snow or top lies `reach`
+ * px under its root (`hitCard` what lies there): that card stays put, and the surface has not moved
+ * further than its foot can follow, up as snow buries it, down to the card's top as snow goes.
+ */
+function holdsColumn(ic: Icicle, lower: TrackedCard | undefined, hitCard: string, reach: number): boolean {
+  return (
+    lower !== undefined &&
+    !lower.riding &&
+    hitCard === ic.columnBelow &&
+    reach >= ic.length - 6 &&
+    reach <= ic.length + COLUMN_FOOT_PX
+  )
+}
+
+/** Whether `card` and `below` ride together, a stack shifting as one: a column between them holds. */
+function rideTogether(card: TrackedCard | undefined, below: TrackedCard | undefined): boolean {
+  return (
+    card !== undefined &&
+    below !== undefined &&
+    card.riding &&
+    below.riding &&
+    Math.abs(below.rideFromY - card.rideFromY) <= 1 &&
+    Math.abs(below.rideFromX - card.rideFromX) <= 1
+  )
+}
+
 /** Points lip `fr` of `card` at the card under it in its stack; `settle`: its seam at once as their ages say. */
 function wireSeam(w: IcicleWorld, card: TrackedCard, fr: FrostFringe, settle: boolean): void {
   const below = cardBelowInStack(w, card)
   if (!below) return
   fr.seamBelow = below.id
   fr.seamGap = Math.max(0, below.top - card.bottom)
+  fr.seamFrom = clamp(below.left - card.left, 0, card.width)
+  fr.seamTo = clamp(below.left + below.width - card.left, 0, card.width)
   if (settle) fr.seam = seamCover(card.level, below.level)
 }
 
@@ -2389,23 +2468,24 @@ function tickIce(
     if (ic.regrowCooldown > 0) ic.regrowCooldown = Math.max(0, ic.regrowCooldown - dtGrowth)
     const card = w.cardById.get(ic.cardId)
 
-    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
+    const offY = card?.offsetY ?? 0
+    const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY, offY)
     const hit = w.surfaceHit
     const surfaceY = hit.surfaceY
     const surfaceKind = hit.kind
     const surfaceCard = hit.cardId
     const heapDepth = hit.heapDepthPx
-    const reach = Number.isFinite(surfaceY) ? surfaceY - ic.rootY : Infinity
+    const reach = Number.isFinite(surfaceY) ? surfaceY - ic.rootY - offY : Infinity
     const level = card?.level ?? 0
     const canColumn = ic.col !== 'work' && columnFits(w, ic, level, surfaceKind, surfaceCard, reach)
 
     if (ic.column) {
-      if (surfaceCard === ic.columnBelow && reach <= ic.length + 3 && reach >= ic.length - 6) {
-        if (reach < ic.length - 0.5) {
-          // Snow piling up on the card below buries the column's foot.
-          ic.length = Math.max(0, reach)
-          w.staticDirty = true
-        }
+      const lower = w.cardById.get(ic.columnBelow)
+      if (rideTogether(card, lower)) continue
+      if (holdsColumn(ic, lower, surfaceCard, reach)) {
+        // Snow piling up on the card below buries the column's foot; snow gone from it bares it.
+        w.staticDirty ||= Math.abs(reach - ic.length) >= 0.5
+        ic.length = Math.max(0, reach)
         continue
       }
       if (settle) {
