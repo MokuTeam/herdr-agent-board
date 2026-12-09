@@ -22,6 +22,8 @@ import {
   lipToothLength,
   MARK_BOTTOM_LEFT,
   MARK_BOTTOM_RIGHT,
+  MARK_SIDE_LEFT,
+  MARK_SIDE_RIGHT,
   MAX_DRIPS,
   MAX_FALLING,
   MAX_FRINGES,
@@ -30,6 +32,7 @@ import {
   MAX_SPLASHES,
   MAX_STUCK,
   SEAM_MAX_GAP_PX,
+  SEAM_STEPS,
   smoothstep,
 } from '../models/icicles.ts'
 import type { SnowWorld } from '../models/snow.ts'
@@ -40,10 +43,7 @@ const PAD_TOP = 5
 const PAD_BOTTOM = 4
 const LIP_PAD_X = 3
 const LIP_SAMPLES = 96
-const SEAM_STEPS = 12
 const BUCKETS = 32
-/** The cards' corner radius when the page does not say (design-system.css --r-md). */
-export const DEFAULT_CORNER_PX = 8
 
 // Pre-allocated scratch arrays for sprite silhouette building (never allocated per frame).
 const stationY = new Float32Array(PROFILE_STATIONS + 1)
@@ -504,7 +504,8 @@ function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w:
 /**
  * Frost creeping up a long-cold card's sides from its bottom corners: a soft glaze and fern-like
  * crystals inside a FROST_BAND_PX band along each side edge, within the card's padding, kept 3 px
- * off its bottom edge (the checklist line there) and off a device mark in a bottom corner.
+ * off its bottom edge (the checklist line there) and off a device mark in a bottom corner; none on a
+ * side with a status line along it.
  */
 function drawSideFrost(
   ctx: CanvasRenderingContext2D,
@@ -522,6 +523,8 @@ function drawSideFrost(
   const band = FROST_BAND_PX * (0.6 + 0.4 * frost)
   for (let side = 0; side < 2; side++) {
     const left = side === 0
+    // A status line along this side (a device stripe, a waiting card's accent): no frost over it.
+    if ((mark & (left ? MARK_SIDE_LEFT : MARK_SIDE_RIGHT)) !== 0) continue
     const taken = (mark & (left ? MARK_BOTTOM_LEFT : MARK_BOTTOM_RIGHT)) !== 0
     const y0 = ry - (taken ? 16 : 3)
     const y1 = ry - 3 - frostH
@@ -996,14 +999,6 @@ function drawSpriteAt(
   ctx.restore()
 }
 
-function lipStep(fr: FrostFringe): number {
-  return Math.round(fr.progress * LIP_STEPS)
-}
-
-function seamStepOf(fr: FrostFringe): number {
-  return Math.round(fr.seam * SEAM_STEPS)
-}
-
 /**
  * Draws calm, settled star icicles, lips (with their frost and seams), and stuck heap icicles onto
  * the page-space layer canvas. Only called when `world.staticDirty` is true or theme/size changes.
@@ -1023,17 +1018,9 @@ export function drawStaticIcicles(
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
     const slot = cache.fringeSprites[i]
-    if (!fr?.active || fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) {
-      if (fr?.active && !fr.isDynamic) {
-        fr.drawnStep = lipStep(fr)
-        fr.drawnSeam = seamStepOf(fr)
-      }
-      continue
-    }
+    if (!fr?.active || fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) continue
     const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr)
     drawSpriteAt(ctx, sprite, fr.rootX, fr.rootY, 0, 1)
-    fr.drawnStep = lipStep(fr)
-    fr.drawnSeam = seamStepOf(fr)
   }
 
   for (let i = 0; i < MAX_ICICLES; i++) {

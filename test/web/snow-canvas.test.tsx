@@ -969,8 +969,9 @@ describe('snow cost optimizations (#1072)', () => {
 
 describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', () => {
   test('icicles layer is pointer-events none, card clicks still fire, clicking an icicle pixel snaps it, and 30 fps gate holds', async () => {
-    // Pick a card id whose ice (a card of unknown age reads as six hours cold) hangs an icicle of 30+ px at width 260.
-    const level = coldLevel('done', Number.NaN, Date.now())
+    // Pick a card id whose ice (the card asleep six hours, #1203) hangs an icicle of 30+ px at width 260.
+    const coldSince = Date.now() - 6 * 3_600_000
+    const level = coldLevel('done', coldSince, Date.now())
     let seededId = ''
     for (let i = 1; i < 400; i++) {
       const id = `click-icicle-${i}`
@@ -1125,7 +1126,11 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       const root = createRoot(host)
       await act(async () => {
         root.render(
-          <BoardContext.Provider value={board()}>
+          <BoardContext.Provider
+            value={board({
+              data: payload({ items: [item({ key: seededId, column: 'done', status: 'done', activity: coldSince })] }),
+            })}
+          >
             <SnowCanvas />
           </BoardContext.Provider>,
         )
@@ -1233,8 +1238,9 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
 
 describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () => {
   test('swipe knocks off icicles once per frame, ignores cards/controls, wakes from idle, and respects reduced motion', async () => {
-    // Three long icicles (24+ px at six hours cold) at least 50 px apart, so one sweep never takes the next.
-    const level = coldLevel('done', Number.NaN, Date.now())
+    // Three long icicles (24+ px, the card asleep six hours) at least 50 px apart, so one sweep never takes the next.
+    const coldSince = Date.now() - 6 * 3_600_000
+    const level = coldLevel('done', coldSince, Date.now())
     const spread = (id: string) => {
       const picked: ReturnType<typeof seedSpecsForCard> = []
       const long = seedSpecsForCard(id, 260)
@@ -1451,7 +1457,13 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
         const root = createRoot(host)
         await act(async () => {
           root.render(
-            <BoardContext.Provider value={board()}>
+            <BoardContext.Provider
+              value={board({
+                data: payload({
+                  items: [item({ key: seededId, column: 'done', status: 'done', activity: coldSince })],
+                }),
+              })}
+            >
               <SnowCanvas />
             </BoardContext.Provider>,
           )
@@ -1578,7 +1590,12 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
 
 describe("winter ice from the cards' idle time (#1203)", () => {
   /** Mounts SnowCanvas over one done card (`activity`: its item's) and counts the ice stamped on the icicle layer. */
-  async function iceDrawn(activity: number, url = 'http://localhost/'): Promise<number> {
+  /** The icicle sprites a card last active at `activity` draws, and the frames the layer asked for. */
+  async function iceDrawn(
+    activity: number,
+    url = 'http://localhost/',
+    reduced = false,
+  ): Promise<{ sprites: number; frames: number }> {
     const dom = new JSDOM(
       `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
         <div id="board"><div class="col">
@@ -1612,9 +1629,13 @@ describe("winter ice from the cards' idle time (#1203)", () => {
         disconnect() {}
       },
     )
-    own('requestAnimationFrame', () => 0)
+    let frames = 0
+    own('requestAnimationFrame', () => {
+      frames++
+      return 0
+    })
     own('cancelAnimationFrame', () => {})
-    const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+    const matchMedia = () => ({ matches: reduced, addEventListener() {}, removeEventListener() {} })
     own('matchMedia', matchMedia)
     w.matchMedia = matchMedia
     own('addEventListener', win.addEventListener.bind(win))
@@ -1690,7 +1711,7 @@ describe("winter ice from the cards' idle time (#1203)", () => {
       await act(async () => {
         root.unmount()
       })
-      return stamped
+      return { sprites: stamped, frames }
     } finally {
       win.HTMLCanvasElement.prototype.getContext = origGetCtx
       win.Element.prototype.getBoundingClientRect = origRect
@@ -1706,9 +1727,18 @@ describe("winter ice from the cards' idle time (#1203)", () => {
 
   test("a card's last activity sets its ice, and ?icicles=age shows the ice of the ages it names", async () => {
     // Just gone idle: no ice yet. Asleep three days: a lip and icicles.
-    expect(await iceDrawn(Date.now())).toBe(0)
-    expect(await iceDrawn(Date.now() - 3 * 86_400_000)).toBeGreaterThan(0)
+    expect((await iceDrawn(Date.now())).sprites).toBe(0)
+    expect((await iceDrawn(Date.now() - 3 * 86_400_000)).sprites).toBeGreaterThan(0)
     // The review flag dresses the same fresh card as three days cold.
-    expect(await iceDrawn(Date.now(), 'http://localhost/?icicles=age:3d')).toBeGreaterThan(0)
+    expect((await iceDrawn(Date.now(), 'http://localhost/?icicles=age:3d')).sprites).toBeGreaterThan(0)
+  })
+
+  test('with reduced motion the ice of a long-asleep card is simply there, and no frame loop starts for it', async () => {
+    const moving = await iceDrawn(Date.now() - 3 * 86_400_000)
+    const reduced = await iceDrawn(Date.now() - 3 * 86_400_000, 'http://localhost/', true)
+    expect(reduced.sprites).toBeGreaterThan(0)
+    expect(reduced.sprites).toBe(moving.sprites)
+    // Only the paint of what changed asks for a frame: the loop that moves the ice does not start.
+    expect(reduced.frames).toBeLessThan(moving.frames)
   })
 })

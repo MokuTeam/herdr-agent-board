@@ -174,7 +174,7 @@ export interface CardRect {
   slide?: number | undefined
   /** When it last worked or went to sleep (ms), which its ice grows from (models/icicles.ts); absent when not known. */
   cold?: number | undefined
-  /** Device marks in its bottom corners its frost keeps off (icicles.ts MARK_BOTTOM_LEFT, MARK_BOTTOM_RIGHT). */
+  /** What its frost keeps off: device marks in its bottom corners, status lines along its sides (icicles.ts MARK_*). */
   mark?: number | undefined
 }
 

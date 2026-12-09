@@ -28,8 +28,9 @@ import {
 
 export const ICICLES_KEY = 'board.icicles'
 // shortcut: a board of more cold cards than MAX_FRINGES leaves the last ones bare, and one with
-// more cards with room below than MAX_ICICLES / 4 gives the last ones fewer icicles; raise both
-// when boards of 100+ cards are common (each lip is one sprite of about the card's size).
+// more cards with room below than about MAX_ICICLES / 14 (a card days cold hangs 13 to 16) gives the
+// last ones in page order fewer icicles; raise both when boards of 100+ cards are common (each lip
+// is one sprite of about the card's size).
 export const MAX_ICICLES = 160
 export const MAX_FRINGES = 96
 export const MAX_FALLING = 3
@@ -59,8 +60,6 @@ export const GROWTH_TICK_SEC = 0.5
 export const LEVEL_DELAY_SEC = 45
 export const LEVEL_TAU_SEC = 180
 export const LEVEL_FULL_SEC = 4 * 86_400
-/** A card whose cold time is not known is drawn as cold this long. */
-export const DEFAULT_COLD_SEC = 6 * 3600
 /** The ages ?icicles=age gives the cards in turn: 5 min, 1 h, 6 h, 1 d, 3 d. */
 export const ICE_REVIEW_AGES_SEC: readonly number[] = [300, 3600, 21_600, 86_400, 259_200]
 /** A drop in level this big while a card stays where it is (it worked again) sheds its ice. */
@@ -80,11 +79,12 @@ export const DRIP_LEVEL_MAX = 0.85
 export const SEAM_LEVEL = 0.68
 export const SEAM_MAX_GAP_PX = 16
 export const SEAM_REFREEZE_SEC = 30
-const SEAM_STEPS = 12
-/** Columns: an icicle of a card this cold fuses with rime on the card below it, within COLUMN_MAX_PX. */
+/** The steps a seam's cover is drawn in (IcicleRenderer.ts): a change within one redraws nothing. */
+export const SEAM_STEPS = 12
+/** Columns: an icicle of a card this cold fuses with rime on the card below it, within COLUMN_MAX_PX (as far as an icicle reaches). */
 export const COLUMN_LEVEL = 0.6
 export const COLUMN_LOWER_LEVEL = 0.5
-export const COLUMN_MAX_PX = 96
+export const COLUMN_MAX_PX = MAX_FULL_LEN
 /** Frost creeps up the card's sides from FROST_LEVEL on, at most FROST_UP_PX high, never inside its padding. */
 export const FROST_LEVEL = 0.5
 export const FROST_UP_PX = 30
@@ -94,6 +94,9 @@ export const LIP_STEPS = 40
 /** A device mark (nodes.css .card-device-corner) in a bottom corner: frost stays off it. */
 export const MARK_BOTTOM_LEFT = 1
 export const MARK_BOTTOM_RIGHT = 2
+/** A status line along a side (the device stripe, nodes.css; a waiting card's accent, design-system.css): frost stays off that side. */
+export const MARK_SIDE_LEFT = 4
+export const MARK_SIDE_RIGHT = 8
 
 export const PENDULUM_DAMPING = 0.8
 export const PUSH_WOBBLE_DAMPING = 0.45
@@ -229,13 +232,13 @@ export function iceLevel(coldSec: number): number {
 
 /**
  * How frozen a card in column `col` is at `nowMs` when it has been cold since `coldMs` (the time it
- * last worked or went to sleep; 0 or NaN when not known, then DEFAULT_COLD_SEC). Working cards: 0.
+ * last worked or went to sleep). Working cards, and a time not known (0, NaN): 0.
  */
 export function coldLevel(col: CardCol, coldMs: number, nowMs: number, scale = 1): number {
   const pace = ICICLE_STATE_RATE[col]
   if (pace <= 0) return 0
-  const sec = coldMs > 0 && Number.isFinite(coldMs) ? Math.max(0, nowMs - coldMs) / 1000 : DEFAULT_COLD_SEC
-  return iceLevel(sec * pace * scale)
+  if (!(coldMs > 0) || !Number.isFinite(coldMs)) return 0
+  return iceLevel((Math.max(0, nowMs - coldMs) / 1000) * pace * scale)
 }
 
 /** The lip's thickness under a card at `level`, px: a hairline of rime first, a heavy ledge at last. */
@@ -492,13 +495,11 @@ export interface FrostFringe {
   seamGap: number
   seamBelow: string
   seamCooldown: number
-  drawnSeam: number
-  /** Device marks in its bottom corners (MARK_BOTTOM_LEFT, MARK_BOTTOM_RIGHT). */
+  /** Device marks in its bottom corners and status lines along its sides (MARK_*) its frost keeps off. */
   mark: number
   melting: boolean
   meltAge: number
   meltStart: number
-  drawnStep: number
   isDynamic: boolean
   chipMask: number
   regrowCooldown: number
@@ -592,7 +593,7 @@ export interface TrackedCard {
   riding: boolean
   icicleHead: number
   fringeSlot: number
-  /** When it went cold (ms), NaN when not known; its level now (coldLevel). */
+  /** When it went cold (ms; when the page first saw it, its age not known); its level now (coldLevel). */
   cold: number
   level: number
   /** Room below it for icicles (cardFreeRoom), px. */
@@ -701,12 +702,10 @@ function makeFringeSlot(slot: number): FrostFringe {
     seamGap: 0,
     seamBelow: '',
     seamCooldown: 0,
-    drawnSeam: -1,
     mark: 0,
     melting: false,
     meltAge: 0,
     meltStart: 0,
-    drawnStep: -1,
     isDynamic: false,
     chipMask: 0,
     regrowCooldown: 0,
@@ -881,7 +880,6 @@ export function clearDynamicIcicles(w: IcicleWorld): void {
       fr.chipMask = 0
       fr.regrowCooldown = 0
       fr.chipRegrowAcc = 0
-      fr.drawnStep = -1
       dirty = true
     }
     if (fr.isDynamic) {
@@ -1477,7 +1475,6 @@ function crackSeam(w: IcicleWorld, fr: FrostFringe, vx: number, vy: number, rand
   }
   if (fr.seam > 0) w.staticDirty = true
   fr.seam = 0
-  fr.drawnSeam = -1
   fr.seamCooldown = quiet ? 0 : SEAM_REFREEZE_SEC
 }
 
@@ -1581,12 +1578,10 @@ function allocLip(w: IcicleWorld, snow: SnowWorld, card: TrackedCard, progress: 
   fr.seamGap = 0
   fr.seamBelow = ''
   fr.seamCooldown = 0
-  fr.drawnSeam = -1
   fr.mark = card.mark
   fr.melting = false
   fr.meltAge = 0
   fr.meltStart = 0
-  fr.drawnStep = -1
   fr.isDynamic = card.riding
   fr.chipMask = 0
   fr.regrowCooldown = 0
@@ -1700,7 +1695,9 @@ export function syncIcicles(
         riding = true
       }
     }
-    const cold = r.cold !== undefined && r.cold > 0 ? r.cold : Number.NaN
+    // A card of unknown age (a service, a pane with no session file) freezes from when this page first saw it.
+    const seenAt = prev ? prev.seenAt : w.nowMs
+    const cold = r.cold !== undefined && r.cold > 0 && Number.isFinite(r.cold) ? r.cold : seenAt
     const level = coldLevel(col, cold, w.nowMs, w.growthScale)
     const card: TrackedCard = {
       id: r.id,
@@ -1729,7 +1726,7 @@ export function syncIcicles(
       specs: prev && prev.width === r.width ? prev.specs : seedSpecsForCard(r.id, r.width),
       specMask: 0,
       mark: r.mark ?? 0,
-      seenAt: prev ? prev.seenAt : w.nowMs,
+      seenAt,
     }
     if (riding) computeRideKinematics(card)
     if (prev && (prev.col !== col || Math.abs(prev.left - r.left) > 4 || reordered.has(r.id))) disturbed.add(r.id)
@@ -1887,13 +1884,17 @@ export function syncIcicles(
     fr.col = card.col
     fr.rootX = card.left
     fr.rootY = card.bottom
+    const toothPx = clamp(Math.floor(rawGapUnder(w, snow, card) - 1), FRINGE_MIN_PX, LIP_TOOTH_MAX_PX)
+    // What its sprite is drawn from changed: the static layer draws it again.
+    if (fr.width !== card.width || fr.mark !== card.mark || fr.maxToothPx !== toothPx || fr.cardH !== card.height) {
+      w.staticDirty = true
+    }
     fr.width = card.width
     fr.cardH = card.height
     fr.mark = card.mark
-    fr.maxToothPx = clamp(Math.floor(rawGapUnder(w, snow, card) - 1), FRINGE_MIN_PX, LIP_TOOTH_MAX_PX)
+    fr.maxToothPx = toothPx
     fr.drawX = fr.rootX + card.offsetX
     fr.drawY = fr.rootY + card.offsetY
-    if (prev && prev.width !== card.width) fr.drawnStep = -1
 
     if (quiet) {
       fr.melting = false
@@ -1928,8 +1929,8 @@ export function syncIcicles(
     if (!ic?.active || ic.phase !== 'attached' || ic.length <= 0) continue
     const cap = freeSpaceUnder(w, snow, ic.rootX, ic.rootY)
     const hit = w.surfaceHit
+    const reach = Number.isFinite(hit.surfaceY) ? hit.surfaceY - ic.rootY : Infinity
     if (ic.column) {
-      const reach = Number.isFinite(hit.surfaceY) ? hit.surfaceY - ic.rootY : Infinity
       if (hit.cardId === ic.columnBelow && reach <= ic.length + 3 && reach >= ic.length - 6) {
         if (reach < ic.length - 0.5) {
           ic.length = Math.max(0, reach)
@@ -1937,8 +1938,8 @@ export function syncIcicles(
         }
         continue
       }
-      // The card below moved or went: the column cracks off it.
-      if (!quiet) snapIcicle(w, snow, ic, 0, 0, rand, false)
+      // The card below moved or went: the column cracks off it (quietly when a filter hid it).
+      if (!quiet && !opts?.instantRemove) snapIcicle(w, snow, ic, 0, 0, rand, false)
       else {
         ic.length = Math.min(ic.length, cap)
         ic.column = false
@@ -1947,6 +1948,9 @@ export function syncIcicles(
       w.staticDirty = true
       continue
     }
+    // Growing down into a column with the card below: not in its way.
+    const level = w.cardById.get(ic.cardId)?.level ?? 0
+    if (ic.length <= reach + 0.5 && ic.col !== 'work' && columnFits(w, ic, level, hit.kind, hit.cardId, reach)) continue
     if (ic.length > cap + 2) {
       if (!quiet && ic.length >= 8) {
         const sy = Number.isFinite(hit.surfaceY) ? hit.surfaceY : ic.rootY + cap
@@ -2012,7 +2016,7 @@ export function syncIcicles(
         (below !== undefined && seamCover(card.level, below.level) === 0)
       if (apart) {
         const { vx, vy } = handoffVelocity(prevById.get(card.id), card.rideFromY, card.rideFromX)
-        crackSeam(w, fr, vx, vy, rand, quiet)
+        crackSeam(w, fr, vx, vy, rand, quiet || opts?.instantRemove === true)
       }
     }
     fr.seamBelow = belowId
@@ -2027,12 +2031,7 @@ export function syncIcicles(
     if (card.fringeSlot < 0 && card.col !== 'work' && card.level > 0.01 && w.fringeCount < MAX_FRINGES) {
       if (allocLip(w, snow, card, isNew ? card.level : 0)) {
         const fr = w.fringes[card.fringeSlot]
-        const below = fr ? cardBelowInStack(w, card) : undefined
-        if (fr && below) {
-          fr.seamBelow = below.id
-          fr.seamGap = Math.max(0, below.top - card.bottom)
-          if (isNew) fr.seam = seamCover(card.level, below.level)
-        }
+        if (fr) wireSeam(w, card, fr, isNew)
       }
     }
     if (card.room < STAR_MIN_SPACE_PX || card.col === 'work') continue
@@ -2183,7 +2182,6 @@ export function stepIcicles(
         fr.chipMask = 0
         fr.regrowCooldown = 0
         fr.chipRegrowAcc = 0
-        fr.drawnStep = -1
         w.staticDirty = true
         continue
       }
@@ -2322,6 +2320,39 @@ export function stepIcicles(
  * everything is set to what its age says at once, nothing falls and nothing drips (a page that
  * rests, reduced motion, a first look). Returns the shatters it caused.
  */
+/**
+ * Whether icicle `ic` of a card at `level` may grow down to the card under it (`belowId`, its top
+ * or the snow on it `reach` px below the root, `kind`) and fuse with its rime as a column.
+ */
+function columnFits(
+  w: IcicleWorld,
+  ic: Icicle,
+  level: number,
+  kind: SurfaceKind,
+  belowId: string,
+  reach: number,
+): boolean {
+  const lower = belowId ? w.cardById.get(belowId) : undefined
+  return (
+    lower !== undefined &&
+    (kind === 'card' || kind === 'heap') &&
+    level >= COLUMN_LEVEL &&
+    lower.level >= COLUMN_LOWER_LEVEL &&
+    reach <= COLUMN_MAX_PX &&
+    reach >= STAR_MIN_SPACE_PX * 0.5 &&
+    icicleLength(ic, level) >= reach - 1
+  )
+}
+
+/** Points lip `fr` of `card` at the card under it in its stack; `settle`: its seam at once as their ages say. */
+function wireSeam(w: IcicleWorld, card: TrackedCard, fr: FrostFringe, settle: boolean): void {
+  const below = cardBelowInStack(w, card)
+  if (!below) return
+  fr.seamBelow = below.id
+  fr.seamGap = Math.max(0, below.top - card.bottom)
+  if (settle) fr.seam = seamCover(card.level, below.level)
+}
+
 function tickIce(
   w: IcicleWorld,
   snow: SnowWorld,
@@ -2365,6 +2396,8 @@ function tickIce(
     const surfaceCard = hit.cardId
     const heapDepth = hit.heapDepthPx
     const reach = Number.isFinite(surfaceY) ? surfaceY - ic.rootY : Infinity
+    const level = card?.level ?? 0
+    const canColumn = ic.col !== 'work' && columnFits(w, ic, level, surfaceKind, surfaceCard, reach)
 
     if (ic.column) {
       if (surfaceCard === ic.columnBelow && reach <= ic.length + 3 && reach >= ic.length - 6) {
@@ -2387,7 +2420,8 @@ function tickIce(
       }
     }
 
-    if (ic.length > cap + 2) {
+    // Past the room below: it breaks on what is there, unless it is growing into a column with it.
+    if (ic.length > cap + 2 && !(canColumn && ic.length <= reach + 0.5)) {
       if (ic.length >= 8 && !settle) {
         const sy = Number.isFinite(surfaceY) ? surfaceY : ic.rootY + cap
         if (
@@ -2429,17 +2463,7 @@ function tickIce(
       continue
     }
 
-    const level = card?.level ?? 0
     const target = icicleLength(ic, level)
-    const lower = surfaceCard ? w.cardById.get(surfaceCard) : undefined
-    const canColumn =
-      lower !== undefined &&
-      (surfaceKind === 'card' || surfaceKind === 'heap') &&
-      level >= COLUMN_LEVEL &&
-      lower.level >= COLUMN_LOWER_LEVEL &&
-      reach <= COLUMN_MAX_PX &&
-      reach >= STAR_MIN_SPACE_PX * 0.5 &&
-      target >= reach - 1
     const maxLen = canColumn ? reach : Math.min(target, cap)
     if (settle) {
       if (Math.abs(ic.length - maxLen) >= 0.25 || ic.column !== canColumn) {
@@ -2453,7 +2477,9 @@ function tickIce(
     if (allowSpawns && ic.regrowCooldown <= 0 && ic.length < maxLen) {
       const rate = Math.max(REGROW_MIN_PX_PER_SEC, ic.fullLength / REGROW_SEC) * w.growthScale
       ic.length = Math.min(maxLen, ic.length + rate * dtGrowth)
-      if (canColumn && ic.length >= maxLen - 0.01) {
+      // The last stretch to the rime below closes in one go: it touches, and the two fuse.
+      if (canColumn && ic.length >= maxLen - 2.5) {
+        ic.length = maxLen
         ic.column = true
         ic.columnBelow = surfaceCard
         w.staticDirty = true
@@ -2528,7 +2554,6 @@ function tickIce(
           while (fr.chipRegrowAcc >= 1 && fr.chipMask !== 0) {
             fr.chipMask = (fr.chipMask & (fr.chipMask - 1)) >>> 0
             fr.chipRegrowAcc -= 1
-            fr.drawnStep = -1
             w.staticDirty = true
           }
         }
@@ -2560,7 +2585,11 @@ function tickIce(
     for (let i = 0; i < w.cards.length && w.fringeCount < MAX_FRINGES; i++) {
       const c = w.cards[i]
       if (!c || c.fringeSlot >= 0 || c.col === 'work' || c.level <= 0.01) continue
-      if (allocLip(w, snow, c, settle ? c.level : 0)) added = true
+      if (allocLip(w, snow, c, settle ? c.level : 0)) {
+        added = true
+        const fr = w.fringes[c.fringeSlot]
+        if (fr) wireSeam(w, c, fr, settle)
+      }
     }
   }
   if (added) rebuildIndex(w)
@@ -2673,7 +2702,6 @@ function chipFringeSpan(
   if (newlyChipped === 0) return 0
   fr.chipMask = (fr.chipMask | newlyChipped) >>> 0
   fr.regrowCooldown = REGROW_COOLDOWN_SEC
-  fr.drawnStep = -1
   w.staticDirty = true
 
   let bits = 0

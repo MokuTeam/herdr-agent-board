@@ -27,6 +27,8 @@ import {
   isFastIcicles,
   MARK_BOTTOM_LEFT,
   MARK_BOTTOM_RIGHT,
+  MARK_SIDE_LEFT,
+  MARK_SIDE_RIGHT,
   resolveIciclesEnabled,
   stepIcicles,
   swipeIcicles,
@@ -311,13 +313,21 @@ function placeOf(el: HTMLElement): { left: number; top: number } {
 
 const TRANSLATE3D_PX = /^translate3d\(([-\d.eE+]+)px,\s*([-\d.eE+]+)px,/
 
-/** A device mark in one of the card's bottom corners (nodes.css .card-device-corner), which its frost keeps off. */
-function cornerMark(el: HTMLElement): number {
-  const mark = el.querySelector('.card-device-corner')
-  if (!mark) return 0
-  if (mark.classList.contains('at-bottom-left')) return MARK_BOTTOM_LEFT
-  if (mark.classList.contains('at-top-left') || mark.classList.contains('at-top-right')) return 0
-  return MARK_BOTTOM_RIGHT
+/**
+ * What a card shows near its lower corners and sides that its frost keeps off: a device mark in a
+ * bottom corner or a device stripe along a side (nodes.css, core/device-marker.ts), and the accent
+ * along a waiting card's left edge (design-system.css .card[data-col="me"]).
+ */
+function frostMarks(el: HTMLElement, col: CardCol): number {
+  let marks = col === 'me' ? MARK_SIDE_LEFT : 0
+  const corner = el.querySelector('.card-device-corner')
+  if (corner && !corner.classList.contains('at-top-left') && !corner.classList.contains('at-top-right')) {
+    marks |= corner.classList.contains('at-bottom-left') ? MARK_BOTTOM_LEFT : MARK_BOTTOM_RIGHT
+  }
+  const stripe = el.querySelector('.card-device-stripe')
+  if (stripe?.classList.contains('at-left')) marks |= MARK_SIDE_LEFT
+  if (stripe?.classList.contains('at-right')) marks |= MARK_SIDE_RIGHT
+  return marks
 }
 
 /** The cards' corner radius as the page draws it (px), undefined when it does not say. */
@@ -862,7 +872,7 @@ export function SnowCanvas() {
           slide,
           lift,
           cold,
-          mark: iceOn ? cornerMark(el) : 0,
+          mark: iceOn ? frostMarks(el, (el.dataset.col as CardCol | undefined) ?? 'idle') : 0,
         })
       }
       // The frost is drawn for the width of an idle card, as its pictures span it (models/frost.ts):
