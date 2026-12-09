@@ -31,6 +31,7 @@ import { addTimeProjects } from '../adapters/config-file.ts'
 import { type BoardDb, openDb } from '../adapters/db.ts'
 import {
   addEntry,
+  type ChangeOpts,
   changeOf,
   editEntry,
   getEntry,
@@ -68,6 +69,7 @@ import {
   hm,
   instantIn,
   isDate,
+  isMaster,
   knownZone,
   outsideProject,
   parseWhen,
@@ -405,6 +407,12 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
   const force = a.has('--force')
   const expect = a.one('--expect') !== undefined ? Number(a.one('--expect')) : undefined
   if (expect !== undefined && !Number.isInteger(expect)) throw new TimeError('time.err.flagValue', { flag: '--expect' })
+  /** How a change of an entry is made: `--force`, the revision read, and a master's say over its lane. */
+  const change: ChangeOpts = {
+    force,
+    master: client => isMaster(conf, ctx.actor, ctx.lane, client),
+    ...(expect !== undefined && { expect }),
+  }
   const now = ctx.now ?? Date.now()
   /** A note for a person reading a day while the config does not check out (JSON carries `problems`). */
   const problems = conf.problems.length ? problemsText(conf.problems, t) : null
@@ -555,7 +563,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
               ...(billable !== undefined && { billable }),
             },
             ctx.actor,
-            { force, ...(expect !== undefined && { expect }) },
+            change,
           )
         const e = a.has('--new-project') ? withNewProject(conf, edit, x => x) : edit(conf)
         // entered somewhere already: the change is to be made there too
@@ -580,7 +588,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
       const db = writable()
       try {
         const was = getEntry(db, id)
-        const e = moveEntry(db, conf, id, date, ctx.actor, { force, ...(expect !== undefined && { expect }) })
+        const e = moveEntry(db, conf, id, date, ctx.actor, change)
         const marks = marksFor(db, [e]).get(e.id)
         print(
           [
@@ -600,9 +608,8 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
       if (!id) throw new TimeError('time.err.usage')
       const db = writable()
       try {
-        const o = { force, ...(expect !== undefined && { expect }) }
         const was = getEntry(db, id)
-        const e = sub === 'rm' ? removeEntry(db, id, ctx.actor, o) : restoreEntry(db, id, ctx.actor, o)
+        const e = sub === 'rm' ? removeEntry(db, id, ctx.actor, change) : restoreEntry(db, id, ctx.actor, change)
         const marks = marksFor(db, [e]).get(e.id)
         // removed, entered somewhere: to be taken out there too; back: to be entered again there
         print(

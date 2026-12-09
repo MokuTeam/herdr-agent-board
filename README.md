@@ -3762,6 +3762,8 @@ kept, and every change goes into the database's journal with the entry before an
 "time": {
   "zone": "America/New_York",
   "excludeTags": ["deferred"],
+  "masterPattern": "(^|[-\\s])master$",
+  "billingMasters": ["Billing-master"],
   "clients": {
     "client-a": {
       "projects": ["Support", "Migration", "Internal"],
@@ -3890,8 +3892,15 @@ change of the duration shows the start kept.
   within 15 minutes need `--start`; an agent always gives `--start` and `--stop`. `edit` and `move`
   set values, so a repeat changes nothing.
 - **Whose entries.** A session changes its own; another session's, the owner's or the import's
-  only with `--force` (the owner asked for it). The owner changes any. `--expect <rev>` refuses a
-  change to an entry changed since it was read. A session is known by Claude Code's session id,
+  only with `--force` (the owner asked for it), or as a master: a session whose name fits
+  `time.masterPattern` (a regex, case aside; the default fits `Centium-master`, `Legacy-master`
+  and the like) edits, moves, removes and restores the entries of its own lane, the lane its card
+  is in, and no other lane's; the sessions named in `time.billingMasters` (default
+  `["Billing-master"]`) do so in every lane. Both are set in config.json only. A pattern that does
+  not compile makes no lane masters, and is a problem as any other setting that does not check out.
+  The journal row of the change names the master (`changedBy`); the entry keeps its writer in
+  `by`. The owner changes any. `--expect <rev>` refuses a change to an entry changed since it was
+  read. A session is known by Claude Code's session id,
   which `/clear` changes: after a `/clear`, a session's earlier entries need `--force` too. Run
   outside a session, the command is the owner's.
 - **Move** keeps the start's wall clock in the client's zone on the new date, and the duration,
@@ -5372,9 +5381,10 @@ server's own record, filled in from it when missing; Undo removes it). None of i
 password is ever in it. The board checks every field before it uses it, and runs nothing
 while one does not check out.
 
-`time` (time tracking, [Time](#time); Settings → Time tracking… sets all but the billing rules):
-`on`, `zone`, `excludeTags`, `clients` with each one's `on`, `projects`, `retired`, `billable`,
-`nonBillable`, `systems`, `projectSystems`, `ref`, `zone` and `billing` rules).
+`time` (time tracking, [Time](#time); Settings → Time tracking… sets all but the billing rules and
+the masters): `on`, `zone`, `excludeTags`, `masterPattern`, `billingMasters`, `clients` with each
+one's `on`, `projects`, `retired`, `billable`, `nonBillable`, `systems`, `projectSystems`, `ref`, `zone`
+and `billing` rules).
 
 `calendar` (the [calendar](#calendar); Settings → Calendar… sets it): `on`, `everyMin`,
 `pastDays`, `futureDays`, `reminders` (`on`, `beforeMin` (10), `snoozeMin` (5); `false` turns them
