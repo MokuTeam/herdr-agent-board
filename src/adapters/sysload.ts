@@ -1,10 +1,12 @@
 // The machine's load as a node reports it (#498, core/sysload.ts parses): memory available, load
 // averages, cores and total memory. Linux reads /proc/meminfo, macOS runs `vm_stat`, Windows takes
 // the free physical memory the system gives Node (GlobalMemoryStatusEx), so no PowerShell starts
-// for a status asked every 30 s.
+// for a status asked every 30 s. Also the memory guard's measure (memoryReading), which the start
+// gate shares (#1207).
 import { readFile } from 'node:fs/promises'
 import { availableParallelism, freemem, loadavg, totalmem } from 'node:os'
 import { join } from 'node:path'
+import { bindingMemory } from '../core/housekeeping.ts'
 import {
   bytesToMb,
   type CgroupMemory,
@@ -114,4 +116,18 @@ export async function linuxPressure(
     psiMemSomeAvg10,
     load1m: load ? load[0] : null,
   }
+}
+
+/**
+ * Memory as the memory guard measures it (#1207): this computer's reading and the headroom that
+ * binds, the host's free memory or its cgroup slice's, whichever is lower (core/housekeeping.ts
+ * bindingMemory). The guard (services/housekeeping.ts) and the start gate (services/start-gate.ts)
+ * both read it here, so memory is measured one way.
+ */
+export async function memoryReading(
+  load: () => Promise<SysLoad> = () => sysLoad(),
+  cgroup: () => Promise<CgroupMemory | null> = () => cgroupMemory(),
+): Promise<{ hw: SysLoad; reading: ReturnType<typeof bindingMemory> }> {
+  const [hw, slice] = await Promise.all([load(), cgroup()])
+  return { hw, reading: bindingMemory(hw.memAvailableMb, slice) }
 }

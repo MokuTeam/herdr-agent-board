@@ -2,9 +2,11 @@ import { expect, setDefaultTimeout, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import { createClaudeHome } from '../../src/adapters/claude-home.ts'
+import { bareShell, memoryTable, nothingUnder, treeBytes } from '../../src/adapters/pane-facts.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -176,6 +178,77 @@ test('#1207 board resume hands the terminal to Claude: no bun stays as its paren
   expect(r.claude?.ppid).toBe(process.pid)
   expect(box.calls()).toEqual([])
 })
+
+test.skipIf(process.platform === 'win32')(
+  '#1207 after the handover the session is found as before: the agent right under the pane’s shell, its registration live, a bare shell once it exits',
+  async () => {
+    const box = await sandbox()
+    const s = setUp(box)
+    const hold = join(box.dir, 'let-go')
+    // The pane's shell: board resume typed as a command, the shell still there after it (read).
+    const shell = Bun.spawn(
+      [
+        '/bin/sh',
+        '-c',
+        '"$0" "$@"; read _',
+        process.execPath,
+        join(root, 'src/entrypoints/cli.ts'),
+        'resume',
+        SID,
+        '--profile',
+        'work',
+      ],
+      {
+        cwd: box.dir,
+        env: {
+          ...box.env,
+          PATH: `${s.bin}${delimiter}${box.env.PATH}`,
+          FAKE_CLAUDE_LOG: s.log,
+          FAKE_CLAUDE_PIDS: '1',
+          FAKE_CLAUDE_REGISTER: '1',
+          FAKE_CLAUDE_HOLD: hold,
+        },
+        stdin: 'pipe',
+        stdout: 'ignore',
+        stderr: 'ignore',
+      },
+    )
+    try {
+      // Until the log is there whole (it is written after the file is opened).
+      const logged = (): { pid: number; ppid: number } | null => {
+        try {
+          return JSON.parse(readFileSync(s.log, 'utf8'))
+        } catch {
+          return null
+        }
+      }
+      await until(() => logged() !== null, 10_000)
+      const claude = logged() as { pid: number; ppid: number }
+      const running = (await memoryTable()) ?? []
+      // What finds a session by its pane's processes (wake on a restored pane, board doctor, a tab
+      // spawn-agent may close): the agent itself is the shell's one child, no bun between them.
+      expect(claude.ppid).toBe(shell.pid)
+      expect(running.filter(r => r.ppid === shell.pid).map(r => r.pid)).toEqual([claude.pid])
+      expect(nothingUnder(running, shell.pid)).toBe(false)
+      expect(bareShell(running, shell.pid)).toBe(false)
+      expect(treeBytes(running, shell.pid)).toBeGreaterThan(running.find(r => r.pid === shell.pid)?.bytes ?? 0)
+      const args = Bun.spawnSync(['ps', '-o', 'args=', '-p', String(claude.pid)]).stdout.toString()
+      expect(args).not.toContain('cli.ts')
+      // Claude Code's own registration names that process: the board and wake find the session live.
+      expect(createClaudeHome(s.work).liveSessions().get(SID)?.pid).toBe(claude.pid)
+
+      // It exits: the pane is its bare shell again (wake's exited-session look), the registration dead.
+      writeFileSync(hold, '')
+      await until(async () => nothingUnder((await memoryTable()) ?? [], shell.pid) === true, 10_000)
+      expect(bareShell((await memoryTable()) ?? [], shell.pid)).toBe(true)
+      expect(createClaudeHome(s.work).liveSessions().has(SID)).toBe(false)
+    } finally {
+      writeFileSync(hold, '')
+      shell.stdin.end()
+      await shell.exited
+    }
+  },
+)
 
 test('board resume refuses what is not a session id, and says so', async () => {
   const box = await sandbox()

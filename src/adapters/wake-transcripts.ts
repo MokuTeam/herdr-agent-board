@@ -22,6 +22,12 @@ export const LONGEST_LINE = 32 << 20
 const TOOLS = [Buffer.from('"name":"CronCreate"'), Buffer.from('"name":"ScheduleWakeup"')]
 /** The bytes before where a read stopped, kept to tell a transcript that grew from one written anew. */
 const MARK = 64
+/**
+ * The bytes one look reads at most: a transcript longer than this, new to wake, is read over several
+ * looks (one per reaper round), so a round never spends long on one file. It is kept up (scheduled)
+ * until it was read through.
+ */
+const READ_PER_LOOK = 64 << 20
 
 /** One transcript as last read. */
 interface Look {
@@ -34,6 +40,8 @@ interface Look {
   mark: Buffer
   /** The last schedule's time, or null. */
   at: number | null
+  /** Read to its end (else the next look reads on from `offset`). */
+  done: boolean
 }
 
 /** Each transcript read, by path. */
@@ -97,31 +105,48 @@ async function scan(fh: FileHandle, from: number, to: number): Promise<{ offset:
 
 /**
  * scheduledIn() on the transcript, read asynchronously from where the last look stopped (from its
- * start when it is new, or was written anew); the last schedule's time kept by path, the window
- * judged against `now` on every call; null -> false; a file that cannot be read -> true (kept up, as
- * before).
+ * start when it is new, or was written anew), `readMax` bytes at most per look (READ_PER_LOOK); the
+ * last schedule's time kept by path, the window judged against `now` on every call; null -> false;
+ * a file that cannot be read, or not read through yet -> true (kept up, as before).
  */
-export async function scheduledJobs(path: string | null, now: number = Date.now()): Promise<boolean> {
+export async function scheduledJobs(
+  path: string | null,
+  now: number = Date.now(),
+  { readMax = READ_PER_LOOK }: { readMax?: number } = {},
+): Promise<boolean> {
   if (!path) return false
   let fh: FileHandle | undefined
   try {
     fh = await open(path, 'r')
     const { ino, mtimeMs, size } = await fh.stat()
     let last = looks.get(path)
-    if (!last || last.ino !== ino || last.mtimeMs !== mtimeMs || last.size !== size) {
-      const grew = !!last && last.ino === ino && size > last.size && (await markAt(fh, last.offset)).equals(last.mark)
-      const found = await scan(fh, grew && last ? last.offset : 0, size)
+    if (!last?.done || last.ino !== ino || last.mtimeMs !== mtimeMs || last.size !== size) {
+      // On from where the last look stopped when the file only grew since, or that look stopped
+      // short of its end; from the start when it is another file (rotated), shrank, or the bytes
+      // before that point are not the ones read (written anew).
+      const goOn =
+        !!last &&
+        last.ino === ino &&
+        (size > last.size || (!last.done && size === last.size)) &&
+        (await markAt(fh, last.offset)).equals(last.mark)
+      const from = goOn && last ? last.offset : 0
+      const to = Math.min(size, from + readMax)
+      const found = await scan(fh, from, to)
+      // No line ended in what this look read (one longer than readMax): the next look goes on from
+      // where this one stopped, so every look gets further.
+      const offset = found.offset === from && to < size ? to : found.offset
       last = {
         ino,
         mtimeMs,
         size,
-        offset: found.offset,
-        mark: await markAt(fh, found.offset),
-        at: grew && last ? later(last.at, found.at) : found.at,
+        offset,
+        mark: await markAt(fh, offset),
+        at: goOn && last ? later(last.at, found.at) : found.at,
+        done: to === size,
       }
       looks.set(path, last)
     }
-    return scheduleLive(last.at, now)
+    return !last.done || scheduleLive(last.at, now)
   } catch {
     return true
   } finally {
