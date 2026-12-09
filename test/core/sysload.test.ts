@@ -5,14 +5,17 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cgroupMemory } from '../../src/adapters/sysload.ts'
+import { cgroupMemory, linuxPressure } from '../../src/adapters/sysload.ts'
 import { housekeepingConfig, planMemoryGuard } from '../../src/core/housekeeping.ts'
 import {
   bytesToMb,
   cgroupV2Ancestors,
   loadOf,
   meminfoAvailableMb,
+  meminfoSwapUsedMb,
   parseCgroupMemory,
+  parseProcLoadavg,
+  parsePsiMemorySomeAvg10,
   vmStatAvailableMb,
 } from '../../src/core/sysload.ts'
 
@@ -161,5 +164,45 @@ describe('cgroup v2 memory', () => {
     // Headroom never passes the limit, whatever the two files say between two reads.
     writeFileSync(join(slice, 'memory.current'), gb(1))
     expect((await read())?.headroomMb).toBe(14028)
+  })
+})
+
+describe('Linux /proc pressure signals (#1208)', () => {
+  test('parses swap used from /proc/meminfo, PSI memory some avg10, and /proc/loadavg fixtures', () => {
+    expect(meminfoSwapUsedMb(fixture('meminfo-linux.txt'))).toBe(0)
+    expect(meminfoSwapUsedMb(fixture('meminfo-swap-high.txt'))).toBe(1536)
+    expect(meminfoSwapUsedMb(fixture('meminfo-swap-high.txt').replaceAll('\n', '\r\n'))).toBe(1536)
+    expect(meminfoSwapUsedMb(fixture('meminfo-old-kernel.txt'))).toBeNull()
+    expect(meminfoSwapUsedMb('')).toBeNull()
+
+    expect(parsePsiMemorySomeAvg10(fixture('psi-memory-high.txt'))).toBe(28.4)
+    expect(parsePsiMemorySomeAvg10(fixture('psi-memory-low.txt'))).toBe(1.25)
+    expect(parsePsiMemorySomeAvg10('full avg10=12.00 avg60=5.00 avg300=1.00 total=10\n')).toBeNull()
+    expect(parsePsiMemorySomeAvg10('')).toBeNull()
+
+    expect(parseProcLoadavg(fixture('loadavg-high.txt'))).toEqual([18.5, 14.2, 10.1])
+    expect(parseProcLoadavg(fixture('loadavg-low.txt'))).toEqual([1.25, 0.9, 0.8])
+    expect(parseProcLoadavg('bad')).toBeNull()
+  })
+
+  test('linuxPressure reads /proc fixture files on Linux and returns null on non-Linux', async () => {
+    const fixDir = join(import.meta.dir, '..', 'fixtures', 'sysload')
+    const opts = {
+      meminfo: join(fixDir, 'meminfo-swap-high.txt'),
+      psiMemory: join(fixDir, 'psi-memory-high.txt'),
+      loadavg: join(fixDir, 'loadavg-high.txt'),
+    }
+    expect(await linuxPressure('linux', opts)).toEqual({
+      swapUsedMb: 1536,
+      psiMemSomeAvg10: 28.4,
+      load1m: 18.5,
+    })
+    expect(await linuxPressure('linux', { ...opts, psiMemory: join(fixDir, 'missing.txt') })).toEqual({
+      swapUsedMb: 1536,
+      psiMemSomeAvg10: null,
+      load1m: 18.5,
+    })
+    expect(await linuxPressure('darwin', opts)).toBeNull()
+    expect(await linuxPressure('win32', opts)).toBeNull()
   })
 })

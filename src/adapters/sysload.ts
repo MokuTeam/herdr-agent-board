@@ -9,11 +9,17 @@ import {
   bytesToMb,
   type CgroupMemory,
   cgroupV2Ancestors,
+  type LinuxPressure,
   loadOf,
   meminfoAvailableMb,
+  meminfoSwapUsedMb,
   parseCgroupMemory,
+  parseProcLoadavg,
+  parsePsiMemorySomeAvg10,
   vmStatAvailableMb,
 } from '../core/sysload.ts'
+
+export type { LinuxPressure }
 
 export interface SysLoad {
   cpus: number
@@ -81,4 +87,31 @@ export async function cgroupMemory(
     return parseCgroupMemory(high, max, cur, stat)
   }
   return null
+}
+
+export interface PressureFiles {
+  meminfo?: string
+  psiMemory?: string
+  loadavg?: string
+}
+
+/** Read Linux /proc pressure signals (swap used, PSI memory some avg10, 1m load); null outside Linux. */
+export async function linuxPressure(
+  platform: string = process.platform,
+  opts?: PressureFiles,
+): Promise<LinuxPressure | null> {
+  if (platform !== 'linux') return null
+  const [memText, psiText, loadText] = await Promise.all([
+    readFile(opts?.meminfo ?? '/proc/meminfo', 'utf8').catch(() => null),
+    readFile(opts?.psiMemory ?? '/proc/pressure/memory', 'utf8').catch(() => null),
+    readFile(opts?.loadavg ?? '/proc/loadavg', 'utf8').catch(() => null),
+  ])
+  const swapUsedMb = memText === null ? null : meminfoSwapUsedMb(memText)
+  const psiMemSomeAvg10 = psiText === null ? null : parsePsiMemorySomeAvg10(psiText)
+  const load = loadText === null ? null : parseProcLoadavg(loadText)
+  return {
+    swapUsedMb,
+    psiMemSomeAvg10,
+    load1m: load ? load[0] : null,
+  }
 }

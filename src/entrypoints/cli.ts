@@ -1639,7 +1639,7 @@ async function main(): Promise<void> {
       'usage: board housekeeping --dry-run [--json] | board housekeeping status [--json] | board housekeeping start-profile <name> [--json]'
     const asJson = rest.includes('--json')
     const args = rest.filter(a => a !== '--json')
-    const { formatDryRun, formatMb, formatMemoryHeadroom } = await import('../core/housekeeping.ts')
+    const { formatDryRun, formatStatus } = await import('../core/housekeeping.ts')
     const port = Number(cfg.port) || 12422
     const url = `http://127.0.0.1:${port}/api/housekeeping`
 
@@ -1685,35 +1685,7 @@ async function main(): Promise<void> {
       if (asJson) {
         console.log(JSON.stringify(view, null, 2))
       } else {
-        const mem = view.config.memory
-        const tabs = view.config.tabs
-        const prof = view.config.profiles
-        const avail = view.lastMemAvailableMb !== null ? formatMb(view.lastMemAvailableMb) : 'unknown'
-        const last =
-          view.lastMemBound === 'slice' && view.lastMemAvailableMb !== null && view.lastSliceLimitMb != null
-            ? `last: ${formatMemoryHeadroom(view.lastMemAvailableMb, view.lastMemBound, view.lastSliceLimitMb)}`
-            : `last available: ${view.lastSliceLimitMb != null && view.lastMemAvailableMb !== null ? `host ${avail}` : avail}`
-        console.log(
-          `memory guard: ${mem.on ? 'on' : 'off'} (warn: ${mem.warnMb ? formatMb(mem.warnMb) : 'auto'}, action: ${mem.actionMb ? formatMb(mem.actionMb) : 'auto'}, ${last})`,
-        )
-        console.log(
-          `browser tabs: ${tabs.on ? 'on' : 'off'} (idle >= ${tabs.idleMinutes} min, every ${tabs.intervalMin} min)`,
-        )
-        console.log(
-          `browser profiles: ${prof.on ? 'on' : 'off'} (idle >= ${prof.idleMinutes} min, every ${prof.intervalMin} min)`,
-        )
-        const tmp = view.config.claudeTmp
-        if (tmp && process.platform !== 'win32') {
-          console.log(
-            `claude temp dirs: ${tmp.on ? 'on' : 'off'} (older than ${tmp.maxAgeDays}d${view.lastClaudeTmpAt ? `, last sweep: ${new Date(view.lastClaudeTmpAt).toISOString()}` : ''})`,
-          )
-        }
-        if (view.log.length) {
-          console.log('recent:')
-          for (const entry of view.log.slice(0, 5)) {
-            console.log(`  ${new Date(entry.at).toISOString()} · ${entry.text}`)
-          }
-        }
+        for (const line of formatStatus(view, process.platform)) console.log(line)
       }
       return
     }

@@ -12,7 +12,13 @@ export const CLAUDE_INSTALLER = 'https://claude.ai/install.sh'
 export const PROFILE_BEGIN = '# >>> agent-board node'
 export const PROFILE_END = '# <<< agent-board node'
 
-/** herdr's user systemd unit for Linux nodes. */
+/**
+ * herdr's user systemd unit for Linux nodes.
+ * Every Claude and agy session runs inside herdr.service too, so CPUWeight/MemoryLow belong on the
+ * dedicated agent-board-web-*.scope and agent-board-wake-*.scope transient scopes
+ * (adapters/process-scope.ts), not on herdr.service (where they would protect agent sessions equally
+ * with the board). OOMPolicy=continue prevents one OOM-killed session from tearing down herdr.service.
+ */
 export function herdrUnit(note = 'Added by "Add a server"; its Undo removes it.'): string {
   return [
     `# agent-board: herdr for the node's user. ${note}`,
@@ -24,6 +30,7 @@ export function herdrUnit(note = 'Added by "Add a server"; its Undo removes it.'
     'Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin',
     'Environment=TERM=xterm-256color',
     'Environment=DISABLE_AUTOUPDATER=1',
+    'OOMPolicy=continue',
     'Restart=on-failure',
     'RestartSec=5',
     '',

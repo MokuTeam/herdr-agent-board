@@ -8,6 +8,7 @@ import { editHousekeeping, loadConfig } from '../../src/adapters/config-file.ts'
 import { dbFile, openDb } from '../../src/adapters/db.ts'
 import { discoverBrowserProfiles, readProfileState } from '../../src/adapters/housekeeping-browser.ts'
 import { pace } from '../../src/adapters/pacing.ts'
+import { linuxPressure } from '../../src/adapters/sysload.ts'
 import { appendEntry, createThread } from '../../src/adapters/work-thread-store.ts'
 import type { Item } from '../../src/core/types.ts'
 import { createHerdrWake } from '../../src/integrations/herdr-wake.ts'
@@ -436,16 +437,38 @@ describe('createHousekeeping', () => {
     expect(editHousekeeping({ memory: { on: 'yes' } }).ok).toBe(false)
     expect(editHousekeeping({ memory: { warnMb: 50 } }).ok).toBe(false)
     expect(editHousekeeping({ memory: { warnMb: 1500, actionMb: 2500 } }).ok).toBe(false)
+    expect(editHousekeeping({ memory: { psiSomeAvg10: 0 } }).ok).toBe(false)
+    expect(editHousekeeping({ memory: { loadFactor: 0.2 } }).ok).toBe(false)
     expect(
       editHousekeeping({
-        memory: { on: true, warnMb: 3500, actionMb: 2500 },
+        memory: {
+          on: true,
+          warnMb: 3500,
+          actionMb: 2500,
+          swapMb: 2048,
+          psiSomeAvg10: 25,
+          loadFactor: 2.5,
+          pressureMinIdleMin: 3,
+          pressureMaxSleepPerRound: 5,
+          pressureIntervalSec: 15,
+        },
         tabs: { on: true, idleMinutes: 90 },
         profiles: { on: true, idleMinutes: 45, users: { pf: ['powerfactors'], bsd: ['centium', 'avid'] } },
         claudeTmp: { on: true, maxAgeDays: 5 },
       }).ok,
     ).toBe(true)
     expect(loadConfig().housekeeping).toEqual({
-      memory: { on: true, warnMb: 3500, actionMb: 2500 },
+      memory: {
+        on: true,
+        warnMb: 3500,
+        actionMb: 2500,
+        swapMb: 2048,
+        psiSomeAvg10: 25,
+        loadFactor: 2.5,
+        pressureMinIdleMin: 3,
+        pressureMaxSleepPerRound: 5,
+        pressureIntervalSec: 15,
+      },
       tabs: { on: true, idleMinutes: 90 },
       profiles: { on: true, idleMinutes: 45, users: { pf: ['powerfactors'], bsd: ['centium', 'avid'] } },
       claudeTmp: { on: true, maxAgeDays: 5 },
@@ -454,7 +477,17 @@ describe('createHousekeeping', () => {
     // Turning everything back off and clearing overrides prunes empty housekeeping section.
     expect(
       editHousekeeping({
-        memory: { on: false, warnMb: null, actionMb: null },
+        memory: {
+          on: false,
+          warnMb: null,
+          actionMb: null,
+          swapMb: null,
+          psiSomeAvg10: null,
+          loadFactor: null,
+          pressureMinIdleMin: null,
+          pressureMaxSleepPerRound: null,
+          pressureIntervalSec: null,
+        },
         tabs: { on: false, idleMinutes: null },
         profiles: { on: false, idleMinutes: null, users: null },
         claudeTmp: { on: false, maxAgeDays: null },
@@ -1560,6 +1593,187 @@ describe('createHousekeeping', () => {
     await runSweep()
     expect(closedProfiles.sort()).toEqual(['empty', 'pf'])
 
+    hk.close()
+  })
+
+  test('Linux pressure from swap growth or PSI triggers sleep longest-idle first (up to 6, min idle 2m) and speeds timer to 20s (#1208)', async () => {
+    isolatedHome()
+    const me = (key: string) => ({ kind: 'session' as const, key, name: key })
+    const db = openDb({ create: true })
+    if (!db) throw new Error('no db')
+    db.write('test', tx => {
+      createThread(tx, {
+        lane: 'atlas',
+        title: 'work',
+        status: 'doing',
+        author: me('lead'),
+        assignee: me('holder'),
+        at: NOW,
+      })
+      const held = createThread(tx, {
+        lane: 'atlas',
+        title: 'verify',
+        status: 'next',
+        author: me('lead'),
+        assignee: me('other'),
+        at: NOW,
+      }).head
+      appendEntry(tx, held.id, { at: NOW, author: me('other'), type: 'note', set: { status: 'done', hold: true } })
+      appendEntry(tx, held.id, {
+        at: NOW,
+        author: me('vera'),
+        type: 'system',
+        set: { verifier: { key: 'vera', name: 'vera', at: NOW, until: NOW + 30 * MIN } },
+      })
+    })
+    db.close()
+
+    const fixDir = join(import.meta.dir, '..', 'fixtures', 'sysload')
+    const procDir = makeDir('proc-pressure-')
+    const meminfoFile = join(procDir, 'meminfo')
+    const psiFile = join(procDir, 'psi-memory')
+    const loadFile = join(procDir, 'loadavg')
+    const writeProc = (swapUsedMb: number, psiSome: number, load1m: number) => {
+      const swapTotalKb = 8192 * 1024
+      const swapFreeKb = Math.max(0, 8192 - swapUsedMb) * 1024
+      writeFileSync(
+        meminfoFile,
+        `MemTotal:       16384000 kB\nMemAvailable:    6144000 kB\nSwapTotal:       ${swapTotalKb} kB\nSwapFree:        ${swapFreeKb} kB\n`,
+      )
+      writeFileSync(psiFile, `some avg10=${psiSome.toFixed(2)} avg60=1.00 avg300=0.50 total=100\n`)
+      writeFileSync(loadFile, `${load1m.toFixed(2)} 0.80 0.50 1/200 1000\n`)
+    }
+    writeProc(1100, 1.0, 1.0)
+
+    const items: Item[] = [
+      item('day-1', { day: true, activity: NOW - 240 * MIN }),
+      item('keep-1', { name: 'keep-me', activity: NOW - 200 * MIN }),
+      item('working-1', { status: 'working', activity: NOW - 200 * MIN }),
+      item('blocked-1', { status: 'blocked', activity: NOW - 200 * MIN }),
+      item('holder', { activity: NOW - 200 * MIN }),
+      item('vera', { activity: NOW - 200 * MIN }),
+      item('too-fresh', { activity: NOW - 60_000 }),
+      item('s7', { activity: NOW - 3 * MIN }),
+      item('s6', { activity: NOW - 4 * MIN }),
+      item('s5', { activity: NOW - 6 * MIN }),
+      item('s4', { activity: NOW - 8 * MIN }),
+      item('s3', { status: 'done', activity: NOW - 15 * MIN }),
+      item('s2', { activity: NOW - 30 * MIN }),
+      item('s1', { activity: NOW - 60 * MIN }),
+    ]
+
+    const slept: string[] = []
+    const logs: string[] = []
+    const intervalChanges: number[] = []
+    let nextTimerId = 1
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          threads: true,
+          wake: { reaper: { exclude: ['keep-me'] } },
+          housekeeping: { memory: { on: true, warnMb: 3500, actionMb: 2500 } },
+        },
+      } as unknown as Deps,
+      items: () => items,
+      log: l => logs.push(l),
+      platform: 'linux',
+      hostName: 'server-2',
+      claudeTmpRoots: [],
+      clock: {
+        now: () => NOW,
+        setTimeout,
+        clearTimeout,
+        setInterval: (_fn, ms) => {
+          intervalChanges.push(ms)
+          return nextTimerId++
+        },
+        clearInterval: () => {},
+      },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 6000, load: [1.0, 0.8, 0.5] }),
+      pressure: () => linuxPressure('linux', { meminfo: meminfoFile, psiMemory: psiFile, loadavg: loadFile }),
+      sleep: async (_deps, _items, targets): Promise<SleepOutcome[]> => {
+        const target = targets[0] as string
+        slept.push(target)
+        const it = items.find(x => x.key === target)
+        if (it) it.sleeping = true
+        // Simulate swap staying high until all 6 sleep; PSI clears only later.
+        return [{ target, result: 'asleep' }]
+      },
+    })
+
+    // Initial timer is 60s * pace().
+    expect(intervalChanges).toEqual([Math.max(20, Math.round(60_000 * pace()))])
+
+    // Tick 1: swap is 1100 MB with no previous sample -> does not trigger sleep, records baseline.
+    await hk.checkMemory()
+    expect(slept).toEqual([])
+
+    // status() and dryRun() are read-only and must NOT advance prevSwapUsedMb.
+    writeProc(1400, 1.0, 1.0)
+    const st = await hk.status()
+    expect(st.pressure?.triggered).toEqual(['swap'])
+    expect(st.sleepOrder?.map(c => c.name)).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7'])
+    const dr = await hk.dryRun()
+    expect(dr.memory.pressure?.triggered).toEqual(['swap'])
+
+    // Tick 2: swap grew from 1100 -> 1400 MB (> 1024 MB and growing) -> sleeps 6 longest-idle (s1..s6), leaving s7!
+    await hk.checkMemory()
+    expect(slept).toEqual(['s1', 's2', 's3', 's4', 's5', 's6'])
+    expect(logs.some(l => l.includes('[pressure: swap 1.4 GB (+300 MB) (> 1.0 GB & growing)]'))).toBe(true)
+    // Because swap stayed > 1024 and grew (1100 -> 1400) across the round, timer sped up to 20s * pace().
+    expect(intervalChanges.at(-1)).toBe(Math.max(20, Math.round(20_000 * pace())))
+
+    // Tick 3: swap flat (1400 -> 1400) and PSI low -> pressure cleared, timer returns to 60s * pace().
+    await hk.checkMemory()
+    expect(slept).toEqual(['s1', 's2', 's3', 's4', 's5', 's6'])
+    expect(intervalChanges.at(-1)).toBe(Math.max(20, Math.round(60_000 * pace())))
+
+    // Tick 4: PSI memory fixture alone triggers sleep of remaining eligible session s7 (3m idle).
+    const psiHigh = join(fixDir, 'psi-memory-high.txt')
+    const loadLow = join(fixDir, 'loadavg-low.txt')
+    writeFileSync(psiFile, await Bun.file(psiHigh).text())
+    writeFileSync(loadFile, await Bun.file(loadLow).text())
+    await hk.checkMemory()
+    expect(slept).toEqual(['s1', 's2', 's3', 's4', 's5', 's6', 's7'])
+    expect(logs.some(l => l.includes('[pressure: psi 28.4% (> 20%)]'))).toBe(true)
+
+    hk.close()
+  })
+
+  test('non-Linux platform keeps warn-only below warnMb, max 4 per round, and 60s interval (#1208)', async () => {
+    const items = Array.from({ length: 6 }, (_, i) => item(`s${i + 1}`, { activity: NOW - (60 - i * 5) * MIN }))
+    const slept: string[] = []
+    const intervals: number[] = []
+    const hk = createHousekeeping({
+      deps: { cfg: { housekeeping: { memory: { on: true, warnMb: 3500, actionMb: 2500 } } } } as unknown as Deps,
+      items: () => items,
+      log: () => {},
+      platform: 'darwin',
+      claudeTmpRoots: [],
+      clock: {
+        now: () => NOW,
+        setTimeout,
+        clearTimeout,
+        setInterval: (_fn, ms) => {
+          intervals.push(ms)
+          return intervals.length
+        },
+        clearInterval: () => {},
+      },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 3000, load: [25, 20, 15] }),
+      sleep: async (_deps, _items, targets) => {
+        const target = targets[0] as string
+        slept.push(target)
+        return [{ target, result: 'asleep' }]
+      },
+    })
+    // Between actionMb and warnMb on darwin with high load -> warn only, no sleep, 60s timer unchanged.
+    await hk.checkMemory()
+    expect(slept).toEqual([])
+    expect(hk.view().warned).toBe(true)
+    expect(hk.view().pressure).toBeUndefined()
+    expect(intervals).toEqual([Math.max(20, Math.round(60_000 * pace()))])
     hk.close()
   })
 })

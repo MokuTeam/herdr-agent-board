@@ -1,7 +1,10 @@
 // The web board on its own, without the terminal board around it: `bun src/entrypoints/server.ts`.
 import { liveConfig } from '../adapters/config-file.ts'
+import { isolateProcessScope } from '../adapters/process-scope.ts'
 import { type BoardServer, startServer } from '../server/app.ts'
 import { defaultDeps } from '../services/deps.ts'
+
+void isolateProcessScope({ role: 'web' }).catch(() => {})
 
 let server: BoardServer | undefined
 const cfg = liveConfig(() => void server?.refresh())

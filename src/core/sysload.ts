@@ -85,3 +85,35 @@ export function loadOf(platform: string, averages: readonly number[]): [number, 
   const r = (a: number | undefined): number => Math.round((a ?? 0) * 100) / 100
   return [r(averages[0]), r(averages[1]), r(averages[2])]
 }
+
+export interface LinuxPressure {
+  /** Swap currently in use (SwapTotal - SwapFree) from /proc/meminfo, in MB; null if unavailable. */
+  swapUsedMb: number | null
+  /** PSI memory "some avg10" percentage (0..100) from /proc/pressure/memory; null if unavailable. */
+  psiMemSomeAvg10: number | null
+  /** 1-minute load average from /proc/loadavg; null if unavailable. */
+  load1m: number | null
+}
+
+/** Swap currently in use (`SwapTotal - SwapFree`) from /proc/meminfo, in MB; null when missing. */
+export function meminfoSwapUsedMb(text: string): number | null {
+  const total = /^SwapTotal:\s+(\d+)\s*kB\s*$/m.exec(text)
+  const free = /^SwapFree:\s+(\d+)\s*kB\s*$/m.exec(text)
+  if (!total || !free) return null
+  return Math.floor(Math.max(0, Number(total[1]) - Number(free[1])) / 1024)
+}
+
+/** PSI memory `some avg10` percentage from /proc/pressure/memory; null when missing or invalid. */
+export function parsePsiMemorySomeAvg10(text: string): number | null {
+  const m = /^some\b[^\r\n]*\bavg10=(\d+(?:\.\d+)?)\b/m.exec(text)
+  if (!m) return null
+  const n = Number(m[1])
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null
+}
+
+/** Parse 1, 5 and 15 minute load averages from /proc/loadavg; null when missing or invalid. */
+export function parseProcLoadavg(text: string): [number, number, number] | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)(?:\s|$)/.exec(text)
+  if (!m) return null
+  return loadOf('linux', [Number(m[1]), Number(m[2]), Number(m[3])])
+}
