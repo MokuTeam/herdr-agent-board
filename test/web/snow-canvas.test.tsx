@@ -5,10 +5,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
-import { ICICLES_KEY, seedSpecsForCard } from '../../web/src/models/icicles.ts'
+import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
 import { IDLE_TIMEOUT_MS, SLOW_AFTER, SNOW_KEY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
-import { board } from './support/board.tsx'
+import { board, item, payload } from './support/board.tsx'
 
 describe('SnowCanvas and scrolling (#1058)', () => {
   const dom = new JSDOM(
@@ -969,20 +969,19 @@ describe('snow cost optimizations (#1072)', () => {
 
 describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', () => {
   test('icicles layer is pointer-events none, card clicks still fire, clicking an icicle pixel snaps it, and 30 fps gate holds', async () => {
-    // Pick a card id that deterministically seeds icicles at width 260 with >= 45% initial fill.
+    // Pick a card id whose ice (a card of unknown age reads as six hours cold) hangs an icicle of 30+ px at width 260.
+    const level = coldLevel('done', Number.NaN, Date.now())
     let seededId = ''
     for (let i = 1; i < 400; i++) {
       const id = `click-icicle-${i}`
-      const specs = seedSpecsForCard(id, 260)
-      if (specs[0] && specs[0].seedFill >= 0.45) {
+      if (seedSpecsForCard(id, 260).some(spec => icicleLength(spec, level) >= 30)) {
         seededId = id
         break
       }
     }
     expect(seededId).not.toBe('')
-    const specs = seedSpecsForCard(seededId, 260)
-    const first = specs[0]
-    if (!first) throw new Error('expected at least one seeded icicle spec')
+    const first = seedSpecsForCard(seededId, 260).find(spec => icicleLength(spec, level) >= 30)
+    if (!first) throw new Error('expected a long seeded icicle spec')
 
     const dom = new JSDOM(
       `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
@@ -1176,7 +1175,7 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       // 3. Clicking directly on the seeded long icicle pixel below the card snaps it (falling rotates on overlay).
       // Also verify the 30 fps draw gate holds during dynamic motion: 60 frames at 60 Hz draw <= 35 times.
       const clickX = 40 + first.offsetX
-      const clickY = 180 + Math.max(6, first.fullLength * first.seedFill * 0.5)
+      const clickY = 180 + Math.max(6, icicleLength(first, level) * 0.5)
       const drawsBefore = overlayDraws
       win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: clickX, clientY: clickY }))
       await stepFrames(60, 1000 / 60)
@@ -1234,28 +1233,29 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
 
 describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () => {
   test('swipe knocks off icicles once per frame, ignores cards/controls, wakes from idle, and respects reduced motion', async () => {
+    // Three long icicles (24+ px at six hours cold) at least 50 px apart, so one sweep never takes the next.
+    const level = coldLevel('done', Number.NaN, Date.now())
+    const spread = (id: string) => {
+      const picked: ReturnType<typeof seedSpecsForCard> = []
+      const long = seedSpecsForCard(id, 260)
+        .filter(spec => icicleLength(spec, level) >= 24)
+        .sort((a, b) => a.offsetX - b.offsetX)
+      for (const spec of long) {
+        const last = picked[picked.length - 1]
+        if (!last || spec.offsetX - last.offsetX >= 50) picked.push(spec)
+      }
+      return picked
+    }
     let seededId = ''
     for (let i = 1; i < 2000; i++) {
       const id = `swipe-icicle-${i}`
-      const specs = seedSpecsForCard(id, 260)
-      if (
-        specs.length >= 3 &&
-        specs[0] &&
-        specs[1] &&
-        specs[2] &&
-        specs[0].seedFill >= 0.45 &&
-        specs[1].seedFill >= 0.45 &&
-        specs[2].seedFill >= 0.45
-      ) {
+      if (spread(id).length >= 3) {
         seededId = id
         break
       }
     }
     expect(seededId).not.toBe('')
-    const specs = seedSpecsForCard(seededId, 260)
-    const specA = specs[0]
-    const specB = specs[1]
-    const specC = specs[2]
+    const [specA, specB, specC] = spread(seededId)
     if (!specA || !specB || !specC) throw new Error('expected three seeded icicle specs')
 
     const runScenario = async (reduced: boolean) => {
@@ -1573,5 +1573,142 @@ describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () 
 
     await runScenario(false)
     await runScenario(true)
+  })
+})
+
+describe("winter ice from the cards' idle time (#1203)", () => {
+  /** Mounts SnowCanvas over one done card (`activity`: its item's) and counts the ice stamped on the icicle layer. */
+  async function iceDrawn(activity: number, url = 'http://localhost/'): Promise<number> {
+    const dom = new JSDOM(
+      `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
+        <div id="board"><div class="col">
+          <div class="card" data-key="aged-card" data-col="done"></div>
+        </div></div></div></body></html>`,
+      { url, pretendToBeVisual: true },
+    )
+    const win = dom.window
+    const g = globalThis as Record<string, unknown>
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const KEYS = ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event']
+    const MORE = ['MouseEvent', 'MutationObserver', 'localStorage', 'getComputedStyle']
+    const OWN = ['devicePixelRatio', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'matchMedia']
+    const AND = ['addEventListener', 'removeEventListener', 'innerWidth', 'innerHeight', 'scrollX', 'scrollY']
+    for (const k of [...KEYS, ...MORE, ...OWN, ...AND, 'IS_REACT_ACT_ENVIRONMENT'])
+      saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+    const w = win as unknown as Record<string, unknown>
+    for (const k of [...KEYS, ...MORE]) Object.defineProperty(g, k, { value: w[k], configurable: true, writable: true })
+    g.IS_REACT_ACT_ENVIRONMENT = true
+    const own = (k: string, value: unknown) =>
+      Object.defineProperty(g, k, { value, configurable: true, writable: true })
+    own('devicePixelRatio', 1)
+    own('innerWidth', 1000)
+    own('innerHeight', 700)
+    own('scrollX', 0)
+    own('scrollY', 0)
+    own(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    own('requestAnimationFrame', () => 0)
+    own('cancelAnimationFrame', () => {})
+    const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+    own('matchMedia', matchMedia)
+    w.matchMedia = matchMedia
+    own('addEventListener', win.addEventListener.bind(win))
+    own('removeEventListener', win.removeEventListener.bind(win))
+    const place = (el: Element) => {
+      if (el.classList.contains('card')) return { left: 40, top: 80, width: 260, height: 100 }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
+      return { left: 0, top: 0, width: 1000, height: 700 }
+    }
+    const proto = win.HTMLElement.prototype
+    const origRect = win.Element.prototype.getBoundingClientRect
+    win.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const p = place(this)
+      return { ...p, x: p.left, y: p.top, right: p.left + p.width, bottom: p.top + p.height, toJSON() {} } as DOMRect
+    }
+    const origProps = new Map<string, PropertyDescriptor | undefined>()
+    for (const [name, read] of [
+      ['offsetLeft', (el: Element) => place(el).left],
+      ['offsetTop', (el: Element) => place(el).top],
+      ['offsetWidth', (el: Element) => place(el).width],
+      ['clientWidth', (el: Element) => place(el).width],
+      ['offsetHeight', (el: Element) => place(el).height],
+      ['offsetParent', () => null],
+    ] as const) {
+      origProps.set(name, Object.getOwnPropertyDescriptor(proto, name))
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        get(this: Element) {
+          return read(this)
+        },
+      })
+    }
+    let stamped = 0
+    const origGetCtx = win.HTMLCanvasElement.prototype.getContext
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            if (key === 'createImageData')
+              return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+            if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+            if (key === 'drawImage')
+              return () => {
+                if (this.parentElement?.classList.contains('snow-icicles')) stamped++
+              }
+            return () => {}
+          },
+          set: () => true,
+        },
+      )
+    } as unknown as typeof origGetCtx
+    try {
+      win.localStorage.setItem(SNOW_KEY, '1')
+      win.localStorage.setItem(ICICLES_KEY, '1')
+      const { createRoot } = await import('react-dom/client')
+      const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+      const host = win.document.getElementById('snow')
+      if (!host) throw new Error('missing #snow host')
+      const root = createRoot(host)
+      await act(async () => {
+        const items = [item({ key: 'aged-card', column: 'done', status: 'done', activity })]
+        root.render(
+          <BoardContext.Provider value={board({ data: payload({ items }) })}>
+            <SnowCanvas />
+          </BoardContext.Provider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      await act(async () => {
+        root.unmount()
+      })
+      return stamped
+    } finally {
+      win.HTMLCanvasElement.prototype.getContext = origGetCtx
+      win.Element.prototype.getBoundingClientRect = origRect
+      for (const [name, desc] of origProps) {
+        if (desc) Object.defineProperty(proto, name, desc)
+      }
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(g, k, d)
+        else delete g[k]
+      }
+    }
+  }
+
+  test("a card's last activity sets its ice, and ?icicles=age shows the ice of the ages it names", async () => {
+    // Just gone idle: no ice yet. Asleep three days: a lip and icicles.
+    expect(await iceDrawn(Date.now())).toBe(0)
+    expect(await iceDrawn(Date.now() - 3 * 86_400_000)).toBeGreaterThan(0)
+    // The review flag dresses the same fresh card as three days cold.
+    expect(await iceDrawn(Date.now(), 'http://localhost/?icicles=age:3d')).toBeGreaterThan(0)
   })
 })

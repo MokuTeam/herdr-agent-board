@@ -12,17 +12,21 @@
 // somebody was here in the last three minutes and the computer keeps up with them (#1065); with
 // reduced motion there are none.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useOptionalT } from '../i18n/I18nProvider.tsx'
 import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
 import {
+  ageIcicles,
   clearDynamicIcicles,
   createIcicleWorld,
   FAST_GROWTH_SCALE,
   ICICLES_KEY,
+  iceReviewAges,
   iciclesHasDynamic,
   iciclesInFlight,
   isFastIcicles,
+  MARK_BOTTOM_LEFT,
+  MARK_BOTTOM_RIGHT,
   resolveIciclesEnabled,
   stepIcicles,
   swipeIcicles,
@@ -307,6 +311,22 @@ function placeOf(el: HTMLElement): { left: number; top: number } {
 
 const TRANSLATE3D_PX = /^translate3d\(([-\d.eE+]+)px,\s*([-\d.eE+]+)px,/
 
+/** A device mark in one of the card's bottom corners (nodes.css .card-device-corner), which its frost keeps off. */
+function cornerMark(el: HTMLElement): number {
+  const mark = el.querySelector('.card-device-corner')
+  if (!mark) return 0
+  if (mark.classList.contains('at-bottom-left')) return MARK_BOTTOM_LEFT
+  if (mark.classList.contains('at-top-left') || mark.classList.contains('at-top-right')) return 0
+  return MARK_BOTTOM_RIGHT
+}
+
+/** The cards' corner radius as the page draws it (px), undefined when it does not say. */
+function cornerRadius(el: HTMLElement): number | undefined {
+  if (typeof getComputedStyle !== 'function') return undefined
+  const r = Number.parseFloat(getComputedStyle(el).borderBottomLeftRadius)
+  return Number.isFinite(r) && r > 0 ? r : undefined
+}
+
 /** How far from its place a card in flight is drawn (hooks/useFlip.ts moves it with a transform). */
 export function flight(el: HTMLElement): { slide: number; lift: number } {
   if (!el.classList.contains('moving')) return { slide: 0, lift: 0 }
@@ -469,6 +489,15 @@ export function SnowCanvas() {
   const t = useOptionalT()
   const clearLabel = t ? t('snow.clearFloor') : 'Clear floor snow'
   const { data, ui, dropped } = useBoardContext()
+  // When each card last worked or went to sleep (item.activity), which its ice grows from (#1203);
+  // read by the measure, which runs again whenever the board's data changes.
+  const coldByKey = useMemo(() => {
+    const byKey = new Map<string, number>()
+    for (const item of data?.items ?? []) if (item.activity) byKey.set(item.key, item.activity)
+    return byKey
+  }, [data?.items])
+  const coldByKeyRef = useRef(coldByKey)
+  coldByKeyRef.current = coldByKey
   const anchorRef = useRef<HTMLDivElement>(null)
   const heapsRef = useRef<HTMLDivElement>(null)
   const heapCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -553,6 +582,8 @@ export function SnowCanvas() {
     const world = createSnowWorld(width, height, { prefill: !reducedMotion })
     if (reducedMotion) seedStaticSnow(world)
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
+    // A review of the ice (?icicles=age): the cards look cold for these ages in turn (#1203).
+    const reviewAges = iceReviewAges(typeof window !== 'undefined' ? window.location.search : '')
     const icicles = createIcicleWorld({
       growthScale: fastIcicles ? FAST_GROWTH_SCALE : 1,
       still: reducedMotion,
@@ -805,6 +836,8 @@ export function SnowCanvas() {
       const rects: CardRect[] = []
       let frostLead: HTMLElement | undefined
       const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+      const iceOn = iciclesOnRef.current
+      const nowMs = Date.now()
       for (let i = 0; i < cards.length; i++) {
         const el = cards[i]
         if (!el) continue
@@ -816,6 +849,9 @@ export function SnowCanvas() {
         if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) frostLead = el
         const at = placeOf(el)
         const { slide, lift } = flight(el)
+        // The ice grows from when the card last worked or went to sleep, or (a review) as old as the flag says.
+        const age = reviewAges ? reviewAges[rects.length % reviewAges.length] : undefined
+        const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(id)
         rects.push({
           id,
           left: at.left - origin.x,
@@ -825,6 +861,8 @@ export function SnowCanvas() {
           col: (el.dataset.col as CardCol | undefined) ?? 'idle',
           slide,
           lift,
+          cold,
+          mark: iceOn ? cornerMark(el) : 0,
         })
       }
       // The frost is drawn for the width of an idle card, as its pictures span it (models/frost.ts):
@@ -840,7 +878,12 @@ export function SnowCanvas() {
       filterChangedRef.current = false
       syncCards(world, rects, { seed: seedNow })
       if (iciclesOnRef.current) {
-        syncIcicles(icicles, world, rects, { seed: seedNow, instantRemove })
+        syncIcicles(icicles, world, rects, {
+          seed: seedNow,
+          instantRemove,
+          now: nowMs,
+          corner: frostLead ? cornerRadius(frostLead) : undefined,
+        })
         if (icicles.staticDirty && icicleCtx) {
           drawStaticIcicles(
             icicleCtx,
@@ -1122,6 +1165,7 @@ export function SnowCanvas() {
 
       stepSnow(world, dt)
       icicleStepOpts.allowSpawns = awake
+      icicles.nowMs = Date.now()
       const shatters = iciclesActive ? stepIcicles(icicles, world, dt, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       if (iciclesActive && icicles.staticDirty && icicleCtx) {
@@ -1429,6 +1473,20 @@ export function SnowCanvas() {
 
     const idleCheck = setInterval(() => {
       if (rafId !== 0 && performance.now() - lastInputAt >= IDLE_TIMEOUT_MS) ensureRunning()
+      // With no frames running (a quiet board, reduced motion) the ice still keeps up with the cards' age.
+      if (rafId === 0 && !disposed && enabledRef.current && iciclesOnRef.current && icicleCtx && !document.hidden) {
+        if (ageIcicles(icicles, world, Date.now())) {
+          drawStaticIcicles(
+            icicleCtx,
+            icicles,
+            icicleSprites,
+            dark,
+            icicleDpr,
+            Math.max(1, frog.layerW),
+            Math.max(1, frog.layerH),
+          )
+        }
+      }
     }, 15_000)
 
     // No scroll listener: the heaps scroll with the page, and the flakes do not scroll.

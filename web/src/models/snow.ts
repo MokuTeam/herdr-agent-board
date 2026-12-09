@@ -172,6 +172,10 @@ export interface CardRect {
   /** A card still in flight: how far below (lift) and right (slide) of its place it is drawn, px. */
   lift?: number | undefined
   slide?: number | undefined
+  /** When it last worked or went to sleep (ms), which its ice grows from (models/icicles.ts); absent when not known. */
+  cold?: number | undefined
+  /** Device marks in its bottom corners its frost keeps off (icicles.ts MARK_BOTTOM_LEFT, MARK_BOTTOM_RIGHT). */
+  mark?: number | undefined
 }
 
 export interface Flake {
