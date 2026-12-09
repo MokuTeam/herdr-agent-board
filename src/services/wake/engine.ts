@@ -251,7 +251,7 @@ export interface WakeEngine {
   held(pane: string): boolean
   /** Puts the idle sessions due to sleep, at most maxPerRound, while wake and its reaper are on. */
   reapRound(): Promise<void>
-  /** The reaper's verdict for every Claude pane (--reap-dry). */
+  /** The reaper's verdict for every Claude and agy pane (--reap-dry). */
   plan(): Promise<ReapEntry[]>
   /** Wakes, sleeps and deliveries under way. */
   busy(): number
@@ -385,6 +385,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   let agys: AgySleepers = deps.readOnly ? peekAgySleepers(agyFile) : readAgySleepers(agyFile, text => deps.log(text))
   /** agy sessions between their record and their pane's shell: still running, not woken. */
   const agyGoing = new Set<string>()
+  const agyIdle = new Map<string, { session: string; terminal?: string; since: number }>()
   const codexFile = deps.codexFile ?? join(dirname(deps.sessionsFile), 'wake-codex.json')
   const codexes: AgySleepers = deps.readOnly ? peekAgySleepers(codexFile) : readAgySleepers(codexFile, deps.log)
   let codexOps = deps.codex
@@ -1389,6 +1390,101 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
   }
 
+  /** Whether a Linux pane cwd was unlinked and has not been recreated (herdr keeps ` (deleted)`). */
+  const deletedAgyCwd = (cwd: string | undefined): boolean => !!cwd && cwd.endsWith(' (deleted)') && !agyOps.exists(cwd)
+
+  function dueAgy(snap: HerdrSnapshot): HerdrSnapshot['panes'] {
+    const observed = new Set<string>()
+    const due: HerdrSnapshot['panes'] = []
+    const reaper = deps.settings().reaper
+    const at = now()
+    for (const pane of snap.panes) {
+      const id = pane.agent === AGY_AGENT ? pane.agent_session?.value : undefined
+      if (!id || !isAgySession(id) || (pane.agent_status !== 'idle' && pane.agent_status !== 'done')) continue
+      if (agyOps.hasRunningHelpers(id)) continue
+      observed.add(pane.pane_id)
+      const previous = agyIdle.get(pane.pane_id)
+      const since = previous?.session === id && previous.terminal === pane.terminal_id ? previous.since : at
+      agyIdle.set(pane.pane_id, { session: id, since, ...(pane.terminal_id && { terminal: pane.terminal_id }) })
+      if (at - since < reaper.idleMinutes * 60_000 || tabFocused(snap, pane.pane_id)) continue
+      if (holdOf(pane.pane_id) || heldSession(id) || agyGoing.has(id)) continue
+      if (
+        matchesAny(reaper.exclude, [
+          agyName(id, pane, snap),
+          workspaceLabel(snap, pane.workspace_id),
+          pane.terminal_title_stripped,
+          pane.label,
+        ])
+      )
+        continue
+      if (!deps.boardOnPath() || !agyOps.hasConversation(id) || deletedAgyCwd(pane.cwd)) continue
+      due.push(pane)
+    }
+    for (const pane of agyIdle.keys()) if (!observed.has(pane)) agyIdle.delete(pane)
+    return due.sort((a, b) => (agyIdle.get(a.pane_id)?.since ?? at) - (agyIdle.get(b.pane_id)?.since ?? at))
+  }
+
+  /** The reaper's verdict for every agy pane (--reap-dry). */
+  function agyPlanOf(snap: HerdrSnapshot): ReapEntry[] {
+    const reaper = deps.settings().reaper
+    const at = now()
+    const onPath = deps.boardOnPath()
+    const plan: ReapEntry[] = []
+    for (const pane of snap.panes) {
+      if (pane.agent !== AGY_AGENT) continue
+      const id = pane.agent_session?.value
+      const workspace = workspaceLabel(snap, pane.workspace_id) ?? ''
+      if (!id || !isAgySession(id)) {
+        const name = pane.terminal_title_stripped || pane.label || pane.pane_id
+        plan.push({ pane: pane.pane_id, name, workspace, sleep: false, reason: 'no conversation id' })
+        continue
+      }
+      const name = agyName(id, pane, snap)
+      const previous = agyIdle.get(pane.pane_id)
+      const activity = agyOps.lastActivity?.(id)
+      const since =
+        previous?.session === id && previous.terminal === pane.terminal_id
+          ? previous.since
+          : typeof activity === 'number' && Number.isFinite(activity) && activity > 0
+            ? activity
+            : undefined
+      const idleMin = since === undefined ? undefined : Math.round((at - since) / 60_000)
+      const base = {
+        pane: pane.pane_id,
+        name,
+        workspace,
+        ...(pane.agent_status !== undefined && { status: pane.agent_status }),
+        ...(since !== undefined && { since }),
+        ...(idleMin !== undefined && { idleMin }),
+      }
+      const up = ((): { reason: string; waiting?: true } | null => {
+        if (holdOf(pane.pane_id) || heldSession(id)) return { reason: 'held for move' }
+        if (matchesAny(reaper.exclude, [name, workspace, pane.terminal_title_stripped, pane.label]))
+          return { reason: 'excluded' }
+        if (pane.agent_status !== 'idle' && pane.agent_status !== 'done')
+          return { reason: `herdr says ${pane.agent_status ?? 'unknown'}` }
+        if (agyOps.hasRunningHelpers(id)) return { reason: 'has running helpers' }
+        if (!onPath) return { reason: `cannot wake: ${CANNOT_WAKE.board}` }
+        if (!agyOps.hasConversation(id)) return { reason: `cannot wake: ${CANNOT_WAKE.transcript}` }
+        if (deletedAgyCwd(pane.cwd)) return { reason: 'cannot wake: its folder was deleted' }
+        if (idleMin === undefined) return { reason: 'idle time unknown' }
+        if (idleMin < reaper.idleMinutes) return { reason: `idle ${idleMin} min`, waiting: true }
+        if (tabFocused(snap, pane.pane_id)) return { reason: 'focused' }
+        return null
+      })()
+      if (up) plan.push({ ...base, sleep: false, ...up })
+      else
+        plan.push({
+          ...base,
+          sleep: true,
+          session: id,
+          ...(pane.cwd !== undefined && { cwd: pane.cwd }),
+          reason: `idle ${idleMin} min`,
+        })
+    }
+    return plan
+  }
+
   function dueCodex(snap: HerdrSnapshot): HerdrSnapshot['panes'] {
     const observed = new Set<string>()
     const due: HerdrSnapshot['panes'] = []
@@ -1873,6 +1969,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     async reapRound() {
       if (!reaping()) {
+        agyIdle.clear()
         codexIdle.clear()
         return
       }
@@ -1880,8 +1977,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const due = (await planOf(seen))
         .filter(p => p.sleep && !holdOf(p.pane))
         .slice(0, deps.settings().reaper.maxPerRound)
+      const agyDue = dueAgy(seen.snap)
       const codexDue = dueCodex(seen.snap)
-      let codexSlots = deps.settings().reaper.maxPerRound - due.length
+      let slots = deps.settings().reaper.maxPerRound - due.length
       // Wake or its reaper turned off meanwhile: the sleep under way finishes, no other starts.
       for (const p of due) {
         if (!reaping()) break
@@ -1894,17 +1992,28 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           deps.log(`sleeping ${p.name} failed: ${messageOf(err)}`),
         )
       }
+      for (const pane of agyDue) {
+        if (slots <= 0 || !reaping()) break
+        const id = pane.agent_session?.value
+        if (!id || holdOf(pane.pane_id) || heldSession(id)) continue
+        const slept = await during(() => sleepAgy(pane, seen.snap)).catch(err => {
+          deps.log(`sleeping agy in ${pane.pane_id} failed: ${messageOf(err)}`)
+        })
+        if (slept?.ok) slots--
+      }
       for (const pane of codexDue) {
-        if (codexSlots <= 0 || !reaping()) break
+        if (slots <= 0 || !reaping()) break
+        if (holdOf(pane.pane_id)) continue
         const slept = await during(() => sleepCodex(pane, seen.snap)).catch(err => {
           deps.log(`sleeping Codex in ${pane.pane_id} failed: ${messageOf(err)}`)
         })
-        if (slept?.ok) codexSlots--
+        if (slept?.ok) slots--
       }
     },
 
     async plan() {
-      return planOf(await view())
+      const seen = await view()
+      return [...(await planOf(seen)), ...agyPlanOf(seen.snap)]
     },
 
     busy: () => underWay,

@@ -3,7 +3,7 @@
 // answers, plus each session's profile) on 127.0.0.1 only, the kill switch read before anything,
 // the settings followed live, and nothing done by itself while the reaper and Telegram are off.
 import { expect, setDefaultTimeout, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -433,6 +433,57 @@ test('--reap-dry prints one line per Claude pane', async () => {
   expect(lines[0]).toMatch(/^keep {3}w1:p1 {3}Billing {28}cannot wake: /)
   expect(lines[1]).toBe(`keep   w1:p3   ${'claude'.padEnd(34)} not in the session registry`)
   // Only looked: herdr was asked for its snapshot, nothing else.
+  expect(box.calls()).toEqual([['api', 'snapshot']])
+})
+
+test('--reap-dry lists agy panes alongside Claude panes with sleep/keep verdicts', async () => {
+  const box = await wakeSandbox()
+  const agyRoot = join(box.dir, 'agy-home')
+  const agyId = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
+  const agyId2 = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  for (const id of [agyId, agyId2]) {
+    const logs = join(agyRoot, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const file = join(logs, 'transcript.jsonl')
+    writeFileSync(file, `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' })}\n`)
+    const old = new Date(Date.now() - 2 * HOUR)
+    utimesSync(file, old, old)
+  }
+  const bin = withBoard(box)
+  runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
+  herdrShows(box, [
+    claudePane('w1:p1', SID),
+    {
+      pane_id: 'w1:p4',
+      tab_id: 't4',
+      workspace_id: 'w1',
+      cwd: PROJECT,
+      agent: 'agy',
+      agent_status: 'done',
+      agent_session: { value: agyId },
+      terminal_title_stripped: 'Agy Ready',
+    },
+    {
+      pane_id: 'w1:p5',
+      tab_id: 't5',
+      workspace_id: 'w1',
+      cwd: '/tmp/missing-folder (deleted)',
+      agent: 'agy',
+      agent_status: 'idle',
+      agent_session: { value: agyId2 },
+      terminal_title_stripped: 'Agy Deleted',
+    },
+  ])
+  writeBoardConfig(box, wakeOnConfig(await unusedPort(), { wake: { reaper: { enabled: true, idleMinutes: 5 } } }))
+  const { proc, output } = spawnWake(box, ['--reap-dry'], {
+    PATH: bin,
+    ANTIGRAVITY_APP_DATA_DIR: agyRoot,
+  })
+  expect(await exitWithin(proc, 10_000)).toBe(0)
+  const lines = output().stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(3)
+  expect(lines[1]).toMatch(new RegExp(`^SLEEP  w1:p4   ${'Agy Ready'.padEnd(34)} idle \\d+ min$`))
+  expect(lines[2]).toBe(`keep   w1:p5   ${'Agy Deleted'.padEnd(34)} cannot wake: its folder was deleted`)
   expect(box.calls()).toEqual([['api', 'snapshot']])
 })
 

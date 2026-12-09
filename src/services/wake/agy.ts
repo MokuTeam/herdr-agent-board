@@ -16,7 +16,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { codexPromptAt } from '../../core/codex.ts'
-import { agyDraft } from '../../core/dialogs/agy-dialogs.ts'
+import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
 import { stillTyped } from '../../core/launch/spawn-args.ts'
 import {
@@ -51,6 +51,8 @@ export interface AgyOps extends ShellAgentOps {
    * for an agy card's name: part of the name a session goes to sleep under (#1180).
    */
   sessionTitle(session: string): string
+  /** Last activity timestamp (ms) for the conversation, or null when unknown. */
+  lastActivity?(session: string): number | null
 }
 
 /** Codex readiness requires a session ID, reported by herdr or verified from foreground argv. */
@@ -82,6 +84,9 @@ const CTRL_D_GAP_MS = 400
 const TYPE_AFTER_RENAME_MS = 500
 /** How often a waking pane is looked at. */
 const READY_POLL_MS = 1000
+/** How long putAgyToSleep waits for the prompt after dismissing the HaTS feedback survey. */
+const SURVEY_DISMISS_WAIT_MS = 3000
+const SURVEY_DISMISS_POLL_MS = 200
 
 const ERRORS = {
   timeout: 'it did not start in time',
@@ -154,6 +159,24 @@ async function exitAgy(
   return !!last && !last.agent && (!session || (await atPrompt(io, pane)) !== null)
 }
 
+async function dismissSurvey(
+  io: WakeHerdr,
+  pane: string,
+  name: string,
+  screen: string,
+  c: Required<Timing>,
+): Promise<string> {
+  await io.sendText(pane, '0')
+  c.log(`dismissed feedback survey in ${name} (${pane})`)
+  let next = screen
+  for (const deadline = c.now() + SURVEY_DISMISS_WAIT_MS; c.now() < deadline; ) {
+    await c.sleep(SURVEY_DISMISS_POLL_MS)
+    next = await io.inputBox(pane).catch(() => next)
+    if (!agyFeedbackSurvey(next) && agyDraft(next) !== null) return next
+  }
+  return next
+}
+
 /**
  * Puts the Antigravity session in `target.pane` to sleep: only one herdr shows there on that
  * conversation UUID, idle or done, with no running subagents and an empty input box, whose
@@ -186,7 +209,16 @@ export async function putAgyToSleep(
     if (cur.agent_status !== 'idle' && cur.agent_status !== 'done') return no(`${name} is not idle`)
     if (!ops.codex && ops.hasRunningHelpers(session))
       return no(`${name} is not idle (subagents or background tasks are still running)`)
-    const draft = (ops.codex?.draft ?? agyDraft)(await ops.herdr.inputBox(pane))
+    let screen = await ops.herdr.inputBox(pane)
+    if (!ops.codex && agyFeedbackSurvey(screen)) {
+      screen = await dismissSurvey(ops.herdr, pane, name, screen, c)
+      const after = await ops.herdr.pane(pane)
+      if (after?.agent !== kind || after.agent_session?.value !== session) return no(`no running session named ${pane}`)
+      if (after.agent_status !== 'idle' && after.agent_status !== 'done') return no(`${name} is not idle`)
+      if (ops.hasRunningHelpers(session))
+        return no(`${name} is not idle (subagents or background tasks are still running)`)
+    }
+    const draft = (ops.codex?.draft ?? agyDraft)(screen)
     if (draft !== '') return no(`${name} did not go to sleep (busy, or text in its input box)`)
     const proc = ops.codex ? null : await ops.agyProcess(pane).catch(() => null)
     const argv = proc?.argv ?? []
@@ -404,5 +436,6 @@ export function defaultAgyOps(herdr: WakeHerdr = cliWakeHerdr, agy: AgyHome = cr
     hasRunningHelpers: session => agy.hasRunningSubagent(session) || agy.hasRunningBgTask(session),
     reportSession: (pane, session) => reportAgySession(pane, session, agy.transcriptPath(session)),
     sessionTitle: session => agy.sessionTitle(session),
+    lastActivity: session => agy.transcriptInfo(session)?.activity ?? null,
   }
 }
