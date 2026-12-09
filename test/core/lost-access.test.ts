@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { attentionOf, columnOf, noteOf } from '../../src/core/board.ts'
 import { parseCodexTail } from '../../src/core/codex.ts'
-import { planMemoryGuard } from '../../src/core/housekeeping.ts'
+import { housekeepingConfig, planMemoryGuard } from '../../src/core/housekeeping.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { t, useLanguage } from '../../src/core/lang.ts'
 import { lostAccessLine, parseLostAccess, parseResetTime } from '../../src/core/lost-access.ts'
@@ -318,16 +318,16 @@ describe('board routing, node serialization, and guards', () => {
       memAvailableMb: 500,
       memTotalMb: 8000,
       cpus: 4,
-      cfg: {
-        on: true,
-        intervalSec: 60,
-        warnMb: 2000,
-        actionMb: 1000,
-        maxSleepPerRound: 2,
-        minIdleMin: 10,
-        exclude: [],
-        notifyTo: null,
-      },
+      cfg: housekeepingConfig({
+        memory: {
+          on: true,
+          intervalSec: 60,
+          warnMb: 2000,
+          actionMb: 1000,
+          maxSleepPerRound: 2,
+          minIdleMin: 10,
+        },
+      }).memory,
       placerMinFreeMb: null,
       items: [it],
       wakeExclude: [],

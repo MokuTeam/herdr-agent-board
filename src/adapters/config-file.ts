@@ -566,11 +566,19 @@ export function editHousekeeping(body: unknown): EditResult {
     return { ok: false, error: 'housekeeping: invalid settings' }
   const optInt = (v: unknown, min: number, max: number): boolean =>
     v === undefined || v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
+  const optNum = (v: unknown, min: number, max: number): boolean =>
+    v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max)
   if (memIn) {
     if (
       (memIn.on !== undefined && typeof memIn.on !== 'boolean') ||
       !optInt(memIn.warnMb, 256, 1_048_576) ||
       !optInt(memIn.actionMb, 256, 1_048_576) ||
+      !optInt(memIn.swapMb, 1, 1_048_576) ||
+      !optNum(memIn.psiSomeAvg10, 1, 100) ||
+      !optNum(memIn.loadFactor, 0.5, 100) ||
+      !optInt(memIn.pressureMinIdleMin, 0, 1440) ||
+      !optInt(memIn.pressureMaxSleepPerRound, 1, 20) ||
+      !optInt(memIn.pressureIntervalSec, 5, 3600) ||
       (memIn.notifyTo !== undefined && memIn.notifyTo !== null && typeof memIn.notifyTo !== 'string') ||
       (memIn.exclude !== undefined &&
         (!Array.isArray(memIn.exclude) || !memIn.exclude.every(x => typeof x === 'string')))
@@ -625,6 +633,17 @@ export function editHousekeeping(body: unknown): EditResult {
       else if (typeof memIn.warnMb === 'number') m.warnMb = memIn.warnMb
       if (memIn.actionMb === null) delete m.actionMb
       else if (typeof memIn.actionMb === 'number') m.actionMb = memIn.actionMb
+      for (const key of [
+        'swapMb',
+        'psiSomeAvg10',
+        'loadFactor',
+        'pressureMinIdleMin',
+        'pressureMaxSleepPerRound',
+        'pressureIntervalSec',
+      ] as const) {
+        if (memIn[key] === null) delete m[key]
+        else if (typeof memIn[key] === 'number') m[key] = memIn[key]
+      }
       if (memIn.notifyTo === null) delete m.notifyTo
       else if (typeof memIn.notifyTo === 'string') {
         const clean = memIn.notifyTo.trim().slice(0, 120)

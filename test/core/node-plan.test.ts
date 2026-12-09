@@ -7,6 +7,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { NODE_STRINGS } from '../../src/core/i18n/node-strings.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
+import { herdrUnit } from '../../src/core/node-install-consts.ts'
 import {
   ceilingFor,
   ceilingProblem,
@@ -387,6 +388,14 @@ describe('how the run is built', () => {
 describe('TMPDIR drop-in and masking tmp.mount (#1049)', () => {
   test('tmpdirDropIn sets TMPDIR to ~/.cache/tmp', () => {
     expect(tmpdirDropIn()).toContain('[Service]\nEnvironment=TMPDIR=/home/agent-board/.cache/tmp\n')
+  })
+
+  test('herdrUnit protects the board and wake processes under pressure without root privileges (#1208)', () => {
+    const unit = herdrUnit()
+    expect(unit).toContain('CPUWeight=200')
+    expect(unit).toContain('MemoryLow=256M')
+    expect(unit).toContain('OOMPolicy=continue')
+    expect(unit).not.toMatch(/OOMScoreAdjust=-/)
   })
 
   test('disk /tmp: creates ~/.cache/tmp (700) and drop-in, nothing about tmp.mount', () => {
