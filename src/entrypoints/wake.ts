@@ -46,6 +46,7 @@ import { isNodeOnly, parseRouteItemsBody, wakeMasterTimeoutMs } from '../core/wa
 import type { RouteItem } from '../core/wake/route.ts'
 import type { TelegramStatus } from '../core/wake/status.ts'
 import { defaultDeps } from '../services/deps.ts'
+import { startGateFor } from '../services/start-gate.ts'
 import { defaultAgyOps } from '../services/wake/agy.ts'
 import { createWakeEngine, type WakeEngine } from '../services/wake/engine.ts'
 import { PORT_TAKEN_EXIT, RESTART_EXIT } from '../services/wake/supervisor.ts'
@@ -162,6 +163,8 @@ try {
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),
+    // One queue with the board's starts, at most so many at once, none while memory is short (#1207).
+    startGate: startGateFor(() => cfg),
     log,
     // --reap-dry and --deliver: the session file is peeked at, never set aside nor written.
     readOnly: reapDry || deliverArgs !== null,

@@ -3,6 +3,7 @@
 // sessions on their way. What the form starts with and lacks is models/launch-form.ts.
 import { baseName, completions, type folderSuggestions } from '../../../src/core/launch/names.ts'
 import { blockerText, type DeviceTitles, deviceName, refusalText } from '../../../src/core/launch/place-text.ts'
+import { turnText } from '../../../src/core/start-gate.ts'
 import type { ColumnId, Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { FROM_BELOW, type GrowFrom } from './grow.ts'
 
@@ -219,6 +220,8 @@ export function placeholderOf(l: LaunchView): Item {
 /** How it goes, for the line on its card; a session back from the archive is resumed, not started anew. */
 export function stepText(l: LaunchView, t: Translator, launcher: string, devices?: DeviceTitles): string {
   if (l.state === 'waiting') return t('launch.step.dialog')
+  // Waits for its turn to start (#1207): why.
+  if (l.step === 'queue') return l.turn ? turnText(l.turn, t) : t('launch.step.queue')
   // A master's start (#504): the device it is choosing, cloning on or starting on.
   const device = l.place?.device ? deviceName(l.place.device, t, devices) : ''
   if (l.place && (l.state === 'starting' || l.state === 'done')) {

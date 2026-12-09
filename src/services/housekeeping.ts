@@ -61,7 +61,7 @@ import {
   profileHeldByAwakeSession,
   type ThreadHold,
 } from '../core/housekeeping.ts'
-import { nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import { localMinFreeMb, parseNodeKey } from '../core/nodes.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import type { Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
@@ -164,10 +164,7 @@ const LOG_MAX = 40
  *   (the same default formula the placer uses) unless `housekeeping.memory.actionMb` is explicitly set.
  */
 function placerMinFreeOf(cfg: Config): number | null {
-  const n = nodesConfig(cfg.nodes)
-  const local = n?.devices.local
-  if (local && typeof local.minFreeMemMb === 'number') return local.minFreeMemMb
-  return null
+  return localMinFreeMb(cfg.nodes)
 }
 
 /**

@@ -30,6 +30,7 @@ import type { LiveSession } from '../../adapters/claude-home.ts'
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-facts.ts'
 import type { LiveHit, ProfileHomes } from '../../adapters/profile-homes.ts'
+import type { StartGate, StartTake } from '../../adapters/start-gate.ts'
 import {
   peekAgySleepers,
   peekPiSleepers,
@@ -47,6 +48,7 @@ import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
 import { SESSION_ID } from '../../core/resume.ts'
+import { waitWords } from '../../core/start-gate.ts'
 import {
   type AgySleeper,
   type AgySleepers,
@@ -115,6 +117,11 @@ import type { TabOps } from './tabs.ts'
 
 export interface WakeEngineDeps {
   herdr: WakeHerdr
+  /**
+   * The start gate (#1207, adapters/start-gate.ts): each wake waits its turn there, in one queue with
+   * the board's starts. Absent: a wake goes at once, as before.
+   */
+  startGate?: StartGate
   /** services/deps.ts defaultDeps(cfg).homes */
   homes: ProfileHomes
   /** defaultDeps(cfg).profiles */
@@ -257,6 +264,11 @@ export interface WakeEngine {
   busy(): number
   /** For the Telegram router (Task 6.1): the pane's known session woken in it. */
   wakePane(pane: string): Promise<WakeOutcome>
+  /**
+   * For the Telegram router: the turn of the start gate (#1207) for a wake of the pane's sleeper,
+   * which it takes before the pane's lock and lets go after the delivery; null without a gate.
+   */
+  wakeTurn?(pane: string): Promise<StartTake | null>
   /** For the Telegram router (Task 6.1): a look at herdr that keeps who runs where, as remember does, and what it saw. */
   seen(): Promise<DeliveryLook>
   /**
@@ -508,6 +520,64 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       underWay--
     }
   }
+
+  /**
+   * `fn`, a wake, in its turn of the start gate (#1207): no more at once than the setting allows,
+   * none while the memory guard says memory is short; refused with why once the wait is over.
+   */
+  async function inTurn<T>(
+    name: string,
+    session: string,
+    fn: (waited: boolean) => Promise<T>,
+    refused: (error: string) => T,
+  ): Promise<T> {
+    if (!deps.startGate) return fn(false)
+    const turn = await takeTurn(name || session, session)
+    if (!turn) return fn(false)
+    if (!turn.ok) return refused(turn.error)
+    try {
+      return await fn(turn.waited)
+    } finally {
+      turn.release()
+    }
+  }
+
+  /**
+   * A pi, agy or Codex wake once it waited for its turn (#1207): what herdr shows and the sleepers
+   * are looked at again, so one woken meanwhile (by hand, by a wake asked for first) is up already,
+   * not started a second time on its file.
+   */
+  async function afterWait<S>(
+    target: unknown,
+    upIn: (snap: HerdrSnapshot) => HerdrSnapshot['panes'][number] | undefined,
+    sleeper: () => S | undefined,
+    wakeNow: (s: S, snap: HerdrSnapshot) => Promise<TargetAnswer>,
+  ): Promise<TargetAnswer> {
+    const snap = await snapshotNow()
+    const up = upIn(snap)
+    if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
+    const s = sleeper()
+    return s ? wakeNow(s, snap) : { ok: false, error: `no session named ${String(target)} in herdr` }
+  }
+
+  /** A wake's turn of the start gate (#1207), what it waits for in the log; null without a gate. */
+  async function takeTurn(who: string, session: string | undefined): Promise<(StartTake & { waited: boolean }) | null> {
+    if (!deps.startGate) return null
+    let waited = false
+    const turn = await deps.startGate.take({
+      kind: 'wake',
+      name: who,
+      ...(session && { session }),
+      onWait: w => {
+        waited = true
+        deps.log(`${who} waits to wake: ${waitWords(w)}`)
+      },
+    })
+    if (!turn.ok) deps.log(`${who} did not wake: ${turn.error}`)
+    return { ...turn, waited }
+  }
+  const refusedTarget = (error: string): TargetAnswer => ({ ok: false, error })
+  const refusedOutcome = (error: string): WakeOutcome => ({ ok: false, why: 'busy', error })
 
   /** Running sessions in every folder the board reads: its own and every listed profile's. */
   const liveIn = (set: ProfileSet): Map<string, LiveHit> =>
@@ -1385,7 +1455,21 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   function wakeCodexTarget(target: unknown, snap: HerdrSnapshot): Promise<TargetAnswer> | TargetAnswer | undefined {
     const sleeper = findAgySleeper(target, codexes)
-    if (sleeper) return wakeCodex(sleeper, snap)
+    if (sleeper)
+      return inTurn(
+        sleeper.name,
+        sleeper.session,
+        waited =>
+          waited
+            ? afterWait(
+                target,
+                s => agyPane(target, s, CODEX_AGENT),
+                () => findAgySleeper(target, codexes),
+                wakeCodex,
+              )
+            : wakeCodex(sleeper, snap),
+        refusedTarget,
+      )
     const up = agyPane(target, snap, CODEX_AGENT)
     if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
   }
@@ -1911,9 +1995,37 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const s = find(target, seen.snap)
         if (!s) {
           const p = findPiSleeper(target, pis)
-          if (p) return wakePiNow(p, seen.snap)
+          if (p)
+            return inTurn(
+              p.name,
+              p.session,
+              waited =>
+                waited
+                  ? afterWait(
+                      target,
+                      s => piPane(target, s),
+                      () => findPiSleeper(target, pis),
+                      wakePiNow,
+                    )
+                  : wakePiNow(p, seen.snap),
+              refusedTarget,
+            )
           const a = findAgySleeper(target, agys)
-          if (a) return wakeAgyNow(a, seen.snap)
+          if (a)
+            return inTurn(
+              a.name,
+              a.session,
+              waited =>
+                waited
+                  ? afterWait(
+                      target,
+                      s => agyPane(target, s),
+                      () => findAgySleeper(target, agys),
+                      wakeAgyNow,
+                    )
+                  : wakeAgyNow(a, seen.snap),
+              refusedTarget,
+            )
           // Its session runs already (woken by hand, or the list the caller read was older).
           const up = piPane(target, seen.snap)
           if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
@@ -1925,8 +2037,28 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         }
         if (s.live) return { ok: true, pane: s.pane, name: s.name, already: true }
         // Its pane closed when it went to sleep (#204): it wakes in a new tab.
-        const outcome = isFreed(s) ? await wakeFreed(s.pane, seen.set) : await wakeKept(s.pane, s, seen.set)
+        let upMeanwhile: string | null = null
+        const outcome = await inTurn(
+          s.name,
+          s.session,
+          async (waited): Promise<WakeOutcome> => {
+            if (!waited) return isFreed(s) ? wakeFreed(s.pane, seen.set) : wakeKept(s.pane, s, seen.set)
+            // What the look before the wait for its turn found may be old by now (#1207): a move
+            // begun on it (#1117), or a wake by hand. Looked at again.
+            const again = await look()
+            if (heldTarget(target, again.snap)) return { ok: false, why: 'busy', error: MOVING }
+            const w = find(target, again.snap)
+            if (!w) return { ok: false, why: 'line', error: `no session named ${String(target)} in herdr` }
+            if (w.live) {
+              upMeanwhile = w.pane
+              return { ok: true, pane: w.pane }
+            }
+            return isFreed(w) ? wakeFreed(w.pane, again.set) : wakeKept(w.pane, w, again.set)
+          },
+          refusedOutcome,
+        )
         if (!outcome.ok) return { ok: false, error: outcome.error }
+        if (upMeanwhile) return { ok: true, pane: upMeanwhile, name: s.name, already: true }
         const pane = outcome.pane ?? s.pane
         // Reachable for SendMessage once it has registered itself again, in whichever profile.
         for (const deadline = now() + REGISTER_WAIT_MS; now() < deadline; await sleep(REGISTER_POLL_MS))
@@ -2051,6 +2183,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         }
         return wakeKept(pane, entry, deps.profiles())
       }),
+
+    wakeTurn: pane => {
+      const entry = sessions[pane]
+      return takeTurn(entry?.name || entry?.session || pane, entry?.session)
+    },
 
     async seen() {
       const { snap } = await look()

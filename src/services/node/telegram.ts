@@ -5,10 +5,12 @@
 import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { isRecord } from '../../adapters/json-store.ts'
+import type { StartGate } from '../../adapters/start-gate.ts'
 import { peekWakeSessions } from '../../adapters/wake-files.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { nodeConfig } from '../../core/nodes.ts'
 import type { ProfileSet } from '../../core/profiles.ts'
+import { waitWords } from '../../core/start-gate.ts'
 import type { Config } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
 import {
@@ -41,6 +43,8 @@ export interface NodeTelegramDeps {
   fetch?: (url: string, init?: RequestInit) => Promise<Response>
   askWake?: boolean
   wakeTimeoutMs?: number
+  /** The board's start gate (#1207): a wake of its own here waits its turn there, as wake's do. */
+  startGate?: StartGate
   log(text: string): void
   refresh?(): void
   sleep?(ms: number): Promise<void>
@@ -112,24 +116,45 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
         const target = resolve(first, routeSnapshot(snap), sessions, machine)
         if (!target || (liveOnly && target.session)) return { status: 200, body: { matched: false } }
 
+        const gate = deps.startGate
+        // Whether the delivery waited for its turn: wake's file is read again then, as it may have
+        // changed meanwhile.
+        let waited = false
         const result = await deliverTarget(target, items, {
           herdr,
           timing,
           log: deps.log,
+          ...(gate && {
+            turn: t =>
+              gate.take({
+                kind: 'wake',
+                name: sessions[t.pane]?.name || t.pane,
+                ...(t.session && { session: t.session }),
+                onWait: w => {
+                  waited = true
+                  deps.log(`node telegram: the wake in ${t.pane} ${waitWords(w)}`)
+                },
+              }),
+          }),
           wakePane: t =>
-            wakeClaudeEntry(t.pane, sessions[t.pane], t.session ?? '', {
-              herdr,
-              profiles: deps.profiles(),
-              tabs,
-              follow,
-              timeoutMs: wake.wakeTimeoutSec * 1000,
-              platform,
-              timing,
-              reuseLive: true,
-              onAwake: async (pane, wasFreed) => {
-                if (!wasFreed) await herdr.rename(pane, null).catch(() => {})
+            wakeClaudeEntry(
+              t.pane,
+              (waited ? readSessions()[t.pane] : undefined) ?? sessions[t.pane],
+              t.session ?? '',
+              {
+                herdr,
+                profiles: deps.profiles(),
+                tabs,
+                follow,
+                timeoutMs: wake.wakeTimeoutSec * 1000,
+                platform,
+                timing,
+                reuseLive: true,
+                onAwake: async (pane, wasFreed) => {
+                  if (!wasFreed) await herdr.rename(pane, null).catch(() => {})
+                },
               },
-            }),
+            ),
         })
         if ('ok' in result) deps.refresh?.()
         return { status: 200, body: { matched: true, result } }

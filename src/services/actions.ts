@@ -43,6 +43,7 @@ import {
   profileForDir,
   profileLabel,
 } from '../core/profiles.ts'
+import { waitWords } from '../core/start-gate.ts'
 import type { AgentStatus, Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import type { FreedPlace } from '../core/wake/freed.ts'
@@ -118,7 +119,11 @@ function canWakeAgy(deps: Deps, item: Pick<Item, 'name'> & Partial<Pick<Item, 's
  * The board wakes a sleeping `agy` session itself, as wake does (`services/wake/agy.ts`), while
  * wake does not answer: from `wake-agy.json` (read only), in its own pane or a new tab.
  */
-async function wakeAgyHere(deps: Deps, item: Item): Promise<ActionResult> {
+function wakeAgyHere(deps: Deps, item: Item): Promise<ActionResult> {
+  return inTurnHere(deps, item, () => wakeAgyHereNow(deps, item))
+}
+
+async function wakeAgyHereNow(deps: Deps, item: Item): Promise<ActionResult> {
   const codex = isCodexItem(item)
   const sleeper = item.session ? peekAgySleepers(codex ? wakeCodexFile() : undefined)[item.session] : undefined
   if (!sleeper) return { ok: false, error: t('err.wake', { name: item.name, why: t('err.sleep.unknownToWake') }) }
@@ -157,7 +162,11 @@ function canWakePi(item: Pick<Item, 'name'> & Partial<Pick<Item, 'session'>>): W
  * does not answer: from wake's pi file (read only), in its own pane or a new tab. Where it woke is
  * in the answer; wake's next round, once it answers, forgets the sleeper.
  */
-async function wakePiHere(deps: Deps, item: Item): Promise<ActionResult> {
+function wakePiHere(deps: Deps, item: Item): Promise<ActionResult> {
+  return inTurnHere(deps, item, () => wakePiHereNow(deps, item))
+}
+
+async function wakePiHereNow(deps: Deps, item: Item): Promise<ActionResult> {
   const sleeper = item.session ? peekPiSleepers()[item.session] : undefined
   if (!sleeper) return { ok: false, error: t('err.wake', { name: item.name, why: t('err.sleep.unknownToWake') }) }
   const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
@@ -255,7 +264,32 @@ async function wakeHere(deps: Deps, item: Item): Promise<ActionResult> {
 const opening = new Map<string, Promise<ActionResult>>()
 
 /** wakeHere in the item's pane, or for one whose pane wake closed (`freed`) in a new tab. */
-async function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
+function wakeHereIn(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
+  return inTurnHere(deps, item, () => wakeHereNow(deps, item, freed))
+}
+
+/**
+ * `fn`, a wake by the board while wake does not answer, in its turn of the start gate first (#1207):
+ * one queue with the wake process's wakes and the board's starts. Without a gate, at once.
+ */
+async function inTurnHere(deps: Deps, item: Item, fn: () => Promise<ActionResult>): Promise<ActionResult> {
+  if (!deps.startGate) return fn()
+  const turn = await deps.startGate.take({
+    kind: 'wake',
+    name: item.name,
+    ...(item.session && { session: item.session }),
+    onWait: w => deps.log(`wake: ${item.name} waits to wake: ${waitWords(w)}`),
+  })
+  // Busy, not failed: a restart or a reminder that asked tries again later (scheduler.ts).
+  if (!turn.ok) return { ok: false, wakeBusy: true, error: t('err.wake', { name: item.name, why: turn.error }) }
+  try {
+    return await fn()
+  } finally {
+    turn.release()
+  }
+}
+
+async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
   const { profile } = wakeTarget(item, deps.profiles())
   const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
   let outcome: WakeOutcome

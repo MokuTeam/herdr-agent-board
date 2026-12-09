@@ -24,6 +24,7 @@ import { collect } from '../services/board.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { goBack } from '../services/nav.ts'
 import { startScheduler } from '../services/scheduler.ts'
+import { startGateFor } from '../services/start-gate.ts'
 import { createTurnResume } from '../services/turn-resume.ts'
 import { openWeb } from '../services/web-open.ts'
 import { ACTION, hitAt, parseMouse, tokens } from './input.ts'
@@ -55,6 +56,8 @@ const cfg = liveConfig(() => {
   void web?.refresh()
 })
 const deps = defaultDeps(cfg, webLog)
+// The board's launches and its own wakes wait their turn with the wake process's (#1207).
+deps.startGate = startGateFor(() => deps.cfg)
 const state = createState(cfg, OVERLAY || !PANE)
 const turnResume = cfg.web === false ? createTurnResume({ cfg, log: webLog }) : null
 

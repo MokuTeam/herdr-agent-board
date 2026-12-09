@@ -71,6 +71,10 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.step.done': 'Started; waiting for herdr to show it…',
     'launch.step.trust': 'Claude asks to trust this folder',
     'launch.step.trusting': 'Trusting the folder…',
+    'launch.step.queue': 'Waiting for its turn to start…',
+    'launch.turn.memory': 'Waiting for memory: {free} MB free, starts wait below {need} MB',
+    'launch.turn.starts': 'Waiting for its turn: {running} of {max} starts and wakes under way',
+    'launch.turn.order': 'Waiting for its turn: {ahead} ahead',
     'launch.trust.title': 'Claude asks to trust this folder',
     'launch.trust.hint':
       'It can then read, edit and run files there. Trust it if you know what is in it; else close the tab.',
@@ -267,6 +271,10 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.step.done': 'Запущена, жду, когда herdr её покажет…',
     'launch.step.trust': 'Claude спрашивает, доверять ли этой папке',
     'launch.step.trusting': 'Доверяю папке…',
+    'launch.step.queue': 'Ждёт очереди на запуск…',
+    'launch.turn.memory': 'Ждёт памяти: свободно {free} МБ, запуски ждут ниже {need} МБ',
+    'launch.turn.starts': 'Ждёт очереди: идут {running} из {max} запусков и пробуждений',
+    'launch.turn.order': 'Ждёт очереди: впереди {ahead}',
     'launch.trust.title': 'Claude спрашивает, доверять ли этой папке',
     'launch.trust.hint':
       'Тогда он сможет читать, менять и запускать файлы в ней. Доверяй, если знаешь, что там; иначе закрой вкладку.',

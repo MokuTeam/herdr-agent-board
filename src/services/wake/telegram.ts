@@ -12,6 +12,7 @@
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import type { StartTake } from '../../adapters/start-gate.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyDraft } from '../../core/dialogs/agy-dialogs.ts'
@@ -92,6 +93,11 @@ export const MOVING: RouteResult = {
   note: '⏳ Сессию сейчас переносят в другой агент. Доставлю, когда перенос закончится.',
 }
 export const LATE: RouteResult = { retry: 60, note: '⏳ Сессия не успела запуститься, попробую ещё раз.' }
+/** A sleeper whose wake waited its turn to start (#1207) until it gave up: memory short, or others starting. */
+export const QUEUED: RouteResult = {
+  retry: 60,
+  note: '⏳ Сессия ждёт очереди на запуск: мало памяти или уже запускаются другие. Доставлю, когда дойдёт очередь.',
+}
 export const DIALOG: RouteResult = { retry: 30, note: '⏳ В сессии открыт диалог. Доставлю, когда закроется.' }
 export const DRAFT: RouteResult = {
   retry: 30,
@@ -254,12 +260,45 @@ export function deliverTarget(
   opts: {
     herdr: WakeHerdr
     wakePane: (target: RouteTarget) => Promise<WakeOutcome>
+    /**
+     * The start gate's turn for a sleeper's wake (#1207, WakeEngine.wakeTurn); absent or null: none
+     * is waited for, as before.
+     */
+    turn?: (target: RouteTarget) => Promise<StartTake | null>
     timing: Timing
     log: (text: string) => void
   },
 ): Promise<RouteResult> {
   const first = items[0]
   if (!first) return Promise.resolve({ ok: true })
+  if (!target.session || !opts.turn) return deliverLocked(target, items, opts)
+  // A sleeper's turn first, then its pane's lock, in the order a wake on request takes them: a
+  // delivery that held the pane while it waited could hold up the wake that has the turn.
+  return opts.turn(target).then(async turn => {
+    if (turn && !turn.ok) {
+      opts.log(`did not wake the session in ${target.pane}: ${turn.error}`)
+      return QUEUED
+    }
+    try {
+      return await deliverLocked(target, items, opts)
+    } finally {
+      turn?.release()
+    }
+  })
+}
+
+/** deliverTarget in the pane's lock. */
+function deliverLocked(
+  target: RouteTarget,
+  items: RouteItem[],
+  opts: {
+    herdr: WakeHerdr
+    wakePane: (target: RouteTarget) => Promise<WakeOutcome>
+    timing: Timing
+    log: (text: string) => void
+  },
+): Promise<RouteResult> {
+  const first = items[0] as RouteItem
   const topic = first.topic ?? first.key
   return withPane(target.pane, async (): Promise<RouteResult> => {
     // A sleeper whose pane wake closed wakes in a new tab (#204): the message goes there.
@@ -322,6 +361,7 @@ export function createTelegram(o: TelegramDeps): Telegram {
       : deliverTarget(target, items, {
           herdr: o.herdr,
           wakePane: t => o.engine.wakePane(t.pane),
+          ...(o.engine.wakeTurn && { turn: (t: RouteTarget) => o.engine.wakeTurn?.(t.pane) ?? Promise.resolve(null) }),
           timing,
           log: o.log,
         })

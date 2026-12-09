@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, relative } from 'node:path'
 import { readConfigFile } from '../../src/adapters/config-file.ts'
 import { createProfileHomes, type ProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
+import type { StartGate } from '../../src/adapters/start-gate.ts'
 import { scheduledJobs } from '../../src/adapters/wake-transcripts.ts'
 import { mergeProfiles, type ProfileSet, profileSet } from '../../src/core/profiles.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
@@ -724,6 +725,85 @@ test('read only (--reap-dry): a session file that does not read is neither set a
   expect(readdirSync(dirname(w.file))).toEqual(['wake-sessions.json'])
   expect(readFileSync(w.file, 'utf8')).toBe('{ "w1:p1": { "session": ')
   expect(w.log).toEqual([])
+})
+
+test('#1207: a wake takes its turn at the start gate; refused there, nothing is typed and the reason comes back', async () => {
+  const pane = shellPane('w1:p1')
+  const at = Date.now() - HOUR
+  const w = world({
+    panes: [pane],
+    shells: { 'w1:p1': 'pwsh.exe' },
+    sessions: f => ({
+      'w1:p1': { session: SID, name: 'Billing', seen_at: at, slept_at: at, profileDir: f.work, profile: 'work' },
+    }),
+  })
+  startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 1 })
+  const why = 'waiting for memory: 812 MB free, the memory guard warns below 2048 MB; gave up after 40 s'
+  const asked: Parameters<StartGate['take']>[0][] = []
+  let grant = false
+  let released = 0
+  const startGate: StartGate = {
+    async take(o) {
+      asked.push(o)
+      o.onWait?.({ kind: 'memory', freeMb: 812, needMb: 2048 })
+      return grant ? { ok: true, release: () => void released++ } : { ok: false, error: why }
+    },
+  }
+  const engine = createWakeEngine({ ...w.deps, startGate })
+
+  expect(await engine.wake('Billing')).toEqual({ ok: false, error: why })
+  // The Telegram router takes the turn itself, before the pane's lock (telegram.ts deliverTarget).
+  expect(await engine.wakeTurn?.('w1:p1')).toMatchObject({ ok: false, error: why })
+  expect(typed(w.io)).toEqual([])
+  expect(readSessions(w.file)['w1:p1']?.slept_at).toBe(at)
+  expect(w.log).toContain(
+    'Billing waits to wake: waiting for memory: 812 MB free, the memory guard warns below 2048 MB',
+  )
+  expect(w.log).toContain(`Billing did not wake: ${why}`)
+
+  grant = true
+  expect(await engine.wake('Billing')).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing' })
+  expect(typed(w.io)).toEqual([
+    ['pane', 'send-keys', 'w1:p1', 'esc'],
+    ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
+  ])
+  expect(released).toBe(1)
+  expect(asked).toEqual([
+    { kind: 'wake', name: 'Billing', session: SID, onWait: expect.any(Function) },
+    { kind: 'wake', name: 'Billing', session: SID, onWait: expect.any(Function) },
+    { kind: 'wake', name: 'Billing', session: SID, onWait: expect.any(Function) },
+  ])
+  // Up already: no turn is taken for it.
+  expect(await engine.wake('Billing')).toEqual({ ok: true, pane: 'w1:p1', name: 'Billing', already: true })
+  expect(asked).toHaveLength(3)
+})
+
+test('#1207: a wake that waited for its turn looks again: a move begun meanwhile is not typed over', async () => {
+  const pane = shellPane('w1:p1')
+  const at = Date.now() - HOUR
+  const w = world({
+    panes: [pane],
+    shells: { 'w1:p1': 'pwsh.exe' },
+    sessions: f => ({
+      'w1:p1': { session: SID, name: 'Billing', seen_at: at, slept_at: at, profileDir: f.work, profile: 'work' },
+    }),
+  })
+  startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 1 })
+  let engine: ReturnType<typeof createWakeEngine> | null = null
+  let released = 0
+  const startGate: StartGate = {
+    async take(o) {
+      o.onWait?.({ kind: 'starts', running: 2, max: 2 })
+      // A move to the other agent (#1117) holds the pane while this wake waits.
+      expect(engine?.hold('w1:p1', SID)).toMatchObject({ ok: true })
+      return { ok: true, release: () => void released++ }
+    },
+  }
+  engine = createWakeEngine({ ...w.deps, startGate })
+  expect((await engine.wake('Billing')).ok).toBe(false)
+  expect(typed(w.io)).toEqual([])
+  expect(readSessions(w.file)['w1:p1']?.slept_at).toBe(at)
+  expect(released).toBe(1)
 })
 
 // Last in the file: the files bun runs after this one in the same process find the home and the

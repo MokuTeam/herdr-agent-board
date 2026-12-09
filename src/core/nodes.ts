@@ -571,6 +571,16 @@ export function nodesConfig(raw: unknown, hostName = ''): NodesConfig | null {
   }
 }
 
+/**
+ * The placer's memory floor for this computer, `nodes.devices.local.minFreeMemMb`, when config.json's
+ * `nodes` sets one: the memory guard's default action level (core/housekeeping.ts
+ * resolveMemoryThresholds). Null without `nodes` (a standalone node too).
+ */
+export function localMinFreeMb(raw: unknown): number | null {
+  const local = nodesConfig(raw)?.devices.local
+  return local && typeof local.minFreeMemMb === 'number' ? local.minFreeMemMb : null
+}
+
 /** config.json's `node` and what does not check out in it. */
 function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesProblem[] } {
   if (!isObject(raw)) return { config: null, problems: [] }

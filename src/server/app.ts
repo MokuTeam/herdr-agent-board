@@ -2551,7 +2551,13 @@ export async function startServer({
     })
     // Before the relay (#860): the bridge's store token is checked here, where it was written.
     routes.unshift(nsNodeRoute(upRelay, given => nsTokens.check(given)))
-    const nodeTelegram = createNodeTelegram({ cfg, profiles: () => deps.profiles(), log, refresh })
+    const nodeTelegram = createNodeTelegram({
+      cfg,
+      profiles: () => deps.profiles(),
+      log,
+      refresh,
+      ...(deps.startGate && { startGate: deps.startGate }),
+    })
     refreshLocalPilotCallRoutes()
     const nodeLaunch = createNodeLaunch({
       node: () => nodeConfig(cfg.node),

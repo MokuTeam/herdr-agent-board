@@ -368,4 +368,18 @@ describe('nodePart', () => {
       ['@server-1:num', undefined],
     ])
   })
+  test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
+    const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }
+    const turn = { kind: 'starts', running: 2, max: 2 }
+    const part = nodePart(
+      {
+        items: [item({ sleeping: true, queued }), item({ key: OTHER, session: OTHER, queued: { kind: 'memory' } })],
+        launches: [launch({ step: 'queue', turn })],
+      },
+      'server-1',
+    )
+    expect(part?.items[0]).toMatchObject({ queued })
+    expect(part?.items[1]).not.toHaveProperty('queued')
+    expect(part?.launches[0]).toMatchObject({ step: 'queue', turn })
+  })
 })
