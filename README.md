@@ -2291,7 +2291,10 @@ not the focused one and its input box holds no draft; it is not in the list neve
 its conversation shows no CronCreate or ScheduleWakeup call in the last 7 days (such jobs live in
 the session and would stop with it); and it could be woken again in its profile
 ([Claude profiles](#claude-profiles)). When `/exit` asks whether to stop background tasks, wake
-cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute.
+cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute. Wake reads each
+conversation from where its last round stopped, 64 MB a round at most: one longer than that, new to
+wake, keeps its session up until it has been read through (a round for every 64 MB), and so does
+`--reap-dry`, which reads once, calling it a session with scheduled jobs.
 `bun src/entrypoints/wake.ts --reap-dry`, in the plugin's folder, prints the verdict for every
 Claude pane without putting anything to sleep.
 

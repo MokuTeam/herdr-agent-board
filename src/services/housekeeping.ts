@@ -33,10 +33,16 @@ import {
 } from '../adapters/housekeeping-browser.ts'
 import { pace } from '../adapters/pacing.ts'
 import { addEntry } from '../adapters/schedule-store.ts'
-import { cgroupMemory, type LinuxPressure, linuxPressure, type SysLoad, sysLoad } from '../adapters/sysload.ts'
+import {
+  cgroupMemory,
+  type LinuxPressure,
+  linuxPressure,
+  memoryReading,
+  type SysLoad,
+  sysLoad,
+} from '../adapters/sysload.ts'
 import { heldThreads, listThreads, verifyingThreads } from '../adapters/work-thread-store.ts'
 import {
-  bindingMemory,
   type CgroupMemory,
   CLAUDE_TMP_FIRST_DELAY_MS,
   CLAUDE_TMP_INTERVAL_MIN,
@@ -318,8 +324,8 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   }
 
   const sampleMemory = async () => {
-    const [hw, slice, pressure] = await Promise.all([load(), readCgroup(), readPressure()])
-    return { hw, reading: bindingMemory(hw.memAvailableMb, slice), pressure }
+    const [measured, pressure] = await Promise.all([memoryReading(load, readCgroup), readPressure()])
+    return { ...measured, pressure }
   }
 
   function updateMemTimer(cfg: HousekeepingConfig): void {

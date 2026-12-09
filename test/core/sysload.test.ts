@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cgroupMemory, linuxPressure } from '../../src/adapters/sysload.ts'
+import { cgroupMemory, linuxPressure, memoryReading, type SysLoad } from '../../src/adapters/sysload.ts'
 import { housekeepingConfig, planMemoryGuard } from '../../src/core/housekeeping.ts'
 import {
   bytesToMb,
@@ -205,4 +205,24 @@ describe('Linux /proc pressure signals (#1208)', () => {
     expect(await linuxPressure('darwin', opts)).toBeNull()
     expect(await linuxPressure('win32', opts)).toBeNull()
   })
+})
+
+test('#1207 memoryReading: the measure the memory guard and the start gate share, the lower headroom binding', async () => {
+  const hw =
+    (memAvailableMb: number | null): (() => Promise<SysLoad>) =>
+    async () => ({
+      cpus: 4,
+      memTotalMb: 16_000,
+      memAvailableMb,
+      load: null,
+    })
+  const slice = await memoryReading(hw(8000), async () => ({ limitMb: 4000, headroomMb: 1500 }))
+  expect(slice.hw.memAvailableMb).toBe(8000)
+  expect(slice.reading).toMatchObject({ availableMb: 1500, bound: 'slice' })
+  const host = await memoryReading(hw(1000), async () => ({ limitMb: 4000, headroomMb: 1500 }))
+  expect(host.reading).toMatchObject({ availableMb: 1000, bound: 'host', slice: { headroomMb: 1500 } })
+  const none = await memoryReading(hw(3000), async () => null)
+  expect(none.reading).toEqual({ availableMb: 3000, bound: 'host', slice: null })
+  const unknown = await memoryReading(hw(null), async () => null)
+  expect(unknown.reading).toEqual({ availableMb: null, bound: null, slice: null })
 })
