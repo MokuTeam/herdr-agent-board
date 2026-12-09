@@ -9,6 +9,9 @@ const ESCAPES = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 const RULE = /^\s*─{8,}/
 const DIALOG_FOOTER = /\b(?:enter to (?:continue|confirm|select|submit)|esc(?:ape)? to close)\b|↑↓|↑\/↓/i
 const FOOTER_TASK_RE = /(?:^|·)\s*(\d+)\s+(?:background\s+)?task\(s\)(?:\s*(?:·|$)|\s{2,})/i
+const SURVEY_QUESTION = /^\s*How's the CLI experience so far\? Help us improve:\s*$/
+const SURVEY_OPTIONS = /^\s*\[1\]\s+Good\s+\[2\]\s+Fine\s+\[3\]\s+Bad\s+\[0\]\s+Skip\s*$/
+const STATUS_BAR = /\?\s+for shortcuts\b/i
 
 /** A line without ANSI escapes and without SGR-2 dim placeholder fragments. */
 function nonDimText(line: string): string {
@@ -31,6 +34,34 @@ function nonDimText(line: string): string {
   return out
 }
 
+const isStatusBar = (line: string): boolean =>
+  !SURVEY_OPTIONS.test(line) && STATUS_BAR.test(line) && !/^\s*[❯→>]/.test(line) && !DIALOG_FOOTER.test(line)
+
+function hasSurveyPair(plainLines: readonly string[]): boolean {
+  for (let i = 1; i < plainLines.length; i++) {
+    if (SURVEY_QUESTION.test(plainLines[i - 1] ?? '') && SURVEY_OPTIONS.test(plainLines[i] ?? '')) return true
+  }
+  return false
+}
+
+function findInputBox(
+  lines: readonly string[],
+  plain: readonly string[],
+  maxLine: number,
+): { start: number; end: number; draft: string } | null {
+  for (let i = Math.min(maxLine, lines.length - 1); i > 0; i--) {
+    if (!(plain[i] ?? '').trimStart().startsWith('>')) continue
+    if (!RULE.test(plain[i - 1] ?? '')) continue
+    const parts: string[] = []
+    let end = i
+    for (; end <= maxLine && !(end > i && RULE.test(plain[end] ?? '')); end++) parts.push(nonDimText(lines[end] ?? ''))
+    if (end > maxLine) return null
+    parts[0] = (parts[0] ?? '').replace(/^\s*>\s?/, '')
+    return { start: i, end, draft: parts.join('\n').trim() }
+  }
+  return null
+}
+
 /**
  * What the user has typed into Antigravity CLI's input box: '' when empty or dim-only,
  * typed text otherwise, or null when no complete current input box is visible (a dialog,
@@ -38,23 +69,38 @@ function nonDimText(line: string): string {
  */
 export function agyDraft(ansiScreen: unknown): string | null {
   const lines = String(ansiScreen ?? '').split(/\r?\n/)
-  const plain = (i: number): string => stripAnsi(lines[i] ?? '')
-  for (let i = lines.length - 1; i > 0; i--) {
-    if (!plain(i).trimStart().startsWith('>')) continue
-    if (!RULE.test(plain(i - 1))) continue
-    const parts: string[] = []
-    let end = i
-    for (; end < lines.length && !(end > i && RULE.test(plain(end))); end++) parts.push(nonDimText(lines[end] ?? ''))
-    if (end === lines.length) return null
-    const footer = lines
-      .slice(end + 1)
-      .map(stripAnsi)
-      .join('\n')
-    if (/^\s*[❯→]/m.test(footer) || DIALOG_FOOTER.test(footer)) return null
-    parts[0] = (parts[0] ?? '').replace(/^\s*>\s?/, '')
-    return parts.join('\n').trim()
+  const plain = lines.map(stripAnsi)
+  const box = findInputBox(lines, plain, lines.length - 1)
+  if (!box) return null
+  const footerPlain = plain.slice(box.end + 1)
+  const footer = footerPlain.join('\n')
+  if (/^\s*[❯→]/m.test(footer) || DIALOG_FOOTER.test(footer) || hasSurveyPair(footerPlain)) return null
+  return box.draft
+}
+
+/**
+ * Whether Antigravity CLI's HaTS feedback survey ("How's the CLI experience so far? Help us
+ * improve: / [1] Good  [2] Fine  [3] Bad  [0] Skip") is the active prompt at the bottom of the
+ * pane and any visible input box immediately above it is empty.
+ */
+export function agyFeedbackSurvey(ansiScreen: unknown): boolean {
+  const lines = String(ansiScreen ?? '').split(/\r?\n/)
+  const plain = lines.map(stripAnsi)
+  const skipBlanks = (idx: number): number => {
+    while (idx >= 0 && (plain[idx] ?? '').trim() === '') idx--
+    return idx
   }
-  return null
+  let end = skipBlanks(plain.length - 1)
+  if (end >= 0 && isStatusBar(plain[end] ?? '')) end = skipBlanks(end - 1)
+  if (end >= 0 && RULE.test(plain[end] ?? '')) end = skipBlanks(end - 1)
+  if (end < 1 || !SURVEY_OPTIONS.test(plain[end] ?? '') || !SURVEY_QUESTION.test(plain[end - 1] ?? '')) return false
+  const qIdx = end - 1
+  const box = findInputBox(lines, plain, qIdx - 1)
+  if (box) {
+    const gap = plain.slice(box.end + 1, qIdx)
+    if (gap.every(l => l.trim() === '' || RULE.test(l) || isStatusBar(l))) return box.draft === ''
+  }
+  return true
 }
 
 /**

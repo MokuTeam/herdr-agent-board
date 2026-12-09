@@ -9,7 +9,7 @@
 // status file, whose other fields are kept.
 //
 //   bun src/entrypoints/wake.ts                          the process
-//   bun src/entrypoints/wake.ts --reap-dry               the reaper's verdict for every Claude pane,
+//   bun src/entrypoints/wake.ts --reap-dry               the reaper's verdict for every Claude and agy pane,
 //                                                        one line each
 //   bun src/entrypoints/wake.ts --deliver <key> <text>   one message routed by hand as the Telegram
 //                                                        router would, tg-mcp not asked; prints the

@@ -19,13 +19,13 @@ import { pause } from '../adapters/pacing.ts'
 import { possibleProfilePanes, provenProfilePanes } from '../adapters/profile-panes.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
-import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile } from '../adapters/wake-files.ts'
+import { peekAgySleepers, peekPiSleepers, peekWakeSessions, wakeCodexFile, wakeLog } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
-import { agyDraft } from '../core/dialogs/agy-dialogs.ts'
+import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexDraft } from '../core/dialogs/codex-input.ts'
 import { inputDraft } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
@@ -458,7 +458,7 @@ export async function wakeAnswers(
  */
 export async function readyToSleep(
   deps: Deps,
-  item: Pick<Item, 'pane' | 'session' | 'profile' | 'profileFolder'> & Partial<Pick<Item, 'agent'>>,
+  item: Pick<Item, 'pane' | 'session' | 'profile' | 'profileFolder'> & Partial<Pick<Item, 'agent' | 'name'>>,
 ): Promise<{ ok: true; status: AgentStatus } | { ok: false; why: string; profile?: true }> {
   if (isPiItem(item)) return readyPiToSleep(item)
   if (isCodexItem(item)) return readyCodexToSleep(item)
@@ -514,22 +514,44 @@ async function readyPiToSleep(
  */
 async function readyAgyToSleep(
   deps: Deps,
-  item: Pick<Item, 'pane' | 'session'>,
+  item: Pick<Item, 'pane' | 'session'> & Partial<Pick<Item, 'name'>>,
 ): Promise<{ ok: true; status: AgentStatus } | { ok: false; why: string }> {
   try {
-    const agent = item.pane ? await agentGet(item.pane) : null
+    const pane = item.pane
+    const agent = pane ? await agentGet(pane) : null
     const actualSession = agent?.session ? (deps.agy.rootSession(agent.session) ?? agent.session) : null
     if (!agent || agent.kind !== AGY_AGENT || actualSession !== (item.session ?? null))
       return { ok: false, why: 'gone' }
     if (agent.status === 'blocked') return { ok: false, why: 'dialog' }
-    if (agent.status === 'working') return { ok: false, why: 'busy' }
+    if (agent.status !== 'idle' && agent.status !== 'done') return { ok: false, why: 'busy' }
     if (item.session && (deps.agy.hasRunningSubagent(item.session) || deps.agy.hasRunningBgTask(item.session)))
       return { ok: false, why: 'tasks' }
-    const draft = agyDraft(
-      await herdrText(['agent', 'read', item.pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000),
-    )
+    let agentStatus = agent.status
+    let screen = await herdrText(['agent', 'read', pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000)
+    if (pane && agyFeedbackSurvey(screen)) {
+      await herdr(['pane', 'send-text', pane, '0'], 10_000)
+      wakeLog(`dismissed feedback survey in ${item.name || pane} (${pane})`)
+      for (const deadline = Date.now() + 3000; Date.now() < deadline; ) {
+        await pause(200)
+        screen = await herdrText(
+          ['agent', 'read', pane, '--source', 'recent', '--lines', '40', '--ansi'],
+          10_000,
+        ).catch(() => screen)
+        if (!agyFeedbackSurvey(screen) && agyDraft(screen) !== null) break
+      }
+      const after = await agentGet(pane)
+      const afterSession = after?.session ? (deps.agy.rootSession(after.session) ?? after.session) : null
+      if (!after || after.kind !== AGY_AGENT || afterSession !== (item.session ?? null))
+        return { ok: false, why: 'gone' }
+      if (after.status === 'blocked') return { ok: false, why: 'dialog' }
+      if (after.status !== 'idle' && after.status !== 'done') return { ok: false, why: 'busy' }
+      if (item.session && (deps.agy.hasRunningSubagent(item.session) || deps.agy.hasRunningBgTask(item.session)))
+        return { ok: false, why: 'tasks' }
+      agentStatus = after.status
+    }
+    const draft = agyDraft(screen)
     if (draft === null) return { ok: false, why: 'dialog' }
-    return draft === '' ? { ok: true, status: agent.status } : { ok: false, why: 'draft' }
+    return draft === '' ? { ok: true, status: agentStatus } : { ok: false, why: 'draft' }
   } catch (err) {
     return { ok: false, why: t('err.restart.herdr', { why: messageOf(err) }) }
   }
