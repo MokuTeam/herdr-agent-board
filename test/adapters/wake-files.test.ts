@@ -6,8 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   peekWakeSessions,
+  readAgySleepers,
+  readPiSleepers,
   readWakeSessions,
   readWakeStatus,
+  saveAgySleepers,
+  savePiSleepers,
   saveWakeSessions,
   takeWakeStartLock,
   wakeLog,
@@ -69,8 +73,75 @@ test('the session file is written atomically and read back with unknown fields',
   const again: WakeSessions = { ...SESSIONS, 'w2:p3': { session: SID, name: '', seen_at: 5 } }
   saveWakeSessions(again, file)
   expect(readWakeSessions(file)).toEqual(again)
-  expect(readdirSync(join(dir, 'state'))).toEqual(['wake-sessions.json'])
-  expect(readdirSync(join(dir, 'state')).filter(f => f.includes('.tmp'))).toEqual([])
+  // The file replaced is its good copy (#1234); no temporary file is left.
+  expect(readdirSync(join(dir, 'state')).sort()).toEqual(['wake-sessions.json', 'wake-sessions.json.good'])
+  expect(readWakeSessions(`${file}.good`)).toEqual(SESSIONS)
+})
+
+test('a session file of zeros: wake starts from the copy, the file set aside, one line, the status naming it', () => {
+  const dir = folder()
+  const file = join(dir, 'wake-sessions.json')
+  const status = join(dir, 'wake-status.json')
+  writeWakeStatus({ state: 'starting', at: 1 }, status)
+  saveWakeSessions(SESSIONS, file)
+  saveWakeSessions({ ...SESSIONS, 'w2:p3': { session: SID, name: '', seen_at: 5 } }, file)
+  const zeros = '\0'.repeat(readFileSync(file).length)
+  writeFileSync(file, zeros)
+  const said: string[] = []
+  expect(readWakeSessions(file, line => said.push(line))).toEqual(SESSIONS)
+  const [aside = ''] = brokenCopies(dir)
+  expect(brokenCopies(dir)).toHaveLength(1)
+  expect(readFileSync(join(dir, aside), 'utf8')).toBe(zeros)
+  // The copy is back in the file's place, so the next read, the board's too, has the sleepers.
+  expect(peekWakeSessions(file)).toEqual(SESSIONS)
+  expect(said).toEqual([
+    `${file} did not read as sessions: set aside as ${join(dir, aside)}, wake starts from its last good copy`,
+  ])
+  // The supervisor's next write keeps what the wake process noted.
+  writeWakeStatus({ state: 'running', at: 2 }, status)
+  expect(readWakeStatus(status)?.setAside).toEqual([{ file: join(dir, aside), copy: true }])
+})
+
+test('neither the file nor its copy reads: none, as before, the status naming the file set aside', () => {
+  const dir = folder()
+  const file = join(dir, 'wake-sessions.json')
+  const status = join(dir, 'wake-status.json')
+  writeWakeStatus({ state: 'starting', at: 1 }, status)
+  writeFileSync(file, '{"w1:p1":')
+  writeFileSync(`${file}.good`, '\0\0\0')
+  expect(readWakeSessions(file)).toEqual({})
+  expect(existsSync(file)).toBe(false)
+  const [aside = ''] = brokenCopies(dir)
+  expect(readWakeStatus(status)?.setAside).toEqual([{ file: join(dir, aside), copy: false }])
+})
+
+test('a file that does not read is never kept over the good copy', () => {
+  const file = join(folder(), 'wake-sessions.json')
+  saveWakeSessions(SESSIONS, file)
+  saveWakeSessions(SESSIONS, file)
+  writeFileSync(file, '\0\0\0')
+  saveWakeSessions({}, file)
+  expect(readWakeSessions(`${file}.good`)).toEqual(SESSIONS)
+})
+
+test('pi’s and agy’s sleepers start from their good copy too', () => {
+  const dir = folder()
+  const pi = join(dir, 'wake-pi.json')
+  const agy = join(dir, 'wake-agy.json')
+  const session = `/home/me/.pi/agent/sessions/w/2026-10-21T10-00-00-000Z_${SID}.jsonl`
+  const pis = { [session]: { session, name: 'pi', pane: 'w1:p1', cwd: '/w', argv: ['pi'], slept_at: 1 } }
+  const agys = { [SID]: { session: SID, name: 'agy', pane: 'w1:p2', cwd: '/w', argv: ['agy'], slept_at: 1 } }
+  for (let i = 0; i < 2; i++) {
+    savePiSleepers(pis, pi)
+    saveAgySleepers(agys, agy)
+  }
+  const keptPi = readPiSleepers(pi)
+  const keptAgy = readAgySleepers(agy)
+  expect(Object.keys(keptPi)).toHaveLength(1)
+  expect(Object.keys(keptAgy)).toHaveLength(1)
+  for (const file of [pi, agy]) writeFileSync(file, '')
+  expect(readPiSleepers(pi)).toEqual(keptPi)
+  expect(readAgySleepers(agy)).toEqual(keptAgy)
 })
 
 test('no session file is no sessions, with nothing said and nothing written', () => {

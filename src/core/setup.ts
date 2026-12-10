@@ -20,7 +20,7 @@ import {
 import type { MokupilotLauncher } from './mokupilot.ts'
 import type { MokupilotMode } from './mokupilot-mode.ts'
 import type { Translator } from './types.ts'
-import type { WakeState } from './wake/status.ts'
+import type { SetAside, WakeState } from './wake/status.ts'
 
 const english = translator('en')
 
@@ -250,6 +250,8 @@ export interface SetupFacts {
     log: string
     wakeUrlSet: boolean
     takenOver?: number
+    /** Session files set aside as damaged and still there (#1234, core/wake/status.ts). */
+    setAside?: SetAside[]
   } | null
   launcher: LauncherFacts | null
   /** How the board would start MokuPilot (adapters/setup-facts.ts mokupilotCommand); none: not looked for. */
@@ -587,6 +589,18 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
     else if (w.state === 'portTaken')
       add('wake', 'error', t('setup.wake.portTaken', port), '', t('setup.wake.portTakenFix'))
     else add('wake', 'warn', t('setup.wake.notAnswering', port), w.error ?? '', t('setup.wake.notAnsweringFix', log))
+    // Session files that did not read (#1234): started from their good copy, or with none.
+    for (const copy of [true, false]) {
+      const files = w.setAside?.filter(a => a.copy === copy).map(a => a.file)
+      if (!files?.length) continue
+      add(
+        copy ? 'wakeRestored' : 'wakeForgot',
+        'warn',
+        t(copy ? 'setup.wake.restored' : 'setup.wake.forgot'),
+        t('setup.wake.setAsideDetail', { files: files.join(', ') }),
+        t(copy ? 'setup.wake.restoredFix' : 'setup.wake.forgotFix'),
+      )
+    }
     // On (and not held), the board talks to wake on its port, not at wakeUrl.
     const on = w.state !== 'off' && w.state !== 'held'
     if (on && w.wakeUrlSet) add('wakeUrl', 'na', t('setup.wake.urlUnused'))

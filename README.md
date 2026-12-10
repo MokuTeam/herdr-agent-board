@@ -2253,7 +2253,10 @@ and does not answer, the board starts it once more itself; "Start" in Settings d
 reads the sessions of every Claude profile, every 15 seconds; its files are in the board's state
 folder (`%LOCALAPPDATA%\herdr\plugins\agent-board` on Windows): `wake-sessions.json` (the sessions
 it knows, by pane), `wake-pi.json` (the pi sessions asleep, below), `wake-status.json` (its state),
-`wake.log` (kept to 2 MB, the one before as `wake.log.1`).
+`wake.log` (kept to 2 MB, the one before as `wake.log.1`). Each save keeps the session file it
+replaces as `<file>.good`. A session file that does not read is set aside as `<file>.broken-<time>`
+and wake starts from the copy, which is one save older; with no copy that reads, it starts with
+none. `board doctor` names the damaged file until you delete it.
 
 **Settings → "Sleep and wake…"** (its switches and buttons on the computer's own board only; a
 phone sees it read only):
