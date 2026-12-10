@@ -318,7 +318,9 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
       )
       followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
     }
-    const target = { pane, session: item.session ?? '', profile }
+    const kept = peekWakeSessions()[pane]
+    const exited = kept?.session === item.session && kept?.exited
+    const target = { pane, session: item.session ?? '', profile, exited }
     outcome = await wakeInPane(cliWakeHerdr, target, {
       timeoutMs,
       resumeLarge,

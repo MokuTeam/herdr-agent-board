@@ -3,7 +3,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { inputDraft } from '../../../src/core/dialogs/input-box.ts'
-import { isChannelsWarning, isExitTasksDialog, isTrustDialog } from '../../../src/core/wake/screens.ts'
+import { isChannelsWarning, isExitTasksDialog, isLineNotFound, isTrustDialog } from '../../../src/core/wake/screens.ts'
 
 const E = '\x1b'
 const rule = `${E}[0m${E}[38;2;136;136;136m${'─'.repeat(60)} Billing-master ─${E}[0m`
@@ -60,4 +60,21 @@ test('the exit dialog for background tasks is recognised', () => {
     '   The following will stop when you exit:\n\n   shell · node watch-wait\n\n   ❯ 1. Exit and stop tasks\n     2. Move to background and exit\n     3. Stay'
   assert.equal(isExitTasksDialog(s), true)
   assert.equal(isExitTasksDialog('Resume this session with:'), false)
+})
+
+test('a shell’s "command not found" for the wake line, whatever the shell and the pane’s width (#1209)', () => {
+  const id = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
+  const line = `board resume ${id} --profile default`
+  for (const answer of [
+    'bash: 5uboard: command not found',
+    'zsh: command not found: 5uboard',
+    'sh: 1: board: not found',
+    'fish: Unknown command: board',
+  ])
+    assert.equal(isLineNotFound(`$ ${line}\n${answer}\n$ `, id), true, answer)
+  const wrapped = `$ board resume 0f3c9a7e-1b2d-4e5f-\n8a9b-0c1d2e3f4a5b\nbash: board: command\n not found`
+  assert.equal(isLineNotFound(wrapped, id), true)
+  assert.equal(isLineNotFound(`$ ${line}\nbash: claude-tg: command not found`, id), false)
+  assert.equal(isLineNotFound(`bash: board: command not found\n$ ${line}\n`, id), false)
+  assert.equal(isLineNotFound('bash: board: command not found', id), false)
 })
