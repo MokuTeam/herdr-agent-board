@@ -1,7 +1,8 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readWakeSessions, saveWakeSessions, writeWakeStatus } from '../../src/adapters/wake-files.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
@@ -88,6 +89,29 @@ test('board doctor with wake on but not answering: what to do, and where its log
   assert.match(out.stdout, new RegExp(`^ {5}Settings → Sleep and wake… → Start\\. Its log: ${log}$`, 'm'))
   // The default wakeUrl: no second line.
   assert.doesNotMatch(out.stdout, /wakeUrl in config\.json/)
+}, 20_000)
+
+test('board doctor names the session files wake set aside as damaged, from a copy or from none', async () => {
+  const box = await sandbox()
+  const state = stateDir(box)
+  mkdirSync(state, { recursive: true })
+  writeWakeStatus({ state: 'starting', at: Date.now() }, join(state, 'wake-status.json'))
+  const copied = join(state, 'wake-sessions.json')
+  saveWakeSessions({}, copied)
+  saveWakeSessions({}, copied)
+  writeFileSync(copied, '\0\0\0')
+  readWakeSessions(copied)
+  const lost = join(state, 'wake-sessions-2.json')
+  writeFileSync(lost, '\0\0\0')
+  readWakeSessions(lost)
+  const aside = (name: string) => join(state, readdirSync(state).find(f => f.startsWith(`${name}.broken-`)) ?? '')
+  const out = await doctorWith(box, { wakeUrl: '', wake: { enabled: true, port: await unusedPort() } })
+  assert.equal(out.code, 0, out.stderr)
+  const line = (text: string) => assert.ok(out.stdout.includes(text), `${text}\n${out.stdout}`)
+  line('!  A wake session file was damaged: wake started from its last good copy')
+  line(`The damaged file is kept as ${aside('wake-sessions.json')}.`)
+  line('!  A wake session file was damaged with no good copy: wake started with none of its sessions')
+  line(`The damaged file is kept as ${aside('wake-sessions-2.json')}.`)
 }, 20_000)
 
 // Before wake ships, off is today's setup: herdr-wake's line, word for word.

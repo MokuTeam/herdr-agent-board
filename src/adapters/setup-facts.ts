@@ -378,6 +378,8 @@ async function wakeFacts(cfg: Partial<Config> | null | undefined, probeMs = PROB
   const router = state === 'portTaken' ? await oldRouterAt(s.port, probeMs) : null
   const wakeUrl = typeof cfg?.wakeUrl === 'string' ? cfg.wakeUrl.trim().replace(/\/+$/, '') : ''
   const takenOver = unseenWakeTakeover()
+  // Session files set aside as damaged (#1234), said with wake off too, until deleted.
+  const setAside = (readWakeStatus()?.setAside ?? []).filter(a => existsSync(a.file))
   return {
     state,
     port: s.port,
@@ -387,6 +389,7 @@ async function wakeFacts(cfg: Partial<Config> | null | undefined, probeMs = PROB
     log: wakeLogFile(),
     wakeUrlSet: wakeUrl !== '' && wakeUrl !== DEFAULT_CONFIG.wakeUrl,
     ...(takenOver && { takenOver: takenOver.summary.asleep }),
+    ...(setAside.length > 0 && { setAside }),
   }
 }
 
