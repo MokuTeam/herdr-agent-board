@@ -207,6 +207,11 @@ export interface SetupFacts {
   configError?: string
   /** Effective paths of this process; other writers' environments are not guessed. */
   cardStore?: CardStore | { error: string }
+  /**
+   * The node's masters.json (#1232, adapters/node-store.ts mastersFileState): whether it reads, whether
+   * its good copy does, the damaged files set aside. None: no masters.json and nothing set aside.
+   */
+  nodeMasters?: { file: string; reads: boolean; good: boolean; damaged: string[] } | null
   /** The Node version the runtime reports (Bun: the Node version it is compatible with). */
   node: string
   binDir: string
@@ -311,6 +316,25 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
       t('setup.config.unreadableFix'),
     )
   }
+
+  // The node's masters.json (#1232): damaged now, or found damaged and put back from its good copy.
+  const masters = facts.nodeMasters
+  if (masters && !masters.reads)
+    add(
+      'masters',
+      masters.good ? 'warn' : 'error',
+      t('setup.masters.damaged'),
+      t(masters.good ? 'setup.masters.damagedDetail' : 'setup.masters.lostDetail', { file: masters.file }),
+      masters.good ? '' : t('setup.masters.lostFix'),
+    )
+  else if (masters?.damaged.length)
+    add(
+      'masters',
+      'warn',
+      t('setup.masters.restored'),
+      t('setup.masters.restoredDetail', { files: masters.damaged.join(', ') }),
+      t('setup.masters.restoredFix'),
+    )
 
   const store = facts.cardStore
   if (store) {

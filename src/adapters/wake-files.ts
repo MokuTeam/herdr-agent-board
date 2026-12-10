@@ -248,10 +248,13 @@ export function readWakeLook(file: string): number | null {
   }
 }
 
-/** Atomic. Throws when it cannot be written. */
+/**
+ * Atomic, but not waited on to the disk: it is written on every look, and losing it in a crash costs
+ * a look time the next look writes again. Throws when it cannot be written.
+ */
 export function writeWakeLook(at: number, file: string): void {
   mkdirSync(dirname(file), { recursive: true })
-  replaceFile(file, `${JSON.stringify({ at })}\n`)
+  replaceFile(file, `${JSON.stringify({ at })}\n`, undefined, undefined, false)
 }
 
 /** Wake's status file (core/wake/status.ts) as it is: null when there is none or it does not read as one. */

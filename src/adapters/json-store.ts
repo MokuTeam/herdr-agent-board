@@ -1,9 +1,14 @@
 // JSON files shared by several processes (cards, schedule entries): read with a type guard,
-// changed under a lock.
+// changed under a lock. Every file is written whole by a temp file and a rename, and handed to the
+// disk (fsync) before the rename (#1232): without it, a power cut or a crash of the system can keep
+// the rename and lose the data, which leaves a file of the right size full of zeros.
 import {
   chmodSync,
+  closeSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmdirSync,
@@ -11,6 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { dirname } from 'node:path'
 import { knobMs } from './pacing.ts'
 
 export type Guard<T> = (value: unknown) => value is T
@@ -112,6 +118,47 @@ export function renameWithRetry(from: string, to: string, rename: (a: string, b:
   }
 }
 
+/** What fsync answers on a file system that does not have it. */
+const NO_FSYNC: ReadonlySet<unknown> = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])
+
+/**
+ * `data` in a file of its own at `path` (`flag` 'w', or 'wx': only where there is none), handed to the
+ * disk (fsync) before it is closed, so the rename that follows never leaves a file of zeros. `sync`
+ * false: no fsync, for a file whose loss costs nothing and that is written too often to wait for the
+ * disk each time. `mode`: as writeFileSync takes it, for a file it makes.
+ */
+export function writeSynced(path: string, data: string | Uint8Array, mode?: number, flag = 'w', sync = true): void {
+  const fd = openSync(path, flag, mode)
+  try {
+    writeFileSync(fd, data)
+    if (sync)
+      try {
+        fsyncSync(fd)
+      } catch (err) {
+        // A file system with no fsync (some network, FUSE or 9p mounts) is written as before.
+        if (!NO_FSYNC.has(errorCode(err))) throw err
+      }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
+ * The folder of `path` handed to the disk after a rename or a link in it, so the new name lasts too
+ * (POSIX, best effort: Windows opens no folder, and NTFS logs the rename itself).
+ */
+export function syncFolder(path: string): void {
+  if (process.platform === 'win32') return
+  try {
+    const fd = openSync(dirname(path), 'r')
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  } catch {}
+}
+
 function unlinkIfThere(path: string): void {
   try {
     unlinkSync(path)
@@ -121,23 +168,26 @@ function unlinkIfThere(path: string): void {
 }
 
 /**
- * Write `text` to a temp file beside `path`, then rename it over `path` (renameWithRetry), so a
- * reader never sees half a file. When that fails, the temp file goes too and the error is passed on.
- * `mode` (POSIX): the permissions the file gets, the ones it had for a file only its owner may read;
- * without it, as before.
+ * Write `text` to a temp file beside `path`, hand it to the disk (writeSynced), then rename it over
+ * `path` (renameWithRetry), so a reader never sees half a file and a crash never leaves zeros. When
+ * that fails, the temp file goes too and the error is passed on. `mode` (POSIX): the permissions the
+ * file gets, the ones it had for a file only its owner may read; without it, as before. `sync` false:
+ * no fsync, for a cache written on every refresh whose loss costs nothing (writeSynced).
  */
 export function replaceFile(
   path: string,
-  text: string,
+  text: string | Uint8Array,
   rename: (a: string, b: string) => void = renameSync,
   mode?: number,
+  sync = true,
 ): void {
   const tmp = `${path}.${process.pid}.tmp`
   try {
-    writeFileSync(tmp, text, mode === undefined ? undefined : { mode })
+    writeSynced(tmp, text, mode, 'w', sync)
     // The umask may have taken bits off.
     if (mode !== undefined) chmodSync(tmp, mode)
     renameWithRetry(tmp, path, rename)
+    if (sync) syncFolder(path)
   } catch (err) {
     unlinkIfThere(tmp)
     throw err
@@ -146,16 +196,23 @@ export function replaceFile(
 
 /**
  * `text` written to `path` only where there is no file yet, and whole: to a temporary file beside it,
- * then linked to its name, which fails when a file is there, so a reader never sees half of it.
+ * handed to the disk (writeSynced), then linked to its name, which fails when a file is there, so a
+ * reader never sees half of it.
  * False when a file is there. Where the file system has no hard links, written in place ('wx'). A
  * temporary file a crash left behind is not `path`: it stands in no one's way. `mode` (POSIX): the
  * permissions the file gets; without it, as before.
  */
 export function createFile(path: string, text: string, mode?: number): boolean {
   const tmp = `${path}.${process.pid}.new`
-  writeFileSync(tmp, text, mode === undefined ? undefined : { mode })
+  try {
+    writeSynced(tmp, text, mode)
+  } catch (err) {
+    unlinkIfThere(tmp)
+    throw err
+  }
   try {
     linkSync(tmp, path)
+    syncFolder(path)
     return true
   } catch (err) {
     if (errorCode(err) === 'EEXIST') return false
@@ -165,7 +222,8 @@ export function createFile(path: string, text: string, mode?: number): boolean {
     } catch {}
   }
   try {
-    writeFileSync(path, text, { flag: 'wx', ...(mode !== undefined && { mode }) })
+    writeSynced(path, text, mode, 'wx')
+    syncFolder(path)
     return true
   } catch (err) {
     if (errorCode(err) === 'EEXIST') return false
@@ -176,8 +234,9 @@ export function createFile(path: string, text: string, mode?: number): boolean {
 /**
  * `mode`: the permissions a written file gets (POSIX; 0o600 for call receipts). `recoverStale`
  * false: a lock left by a writer that died is never taken over, however old (call-receipts.ts).
+ * `sync` false: no fsync, for a file whose loss costs nothing (replaceFile).
  */
-export type UpdateOptions = { mode?: number; recoverStale?: boolean }
+export type UpdateOptions = { mode?: number; recoverStale?: boolean; sync?: boolean }
 
 /**
  * Read, change and save a JSON file under its lock, so writers in other processes never lose
@@ -201,7 +260,7 @@ export function updateJson<T>(
   path: string,
   change: (current: T | null) => T | null | undefined,
   guard: Guard<T>,
-  { mode, recoverStale = true }: UpdateOptions = {},
+  { mode, recoverStale = true, sync = true }: UpdateOptions = {},
 ): T | null | undefined {
   const unlock = lockFile(path, recoverStale)
   const tmp = `${path}.${process.pid}.tmp`
@@ -210,8 +269,9 @@ export function updateJson<T>(
     if (next === null) {
       unlinkIfThere(path)
     } else if (next !== undefined) {
-      writeFileSync(tmp, JSON.stringify(next), mode === undefined ? undefined : { mode })
+      writeSynced(tmp, JSON.stringify(next), mode, 'w', sync)
       renameWithRetry(tmp, path)
+      if (sync) syncFolder(path)
     }
     return next
   } finally {

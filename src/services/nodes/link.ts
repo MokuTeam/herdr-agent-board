@@ -668,6 +668,9 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
         `the door's node.api is ${isObject(node) ? said(node.api) : 'none'}, this board's ${NODE_API}`,
       )
     if (node.id !== device.id) return refuse('device', `the door is ${said(node.id)}'s`)
+    // Its masters.json does not read and has no good copy (#1232): no token works until it is fixed there.
+    if (node.damaged === 'masters')
+      return refuse('masters', "the node's masters.json is damaged and has no good copy: board doctor on the node")
     if (closed) return
     door = o
     const held = { ac: new AbortController(), drop: null as Drop | null }

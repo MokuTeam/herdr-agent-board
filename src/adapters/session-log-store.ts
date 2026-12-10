@@ -7,7 +7,7 @@
 //
 // Each file is written to a temp file and renamed over the old one, so a crash leaves either the
 // old file or the new one. A conversation is private: files 0600, folders 0700.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   blobName,
@@ -18,7 +18,7 @@ import {
   readEventLines,
   type SessionEvent,
 } from '../core/session-log.ts'
-import { renameWithRetry, replaceFile, withLock } from './json-store.ts'
+import { renameWithRetry, replaceFile, syncFolder, withLock, writeSynced } from './json-store.ts'
 import { sessionLogsDir } from './paths.ts'
 
 const PRIVATE = 0o600
@@ -95,14 +95,19 @@ export function putSessionBlobs(id: string, blobs: ReadonlyMap<string, Uint8Arra
   for (const [sha, bytes] of blobs) if (blobName(bytes) !== sha) throw new Error(`blob ${sha} does not fit its bytes`)
   if (!blobs.size) return
   made(join(sessionLogDir(id), 'blobs'))
+  let written: string | null = null
   for (const [sha, bytes] of blobs) {
     const path = blobFile(id, sha)
     if (readSessionBlob(id, sha)) continue
     const tmp = `${path}.${process.pid}.tmp`
-    writeFileSync(tmp, bytes, { mode: PRIVATE })
+    // on disk before it takes its name: a crash never leaves a blob of zeros (json-store.ts writeSynced)
+    writeSynced(tmp, bytes, PRIVATE)
     chmodSync(tmp, PRIVATE)
     renameWithRetry(tmp, path)
+    written = path
   }
+  // The folder once, after the last name it got.
+  if (written) syncFolder(written)
 }
 
 /** The bytes of a blob, or null when it is missing or its bytes no longer fit its name. */

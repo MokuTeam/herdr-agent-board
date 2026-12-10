@@ -680,7 +680,8 @@ export function takeLocalBackup(id: string, now: number = Date.now()): BackupMan
         f.rel.endsWith('id_ed25519') ||
         f.rel.endsWith('door-cert.pem') ||
         f.rel.endsWith('door-key.pem') ||
-        f.rel.endsWith('masters.json') ||
+        // masters.json, its good copy, the damaged ones set aside and masters-seen.json (#1232)
+        /(^|\/)masters[.-]/.test(f.rel) ||
         f.rel.endsWith('backup-key.json') ||
         (f.rel.startsWith('nodes/') && f.rel.endsWith('.json')) ||
         (f.rel.startsWith('schedule/') && f.rel.endsWith('.json'))

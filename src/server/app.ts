@@ -2579,7 +2579,7 @@ export async function startServer({
           home: homedir(),
         }),
     })
-    const nodeStore = createNodeStore()
+    const nodeStore = createNodeStore({ log })
     doorStore = nodeStore
     const nodeJoin = createNodeJoinStore()
     const nodeHandover = createNodeHandover({

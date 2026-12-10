@@ -15,7 +15,8 @@ async function main(): Promise<void> {
   if (!snapshot) return
   const file = agyUsageFile()
   mkdirSync(dirname(file), { recursive: true })
-  replaceFile(file, JSON.stringify(snapshot))
+  // a cache written on every refresh: whole, but not waited on to the disk (the next refresh writes it again)
+  replaceFile(file, JSON.stringify(snapshot), undefined, undefined, false)
 }
 
 main().catch(() => {})
