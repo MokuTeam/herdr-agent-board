@@ -6,6 +6,7 @@ import { mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { applyTodo, type Todo, type TodoOp, todosOf } from '../core/todos.ts'
 import type { Card } from '../core/types.ts'
+import { readClearMove } from './claude-clear.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { cardsDir } from './paths.ts'
 
@@ -19,7 +20,17 @@ export function readCard(key: string): Card | null {
 }
 
 /** The project role is owned by the native card on the device running the session. */
-export const isProjectMaster = (key: string): boolean => readCard(key)?.teamMaster === true
+export function isProjectMaster(key: string): boolean {
+  const seen = new Set<string>()
+  while (!seen.has(key)) {
+    if (readCard(key)?.teamMaster === true) return true
+    const move = readClearMove(key)
+    if (!move) return false
+    seen.add(key)
+    key = move.from
+  }
+  return false
+}
 
 /** A change to a card: any field, or '' to clear it. */
 export type CardPatch = { [K in keyof Card]?: Card[K] | '' }

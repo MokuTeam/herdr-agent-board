@@ -32,6 +32,7 @@ const statusCommand =
 const ourHook = { hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }
 // The same hook on a question form, before its dialog opens (core/held-question.ts).
 const ourAsk = { matcher: 'AskUserQuestion', ...ourHook }
+const ourClear = { matcher: 'clear', ...ourHook }
 const settingsOf = (settings: Record<string, unknown>) => settings.hooks as Record<string, unknown>
 const ourStatusLine = { type: 'command', command: statusCommand }
 
@@ -57,6 +58,7 @@ describe('planSettings', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         PreToolUse: [ourAsk],
       },
       statusLine: ourStatusLine,
@@ -75,6 +77,7 @@ describe('planSettings', () => {
         SessionStart: [own, ourHook],
         Stop: [own, ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         UserPromptSubmit: [ourHook],
         PreToolUse: [ourAsk],
       },
@@ -110,6 +113,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
   })
@@ -125,6 +129,7 @@ describe('planSettings', () => {
       PreToolUse: [guard, ourAsk, toast],
       Stop: [ourHook, { hooks: [notify] }],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
     })
     // main's hook under PreToolUse, or ours from another copy: one entry of ours, this copy's.
@@ -183,6 +188,7 @@ describe('planSettings', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         PreToolUse: [ourAsk],
       },
       statusLine: ourStatusLine,
@@ -196,7 +202,15 @@ describe('planSettings', () => {
     const first = planSettings({ hooks: { SessionStart: [own] } }, paths).settings
     const second = planSettings(first, paths)
     assert.deepEqual(second.settings, first)
-    assert.deepEqual(second.replaced, [hookCommand, hookCommand, hookCommand, hookCommand, hookCommand, statusCommand])
+    assert.deepEqual(second.replaced, [
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      statusCommand,
+    ])
     assert.equal(second.statusLineSet, true)
   })
 
@@ -218,6 +232,7 @@ describe('planSettings', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         PreToolUse: [ourAsk],
       })
     assert.deepEqual(planSettings({ hooks: { SessionStart: {}, PreToolUse: 5 } }, paths).settings.hooks, {
@@ -225,6 +240,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
   })
@@ -237,6 +253,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
   })
@@ -248,6 +265,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
     assert.equal(quote('C:\\Program Files\\Bun\\bun.exe'), '"C:/Program Files/Bun/bun.exe"')

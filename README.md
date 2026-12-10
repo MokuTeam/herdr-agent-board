@@ -2624,7 +2624,9 @@ it); Claude keeps the conversation on disk, so it can come back.
   session id are included in "Archive the sleeping ones".
 - Choose **Mark as project master** from the session card's menu to protect its tab during
   sleep and keep its card, history and assignments on the board. The role follows an explicit
-  harness switch. The archive and its Idle tidy-ups leave project masters on the board.
+  harness switch. With the current Board hooks installed in its Claude profile, `/clear` also
+  carries the card to the new SID when Claude reports both ends of the change in the same process,
+  terminal and profile. The archive and its Idle tidy-ups leave project masters on the board.
 - Many at once: the menu of the "Idle" column (its head, or a lane's "Idle" in a narrow window)
   and a lane's menu offer "Archive the sleeping ones": asleep for over a day, 3 days, a week, or
   all of them, each with its count. Only sleeping sessions in "Idle": those that wait on you or

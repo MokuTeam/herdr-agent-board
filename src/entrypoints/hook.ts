@@ -23,7 +23,7 @@
 // is left to herdr's own `claude --resume <id>`, and nothing more is read or started for it.
 // Claude Code waits for it: an empty or broken input ends it at once, silently, with exit code 0.
 import { homedir } from 'node:os'
-import { type CardPatch, readCard, writeCard } from '../adapters/cards.ts'
+import { type CardPatch, isProjectMaster, readCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -111,6 +111,18 @@ async function main(): Promise<void> {
   const sid = input.session_id
   const pane = process.env.HERDR_PANE_ID
   if (!sid || typeof sid !== 'string' || !pane) return
+  const nativeClaude = process.env.HERDR_ENV === '1' && !process.env.PI_CODING_AGENT && !input.agent_id
+  if (event === 'SessionEnd') {
+    if (nativeClaude && input.reason === 'clear' && isProjectMaster(sid)) {
+      const { noteClaudeClear } = await import('../adapters/claude-clear.ts')
+      await noteClaudeClear('end', sid, pane, inheritedProfileDir())
+    }
+    return
+  }
+  if (event === 'SessionStart' && input.source === 'clear' && nativeClaude) {
+    const { noteClaudeClear } = await import('../adapters/claude-clear.ts')
+    await noteClaudeClear('start', sid, pane, inheritedProfileDir()).catch(() => {})
+  }
   if (event === 'PreToolUse') {
     const asking = heldQuestionOf(input, Date.now())
     if (asking) writeCard(sid, { asking })
