@@ -844,3 +844,52 @@ test('#250: a sleeper moved to Work wakes there, its entry naming Work; one awak
     ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
   ])
 })
+
+for (const restart of [true, false]) {
+  test(`#1209: a session killed while wake ${restart ? 'was restarting' : 'stalled'} for an hour comes back asleep`, async () => {
+    const pane = claudePane('w1:p1', SID)
+    const w = world({ panes: [pane], shells: { 'w1:p1': 'bash' } })
+    runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+    let engine = createWakeEngine(w.deps)
+    await engine.remember()
+
+    Object.assign(pane, { agent: null, agent_session: null })
+    rmSync(join(w.work, 'sessions', '1.json'))
+    w.clock.at += HOUR
+    if (restart) engine = createWakeEngine(w.deps)
+    await engine.remember()
+
+    expect(await engine.sleeping()).toMatchObject([{ session: SID, pane: 'w1:p1', exited: true }])
+    expect(w.log.filter(line => line.includes('was exited'))).toEqual([
+      'Billing in w1:p1 was exited, wakeable from now on: no agent there and not running anywhere, last seen 60 min ago',
+    ])
+
+    startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 2 })
+    expect(await engine.wake('Billing')).toMatchObject({ ok: true })
+    expect(typed(w.io)).toEqual([
+      ['pane', 'send-keys', 'w1:p1', 'ctrl+u'],
+      ['pane', 'run', 'w1:p1', ":; printf '\\033[<99u\\033[>4;0m'"],
+      ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
+    ])
+  })
+}
+
+test('#1209: with wake looking all along, a pane agentless for longer than the window stays out', async () => {
+  const pane = claudePane('w1:p1', SID)
+  const w = world({ panes: [pane] })
+  runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+
+  // Claude left the pane, its registry still listing it for longer than the window.
+  Object.assign(pane, { agent: null, agent_session: null })
+  for (let minute = 0; minute < 12; minute++) {
+    w.clock.at += 60_000
+    await engine.remember()
+  }
+  rmSync(join(w.work, 'sessions', '1.json'))
+  await engine.remember()
+
+  expect(await engine.sleeping()).toEqual([])
+  expect(w.log.filter(line => line.includes('was exited'))).toEqual([])
+})

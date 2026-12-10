@@ -2298,10 +2298,14 @@ wake, keeps its session up until it has been read through (a round for every 64 
 `bun src/entrypoints/wake.ts --reap-dry`, in the plugin's folder, prints the verdict for every
 Claude pane without putting anything to sleep.
 
-**A session you `/exit` yourself** counts as asleep too while its pane stays open, reaper on or
-not: within 15 seconds its pane is marked `💤` and its card offers Wake, and ListAgents,
-SendMessage and Telegram take it for asleep. Only sessions seen running in the last 10 minutes
-count, so an old shell stays a shell. Close the pane to be done with a session for good.
+**A session you `/exit` yourself**, or one that was killed, counts as asleep too while its pane
+stays open, reaper on or not: within 15 seconds its pane is marked `💤` and its card offers Wake,
+and ListAgents, SendMessage and Telegram take it for asleep. Only sessions seen running within 10
+minutes of wake's last look count, so an old shell stays a shell, while one killed as wake was
+stalled or restarting is not lost. A killed Claude can leave its terminal's keyboard modes on, so
+in a bash, zsh, fish or other POSIX shell wake runs a `printf` that resets them before such a
+session's wake line. A line the shell answers with "command not found" fails the wake, and the
+modes are reset for the next try. Close the pane to be done with a session for good.
 
 **Its pane given back.** Once Claude has left, wake closes the pane where the session comes back
 in the same Telegram topic ([Telegram](#telegram): a workspace's first tab is `topic:<workspace>`,

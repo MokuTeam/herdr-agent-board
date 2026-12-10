@@ -1,8 +1,9 @@
 // Wake's files in the board's state folder: the session file (`wake-sessions.json`, the last Claude
-// session seen in each pane, core/wake/sessions.ts), wake's status (`wake-status.json`,
-// core/wake/status.ts) and wake's log (`wake.log`). The session file has one writer, the wake
-// process: it saves it atomically, and sets a file that does not read as sessions aside instead of
-// overwriting it (a copy of it, when only some entries do not read). The board only peeks at it.
+// session seen in each pane, core/wake/sessions.ts), when wake last looked (`wake-look.json`),
+// wake's status (`wake-status.json`, core/wake/status.ts) and wake's log (`wake.log`). The session
+// file has one writer, the wake process: it saves it atomically, and sets a file that does not read
+// as sessions aside instead of overwriting it (a copy of it, when only some entries do not read).
+// The board only peeks at it.
 // The status file is written atomically too, its unknown fields kept. The log is rotated to
 // `wake.log.1` past 2 MB. Wake's start holds `wake-start.lock` while it runs, so two starts never
 // open two panes. The takeover of the separate herdr-wake plugin leaves its marker
@@ -235,6 +236,22 @@ export function peekWakeSessions(file = wakeSessionsFile()): WakeSessions {
   } catch {
     return {}
   }
+}
+
+/** When wake last looked, as saved beside its session file (#1209); null when not known. */
+export function readWakeLook(file: string): number | null {
+  try {
+    const raw = parsed(readText(file) ?? '')
+    return isRecord(raw) && isCount(raw.at) ? raw.at : null
+  } catch {
+    return null
+  }
+}
+
+/** Atomic. Throws when it cannot be written. */
+export function writeWakeLook(at: number, file: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  replaceFile(file, `${JSON.stringify({ at })}\n`)
 }
 
 /** Wake's status file (core/wake/status.ts) as it is: null when there is none or it does not read as one. */

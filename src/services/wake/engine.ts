@@ -37,10 +37,12 @@ import {
   peekWakeSessions,
   readAgySleepers,
   readPiSleepers,
+  readWakeLook,
   readWakeSessions,
   saveAgySleepers,
   savePiSleepers,
   saveWakeSessions,
+  writeWakeLook,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT, agyPaneName, isAgySession } from '../../core/agy.ts'
@@ -384,6 +386,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         deps.log(text)
       })
   if (setAside) save()
+  // When wake last looked (#1209): on disk, so a restart does not forget it.
+  const lookFile = join(dirname(deps.sessionsFile), 'wake-look.json')
+  let lookedAt = readWakeLook(lookFile)
 
   // pi's sleepers (#178): the same one writer, in a file of their own.
   const piFile = deps.piFile ?? join(dirname(deps.sessionsFile), 'wake-pi.json')
@@ -501,6 +506,17 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
+  /** The look done, for the next one (#1209); a failed save is logged. */
+  function saveLook(at: number): void {
+    lookedAt = at
+    if (deps.readOnly) return
+    try {
+      writeWakeLook(at, lookFile)
+    } catch (err) {
+      deps.log(`could not save ${lookFile}: ${messageOf(err)}`)
+    }
+  }
+
   function put(pane: string, entry: WakeEntry): void {
     sessions = { ...sessions, [pane]: entry }
     save()
@@ -606,15 +622,19 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         ...(profile !== undefined && { profile }),
       })
     }
-    const r = rememberSeen(seen.snap, sessions, live, now(), leftAlone())
+    const r = rememberSeen(seen.snap, sessions, live, now(), leftAlone(), lookedAt ?? now())
     if (r.changed) {
       sessions = r.sessions
       save()
     }
     for (const pane of r.exited) {
       const s = sessions[pane]
-      deps.log(`${s?.name || s?.title || ''} in ${pane} was exited, wakeable from now on`)
+      const ago = Math.round((now() - (s?.seen_at ?? now())) / 60_000)
+      deps.log(
+        `${s?.name || s?.title || ''} in ${pane} was exited, wakeable from now on: no agent there and not running anywhere, last seen ${ago} min ago`,
+      )
     }
+    saveLook(seen.snap.takenAt ?? now())
     for (const { pane, label } of r.renames) await deps.herdr.rename(pane, label).catch(() => {})
     forgetArchived()
     await rememberPi(seen.snap)
@@ -1738,7 +1758,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    */
   async function wakeIn(pane: string, entry: WakeEntry, set: ProfileSet, fresh = false): Promise<WakeOutcome> {
     const dir = entry.profileDir ?? defaultProfileDir(homedir(), platform)
-    const target = { pane, session: entry.session, profile: lineProfile(set, dir) }
+    const target = { pane, session: entry.session, profile: lineProfile(set, dir), exited: entry.exited }
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
     const { resumeLarge } = deps.settings()
     const name = entry.name || entry.title
