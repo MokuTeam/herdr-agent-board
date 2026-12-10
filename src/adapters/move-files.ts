@@ -18,7 +18,7 @@ import {
   unlinkSync,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { trustedKey, withTrust } from '../core/move.ts'
+import { hasOwnTrust, trustedKey, withTrust } from '../core/move.ts'
 import { projectFolderName } from '../core/resume.ts'
 import { renameWithRetry, replaceFile } from './json-store.ts'
 
@@ -205,7 +205,7 @@ export function grantTrust(
   platform: string = process.platform,
 ): 'copied' | 'trusted' | 'none' {
   const target = readState(file)
-  if (cwd && trustedKey(target, cwd) !== null) return 'trusted'
+  if (hasOwnTrust(target, cwd)) return 'trusted'
   const next = withTrust({ projects: { [cwd]: { hasTrustDialogAccepted: true } } }, target, cwd, platform)
   if (!next) return 'none'
   const mode = process.platform === 'win32' ? undefined : statSync(file).mode & 0o777
@@ -233,7 +233,7 @@ export function copyTrust(
   platform: string = process.platform,
 ): 'copied' | 'trusted' | 'none' {
   const target = readState(toFile)
-  if (cwd && trustedKey(target, cwd) !== null) return 'trusted'
+  if (hasOwnTrust(target, cwd)) return 'trusted'
   const next = withTrust(readState(fromFile), target, cwd, platform)
   if (!next) return 'none'
   const mode = process.platform === 'win32' ? undefined : statSync(toFile).mode & 0o777

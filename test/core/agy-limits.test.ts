@@ -362,7 +362,7 @@ describe('planAgySettings', () => {
     expect(fresh.settings.permissions).toEqual({ allow: ['command(board)'] })
     expect(fresh.settings.statusLine).toEqual({
       type: 'command',
-      command: `"/usr/bin/bun" "${script}"`,
+      command: `bun "${script}"`,
       stack_with_default: true,
     })
 
@@ -373,7 +373,7 @@ describe('planAgySettings', () => {
       script,
     )
     expect(moved.statusLineSet).toBe(true)
-    expect((moved.settings.statusLine as { command: string }).command).toContain(script)
+    expect((moved.settings.statusLine as { command: string }).command).toBe(`bun "${script}"`)
 
     // Foreign user statusLine (command or non-command object like { enabled: false }) is left untouched.
     const foreign = planAgySettings(
@@ -390,14 +390,57 @@ describe('planAgySettings', () => {
     expect(nonCmd.statusLineSet).toBe(false)
     expect(nonCmd.settings.statusLine).toEqual({ enabled: false })
 
-    // Windows paths, spaces, %, and Cyrillic survive quoting and re-recognition.
+    // Windows paths with spaces/%, without 8.3 shortener, are left untouched rather than writing broken quotes.
     const winScript = 'C:\\Users\\Анна 100%\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts'
     const winBun = 'C:\\Users\\Анна 100%\\.bun\\bin\\bun.exe'
-    const winPlan = planAgySettings({}, winBun, winScript)
+    const unshortenableWin = planAgySettings({ permissions: { allow: ['x'] } }, winBun, winScript)
+    expect(unshortenableWin).toEqual({
+      settings: { permissions: { allow: ['x'] } },
+      statusLineSet: false,
+      reason: 'unshortenable',
+    })
+
+    // With an 8.3 shortener, Windows paths with spaces become unquoted (including migrating quoted bun.exe).
+    const shortWin = 'C:/Users/836D~1/herdr-agent-board/src/entrypoints/agy-statusline.ts'
+    const winPlan = planAgySettings({}, winBun, winScript, { shorten: () => shortWin })
     expect(winPlan.statusLineSet).toBe(true)
-    expect((winPlan.settings.statusLine as { command: string }).command).toBe(
-      '"C:/Users/Анна 100%/.bun/bin/bun.exe" "C:/Users/Анна 100%/herdr-agent-board/src/entrypoints/agy-statusline.ts"',
+    expect((winPlan.settings.statusLine as { command: string }).command).toBe(`bun ${shortWin}`)
+    expect(planAgySettings(winPlan.settings, winBun, winScript, { shorten: () => shortWin }).statusLineSet).toBe(true)
+
+    const migrated = planAgySettings(
+      {
+        statusLine: {
+          type: 'command',
+          command:
+            '"C:/Users/Анна 100%/.bun/bin/bun.exe" "C:/Users/Анна 100%/herdr-agent-board/src/entrypoints/agy-statusline.ts"',
+          stack_with_default: true,
+        },
+      },
+      winBun,
+      winScript,
+      { shorten: () => shortWin },
     )
-    expect(planAgySettings(winPlan.settings, winBun, winScript).statusLineSet).toBe(true)
+    expect(migrated.statusLineSet).toBe(true)
+    expect((migrated.settings.statusLine as { command: string }).command).toBe(`bun ${shortWin}`)
+
+    // Clean Windows paths omit quotes so agy's whitespace-split runner never passes literal quotes to bun.exe.
+    const cleanWin = planAgySettings({}, winBun, 'C:\\Work\\agent-board\\src\\entrypoints\\agy-statusline.ts')
+    expect(cleanWin.statusLineSet).toBe(true)
+    expect((cleanWin.settings.statusLine as { command: string }).command).toBe(
+      'bun C:/Work/agent-board/src/entrypoints/agy-statusline.ts',
+    )
+
+    // Windows paths with spaces use 8.3 short paths when provided, avoiding quotes too.
+    const spacedWin = planAgySettings(
+      {},
+      winBun,
+      'C:\\Users\\John Doe\\herdr-agent-board\\src\\entrypoints\\agy-statusline.ts',
+      {
+        shorten: () => 'C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts',
+      },
+    )
+    expect((spacedWin.settings.statusLine as { command: string }).command).toBe(
+      'bun C:/Users/JOHNDO~1/herdr-agent-board/src/entrypoints/agy-statusline.ts',
+    )
   })
 })

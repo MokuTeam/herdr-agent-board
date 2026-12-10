@@ -6,17 +6,27 @@
 // Roles are keys. A board without either key sees nothing of this anywhere; one board may hold both:
 //   "nodes": { "id": "laptop", "order": ["server-1", "local"], "devices": { "server-1": { ... } } }
 //   "node": { "id": "server-1", "port": 12430, "workRoot": "~/work" }
+//   optional on a node: "repos": { "<host>/<path>": "<folder>" }, "worktreeRoot": "<folder>" (#816)
 import { type BoardAgyLimits, boardAgyLimitsOf } from './agy-limits.ts'
+import { normalizeDeviceColor } from './device-color.ts'
+import { type DeviceMarker, deviceMarkerOf, markerConfigOf } from './device-marker.ts'
 import { type GitFacts, gitFactsOf } from './git-access.ts'
 import { isRoutableNodeAddress, plainAddress } from './mokupilot-mode.ts'
-import { DEVICE_ID, isDevice, LOCAL, parseNodeKey } from './node-key.ts'
+import {
+  DEVICE_ID,
+  isDevice,
+  LOCAL,
+  matchNodeKey,
+  NODE_PORT,
+  parseNodeKey,
+  resolveBoardKey,
+  validMasterUrl,
+} from './node-key.ts'
+import { repoAddress } from './portable.ts'
 import { hasUnprintable } from './team.ts'
 
 // The device id and the prefixed keys live in a leaf module the page can import (core/node-key.ts).
-export { DEVICE_ID, LOCAL, parseNodeKey }
-
-/** The node's door, on 127.0.0.1, when `node.port` and a link's `port` do not say. */
-export const NODE_PORT = 12430
+export { DEVICE_ID, LOCAL, matchNodeKey, NODE_PORT, parseNodeKey, resolveBoardKey, validMasterUrl }
 
 export type LinkConfig =
   | { kind: 'ssh'; host: string; sshPort: number; user: string; port: number }
@@ -27,6 +37,8 @@ export type LinkConfig =
 export interface DeviceConfig {
   id: string
   title: string
+  /** Optional colour id or #rrggbb hex for the card corner and Settings, Devices legend (#758). */
+  color?: string
   /** null: this computer (`local`). */
   link: LinkConfig | null
   /** null until the board writes them from the device's first status. */
@@ -56,10 +68,23 @@ export interface DeviceConfig {
    */
   giveSecrets?: false
   /**
-   * Whether this device is opted in to the MokuPilot node bridge (#730): `pilotBridge: true` enables
-   * `/open`, `/sessions`, the reverse bridge stream, and registered-node viewer link bypass. Off by default.
+   * Whether the MokuPilot node bridge is off for this device (#730, #738): `pilotBridge: false`
+   * turns off `/open`, `/sessions`, the reverse bridge stream, and registered-node viewer link
+   * bypass; absent, it is on. Only here when off.
    */
-  pilotBridge?: true
+  pilotBridge?: false
+  /**
+   * Whether this board takes a request the device relays (#764, services/nodes/master-relay.ts) as
+   * the owner's, held to what the owner may do from away: `owner: false` turns it off; absent, it is
+   * on, as the machines are one mesh of the owner's (design 10, Trust). Only here when off.
+   */
+  owner?: false
+  /**
+   * The device keeps its own profiles (#802): they are the originals (the old master after a
+   * handover), so no bundle is ever sent there. A start checks only that the profile is there and
+   * starts without a sync. Only here when on.
+   */
+  ownProfiles?: true
 }
 
 /**
@@ -87,6 +112,19 @@ export interface NodesConfig {
    */
   devices: Record<string, DeviceConfig>
   problems: NodesProblem[]
+  /**
+   * Where this computer clones a repository a node's session started a session from (#760), when
+   * it runs that session itself: `<workRoot>/<host>/<path>`, as a node's own `workRoot`. Absent: `~/work`.
+   */
+  workRoot?: string
+  /**
+   * Checkouts of this computer by a repository's address (#988), e.g.
+   * `{ "github.com/acme/atlas": "~/Projects/atlas" }`: a device move to the master for a session
+   * that never ran here uses that checkout before other known folders or cloning under `workRoot`.
+   */
+  repos?: Record<string, string>
+  /** How a card shows its machine (#789, core/device-marker.ts); absent: today's corner. */
+  marker?: DeviceMarker
 }
 
 export interface NodeConfig {
@@ -96,8 +134,27 @@ export interface NodeConfig {
   listen: 'loopback' | 'tailnet'
   tls: boolean
   relay: { host: string; sshPort: number; user: string; socket: string } | null
-  /** Whether MokuPilot on this node may call sessions via its remote master (#730). Off by default. */
-  pilotBridge?: true
+  /** Whether MokuPilot on this node may call sessions via its remote master (#730, #738). `false` turns it off; absent, on. */
+  pilotBridge?: false
+  /**
+   * This node keeps its own profiles (#802): it refuses every bundle a master sends and says so in
+   * its status. Set by the handover on the old master; absent, it takes bundles as before.
+   */
+  ownProfiles?: true
+  /**
+   * Checkouts of this computer by a repository's address (#816), e.g.
+   * `{ "github.com/acme/atlas": "~/Projects/atlas" }`: a start for that repository runs there
+   * before any checkout the node finds by itself, and never in a clone under `workRoot`.
+   * Addresses as core/portable.ts repoAddress gives them, compared in lower case.
+   */
+  repos?: Record<string, string>
+  /**
+   * Where a start that cannot run in an owner's own checkout as it is gets its worktree (#816):
+   * `<worktreeRoot>/<checkout's folder name>/<branch>`. Absent: `<workRoot>/worktree`.
+   */
+  worktreeRoot?: string
+  /** Require new processes to use verified project folders on this device (#1145). */
+  folders?: 'strict'
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -117,9 +174,10 @@ const given = (v: unknown): boolean => v !== undefined && v !== null
 const bare = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
-const TOP_KEYS = ['id', 'order', 'whenFull', 'lanes', 'relay', 'devices']
+const TOP_KEYS = ['id', 'order', 'whenFull', 'lanes', 'relay', 'devices', 'workRoot', 'repos', 'marker']
 const DEVICE_KEYS = [
   'title',
+  'color',
   'link',
   'maxSessions',
   'minFreeMemMb',
@@ -134,6 +192,8 @@ const DEVICE_KEYS = [
   'accept',
   'giveSecrets',
   'pilotBridge',
+  'owner',
+  'ownProfiles',
 ]
 const LINK_KEYS: Record<LinkConfig['kind'], string[]> = {
   ssh: ['kind', 'host', 'sshPort', 'user', 'port'],
@@ -142,7 +202,31 @@ const LINK_KEYS: Record<LinkConfig['kind'], string[]> = {
   direct: ['kind', 'url'],
 }
 const RELAY_KEYS = ['host', 'sshPort', 'user']
-const NODE_KEYS = ['id', 'port', 'workRoot', 'listen', 'tls', 'relay', 'pilotBridge']
+const NODE_KEYS = [
+  'id',
+  'port',
+  'workRoot',
+  'listen',
+  'tls',
+  'relay',
+  'pilotBridge',
+  'ownProfiles',
+  'repos',
+  'worktreeRoot',
+  'folders',
+]
+
+/** `node.repos` (#816) as given, or null when it does not check out: an address each key, a folder each value. */
+function reposOf(raw: unknown): Record<string, string> | null {
+  if (!isObject(raw)) return null
+  const out = bare<string>()
+  for (const [address, folder] of Object.entries(raw)) {
+    if (repoAddress(`https://${address}`) !== address.replace(/^[^/]+/, h => h.toLowerCase())) return null
+    if (!isText(folder, 1024)) return null
+    out[address] = folder
+  }
+  return out
+}
 
 type Flag = (key: string, why: string) => void
 
@@ -320,8 +404,16 @@ function deviceOf(
     if (typeof v !== 'boolean') flag(key, 'type')
     return v === true
   }
-  const title = o.title === undefined ? id : typeof o.title === 'string' ? o.title.trim() : ''
+  const defaultTitle = id === LOCAL ? selfId : id
+  const rawTitle = o.title === undefined ? defaultTitle : typeof o.title === 'string' ? o.title.trim() : ''
+  const title = rawTitle.toLowerCase() === LOCAL ? defaultTitle : rawTitle
   if (!isText(title, 200)) flag('title', 'type')
+  let color: string | undefined
+  if (given(o.color)) {
+    const normColor = normalizeDeviceColor(o.color)
+    if (normColor) color = normColor
+    else flag('color', 'type')
+  }
   const profiles = bare<string>()
   if (o.profiles !== undefined) {
     if (!isObject(o.profiles)) flag('profiles', 'type')
@@ -341,9 +433,14 @@ function deviceOf(
   if (o.sinks !== undefined && !isObject(o.sinks)) flag('sinks', 'type')
   if (o.giveSecrets !== undefined && typeof o.giveSecrets !== 'boolean') flag('giveSecrets', 'type')
   if (o.pilotBridge !== undefined && typeof o.pilotBridge !== 'boolean') flag('pilotBridge', 'type')
+  if (o.owner !== undefined && typeof o.owner !== 'boolean') flag('owner', 'type')
+  if (id === LOCAL && o.owner !== undefined) flag('owner', 'local')
+  if (o.ownProfiles !== undefined && typeof o.ownProfiles !== 'boolean') flag('ownProfiles', 'type')
+  if (id === LOCAL && o.ownProfiles !== undefined) flag('ownProfiles', 'local')
   const device: DeviceConfig = {
     id,
     title,
+    ...(color && { color }),
     link,
     maxSessions: num('maxSessions', n => Number.isInteger(n) && n >= 1),
     minFreeMemMb: num('minFreeMemMb', n => Number.isInteger(n) && n >= 0),
@@ -357,7 +454,9 @@ function deviceOf(
     mcp,
     accept: words('accept'),
     ...(o.giveSecrets === false && { giveSecrets: false as const }),
-    ...(o.pilotBridge === true && { pilotBridge: true as const }),
+    ...(o.pilotBridge === false && { pilotBridge: false as const }),
+    ...(o.owner === false && { owner: false as const }),
+    ...(o.ownProfiles === true && { ownProfiles: true as const }),
   }
   return ok ? device : null
 }
@@ -444,7 +543,42 @@ export function nodesConfig(raw: unknown, hostName = ''): NodesConfig | null {
   for (const dev of Object.keys(devices)) if (dev !== LOCAL && !order.includes(dev)) order.push(dev)
   if (!order.includes(LOCAL)) order.push(LOCAL)
 
-  return { id, order, whenFull, lanes, relay, devices, problems }
+  let workRoot: string | undefined
+  if (isText(raw.workRoot, 1024)) workRoot = raw.workRoot
+  else if (given(raw.workRoot)) flag('workRoot', 'type')
+
+  const repos = given(raw.repos) ? reposOf(raw.repos) : null
+  if (given(raw.repos) && !repos) flag('repos', 'type')
+
+  let marker: DeviceMarker | undefined
+  if (given(raw.marker)) {
+    const m = deviceMarkerOf(raw.marker)
+    if (m) marker = m
+    else flag('marker', 'type')
+  }
+
+  return {
+    id,
+    order,
+    whenFull,
+    lanes,
+    relay,
+    devices,
+    problems,
+    ...(workRoot !== undefined && { workRoot }),
+    ...(repos && Object.keys(repos).length > 0 && { repos }),
+    ...(marker && { marker }),
+  }
+}
+
+/**
+ * The placer's memory floor for this computer, `nodes.devices.local.minFreeMemMb`, when config.json's
+ * `nodes` sets one: the memory guard's default action level (core/housekeeping.ts
+ * resolveMemoryThresholds). Null without `nodes` (a standalone node too).
+ */
+export function localMinFreeMb(raw: unknown): number | null {
+  const local = nodesConfig(raw)?.devices.local
+  return local && typeof local.minFreeMemMb === 'number' ? local.minFreeMemMb : null
 }
 
 /** config.json's `node` and what does not check out in it. */
@@ -459,6 +593,11 @@ function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesPro
   if (given(raw.listen) && raw.listen !== 'loopback' && raw.listen !== 'tailnet') flag('listen', 'type')
   if (given(raw.tls) && typeof raw.tls !== 'boolean') flag('tls', 'type')
   if (given(raw.pilotBridge) && typeof raw.pilotBridge !== 'boolean') flag('pilotBridge', 'type')
+  if (given(raw.ownProfiles) && typeof raw.ownProfiles !== 'boolean') flag('ownProfiles', 'type')
+  const repos = given(raw.repos) ? reposOf(raw.repos) : null
+  if (given(raw.repos) && !repos) flag('repos', 'type')
+  if (given(raw.folders) && raw.folders !== 'strict') flag('folders', 'type')
+  if (given(raw.worktreeRoot) && !isText(raw.worktreeRoot, 1024)) flag('worktreeRoot', 'type')
   const relay = given(raw.relay)
     ? (relayOf(raw.relay, [...RELAY_KEYS, 'socket'], problems) as NodeConfig['relay'])
     : null
@@ -472,7 +611,11 @@ function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesPro
       listen: (raw.listen as NodeConfig['listen'] | null | undefined) ?? 'loopback',
       tls: raw.tls === true,
       relay,
-      ...(raw.pilotBridge === true && { pilotBridge: true as const }),
+      ...(raw.pilotBridge === false && { pilotBridge: false as const }),
+      ...(raw.ownProfiles === true && { ownProfiles: true as const }),
+      ...(repos && Object.keys(repos).length > 0 && { repos }),
+      ...(raw.folders === 'strict' && { folders: 'strict' as const }),
+      ...(typeof raw.worktreeRoot === 'string' && { worktreeRoot: raw.worktreeRoot }),
     },
     problems,
   }
@@ -484,6 +627,14 @@ function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesPro
  */
 export function nodeConfig(raw: unknown): NodeConfig | null {
   return readNode(raw).config
+}
+
+/**
+ * True when this board is a node and not a master too (`node` checks out, no `nodes`): what the
+ * master owns (backups of the board's database, adding devices) is not this board's (#701, #777).
+ */
+export function isNodeOnly(cfg: { nodes?: unknown; node?: unknown }): boolean {
+  return nodeConfig(cfg.node) !== null && nodesConfig(cfg.nodes) === null
 }
 
 /** What does not check out in config.json's `node`, for the doctor; empty with no key. */
@@ -500,6 +651,14 @@ export function nodeKey(device: string, key: string): string {
   if (!isDevice(device)) throw new Error(`not a device id: ${JSON.stringify(device)}`)
   if (!key) throw new Error('an empty key')
   return `@${device}:${key}`
+}
+
+/** A node's error code (the master's door or the node's own answer) put into words; any other as it is. */
+export function nodeErrorLine(raw: string, device: string): string {
+  if (raw === 'node-offline') return `node "${device}" is not reachable now`
+  if (raw === 'node-api') return `node "${device}" runs an incompatible board version: update it first`
+  if (raw === 'gone') return 'that session is no longer on the board'
+  return raw
 }
 
 /** Whether a session of this lane may run on another device: `nodes.lanes` is "all" or names it. */
@@ -548,6 +707,10 @@ export function statusShown(s: NodeStatus | null): string {
             : null,
         ]
       : []),
+    // Only from a node that says it (#793): a status without it keys as before.
+    ...(s.updates ? [s.updates] : []),
+    // Only from a node with its own profiles (#802): a status without it keys as before.
+    ...(s.ownProfiles ? ['own-profiles'] : []),
   ])
 }
 
@@ -581,6 +744,18 @@ export interface NodeStatus {
   agyLimits?: BoardAgyLimits | null
   /** Non-internal interface addresses of this node (#700); absent from a node of an older board. */
   addresses?: string[]
+  /**
+   * How its board takes an update (#793): `git` in place in a checkout, `archive` unpacked beside
+   * the plugin; absent from a node of an older board.
+   */
+  updates?: 'git' | 'archive'
+  /** The node keeps its own profiles and takes no bundle (#802, `node.ownProfiles`); absent: it takes them. */
+  ownProfiles?: true
+  /**
+   * A stamp of its MokuTab functions folder (#864, services/node/fn-sync.ts): another one than at the
+   * last sync asks the master for one. Absent without the folder, and from a node of an older board.
+   */
+  functions?: string
   at: number
 }
 
@@ -670,13 +845,16 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       s.addresses.every(a => typeof a === 'string' && a.length > 0 && a.length <= 64) && {
         addresses: [...(s.addresses as string[])],
       }),
+    ...((s.updates === 'git' || s.updates === 'archive') && { updates: s.updates }),
+    ...(s.ownProfiles === true && { ownProfiles: true as const }),
+    ...(typeof s.functions === 'string' && /^[0-9a-f]{64}$/.test(s.functions) && { functions: s.functions }),
     at: s.at as number,
   }
 }
 
 /**
- * Routable non-private addresses configured for non-revoked, bridge-opted-in nodes in `nodes`
- * (`tailnet` address, `ssh` host, `direct` hostname). Relay links and non-opted-in nodes are omitted.
+ * Routable non-private addresses configured for non-revoked, bridge-enabled nodes in `nodes`
+ * (`tailnet` address, `ssh` host, `direct` hostname). Relay links and `pilotBridge: false` nodes are omitted.
  */
 export function configuredNodeAddresses(nodes: NodesConfig | null): string[] {
   if (!nodes) return []
@@ -689,7 +867,7 @@ export function configuredNodeAddresses(nodes: NodesConfig | null): string[] {
     out.push(addr)
   }
   for (const device of Object.values(nodes.devices)) {
-    if (device.revoked || !device.link || device.pilotBridge !== true) continue
+    if (device.revoked || !device.link || device.pilotBridge === false) continue
     if (device.link.kind === 'tailnet') push(device.link.address)
     else if (device.link.kind === 'ssh') push(device.link.host)
     else if (device.link.kind === 'direct') {
@@ -734,6 +912,10 @@ export interface LinkStatus {
 export interface DeviceView {
   id: string
   title: string
+  /** Optional configured colour id or #rrggbb hex (#758). */
+  color?: string
+  /** The master's own device id (`nodes.id`), present on the `local` row so the UI knows its default name even when renamed. */
+  selfId?: string
   /** null: this computer. */
   kind: LinkConfig['kind'] | null
   /** null: this computer, which has no link. */
@@ -775,10 +957,13 @@ export interface DeviceUpdate {
 /** The thresholds, switches and title the Devices panel sets per device (`nodes.devices.<id>`). */
 const DEVICE_SETTINGS = [
   'title',
+  'color',
   'paused',
   'drain',
   'giveSecrets',
   'pilotBridge',
+  'owner',
+  'ownProfiles',
   'maxSessions',
   'minFreeMemMb',
   'maxLoad',
@@ -796,8 +981,9 @@ export type NodesEdit =
   | { op: 'set'; id: string; values: Partial<Record<DeviceSetting, string | boolean | number | null>> }
   | { op: 'lanes'; lanes: 'all' | string[]; shown?: string[] }
   | { op: 'whenFull'; whenFull: 'local' | 'wait' }
+  | { op: 'marker'; marker: DeviceMarker }
 
-const EDIT_OPS = ['order', 'set', 'lanes', 'whenFull']
+const EDIT_OPS = ['order', 'set', 'lanes', 'whenFull', 'marker']
 
 /** What `GET /api/nodes` adds for the panel beside the devices (#510). */
 export interface NodesPanelSettings {
@@ -815,6 +1001,8 @@ export interface NodesPanelSettings {
   hosts?: Record<string, { host: string; sshPort: number }>
   /** Per device with any, the secrets its last syncs gave and those still to be given by hand (#604): names only. */
   secrets?: Record<string, { given: string[]; toGive: string[] }>
+  /** Currently configured `nodes.relay`, omitted when unset. */
+  relay?: { host: string; sshPort: number }
 }
 
 /**
@@ -845,15 +1033,25 @@ export function nodesEditOf(body: Record<string, unknown>): NodesEdit | { error:
     return body.whenFull === 'local' || body.whenFull === 'wait'
       ? { op: 'whenFull', whenFull: body.whenFull }
       : { error: 'whenFull' }
+  // How a card shows its machine (#789): the whole marker, held to the rules nodesConfig reads with.
+  if (body.op === 'marker') {
+    const marker = deviceMarkerOf(body.marker)
+    return marker ? { op: 'marker', marker } : { error: 'marker' }
+  }
   if (typeof body.id !== 'string' || !DEVICE_ID.test(body.id)) return { error: 'id' }
   const values: Partial<Record<DeviceSetting, string | boolean | number | null>> = {}
   for (const key of DEVICE_SETTINGS) {
     if (!Object.hasOwn(body, key)) continue
     const v = body[key]
     const fits =
-      key === 'title'
+      key === 'title' || key === 'color'
         ? v === null || typeof v === 'string'
-        : key === 'paused' || key === 'drain' || key === 'giveSecrets' || key === 'pilotBridge'
+        : key === 'paused' ||
+            key === 'drain' ||
+            key === 'giveSecrets' ||
+            key === 'pilotBridge' ||
+            key === 'owner' ||
+            key === 'ownProfiles'
           ? typeof v === 'boolean'
           : v === null || typeof v === 'number'
     if (!fits) return { error: key }
@@ -864,6 +1062,10 @@ export function nodesEditOf(body: Record<string, unknown>): NodesEdit | { error:
   if (body.id === LOCAL && 'paused' in values) return { error: 'paused' }
   // Nor given secrets: they are this computer's own.
   if (body.id === LOCAL && 'giveSecrets' in values) return { error: 'giveSecrets' }
+  // Nor its relay switched: this computer relays nothing to itself.
+  if (body.id === LOCAL && 'owner' in values) return { error: 'owner' }
+  // Nor its profiles marked its own: they are, and no bundle goes to this computer.
+  if (body.id === LOCAL && 'ownProfiles' in values) return { error: 'ownProfiles' }
   return { op: 'set', id: body.id, values }
 }
 
@@ -884,9 +1086,16 @@ export function applyNodesEdit(
   hostName = '',
 ): { changed: boolean } | { error: string } {
   const next = structuredClone(nodes)
+  const was = nodesConfig(nodes, hostName)
+  const selfId = was?.id ?? deviceIdFromHost(hostName)
   if (edit.op === 'order') next.order = [...edit.ids]
   else if (edit.op === 'whenFull') next.whenFull = edit.whenFull
-  else if (edit.op === 'lanes')
+  else if (edit.op === 'marker') {
+    // Kept as what differs from today's corner; nothing that differs: the key goes.
+    const kept = markerConfigOf(edit.marker)
+    if (kept) next.marker = kept
+    else delete next.marker
+  } else if (edit.op === 'lanes')
     next.lanes = edit.lanes === 'all' ? 'all' : [...new Set(edit.lanes.map(l => l.trim().toLowerCase()))]
   else {
     const hadDevices = next.devices !== undefined
@@ -904,17 +1113,29 @@ export function applyNodesEdit(
     for (const [key, v] of Object.entries(edit.values))
       if (key === 'title') {
         const trimmed = v === null ? '' : (v as string).trim()
-        if (trimmed === '' || trimmed === edit.id) delete entry.title
+        if (
+          trimmed === '' ||
+          trimmed === edit.id ||
+          trimmed.toLowerCase() === LOCAL ||
+          (edit.id === LOCAL && trimmed === selfId)
+        )
+          delete entry.title
         else entry.title = trimmed
+      } else if (key === 'color') {
+        const trimmed = v === null ? '' : (v as string).trim()
+        if (trimmed === '') delete entry.color
+        else entry.color = trimmed.toLowerCase()
       } else if (key === 'giveSecrets' && v === true) delete entry[key]
-      else if (key === 'pilotBridge' && v === false) delete entry[key]
+      else if (key === 'pilotBridge' && v === true) delete entry[key]
+      else if (key === 'owner' && v === true) delete entry[key]
+      // Off is the default: written as the key gone.
+      else if (key === 'ownProfiles' && v === false) delete entry[key]
       else entry[key] = v
     if (edit.id === LOCAL && Object.keys(entry).length === 0) {
       delete devices[LOCAL]
       if (!hadDevices && Object.keys(devices).length === 0) delete next.devices
     }
   }
-  const was = nodesConfig(nodes, hostName)
   // The panel lists the usable devices (nodesConfig's order) and sends each of them once: anything
   // else is a list gone stale. A device left out for a problem of its own keeps a place after them.
   if (edit.op === 'order') {
@@ -938,6 +1159,57 @@ export function applyNodesEdit(
     Object.assign(nodes, next)
   }
   return { changed }
+}
+
+/** What a node's payload tells its local web board about its master (#744). */
+export interface NodeMasterPayload {
+  nodeId: string
+  name: string
+  url: string | null
+  online: boolean
+}
+
+/** Summary fields of a master record needed to pick the active master view (#744). */
+export interface MasterSummary {
+  id: string
+  name: string
+  pairedAt: number
+  seenAt: number | null
+  boardUrl?: string
+}
+
+/**
+ * Picks the master a node's local web board opens (#744), or null when no master is paired.
+ * Prefers an online master (and one with a valid URL), then most recently seen, then most
+ * recently paired.
+ */
+export function pickNodeMaster(
+  nodeId: string,
+  masters: readonly MasterSummary[],
+  onlineIds: ReadonlySet<string>,
+): NodeMasterPayload | null {
+  if (masters.length === 0) return null
+  const rank = (m: MasterSummary): [number, number, number, number] => {
+    const online = onlineIds.has(m.id) ? 1 : 0
+    const hasUrl = online && validMasterUrl(m.boardUrl) ? 1 : 0
+    return [online, hasUrl, m.seenAt ?? -1, m.pairedAt]
+  }
+  const best = [...masters].sort((a, b) => {
+    const ra = rank(a)
+    const rb = rank(b)
+    for (let i = 0; i < ra.length; i++) {
+      const diff = (rb[i] ?? 0) - (ra[i] ?? 0)
+      if (diff !== 0) return diff
+    }
+    return 0
+  })[0]
+  if (!best) return null
+  return {
+    nodeId,
+    name: best.name,
+    url: best.boardUrl ? validMasterUrl(best.boardUrl) : null,
+    online: onlineIds.has(best.id),
+  }
 }
 
 /**

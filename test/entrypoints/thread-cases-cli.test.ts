@@ -5,11 +5,12 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { openDb } from '../../src/adapters/db.ts'
+import { addEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, findThread, setScope } from '../../src/adapters/work-thread-store.ts'
 import { liveWords, type SessionLive } from '../../src/core/work-cases.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { THREAD_USAGE, type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
-import { caseItems, liveOf } from '../../src/services/case-sessions.ts'
+import { caseItems, liveOf, remindersOf } from '../../src/services/case-sessions.ts'
 import { holderFolder, nudgesFor, readCase } from '../../src/services/work-cases.ts'
 import { isolatedHome } from '../support/env.ts'
 
@@ -18,7 +19,7 @@ const anna: Party = { kind: 'session', key: '0f8fad5b-d9cb-469f-a165-70867728950
 const ben: Party = { kind: 'session', key: 'pane-wA:p3', name: 'ben cooper' }
 const cleo: Party = { kind: 'session', key: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'клео 100%' }
 const owner: Party = { kind: 'owner' }
-const sessions: Record<string, Party> = { anna, 'ben cooper': ben, cleo }
+const sessions: Record<string, Party> = { anna, 'ben cooper': ben, cleo, 'клео 100%': cleo }
 const keyOf = (p: Party): string => (p.kind === 'session' ? p.key : '')
 const CASES = { cases: true }
 
@@ -32,6 +33,7 @@ function setUp(threads: unknown = CASES, over: Partial<ThreadCmdContext> = {}) {
       actor,
       lane: 'atlas',
       findSession: async w => sessions[w] ?? null,
+      sessionAgent: async key => (key === keyOf(cleo) ? 'codex' : 'claude'),
       out: l => out.push(l),
       err: l => err.push(l),
       now: NOW,
@@ -110,8 +112,34 @@ test('case files absent: no --ref, no --state, no brief, the usage, show and lis
     assert.deepEqual(Object.keys(j.thread).sort(), keys)
     assert.deepEqual(Object.keys((await json(anna, ['list'])).threads[0]).sort(), keys)
     const set = await run(anna, ['set', 'atlas-1'])
-    assert.match(set.err, /^nothing to set: --title, --assignee, --lane or --parent/)
+    assert.equal(set.err, 'nothing to set: --title, --assignee, --lane or --parent')
+    assert.match(
+      (await run(anna, ['set', 'atlas-1', '--continue', 'on'])).err,
+      /^board thread set does not take --continue/,
+    )
   }
+})
+
+test('case files expose --continue independently of verification', async () => {
+  const { run, json } = setUp()
+  const help = (await run(anna, ['--help'])).out
+  assert.match(help, /^board thread set <key> --continue on\|off/m)
+  assert.match((await run(anna, ['new', '--continue', '--to', 'anna', 'Unsupported'])).err, /local Codex/)
+  assert.match((await run(anna, ['new', '--continue', 'Unassigned'])).err, /local Codex/)
+  assert.equal((await run(anna, ['new', '--continue', '--to', 'клео 100%', 'Import mapping'])).code, 0)
+  assert.equal((await json(anna, ['show', 'atlas-1'])).thread.continueLocal, true)
+  assert.equal((await run(anna, ['new', '--to', 'anna', 'Other harness'])).code, 0)
+  assert.match((await run(anna, ['set', 'atlas-2', '--continue', 'on'])).err, /local Codex/)
+  assert.equal(
+    (await run(anna, ['set', 'atlas-1'])).err,
+    'nothing to set: --title, --assignee, --lane, --parent, --ref or --continue',
+  )
+  assert.equal((await run(anna, ['set', 'atlas-1', '--continue', 'on'])).code, 0)
+  assert.equal((await json(anna, ['show', 'atlas-1'])).thread.continueLocal, true)
+  const verifyOnly = setUp({ verify: true })
+  const verifyHelp = (await verifyOnly.run(anna, ['--help'])).out
+  assert.match(verifyHelp, /--verify on\|off/)
+  assert.doesNotMatch(verifyHelp, /--continue/)
 })
 
 test('a reference: new and set take it, a second open thread with the same one is warned about, never refused', async () => {
@@ -412,4 +440,21 @@ test("a master's cards for a case: a device it does not hear gives its copy with
   assert.equal(caseItems(own, null).length, 1)
   assert.equal(liveWords(live.get('@laptop-2:s-2') as SessionLive, NOW), 'last seen asleep on laptop-2, 13:45')
   assert.equal(liveWords(live.get('@server-1:s-1') as SessionLive, NOW), 'up on server-1')
+})
+
+test('#1192 remindersOf excludes threads-notify schedule entries while keeping own reminders', () => {
+  isolatedHome()
+  const sid = keyOf(anna)
+  addEntry({ key: sid, name: 'anna', text: 'check PR', at: NOW + 1000, next: NOW + 1000, by: 'agent' })
+  addEntry({
+    key: sid,
+    name: 'anna',
+    text: 'mapper in atlas-1 #2: ping',
+    at: NOW,
+    next: NOW,
+    by: NOTIFY_BY,
+  })
+  const got = remindersOf([sid])
+  assert.equal(got.length, 1)
+  assert.equal(got[0]?.text, 'check PR')
 })

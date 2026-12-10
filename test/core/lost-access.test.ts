@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { attentionOf, columnOf, noteOf } from '../../src/core/board.ts'
 import { parseCodexTail } from '../../src/core/codex.ts'
-import { compactStep } from '../../src/core/compact.ts'
-import { planMemoryGuard } from '../../src/core/housekeeping.ts'
+import { housekeepingConfig, planMemoryGuard } from '../../src/core/housekeeping.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { t, useLanguage } from '../../src/core/lang.ts'
 import { lostAccessLine, parseLostAccess, parseResetTime } from '../../src/core/lost-access.ts'
@@ -308,30 +307,27 @@ describe('board routing, node serialization, and guards', () => {
     expect(part?.items[0]?.lostAccess).toEqual(lost)
   })
 
-  test('compact and housekeeping treat attention=access as waiting on owner', () => {
+  test('housekeeping treats attention=access as waiting on owner', () => {
     const it = item({
       agent: 'claude',
       status: 'idle',
       context: 180_000,
       contextSize: 200_000,
     })
-    expect(compactStep(it, { limit: { tokens: 100_000 }, source: 'default', note: '' }, null, REF)).toEqual({
-      do: 'wait',
-      why: 'asked',
-    })
     const hk = planMemoryGuard({
       memAvailableMb: 500,
       memTotalMb: 8000,
       cpus: 4,
-      cfg: {
-        on: true,
-        intervalSec: 60,
-        warnMb: 2000,
-        actionMb: 1000,
-        maxSleepPerRound: 2,
-        exclude: [],
-        notifyTo: null,
-      },
+      cfg: housekeepingConfig({
+        memory: {
+          on: true,
+          intervalSec: 60,
+          warnMb: 2000,
+          actionMb: 1000,
+          maxSleepPerRound: 2,
+          minIdleMin: 10,
+        },
+      }).memory,
       placerMinFreeMb: null,
       items: [it],
       wakeExclude: [],

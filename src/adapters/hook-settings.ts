@@ -7,7 +7,7 @@
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  BOARD_EVENTS,
+  CLAUDE_BOARD_EVENTS,
   commandsOf,
   type InstallPaths,
   normPath,
@@ -204,7 +204,7 @@ export function hooksInstalled(dir: string, files: Pick<InstallPaths, 'hook' | '
   // As the setup check has it (core/setup.ts): the board's hook, running this copy's file.
   const ours = ourCommands(files)
   const here = normPath(files.hook)
-  const installed = BOARD_EVENTS.every(event =>
+  const installed = CLAUDE_BOARD_EVENTS.every(event =>
     commandsOf(settings, event).some(c => ours.hook(c.command) && normPath(c.command).includes(here)),
   )
   seen.set(file, { mtimeMs, hook: files.hook, installed })

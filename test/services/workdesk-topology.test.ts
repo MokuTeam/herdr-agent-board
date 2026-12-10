@@ -10,7 +10,7 @@ import { activeWorkers, observeWorkdesk } from '../../src/services/workdesk-topo
 import { createWorkdeskWatcher } from '../../src/services/workdesk-watcher.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
-import { mcp, rows, task } from '../support/workdesk-fixture.ts'
+import { mcp, rows, task, workdeskThreads } from '../support/workdesk-fixture.ts'
 
 const boardMaster = '10300acb-ab0a-4c69-a657-189cbf338c10'
 const tripioMaster = '20300acb-ab0a-4c69-a657-189cbf338c10'
@@ -117,9 +117,9 @@ test('the snapshot joins confirmed local handoffs and the roster supports retrie
     const bMaster = { key: tripioMaster, name: b.executor, lane: 'tripio' }
     store.reserve(a.id, aMaster)
     expect(observeWorkdesk('mac', snapshot, [a])).toBeNull() // remote claim and durable thread are not yet joined
-    store.handoff(a, aMaster, now)
+    store.handoff(a, aMaster, now, workdeskThreads)
     store.reserve(b.id, bMaster)
-    store.handoff(b, bMaster, now)
+    store.handoff(b, bMaster, now, workdeskThreads)
     expect(observeWorkdesk('mac', null, [a, b])).toBeNull()
     expect(observeWorkdesk('mac', { ...snapshot, items: [codex] }, [a, b])).toBeNull()
     expect(observeWorkdesk('mac', snapshot, [{ ...a, executor: 'Other device' }])?.masters).toEqual([])

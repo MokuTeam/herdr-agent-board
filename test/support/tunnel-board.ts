@@ -141,6 +141,17 @@ export function routeTable(proc: Child): TableRoute[] {
 }
 
 /**
+ * The three prefix routes only a node board puts ahead of the plain route table: the NetSuite
+ * store's bridge-token check (#860), the passkey loopback guard for master-scoped settings (#887),
+ * and the master relay (#764).
+ */
+export const NODE_ONLY_ROUTES: TableRoute[] = [
+  { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
+  { method: 'ANY', path: '^\\/api\\/master\\/team\\/confirm\\/' },
+  { method: 'ANY', path: '^\\/api\\/' },
+]
+
+/**
  * One raw path for each RegExp route, by its source: a session `s1`, a launch `l1`, a day's upload.
  * Desktop-only spellings are avoided, so that a route reached with a login is the route itself.
  */
@@ -149,10 +160,14 @@ export const SAMPLES: Record<string, string> = Object.fromEntries(
     [
       [/^\/api\/fs\//, '/api/fs/list'],
       [/^\/api\/team\/thread\/([^/]+)$/, '/api/team/thread/p1'],
+      [/^\/api\/team\/files\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/, '/api/team/files/team/general/id/photo.png'],
       [/^\/api\/team\/draft\/([^/]+)\/(send|discard)$/, '/api/team/draft/d1/send'],
       [/^\/api\/team\/threads\/([^/]+)\/([^/]+)$/, '/api/team/threads/team/general'],
       [/^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute)$/, '/api/team/threads/team/general/mute'],
       [/^\/api\/team\/threads\/team\/([^/]+)\/members$/, '/api/team/threads/team/general/members'],
+      [/^\/api\/team\/threads\/team\/([^/]+)\/delete$/, '/api/team/threads/team/general/delete'],
+      [/^\/api\/team\/threads\/team\/([^/]+)\/leave$/, '/api/team/threads/team/general/leave'],
+      [/^\/api\/team\/threads\/team\/([^/]+)\/restore$/, '/api/team/threads/team/general/restore'],
       [/^\/api\/threads\/([^/]+)$/, '/api/threads/atlas-1'],
       [/^\/api\/team\/confirm\/([^/]+)$/, '/api/team/confirm/AAAAAAAAAAAAAAAAAAAAAA'],
       [/^\/api\/launch\/([\w-]+)\/dismiss$/, '/api/launch/l1/dismiss'],
@@ -165,12 +180,17 @@ export const SAMPLES: Record<string, string> = Object.fromEntries(
       [/^\/api\/session\/([^/]+)\/commands$/, '/api/session/s1/commands'],
       [/^\/api\/session\/([^/]+)$/, '/api/session/s1'],
       [/^\/api\/session\/([^/]+)\/helper\/([A-Za-z0-9-]{1,120})$/, '/api/session/s1/helper/h1'],
-      [/^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|stop|sendnow)$/, '/api/session/s1/permit'],
+      [
+        /^\/api\/session\/([^/]+)\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$/,
+        '/api/session/s1/permit',
+      ],
       [/^\/api\/session\/([^/]+)\/(mokupilot)$/, '/api/session/s1/mokupilot'],
       [/^\/api\/session\/([^/]+)\/aside$/, '/api/session/s1/aside'],
-      [/^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message)$/, '/api/session/s1/message'],
+      [/^\/api\/session\/([^/]+)\/switch$/, '/api/session/s1/switch'],
+      [/^\/api\/session\/([^/]+)\/(focus|wake|sleep|restart|message|urgent)$/, '/api/session/s1/message'],
       [/^\/api\/session\/([^/]+)\/(\w+)$/, '/api/session/s1/rename'],
       [/^\/api\/term\//, '/api/term/s1/agent/stream'],
+      [/^\/api\/browser\//, '/api/browser/s1/tabs'],
       [/^\/api\/secret\/([0-9a-f]{12})$/, '/api/secret/0123456789ab'],
       // the board's own server only (routes/desktop.ts)
       [/^\/api\/desktop\//, '/api/desktop/s1/vnc'],

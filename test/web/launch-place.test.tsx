@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
+import { deviceName } from '../../src/core/launch/place-text.ts'
 import type { LaunchView } from '../../src/core/types.ts'
 import { LaunchNote } from '../../web/src/components/launch/LaunchCard.tsx'
 import {
@@ -288,4 +289,10 @@ test('renamed device titles appear on launch cards, blockers, refusals and turne
     <LaunchNote launch={refused} look={{ ...look, devices: devices as never }} />,
   )
   expect(refusedHtml).toContain('No device can take it: Atlas Box is paused')
+
+  // #752, #758: "local" (any case) normalises to selfId for local and to id for remote devices.
+  expect(deviceName('local', en, [{ id: 'local', title: 'Local', selfId: 'server-2' }])).toBe('server-2')
+  expect(deviceName('laptop', en, [{ id: 'laptop', title: 'LOCAL' }])).toBe('laptop')
+  expect(deviceName('laptop', en, { laptop: ' Local ' })).toBe('laptop')
+  expect(deviceName('local', en, { local: 'LOCAL' })).toBe('this computer')
 })

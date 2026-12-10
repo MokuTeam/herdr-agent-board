@@ -23,3 +23,55 @@ export function parseNodeKey(key: string): { device: string; key: string } | nul
   const rest = key.slice(at + 1)
   return isDevice(device) && rest ? { device, key: rest } : null
 }
+
+/**
+ * Matches a bare session key to the unique `@<device>:<key>` item in `items` when no exact
+ * match exists. Returns null when `key` is empty, already prefixed, a machine-local `pane-*`
+ * key, an owner service key, directly present in `items`, or matches zero or more than one
+ * node item.
+ */
+export function matchNodeKey(key: string, items: readonly { key: string }[]): string | null {
+  if (!key || parseNodeKey(key) || key.startsWith('pane-') || key.startsWith('owner-service-')) return null
+  if (items.some(i => i.key === key)) return null
+  let hit: string | null = null
+  for (const item of items) {
+    if (parseNodeKey(item.key)?.key !== key) continue
+    if (hit !== null && hit !== item.key) return null
+    hit = item.key
+  }
+  return hit
+}
+
+/** The session's full key as the board knows it (`@<device>:<key>` when uniquely matched), else `key`. */
+export function resolveBoardKey(key: string, items: readonly { key: string }[]): string {
+  return matchNodeKey(key, items) ?? key
+}
+
+const UNPRINTABLE = /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u
+
+/**
+ * Validates and normalizes a master's advertised public board URL (#744): https only, no
+ * credentials, bounded length, and no control or bidi characters. Returns null when invalid.
+ */
+export function validMasterUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.trim()
+  if (!s || s.length > 512 || UNPRINTABLE.test(s)) return null
+  try {
+    const u = new URL(s)
+    if (u.protocol !== 'https:' || u.username || u.password || !u.hostname) return null
+    return u.href
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Settings -> The whole board (#887): a node's page asks for its master's own settings under this
+ * prefix, kept here (no imports) so browser code does not pull core/master-relay.ts, core/nodes.ts
+ * or core/team.ts into the page bundle. core/master-relay.ts re-exports it.
+ */
+export const MASTER_SCOPE_PREFIX = '/api/master'
+
+/** The node's door, on 127.0.0.1, when `node.port` and a link's `port` do not say. */
+export const NODE_PORT = 12430

@@ -33,6 +33,7 @@ export const MAX_ENTRIES = 50_000
 
 const BLOCK = 512
 const text = new TextDecoder()
+const enc = new TextEncoder()
 
 /** A NUL-ended field as text. */
 function field(b: Uint8Array, at: number, len: number): string {
@@ -149,4 +150,49 @@ export function readTar(bytes: Uint8Array): TarRead | { error: string } {
     kinds.set(e.path, e.kind)
   }
   return { entries, comment }
+}
+
+function tarHeader(name: Uint8Array, mode: number, size: number, type: '0' | '5' | 'x'): Uint8Array {
+  const h = new Uint8Array(BLOCK)
+  h.set(name.subarray(0, 100), 0)
+  const fields = `${mode.toString(8).padStart(7, '0')}\x000000000\x000000000\x00${size.toString(8).padStart(11, '0')}\x0000000000000\x00`
+  h.set(enc.encode(fields), 100)
+  h.fill(32, 148, 156)
+  h[156] = type.charCodeAt(0)
+  h.set(enc.encode('ustar\x0000'), 257)
+  let sum = 0
+  for (let i = 0; i < BLOCK; i++) sum += h[i] as number
+  h.set(enc.encode(`${sum.toString(8).padStart(6, '0')}\0 `), 148)
+  return h
+}
+
+function pushPad(parts: Uint8Array[], data: Uint8Array): void {
+  if (!data.length) return
+  parts.push(data)
+  if (data.length % BLOCK) parts.push(new Uint8Array(BLOCK - (data.length % BLOCK)))
+}
+
+/** Packs `entries` into a POSIX ustar tar archive (with PAX path records when needed). */
+export function writeTar(entries: readonly TarEntry[]): Uint8Array {
+  const parts: Uint8Array[] = []
+  for (const e of entries) {
+    const path = safeTarPath(e.path)
+    if (!path) throw new Error(`invalid tar path: ${JSON.stringify(e.path)}`)
+    const pb = enc.encode(path)
+    const paxNeed = pb.length > 100 || pb.some(b => b > 127)
+    if (paxNeed) {
+      const tail = enc.encode(` path=${path}\n`)
+      let len = tail.length + String(tail.length).length
+      while (String(len).length + tail.length !== len) len = String(len).length + tail.length
+      const pax = enc.encode(`${len} path=${path}\n`)
+      parts.push(tarHeader(enc.encode('pax'), 0o644, pax.length, 'x'))
+      pushPad(parts, pax)
+    }
+    const isDir = e.kind === 'folder'
+    const name = paxNeed ? enc.encode('entry') : pb
+    parts.push(tarHeader(name, isDir ? 0o755 : e.mode, isDir ? 0 : e.data.length, isDir ? '5' : '0'))
+    if (!isDir) pushPad(parts, e.data)
+  }
+  parts.push(new Uint8Array(BLOCK * 2))
+  return new Uint8Array(Buffer.concat(parts))
 }

@@ -7,6 +7,8 @@
 // toasts say and for how long (models/archive-view.ts), Ctrl+Z (models/board-keys.ts), the
 // archive's API as the page reads it (api/client.ts).
 import { afterEach, describe, expect, test } from 'bun:test'
+import { JSDOM } from 'jsdom'
+import { act } from 'react'
 import type { PublicArchiveRecord } from '../../src/core/archive.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory, BoardPayload, BoardProfile } from '../../src/core/payload.ts'
@@ -16,10 +18,13 @@ import { ArchiveBody, type ArchiveBodyProps, ArchivePanel } from '../../web/src/
 import { Toast } from '../../web/src/components/Toast.tsx'
 import type { Archive } from '../../web/src/hooks/useArchive.ts'
 import { launchSlots, retryLaunch } from '../../web/src/hooks/useLaunch.ts'
+import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { archivedManyText, archiveNotes, returnedText, returnToastMs } from '../../web/src/models/archive-view.ts'
 import { boardKey, type KeyScene } from '../../web/src/models/board-keys.ts'
 import { visibleItems } from '../../web/src/models/board-view.ts'
 import { placeholderOf, stepText } from '../../web/src/models/launch.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
+import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { ARCHIVING_MS, boardUi, FLY_BACK_MS, initialUi } from '../../web/src/state/board-ui.ts'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, item, payload, renderInBoard } from './support/board.tsx'
@@ -461,7 +466,23 @@ describe('what the toasts say', () => {
   const t = translator('en')
   test('a tidy-up, one or many; a Return, put back or resumed', () => {
     expect(archivedManyText([{ name: 'Probe' }], t)).toBe(t('archive.done', { name: 'Probe' }))
+    expect(archivedManyText([{ name: 'Probe', noReturn: true }], t)).toBe(t('archive.doneNoReturn', { name: 'Probe' }))
+    expect(archivedManyText([{ name: 'Probe', noReturn: true, held: 2 }], t)).toBe(
+      t('archive.doneNoReturnHeld', { name: 'Probe', n: 2 }),
+    )
     expect(archivedManyText([{ name: 'a' }, { name: 'b' }], t)).toBe(t('archive.doneMany', { n: 2 }))
+    expect(
+      archivedManyText(
+        [
+          { name: 'a', noReturn: true },
+          { name: 'b', noReturn: true },
+        ],
+        t,
+      ),
+    ).toBe(t('archive.doneManyNoReturn', { n: 2 }))
+    expect(archivedManyText([{ name: 'a' }, { name: 'b', noReturn: true }], t)).toBe(
+      t('archive.doneManyMixed', { n: 2, k: 1 }),
+    )
     const nameOf = (key: string) => (key === 'k' ? 'From the board' : undefined)
     expect(returnedText([{ key: 'k', name: 'Probe', back: true }], nameOf, t)).toBe(
       t('archive.back', { name: 'Probe' }),
@@ -606,5 +627,204 @@ describe('the archive’s API as the page reads it', () => {
       failed: [],
       error: t('err.offline', { why: 'refused' }),
     })
+  })
+})
+
+describe('archive row handoffTo link (#984)', () => {
+  const handoffRecord = record({
+    key: 'old-sess-1',
+    name: 'Old Session',
+    handoffTo: { key: 'new-sess-1', name: 'Agy cont', agent: 'agy', at: now - 1000 },
+  })
+  const plainRecord = record({ key: 'plain-sess-1', name: 'Plain Session' })
+
+  test('renders "Continued in" link in English and Russian when handoffTo is set, and omits it otherwise', () => {
+    for (const [lang, expected] of [
+      ['en', 'Continued in Agy cont'],
+      ['ru', 'Продолжено в «Agy cont»'],
+    ] as const) {
+      const t = translator(lang)
+      const withLink = newBody({ records: [handoffRecord, plainRecord] }, t)
+      const nodes = parseHtml(withLink)
+      const links = findAll(nodes, el => el.attrs.get('data-arch-handoff') !== undefined)
+      expect(links).toHaveLength(1)
+      expect(links[0]?.attrs.get('data-arch-handoff')).toBe('new-sess-1')
+      expect(links[0]?.children.map(c => (c.kind === 'text' ? c.text : '')).join('')).toBe(expected)
+    }
+  })
+
+  test('clicking the "Continued in" button calls onOpenSession and dispatches open on the new key', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: 'http://localhost/',
+    })
+    const g = globalThis as Record<string, unknown>
+    const DOM_GLOBALS = [
+      'window',
+      'document',
+      'navigator',
+      'HTMLElement',
+      'Element',
+      'Node',
+      'Event',
+      'MouseEvent',
+      'KeyboardEvent',
+      'MutationObserver',
+      'getComputedStyle',
+    ] as const
+    const EXTRA_GLOBALS = [
+      'ResizeObserver',
+      'addEventListener',
+      'removeEventListener',
+      'matchMedia',
+      'devicePixelRatio',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+    ] as const
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const win = dom.window as unknown as Record<string, unknown>
+    for (const k of [...DOM_GLOBALS, ...EXTRA_GLOBALS, 'IS_REACT_ACT_ENVIRONMENT'])
+      saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+    for (const k of DOM_GLOBALS) Object.defineProperty(g, k, { value: win[k], configurable: true, writable: true })
+    Object.defineProperty(g, 'ResizeObserver', {
+      value: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(g, 'addEventListener', {
+      value: dom.window.addEventListener.bind(dom.window),
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(g, 'removeEventListener', {
+      value: dom.window.removeEventListener.bind(dom.window),
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(g, 'matchMedia', {
+      value: () => ({
+        matches: false,
+        media: '',
+        addEventListener() {},
+        removeEventListener() {},
+      }),
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(g, 'devicePixelRatio', { value: 1, configurable: true, writable: true })
+    let rafSeq = 0
+    const rafTimers = new Map<number, ReturnType<typeof setTimeout>>()
+    Object.defineProperty(g, 'requestAnimationFrame', {
+      value: (cb: (t: number) => void) => {
+        const id = ++rafSeq
+        rafTimers.set(
+          id,
+          setTimeout(() => {
+            rafTimers.delete(id)
+            cb(Date.now())
+          }, 0),
+        )
+        return id
+      },
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(g, 'cancelAnimationFrame', {
+      value: (id: number) => {
+        const t = rafTimers.get(id)
+        if (t !== undefined) {
+          clearTimeout(t)
+          rafTimers.delete(id)
+        }
+      },
+      configurable: true,
+      writable: true,
+    })
+    g.IS_REACT_ACT_ENVIRONMENT = true
+
+    try {
+      const { createRoot } = await import('react-dom/client')
+      const container = dom.window.document.getElementById('root') as HTMLElement
+      const root = createRoot(container)
+      const opened: string[] = []
+      const t = translator('en')
+
+      await act(async () => {
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board({ data: payload({ categories: CATEGORIES }) })}>
+              <ArchiveBody
+                records={[handoffRecord]}
+                query=""
+                sleepy={0}
+                returning={new Set()}
+                armed={null}
+                canMutate={true}
+                canEdit={true}
+                categories={CATEGORIES}
+                t={t}
+                onOpenSession={key => opened.push(key)}
+              />
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+
+      const bodyBtn = container.querySelector('button[data-arch-handoff="new-sess-1"]')
+      expect(bodyBtn).toBeTruthy()
+      await act(async () => {
+        bodyBtn?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      expect(opened).toEqual(['new-sess-1'])
+
+      const dispatched: unknown[] = []
+      let closed = 0
+      const archive: Archive = {
+        ...RESTING,
+        panel: { ...RESTING.panel, open: true, opened: 1, records: [handoffRecord] },
+        closePanel() {
+          closed++
+        },
+      }
+      await act(async () => {
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider
+              value={board({
+                data: payload({ categories: CATEGORIES }),
+                dispatch: action => dispatched.push(action),
+              })}
+            >
+              <PanelProvider viewport={() => ({ w: 1600, h: 1000 })}>
+                <ArchivePanel archive={archive} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+
+      const panelBtn = container.querySelector('button[data-arch-handoff="new-sess-1"]')
+      expect(panelBtn).toBeTruthy()
+      await act(async () => {
+        panelBtn?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+      expect(dispatched).toEqual([{ type: 'open', key: 'new-sess-1' }])
+      expect(closed).toBe(1)
+
+      await act(async () => {
+        root.unmount()
+      })
+    } finally {
+      stopAllSprings()
+      for (const t of rafTimers.values()) clearTimeout(t)
+      rafTimers.clear()
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(g, k, d)
+        else delete g[k]
+      }
+    }
   })
 })

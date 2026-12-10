@@ -5,6 +5,7 @@ import { expect, test } from 'bun:test'
 import {
   agentLimits,
   DEFAULT_LIMITS,
+  heldWhy,
   inboundKey,
   laneHit,
   legacyText,
@@ -84,11 +85,14 @@ test("a peer's name goes into a notice only when it is plain words; anything els
 
 test('limits: whole numbers of 1 or more from config.json, the defaults for anything else', () => {
   expect(agentLimits(undefined)).toEqual(DEFAULT_LIMITS)
-  expect(agentLimits({ sessionHour: 5, peerHour: 0, loopRun: 2.5, echoMin: '3' })).toEqual({
+  expect(agentLimits({ sessionHour: 5, peerHour: 0, loopRun: 2.5, echoMin: '3', loopWindowMin: 15 })).toEqual({
     ...DEFAULT_LIMITS,
     sessionHour: 5,
+    loopWindowMin: 15,
   })
-  expect(DEFAULT_LIMITS).toMatchObject({ sessionHour: 20, peerHour: 60, peerDay: 300, loopRun: 20 })
+  for (const bad of [0, -5, 2.5, '10', null, Number.NaN])
+    expect(agentLimits({ loopWindowMin: bad }).loopWindowMin).toBe(10)
+  expect(DEFAULT_LIMITS).toMatchObject({ sessionHour: 20, peerHour: 60, peerDay: 300, loopRun: 20, loopWindowMin: 10 })
 })
 
 test("#360: a peer's own loop pause is a whole number from 1 to 100; anything else is the board's default", () => {
@@ -124,11 +128,27 @@ test('a lane not shared is found by its id or title as a whole word, in any case
   expect(laneHit('ab testing', lanes)).toBeNull()
 })
 
-test('a loop is the last N messages all from agents', () => {
-  expect(loopRun(['agent', 'agent', 'agent'], 3)).toBe(true)
-  expect(loopRun([undefined, 'agent', 'agent', 'agent'], 3)).toBe(true)
-  expect(loopRun(['agent', undefined, 'agent'], 3)).toBe(false)
-  expect(loopRun(['agent', 'agent'], 3)).toBe(false)
+test('a loop is N agent messages in a row within the time window; slow runs, people, and old timestamps behave safely', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z')
+  const msg = (via: string | undefined, minAgo: number) => ({
+    via,
+    ts: new Date(now - minAgo * 60_000).toISOString(),
+  })
+  // Slow run: 20 agent messages spread 15 min apart over ~5 hours does not pause.
+  const slow = Array.from({ length: 20 }, (_, i) => msg('agent', (19 - i) * 15))
+  expect(loopRun(slow, 20, 10, now)).toBe(false)
+  // Fast run: 20 agent messages within 10 min pauses.
+  const fast = Array.from({ length: 20 }, (_, i) => msg('agent', (19 - i) * 0.5))
+  expect(loopRun(fast, 20, 10, now)).toBe(true)
+  // A person's message resets the run even when everything is within the window.
+  expect(loopRun([...fast.slice(0, 10), msg(undefined, 2), ...fast.slice(11)], 10, 10, now)).toBe(false)
+  // Missing or unparseable timestamps count as inside the window.
+  expect(loopRun([{ via: 'agent' }, { via: 'agent' }, { via: 'agent' }], 3, 10, now)).toBe(true)
+  expect(loopRun([msg('agent', 100), { via: 'agent' }, { via: 'agent' }], 3, 10, now)).toBe(false)
+  expect(heldWhy('loop', 'anna', '20 agent messages within 10 min')).toBe(
+    '20 agent messages within 10 min: a person has to step in',
+  )
+  expect(heldWhy('loop', 'anna')).toBe('the last messages in this thread all came from agents: a person has to step in')
 })
 
 test('an older board gets the title in front of the text', () => {

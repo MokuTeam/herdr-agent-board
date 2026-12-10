@@ -6,15 +6,16 @@
 // Return resumes it in that profile or not at all.
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { tidyList } from '../../src/core/archive.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
+import { clockIn, localZone } from '../../src/core/time.ts'
 import type { Item } from '../../src/core/types.ts'
-import { hides } from '../../src/services/archive.ts'
+import { dueAgain, hides } from '../../src/services/archive.ts'
 import { archiveApi, isBoardPayload } from '../../web/src/api/client.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 import { unusedPort } from '../support/board-server.ts'
@@ -84,6 +85,7 @@ function project(box: Sandbox, card: Record<string, unknown> = {}, claudeDir = '
 
 type HerdrOptions = {
   status?: string
+  agent?: 'claude' | 'codex'
   typed?: string
   shared?: boolean
   gone?: boolean
@@ -100,12 +102,12 @@ type HerdrOptions = {
 const NOT_FOUND = { code: 'pane_not_found', error: 'pane_not_found: no such pane' }
 function herdrState(dir: string, opts: HerdrOptions = {}): Record<string, unknown> {
   const { status = 'idle', typed = '', shared = false, gone = false, asleep = false, running = false } = opts
-  const { label = asleep ? '💤 Probe' : '', extra = [] } = opts
+  const { agent = 'claude', label = asleep ? '💤 Probe' : '', extra = [] } = opts
   const pane = {
     pane_id: 'wP:p1',
     tab_id: 'wP:t1',
     workspace_id: 'wP',
-    agent: asleep ? null : 'claude',
+    agent: asleep ? null : agent,
     agent_session: asleep ? null : { value: S },
     agent_status: asleep ? null : status,
     cwd: dir,
@@ -140,10 +142,10 @@ function herdrState(dir: string, opts: HerdrOptions = {}): Record<string, unknow
     'pane list': { result: { panes } },
     'agent get': {
       result: {
-        agent: asleep || gone ? null : { agent: 'claude', agent_status: status, agent_session: { value: S } },
+        agent: asleep || gone ? null : { agent, agent_status: status, agent_session: { value: S } },
       },
     },
-    'agent read': { text: screen(typed) },
+    'agent read': { text: agent === 'codex' ? `› ${typed}` : screen(typed) },
     'tab close': { result: null },
     'pane close': { result: null },
     'workspace list': { result: { workspaces: [{ workspace_id: 'wP', label: 'Personal' }] } },
@@ -186,7 +188,7 @@ const CATEGORIES = [
 
 type Answer = { status: number; body: Record<string, unknown> & { done?: Record<string, unknown>[] } }
 
-async function board(box: Sandbox, cfg: Record<string, unknown> = {}) {
+async function board(box: Sandbox, cfg: Record<string, unknown> = {}, env: Record<string, string> = {}) {
   const port = await unusedPort()
   const proc: Child = box.run(
     'server',
@@ -202,7 +204,7 @@ async function board(box: Sandbox, cfg: Record<string, unknown> = {}) {
     },
     // Return starts the board's own spawn-agent against the fake herdr, which answers at once: its
     // polls and pauses run at a fiftieth (adapters/pacing.ts).
-    { BOARD_TEST_PACE: '0.02' },
+    { BOARD_TEST_PACE: '0.02', ...env },
   )
   await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready), 10_000)
   const url = `http://127.0.0.1:${port}`
@@ -335,6 +337,123 @@ test('Return before the tab closed puts everything back as it was: the card, the
   assert.equal(again.status, 409)
   assert.match(String(again.body.error), /not in the archive/)
 }, 30_000)
+
+function codexTranscript(box: Sandbox, dir: string): string {
+  const codexHome = join(box.dir, 'Codex home 50%')
+  const rolls = join(codexHome, 'sessions', '2026', '11', '26')
+  mkdirSync(rolls, { recursive: true })
+  writeFileSync(
+    join(rolls, `rollout-2026-11-26T12-00-00-${S}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: S, cwd: dir } })}\n`,
+  )
+  return codexHome
+}
+
+test('Codex enters the archive and Return starts the original UUID in its rollout home', async () => {
+  const box = await sandbox()
+  const dir = project(box, {}, '')
+  const codexHome = codexTranscript(box, dir)
+  const bin = join(box.dir, 'bin')
+  mkdirSync(bin)
+  const file = join(bin, process.platform === 'win32' ? 'codex.cmd' : 'codex')
+  writeFileSync(file, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n')
+  chmodSync(file, 0o755)
+  herdrWith(box, dir, { agent: 'codex', typed: 'unsent draft' })
+  const b = await board(
+    box,
+    { archiveUndoSec: 0.2 },
+    {
+      CODEX_HOME: codexHome,
+      PATH: `${bin}${delimiter}${box.env.PATH}`,
+    },
+  )
+  assert.equal((await b.archive()).body.ok, false)
+  herdrWith(box, dir, { agent: 'codex' })
+  assert.equal((await b.archive()).body.ok, true)
+  await until(() => record(box)?.state === 'archived', 10_000)
+  assert.equal(record(box)?.agent, 'codex')
+  resumable(box, dir)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  box.state({ ...state, 'agent start': { result: {} } })
+  await b.refresh()
+  const r = await b.post('/api/archive', { op: 'return', keys: [S] })
+  assert.equal(r.body.done?.[0]?.resume, true, JSON.stringify(r.body))
+  await until(() => box.calls().some(c => c[0] === 'agent' && c[1] === 'start'), 10_000)
+  const command = box.calls().find(c => c[0] === 'agent' && c[1] === 'start') ?? []
+  assert.ok(command.includes('codex'))
+  assert.deepEqual(command.slice(-2), ['resume', S])
+  const tab = box.calls().find(c => c[0] === 'tab' && c[1] === 'create') ?? []
+  assert.ok(tab.includes(`CODEX_HOME=${codexHome}`))
+  box.state({
+    ...state,
+    'api snapshot': {
+      result: {
+        snapshot: {
+          panes: [{ ...FRESH(dir), agent: 'codex' }],
+          tabs: [],
+          workspaces: [{ workspace_id: 'wP', label: 'Personal' }],
+        },
+      },
+    },
+  })
+  await b.refresh()
+  await until(() => record(box) === null, 10_000)
+  assert.ok((await b.items()).includes(S))
+})
+
+test('archived Codex sleeper with a closed pane keeps its schedule until the native SID returns', async () => {
+  const box = await sandbox()
+  const dir = project(box, {}, '')
+  const codexHome = codexTranscript(box, dir)
+  const sleepers = join(stateDir(box), 'wake-codex.json')
+  mkdirSync(stateDir(box), { recursive: true })
+  writeFileSync(
+    sleepers,
+    JSON.stringify({
+      [S]: { session: S, pane: 'wP:p1', name: 'Probe card', cwd: dir, argv: ['codex'], slept_at: Date.now() },
+    }),
+  )
+  schedule(box)
+  herdrWith(box, dir, { agent: 'codex', asleep: true, label: '💤 Probe card' })
+  const b = await board(box, { archiveUndoSec: 0.2 }, { CODEX_HOME: codexHome })
+  const find = async () => ((await b.payload()).items as Item[]).find(i => i.key === S)
+  const asleep = await find()
+  assert.deepEqual([asleep?.agent, asleep?.sleeping, asleep?.pane], ['codex', true, 'wP:p1'])
+
+  assert.equal((await b.archive()).body.ok, true)
+  await until(() => archiveLog(box).some(e => e.result === 'closed'), 10_000)
+  assert.ok(calls(box).includes('tab close wP:t1'))
+  herdrWith(box, dir, { gone: true })
+  await b.refresh()
+  assert.equal(await find(), undefined)
+  assert.equal(record(box)?.state, 'archived')
+  assert.equal(record(box)?.pane, 'wP:p1')
+  assert.ok(record(box)?.held.some(e => e.id === 'abc123'))
+  assert.equal(existsSync(entryFile(box, 'abc123')), false)
+  assert.deepEqual(
+    archiveLog(box).map(l => l.result),
+    ['closed'],
+  )
+
+  // The stale registry row can coexist with a real resume. The native item wins by SID.
+  box.state({
+    'api snapshot': {
+      result: {
+        snapshot: { panes: [{ ...FRESH(dir), agent: 'codex' }], tabs: [], workspaces: [] },
+      },
+    },
+  })
+  await b.refresh()
+  const resumed = await find()
+  assert.deepEqual([resumed?.agent, resumed?.session, resumed?.sleeping, resumed?.pane], ['codex', S, false, 'wP:p9'])
+  assert.equal(record(box), null)
+  assert.deepEqual(
+    archiveLog(box).map(l => l.result),
+    ['closed', 'returned'],
+  )
+  const reminder = JSON.parse(readFileSync(entryFile(box, 'abc123'), 'utf8'))
+  assert.deepEqual([reminder.id, reminder.key, reminder.pane], ['abc123', S, 'wP:p9'])
+})
 
 test('Return after the tab closed resumes it by its id in a new tab, in its folder and workspace, with its name; then it is settled', async () => {
   const box = await sandbox()
@@ -1379,3 +1498,529 @@ test('Return of an unmoved Claude session archived from a subdirectory still res
     await b.proc.exited
   }
 }, 30_000)
+
+test('archive win32 gating: expired Sidebar & renamed sleeping agy/pi (#888)', async () => {
+  // 1) Expired Sidebar pane (label: 'Sidebar', no tokens) beside archived session -> tab close on win32, pane close off Windows (origin/main).
+  const box = await sandbox()
+  const dir = project(box)
+  const state = herdrState(dir)
+  const panes = (state['pane list'] as { result: { panes: Record<string, unknown>[] } }).result.panes.map(p =>
+    p.pane_id === 'wP:p3' ? { pane_id: 'wP:p3', tab_id: 'wP:t1', workspace_id: 'wP', label: 'Sidebar', cwd: dir } : p,
+  )
+  box.state({
+    ...state,
+    'pane list': { result: { panes } },
+    'api snapshot': {
+      result: { snapshot: { panes, tabs: [], workspaces: [{ workspace_id: 'wP', label: 'Personal' }] } },
+    },
+  })
+  const b = await board(box, { archiveUndoSec: 0.5 })
+  try {
+    assert.equal((await b.archive()).body.ok, true)
+    await until(() => record(box)?.state === 'archived', 10_000)
+    if (process.platform === 'win32') {
+      assert.ok(calls(box).includes('tab close wP:t1'), calls(box).join('\n'))
+      assert.equal(
+        calls(box).some(c => c.startsWith('pane close ')),
+        false,
+      )
+    } else {
+      assert.ok(calls(box).includes('pane close wP:p1'), calls(box).join('\n'))
+      assert.equal(
+        calls(box).some(c => c.startsWith('tab close ')),
+        false,
+      )
+    }
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+
+  // 2) Unit check of freeToClose & tabPanes on win32 vs linux (subprocess so HERDR_BIN_PATH is read at module load).
+  const box2 = await sandbox()
+  const dir2 = project(box2)
+  const st2 = herdrState(dir2, { asleep: true, label: '💤 Custom Agy Name' })
+  const panesWithExpiredSidebar = (
+    st2['pane list'] as { result: { panes: Record<string, unknown>[] } }
+  ).result.panes.map(p =>
+    p.pane_id === 'wP:p3' ? { pane_id: 'wP:p3', tab_id: 'wP:t1', workspace_id: 'wP', label: 'Sidebar' } : p,
+  )
+  box2.state({ ...st2, 'pane list': { result: { panes: panesWithExpiredSidebar } } })
+  const probeScript = join(box2.dir, 'probe-free.ts')
+  writeFileSync(
+    probeScript,
+    `
+import { translator } from ${JSON.stringify(join(import.meta.dir, '../../src/core/i18n/translator.ts'))}
+import { freeToClose, tabPanes } from ${JSON.stringify(join(import.meta.dir, '../../src/services/archive.ts'))}
+import { defaultDeps } from ${JSON.stringify(join(import.meta.dir, '../../src/services/deps.ts'))}
+const deps = defaultDeps({} as never)
+const agy = {
+  key: ${JSON.stringify(S)},
+  session: ${JSON.stringify(S)},
+  name: 'Custom Agy Name',
+  autoName: 'Original Auto',
+  category: 'personal',
+  agent: 'agy',
+  pane: 'wP:p1',
+} as never
+const pi = {
+  key: ${JSON.stringify(S)},
+  session: ${JSON.stringify(S)},
+  name: 'Custom Agy Name',
+  autoName: 'Original Auto',
+  category: 'personal',
+  agent: 'pi',
+  pane: 'wP:p1',
+} as never
+const winIdle = await freeToClose(deps, agy, translator('en'), async () => [{ pid: 7, ppid: 1, bytes: 1024, name: 'pwsh' }], 'win32')
+const winBusy = await freeToClose(deps, agy, translator('en'), async () => [
+  { pid: 7, ppid: 1, bytes: 1024, name: 'pwsh' },
+  { pid: 99, ppid: 7, bytes: 1024, name: 'node' },
+], 'win32')
+const winPiIdle = await freeToClose(deps, pi, translator('en'), async () => [{ pid: 7, ppid: 1, bytes: 1024, name: 'pwsh' }], 'win32')
+const linuxAgy = await freeToClose(deps, agy, translator('en'), null, 'linux')
+const linuxPi = await freeToClose(deps, pi, translator('en'), null, 'linux')
+const winTab = await tabPanes('wP', 'wP:t1', 'win32')
+const linuxTab = await tabPanes('wP', 'wP:t1', 'linux')
+console.log(JSON.stringify({ winIdle: winIdle.ok, winBusy, winPiIdle: winPiIdle.ok, linuxAgy, linuxPi, winTab, linuxTab }))
+`,
+  )
+  const proc = Bun.spawn([process.execPath, probeScript], { env: box2.env, stdout: 'pipe', stderr: 'pipe' })
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  assert.equal(await proc.exited, 0, err)
+  const parsed = JSON.parse(out.trim())
+  assert.deepEqual(
+    {
+      winIdle: parsed.winIdle,
+      winBusy: parsed.winBusy,
+      winPiIdle: parsed.winPiIdle,
+      linuxAgy: parsed.linuxAgy,
+      linuxPi: parsed.linuxPi,
+    },
+    {
+      winIdle: true,
+      winBusy: { ok: false, why: 'archive.why.shellBusy' },
+      winPiIdle: true,
+      linuxAgy: { ok: false, why: 'archive.why.exited' },
+      linuxPi: { ok: false, why: 'archive.why.exited' },
+    },
+  )
+  assert.equal(parsed.winTab.find((p: { pane: string }) => p.pane === 'wP:p3')?.plugin, true)
+  assert.equal(parsed.linuxTab.find((p: { pane: string }) => p.pane === 'wP:p3')?.plugin, false)
+}, 30_000)
+
+test('#807 dueAgain uses the given zone for past-due repeating entries, and host local time without one', () => {
+  const other = localZone() === 'Pacific/Kiritimati' ? 'Pacific/Honolulu' : 'Pacific/Kiritimati'
+  const now = Date.now()
+  const base = {
+    id: 'rep807',
+    key: S,
+    name: 'Probe',
+    next: now - 3600e3,
+    cron: '57 7 * * *',
+    text: 'monitor',
+  }
+  const zoned = dueAgain(base, now, other)
+  assert.ok(zoned !== null && zoned > now)
+  assert.deepEqual(clockIn(zoned, other), [7, 57, 0])
+
+  const local = dueAgain(base, now)
+  assert.ok(local !== null && local > now)
+  assert.deepEqual([new Date(local).getHours(), new Date(local).getMinutes()], [7, 57])
+
+  const future = { ...base, next: now + 3600e3 }
+  assert.equal(dueAgain(future, now, other), future.next)
+  const once = { id: 'one807', key: S, name: 'Probe', next: now - 60_000, text: 'once' }
+  assert.equal(dueAgain(once, now, other), once.next)
+  assert.equal(dueAgain(once, now), once.next)
+  const ended = { ...base, cron: '0 0 30 2 *' }
+  assert.equal(dueAgain(ended, now, other), null)
+  assert.equal(dueAgain(ended, now), null)
+})
+
+test('#807 archive list, move, Return and kept-on-board compute repeating next run in time.zone (and host time without it)', async () => {
+  const other = localZone() === 'Pacific/Kiritimati' ? 'Pacific/Honolulu' : 'Pacific/Kiritimati'
+  const kill = async (b: Awaited<ReturnType<typeof board>>) => {
+    b.proc.kill()
+    await b.proc.exited
+  }
+  const benPane = (dir: string) => ({
+    pane_id: 'wP:p4',
+    tab_id: 'wP:t4',
+    workspace_id: 'wP',
+    agent: 'claude',
+    agent_session: { value: OTHER },
+    agent_status: 'idle',
+    cwd: dir,
+  })
+  const heldPair = (now: number) => [
+    { id: 'aaa807', key: S, name: 'Probe', pane: 'wP:p1', next: now - 3600e3, cron: '57 7 * * *', text: 'move me' },
+    { id: 'bbb807', key: S, name: 'Probe', pane: 'wP:p1', next: now - 3600e3, cron: '57 7 * * *', text: 'return me' },
+  ]
+
+  // 1) With time.zone: GET /api/archive, POST /api/archive/held (move), and Return after pane close (settleReturned).
+  const box1 = await sandbox()
+  const dir1 = project(box1)
+  writeFileSync(join(box1.cards, `${OTHER}.json`), JSON.stringify({ key: OTHER, name: 'ben', category: 'other' }))
+  herdrWith(box1, dir1, { extra: [benPane(join(box1.dir, 'ben'))] })
+  boardConfig(box1, { time: { zone: other } })
+  const b1 = await board(box1, { archiveUndoSec: 0.4, time: { zone: other } })
+  try {
+    assert.equal((await b1.archive()).body.ok, true)
+    await until(() => record(box1)?.state === 'archived', 10_000)
+    const now1 = Date.now()
+    const rec1 = record(box1) as Rec
+    writeFileSync(archiveFile(box1), JSON.stringify({ ...rec1, held: heldPair(now1) }))
+    await b1.refresh()
+
+    const [listed] = (await b1.list()).records
+    const parked = (listed?.parked ?? []) as { id: string; due: number | null }[]
+    assert.equal(parked.length, 2)
+    for (const p of parked) {
+      assert.ok(typeof p.due === 'number' && p.due > now1)
+      assert.deepEqual(clockIn(p.due, other), [7, 57, 0])
+    }
+
+    const moved = await b1.post('/api/archive/held', { op: 'move', key: S, id: 'aaa807', to: OTHER })
+    assert.equal(moved.status, 200, JSON.stringify(moved.body))
+    const movedEntry = JSON.parse(readFileSync(entryFile(box1, 'aaa807'), 'utf8'))
+    assert.ok(movedEntry.next > now1)
+    assert.deepEqual(clockIn(movedEntry.next, other), [7, 57, 0])
+
+    resumable(box1, dir1)
+    await b1.refresh()
+    const ret1 = await b1.post('/api/archive', { op: 'return', keys: [S] })
+    assert.equal(ret1.status, 200, JSON.stringify(ret1.body))
+    await until(() => calls(box1).some(c => c.startsWith('pane run wP:p9')), 15_000)
+    box1.state({
+      ...JSON.parse(readFileSync(box1.env.FAKE_HERDR_STATE as string, 'utf8')),
+      'api snapshot': {
+        result: {
+          snapshot: { panes: [FRESH(dir1)], tabs: [], workspaces: [{ workspace_id: 'wP', label: 'Personal' }] },
+        },
+      },
+    })
+    await b1.refresh()
+    await until(() => record(box1) === null, 10_000)
+    const restored1 = JSON.parse(readFileSync(entryFile(box1, 'bbb807'), 'utf8'))
+    assert.ok(restored1.next > now1)
+    assert.deepEqual(clockIn(restored1.next, other), [7, 57, 0])
+  } finally {
+    await kill(b1)
+  }
+
+  // 2) With time.zone: Return during the undo toast (state === 'closing' -> takeBack -> putBack).
+  const box2 = await sandbox()
+  const dir2 = project(box2)
+  herdrWith(box2, dir2)
+  const b2 = await board(box2, { archiveUndoSec: 30, time: { zone: other } })
+  try {
+    assert.equal((await b2.archive()).body.ok, true)
+    const now2 = Date.now()
+    const rec2 = record(box2) as Rec
+    assert.equal(rec2.state, 'closing')
+    writeFileSync(
+      archiveFile(box2),
+      JSON.stringify({
+        ...rec2,
+        held: [
+          { id: 'ccc807', key: S, name: 'Probe', pane: 'wP:p1', next: now2 - 3600e3, cron: '57 7 * * *', text: 'undo' },
+        ],
+      }),
+    )
+    const back2 = await b2.post('/api/archive', { op: 'return', keys: [S] })
+    assert.equal(back2.status, 200, JSON.stringify(back2.body))
+    assert.equal(record(box2), null)
+    const restored2 = JSON.parse(readFileSync(entryFile(box2, 'ccc807'), 'utf8'))
+    assert.ok(restored2.next > now2)
+    assert.deepEqual(clockIn(restored2.next, other), [7, 57, 0])
+  } finally {
+    await kill(b2)
+  }
+
+  // 3) With time.zone: Close called off by scheduler when session becomes busy (closeDue -> keep -> putBack).
+  const box3 = await sandbox()
+  const dir3 = project(box3)
+  herdrWith(box3, dir3)
+  const b3 = await board(box3, { archiveUndoSec: 0.3, scheduleTickSec: 0.1, time: { zone: other } })
+  try {
+    assert.equal((await b3.archive()).body.ok, true)
+    const now3 = Date.now()
+    const rec3 = record(box3) as Rec
+    writeFileSync(
+      archiveFile(box3),
+      JSON.stringify({
+        ...rec3,
+        held: [
+          { id: 'ddd807', key: S, name: 'Probe', pane: 'wP:p1', next: now3 - 3600e3, cron: '57 7 * * *', text: 'kept' },
+        ],
+      }),
+    )
+    herdrWith(box3, dir3, { status: 'working' })
+    await until(() => record(box3) === null && existsSync(entryFile(box3, 'ddd807')), 10_000)
+    const restored3 = JSON.parse(readFileSync(entryFile(box3, 'ddd807'), 'utf8'))
+    assert.ok(restored3.next > now3)
+    assert.deepEqual(clockIn(restored3.next, other), [7, 57, 0])
+  } finally {
+    await kill(b3)
+  }
+
+  // 4) Without time.zone: list, move, and Return after pane close keep host local time.
+  const box4 = await sandbox()
+  const dir4 = project(box4)
+  writeFileSync(join(box4.cards, `${OTHER}.json`), JSON.stringify({ key: OTHER, name: 'ben', category: 'other' }))
+  herdrWith(box4, dir4, { extra: [benPane(join(box4.dir, 'ben'))] })
+  const b4 = await board(box4, { archiveUndoSec: 0.4 })
+  try {
+    assert.equal((await b4.archive()).body.ok, true)
+    await until(() => record(box4)?.state === 'archived', 10_000)
+    const now4 = Date.now()
+    const rec4 = record(box4) as Rec
+    writeFileSync(archiveFile(box4), JSON.stringify({ ...rec4, held: heldPair(now4) }))
+    await b4.refresh()
+
+    const [listed4] = (await b4.list()).records
+    const parked4 = (listed4?.parked ?? []) as { id: string; due: number | null }[]
+    for (const p of parked4) {
+      assert.ok(typeof p.due === 'number' && p.due > now4)
+      assert.deepEqual([new Date(p.due).getHours(), new Date(p.due).getMinutes()], [7, 57])
+    }
+
+    const moved4 = await b4.post('/api/archive/held', { op: 'move', key: S, id: 'aaa807', to: OTHER })
+    assert.equal(moved4.status, 200, JSON.stringify(moved4.body))
+    const movedEntry4 = JSON.parse(readFileSync(entryFile(box4, 'aaa807'), 'utf8'))
+    assert.deepEqual([new Date(movedEntry4.next).getHours(), new Date(movedEntry4.next).getMinutes()], [7, 57])
+
+    resumable(box4, dir4)
+    await b4.refresh()
+    assert.equal((await b4.post('/api/archive', { op: 'return', keys: [S] })).status, 200)
+    await until(() => calls(box4).some(c => c.startsWith('pane run wP:p9')), 15_000)
+    box4.state({
+      ...JSON.parse(readFileSync(box4.env.FAKE_HERDR_STATE as string, 'utf8')),
+      'api snapshot': {
+        result: {
+          snapshot: { panes: [FRESH(dir4)], tabs: [], workspaces: [{ workspace_id: 'wP', label: 'Personal' }] },
+        },
+      },
+    })
+    await b4.refresh()
+    await until(() => record(box4) === null, 10_000)
+    const restored4 = JSON.parse(readFileSync(entryFile(box4, 'bbb807'), 'utf8'))
+    assert.deepEqual([new Date(restored4.next).getHours(), new Date(restored4.next).getMinutes()], [7, 57])
+  } finally {
+    await kill(b4)
+  }
+}, 60_000)
+
+if (process.platform !== 'win32') {
+  test('archiving a Claude session removes its temp dir and empty project dir without touching siblings or refused sessions', async () => {
+    const uid = process.getuid?.()
+    if (uid === undefined) return
+
+    const makeTmpDir = (base: string, cwd: string, sid: string) => {
+      const root = join(base, `claude-${uid}`)
+      const proj = join(root, projectFolderName(cwd))
+      const dir = join(proj, sid)
+      mkdirSync(join(dir, 'tasks'), { recursive: true })
+      writeFileSync(join(dir, 'tasks', 'log.txt'), 'temp output')
+      return { root, proj, dir }
+    }
+
+    // 1. Sibling session temp dir and project dir stay intact when only S is archived.
+    const box1 = await sandbox()
+    const dir1 = project(box1)
+    const tS1 = makeTmpDir(box1.dir, dir1, S)
+    const tOther1 = makeTmpDir(box1.dir, dir1, OTHER)
+    herdrWith(box1, dir1)
+    const out1 = await box1.run('cli', { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } })
+      .exited
+    assert.equal(out1.code, 0, `${out1.stdout}${out1.stderr}`)
+    assert.equal(existsSync(tS1.dir), false)
+    assert.equal(existsSync(tOther1.dir), true)
+    assert.equal(existsSync(tS1.proj), true)
+
+    // 2. When S is the only session in that encoded-cwd folder, the project dir is removed too, keeping claude-<uid>.
+    const box2 = await sandbox()
+    const dir2 = project(box2)
+    const tS2 = makeTmpDir(box2.dir, dir2, S)
+    herdrWith(box2, dir2)
+    const out2 = await box2.run('cli', { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } })
+      .exited
+    assert.equal(out2.code, 0, `${out2.stdout}${out2.stderr}`)
+    assert.equal(existsSync(tS2.dir), false)
+    assert.equal(existsSync(tS2.proj), false)
+    assert.equal(existsSync(tS2.root), true)
+
+    // 3. When archiving is refused (working), S's temp dir is NOT removed.
+    const box3 = await sandbox()
+    const dir3 = project(box3)
+    const tS3 = makeTmpDir(box3.dir, dir3, S)
+    herdrWith(box3, dir3, { status: 'working' })
+    const out3 = await box3.run('cli', { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } })
+      .exited
+    assert.equal(out3.code, 1)
+    assert.equal(existsSync(tS3.dir), true)
+
+    // 4. Live guard on archive path: if S is still alive in sessions/<pid>.json after pane close, archive keeps its temp dir.
+    const box4 = await sandbox()
+    const dir4 = project(box4)
+    const tS4 = makeTmpDir(box4.dir, dir4, S)
+    mkdirSync(join(box4.env.HOME as string, '.claude', 'sessions'), { recursive: true })
+    writeFileSync(
+      join(box4.env.HOME as string, '.claude', 'sessions', `${process.pid}.json`),
+      JSON.stringify({ sessionId: S, kind: 'interactive', pid: process.pid, status: 'idle' }),
+    )
+    herdrWith(box4, dir4)
+    const out4 = await box4.run(
+      'cli',
+      { args: ['archive', '--session', S], env: { CLAUDE_CODE_SESSION_ID: OTHER } },
+      { BOARD_TEST_PACE: '0.02' },
+    ).exited
+    assert.equal(out4.code, 0, `${out4.stdout}${out4.stderr}`)
+    assert.equal(record(box4)?.state, 'archived')
+    assert.equal(existsSync(tS4.dir), true)
+
+    // 5. Board server TMPDIR differs from session settings.json env.TMPDIR: archiving via POST /api/archive removes both.
+    const box5 = await sandbox()
+    const boardTmp = join(box5.dir, 'board-tmp')
+    const sessionTmp = join(box5.dir, 'session-tmp')
+    mkdirSync(boardTmp, { recursive: true })
+    mkdirSync(sessionTmp, { recursive: true })
+    const dir5 = project(box5)
+    mkdirSync(join(box5.env.HOME as string, '.claude'), { recursive: true })
+    writeFileSync(
+      join(box5.env.HOME as string, '.claude', 'settings.json'),
+      JSON.stringify({ env: { TMPDIR: sessionTmp } }),
+    )
+    const tBoard5 = makeTmpDir(boardTmp, dir5, S)
+    const tSession5 = makeTmpDir(sessionTmp, dir5, S)
+    herdrWith(box5, dir5)
+    const b5 = await board(box5, {}, { TMPDIR: boardTmp, TMP: boardTmp, TEMP: boardTmp })
+    try {
+      const res5 = await b5.post('/api/archive', { op: 'archive', keys: [S], immediate: true })
+      assert.equal(res5.status, 200, JSON.stringify(res5.body))
+      assert.equal(record(box5)?.state, 'archived')
+      assert.equal(existsSync(tBoard5.dir), false)
+      assert.equal(existsSync(tBoard5.proj), false)
+      assert.equal(existsSync(tSession5.dir), false)
+      assert.equal(existsSync(tSession5.proj), false)
+    } finally {
+      b5.proc.kill()
+      await b5.proc.exited
+    }
+  }, 60_000)
+}
+
+test('pane-only session (no session id): refused while working or with a draft, closed and removed when done', async () => {
+  const box = await sandbox()
+  const dir = join(box.dir, 'verify-work')
+  mkdirSync(dir, { recursive: true })
+  const paneId = 'w5:p5E'
+  const paneKey = `pane-${paneId}`
+  const cardPath = join(box.cards, `${paneKey.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
+  mkdirSync(box.cards, { recursive: true })
+  writeFileSync(cardPath, JSON.stringify({ key: paneKey, name: 'verify-agent-board-180', category: 'personal' }))
+
+  const paneOnlyHerdr = (opts: { status?: string; typed?: string; gone?: boolean } = {}) => {
+    const { status = 'done', typed = '', gone = false } = opts
+    const pane = {
+      pane_id: paneId,
+      tab_id: 'w5:t5E',
+      workspace_id: 'w5',
+      agent: 'claude',
+      agent_session: null,
+      agent_status: status,
+      cwd: dir,
+      terminal_title_stripped: 'verify-agent-board-180',
+      label: 'verify-agent-board-180',
+    }
+    const panes = gone ? [] : [pane]
+    box.state({
+      'api snapshot': {
+        result: { snapshot: { panes, tabs: [], workspaces: [{ workspace_id: 'w5', label: 'Personal' }] } },
+      },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr replies not_found once closed
+      'pane get': gone ? NOT_FOUND : { until: ['tab close', 'pane close'], then: NOT_FOUND, result: { pane } },
+      'pane list': { result: { panes } },
+      'agent get': {
+        result: { agent: gone ? null : { agent: 'claude', agent_status: status, agent_session: null } },
+      },
+      'agent read': { text: screen(typed) },
+      'tab close': { result: null },
+      'pane close': { result: null },
+      'workspace list': { result: { workspaces: [{ workspace_id: 'w5', label: 'Personal' }] } },
+    })
+  }
+
+  // Multi-profile config with unknown profile on the card: pane-only does not require profile resolution.
+  const work = join(box.env.HOME as string, '.claude-work')
+  mkdirSync(join(box.env.HOME as string, '.claude'), { recursive: true })
+  mkdirSync(work, { recursive: true })
+  boardConfig(box, {
+    language: 'en',
+    port: 9,
+    wakeUrl: null,
+    categories: CATEGORIES,
+    profiles: [
+      { id: 'default', title: 'Default', dir: join(box.env.HOME as string, '.claude') },
+      { id: 'work', title: 'Work', dir: work },
+    ],
+  })
+
+  const cli = async (args: string[], env: Record<string, string> = {}) => {
+    const out = await box.run('cli', { args, env }).exited
+    return { code: out.code, out: `${out.stdout}${out.stderr}`.trim() }
+  }
+
+  // 1. Working pane-only session is refused by both CLI and HTTP API.
+  paneOnlyHerdr({ status: 'working' })
+  const workingCli = await cli(['archive', '--session', 'verify-agent-board-180'], { CLAUDE_CODE_SESSION_ID: OTHER })
+  assert.equal(workingCli.code, 1)
+  assert.match(workingCli.out, /verify-agent-board-180 stays on the board: it is working/)
+  assert.equal(existsSync(cardPath), true)
+
+  const b = await board(box, {
+    categories: CATEGORIES,
+    profiles: [
+      { id: 'default', title: 'Default', dir: join(box.env.HOME as string, '.claude') },
+      { id: 'work', title: 'Work', dir: work },
+    ],
+  })
+  try {
+    const workingRes = await b.post('/api/archive', { op: 'archive', keys: [paneKey], immediate: true })
+    assert.equal(workingRes.status, 409)
+    assert.equal((workingRes.body.failed as { why?: string }[])[0]?.why, 'archive.why.working')
+
+    // 2. Pane-only session with draft text is refused.
+    paneOnlyHerdr({ status: 'done', typed: 'unsent draft' })
+    await b.refresh()
+    const draftRes = await b.post('/api/archive', { op: 'archive', keys: [paneKey], immediate: true })
+    assert.equal(draftRes.status, 409)
+    assert.equal((draftRes.body.failed as { why?: string }[])[0]?.why, 'archive.why.draft')
+
+    // 3. Done pane-only session via HTTP POST /api/archive (immediate): closes tab, removes card, no archive record left.
+    paneOnlyHerdr({ status: 'done' })
+    await b.refresh()
+    const doneRes = await b.post('/api/archive', { op: 'archive', keys: [paneKey], immediate: true })
+    assert.equal(doneRes.status, 200, JSON.stringify(doneRes.body))
+    assert.equal(doneRes.body.done?.[0]?.noReturn, true)
+    assert.ok(calls(box).includes('tab close w5:t5E'), JSON.stringify(calls(box)))
+    assert.equal(existsSync(cardPath), false)
+    assert.deepEqual((await b.list()).records, [])
+
+    // 4. Done pane-only session via `board archive --session verify-agent-board-180`: clear message, pane closed, card gone.
+    writeFileSync(cardPath, JSON.stringify({ key: paneKey, name: 'verify-agent-board-180', category: 'personal' }))
+    paneOnlyHerdr({ status: 'done' })
+    const okCli = await cli(['archive', '--session', 'verify-agent-board-180'], { CLAUDE_CODE_SESSION_ID: OTHER })
+    assert.equal(okCli.code, 0, okCli.out)
+    assert.match(
+      okCli.out,
+      /^ok · closed verify-agent-board-180: its pane is closed; it has no session id, so it cannot be brought back from the archive/,
+    )
+    assert.equal(existsSync(cardPath), false)
+    assert.equal(existsSync(join(stateDir(box), 'archive', `${paneKey.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)), false)
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 40_000)

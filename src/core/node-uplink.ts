@@ -7,10 +7,11 @@
 // and its result comes back as `{ code, out, err }`. Both are read here field by field: neither
 // side trusts what the other sends.
 
+import { type CardDecision, cardDecisionOf } from './decisions.ts'
 import { hasUnprintable } from './team.ts'
 import { FILE_MAX_BYTES, FILES_MAX } from './work-threads.ts'
 
-/** The commands a master takes from a node: `board thread` (stage 1, 10 item 6), `board send` (#619), `board agents` (#628), `board time` (#644), and shared-state commands (#698). */
+/** The commands a master takes from a node: `board thread` (stage 1, 10 item 6), `board send` (#619), `board agents` (#628), `board time` (#644), shared-state commands (#698), spawn-agent's start (#760, `spawn`), `board ask` with options (#781, `ask`), and `board schedule` (#806, the entries the master holds for the calling session). */
 export const UPLINK_COMMANDS: ReadonlySet<string> = new Set([
   'thread',
   'threads',
@@ -28,6 +29,10 @@ export const UPLINK_COMMANDS: ReadonlySet<string> = new Set([
   'remind',
   'every',
   'unschedule',
+  'schedule',
+  'spawn',
+  'ask',
+  'workdesk',
 ])
 
 /** The exit code of a call the master does not take, whatever the node sent. */
@@ -67,6 +72,7 @@ export const CAL_WRITE_SUBS: ReadonlySet<string> = new Set(['add', 'edit', 'rm',
 export const TEAM_NOT_FROM_NODE: Readonly<Record<string, string>> = {
   join: "board team join sets up this board's team identity: run it on the board's computer, not from a node",
   watch: 'board team watch streams continuously: use board team inbox from a node',
+  'mark-master': "board team mark-master changes an owner setting: run it on the board's computer",
 }
 
 /**
@@ -82,15 +88,28 @@ export function teamRefusal(argv: readonly string[]): string | null {
   return null
 }
 
+/** Decisions' flags (#487) on an ask. */
+export const DECISION_FLAG_WORDS: readonly string[] = ['--option', '--recommend', '--default-after']
+
+/** Whether an ask's words carry decisions' flags before a lone `--` (after it everything is text). */
+export function hasDecisionFlags(argv: readonly string[]): boolean {
+  const cut = argv.indexOf('--')
+  return (cut < 0 ? argv : argv.slice(0, cut)).some(a => DECISION_FLAG_WORDS.includes(a))
+}
+
 /**
  * Whether a call is kept in the node's outbox when the master is unreachable (#508, #698).
  */
 export function isKeptCall(cmd: string, argv: readonly string[]): boolean {
+  // A question with options (#781) is held by the master, which the node's card must hear back
+  // from: with the master away it is refused, never kept to be asked later without them (#784).
+  if ((cmd === 'thread' || cmd === 'threads') && argv[0] === 'ask' && hasDecisionFlags(argv)) return false
+  if (cmd === 'thread' && argv[0] === 'turn') return true
   if (cmd === 'thread' || cmd === 'threads') return KEPT_SUBS.has(argv[0] ?? '')
   return cmd === 'team' && (argv[0] ?? '') === 'draft'
 }
 
-const TEAM_WRITE_SUBS: ReadonlySet<string> = new Set(['draft', 'post', 'reply', 'assign', 'release', 'listen'])
+const TEAM_WRITE_SUBS: ReadonlySet<string> = new Set(['draft', 'post', 'reply', 'react', 'assign', 'release', 'listen'])
 
 /**
  * Whether a call's result is remembered by call id on the master so a retry never writes twice (#508, #644, #698).
@@ -98,8 +117,13 @@ const TEAM_WRITE_SUBS: ReadonlySet<string> = new Set(['draft', 'post', 'reply', 
 export function isRememberedCall(cmd: string, argv: readonly string[]): boolean {
   if (isKeptCall(cmd, argv)) return true
   const sub = argv[0] ?? ''
-  if (cmd === 'thread' || cmd === 'threads') return sub === 'verdict'
+  // A thread ask with options (#781), not kept (isKeptCall): sent again, still one decision.
+  if (cmd === 'thread' || cmd === 'threads') return sub === 'verdict' || sub === 'ask' || sub === 'turn'
   if (cmd === 'send' || cmd === 'away' || cmd === 'remind' || cmd === 'every' || cmd === 'unschedule') return true
+  // spawn-agent's start (#760): a call sent again on a new stream must not start a second session.
+  if (cmd === 'spawn' || cmd === 'workdesk') return true
+  // A node session's question with options (#781): sent again, it must not open a second decision.
+  if (cmd === 'ask') return true
   if (cmd === 'time') return TIME_WRITE_SUBS.has(sub)
   if (cmd === 'cal') return CAL_WRITE_SUBS.has(sub)
   if (cmd === 'team') {
@@ -125,6 +149,11 @@ export function isSlowCall(cmd: string, argv: readonly string[]): boolean {
   if (cmd === 'team')
     return sub === 'post' || sub === 'reply' || sub === 'assign' || sub === 'release' || sub === 'listen'
   if (cmd === 'time') return sub === 'post' || sub === 'unpost' || sub === 'import'
+  if (cmd === 'send') {
+    const cut = argv.indexOf('--')
+    const flags = cut < 0 ? argv : argv.slice(0, cut)
+    return flags.includes('--file') || flags.includes('--now')
+  }
   return false
 }
 
@@ -180,10 +209,37 @@ export interface UplinkCall {
   claimed?: boolean
 }
 
+/** A thread ask settled on the master (#844): the node clears the matching ask/decision on its own card. */
+export interface UplinkSettled {
+  thread: string
+  question?: string
+}
+
 export interface UplinkResult {
   code: number
   out: string[]
   err: string[]
+  /**
+   * A node session's question with options as the master wrote it (#781: `board ask`, `board thread
+   * ask`): the node puts it on its own card, which shows the master it is still open.
+   */
+  decision?: CardDecision
+  /** A thread ask settled on the master (#844): the node clears its own card copy when matching. */
+  settled?: UplinkSettled
+}
+
+/** The most options, and characters in one, a decision from the master carries. */
+const DECISION_OPTIONS_MAX = 10
+const DECISION_LABEL_MAX = 500
+
+/** A decision as the other side sent it, or null: cut to what a card's decision carries. */
+export function linkDecisionOf(raw: unknown): CardDecision | null {
+  const d = cardDecisionOf(raw)
+  if (!d || d.id.length > 64 || !d.options.length || d.options.length > DECISION_OPTIONS_MAX) return null
+  if (d.options.some(o => o.length > DECISION_LABEL_MAX || hasUnprintable(o))) return null
+  if (d.thread && (d.thread.id.length > 256 || d.thread.key.length > 256 || (d.thread.ask?.length ?? 0) > 256))
+    return null
+  return d
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -237,6 +293,18 @@ export function uplinkCallOf(raw: unknown): UplinkCall | null {
   }
 }
 
+/** A settled-thread notice from the master (#844), or null. */
+export function linkSettledOf(raw: unknown): UplinkSettled | null {
+  if (!isObject(raw)) return null
+  const { thread, question } = raw
+  if (typeof thread !== 'string' || !thread || thread.length > 256 || hasUnprintable(thread)) return null
+  if (question !== undefined) {
+    if (typeof question !== 'string' || question.length > 500 || hasUnprintable(question)) return null
+    return { thread, ...(question && { question }) }
+  }
+  return { thread }
+}
+
 /** A result as the master posted it, or null. */
 export function uplinkResultOf(raw: unknown): UplinkResult | null {
   if (!isObject(raw)) return null
@@ -245,7 +313,10 @@ export function uplinkResultOf(raw: unknown): UplinkResult | null {
   const lines = (v: unknown): v is string[] =>
     Array.isArray(v) && v.length <= RESULT_LINES_MAX && v.every(l => isText(l, RESULT_LINE_MAX))
   if (!lines(out) || !lines(err)) return null
-  return { code: code as number, out, err }
+  // A decision that does not read as one is left out: the result itself still holds (#781).
+  const decision = raw.decision === undefined ? null : linkDecisionOf(raw.decision)
+  const settled = raw.settled === undefined ? null : linkSettledOf(raw.settled)
+  return { code: code as number, out, err, ...(decision && { decision }), ...(settled && { settled }) }
 }
 
 /** A file too large for an uplink call, in the words a local command uses. */

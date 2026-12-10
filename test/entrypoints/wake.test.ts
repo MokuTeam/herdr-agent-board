@@ -3,7 +3,7 @@
 // answers, plus each session's profile) on 127.0.0.1 only, the kill switch read before anything,
 // the settings followed live, and nothing done by itself while the reaper and Telegram are off.
 import { expect, setDefaultTimeout, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -443,6 +443,57 @@ test('--reap-dry prints one line per Claude pane', async () => {
   expect(box.calls()).toEqual([['api', 'snapshot']])
 })
 
+test('--reap-dry lists agy panes alongside Claude panes with sleep/keep verdicts', async () => {
+  const box = await wakeSandbox()
+  const agyRoot = join(box.dir, 'agy-home')
+  const agyId = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
+  const agyId2 = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  for (const id of [agyId, agyId2]) {
+    const logs = join(agyRoot, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const file = join(logs, 'transcript.jsonl')
+    writeFileSync(file, `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' })}\n`)
+    const old = new Date(Date.now() - 2 * HOUR)
+    utimesSync(file, old, old)
+  }
+  const bin = withBoard(box)
+  runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
+  herdrShows(box, [
+    claudePane('w1:p1', SID),
+    {
+      pane_id: 'w1:p4',
+      tab_id: 't4',
+      workspace_id: 'w1',
+      cwd: PROJECT,
+      agent: 'agy',
+      agent_status: 'done',
+      agent_session: { value: agyId },
+      terminal_title_stripped: 'Agy Ready',
+    },
+    {
+      pane_id: 'w1:p5',
+      tab_id: 't5',
+      workspace_id: 'w1',
+      cwd: '/tmp/missing-folder (deleted)',
+      agent: 'agy',
+      agent_status: 'idle',
+      agent_session: { value: agyId2 },
+      terminal_title_stripped: 'Agy Deleted',
+    },
+  ])
+  writeBoardConfig(box, wakeOnConfig(await unusedPort(), { wake: { reaper: { enabled: true, idleMinutes: 5 } } }))
+  const { proc, output } = spawnWake(box, ['--reap-dry'], {
+    PATH: bin,
+    ANTIGRAVITY_APP_DATA_DIR: agyRoot,
+  })
+  expect(await exitWithin(proc, 10_000)).toBe(0)
+  const lines = output().stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(3)
+  expect(lines[1]).toMatch(new RegExp(`^SLEEP  w1:p4   ${'Agy Ready'.padEnd(34)} idle \\d+ min$`))
+  expect(lines[2]).toBe(`keep   w1:p5   ${'Agy Deleted'.padEnd(34)} cannot wake: its folder was deleted`)
+  expect(box.calls()).toEqual([['api', 'snapshot']])
+})
+
 test('--reap-dry only looks: a session file that does not read is neither set aside nor written', async () => {
   const box = await wakeSandbox()
   runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
@@ -693,4 +744,113 @@ test('GET /alive answers its pid at once while herdr hangs (the supervisor’s h
   expect(await alive.json()).toEqual({ pid: wake.proc.pid })
   expect((await fetch(`${wake.url}/alive`, { headers: { origin: wake.url } })).status).toBe(403)
   expect((await fetch(`${wake.url}/alive`, { headers: { host: `evil.example:${port}` } })).status).toBe(403)
+})
+
+test('Telegram on with MCP_TELEGRAM_AUTHORIZATION placeholder: falls back to node/env/default.env and reports source name only (#748)', async () => {
+  const ref = ['$', '{', 'MCP_TELEGRAM_AUTHORIZATION', '}'].join('')
+  const tg = tgMcp()
+  try {
+    const boxDefault = await wakeSandbox()
+    idleAndAsleep(boxDefault)
+    writeFileSync(
+      join(home(boxDefault), '.claude.json'),
+      JSON.stringify({ mcpServers: { telegram: { url: `${tg.url}/mcp`, headers: { Authorization: ref } } } }),
+    )
+    const envDirDefault = join(stateOf(boxDefault), 'node', 'env')
+    mkdirSync(envDirDefault, { recursive: true })
+    writeFileSync(join(envDirDefault, 'default.env'), `MCP_TELEGRAM_AUTHORIZATION='${TG_TOKEN}'\n`)
+    writeFileSync(join(envDirDefault, 'work.env'), "MCP_TELEGRAM_AUTHORIZATION='Bearer tg-work-ignored'\n")
+    writeFileSync(
+      statusFile(boxDefault),
+      JSON.stringify({ state: 'running', at: Date.now() - 5000, pane: 'w9:p1', pid: 77 }),
+    )
+
+    const portDefault = await unusedPort()
+    const wakeDefault = await startWakeProcess(boxDefault, {
+      port: portDefault,
+      wake: { telegram: 'auto' },
+      env: { MCP_TELEGRAM_AUTHORIZATION: '' },
+    })
+    await until(() => tg.waits.length >= 1)
+    expect(tg.waits[0]).toBe(TG_TOKEN)
+    expect((await (await fetch(`${wakeDefault.url}/status`)).json()).telegram).toEqual({
+      state: 'polling',
+      host: tg.host,
+      tokenSource: 'node/env/default.env',
+    })
+    expect(JSON.parse(readFileSync(statusFile(boxDefault), 'utf8')).telegram).toEqual({
+      state: 'polling',
+      host: tg.host,
+      tokenSource: 'node/env/default.env',
+    })
+    expect(wakeLogText(boxDefault)).toContain('(token from node/env/default.env)')
+    expect(wakeLogText(boxDefault)).not.toContain('tg-secret')
+  } finally {
+    await tg.stop()
+  }
+})
+
+test('Telegram on with MCP_TELEGRAM_AUTHORIZATION placeholder: falls back to other profile env file when absent from default.env (#748)', async () => {
+  const ref = ['$', '{', 'MCP_TELEGRAM_AUTHORIZATION', '}'].join('')
+  const tg = tgMcp()
+  try {
+    const boxWork = await wakeSandbox()
+    idleAndAsleep(boxWork)
+    writeFileSync(
+      join(home(boxWork), '.claude.json'),
+      JSON.stringify({ mcpServers: { telegram: { url: `${tg.url}/mcp`, headers: { Authorization: ref } } } }),
+    )
+    const envDirWork = join(stateOf(boxWork), 'node', 'env')
+    mkdirSync(envDirWork, { recursive: true })
+    writeFileSync(join(envDirWork, 'default.env'), 'OTHER_VAR=1\n')
+    writeFileSync(join(envDirWork, 'work.env'), "MCP_TELEGRAM_AUTHORIZATION='Bearer tg-secret-work'\n")
+
+    const wakeWork = await startWakeProcess(boxWork, {
+      port: await unusedPort(),
+      wake: { telegram: 'auto' },
+      env: { MCP_TELEGRAM_AUTHORIZATION: '' },
+    })
+    await until(() => tg.waits.length >= 1)
+    expect(tg.waits[0]).toBe('Bearer tg-secret-work')
+    expect((await (await fetch(`${wakeWork.url}/status`)).json()).telegram).toEqual({
+      state: 'polling',
+      host: tg.host,
+      tokenSource: 'node/env/work.env',
+    })
+    expect(wakeLogText(boxWork)).not.toContain('tg-secret')
+  } finally {
+    await tg.stop()
+  }
+})
+
+test('Telegram on with MCP_TELEGRAM_AUTHORIZATION placeholder: prefers process env over node/env/*.env (#748)', async () => {
+  const ref = ['$', '{', 'MCP_TELEGRAM_AUTHORIZATION', '}'].join('')
+  const tg = tgMcp()
+  try {
+    const boxEnv = await wakeSandbox()
+    idleAndAsleep(boxEnv)
+    writeFileSync(
+      join(home(boxEnv), '.claude.json'),
+      JSON.stringify({ mcpServers: { telegram: { url: `${tg.url}/mcp`, headers: { Authorization: ref } } } }),
+    )
+    const envDirEnv = join(stateOf(boxEnv), 'node', 'env')
+    mkdirSync(envDirEnv, { recursive: true })
+    writeFileSync(join(envDirEnv, 'default.env'), "MCP_TELEGRAM_AUTHORIZATION='Bearer tg-file-ignored'\n")
+
+    const wakeEnv = await startWakeProcess(boxEnv, {
+      port: await unusedPort(),
+      wake: { telegram: 'auto' },
+      env: { MCP_TELEGRAM_AUTHORIZATION: 'Bearer tg-secret-from-env' },
+    })
+    await until(() => tg.waits.length >= 1)
+    expect(tg.waits[0]).toBe('Bearer tg-secret-from-env')
+    expect((await (await fetch(`${wakeEnv.url}/status`)).json()).telegram).toEqual({
+      state: 'polling',
+      host: tg.host,
+      tokenSource: 'env',
+    })
+    expect(wakeLogText(boxEnv)).not.toContain('tg-secret')
+  } finally {
+    await tg.stop()
+  }
 })

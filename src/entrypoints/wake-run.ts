@@ -9,6 +9,7 @@ import { existsSync, type FSWatcher, readdirSync, statSync, watch } from 'node:f
 import { join } from 'node:path'
 import { configFile, readConfigFile } from '../adapters/config-file.ts'
 import { ROOT } from '../adapters/paths.ts'
+import { isolateProcessScope } from '../adapters/process-scope.ts'
 import { wakeAlive } from '../adapters/wake-api.ts'
 import { wakeLog, writeWakeStatus } from '../adapters/wake-files.ts'
 import { wakeConfig, wakeSwitch } from '../core/wake/config.ts'
@@ -149,5 +150,6 @@ function watchSrc(): void {
   }
 }
 
+await isolateProcessScope({ role: 'wake', log: wakeLog }).catch(() => {})
 watchSrc()
 supervisor.start()

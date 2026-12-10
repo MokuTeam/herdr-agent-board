@@ -13,8 +13,10 @@ import { pageLog } from '../../api/client.ts'
 import { useActionRow } from '../../hooks/useActionRow.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import type { ComposerControls } from '../../hooks/useComposer.ts'
+import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { useSlash } from '../../hooks/useSlash.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import type { BrowserButtonView } from '../../models/browser.ts'
 import { inMokupilot } from '../../models/call.ts'
 import {
   canReadClipboard,
@@ -23,11 +25,13 @@ import {
   pickInstead,
   readClipboardImages,
 } from '../../models/clipboard-image.ts'
-import { composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
+import { COARSE_POINTER_QUERY, composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
 import { focusHere, remotePage } from '../../models/remote-page.ts'
 import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
+import { heldFor } from '../../models/switch.ts'
 import type { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import { BrowserIcon } from '../browser/BrowserView.tsx'
 import { classNames } from '../class-names.ts'
 import {
   ArchiveIcon,
@@ -58,6 +62,8 @@ export interface SessionButtons {
   focus?: () => void
   /** The terminal window: a shell in the session's folder, or its own terminal (hooks/useTerminal.ts). */
   terminal?: (button: HTMLElement) => void
+  /** The live browser viewer of the session (hooks/useBrowserView.ts). */
+  browser?: (button: HTMLElement) => void
   /** A MokuPilot call whose agent is a fork of the session. */
   mokupilot?: () => void
   /** A fork of the session in a new tab (its window grows out of the button). */
@@ -86,6 +92,8 @@ export interface ComposerProps {
   buttons: HeadButtons
   /** The Terminal button: where the board offers one, with a dot while a shell is open. */
   term?: ReturnType<typeof termButton> | undefined
+  /** The Browser viewer button: shown while the session has active browser tabs (#1185). */
+  browser?: BrowserButtonView | undefined
   /** Until the detail says the folder is in git. */
   changesHidden: boolean
   /** The open session is on the board and its detail does not say it is gone. */
@@ -107,6 +115,7 @@ export function Composer({
   availability: av,
   buttons,
   term = { hidden: false, hasShell: false, title: '' },
+  browser = { show: false, active: false, count: 0, label: '', title: '' },
   changesHidden,
   present,
   canMutate,
@@ -115,6 +124,7 @@ export function Composer({
   fold,
 }: ComposerProps) {
   const t = useT()
+  const coarse = useMediaQuery(COARSE_POINTER_QUERY)
   const fileInput = useRef<HTMLInputElement>(null)
   const actions = useRef<HTMLDivElement>(null)
   const row = useActionRow(actions)
@@ -140,8 +150,18 @@ export function Composer({
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (slash.onKeyDown(e)) return
-    if (!sendsOnKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing })) return
+    if (
+      !sendsOnKey({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        isComposing: e.nativeEvent.isComposing,
+        keyCode: e.nativeEvent.keyCode,
+      })
+    )
+      return
     e.preventDefault()
+    // A move to the other agent holds the session (#1119): its Send is gray, and Enter sends nothing.
+    if (heldFor('message', av.held)) return
     e.currentTarget.form?.requestSubmit()
   }
 
@@ -214,6 +234,18 @@ export function Composer({
           <TermIcon />
           <span>{t('term.open')}</span>
         </button>
+        {browser.show && (
+          <button
+            type="button"
+            className={classNames('button', browser.active && 'is-active', over('sheet-browser'))}
+            id="sheet-browser"
+            title={browser.title || t('browser.hint')}
+            onClick={e => on.browser?.(e.currentTarget)}
+          >
+            <BrowserIcon />
+            <span>{t('browser.open')}</span>
+          </button>
+        )}
         <button
           type="button"
           className={classNames('button', over('sheet-changes'))}
@@ -242,7 +274,7 @@ export function Composer({
           type="button"
           className={classNames('button', over('sheet-wake'))}
           id="sheet-wake"
-          title={t('sheet.wake')}
+          title={heldFor('wake', av.held) || t('sheet.wake')}
           hidden={buttons.wakeHidden}
           disabled={av.wake}
           onClick={() => on.wake?.()}
@@ -256,7 +288,7 @@ export function Composer({
           id="sheet-sleep"
           hidden={buttons.sleepHidden}
           disabled={av.sleep}
-          title={buttons.sleepTitle}
+          title={heldFor('sleep', av.held) || buttons.sleepTitle}
           onClick={() => on.sleep?.()}
         >
           <MoonIcon />
@@ -268,7 +300,7 @@ export function Composer({
           id="sheet-restart"
           hidden={buttons.restartHidden}
           disabled={av.restart}
-          title={buttons.restartTitle}
+          title={heldFor('restart', av.held) || buttons.restartTitle}
           onClick={() => on.restart?.()}
         >
           <RestartIcon />
@@ -280,7 +312,7 @@ export function Composer({
           id="sheet-archive"
           hidden={buttons.archiveHidden}
           disabled={av.archive}
-          title={buttons.archiveTitle}
+          title={heldFor('archive', av.held) || buttons.archiveTitle}
           onClick={() => on.archive?.()}
         >
           <ArchiveIcon />
@@ -369,6 +401,7 @@ export function Composer({
         <textarea
           id="message"
           rows={1}
+          {...(coarse && { enterKeyHint: 'enter' as const })}
           placeholder={t(
             aside.on ? 'aside.placeholder' : remotePage() ? 'compose.placeholderPhone' : 'compose.placeholder',
           )}
@@ -403,14 +436,15 @@ export function Composer({
             sending,
             text,
             attachments,
-            stoppable: canStop(item),
+            // A move to the other agent holds it (#1119): no Stop, and Send waits saying why.
+            stoppable: canStop(item) && !heldFor('stop', av.held),
             aside: aside.on || aside.asking,
             unsent: !!item && composer.outbox.waiting(item.key).some(e => e.state === 'failed'),
           })}
           focusBox={() => messageRef.current?.focus()}
-          title={aside.question === null ? view.sendTitle : t('aside.toggle')}
+          title={heldFor('message', av.held) || (aside.question === null ? view.sendTitle : t('aside.toggle'))}
           label={t(aside.question === null ? 'compose.sendLabel' : 'aside.toggle')}
-          disabled={aside.question === null ? view.sendDisabled : !aside.question}
+          disabled={!!heldFor('message', av.held) || (aside.question === null ? view.sendDisabled : !aside.question)}
         />
       </form>
       {item && <SessionMeter key={item.key} item={item} asked={asked} fold={fold} />}

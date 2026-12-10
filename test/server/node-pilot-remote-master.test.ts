@@ -404,8 +404,12 @@ describe('MokuPilot with a master on another device (#700)', () => {
       masterCfg: {
         mokupilot: { mode: 'auto' },
       },
-      nodeCfg: id => (id === 'server-1' ? { node: { pilotBridge: true } } : {}),
-      deviceCfg: id => (id === 'server-1' ? { pilotBridge: true } : {}),
+      // Pre-create ~/.meeting-copilot so callAgentsGate does not cache mokupilotHere()=false for 60s before step 4.
+      nodeSetup: (_id, box) => {
+        mkdirSync(join(box.env.HOME ?? box.dir, '.meeting-copilot', 'call-agents'), { recursive: true })
+      },
+      nodeCfg: id => (id === 'server-2' ? { node: { pilotBridge: false } } : {}),
+      deviceCfg: id => (id === 'server-2' ? { pilotBridge: false } : {}),
       masterEnv: { CLAUDE_BIN: fakeClaude },
       nodeEnv: () => ({ CLAUDE_BIN: fakeClaude }),
     })
@@ -426,9 +430,10 @@ describe('MokuPilot with a master on another device (#700)', () => {
     }, 5000)
 
     // 1. Web UI on master in link mode:
-    //    - An unregistered remote viewer (phone at 100.64.0.99) is STILL refused with nodeLink
-    //      on node cards and with the wrong-account guard on secondary-profile master cards.
-    //    - A viewer sharing a self-reported private LAN IP (192.168.1.50) is ALSO refused (#730).
+    //    - Any remote/NAT viewer (100.64.0.99 or private LAN 192.168.1.50 via tunnel) gets a
+    //      mokupilot:// link for a node card (#754).
+    //    - Unregistered remote/LAN viewers are still refused with the wrong-account guard on
+    //      secondary-profile master cards (#730, master items unchanged).
     //    - A registered opted-in node viewer (server-1 reporting 100.64.0.50 in its node status) gets
     //      mokupilot:// links for server-1, master (secondary work profile), and server-2.
     server1.proxy.intercept = async (method, path, forward) => {
@@ -455,12 +460,27 @@ describe('MokuPilot with a master on another device (#700)', () => {
     expect(((await refusedLan.json()) as { error: string }).error).toContain('wrong account')
 
     const phoneHeaders = { 'x-board': '1', 'content-type': 'application/json', 'x-forwarded-for': '100.64.0.99' }
-    const refusedNode = await fetch(
-      `${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${NODE_SID}`)}/mokupilot`,
-      { method: 'POST', headers: phoneHeaders, body: '{}' },
-    )
-    expect(refusedNode.status).toBe(409)
-    expect(((await refusedNode.json()) as { error: string }).error).toContain('master computer')
+    for (const viewerHeaders of [phoneHeaders, lanHeaders]) {
+      const nodeLinkRes = await fetch(
+        `${pair.master.url}/api/session/${encodeURIComponent(`@server-1:${NODE_SID}`)}/mokupilot`,
+        { method: 'POST', headers: viewerHeaders, body: '{}' },
+      )
+      expect(nodeLinkRes.status).toBe(200)
+      const nodeLinkBody = (await nodeLinkRes.json()) as {
+        ok: boolean
+        state: string
+        url: string
+        resolved: string
+      }
+      expect(nodeLinkBody.ok).toBe(true)
+      expect(nodeLinkBody.state).toBe('link')
+      expect(nodeLinkBody.resolved).toBe('link')
+      const parsed = new URL(nodeLinkBody.url)
+      expect(parsed.protocol).toBe('mokupilot:')
+      expect(parsed.host).toBe('call')
+      expect(parsed.searchParams.get('claude-session')).toBe(NODE_SID)
+      expect(parsed.searchParams.get('cwd')).toBe(nodeCwd)
+    }
 
     const refusedMasterProfile = await fetch(
       `${pair.master.url}/api/session/${encodeURIComponent(MASTER_SID)}/mokupilot`,
@@ -494,26 +514,26 @@ describe('MokuPilot with a master on another device (#700)', () => {
       expect(parsedUrl.searchParams.get('cwd')).toBe(expectedCwd)
     }
 
-    // Opt-in enforcement (#730): master local and non-opted-in server-2 refuse /open and /sessions with 403.
+    // Default-on + opt-out enforcement (#730, #738):
+    // - Master local /open and /sessions work by default (no pilotBridge key needed).
+    // - server-2 with pilotBridge: false refuses /open and /sessions with 403 and no config.json hint.
     expect(
       (
         await fetch(`${pair.master.url}/api/mokupilot/node-call/open`, {
           method: 'POST',
           headers: { 'x-board': '1', 'content-type': 'application/json' },
-          body: JSON.stringify({ session: MASTER_SID }),
+          body: JSON.stringify({ session: MASTER_SID, cwd: masterCwd }),
         })
       ).status,
-    ).toBe(403)
-    expect((await fetch(`${pair.master.url}/api/mokupilot/node-call/sessions`)).status).toBe(403)
-    expect(
-      (
-        await fetch(`${server2.url}/api/mokupilot/node-call/open`, {
-          method: 'POST',
-          headers: { 'x-board': '1', 'content-type': 'application/json' },
-          body: JSON.stringify({ session: THIRD_SID }),
-        })
-      ).status,
-    ).toBe(403)
+    ).toBe(200)
+    expect((await fetch(`${pair.master.url}/api/mokupilot/node-call/sessions`)).status).toBe(200)
+    const server2OpenOff = await fetch(`${server2.url}/api/mokupilot/node-call/open`, {
+      method: 'POST',
+      headers: { 'x-board': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ session: THIRD_SID }),
+    })
+    expect(server2OpenOff.status).toBe(403)
+    expect(((await server2OpenOff.json()) as { error: string }).error).not.toContain('config.json')
     expect((await fetch(`${server2.url}/api/mokupilot/node-call/sessions`)).status).toBe(403)
 
     // 2. Node server-1's MokuPilot lists callable sessions across all devices.
@@ -835,5 +855,25 @@ describe('MokuPilot with a master on another device (#700)', () => {
       resolved: 'link',
       why: 'mode-link',
     })
+  })
+
+  test('master with nodes.devices.local.pilotBridge: false refuses local /open and /sessions with 403 (#738)', async () => {
+    const pair = await nodePair({
+      masterPanes: box => {
+        const cwd = join(box.dir, 'anna-local-off')
+        mkdirSync(cwd, { recursive: true })
+        writeTranscript(join(box.env.HOME ?? box.dir, '.claude'), cwd, MASTER_SID)
+        return [{ pane_id: 'p1', agent: 'claude', agent_session: { value: MASTER_SID }, agent_status: 'idle', cwd }]
+      },
+      nodesCfg: { devices: { local: { pilotBridge: false } } },
+    })
+    const openRes = await fetch(`${pair.master.url}/api/mokupilot/node-call/open`, {
+      method: 'POST',
+      headers: { 'x-board': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ session: MASTER_SID }),
+    })
+    expect(openRes.status).toBe(403)
+    expect(((await openRes.json()) as { error: string }).error).not.toContain('config.json')
+    expect((await fetch(`${pair.master.url}/api/mokupilot/node-call/sessions`)).status).toBe(403)
   })
 })

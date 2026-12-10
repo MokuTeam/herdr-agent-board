@@ -4,9 +4,10 @@
 // starts as (core/launch/agents.ts), one the board offers, and the model it starts on, if one is
 // asked for (core/launch/model.ts): empty is the profile's default.
 import { cachedCodexModels } from '../../adapters/codex-home.ts'
-import { resolvePath } from '../../adapters/files.ts'
+import { isWindowsPath, resolvePath } from '../../adapters/files.ts'
 import { SLOW, statOf } from '../../adapters/folders.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { LANE_ID } from '../../core/categories.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import {
@@ -18,7 +19,7 @@ import {
   piCommand,
 } from '../../core/launch/agents.ts'
 import { MODEL_MAX, readModel } from '../../core/launch/model.ts'
-import { checkBranch, checkName, NAME_MAX, UNSAFE_CHARS } from '../../core/launch/names.ts'
+import { checkBranch, checkName, isAbsolutePath, NAME_MAX, UNSAFE_CHARS } from '../../core/launch/names.ts'
 import { profileCommand } from '../../core/launch/spawn-args.ts'
 import { DEVICE_ID, LOCAL } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
@@ -27,7 +28,8 @@ import type { Item, Vars } from '../../core/types.ts'
 
 const MESSAGE_MAX = 20_000
 const WORKSPACE_ID = /^[A-Za-z0-9][\w:-]{0,39}$/
-const CATEGORY_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const REMOTE_AGENTS: ReadonlySet<string> = new Set([CLAUDE_AGENT, PI_AGENT, AGY_AGENT, CODEX_AGENT])
+const EFFORT_WORD = /^[a-z0-9_-]{1,32}$/i
 
 /** A workspace name herdr takes as a value: no control characters, no leading dash. */
 const workspaceName = (s: string, max: number): boolean =>
@@ -46,9 +48,12 @@ const given = (v: unknown): string | undefined => (v === undefined || v === null
 export interface LaunchRequest {
   /** A Codex fork selected by the server, independently of the new-session agent picker. */
   codexFork?: true
+  /** An Antigravity CLI fork selected by the server, independently of the new-session agent picker. */
+  agyFork?: true
   name: string
   label: string
   cwd: string
+  newFolder?: true
   category: string
   workspaceId: string
   workspaceLabel: string
@@ -81,6 +86,11 @@ export interface LaunchRequest {
   remote?: string
   /** Codex's reasoning effort (`-c model_reasoning_effort=…`), one its model supports. */
   effort?: string
+  /**
+   * spawn-agent --trust (#798): the board that runs it answers Claude's folder-trust dialog for the
+   * launch's own folder instead of asking on its card. Read only while the board places.
+   */
+  trust?: true
 }
 
 /** "Where" in a launch request (#504): a device of `nodes` (`local` for this computer), or a tag. */
@@ -131,7 +141,10 @@ export async function checkRequest(
     pins = false,
     remote: forcedRemote,
     nodeProfile: isNodeProfile = false,
+    anyPin = false,
     codexFork,
+    agyFork,
+    strictFolders = false,
   }: {
     categories?: Set<string> | null
     items?: Item[]
@@ -144,7 +157,17 @@ export async function checkRequest(
     pins?: boolean
     remote?: string
     nodeProfile?: boolean
-  } & ({ codexFork: true; profiles?: never } | { codexFork?: never; profiles: ProfileSet }),
+    /**
+     * A node's own start (#760): `remote` is the folder's device whatever the pin says, as the
+     * placer may still send the start elsewhere by the folder's checkout.
+     */
+    anyPin?: boolean
+    strictFolders?: boolean
+  } & (
+    | { codexFork: true; agyFork?: never; profiles?: never }
+    | { agyFork: true; codexFork?: never; profiles?: never }
+    | { codexFork?: never; agyFork?: never; profiles: ProfileSet }
+  ),
 ): Promise<CheckResult> {
   const fail = (field: string, key: string, vars?: Vars): CheckResult => ({ ok: false, field, error: t(key, vars) })
   const b = isRecord(body) ? body : {}
@@ -156,28 +179,48 @@ export async function checkRequest(
     pin = pinOf(b.pin)
     if (!pin) return fail('pin', 'launch.err.pin')
   }
+  const newFolder = b.newFolder === true && (strictFolders || pins)
   let cwd = ''
   let remote: string | undefined
-  if (pins && forcedRemote && pin && 'device' in pin && pin.device === forcedRemote) {
+  if (pins && forcedRemote && (anyPin || (pin && 'device' in pin && pin.device === forcedRemote))) {
     // A node's own folder (#675): never resolved or stat'd on the master, even when the same path exists here.
     cwd = String(b.cwd ?? '').trim()
     if (!cwd) return fail('cwd', 'launch.err.cwdEmpty')
     remote = forcedRemote
+  } else if (pins && pin && 'device' in pin && pin.device !== LOCAL && b.byHand !== false) {
+    // Explicit human start pinned to a remote node (#948): cwd is a folder on that node,
+    // never stat'd on the master (works for Windows paths on Linux master and POSIX paths
+    // that don't exist on master or coincidentally exist on both).
+    const raw = String(b.cwd ?? '')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+    if (!raw) return fail('cwd', 'launch.err.cwdEmpty')
+    if (!isAbsolutePath(raw)) return fail('cwd', 'launch.err.cwdMissing', { path: raw })
+    cwd = raw
+    remote = pin.device
   } else {
     cwd = resolvePath(b.cwd).path
-    if (!cwd) return fail('cwd', 'launch.err.cwdEmpty')
-    const st = await statOf(cwd, 3000)
+    // A Windows node's folder on a POSIX master (#891): never stat'd here.
+    const foreignWin = process.platform !== 'win32' && isWindowsPath(String(b.cwd ?? '').trim())
+    const nodeOnly = foreignWin && !!pin && 'device' in pin && pin.device !== LOCAL
+    if (!cwd && !nodeOnly) return fail('cwd', 'launch.err.cwdEmpty')
+    if (foreignWin && !nodeOnly) return fail('cwd', 'launch.err.cwdMissing', { path: cwd })
+    const st = nodeOnly ? null : await statOf(cwd, 3000)
     if (st === SLOW) return fail('cwd', 'launch.err.cwdSlow', { path: cwd })
     if (!st && pin && 'device' in pin && pin.device !== LOCAL) {
       // A folder of the pinned node, as that node names it: taken as written, never resolved here.
       remote = pin.device
       cwd = String(b.cwd).trim()
-    } else if (!st) return fail('cwd', 'launch.err.cwdMissing', { path: cwd })
-    else if (!st.isDirectory()) return fail('cwd', 'launch.err.cwdFile', { path: cwd })
+    } else if (!st && !(newFolder && strictFolders)) return fail('cwd', 'launch.err.cwdMissing', { path: cwd })
+    else if (st && !st.isDirectory()) return fail('cwd', 'launch.err.cwdFile', { path: cwd })
+    if (!remote && newFolder && strictFolders)
+      cwd = String(b.cwd ?? '')
+        .trim()
+        .replace(/^["'`]|["'`]$/g, '')
   }
   // A lane the board has (configured, or one an agent made), or "other" when none was given.
   const category = String(b.category ?? '') || 'other'
-  if (!CATEGORY_ID.test(category) || (categories && category !== 'other' && !categories.has(category)))
+  if (!LANE_ID.test(category) || (categories && category !== 'other' && !categories.has(category)))
     return fail('category', 'launch.err.category', { id: category })
   const ws = isRecord(b.workspace) ? b.workspace : {}
   let workspaceId = ''
@@ -200,6 +243,7 @@ export async function checkRequest(
   const model = read.model
   let worktree: LaunchRequest['worktree'] = null
   if (b.worktree) {
+    if (newFolder) return fail('worktree', 'launch.err.newFolderWorktree')
     const branch = String((isRecord(b.worktree) ? b.worktree.branch : undefined) ?? '').trim()
     const why = checkBranch(branch)
     if (why) return fail('worktree', why)
@@ -223,22 +267,33 @@ export async function checkRequest(
     newWorkspace: !workspaceId,
     message,
     worktree,
+    ...(newFolder && { newFolder: true as const }),
     parent,
+    ...(pins && b.trust === true && { trust: true as const }),
   }
   const none = { profile: '', profileDir: '', configDir: null, profileArgs: [], profileCommand: null }
   if (codexFork) return { ok: true, launch: { ...common, codexFork, agent: CODEX_AGENT, model: null, ...none } }
+  if (agyFork) return { ok: true, launch: { ...common, agyFork, agent: AGY_AGENT, model: null, ...none } }
   // The agent: the one the request names, which the board must offer; else the board's default.
   // Picked here, but refused only after the profile, as before Codex: Codex has no Claude profile.
   const asked = given(b.agent)
   const offered = asked === undefined ? null : agents()
-  const agent: LaunchAgentId | undefined = offered === null ? standard(agents) : offered.find(a => a.id === asked)?.id
+  const agent: LaunchAgentId | undefined =
+    offered === null
+      ? standard(agents)
+      : (offered.find(a => a.id === asked)?.id ??
+        (pins && remote && asked !== undefined && REMOTE_AGENTS.has(asked) ? (asked as LaunchAgentId) : undefined))
   if (agent === CODEX_AGENT) {
-    // An effort only with a model whose effort levels Codex's cache lists.
+    // An effort only with a model whose effort levels Codex's cache lists (remote nodes verify against their own cache).
     const effort = given(b.effort)
     if (effort) {
-      const models = await cachedCodexModels()
-      if (!model || !Object.hasOwn(models, model) || !models[model]?.includes(effort))
-        return fail('model', 'launch.err.codexEffort')
+      if (remote) {
+        if (!EFFORT_WORD.test(effort)) return fail('model', 'launch.err.codexEffort')
+      } else {
+        const models = await cachedCodexModels()
+        if (!model || !Object.hasOwn(models, model) || !models[model]?.includes(effort))
+          return fail('model', 'launch.err.codexEffort')
+      }
     }
     return {
       ok: true,
@@ -303,8 +358,8 @@ export async function checkRequest(
     profile = target.profile
     configDir = target.configDir
   }
-  // A folder to set must be there: Claude would make a new, empty profile of it.
-  if (configDir !== null) {
+  // A folder to set must be there on this computer: Claude would make a new, empty profile of it.
+  if (configDir !== null && !remote) {
     const st = await statOf(configDir, 3000)
     if (!st || st === SLOW || !st.isDirectory())
       return fail('profile', 'launch.err.profileFolder', { title: profile.title, path: configDir })
@@ -319,16 +374,16 @@ export async function checkRequest(
       return { ok: false, field: 'profile', error: err instanceof Error ? err.message : String(err) }
     }
   }
-  // An agent the board does not offer; pi's command must be one the tab's shell can type.
+  // An agent the board does not offer; pi's/agy's command is checked locally when running on this computer.
   if (!agent)
     return fail('agent', offered?.length ? 'launch.err.agent' : 'launch.err.agentLauncher', { id: asked ?? '' })
-  if (agent === PI_AGENT)
+  if (agent === PI_AGENT && !remote)
     try {
       piCommand(pi)
     } catch (err) {
       return { ok: false, field: 'agent', error: err instanceof Error ? err.message : String(err) }
     }
-  if (agent === AGY_AGENT)
+  if (agent === AGY_AGENT && !remote)
     try {
       agyCommand(agy)
     } catch (err) {

@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { writeCard } from '../adapters/cards.ts'
 import { liveConfig } from '../adapters/config-file.ts'
 import { boardFile, cardsDir, stateDir } from '../adapters/paths.ts'
+import { isolateProcessScope } from '../adapters/process-scope.ts'
 import { listEntries } from '../adapters/schedule-store.ts'
 import { columnKey, toggledColumn } from '../core/board-keys.ts'
 import { t } from '../core/lang.ts'
@@ -20,10 +21,10 @@ import type { ColumnId, Item } from '../core/types.ts'
 import { type BoardServer, startServer } from '../server/app.ts'
 import * as actions from '../services/actions.ts'
 import { collect } from '../services/board.ts'
-import { startCompactor } from '../services/compactor.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { goBack } from '../services/nav.ts'
 import { startScheduler } from '../services/scheduler.ts'
+import { startGateFor } from '../services/start-gate.ts'
 import { createTurnResume } from '../services/turn-resume.ts'
 import { openWeb } from '../services/web-open.ts'
 import { ACTION, hitAt, parseMouse, tokens } from './input.ts'
@@ -46,6 +47,7 @@ const webLog = (msg: string): void => {
     writeFileSync(join(stateDir(), 'web.log'), `${new Date().toISOString()} ${msg}\n`, { flag: 'a' })
   } catch {}
 }
+void isolateProcessScope({ role: 'web', log: webLog }).catch(() => {})
 
 let web: BoardServer | null = null // the web board's server, once it listens
 // Updated in place when config.json changes (by hand or from the web board).
@@ -54,6 +56,8 @@ const cfg = liveConfig(() => {
   void web?.refresh()
 })
 const deps = defaultDeps(cfg, webLog)
+// The board's launches and its own wakes wait their turn with the wake process's (#1207).
+deps.startGate = startGateFor(() => deps.cfg)
 const state = createState(cfg, OVERLAY || !PANE)
 const turnResume = cfg.web === false ? createTurnResume({ cfg, log: webLog }) : null
 
@@ -156,6 +160,8 @@ function clearCard(it: Item): void {
     doing: '',
     wait: '',
     waitSince: '',
+    callWait: '',
+    callWaits: '',
     ask: '',
     askSince: '',
     result: '',
@@ -253,7 +259,12 @@ function onAction(name: string): void {
     case 'wait':
       if (it)
         ask(t('tui.waitsFor', { name: it.name }), it.wait, text => {
-          save(it.key, text ? { wait: text, waitSince: Date.now(), by: 'user' } : { wait: '', waitSince: '' })
+          save(
+            it.key,
+            text
+              ? { wait: text, waitSince: Date.now(), callWait: '', callWaits: '', by: 'user' }
+              : { wait: '', waitSince: '', callWait: '', callWaits: '' },
+          )
           void refresh()
         })
       return
@@ -439,8 +450,7 @@ draw()
 void refresh()
 
 if (cfg.web !== false) void serve()
-// The web board's server runs the schedule and auto-compact (#378); without it, this board does.
+// The web board's server runs the schedule; without it, this board does.
 else {
   startScheduler({ deps, onChange: () => void refresh() })
-  startCompactor({ deps, onChange: () => void refresh() })
 }

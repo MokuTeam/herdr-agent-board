@@ -432,7 +432,9 @@ export function caseBriefText(c: CaseBriefInput): string {
   const footer = [
     `More: board thread show ${h.key} --full (every entry, whole). A past session is the owner's to bring back (board resume); do not resume one yourself.`,
   ]
-  const fixed = [head, state, sessions, reminders, files, links, footer]
+  const criteria = h.verify?.accept ?? []
+  const acceptance = criteria.length ? ['Acceptance criteria:', ...criteria.map(line => `- ${plain(line)}`)] : []
+  const fixed = [head, acceptance, state, sessions, reminders, files, links, footer]
   const used = fixed.reduce((n, part) => n + part.reduce((m, l) => m + l.length + 1, 0), 0)
   // The newest entries in what is left, each on one line and cut; older ones counted.
   const entryLines = c.entries.map(e =>
@@ -454,7 +456,17 @@ export function caseBriefText(c: CaseBriefInput): string {
     kept.length || earlier
       ? [`Last entries${earlier ? ` (${earlier} earlier: board thread show ${h.key} --full)` : ''}:`, ...kept]
       : []
-  const text = [...head, ...state, ...sessions, ...reminders, ...files, ...links, ...entries, ...footer].join('\n')
+  const text = [
+    ...head,
+    ...acceptance,
+    ...state,
+    ...sessions,
+    ...reminders,
+    ...files,
+    ...links,
+    ...entries,
+    ...footer,
+  ].join('\n')
   return clip(text, CASE_BRIEF_MAX)
 }
 

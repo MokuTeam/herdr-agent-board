@@ -8,8 +8,8 @@
 // `/api/session/@server-1:s1` are the same request. What the node is sent carries its own key.
 import { nodeKey, parseNodeKey } from './nodes.ts'
 
-/** The areas whose path names a key: a session and its sheet, its terminal, a launch's card. */
-export type KeyedArea = 'session' | 'term' | 'launch'
+/** The areas whose path names a key: a session and its sheet, its terminal, a launch's card, its browser tab. */
+export type KeyedArea = 'session' | 'term' | 'launch' | 'browser'
 
 export interface KeyedPath {
   area: KeyedArea
@@ -20,7 +20,7 @@ export interface KeyedPath {
   rest: string
 }
 
-const KEYED = /^\/api\/(session|term|launch)\/([^/]+)(\/.*)?$/
+const KEYED = /^\/api\/(session|term|launch|browser)\/([^/]+)(\/.*)?$/
 
 /** One segment decoded; null when it does not decode. */
 function segment(raw: string): string | null {
@@ -53,6 +53,7 @@ export function nodePath(p: Pick<KeyedPath, 'area' | 'key' | 'rest'>): string {
 export function desktopRest(area: KeyedArea, rest: string): boolean {
   if (area === 'session') return rest === '/focus'
   if (area === 'term') return /^\/shell\/focus$/.test(rest)
+  if (area === 'browser') return false
   return rest === '/focus'
 }
 
@@ -138,7 +139,14 @@ export function inAskedOrder<T extends Record<string, unknown>>(
 }
 
 /** What of a request goes on to a node: never a cookie, the caller's Authorization, Origin or a hop header. */
-export const FORWARDED_REQUEST_HEADERS: readonly string[] = ['content-type', 'x-filename', 'range', 'accept']
+export const FORWARDED_REQUEST_HEADERS: readonly string[] = [
+  'content-type',
+  'x-filename',
+  'range',
+  'accept',
+  'x-term-order',
+  'x-browser-order',
+]
 
 /** What of a node's answer comes back: what the page reads of it, never a cookie or a hop header. */
 export const FORWARDED_ANSWER_HEADERS: readonly string[] = [
@@ -147,6 +155,9 @@ export const FORWARDED_ANSWER_HEADERS: readonly string[] = [
   'content-range',
   'accept-ranges',
   'cache-control',
+  'x-accel-buffering',
+  'x-term-order',
+  'x-browser-order',
   'content-security-policy',
   'x-content-type-options',
   'retry-after',

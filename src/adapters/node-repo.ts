@@ -4,8 +4,9 @@
 // off: a node has nobody at its keyboard, and a remote that asks for a login is a refusal. The
 // author the master's checkout gives goes into the checkout's own config, never the global one (#611).
 import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { type GitIdentity, identityOf } from '../core/git-access.ts'
+import { repoAddress } from '../core/portable.ts'
 import { run } from './process.ts'
 
 /** A clone may take minutes; a fetch, a checkout and the questions far less. */
@@ -45,8 +46,15 @@ function sameFolder(a: string, b: string): boolean {
   return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y
 }
 
-async function git(dir: string, args: string[], timeout = ASK_MS): Promise<{ ok: boolean; out: string; why: string }> {
-  const r = await run('git', ['-C', dir, ...args], { timeout, env: quiet() })
+async function git(
+  dir: string,
+  args: string[],
+  timeout = ASK_MS,
+  noOptionalLocks = false,
+): Promise<{ ok: boolean; out: string; why: string }> {
+  const env = quiet()
+  if (noOptionalLocks) env.GIT_OPTIONAL_LOCKS = '0'
+  const r = await run('git', ['-C', dir, ...args], { timeout, env })
   return { ok: r.code === 0, out: r.stdout.trim(), why: r.code === 0 ? '' : said(r) }
 }
 
@@ -81,6 +89,7 @@ export interface RepoState {
 export async function repoState(
   dir: string,
   ref: string,
+  noOptionalLocks = false,
 ): Promise<{ ok: true; state: RepoState } | { ok: false; why: string }> {
   const top = await git(dir, ['rev-parse', '--show-toplevel'])
   if (!top.ok || !sameFolder(top.out, dir)) return { ok: false, why: 'not a checkout' }
@@ -93,7 +102,7 @@ export async function repoState(
   const [branch, head, status, target] = await Promise.all([
     git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
     git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']),
-    git(dir, ['status', '--porcelain=v1', '--untracked-files=normal']),
+    git(dir, ['status', '--porcelain=v1', '--untracked-files=normal'], ASK_MS, noOptionalLocks),
     git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${want}^{commit}`]),
   ])
   if (!status.ok) return { ok: false, why: status.why }
@@ -149,6 +158,8 @@ export async function worktreeWith(dir: string, branch: string): Promise<string 
   return null
 }
 
+export const localCheckoutOrigin = (dir: string): ReturnType<typeof checkoutOrigin> => checkoutOrigin(dir, true)
+
 /**
  * A new worktree of the checkout at `dir` in `path` on `branch` (#616): the local branch when there
  * is one, else one made from `origin/<branch>` and tracking it, as `git worktree add <path> <branch>` does.
@@ -177,4 +188,44 @@ export async function moveTo(dir: string, state: RepoState): Promise<RepoDone> {
   }
   const ff = await git(dir, ['merge', '--ff-only', '--quiet', `refs/remotes/origin/${state.ref}`])
   return ff.ok ? { ok: true } : { ok: false, why: ff.why }
+}
+
+/**
+ * The main checkout the folder `dir` belongs to (through a linked worktree too) and the address of
+ * its `origin` as core/portable.ts repoAddress gives it (null: no origin, or one it does not read),
+ * or null when it is in no checkout with a work tree (#816). Only `origin`: every later step fetches
+ * and branches from it, so another remote with the address asked for does not make the checkout
+ * that repository's. The URL as the checkout's git config has it, before any `insteadOf`.
+ */
+export async function checkoutOrigin(
+  dir: string,
+  local = false,
+): Promise<{ root: string; origin: string | null } | null> {
+  const common = await git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (!common.ok || !common.out) return null
+  const at = resolve(common.out)
+  if (!/(^|[\\/])\.git$/.test(at)) return null
+  const root = dirname(at)
+  const url = await git(root, ['config', ...(local ? ['--local'] : []), '--get', 'remote.origin.url'])
+  return { root, origin: url.ok && url.out ? repoAddress(url.out) : null }
+}
+
+/**
+ * A new worktree of the checkout at `dir` in `path` (#816), started from `base` (a commit or a
+ * remote branch): on `branch` (the local one when there is one, else made from `base` without an
+ * upstream, so a push never goes to `base`'s branch), or detached with no branch.
+ */
+export async function addWorktreeFrom(
+  dir: string,
+  path: string,
+  branch: string | null,
+  base: string,
+): Promise<RepoDone> {
+  let args: string[]
+  if (!branch) args = ['worktree', 'add', '--quiet', '--detach', '--', path, base]
+  else if ((await git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).ok)
+    args = ['worktree', 'add', '--quiet', '--', path, branch]
+  else args = ['worktree', 'add', '--quiet', '--no-track', '-b', branch, '--', path, base]
+  const r = await git(dir, args, FETCH_MS)
+  return r.ok ? { ok: true } : { ok: false, why: r.why }
 }

@@ -13,6 +13,7 @@ import { DevicesPanel } from '../../web/src/components/devices/DevicesPanel.tsx'
 import { offersDevices } from '../../web/src/hooks/useSettingsMenu.ts'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import {
+  DEVICE_COLORS,
   deviceOptions,
   deviceRows,
   deviceTitle,
@@ -161,9 +162,11 @@ describe('Settings, Devices (#510)', () => {
       // The quiet mark on the device the next start would go to, on that one only.
       expect(rows.map(r => findAll([r], el => hasClass(el, 'devices-next')).length)).toEqual([1, 0, 0, 0])
       expect(one).toContain('Next start')
-      expect(here).toContain('This computer')
+      expect(here).toContain('laptop')
+      expect(here).toContain('master')
+      expect(here).not.toContain('This computer')
       expect(here).toContain('3 of 20 sessions')
-      // Pause and Give it the secrets on every device but this computer; Drain on all four.
+      // Pause, Give it the secrets and Own profiles on every device but this computer; Drain on all four.
       const switches = (row: (typeof rows)[number]) =>
         findAll([row], el => el.attrs.has('data-switch')).map(el => [
           el.attrs.get('data-switch'),
@@ -174,16 +177,19 @@ describe('Settings, Devices (#510)', () => {
           ['paused', 'false'],
           ['drain', 'false'],
           ['giveSecrets', 'true'],
+          ['ownProfiles', 'false'],
         ],
         [
           ['paused', 'true'],
           ['drain', 'false'],
           ['giveSecrets', 'true'],
+          ['ownProfiles', 'false'],
         ],
         [
           ['paused', 'false'],
           ['drain', 'false'],
           ['giveSecrets', 'true'],
+          ['ownProfiles', 'false'],
         ],
         [['drain', 'false']],
       ])
@@ -199,7 +205,7 @@ describe('Settings, Devices (#510)', () => {
         'Move Server 1',
         'Move server-2',
         'Move server-3',
-        'Move This computer',
+        'Move laptop',
       ])
       // The lanes, in their colours, a new one marked; All; When everything is full.
       const lanes = findAll([sheet], el => hasClass(el, 'devices-lane'))
@@ -233,6 +239,8 @@ describe('Settings, Devices (#510)', () => {
     )
     const all = text([byId(nodes, 'devices-sheet')])
     expect(all).toContain('Устройства')
+    expect(all).toContain('мастер')
+    expect(all).not.toContain('Этот компьютер')
     expect(all).toContain('На связи')
     expect(all).toContain('Лейны, которые могут уйти с этого компьютера')
     expect(all).toContain('новый')
@@ -246,6 +254,33 @@ describe('Settings, Devices (#510)', () => {
     expect(all).toContain('Add a server…')
     expect(all).not.toContain('Lanes that may leave this computer')
     expect(all).not.toContain('Start on this computer')
+  })
+
+  test('a node board: no Add a server, no Add a computer, devices are added on the master (#777)', () => {
+    const nodes = draw(payload({ categories: CATEGORIES, machine: 'server-1' }), 1600, undefined)
+    const all = text([byId(nodes, 'devices-sheet')])
+    expect(rowsOf(nodes)).toEqual([])
+    expect(all).toContain('This computer is a node of the master board.')
+    expect(all).not.toContain('No device yet')
+    expect(all).not.toContain('Add a server…')
+    expect(all).not.toContain('Add a computer')
+  })
+
+  test('a node board names the machine its board is served from (#777)', () => {
+    const data = payload({
+      categories: CATEGORIES,
+      machine: 'server-1',
+      nodeMaster: { nodeId: 'server-1', name: 'atlas', url: null, online: true },
+    })
+    const all = text([byId(draw(data, 1600, undefined), 'devices-sheet')])
+    expect(all).toContain('This computer is a node of the board on atlas. Servers and computers are added there')
+    expect(all).not.toContain('Add a server…')
+  })
+
+  test('a master that is a node too still adds devices (#777)', () => {
+    const all = text([byId(draw(payload({ ...full(), machine: 'laptop' }), 1600, undefined), 'devices-sheet')])
+    expect(all).toContain('Add a server…')
+    expect(all).not.toContain('This computer is a node of the master board.')
   })
 })
 
@@ -326,6 +361,14 @@ describe('the panel’s pure parts (#510)', () => {
       ['local', true, null],
     ])
     expect(rows[3]?.link).toBeNull()
+    // Own profiles (#802): on where the payload marks it, off everywhere else.
+    expect(rows.map(r => r.ownProfiles)).toEqual([false, false, false, false])
+    const marked = deviceRows(
+      DEVICES.map(d => (d.id === 'server-2' ? { ...d, ownProfiles: true as const } : d)),
+      NOW,
+      t,
+    )
+    expect(marked.map(r => r.ownProfiles)).toEqual([false, true, false, false])
     // How long it has been offline, also when it was never heard; under a minute, no figure.
     expect(linkWords({ id: 'server-2', link: { state: 'offline', since: NOW - 6 * MIN, heardAt: null } }, NOW, t)).toBe(
       'Not reachable for 6 min',
@@ -490,14 +533,15 @@ describe('what the owner reads (#510, polish)', () => {
     ])
   })
 
-  test('this computer is "This computer" in the switch and the panel, never its id; a title of its own stays', () => {
-    const devices = [device('local'), device('server-1', { title: 'Server 1' })]
-    expect(deviceOptions(devices, [], t)?.map(o => o.title)).toEqual(['All devices', 'This computer', 'Server 1'])
-    expect(deviceOptions(devices, [], ru)?.map(o => o.title)).toEqual(['Все устройства', 'Этот компьютер', 'Server 1'])
+  test('master device is named by its title/selfId/status in switch and panel, never "local" or "This computer"; a title of its own stays (#752)', () => {
+    const devices = [device('local', { selfId: 'server-2' }), device('server-1', { title: 'Server 1' })]
+    expect(deviceOptions(devices, [], t)?.map(o => o.title)).toEqual(['All devices', 'server-2', 'Server 1'])
+    expect(deviceOptions(devices, [], ru)?.map(o => o.title)).toEqual(['Все устройства', 'server-2', 'Server 1'])
     const nodes = draw(payload({ devices, categories: CATEGORIES }))
     const here = rowsOf(nodes).find(r => r.attrs.get('data-id') === 'local')
     const name = findAll([here as Node], el => hasClass(el, 'devices-name'))[0]
-    expect(text([name as Node])).toBe('This computer')
+    expect(text([name as Node])).toBe('server-2master')
+    expect(text([name as Node])).not.toContain('This computer')
     expect(findAll([here as Node], el => hasClass(el, 'devices-link'))).toEqual([])
     const ruNodes = renderInBoard(
       <PanelProvider viewport={() => ({ w: 1600, h: 900 })}>
@@ -507,10 +551,18 @@ describe('what the owner reads (#510, polish)', () => {
       'ru',
     )
     const ruHere = rowsOf(ruNodes).find(r => r.attrs.get('data-id') === 'local')
-    expect(text(findAll([ruHere as Node], el => hasClass(el, 'devices-name')))).toBe('Этот компьютер')
-    // An owner who named it keeps the name.
+    expect(text(findAll([ruHere as Node], el => hasClass(el, 'devices-name')))).toBe('server-2мастер')
+    // An owner who named it keeps the name; "local" (any case) normalises to device id (#758);
+    // without title/selfId/status falls back to master/мастер.
     expect(deviceTitle({ id: 'local', title: 'Workstation', kind: null }, t)).toBe('Workstation')
+    expect(deviceTitle({ id: 'local', title: 'local', kind: null, selfId: 'server-2' }, t)).toBe('server-2')
+    expect(deviceTitle({ id: 'local', title: ' Local ', kind: null, selfId: 'server-2' }, t)).toBe('server-2')
+    expect(deviceTitle({ id: 'local', title: 'LOCAL', kind: null }, t)).toBe('master')
+    expect(deviceTitle({ id: 'local', title: 'local', kind: null }, ru)).toBe('мастер')
     expect(deviceTitle({ id: 'server-1', title: 'server-1', kind: 'ssh' }, t)).toBe('server-1')
+    expect(deviceTitle({ id: 'laptop', title: 'local', kind: 'ssh' }, t)).toBe('laptop')
+    expect(deviceTitle({ id: 'laptop', title: 'Local', kind: 'ssh' }, t)).toBe('laptop')
+    expect(deviceTitle({ id: 'laptop', title: 'LOCAL', kind: 'ssh' }, ru)).toBe('laptop')
     // A revoked device with no link has no kind either: still its own title.
     expect(deviceTitle({ id: 'server-1', title: 'server-1', kind: null }, t)).toBe('server-1')
   })
@@ -543,6 +595,28 @@ describe('what the owner reads (#510, polish)', () => {
       noToken: ['server-5'],
     })[0]?.link
     expect(api).toBe('Refused: it speaks another version of the link')
+  })
+})
+
+describe('how a device takes an update (#793)', () => {
+  test('its row says by git or from archive beside the version; nothing for a node that does not say, nor this computer', () => {
+    const rows = deviceRows(
+      [
+        device('server-1', { status: status('server-1', 0, { updates: 'git' }) }),
+        device('server-2', { status: status('server-2', 0, { updates: 'archive' }) }),
+        device('server-3', { status: status('server-3', 0) }),
+        device('local', { status: status('laptop', 0, { updates: 'git' }) }),
+      ],
+      NOW,
+      t,
+    )
+    expect(rows.map(r => r.updates)).toEqual(['updates by git', 'updates from archive', null, null])
+    const ru = deviceRows(
+      [device('server-1', { status: status('server-1', 0, { updates: 'git' }) })],
+      NOW,
+      translator('ru'),
+    )
+    expect(ru[0]?.updates).toBe('обновляется через git')
   })
 })
 
@@ -584,6 +658,33 @@ describe('Update, on a node on another version (#590)', () => {
     })
     expect(failed('no-checkout')?.offer).toBe(false)
     expect(failed('teapot')?.text).toBe('The update failed: the device said teapot')
+    // a checkout the node does not move by itself, and a folder with a .git it keeps (#793): words, no button
+    expect(failed('git-dirty')).toEqual({
+      state: 'failed',
+      text: 'The update failed: its checkout has changes: commit or stash them there, or update it by hand',
+      offer: false,
+    })
+    for (const code of ['git-ahead', 'git-diverged', 'git-locks', 'kept-old']) expect(failed(code)?.offer).toBe(false)
+    for (const code of ['git', 'git-fetch', 'git-commit']) {
+      expect(failed(code)?.offer).toBe(true)
+      expect(failed(code)?.text).not.toContain('the device said')
+    }
+    for (const code of [
+      'git',
+      'git-dirty',
+      'git-fetch',
+      'git-ahead',
+      'git-commit',
+      'git-diverged',
+      'git-locks',
+      'kept-old',
+    ])
+      expect(
+        updateLine(
+          device('s', { sameCommit: false, update: { state: 'failed', commit: 'b', error: code, at } }),
+          translator('ru'),
+        )?.text,
+      ).not.toContain('{')
     // offline: said, with no button; revoked: nothing; a node that knows no commit is behind
     const away = { state: 'offline' as const, since: NOW, heardAt: null }
     expect(updateLine(device('s', { sameCommit: false, link: away }), en)).toMatchObject({
@@ -735,16 +836,31 @@ describe('rename a device (#601)', () => {
     expect(deviceTitleEdited('server-1', 'Atlas Box', '   ')).toBe('')
     expect(deviceTitleEdited('server-1', 'Atlas Box', 'server-1')).toBe('')
     expect(deviceTitleEdited('server-1', '', 'server-1')).toBeNull()
-    expect(deviceTitleEdited('local', '', 'Work Laptop')).toBe('Work Laptop')
-    expect(deviceTitleEdited('local', 'Work Laptop', '')).toBe('')
-    expect(deviceTitleEdited('local', '', '')).toBeNull()
+    expect(deviceTitleEdited('local', '', 'Work Laptop', 'server-2')).toBe('Work Laptop')
+    expect(deviceTitleEdited('local', 'Work Laptop', '', 'server-2')).toBe('')
+    expect(deviceTitleEdited('local', 'Work Laptop', 'server-2', 'server-2')).toBe('')
+    expect(deviceTitleEdited('local', '', 'server-2', 'server-2')).toBeNull()
+    expect(deviceTitleEdited('local', '', '', 'server-2')).toBeNull()
+    expect(deviceTitleEdited('laptop', 'Work Laptop', 'Local')).toBe('')
+    expect(deviceTitleEdited('laptop', '', 'LOCAL')).toBeNull()
 
-    const rows = deviceRows([device('server-1', { title: 'Server 1' }), device('local')], NOW, t)
+    const rows = deviceRows(
+      [
+        device('server-1', { title: 'Server 1' }),
+        device('laptop', { title: 'Local' }),
+        device('local', { title: 'LOCAL', selfId: 'server-2' }),
+      ],
+      NOW,
+      t,
+    )
     expect(rows[0]).toMatchObject({ title: 'Server 1', rawTitle: 'Server 1', defaultTitle: 'server-1' })
-    expect(rows[1]).toMatchObject({ title: 'This computer', rawTitle: '', defaultTitle: 'This computer' })
+    expect(rows[1]).toMatchObject({ title: 'laptop', rawTitle: '', defaultTitle: 'laptop' })
+    expect(rows[2]).toMatchObject({ title: 'server-2', rawTitle: '', defaultTitle: 'server-2' })
 
     expect(refusedText(400, 'title', t)).toBe('Not saved: Name does not check out')
     expect(refusedText(400, 'title', ru)).toBe('Не сохранено: Название не подходит')
+    expect(refusedText(400, 'color', t)).toBe('Not saved: Color does not check out')
+    expect(refusedText(400, 'color', ru)).toBe('Не сохранено: Цвет не подходит')
   })
 
   describe('interactive inline rename in DevicesPanel', () => {
@@ -847,7 +963,12 @@ describe('rename a device (#601)', () => {
               })}
             >
               <PanelProvider viewport={() => VP}>
-                <DevicesPanel open onClose={() => closed.push(1)} initial={SETTINGS} />
+                <DevicesPanel
+                  open
+                  onClose={() => closed.push(1)}
+                  initial={SETTINGS}
+                  nsSessions={{ entries: [], notify: {} }}
+                />
               </PanelProvider>
             </BoardContext.Provider>
           </I18nProvider>,
@@ -873,7 +994,7 @@ describe('rename a device (#601)', () => {
       expect(row('server-1').querySelector('button.devices-title')?.textContent).toBe('Atlas Box')
       expect(dom.window.document.activeElement).toBe(row('server-1').querySelector('button.devices-title'))
 
-      // 2. Click local title -> input opens empty with placeholder "This computer" -> blur saves.
+      // 2. Click local title -> input opens empty with placeholder "laptop" -> blur saves.
       await act(async () => {
         row('local')
           .querySelector('button.devices-title')
@@ -881,7 +1002,7 @@ describe('rename a device (#601)', () => {
       })
       input = row('local').querySelector('input.devices-title-input') as HTMLInputElement
       expect(input.value).toBe('')
-      expect(input.placeholder).toBe('This computer')
+      expect(input.placeholder).toBe('laptop')
       await act(async () => {
         setVal(input, 'Work Laptop')
       })
@@ -961,7 +1082,7 @@ describe('rename a device (#601)', () => {
           <I18nProvider lang="en">
             <BoardContext.Provider value={board({ data: full(), canEdit: false, now: NOW })}>
               <PanelProvider viewport={() => VP}>
-                <DevicesPanel open onClose={() => {}} initial={SETTINGS} />
+                <DevicesPanel open onClose={() => {}} initial={SETTINGS} nsSessions={{ entries: [], notify: {} }} />
               </PanelProvider>
             </BoardContext.Provider>
           </I18nProvider>,
@@ -988,7 +1109,7 @@ describe('rename a device (#601)', () => {
             <I18nProvider lang="en">
               <BoardContext.Provider value={board({ data: payload({ devices, categories: CATEGORIES }), now: NOW })}>
                 <PanelProvider viewport={() => VP}>
-                  <DevicesPanel open onClose={() => {}} initial={SETTINGS} />
+                  <DevicesPanel open onClose={() => {}} initial={SETTINGS} nsSessions={{ entries: [], notify: {} }} />
                 </PanelProvider>
               </BoardContext.Provider>
             </I18nProvider>,
@@ -1017,5 +1138,238 @@ describe('rename a device (#601)', () => {
       await act(async () => root.unmount())
       host.remove()
     })
+
+    test('each device row shows its colour legend swatch, opens the palette, and saves a picked colour (#758)', async () => {
+      const calls = answers([200, { settings: SETTINGS }], [200, { ok: true, settings: SETTINGS }])
+      const host = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(host)
+      const root = createRoot(host)
+      await act(async () => {
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board({ data: full(), now: NOW })}>
+              <PanelProvider viewport={() => VP}>
+                <DevicesPanel open onClose={() => {}} initial={SETTINGS} nsSessions={{ entries: [], notify: {} }} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      const colorBtns = host.querySelectorAll('.devices-color')
+      expect(colorBtns).toHaveLength(4)
+      expect(host.querySelector('.devices-palette')).toBeNull()
+
+      await act(async () => {
+        colorBtns[0]?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      const palette = host.querySelector('.devices-palette')
+      expect(palette).not.toBeNull()
+      // The swatches and, first, Automatic (#789).
+      expect(host.querySelectorAll('.devices-sw')).toHaveLength(DEVICE_COLORS.length + 1)
+
+      await act(async () => {
+        host
+          .querySelector('.devices-sw[data-color="rose"]')
+          ?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      expect(host.querySelector('.devices-palette')).toBeNull()
+      expect(posted(calls)).toEqual([{ op: 'set', id: 'server-1', color: 'rose' }])
+
+      await act(async () => root.unmount())
+      host.remove()
+    })
+
+    test('Automatic gives the colour back to the board: the key goes (#789)', async () => {
+      const calls = answers([200, { settings: SETTINGS }], [200, { ok: true, settings: SETTINGS }])
+      const host = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(host)
+      const root = createRoot(host)
+      const devices = [device('server-1', { title: 'Server 1', color: 'rose' }), device('local')]
+      await act(async () => {
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board({ data: payload({ devices, categories: CATEGORIES }), now: NOW })}>
+              <PanelProvider viewport={() => VP}>
+                <DevicesPanel open onClose={() => {}} initial={SETTINGS} nsSessions={{ entries: [], notify: {} }} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      const open = async (id: string) =>
+        act(async () => {
+          host
+            .querySelector(`[data-id="${id}"] .devices-color`)
+            ?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+        })
+      await open('server-1')
+      const auto = () => host.querySelector('.devices-sw[data-color="auto"]')
+      expect(auto()?.getAttribute('aria-label')).toBe('Automatic')
+      expect(auto()?.getAttribute('aria-pressed')).toBe('false')
+      expect(host.querySelector('.devices-sw[data-color="rose"]')?.getAttribute('aria-pressed')).toBe('true')
+      await act(async () => {
+        auto()?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      expect(posted(calls)).toEqual([{ op: 'set', id: 'server-1', color: null }])
+      // Shown as automatic at once, before the payload brings it.
+      await open('server-1')
+      expect(auto()?.getAttribute('aria-pressed')).toBe('true')
+      expect(host.querySelector('.devices-sw[data-color="rose"]')?.getAttribute('aria-pressed')).toBe('false')
+      // A device on its automatic colour: Automatic is the pressed one, and picking it again sends nothing.
+      await open('local')
+      expect(auto()?.getAttribute('aria-pressed')).toBe('true')
+      await act(async () => {
+        auto()?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      expect(posted(calls)).toHaveLength(1)
+
+      await act(async () => root.unmount())
+      host.remove()
+    })
+
+    test('the machine marker: a pick goes to the board whole and shows at once in the preview and the legend (#789)', async () => {
+      const ok: [number, unknown] = [200, { ok: true, settings: SETTINGS }]
+      const calls = answers([200, { settings: SETTINGS }], ok, ok, ok)
+      const host = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(host)
+      const root = createRoot(host)
+      await act(async () => {
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board({ data: full(), now: NOW })}>
+              <PanelProvider viewport={() => VP}>
+                <DevicesPanel open onClose={() => {}} initial={SETTINGS} nsSessions={{ entries: [], notify: {} }} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+      const groups = () => [...host.querySelectorAll('.devices-marker .set-seg')]
+      const press = async (group: number, label: string) =>
+        act(async () => {
+          ;[...(groups()[group]?.querySelectorAll('button') ?? [])]
+            .find(b => b.textContent === label || b.getAttribute('aria-label') === label)
+            ?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+        })
+      expect(groups()).toHaveLength(3)
+      expect(host.querySelector('.devices-marker-preview .card-device-corner')?.getAttribute('class')).toBe(
+        'card-device-corner',
+      )
+      await press(0, 'Stripe')
+      expect(posted(calls)).toEqual([{ op: 'marker', marker: { style: 'stripe', position: 'left', size: 'medium' } }])
+      expect(host.querySelector('.devices-marker-preview .card-device-stripe')?.getAttribute('class')).toBe(
+        'card-device-stripe at-left',
+      )
+      expect(host.querySelector('[data-id="server-1"] .devices-color')?.getAttribute('class')).toBe(
+        'devices-color mark-stripe at-left',
+      )
+      await press(2, 'Large')
+      expect(posted(calls).at(-1)).toEqual({
+        op: 'marker',
+        marker: { style: 'stripe', position: 'left', size: 'large' },
+      })
+      // Off: no place, no size, no marker in the preview, the legend a plain dot.
+      await press(0, 'Off')
+      expect(groups()).toHaveLength(1)
+      expect(host.querySelector('.devices-marker-preview [class*="card-device"]')).toBeNull()
+      expect(host.querySelector('[data-id="server-1"] .devices-color')?.getAttribute('class')).toBe('devices-color')
+      expect(posted(calls)).toHaveLength(3)
+
+      await act(async () => root.unmount())
+      host.remove()
+    })
+  })
+})
+
+describe("a node's own page (#786): its master's devices, relayed", () => {
+  test('Add a server and Add a computer are offered (they go to the master); Move master role is not', () => {
+    const relayed = draw(
+      payload({
+        devices: DEVICES,
+        categories: CATEGORIES,
+        machine: 'server-1',
+        relayedDevices: { master: 'server-2' },
+      }),
+    )
+    const words = text(relayed)
+    expect(words).toContain(t('node.add.title'))
+    expect(words).not.toContain(t('node.handover.title'))
+    expect(words).not.toContain(t('node.add.onNode'))
+    expect(rowsOf(relayed)).toHaveLength(DEVICES.length)
+    // This computer's row says so; the master's row is the master.
+    const roleOf = (id: string) =>
+      text(
+        findAll(
+          rowsOf(relayed).filter(r => r.attrs.get('data-id') === id),
+          el => hasClass(el, 'devices-role'),
+        ),
+      )
+    expect(roleOf('local')).toBe(t('node.dev.here'))
+    expect(roleOf('server-2')).toBe(t('node.dev.master'))
+    expect(roleOf('server-1')).toBe('')
+  })
+
+  test("a master's own page is as before: Move master role is there", () => {
+    expect(text(draw(full()))).toContain(t('node.handover.title'))
+  })
+})
+
+describe('the machine marker on cards, in Settings, Devices (#789)', () => {
+  const section = (nodes: Node[]) => findAll(nodes, el => hasClass(el, 'devices-marker'))
+  const legend = (nodes: Node[], id: string) =>
+    findAll(
+      rowsOf(nodes).filter(r => r.attrs.get('data-id') === id),
+      el => hasClass(el, 'devices-color'),
+    )[0]?.attrs.get('class')
+
+  test('a board without remote devices shows no marker setting', () => {
+    expect(section(draw(payload({ categories: CATEGORIES })))).toEqual([])
+    expect(section(draw(payload({ devices: [device('local')], categories: CATEGORIES })))).toEqual([])
+    // Nor a node that is no master (its devices are added on the master).
+    expect(section(draw(payload({ categories: CATEGORIES, machine: 'server-1' })))).toEqual([])
+  })
+
+  test('with remote devices: today’s corner picked, the corner places as glyphs with their words, the legend in kind', () => {
+    const page = draw(full())
+    const [own] = section(page)
+    expect(own).toBeDefined()
+    const words = text(own ? [own] : [])
+    expect(words).toContain(t('node.marker.title'))
+    const pressed = findAll(own ? [own] : [], el => el.tag === 'button' && el.attrs.get('aria-pressed') === 'true')
+    expect(pressed.map(b => b.attrs.get('aria-label') ?? text(b.children))).toEqual([
+      'Corner',
+      'Bottom right',
+      'Medium',
+    ])
+    const places = findAll(own ? [own] : [], el => el.tag === 'button' && !!el.attrs.get('aria-label'))
+    expect(places.map(b => text(b.children))).toEqual(['◤', '◥', '◣', '◢'])
+    expect(legend(page, 'server-1')).toBe('devices-color mark-corner at-bottom-right')
+    // The preview draws the card's own element, in a remote device's colour.
+    const [mark] = findAll(own ? [own] : [], el => hasClass(el, 'card-device-corner'))
+    expect(mark?.attrs.get('class')).toBe('card-device-corner')
+    expect(mark?.attrs.get('aria-hidden')).toBe('true')
+  })
+
+  test('the board’s marker as the payload has it: the stripe’s sides in words, off a plain dot', () => {
+    const stripe = draw(
+      payload({
+        devices: DEVICES,
+        categories: CATEGORIES,
+        deviceMarker: { style: 'stripe', position: 'right', size: 'small' },
+      }),
+    )
+    const [own] = section(stripe)
+    const pressed = findAll(own ? [own] : [], el => el.tag === 'button' && el.attrs.get('aria-pressed') === 'true')
+    expect(pressed.map(b => text(b.children))).toEqual(['Stripe', 'Right', 'Small'])
+    expect(legend(stripe, 'server-1')).toBe('devices-color mark-stripe at-right')
+    const off = draw(
+      payload({
+        devices: DEVICES,
+        categories: CATEGORIES,
+        deviceMarker: { style: 'off', position: 'bottom-right', size: 'medium' },
+      }),
+    )
+    expect(findAll(section(off), el => hasClass(el, 'set-seg'))).toHaveLength(1)
+    expect(legend(off, 'server-1')).toBe('devices-color')
   })
 })

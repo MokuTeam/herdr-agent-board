@@ -1,10 +1,13 @@
+import { Database } from 'bun:sqlite'
 import { describe, expect, onTestFinished, test } from 'bun:test'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import type { AgyForkSupport } from '../../src/adapters/agy-fork.ts'
+import { createAgyHome } from '../../src/adapters/agy-home.ts'
 import { type ClaudeHome, createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { CODE_MODE_SETTINGS, NO_HOOKS_SETTINGS } from '../../src/core/pilot-call.ts'
 import { profileSet } from '../../src/core/profiles.ts'
@@ -408,5 +411,371 @@ describe('createNodePilotCall Code Mode detection and failure reporting (#683)',
     expect(exit3.stderr).toContain('SIGKILL')
 
     call.closeAll()
+  })
+})
+
+describe('createNodePilotCall Antigravity CLI (harness: agy)', () => {
+  function seedAgyEnv() {
+    const root = mkdtempSync(join(tmpdir(), 'node-pilot-agy-'))
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+    const homeDir = join(root, 'home')
+    const agyRoot = join(homeDir, '.gemini', 'antigravity-cli')
+    const convDir = join(agyRoot, 'conversations')
+    const projDir = join(root, 'proj')
+    mkdirSync(convDir, { recursive: true })
+    mkdirSync(projDir, { recursive: true })
+    const dbPath = join(convDir, `${SID}.db`)
+    const db = new Database(dbPath)
+    db.exec(`
+      CREATE TABLE trajectory_meta (id INTEGER PRIMARY KEY, trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+    `)
+    db.query('INSERT INTO trajectory_meta (id, trajectory_id, cascade_id) VALUES (1, ?, ?)').run(
+      'aaaaaaaa-1111-2222-3333-444444444444',
+      SID,
+    )
+    db.query('INSERT INTO steps (idx, data) VALUES (0, ?)').run(Buffer.from('first-turn'))
+    db.close(false)
+    return { root, homeDir, agyRoot, dbPath, projDir }
+  }
+
+  function makeAgyItem(cwd: string): Item {
+    return {
+      key: SID,
+      session: SID,
+      pane: 'p1',
+      workspace: 'Personal',
+      cwd,
+      status: 'idle',
+      name: 'Agy Atlas',
+      autoName: 'Agy Atlas',
+      category: 'personal',
+      categorySet: true,
+      column: 'idle',
+      attention: '',
+      agent: 'agy',
+      profile: null,
+    }
+  }
+
+  test('check validates agy >= 1.5.18, DB, and cwd, and refuses missing/old agy or missing DB', async () => {
+    const { homeDir, agyRoot, projDir } = seedAgyEnv()
+    const agyHome = createAgyHome(agyRoot)
+    const profiles = profileSet([], join(homeDir, '.claude'))
+    let support: () => AgyForkSupport = () => ({
+      ok: true,
+      version: '1.5.19',
+      executable: '/usr/local/bin/agy',
+      program: ['agy'],
+    })
+
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: () => createClaudeHome(join(homeDir, '.claude')), liveSessions: () => new Map() },
+      items: () => [makeAgyItem(projDir)],
+      log: () => {},
+      agy: agyHome,
+      agyForkSupport: () => support(),
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+    })
+
+    expect(await call.check({ session: SID, cwd: projDir, harness: 'agy' })).toEqual({
+      status: 200,
+      body: { ok: true, cwd: projDir, profile: '', harness: 'agy' },
+    })
+
+    const missingDb = '22222222-3333-4444-5555-666666666666'
+    expect(await call.check({ session: missingDb, cwd: projDir, harness: 'agy' })).toMatchObject({
+      status: 404,
+      body: { ok: false, code: 'no-session' },
+    })
+
+    support = () => ({ ok: false, reason: 'old', version: '1.5.17' })
+    expect(await call.check({ session: SID, cwd: projDir, harness: 'agy' })).toMatchObject({
+      status: 409,
+      body: { ok: false, code: 'agy-no-fork' },
+    })
+
+    support = () => ({ ok: false, reason: 'missing' })
+    expect(await call.check({ session: SID, cwd: projDir, harness: 'agy' })).toMatchObject({
+      status: 409,
+      body: { ok: false, code: 'no-agy' },
+    })
+    call.closeAll()
+  })
+
+  test('start with harness=agy clones the DB on fork, spawns headless agy stream-json, and leaves source untouched', async () => {
+    const { homeDir, agyRoot, dbPath, projDir } = seedAgyEnv()
+    const srcBytesBefore = readFileSync(dbPath)
+    const agyHome = createAgyHome(agyRoot)
+    const profiles = profileSet([], join(homeDir, '.claude'))
+    const spawns: { file: string; args: string[]; opts: SpawnOptions; child: PassThrough & EventEmitter }[] = []
+    const logs: string[] = []
+
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: () => createClaudeHome(join(homeDir, '.claude')), liveSessions: () => new Map() },
+      items: () => [makeAgyItem(projDir)],
+      log: line => logs.push(line),
+      agy: agyHome,
+      agyForkSupport: () => ({
+        ok: true,
+        version: '1.5.19',
+        executable: '/usr/local/bin/agy',
+        program: ['agy', '--extra'],
+      }),
+      home: homeDir,
+      platform: 'linux',
+      env: { PATH: '/usr/bin', HERDR_PANE_ID: 'w1:p1', ANTIGRAVITY_CONVERSATION_ID: SID },
+      spawn: (file, args, opts) => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        })
+        spawns.push({ file, args, opts, child: child as unknown as PassThrough & EventEmitter })
+        return child as unknown as ChildProcess
+      },
+    })
+
+    const started = await call.start({
+      session: SID,
+      cwd: projDir,
+      harness: 'agy',
+      fork: true,
+      model: 'gemini-4-neon-high',
+      effort: 'high',
+      mcp: { name: 'prompter', tools: ['mcp__prompter__get_state'] },
+    })
+    expect(started.status).toBe(200)
+    const runId = (started.body as { id: string }).id
+    const sp = spawns[0]
+    expect(sp).toBeDefined()
+    expect(sp?.file).toBe('/usr/local/bin/agy')
+    const convIdx = sp?.args.indexOf('--conversation') ?? -1
+    expect(convIdx).toBeGreaterThan(-1)
+    const clonedId = sp?.args[convIdx + 1] ?? ''
+    expect(clonedId).not.toBe(SID)
+    expect(sp?.args).toEqual([
+      '--extra',
+      '--print=',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--model',
+      'gemini-4-neon-high',
+      '--effort',
+      'high',
+      '--mode',
+      'accept-edits',
+      '--conversation',
+      clonedId,
+    ])
+    expect(sp?.opts.env?.HERDR_PANE_ID).toBeUndefined()
+    expect(sp?.opts.env?.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined()
+    expect(existsSync(join(agyRoot, 'conversations', `${clonedId}.db`))).toBe(true)
+    expect(agyHome.forkParent(clonedId)).toBe(SID)
+    expect(readFileSync(dbPath).equals(srcBytesBefore)).toBe(true)
+    expect(logs.some(l => l.includes('--mcp-config'))).toBe(true)
+
+    const rawChild = sp?.child as unknown as {
+      stdout: PassThrough
+      emit: (ev: string, ...args: unknown[]) => boolean
+    }
+    rawChild.stdout.write(`${JSON.stringify({ event: 'init', conversation_id: clonedId })}\n`)
+    rawChild.stdout.write(
+      `${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'bad call turn' } })}\n`,
+    )
+    rawChild.emit('close', 1, null)
+
+    const sseRes = call.events(runId, new Request('http://127.0.0.1/events'))
+    const text = await sseRes.text()
+    expect(text).toContain(clonedId)
+    expect(text).toContain('bad call turn')
+
+    call.closeAll()
+  })
+})
+
+describe('createNodePilotCall idle close window (#1025)', () => {
+  test('survives 2 min without an events client, lets a new events client continue, and closes after 5 min idle', async () => {
+    const prevPace = process.env.BOARD_TEST_PACE
+    const prevIdle = process.env.BOARD_PILOT_CALL_IDLE_MS
+    onTestFinished(() => {
+      if (prevPace === undefined) delete process.env.BOARD_TEST_PACE
+      else process.env.BOARD_TEST_PACE = prevPace
+      if (prevIdle === undefined) delete process.env.BOARD_PILOT_CALL_IDLE_MS
+      else process.env.BOARD_PILOT_CALL_IDLE_MS = prevIdle
+    })
+    // Pace 0.005 turns 60 s into 300 ms, 2 min into 600 ms, and 5 min into 1500 ms.
+    process.env.BOARD_TEST_PACE = '0.005'
+    delete process.env.BOARD_PILOT_CALL_IDLE_MS
+
+    const { homeDir, claudeDir, writeTranscript } = makeEnv()
+    const nodeDir = join(homeDir, 'proj')
+    mkdirSync(nodeDir, { recursive: true })
+    writeTranscript(nodeDir, [{ type: 'user', cwd: nodeDir, sessionId: SID, message: { role: 'user', content: 'hi' } }])
+    const home = createClaudeHome(claudeDir)
+    const profiles = profileSet(
+      [{ id: 'default', title: 'Default', dir: claudeDir, color: 'indigo', hidden: false }],
+      claudeDir,
+    )
+
+    const kills: string[] = []
+    const logs: string[] = []
+    let fakeChild: (EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough }) | null = null
+
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: (): Pick<ClaudeHome, 'transcriptPath'> => home, liveSessions: () => new Map() },
+      items: () => [makeItem(nodeDir)],
+      log: line => logs.push(line),
+      claudeBin: () => '/usr/bin/claude',
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: (sig?: NodeJS.Signals) => {
+            const s = sig ?? 'SIGTERM'
+            kills.push(s)
+            if (s === 'SIGKILL') child.emit('close', null, 'SIGKILL')
+            return true
+          },
+        })
+        fakeChild = child
+        return child as unknown as ChildProcess
+      },
+    })
+    onTestFinished(() => call.closeAll())
+
+    const started = await call.start({ session: SID, cwd: nodeDir, profile: 'default', profileFolder: '', fork: true })
+    expect(started.status).toBe(200)
+    const runId = (started.body as { id: string }).id
+    if (!fakeChild) throw new Error('missing spawned child')
+    const child = fakeChild as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough }
+
+    // Client 1 attaches, reads initial comment, then disconnects.
+    const ac1 = new AbortController()
+    const res1 = call.events(runId, new Request('http://127.0.0.1/events', { signal: ac1.signal }))
+    if (!res1.body) throw new Error('missing events body 1')
+    const reader1 = res1.body.getReader()
+    await reader1.read()
+    ac1.abort()
+    await reader1.cancel().catch(() => {})
+
+    // Wait 2 simulated minutes (600 ms > old 60 s default, < new 5 min default).
+    await new Promise(r => setTimeout(r, 600))
+    expect(kills).toEqual([])
+
+    // Emit stdout while disconnected (buffered into backlog), then reattach client 2.
+    const msgDuring = JSON.stringify({ type: 'assistant', text: 'during-disconnect' })
+    child.stdout.write(`${msgDuring}\n`)
+
+    const ac2 = new AbortController()
+    const res2 = call.events(runId, new Request('http://127.0.0.1/events', { signal: ac2.signal }))
+    if (!res2.body) throw new Error('missing events body 2')
+    const reader2 = res2.body.getReader()
+    const decoder = new TextDecoder()
+    let seen = ''
+    const waitForText = async (needle: string): Promise<void> => {
+      const deadline = Date.now() + 1000
+      while (!seen.includes(needle) && Date.now() < deadline) {
+        const next = await reader2.read()
+        if (next.done) break
+        seen += decoder.decode(next.value, { stream: true })
+      }
+      expect(seen).toContain(needle)
+    }
+
+    await waitForText('during-disconnect')
+
+    const msgAfter = JSON.stringify({ type: 'assistant', text: 'after-reattach' })
+    child.stdout.write(`${msgAfter}\n`)
+    await waitForText('after-reattach')
+    expect(call.stdin(runId, { line: '{"type":"user"}' }).status).toBe(200)
+
+    // Stay attached past the original 5 min mark (total > 1600 ms) to verify events() cleared the idle timer.
+    await new Promise(r => setTimeout(r, 1000))
+    expect(kills).toEqual([])
+
+    // Now disconnect client 2 and verify the run closes after the 5 min idle window (~1500 ms).
+    ac2.abort()
+    await reader2.cancel().catch(() => {})
+    const closeDeadline = Date.now() + 2500
+    while (kills.length === 0 && Date.now() < closeDeadline) {
+      await new Promise(r => setTimeout(r, 25))
+    }
+    expect(kills).toContain('SIGKILL')
+    expect(logs.some(l => l.includes('client disconnected too long, closing'))).toBe(true)
+  }, 10_000)
+
+  test('BOARD_PILOT_CALL_IDLE_MS knob still overrides the default idle close timeout', async () => {
+    const prevPace = process.env.BOARD_TEST_PACE
+    const prevIdle = process.env.BOARD_PILOT_CALL_IDLE_MS
+    onTestFinished(() => {
+      if (prevPace === undefined) delete process.env.BOARD_TEST_PACE
+      else process.env.BOARD_TEST_PACE = prevPace
+      if (prevIdle === undefined) delete process.env.BOARD_PILOT_CALL_IDLE_MS
+      else process.env.BOARD_PILOT_CALL_IDLE_MS = prevIdle
+    })
+    process.env.BOARD_TEST_PACE = '1'
+    process.env.BOARD_PILOT_CALL_IDLE_MS = '60'
+
+    const { homeDir, claudeDir, writeTranscript } = makeEnv()
+    const nodeDir = join(homeDir, 'proj')
+    mkdirSync(nodeDir, { recursive: true })
+    writeTranscript(nodeDir, [{ type: 'user', cwd: nodeDir, sessionId: SID, message: { role: 'user', content: 'hi' } }])
+    const home = createClaudeHome(claudeDir)
+    const profiles = profileSet(
+      [{ id: 'default', title: 'Default', dir: claudeDir, color: 'indigo', hidden: false }],
+      claudeDir,
+    )
+
+    const kills: string[] = []
+    const logs: string[] = []
+    const call = createNodePilotCall({
+      profiles: () => profiles,
+      homes: { forDir: (): Pick<ClaudeHome, 'transcriptPath'> => home, liveSessions: () => new Map() },
+      items: () => [makeItem(nodeDir)],
+      log: line => logs.push(line),
+      claudeBin: () => '/usr/bin/claude',
+      home: homeDir,
+      platform: 'linux',
+      env: {},
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: (sig?: NodeJS.Signals) => {
+            const s = sig ?? 'SIGTERM'
+            kills.push(s)
+            if (s === 'SIGKILL') child.emit('close', null, 'SIGKILL')
+            return true
+          },
+        })
+        return child as unknown as ChildProcess
+      },
+    })
+    onTestFinished(() => call.closeAll())
+
+    const started = await call.start({ session: SID, cwd: nodeDir, profile: 'default', profileFolder: '', fork: true })
+    expect(started.status).toBe(200)
+
+    const deadline = Date.now() + 500
+    while (kills.length === 0 && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    expect(kills).toContain('SIGKILL')
+    expect(logs.some(l => l.includes('no client connected in time, closing'))).toBe(true)
   })
 })

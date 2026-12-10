@@ -92,15 +92,19 @@ function boardDevice(
     const { detail, heardAt, ...rest } = view.link
     link = { ...rest, heardAt: heardAt === null ? null : heardAt - (heardAt % 60_000) }
   }
+  const platform = status?.platform ?? (view.id === LOCAL ? process.platform : undefined)
   return {
     ...view,
+    ...(platform && { platform }),
+    ...(device?.color && { color: device.color }),
     link,
     status,
     payloadAt: at ?? view.payloadAt,
     paused: device?.paused ?? false,
     drain: device?.drain ?? false,
     ...(device?.giveSecrets === false && { giveSecrets: false as const }),
-    ...(device?.pilotBridge === true && { pilotBridge: true as const }),
+    ...(device?.pilotBridge === false && { pilotBridge: false as const }),
+    ...(device?.ownProfiles && { ownProfiles: true as const }),
     maxSessions: device?.maxSessions ?? null,
     minFreeMemMb: device?.minFreeMemMb ?? null,
     maxLoad: device?.maxLoad ?? null,
@@ -232,6 +236,11 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
         out.devices.push({
           ...boardDevice(view, device, got?.at ?? null, steady(view.id, status)),
           ...(update && { update }),
+          // Its lanes as it has them (#923), for the device switch on it.
+          ...(got?.part.lanes && { lanes: got.part.lanes }),
+          ...(got?.part.mokupilotStatus && { mokupilotStatus: got.part.mokupilotStatus }),
+          ...(got?.part.agyFork && { agyFork: true }),
+          ...(got?.part.switchTo && { switchTo: got.part.switchTo }),
         })
         if (!got) continue
         out.items.push(...got.part.items)

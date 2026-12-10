@@ -2,6 +2,7 @@
 // HTTP. Kept behind SleepProvider so another sleep/wake backend can take its place later.
 import type { LocalFetch } from '../adapters/local-key.ts'
 import { isAgyItem } from '../core/agy.ts'
+import { isCodexItem } from '../core/codex.ts'
 import { t } from '../core/lang.ts'
 import { isPiItem } from '../core/pi.ts'
 import type { Item } from '../core/types.ts'
@@ -34,6 +35,8 @@ export type SleepResult = { ok: true } | { ok: false; error: string }
 export interface SleepProvider {
   /** Sessions put to sleep; `[]` on error, timeout (2 s) or no url. Cached for 5 s. */
   sleepers(): Promise<SleepingSession[]>
+  /** Whether the last sleepers() fetch succeeded (or wake url is unset). */
+  sleepersOk?(): boolean
   /** After a wake or sleep: the next sleepers() reads again. */
   forget(): void
   /** Wake a session (takes 10 to 30 s). */
@@ -73,15 +76,19 @@ export function createHerdrWake(
   now: () => number = Date.now,
   who: WakeName = 'herdr-wake',
 ): SleepProvider {
-  let cache: { at: number; list: SleepingSession[] } = { at: 0, list: [] }
+  let cache: { at: number; list: SleepingSession[]; ok: boolean } = { at: 0, list: [], ok: true }
 
   const post = async (path: string, item: Item, timeoutMs: number): Promise<Record<string, unknown>> => {
+    const codex = who === 'wake' && isCodexItem(item)
     const res = await fetchFn(`${url}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // A pi or agy session by its session key (#178, #631): its pane may be gone, or another session's now. A
       // Claude session without one sleeps where wake closed its pane (#204): by its session id.
-      body: JSON.stringify({ target: isPiItem(item) || isAgyItem(item) ? item.session : item.pane || item.session }),
+      body: JSON.stringify({
+        target: isPiItem(item) || isAgyItem(item) || codex ? item.session : item.pane || item.session,
+        ...(codex && { agent: 'codex' }),
+      }),
       signal: AbortSignal.timeout(timeoutMs),
     })
     const body: unknown = await res.json()
@@ -93,13 +100,22 @@ export function createHerdrWake(
       if (!url) return []
       if (now() - cache.at < CACHE_MS) return cache.list
       let list: unknown = []
+      let ok = false
       try {
         const res = await fetchFn(`${url}/sleeping`, { signal: AbortSignal.timeout(SLEEPERS_TIMEOUT_MS) })
-        if (res.ok) list = await res.json()
+        if (res.ok) {
+          const body: unknown = await res.json()
+          if (Array.isArray(body)) {
+            list = body
+            ok = true
+          }
+        }
       } catch {}
-      cache = { at: now(), list: Array.isArray(list) ? list.filter(isObject) : [] }
+      cache = { at: now(), list: Array.isArray(list) ? list.filter(isObject) : [], ok }
       return cache.list
     },
+
+    sleepersOk: () => !url || (cache.at > 0 && cache.ok),
 
     forget() {
       cache.at = 0
@@ -112,7 +128,9 @@ export function createHerdrWake(
           return { ok: false, error: t('err.wake', { name: item.name, why: String(r.error ?? t('err.noAnswer')) }) }
         // Where it woke: a pi/agy session's pane, or a new tab for one whose pane was gone (#178, #204, #631).
         const pane =
-          typeof r.pane === 'string' && r.pane && (isPiItem(item) || isAgyItem(item) || r.pane !== item.pane)
+          typeof r.pane === 'string' &&
+          r.pane &&
+          (isPiItem(item) || isAgyItem(item) || isCodexItem(item) || r.pane !== item.pane)
             ? r.pane
             : null
         return pane ? { ok: true, pane } : { ok: true }

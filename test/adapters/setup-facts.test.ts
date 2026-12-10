@@ -66,6 +66,26 @@ describe('findCommand', () => {
       gone: true,
     })
   })
+
+  test('on Windows, falls back to mixed-case Path when PATH is empty and strips quoted PATH entries', () => {
+    const cmd = findCommand('agy', {
+      env: { PATH: '', Path: '"C:\\Program Files\\Antigravity\\bin";C:\\Windows\\System32', PATHEXT: '.COM;.EXE;.CMD' },
+      platform: 'win32',
+      exists: f => f === 'C:\\Program Files\\Antigravity\\bin\\agy.cmd',
+      read: () => null,
+    })
+    assert.deepEqual(cmd.ps, { file: 'C:\\Program Files\\Antigravity\\bin\\agy.cmd', target: null })
+    assert.equal(cmd.sh, null)
+
+    const exe = findCommand('agy', {
+      env: { Path: '"C:\\Users\\alice\\AppData\\Local\\Programs\\agy"' },
+      platform: 'win32',
+      exists: f => f === 'C:\\Users\\alice\\AppData\\Local\\Programs\\agy\\agy.exe',
+      read: () => null,
+    })
+    assert.deepEqual(exe.ps, { file: 'C:\\Users\\alice\\AppData\\Local\\Programs\\agy\\agy.exe', target: null })
+    assert.deepEqual(exe.sh, { file: 'C:\\Users\\alice\\AppData\\Local\\Programs\\agy\\agy.exe', target: null })
+  })
 })
 
 describe('gatherFacts', () => {
@@ -506,6 +526,34 @@ describe('gatherFacts', () => {
       writeFileSync(join(dir, 'a.toml'), '\uFEFFkey = 1\n')
       assert.equal(readText(join(dir, 'a.toml')), 'key = 1\n')
       assert.equal(readText(join(dir, 'missing.toml')), null)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('gatherFacts flags a broken board config.json with its path and parse failure, and omits it when missing or valid', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'board-setup-'))
+    try {
+      const home = join(dir, 'home')
+      const appData = join(dir, 'appdata')
+      const env = { PATH: join(dir, 'bin'), APPDATA: appData }
+      const options = { root: ROOT_A, env, platform: 'linux', home }
+
+      const missing = await gatherFacts({ wakeUrl: null, wake: false }, options)
+      assert.equal(missing.configError, undefined)
+      assert.equal(missing.configFile, undefined)
+
+      const cfgPath = join(appData, 'herdr', 'plugins', 'config', 'agent-board', 'config.json')
+      mkdirSync(join(cfgPath, '..'), { recursive: true })
+      writeFileSync(cfgPath, '{"language":"en",')
+      const broken = await gatherFacts({ wakeUrl: null, wake: false }, options)
+      assert.equal(broken.configFile, cfgPath)
+      assert.ok(broken.configError && broken.configError.length > 0)
+
+      writeFileSync(cfgPath, '{"language":"en"}')
+      const valid = await gatherFacts({ wakeUrl: null, wake: false }, options)
+      assert.equal(valid.configError, undefined)
+      assert.equal(valid.configFile, undefined)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

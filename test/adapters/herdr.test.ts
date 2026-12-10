@@ -1,7 +1,12 @@
 // herdr's JSON answers as the board reads them (src/adapters/herdr.ts): narrowed, never cast.
 import { expect, test } from 'bun:test'
-import { asAgent, asPaneProcesses, asSnapshot } from '../../src/adapters/herdr.ts'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { asAgent, asPaneProcesses, asSnapshot, herdr, herdrBin, resolveProcessCwd } from '../../src/adapters/herdr.ts'
 import { isAgentStatus } from '../../src/core/board.ts'
+import { HERDR_GUARD_BIN } from '../support/herdr-guard.ts'
+import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 test('a snapshot keeps the workspaces, tabs and panes with an id, and the fields of the type the board takes', () => {
   const snap = asSnapshot({
@@ -157,3 +162,77 @@ test('pane process-info (herdr 0.9.5): the pane’s own process, and the foregro
   for (const answer of [null, {}, { process_info: null }, { process_info: { shell_pid: null } }, 'x'])
     expect(asPaneProcesses(answer)).toBe(null)
 })
+
+test('herdr() reads HERDR_BIN_PATH at call time even after the module was imported (#1094)', async () => {
+  const box = await sandbox()
+  box.state({
+    'workspace list': { result: { workspaces: [{ workspace_id: 'w1', label: 'FakeWS', focused: true }] } },
+  })
+  enterSandbox(box)
+  expect(herdrBin()).toBe(box.env.HERDR_BIN_PATH as string)
+  const answer = await herdr(['workspace', 'list'])
+  expect(answer).toEqual({ workspaces: [{ workspace_id: 'w1', label: 'FakeWS', focused: true }] })
+  expect(box.calls()).toEqual([['workspace', 'list']])
+})
+
+test('un-sandboxed herdr() in tests fails loudly against the guard path (#1094)', async () => {
+  expect(herdrBin()).toBe(HERDR_GUARD_BIN)
+  await expect(herdr(['workspace', 'list'])).rejects.toThrow(/ENOENT/)
+})
+
+test('resolveProcessCwd strips trailing " (deleted)" on Linux only when the folder exists again (#1106)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'board-deleted-cwd-'))
+  try {
+    const dir = join(root, 'worktree')
+    mkdirSync(dir)
+    expect(resolveProcessCwd(`${dir} (deleted)`, { platform: 'linux' })).toBe(dir)
+
+    rmSync(dir, { recursive: true, force: true })
+    expect(resolveProcessCwd(`${dir} (deleted)`, { platform: 'linux' })).toBe(`${dir} (deleted)`)
+
+    const file = join(root, 'file')
+    writeFileSync(file, 'not a dir')
+    expect(resolveProcessCwd(`${file} (deleted)`, { platform: 'linux' })).toBe(`${file} (deleted)`)
+
+    const literal = join(root, 'real')
+    mkdirSync(literal)
+    mkdirSync(`${literal} (deleted)`)
+    expect(resolveProcessCwd(`${literal} (deleted)`, { platform: 'linux' })).toBe(`${literal} (deleted)`)
+
+    expect(resolveProcessCwd(' (deleted)', { platform: 'linux' })).toBe(' (deleted)')
+
+    const neverCalled = () => {
+      throw new Error('isDir should not be called')
+    }
+    expect(resolveProcessCwd(root, { platform: 'linux', isDir: neverCalled })).toBe(root)
+    expect(resolveProcessCwd(`${root} (deleted)`, { platform: 'win32', isDir: neverCalled })).toBe(`${root} (deleted)`)
+    expect(resolveProcessCwd(`${root} (deleted)`, { platform: 'darwin', isDir: neverCalled })).toBe(`${root} (deleted)`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== 'linux')(
+  'asSnapshot resolves recreated " (deleted)" pane and agent cwds and keeps missing ones (#1106)',
+  () => {
+    const root = mkdtempSync(join(tmpdir(), 'board-snap-cwd-'))
+    try {
+      const recreated = join(root, 'recreated')
+      const gone = join(root, 'gone')
+      mkdirSync(recreated)
+      const snap = asSnapshot({
+        snapshot: {
+          panes: [
+            { pane_id: 'p1', cwd: `${recreated} (deleted)` },
+            { pane_id: 'p2', cwd: `${gone} (deleted)` },
+          ],
+          agents: [{ pane_id: 'p1', cwd: `${recreated} (deleted)` }],
+        },
+      })
+      expect(snap.panes.map(p => p.cwd)).toEqual([recreated, `${gone} (deleted)`])
+      expect(snap.agents?.map(a => a.cwd)).toEqual([recreated])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)

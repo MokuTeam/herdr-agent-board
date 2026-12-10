@@ -4,6 +4,7 @@
 // itself is found by its address, tells only the board's own origins, and words each action from
 // the board's description.
 import { beforeEach, expect, test } from 'bun:test'
+import { translator } from '../../src/core/i18n/translator.ts'
 import type { Translator } from '../../src/core/types.ts'
 import { ApiError } from '../../web/src/api/client.ts'
 import { confirmLines } from '../../web/src/components/team/ConfirmScreen.tsx'
@@ -12,6 +13,8 @@ import {
   type ConfirmDeps,
   confirmed,
   confirmPage,
+  confirmPath,
+  confirmScope,
   confirmWaiting,
   forgetUnlock,
   ownerPost,
@@ -198,6 +201,20 @@ test('the window words each action from the board’s description', () => {
   expect(confirmLines({ kind: 'passkey-remove', label: 'Edge on Windows' }, t).title).toBe(
     'team.confirm.remove {"label":"Edge on Windows"}',
   )
+  expect(
+    confirmLines(
+      {
+        kind: 'owner-service-attachment-grant',
+        name: 'Tripio',
+        thread: 'team/general',
+        title: 'Inbox',
+      },
+      t,
+    ),
+  ).toEqual({
+    title: 'ownerServices.attachmentGrant {"name":"Tripio"}',
+    items: ['team.confirm.thread {"title":"Inbox"}', 'ownerServices.attachmentScope', 'team/general'],
+  })
   expect(confirmLines({ kind: 'what' }, t).title).toBe('team.confirm.unknown')
 })
 
@@ -223,6 +240,15 @@ test('the window words a channel, a welcome and a channel’s new members (#355)
   expect(confirmLines({ kind: 'members', channel: 'Deals', members: ['ben'] }, t)).toEqual({
     title: 'team.confirm.members {"channel":"Deals"}',
     items: ['ben'],
+  })
+  expect(confirmLines({ kind: 'channel-delete', channel: 'Deals', members: ['ana', 'ben'] }, t)).toEqual({
+    title: 'team.confirm.channelDelete {"channel":"Deals"}',
+    items: ['team.confirm.channelDeleteMembers {"names":"ana, ben"}'],
+    note: 'team.confirm.channelDeleteNote',
+  })
+  expect(confirmLines({ kind: 'channel-leave', channel: 'Theirs', members: ['ana'] }, t)).toEqual({
+    title: 'team.confirm.channelLeave {"channel":"Theirs"}',
+    note: 'team.confirm.channelLeaveNote',
   })
 })
 
@@ -264,3 +290,42 @@ test('#377 a 428 held from away opens no window, whatever its address, and is th
   })
   expect(f.opened).toEqual([])
 })
+
+test("the master's action for a node's page (#887): the window opens on this page's own localhost, scoped to the master", async () => {
+  const f = fake([[428, { ok: false, error: 'confirm', id: ID, scope: 'master' }]])
+  const asked = ownerPost('/api/master/owner-services', { op: 'passkey' }, f.deps)
+  await settle()
+  expect(f.opened).toEqual([`${LOCAL}/?confirm=${ID}&scope=master`])
+  f.message(LOCAL, { type: CONFIRMED, id: ID, status: 200, reply: { ok: true, done: true } })
+  expect(await asked).toEqual({ ok: true, done: true })
+  // An id of another shape opens nothing.
+  const odd = fake([[428, { ok: false, error: 'confirm', id: '../x', scope: 'master' }]])
+  await expect(ownerPost('/api/master/owner-services', { op: 'passkey' }, odd.deps)).rejects.toBeInstanceOf(ApiError)
+  expect(odd.opened).toEqual([])
+  // The window reads and answers through the relay; this board's own as before.
+  expect(confirmScope({ search: `?confirm=${ID}&scope=master` })).toBe('master')
+  expect(confirmScope({ search: `?confirm=${ID}` })).toBeNull()
+  expect(confirmPath(ID, 'master')).toBe(`/api/master/team/confirm/${ID}`)
+  expect(confirmPath(ID)).toBe(`/api/team/confirm/${ID}`)
+})
+
+for (const [language, title, thread, file] of [
+  ['en', 'Allow Tripio to read one local MP3 attachment', 'In the thread “Inbox”.', 'Only this attachment: sample.mp3'],
+  [
+    'ru',
+    'Разрешить сервису Tripio читать одно локальное MP3-вложение',
+    'В теме «Inbox».',
+    'Только это вложение: sample.mp3',
+  ],
+] as const) {
+  test(`the passkey names one local MP3 in ${language}`, () => {
+    const action = {
+      kind: 'owner-service-local-attachment-grant',
+      name: 'Tripio',
+      title: 'Inbox',
+      file: 'sample.mp3',
+      attachment: '22c4db45-d06e-4e5e-8f02-dbc748a2b05e',
+    }
+    expect(confirmLines(action, translator(language))).toEqual({ title, items: [thread, file, action.attachment] })
+  })
+}

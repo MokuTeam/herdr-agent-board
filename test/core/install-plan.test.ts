@@ -52,7 +52,13 @@ describe('planSettings', () => {
     const { settings, replaced, statusLineSet } = planSettings(before, paths)
     assert.deepEqual(settings, {
       model: 'opus',
-      hooks: { SessionStart: [ourHook], UserPromptSubmit: [ourHook], PreToolUse: [ourAsk] },
+      hooks: {
+        SessionStart: [ourHook],
+        UserPromptSubmit: [ourHook],
+        Stop: [ourHook],
+        StopFailure: [ourHook],
+        PreToolUse: [ourAsk],
+      },
       statusLine: ourStatusLine,
     })
     assert.deepEqual(replaced, [mainHook, mainHook, mainStatusLine])
@@ -65,7 +71,13 @@ describe('planSettings', () => {
     const before = { hooks: { SessionStart: [own], Stop: [own] }, statusLine: ownLine }
     const { settings, replaced, statusLineSet } = planSettings(structuredClone(before), paths)
     assert.deepEqual(settings, {
-      hooks: { SessionStart: [own, ourHook], Stop: [own], UserPromptSubmit: [ourHook], PreToolUse: [ourAsk] },
+      hooks: {
+        SessionStart: [own, ourHook],
+        Stop: [own, ourHook],
+        StopFailure: [ourHook],
+        UserPromptSubmit: [ourHook],
+        PreToolUse: [ourAsk],
+      },
       statusLine: ownLine,
     })
     assert.deepEqual(replaced, [])
@@ -96,6 +108,8 @@ describe('planSettings', () => {
     assert.deepEqual(settings.hooks, {
       SessionStart: [{ hooks: [{ type: 'command', command: 'echo hi' }] }, ourHook],
       UserPromptSubmit: [ourHook],
+      Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
   })
@@ -109,7 +123,8 @@ describe('planSettings', () => {
       SessionStart: [ourHook],
       UserPromptSubmit: [ourHook],
       PreToolUse: [guard, ourAsk, toast],
-      Stop: [{ hooks: [notify] }],
+      Stop: [ourHook, { hooks: [notify] }],
+      StopFailure: [ourHook],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
     })
     // main's hook under PreToolUse, or ours from another copy: one entry of ours, this copy's.
@@ -134,19 +149,24 @@ describe('planSettings', () => {
     }
     const macToast = `"/opt/homebrew/bin/bun" "${mac}/src/entrypoints/toast.ts"`
     assert.equal(toastCommand(macPaths), macToast)
+    const macStop = { hooks: [{ type: 'command', command: `"/opt/homebrew/bin/bun" "${macPaths.hook}"`, timeout: 10 }] }
     const onMac = planSettings(undefined, macPaths, { toast: true }).settings
     assert.deepEqual(settingsOf(onMac).Stop, [
+      macStop,
       { hooks: [{ type: 'command', command: macToast, timeout: 30, async: true }] },
     ])
     // Kept on, then off, on the Mac: its own hook is recognised.
     assert.deepEqual(planSettings(onMac, macPaths).settings, onMac)
-    assert.equal(settingsOf(planSettings(onMac, macPaths, { toast: false }).settings).Stop, undefined)
+    assert.deepEqual(settingsOf(planSettings(onMac, macPaths, { toast: false }).settings).Stop, [macStop])
     // The same settings.json on Windows (paths) and Linux: not ours, so not replaced, kept or taken out.
     const linux = { ...paths, toast: '/home/u/agent-board/src/integrations/toast.ps1', platform: 'linux' as const }
     for (const other of [paths, linux]) {
       for (const toast of [undefined, false]) {
         const { settings, replaced } = planSettings(onMac, other, { toast })
-        assert.deepEqual(settingsOf(settings).Stop, settingsOf(onMac).Stop)
+        assert.deepEqual(settingsOf(settings).Stop, [
+          { hooks: [{ type: 'command', command: macToast, timeout: 30, async: true }] },
+          ourHook,
+        ])
         assert.deepEqual(
           replaced.filter(c => c.includes('toast')),
           [],
@@ -158,7 +178,13 @@ describe('planSettings', () => {
   test('no settings.json yet: hooks and status line from nothing', () => {
     const { settings, replaced, statusLineSet } = planSettings(undefined, paths)
     assert.deepEqual(settings, {
-      hooks: { SessionStart: [ourHook], UserPromptSubmit: [ourHook], PreToolUse: [ourAsk] },
+      hooks: {
+        SessionStart: [ourHook],
+        UserPromptSubmit: [ourHook],
+        Stop: [ourHook],
+        StopFailure: [ourHook],
+        PreToolUse: [ourAsk],
+      },
       statusLine: ourStatusLine,
     })
     assert.deepEqual(replaced, [])
@@ -170,7 +196,7 @@ describe('planSettings', () => {
     const first = planSettings({ hooks: { SessionStart: [own] } }, paths).settings
     const second = planSettings(first, paths)
     assert.deepEqual(second.settings, first)
-    assert.deepEqual(second.replaced, [hookCommand, hookCommand, hookCommand, statusCommand])
+    assert.deepEqual(second.replaced, [hookCommand, hookCommand, hookCommand, hookCommand, hookCommand, statusCommand])
     assert.equal(second.statusLineSet, true)
   })
 
@@ -190,11 +216,15 @@ describe('planSettings', () => {
       assert.deepEqual(planSettings({ hooks }, paths).settings.hooks, {
         SessionStart: [ourHook],
         UserPromptSubmit: [ourHook],
+        Stop: [ourHook],
+        StopFailure: [ourHook],
         PreToolUse: [ourAsk],
       })
     assert.deepEqual(planSettings({ hooks: { SessionStart: {}, PreToolUse: 5 } }, paths).settings.hooks, {
       SessionStart: [ourHook],
       UserPromptSubmit: [ourHook],
+      Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
   })
@@ -205,13 +235,21 @@ describe('planSettings', () => {
     assert.deepEqual(settings.hooks, {
       SessionStart: [...odd, ourHook],
       UserPromptSubmit: [ourHook],
+      Stop: [ourHook],
+      StopFailure: [ourHook],
       PreToolUse: [ourAsk],
     })
   })
 
   test('the command quotes Bun and the hook with forward slashes (spaces, Cyrillic)', () => {
     const { settings } = planSettings({}, paths)
-    assert.deepEqual(settings.hooks, { SessionStart: [ourHook], UserPromptSubmit: [ourHook], PreToolUse: [ourAsk] })
+    assert.deepEqual(settings.hooks, {
+      SessionStart: [ourHook],
+      UserPromptSubmit: [ourHook],
+      Stop: [ourHook],
+      StopFailure: [ourHook],
+      PreToolUse: [ourAsk],
+    })
     assert.equal(quote('C:\\Program Files\\Bun\\bun.exe'), '"C:/Program Files/Bun/bun.exe"')
     assert.equal(quote('/home/имя/.bun/bin/bun'), '"/home/имя/.bun/bin/bun"')
   })

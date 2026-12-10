@@ -30,7 +30,7 @@ import { createUplinkRunner } from '../../src/services/nodes/uplink.ts'
 import { confirmClose } from '../../src/services/work-threads.ts'
 import { createVerifier, paneSelf, type VerifyHost, type VerifyNodeInfo } from '../../src/services/work-verify.ts'
 import { isolatedHome } from '../support/env.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
 const MASTER_UUID = '11111111-1111-4111-8111-111111111111'
@@ -60,7 +60,7 @@ function setEnv(vars: Record<string, string>): void {
 }
 
 function into(box: Sandbox): void {
-  setEnv({ ...box.env, BOARD_TEST_PACE: '0.02' })
+  enterSandbox(box, { BOARD_TEST_PACE: '0.02' })
 }
 
 const nodeStatus = (over: Partial<NodeStatus> = {}): NodeStatus => ({

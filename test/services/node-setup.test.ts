@@ -25,7 +25,8 @@ import { isolatedHome } from '../support/env.ts'
 import { type FakeRoot, fakeRoot } from '../support/fake-root.ts'
 import { nodeKind, unpackNodeRun } from '../support/fake-root-prep.ts'
 
-const SLOW = 600_000
+const RUN_WAIT_MS = 25_000
+const RUN_TEST_TIMEOUT_MS = 30_000
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINodeLinkTestKeyOnly00000000000000000000 agent-board link'
 /** The password the tests type: what a shell, JSON or a URL would take apart. */
 const SENTINEL = `S3cr3t%$'"\`Ж`
@@ -246,6 +247,25 @@ function useSetup(
 ) {
   isolatedHome()
   const root = o.root ?? fakeRoot('include', { node: true })
+  // Look runs the real script against a Linux fixture. Keep these probes independent of the test host.
+  writeFileSync(root.path('/bin/uname'), '#!/bin/sh\necho x86_64\n', { mode: 0o755 })
+  writeFileSync(
+    root.path('/bin/df'),
+    '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "fake 16777216 8388608 8388608 50% /home"\n',
+    { mode: 0o755 },
+  )
+  if (process.platform === 'darwin') {
+    writeFileSync(root.path('/bin/sha256sum'), '#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n', { mode: 0o755 })
+    // shortcut: the fixture only uses timeout -k 5 SECONDS COMMAND; use GNU timeout if testing signal escalation.
+    writeFileSync(
+      root.path('/bin/timeout'),
+      `#!/bin/sh
+shift 2
+exec /usr/bin/perl -e 'alarm shift; exec @ARGV or die $!' "$@"
+`,
+      { mode: 0o755 },
+    )
+  }
   writeFileSync(root.path('/state/hello'), HELLO)
   mkdirSync(configDir(), { recursive: true })
   writeFileSync(configFile(), JSON.stringify({ language: 'en', ...(o.nodes && { nodes: o.nodes }) }, null, 2))
@@ -309,13 +329,17 @@ function useSetup(
     config: (): Record<string, unknown> => JSON.parse(readFileSync(configFile(), 'utf8')),
     look: (more: Record<string, unknown> = {}) => setup.look({ ...server, ...more }),
     undoLook: (more: Record<string, unknown> = {}) => setup.undoLook({ ...server, ...more }),
-    async until(phases: NodeSetupView['phase'][], ms = SLOW): Promise<NodeSetupView> {
+    async until(phases: NodeSetupView['phase'][], ms = RUN_WAIT_MS): Promise<NodeSetupView> {
       const end = Date.now() + ms
-      while (!phases.includes(setup.view().phase)) {
-        if (Date.now() > end) throw new Error(`still ${setup.view().phase}: ${JSON.stringify(setup.view())}`)
+      let view = setup.view()
+      while (!phases.includes(view.phase)) {
+        // A refused Apply or Undo stays on the plan, with no run to wait for.
+        if (view.phase === 'plan' || Date.now() > end)
+          throw new Error(`waiting for ${phases.join(' or ')}, got ${view.phase}: ${JSON.stringify(view)}`)
         await Bun.sleep(25)
+        view = setup.view()
       }
-      return setup.view()
+      return view
     },
   }
 }
@@ -354,6 +378,7 @@ describe('Look', () => {
       'plugin',
       'config',
       'install',
+      'tmpdir',
       'unit',
       'link',
       'hello',
@@ -584,7 +609,7 @@ describe('Apply and the master’s half', () => {
       expect(b.store.token('server-1')).toBeNull()
       expect(b.config().nodes).toEqual({ id: 'laptop-local', order: ['local'], whenFull: 'local', devices: {} })
     },
-    SLOW,
+    RUN_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -634,7 +659,7 @@ describe('Apply and the master’s half', () => {
       expect(after).not.toContain('systemctl --user start')
       expect(existsSync(b.root.path('/etc/agent-board-node/setup.json'))).toBe(true)
     },
-    SLOW,
+    RUN_TEST_TIMEOUT_MS,
   )
 
   test(
@@ -659,7 +684,7 @@ describe('Apply and the master’s half', () => {
       expect(existsSync(b.root.path('/etc/agent-board-node/setup.json'))).toBe(false)
       expect(b.root.passwd()).not.toContain('agent-board')
     },
-    SLOW,
+    RUN_TEST_TIMEOUT_MS,
   )
 
   test('the archive refused on the server: nothing runs there, and the form says to Apply again', async () => {
@@ -855,9 +880,12 @@ describe('the form while it works', () => {
   test('busy while a run goes on, and Cancel waits for the server; Cancel while the master waits for the link stops it there', async () => {
     const b = useSetup({ linkUp: false, admin: { run: ['@@result applied'], slowRun: 600 } })
     await b.look()
-    await b.setup.apply({ plan: b.setup.view().plan?.id })
+    expect(await b.setup.apply({ plan: b.setup.view().plan?.id })).toMatchObject({ status: 200 })
     expect(await b.look()).toMatchObject({ status: 409, body: { hint: 'busy' } })
-    while (b.admin.calls.at(-1)?.kind !== 'apply') await Bun.sleep(10)
+    const deadline = Date.now() + 5000
+    while (b.admin.calls.at(-1)?.kind !== 'apply' && b.setup.view().phase === 'applying' && Date.now() < deadline)
+      await Bun.sleep(10)
+    expect(b.admin.calls.at(-1)?.kind).toBe('apply')
     expect(b.setup.cancel()).toMatchObject({ status: 409, body: { hint: 'busy' } })
     await b.until(['finishing'])
     expect(b.setup.cancel()).toEqual({ status: 200, body: { ok: true } })

@@ -130,7 +130,8 @@
 
 .spend-session-link:hover { color: var(--accent); }
 
-.spend-agent {
+.spend-agent,
+.spend-device {
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
@@ -138,6 +139,60 @@
   color: var(--label-2);
   font-size: 11px;
   font-weight: 500;
+}
+
+.spend-devices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.spend-device-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+}
+
+.spend-device-row + .spend-device-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 12px;
+  height: 0.5px;
+  background: var(--separator);
+}
+
+.spend-device-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.spend-device-down .spend-device-name { color: var(--label-2); }
+
+.spend-device-note {
+  flex: none;
+  color: var(--label-2);
+  font-size: 12px;
+}
+
+.spend-local-note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--fill-2);
+  color: var(--label-2);
+  font-size: 12.5px;
 }
 
 .spend-session-nums {

@@ -145,6 +145,7 @@ export function runHere(
   args: string[],
   env?: Record<string, string | undefined>,
   cwd?: string,
+  allowCwdFallback = true,
 ): Promise<{ code: number; error: (Error & { code?: unknown }) | null }> {
   return new Promise(res => {
     const wait = (): void => {}
@@ -154,7 +155,7 @@ export function runHere(
       const done = (code: number, error: (Error & { code?: unknown }) | null = null, unstarted = false): void => {
         if (over) return
         over = true
-        if (unstarted && dir) {
+        if (unstarted && dir && allowCwdFallback) {
           start()
           return
         }
@@ -179,6 +180,54 @@ export function runHere(
     }
     start(cwd)
   })
+}
+
+/**
+ * Hand this terminal over to a program for good (#1207): on Linux and macOS it takes this process's
+ * place (execve), with the same pid, terminal and foreground job, so no Bun process stays alive
+ * beside it for the life of the session (`board resume` under every awake session). In `cwd` when
+ * given; one it cannot enter, or where the program is not found, is left for this process's folder
+ * when `allowCwdFallback`, as runHere does. Returns only when the handover did not happen: a program
+ * found nowhere is 127 with its error, as runHere's. Windows has no exec, and a Bun without
+ * process.execve none either: there, and when execve itself fails, runHere starts the program as a
+ * child and this process waits for it, as before. The program starts with SIGPIPE and SIGXFSZ
+ * ignored, as Bun keeps them across exec (Node and Bun programs, Claude Code and pi among them, set
+ * those two so themselves), where runHere's child started with none ignored.
+ */
+export function execHere(
+  file: string,
+  args: string[],
+  env?: Record<string, string | undefined>,
+  cwd?: string,
+  allowCwdFallback = true,
+): ReturnType<typeof runHere> {
+  const execve = (process as { execve?: (file: string, args: string[], env: Record<string, string>) => never }).execve
+  if (process.platform === 'win32' || typeof execve !== 'function')
+    return runHere(file, args, env, cwd, allowCwdFallback)
+  const vars: Record<string, string> = {}
+  for (const [k, v] of Object.entries(env ?? process.env)) if (typeof v === 'string') vars[k] = v
+  const here = process.cwd()
+  let missing: (Error & { code?: unknown }) | null = null
+  for (const dir of cwd && allowCwdFallback ? [cwd, undefined] : [cwd]) {
+    try {
+      if (dir) process.chdir(dir)
+    } catch (err) {
+      missing = err as Error
+      continue
+    }
+    const found = Bun.which(file, { PATH: envValue(vars, 'PATH') ?? '', cwd: process.cwd() })
+    if (found) {
+      try {
+        execve.call(process, found, [file, ...args], vars)
+      } catch {
+        process.chdir(here)
+        return runHere(file, args, env, cwd, allowCwdFallback)
+      }
+    }
+    if (dir) process.chdir(here)
+    missing = Object.assign(new Error(`Executable not found in $PATH: "${file}"`), { code: 'ENOENT' })
+  }
+  return Promise.resolve({ code: 127, error: missing })
 }
 
 // What Bun will not pass to a .bat or .cmd file on Windows (Bun 1.4: these, no other printable

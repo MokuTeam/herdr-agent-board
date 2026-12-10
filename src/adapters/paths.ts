@@ -31,6 +31,12 @@ export const relaySocketsDir = (): string => process.env.BOARD_TEST_RELAY_SOCKET
 export const cardsDir = (): string => cardStore(process.env, homedir(), process.platform).cards
 // Reminders and repeating pings for sessions (schedule-store.ts), one file per entry.
 export const scheduleDir = (): string => join(stateDir(), 'schedule')
+/** The records of moves to the other agent under way (#1117, adapters/switch-records.ts). */
+export const switchesDir = (): string => join(stateDir(), 'switches')
+/** A master's moves of its nodes' sessions followed already (#1117, services/switch-follow.ts). */
+export const switchFollowsFile = (): string => join(stateDir(), 'switch-follows.json')
+// The session logs of sessions moved between agents (#1108, session-log-store.ts), a folder per log.
+export const sessionLogsDir = (): string => join(stateDir(), 'session-logs')
 // Sessions taken off the board, one file per session (archive-store.ts).
 export const archiveDir = (): string => join(stateDir(), 'archive')
 export const boardFile = (): string => join(stateDir(), 'board.json')
@@ -68,12 +74,15 @@ export const secretStoreFile = (): string => join(secretsDir(), 'store.json')
 export const teamKeyFile = (): string => join(stateDir(), 'team-key.json')
 export const teamInboxFile = (): string => join(stateDir(), 'team-inbox.json')
 export const teamOutboxFile = (): string => join(stateDir(), 'team-outbox.json')
+export const teamReactionsFile = (): string => join(stateDir(), 'team-reactions.json')
 export const teamPinsFile = (): string => join(stateDir(), 'team-pins.json')
 export const teamAuditFile = (): string => join(stateDir(), 'team-audit.jsonl')
 // What agents drafted for a person to send (`board team draft`); the running board with `team` set writes it.
 export const teamDraftsFile = (): string => join(stateDir(), 'team-drafts.json')
 // The threads this board has seen or started (#216): titles, links, who handles each, muted ones.
 export const teamThreadsFile = (): string => join(stateDir(), 'team-threads.json')
+// The agent directories (#832): what this board sent each peer last, and what each peer sent it.
+export const teamDirectoryFile = (): string => join(stateDir(), 'team-directory.json')
 // What agents may do with each peer and the team, the listener session, routing pauses (#216).
 export const teamAgentsFile = (): string => join(stateDir(), 'team-agents.json')
 /** The owner's passkeys for the board on this computer (#224): the RP ID is `localhost`. */

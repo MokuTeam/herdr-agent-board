@@ -58,8 +58,19 @@ const aggregate = { part: () => part, find: key => part.items.find(i => i.key ==
 const journal = createJournal({ cfg: { journal: true }, log: () => {}, presence: () => null, viewers: () => 1 })
 const fed = new Set()
 const journaled = { observe: items => { for (const i of items) fed.add(i.key); journal.observe(items) }, view: () => journal.view() }
+// A master whose Settings, Devices moved the machine marker (#789), and one that set it back to today's corner.
+const makeWith = nodes => now({ deps: defaultDeps({ ...cfg, nodes }), launches, version: () => 'v1', push: () => {}, nodes: () => aggregate })
 const boards = { main: make(main), now: make(now), off: make(now, { nodes: () => null }), master: make(now, { nodes: () => aggregate }),
-  journaled: make(now, { nodes: () => aggregate, journal: journaled }) }
+  journaled: make(now, { nodes: () => aggregate, journal: journaled }),
+  marked: makeWith({ marker: { style: 'stripe', position: 'top', size: 'large' } }),
+  markedDefault: makeWith({ marker: { style: 'corner' } }),
+  // A node whose master gave its decisions (#784): its own cards and queue as the stand-in gives them.
+  fromMaster: make(now, { masterDecisions: () => ({
+    items: list => list.map(i => (i.key === 'pane-1' ? { ...i, decision: { id: 'd1', options: ['a', 'b'], held: 0 } } : i)),
+    queue: own => ({ items: [], defaulted: [{ id: 'd0', key: 'pane-1', who: 'one', question: 'q', answer: 'a', at: 1 }], defaults: own === null }),
+  }) }),
+  noMaster: make(now, { masterDecisions: () => null }),
+  decided: make(now, { decisions: () => ({ items: [], defaulted: [], defaults: true }) }) }
 for (const b of Object.values(boards)) await b.refresh()
 await boards.journaled.refresh()
 journal.stop()
@@ -77,11 +88,16 @@ console.log(JSON.stringify({
   now: payload(boards.now),
   off: payload(boards.off),
   master: payload(m),
+  marked: payload(boards.marked).deviceMarker ?? null,
+  markedDefault: 'deviceMarker' in payload(boards.markedDefault),
   items: m.items().map(i => i.key),
   find: [m.find('pane-1')?.key ?? null, m.find('@server-1:pane-1')?.key ?? null],
   findAny: [m.findAny('pane-1')?.key ?? null, m.findAny('@server-1:pane-1')?.key ?? null, m.findAny('@server-2:pane-1')?.key ?? null],
   observed: m.observation()?.items.map(i => i.key) ?? null,
   journaled: { payload: payload(boards.journaled), fed: [...fed], recorded },
+  fromMaster: payload(boards.fromMaster),
+  noMaster: payload(boards.noMaster),
+  decisionsLine: [boards.now.decisions(), boards.decided.decisions()],
 }))
 process.exit(0)
 `
@@ -131,6 +147,12 @@ test('without nodes the payload is main’s; with devices the payload has their 
   expect(got.off).toEqual(got.main)
   expect(JSON.stringify(got.now)).toBe(JSON.stringify(got.main))
   expect('devices' in got.now).toBe(false)
+  // The machine marker (#789): none without nodes, none on a master that never moved it or set it
+  // back to today's corner; the picked one beside devices otherwise.
+  expect('deviceMarker' in got.now).toBe(false)
+  expect('deviceMarker' in got.master).toBe(false)
+  expect(got.markedDefault).toBe(false)
+  expect(got.marked).toEqual({ style: 'stripe', position: 'top', size: 'large' })
 
   // With devices: their cards after this computer's, pane-1 twice under two keys, `devices`.
   const keys = got.master.items.map((i: { key: string }) => i.key)
@@ -168,6 +190,23 @@ test('without nodes the payload is main’s; with devices the payload has their 
   expect(got.journaled.recorded.sort()).toEqual([...got.items].sort())
   expect(got.journaled.payload.journal).toEqual({ strip: null, last: null })
   expect(got.journaled.payload.items.map((i: { key: string }) => i.key)).toEqual(keys)
+
+  // A node with its master's decisions (#784): its cards and queue as they come from them, the rest
+  // as main's; one before its master gave them, as main's. decisions(): the latest payload's line.
+  const fromMaster = got.fromMaster.items.find((i: { key: string }) => i.key === 'pane-1')
+  expect(fromMaster.decision).toEqual({ id: 'd1', options: ['a', 'b'], held: 0 })
+  expect(got.fromMaster.decisions).toEqual({
+    items: [],
+    defaulted: [{ id: 'd0', key: 'pane-1', who: 'one', question: 'q', answer: 'a', at: 1 }],
+    defaults: true,
+  })
+  const plain = (p: Record<string, unknown>) => {
+    const { items, decisions, ...others } = p
+    return { ...others, items: (items as { key: string }[]).map(({ decision, ...i }: Record<string, unknown>) => i) }
+  }
+  expect(plain(got.fromMaster)).toEqual(plain(got.main))
+  expect(got.noMaster).toEqual(got.main)
+  expect(got.decisionsLine).toEqual([null, { items: [], defaulted: [], defaults: true }])
 }, 30_000)
 
 test('#642 awake source card marked moved is dropped from master payload when moved card is present, kept when absent', async () => {

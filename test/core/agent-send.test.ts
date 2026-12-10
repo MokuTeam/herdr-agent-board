@@ -1,6 +1,13 @@
 import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { packSendBundle } from '../../src/adapters/send-files.ts'
 import {
   agentViewsOf,
+  appendSendFiles,
+  canSendNowAgent,
+  checkSendFilesMessage,
   formatAgentLines,
   isOtherAgent,
   labelOf,
@@ -8,11 +15,16 @@ import {
   messageEntry,
   offlineDevices,
   ownDeviceOf,
+  parseSendArgs,
   planSend,
+  queuedFallbackLine,
   resolveTarget,
+  sendTooBig,
   targetsOf,
+  typedNowLine,
 } from '../../src/core/agent-send.ts'
 import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { readTar } from '../../src/core/tar.ts'
 
 // Who a message through the board (#619) can go to, and what the receiver is told.
 const A = 'aaaaaaaa-1111-4111-8111-111111111111'
@@ -360,4 +372,202 @@ test('#693 targetsOf includePaneless keeps paneless non-sleeping cards while def
   expect(resolveTarget(targetsOf(items, 'laptop', { includePaneless: true }), 'anna', 'laptop')).toMatchObject({
     target: { key: A, name: 'anna' },
   })
+})
+
+test('#912 planSend strips own device prefix (@<own>:<key>) for master-side sessions shown on node pages', () => {
+  const targets = targetsOf([
+    card(A, 'Master Worker', { pane: 'w1:p1' }),
+    card(`@server-2:${B}`, 'Other Node', { device: 'server-2', pane: 'w2:p1' }),
+  ])
+  const plan = planSend({
+    targets,
+    to: `@laptop:${A}`,
+    message: 'ping master',
+    from: { key: `@server-1:${C}`, name: 'Laptop Node', device: 'server-1' },
+    own: 'laptop',
+    now: 1000,
+  })
+  if ('error' in plan) throw new Error(plan.error)
+  expect(plan.entry).toMatchObject({ key: A, text: 'ping master', fromDevice: 'server-1' })
+
+  // A foreign prefix is never stripped; standalone (own: '') leaves @<id>: as-is.
+  const wrongPrefix = planSend({
+    targets,
+    to: `@other:${A}`,
+    message: 'ping',
+    from: { key: `@server-1:${C}`, name: 'Laptop Node', device: 'server-1' },
+    own: 'laptop',
+    now: 1000,
+  })
+  expect(wrongPrefix).toEqual({ error: `no session "@other:${A}" on the board` })
+
+  const standalone = planSend({
+    targets,
+    to: `@laptop:${A}`,
+    message: 'ping',
+    from: { key: B, name: 'Local', device: null },
+    own: '',
+    now: 1000,
+  })
+  expect(standalone).toEqual({ error: `no session "@laptop:${A}" on the board` })
+})
+
+test('#930 resolveTarget strips own device prefix and matches bare non-UUID remote keys when unique', () => {
+  const targets = targetsOf([
+    card(A, 'master-s', { pane: 'w1:p1' }),
+    card('pane-w1:p2', 'local-pane', { session: null, pane: 'w1:p2' }),
+    card('@laptop:pane-w2:p9', 'node-pane', { device: 'laptop', session: null, pane: 'w2:p9' }),
+    card('@server-2:pane-w3:p9', 'other-node', { device: 'server-2', session: null, pane: 'w3:p9' }),
+    card('@server-3:pane-w3:p9', 'third-node', { device: 'server-3', session: null, pane: 'w3:p9' }),
+  ])
+  // Strips master's own prefix (@<own>:<key>).
+  expect(resolveTarget(targets, `@master-1:${A}`, 'master-1')).toMatchObject({ target: { key: A } })
+  expect(resolveTarget(targets, '@master-1:w1:p2', 'master-1')).toMatchObject({ target: { key: 'pane-w1:p2' } })
+  // Unique bare non-UUID remote key resolves to @<device>:<key>.
+  expect(resolveTarget(targets, 'pane-w2:p9', 'master-1')).toMatchObject({ target: { key: '@laptop:pane-w2:p9' } })
+  // Ambiguous bare non-UUID remote key across multiple nodes reports ambiguity.
+  const clash = resolveTarget(targets, 'pane-w3:p9', 'master-1')
+  expect(clash).toEqual({
+    ambiguous: true,
+    error:
+      '"pane-w3:p9" fits more than one session (other-node (key @server-2:pane-w3:p9) on node server-2, ' +
+      'third-node (key @server-3:pane-w3:p9) on node server-3): give its name with its ref, or its key',
+  })
+})
+
+test('#997 resolveTarget matches 8+ hex refs, remote panes, @device:<ref|pane>, and propagates pane/session in agentViewsOf', () => {
+  const targets = targetsOf([
+    card(A, 'master-s', { pane: 'w1:p1' }),
+    card(`@laptop:${B}`, 'node-s', { device: 'laptop', pane: 'wZ:p1' }),
+    card('@server-2:pane-w2:p5', 'pane-only', { device: 'server-2', session: C, pane: 'w2:p5' }),
+    card(`@server-3:${B.replace('bbbbbbbb', 'bbbbbbbc')}`, 'other-b', { device: 'server-3', pane: 'wZ:p1' }),
+  ])
+  // Bare 8-hex ref matches local or remote.
+  expect(resolveTarget(targets, A.slice(0, 8), 'master-1')).toMatchObject({ target: { key: A } })
+  expect(resolveTarget(targets, B.slice(0, 8), 'master-1')).toMatchObject({ target: { key: `@laptop:${B}` } })
+  // Remote pane matches when unique; local pane wins when shared, and shared remote panes report ambiguity.
+  expect(resolveTarget(targets, 'w2:p5', 'master-1')).toMatchObject({ target: { key: '@server-2:pane-w2:p5' } })
+  expect(resolveTarget(targets, 'wZ:p1', 'master-1')).toMatchObject({ ambiguous: true })
+  // @device:<ref> and @device:<pane> disambiguate.
+  expect(resolveTarget(targets, `@laptop:${B.slice(0, 8)}`, 'master-1')).toMatchObject({
+    target: { key: `@laptop:${B}` },
+  })
+  expect(resolveTarget(targets, '@laptop:wZ:p1', 'master-1')).toMatchObject({ target: { key: `@laptop:${B}` } })
+  // @<own>:<short-ref> only checks local sessions and does not leak to remote.
+  expect(resolveTarget(targets, `@master-1:${B.slice(0, 8)}`, 'master-1')).toBeNull()
+  // Bare 8-hex prefix of pane-keyed remote session matches via its session id.
+  expect(resolveTarget(targets, C.slice(0, 8), 'master-1')).toMatchObject({ target: { key: '@server-2:pane-w2:p5' } })
+
+  const views = agentViewsOf(targets)
+  expect(views.find(v => v.key === `@laptop:${B}`)).toMatchObject({ pane: 'wZ:p1', session: B })
+  expect(views.find(v => v.key === '@server-2:pane-w2:p5')).toMatchObject({ pane: 'w2:p5', session: C })
+})
+
+test('#1035 parseSendArgs, appendSendFiles, and sendTooBig handle repeatable --file and -- separator', () => {
+  expect(parseSendArgs(['anna', 'hello', '--file', '/a.txt', '--file', '/b'])).toEqual({
+    to: 'anna',
+    message: 'hello',
+    files: ['/a.txt', '/b'],
+  })
+  expect(parseSendArgs(['--file', '/a.txt', '--', 'anna [1a2b3c4d]', '--leading-dash'])).toEqual({
+    to: 'anna [1a2b3c4d]',
+    message: '--leading-dash',
+    files: ['/a.txt'],
+  })
+  expect(parseSendArgs(['anna', 'hi', '--file'])).toEqual({ error: '--file needs a path' })
+  expect(parseSendArgs(['anna'])).toEqual({ error: 'usage: board send <name|key> "<text>" [--file <path>]...' })
+  expect(appendSendFiles('hello', [])).toBe('hello')
+  expect(appendSendFiles('hello', ['/x'])).toBe('hello\n\nFile:\n/x')
+  expect(appendSendFiles('hello', ['/x', '/y'])).toBe('hello\n\nFiles:\n/x\n/y')
+  expect(sendTooBig(31 << 20)).toContain('30 MB at most per send')
+})
+
+test('#1035 packSendBundle handles unreadable/missing files, maxEntries, symlinks, and duplicate names', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-send-'))
+  try {
+    expect(packSendBundle([join(dir, 'missing.txt')])).toEqual({ error: `${join(dir, 'missing.txt')}: no such file` })
+    const d1 = join(dir, 'd1')
+    const d2 = join(dir, 'd2')
+    mkdirSync(d1)
+    mkdirSync(d2)
+    writeFileSync(join(d1, 'a.txt'), 'one')
+    writeFileSync(join(d2, 'a.txt'), 'two')
+    expect('bytes' in packSendBundle([join(d1, 'a.txt'), join(d2, 'a.txt')])).toBe(true)
+    expect(packSendBundle([d1, join(d2, 'a.txt')], { maxEntries: 2 })).toEqual({ error: 'more than 2 entries' })
+    symlinkSync(join(d1, 'a.txt'), join(d1, 'link.txt'))
+    expect(packSendBundle([d1])).toEqual({ error: `${join(d1, 'link.txt')}: symlinks inside a directory are not sent` })
+
+    // Two identical 120-char names and two 130-char names sharing a 120-char suffix pack distinctly without looping.
+    const long120 = `${'a'.repeat(116)}.txt`
+    const long130A = `x123456789_${'b'.repeat(115)}.txt`
+    const long130B = `y987654321_${'b'.repeat(115)}.txt`
+    const d3 = join(dir, 'd3')
+    const d4 = join(dir, 'd4')
+    mkdirSync(d3)
+    mkdirSync(d4)
+    writeFileSync(join(d3, long120), 'first-120')
+    writeFileSync(join(d4, long120), 'second-120')
+    writeFileSync(join(d3, long130A), 'first-130')
+    writeFileSync(join(d4, long130B), 'second-130')
+    const packedLong = packSendBundle([join(d3, long120), join(d4, long120), join(d3, long130A), join(d4, long130B)])
+    if ('error' in packedLong) throw new Error(packedLong.error)
+    const parsedLong = readTar(packedLong.bytes)
+    if ('error' in parsedLong) throw new Error(parsedLong.error)
+    expect(parsedLong.entries.map(e => e.path)).toHaveLength(4)
+    expect(new Set(parsedLong.entries.map(e => e.path)).size).toBe(4)
+
+    // appendSendFiles collapses many paths into the slot folder when full list exceeds MAX_TEXT.
+    const many = Array.from(
+      { length: 25 },
+      (_, i) => `/uploads/2026-12-02/slot-1/file-${String(i).padStart(2, '0')}-${'x'.repeat(60)}.txt`,
+    )
+    const collapsed = appendSendFiles('see attached', many, '/uploads/2026-12-02/slot-1')
+    expect(collapsed).toBe('see attached\n\nFiles (25 in folder):\n/uploads/2026-12-02/slot-1')
+    expect(collapsed.length).toBeLessThanOrEqual(2000)
+    expect(checkSendFilesMessage('hello')).toBeNull()
+    expect(checkSendFilesMessage('x'.repeat(1950))).toContain('leaves no room for attached file paths')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('#1126 parseSendArgs --now, canSendNowAgent, and urgent reply lines', () => {
+  expect(parseSendArgs(['--now', 'anna', 'urgent ping'])).toEqual({
+    to: 'anna',
+    message: 'urgent ping',
+    files: [],
+    now: true,
+  })
+  expect(parseSendArgs(['anna', 'urgent', '--now', '--file', '/a.txt'])).toEqual({
+    to: 'anna',
+    message: 'urgent',
+    files: ['/a.txt'],
+    now: true,
+  })
+  expect(parseSendArgs(['--', 'anna', '--now'])).toEqual({
+    to: 'anna',
+    message: '--now',
+    files: [],
+  })
+  expect(parseSendArgs(['anna', 'normal'])).toEqual({
+    to: 'anna',
+    message: 'normal',
+    files: [],
+  })
+
+  expect(canSendNowAgent('claude')).toBe(true)
+  expect(canSendNowAgent('agy')).toBe(false)
+  expect(canSendNowAgent('codex')).toBe(false)
+  expect(canSendNowAgent('pi')).toBe(false)
+  expect(canSendNowAgent(null)).toBe(false)
+  expect(canSendNowAgent(undefined)).toBe(false)
+
+  const [target] = targetsOf([card(A, 'Worker')])
+  if (!target) throw new Error('no target')
+  expect(typedNowLine(target, 'laptop')).toBe(
+    'ok · typed in now for Worker [aaaaaaaa] on laptop; the answer comes back as a board reminder',
+  )
+  expect(queuedFallbackLine(target, 'laptop', 'dialog open')).toBe(
+    'ok · queued for Worker [aaaaaaaa] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+  )
 })

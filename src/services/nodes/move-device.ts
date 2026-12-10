@@ -13,10 +13,21 @@
 // A node on a board without these routes answers 404 for them: it is said so, update it first.
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { changesKey, LOCAL, type MovePack, profileOn } from '../../core/move-device.ts'
+import {
+  changesKey,
+  isCarriedDuplicate,
+  isMasterMoveEntry,
+  LOCAL,
+  type MovePack,
+  masterEntriesToRekey,
+  profileOn,
+  rekeyMovedEntry,
+} from '../../core/move-device.ts'
 import { isDevice } from '../../core/node-key.ts'
 import { type NodesConfig, nodeKey, parseNodeKey } from '../../core/nodes.ts'
+import type { ScheduleEntry } from '../../core/schedule-rules.ts'
 import type { Item } from '../../core/types.ts'
+import type { WatchEntry } from '../../core/watches.ts'
 import type { MoveIn, MoveInCheck, MoveInCommit } from '../move-in.ts'
 import type { MoveOut, PackResult } from '../move-out.ts'
 import { sessionsFor } from '../sleep.ts'
@@ -35,6 +46,9 @@ export interface MovePlan {
   /** The session's own files (transcript, side folder, history) and their bytes. */
   files: number
   bytes: number
+  /** Schedule entries and probe watches that would move with the session. */
+  entries: number
+  watches: number
   /** The changes as one key (core/move-device.ts changesKey): a move given it goes only with these same changes. */
   changesKey: string
 }
@@ -68,6 +82,18 @@ export interface MoveSide {
   launchState(id: string): Promise<string | null>
 }
 
+/** Master-held schedule and watch storage operations used to re-key entries across device moves. */
+export interface MasterScheduleOps {
+  listEntries(): ScheduleEntry[]
+  updateEntry(
+    id: string,
+    change: (entry: ScheduleEntry) => ScheduleEntry | null | undefined,
+  ): ScheduleEntry | null | undefined
+  removeEntry(id: string): ScheduleEntry | null
+  listWatches(): WatchEntry[]
+  rekeyWatch(id: string, oldKey: string, newKey: string, opts?: { name?: string; cwd?: string }): WatchEntry | undefined
+}
+
 export interface DeviceMoveOptions {
   nodes: () => NodesConfig | null
   link: (id: string) => Pick<Link, 'fetch' | 'state'> | null
@@ -78,6 +104,8 @@ export interface DeviceMoveOptions {
   items: () => Item[]
   /** The threads of this board follow a session's new key (adapters/work-thread-store.ts rekeySession). */
   rekeyThreads: (from: string, to: string) => void
+  /** Master-held schedule entries and probe watches for this session, re-keyed on move. */
+  masterSchedule?: MasterScheduleOps
   log: (text: string) => void
   /** How long the target's start is waited for before the source finishes anyway (2 minutes). */
   startWaitMs?: number
@@ -236,8 +264,9 @@ export async function moveToDevice(
   const refuseAll = (why: string): DeviceMoveOutcome[] => asked.map(target => ({ target, result: 'refused', why }))
   if (!cfg) return refuseAll('a move to another device is made from the master: this board has no devices')
   const labelOf = (id: string): string => {
-    const title = cfg.devices[id]?.title
-    if (id === LOCAL) return title && title !== LOCAL ? title : 'this computer'
+    const raw = cfg.devices[id]?.title?.trim() ?? ''
+    const title = raw && raw.toLowerCase() !== LOCAL ? raw : ''
+    if (id === LOCAL) return title || cfg.id
     return title || id
   }
   const sideOf = (id: string): MoveSide | string => {
@@ -298,7 +327,7 @@ export async function moveToDevice(
 
 /** What moving it would take, asked of both sides without sleeping or copying anything. */
 async function planOne(
-  _o: DeviceMoveOptions,
+  o: DeviceMoveOptions,
   cfg: NodesConfig,
   source: MoveSide,
   target: MoveSide,
@@ -310,6 +339,11 @@ async function planOne(
   const pack = { ...packed.pack, profile: profileOn(cfg.devices, source.id, target.id, packed.pack.profile) }
   const checked = await target.check(pack)
   if (!checked.ok) return { target: key, result: 'refused', why: checked.why }
+  const oldKey = source.id === LOCAL ? pack.session : nodeKey(source.id, pack.session)
+  const masterEntries = o.masterSchedule
+    ? masterEntriesToRekey(o.masterSchedule.listEntries(), oldKey, pack.entries, source.id === LOCAL).length
+    : 0
+  const masterWatches = o.masterSchedule ? o.masterSchedule.listWatches().filter(w => w.key === oldKey).length : 0
   const own = pack.files.filter(f => f.kind !== 'change')
   return {
     target: key,
@@ -322,6 +356,8 @@ async function planOne(
       deleted: pack.folder.deleted,
       files: own.length,
       bytes: own.reduce((s, f) => s + f.size, 0),
+      entries: pack.entries.length + masterEntries,
+      watches: masterWatches,
       changesKey: changesKey(pack),
     },
   }
@@ -402,16 +438,57 @@ async function carry(
   if (state !== 'done')
     notes.push(state === null ? 'its start there is no longer shown' : `its start there is ${state}`)
   // From here on the session runs there: what fails is a note, and the source is finished all the same.
-  const settled = await target.settle(pack).catch((err: unknown) => ({ ok: false as const, why: messageOf(err) }))
-  if (!settled.ok) notes.push(`its schedule entries stayed behind (${settled.why})`)
-  else if (settled.entries) notes.push(`${settled.entries} schedule entr${settled.entries === 1 ? 'y' : 'ies'} moved`)
+  const oldKey = source.id === LOCAL ? session : nodeKey(source.id, session)
+  const newKey = target.id === LOCAL ? session : nodeKey(target.id, session)
+  let rekeyedEntries = 0
+  let rekeyedWatches = 0
+  let rekeyError = ''
+  let packForSettle = pack
+  if (o.masterSchedule && target.id === LOCAL) {
+    try {
+      const r = rekeyMasterSchedule(o.masterSchedule, oldKey, newKey, {
+        name: pack.name,
+        cwd: committed.cwd,
+        carried: pack.entries,
+        sameBoardSource: false,
+        targetIsLocal: true,
+      })
+      rekeyedEntries = r.entries
+      rekeyedWatches = r.watches
+      if (r.dedupedPackIds.size) {
+        packForSettle = { ...pack, entries: pack.entries.filter(e => !r.dedupedPackIds.has(e.id)) }
+      }
+    } catch (err) {
+      rekeyError = messageOf(err)
+    }
+  }
+  const settled = await target
+    .settle(packForSettle)
+    .catch((err: unknown) => ({ ok: false as const, why: messageOf(err) }))
   const finished = await source
     .finish(session, target.id === LOCAL ? cfg.id : target.id)
     .catch((err: unknown) => ({ ok: false as const, why: messageOf(err) }))
+  if (o.masterSchedule && target.id !== LOCAL) {
+    try {
+      const r = rekeyMasterSchedule(o.masterSchedule, oldKey, newKey, {
+        name: pack.name,
+        carried: settled.ok ? pack.entries : [],
+        sameBoardSource: source.id === LOCAL,
+        targetIsLocal: false,
+      })
+      rekeyedEntries = r.entries
+      rekeyedWatches = r.watches
+    } catch (err) {
+      rekeyError = messageOf(err)
+    }
+  }
+  if (!settled.ok) notes.push(`its schedule entries stayed behind (${settled.why})`)
+  const movedEntries = (settled.ok ? settled.entries : 0) + rekeyedEntries
+  if (movedEntries) notes.push(`${movedEntries} schedule entr${movedEntries === 1 ? 'y' : 'ies'} moved`)
+  if (rekeyedWatches) notes.push(`${rekeyedWatches} watch${rekeyedWatches === 1 ? '' : 'es'} moved`)
+  if (rekeyError) notes.push(`its master schedule entries did not follow (${rekeyError})`)
   if (!finished.ok) notes.push(`the old card stays on ${source.id} (${finished.why})`)
   else notes.push(...finished.notes)
-  const oldKey = source.id === LOCAL ? session : nodeKey(source.id, session)
-  const newKey = target.id === LOCAL ? session : nodeKey(target.id, session)
   try {
     o.rekeyThreads(oldKey, newKey)
   } catch (err) {
@@ -420,6 +497,48 @@ async function carry(
   notes.push(`runs in ${committed.cwd}`)
   o.log(`move: ${pack.name || session} moved from ${source.id} to ${target.id}`)
   return { target: key, result: 'moved', newKey, notes }
+}
+
+function rekeyMasterSchedule(
+  store: MasterScheduleOps,
+  oldKey: string,
+  newKey: string,
+  opts: {
+    name: string
+    cwd?: string
+    carried: readonly MovePack['entries'][number][]
+    sameBoardSource: boolean
+    targetIsLocal: boolean
+  },
+): { entries: number; watches: number; dedupedPackIds: Set<string> } {
+  let entries = 0
+  let watches = 0
+  const dedupedPackIds = new Set<string>()
+  for (const e of store.listEntries()) {
+    if (!isMasterMoveEntry(e, oldKey)) continue
+    const dup = isCarriedDuplicate(e, opts.carried, opts.sameBoardSource)
+    if (opts.targetIsLocal) {
+      const updated = store.updateEntry(e.id, cur => rekeyMovedEntry(cur, oldKey, newKey, { name: opts.name }))
+      if (updated) {
+        entries++
+        if (dup) dedupedPackIds.add(e.id)
+      }
+    } else if (dup) {
+      store.removeEntry(e.id)
+    } else {
+      const updated = store.updateEntry(e.id, cur => rekeyMovedEntry(cur, oldKey, newKey, { name: opts.name }))
+      if (updated) entries++
+    }
+  }
+  for (const w of store.listWatches()) {
+    if (w.key !== oldKey) continue
+    const updated = store.rekeyWatch(w.id, oldKey, newKey, {
+      name: opts.name,
+      ...(opts.targetIsLocal && opts.cwd && { cwd: opts.cwd }),
+    })
+    if (updated) watches++
+  }
+  return { entries, watches, dedupedPackIds }
 }
 
 /** The target's start, asked every half second until it is done or failed, or the wait is over: its last state. */

@@ -4,6 +4,7 @@ import { existsSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
+import { allCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
@@ -12,13 +13,19 @@ import { createLinks } from '../adapters/links.ts'
 import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
+import { commandOnPathCached } from '../adapters/setup-facts.ts'
+import { readStartTickets, startGateDir } from '../adapters/start-gate.ts'
+import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
+import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
+import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneRank, PALETTE } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { compactDefaultText } from '../core/compact.ts'
 import type { DecisionsPayload } from '../core/decisions.ts'
+import { type DeviceMarker, isDefaultMarker } from '../core/device-marker.ts'
 import { foldModeOf } from '../core/fold-mode.ts'
 import { housekeepingConfig } from '../core/housekeeping.ts'
 import { LANGUAGES } from '../core/i18n/translator.ts'
@@ -27,24 +34,35 @@ import { claudeProgram, commandText } from '../core/launch/spawn-args.ts'
 import type { Limits } from '../core/limits.ts'
 import type { AdminEdge } from '../core/links.ts'
 import { familyTitle } from '../core/model-check.ts'
+import type { MokupilotStatus } from '../core/mokupilot.ts'
 import { dropMovedCards } from '../core/node-items.ts'
 import { LOCAL, nodeConfig, nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import { onServer } from '../core/on-server.ts'
 import type {
   BackupPayload,
+  BoardCategory,
   BoardLimits,
   BoardPayload,
   BoardProfile,
   CalendarPayload,
   JournalPayload,
+  MasterFlagsPayload,
+  NodeMasterPayload,
   ThreadsPayload,
   TimePayload,
 } from '../core/payload.ts'
+import { switchTargets } from '../core/payload.ts'
 import type { PresenceView } from '../core/presence.ts'
 import { DEFAULT_PROFILE, type Profile, profileLabel } from '../core/profiles.ts'
+import { quietWindowView } from '../core/quiet-window.ts'
 import type { RemoteView } from '../core/remote.ts'
 import { heldByDevice, type ScheduleEntry } from '../core/schedule-rules.ts'
+import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
+import { spawnLimitsOf } from '../core/spawn-limits.ts'
+import type { StartWait } from '../core/start-gate.ts'
+import type { ItemSwitchEnd } from '../core/switch-block.ts'
+import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
@@ -53,10 +71,12 @@ import { watchesConfig } from '../core/watches.ts'
 import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
+import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { collect } from '../services/board.ts'
+import type { BrowserViewService } from '../services/browser-view.ts'
 import type { Deps } from '../services/deps.ts'
 import type { Desktops } from '../services/desktop.ts'
-import { canCodexFork, canFork } from '../services/launch/fork.ts'
+import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
 import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
@@ -67,6 +87,14 @@ import type { TurnResumeService } from '../services/turn-resume.ts'
 export interface BoardState {
   /** The latest payload, as JSON text. */
   payload(): string
+  /** The latest payload's master-run parts, for a node's page (#780, GET /api/board-slices over the relay). */
+  slices(): BoardSlices
+  /** The latest payload's decisions (#487), for a node's page (#784, cut to its sessions); null while off. */
+  decisions(): DecisionsPayload | null
+  /** The latest payload's sessions: this computer's and, on a master, its nodes' (#904, for a node's page). */
+  shownItems(): readonly Item[]
+  /** The latest payload's lanes (#923, for a node's page). */
+  shownCategories(): readonly BoardCategory[]
   items(): Item[]
   observation(): BoardObservation | null
   find(key: string): Item | undefined
@@ -94,6 +122,8 @@ interface Options {
   launches: Launches
   /** The terminal's shells (services/terminals.ts): the sessions the board opened one for. */
   terminals?: Pick<Terminals, 'keys' | 'stopAll'>
+  /** Live browser tab summaries and stream lifecycle (#1185, services/browser-view.ts). */
+  browserView?: Pick<BrowserViewService, 'summaryFor' | 'stopAll'>
   /** The page's version (web-bundle.ts): open pages reload when it changes. */
   version: () => string
   /** Pushes a payload to the live clients. */
@@ -104,6 +134,8 @@ interface Options {
   wake?: () => WakeView | null
   /** Whether MokuPilot is here for calls with a fork of a session (services/mokupilot.ts). */
   mokupilot?: () => boolean
+  /** Local MokuPilot installation and running state (#956, services/mokupilot.ts). */
+  mokupilotStatus?: () => MokupilotStatus
   /** The remote mode as the page shows it; null while it is off (server/remote.ts). */
   remote?: () => RemoteView | null
   /** Whether the board can ask a session a side question (services/aside.ts: /btw in its pane). */
@@ -138,6 +170,8 @@ interface Options {
   threads?: () => ThreadsPayload | null
   /** Decisions' queue (#487) from the board's items; null while they are off. */
   decisions?: (items: readonly Item[]) => DecisionsPayload | null
+  /** Nodes' cards with the decisions this board holds for them (#781, services/decisions.ts nodeItemsDecisions). */
+  nodeDecisions?: (items: readonly Item[]) => Item[]
   workdesk?: () => WorkdeskPayload | null
   workdeskDialog?: () => DialogStatus | null
   observeSessions?: NonNullable<Parameters<typeof collect>[1]>['observed']
@@ -152,10 +186,39 @@ interface Options {
   nodes?: () => Pick<NodeAggregate, 'part' | 'find'> | null
   /** Local Antigravity (Gemini) usage reading (#647), injectable for tests; defaults to localAgyLimits(cfg.launch). */
   agyLimits?: () => BoardAgyLimits | null | undefined
+  /** Whether Claude Code is on PATH here (#1119, board switch's target), injectable for tests; asked only with an agy card here. */
+  claudeOnPath?: () => boolean
+  /**
+   * Moves to the other agent under way or kept as they are (#1119, services/session-switch.ts
+   * moveView): their cards carry them. Null while there are none: the collect is the one before.
+   */
+  moves?: () => readonly MoveView[] | null
+  /** How the moves asked through this board ended in the last ten minutes, by card key (#1119, server/routes/switch.ts). */
+  switchEnds?: () => ReadonlyMap<string, ItemSwitchEnd>
   /** Continue mid-turn Claude sessions after a restart (#633, services/turn-resume.ts). */
   turnResume?: Pick<TurnResumeService, 'observe' | 'observeFailure'>
   /** Whether a node item is allowed to set `call.parent` to another device's card (#730). */
   allowCallParent?: (device: string, parentKey: string) => boolean
+  /** Master info for a node's local web board (#744); null on non-node or unpaired boards. */
+  nodeMaster?: () => NodeMasterPayload | null
+  /** A node's master-owned features as its master sent them (#775); null elsewhere. */
+  masterFlags?: () => MasterFlagsPayload | null
+  /**
+   * A node's master-run parts of the payload (time, calendar, journal, presence) as its master last
+   * gave them (#780); null elsewhere. They stand for the node's own, which its config.json no longer has.
+   */
+  masterSlices?: () => Partial<BoardPayload> | null
+  /**
+   * A node's decisions as its master holds them (#784, core/node-decisions.ts withMasterDecisions):
+   * its own cards' and its queue; null elsewhere, and on a node before its master gave them.
+   */
+  masterDecisions?: () => MasterDecisions | null
+}
+
+/** What masterDecisions gives: this board's own cards, and its queue, with the master's decisions. */
+export interface MasterDecisions {
+  items<T extends Pick<Item, 'key' | 'decision'>>(list: readonly T[]): T[]
+  queue(own: DecisionsPayload | null): DecisionsPayload | null
 }
 
 // The colors the category editor offers (aliases left out).
@@ -169,6 +232,14 @@ const isFolder = (path: string): boolean => {
   } catch {
     return false
   }
+}
+
+/** The sleepers whose wake waits for its turn to start (#1207, adapters/start-gate.ts), by session, with why. */
+function queuedWakes(): Map<string, StartWait> {
+  const out = new Map<string, StartWait>()
+  for (const t of readStartTickets(startGateDir()))
+    if (t.kind === 'wake' && t.since === undefined && t.session && t.wait) out.set(t.session, t.wait)
+  return out
 }
 
 /**
@@ -250,6 +321,8 @@ function calendarOf(calendar: Options['calendar']): { calendar?: CalendarPayload
   return line ? { calendar: line } : {}
 }
 
+const queueOf = (line: DecisionsPayload | null): { decisions?: DecisionsPayload } => (line ? { decisions: line } : {})
+
 function decisionsOf(decisions: Options['decisions'], items: readonly Item[]): { decisions?: DecisionsPayload } {
   const line = decisions?.(items) ?? null
   return line ? { decisions: line } : {}
@@ -275,15 +348,22 @@ function remoteOf(remote: Options['remote']): { remote?: RemoteView } {
   return view ? { remote: view } : {}
 }
 
+function nodeMasterOf(nodeMaster: Options['nodeMaster']): { nodeMaster?: NodeMasterPayload } {
+  const view = nodeMaster?.() ?? null
+  return view ? { nodeMaster: view } : {}
+}
+
 export function createBoardState({
   deps,
   launches,
   terminals,
+  browserView,
   version,
   push,
   setup,
   wake,
   mokupilot,
+  mokupilotStatus,
   remote,
   aside,
   accessRev,
@@ -299,6 +379,7 @@ export function createBoardState({
   calendar,
   threads,
   decisions,
+  nodeDecisions: decideNodes,
   workdesk,
   workdeskDialog,
   observeSessions,
@@ -306,10 +387,20 @@ export function createBoardState({
   nodes,
   journal,
   agyLimits: readAgyLimits,
+  claudeOnPath = () => commandOnPathCached('claude'),
+  moves,
+  switchEnds,
   turnResume,
   allowCallParent,
+  nodeMaster,
+  masterFlags,
+  masterSlices,
+  masterDecisions,
 }: Options): BoardState {
   const { cfg, log } = deps
+  /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
+  const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
+    list && decideNodes ? (decideNodes(list) as T[]) : list
   let items: Item[] = []
   let stale = true
   let lastSuccessfulRefreshAt: number | null = null
@@ -363,25 +454,62 @@ export function createBoardState({
     // process and its pipe.
     // Tasks (#202) only while config.json turns them on: off, the page sees none.
     const todos = todosConfig(cfg.todos)
-    const list = items.map(({ transcript, claudeRoot, alive, since, pipe, apiError, todos: own, ...rest }) =>
-      launches.decorate(todos && own ? { ...rest, todos: own } : rest),
+    const bvOn = browserViewOn(cfg)
+    // A sleeper whose wake waits for its turn to start (#1207): its card says why. Read only where the
+    // board has the gate (its server, the TUI): a board built without one reads no folder for it.
+    const queued = deps.startGate ? queuedWakes() : null
+    const mine = items.map(
+      ({
+        transcript,
+        claudeRoot,
+        alive,
+        since,
+        paneStartedAt: _p,
+        pipe,
+        apiError,
+        apiErrorAt,
+        todos: own,
+        ...rest
+      }) => {
+        const browser = bvOn ? browserView?.summaryFor(rest.key) : undefined
+        const turn = rest.sleeping && rest.session ? queued?.get(rest.session) : undefined
+        return launches.decorate({
+          ...rest,
+          ...(todos && own && { todos: own }),
+          ...(browser && { browser }),
+          ...(turn && { queued: turn }),
+        })
+      },
     )
     // On the board's own server: the cards whose session has a browser say so, and one whose
     // browser ask stands while the agent works on is under "needs you" with it.
     if (desktops)
       for (const [i, item] of items.entries()) {
         const desktop = desktops.view(item)
-        if (desktop) list[i] = { ...list[i], ...desktops.card(item), desktop } as (typeof list)[number]
+        if (desktop) mine[i] = { ...mine[i], ...desktops.card(item), desktop } as (typeof mine)[number]
       }
     // A login fill the card's session asked for, or a login the owner typed in its browser to save:
     // under "needs you" with it, until the owner answers.
     if (vault)
       for (const [i, item] of items.entries()) {
         const fill = vault.card(item)
-        if (fill.loginFill || fill.loginSave) list[i] = { ...list[i], ...fill } as (typeof list)[number]
+        if (fill.loginFill || fill.loginSave) mine[i] = { ...mine[i], ...fill } as (typeof mine)[number]
       }
+    // A node's own cards show its questions with options as its master holds them (#784).
+    const fromMaster = masterDecisions?.() ?? null
+    const list = fromMaster ? fromMaster.items(mine) : mine
+    // The owner's Team directory marks node cards in the master's card store.
+    const teamCards = others && teamConfig(cfg.team) ? allCards() : null
     // Another device's cards carry their tasks only while this board's config turns them on, as its own.
-    const theirs = others?.items.map(({ todos: own, ...rest }) => (todos && own ? { ...rest, todos: own } : rest))
+    const theirs = nodeDecisions(
+      others?.items.map(({ todos: own, ...rest }) => {
+        if (teamCards) {
+          if (teamCards.get(rest.key)?.teamMaster === true) rest.teamMaster = true
+          else delete rest.teamMaster
+        }
+        return todos && own ? { ...rest, todos: own } : rest
+      }),
+    )
     // A call agent started for a cross-device session (#618, #700) has call.parent naming that
     // card: inherit its parent's lane/workspace/title when unset and sit right beside the parent card.
     const combined = (() => {
@@ -440,9 +568,31 @@ export function createBoardState({
     const remoteAgy = others?.devices.filter(d => d.id !== LOCAL && !d.revoked).map(d => d.status?.agyLimits) ?? []
     const agyLimits = pickAgyLimits([localAgy, ...remoteAgy])
     const held = others ? heldByDevice(schedules) : null
+    const { items: relayedItems, categories: relayedLanes, ...fromSlices } = masterSlices?.() ?? {}
+    // This board's own lanes (#923): its config's and its own cards', not those only another device's
+    // cards bring; its row in `devices` carries them, and a node's payload for its master.
+    const ownLanes =
+      others || relayedLanes?.length
+        ? categories
+            .filter(c => c.configured || items.some(i => i.category === c.id))
+            .map(({ id, title, color }) => ({ id, title, color }))
+        : []
+    const mpStatus = mokupilotStatus?.()
+    const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
+    // board switch's targets here (#1119): agy where its usage reading above found it installed;
+    // Claude Code looked for on PATH only where an agy card could move to it.
+    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath())
     const devices = others
       ? others.devices.map(d => {
-          const n = d.id !== LOCAL ? (held?.[d.id] ?? 0) : 0
+          if (d.id === LOCAL)
+            return {
+              ...d,
+              lanes: ownLanes,
+              ...(mpStatus && { mokupilotStatus: mpStatus }),
+              ...(localAgyFork && { agyFork: true }),
+              ...(switchTo && { switchTo }),
+            }
+          const n = held?.[d.id] ?? 0
           return n > 0 ? { ...d, held: n } : d
         })
       : undefined
@@ -459,7 +609,9 @@ export function createBoardState({
       ...(agyLimits !== undefined && { agyLimits }),
       items: combined,
       launches: others ? [...launches.list(), ...others.launches] : launches.list(),
-      categories,
+      // A node's page draws its master's lanes, then its own the master does not have (#923).
+      categories: relayedLanes?.length ? lanesWithMaster(relayedLanes, categories) : categories,
+      ...(relayedLanes?.length && { ownLanes }),
       swatches: SWATCHES,
       columns: COLUMNS.map(({ id, title }) => ({ id, title })),
       schedules: others ? [...schedules, ...others.schedules] : schedules,
@@ -467,13 +619,20 @@ export function createBoardState({
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
       shells: terminalOn(cfg) ? (terminals?.keys() ?? []) : [],
+      // browserView: whether live browser viewing is on (config `browserView`).
+      browserView: bvOn,
       // mokupilot: whether a session's sheet offers a MokuPilot call with a fork of it; never on the
       // board's own server (core/on-server.ts), where a call has no PC to start on.
       mokupilot: onServer(cfg) ? false : (mokupilot?.() ?? false),
+      ...(mpStatus && { mokupilotStatus: mpStatus }),
       // fork: whether the board can fork a session into a new tab with its launcher.
       fork: canFork(cfg),
       // codexFork: only on a board with a Codex session that can fork, so other boards' payload stays as it was.
       ...(list.some(isCodexItem) && canCodexFork() && { codexFork: true }),
+      // agyFork: only when local or a node has an agy session and agy >= 1.5.18 is available.
+      ...((localAgyFork || others?.devices.some(d => d.agyFork)) && { agyFork: true }),
+      // switchTo: this computer's (#1119), absent when neither; another device's is on its row.
+      ...(switchTo && { switchTo }),
       // aside: whether a session's sheet offers a side question (/btw typed into the session).
       aside: aside?.() ?? false,
       setup: setup?.() ?? null,
@@ -485,12 +644,24 @@ export function createBoardState({
       foldWaiting: foldModeOf(cfg.foldWaiting),
       // Auto-compact's default (#378), '' for off: Settings shows it checked.
       compactDefault: compactDefaultText(cfg.compact),
+      // Agent starts (#815): the limits on the starts this computer's sessions make, for Settings.
+      spawnLimits: spawnLimitsOf(cfg.spawnLimits),
+      // The quiet window (#1096): Settings' row, off with its defaults while config.json has none.
+      quietWindow: quietWindowView(cfg.quietWindow),
       // Continue after restart (#633): absent while on (default), false while off.
       ...(!turnResumeConfig(cfg.turnResume).on && { turnResume: false as const }),
-      // Node housekeeping (#652, #682): absent while both memory guard and tab sweep are off.
+      // Node housekeeping (#652, #682, #1043): absent while memory guard, tab sweep, and profile idle close are off.
       ...(() => {
         const hk = housekeepingConfig(cfg.housekeeping)
-        return hk.memory.on || hk.tabs.on ? { housekeeping: { memory: hk.memory.on, tabs: hk.tabs.on } } : {}
+        return hk.memory.on || hk.tabs.on || hk.profiles.on
+          ? {
+              housekeeping: {
+                memory: hk.memory.on,
+                tabs: hk.tabs.on,
+                ...(hk.profiles.on && { profiles: true }),
+              },
+            }
+          : {}
       })(),
       // remote: only while the remote mode is on; a board without it sends none.
       ...remoteOf(remote),
@@ -510,7 +681,11 @@ export function createBoardState({
       // journal: only while config.json turns it on (#489)
       ...journalOf(journal),
       // decisions: only while config.json turns them on (#487)
-      ...decisionsOf(decisions, items),
+      // A node's sessions' too (#781): their questions with options are this board's.
+      // On a node, the queue as its master holds it (#784).
+      ...(fromMaster
+        ? queueOf(fromMaster.queue(decisionsOf(decisions, items).decisions ?? null))
+        : decisionsOf(decisions, others?.items.length ? [...items, ...others.items] : items)),
       ...(workdeskLine && { workdesk: workdeskLine }),
       ...(dialogLine && { workdeskDialog: dialogLine }),
       // accessRev: the panel's cue to fetch the Remote access view again (never the view itself).
@@ -529,18 +704,40 @@ export function createBoardState({
       ...(onServer(cfg) && vault?.on() && { vault: true as const }),
       // devices: only while config.json makes this board a master (#500).
       ...(devices && { devices }),
+      // deviceMarker (#789): only beside devices, and only once Settings, Devices moved it off today's corner.
+      ...deviceMarkerPart(devices ? nodesConfig(cfg.nodes, hostname())?.marker : undefined),
       // machine: only on a node board, so the master can match Telegram X-Herdr-Pane hints (#701).
       ...(nodeConfig(cfg.node) !== null && { machine: process.env.COMPUTERNAME || hostname() }),
+      // nodeMaster: only on a pure node with at least one paired master (#744).
+      ...nodeMasterOf(nodeMaster),
+      // masterFlags: only on a node whose master sent its flags (#775).
+      ...(() => {
+        const f = masterFlags?.() ?? null
+        return f ? { masterFlags: f } : {}
+      })(),
+      // The master's time, calendar, journal and presence: only on a node whose master gave them (#780).
+      ...fromSlices,
+      // The other machines' sessions beside this computer's (#904): only on a node whose master gave them.
+      ...(relayedItems?.length ? { items: [...combined, ...relayedItems] } : {}),
     }
   }
 
   // GET always answers with the latest payload. Live clients get it again only when the board
   // changed (stale included): a refresh time that moves every few seconds alone is no news.
   let sent = ''
+  let lastSlices: BoardSlices = {}
+  let lastItems: readonly Item[] = []
+  let lastCategories: readonly BoardCategory[] = []
+  let lastDecisions: DecisionsPayload | null = null
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
     if (!terminalOn(cfg)) terminals?.stopAll()
+    if (!browserViewOn(cfg)) browserView?.stopAll()
     const next = board()
+    lastSlices = slicesOf(next)
+    lastItems = next.items
+    lastCategories = next.categories
+    lastDecisions = next.decisions ?? null
     const key = JSON.stringify(next)
     payload = JSON.stringify({ ...next, lastSuccessfulRefreshAt })
     if (key === sent) return
@@ -564,7 +761,11 @@ export function createBoardState({
   // A session whose hooks report another profile than its start asked for gets a herdr notification,
   // once in this process; its card's red tag stays. A notification that fails is logged.
   const warned = new Set<string>()
-  const lostAccess = createLostAccessMonitor({ log })
+  const lostAccess = createLostAccessMonitor({
+    log,
+    onFailedTurn: (item, at) =>
+      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(cfg, item.key, 'stop', item.pane, at),
+  })
   async function warnWrongProfiles(): Promise<void> {
     const wrong = items.filter(i => i.profileWanted && !warned.has(i.key))
     if (!wrong.length) return
@@ -638,13 +839,28 @@ export function createBoardState({
           log(`profile panes: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
+      // Moves under way (#1119): a look that fails costs the cards their move, never the refresh.
+      let moving: readonly MoveView[] | null = null
+      try {
+        moving = moves?.() ?? null
+      } catch (err) {
+        log(`moves: ${err instanceof Error ? err.message : String(err)}`)
+      }
       items = await collect(deps, {
         helpers: true,
         links,
         seen,
         onBgChange: () => void refresh(),
         ...(observeSessions && { observed: observeSessions }),
+        ...(moving && moving.length > 0 && { moves: moving }),
       })
+      // How a move asked here ended (#1119): on its card for ten minutes.
+      const ends = switchEnds?.()
+      if (ends?.size)
+        items = items.map(it => {
+          const end = ends.get(it.key)
+          return end ? { ...it, switchEnd: end } : it
+        })
       logEdges()
       launches.observe(items)
       desktops?.observe(items)
@@ -688,6 +904,10 @@ export function createBoardState({
     Date.now() - lastSuccessfulRefreshAt > Math.max(10000, (cfg.refreshSec ?? 2) * 3000)
   return {
     payload: () => payload,
+    slices: () => lastSlices,
+    shownItems: () => lastItems,
+    shownCategories: () => lastCategories,
+    decisions: () => lastDecisions,
     items: () => items,
     observation: () => (lastSuccessfulRefreshAt && !isStale() ? { items, observedAt: lastSuccessfulRefreshAt } : null),
     find: key => items.find(i => i.key === key),
@@ -717,4 +937,9 @@ export function createBoardState({
       }
     },
   }
+}
+
+/** The payload's `deviceMarker` (#789): none while the marker is today's corner, so such a board's payload stays as it was. */
+function deviceMarkerPart(marker: DeviceMarker | undefined): { deviceMarker?: DeviceMarker } {
+  return marker && !isDefaultMarker(marker) ? { deviceMarker: marker } : {}
 }

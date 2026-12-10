@@ -4,10 +4,13 @@
 import { archiveBlock } from '../../../src/core/archive.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
+import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
 import { inMokupilot } from './call.ts'
 import { ago, asksInBrowser, dismissable, inTurn } from './card.ts'
 import type { DetailStatus, DetailValue } from './detail-resource.ts'
+import { chainNames, providerName } from './provider.ts'
 import { restartOf, restartPending, restartText } from './restart.ts'
+import { heldFor } from './switch.ts'
 
 /** The time of a turn, or of the last read: hours and minutes in the board's language. */
 export const clockText = (ms: number | null | undefined, t: Translator): string =>
@@ -29,7 +32,7 @@ export const draftKey = (it: Pick<Item, 'session' | 'key'> | null | undefined): 
  * changes the sheet too, while the session itself may wait for it.
  */
 export const detailStamp = (it: Item): string =>
-  `${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}`
+  `${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}${it.browser ? `|${it.browser.holder}` : ''}`
 
 export interface BoardTurn {
   /** The board before this one (none yet: the page starts out of date). */
@@ -57,6 +60,39 @@ export function detailOnBoard({ before, board, key, stamp, status }: BoardTurn):
   return now !== stamp || recovered || status === 'missing' ? { kind: 'load', stamp: now } : null
 }
 
+/** How often the open sheet reads a node session's live thread again (#938). */
+export const NODE_LIVE_POLL_MS = 3000
+/** How long after a message sent to it, or its newest turn, a node session's thread counts as live. */
+export const NODE_LIVE_MS = 3 * 60_000
+/** As long, while its last turn waits for an answer (a user line, a tool at work): a long step. */
+export const NODE_TURN_MS = 30 * 60_000
+
+export interface NodeLive {
+  /** The open session's card. */
+  item: Pick<Item, 'device'> | undefined
+  /** When the sheet was last asked to read it again (a message sent, Retry); 0: never. */
+  nudgedAt: number
+  /** Its detail's newest moment (outbox.ts newestAt); 0: none read yet. */
+  newest: number
+  /** The role of its detail's last turn; '' when none. */
+  lastRole: string
+  now: number
+}
+
+/**
+ * Whether the open sheet reads the detail again on its own (#938). A card of another device may say
+ * nothing new while it answers (a Codex session on a Windows node keeps its activity, status and
+ * column), so detailOnBoard never asks: the reply showed only on reopening, and the message sent
+ * went from the thread once the outbox stopped waiting for it. So: a node's card, while its thread is
+ * live: a message sent or a turn of late, or a last turn still waiting for its answer (a tool at work
+for minutes says nothing). A card of this computer never is: its stamp moves with its turns.
+ */
+export function nodeLivePoll({ item, nudgedAt, newest, lastRole, now }: NodeLive): boolean {
+  if (!item?.device) return false
+  const quiet = now - Math.max(nudgedAt, newest)
+  return quiet < (lastRole === 'user' || lastRole === 'tool' ? NODE_TURN_MS : NODE_LIVE_MS)
+}
+
 // ---------------------------------------------------------------- the head
 
 export type StatusPill = { kind: 'missing' } | { kind: 'asleep' } | { kind: 'column' }
@@ -68,14 +104,38 @@ export interface WorkspaceFact {
   after: string
 }
 
+/** A link of a card's chain: its provider's mark, when the card became its session's, what it says. */
+export interface ChainMark {
+  agent: string
+  /** Short, beside the mark; empty for the first link, whose start is not known. */
+  when: string
+  title: string
+}
+
+/**
+ * A card that followed its session to other ids (#1118): its native sessions, oldest first (#1119),
+ * the newest CHAIN_SHOWN of them as marks and how many came before, so a long chain stays one short
+ * fact on the line (its title names them all).
+ */
+export interface ChainFact {
+  chain: ChainMark[]
+  /** The sessions before the marks shown. */
+  earlier: number
+  title: string
+}
+
+/** How many of a chain's sessions the sheet shows as marks: a move there and back whole. */
+export const CHAIN_SHOWN = 3
+
 export interface SheetHeadView {
   pill: StatusPill
   name: string
   /**
-   * Its workspace, last activity and context under the name (its lane has a pill of its own), each
-   * kept whole on its line (the line breaks between them, after a separator).
+   * Its workspace, last activity and context under the name (its lane has a pill of its own), and
+   * the chain of its sessions when it has one, each kept whole on its line (the line breaks between
+   * them, after a separator).
    */
-  meta: (string | WorkspaceFact)[]
+  meta: (string | WorkspaceFact | ChainFact)[]
   /** Says what the context number is, when there is one. */
   metaTitle: string
 }
@@ -87,6 +147,30 @@ export function contextText(it: Pick<Item, 'context' | 'contextPct'>, t: Transla
   const tokens = String(context != null && context >= 1000 ? `${Math.round(context / 1000)}k` : context)
   if (it.contextPct != null) return t('meta.contextPct', { pct: Math.round(it.contextPct), tokens })
   return context ? t('meta.context', { tokens }) : ''
+}
+
+/** The chain of the card's sessions, for a card with two or more; else null. */
+export function chainFact(it: Pick<Item, 'chain'>, now: number, t: Translator): ChainFact | null {
+  const links = it.chain
+  if (!links || links.length < 2) return null
+  return {
+    title: t('prov.chain', { chain: chainNames(links, t) }),
+    earlier: Math.max(0, links.length - CHAIN_SHOWN),
+    chain: links.slice(-CHAIN_SHOWN).map(link => {
+      const provider = providerName(link.provider, t)
+      const from = link.from ? longWhen(link.from, t, now) : ''
+      const to = link.to ? longWhen(link.to, t, now) : ''
+      const title =
+        from && to
+          ? t('prov.span', { provider, from, to })
+          : from
+            ? t('prov.since', { provider, when: from })
+            : to
+              ? t('prov.until', { provider, when: to })
+              : provider
+      return { agent: link.provider, when: link.from ? shortWhen(link.from, t, now) : '', title }
+    }),
+  }
 }
 
 export function sheetHead(
@@ -102,7 +186,8 @@ export function sheetHead(
     it.workspace && { before, name: it.workspace, after },
     active && (active === t('ago.now') ? t('meta.activeNow') : t('meta.active', { ago: active })),
     context,
-  ].filter((s): s is string | WorkspaceFact => !!s)
+    chainFact(it, now, t),
+  ].filter((s): s is string | WorkspaceFact | ChainFact => !!s)
   return { pill, name: it.name, meta, metaTitle: context ? t('meta.contextHint') : '' }
 }
 
@@ -141,6 +226,22 @@ export const NO_HEAD_BUTTONS: HeadButtons = {
   archiveTitle: undefined,
 }
 
+export function itemAgyFork(
+  it: Pick<Item, 'device'>,
+  data:
+    | {
+        agyFork?: boolean | undefined
+        devices?: readonly { id: string; agyFork?: boolean | undefined }[] | undefined
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!data) return false
+  if (it.device) return data.devices?.find(d => d.id === it.device)?.agyFork === true
+  const local = data.devices?.find(d => d.id === 'local')
+  return local ? local.agyFork === true : data.agyFork === true
+}
+
 /**
  * `mokupilot`: the board says MokuPilot is here for calls with a fork of a session; `schedules`:
  * the board's (a restart of it on its way says so on Restart); `fork`: the board can fork a
@@ -153,6 +254,7 @@ export function headButtons(
   schedules: readonly ScheduleEntry[] = [],
   fork = false,
   codexFork = false,
+  agyFork = false,
 ): HeadButtons {
   const pending = restartPending(schedules, it.key) ? restartOf(schedules, it.key) : undefined
   // Gray with the reason while it works (a turn, a dialog, its helpers), as in its menu.
@@ -164,12 +266,18 @@ export function headButtons(
     wakeHidden: !it.sleeping,
     sleepHidden: !!it.sleeping || !it.session || away,
     sleepTitle: t(inTurn(it) ? 'sheet.sleepBusy' : 'sheet.sleepHint'),
-    restartHidden: !!it.sleeping || !it.session || (it.agent !== 'claude' && it.agent !== 'agy') || away,
+    restartHidden:
+      !!it.sleeping || !it.session || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
     restartTitle: pending ? `${t('sheet.restartPending')}. ${restartText(pending, t)}` : t('sheet.restartHint'),
-    mokupilotHidden: !(mokupilot && it.session && it.agent === 'claude') || away,
-    forkHidden: !(it.session && ((fork && it.agent === 'claude') || (codexFork && it.agent === 'codex'))) || away,
-    archiveHidden: !it.session || (it.agent !== 'claude' && it.agent !== 'agy') || away,
-    archiveTitle: why ? t(why) : t('archive.sheetHint'),
+    mokupilotHidden: !(mokupilot && it.session && (it.agent === 'claude' || (agyFork && it.agent === 'agy'))) || away,
+    forkHidden:
+      !(
+        it.session &&
+        ((fork && it.agent === 'claude') || (codexFork && it.agent === 'codex') || (agyFork && it.agent === 'agy'))
+      ) || away,
+    archiveHidden:
+      (!it.session && !it.pane) || (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') || away,
+    archiveTitle: why ? t(why) : t(it.session ? 'archive.sheetHint' : 'archive.sheetHintNoReturn'),
   }
 }
 
@@ -223,6 +331,12 @@ export interface SheetAvailability {
   newHereTitle: string
   /** Changes and History. */
   files: boolean
+  /**
+   * Why what types into the open session's pane, ends or wakes it waits: a move to the other agent
+   * holds it (#1119, models/switch.ts switchHeld), as the service words it; '' when none does. The
+   * buttons it grays (wake, sleep, restart, archive, send) by heldFor.
+   */
+  held: string
 }
 
 export interface AvailabilityScene {
@@ -238,6 +352,8 @@ export interface AvailabilityScene {
   archiveBlocked?: boolean
   /** The open session is on a device the master does not hear (#502): why ("server-1 is not reachable"). */
   unreachable?: string
+  /** A move to the other agent holds the open session (#1119, models/switch.ts switchHeld): why. */
+  held?: string
 }
 
 /**
@@ -254,6 +370,7 @@ export function sheetAvailability(
     restarting = false,
     archiveBlocked = false,
     unreachable = '',
+    held = '',
   }: AvailabilityScene,
   t: Translator,
 ): SheetAvailability {
@@ -261,19 +378,21 @@ export function sheetAvailability(
   const blocked = !canMutate || !!unreachable
   const herdr = blocked || missing
   const noEdit = !canEdit || missing || !!unreachable
+  const waits = (action: string): boolean => !!heldFor(action, held)
   return {
     blocked,
     banner: canMutate && unreachable ? unreachable : t(canEdit ? 'mobile.readOnly' : 'live.off'),
     focus: herdr,
-    wake: herdr,
-    sleep: herdr || turn,
-    restart: herdr || restarting,
-    archive: herdr || archiveBlocked,
+    wake: herdr || waits('wake'),
+    sleep: herdr || turn || waits('sleep'),
+    restart: herdr || restarting || waits('restart'),
+    archive: herdr || archiveBlocked || waits('archive'),
     edit: noEdit,
     dismiss: noEdit,
     newHere: herdr,
     newHereTitle: canMutate && unreachable ? unreachable : t(blocked ? 'mobile.readOnly' : 'launch.hereHint'),
     files: missing,
+    held,
   }
 }
 

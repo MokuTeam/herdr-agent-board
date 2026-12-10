@@ -111,6 +111,16 @@ function OutMark({ entry, busy, onSend }: { entry: ThreadEntryView; busy: boolea
   )
 }
 
+function NotifiedMark({ entry }: { entry: ThreadEntryView }) {
+  const t = useT()
+  if (!entry.notified?.length) return null
+  return (
+    <span className="wt-notified">
+      {t('wt.notified', { who: entry.notified.map(p => partyLabel(p, t('wt.you'))).join(', ') })}
+    </span>
+  )
+}
+
 export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   const t = useT()
   const { data, canEdit, toast } = useBoardContext()
@@ -398,6 +408,9 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
                     </>
                   )}{' '}
                   <OutMark entry={e} busy={busy} onSend={sendOut} />
+                  {!(e.text && e.type !== 'system') && !e.files?.length && !e.links?.length && (
+                    <NotifiedMark entry={e} />
+                  )}
                 </span>
                 <time className="when" dateTime={iso(e.at)}>
                   {new Date(e.at).toLocaleTimeString(t.lang, { hour: '2-digit', minute: '2-digit' })}
@@ -432,6 +445,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
               extra={
                 <>
                   <Files entry={e} />
+                  <NotifiedMark entry={e} />
                   <OutMark entry={e} busy={busy} onSend={sendOut} />
                 </>
               }

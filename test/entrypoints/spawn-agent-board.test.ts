@@ -278,7 +278,11 @@ test('a start the placer keeps on this computer prints spawn-agent’s own line,
 
 /** What a run printed and asked herdr, with the sandbox's folder written as <box>. */
 const seen = (box: Sandbox, r: { code: number; stdout: string; stderr: string }) => {
-  const norm = (s: string) => s.split(box.dir).join('<box>')
+  const norm = (s: string) =>
+    s
+      .split(box.dir)
+      .join('<box>')
+      .replace(/--seq \d+/g, '--seq <seq>')
   return {
     code: r.code,
     stdout: norm(r.stdout),
@@ -348,7 +352,7 @@ test('the board’s own launcher, which runs spawn-agent as a child, does not co
   assert.deepEqual(board.requests, [])
 }, 30_000)
 
-test('--resume, --fork and --pane go as without nodes, and so does a Workdesk worker’s start', async () => {
+test('--resume, --fork and --pane go as without nodes', async () => {
   const board = fakeBoard({ payload: () => ({ items: [caller], launches: [] }) })
   const cfg = { port: board.port, nodes: {} }
   for (const more of [
@@ -362,11 +366,37 @@ test('--resume, --fork and --pane go as without nodes, and so does a Workdesk wo
   assert.deepEqual(board.requests, [])
 }, 60_000)
 
-test('--trust, a board with a launcher of its own, a hidden profile not the caller’s, a refusal on stale data: as without nodes', async () => {
+test('--trust goes with the start the board places (#798): posted as trust: true; one without it posts no such key', async () => {
+  const queuedOf = () =>
+    fakeBoard({
+      payload: (_polls, posted) =>
+        posted
+          ? {
+              items: [caller],
+              launches: [
+                own({ state: 'queued', place: { wait: { device: 'server-1', kind: 'sessions', busy: 3, max: 3 } } }),
+              ],
+            }
+          : { items: [caller], launches: [] },
+    })
+  const trusted = queuedOf()
+  const a = await startBox({ port: trusted.port, nodes: {} })
+  const q = await runSpawn(a.box, ['--name', 'Acme invoices', '--cwd', a.dir, '--workspace', 'wA', '--trust'])
+  assert.equal(q.code, 0, q.stderr)
+  assert.equal(q.stdout.trim(), 'queued=abcd1234 name=Acme invoices waiting=server-1:sessions')
+  assert.equal(trusted.posted()?.trust, true)
+  assert.deepEqual(a.box.calls(), [])
+  const plainOne = queuedOf()
+  const b = await startBox({ port: plainOne.port, nodes: {} })
+  assert.equal((await runSpawn(b.box, ['--name', 'Acme invoices', '--cwd', b.dir, '--workspace', 'wA'])).code, 0)
+  assert.equal('trust' in (plainOne.posted() ?? {}), false)
+}, 30_000)
+
+test('--trust with another agent, a board with a launcher of its own, a hidden profile not the caller’s, a refusal on stale data: as without nodes', async () => {
   const board = fakeBoard({ payload: () => ({ items: [], launches: [] }) })
   const cfg = { port: board.port, nodes: {} }
-  // The board's starts do not answer the trust dialog for the agent: a start with --trust stays here.
-  const trust = await twins(cfg, dir => [...plain(dir), '--trust'])
+  // With another agent than Claude, --trust stays spawn-agent's (Antigravity's own dialog, #648): the start stays here.
+  const trust = await twins(cfg, dir => [...plain(dir), '--trust', '--agent', 'pi'])
   assert.equal(trust.main.code, 0, trust.main.stderr)
   assert.deepEqual(trust.ours, trust.main)
   // The board would start it with the owner's launcher, not this path.
@@ -394,4 +424,60 @@ test('--trust, a board with a launcher of its own, a hidden profile not the call
   const r = await twins({ port: stale.port, nodes: {} }, plain)
   assert.deepEqual(r.ours, r.main)
   assert.deepEqual(stale.requests, ['GET /api/board', 'POST /api/launch'])
+}, 60_000)
+
+test('with nodes: --lane overrides folder and caller; folder match wins over caller; unmatched folder inherits caller lane (#903)', async () => {
+  const queued = (who: Record<string, unknown>, extraCfg: Record<string, unknown> = {}) =>
+    fakeBoard({
+      payload: (_polls, posted) =>
+        posted
+          ? {
+              items: [who],
+              launches: [
+                own({ state: 'queued', place: { wait: { device: 'server-1', kind: 'sessions', busy: 3, max: 3 } } }),
+              ],
+            }
+          : { items: [who], launches: [] },
+      ...extraCfg,
+    })
+
+  // 1. Unmatched folder inherits caller's lane.
+  const b1 = queued({ ...caller, category: 'agent-board', categorySet: true })
+  const s1 = await startBox({ port: b1.port, nodes: {} })
+  const r1 = await runSpawn(s1.box, ['--name', 'Worker', '--cwd', s1.dir, '--workspace', 'wA'])
+  assert.equal(r1.code, 0, r1.stderr)
+  assert.equal(b1.posted()?.category, 'agent-board')
+
+  // 2. Folder category match wins over caller's lane.
+  const b2 = queued({ ...caller, category: 'personal', categorySet: true })
+  const s2 = await startBox({ port: b2.port, nodes: {} })
+  boardConfig(s2.box, {
+    language: 'en',
+    port: b2.port,
+    nodes: {},
+    categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [s2.dir] }],
+  })
+  const r2 = await runSpawn(s2.box, ['--name', 'Worker', '--cwd', s2.dir, '--workspace', 'wA'])
+  assert.equal(r2.code, 0, r2.stderr)
+  assert.equal(b2.posted()?.category, 'acme')
+
+  // 3. Explicit --lane wins over both folder match and caller.
+  const b3 = queued({ ...caller, category: 'personal', categorySet: true })
+  const s3 = await startBox({ port: b3.port, nodes: {} })
+  boardConfig(s3.box, {
+    language: 'en',
+    port: b3.port,
+    nodes: {},
+    categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [s3.dir] }],
+  })
+  const r3 = await runSpawn(s3.box, ['--name', 'Worker', '--cwd', s3.dir, '--workspace', 'wA', '--lane', 'agent-board'])
+  assert.equal(r3.code, 0, r3.stderr)
+  assert.equal(b3.posted()?.category, 'agent-board')
+
+  // 4. Caller in fallback `other` (categorySet: false, unmatched cwd) does not pass `category: 'other'`.
+  const b4 = queued({ ...caller, category: 'other', categorySet: false, cwd: '/tmp/unmatched' })
+  const s4 = await startBox({ port: b4.port, nodes: {} })
+  const r4 = await runSpawn(s4.box, ['--name', 'Worker', '--cwd', s4.dir, '--workspace', 'wA'])
+  assert.equal(r4.code, 0, r4.stderr)
+  assert.equal(b4.posted()?.category, undefined)
 }, 60_000)

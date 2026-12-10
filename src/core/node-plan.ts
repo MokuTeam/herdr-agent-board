@@ -52,6 +52,10 @@ import {
   profileBlock,
   sliceDropIn,
   slicePath,
+  TMP_DIR,
+  TMP_MOUNT_UNIT,
+  TMPDIR_DROPIN,
+  tmpdirDropIn,
   UNIT_PATH,
   WORK_DIR,
 } from './node-texts.ts'
@@ -94,6 +98,8 @@ export interface NodeFacts {
   swapTotalMb: number
   /** Free disk where the node user's home goes; null when df did not say. */
   homeFreeMb: number | null
+  /** /tmp is mounted as tmpfs (systemd tmp.mount). */
+  tmpTmpfs: boolean
   systemd: boolean
   /** How the admin gets root: is root, sudo without a password, sudo with one, or not at all. */
   sudo: 'root' | 'nopasswd' | 'password' | 'none'
@@ -195,6 +201,7 @@ export function nodeLookScript(i: NodeLookInput): string {
     'echo "@@cpus $(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"',
     `awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } /^SwapTotal:/ { s = $2 } END { printf "@@mem %d %d %d\\n", t / 1024, a / 1024, s / 1024 }' /proc/meminfo`,
     `echo "@@home-free $(df -Pk ${q(NODE_HOME.slice(0, NODE_HOME.lastIndexOf('/')))} 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')"`,
+    `if [ -r /proc/mounts ] && awk '$2 == "/tmp" { t = $3 } END { exit (t != "tmpfs") }' /proc/mounts; then echo "@@tmp-tmpfs yes"; else echo "@@tmp-tmpfs no"; fi`,
     'if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then echo "@@systemd yes"; else echo "@@systemd no"; fi',
     'if [ "$(id -u)" = 0 ]; then echo "@@sudo root"; elif ! command -v sudo >/dev/null 2>&1; then echo "@@sudo none"; elif sudo -n true 2>/dev/null; then echo "@@sudo nopasswd"; else echo "@@sudo password"; fi',
     `for c in ${LOOK_TOOLS.join(' ')}; do if command -v "$c" >/dev/null 2>&1; then echo "@@has $c"; fi; done`,
@@ -294,6 +301,7 @@ export function readNodeLook(lines: readonly string[]): NodeFacts | null {
     memAvailableMb: num(available),
     swapTotalMb: num(swap),
     homeFreeMb: home ? num(home) : null,
+    tmpTmpfs: yes('tmp-tmpfs'),
     systemd: yes('systemd'),
     sudo: one('sudo', ['root', 'nopasswd', 'password', 'none'], 'none'),
     has: LOOK_TOOLS.filter(t => lines.includes(`@@has ${t}`)),
@@ -399,6 +407,8 @@ export type NodeItem =
   | { kind: 'user'; name: typeof NODE_USER | typeof LINK_USER }
   | { kind: 'linger' }
   | { kind: 'slice'; uid: number }
+  | { kind: 'tmpdir' }
+  | { kind: 'tmp-mount' }
   | { kind: 'unit' }
   | { kind: 'keysdir' }
   | { kind: 'keys' }
@@ -428,6 +438,8 @@ function nodeItem(v: unknown): NodeItem | null {
     case 'slice':
       return Number.isInteger(v.uid) && (v.uid as number) > 0 ? { kind: 'slice', uid: v.uid as number } : null
     case 'linger':
+    case 'tmpdir':
+    case 'tmp-mount':
     case 'unit':
     case 'keysdir':
     case 'keys':
@@ -687,6 +699,12 @@ function applySteps(f: NodeFacts, w: NodeWanted, waitS: number): NodeStep[] {
     'asNode systemctl --user is-enabled --quiet herdr.service',
     'asNode systemctl --user is-active --quiet herdr.service',
   ]
+  const tmpdirHolds = [
+    `asNode sh -c '[ -d "$1" ] && [ ! -L "$1" ]' sh ${q(TMP_DIR)}`,
+    `${emit(tmpdirDropIn())} > "$W/tmpdir.want"`,
+    `sameAs ${q(TMPDIR_DROPIN)} "$W/tmpdir.want"`,
+  ]
+  const tmpMountMasked = `[ "$(systemctl is-enabled ${q(TMP_MOUNT_UNIT)} 2>/dev/null || :)" = masked ]`
   const linkRecord: NodeItem[] = [
     ...(f.linkUser === 'none' ? [{ kind: 'user', name: LINK_USER } as const] : []),
     ...(f.keysDir ? [] : [{ kind: 'keysdir' } as const]),
@@ -830,6 +848,9 @@ function applySteps(f: NodeFacts, w: NodeWanted, waitS: number): NodeStep[] {
         // one copy, out of every other user's reach, checked and unpacked: the file cannot change between
         `cp ${arch} "$W/plugin.tar" || exit 1`,
         `[ "$(sha256sum < "$W/plugin.tar" | cut -c1-64)" = ${sha} ] || { echo "the archive at "${arch}" is not the one the board sent"; exit 1; }`,
+        // A folder that holds a .git is someone's clone (#793, #795): never moved or removed. Refused
+        // before anything is touched, with the folder named; the owner moves it away by hand.
+        `for d in agent-board agent-board.old agent-board.new; do if ${holdsGit('"$H/$d"')}; then echo "$H/$d holds a git checkout (.git): it is kept and the plugin is not replaced; move it away by hand"; exit 1; fi; done`,
         // unpacked and installed beside the plugin's folder, then moved in; the one before stays as agent-board.old
         `asNode sh -c 'rm -rf "$HOME/agent-board.new" "$HOME/agent-board.old" && mkdir "$HOME/agent-board.new" && tar -xf - -C "$HOME/agent-board.new"' < "$W/plugin.tar"`,
         `asNode sh -c 'cd "$HOME/agent-board.new" && bun install --production'`,
@@ -841,8 +862,8 @@ function applySteps(f: NodeFacts, w: NodeWanted, waitS: number): NodeStep[] {
       ],
       check: pluginHolds,
       undo: [
-        'asNode rm -rf "$H/agent-board.new"',
-        `if [ -f "$W/moved-plugin" ]; then asNode sh -c 'rm -rf "$HOME/agent-board"; if [ -d "$HOME/agent-board.old" ]; then mv "$HOME/agent-board.old" "$HOME/agent-board"; fi'; fi`,
+        `if ! ${holdsGit('"$H/agent-board.new"')}; then asNode rm -rf "$H/agent-board.new"; fi`,
+        `if [ -f "$W/moved-plugin" ] && ! ${holdsGit('"$H/agent-board"')}; then asNode sh -c 'rm -rf "$HOME/agent-board"; if [ -d "$HOME/agent-board.old" ]; then mv "$HOME/agent-board.old" "$HOME/agent-board"; fi'; fi`,
       ],
       timeoutS: 600,
     }),
@@ -874,6 +895,39 @@ function applySteps(f: NodeFacts, w: NodeWanted, waitS: number): NodeStep[] {
       ],
       timeoutS: 300,
     }),
+    step('tmpdir', 'step', {
+      skipIf: tmpdirHolds,
+      commands: [
+        `if ! asNode test -e ${q(TMP_DIR)}; then touch "$W/made-tmpdir"; fi`,
+        `asNode sh -c 'if [ -e "$1" ] || [ -L "$1" ]; then [ -d "$1" ] && [ ! -L "$1" ] || { echo "$1 is not a directory"; exit 1; }; fi; mkdir -p "$1" && chmod 700 "$1"' sh ${q(TMP_DIR)}`,
+        `keepOld ${q(TMPDIR_DROPIN)} "$W/tmpdir.old"`,
+        `${emit(tmpdirDropIn())} > "$W/tmpdir.want"`,
+        'touch "$W/put-tmpdir"',
+        `putAs ${q(TMPDIR_DROPIN)} 644 < "$W/tmpdir.want"`,
+        'if [ -d "/run/user/$NODE_UID/systemd" ]; then asNode systemctl --user daemon-reload 2>/dev/null || :; fi',
+      ],
+      check: tmpdirHolds,
+      undo: [
+        'if [ -f "$W/put-tmpdir" ]; then',
+        `  putBack ${q(TMPDIR_DROPIN)} "$W/tmpdir.old" 644`,
+        `  asNode rmdir ${q(`${UNIT_PATH}.d`)} 2>/dev/null || :`,
+        '  if [ -d "/run/user/$NODE_UID/systemd" ]; then asNode systemctl --user daemon-reload 2>/dev/null || :; fi',
+        'fi',
+        `if [ -f "$W/made-tmpdir" ]; then asNode rmdir ${q(TMP_DIR)} 2>/dev/null || :; asNode rmdir ${q(`${NODE_HOME}/.cache`)} 2>/dev/null || :; fi`,
+      ],
+      record: [{ kind: 'tmpdir' }],
+    }),
+    ...(f.tmpTmpfs
+      ? [
+          step('tmp-mount', 'step', {
+            skipIf: [tmpMountMasked],
+            commands: ['touch "$W/masked-tmp-mount"', `systemctl mask ${q(TMP_MOUNT_UNIT)}`],
+            check: [tmpMountMasked],
+            undo: [`if [ -f "$W/masked-tmp-mount" ]; then systemctl unmask ${q(TMP_MOUNT_UNIT)}; fi`],
+            record: [{ kind: 'tmp-mount' }],
+          }),
+        ]
+      : []),
     step('unit', 'step', {
       skipIf: unitHolds,
       commands: [
@@ -957,6 +1011,9 @@ function applySteps(f: NodeFacts, w: NodeWanted, waitS: number): NodeStep[] {
  * The plan for this server, or why there is none. Every step is in it, each with its skip check, so
  * a second Apply on a node set up as wanted skips them all and changes nothing.
  */
+/** A shell test that `dir` (a quoted shell word) holds a `.git`: a folder, a file or a link (#793). */
+const holdsGit = (dir: string): string => `{ [ -e ${dir}/.git ] || [ -L ${dir}/.git ]; }`
+
 export function nodePlan(
   f: NodeFacts,
   w: NodeWanted,
@@ -988,6 +1045,7 @@ export function nodePlan(
     ...(w.packages ? [{ key: 'node.plan.packages', params: { list: nodePackages(f.os).join(', ') } }] : []),
     // gh where the system's own repositories do not have it: not installed, and said (#609).
     ...(w.packages && !ghPackaged(f.os) ? [{ key: 'node.plan.noGh', params: { os: f.os.pretty || f.os.id } }] : []),
+    ...(f.tmpTmpfs ? [{ key: 'node.plan.tmpMount' }] : []),
   ]
   const warnings: Text[] = []
   if (f.listening === null) warnings.push({ key: 'node.warn.listenUnknown' })
@@ -1054,6 +1112,20 @@ export function nodeUndoPlan(r: NodeRecord, o: { work: boolean }): NodePlan {
         record: [{ kind: 'unit' }],
       }),
     )
+  if (has('tmpdir'))
+    steps.push(
+      step('tmpdir', 'undo', {
+        commands: [
+          'if getent passwd "$U" >/dev/null; then',
+          `  asNode rm -f ${q(TMPDIR_DROPIN)} ${q(`${TMPDIR_DROPIN}.part`)}`,
+          `  asNode rmdir ${q(`${UNIT_PATH}.d`)} 2>/dev/null || :`,
+          `  asNode rmdir ${q(TMP_DIR)} 2>/dev/null || :`,
+          '  asNode systemctl --user daemon-reload 2>/dev/null || :',
+          'fi',
+        ],
+        record: [{ kind: 'tmpdir' }],
+      }),
+    )
   if (has('linger'))
     steps.push(
       step('linger', 'undo', {
@@ -1118,6 +1190,14 @@ export function nodeUndoPlan(r: NodeRecord, o: { work: boolean }): NodePlan {
         record: [slice],
       }),
     )
+  if (has('tmp-mount'))
+    steps.push(
+      step('tmp-mount', 'undo', {
+        commands: [`systemctl unmask ${q(TMP_MOUNT_UNIT)}`],
+        check: [`[ "$(systemctl is-enabled ${q(TMP_MOUNT_UNIT)} 2>/dev/null || :)" != masked ]`],
+        record: [{ kind: 'tmp-mount' }],
+      }),
+    )
   if (has('user', NODE_USER))
     steps.push(
       step('user', 'undo', {
@@ -1160,6 +1240,10 @@ function itemWords(i: NodeItem): string {
       return `lingering for ${NODE_USER}`
     case 'slice':
       return slicePath(i.uid)
+    case 'tmpdir':
+      return TMPDIR_DROPIN
+    case 'tmp-mount':
+      return `${TMP_MOUNT_UNIT} mask`
     case 'unit':
       return UNIT_PATH
     case 'keysdir':

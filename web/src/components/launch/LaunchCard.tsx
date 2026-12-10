@@ -16,7 +16,7 @@ import {
   stepText,
   turnedText,
 } from '../../models/launch.ts'
-import { DeviceFacts } from '../devices/DeviceChip.tsx'
+import { CardDeviceCorner } from '../devices/DeviceChip.tsx'
 import { WaitIcon, WarnIcon } from '../icons.tsx'
 
 /** What a card's launch lines need besides the launch: the texts, the command's name, the buttons pressed. */
@@ -35,10 +35,15 @@ export interface LaunchLook {
 /** The card of a launch that is not a session on the board yet ("back": one back from the archive). */
 export function LaunchCard({ launch: l, look }: { launch: LaunchView; look: LaunchLook }) {
   const { t } = look
-  // Placed on another device (#502): its identity row, as a session's card has it.
-  const node = nodeLook(l, look.devices, look.now ?? Date.now(), t)
+  // Placed on a machine when the board has nodes (#502, #752): wait until a device is chosen.
+  const placed = !l.place || !!l.place.device || !!l.device
+  const chipDevice = l.device ?? (l.place?.device === 'local' ? undefined : l.place?.device)
+  const node = placed
+    ? nodeLook(chipDevice ? { device: chipDevice } : {}, look.devices, look.now ?? Date.now(), t)
+    : null
   return (
     <>
+      {node && <CardDeviceCorner node={node} />}
       <div className="card-top">
         {needsYou(l) ? (
           <span className="dot" style={{ '--c': 'var(--orange)' }} />
@@ -48,11 +53,7 @@ export function LaunchCard({ launch: l, look }: { launch: LaunchView; look: Laun
         <span className="name">{l.name}</span>
         <span className="age">{t(l.resume ? 'archive.returnLabel' : l.fork ? 'fork.label' : 'launch.new')}</span>
       </div>
-      {node && (
-        <div className="card-ident">
-          <DeviceFacts node={node} />
-        </div>
-      )}
+      {l.by && <div className="card-meter">{t('ownerServices.by', { by: l.by })}</div>}
       <div className="said" title={l.cwd}>
         {launchWhere(l, t)}
       </div>

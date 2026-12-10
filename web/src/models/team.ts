@@ -3,10 +3,16 @@
 // services/team-hub.ts's), the owner's agent switches (GET /api/team/agents), and the lines the
 // panel draws from them. The panel exists only on the local board's page and the owner's own phone
 // or login (#355), while the payload carries `teamRev` (config.json's `team` is on).
+import { mentionWord, publishedAliases } from '../../../src/core/team-directory.ts'
+import { TEAM_FILE_PATH } from '../../../src/core/upload-name.ts'
+
+export { mentionWord }
+
 import { OUT_STATES, type OutState, VIAS } from '../../../src/core/team-wire.ts'
 import type { Translator } from '../../../src/core/types.ts'
 import type {
   DraftLine,
+  LineReaction,
   TeamRosterPeer,
   TeamState,
   TeamView,
@@ -17,7 +23,7 @@ import { ago } from './card.ts'
 import { remotePage, teamPage } from './remote-page.ts'
 import { boardOnServer } from './settings-menu.ts'
 
-export type { DraftLine, TeamRosterPeer, TeamView, ThreadLine, ThreadView }
+export type { DraftLine, LineReaction, TeamRosterPeer, TeamView, ThreadLine, ThreadView }
 
 const STATES: readonly TeamState[] = ['off', 'connecting', 'online', 'reconnecting', 'revoked', 'error']
 
@@ -94,6 +100,12 @@ const isLast = (v: unknown): boolean =>
   typeof v.ts === 'string' &&
   (v.via === undefined || VIAS.some(x => x === v.via))
 
+const isArchived = (v: unknown): boolean =>
+  isObj(v) &&
+  typeof v.at === 'number' &&
+  typeof v.by === 'string' &&
+  (v.restored === undefined || typeof v.restored === 'boolean')
+
 const isThreadView = (v: unknown): v is ThreadView =>
   isObj(v) &&
   typeof v.key === 'string' &&
@@ -106,6 +118,7 @@ const isThreadView = (v: unknown): v is ThreadView =>
   typeof v.lastAt === 'number' &&
   (v.peerName === null || typeof v.peerName === 'string') &&
   (v.members === undefined || (Array.isArray(v.members) && v.members.every(m => typeof m === 'string'))) &&
+  (v.archived === undefined || isArchived(v.archived)) &&
   (v.last === undefined || isLast(v.last))
 
 const isDraftLine = (v: unknown): v is DraftLine =>
@@ -148,6 +161,14 @@ export function draftWhere(d: DraftLine, threads: readonly ThreadView[], view: T
 const isReceipt = (v: unknown): boolean =>
   isObj(v) && typeof v.peer === 'string' && typeof v.name === 'string' && isDelivery(v.state)
 
+const isReaction = (v: unknown): v is LineReaction =>
+  isObj(v) &&
+  typeof v.emoji === 'string' &&
+  typeof v.count === 'number' &&
+  typeof v.me === 'boolean' &&
+  Array.isArray(v.peers) &&
+  v.peers.every(p => typeof p === 'string')
+
 const isThreadLine = (v: unknown): v is ThreadLine =>
   isObj(v) &&
   typeof v.id === 'string' &&
@@ -165,7 +186,8 @@ const isThreadLine = (v: unknown): v is ThreadLine =>
   (v.agent === undefined || typeof v.agent === 'string') &&
   (v.reason === undefined || typeof v.reason === 'string') &&
   (v.replyTo === undefined || typeof v.replyTo === 'string') &&
-  (v.file === undefined || isLineFile(v.file))
+  (v.file === undefined || isLineFile(v.file)) &&
+  (v.reactions === undefined || (Array.isArray(v.reactions) && v.reactions.every(isReaction)))
 
 /** A line's file (#371): its state, and its name, size and address when the board has them. */
 const isLineFile = (v: unknown): boolean =>
@@ -173,7 +195,8 @@ const isLineFile = (v: unknown): boolean =>
   typeof v.state === 'string' &&
   (v.name === undefined || typeof v.name === 'string') &&
   (v.size === undefined || typeof v.size === 'number') &&
-  (v.url === undefined || (typeof v.url === 'string' && v.url.startsWith('/uploads/'))) &&
+  (v.url === undefined ||
+    (typeof v.url === 'string' && (v.url.startsWith('/uploads/') || TEAM_FILE_PATH.test(v.url)))) &&
   (v.why === undefined || typeof v.why === 'string') &&
   (v.progress === undefined || typeof v.progress === 'number')
 
@@ -187,13 +210,178 @@ export const isThreadLines = (v: unknown): v is { thread: ThreadView | null; lin
  * the board's `loopDefault` when none is set. `allLanes` (#386): every lane is shared, later ones too.
  */
 export interface AgentsView {
+  mastersOnly?: true
   off: boolean
   listener: { key: string; name?: string } | null
   peers: Record<string, { on: boolean; lanes: string[]; allLanes?: unknown; muted?: boolean; loop?: number }>
   paused: Record<string, number>
   lanes: { id: string; title: string }[]
   loopDefault?: number
+  loopWindowMin?: number
+  /** The owner's service agents (#819): a card each with no pane, in its lane. */
+  services?: ServiceAgentView[]
+  /** What teammates can address here (#832): each session with a handle someone reaches now. */
+  exposed?: ExposedAgent[]
 }
+
+/**
+ * A session teammates can address (#832): its handle, the session (by the board's name), its lane,
+ * and the peers who reach it now (Agents on for them, the lane shared with them).
+ */
+export interface ExposedAgent {
+  code: string
+  alias?: string
+  session: { key: string; name?: string }
+  lane: string
+  reaches: string[]
+}
+
+const isExposedAgent = (v: unknown): v is ExposedAgent =>
+  isObj(v) &&
+  typeof v.code === 'string' &&
+  (v.alias === undefined || typeof v.alias === 'string') &&
+  isSession(v.session) &&
+  typeof v.lane === 'string' &&
+  Array.isArray(v.reaches) &&
+  v.reaches.every(x => typeof x === 'string')
+
+/** A peer's agent directory (#832, GET /api/team/directory): whom `@Name.code` reaches on their board. */
+export interface PeerDirectory {
+  peer: string
+  name: string
+  agents: { code: string; about?: string; alias?: string }[]
+  ts: string
+}
+
+export const isDirectoryList = (v: unknown): v is { peers: PeerDirectory[] } =>
+  isObj(v) &&
+  Array.isArray(v.peers) &&
+  v.peers.every(
+    p =>
+      isObj(p) &&
+      typeof p.peer === 'string' &&
+      typeof p.name === 'string' &&
+      Array.isArray(p.agents) &&
+      p.agents.every(
+        a =>
+          isObj(a) &&
+          typeof a.code === 'string' &&
+          (a.about === undefined || typeof a.about === 'string') &&
+          (a.alias === undefined || typeof a.alias === 'string'),
+      ),
+  )
+
+/**
+ * Why a teammate has no agents to address (#842): `key` their key changed and waits for trust;
+ * `lane` their board sent a directory once and lists nobody now; `unknown` it never sent one, which
+ * a current board with nothing shared never does either, so it may or may not be an older board.
+ */
+export type MentionNone = 'key' | 'lane' | 'unknown'
+
+/** A teammate the composer offers after `@` (#842), with the agents their directory lists (#832). */
+export interface MentionPerson {
+  peer: string
+  name: string
+  /** The name as written after `@`: without spaces, dots and `@`. */
+  word: string
+  agents: { code: string; about?: string; alias?: string }[]
+  /** No agents to address: why. Absent with agents, and for a peer whose list the page could not fetch. */
+  none?: MentionNone
+}
+
+/**
+ * The teammates the composer offers (#842): every one in the roster, by name, with the agents of
+ * their directory (#832, by code name). A peer that has agents the page could not fetch has none
+ * and no reason either: nothing claims there are none. A directory of a peer not in the roster is
+ * offered too.
+ */
+export function mentionPeople(
+  directory: readonly PeerDirectory[],
+  roster: readonly TeamRosterPeer[] = [],
+): MentionPerson[] {
+  const listed = new Map(directory.filter(p => p.agents.length).map(p => [p.peer, p]))
+  const byCode = (a: { code: string }, b: { code: string }): number => a.code.localeCompare(b.code)
+  const person = (peer: string, name: string): MentionPerson => ({
+    peer,
+    name,
+    word: mentionWord(name),
+    agents: [...(listed.get(peer)?.agents ?? [])].sort(byCode),
+  })
+  const people = roster.map((p): MentionPerson => {
+    const one = person(p.peer, p.name)
+    if (one.agents.length || p.agents) return one
+    return { ...one, none: p.pin === 'changed' ? 'key' : p.directory ? 'lane' : 'unknown' }
+  })
+  for (const d of listed.values()) if (!roster.some(p => p.peer === d.peer)) people.push(person(d.peer, d.name))
+  return people.filter(p => p.word).sort((a, b) => a.word.localeCompare(b.word))
+}
+
+/**
+ * One line of the list after `@` (#842). `person`: a teammate, picked it puts `@Name.` in, which
+ * opens their agents; `agent`: one of theirs, picked it puts `@Name.code ` in; `none`: why a
+ * teammate has no agents to address, which puts nothing in.
+ */
+export interface MentionRow {
+  kind: 'person' | 'agent' | 'alias' | 'none'
+  key: string
+  /** What the line shows after `@`. */
+  word: string
+  /** What picking it puts in place of the mention; none: nothing. */
+  insert?: string
+  about?: string
+  none?: MentionNone
+}
+
+/**
+ * The lines for what is written after `@`: while a name is written (`code` null), the teammates
+ * whose name starts so; once a dot follows a whole name, that teammate's agents whose code name
+ * starts with what is after the dot, or the line that says why there are none.
+ */
+export function mentionRows(people: readonly MentionPerson[], who: string, code: string | null): MentionRow[] {
+  const w = who.toLowerCase()
+  if (code === null) {
+    const rows: MentionRow[] = people
+      .filter(p => p.word.toLowerCase().startsWith(w))
+      .map(p => ({ kind: 'person', key: p.peer, word: p.word, insert: `@${p.word}.` }))
+    if (people.some(p => p.agents.some(a => a.alias))) {
+      for (const [key, a] of publishedAliases(people, people)) {
+        if (!key.startsWith(w)) continue
+        rows.push({ kind: 'alias', key: `alias:${key}`, word: a.alias, insert: `${a.canonical} `, about: a.canonical })
+      }
+    }
+    return rows
+  }
+  return people
+    .filter(p => p.word.toLowerCase() === w)
+    .flatMap((p): MentionRow[] => {
+      if (p.none) return [{ kind: 'none', key: `${p.peer}:`, word: p.word, none: p.none }]
+      return p.agents
+        .filter(a => a.code.startsWith(code))
+        .map(a => ({
+          kind: 'agent',
+          key: `${p.peer}:${a.code}`,
+          word: `${p.word}.${a.code}`,
+          insert: `@${p.word}.${a.code} `,
+          ...(a.about && { about: a.about }),
+        }))
+    })
+}
+
+/** The words of a teammate's line without agents (#842). */
+export const MENTION_NONE_KEY: Record<MentionNone, string> = {
+  key: 'team.mentionNoneKey',
+  lane: 'team.mentionNoneLane',
+  unknown: 'team.mentionNone',
+}
+
+export interface ServiceAgentView {
+  key: string
+  name: string
+  lane: string
+}
+
+/** One change of the service agents, as POST /api/team/services takes it (#819). */
+export type ServicesChange = { add: { name: string; lane: string } } | { remove: string }
 
 const isPeerAgents = (v: unknown): boolean =>
   isObj(v) &&
@@ -213,11 +401,22 @@ export const isAgentsView = (v: unknown): v is AgentsView =>
   Object.values(v.paused).every(n => typeof n === 'number') &&
   Array.isArray(v.lanes) &&
   v.lanes.every(l => isObj(l) && typeof l.id === 'string' && typeof l.title === 'string') &&
-  (v.loopDefault === undefined || typeof v.loopDefault === 'number')
+  (v.loopDefault === undefined || typeof v.loopDefault === 'number') &&
+  (v.loopWindowMin === undefined || typeof v.loopWindowMin === 'number') &&
+  (v.services === undefined ||
+    (Array.isArray(v.services) &&
+      v.services.every(
+        x => isObj(x) && typeof x.key === 'string' && typeof x.name === 'string' && typeof x.lane === 'string',
+      ))) &&
+  (v.mastersOnly === undefined || v.mastersOnly === true) &&
+  (v.exposed === undefined || (Array.isArray(v.exposed) && v.exposed.every(isExposedAgent)))
 
 /** One change of the switches, as POST /api/team/agents takes it. */
 export type AgentsChange =
+  | { publishAlias: { key: string; name: string | null } }
   | { off: boolean }
+  | { mastersOnly: boolean }
+  | { master: { key: string; on: boolean } }
   | { listener: null }
   | { peer: string; on?: boolean; lanes?: string[]; allLanes?: boolean; muted?: boolean; loop?: number | null }
 
@@ -241,9 +440,22 @@ export const isWelcomeList = (v: unknown): v is { pending: string[] } =>
 /** A channel (#355): a team thread for some members only. */
 export const isChannel = (t: ThreadView | null | undefined): boolean => !!t?.members
 
-/** The channels, the latest first. */
+/** Whether a channel was archived by its creator (#854) and is read-only. */
+export const isArchivedChannel = (t: ThreadView | null | undefined): boolean => !!t?.members && !!t.archived
+
+/** Whether a channel sits in the panel's archive section (#854): archived and not restored to the active list. */
+export const inChannelArchive = (t: ThreadView | null | undefined): boolean =>
+  !!t?.members && !!t.archived && t.archived.restored !== true
+
+/** The channels, the latest first (excluding un-restored archived channels, #854). */
 export const channelsOf = (threads: readonly ThreadView[]): ThreadView[] =>
-  threads.filter(t => t.scope === 'team' && t.members).sort((a, b) => b.lastAt - a.lastAt)
+  threads.filter(t => t.scope === 'team' && t.members && !inChannelArchive(t)).sort((a, b) => b.lastAt - a.lastAt)
+
+/** Archived channels kept out of the main list (#854), newest archived first. */
+export const archivedChannelsOf = (threads: readonly ThreadView[]): ThreadView[] =>
+  threads
+    .filter(t => t.scope === 'team' && inChannelArchive(t))
+    .sort((a, b) => (b.archived?.at ?? b.lastAt) - (a.archived?.at ?? a.lastAt))
 
 /**
  * A scope's threads as the list shows them: its general first (there before anything was written
@@ -262,17 +474,6 @@ export function scopeThreads(
     { key: general, thread: threads.find(t => t.key === general) ?? null },
     ...topics.map(t => ({ key: t.key, thread: t })),
   ]
-}
-
-/** A thread's link, only when it is http(s): a peer's word is never a script to run. */
-export function safeLink(link: string | null | undefined): string | null {
-  if (!link) return null
-  try {
-    const u = new URL(link)
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null
-  } catch {
-    return null
-  }
 }
 
 /** The peer a thread's key is with; null for the team's own threads. */
@@ -395,7 +596,12 @@ export const sendError = (code: unknown, t: Translator): string =>
           code === 'file_big' ||
           code === 'file_name' ||
           code === 'files_hub' ||
-          code === 'files_nobody'
+          code === 'files_nobody' ||
+          code === 'emoji' ||
+          code === 'message' ||
+          code === 'archived' ||
+          code === 'not_creator' ||
+          code === 'creator'
             ? t(`team.err.${code}`)
             : String(code ?? ''),
       })

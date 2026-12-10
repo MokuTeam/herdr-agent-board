@@ -80,6 +80,7 @@ describe('nodePart', () => {
               talks: [{ key: OTHER, name: 'boss', at: 3, in: 1, out: 2 }],
             },
             fork: { of: OTHER, at: 4 },
+            callIds: ['call-1', 'call-2'],
             launch: launch({ key: SID }),
           }),
         ],
@@ -98,6 +99,7 @@ describe('nodePart', () => {
       talks: [{ key: `@server-1:${OTHER}`, name: 'boss', at: 3, in: 1, out: 2 }],
     })
     expect(it?.fork).toEqual({ of: `@server-1:${OTHER}`, at: 4 })
+    expect(it?.callIds).toEqual(['call-1', 'call-2'])
     expect((it?.launch as { key: string } | undefined)?.key).toBe(`@server-1:${SID}`)
     expect(got?.launches as unknown[]).toEqual([
       { ...launch(), id: '@server-1:l-1', parent: `@server-1:${SID}`, device: 'server-1' },
@@ -325,5 +327,59 @@ describe('nodePart', () => {
       ['@server-1:c-master', null],
       ['@server-1:c-double', null],
     ])
+  })
+
+  test('extracts valid mokupilotStatus and drops malformed values (#956)', () => {
+    const valid = nodePart(
+      {
+        items: [],
+        mokupilotStatus: { installed: true, running: true, version: '1.4.0' },
+      },
+      'server-1',
+    )
+    expect(valid?.mokupilotStatus).toEqual({ installed: true, running: true, version: '1.4.0' })
+
+    const malformed = nodePart(
+      {
+        items: [],
+        mokupilotStatus: { installed: 'yes', running: false, version: null },
+      },
+      'server-1',
+    )
+    expect(malformed?.mokupilotStatus).toBeUndefined()
+  })
+
+  test('nodePart preserves promptFree: true and drops non-true values (#1183)', () => {
+    const got = nodePart(
+      {
+        items: [
+          item({ key: 'yes', promptFree: true }),
+          item({ key: 'false', promptFree: false }),
+          item({ key: 'str', promptFree: 'true' }),
+          item({ key: 'num', promptFree: 1 }),
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.items.map(i => [i.key, i.promptFree])).toEqual([
+      ['@server-1:yes', true],
+      ['@server-1:false', undefined],
+      ['@server-1:str', undefined],
+      ['@server-1:num', undefined],
+    ])
+  })
+  test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
+    const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }
+    const turn = { kind: 'starts', running: 2, max: 2 }
+    const part = nodePart(
+      {
+        items: [item({ sleeping: true, queued }), item({ key: OTHER, session: OTHER, queued: { kind: 'memory' } })],
+        launches: [launch({ step: 'queue', turn })],
+      },
+      'server-1',
+    )
+    expect(part?.items[0]).toMatchObject({ queued })
+    expect(part?.items[1]).not.toHaveProperty('queued')
+    expect(part?.launches[0]).toMatchObject({ step: 'queue', turn })
   })
 })

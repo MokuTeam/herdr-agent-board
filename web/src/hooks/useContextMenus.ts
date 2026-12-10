@@ -191,8 +191,15 @@ export interface ActionDeps {
   rename(key: string, el: Element | null, kind?: RenameKind): void
   /** The terminal window of a session, grown from `el` (hooks/useTerminal.ts). */
   terminal?: ((key: string, el: Element | null) => void) | undefined
+  /** The browser viewer of a session, grown from `el` (hooks/useBrowserView.ts). */
+  browser?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of a session: its window, grown from `from` (hooks/useFork.ts). */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Continue a session in another agent or profile (#634). */
+  handoff?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Move a session to the other agent in its own pane (#1119, hooks/useSwitch.ts), and give a kept move up. */
+  switchAgent?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  giveUpMove?: ((key: string) => void) | undefined
   /** The archive (hooks/useArchive.ts): a session off the board, a tidy-up, its panel. */
   archive?: ArchiveMenus | undefined
   /** The title of the Claude profile `id`, for a move's toast (#256). */
@@ -278,8 +285,12 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     changes: (key, from) => deps.quickLook.lookChanges(key, elementFrom(from)),
     history: (key, from) => deps.quickLook.lookHistory(key, deps.item(key)?.cwd ?? '', elementFrom(from)),
     terminal: (key, from) => deps.terminal?.(key, elementFrom(from)),
+    browser: (key, from) => deps.browser?.(key, elementFrom(from)),
     mokupilot: key => actions().callMokuPilot(key),
     fork: (key, from) => deps.fork?.(key, from),
+    handoff: (key, from) => deps.handoff?.(key, from),
+    switchAgent: (key, from) => deps.switchAgent?.(key, from),
+    giveUpMove: key => deps.giveUpMove?.(key),
     archive: key => deps.archive?.archiveSession(key),
     profile: (key, id) => {
       const m = moves()
@@ -301,9 +312,9 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     sleepers: () => dispatch({ type: 'toggleSleepers' }),
     search: () => document.getElementById('search')?.focus(),
     copy,
-    openPath: async (path, how) => {
+    openPath: async (path, how, key) => {
       if (!deps.canEdit()) return toast(deps.t()('live.off'), true)
-      const error = await filesApi(() => deps.t()).open(path, how)
+      const error = await filesApi(() => deps.t()).open(path, how, key)
       if (error) toast(error, true)
     },
     look: (target, el) => deps.quickLook.look(target, el),
@@ -322,6 +333,8 @@ export interface SheetMoreDeps {
   newSession: OpenLaunch
   /** The terminal window of the open session, out of the button. */
   terminal?: ((key: string, el: Element | null) => void) | undefined
+  /** The browser viewer window of the open session, out of the button. */
+  browser?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of the open session, its window out of the button. */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
   /** The pointer is a finger. */
@@ -361,6 +374,7 @@ export function sheetMoreMenuFrom(deps: SheetMoreDeps): (button: HTMLElement, ke
           return void (open && deps.quickLook.lookHistory(open, deps.item(open)?.cwd ?? '', button))
         if (id === 'sheet-changes') return void (open && deps.quickLook.lookChanges(open, button))
         if (id === 'sheet-term') return void (open && deps.terminal?.(open, button))
+        if (id === 'sheet-browser') return void (open && deps.browser?.(open, button))
         if (id === 'sheet-fork') return void (open && deps.fork?.(open, button))
         if (id === 'sheet-new') {
           const it = open ? deps.item(open) : undefined
@@ -421,8 +435,17 @@ export interface ContextMenusOptions {
   launch?: LaunchMenus | null
   /** The terminal window of a session (hooks/useTerminal.ts). */
   terminal?: ((key: string, el: Element | null) => void) | undefined
+  /** The browser viewer of a session (hooks/useBrowserView.ts). */
+  browser?: ((key: string, el: Element | null) => void) | undefined
   /** A fork of a session: its window (hooks/useFork.ts). */
   fork?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Continue a session in another agent or profile (#634). */
+  handoff?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  /** Move a session to the other agent in its own pane (#1119, hooks/useSwitch.ts), and give a kept move up. */
+  switchAgent?: ((key: string, from: MenuOrigin | null) => void) | undefined
+  giveUpMove?: ((key: string) => void) | undefined
+  /** A card's kept move given up here that the board still shows (#1119, state/switch-gave-up.ts). */
+  gaveUp?: ((key: string) => boolean) | undefined
   /** The archive: a card's Archive, the tidy-ups, the panel (hooks/useArchive.ts). */
   archive?: ArchiveMenus | undefined
 }
@@ -497,16 +520,22 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
           data: {
             categories: data?.categories ?? [],
             terminal: data?.terminal,
+            browserView: data?.browserView,
             mokupilot: data?.mokupilot,
             fork: data?.fork,
             codexFork: data?.codexFork,
+            agyFork: data?.agyFork,
             schedules: data?.schedules,
             profiles: data?.profiles,
             // A master's devices (#502): absent on every other board.
             ...(data?.devices && { devices: data.devices }),
+            // Where a session can move to the other agent (#1119); none on a node's own page.
+            switchTo: data?.switchTo,
+            nodeMaster: data?.nodeMaster,
           },
         }
       },
+      gaveUp: key => page().options.gaveUp?.(key) ?? false,
       items: () => page().board.data?.items ?? [],
       update: items => menu.update(items),
       get launch() {
@@ -532,7 +561,11 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
         openCategories: id => page().options.openCategories(id),
         rename: (key, el, kind) => page().options.rename(key, el, kind),
         terminal: (key, el) => page().options.terminal?.(key, el),
+        browser: (key, el) => page().options.browser?.(key, el),
         fork: (key, from) => page().options.fork?.(key, from),
+        handoff: (key, from) => page().options.handoff?.(key, from),
+        switchAgent: (key, from) => page().options.switchAgent?.(key, from),
+        giveUpMove: key => page().options.giveUpMove?.(key),
         get archive() {
           return page().options.archive
         },
@@ -556,6 +589,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
       },
       newSession: (ctx, from) => latest.current.options.newSession(ctx, from),
       terminal: (key, el) => latest.current.options.terminal?.(key, el),
+      browser: (key, el) => latest.current.options.browser?.(key, el),
       fork: (key, from) => latest.current.options.fork?.(key, from),
       coarse: () => matchMedia('(pointer: coarse)').matches,
     }),

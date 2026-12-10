@@ -3,14 +3,18 @@
 import type { AgyLimitWindow, BoardAgyLimits } from './agy-limits.ts'
 import type { BoardArchive } from './archive.ts'
 import type { DecisionsPayload } from './decisions.ts'
+import type { DeviceMarker } from './device-marker.ts'
 import type { FoldMode } from './fold-mode.ts'
 import type { JournalList } from './journal.ts'
 import type { LimitWindow } from './limits.ts'
-import type { DeviceView, LinkStatus } from './nodes.ts'
+import type { MokupilotStatus } from './mokupilot.ts'
+import type { DeviceView, LinkStatus, NodeMasterPayload } from './nodes.ts'
 import type { PresenceView } from './presence.ts'
+import type { QuietWindowView } from './quiet-window.ts'
 import type { RemoteView } from './remote.ts'
 import type { ScheduleEntry } from './schedule-rules.ts'
 import type { SetupSummary } from './setup.ts'
+import type { SpawnLimits } from './spawn-limits.ts'
 import type { TodosConfig } from './todos.ts'
 import type { ColumnId, Item, Lang, LaunchView } from './types.ts'
 import type { WakeView } from './wake/view.ts'
@@ -32,13 +36,17 @@ export interface BoardCategory {
   profile?: string
 }
 
+/** A lane as a device has it (#923): what the page draws while its device switch shows that device. */
+export type DeviceLane = Pick<BoardCategory, 'id' | 'title' | 'color'>
+
 /** A color the category editor offers. */
 export type Swatch = { name: string; hex: string }
 
-/** Node housekeeping switches as the board has them (#652, #682): absent while both are off. */
+/** Node housekeeping switches as the board has them (#652, #682, #1043): absent while all are off. */
 export interface HousekeepingPayload {
   memory: boolean
   tabs: boolean
+  profiles?: boolean
 }
 
 export type { AgyLimitWindow, BoardAgyLimits }
@@ -102,6 +110,11 @@ export interface BoardPayload {
   items: Item[]
   launches: LaunchView[]
   categories: BoardCategory[]
+  /**
+   * On a node whose page draws its master's lanes (#923): its own lanes, which its master gives its
+   * row in `devices`. Absent on every other board.
+   */
+  ownLanes?: DeviceLane[]
   swatches: Swatch[]
   columns: { id: ColumnId; title: string }[]
   /** Without the scheduler's bookkeeping (claim, tried, waited). */
@@ -112,12 +125,20 @@ export interface BoardPayload {
   terminal?: boolean
   /** The sessions the board has a shell open for (services/terminals.ts). */
   shells?: string[]
+  /** Whether the board offers live browser viewing (config `browserView`); the page reads a missing one as on. */
+  browserView?: boolean
   /** Whether a session's sheet offers a MokuPilot call with a fork of it (services/mokupilot.ts). */
   mokupilot?: boolean
+  /** Local MokuPilot installation and running state (`~/.meeting-copilot/launcher.json` & `app.json`). */
+  mokupilotStatus?: MokupilotStatus
   /** Whether the board can fork a session into a new tab here (services/launch/fork.ts canFork). */
   fork?: boolean
   /** Codex forks use herdr's Codex launcher independently of the configured Claude launcher. */
   codexFork?: boolean
+  /** Antigravity CLI forks use on-disk cloning and `agy --conversation` when `agy >= 1.5.18` is available. */
+  agyFork?: boolean
+  /** What board switch can move a session to on this computer (#1119); absent when neither. */
+  switchTo?: SwitchTargets
   /** Whether the board can ask a session a side question here (services/aside.ts: /btw typed into the session). */
   aside?: boolean
   /** What of the board is not set up on this computer (core/setup.ts); null before the first check. */
@@ -130,10 +151,14 @@ export interface BoardPayload {
   claudeProgram?: string
   /** How a session asleep in "Waiting" folds (core/fold-mode.ts); a board before the setting sent none. */
   foldWaiting?: FoldMode
-  /** Auto-compact's default limit as written (#378, core/compact.ts: `300k`, `60%`), '' for off; a board before it sent none. */
+  /** Auto-compact's default limit as written (#1052, core/compact.ts: `300k`, `400k`), '' for off (profile default); a board before it sent none. */
   compactDefault?: string
+  /** The quiet window (#1096, core/quiet-window.ts): on or off, its hours and zone, this machine's zone; a board before it sent none. */
+  quietWindow?: QuietWindowView
   /** Continue mid-turn Claude sessions after a restart (#633): absent when on (the default), false when off. */
   turnResume?: false
+  /** The limits on agent starts on this computer (#815, core/spawn-limits.ts); a board before them sent none. */
+  spawnLimits?: SpawnLimits
   /** Node housekeeping switches (#652, #682): memory guard and tab sweep; absent while both are off. */
   housekeeping?: HousekeepingPayload
   /** The remote mode (core/remote.ts), only while it is on. */
@@ -213,10 +238,46 @@ export interface BoardPayload {
    */
   devices?: BoardDevice[]
   /**
+   * On a node's own page (#786): `devices` are its master's, given over the relay
+   * (core/board-slices.ts nodeSlicesView), this computer the row with no link, `master` the id of the
+   * master's row. Devices' changes and
+   * Add a server / Add a computer go to the master; moving the master role stays there.
+   */
+  relayedDevices?: { master: string }
+  /**
+   * How a card shows its machine (#789, core/device-marker.ts): only beside `devices`, and only
+   * while Settings, Devices moved it off today's corner. A node's page gets its master's.
+   */
+  deviceMarker?: DeviceMarker
+  /**
    * This computer's name (`COMPUTERNAME || hostname()`), populated on nodes so the master can
    * match Telegram `X-Herdr-Pane` hints against this device (#701).
    */
   machine?: string
+  /**
+   * Master info for a node's local web board (#744): populated only on a pure node with at least
+   * one paired master (`node` set, `nodes` unset).
+   */
+  nodeMaster?: NodeMasterPayload
+  /**
+   * A node's master-owned features as its master last sent them (#775): Settings shows these as
+   * set on the master `master` (its name), not on this computer. Only on a node that has them.
+   */
+  masterFlags?: MasterFlagsPayload
+}
+
+export type { MokupilotStatus, NodeMasterPayload }
+
+/** The master-owned features on at a node's master (#775, core/master-flags.ts), and when they came (ms). */
+export interface MasterFlagsPayload {
+  master: string
+  at: number
+  on: string[]
+  /** The fields Settings shows as the master has them (core/master-flags.ts MasterFlagsWire). */
+  threads?: { agents: boolean; cases?: true; verify?: boolean; share?: boolean }
+  todos?: { agents: boolean; autoClose?: true }
+  decisions?: { defaults: boolean }
+  presenceMode?: string
 }
 
 /**
@@ -230,18 +291,47 @@ export interface BoardPayload {
  * fields (`at`, free disk, launches) may be older than `GET /api/nodes`'s.
  */
 export interface BoardDevice extends DeviceView {
+  /** OS platform of this device (`process.platform`, e.g. 'win32', 'darwin', 'linux'), when known. */
+  platform?: string
   /** The link's state, without its detail; `heardAt` to the minute. */
   link: Omit<LinkStatus, 'detail'> | null
   paused: boolean
   drain: boolean
   /** A sync gives it no secret (#604, `nodes.devices.<id>.giveSecrets: false`); absent, it gives them. */
   giveSecrets?: false
-  /** Whether this device is opted in to the MokuPilot node bridge (#730); absent when off. */
-  pilotBridge?: true
+  /** MokuPilot node bridge is off for this device (`nodes.devices.<id>.pilotBridge: false`); absent, it is on. */
+  pilotBridge?: false
+  /** It keeps its own profiles and gets no bundle (#802, `nodes.devices.<id>.ownProfiles`); absent, it gets them. */
+  ownProfiles?: true
+  /** The lanes as that device has them (#923): a node's from its payload, this computer's its own. The
+   * device switch on it draws these. Absent from a node older than that.
+   */
+  lanes?: DeviceLane[]
+  /** MokuPilot status on this device (#956); absent from a node older than that. */
+  mokupilotStatus?: MokupilotStatus
+  /** Whether Antigravity CLI forks are available on this device (#960); absent when no agy session can fork there. */
+  agyFork?: boolean
+  /** What board switch can move a session to on this device (#1119); absent when neither, or from a node older than that. */
+  switchTo?: SwitchTargets
   /** The thresholds placement holds it to; null until the board writes them from its first status. */
   maxSessions: number | null
   minFreeMemMb: number | null
   maxLoad: number | null
+}
+
+/**
+ * What board switch (#1119) can move a session to on a computer: agy where it is installed, Claude Code
+ * where it is on PATH, said only where an agy card could move to it (its look on PATH is not made for
+ * a board without one).
+ */
+export interface SwitchTargets {
+  agy?: true
+  claude?: true
+}
+
+/** The targets as the payload says them: absent when neither. */
+export function switchTargets(agy: boolean, claude: boolean): SwitchTargets | undefined {
+  return agy || claude ? { ...(agy && { agy: true }), ...(claude && { claude: true }) } : undefined
 }
 
 /** What the board's payload says of the backup (#233). */

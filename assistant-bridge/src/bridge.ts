@@ -30,6 +30,8 @@ import {
   DEFAULT_LIMITS,
   inboundKey,
   legacyText,
+  loopCount,
+  loopRun,
   secretHit,
   splitKey,
   TEAM,
@@ -49,7 +51,6 @@ import {
   loopNotice,
   newTopicNotice,
   nextBatchAt,
-  nextRun,
   REFUSE_EVERY_MS,
   refOf,
   refusalText,
@@ -305,11 +306,11 @@ export function createBridge(o: BridgeOptions): Bridge {
     const now = clock.now()
     const location = t.location ?? INBOX
     const ref = refOf(t.scope, t.id, t.scope === TEAM ? null : nameOf(t.scope))
-    const run = nextRun(t.run, m.via ?? undefined)
+    const run = loopCount(store.threadRunEntries(t.key, m.id), cfg.loopWindowMin, now)
     const paused = run >= cfg.loop
     let told = paused ? t.pauseTold : false
     if (paused && !told) {
-      notice(loopNotice(ref, run))
+      notice(loopNotice(ref, run, cfg.loopWindowMin))
       told = true
     }
     store.setRun(t.key, run, told)
@@ -505,7 +506,10 @@ export function createBridge(o: BridgeOptions): Bridge {
     if (group !== null && fresh && roleOf(peer) !== 'owner')
       return no(`a group opens new hub topics only with ${ownerName()}`)
     const key = fresh ? threadKey(peer, fresh.id) : (t?.key ?? '')
-    if (t && t.run >= cfg.loop) return no('loop pause: a person has to write in the thread first')
+    if (t && loopRun(store.threadRunEntries(t.key), cfg.loop, cfg.loopWindowMin, now))
+      return no(
+        `loop pause (${cfg.loop} agent messages within ${cfg.loopWindowMin} min): a person has to write in the thread first`,
+      )
 
     // The board's limits for an agent (design 5.4).
     if (store.sentSince(now - HOUR, { location: from }).length >= DEFAULT_LIMITS.sessionHour)
@@ -558,7 +562,10 @@ export function createBridge(o: BridgeOptions): Bridge {
       location: from,
     })
     const after = store.thread(key)
-    if (after) store.setRun(key, nextRun(after.run, 'agent'), after.pauseTold)
+    if (after) {
+      const run = loopCount(store.threadRunEntries(key), cfg.loopWindowMin, now)
+      store.setRun(key, run, run >= cfg.loop ? after.pauseTold : false)
+    }
     store.touchThread(key, now)
     changed()
     const ref = refOf(peer, fresh?.id ?? t?.id ?? GENERAL, nameOf(peer))

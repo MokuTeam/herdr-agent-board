@@ -18,7 +18,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { replaceFile } from '../../src/adapters/json-store.ts'
-import { checkCopy, copySession, copyTrust, isPrefixFile } from '../../src/adapters/move-files.ts'
+import { checkCopy, copySession, copyTrust, grantTrust, isPrefixFile } from '../../src/adapters/move-files.ts'
 
 test.skipIf(process.platform === 'win32')(
   'copyTrust keeps the target state file’s 0600; replaceFile without a mode is as before',
@@ -93,4 +93,37 @@ test('copySession: an older copy that grows while the transcript is copied is no
     ok: false,
     error: `${to} has a longer or different copy of this conversation (${there})`,
   })
+})
+
+test('copyTrust and grantTrust write folder trust even when target trusts a parent folder (#994)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-move-trust-parent-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const from = join(dir, 'from.json')
+  const to = join(dir, 'to.json')
+  writeFileSync(from, JSON.stringify({ projects: { '/work/a b': { hasTrustDialogAccepted: true } } }))
+  writeFileSync(to, JSON.stringify({ projects: { '/work': { hasTrustDialogAccepted: true } } }))
+  expect(copyTrust(from, to, '/work/a b')).toBe('copied')
+  expect(JSON.parse(readFileSync(to, 'utf8'))).toEqual({
+    projects: {
+      '/work': { hasTrustDialogAccepted: true },
+      '/work/a b': { hasTrustDialogAccepted: true },
+    },
+  })
+  expect(copyTrust(from, to, '/work/a b')).toBe('trusted')
+
+  const granted = join(dir, 'granted.json')
+  writeFileSync(
+    granted,
+    JSON.stringify({
+      projects: { '/work': { hasTrustDialogAccepted: true }, '/work/c': { hasTrustDialogAccepted: false } },
+    }),
+  )
+  expect(grantTrust(granted, '/work/c')).toBe('copied')
+  expect(JSON.parse(readFileSync(granted, 'utf8'))).toEqual({
+    projects: {
+      '/work': { hasTrustDialogAccepted: true },
+      '/work/c': { hasTrustDialogAccepted: true },
+    },
+  })
+  expect(grantTrust(granted, '/work/c')).toBe('trusted')
 })

@@ -3,6 +3,13 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { HerdrError } from '../../src/adapters/herdr.ts'
+import {
+  type HerdrSocket,
+  type HerdrSocketEvent,
+  HerdrSocketTransportError,
+  type HerdrSubState,
+} from '../../src/adapters/herdr-socket.ts'
 import {
   clipLine,
   createTerminals,
@@ -10,6 +17,7 @@ import {
   type HerdrText,
   MAX_LINE,
   nextDelay,
+  POKE_READS_MS,
   paneCols,
   type TermMessage,
   tabLabel,
@@ -241,7 +249,7 @@ test('a shell closed in herdr is opened anew, and its old tab tidied away', asyn
 })
 
 test('input goes only to the board’s own shell, or to the session’s pane while the same session runs there', async () => {
-  const { h, make, item } = setup()
+  const { h, make, item, clock } = setup()
   const terms = make()
   assert.deepEqual(await terms.inputPane(item, 'shell', 's1'), { error: 'term.err.noShell' })
   const pane = paneOf(await terms.openShell(item, 'x'))
@@ -250,8 +258,10 @@ test('input goes only to the board’s own shell, or to the session’s pane whi
   assert.deepEqual(await terms.inputPane(item, 'agent', 'other'), { error: 'err.sessionChanged' })
   assert.deepEqual(await terms.inputPane({ ...item, sleeping: true }, 'agent', 's1'), { error: 'term.err.asleep' })
   assert.deepEqual(await terms.inputPane(item, 'nope', 's1'), { error: 'term.err.target' })
-  // /clear: the same pane holds another session now.
+  // /clear: the same pane holds another session now (cached for 3 s, then rejected).
   h.pane('w1:p1').session = 's2'
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { pane: 'w1:p1' })
+  clock.t += 5000
   assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { error: 'err.sessionChanged' })
 })
 
@@ -522,4 +532,264 @@ test('a tab herdr gives no id for is not kept as a shell of the board’s', asyn
   await assert.rejects(terms.openShell(item, 'x'), /no tab in its answer/)
   assert.deepEqual(terms.keys(), [])
   assert.ok(!existsSync(file))
+})
+
+test('agent-pane check cache: hits within 3s, coalesces concurrent calls, misses on session change, never caches errors', async () => {
+  const { h, file, item, clock } = setup()
+  let holdResolve: (() => void) | null = null
+  const herdr: Herdr = async (args, ms) => {
+    if (args[0] === 'agent' && args[1] === 'get' && holdResolve) {
+      await new Promise<void>(r => {
+        const done = holdResolve
+        holdResolve = null
+        setTimeout(() => {
+          done?.()
+          r()
+        }, 15)
+      })
+    }
+    return h.herdr(args, ms)
+  }
+  const terms = createTerminals({ herdr, herdrText: h.herdrText, file, sleep: async () => {}, now: () => clock.t })
+  const agentCalls = () => h.calls.filter(c => c[0] === 'agent' && c[1] === 'get').length
+
+  // Concurrent checks coalesce into one herdr agent get call.
+  holdResolve = () => {}
+  const [a, b] = await Promise.all([terms.inputPane(item, 'agent', 's1'), terms.inputPane(item, 'agent', 's1')])
+  assert.deepEqual([a, b], [{ pane: 'w1:p1' }, { pane: 'w1:p1' }])
+  assert.equal(agentCalls(), 1)
+
+  // Subsequent checks within 3s hit the cache.
+  clock.t += 2900
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { pane: 'w1:p1' })
+  assert.equal(agentCalls(), 1)
+
+  // Expiry after 3s triggers a fresh check.
+  clock.t += 200
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { pane: 'w1:p1' })
+  assert.equal(agentCalls(), 2)
+
+  // Also works for panes without a session id (pane-* items where session is null).
+  const paneOnly = { key: 'pane-w1:p2', session: null, pane: 'w1:p2', cwd: h.dir, name: 'codex' }
+  h.panes.set('w1:p2', { pane_id: 'w1:p2', tab_id: 'w1:t1', workspace_id: 'w1' })
+  assert.deepEqual(await terms.inputPane(paneOnly, 'agent', null), { pane: 'w1:p2' })
+  assert.deepEqual(await terms.inputPane(paneOnly, 'agent', null), { pane: 'w1:p2' })
+  assert.equal(agentCalls(), 3)
+
+  // Negative results are never cached: once the pane changes back, it checks again immediately.
+  clock.t += 4000
+  h.pane('w1:p1').session = 's2'
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { error: 'err.sessionChanged' })
+  assert.equal(agentCalls(), 4)
+  h.pane('w1:p1').session = 's1'
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { pane: 'w1:p1' })
+  assert.equal(agentCalls(), 5)
+
+  // pane_not_found during input invalidates the cached agent check.
+  h.panes.delete('w1:p1')
+  await terms.input('w1:p1', [{ key: 'enter' }])
+  h.panes.set('w1:p1', { pane_id: 'w1:p1', tab_id: 'w1:t1', workspace_id: 'w1', agent: 'claude', session: 's1' })
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1'), { pane: 'w1:p1' })
+  assert.equal(agentCalls(), 6)
+})
+
+test('extra short follow-up reads after input catch delayed redraws before the 120ms tick', async () => {
+  const { h, make, item } = setup()
+  const terms = make()
+  const pane = paneOf(await terms.openShell(item, 'x'))
+  const got: { t: string; at: number }[] = []
+  after(terms.watch(pane, { shell: true, key: 's1' }, m => got.push({ t: m.t, at: Date.now() })))
+  await until(() => got.length === 1)
+
+  const t0 = Date.now()
+  await terms.input(pane, [{ text: 'a' }])
+  // Simulate an app that redraws ~20 ms after send finishes (after the immediate poke read).
+  setTimeout(() => {
+    h.screens[pane] = 'PS> a\n'
+  }, 20)
+  await until(() => got.length === 2, 100, 5)
+  const firstFollowUp = (got[1]?.at ?? 0) - t0
+  assert.ok(firstFollowUp < 100, `expected < 100ms, got ${firstFollowUp}ms`)
+  assert.deepEqual(POKE_READS_MS, [45, 150])
+})
+
+test('ordered pipelined input waits for earlier seq and cancels later ones on failure', async () => {
+  const { h, file, item } = setup()
+  const clock = { t: 100_000 }
+  const terms = createTerminals({
+    herdr: h.herdr,
+    herdrText: h.herdrText,
+    file,
+    sleep: async () => {},
+    now: () => clock.t,
+  })
+  const pane = paneOf(await terms.openShell(item, 'x'))
+  const before = h.calls.length
+
+  // Send seq=2 before seq=1 arrives: seq=2 must wait and run strictly after seq=1.
+  const p2 = terms.input(pane, [{ text: 'second' }], { order: { client: 'c1', seq: 2 } })
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(h.calls.length, before)
+  const p1 = terms.input(pane, [{ text: 'first' }], { order: { client: 'c1', seq: 1 } })
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.deepEqual([r1, r2], [{ ok: true }, { ok: true }])
+  assert.deepEqual(
+    h.calls.slice(before).map(c => c[3]),
+    ['first', 'second'],
+  )
+
+  // Advancing idle time past 60 s must not drop the active client's order state or stall seq=3.
+  clock.t += 120_000
+  const r3 = await terms.input(pane, [{ text: 'after-idle' }], { order: { client: 'c1', seq: 3 } })
+  assert.deepEqual(r3, { ok: true })
+  assert.equal(h.calls[h.calls.length - 1]?.[3], 'after-idle')
+
+  // If seq=1 fails while seq=2 is waiting, seq=2 is rejected without typing.
+  const afterOk = h.calls.length
+  const release = h.holdSends()
+  h.failNextSend()
+  const f1 = terms.input(pane, [{ text: 'secret-one' }], { order: { client: 'c2', seq: 1 } })
+  const f2 = terms.input(pane, [{ text: 'secret-two' }], { order: { client: 'c2', seq: 2 } })
+  await new Promise(r => setTimeout(r, 15))
+  release()
+  const [fr1, fr2] = await Promise.all([f1, f2])
+  assert.equal(fr1.ok, false)
+  assert.equal(fr2.ok, false)
+  assert.ok(!h.calls.slice(afterOk).some(c => c[3] === 'secret-two'))
+})
+
+test('debug timing is silent by default and logs per-input metrics without typed text when enabled', async () => {
+  const { h, file, item } = setup()
+  const silentLogs: string[] = []
+  const silent = createTerminals({
+    herdr: h.herdr,
+    herdrText: h.herdrText,
+    file,
+    sleep: async () => {},
+    log: line => silentLogs.push(line),
+  })
+  const pane = paneOf(await silent.openShell(item, 'x'))
+  assert.equal(silent.timingEnabled(), false)
+  await silent.input(pane, [{ text: 'top-secret' }])
+  assert.deepEqual(silentLogs, [])
+
+  const logs: string[] = []
+  const timed = createTerminals({
+    herdr: h.herdr,
+    herdrText: h.herdrText,
+    file,
+    sleep: async () => {},
+    timing: true,
+    log: line => logs.push(line),
+  })
+  after(timed.watch(pane, { shell: true, key: 's1' }, () => {}))
+  await until(() => h.calls.some(c => c[1] === 'read'))
+  const trace = timed.startTrace('shell')
+  await timed.inputPane(item, 'shell', 's1', { trace })
+  h.screens[pane] = 'PS> updated\n'
+  await timed.input(pane, [{ text: 'top-secret' }], { trace })
+  await until(() => logs.length === 1)
+  assert.match(
+    logs[0] ?? '',
+    /^term timing .+ target=shell via=cli check=\d+ms\(live\) queue=\d+ms send=\d+ms read=\d+ms frame=\d+ms/,
+  )
+  assert.ok(!logs[0]?.includes('top-secret'))
+})
+
+test('socket path uses pane.send_input, pane.read, agent.get and events.subscribe, falling back to CLI on transport error', async () => {
+  const { h, file, item } = setup()
+  let socketDown = false
+  let failSendAsSent = false
+  let revision = 1
+  const socketCalls: { method: string; params: Record<string, unknown> }[] = []
+  const hooks: {
+    onEvent?: ((ev: HerdrSocketEvent) => void) | undefined
+    onState?: ((st: HerdrSubState) => void) | undefined
+  } = {}
+
+  const fakeSocket: HerdrSocket = {
+    async call<T>(method: string, params: Record<string, unknown>): Promise<T> {
+      if (failSendAsSent && method === 'pane.send_input') {
+        throw new HerdrSocketTransportError('dropped after write', true)
+      }
+      if (socketDown) throw new HerdrSocketTransportError('socket down', false)
+      socketCalls.push({ method, params })
+      if (method === 'agent.get') return { type: 'agent_info', agent: { agent_session: { value: 's1' } } } as T
+      if (method === 'pane.send_input') return { type: 'ok' } as T
+      if (method === 'pane.layout')
+        return { type: 'pane_layout', layout: { panes: [{ pane_id: 'w1:p1', rect: { width: 102, height: 30 } }] } } as T
+      if (method === 'pane.read') {
+        const text = h.screens[String(params.pane_id)] ?? ''
+        return { type: 'pane_read', read: { text, revision } } as T
+      }
+      if (method === 'pane.get') throw new HerdrError([method], 'pane_not_found', 'gone')
+      throw new Error(`unexpected socket method ${method}`)
+    },
+    subscribe(onEvent, onState) {
+      hooks.onEvent = onEvent
+      hooks.onState = onState
+      onState?.({ connected: true, outputEvents: true })
+      return () => {
+        delete hooks.onEvent
+        delete hooks.onState
+      }
+    },
+    close() {},
+  }
+
+  const cliBefore = h.calls.length
+  const logs: string[] = []
+  const terms = createTerminals({
+    herdr: h.herdr,
+    herdrText: h.herdrText,
+    socket: fakeSocket,
+    file,
+    sleep: async () => {},
+    timing: true,
+    log: line => logs.push(line),
+  })
+
+  const got: TermMessage[] = []
+  after(terms.watch('w1:p1', { shell: false, key: 's1' }, m => got.push(m)))
+  await until(() => got.length === 1)
+  assert.deepEqual(got[0], { t: 'frame', drop: 0, keep: 0, lines: ['agent screen'], cols: 100 })
+  assert.equal(h.calls.length, cliBefore) // Initial read and layout went over socket, zero CLI calls.
+
+  // Agent check + send_input send text and keys as two separate RPCs in strict order.
+  const trace = terms.startTrace('agent')
+  assert.deepEqual(await terms.inputPane(item, 'agent', 's1', { trace }), { pane: 'w1:p1' })
+  assert.deepEqual(await terms.input('w1:p1', [{ text: 'hi' }, { key: 'enter' }], { trace }), { ok: true })
+  assert.equal(h.calls.length, cliBefore)
+  assert.ok(socketCalls.some(c => c.method === 'agent.get' && c.params.target === 'w1:p1'))
+  const sendCalls = socketCalls.filter(c => c.method === 'pane.send_input')
+  assert.deepEqual(sendCalls, [
+    { method: 'pane.send_input', params: { pane_id: 'w1:p1', text: 'hi' } },
+    { method: 'pane.send_input', params: { pane_id: 'w1:p1', keys: ['enter'] } },
+  ])
+
+  // Delayed redraw delivered immediately when pane_output_changed fires.
+  h.screens['w1:p1'] = 'agent screen\nhi\n'
+  revision++
+  hooks.onEvent?.({ event: 'pane_output_changed', paneId: 'w1:p1', revision })
+  await until(() => got.length === 2)
+  assert.deepEqual(got[1], { t: 'frame', drop: 0, keep: 1, lines: ['hi'], cols: 100 })
+  await until(() => logs.length === 1)
+  assert.match(logs[0] ?? '', /via=socket/)
+
+  // Transport drop after bytes were written (sent=true) must NOT fall back to CLI and double-type.
+  failSendAsSent = true
+  const afterSentErr = await terms.input('w1:p1', [{ text: 'never-twice' }])
+  assert.equal(afterSentErr.ok, false)
+  assert.equal(h.calls.length, cliBefore)
+  failSendAsSent = false
+
+  // Pre-send transport outage triggers seamless CLI + polling fallback.
+  socketDown = true
+  hooks.onState?.({ connected: false, outputEvents: false })
+  h.screens['w1:p1'] = 'agent screen\nhi\ncli fallback\n'
+  await terms.input('w1:p1', [{ key: 'enter' }])
+  await until(() => got.length === 3)
+  assert.deepEqual(got[2], { t: 'frame', drop: 0, keep: 2, lines: ['cli fallback'], cols: 100 })
+  assert.ok(h.calls.some(c => c[0] === 'pane' && c[1] === 'send-keys'))
+  assert.ok(h.calls.some(c => c[0] === 'pane' && c[1] === 'read'))
 })

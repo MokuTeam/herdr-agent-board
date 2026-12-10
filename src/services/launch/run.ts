@@ -10,10 +10,11 @@
 // keeps its name, its card and its conversation. A fork (services/launch/fork.ts) is a new session
 // that starts with a copy of another one's conversation: named and briefed as any new one.
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { writeCard } from '../../adapters/cards.ts'
+import { readCard, writeCard } from '../../adapters/cards.ts'
 import { SLOW, statOf, within } from '../../adapters/folders.ts'
 import { gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
 import {
@@ -31,10 +32,13 @@ import {
 import { readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
+import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
-import { keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
+import { compactWindowTokens } from '../../core/compact.ts'
+import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { launcherError } from '../../core/launch/launcher-command.ts'
 import {
   baseName,
@@ -45,21 +49,29 @@ import {
   uniqueSlug,
   worktreePath,
 } from '../../core/launch/names.ts'
+import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
+import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
 import type { Deps } from '../deps.ts'
+import { folderName } from '../node/checkout.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
 
 /** A launch as the board keeps it while it runs. */
 export interface Launch extends LaunchRequest {
+  by?: string
   id: string
   /** On a node, its profile's env file (#507, launcher.ts LaunchContext). */
   nodeEnv?: Readonly<Record<string, string>> | null
+  /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in tokens for Claude launches, null when unset. */
+  compactWindow?: number | null
   /** The id of the session it resumes (Return, from the archive), null for a new one. */
   resume: string | null
   /** The id of the session whose conversation it starts with (a fork), null for none. */
@@ -86,8 +98,12 @@ export interface Launch extends LaunchRequest {
   exactSession?: boolean
   /** A master's start (#504, services/nodes/placer.ts): where it goes, as its card shows it; absent without `nodes`. */
   place?: LaunchPlace
+  /** spawn-agent on a node (#760): what the node read of its folder (`remote`), for the placer's rule. */
+  originFacts?: NodeFolderFacts
   /** The key whose card has its lane. */
   carded: string | null
+  /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
+  turn?: StartWait
   rootPane: string | null
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
@@ -188,14 +204,36 @@ function paneOf(l: Launch): string {
   return l.pane
 }
 
+/** The steps past its agent's start: the launch lets go of its turn of the start gate (#1207). */
+const UP: ReadonlySet<LaunchStep> = new Set<LaunchStep>(['dialog', 'trust', 'rename', 'message'])
+
+/** On Windows, a newly opened linked workspace's empty first tab is marked spare for tidy() when another tab opens (#888). */
+export const spareWorktreeRootTab = (platform: string = process.platform): boolean => platform === 'win32'
+
 /** Runs launches; `step` records a launch's step and publishes the board. */
 export function launchRunner({
   deps,
-  step,
+  step: report,
+  platform = process.platform,
+  startGate,
 }: {
   deps: Deps
   step: (l: Launch, name: LaunchStep) => void
+  platform?: string
+  /** The start gate (#1207, adapters/start-gate.ts): absent, a launch starts at once, as before. */
+  startGate?: StartGate
 }): LaunchRunner {
+  /** Each launch's turn of the start gate, let go once its agent is up (or the launch ends). */
+  const turns = new Map<Launch, () => void>()
+  const letGo = (l: Launch): void => {
+    turns.get(l)?.()
+    turns.delete(l)
+  }
+  const step = (l: Launch, name: LaunchStep): void => {
+    if (UP.has(name)) letGo(l)
+    report(l, name)
+  }
+
   const events = (l: Launch): LaunchEvents => ({
     step: name => step(l, name),
     pane: (pane, terminal) => {
@@ -207,10 +245,11 @@ export function launchRunner({
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
-        ...(l.codexFork ? { name: l.name } : { profileWant: l.profile }),
+        ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
         ...(l.fork && forkCard(l.fork)),
         ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
+        ...(l.by && { serviceStartBy: l.by }),
       })
       l.carded = id
     },
@@ -218,10 +257,51 @@ export function launchRunner({
 
   const agentSlug = (l: Launch): string => (l.ticketNames ? ticketSlugName(l.name) : slugName(l.name))
 
+  /**
+   * A launch in its turn of the start gate (#1207): one queue with the wakes, at most so many at once,
+   * none while memory is short. Its card says why it waits; a wait that runs out fails it with why.
+   */
   async function runLaunch(l: Launch): Promise<void> {
-    // On a node, its profile's env file (#507): each tab, workspace and launcher opened for it gets
-    // those variables. Read on a board with `node` only.
-    if (nodeConfig(deps.cfg.node) !== null) l.nodeEnv = readNodeEnv(l.profile, deps.log)
+    if (!startGate) return runLaunchNow(l)
+    const turn = await startGate.take({
+      kind: 'spawn',
+      name: l.name,
+      ...(l.resume && { session: l.resume }),
+      onWait: w => {
+        l.turn = w
+        step(l, 'queue')
+      },
+      // A card dismissed while it waits starts nothing; one that stays waits as long as anyone may,
+      // its card saying why, not the few seconds a wake asked for over the network has.
+      cancelled: () => l.dismissed || l.closed,
+      waitSec: START_WAIT_MAX_SEC,
+    })
+    delete l.turn
+    if (!turn.ok)
+      throw new LaunchError(turn.error === START_CANCELLED ? t('launch.err.dismissed') : turn.error, 'other')
+    turns.set(l, turn.release)
+    try {
+      if (l.step === 'queue') step(l, 'prepare')
+      await runLaunchNow(l)
+    } finally {
+      letGo(l)
+    }
+  }
+
+  async function runLaunchNow(l: Launch): Promise<void> {
+    const node = nodeConfig(deps.cfg.node)
+    const policy = node?.folders === 'strict' ? projectFolders(node) : null
+    if (policy) {
+      const checked = l.newFolder ? await policy.createProject(l.cwd) : await policy.cwd(l.cwd)
+      if (!checked.ok) throw new LaunchError(checked.why, 'launcher')
+      l.cwd = checked.path
+    }
+    // The profile's env file (#507): each tab, workspace and launcher opened for it gets those
+    // variables. Read on every board, node or master: a node made the master by a handover keeps the
+    // file and its sessions still need it (#824). No file, nothing changes.
+    l.nodeEnv = readNodeEnv(l.profile, deps.log)
+    const compactCard = l.resume ? readCard(l.resume) : l.sessionGiven ? readCard(l.sessionGiven) : null
+    l.compactWindow = l.agent === CLAUDE_AGENT ? compactWindowTokens(compactCard, deps.cfg.compact) : null
     // A resumed one has its id and its card already; the card is told the profile it is meant to
     // run in, as for any start.
     if (l.resume) {
@@ -232,7 +312,7 @@ export function launchRunner({
     }
     const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
-    if (l.worktree) await makeWorktree(l, l.worktree.branch, linked)
+    if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, policy)
     if (l.newWorkspace) {
       step(l, 'workspace')
       const git = linked ? await gitInfo(l.cwd) : null
@@ -247,7 +327,7 @@ export function launchRunner({
         }
         l.workspaceId = ws.id
         l.newWorkspace = false
-        await openLaunchTab(l, ws, false)
+        await openLaunchTab(l, ws, spareWorktreeRootTab(platform))
       } else {
         // In the profile's env: what starts in its first tab runs in that profile.
         const ws = await openInProfile(l, env => workspaceCreate(l.cwd, l.workspaceLabel, env))
@@ -264,6 +344,7 @@ export function launchRunner({
       fork: !!l.fork,
       ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
       ...(l.codexFork && { codexFork: l.codexFork }),
+      ...(l.agyFork && { agyFork: l.agyFork }),
       codex: l.agent === CODEX_AGENT,
     })
     const r = await launcher.start(l, events(l))
@@ -275,20 +356,26 @@ export function launchRunner({
     // The agent herdr says came up once a dialog was answered: the board's spawn-agent stops at
     // one before it can say whether its start command started Claude or pi.
     let kind = r.agent
+    if (kind === AGY_AGENT) l.agent = AGY_AGENT
     if (r.dialog && (await trustShown(l, 3))) {
       // Claude asks to trust the folder: the card asks the user, and the board goes on once it is.
-      kind = (await holdForTrust(l))?.kind || kind
+      const agent = await holdForTrust(l)
+      kind = agent?.kind || kind
+      await reportClaudeSessionIfMissing(l, kind, agent)
       // What the launcher did not get to: the names and the first message.
       await finishStart(l, { kind, nameAgent: !r.named })
     } else {
       if (r.failure) throw r.failure
+      let dialogAgent: HerdrAgent | null | undefined
       if (r.dialog) {
         // Another dialog holds it: the user answers it in herdr, the board waits and goes on.
         l.state = 'waiting'
         step(l, 'dialog')
-        kind = (await untilReady(l, DIALOG_WAIT_MS))?.kind || kind
+        dialogAgent = await untilReady(l, DIALOG_WAIT_MS)
+        kind = dialogAgent?.kind || kind
         l.state = 'starting'
       }
+      if (r.dialog || launcher.kind === 'herdr') await reportClaudeSessionIfMissing(l, kind, dialogAgent)
       // What the launcher did not get to: herdr's own start named the agent, so /rename and the
       // first message; the board's spawn-agent stopped at a dialog before any of the names.
       if (!r.typed) {
@@ -314,7 +401,8 @@ export function launchRunner({
   async function openLaunchTab(l: Launch, ws: HerdrWorktree, spareRootTab: boolean): Promise<void> {
     l.rootTab = ws.alreadyOpen ? null : ws.tab
     const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
-    if (l.configDir === null && !vars && !ws.alreadyOpen) {
+    const hasCompact = l.agent === CLAUDE_AGENT && l.compactWindow != null
+    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
       if (ws.pane) notePane(l, ws.pane, ws.terminal)
@@ -359,7 +447,12 @@ export function launchRunner({
     }
   }
 
-  async function makeWorktree(l: Launch, branch: string, linked: boolean): Promise<void> {
+  async function makeWorktree(
+    l: Launch,
+    branch: string,
+    linked: boolean,
+    policy: ReturnType<typeof projectFolders> | null,
+  ): Promise<void> {
     step(l, 'worktree')
     const git = await gitInfo(l.cwd)
     if (!git) throw new LaunchError(t('launch.err.notGit', { path: l.cwd }), 'worktree')
@@ -367,18 +460,42 @@ export function launchRunner({
     // alias. Compare canonical paths before carrying the subfolder over.
     const below = await worktreeSubdir(git.root, l.cwd)
     const root = linked ? ((await repoRoot(git.root)) ?? git.root) : git.root
-    const path = worktreePath(root, branch, linked)
+    let path = worktreePath(root, branch, linked)
+    if (policy) {
+      const checkout = policy.existing(git.root)
+      const common = policy.existing((await repoRoot(git.root)) ?? git.root)
+      if (!checkout.ok) throw new LaunchError(checkout.why, 'worktree')
+      if (!common.ok) throw new LaunchError(common.why, 'worktree')
+      let target = policy.worktreeDestination(path)
+      // An owner's mapped checkout can be on its own volume. Keep the usual layout when it is
+      // already allowed, otherwise use the node's worktree area.
+      if (!target.ok && policy.worktree && !(await statOf(path)))
+        target = policy.worktreeDestination(join(policy.worktree, baseName(root), folderName(branch)))
+      if (!target.ok) throw new LaunchError(target.why, 'worktree')
+      path = target.path
+      if (policy.contains(common.path, path))
+        throw new LaunchError(`Project folders: worktree "${path}" would be inside "${common.path}".`, 'worktree')
+      const there = await statOf(path)
+      if (there && there !== SLOW && there.isDirectory() && below) {
+        const subdir = policy.inside(path, join(path, below))
+        if (!subdir.ok) throw new LaunchError(subdir.why, 'worktree')
+      }
+    }
     // The session works in the same place below the checkout as the folder that was picked.
     const inside = below ? join(path, below) : path
     // The session's folder once the worktree is there: below it as picked, else its root. Set only
     // then, so a launch that fails before keeps the folder a retry makes the worktree from.
     const into = async (): Promise<void> => {
       const st = await statOf(inside)
-      l.cwd = st && st !== SLOW && st.isDirectory() ? inside : path
+      const cwd = st && st !== SLOW && st.isDirectory() ? inside : path
+      const checked = policy?.inside(path, cwd)
+      if (checked && !checked.ok) throw new LaunchError(checked.why, 'worktree')
+      l.cwd = checked?.path ?? cwd
     }
     if (!linked) {
       // As before: a plain git worktree beside the repo; the workspace is made after it.
       if (await statOf(path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
+      if (policy) mkdirSync(join(path, '..'), { recursive: true })
       const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
       if (r.code !== 0) {
         const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
@@ -404,9 +521,19 @@ export function launchRunner({
     const base = git.branch && git.branch !== 'HEAD' ? git.branch : ((await headCommit(git.root)) ?? 'HEAD')
     let ws: HerdrWorktree
     try {
-      ws = existing
-        ? await worktreeOpen(root, path, ticketOf(branch))
-        : await worktreeCreate(root, branch, base, path, ticketOf(branch))
+      if (policy && !existing) {
+        mkdirSync(join(path, '..'), { recursive: true })
+        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], { timeout: 60_000 })
+        if (made.code !== 0)
+          throw new Error(
+            launcherError(made.stdout, made.stderr).message || made.error?.message || 'git worktree add failed',
+          )
+        await into()
+      }
+      ws =
+        existing || policy
+          ? await worktreeOpen(root, path, ticketOf(branch))
+          : await worktreeCreate(root, branch, base, path, ticketOf(branch))
     } catch (err) {
       throw new LaunchError(t('launch.err.worktreeGit', { why: messageOf(err) }), 'worktree')
     }
@@ -463,6 +590,14 @@ export function launchRunner({
       if (/not.?found|no such/i.test(messageOf(err))) throw new LaunchError(t('launch.err.paneGone'), 'other')
       return null
     }
+  }
+
+  /** Report a board-chosen Claude session id to herdr if its hook has not reported one for the pane. */
+  async function reportClaudeSessionIfMissing(l: Launch, kind: string, agent?: HerdrAgent | null): Promise<void> {
+    if (kind !== CLAUDE_AGENT || !l.pane || !l.sessionId || !SESSION_ID.test(l.sessionId)) return
+    const current = agent !== undefined ? agent : await agentNow(l).catch(() => null)
+    if (current?.session) return
+    await herdrText(sessionReportArgs(l.pane, l.sessionId, Date.now()), 5000).catch(() => {})
   }
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
@@ -538,7 +673,7 @@ export function launchRunner({
     for (let i = 0; i < tries; i++) {
       if (i) await pause(700)
       const screen = await herdrText(['pane', 'read', l.pane, '--source', 'visible'], 5000).catch(() => '')
-      const d = trustDialog(screen)
+      const d = l.agent === AGY_AGENT ? agyTrustDialog(screen) : trustDialog(screen)
       if (d && sameFolder(d.folder, l.cwd, homedir())) return d
     }
     return null
@@ -552,6 +687,12 @@ export function launchRunner({
     l.state = 'trust'
     l.error = ''
     step(l, 'trust')
+    // spawn-agent --trust (#798): answered here, as spawn-agent answers it; one that does not take
+    // (the cursor not found) is the owner's on the card, as without it.
+    if (l.trust) {
+      const a = await answerTrust(l)
+      if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
+    }
     const deadline = Date.now() + 30 * 60_000
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
@@ -590,7 +731,13 @@ export function launchRunner({
       // holds nothing: it is skipped as before.
       const empty = (await inputEmpty(pane)) || (!!l.message && (await pastDialog(l, pane, 'rename')).draft === '')
       try {
-        if (empty && (await claudeRename(pane, l.name)) && nameAgent) {
+        let renamed = empty && (await claudeRename(pane, l.name))
+        // Right after a dialog (the folder trust, #798) Claude can drop the line while it draws its
+        // first screen: once more when its box is empty again (a dialog waited out first), else the
+        // session keeps herdr's own name for it.
+        if (empty && !renamed && (await pastDialog(l, pane, 'rename')).draft === '')
+          renamed = await claudeRename(pane, l.name)
+        if (renamed && nameAgent) {
           const taken = await takenNames()
           await herdr(['agent', 'rename', pane, uniqueSlug(agentSlug(l), taken)])
         }
@@ -612,7 +759,9 @@ export function launchRunner({
     } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       try {
-        if ((await agyRename(pane, l.name)) && nameAgent) {
+        let renamed = await agyRename(pane, l.name)
+        if (!renamed) renamed = await agyRename(pane, l.name)
+        if (renamed && nameAgent) {
           const taken = await takenNames()
           await herdr(['agent', 'rename', pane, uniqueSlug(agentSlug(l), taken)])
         }

@@ -5,6 +5,12 @@ import { describe, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { normalizeConfig } from '../../src/core/categories.ts'
 import {
+  DEVICE_COLORS,
+  deviceColorHex,
+  normalizeDeviceColor,
+  resolveDeviceColors,
+} from '../../src/core/device-color.ts'
+import {
   configuredNodeAddresses,
   DEVICE_ID,
   type DeviceConfig,
@@ -13,6 +19,7 @@ import {
   LOCAL,
   laneMayLeave,
   markRevoked,
+  matchNodeKey,
   NODE_PORT,
   type NodesConfig,
   nodeConfig,
@@ -20,6 +27,7 @@ import {
   nodeProblems,
   nodesConfig,
   parseNodeKey,
+  resolveBoardKey,
 } from '../../src/core/nodes.ts'
 
 const ssh = { kind: 'ssh', host: '203.0.113.10', user: 'agent-board-link' }
@@ -111,7 +119,7 @@ describe('nodesConfig', () => {
     assert.deepEqual(Object.keys(c.devices), [LOCAL])
     assert.deepEqual(plain(c.devices.local), {
       id: 'local',
-      title: 'local',
+      title: 'laptop',
       link: null,
       maxSessions: null,
       minFreeMemMb: null,
@@ -128,6 +136,31 @@ describe('nodesConfig', () => {
     assert.deepEqual(c.lanes, [])
     assert.equal(c.relay, null)
     assert.deepEqual(c.problems, [])
+  })
+
+  test('local device title defaults to nodes.id (or hostName) and never resolves to "local" (#752)', () => {
+    const named = conf({ id: 'server-2', devices: {} })
+    assert.equal(named.devices.local?.title, 'server-2')
+
+    const fromHost = nodesConfig({ devices: {} }, 'Atlas-Box')
+    assert.equal(fromHost?.id, 'atlas-box')
+    assert.equal(fromHost?.devices.local?.title, 'atlas-box')
+
+    const custom = conf({ id: 'server-2', devices: { local: { title: 'Офис 50%' } } })
+    assert.equal(custom.devices.local?.title, 'Офис 50%')
+
+    const legacyLocalTitle = conf({ id: 'server-2', devices: { local: { title: 'local' } } })
+    assert.equal(legacyLocalTitle.devices.local?.title, 'server-2')
+
+    const mixedCaseLocalTitle = conf({
+      id: 'server-2',
+      devices: {
+        local: { title: ' Local ' },
+        laptop: { link: ssh, title: 'LOCAL' },
+      },
+    })
+    assert.equal(mixedCaseLocalTitle.devices.local?.title, 'server-2')
+    assert.equal(mixedCaseLocalTitle.devices.laptop?.title, 'laptop')
   })
 
   test('link defaults: ssh port 22, the door 12430', () => {
@@ -267,6 +300,24 @@ describe('nodesConfig', () => {
     ])
     assert.deepEqual(conf({ relay: 'x' }).problems, [{ key: 'relay', why: 'type' }])
     assert.deepEqual(conf({ relay: { user: 'm' } }).problems, [{ key: 'relay.host', why: 'required' }])
+  })
+
+  test('nodes.repos (#988): valid map kept, absent/empty omitted, bad entries flagged', () => {
+    const withRepos = conf({ repos: { 'github.com/acme/atlas': '~/Projects/atlas' } })
+    assert.deepEqual(withRepos.problems, [])
+    assert.deepEqual({ ...withRepos.repos }, { 'github.com/acme/atlas': '~/Projects/atlas' })
+
+    for (const raw of [{}, { repos: null }, { repos: {} }]) {
+      const c = conf(raw)
+      assert.deepEqual(c.problems, [])
+      assert.equal(c.repos, undefined)
+    }
+
+    for (const repos of [[], 'x', { 'https://github.com/a/b': '/x' }, { 'github.com/a/b': '' }, { '../x': '/x' }]) {
+      const c = conf({ repos })
+      assert.equal(c.repos, undefined, JSON.stringify(repos))
+      assert.deepEqual(c.problems, [{ key: 'repos', why: 'type' }], JSON.stringify(repos))
+    }
   })
 })
 
@@ -508,26 +559,26 @@ describe('nodeConfig', () => {
       assert.equal(nodeConfig(raw), null, JSON.stringify(raw))
       assert.deepEqual(nodeProblems(raw), [problem], JSON.stringify(raw))
     }
-    assert.equal(nodeConfig({ id: 's', pilotBridge: false })?.pilotBridge, undefined)
-    assert.equal(nodeConfig({ id: 's', pilotBridge: true })?.pilotBridge, true)
+    assert.equal(nodeConfig({ id: 's' })?.pilotBridge, undefined)
+    assert.equal(nodeConfig({ id: 's', pilotBridge: true })?.pilotBridge, undefined)
+    assert.equal(nodeConfig({ id: 's', pilotBridge: false })?.pilotBridge, false)
   })
 })
 
-describe('configuredNodeAddresses (#730)', () => {
-  test('only includes routable non-private addresses of non-revoked pilotBridge-opted-in devices', () => {
+describe('configuredNodeAddresses (#730, #738)', () => {
+  test('includes routable non-private addresses of non-revoked nodes unless pilotBridge is false', () => {
     const c = conf({
       devices: {
-        'tailnet-opted': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
-        'tailnet-unopted': { link: { kind: 'tailnet', address: '100.64.0.13', port: 12430 } },
+        'tailnet-default': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+        'tailnet-optout': { pilotBridge: false, link: { kind: 'tailnet', address: '100.64.0.13', port: 12430 } },
         'tailnet-revoked': {
-          pilotBridge: true,
           revoked: true,
           link: { kind: 'tailnet', address: '100.64.0.14', port: 12430 },
         },
-        'lan-ssh': { pilotBridge: true, link: { kind: 'ssh', host: '192.168.1.50', user: 'anna' } },
-        'pub-ssh': { pilotBridge: true, link: { kind: 'ssh', host: '203.0.113.10', user: 'anna' } },
-        'direct-loopback': { pilotBridge: true, link: { kind: 'direct', url: 'http://127.0.0.1:45001' } },
-        'direct-https': { pilotBridge: true, link: { kind: 'direct', url: 'https://100.64.0.15:12430' } },
+        'lan-ssh': { link: { kind: 'ssh', host: '192.168.1.50', user: 'anna' } },
+        'pub-ssh': { link: { kind: 'ssh', host: '203.0.113.10', user: 'anna' } },
+        'direct-loopback': { link: { kind: 'direct', url: 'http://127.0.0.1:45001' } },
+        'direct-https': { link: { kind: 'direct', url: 'https://100.64.0.15:12430' } },
       },
     })
     assert.deepEqual(configuredNodeAddresses(c), ['100.64.0.12', '203.0.113.10', '100.64.0.15'])
@@ -649,5 +700,82 @@ describe('a revoked device (#510)', () => {
     assert.equal(markRevoked(nodes, 'local'), false)
     assert.equal(markRevoked({}, 'a'), false)
     assert.deepEqual(nodes, { devices: { a: { link, revoked: true }, local: {} } })
+  })
+})
+
+describe('device colors (#758)', () => {
+  const link = { kind: 'direct', url: 'http://127.0.0.1:12430' }
+
+  test('normalizeDeviceColor and device config parse valid palette ids and hex colors, and flag invalid ones', () => {
+    assert.equal(normalizeDeviceColor(' TEAL '), 'teal')
+    assert.equal(normalizeDeviceColor('#12ABef'), '#12abef')
+    assert.equal(normalizeDeviceColor('not-a-color'), null)
+    assert.equal(deviceColorHex('rose'), '#D64F86')
+    assert.equal(deviceColorHex('#12abef'), '#12abef')
+
+    const c = conf({
+      devices: {
+        a: { link, color: 'Rose' },
+        b: { link, color: '#112233' },
+        c: { link },
+        local: { color: 'indigo' },
+      },
+    })
+    assert.equal(c.problems.length, 0)
+    assert.equal(c.devices.a?.color, 'rose')
+    assert.equal(c.devices.b?.color, '#112233')
+    assert.equal('color' in (c.devices.c ?? {}), false)
+    assert.equal(c.devices.local?.color, 'indigo')
+
+    const bad = conf({ devices: { a: { link, color: 'neon' } } })
+    assert.deepEqual(bad.problems, [{ device: 'a', key: 'color', why: 'type' }])
+  })
+
+  test('resolveDeviceColors assigns distinct deterministic colors, invariant to row order and master handover', () => {
+    const devs = [{ id: 'local', selfId: 'laptop' }, { id: 'server-1' }, { id: 'server-2', color: 'teal' }]
+    const forward = resolveDeviceColors(devs)
+    const reordered = resolveDeviceColors([...devs].reverse())
+    assert.equal(forward.get('server-2')?.id, 'teal')
+    assert.equal(forward.get('local')?.hex, reordered.get('local')?.hex)
+    assert.equal(forward.get('server-1')?.hex, reordered.get('server-1')?.hex)
+    // Distinct colors across all 3 devices:
+    assert.equal(new Set([...forward.values()].map(v => v.id)).size, 3)
+    // After master handover (server-1 becomes local with selfId server-1, laptop becomes remote id laptop):
+    const flipped = resolveDeviceColors([
+      { id: 'local', selfId: 'server-1' },
+      { id: 'laptop' },
+      { id: 'server-2', color: 'teal' },
+    ])
+    assert.equal(flipped.get('local')?.id, forward.get('server-1')?.id)
+    assert.equal(flipped.get('laptop')?.id, forward.get('local')?.id)
+    assert.ok(DEVICE_COLORS.length >= 6)
+  })
+})
+
+describe('matchNodeKey and resolveBoardKey (#869)', () => {
+  const UUID = '11111111-2222-4333-8444-555555555555'
+  const WIN_PI = 'C:\\Users\\anna\\.pi\\sessions\\my session 50% тест.jsonl'
+
+  test('matches a bare key to a unique node item and preserves local/ambiguous/special keys', () => {
+    const items = [{ key: `@laptop:${UUID}` }, { key: `@laptop:${WIN_PI}` }]
+    assert.equal(matchNodeKey(UUID, items), `@laptop:${UUID}`)
+    assert.equal(resolveBoardKey(UUID, items), `@laptop:${UUID}`)
+    assert.equal(matchNodeKey(WIN_PI, items), `@laptop:${WIN_PI}`)
+    assert.equal(resolveBoardKey(WIN_PI, items), `@laptop:${WIN_PI}`)
+
+    // Already prefixed, empty, pane-*, or owner-service-* never match.
+    assert.equal(matchNodeKey(`@laptop:${UUID}`, items), null)
+    assert.equal(matchNodeKey('', items), null)
+    assert.equal(matchNodeKey('pane-w1:p1', [{ key: '@laptop:pane-w1:p1' }]), null)
+    assert.equal(matchNodeKey(`owner-service-${UUID}`, [{ key: `@laptop:owner-service-${UUID}` }]), null)
+
+    // Exact local match wins over a remote node item with the same bare key.
+    assert.equal(matchNodeKey(UUID, [{ key: UUID }, ...items]), null)
+    assert.equal(resolveBoardKey(UUID, [{ key: UUID }, ...items]), UUID)
+
+    // Ambiguous bare key present on two nodes returns null / keeps bare key.
+    const twoNodes = [{ key: `@laptop:${UUID}` }, { key: `@server-1:${UUID}` }]
+    assert.equal(matchNodeKey(UUID, twoNodes), null)
+    assert.equal(resolveBoardKey(UUID, twoNodes), UUID)
   })
 })

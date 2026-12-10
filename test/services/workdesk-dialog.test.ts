@@ -12,7 +12,7 @@ import { createWorkdeskDialog } from '../../src/services/workdesk-dialog.ts'
 import { createWorkdeskWatcher } from '../../src/services/workdesk-watcher.ts'
 import { isolatedHome } from '../support/env.ts'
 import { until } from '../support/sandbox.ts'
-import { mcp, rows, task } from '../support/workdesk-fixture.ts'
+import { mcp, rows, task, workdeskThreads } from '../support/workdesk-fixture.ts'
 
 const SID = '018f5280-4ef2-42e8-9b0f-4517daaf0d36'
 const OTHER = '018f5280-4ef2-42e8-9b0f-4517daaf0d38'
@@ -67,7 +67,7 @@ function handoff(v2 = true): string {
     if (!assignment) throw new Error('bad fixture task')
     const store = workdeskStore(db)
     store.reserve(1, MASTER)
-    store.handoff(assignment, MASTER, 1)
+    store.handoff(assignment, MASTER, 1, workdeskThreads)
     const id = store.find(1)?.thread_id
     if (!id) throw new Error('missing fixture handoff')
     return id

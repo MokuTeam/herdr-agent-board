@@ -16,6 +16,7 @@ describe('the door takes what 6.2 lists', () => {
       ['GET', '/api/hello'],
       ['GET', '/api/events'],
       ['GET', '/api/board'],
+      ['GET', '/api/spend'],
       ['GET', '/api/session/s1'],
       ['GET', '/api/session/s1/changes'],
       ['GET', '/api/session/s1/history'],
@@ -26,6 +27,7 @@ describe('the door takes what 6.2 lists', () => {
         'stop',
         'sendnow',
         'message',
+        'urgent',
         'wake',
         'sleep',
         'restart',
@@ -35,6 +37,9 @@ describe('the door takes what 6.2 lists', () => {
         'archive',
         'fork',
         'aside',
+        'callstart',
+        'callend',
+        'callreport',
       ].map(a => ['POST', `/api/session/s1/${a}`]),
       ['POST', '/api/sleep'],
       ['POST', '/api/move'],
@@ -47,8 +52,10 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/term/s1/agent/close'],
       ['POST', '/api/fs/stat'],
       ['POST', '/api/fs/preview'],
+      ['POST', '/api/fs/html'],
       ['POST', '/api/fs/dirs'],
       ['GET', '/api/fs/raw'],
+      ['GET', '/api/fs/html'],
       ['GET', '/api/fs/download'],
       ['GET', '/uploads/2026-11-21/a.png'],
       ['POST', '/api/upload'],
@@ -58,6 +65,7 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/launch/l-1/trust'],
       ['POST', '/api/launch/l-1/dismiss'],
       ['GET', '/api/node/status'],
+      ['GET', '/api/node/workdesk-sessions'],
     ] as const)
       expect([method, raw, refusal(method, raw)]).toEqual([method, raw, null])
   })
@@ -81,6 +89,8 @@ describe('the door takes what 6.2 lists', () => {
     expect(NODE_API).toBe(1)
     expect(DOOR_ROUTES.filter(r => r.door).map(r => [r.method, String(r.path)])).toEqual([
       ['GET', '/api/node/status'],
+      ['POST', '/api/node/workdesk-reminder'],
+      ['GET', '/api/node/workdesk-sessions'],
       ['POST', '/api/node/launch'],
       ['GET', String(/^\/api\/node\/bundle\/[^/]+$/)],
       ['PUT', String(/^\/api\/node\/bundle\/[^/]+\/blob\/[0-9a-f]{64}$/)],
@@ -107,13 +117,26 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', String(/^\/api\/node\/pilot-call\/[A-Za-z0-9_-]{8,64}\/(stdin|mcp-reply|close)$/)],
       ['POST', '/api/node/pilot-call/files'],
       ['POST', '/api/node/pilot-call/report'],
+      ['POST', '/api/node/pilot-call/call-start'],
+      ['POST', '/api/node/pilot-call/call-end'],
       ['GET', '/api/node/pilot-bridge'],
       ['GET', String(/^\/api\/node\/pilot-bridge\/req\/[A-Za-z0-9_-]{8,64}\/body$/)],
       ['POST', String(/^\/api\/node\/pilot-bridge\/res\/[A-Za-z0-9_-]{8,64}$/)],
       ['POST', String(/^\/api\/node\/pilot-bridge\/stream\/[A-Za-z0-9_-]{8,64}$/)],
+      ['POST', '/api/node/mokupilot/launch'],
+      ['GET', '/api/node/master-relay'],
+      ['GET', String(/^\/api\/node\/master-relay\/req\/[A-Za-z0-9_-]{8,64}\/body$/)],
+      ['POST', String(/^\/api\/node\/master-relay\/res\/[A-Za-z0-9_-]{8,64}$/)],
+      ['POST', String(/^\/api\/node\/master-relay\/stream\/[A-Za-z0-9_-]{8,64}$/)],
+      ['POST', '/api/node/master-flags'],
+      ['GET', '/api/node/desk'],
+      ['POST', '/api/node/desk-toast'],
       ['POST', '/api/node/relay-key'],
       ['POST', '/api/node/telegram'],
       ['GET', '/api/node/handover/check'],
+      ['GET', '/api/node/functions'],
+      ['POST', '/api/node/functions/bundle'],
+      ['POST', '/api/node/functions/take'],
       ['POST', '/api/node/handover/prepare'],
       ['PUT', '/api/node/handover/bundle'],
       ['POST', '/api/node/handover/apply'],
@@ -122,6 +145,8 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/node/handover/rollback'],
       ['POST', '/api/node/handover/pair'],
       ['POST', '/api/node/handover/unpair'],
+      ['POST', '/api/node/handover/probe'],
+      ['POST', '/api/node/handover/relay'],
     ])
     // A move to or from another device (#616): a session id, a file's number, a hash; nothing else.
     const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
@@ -218,6 +243,8 @@ describe('everything else is 404, whatever the spelling', () => {
   test('an encoded letter is no way past it', () => {
     for (const [method, raw] of [
       ['POST', '/api/fs/%6Fpen'],
+      ['POST', '/api/fs/%68tml'],
+      ['GET', '/api/fs/%68tml'],
       ['GET', '/api/%72emote'],
       ['POST', '/api/%72emote'],
       ['POST', '/api/fs/%73tat'],
@@ -259,6 +286,7 @@ describe('everything else is 404, whatever the spelling', () => {
     expect(refusal('GET', '/api/term/s1/agent/input')).toEqual(NOT_FOUND)
     expect(refusal('HEAD', '/api/board')).toEqual(NOT_FOUND)
     expect(refusal('PUT', '/api/upload')).toEqual(NOT_FOUND)
+    expect(refusal('PUT', '/api/fs/html')).toEqual(NOT_FOUND)
     expect(refusal('DELETE', '/api/session/s1')).toEqual(NOT_FOUND)
   })
 

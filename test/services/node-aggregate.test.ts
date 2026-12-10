@@ -379,4 +379,60 @@ describe('the aggregate', () => {
     expect(agg.find('@server-1:pane-1')).toBeUndefined()
     agg.close()
   })
+
+  test('boardDevice omits pilotBridge when enabled by default or true, and includes pilotBridge: false when off (#738)', () => {
+    const cfg = {
+      nodes: {
+        id: 'laptop',
+        devices: {
+          'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:9' } },
+          'server-2': { pilotBridge: false, link: { kind: 'direct', url: 'http://127.0.0.1:8' } },
+        },
+      },
+    } as unknown as Config
+    const { api } = fakeLinks(cfg, [fakeLink('server-1'), fakeLink('server-2')])
+    const agg = createNodeAggregate({
+      links: api,
+      cfg,
+      log: () => {},
+      onChange: () => {},
+      store: createDeviceStore({ dir: mkdtempSync(join(tmpdir(), 'agg-')) }),
+      clock: manualClock(),
+      hostName: 'laptop',
+    })
+    const devs = agg.part()?.devices ?? []
+    const s1 = devs.find(d => d.id === 'server-1')
+    const s2 = devs.find(d => d.id === 'server-2')
+    const loc = devs.find(d => d.id === 'local')
+    expect(s1 && 'pilotBridge' in s1).toBe(false)
+    expect(loc && 'pilotBridge' in loc).toBe(false)
+    expect(s2?.pilotBridge).toBe(false)
+    agg.close()
+  })
+  test("a node's switchTo on its row (#1119); none on the row of a node that says none", () => {
+    const cfg = config()
+    const one = fakeLink('server-1')
+    const two = fakeLink('server-2')
+    const { api, changed } = fakeLinks(cfg, [one, two])
+    const agg = createNodeAggregate({
+      links: api,
+      cfg,
+      log: () => {},
+      onChange: () => {},
+      store: createDeviceStore({ dir: mkdtempSync(join(tmpdir(), 'agg-')) }),
+      clock: manualClock(),
+      hostName: 'laptop',
+    })
+    one.set({ ...payload('server-1', ['pane-1']), switchTo: { agy: true, claude: true } }, 100)
+    two.set(payload('server-2', ['pane-1']), 200)
+    changed('server-1')
+    changed('server-2')
+    const devs = agg.part()?.devices ?? []
+    expect(devs.map(d => [d.id, d.switchTo ?? null])).toEqual([
+      ['server-1', { agy: true, claude: true }],
+      ['server-2', null],
+      ['local', null],
+    ])
+    agg.close()
+  })
 })

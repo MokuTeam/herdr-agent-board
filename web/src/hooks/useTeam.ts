@@ -26,6 +26,7 @@ import {
   type AgentsView,
   type DraftLine,
   isAgentsView,
+  isDirectoryList,
   isTeamView,
   isThreadLines,
   isThreadList,
@@ -35,6 +36,8 @@ import {
   keyParts,
   offersTeam,
   offersTeamSwitches,
+  type PeerDirectory,
+  type ServicesChange,
   sendError,
   type TeamView,
   type ThreadLine,
@@ -66,6 +69,8 @@ export interface TeamNow {
   drafts: DraftLine[]
   /** What the owner's phone asked and waits for the passkey here (#377); none on a remote page. */
   waiting: Waiting[]
+  /** The peers' agent directories (#832): whom the composer offers after `@`. */
+  directory?: PeerDirectory[]
 }
 
 /**
@@ -93,6 +98,8 @@ export interface TeamSource {
    * door, delivery follows), and a new topic is then the thread on show; false: refused, and toasted.
    */
   send(text: string, topic?: NewTopic, replyTo?: string, file?: SendFile): Promise<boolean>
+  /** Adds or removes an emoji reaction on a message (#687). */
+  react(message: string, emoji: string, remove: boolean): Promise<boolean>
   trust(peer: string): Promise<void>
   /** Sends an agent's draft (it goes marked as an agent request); false: refused, and toasted. */
   sendDraft(id: string): Promise<boolean>
@@ -101,8 +108,16 @@ export interface TeamSource {
   mute(key: string, muted: boolean): Promise<void>
   /** One change of the owner's switches (the team chat's mute among them). */
   setAgents(change: AgentsChange): Promise<void>
+  /** Adds or removes one of the owner's service agents (#819). */
+  setServices(change: ServicesChange): Promise<void>
   /** More members for a channel this board started (#355). */
   addMembers(key: string, peers: string[]): Promise<void>
+  /** Deletes a channel this board started (#854): removes locally and archives for members. */
+  deleteChannel(key: string): Promise<boolean>
+  /** Leaves a channel another board started (#854): removes locally and notifies active members. */
+  leaveChannel(key: string): Promise<boolean>
+  /** Restores an archived channel back into the channels list as read-only (#854). */
+  restoreChannel(key: string): Promise<void>
   /** A new member's welcome settled: their switches and the channels they join (#355). */
   welcome(w: Welcome): Promise<void>
   /** Opens the confirmation window of what the owner's phone asked (#377); the panel follows. */
@@ -138,6 +153,7 @@ const EMPTY: TeamNow = {
   pending: [],
   drafts: [],
   waiting: [],
+  directory: [],
 }
 
 /** The panel's data without React: useTeam draws from it. */
@@ -201,8 +217,16 @@ export function teamSource(deps: TeamDeps): TeamSource {
               .then(w => w.waiting)
               .catch(() => [] as Waiting[])
           : []
+      // The peers' agent directories (#832), asked only while a peer in the roster sent one with an
+      // agent in it; a nicety too: a look that fails offers none.
+      const directory = view.roster.some(p => p.agents)
+        ? await api
+            .get('/api/team/directory', isDirectoryList, { cache: 'no-store' })
+            .then(d => d.peers)
+            .catch(() => [] as PeerDirectory[])
+        : []
       if (mine !== asked) return
-      now.set({ ...now.get(), view, threads, thread, lines, agents, unread, pending, drafts, waiting })
+      now.set({ ...now.get(), view, threads, thread, lines, agents, unread, pending, drafts, waiting, directory })
       // The thread on show, in a page in front, is read: its messages leave the count. A read that
       // fails leaves the count as it is; the panel stays drawn. A message that lands meanwhile moves
       // teamRev, and the page that shows it is the page that read it.
@@ -277,6 +301,19 @@ export function teamSource(deps: TeamDeps): TeamSource {
       void load()
       return true
     },
+    async react(message, emoji, remove) {
+      const thread = now.get().selected
+      if (!thread) return false
+      try {
+        await ownerPost('/api/team/react', { thread, message, emoji, ...(remove && { remove: true }) })
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        deps.toast(sendError(code, deps.t()), code !== 'confirm')
+        return false
+      }
+      void load()
+      return true
+    },
     trust: peer => change('/api/team/trust', { peer }),
     async sendDraft(id) {
       try {
@@ -298,9 +335,44 @@ export function teamSource(deps: TeamDeps): TeamSource {
       return change(`${path}/${muted ? 'mute' : 'unmute'}`, {})
     },
     setAgents: c => change('/api/team/agents', c),
+    setServices: c => change('/api/team/services', c),
     addMembers(key, peers) {
       const id = keyParts(key)?.id ?? ''
       return change(`/api/team/threads/team/${encodeURIComponent(id)}/members`, { add: peers })
+    },
+    async deleteChannel(key) {
+      const id = keyParts(key)?.id ?? ''
+      try {
+        await ownerPost(`/api/team/threads/team/${encodeURIComponent(id)}/delete`, {})
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        if (code !== 'cancelled')
+          deps.toast(confirmError(err, deps.t()) ?? sendError(code, deps.t()), code !== 'confirm')
+        void load()
+        return false
+      }
+      if (now.get().selected === key) now.set({ ...now.get(), selected: null, thread: null, lines: [] })
+      void load()
+      return true
+    },
+    async leaveChannel(key) {
+      const id = keyParts(key)?.id ?? ''
+      try {
+        await ownerPost(`/api/team/threads/team/${encodeURIComponent(id)}/leave`, {})
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        if (code !== 'cancelled')
+          deps.toast(confirmError(err, deps.t()) ?? sendError(code, deps.t()), code !== 'confirm')
+        void load()
+        return false
+      }
+      if (now.get().selected === key) now.set({ ...now.get(), selected: null, thread: null, lines: [] })
+      void load()
+      return true
+    },
+    restoreChannel(key) {
+      const id = keyParts(key)?.id ?? ''
+      return change(`/api/team/threads/team/${encodeURIComponent(id)}/restore`, {})
     },
     welcome: w => change('/api/team/welcome', w),
     async confirmWaiting(id) {
@@ -350,12 +422,17 @@ export function useTeam(open: boolean): TeamNow & Omit<TeamSource, 'now' | 'sync
     ...state,
     select: source.select,
     send: source.send,
+    react: source.react,
     trust: source.trust,
     sendDraft: source.sendDraft,
     discardDraft: source.discardDraft,
     mute: source.mute,
     setAgents: source.setAgents,
+    setServices: source.setServices,
     addMembers: source.addMembers,
+    deleteChannel: source.deleteChannel,
+    leaveChannel: source.leaveChannel,
+    restoreChannel: source.restoreChannel,
     welcome: source.welcome,
     confirmWaiting: source.confirmWaiting,
   }

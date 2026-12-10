@@ -18,6 +18,7 @@
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
 import { parseNodeKey } from './node-key.ts'
 import { cleanName, cleanText, MAX_TEXT } from './schedule-rules.ts'
+import { MAX_UPLOAD } from './upload-name.ts'
 
 export interface Target {
   key: string
@@ -40,6 +41,8 @@ export interface Target {
   /** When that move mark was written (`card.moved.at`); null when unmarked or unrecorded. */
   movedAt: number | null
   bgTasks?: BgTaskSummary
+  /** The ids its card had before it followed its session to a new one (#1118, the item's `chain`). */
+  earlier?: string[]
 }
 
 /** Who sends: the session's key (a node's session's carries the device's prefix) and its name on the board. */
@@ -62,6 +65,8 @@ export const refOf = (t: Pick<Target, 'key' | 'session'>): string => idOf(t.key,
 
 /** A ref SendMessage and `board send` take: 8 hex characters. */
 const HEX_REF = /^[0-9a-f]{8}/i
+/** A bare 8+ hex prefix (e.g. a short session id like `b9c068ec`). */
+const HEX_PREFIX = /^[0-9a-f]{8,}$/i
 
 /**
  * "Name [ref]", as a list shows a target and SendMessage or `board send` takes it; a card whose id is
@@ -142,6 +147,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
     const names = [plainName(str(i.name)), plainName(str(i.autoName))].filter((n, k, l) => n && l.indexOf(n) === k)
     const [name] = names
     if (!name) continue
+    const earlier = Array.isArray(i.chain) ? i.chain.slice(0, -1).map(l => (isRecord(l) ? str(l.session) : '')) : []
     all.push({
       key: str(i.key),
       name,
@@ -158,6 +164,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       movedTo: str(i.movedTo) || null,
       movedAt: typeof i.movedAt === 'number' && Number.isFinite(i.movedAt) ? i.movedAt : null,
       ...(bgTaskActive(i.bgTasks as BgTaskSummary | undefined) && { bgTasks: i.bgTasks as BgTaskSummary }),
+      ...(earlier.some(Boolean) && { earlier: earlier.filter(Boolean) }),
     })
   }
   const hasBoardNode = all.some(t => t.device === LEGACY_MASTER)
@@ -169,6 +176,9 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
   const unmoved = kept.filter(t => !kept.some(o => movedByMark(t, o, own, hasBoardNode)))
   return unmoved.filter(t => !unmoved.some(o => movedAway(t, o, own, hasBoardNode)))
 }
+
+/** Harnesses known to accept typed input mid-turn (`board send --now`, #1126). */
+export const canSendNowAgent = (agent: string | null | undefined): boolean => agent === 'claude'
 
 /** A local session on this computer running an agent other than Claude Code (`agy`, `pi`, `codex`, ...). */
 export const isOtherAgent = (t: Pick<Target, 'device' | 'agent'>): boolean =>
@@ -183,6 +193,8 @@ export interface AgentView {
   label: string
   agent: string | null
   device: string | null
+  pane?: string | null
+  session?: string | null
   status: string
   sleeping: boolean
   self: boolean
@@ -204,6 +216,8 @@ export function agentViewsOf(
     label: labelOf(t),
     agent: t.agent,
     device: t.device,
+    ...(t.pane && { pane: t.pane }),
+    ...(t.session && { session: t.session }),
     status: t.sleeping ? 'asleep' : t.status || 'live',
     sleeping: t.sleeping,
     self: !!o.selfKey && t.key === o.selfKey,
@@ -257,9 +271,12 @@ export function parseTo(named: string): { to: string; ref: string } {
 /**
  * The targets `named` picks: by its whole key or session id, else by name and ref. A ref that fits
  * none of the name's cards (the sender ran /clear since, and has a new id) gives way to the name
- * when only one card has it.
+ * when only one card has it. Only when nothing fits, the ids a card had before it followed its
+ * session to a new one (#1118, `earlier`): the old whole key, or the name with the old ref.
  */
-export function matching(targets: readonly Target[], named: string): Target[] {
+export function matching<
+  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[] },
+>(targets: readonly T[], named: string): T[] {
   const { to, ref } = parseTo(named)
   if (!to) return []
   const exact = targets.filter(t => t.key.toLowerCase() === to || t.session?.toLowerCase() === to)
@@ -267,9 +284,16 @@ export function matching(targets: readonly Target[], named: string): Target[] {
   // Compared as a reply carries names: "Fix [WIP] thing" signs as "Fix WIP thing [ref]".
   const wanted = nameKey(to)
   const byName = targets.filter(t => t.names.some(n => nameKey(n) === wanted))
-  if (ref.length < 8) return byName
-  const byRef = byName.filter(t => idOf(t.key, t.session).toLowerCase().startsWith(ref))
-  return byRef.length || byName.length !== 1 ? byRef : byName
+  const before = (pool: readonly T[], fits: (id: string) => boolean): T[] =>
+    pool.filter(t => t.earlier?.some(id => fits(id.toLowerCase())))
+  if (ref.length < 8) return byName.length ? byName : before(targets, id => id === to)
+  const byRef = byName.filter(t =>
+    idOf(t.key, t.session ?? null)
+      .toLowerCase()
+      .startsWith(ref),
+  )
+  if (byRef.length || byName.length === 1) return byRef.length ? byRef : byName
+  return before(byName, id => id.startsWith(ref))
 }
 
 /**
@@ -283,10 +307,41 @@ export function resolveTarget(
   word: string,
   own = '',
 ): { target: Target } | { error: string; ambiguous: true } | null {
-  let fits = matching(targets, word)
-  if (!fits.length) {
-    const w = word.trim().toLowerCase()
-    if (w) fits = targets.filter(t => t.device === null && t.pane?.toLowerCase() === w)
+  const trimmed = word.trim()
+  if (!trimmed) return null
+  const at = parseNodeKey(trimmed)
+  let fits: Target[] = []
+  if (at && (!own || at.device !== own)) {
+    fits = matching(targets, trimmed)
+    if (!fits.length) {
+      const onDevice = targets.filter(t => t.device === at.device)
+      const w = at.key.trim().toLowerCase()
+      if (w) {
+        fits = onDevice.filter(
+          t =>
+            parseNodeKey(t.key)?.key.toLowerCase() === w ||
+            t.session?.toLowerCase() === w ||
+            t.pane?.toLowerCase() === w,
+        )
+        if (!fits.length && HEX_PREFIX.test(w))
+          fits = onDevice.filter(t => idOf(t.key, t.session).toLowerCase().startsWith(w))
+      }
+    }
+  } else {
+    const ownOnly = !!(at && own && at.device === own)
+    const pool = ownOnly ? targets.filter(t => t.device === null) : targets
+    const ref = ownOnly && at ? at.key : trimmed
+    fits = matching(pool, ref)
+    if (!fits.length) {
+      const w = ref.trim().toLowerCase()
+      if (w) {
+        fits = pool.filter(t => t.device === null && t.pane?.toLowerCase() === w)
+        if (!fits.length) fits = pool.filter(t => t.device !== null && parseNodeKey(t.key)?.key.toLowerCase() === w)
+        if (!fits.length) fits = pool.filter(t => t.device !== null && t.pane?.toLowerCase() === w)
+        if (!fits.length && HEX_PREFIX.test(w))
+          fits = pool.filter(t => idOf(t.key, t.session).toLowerCase().startsWith(w))
+      }
+    }
   }
   if (!fits.length) return null
   const [target] = fits
@@ -294,7 +349,7 @@ export function resolveTarget(
     return {
       ambiguous: true,
       error:
-        `"${word.trim()}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
+        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
         'give its name with its ref, or its key',
     }
   return { target }
@@ -349,9 +404,69 @@ export interface SendAsk {
   now: number
 }
 
+/** Parsed arguments of `board send` (#619, #1035, #1126). */
+export function parseSendArgs(
+  argv: readonly string[],
+): { to: string; message: string; files: string[]; now?: true } | { error: string } {
+  const files: string[] = []
+  const positional: string[] = []
+  let now = false
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string
+    if (a === '--') {
+      positional.push(...argv.slice(i + 1))
+      break
+    }
+    if (a === '--now') {
+      now = true
+      continue
+    }
+    if (a === '--file') {
+      const p = argv[i + 1]
+      if (!p?.trim()) return { error: '--file needs a path' }
+      files.push(p)
+      i++
+      continue
+    }
+    positional.push(a)
+  }
+  const [to = '', ...more] = positional
+  const message = more.join(' ').trim()
+  if (!to.trim() || !message) return { error: 'usage: board send <name|key> "<text>" [--file <path>]...' }
+  return { to, message, files, ...(now && { now: true }) }
+}
+
+/** Appends delivered file or folder paths to a session message (#1035). */
+export function appendSendFiles(message: string, paths: readonly string[], slot?: string): string {
+  if (!paths.length) return message
+  const full = `${message}\n\n${paths.length === 1 ? 'File' : 'Files'}:\n${paths.join('\n')}`
+  if (slot && cleanText(full, Number.POSITIVE_INFINITY).length > MAX_TEXT)
+    return `${message}\n\n${paths.length === 1 ? 'File (in folder)' : `Files (${paths.length} in folder)`}:\n${slot}`
+  return full
+}
+
+const SEND_FILE_RESERVE = 256
+
+/** Refuses messages too long to fit even a delivered folder path before bytes move (#1035). */
+export function checkSendFilesMessage(message: unknown): string | null {
+  const m = messageText(message)
+  if ('error' in m) return `not sent: ${m.error}`
+  if (m.text.length + SEND_FILE_RESERVE > MAX_TEXT)
+    return `not sent: ${m.text.length} characters leaves no room for attached file paths (at most ${MAX_TEXT - SEND_FILE_RESERVE} with --file)`
+  return null
+}
+
+/** Error when `board send --file` exceeds the 30 MB upload limit (#1035). */
+export const sendTooBig = (bytes: number): string =>
+  `files total ${Math.ceil(bytes / 1048576)} MB; ${MAX_UPLOAD >> 20} MB at most per send (use git or a shared place)`
+
 /** `board send`'s entry and the line it prints, or why it sends nothing. */
-export function planSend(a: SendAsk): { error: string } | { entry: ReturnType<typeof messageEntry>; line: string } {
-  const fits = matching(a.targets, a.to)
+export function planSend(
+  a: SendAsk,
+): { error: string } | { target: Target; entry: ReturnType<typeof messageEntry>; line: string } {
+  const at = parseNodeKey(a.to.trim())
+  const targetRef = at && a.own && at.device === a.own ? at.key : a.to
+  const fits = matching(a.targets, targetRef)
   const others = fits.filter(t => t.key !== a.from.key)
   if (!others.length)
     return {
@@ -369,11 +484,23 @@ export function planSend(a: SendAsk): { error: string } | { entry: ReturnType<ty
   const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''
   const entry = messageEntry(target, m.text, { key: a.from.key, name: a.from.name, device: fromDevice }, a.now)
   return {
+    target,
     entry,
     line:
       `ok · queued for ${labelOf(target)} ${whereOf(target, a.own)}: the board types it in once it is free, waking ` +
       'it first if it sleeps; the answer comes back as a board reminder',
   }
+}
+
+export function typedNowLine(target: Target, own: string): string {
+  return `ok · typed in now for ${labelOf(target)} ${whereOf(target, own)}; the answer comes back as a board reminder`
+}
+
+export function queuedFallbackLine(target: Target, own: string, why: string): string {
+  return (
+    `ok · queued for ${labelOf(target)} ${whereOf(target, own)} (queued: ${why}): the board types it in once it is ` +
+    'free, waking it first if it sleeps; the answer comes back as a board reminder'
+  )
 }
 
 /** The id this board's payload gives its own computer (`devices`' local entry), '' when it has none. */

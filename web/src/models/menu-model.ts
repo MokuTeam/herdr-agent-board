@@ -6,9 +6,12 @@
 // `reason` says why a disabled item is gray.
 
 import { TIDY_DAYS } from '../../../src/core/archive.ts'
+import type { SwitchTargets } from '../../../src/core/payload.ts'
+import type { ItemSwitching, SwitchCandidate } from '../../../src/core/switch-block.ts'
 import type { Translator } from '../../../src/core/types.ts'
 import { inMokupilot } from './call.ts'
 import type { LanePicks } from './lane-picks.ts'
+import { heldFor, switchHeld, switchOffer } from './switch.ts'
 
 /** One item of a menu; `submenu` opens beside it (null: it would, but cannot now). */
 export interface MenuItem {
@@ -274,11 +277,14 @@ export interface CardMenuContext extends MenuContext {
   category: string
   /** The board offers its terminal (config `terminal`). */
   terminal?: boolean | undefined
+  /** The board offers the live browser viewer (config `browserView`). */
+  browserView?: boolean | undefined
   /** MokuPilot is here for calls with a fork of a session. */
   mokupilot?: boolean | undefined
   /** The board can fork a session into a new tab. */
   fork?: boolean | undefined
   codexFork?: boolean | undefined
+  agyFork?: boolean | undefined
   /** A restart of it is on its way. */
   restarting?: boolean | undefined
   /** Why it cannot go to the archive now, a text key, or '' (src/core/archive.ts archiveBlock). */
@@ -299,6 +305,25 @@ export interface CardMenuContext extends MenuContext {
    */
   devices?: readonly MenuDevice[] | undefined
   deviceAt?: string | undefined
+  /**
+   * Where board switch can move the session on the computer it runs on (#1119, models/switch.ts
+   * switchTargetsOf); absent: nowhere (no agy there, a node's own page).
+   */
+  switchTo?: SwitchTargets | undefined
+  /** Its kept move was given up from this page, and the board has not dropped it yet (#1119). */
+  gaveUp?: boolean | undefined
+  /** The board's schedule: an entry that acts on the session holds its move back (#1119, switchScheduled). */
+  schedules?: readonly { key?: unknown; kind?: unknown; id?: unknown }[] | undefined
+  /**
+   * A node's own page (#744): a move there, and the give-up of a kept one, go through its master,
+   * which the node's board says when asked (switch.err.node); its menu offers neither.
+   */
+  nodePage?: boolean | undefined
+  /**
+   * Opened from the sheet's head, not from the card (#1119): its Give up arms the card's own button,
+   * which may be behind the sheet or out of view, so this menu does not offer it.
+   */
+  fromSheet?: boolean | undefined
 }
 
 /** What a card's menu reads of the board item. */
@@ -316,6 +341,10 @@ export interface MenuSession {
   favorite?: boolean | undefined
   /** A MokuPilot call agent's call (#326); absent for the others. */
   call?: object | null | undefined
+  /** Its move to the other agent, under way or kept as it is (#1119); absent otherwise. */
+  switching?: ItemSwitching | undefined
+  /** Active browser tabs held by this session (#1185). */
+  browser?: { count: number; holder: 'agent' | 'person' } | undefined
   [extra: string]: unknown
 }
 
@@ -395,11 +424,29 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
   const own = !inMokupilot(it)
   const claude = !!it.session
   const dismissable = it.attention === 'ask' || it.attention === 'question' || it.attention === 'later'
+  // A move to the other agent holds the card (#1119): what types into its pane, ends it or moves it is
+  // refused until the move ends, or until a kept one is given up; gray with the service's words, which
+  // the menu says once under itself (shareReasons). By the route's name for the action, as the service
+  // refuses it (models/switch.ts heldFor); null: a move of the card itself (to a profile, a device, the
+  // other agent), which waits for this one too.
+  const held = switchHeld({ name: String(it.name ?? ''), switching: it.switching }, t, ctx.gaveUp)
+  const pane = (action: string | null, extra?: Partial<MenuItem>): Partial<MenuItem> => {
+    const why = action === null ? held : heldFor(action, held)
+    return why ? { disabled: true, reason: why } : herdr(extra)
+  }
+  const kept = !!it.switching?.kept && !ctx.gaveUp
+  // To the other agent in its own pane (#1119): a Claude Code or agy card where the other agent is on
+  // its computer, on a board that may change things; gray with the service's own reason.
+  const offer =
+    own && ctx.canMutate
+      ? switchOffer({ ...it, key: String(it.key ?? '') } as SwitchCandidate, ctx.switchTo, t, ctx.schedules)
+      : null
   const copy: (MenuItem | Absent)[] = [
     { id: 'copy:name', label: t('menu.copyName') },
     it.cwd && { id: 'copy:cwd', label: t('menu.copyPath') },
     claude && { id: 'copy:session', label: t('menu.copySession') },
     it.pane && { id: 'copy:pane', label: t('menu.copyPane') },
+    kept && !!it.switching?.kept?.how && { id: 'copy:giveUp', label: t('switch.menu.copyGiveUp') },
   ]
   return tidy<MenuEntry>([
     { id: 'open', label: t('menu.open'), hint: 'Enter' },
@@ -412,15 +459,22 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       },
     // Looking needs no fresh data; typing and opening a shell wait for it in the window itself.
     own && ctx.terminal && (it.cwd || it.pane) && { id: 'terminal', label: t('term.open'), hint: 'Ctrl+`' },
+    own && ctx.browserView !== false && (it.browser?.count ?? 0) > 0 && { id: 'browser', label: t('browser.open') },
     // A MokuPilot call with a fork of the session: needs the board, not fresh herdr data.
     own &&
       ctx.mokupilot &&
       claude &&
-      it.agent === 'claude' && { id: 'mokupilot', label: t('mokupilot.call'), ...edit() },
+      (it.agent === 'claude' || (ctx.agyFork && it.agent === 'agy')) && {
+        id: 'mokupilot',
+        label: t('mokupilot.call'),
+        ...edit(),
+      },
     // A fork in a new tab starts a session through herdr, as a new one does.
     own &&
       claude &&
-      ((ctx.fork && it.agent === 'claude') || (ctx.codexFork && it.agent === 'codex')) && {
+      ((ctx.fork && it.agent === 'claude') ||
+        (ctx.codexFork && it.agent === 'codex') ||
+        (ctx.agyFork && it.agent === 'agy')) && {
         id: 'fork',
         label: t('fork.menu'),
         ...herdr(),
@@ -430,24 +484,28 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
     {
       id: 'write',
       label: t('menu.write'),
-      ...(it.pane || it.sleeping || it.day ? {} : { disabled: true, reason: t('err.noPane') }),
+      ...(heldFor('message', held)
+        ? { disabled: true, reason: held }
+        : it.pane || it.sleeping || it.day
+          ? {}
+          : { disabled: true, reason: t('err.noPane') }),
     },
     it.sleeping
-      ? { id: 'wake', label: t('sheet.wake'), ...herdr() }
+      ? { id: 'wake', label: t('sheet.wake'), ...pane('wake') }
       : own &&
         claude && {
           id: 'sleep',
           label: t('card.sleep'),
-          ...herdr(turn ? { disabled: true, reason: t('sheet.sleepBusy') } : {}),
+          ...pane('sleep', turn ? { disabled: true, reason: t('sheet.sleepBusy') } : {}),
         },
     // Waits until the session is free by itself, so a turn does not gray it; one asked for already does.
     own &&
       !it.sleeping &&
       claude &&
-      (it.agent === 'claude' || it.agent === 'agy') && {
+      (it.agent === 'claude' || it.agent === 'agy' || it.agent === 'codex') && {
         id: 'restart',
         label: t('sheet.restart'),
-        ...herdr(ctx.restarting ? { disabled: true, reason: t('sheet.restartPending') } : {}),
+        ...pane('restart', ctx.restarting ? { disabled: true, reason: t('sheet.restartPending') } : {}),
       },
     { id: 'rename', label: t('menu.rename'), hint: 'F2', ...edit() },
     // herdr's name for the workspace it is in, every session's there: it goes through herdr.
@@ -472,8 +530,8 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       ctx.profiles.length >= 2 && {
         id: 'profile',
         label: t('move.menu'),
-        ...herdr(),
-        submenu: ctx.canMutate ? profileChoices(ctx.profiles, ctx.profile ?? '') : null,
+        ...pane(null),
+        submenu: ctx.canMutate && !held ? profileChoices(ctx.profiles, ctx.profile ?? '') : null,
       },
     // The device it runs on (#616): another one moves it there, its folder by git, resumed there.
     claude &&
@@ -482,11 +540,36 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       ctx.devices.length >= 2 && {
         id: 'device',
         label: t('moveDevice.menu'),
-        ...herdr(),
-        submenu: ctx.canMutate
-          ? deviceChoices(ctx.devices, ctx.deviceAt ?? 'local', it.status === 'working' ? t('moveDevice.working') : '')
-          : null,
+        ...pane(null),
+        submenu:
+          ctx.canMutate && !held
+            ? deviceChoices(
+                ctx.devices,
+                ctx.deviceAt ?? 'local',
+                it.status === 'working' ? t('moveDevice.working') : '',
+              )
+            : null,
       },
+    // Continue in another agent or Claude profile (#634): works on this box and nodes; refused mid-turn.
+    own &&
+      !!it.cwd && {
+        id: 'handoff',
+        label: t('handoff.menu'),
+        ...pane(
+          'handoff',
+          turn
+            ? { disabled: true, reason: t(it.status === 'blocked' ? 'handoff.err.dialog' : 'handoff.err.working') }
+            : undefined,
+        ),
+      },
+    offer && {
+      id: 'switch',
+      label: t(`switch.menu.${offer.to}`),
+      ...pane(null, offer.why ? { disabled: true, reason: offer.why } : undefined),
+    },
+    // A move kept as it is (#1119): given up here, by its record, as board switch --give-up does; on a
+    // node's own page through its master alone (its command still to copy).
+    kept && !ctx.nodePage && !ctx.fromSheet && { id: 'giveUp', label: t('switch.menu.giveUp'), ...herdr() },
     dismissable && { id: 'dismiss', label: t(it.attention === 'later' ? 'asked.seen' : 'card.noReply'), ...edit() },
     SEP,
     it.cwd && !ctx.remote && here && { id: 'reveal', label: t('menu.openFolder'), ...edit() },
@@ -501,13 +584,13 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       submenu: copy.filter((c): c is MenuItem => !!c),
     },
     SEP,
-    // Off the board until Return: its tab closes, Claude/Antigravity keeps the conversation.
+    // Off the board until Return: its tab closes, Claude/Antigravity keeps the conversation (pane-only closes without Return).
     own &&
-      claude &&
-      (it.agent === 'claude' || it.agent === 'agy') && {
+      (claude || !!it.pane) &&
+      (it.agent === 'claude' || it.agent === 'agy' || it.agent === 'codex') && {
         id: 'archive',
         label: t('archive.menu'),
-        ...herdr(ctx.archiveWhy ? { disabled: true, reason: t(ctx.archiveWhy) } : {}),
+        ...pane('archive', ctx.archiveWhy ? { disabled: true, reason: t(ctx.archiveWhy) } : {}),
       },
     { id: 'clear', label: t('menu.clear'), danger: true, ...edit() },
   ])
@@ -675,13 +758,14 @@ export function launchMenu(l: MenuLaunch, ctx: MenuContext): MenuEntry[] {
 }
 
 /** A file or folder chip in the conversation: the quick look's own actions, and copying the path. */
-export function chipMenu(chip: { dir: boolean }, ctx: MenuContext): MenuEntry[] {
+export function chipMenu(chip: { dir: boolean; remote?: boolean | undefined }, ctx: MenuContext): MenuEntry[] {
   const { t } = ctx
   const edit = ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }
+  const here = !ctx.remote && !chip.remote
   return tidy<MenuEntry>([
     { id: 'look', label: t('menu.quickLook'), hint: 'Enter' },
-    !ctx.remote && { id: 'open', label: t('ql.open'), ...edit },
-    !ctx.remote && { id: 'reveal', label: t('ql.reveal'), ...edit },
+    here && { id: 'open', label: t('ql.open'), ...edit },
+    here && { id: 'reveal', label: t('ql.reveal'), ...edit },
     SEP,
     { id: 'copyPath', label: t('ql.copy') },
     chip.dir && {

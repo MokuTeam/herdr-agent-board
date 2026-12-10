@@ -466,9 +466,10 @@ describe("the master's side", () => {
     expect(existsSync(join(dir, 'nodes', 'server-1', 'uplink'))).toBe(false)
   })
 
-  test("#619 a node session's board send is queued here once for the card it names, signed with its prefixed key; another node is out of its reach", async () => {
+  test("#619 #772 a node session's board send is queued here once for the card it names, signed with its prefixed key; another node's session too", async () => {
     const dir = isolatedHome()
     const store = createDeviceStore({ dir: join(dir, 'nodes') })
+    const OTHER = '8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f'
     const sent = [
       { id: 's-1', cmd: 'send', argv: ['Monitor', 'done: case 42'], session: 'n-1', lane: null },
       { id: 's-2', cmd: 'send', argv: ['nobody', 'x'], session: 'n-1', lane: null },
@@ -478,8 +479,10 @@ describe("the master's side", () => {
       { id: 's-1', cmd: 'send', argv: ['Monitor', 'done: case 42'], session: 'n-1', lane: null },
       // A card named like a thread write: not kept, and no thread command runs.
       { id: 's-5', cmd: 'send', argv: ['post', 'to post'], session: 'n-1', lane: null },
-      // Another node's session: not reached, not even named.
+      // Another node's session (#772): reached as from the master, through its own node.
       { id: 's-6', cmd: 'send', argv: ['Elsewhere', 'x'], session: 'n-1', lane: null },
+      // A node that names another node's session as its own is still signed as its own node.
+      { id: 's-7', cmd: 'send', argv: ['Monitor', 'posing'], session: `@server-2:${OTHER}`, lane: null },
     ]
     const posted: [string, UplinkResult][] = []
     const link = standIn((path, init) => {
@@ -503,8 +506,8 @@ describe("the master's side", () => {
       pane: 'w2:p4',
     } as Item
     const elsewhere = {
-      key: `@server-2:${N1}`,
-      session: N1,
+      key: `@server-2:${OTHER}`,
+      session: OTHER,
       name: 'Elsewhere',
       device: 'server-2',
       pane: 'w5:p1',
@@ -539,7 +542,15 @@ describe("the master's side", () => {
     expect(answers('s-5')).toMatchObject([
       { code: 0, out: [expect.stringMatching(/^ok · queued for post \[a1b2c3d4\]/)] },
     ])
-    expect(answers('s-6')).toEqual([{ code: 1, out: [], err: ['no session "Elsewhere" on the board'] }])
+    expect(answers('s-6')).toEqual([
+      {
+        code: 0,
+        out: [
+          'ok · queued for Elsewhere [8c9d0e1f] on node server-2: the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+        ],
+        err: [],
+      },
+    ])
     // Two sessions' calls run side by side: the entries in the order of their texts.
     expect(listEntries().sort((a, b) => a.text.localeCompare(b.text))).toMatchObject([
       {
@@ -556,12 +567,124 @@ describe("the master's side", () => {
         fromDevice: 'server-1',
       },
       { key: monitor.key, text: 'from the twin', from: { key: `@server-1:${N1}` }, replyTo: 'worker [7b8c9d0e]' },
+      { key: monitor.key, text: 'posing', from: { key: `@server-1:@server-2:${OTHER}` }, fromDevice: 'server-1' },
       { key: post.key, text: 'to post' },
+      // No pane or folder: the target's node finds its session by its key.
+      { key: elsewhere.key, name: 'Elsewhere', text: 'x', from: { key: '@server-1:n-1' }, fromDevice: 'server-1' },
     ])
+    expect(listEntries().find(e => e.key === elsewhere.key)).not.toHaveProperty('pane')
     expect(store.seenCall('server-1', 's-1')).toEqual(queued)
   })
 
-  test('#628 board agents from a node lists only the master and this node (never another node) and is not remembered', async () => {
+  test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {
+    const dir = isolatedHome()
+    const store = createDeviceStore({ dir: join(dir, 'nodes') })
+    const sent = [
+      { id: 'u-1', cmd: 'send', argv: ['--now', '--', 'Monitor', 'urgent ok'], session: 'n-1', lane: null },
+      { id: 'u-2', cmd: 'send', argv: ['--now', '--', 'Monitor', 'urgent dialog'], session: 'n-1', lane: null },
+      { id: 'u-3', cmd: 'send', argv: ['--now', '--', 'Elsewhere', 'older node'], session: 'n-1', lane: null },
+      { id: 'u-4', cmd: 'send', argv: ['--now', '--', 'Monitor', 'delivery unknown'], session: 'n-1', lane: null },
+      { id: 'u-5', cmd: 'send', argv: ['--now', '--', 'Sleeper', 'wake from node'], session: 'n-1', lane: null },
+    ]
+    const urgentSeen: string[] = []
+    const posted: [string, UplinkResult][] = []
+    const link = standIn((path, init) => {
+      if (path === '/api/node/uplink') return streamOf(sent, init.signal)
+      posted.push([path.split('/').pop() as string, JSON.parse(String(init.body))])
+      return new Response('{}')
+    })
+    const mine = { key: '@server-1:n-1', session: 'n-1', name: 'worker', device: 'server-1', pane: 'w1:p1' } as Item
+    const monitor = {
+      key: '3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b',
+      session: '3e4f5a6b-7c8d-4e9f-8a0b-1c2d3e4f5a6b',
+      name: 'Monitor',
+      agent: 'claude',
+      pane: 'w2:p3',
+      cwd: 'C:\\Work',
+    } as Item
+    const elsewhere = {
+      key: '@server-2:8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      session: '8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      name: 'Elsewhere',
+      agent: 'claude',
+      device: 'server-2',
+      pane: 'w5:p1',
+    } as Item
+    const sleeper = {
+      key: '99999999-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      session: '99999999-2a3b-4c4d-9e5f-6a7b8c9d0e1f',
+      name: 'Sleeper',
+      agent: 'claude',
+      sleeping: true,
+      pane: 'w2:p9',
+    } as Item
+    const cards = [mine, monitor, elsewhere, sleeper]
+    const runner = createUplinkRunner({
+      links: link.links,
+      find: key => cards.find(i => i.key === key),
+      items: () => cards,
+      cfg: { threads: true, nodes: { id: 'laptop' } } as never,
+      log: () => {},
+      store,
+      run: async () => {
+        throw new Error('not a thread command')
+      },
+      sendUrgent: async ({ target, prompt }) => {
+        if (target.sleeping) return { ok: false, queue: true, why: 'session is asleep' }
+        urgentSeen.push(`${target.key}:${prompt}`)
+        if (prompt.includes('urgent ok')) return { ok: true }
+        if (prompt.includes('urgent dialog')) return { ok: false, queue: true, why: 'dialog open' }
+        if (prompt.includes('delivery unknown'))
+          return { ok: false, queue: false, error: 'delivery interrupted: check the session' }
+        return { ok: false, queue: true, why: 'older node does not support --now' }
+      },
+    })
+    link.changed('online')
+    await until(() => posted.length === sent.length, 5000)
+    await runner.close()
+
+    const answer = (id: string) => posted.find(([p]) => p === id)?.[1]
+    expect(answer('u-1')).toEqual({
+      code: 0,
+      out: ['ok · typed in now for Monitor [3e4f5a6b] on laptop; the answer comes back as a board reminder'],
+      err: [],
+    })
+    expect(answer('u-2')).toEqual({
+      code: 0,
+      out: [
+        'ok · queued for Monitor [3e4f5a6b] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+      ],
+      err: [],
+    })
+    expect(answer('u-3')).toEqual({
+      code: 0,
+      out: [
+        'ok · queued for Elsewhere [8c9d0e1f] on node server-2 (queued: older node does not support --now): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+      ],
+      err: [],
+    })
+    expect(answer('u-4')).toEqual({
+      code: 1,
+      out: [],
+      err: ['delivery interrupted: check the session'],
+    })
+    expect(answer('u-5')).toEqual({
+      code: 0,
+      out: [
+        'ok · queued for Sleeper [99999999] on laptop (queued: session is asleep): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+      ],
+      err: [],
+    })
+    expect(urgentSeen).toHaveLength(4)
+    expect(urgentSeen[0]).toContain('from worker; from server-1, answer with board send "@server-1:n-1"')
+    expect(
+      listEntries()
+        .map(e => e.text)
+        .sort(),
+    ).toEqual(['older node', 'urgent dialog', 'wake from node'])
+  })
+
+  test('#628 #772 board agents from a node lists every machine, a node not online marked, and is not remembered', async () => {
     const dir = isolatedHome()
     const store = createDeviceStore({ dir: join(dir, 'nodes') })
     const N1 = '7b8c9d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e'
@@ -605,7 +728,7 @@ describe("the master's side", () => {
       links: link.links,
       find: key => items.find(i => i.key === key),
       items: () => items,
-      cfg: { nodes: { id: 'laptop' } } as never,
+      cfg: { nodes: { id: 'laptop' }, categories: [] } as never,
       log: () => {},
       store,
     })
@@ -617,13 +740,14 @@ describe("the master's side", () => {
       out: [
         'Laptop Master [3e4f5a6b]  ·  claude  ·  laptop  ·  idle',
         'Gemini-dev [7b8c9d0e]  ·  agy  ·  node server-1  ·  working  ·  (this session)',
+        'Other Node Secret [8c9d0e1f]  ·  claude  ·  node server-2  ·  idle  ·  node offline now: goes out once it is back',
       ],
       err: [],
     })
-    expect(posted.get('ag-1')?.out.join('\n')).not.toContain('Other Node Secret')
     expect(JSON.parse(posted.get('ag-2')?.out.join('\n') ?? '[]')).toMatchObject([
-      { key: ME_M, agent: 'claude', self: false },
-      { key: `@server-1:${N1}`, agent: 'agy', device: 'server-1', self: true },
+      { key: ME_M, agent: 'claude', self: false, offline: false },
+      { key: `@server-1:${N1}`, agent: 'agy', device: 'server-1', self: true, offline: false },
+      { key: `@server-2:${OTHER}`, agent: 'claude', device: 'server-2', self: false, offline: true },
     ])
     expect(store.seenCall('server-1', 'ag-1')).toBeNull()
   })
@@ -1039,6 +1163,57 @@ describe("the master's side", () => {
     }
   })
 
+  test('#760 spawn-agent’s start waits BOARD_NODE_SPAWN_MS, and one with no answer is never "unreachable"', async () => {
+    const prev = { read: process.env.BOARD_NODE_READ_MS, spawn: process.env.BOARD_NODE_SPAWN_MS }
+    process.env.BOARD_NODE_READ_MS = '40'
+    process.env.BOARD_NODE_SPAWN_MS = '400'
+    const dir = isolatedHome()
+    const up = createNodeUplink({ outbox: createOutbox({ dir: join(dir, 'outbox') }), log: () => {} })
+    const ac = new AbortController()
+    try {
+      // No master's stream: nothing was sent, so the node may start it itself.
+      expect((await up.call({ cmd: 'spawn', argv: ['{}'], session: 's-1' })).body).toEqual({ state: 'unreachable' })
+      const streamRes = up.stream(new Request('http://n/api/node/uplink', { signal: ac.signal }))
+      let answer = true
+      void (async () => {
+        const reader = (streamRes.body as ReadableStream<Uint8Array>).getReader()
+        let buf = ''
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buf += new TextDecoder().decode(value)
+          const parts = buf.split('\n\n')
+          buf = parts.pop() ?? ''
+          for (const p of parts) {
+            if (!p.startsWith('event: call\n')) continue
+            const c = JSON.parse(p.split('\n')[1]?.slice('data: '.length) ?? 'null') as { id: string }
+            if (answer) setTimeout(() => up.answer(c.id, { code: 0, out: ['pane=@server-2:w1:p1'], err: [] }), 120)
+          }
+        }
+      })()
+      // Answered after READ_MS: a start waits its own, longer time.
+      expect((await up.call({ cmd: 'spawn', argv: ['{}'], session: 's-1' })).body).toMatchObject({
+        state: 'answered',
+        code: 0,
+      })
+      // Taken and never answered: it may run by now, so it fails rather than reading as not sent.
+      answer = false
+      expect((await up.call({ cmd: 'spawn', argv: ['{}'], session: 's-1' })).body).toEqual({
+        state: 'answered',
+        code: 1,
+        out: [],
+        err: ["the board's computer did not say what became of the start: see the board before starting it again"],
+      })
+    } finally {
+      ac.abort()
+      up.close()
+      if (prev.read === undefined) delete process.env.BOARD_NODE_READ_MS
+      else process.env.BOARD_NODE_READ_MS = prev.read
+      if (prev.spawn === undefined) delete process.env.BOARD_NODE_SPAWN_MS
+      else process.env.BOARD_NODE_SPAWN_MS = prev.spawn
+    }
+  })
+
   test('#698 board team refuses join/watch/listen/loop-set, pulls post --file, deduplicates writes, and allows uplink files in boardOwnFile', async () => {
     const dir = isolatedHome()
     // Verify boardOwnFile allows nodes/<id>/uplink/<callId>/file.txt and blocks nodes/<id>/token.
@@ -1287,7 +1462,8 @@ describe("the master's side", () => {
     const listText = byId('ls-1')[0]?.out.join('\n') ?? ''
     expect(listText).toContain('NodeOne [atlas]')
     expect(listText).toContain('MasterSession [personal]')
-    expect(listText).not.toContain('HiddenPeer')
+    // Another node's card too (#772), without its notes as any card.
+    expect(listText).toContain('HiddenPeer [other]')
     expect(listText).not.toContain('private secret master note')
     expect(listText).not.toContain('node work')
     // Shared formatter includes notes only when includeNote is explicitly true (local board list).
@@ -1300,15 +1476,20 @@ describe("the master's side", () => {
     ).toContain('private secret master note')
 
     expect(byId('rm-no-target')[0]?.code).toBe(126)
-    expect(byId('rm-other-node')[0]).toEqual({ code: 1, out: [], err: ['no session "HiddenPeer" on the board'] })
+    expect(byId('rm-other-node')[0]?.code).toBe(0)
     expect(byId('rm-ok')).toHaveLength(2)
     expect(byId('rm-ok')[0]).toEqual(byId('rm-ok')[1])
     expect(byId('rm-ok')[0]?.out[0]).toContain('when the session is free')
     expect(byId('ev-ok')[0]?.out[0]).toContain('every ')
 
-    // Master schedule has otherEntry + 1 remind + 1 every (rm-ok ran once).
+    // Master schedule has otherEntry + 2 reminds + 1 every (rm-ok ran once).
     const created = listEntries().filter(e => e.from?.key === '@server-1:s-1')
-    expect(created).toHaveLength(2)
+    expect(created).toHaveLength(3)
+    // Another node's session (#772): its key alone, its node finds the pane.
+    const toPeer = created.find(e => e.key === otherNode.key)
+    expect(toPeer).toMatchObject({ name: 'HiddenPeer', text: 'ping', from: { key: '@server-1:s-1', name: 'NodeOne' } })
+    expect(toPeer).not.toHaveProperty('pane')
+    expect(toPeer).not.toHaveProperty('cwd')
     expect(created.find(e => e.text === 'ping master')).toMatchObject({
       key: masterItem.key,
       pane: 'w1:p1',
@@ -1317,7 +1498,13 @@ describe("the master's side", () => {
       from: { key: '@server-1:s-1', name: 'NodeOne' },
     })
     expect(byId('un-other')[0]?.code).toBe(126)
-    expect(byId('un-all')[0]?.code).toBe(126)
+    // All of the calling session's (#806): none held here for it, and nothing of anyone else's goes.
+    expect(byId('un-all')[0]).toEqual({
+      code: 0,
+      out: ["ok · removed 0 entries held by the board's computer"],
+      err: [],
+    })
+    expect(listEntries().some(e => e.id === otherEntry.id)).toBe(true)
 
     // Caller can unschedule its own created entry over the uplink.
     const createdId = created[0]?.id as string
@@ -1345,5 +1532,298 @@ describe("the master's side", () => {
     expect(posted2[0]?.code).toBe(0)
     expect(posted2[0]?.out[0]).toContain(`ok · removed ${createdId}`)
     expect(listEntries().some(e => e.id === createdId)).toBe(false)
+  })
+
+  test("#806 a node's board schedule lists what this board holds for that session, and unschedule reaches it", async () => {
+    const dir = isolatedHome()
+    const store = createDeviceStore({ dir: join(dir, 'nodes') })
+    const mine = { key: '@server-1:s-1', session: 's-1', name: 'NodeOne', column: 'work', status: 'idle' } as Item
+    const peer = { key: '@server-1:s-2', session: 's-2', name: 'NodeTwo', column: 'work', status: 'idle' } as Item
+    const masters = { key: N1, session: N1, name: 'Atlas', pane: 'w1:p1', column: 'idle', status: 'idle' } as Item
+    const items = [mine, peer, masters]
+    // As a handover leaves them: keyed by the node's prefix, no `from`.
+    const next = Date.UTC(2030, 0, 2, 3, 57)
+    const daily = addEntry({
+      key: mine.key,
+      name: 'NodeOne',
+      text: 'monitor cycle',
+      cron: '57 7 * * *',
+      next,
+      by: 'agent',
+    })
+    const once = addEntry({
+      key: mine.key,
+      name: 'NodeOne',
+      text: 'call back',
+      at: next,
+      next,
+      idle: true,
+      by: 'agent',
+    })
+    const theirs = addEntry({ key: peer.key, name: 'NodeTwo', text: 'not yours', at: next, next, by: 'agent' })
+    const own = addEntry({ key: N1, name: 'Atlas', text: 'the master s own', at: next, next, by: 'agent' })
+
+    const run = async (sent: Record<string, unknown>[]): Promise<Map<string, UplinkResult>> => {
+      const got = new Map<string, UplinkResult>()
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink') return streamOf(sent, init.signal)
+        got.set(path.split('/').pop() as string, JSON.parse(String(init.body)) as UplinkResult)
+        return new Response('{}')
+      })
+      const runner = createUplinkRunner({
+        links: link.links,
+        find: key => items.find(i => i.key === key),
+        items: () => items,
+        cfg: { time: { zone: 'Asia/Yerevan' }, node: { id: 'server-1', port: 12430 } } as never,
+        log: () => {},
+        store,
+      })
+      link.changed('online')
+      await until(() => got.size === sent.length, 5000)
+      await runner.close()
+      return got
+    }
+
+    const listed = await run([
+      { id: 'sc-1', cmd: 'schedule', argv: [], session: 's-1', lane: null },
+      { id: 'sc-x', cmd: 'schedule', argv: [], session: 's-3', lane: null },
+    ])
+    expect(listed.get('sc-1')?.code).toBe(0)
+    // On the owner's clock: 03:57 UTC is 07:57 in Yerevan.
+    expect(
+      listed
+        .get('sc-1')
+        ?.out.map(l => l.replace(/\(in [^)]+\)/, '(in …)'))
+        .sort(),
+    ).toEqual(
+      [
+        `${daily.id} · Wed 2030-01-02 07:57 (in …) · every "57 7 * * *" · on time · monitor cycle`,
+        `${once.id} · Wed 2030-01-02 07:57 (in …) · once · when free · call back`,
+      ].sort(),
+    )
+    // A session it holds nothing for: no line, nothing of the others'.
+    expect(listed.get('sc-x')).toEqual({ code: 0, out: [], err: [] })
+
+    const removed = await run([
+      { id: 'un-1', cmd: 'unschedule', argv: [once.id], session: 's-1', lane: null },
+      { id: 'un-x', cmd: 'unschedule', argv: [theirs.id], session: 's-1', lane: null },
+    ])
+    expect(removed.get('un-1')?.out[0]).toContain(`ok · removed ${once.id}`)
+    expect(removed.get('un-x')?.code).toBe(126)
+    const all = await run([{ id: 'un-all-1', cmd: 'unschedule', argv: ['all'], session: 's-1', lane: null }])
+    expect(all.get('un-all-1')).toEqual({
+      code: 0,
+      out: ["ok · removed 1 entry held by the board's computer"],
+      err: [],
+    })
+    expect(
+      listEntries()
+        .map(e => e.id)
+        .sort(),
+    ).toEqual([theirs.id, own.id].sort())
+  })
+
+  test('#912 ownerCall runs agents (plain and --json) and list across all machines without marking (this session)', async () => {
+    const dir = isolatedHome()
+    const store = createDeviceStore({ dir: join(dir, 'nodes') })
+    const OTHER = '8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f'
+    const items = [
+      {
+        key: N1,
+        session: N1,
+        agent: 'claude',
+        name: 'Master One',
+        category: 'atlas',
+        column: 'working',
+        pane: 'w1:p1',
+        status: 'working',
+      },
+      {
+        key: `@server-1:${OTHER}`,
+        session: OTHER,
+        agent: 'agy',
+        name: 'Node One',
+        category: 'atlas',
+        column: 'idle',
+        device: 'server-1',
+        pane: 'w2:p1',
+        status: 'idle',
+      },
+    ] as Item[]
+    const link = standIn(() => new Response('{}'))
+    const runner = createUplinkRunner({
+      links: link.links,
+      find: key => items.find(i => i.key === key),
+      items: () => items,
+      cfg: { nodes: { id: 'laptop' }, categories: [] } as never,
+      log: () => {},
+      store,
+    })
+    link.changed('online')
+
+    const plain = await runner.ownerCall('server-1', { cmd: 'agents', argv: [] })
+    expect(plain).toEqual({
+      code: 0,
+      out: [
+        'Master One [7b8c9d0e]  ·  claude  ·  laptop  ·  working',
+        'Node One [8c9d0e1f]  ·  agy  ·  node server-1  ·  idle',
+      ],
+      err: [],
+    })
+
+    const asJson = await runner.ownerCall('server-1', { cmd: 'agents', argv: ['--json'] })
+    expect(asJson.code).toBe(0)
+    expect(JSON.parse(asJson.out.join('\n'))).toMatchObject([
+      { key: N1, agent: 'claude', self: false, offline: false },
+      { key: `@server-1:${OTHER}`, agent: 'agy', device: 'server-1', self: false, offline: false },
+    ])
+
+    const listed = await runner.ownerCall('server-1', { cmd: 'list', argv: [] })
+    expect(listed.code).toBe(0)
+    expect(listed.out.join('\n')).toContain('Master One')
+    expect(listed.out.join('\n')).toContain('Node One')
+    await runner.close()
+  })
+
+  test('#1192 node session thread post --notify resolves local and remote sessions like board send and delivers with waking', async () => {
+    const dir = isolatedHome()
+    const store = createDeviceStore({ dir: join(dir, 'nodes') })
+    const OTHER = '8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f'
+    const THIRD = '9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a'
+    const FOURTH = 'ae1f2a3b-4c5d-4e6f-9a7b-8c9d0e1f2a3b'
+    const baseItem = {
+      workspace: null,
+      cwd: '',
+      autoName: '',
+      category: 'atlas',
+      categorySet: true,
+      column: 'idle' as const,
+      attention: '' as const,
+    }
+    const items: Item[] = [
+      {
+        ...baseItem,
+        key: N1,
+        session: N1,
+        agent: 'claude',
+        name: 'Master Lead',
+        column: 'work',
+        pane: 'w1:p1',
+        cwd: '/srv/work/master',
+        status: 'working',
+      },
+      {
+        ...baseItem,
+        key: `@server-1:${OTHER}`,
+        session: OTHER,
+        agent: 'claude',
+        name: 'Node Sender',
+        pane: 'w2:p1',
+        status: 'idle',
+        device: 'server-1',
+      } as Item,
+      {
+        ...baseItem,
+        key: `@server-2:${THIRD}`,
+        session: THIRD,
+        agent: 'agy',
+        name: 'Node Target',
+        pane: 'w3:p1',
+        status: 'idle',
+        device: 'server-2',
+      } as Item,
+      {
+        ...baseItem,
+        key: `@server-2:${FOURTH}`,
+        session: FOURTH,
+        agent: 'claude',
+        name: 'Dup Name',
+        pane: 'w3:p2',
+        status: 'idle',
+        device: 'server-2',
+      } as Item,
+      {
+        ...baseItem,
+        key: '0f1a2b3c-4d5e-4f6a-8b7c-9d0e1f2a3b4c',
+        session: '0f1a2b3c-4d5e-4f6a-8b7c-9d0e1f2a3b4c',
+        agent: 'claude',
+        name: 'Dup Name',
+        pane: 'w1:p2',
+        status: 'idle',
+      },
+    ]
+    const sent = [
+      { id: 'n-new', cmd: 'thread', argv: ['new', '--lane', 'atlas', 'Cross node'], session: OTHER, lane: 'atlas' },
+      {
+        id: 'n-post',
+        cmd: 'thread',
+        argv: ['post', 'atlas-1', '--notify', 'Master Lead [7b8c9d0e]', '--notify', 'Node Target', 'ready on node'],
+        session: OTHER,
+        lane: 'atlas',
+      },
+      {
+        id: 'n-missing',
+        cmd: 'thread',
+        argv: ['post', 'atlas-1', '--notify', 'Master Lead', '--notify', 'missing-session', 'fail'],
+        session: OTHER,
+        lane: 'atlas',
+      },
+      {
+        id: 'n-ambig',
+        cmd: 'thread',
+        argv: ['post', 'atlas-1', '--notify', 'Dup Name', 'fail'],
+        session: OTHER,
+        lane: 'atlas',
+      },
+    ]
+    const posted = new Map<string, UplinkResult>()
+    let streams = 0
+    const link = standIn((path, init) => {
+      if (path === '/api/node/uplink') return streamOf(streams++ ? [] : sent, init.signal)
+      const callId = path.split('/').at(-1) ?? ''
+      posted.set(callId, JSON.parse(String(init.body)))
+      return new Response('{}')
+    })
+    const runner = createUplinkRunner({
+      links: link.links,
+      find: key => items.find(i => i.key === key),
+      items: () => items,
+      cfg: { threads: true, nodes: { id: 'laptop' }, port: 1 } as never,
+      log: () => {},
+      store,
+    })
+    link.changed('online')
+    await until(() => posted.size === sent.length, 5000)
+    await runner.close()
+
+    expect(posted.get('n-new')?.code).toBe(0)
+    expect(posted.get('n-post')).toEqual({
+      code: 0,
+      out: ['ok · atlas-1 · next · notified: Master Lead, Node Target'],
+      err: [],
+    })
+    expect(posted.get('n-missing')?.code).toBe(1)
+    expect(posted.get('n-missing')?.err.join('\n')).toContain('missing-session')
+    expect(posted.get('n-ambig')?.code).toBe(1)
+    expect(posted.get('n-ambig')?.err.join('\n')).toContain('fits more than one session')
+
+    const sched = listEntries()
+      .filter(e => e.by === 'threads-notify')
+      .map(e => ({ key: e.key, pane: e.pane, cwd: e.cwd, noWake: e.noWake, idle: e.idle }))
+    expect(sched).toHaveLength(2)
+    expect(sched).toContainEqual({
+      key: N1,
+      pane: 'w1:p1',
+      cwd: '/srv/work/master',
+      noWake: undefined,
+      idle: undefined,
+    })
+    expect(sched).toContainEqual({
+      key: `@server-2:${THIRD}`,
+      pane: undefined,
+      cwd: undefined,
+      noWake: undefined,
+      idle: true,
+    })
   })
 })

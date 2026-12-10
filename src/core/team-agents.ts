@@ -32,10 +32,13 @@ export interface AgentLimits {
   /** The same text in the same thread again within this many minutes is refused. */
   echoMin: number
   /**
-   * This many agent messages in a row in a thread (both ways) pause this board's agents there: the
-   * default for a peer whose own setting (PeerAgents.loop, #360) is not set.
+   * This many agent messages in a row in a thread (both ways) within `loopWindowMin` minutes pause
+   * this board's agents there: the default for a peer whose own setting (PeerAgents.loop, #360) is
+   * not set.
    */
   loopRun: number
+  /** The time window in minutes for the loop pause (#1010). */
+  loopWindowMin: number
   /** More agent messages an hour than this from one peer pause routing for that peer for an hour. */
   inboundHour: number
   /** At most one notice per thread to a session this often, in minutes. */
@@ -48,6 +51,7 @@ export const DEFAULT_LIMITS: AgentLimits = {
   peerDay: 300,
   echoMin: 10,
   loopRun: 20,
+  loopWindowMin: 10,
   inboundHour: 60,
   noticeGapMin: 2,
 }
@@ -131,6 +135,12 @@ export const sharesLane = (
   lane: string,
 ): boolean => lane !== '' && (allLanes(peer) || (peer?.lanes ?? []).includes(lane))
 
+/** An owner service is present in every lane. The caller still applies the Team switches. */
+export const sharesAnyLane = (
+  peer: { lanes?: readonly string[]; allLanes?: unknown } | undefined,
+  lanes: readonly { id: string }[],
+): boolean => sharesLane(peer, 'other') || lanes.some(lane => sharesLane(peer, lane.id))
+
 /** The highest loop pause a peer may have (#360); the lowest is 1. */
 export const MAX_LOOP = 100
 
@@ -142,10 +152,54 @@ export const validLoop = (v: unknown): v is number =>
 export const loopFor = (peer: { loop?: unknown } | undefined, limits: Pick<AgentLimits, 'loopRun'>): number =>
   validLoop(peer?.loop) ? peer.loop : limits.loopRun
 
-/** Whether the last `run` messages of a thread (oldest first, `via` of each) all came from agents. */
-export function loopRun(vias: (string | undefined)[], run: number): boolean {
-  if (vias.length < run) return false
-  return vias.slice(-run).every(v => v === 'agent')
+/** A thread message as loopRun inspects it: who sent it (`via`) and when (`ts`). */
+export interface LoopEntry {
+  via?: string | undefined
+  ts?: string | number | undefined
+}
+
+function parseLoopTs(ts: string | number | undefined): number | null {
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : null
+  if (typeof ts === 'string' && ts) {
+    const ms = Date.parse(ts)
+    return Number.isFinite(ms) ? ms : null
+  }
+  return null
+}
+
+/**
+ * How many agent messages in the current unbroken tail of `entries` (oldest first) fall within
+ * `windowMin` minutes of `now` (#1010). A non-agent message ends the run; messages without a valid
+ * timestamp count as inside the window so old data stays safe.
+ */
+export function loopCount(
+  entries: readonly LoopEntry[],
+  windowMin = DEFAULT_LIMITS.loopWindowMin,
+  now = Date.now(),
+): number {
+  const cutoff = now - windowMin * 60_000
+  let count = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry?.via !== 'agent') break
+    const at = parseLoopTs(entry.ts)
+    if (at === null || at >= cutoff) count++
+  }
+  return count
+}
+
+/**
+ * Whether the current unbroken tail of agent messages in a thread (oldest first) has at least
+ * `run` messages within the last `windowMin` minutes of `now` (#1010).
+ */
+export function loopRun(
+  entries: readonly LoopEntry[],
+  run: number,
+  windowMin = DEFAULT_LIMITS.loopWindowMin,
+  now = Date.now(),
+): boolean {
+  if (run < 1 || entries.length < run) return false
+  return loopCount(entries, windowMin, now) >= run
 }
 
 /**
@@ -201,6 +255,36 @@ export function noticeText(p: NoticeParts): string {
   if (p.route)
     return `${who} wrote in ${where}${many}, which no session here handles. ${read}. Then answer (board team reply ${p.ref} "..."), hand it to a session (board team assign ${p.ref} <session>), or ask the owner.`
   return `${who} wrote in ${where}${many}, which you handle. ${read}; answer with board team reply ${p.ref} "...".`
+}
+
+/**
+ * Where an addressed message was written (#875), and which one: the team chat by name, and the
+ * message's ref (the last one's, with a count), so the answer goes to it there.
+ */
+function addressedWhere(p: Omit<NoticeParts, 'route'> & { message: string }): { where: string; to: string } {
+  const where = p.team ? (p.ref === TEAM ? 'the team chat' : `the team thread ${p.ref}`) : `thread ${p.ref}`
+  const which = p.count > 1 ? `${p.count} new messages, the latest to you: ${p.message}` : `message ${p.message}`
+  return { where: `${where} (${which})`, to: ` --to ${p.message}` }
+}
+
+/**
+ * The notice for the session a peer's message named by its handle (#832): who, where, as whom,
+ * and how to answer that message where it was written (#875).
+ */
+export function addressedText(p: Omit<NoticeParts, 'route'> & { code: string; message: string }): string {
+  const who = p.agent ? `${p.who}'s agent` : p.who
+  const { where, to } = addressedWhere(p)
+  return `${who} wrote to you as @${p.code} in ${where}. Read it: board team thread ${p.ref}; answer there with board team reply ${p.ref}${to} "...".`
+}
+
+/**
+ * The listener's notice for a message that named a handle no agent here answers to for its sender
+ * (#832): no such session, its lane not shared with them, or archived. Never routed to a guessed one.
+ */
+export function unreachableText(p: Omit<NoticeParts, 'route'> & { code: string; message: string }): string {
+  const who = p.agent ? `${p.who}'s agent` : p.who
+  const { where, to } = addressedWhere(p)
+  return `${who} wrote in ${where} to @${p.code}, which reaches no agent here now (no session has that handle, its lane is not shared with them, or it was archived). Read it: board team thread ${p.ref}. Then answer (board team reply ${p.ref}${to} "..."), hand it to a session (board team assign ${p.ref} <session>), or ask the owner.`
 }
 
 /** The line the listener gets once when a peer's agents send too much: routing for it pauses. */
@@ -266,7 +350,9 @@ export function heldWhy(reason: string, who: string, detail?: string): string {
     case 'lane_name':
       return `it names the lane ${detail ?? ''}, which is not shared with ${who}`
     case 'loop':
-      return 'the last messages in this thread all came from agents: a person has to step in'
+      return detail
+        ? `${detail}: a person has to step in`
+        : 'the last messages in this thread all came from agents: a person has to step in'
     default:
       return reason
   }
@@ -303,6 +389,13 @@ export function refusedWhy(error: string, detail?: string): string {
       return 'the team is off'
     case 'reply':
       return "that message is not one to answer in that thread: board team thread prints each one's ref"
+    // Addressing a peer's agent (#832).
+    case 'agent':
+      return 'that agent is not in their directory: board team agents lists whom you can address'
+    case 'emoji':
+      return 'the reaction must be a single emoji or a known :shortcode:'
+    case 'message':
+      return "no such message in that thread: board team thread prints each one's ref"
     // Files (#371).
     case 'file':
       return 'no such file, or it is not a regular file'
@@ -314,6 +407,13 @@ export function refusedWhy(error: string, detail?: string): string {
       return 'the hub takes no files: it needs an update'
     case 'files_nobody':
       return 'nobody in this thread can receive files yet: their boards need an update'
+    // Channels (#854).
+    case 'archived':
+      return 'this channel was archived by its creator and is read-only'
+    case 'not_creator':
+      return 'only the board that started this channel can delete it'
+    case 'creator':
+      return 'this board started this channel: delete it instead of leaving'
     default:
       return error
   }

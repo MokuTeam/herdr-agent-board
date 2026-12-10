@@ -8,10 +8,18 @@ import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mokupilotLocalStatus, readMokupilotApp } from '../../src/adapters/mokupilot-app.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { profileSet, sessionProfile } from '../../src/core/profiles.ts'
 import type { Config } from '../../src/core/types.ts'
-import { type CallChild, type CallOptions, mokupilotCheck, startCall } from '../../src/services/mokupilot.ts'
+import {
+  type CallChild,
+  type CallOptions,
+  launchMokupilot,
+  mokupilotCheck,
+  mokupilotStatusCheck,
+  startCall,
+} from '../../src/services/mokupilot.ts'
 
 beforeEach(() => {
   useLanguage('en')
@@ -491,7 +499,171 @@ test('under auto at this computer without MokuPilot: the error says it is not in
   useLanguage('en')
 })
 
-test('link mode with non-inherited profile only bypasses refusal for registered node viewers (#700)', async () => {
+test('readMokupilotApp & mokupilotLocalStatus: running checks app.json pid alive; dead pid counts as not running', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-mp-app-'))
+  try {
+    const state = join(dir, '.meeting-copilot')
+    mkdirSync(state, { recursive: true })
+    const launcher = join(state, 'launcher.json')
+    const app = join(state, 'app.json')
+    const bin = process.execPath
+    writeFileSync(launcher, JSON.stringify({ v: 1, version: '2.1.0', argv: [bin, 'ui'], cwd: dir }))
+
+    // Alive pid -> running: true
+    writeFileSync(app, JSON.stringify({ pid: 999999, started: 1795000000, version: '2.1.0' }))
+    assert.deepEqual(mokupilotLocalStatus({}, { home: dir, platform: 'linux', alive: pid => pid === 999999 }), {
+      installed: true,
+      running: true,
+      version: '2.1.0',
+    })
+
+    // Stale app.json with dead pid -> running: false
+    assert.equal(readMokupilotApp({ home: dir, platform: 'linux', alive: () => false }), null)
+    assert.deepEqual(mokupilotLocalStatus({}, { home: dir, platform: 'linux', alive: () => false }), {
+      installed: true,
+      running: false,
+      version: '2.1.0',
+    })
+
+    // mokupilot: false -> off
+    assert.deepEqual(mokupilotLocalStatus({ mokupilot: false }, { home: dir, platform: 'linux', alive: () => true }), {
+      installed: false,
+      running: false,
+      version: null,
+    })
+
+    // mokupilotStatusCheck refreshes live app state while caching discovery
+    let runningNow = false
+    const check = mokupilotStatusCheck(
+      {},
+      {
+        find: () => ({ state: 'ok', configured: false, file: bin, args: [], version: '2.1.0' }),
+        readApp: () => (runningNow ? { pid: 123, started: 1, version: '2.1.0' } : null),
+      },
+    )
+    assert.deepEqual(check(), { installed: true, running: false, version: '2.1.0' })
+    runningNow = true
+    assert.deepEqual(check(), { installed: true, running: true, version: '2.1.0' })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('launchMokupilot: spawns detached/no-shell/windowsHide with launcher.json argv+cwd or configured command, answers shown when running', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-mp-launch-'))
+  try {
+    const state = join(dir, '.meeting-copilot')
+    const repo = join(dir, 'MokuPilot')
+    mkdirSync(state, { recursive: true })
+    mkdirSync(repo, { recursive: true })
+    const launcher = join(state, 'launcher.json')
+    const app = join(state, 'app.json')
+    writeFileSync(
+      launcher,
+      JSON.stringify({
+        v: 1,
+        version: '3.0.0',
+        repo,
+        platform: 'linux',
+        argv: [process.execPath, join(repo, 'run.py'), 'ui'],
+        cwd: repo,
+        updated: 1795000000,
+      }),
+    )
+
+    const runs: Started[] = []
+    const run: Run = (file, args, opts) => {
+      const child: Started['child'] = new EventEmitter()
+      const started = Object.assign(child, {
+        unref: () => {
+          child.unrefed = true
+        },
+      })
+      runs.push({ file, args, opts, child })
+      queueMicrotask(() => child.emit('spawn'))
+      return started as unknown as CallChild
+    }
+    const env = { PATH: '', HERDR_PANE_ID: 'w1:p1', HERDR_TAB_ID: 'w1:t1', HOME: dir }
+
+    // 1. Not running -> spawns detached, no shell, windowsHide: true, unref(), argv+cwd from launcher.json
+    const launched = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: () => false, run })
+    assert.deepEqual(launched, { ok: true, state: 'launched', file: process.execPath, version: '3.0.0' })
+    assert.equal(runs.length, 1)
+    const r = runs[0]
+    assert.ok(r)
+    assert.deepEqual(r.args, [join(repo, 'run.py'), 'ui'])
+    assert.equal(r.opts.cwd, repo)
+    assert.equal(r.opts.detached, true)
+    assert.equal(r.opts.shell, false)
+    assert.equal(r.opts.stdio, 'ignore')
+    assert.equal(r.opts.windowsHide, true)
+    assert.equal(r.child.unrefed, true)
+    assert.equal(r.opts.env?.HERDR_PANE_ID, undefined)
+    assert.equal(r.opts.env?.HERDR_TAB_ID, undefined)
+
+    // 2. Stale app.json (dead pid) -> still spawns and answers launched
+    writeFileSync(app, JSON.stringify({ pid: 88888, started: 1795000000, version: '3.0.0' }))
+    const stale = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: () => false, run })
+    assert.deepEqual(stale, { ok: true, state: 'launched', file: process.execPath, version: '3.0.0' })
+    assert.equal(runs.length, 2)
+
+    // 3. Running (app.json present + pid alive) -> spawns once with same argv+cwd+options and answers shown
+    const shown = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive: pid => pid === 88888, run })
+    assert.deepEqual(shown, { ok: true, state: 'shown', file: process.execPath, pid: 88888, version: '3.0.0' })
+    assert.equal(runs.length, 3)
+    const s = runs[2]
+    assert.ok(s)
+    assert.equal(s.file, process.execPath)
+    assert.deepEqual(s.args, [join(repo, 'run.py'), 'ui'])
+    assert.equal(s.opts.cwd, repo)
+    assert.equal(s.opts.detached, true)
+    assert.equal(s.opts.shell, false)
+    assert.equal(s.opts.stdio, 'ignore')
+    assert.equal(s.opts.windowsHide, true)
+    assert.equal(s.child.unrefed, true)
+    assert.equal(s.opts.env?.HERDR_PANE_ID, undefined)
+    assert.equal(s.opts.env?.HERDR_TAB_ID, undefined)
+
+    // 4. Configured mokupilot.command when running -> spawns once with configured command and answers shown
+    const configured = await launchMokupilot(
+      { mokupilot: { command: [process.execPath, 'custom-arg'] } },
+      { home: dir, platform: 'linux', env, alive: pid => pid === 88888, run },
+    )
+    assert.deepEqual(configured, { ok: true, state: 'shown', file: process.execPath, pid: 88888, version: '3.0.0' })
+    assert.equal(runs.length, 4)
+    const c = runs[3]
+    assert.ok(c)
+    assert.equal(c.file, process.execPath)
+    assert.deepEqual(c.args, ['custom-arg'])
+    assert.equal(c.opts.cwd, undefined)
+    assert.equal(c.opts.detached, true)
+    assert.equal(c.opts.shell, false)
+    assert.equal(c.opts.stdio, 'ignore')
+    assert.equal(c.opts.windowsHide, true)
+    assert.equal(c.child.unrefed, true)
+
+    // 5. Unknown v in launcher.json -> refused, never spawns (both not running and running)
+    writeFileSync(launcher, JSON.stringify({ v: 99, argv: [process.execPath, 'ui'], cwd: repo }))
+    for (const alive of [() => false, (pid: number) => pid === 88888]) {
+      const badV = await launchMokupilot({}, { home: dir, platform: 'linux', env, alive, run })
+      assert.equal(badV.ok, false)
+      assert.match(badV.ok ? '' : badV.error, /Unsupported MokuPilot launcher\.json/)
+      assert.equal(runs.length, 4)
+    }
+
+    // 6. mokupilot: false -> refused, never spawns (both not running and running)
+    for (const alive of [() => false, (pid: number) => pid === 88888]) {
+      const off = await launchMokupilot({ mokupilot: false }, { home: dir, platform: 'linux', env, alive, run })
+      assert.equal(off.ok, false)
+      assert.match(off.ok ? '' : off.error, /turned off/)
+      assert.equal(runs.length, 4)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('link mode with non-inherited profile only bypasses refusal for registered node viewers (#700, #738)', async () => {
   const DEFAULT = { id: 'default', title: 'Default', dir: '/home/u/.claude', color: 'indigo', hidden: false }
   const WORK = { id: 'work', title: 'Work', dir: '/home/u/.claude-work', color: 'teal', hidden: false }
   const SET = profileSet([DEFAULT, WORK], DEFAULT.dir)
@@ -502,11 +674,13 @@ test('link mode with non-inherited profile only bypasses refusal for registered 
     nodes: {
       id: 'laptop',
       devices: {
-        'server-1': { pilotBridge: true, link: { kind: 'tailnet' as const, address: '100.64.0.12', port: 12430 } },
-        'server-unopted': { link: { kind: 'tailnet' as const, address: '100.64.0.13', port: 12430 } },
-        'server-lan': { pilotBridge: true, link: { kind: 'tailnet' as const, address: '192.168.1.50', port: 12430 } },
+        'server-1': { link: { kind: 'tailnet' as const, address: '100.64.0.12', port: 12430 } },
+        'server-optout': {
+          pilotBridge: false,
+          link: { kind: 'tailnet' as const, address: '100.64.0.13', port: 12430 },
+        },
+        'server-lan': { link: { kind: 'tailnet' as const, address: '192.168.1.50', port: 12430 } },
         'server-old': {
-          pilotBridge: true,
           revoked: true,
           link: { kind: 'tailnet' as const, address: '100.64.0.99', port: 12430 },
         },
@@ -525,7 +699,7 @@ test('link mode with non-inherited profile only bypasses refusal for registered 
   assert.equal(plain.ok, false)
   assert.match(plain.ok ? '' : plain.error, /wrong account/)
 
-  // Even WITH `nodes`, an unregistered viewer, non-opted-in node, private LAN IP, or revoked node is refused.
+  // Even WITH `nodes`, an unregistered viewer, pilotBridge: false node, private LAN IP, or revoked node is refused.
   for (const viewer of [
     phone.viewer,
     { peer: '100.64.0.7', forwardedFor: null },
@@ -595,4 +769,61 @@ test('link mode with non-inherited profile only bypasses refusal for registered 
     resolved: 'link',
     why: 'mode-link',
   })
+})
+
+test('a call from an Antigravity CLI session targets harness=agy locally, by link, and over the node bridge without a Claude profile', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-mokupilot-agy-'))
+  try {
+    const project = join(dir, 'agy proj')
+    mkdirSync(project)
+    const runs: Started[] = []
+    const run: Run = (file, args, opts) => {
+      const child: Started['child'] = new EventEmitter()
+      const started = Object.assign(child, { unref: () => {} })
+      runs.push({ file, args, opts, child })
+      queueMicrotask(() => child.emit('spawn'))
+      return started as unknown as CallChild
+    }
+    const cfg = { mokupilot: { command: [process.execPath] } }
+    const agyItem = { key: ID, session: ID, agent: 'agy', cwd: project, profile: null }
+    const opts = { platform: 'linux', env: { PATH: '', HOME: '/home/u' }, run }
+
+    assert.deepEqual(await startCall(cfg, agyItem, opts), {
+      ok: true,
+      state: 'launched',
+      file: process.execPath,
+      resolved: 'local',
+      why: 'no-peer',
+    })
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--harness', 'agy', '--session', ID, '--cwd', project])
+    assert.equal(runs.at(-1)?.opts.cwd, project)
+    assert.equal(runs.at(-1)?.opts.env?.MOKUPILOT_NODE_CALL_HARNESS, undefined)
+
+    const linked = await startCall({ mokupilot: { mode: 'link' } }, agyItem, {
+      ...opts,
+      viewer: { peer: '10.0.0.5', forwardedFor: null },
+    })
+    assert.deepEqual(linked, {
+      ok: true,
+      state: 'link',
+      url: `mokupilot://call?harness=agy&session=${ID}&cwd=${encodeURIComponent(project)}`,
+      resolved: 'link',
+      why: 'mode-link',
+    })
+
+    await startCall(cfg, agyItem, {
+      ...opts,
+      nodeCall: {
+        url: 'http://127.0.0.1:19999/api/mokupilot/node-call/g1',
+        token: 'tok',
+        device: 'server-2',
+        parent: `@server-2:${ID}`,
+        cwd: '/srv/remote',
+      },
+    })
+    assert.deepEqual(runs.at(-1)?.args, ['call', '--harness', 'agy', '--session', ID, '--cwd', '/srv/remote'])
+    assert.equal(runs.at(-1)?.opts.env?.MOKUPILOT_NODE_CALL_HARNESS, 'agy')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

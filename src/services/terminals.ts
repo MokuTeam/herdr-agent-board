@@ -13,6 +13,7 @@
 import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { herdr as realHerdr, herdrText as realHerdrText } from '../adapters/herdr.ts'
+import { createHerdrSocket, type HerdrSocket, HerdrSocketTransportError } from '../adapters/herdr-socket.ts'
 import { isRecord, replaceFile } from '../adapters/json-store.ts'
 import { terminalsFile } from '../adapters/paths.ts'
 import { herdrCalls } from '../core/terminal/term-keys.ts'
@@ -31,6 +32,11 @@ const FURNITURE_MS = 10_000
 // (8 s, hooks/useTerminal.ts): once it gave up on a request, nothing of it is typed any more.
 const CALL_MS = 3000
 const LATE_MS = 4000
+// How long a shell identity or agent-pane session check stays valid across a burst of keys.
+const CHECK_TTL_MS = 3000
+const MAX_ORDER_STATES = 512
+// Extra short follow-up reads after input so apps that redraw ~30-60 ms later echo before the 120 ms tick.
+export const POKE_READS_MS: readonly number[] = [45, 150]
 
 /** The web board's terminal is on unless config.json says otherwise: only a missing setting or true. */
 export const terminalOn = (cfg: Config): boolean => cfg.terminal === undefined || cfg.terminal === true
@@ -102,6 +108,28 @@ export type TermMessage =
 
 export type TermResult = { ok: true; [extra: string]: unknown } | { ok: false; error: string; why?: string }
 
+/** Per-input ordering from a single client so pipelined HTTP POSTs execute strictly in typed order. */
+export interface TermInputOrder {
+  client: string
+  seq: number
+}
+
+/** Per-input timing trace (only created when debug timing is enabled). */
+export interface TermInputTrace {
+  startedAt: number
+  target: string
+  via?: 'socket' | 'cli'
+  checkMs?: number
+  checkCached?: boolean
+  queueMs?: number
+  sendMs?: number
+  sendCalls?: number
+  pokedAt?: number
+  pokeReadMs?: number
+  firstFrameMs?: number
+  firstFrameRead?: number
+}
+
 /** The session as the terminal reads it. */
 export type TermItem = Pick<Item, 'key' | 'session' | 'pane' | 'cwd'> & { sleeping?: boolean | undefined }
 
@@ -112,10 +140,16 @@ export interface TerminalsOptions {
   /** The herdr CLI (tests pass fakes). */
   herdr?: Herdr
   herdrText?: HerdrText
+  /** Direct herdr socket client (null disables; defaults to createHerdrSocket() when using real herdr). */
+  socket?: HerdrSocket | null
   /** Where the shells it opened are kept. */
   file?: string
   /** A shell went away by itself: the page's list of them changed. */
   onChange?: () => void
+  /** Where debug timing lines go when enabled. */
+  log?: (line: string) => void
+  /** Debug timing flag (defaults to BOARD_TERM_TIMING=1). */
+  timing?: boolean | (() => boolean)
   now?: () => number
   sleep?: (ms: number) => Promise<void>
 }
@@ -127,9 +161,21 @@ export interface Terminals {
   ): Promise<{ ok: true; pane: string; cwd: unknown; created: boolean } | { ok: false; error: string; why?: string }>
   closeShell(key: string): Promise<{ ok: true }>
   shellOf(key: string): { pane: string; tab: string; cwd: unknown } | null
-  inputPane(item: TermItem, target: string, session: unknown): Promise<{ pane: string } | { error: string }>
-  input(pane: string, steps: unknown): Promise<TermResult>
+  inputPane(
+    item: TermItem,
+    target: string,
+    session: unknown,
+    opts?: { trace?: TermInputTrace },
+  ): Promise<{ pane: string } | { error: string }>
+  input(
+    pane: string,
+    steps: unknown,
+    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal },
+  ): Promise<TermResult>
   watch(pane: string, opts: { shell?: boolean; key?: string | null }, send: (msg: TermMessage) => void): () => void
+  timingEnabled(): boolean
+  startTrace(target: string): TermInputTrace
+  logTrace(pane: string, trace: TermInputTrace, err?: string): void
   keys(): string[]
   prune(): Promise<void>
   stopAll(): void
@@ -164,7 +210,7 @@ function loadShells(file: string): Record<string, ShellRecord> {
 
 interface Reader {
   add(send: (msg: TermMessage) => void): () => void
-  poke(): void
+  poke(trace?: TermInputTrace): void
   end(last?: TermMessage): void
 }
 
@@ -176,16 +222,99 @@ interface Reader {
 export function createTerminals({
   herdr = realHerdr,
   herdrText = realHerdrText,
+  socket,
   file = terminalsFile(),
   onChange = () => {},
+  log = line => console.error(line),
+  timing = () => process.env.BOARD_TERM_TIMING === '1',
   now = () => Date.now(),
   sleep = ms => new Promise(r => setTimeout(r, ms)),
 }: TerminalsOptions = {}): Terminals {
+  const ownedSocket = socket === undefined && herdr === realHerdr && herdrText === realHerdrText
+  const sock: HerdrSocket | null = socket !== undefined ? socket : ownedSocket ? createHerdrSocket() : null
+
+  const timingEnabled = (): boolean => (typeof timing === 'function' ? timing() : Boolean(timing))
+  const startTrace = (target: string): TermInputTrace => ({ startedAt: now(), target })
+  const logTrace = (pane: string, trace: TermInputTrace, err?: string): void => {
+    const readStr = trace.pokeReadMs !== undefined ? `${trace.pokeReadMs}ms` : 'none'
+    const afterSend =
+      trace.firstFrameMs !== undefined && trace.pokedAt !== undefined
+        ? Math.max(0, trace.startedAt + trace.firstFrameMs - trace.pokedAt)
+        : 0
+    const frameStr =
+      trace.firstFrameMs !== undefined
+        ? `${trace.firstFrameMs}ms(afterSend=${afterSend}ms,read#${trace.firstFrameRead ?? 0})`
+        : 'none'
+    const viaStr = trace.via ? ` via=${trace.via}` : ''
+    log(
+      `term timing ${pane || 'none'} target=${trace.target}${viaStr} check=${trace.checkMs ?? 0}ms(${trace.checkCached ? 'cached' : 'live'}) queue=${trace.queueMs ?? 0}ms send=${trace.sendMs ?? 0}ms read=${readStr} frame=${frameStr}${err ? ` err=${err}` : ''}`,
+    )
+  }
+
+  async function withSocket<T>(fn: (s: HerdrSocket) => Promise<T>, fallback: () => Promise<T>): Promise<T> {
+    if (!sock) return fallback()
+    try {
+      return await fn(sock)
+    } catch (err) {
+      if (err instanceof HerdrSocketTransportError) return fallback()
+      throw err
+    }
+  }
+
+  async function readPane(pane: string): Promise<{ text: string; revision: number | null }> {
+    if (sock) {
+      try {
+        const res = await sock.call<unknown>(
+          'pane.read',
+          { pane_id: pane, source: 'recent_unwrapped', lines: READ_LINES, format: 'ansi', strip_ansi: false },
+          5000,
+        )
+        const read = isRecord(res) && isRecord(res.read) ? res.read : null
+        if (read && typeof read.text === 'string') {
+          return { text: read.text, revision: typeof read.revision === 'number' ? read.revision : null }
+        }
+      } catch (err) {
+        if (!(err instanceof HerdrSocketTransportError)) throw err
+      }
+    }
+    const text = await herdrText(
+      ['pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', String(READ_LINES), '--ansi'],
+      5000,
+    )
+    return { text, revision: null }
+  }
   const shells = loadShells(file)
   const readers = new Map<string, Reader>() // pane -> reader
   const queues = new Map<string, Promise<TermResult>>() // pane -> the promise of the input typed last
   const opening = new Map<string, ReturnType<Terminals['openShell']>>() // session key -> the shell being opened
   const age = (rec: ShellRecord | undefined) => now() - Number(rec?.at ?? 0)
+
+  // Agent pane session check cache (same TTL as shell identity checks) and in-flight coalescing.
+  const agentChecked = new Map<string, { session: string | null; at: number }>()
+  const agentChecking = new Map<string, { session: string | null; promise: Promise<boolean> }>()
+
+  // Per-(pane, client) reorder buffer for pipelined input POSTs.
+  type OrderWaiter = { wake: () => void; timer: ReturnType<typeof setTimeout> }
+  interface OrderState {
+    next: number
+    failed: boolean
+    touchedAt: number
+    waiting: Map<number, OrderWaiter>
+  }
+  const orders = new Map<string, OrderState>()
+  const orderKey = (pane: string, client: string) => `${pane}\0${client}`
+  const failPaneOrders = (pane: string): void => {
+    const prefix = `${pane}\0`
+    for (const [k, st] of orders) {
+      if (!k.startsWith(prefix)) continue
+      st.failed = true
+      for (const w of [...st.waiting.values()]) {
+        clearTimeout(w.timer)
+        w.wake()
+      }
+      if (!st.waiting.size) orders.delete(k)
+    }
+  }
 
   function save(): void {
     try {
@@ -257,7 +386,10 @@ export function createTerminals({
   async function identity(rec: ShellRecord): Promise<'same' | 'gone' | 'other'> {
     let answer: unknown
     try {
-      answer = await herdr(['pane', 'get', rec.pane], 5000)
+      answer = await withSocket(
+        s => s.call('pane.get', { pane_id: rec.pane }, 5000),
+        () => herdr(['pane', 'get', rec.pane], 5000),
+      )
     } catch (err) {
       if (paneGone(err)) return 'gone'
       throw err
@@ -357,13 +489,26 @@ export function createTerminals({
     item: TermItem,
     target: string,
     session: unknown,
+    opts?: { trace?: TermInputTrace },
   ): Promise<{ pane: string } | { error: string }> {
+    const trace = opts?.trace
+    const checkStart = trace ? now() : 0
     if (target === 'shell') {
       const rec = shells[item.key]
-      if (!rec) return { error: 'term.err.noShell' }
+      if (!rec) {
+        if (trace) {
+          trace.checkMs = now() - checkStart
+          trace.checkCached = false
+        }
+        return { error: 'term.err.noShell' }
+      }
       // Still the shell the board opened: checked again once a burst of keys has paused.
-      if (now() - (checkedAt.get(rec) ?? 0) > 3000) {
+      if (now() - (checkedAt.get(rec) ?? 0) > CHECK_TTL_MS) {
         const state = await identity(rec)
+        if (trace) {
+          trace.checkMs = now() - checkStart
+          trace.checkCached = false
+        }
         if (state !== 'same') {
           forget(item.key)
           void tidyTab(rec)
@@ -371,54 +516,234 @@ export function createTerminals({
           return { error: state === 'gone' ? 'term.err.gone' : 'term.err.noShell' }
         }
         checkedAt.set(rec, now())
+      } else if (trace) {
+        trace.checkMs = now() - checkStart
+        trace.checkCached = true
       }
       return { pane: rec.pane }
     }
     if (target !== 'agent') return { error: 'term.err.target' }
     if (!item.pane) return { error: 'err.noPane' }
     if (item.sleeping) return { error: 'term.err.asleep' }
-    if ((session ?? null) !== (item.session ?? null)) return { error: 'err.sessionChanged' }
-    const answer = await herdr(['agent', 'get', item.pane], 5000)
-    const agent = isRecord(answer) ? answer.agent : null
-    const running = isRecord(agent) && isRecord(agent.agent_session) ? (agent.agent_session.value ?? null) : null
-    if (!isRecord(agent) || running !== (item.session ?? null)) return { error: 'err.sessionChanged' }
-    return { pane: item.pane }
+    const expected = item.session ?? null
+    if ((session ?? null) !== expected) return { error: 'err.sessionChanged' }
+    const hit = agentChecked.get(item.pane)
+    if (hit && hit.session === expected && now() - hit.at <= CHECK_TTL_MS) {
+      if (trace) {
+        trace.checkMs = now() - checkStart
+        trace.checkCached = true
+      }
+      return { pane: item.pane }
+    }
+    const paneId = item.pane
+    let pending = agentChecking.get(paneId)
+    if (!pending || pending.session !== expected) {
+      const promise = withSocket(
+        s => s.call('agent.get', { target: paneId }, 5000),
+        () => herdr(['agent', 'get', paneId], 5000),
+      )
+        .then(answer => {
+          const agent = isRecord(answer) ? answer.agent : null
+          const running = isRecord(agent) && isRecord(agent.agent_session) ? (agent.agent_session.value ?? null) : null
+          return isRecord(agent) && running === expected
+        })
+        .finally(() => {
+          if (agentChecking.get(paneId)?.promise === promise) agentChecking.delete(paneId)
+        })
+      pending = { session: expected, promise }
+      agentChecking.set(paneId, pending)
+    }
+    const ok = await pending.promise
+    if (trace) {
+      trace.checkMs = now() - checkStart
+      trace.checkCached = false
+    }
+    if (!ok) {
+      agentChecked.delete(paneId)
+      return { error: 'err.sessionChanged' }
+    }
+    agentChecked.set(paneId, { session: expected, at: now() })
+    return { pane: paneId }
   }
 
   /**
    * Type steps into a pane: checked first (core/terminal/term-keys.ts), then sent in order, one
    * request after the other for the same pane. { ok } or { ok: false, error: <text key>, why }.
    */
-  function input(pane: string, steps: unknown): Promise<TermResult> {
+  async function input(
+    pane: string,
+    steps: unknown,
+    opts?: { trace?: TermInputTrace; order?: TermInputOrder; signal?: AbortSignal },
+  ): Promise<TermResult> {
+    const trace = opts?.trace
+    const order = opts?.order
+    const validOrder = !!order && !!order.client && Number.isInteger(order.seq) && order.seq >= 1
+    let state: OrderState | undefined
+    if (validOrder) {
+      const t = now()
+      const key = orderKey(pane, order.client)
+      state = orders.get(key)
+      if (!state) {
+        while (orders.size >= MAX_ORDER_STATES) {
+          let oldestKey: string | null = null
+          let oldestAt = Number.POSITIVE_INFINITY
+          for (const [k, st] of orders) {
+            if (st.waiting.size === 0 && st.touchedAt < oldestAt) {
+              oldestAt = st.touchedAt
+              oldestKey = k
+            }
+          }
+          if (!oldestKey) break
+          orders.delete(oldestKey)
+        }
+        state = { next: 1, failed: false, touchedAt: t, waiting: new Map() }
+        orders.set(key, state)
+      }
+      state.touchedAt = t
+    }
+
     const checked = herdrCalls(steps)
-    if (checked.error !== undefined) return Promise.resolve({ ok: false, error: 'term.err.input', why: checked.error })
-    const { calls } = checked
+    if (checked.error !== undefined) {
+      if (state && order && order.seq >= state.next) {
+        state.failed = true
+        for (const w of [...state.waiting.values()]) {
+          clearTimeout(w.timer)
+          w.wake()
+        }
+      }
+      if (trace) logTrace(pane, trace, 'term.err.input')
+      return { ok: false, error: 'term.err.input', why: checked.error }
+    }
+
     const received = now()
+    if (state && order) {
+      if (state.failed || order.seq < state.next || state.waiting.has(order.seq)) {
+        if (trace) logTrace(pane, trace, 'term.err.late')
+        return { ok: false, error: 'term.err.late', why: 'order' }
+      }
+      if (order.seq > state.next) {
+        const st = state
+        let timedOut = false
+        await new Promise<void>(resolve => {
+          const seq = order.seq
+          const doneWait = () => {
+            const w = st.waiting.get(seq)
+            if (w) {
+              clearTimeout(w.timer)
+              st.waiting.delete(seq)
+            }
+            opts?.signal?.removeEventListener('abort', onAbort)
+            resolve()
+          }
+          const onAbort = () => doneWait()
+          if (opts?.signal?.aborted) return resolve()
+          opts?.signal?.addEventListener('abort', onAbort, { once: true })
+          const timer = setTimeout(() => {
+            timedOut = true
+            doneWait()
+          }, LATE_MS)
+          timer.unref?.()
+          st.waiting.set(seq, { wake: doneWait, timer })
+        })
+        if (state.failed || opts?.signal?.aborted || timedOut || state.next !== order.seq) {
+          if (timedOut || opts?.signal?.aborted) {
+            state.failed = true
+            for (const w of [...state.waiting.values()]) {
+              clearTimeout(w.timer)
+              w.wake()
+            }
+          }
+          if (trace) logTrace(pane, trace, 'term.err.late')
+          return { ok: false, error: 'term.err.late', why: opts?.signal?.aborted ? 'aborted' : 'late' }
+        }
+      }
+    }
+
+    const { calls } = checked
     // The first call that fails or comes too late stops the rest: an Enter never lands later on
     // its own, after the page gave up on the keys before it.
     const run = async () => {
-      for (const c of calls) {
-        if (now() - received > LATE_MS) throw Object.assign(new Error('late'), { code: 'late' })
-        if (c.keys) await herdr(['pane', 'send-keys', pane, ...c.keys], CALL_MS)
-        else await herdr(['pane', 'send-text', pane, c.text], CALL_MS)
+      const sendStart = now()
+      if (trace) {
+        trace.queueMs = sendStart - received
+        trace.sendCalls = calls.length
+      }
+      try {
+        let via: 'socket' | 'cli' = sock ? 'socket' : 'cli'
+        for (const c of calls) {
+          if (opts?.signal?.aborted || now() - received > LATE_MS)
+            throw Object.assign(new Error('late'), { code: 'late' })
+          if (sock && via === 'socket') {
+            try {
+              // Send each step as its own RPC so herdr never reorders text vs keys inside one call.
+              await sock.call(
+                'pane.send_input',
+                c.keys ? { pane_id: pane, keys: c.keys } : { pane_id: pane, text: c.text },
+                CALL_MS,
+              )
+              continue
+            } catch (err) {
+              // Only fall back to CLI when the write itself never left; never re-send after write.
+              if (!(err instanceof HerdrSocketTransportError) || err.sent) throw err
+              via = 'cli'
+            }
+          }
+          if (c.keys) await herdr(['pane', 'send-keys', pane, ...c.keys], CALL_MS)
+          else await herdr(['pane', 'send-text', pane, c.text], CALL_MS)
+        }
+        if (trace) trace.via = via
+      } finally {
+        if (trace) trace.sendMs = now() - sendStart
       }
     }
     const next = (queues.get(pane) ?? Promise.resolve()).then(run, run)
     const done: Promise<TermResult> = next.then(
       () => ({ ok: true }),
       // herdr's error code only: a failed call's message can carry the text it was typing.
-      err => ({
-        ok: false,
-        error: paneGone(err) ? 'term.err.gone' : codeOf(err) === 'late' ? 'term.err.late' : 'term.err.herdr',
-        why: paneGone(err) ? '' : String(codeOf(err) || 'no answer'),
-      }),
+      err => {
+        if (paneGone(err)) {
+          agentChecked.delete(pane)
+          failPaneOrders(pane)
+        }
+        return {
+          ok: false,
+          error: paneGone(err) ? 'term.err.gone' : codeOf(err) === 'late' ? 'term.err.late' : 'term.err.herdr',
+          why: paneGone(err) ? '' : String(codeOf(err) || 'no answer'),
+        }
+      },
     )
     queues.set(pane, done)
-    void done.then(() => {
-      if (queues.get(pane) === done) queues.delete(pane)
-      readers.get(pane)?.poke()
-    })
-    return done
+    const result = await done
+    if (queues.get(pane) === done) queues.delete(pane)
+    if (state && order) {
+      state.touchedAt = now()
+      if (result.ok) {
+        state.next = order.seq + 1
+        const w = state.waiting.get(state.next)
+        if (w) {
+          clearTimeout(w.timer)
+          state.waiting.delete(state.next)
+          w.wake()
+        }
+      } else {
+        state.failed = true
+        for (const w of [...state.waiting.values()]) {
+          clearTimeout(w.timer)
+          w.wake()
+        }
+      }
+    }
+    if (!result.ok) {
+      if (trace) logTrace(pane, trace, result.error)
+      return result
+    }
+    const r = readers.get(pane)
+    if (r) r.poke(trace)
+    else if (trace) {
+      trace.pokedAt = now()
+      logTrace(pane, trace)
+    }
+    return result
   }
 
   // ------------------------------------------------------------ reading a pane for the page
@@ -459,6 +784,11 @@ export function createTerminals({
     let failing = '' // why the reads fail, while they do
     let heartbeat: ReturnType<typeof setInterval> | null = null
     let furnished = false
+    let followUps: number[] = []
+    let eventDriven = false
+    let lastRevision: number | null = null
+    let unsubSocket: (() => void) | null = null
+    const pendingTraces = new Set<{ trace: TermInputTrace; reads: number; timer: ReturnType<typeof setTimeout> }>()
 
     const broadcast = (msg: TermMessage) => {
       for (const send of subs) {
@@ -473,19 +803,29 @@ export function createTerminals({
       timer = null
       if (ended || reading) return
       reading = true
+      const tickTraces = [...pendingTraces]
+      const at = now()
+      if (at > pokedAt) followUps = followUps.filter(t => t > at)
       try {
-        const at = now()
         // The screen, and beside it now and then the pane's width (at once: each is a herdr
         // call of its own).
         const wantCols = at - colsAt > 10_000
         if (wantCols) colsAt = at
-        const [text, layout] = await Promise.all([
-          herdrText(
-            ['pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', String(READ_LINES), '--ansi'],
-            5000,
-          ),
-          wantCols ? herdr(['pane', 'layout', '--pane', pane], 5000).catch(() => null) : null,
+        const [{ text, revision }, layout] = await Promise.all([
+          readPane(pane),
+          wantCols
+            ? withSocket(
+                s => s.call('pane.layout', { pane_id: pane }, 5000),
+                () => herdr(['pane', 'layout', '--pane', pane], 5000),
+              ).catch(() => null)
+            : null,
         ])
+        if (revision !== null) lastRevision = revision
+        const readEnd = now()
+        for (const entry of tickTraces) {
+          entry.reads++
+          if (entry.reads === 1) entry.trace.pokeReadMs = readEnd - at
+        }
         if (wantCols) cols = paneCols(isRecord(layout) ? layout.layout : null, pane) ?? cols
         // After a failed read the page is told it works again, even when nothing changed.
         const recovered = failing
@@ -502,6 +842,17 @@ export function createTerminals({
             lines = applyDiff(lines, d)
             if (!same) changedAt = now()
             broadcast(frame(d))
+            if (!same) {
+              const sentAt = now()
+              for (const entry of tickTraces) {
+                if (!pendingTraces.has(entry)) continue
+                clearTimeout(entry.timer)
+                pendingTraces.delete(entry)
+                entry.trace.firstFrameMs = sentAt - entry.trace.startedAt
+                entry.trace.firstFrameRead = entry.reads
+                logTrace(pane, entry.trace)
+              }
+            }
           }
         }
         // Once more while the tab is new: a plugin's pane may have come after the first look.
@@ -512,6 +863,8 @@ export function createTerminals({
       } catch (err) {
         if (paneGone(err)) {
           reading = false
+          agentChecked.delete(pane)
+          failPaneOrders(pane)
           const rec = key ? shells[key] : undefined
           if (shell && key && rec?.pane === pane) {
             forget(key)
@@ -532,15 +885,29 @@ export function createTerminals({
 
     function schedule(delay?: number): void {
       if (ended || timer || !subs.size) return
-      timer = setTimeout(() => void tick(), delay ?? nextDelay({ now: now(), pokedAt, changedAt }))
+      let wait = delay
+      if (wait === undefined) {
+        const target = followUps.shift()
+        if (eventDriven) {
+          wait = target !== undefined ? Math.max(0, target - now()) : 10_000
+        } else {
+          const base = nextDelay({ now: now(), pokedAt, changedAt })
+          wait = target !== undefined ? Math.min(base, Math.max(0, target - now())) : base
+        }
+      }
+      timer = setTimeout(() => void tick(), wait)
       timer.unref?.()
     }
 
     function end(last?: TermMessage): void {
       if (ended) return
       ended = true
+      unsubSocket?.()
+      unsubSocket = null
       if (timer) clearTimeout(timer)
       if (heartbeat) clearInterval(heartbeat)
+      for (const entry of pendingTraces) clearTimeout(entry.timer)
+      pendingTraces.clear()
       if (last) broadcast(last)
       subs.clear()
       if (readers.get(pane) === api) readers.delete(pane)
@@ -556,15 +923,63 @@ export function createTerminals({
           heartbeat = setInterval(() => broadcast({ t: 'ping' }), 15_000)
           heartbeat.unref?.()
         }
-        if (subs.size === 1) schedule(0)
+        if (subs.size === 1) {
+          schedule(0)
+          if (sock && !unsubSocket) {
+            unsubSocket = sock.subscribe(
+              ev => {
+                if (ended || ev.paneId !== pane) return
+                if (ev.event === 'pane_output_changed') {
+                  if (ev.revision > 0 && lastRevision !== null && ev.revision <= lastRevision) return
+                  followUps = []
+                } else if (ev.event !== 'pane_closed') {
+                  return
+                }
+                if (reading) {
+                  again = true
+                  return
+                }
+                if (timer) clearTimeout(timer)
+                timer = null
+                schedule(0)
+              },
+              state => {
+                if (ended) return
+                const nextDriven = state.connected && state.outputEvents
+                if (eventDriven !== nextDriven) {
+                  eventDriven = nextDriven
+                  if (lines !== null && !reading && subs.size) {
+                    if (timer) clearTimeout(timer)
+                    timer = null
+                    schedule()
+                  }
+                }
+              },
+            )
+          }
+        }
         return () => {
           subs.delete(send)
           if (!subs.size) end()
         }
       },
-      // Keys went in: read again at once, or right after a read that began before they did.
-      poke() {
+      // Keys went in: read again at once, and follow with short reads so slower redraws catch quickly.
+      poke(trace) {
         pokedAt = now()
+        followUps = eventDriven ? [pokedAt + 150] : POKE_READS_MS.map(ms => pokedAt + ms)
+        if (trace) {
+          trace.pokedAt = pokedAt
+          const entry = {
+            trace,
+            reads: 0,
+            timer: setTimeout(() => {
+              if (!pendingTraces.delete(entry)) return
+              logTrace(pane, entry.trace)
+            }, 2000),
+          }
+          entry.timer.unref?.()
+          pendingTraces.add(entry)
+        }
         if (reading) {
           again = true
           return
@@ -602,7 +1017,30 @@ export function createTerminals({
   /** Every pane on show stops being read (the terminal was turned off). */
   function stopAll(): void {
     for (const r of [...readers.values()]) r.end({ t: 'gone' })
+    agentChecked.clear()
+    for (const st of orders.values()) {
+      st.failed = true
+      for (const w of [...st.waiting.values()]) {
+        clearTimeout(w.timer)
+        w.wake()
+      }
+    }
+    orders.clear()
+    if (ownedSocket) sock?.close()
   }
 
-  return { openShell, closeShell, shellOf, inputPane, input, watch, keys, prune, stopAll }
+  return {
+    openShell,
+    closeShell,
+    shellOf,
+    inputPane,
+    input,
+    watch,
+    timingEnabled,
+    startTrace,
+    logTrace,
+    keys,
+    prune,
+    stopAll,
+  }
 }

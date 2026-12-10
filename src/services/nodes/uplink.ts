@@ -4,8 +4,9 @@
 //
 // - Only allowlisted shared-state and cross-session commands (#508, #619, #628, #644, #698;
 //   core/node-uplink.ts UPLINK_COMMANDS); anything else is answered with 126 and a line, whatever
-//   the node sends. Only a session's: a call with no session would be the owner's, and nothing an
-//   owner does comes up a link (#224). Owner-only subcommands (such as `thread open`, `thread share`,
+//   the node sends. Only a session's here: a terminal with no session is the owner's, whose few
+//   commands come up the master relay instead (#780, ownerCall: core/master-relay.ts NODE_CLI_PATH; the
+//   thread reads since #797). Owner-only subcommands (such as `thread open`, `thread share`,
 //   `thread import`, `team join`, `team watch`, `team listen`, `team loop <peer> <n>`) are refused.
 // - Run in this process by each command's own entry (entrypoints/thread-cli.ts threadCmd,
 //   entrypoints/time-cli.ts timeCmd, core/agent-send.ts), as the node's session: its prefixed key
@@ -23,19 +24,29 @@
 //   wait for them.
 // Made by server/app.ts only once config.json has `nodes`.
 import { createHash } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
+import { readCard } from '../../adapters/cards.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
 import { pace } from '../../adapters/pacing.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
-import { addEntry, getEntry, removeEntry } from '../../adapters/schedule-store.ts'
+import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
+import { postUpload } from '../../adapters/send-files.ts'
 import { formatListLines } from '../../core/board-list.ts'
-import { categoryInfo } from '../../core/categories.ts'
-import { DecisionError, decisionsConfig } from '../../core/decisions.ts'
+import { categoryInfo, itemLane } from '../../core/categories.ts'
+import { CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import {
+  type CardDecision,
+  cardDecisionOf,
+  DecisionError,
+  decisionsConfig,
+  durationWords,
+} from '../../core/decisions.ts'
 import { takeEvents } from '../../core/event-stream.ts'
 import { t } from '../../core/lang.ts'
+import { OWNER_THREAD_SUBS } from '../../core/master-relay.ts'
 import {
   fileTooBig,
   isCallId,
@@ -49,6 +60,7 @@ import {
   type UplinkCall,
   type UplinkFile,
   type UplinkResult,
+  type UplinkSettled,
   uplinkCallOf,
 } from '../../core/node-uplink.ts'
 import { nodeKey, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
@@ -60,19 +72,38 @@ import {
   presenceConfig,
   presenceLine,
 } from '../../core/presence.ts'
-import { clip, formatEveryOk, formatRemindOk, parseEveryRest, parseRemindRest, stamp } from '../../core/schedule-cli.ts'
+import {
+  clip,
+  formatEveryOk,
+  formatRemindOk,
+  parseEveryRest,
+  parseRemindRest,
+  scheduleParts,
+  stamp,
+  waitsPart,
+} from '../../core/schedule-cli.ts'
 import { teamConfig } from '../../core/team.ts'
+import { serviceAgents } from '../../core/team-services.ts'
 import type { Actor } from '../../core/time.ts'
 import type { Config, Item } from '../../core/types.ts'
-import { safeName } from '../../core/upload-name.ts'
-import { FILE_MAX_BYTES, FILES_MAX, type Party, threadsConfig } from '../../core/work-threads.ts'
+import { MAX_UPLOAD, safeName } from '../../core/upload-name.ts'
+import { scheduleZone } from '../../core/when.ts'
+import { FILE_MAX_BYTES, FILES_MAX, type Party, type ThreadFile, threadsConfig } from '../../core/work-threads.ts'
 import type { CalCmdContext } from '../../entrypoints/cal-cli.ts'
 import type { ThreadCmdContext } from '../../entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../entrypoints/time-cli.ts'
+import { storeUploadBytes } from '../../server/uploads.ts'
 import type { Known } from '../case-sessions.ts'
+import type { CaseResolvers } from '../work-cases.ts'
 import type { NodeLinks } from './links.ts'
+import type { SpawnFromDeps } from './spawn-from.ts'
 
 export interface UplinkRunner {
+  /**
+   * A sessionless terminal's command on node `device` (#780), relayed as the owner's
+   * (core/master-relay.ts NODE_CLI_PATH): run here as the owner, as on this computer.
+   */
+  ownerCall(device: string, call: { cmd: string; argv: string[]; lane?: string }): Promise<UplinkResult>
   close(): Promise<void>
 }
 
@@ -107,11 +138,23 @@ export interface UplinkRunnerOptions {
   runTeam?: (argv: readonly string[], ctx: { key: string; name: string; lane: string | null }) => Promise<UplinkResult>
   /** Tests: `board decisions`'s entry. */
   runDecisions?: (words: readonly string[], now: number, out: (line: string) => void) => void
+  /**
+   * spawn-agent's start from a node's session (#760, spawn-from.ts): this board's launches, profiles
+   * and herdr. Absent: such a call is refused, and the node starts the session itself.
+   */
+  spawn?: Pick<SpawnFromDeps, 'start' | 'profiles' | 'workspaces' | 'herdrName' | 'dismiss'> & {
+    /** Tests: the board's payload; `GET /api/board` on the web port by default. */
+    payload?: SpawnFromDeps['payload']
+  }
   /** Tests: `board journal`'s entry. */
   runJournal?: (
     args: readonly string[],
     ctx: { cfg: Config; out: (l: string) => void; err: (l: string) => void },
   ) => number
+  /** Tests: settles open thread decisions when a node thread post/done settles an ask. */
+  settleThreadDecisions?: (threadId: string, now: number, o: { session?: string; by?: string }) => void
+  /** Tests: urgent send client helper (`board send --now`, #1126). */
+  sendUrgent?: typeof import('../../adapters/send-urgent.ts').deliverUrgent
 }
 
 /** A stream that ended is asked for again after this long (paced), while the link is online. */
@@ -131,6 +174,16 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 /** What a node says, as it goes into a line: printable, and short. */
 const said = (v: string): string => v.replace(/\p{Cc}/gu, ' ').slice(0, 64)
 const failed = (line: string): UplinkResult => ({ code: 1, out: [], err: [line] })
+
+/** What a question with options adds to its line, as a local `board ask` says it (entrypoints/decisions-cli.ts). */
+const decisionLine = (id: string, defaultAt: number | null, defaultMs: number | null | undefined): string =>
+  `decision ${id}${defaultAt !== null && defaultMs ? ` · default in ${durationWords(defaultMs)}` : ''}`
+
+/** The decision this board holds on its copy of a node session's card (#781), when it is `id`. */
+function heldDecision(key: string, id: string): CardDecision | null {
+  const d = cardDecisionOf(readCard(key)?.decision)
+  return d?.id === id ? d : null
+}
 
 /**
  * The result as the node takes it (core/node-uplink.ts uplinkResultOf): each line at most
@@ -153,12 +206,16 @@ function fit(r: UplinkResult): UplinkResult {
   }
   const out = cut(r.out)
   const err = cut(r.err)
-  if (!out.dropped && !err.dropped) return { code: r.code, out: out.kept, err: err.kept }
+  const decision = r.decision ? { decision: r.decision } : {}
+  const settled = r.settled ? { settled: r.settled } : {}
+  if (!out.dropped && !err.dropped) return { code: r.code, out: out.kept, err: err.kept, ...decision, ...settled }
   const more = out.dropped + err.dropped
   return {
     code: r.code,
     out: out.kept,
     err: [...err.kept, `${more} more lines left out: too long to send to the node`],
+    ...decision,
+    ...settled,
   }
 }
 
@@ -178,6 +235,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   const following = new Map<string, { ac: AbortController; done: Promise<void> }>()
   /** Per device and session, its calls one after another. */
   const chains = new Map<string, Promise<void>>()
+  const threadFileCache = new Map<string, { day: string; path: string }>()
   let closed = false
 
   const online = (id: string): boolean => o.links.link(id)?.state().state === 'online'
@@ -303,17 +361,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     }
   }
 
-  /**
-   * The file `f` of the call, from the node, checked, under `folder`: its path there, why not, or null
-   * when the link could not bring it (the node away, an answer of its that is not the file's), to
-   * be tried again with the call.
-   */
-  async function pull(
+  async function pullBytes(
     id: string,
     callId: string,
     f: UplinkFile,
-    folder: string,
-  ): Promise<string | { error: string } | null> {
+    maxBytes = FILE_MAX_BYTES,
+  ): Promise<Uint8Array | { error: string } | null> {
     const link = o.links.link(id)
     if (!link) return null
     let res: Response
@@ -337,7 +390,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     try {
       for await (const chunk of res.body) {
         size += chunk.length
-        if (size > f.size || size > FILE_MAX_BYTES) return { error: `${f.name}: larger than the node said` }
+        if (size > f.size || size > maxBytes) return { error: `${f.name}: larger than the node said` }
         chunks.push(chunk)
       }
     } catch (err) {
@@ -348,10 +401,61 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const bytes = Buffer.concat(chunks)
     if (bytes.length !== f.size || createHash('sha256').update(bytes).digest('hex') !== f.sha256)
       return { error: `${f.name}: not the file the node named` }
+    return bytes
+  }
+
+  /**
+   * The file `f` of the call, from the node, checked, under `folder`: its path there, why not, or null
+   * when the link could not bring it (the node away, an answer of its that is not the file's), to
+   * be tried again with the call.
+   */
+  async function pull(
+    id: string,
+    callId: string,
+    f: UplinkFile,
+    folder: string,
+  ): Promise<string | { error: string } | null> {
+    const bytes = await pullBytes(id, callId, f, FILE_MAX_BYTES)
+    if (bytes === null || !(bytes instanceof Uint8Array)) return bytes
     mkdirSync(folder, { recursive: true })
     const path = join(folder, safeName(f.name))
     writeFileSync(path, bytes)
     return path
+  }
+
+  async function pushThreadFile(device: string, file: ThreadFile, masterPath: string, ms = FILE_MS): Promise<string> {
+    let bytes: Buffer
+    try {
+      bytes = readFileSync(masterPath)
+    } catch {
+      return masterPath
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const today = new Date().toISOString().slice(0, 10)
+    const key = `${device}\0${sha256}\0${safeName(file.name)}`
+    const cached = threadFileCache.get(key)
+    if (cached?.day === today) return cached.path
+    const link = o.links.link(device)
+    if (link?.state().state !== 'online') return masterPath
+    const fetchNode = (p: string, init: RequestInit) => link.fetch(p, init)
+    const pushed = await postUpload(fetchNode, '/api/upload', file.name, bytes, { 'x-sha256': sha256 }, ms)
+    if (pushed.ok && pushed.path) {
+      if (threadFileCache.size >= 500) threadFileCache.clear()
+      threadFileCache.set(key, { day: today, path: pushed.path })
+      return pushed.path
+    }
+    if (!pushed.ok) o.log(`node ${device}: thread file ${file.name}: ${pushed.error}`)
+    return masterPath
+  }
+
+  const threadFileResolver = (device: string) => {
+    const deadline = Date.now() + 6_000
+    return (file: ThreadFile, masterPath: string) => {
+      const left = deadline - Date.now()
+      return left < 500
+        ? Promise.resolve(masterPath)
+        : pushThreadFile(device, file, masterPath, Math.min(FILE_MS, left))
+    }
   }
 
   /** The web port of this master board. */
@@ -374,17 +478,21 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return { key, item, lane, name }
   }
 
-  /** Items visible to node `id`: master items and that node's own items, never another node's. */
-  const visibleItems = (id: string): Item[] =>
-    o.items().filter(i => {
-      const p = parseNodeKey(i.key)
-      return !p || p.device === id
-    })
+  /**
+   * Items a node's session reaches (#772, epic #763): every machine's of this board, the master's and
+   * each paired device's, as a session on the master reaches them. The caller is still checked to be
+   * a session of the node that sent the call; a Team peer is no device and reaches none of these.
+   */
+  const visibleItems = (): Item[] => o.items()
 
-  /** Resolve a session visible to node `id` by key, unprefixed node session key, session, pane, or name. */
-  function findVisibleSession(id: string, word: string): Item {
+  /** The devices among `targets` whose link is not online now, for `board agents` to say so. */
+  const offlineOf = (targets: readonly { device: string | null }[]): Set<string> =>
+    new Set(targets.flatMap(t => (t.device && !online(t.device) ? [t.device] : [])))
+
+  /** Resolve a session on the board by key, unprefixed node session key, session, pane, or name. */
+  function findVisibleSession(word: string): Item {
     const w = word.toLowerCase()
-    const vis = visibleItems(id)
+    const vis = visibleItems()
     const matches = (i: Item, fields: readonly ('key' | 'session' | 'pane' | 'name' | 'autoName')[]): boolean =>
       fields.some(f => {
         const v = i[f]
@@ -453,8 +561,57 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         return scheduleWriteFrom(id, call)
       case 'unschedule':
         return unscheduleFrom(id, call)
+      case 'schedule':
+        return scheduleFrom(id, call)
+      case 'spawn':
+        return spawnCall(id, call)
+      case 'ask':
+        return askFrom(id, call)
+      case 'workdesk': {
+        const link = o.links.link(id)
+        if (!link || call.files.length) return refused('Workdesk roster requires an authenticated node')
+        try {
+          const { changeNodeWorkerRoster } = await import('../workdesk-workers.ts')
+          const { readWorkdeskNodeSessions } = await import('../workdesk-node-roster.ts')
+          await changeNodeWorkerRoster(o.cfg.workdesk, id, call.session, call.argv, async () => {
+            const sessions = await readWorkdeskNodeSessions(link)
+            return o.links.link(id) === link && link.state().state === 'online' && !o.frozen?.()
+              ? (sessions?.sessions ?? null)
+              : null
+          })
+          return { code: 0, out: [], err: [] }
+        } catch (err) {
+          return failed(messageOf(err))
+        }
+      }
     }
     const sub = call.argv[0] ?? 'help'
+    if (sub === 'turn') {
+      const [, phase, stamp, wait, , marker] = call.argv
+      const at = Number(stamp)
+      if (
+        call.session.startsWith('@') ||
+        call.files.length ||
+        (call.argv.length !== 5 && call.argv.length !== 6) ||
+        (marker !== undefined &&
+          (!CODEX_THREAD_TURN.test(marker) ||
+            !isCodexSession(call.session) ||
+            (phase === 'stop' && marker !== 'codex'))) ||
+        (phase !== 'start' && phase !== 'stop') ||
+        !/^\d{1,15}$/.test(stamp ?? '') ||
+        at <= 0 ||
+        (wait !== '0' && wait !== '1')
+      )
+        return refused('invalid thread turn')
+      const who = sessionOf(id, call.session)
+      if (!who) return refused('not a session of the node')
+      if (threadsConfig(o.cfg.threads)) {
+        const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
+        if (phase === 'start') beginThreadTurn(who.key, at, undefined, marker)
+        else stopThreadTurn(who.key, at, marker === 'codex', wait === '1')
+      }
+      return { code: 0, out: [], err: [] }
+    }
     const not = Object.hasOwn(NOT_FROM_NODE, sub) ? NOT_FROM_NODE[sub] : undefined
     if (not) return refused(not)
     const who = sessionOf(id, call.session)
@@ -482,16 +639,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const err: string[] = []
       const actor: Party = { kind: 'session', key, name }
       // Case files (#488): a case's sessions as this board's cards have them, when it has cases on.
-      const cases = threadsConfig(o.cfg.threads)?.cases
-        ? await (async () => {
-            const { liveOf, namesOf, remindersOf } = await import('../case-sessions.ts')
-            return {
-              live: async (keys: readonly string[]) => liveOf(keys, o.caseItems?.() ?? o.items()),
-              reminders: remindersOf,
-              names: async () => namesOf(o.items()),
-            }
-          })()
-        : undefined
+      const cases = await casesNow()
       const verdictSelf =
         sub === 'verdict' && call.self
           ? 'why' in call.self
@@ -504,19 +652,67 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
                 }
               }
           : undefined
+      // Decisions (#781): a node session's own question with options is held here, for its prefixed key.
+      const decided = sub === 'ask' ? await threadDecisions(key, name, lane) : null
+      let settledCard = null as UplinkSettled | null
+      const settleCtx: Partial<ThreadCmdContext> =
+        sub === 'post' || sub === 'done'
+          ? {
+              settleAsk: async info => {
+                if (decisionsConfig(o.cfg.decisions)) {
+                  try {
+                    const opts = { ...(info.session && { session: info.session }), by: 'agent' }
+                    if (o.settleThreadDecisions) {
+                      o.settleThreadDecisions(info.thread, Date.now(), opts)
+                    } else {
+                      const svc = await import('../decisions.ts')
+                      svc.withDecisionsDb(db => svc.settleThreadDecisions(db, info.thread, Date.now(), opts))
+                    }
+                  } catch {}
+                }
+                if (!info.session || info.session === key)
+                  settledCard = { thread: info.thread, ...(info.question && { question: info.question }) }
+              },
+            }
+          : {}
       const code = await (o.run ?? threadCmd)(argv, {
         cfg: { threads: o.cfg.threads, port: o.cfg.port },
         actor,
         lane,
         idle: false,
+        ...(decided?.ctx ?? {}),
+        ...settleCtx,
         findSession: async word => findSession(word),
+        findNotify: async word => findNotify(word),
+        sessionAgent: async key => {
+          const item = o.find(key) ?? o.items().find(i => i.key === key)
+          const paired = parseNodeKey(key)
+          if (paired && o.links.link(paired.device)?.state().state !== 'online') return null
+          return item?.session === (paired?.key ?? key) ? (item?.agent ?? null) : null
+        },
+        sessionLane: async k => {
+          const item = o.find(k) ?? o.items().find(i => i.key === k)
+          const fromItem = itemLane(item, o.cfg)
+          if (fromItem) return fromItem
+          return !parseNodeKey(k) ? itemLane({ category: readCard(k)?.category, categorySet: true }) : null
+        },
         out: l => out.push(l),
         err: l => err.push(l),
         sendOut: (thread, entry) => sendOut(thread, entry),
+        ...((sub === 'show' || sub === 'brief') && {
+          resolveFile: threadFileResolver(id),
+        }),
         ...(verdictSelf && { self: verdictSelf }),
         ...(cases && { cases }),
       })
-      return { code, out, err }
+      const decision = code === 0 ? decided?.asked() : null
+      return {
+        code,
+        out,
+        err,
+        ...(decision && { decision }),
+        ...(code === 0 && settledCard ? { settled: settledCard } : {}),
+      }
     } catch (err) {
       return failed(messageOf(err))
     } finally {
@@ -525,11 +721,97 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   }
 
   /**
-   * `board send <name|key> "<text>"` in a session of the node (#619, core/agent-send.ts): queued here
-   * for the card it names, signed with the node's session. A node reaches this computer's sessions
-   * and its own, never another node's (design 10, "Trust"): those are not even named to it.
+   * `board thread ask` of a node's session with decisions on here (#781): the question's id and
+   * default reserved and written for its prefixed key, as a local `board thread ask` does for this
+   * computer's; `asked` gives what the node puts on its own card. Null while decisions are off.
    */
-  async function sendFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
+  async function threadDecisions(
+    key: string,
+    name: string,
+    lane: string | null,
+  ): Promise<{ ctx: Partial<ThreadCmdContext>; asked(): CardDecision | null } | null> {
+    const on = decisionsConfig(o.cfg.decisions)
+    if (!on) return null
+    const svc = await import('../decisions.ts')
+    let id: string | null = null
+    const ctx: Partial<ThreadCmdContext> = {
+      decisions: on,
+      // The call is the session's own: the node sends only its own key.
+      own: async () => true,
+      // Options make it a decision here; a plain question stays the node card's ask alone, as before.
+      reserveAsk: async spec =>
+        spec.options.length ? svc.reserveDecision({ key, name, spec, now: Date.now(), device: true }) : undefined,
+      releaseAsk: reserved => svc.releaseDecision(reserved),
+      setAsk: (question, d) => {
+        if (!d?.spec.options.length) return undefined
+        const r = svc.withDecisionsDb(db =>
+          svc.askDecision(db, {
+            key,
+            name,
+            lane,
+            spec: d.spec,
+            ask: question,
+            thread: d.thread,
+            now: Date.now(),
+            device: true,
+            ...(d.reserved && { reserved: d.reserved }),
+          }),
+        )
+        id = r.id
+        return decisionLine(r.id, r.defaultAt, d.spec.defaultMs)
+      },
+    }
+    return { ctx, asked: () => (id ? heldDecision(key, id) : null) }
+  }
+
+  /**
+   * `board ask "<q>" --option ...` in a session of the node (#781): the question with its options
+   * held here for the session's prefixed key (this board's copy of its card's ask and decision, the
+   * record, the default in this board's schedule); the node puts the decision it gets back on its own
+   * card. The words as the node's `board` had them: the flags, then after a lone `--` the text.
+   */
+  async function askFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
+    const who = sessionOf(id, call.session)
+    if (!who) return refused('not a session of the node')
+    const on = decisionsConfig(o.cfg.decisions)
+    if (!on) return failed("decisions are off on the board's computer: ask without --option")
+    const cut = call.argv.indexOf('--')
+    const before = cut < 0 ? call.argv : call.argv.slice(0, cut)
+    const after = cut < 0 ? [] : call.argv.slice(cut + 1)
+    try {
+      const { parseAsk } = await import('../../core/decisions.ts')
+      const svc = await import('../decisions.ts')
+      const spec = parseAsk(before, after, on)
+      const lane = who.lane || call.lane || null
+      const r = svc.withDecisionsDb(db =>
+        svc.askDecision(db, {
+          key: who.key,
+          name: who.name,
+          lane,
+          spec,
+          ask: spec.question,
+          now: Date.now(),
+          device: true,
+        }),
+      )
+      const decision = heldDecision(who.key, r.id)
+      return {
+        code: 0,
+        out: [` · ${decisionLine(r.id, r.defaultAt, spec.defaultMs)}`],
+        err: [],
+        ...(decision && { decision }),
+      }
+    } catch (err) {
+      return failed(messageOf(err))
+    }
+  }
+
+  /**
+   * `board send [--now] <name|key> "<text>" [--file <path>]...` in a session of the node (#619, #1035, #1126):
+   * queued here for the card it names, signed with the node's session (or delivered immediately with `--now`).
+   * On another device, files travel through the master to the target's uploads; on the same device no bytes travel.
+   */
+  async function sendFrom(id: string, call: UplinkCall): Promise<UplinkResult | null> {
     let key: string
     try {
       key = nodeKey(id, call.session)
@@ -537,18 +819,79 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       return refused('not a session of the node')
     }
     const item = o.find(key)
-    const [to = '', ...words] = call.argv
-    const { planSend, targetsOf } = await import('../../core/agent-send.ts')
+    const {
+      appendSendFiles,
+      checkSendFilesMessage,
+      parseSendArgs,
+      planSend,
+      queuedFallbackLine,
+      sendTooBig,
+      targetsOf,
+      typedNowLine,
+    } = await import('../../core/agent-send.ts')
+    const parsed = parseSendArgs(call.argv)
+    if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const plan = planSend({
-      targets: targetsOf(o.items(), own).filter(t => t.device === null || t.device === id),
-      to,
-      message: words.join(' '),
-      from: { key, name: item?.name || item?.autoName || '', device: id },
-      own,
-      now: Date.now(),
-    })
+    const targets = targetsOf(visibleItems(), own)
+    const from = { key, name: item?.name || item?.autoName || '', device: id }
+    const now = Date.now()
+    const make = (msg: string) => planSend({ targets, to: parsed.to, message: msg, from, own, now })
+    let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
+    if (parsed.files.length) {
+      if (plan.target.device === id) {
+        plan = make(appendSendFiles(parsed.message, parsed.files))
+      } else {
+        const msgErr = checkSendFilesMessage(parsed.message)
+        if (msgErr) return failed(msgErr)
+        const [f] = call.files
+        if (call.files.length !== 1 || !f) return failed('files do not match the call')
+        if (f.size > MAX_UPLOAD) return failed(sendTooBig(f.size))
+        const targetLink = plan.target.device !== null ? o.links.link(plan.target.device) : null
+        if (plan.target.device !== null && targetLink?.state().state !== 'online')
+          return failed(`node ${plan.target.device} is offline: files could not be delivered`)
+        const bytes = await pullBytes(id, call.id, f, MAX_UPLOAD)
+        if (bytes === null) return null
+        if (!(bytes instanceof Uint8Array)) return failed(bytes.error)
+        const res = targetLink
+          ? await postUpload(
+              (p, init) => targetLink.fetch(p, init),
+              '/api/upload',
+              'send.tar',
+              bytes,
+              { 'x-unpack': 'tar' },
+              FILE_MS,
+            )
+          : storeUploadBytes(bytes, 'send.tar', { unpack: true })
+        if (!res.ok) return failed(res.error)
+        plan = make(appendSendFiles(parsed.message, res.paths ?? [res.path], res.path))
+        if ('error' in plan && !targetLink) rmSync(res.path, { recursive: true, force: true })
+      }
+      if ('error' in plan) return failed(plan.error)
+    }
+    if (parsed.now) {
+      const [{ deliverUrgent }, { promptOf }] = await Promise.all([
+        import('../../adapters/send-urgent.ts'),
+        import('../../core/schedule-rules.ts'),
+      ])
+      const prompt = promptOf({ ...plan.entry, id: '' }, now)
+      const port = o.webPort?.() ?? (typeof o.cfg.port === 'number' ? o.cfg.port : 12422)
+      const r = await (o.sendUrgent ?? deliverUrgent)({
+        target: plan.target,
+        prompt,
+        port,
+        offline: offlineOf(targets),
+      })
+      if (r.ok) return { code: 0, out: [typedNowLine(plan.target, own)], err: [] }
+      if (!r.queue) return failed(r.error)
+      try {
+        const { addEntry } = await import('../../adapters/schedule-store.ts')
+        addEntry(plan.entry)
+      } catch (err) {
+        return failed(`the board could not take the message: ${messageOf(err)}`)
+      }
+      return { code: 0, out: [queuedFallbackLine(plan.target, own, r.why)], err: [] }
+    }
     try {
       const { addEntry } = await import('../../adapters/schedule-store.ts')
       addEntry(plan.entry)
@@ -559,8 +902,27 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   }
 
   /**
-   * `board agents [--json]` in a session of the node (#628, core/agent-send.ts): lists the cards
-   * this node is allowed to reach — the master's sessions and this node's own, never another node's.
+   * `board agents [--json]` on the master (#628, core/agent-send.ts): every machine's sessions of
+   * the board (#772), a device whose link is not online now marked as such.
+   */
+  async function agentsRun(argv: readonly string[], selfKey?: string): Promise<UplinkResult> {
+    const { agentViewsOf, formatAgentLines, targetsOf } = await import('../../core/agent-send.ts')
+    const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    const targets = targetsOf(visibleItems(), own)
+    const offline = offlineOf(targets)
+    // One view a line (#639): a result's line is cut at RESULT_LINE_MAX, which one array of a
+    // few hundred cards would pass; the lines joined are the same JSON array.
+    if (argv.includes('--json')) {
+      const views = agentViewsOf(targets, { ...(selfKey && { selfKey }), offline }).map(v => JSON.stringify(v))
+      return { code: 0, out: ['[', ...views.map((v, i) => (i < views.length - 1 ? `${v},` : v)), ']'], err: [] }
+    }
+    const lines = formatAgentLines(targets, { ...(selfKey && { selfKey }), own, offline, now: Date.now() })
+    return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: [] }
+  }
+
+  /**
+   * `board agents [--json]` in a session of the node (#628, core/agent-send.ts): every machine's
+   * sessions of the board (#772), a device whose link is not online now marked as such.
    */
   async function agentsFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
     let key: string
@@ -569,17 +931,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     } catch {
       return refused('not a session of the node')
     }
-    const { agentViewsOf, formatAgentLines, targetsOf } = await import('../../core/agent-send.ts')
-    const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const targets = targetsOf(o.items(), own).filter(t => t.device === null || t.device === id)
-    // One view a line (#639): a result's line is cut at RESULT_LINE_MAX, which one array of a
-    // few hundred cards would pass; the lines joined are the same JSON array.
-    if (call.argv.includes('--json')) {
-      const views = agentViewsOf(targets, { selfKey: key }).map(v => JSON.stringify(v))
-      return { code: 0, out: ['[', ...views.map((v, i) => (i < views.length - 1 ? `${v},` : v)), ']'], err: [] }
-    }
-    const lines = formatAgentLines(targets, { selfKey: key, own, now: Date.now() })
-    return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: [] }
+    return agentsRun(call.argv, key)
   }
 
   /**
@@ -659,13 +1011,16 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   /** `board team …` in a session of the node (#698): runs against the master's team service; refuses owner-setup/stream ops. */
   async function teamFrom(id: string, call: UplinkCall): Promise<UplinkResult | null> {
-    const who = sessionOf(id, call.session)
+    // A service agent of this board's (#819) is the same card through any of the owner's boards:
+    // one that calls a node's MCP reaches the team here as itself, in the lane the owner gave it.
+    const service = serviceAgents(o.cfg.team).find(x => x.key === call.session)
+    const who = service ? { key: service.key, name: service.name, lane: service.lane } : sessionOf(id, call.session)
     if (!who) return refused('not a session of the node')
     const why = teamRefusal(call.argv)
     if (why) return refused(why)
     const [op = '', ...more] = call.argv
-    const agentOp = ['post', 'reply', 'thread', 'drafts', 'assign', 'release', 'listen', 'loop'].includes(op)
-    const inboxOp = op === 'inbox'
+    const agentOp = ['post', 'reply', 'react', 'thread', 'drafts', 'assign', 'release', 'listen', 'loop'].includes(op)
+    const inboxOp = op === 'inbox' || op === 'wait'
     const folder = join(store.dir(id), 'uplink', call.id)
     try {
       const { AGENT_USAGE, teamAgents, teamDraftTo, teamFileArg, teamHeaderLine, teamRosterLines } = await import(
@@ -705,8 +1060,17 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         return { code: 0, out: [teamHeaderLine(view), line], err: [] }
       }
       if (inboxOp) {
-        const { teamInbox } = await import('../../entrypoints/team-inbox-cli.ts')
-        const out = await teamInbox(argv.slice(1), { webPort: port, roster: view.roster })
+        const { teamInbox, teamWait, waitFlags, NODE_WAIT_MAX_MS } = await import('../../entrypoints/team-inbox-cli.ts')
+        const ctx = { webPort: port, roster: view.roster }
+        if (op === 'wait') {
+          // The node's call waits 45 s for its answer (entrypoints/node-call.ts): a wait from there is shorter.
+          const w = waitFlags(argv.slice(1))
+          if (!w) return failed(`usage: ${AGENT_USAGE}`)
+          const timeoutMs = Math.min(w.timeoutMs, NODE_WAIT_MAX_MS)
+          const out = await teamWait(ctx, { ...w, timeoutMs, self: async () => ({ key: who.key }) })
+          return { code: 0, out: out.split('\n'), err: [] }
+        }
+        const out = await teamInbox(argv.slice(1), ctx)
         return { code: 0, out: out.split('\n'), err: [] }
       }
       const line = await teamAgents(op, argv.slice(1), {
@@ -719,7 +1083,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
           ...(call.claimed && { claimed: true }),
         }),
         find: async word => {
-          const item = findVisibleSession(id, word)
+          const item = findVisibleSession(word)
           return { key: item.key, ...(item.name && { name: item.name }) }
         },
       })
@@ -734,7 +1098,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   /** `board decisions [--done] [--json]` in a session of the node (#698). */
   async function decisionsFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
     if (!sessionOf(id, call.session)) return refused('not a session of the node')
-    const json = call.argv.includes('--json')
+    return decisionsRun(call.argv)
+  }
+
+  /** `board decisions [--done] [--json]` here, for a node's session or its owner. */
+  async function decisionsRun(argv: readonly string[]): Promise<UplinkResult> {
+    const json = argv.includes('--json')
     if (!decisionsConfig(o.cfg.decisions)) {
       const msg = 'decisions are off on this board (config.json "decisions")'
       return json ? { code: 1, out: [JSON.stringify({ ok: false, error: 'off', message: msg })], err: [] } : failed(msg)
@@ -742,7 +1111,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const out: string[] = []
     try {
       const { decisionsCommand } = await import('../../entrypoints/decisions-cli.ts')
-      ;(o.runDecisions ?? decisionsCommand)(call.argv, Date.now(), l => out.push(...l.split('\n')))
+      ;(o.runDecisions ?? decisionsCommand)(argv, Date.now(), l => out.push(...l.split('\n')))
       return { code: 0, out, err: [] }
     } catch (e) {
       const msg = messageOf(e)
@@ -759,12 +1128,17 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   /** `board journal …` in a session of the node (#698). */
   async function journalFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
     if (!sessionOf(id, call.session)) return refused('not a session of the node')
+    return journalRun(call.argv)
+  }
+
+  /** `board journal …` here, for a node's session or its owner. */
+  async function journalRun(argv: readonly string[]): Promise<UplinkResult> {
     const { node: _node, ...masterCfg } = o.cfg
     const out: string[] = []
     const err: string[] = []
     try {
       const { journalCmd } = await import('../../entrypoints/journal-cli.ts')
-      const code = (o.runJournal ?? journalCmd)(call.argv, {
+      const code = (o.runJournal ?? journalCmd)(argv, {
         cfg: masterCfg as Config,
         out: l => out.push(...l.split('\n')),
         err: l => err.push(...l.split('\n')),
@@ -778,9 +1152,14 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   /** `board presence [here|away|call]` and `board away [on|off]` in a session of the node (#698). */
   async function presenceFrom(id: string, call: UplinkCall): Promise<UplinkResult> {
     if (!sessionOf(id, call.session)) return refused('not a session of the node')
-    const word = (call.argv[0] ?? '').toLowerCase()
+    return presenceRun(call.cmd, call.argv, 'agent')
+  }
+
+  /** `board presence …` and `board away …` here: a node's session switches as an agent, its owner's terminal as the CLI. */
+  function presenceRun(cmd: string, argv: readonly string[], from: PresenceSource): UplinkResult {
+    const word = (argv[0] ?? '').toLowerCase()
     const state: PresenceState | null =
-      call.cmd === 'away'
+      cmd === 'away'
         ? word === '' || word === 'on'
           ? 'away'
           : word === 'off'
@@ -791,8 +1170,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
           : isPresenceState(word)
             ? word
             : null
-    if (call.argv.length > 1 || (word && !state))
-      return failed(call.cmd === 'away' ? 'usage: board away [on|off]' : 'usage: board presence [here|away|call]')
+    if (argv.length > 1 || (word && !state))
+      return failed(cmd === 'away' ? 'usage: board away [on|off]' : 'usage: board presence [here|away|call]')
     if (!presenceConfig(o.cfg.presence)) {
       if (!state)
         return {
@@ -803,21 +1182,29 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       return failed(t('err.presenceOff'))
     }
     if (!state) return { code: 0, out: [presenceLine(currentPresence())], err: [] }
-    const { presence: p, changed } = (o.setPresence ?? ((st, fr) => setPresence(st, 'user', fr)))(state, 'agent')
+    const { presence: p, changed } = (o.setPresence ?? ((st, fr) => setPresence(st, 'user', fr)))(state, from)
     return { code: 0, out: [`ok · ${changed ? '' : 'already '}${p.state}`], err: [] }
   }
 
   /** `board cats` in a session of the node (#698): master categories without leaking master filesystem paths. */
   function catsFrom(id: string, call: UplinkCall): UplinkResult {
     if (!sessionOf(id, call.session)) return refused('not a session of the node')
+    return catsRun()
+  }
+
+  function catsRun(): UplinkResult {
     const known = o.cfg.categories.map(c => `${c.id} (${categoryInfo(o.cfg, c.id).title})`).join(', ')
     return { code: 0, out: [`${known}. A new id makes a new lane.`], err: [] }
   }
 
-  /** `board list` in a session of the node (#698): master sessions and this node's own, without free-text notes or another node's cards. */
+  function listRun(): UplinkResult {
+    return { code: 0, out: formatListLines(visibleItems(), o.cfg, { now: Date.now(), includeNote: false }), err: [] }
+  }
+
+  /** `board list` in a session of the node (#698): every machine's sessions (#772), without free-text notes. */
   function listFrom(id: string, call: UplinkCall): UplinkResult {
     if (!sessionOf(id, call.session)) return refused('not a session of the node')
-    return { code: 0, out: formatListLines(visibleItems(id), o.cfg, { now: Date.now(), includeNote: false }), err: [] }
+    return listRun()
   }
 
   /** `board remind` / `board every` aimed at another session from a node (#698). */
@@ -832,12 +1219,14 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const cleanBefore = before.filter((_, i) => i !== si && i !== si + 1)
     const restArgv = dashes < 0 ? cleanBefore : [...cleanBefore, ...call.argv.slice(dashes)]
     try {
-      const targetItem = findVisibleSession(id, targetWord)
+      const targetItem = findVisibleSession(targetWord)
       const now = Date.now()
       const isMasterTarget = !parseNodeKey(targetItem.key)
       const from = targetItem.key !== who.key ? { key: who.key, name: who.name } : undefined
+      // The owner's clock (#806), whichever computer this master runs on.
+      const zone = scheduleZone(o.cfg.time)
       if (call.cmd === 'remind') {
-        const parsed = parseRemindRest(restArgv, now)
+        const parsed = parseRemindRest(restArgv, now, { zone })
         const e = addEntry({
           key: targetItem.key,
           name: targetItem.name || targetItem.autoName || '',
@@ -850,9 +1239,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
           next: parsed.at,
           by: 'agent',
         })
-        return { code: 0, out: [formatRemindOk(e.id, parsed.at, now, parsed.idle, parsed.text)], err: [] }
+        return { code: 0, out: [formatRemindOk(e.id, parsed.at, now, parsed.idle, parsed.text, '', zone)], err: [] }
       }
-      const parsed = parseEveryRest(restArgv, now)
+      const parsed = parseEveryRest(restArgv, now, { zone })
       const e = addEntry({
         key: targetItem.key,
         name: targetItem.name || targetItem.autoName || '',
@@ -867,7 +1256,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       })
       return {
         code: 0,
-        out: [formatEveryOk(e.id, parsed.cron.expr, parsed.next, now, parsed.idle, parsed.text)],
+        out: [formatEveryOk(e.id, parsed.cron.expr, parsed.next, now, parsed.idle, parsed.text, '', zone)],
         err: [],
       }
     } catch (e) {
@@ -875,14 +1264,67 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     }
   }
 
-  /** `board unschedule <id>` from a node (#698): removes an entry belonging to or created by the calling node session. */
+  /** spawn-agent's start from a node's session (#760): placed by this board (spawn-from.ts). */
+  async function spawnCall(id: string, call: UplinkCall): Promise<UplinkResult> {
+    const who = sessionOf(id, call.session)
+    if (!who) return refused('not a session of the node')
+    const s = o.spawn
+    if (!s) return refused('spawn-agent is not taken from a node by this board')
+    const payload =
+      s.payload ??
+      (async (): Promise<Record<string, unknown> | null> => {
+        try {
+          const res = await fetch(`http://127.0.0.1:${webPort()}/api/board`, { signal: AbortSignal.timeout(5000) })
+          const body: unknown = await res.json()
+          return res.ok && isRecord(body) ? body : null
+        } catch {
+          return null
+        }
+      })
+    const { spawnFrom } = await import('./spawn-from.ts')
+    return spawnFrom(id, { key: who.key, item: who.item, lane: who.lane || call.lane || null }, call, {
+      cfg: o.cfg,
+      start: s.start,
+      payload,
+      profiles: s.profiles,
+      online: online,
+      workspaces: s.workspaces,
+      herdrName: s.herdrName,
+      ...(s.dismiss && { dismiss: s.dismiss }),
+      // Sent again before it was answered (this board started over meanwhile): not a second start.
+      taken: () => {
+        try {
+          store.rememberCall(id, call.id, {
+            code: 1,
+            out: [],
+            err: ["the board's computer took this start already: see the board before starting it again"],
+          })
+        } catch (err) {
+          o.log(`node ${id}: the uplink's ledger: ${messageOf(err)}`)
+        }
+      },
+    })
+  }
+
+  /**
+   * `board unschedule <id>` from a node (#698): removes an entry belonging to or created by the calling
+   * node session. `all` (#806): every entry this board holds for that session (its key here is
+   * `@<node>:<session>`), as `board unschedule all` on the node removes its own there.
+   */
   function unscheduleFrom(id: string, call: UplinkCall): UplinkResult {
     const who = sessionOf(id, call.session)
     if (!who) return refused('not a session of the node')
     const raw = call.argv[0] ?? ''
     if (!raw) return failed('usage: board unschedule <id>')
-    if (raw.toLowerCase() === 'all')
-      return refused("board unschedule all is for this session's local schedule on the node")
+    if (raw.toLowerCase() === 'all') {
+      const mine = listEntries().filter(e => e.key === who.key)
+      const n = mine.filter(e => removeEntry(e.id)).length
+      return {
+        code: 0,
+        out: [`ok · removed ${n} ${n === 1 ? 'entry' : 'entries'} held by the board's computer`],
+        err: [],
+      }
+    }
     const entryId = raw.toLowerCase()
     const existing = getEntry(entryId)
     if (!existing) return failed(`no entry "${raw}"; see board schedule`)
@@ -899,6 +1341,26 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     }
   }
 
+  /**
+   * `board schedule` from a node (#806): the entries this board holds for the calling session (its
+   * key here is `@<node>:<session>`: a handover brought them, or another session set them for it),
+   * a line each as the node lists its own, on the owner's clock. Nothing of other sessions.
+   */
+  function scheduleFrom(id: string, call: UplinkCall): UplinkResult {
+    const who = sessionOf(id, call.session)
+    if (!who) return refused('not a session of the node')
+    const now = Date.now()
+    const zone = scheduleZone(o.cfg.time)
+    const out = listEntries()
+      .filter(e => e.key === who.key)
+      .map(e =>
+        [...scheduleParts(e, now, zone), waitsPart(e, zone), e.text ? clip(e.text, 80) : '']
+          .filter(Boolean)
+          .join(' · '),
+      )
+    return { code: 0, out, err: [] }
+  }
+
   /** A session on the board by its name, pane or key, as `board thread` finds one on this computer. */
   function findSession(word: string): Party | null {
     const w = word.toLowerCase()
@@ -912,6 +1374,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const [item] = items
     if (item) return { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) }
     return UUID.test(word) || /^pane-\S+$/.test(word) ? { kind: 'session', key: word, name: word.slice(0, 8) } : null
+  }
+
+  /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
+  async function findNotify(word: string) {
+    const { findNotifyTarget } = await import('../work-threads.ts')
+    const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    return findNotifyTarget(visibleItems(), word, own)
   }
 
   /** An entry of a shared thread, sent by this board as `board thread` on this computer has it sent (#394). */
@@ -933,9 +1402,99 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     }
   }
 
+  /** Case files (#488): a case's sessions as this board's cards have them, while it has cases on. */
+  async function casesNow(): Promise<CaseResolvers | undefined> {
+    if (!threadsConfig(o.cfg.threads)?.cases) return undefined
+    const { liveOf, namesOf, remindersOf } = await import('../case-sessions.ts')
+    return {
+      live: async (keys: readonly string[]) => liveOf(keys, o.caseItems?.() ?? o.items()),
+      reminders: remindersOf,
+      names: async () => namesOf(o.items()),
+    }
+  }
+
+  /**
+   * A sessionless terminal's command on node `id` (#780): the owner's, as `board …` outside a session
+   * on this computer runs it. A file the command names stays on the node: those run in a session.
+   */
+  async function ownerCall(id: string, call: { cmd: string; argv: string[]; lane?: string }): Promise<UplinkResult> {
+    if (!o.links.link(id)) return refused('not a device of this board')
+    const { node: _node, ...masterCfg } = o.cfg
+    const argv = [...call.argv]
+    const sub = argv[0] ?? 'list'
+    const out: string[] = []
+    const err: string[] = []
+    try {
+      switch (call.cmd) {
+        case 'time': {
+          if (sub === 'import') return refused('board time import from a node runs in a session: its file goes with it')
+          const { timeCmd } = await import('../../entrypoints/time-cli.ts')
+          const code = await (o.runTime ?? timeCmd)(argv, {
+            cfg: masterCfg as Config,
+            actor: 'user',
+            // The lane the terminal's folder maps to on the node, as `board time` there takes it (#780).
+            lane: call.lane ?? null,
+            out: l => out.push(...l.split('\n')),
+          })
+          return fit({ code, out, err })
+        }
+        case 'cal': {
+          if (sub === 'push') return refused('board cal push from a node runs in a session: its file goes with it')
+          const { calCmd } = await import('../../entrypoints/cal-cli.ts')
+          const code = await (o.runCal ?? calCmd)(argv, {
+            cfg: masterCfg as Config,
+            actor: 'user',
+            out: l => out.push(...l.split('\n')),
+            err: l => err.push(...l.split('\n')),
+          })
+          return fit({ code, out, err })
+        }
+        case 'thread': {
+          // The reads alone (#797): a write is a session's, which goes up as one.
+          if (!OWNER_THREAD_SUBS.has(sub))
+            return refused(`board thread ${said(sub)} from a node's terminal runs in a session`)
+          const { threadCmd } = await import('../../entrypoints/thread-cli.ts')
+          const cases = await casesNow()
+          const code = await (o.run ?? threadCmd)(argv, {
+            cfg: { threads: o.cfg.threads, port: o.cfg.port },
+            actor: { kind: 'owner' },
+            lane: null,
+            idle: false,
+            findSession: async word => findSession(word),
+            findNotify: async word => findNotify(word),
+            out: l => out.push(l),
+            err: l => err.push(l),
+            ...((sub === 'show' || sub === 'brief') && {
+              resolveFile: (file, masterPath) => pushThreadFile(id, file, masterPath),
+            }),
+            ...(cases && { cases }),
+          })
+          return fit({ code, out, err })
+        }
+        case 'journal':
+          return fit(await journalRun(argv))
+        case 'decisions':
+          return fit(await decisionsRun(argv))
+        case 'presence':
+        case 'away':
+          return presenceRun(call.cmd, argv, 'cli')
+        case 'cats':
+          return catsRun()
+        case 'agents':
+          return fit(await agentsRun(argv))
+        case 'list':
+          return fit(listRun())
+      }
+      return refused(`board ${said(call.cmd)} is not taken from a node's terminal: run it in a session`)
+    } catch (e) {
+      return fit({ code: 1, out, err: [...err, ...messageOf(e).split('\n')] })
+    }
+  }
+
   const off = o.links.onChange(changed)
 
   return {
+    ownerCall,
     async close() {
       closed = true
       off()

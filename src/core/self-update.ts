@@ -40,6 +40,8 @@ export function autoUpdateConfig(raw: unknown): AutoUpdateConfig {
 export type SkipReason =
   | 'node'
   | 'no-checkout'
+  | 'archive-dirty'
+  | 'archive'
   | 'detached'
   | 'no-upstream'
   | 'dirty'
@@ -56,6 +58,8 @@ export type FailReason = 'install' | 'merge' | 'installer' | 'not-back' | 'wake'
 export const SKIP_REASONS: readonly SkipReason[] = [
   'node',
   'no-checkout',
+  'archive-dirty',
+  'archive',
   'detached',
   'no-upstream',
   'dirty',
@@ -169,7 +173,11 @@ export const LOCK_FILES = ['package.json', 'bun.lock'] as const
 export const INSTALLER_INPUTS = [
   'src/entrypoints/install.ts',
   'src/core/install-plan.ts',
+  'src/core/agy-hooks.ts',
+  'src/adapters/agy-hooks.ts',
   'src/adapters/hook-settings.ts',
+  'src/core/mcp-register.ts',
+  'src/adapters/mcp-register.ts',
   'src/adapters/agents-skill.ts',
   'src/adapters/launchers.ts',
   'src/core/wake/launchers.ts',

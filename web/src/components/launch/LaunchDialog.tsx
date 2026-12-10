@@ -30,6 +30,7 @@ export type LaunchHandlers = Pick<
   | 'submit'
   | 'name'
   | 'newWorkspace'
+  | 'newFolder'
   | 'workspace'
   | 'worktree'
   | 'branch'
@@ -37,6 +38,7 @@ export type LaunchHandlers = Pick<
   | 'model'
   | 'effort'
   | 'pickCategory'
+  | 'pickDevice'
   | 'pickAgent'
   | 'pickProfile'
 > & { folder: FolderHandlers }
@@ -47,6 +49,7 @@ export const launchHandlers = (w: LaunchWindow): LaunchHandlers => ({
   submit: w.submit,
   name: w.name,
   newWorkspace: w.newWorkspace,
+  newFolder: w.newFolder,
   workspace: w.workspace,
   worktree: w.worktree,
   branch: w.branch,
@@ -54,6 +57,7 @@ export const launchHandlers = (w: LaunchWindow): LaunchHandlers => ({
   model: w.model,
   effort: w.effort,
   pickCategory: w.pickCategory,
+  pickDevice: w.pickDevice,
   pickAgent: w.pickAgent,
   pickProfile: w.pickProfile,
   folder: w.folder,
@@ -126,6 +130,29 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
           }}
         >
           <div className="group">
+            {view.device.offered && (
+              <div className="row device-row">
+                <span className="row-label">{t('launch.device')}</span>
+                <div className="row-value chips launch-devices">
+                  {view.device.options.map(dev => (
+                    <button
+                      type="button"
+                      key={dev.id}
+                      name="device"
+                      data-device={dev.id}
+                      style={{ '--lane': dev.color }}
+                      aria-pressed={dev.pressed}
+                      disabled={!dev.online}
+                      title={dev.titleAttr || undefined}
+                      onClick={() => on.pickDevice(dev.id)}
+                    >
+                      {dev.title}
+                      {!dev.online && <span className="device-off">{t('launch.deviceOffline')}</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <label className="row">
               <span className="row-label">{t('launch.name')}</span>
               <input
@@ -140,6 +167,19 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
             </label>
             <Note field="name" note={view.notes.name} />
             <FolderPickerView view={folder} note={view.notes.cwd} t={t} on={on.folder} />
+            {view.canCreateFolder && (
+              <label className="row">
+                <span className="row-label" />
+                <span className="row-value">
+                  <input
+                    type="checkbox"
+                    checked={f.newFolder === true}
+                    onChange={e => on.newFolder(e.currentTarget.checked)}
+                  />{' '}
+                  {t('launch.newFolder')}
+                </span>
+              </label>
+            )}
             <div className="row">
               <span className="row-label">{t('row.category')}</span>
               <div className="row-value chips launch-cats">
@@ -274,7 +314,7 @@ export function LaunchDialogView({ view, folder, launcher, t, on, refs }: Launch
               </div>
             </div>
             <Note field="workspace" note={view.notes.workspace} />
-            <div className="row wt-row" hidden={!view.worktree}>
+            <div className="row wt-row" hidden={!view.worktree || f.newFolder}>
               <span className="row-label">{t('launch.worktree')}</span>
               <div className="row-value wt">
                 <label className="wt-toggle">

@@ -2,7 +2,7 @@
 // transcript reads are bounded and cached by size and mtime, as for pi.
 import { readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { isCodexSession, parseCodexConversation, parseCodexTail } from '../core/codex.ts'
 import { modelProblem } from '../core/launch/model.ts'
 import type { TranscriptInfo } from '../core/types.ts'
@@ -16,12 +16,15 @@ export interface CodexHome {
   /** Path to the rollout file for `session`, or null when not found. */
   transcriptPath(session: string | null): string | null
   transcriptInfo(session: string | null): TranscriptInfo | null
-  sessionThread(session: string, limit?: number): SessionThread
+  sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
 }
 
 const DISCOVERY_MS = 1000
 const CARD_WINDOWS = [256 << 10, 2 << 20]
 const THREAD_WINDOWS = [2 << 20, 8 << 20]
+
+/** Root of a rollout located under sessions/YYYY/MM/DD. */
+export const codexHomeOf = (rollout: string): string => dirname(dirname(dirname(dirname(dirname(rollout)))))
 
 const codexRoot = (): string => process.env.CODEX_HOME || join(homedir(), '.codex')
 
@@ -141,15 +144,18 @@ export function createCodexHome(root = codexRoot()): CodexHome {
     }
   }
 
-  function sessionThread(session: string, limit = 40): SessionThread {
+  function sessionThread(session: string, limit = 40, opts?: { textOnly?: boolean }): SessionThread {
     const found = locate(session)
     if (!found) return { conversation: [], queued: [] }
     const { file, st } = found
+    const textOnly = opts?.textOnly === true
+    const need = textOnly ? limit : limit / 3
     try {
-      let conversation = parseCodexConversation([], limit)
+      let conversation = parseCodexConversation([], limit, textOnly)
       for (const bytes of THREAD_WINDOWS) {
-        conversation = parseCodexConversation(readTail(file, st.size, bytes).split('\n'), limit)
-        if (conversation.filter(t => t.role !== 'tool').length >= limit / 3 || bytes >= st.size) break
+        conversation = parseCodexConversation(readTail(file, st.size, bytes).split('\n'), limit, textOnly)
+        const count = textOnly ? conversation.length : conversation.filter(t => t.role !== 'tool').length
+        if (count >= need || bytes >= st.size) break
       }
       return { conversation, queued: [] }
     } catch {

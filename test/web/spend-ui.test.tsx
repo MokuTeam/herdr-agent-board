@@ -392,4 +392,246 @@ describe('Spend UI and detail', () => {
       await Promise.resolve()
     })
   })
+
+  test('SpendPanel renders By device section, offline/old labels, device badges, and updates device counts on lane filter', async () => {
+    const multiReport: SpendReport = {
+      from: '2026-11-17',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      total: { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, total: 1500, responses: 3 },
+      lanes: [
+        {
+          lane: 'atlas',
+          counts: { input: 600, output: 300, cacheRead: 0, cacheWrite: 0, total: 900, responses: 2 },
+          byDay: { '2026-11-23': { input: 600, output: 300, cacheRead: 0, cacheWrite: 0, total: 900, responses: 2 } },
+          sessions: 2,
+        },
+        {
+          lane: 'personal',
+          counts: { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 },
+          byDay: { '2026-11-23': { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 } },
+          sessions: 1,
+        },
+      ],
+      days: [
+        {
+          day: '2026-11-23',
+          counts: { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, total: 1500, responses: 3 },
+          byLane: {
+            atlas: { input: 600, output: 300, cacheRead: 0, cacheWrite: 0, total: 900, responses: 2 },
+            personal: { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 },
+          },
+        },
+      ],
+      sessions: [
+        {
+          key: '@server-1:s2',
+          name: 'node-atlas',
+          lane: 'atlas',
+          agent: 'claude',
+          device: 'server-1',
+          counts: { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 },
+          byDay: { '2026-11-23': { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 } },
+        },
+        {
+          key: 's3',
+          name: 'laptop-pers',
+          lane: 'personal',
+          agent: 'claude',
+          device: 'laptop',
+          counts: { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 },
+          byDay: { '2026-11-23': { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 } },
+        },
+        {
+          key: 's1',
+          name: 'laptop-atlas',
+          lane: 'atlas',
+          agent: 'claude',
+          device: 'laptop',
+          counts: { input: 200, output: 100, cacheRead: 0, cacheWrite: 0, total: 300, responses: 1 },
+          byDay: { '2026-11-23': { input: 200, output: 100, cacheRead: 0, cacheWrite: 0, total: 300, responses: 1 } },
+        },
+      ],
+      devices: [
+        {
+          id: 'laptop',
+          title: 'Laptop',
+          status: 'ok',
+          counts: { input: 600, output: 300, cacheRead: 0, cacheWrite: 0, total: 900, responses: 2 },
+          sessions: 2,
+        },
+        {
+          id: 'server-1',
+          title: 'Server 1',
+          status: 'ok',
+          counts: { input: 400, output: 200, cacheRead: 0, cacheWrite: 0, total: 600, responses: 1 },
+          sessions: 1,
+        },
+        { id: 'server-2', title: 'Server 2', status: 'offline' },
+        { id: 'server-3', title: 'Server 3', status: 'old' },
+      ],
+    }
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(multiReport), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as typeof fetch
+
+    const host = dom.window.document.getElementById('root') as HTMLElement
+    const ctx = board({
+      data: payload({
+        categories: [
+          {
+            id: 'atlas',
+            title: 'Atlas',
+            color: '#007AFF',
+            colorName: 'blue',
+            paths: [],
+            configured: true,
+            fallback: false,
+          },
+          {
+            id: 'personal',
+            title: 'Personal',
+            color: '#34C759',
+            colorName: 'green',
+            paths: [],
+            configured: true,
+            fallback: false,
+          },
+        ],
+        time: { seq: 1, date: '2026-11-23', today: {} },
+      }),
+    })
+
+    root = createRoot(host)
+    await act(async () => {
+      root?.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={ctx}>
+            <PanelProvider>
+              <SpendPanel open={true} onClose={() => {}} />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    const text = host.textContent ?? ''
+    expect(text).toContain('By device')
+    expect(text).toContain('Laptop')
+    expect(text).toContain('Server 1')
+    expect(text).toContain('Server 2')
+    expect(text).toContain('not counted, offline')
+    expect(text).toContain('Server 3')
+    expect(text).toContain('not counted, too old')
+    expect(text).toContain('1.5k')
+
+    // Click Atlas lane chip -> Laptop updates from 900 to 300
+    const atlasBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('Atlas'))
+    expect(atlasBtn).toBeTruthy()
+    await act(async () => {
+      atlasBtn?.click()
+    })
+    const laptopRow = Array.from(host.querySelectorAll('.spend-device-row')).find(el =>
+      el.textContent?.includes('Laptop'),
+    )
+    expect(laptopRow?.textContent).toContain('300')
+    expect(laptopRow?.textContent).toContain('1 session')
+  })
+
+  test('SpendPanel on a node falls back to &local=1 with a local-only note when master relay returns 503/504', async () => {
+    const requested: string[] = []
+    const localReport: SpendReport = {
+      from: '2026-11-17',
+      to: '2026-11-23',
+      zone: 'UTC',
+      lane: null,
+      total: { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 },
+      lanes: [
+        {
+          lane: 'atlas',
+          counts: { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 },
+          byDay: { '2026-11-23': { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 } },
+          sessions: 1,
+        },
+      ],
+      days: [
+        {
+          day: '2026-11-23',
+          counts: { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 },
+          byLane: { atlas: { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 } },
+        },
+      ],
+      sessions: [
+        {
+          key: 's-node',
+          name: 'node-local',
+          lane: 'atlas',
+          agent: 'claude',
+          counts: { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 },
+          byDay: { '2026-11-23': { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, total: 450, responses: 2 } },
+        },
+      ],
+    }
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requested.push(url)
+      if (!url.includes('local=1')) {
+        return new Response(JSON.stringify({ ok: false, error: 'node-master-offline' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify(localReport), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const host = dom.window.document.getElementById('root') as HTMLElement
+    const ctx = board({
+      data: payload({
+        categories: [
+          {
+            id: 'atlas',
+            title: 'Atlas',
+            color: '#007AFF',
+            colorName: 'blue',
+            paths: [],
+            configured: true,
+            fallback: false,
+          },
+        ],
+        time: { seq: 1, date: '2026-11-23', today: {} },
+      }),
+    })
+
+    root = createRoot(host)
+    await act(async () => {
+      root?.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={ctx}>
+            <PanelProvider>
+              <SpendPanel open={true} onClose={() => {}} />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    expect(requested).toEqual([
+      '/api/spend?from=2026-11-17&to=2026-11-23',
+      '/api/spend?from=2026-11-17&to=2026-11-23&local=1',
+    ])
+    const text = host.textContent ?? ''
+    expect(text).toContain('Master is unreachable: showing this device only.')
+    expect(text).toContain('450')
+    expect(text).toContain('node-local')
+  })
 })

@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -454,4 +455,282 @@ test('a key the clone has twice is replaced whole (#611)', async () => {
   assert.deepEqual(await setRepoIdentity(dir, AUTHOR), { ok: true })
   assert.equal(git(dir, 'config', '--local', '--get-all', 'user.email'), AUTHOR.email)
   assert.deepEqual(await repoIdentity(dir), AUTHOR)
+})
+
+// ---------------------------------------------------------------- spawn-agent --trust (#798)
+
+test('trust is read as a boolean: true is kept, false or none leaves no key, any other type is refused as trust (#798)', () => {
+  const plain = launchRequestOf(repoBody())
+  assert.deepEqual(launchRequestOf(repoBody({ trust: true })), { ...plain, trust: true })
+  for (const body of [repoBody(), repoBody({ trust: false })]) {
+    const r = launchRequestOf(body)
+    assert.equal('trust' in r, false)
+    assert.deepEqual(r, plain)
+  }
+  const field = (trust: unknown) => (launchRequestOf(repoBody({ trust })) as { field?: string }).field
+  for (const trust of ['true', 'yes', 1, 0, null, {}, []]) assert.equal(field(trust), 'trust', JSON.stringify(trust))
+})
+
+test('a start with trust gives the node’s own pipeline the option; with none of it the call has two arguments, as before (#798)', async () => {
+  const root = tmp()
+  const calls: unknown[][] = []
+  const { deps } = nodeWith(root, {
+    start: async (...args: unknown[]): Promise<StartResult> => {
+      calls.push(args)
+      return { ok: true, id: String(args[1]) }
+    },
+  })
+  const launch = createNodeLaunch(deps)
+  const [third, fourth, fifth] = [3, 4, 5].map(n => `5d0c6a1e-1111-4222-8333-00000000000${n}`) as [
+    string,
+    string,
+    string,
+  ]
+  const path = { kind: 'path', cwd: root, worktree: null }
+  const answer = (id: string, more: Record<string, unknown> = {}) =>
+    launch.answer(repoBody({ id, source: path, ...more }))
+
+  assert.equal((await answer(ID, { trust: true })).status, 202)
+  assert.equal((await answer(OTHER, { exactSession: true, trust: true })).status, 202)
+  assert.equal((await answer(third, { exactSession: true })).status, 202)
+  assert.equal((await answer(fourth)).status, 202)
+  assert.equal((await answer(fifth, { trust: false })).status, 202)
+  assert.equal(calls.length, 5)
+
+  assert.deepEqual(
+    calls.map(c => c[1]),
+    [ID, OTHER, third, fourth, fifth],
+  )
+  assert.deepEqual(calls[0]?.[2], { trust: true })
+  assert.deepEqual(calls[1]?.[2], { exactSession: true, trust: true })
+  // The starts without trust are the calls they were before: one option for the exact session, none otherwise.
+  assert.deepEqual(calls[2]?.[2], { exactSession: true })
+  assert.equal(calls[3]?.length, 2)
+  assert.equal(calls[4]?.length, 2)
+  // The start's body is the same with or without trust: it is an option of the start, not a field of it.
+  assert.deepEqual(calls[0]?.[0], calls[3]?.[0])
+  assert.equal('trust' in ((calls[0]?.[0] ?? {}) as object), false)
+})
+
+test('an owner service start carries its attribution into the node launch pipeline', async () => {
+  const root = tmp()
+  const calls: unknown[][] = []
+  const { deps } = nodeWith(root, {
+    start: async (...args: unknown[]): Promise<StartResult> => {
+      calls.push(args)
+      return { ok: true, id: String(args[1]) }
+    },
+  })
+  const launch = createNodeLaunch(deps)
+  const by = 'service Atlas %'
+  const body = repoBody({ source: { kind: 'path', cwd: root, worktree: null }, by })
+  assert.deepEqual(launchRequestOf({ ...body, by: 'owner' }), { field: 'by' })
+  assert.equal((await launch.answer(body)).status, 202)
+  assert.deepEqual(calls[0]?.[2], { by })
+})
+
+test('modal workspaceId, newWorkspace, effort, and codex/agy without Claude profile reach the node pipeline (#948)', async () => {
+  const root = tmp()
+  const { deps, starts, profileDir } = nodeWith(root, {
+    workspaces: async () => [
+      { id: 'w7', label: 'atlas' },
+      { id: 'w9', label: 'NodeWork' },
+    ],
+  })
+  // Even without Claude credentials on the node, codex and agy start cleanly.
+  rmSync(join(profileDir, '.credentials.json'))
+  const launch = createNodeLaunch(deps)
+
+  // workspaceId selects the exact target workspace even when its label doesn't match the folder name.
+  const byId = await launch.answer({
+    id: ID,
+    name: 'codex-job',
+    category: 'atlas',
+    profile: '',
+    agent: 'codex',
+    model: 'gpt-5',
+    effort: 'high',
+    message: 'Run tests',
+    workspace: 'CustomLabel',
+    workspaceId: 'w9',
+    source: { kind: 'path', cwd: root, worktree: null },
+  })
+  assert.equal(byId.status, 202)
+  assert.deepEqual(starts[0]?.body, {
+    name: 'codex-job',
+    cwd: root,
+    category: 'atlas',
+    workspace: { id: 'w9', label: 'NodeWork' },
+    message: 'Run tests',
+    worktree: null,
+    agent: 'codex',
+    model: 'gpt-5',
+    effort: 'high',
+  })
+
+  // newWorkspace: true creates a new workspace instead of matching an existing one with the same label.
+  const created = await launch.answer({
+    id: OTHER,
+    name: 'agy-job',
+    category: 'atlas',
+    profile: '',
+    agent: 'agy',
+    model: '',
+    message: '',
+    workspace: 'atlas',
+    newWorkspace: true,
+    source: { kind: 'path', cwd: root, worktree: null },
+  })
+  assert.equal(created.status, 202)
+  assert.deepEqual(starts[1]?.body.workspace, { create: 'atlas' })
+  assert.equal(starts[1]?.body.agent, 'agy')
+})
+
+test('#1145 remote path outside the target roots is refused before a start', async () => {
+  const root = tmp()
+  const { deps, starts, node } = nodeWith(root)
+  Object.assign(node, { folders: 'strict' })
+  mkdirSync(node.workRoot)
+  const outside = join(root, 'outside')
+  mkdirSync(outside)
+  const answer = await createNodeLaunch(deps).answer(repoBody({ source: { kind: 'path', cwd: outside } }))
+  assert.notEqual(answer.status, 202, JSON.stringify(answer))
+  assert.match(JSON.stringify(answer), /outside the configured roots/)
+  assert.equal(starts.length, 0)
+  assert.equal(existsSync(join(root, 'launches')), false)
+})
+
+test('#1145 missing mapped checkout stops before fallback, clone or fetch', async () => {
+  const root = tmp()
+  const { deps, starts, node } = nodeWith(root)
+  Object.assign(node, { folders: 'strict', repos: { 'example.test/acme/atlas': join(root, 'missing') } })
+  mkdirSync(node.workRoot)
+  const gitCalls: string[] = []
+  deps.known = () => {
+    gitCalls.push('known')
+    return []
+  }
+  deps.repo = {
+    clone: async () => {
+      gitCalls.push('clone')
+      return { ok: false, why: 'fixture' }
+    },
+    fetch: async () => {
+      gitCalls.push('fetch')
+      return { ok: false, why: 'fixture' }
+    },
+    state: async () => {
+      gitCalls.push('state')
+      return { ok: false, why: 'fixture' }
+    },
+    move: moveTo,
+    identity: repoIdentity,
+    setIdentity: setRepoIdentity,
+  }
+  const answer = await createNodeLaunch(deps).answer(repoBody())
+  assert.notEqual(answer.status, 202)
+  assert.deepEqual(gitCalls, [])
+  assert.match(JSON.stringify(answer), /configured checkout.*unavailable/)
+  assert.equal(starts.length, 0)
+  assert.deepEqual(readdirSync(node.workRoot), [])
+})
+
+test('#1145 a registered checkout uses its actual origin and preserves allowed worktree isolation', async () => {
+  const root = tmp()
+  const { deps, starts, node } = nodeWith(root)
+  const { bare } = remote(root)
+  mkdirSync(node.workRoot)
+  const own = join(root, 'My Atlas % checkout')
+  const worktreeRoot = join(root, 'worktrees')
+  mkdirSync(worktreeRoot)
+  git(root, 'clone', '--quiet', bare, own)
+  git(own, 'remote', 'set-url', 'origin', 'https://example.test/foreign/atlas.git')
+  Object.assign(node, { folders: 'strict', repos: { 'example.test/acme/atlas': own }, worktreeRoot })
+  const req = repoBody({
+    source: {
+      kind: 'repo',
+      url: 'https://example.test/acme/atlas.git',
+      ref: 'main',
+      subdir: 'src',
+      worktree: { branch: 'fix/one' },
+    },
+  })
+  const denied = await createNodeLaunch(deps).answer(req)
+  assert.match(JSON.stringify(denied), /must be the checkout.*Check its Git origin/)
+  assert.equal(starts.length, 0)
+  assert.deepEqual(readdirSync(worktreeRoot), [])
+  assert.equal(existsSync(join(own, '.git', 'FETCH_HEAD')), false)
+
+  git(own, 'remote', 'set-url', 'origin', 'https://example.test/acme/atlas.git')
+  const allowed = await createNodeLaunch(deps).answer(req)
+  assert.equal(allowed.status, 202, JSON.stringify(allowed))
+  const wanted = join(realpathSync(worktreeRoot), 'My Atlas % checkout', 'fix-one')
+  assert.equal(starts[0]?.body.cwd, join(wanted, 'src'))
+  assert.equal(starts[0]?.body.worktree, null)
+  assert.equal(git(wanted, 'branch', '--show-current'), 'fix/one')
+  assert.equal(git(own, 'branch', '--show-current'), 'main')
+})
+
+test('#1145 Win32 target accepts native aliases and refuses C: paths before writes or a pane', async () => {
+  const root = tmp()
+  const native: Record<string, string> = {
+    'd:\\work': 'D:\\Work',
+    'd:\\work\\project files': 'D:\\Work\\Project Files',
+    'd:\\work\\projec~1': 'D:\\Work\\Project Files',
+    'd:\\work\\link': 'C:\\Outside',
+    'd:\\work\\worktree': 'C:\\Outside',
+    'c:\\outside': 'C:\\Outside',
+  }
+  const { deps, starts, node } = nodeWith(root, {
+    platform: 'win32',
+    realDir: path => {
+      const resolved = native[path.toLowerCase()]
+      if (!resolved) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      return resolved
+    },
+  })
+  Object.assign(node, { folders: 'strict', workRoot: 'd:\\work' })
+  const launch = createNodeLaunch(deps)
+  for (const cwd of ['c:\\OUTSIDE', 'D:\\Work\\link', 'D:\\Work\\worktree', 'D:relative']) {
+    const res = await launch.answer(repoBody({ profile: '', agent: 'codex', source: { kind: 'path', cwd } }))
+    assert.equal(res.status, 400, JSON.stringify(res))
+  }
+  const escaped = await launch.answer(
+    repoBody({
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'D:\\Work\\link\\new', newFolder: true },
+    }),
+  )
+  assert.equal(escaped.status, 400)
+  assert.equal(starts.length, 0)
+  assert.equal(existsSync(join(root, 'launches')), false)
+  const unselected = await launch.answer(
+    repoBody({
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'D:\\Work\\new' },
+    }),
+  )
+  assert.equal(unselected.status, 400)
+  const selected = await launch.answer(
+    repoBody({
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'D:\\Work\\new', newFolder: true },
+    }),
+  )
+  assert.equal(selected.status, 202)
+  assert.equal(starts[0]?.body.cwd, 'D:\\Work\\new')
+  assert.equal(starts[0]?.body.newFolder, true)
+  const accepted = await launch.answer(
+    repoBody({
+      id: OTHER,
+      profile: '',
+      agent: 'codex',
+      source: { kind: 'path', cwd: 'd:\\WORK\\PROJEC~1' },
+    }),
+  )
+  assert.equal(accepted.status, 202)
+  assert.equal(starts[1]?.body.cwd, 'D:\\Work\\Project Files')
 })

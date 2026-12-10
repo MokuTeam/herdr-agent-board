@@ -380,6 +380,22 @@ Not built in this step. On the server only.
   local key). A profile switch restarts Chrome (open pages close). No window manager: a dialog
   opens where Chrome puts it.
 
+### As built: beside main's board MCP and its newer calls (merge of 2026-12)
+
+- **The board's MCP (#811-#814).** Claude Code's HTTP entry cannot send the local key, so on the
+  board's own server the install gives Claude Code the stdio relay agy and pi have (`board mcp
+  --http`, which sends the key, one Bun process a session); Codex, whose entry is HTTP only, gets
+  none there and keeps the board command (the install says so). The profile sync carries the
+  `agent-board` entry neither way, as it does `board-browser`: each side's install writes its own.
+- **main's newer calls to the port** from the board command (`board tail` and the other boardCall
+  ones, `board send --now` and `--file`, `board switch`, `board ns-sessions`, `board team
+  channel`, `board housekeeping start-profile`, `board handoff`, `board nodes sync-functions`)
+  go through localFetch; a node's or a master's own relays (uplink, node-call) are as main has them.
+- **The Team panel there** also deletes, leaves and brings back a channel and reaches the
+  directories and the service agents (ownServerTeam).
+- **The card's acts.** The agent's own browser on its card is `data-act="desk"`; main's browser
+  viewer (#1185) keeps `data-act="browser"`, and its routes come after the desktop's.
+
 ## Testing
 
 - **Unit**: the server mode's listener (on the socket, login required, 12422 untouched), the setup

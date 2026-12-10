@@ -48,6 +48,12 @@ export const SLICE_FILE = '50-agent-board-node.conf'
 export const slicePath = (uid: number | string): string => `/etc/systemd/system/user-${uid}.slice.d/${SLICE_FILE}`
 /** In the node user's home. */
 export const UNIT_PATH = `${NODE_HOME}/.config/systemd/user/herdr.service`
+/** Temp folder on disk for herdr and the agents it spawns, off a tmpfs /tmp (#1049). */
+export const TMP_DIR = `${NODE_HOME}/.cache/tmp`
+/** systemd user drop-in that points herdr.service (and its sessions) at TMP_DIR (#1049). */
+export const TMPDIR_DROPIN = `${UNIT_PATH}.d/tmpdir.conf`
+/** systemd mount unit that mounts /tmp as tmpfs on Ubuntu 26.04 and similar (#1049). */
+export const TMP_MOUNT_UNIT = 'tmp.mount'
 export const PLUGIN_DIR = `${NODE_HOME}/agent-board`
 /** The archive's sha256 the plugin folder was unpacked from: a second Apply with the same archive skips. */
 export const PLUGIN_STAMP = `${PLUGIN_DIR}/.archive-sha256`
@@ -112,6 +118,19 @@ export function sliceDropIn(c: Ceiling): string {
     `MemorySwapMax=${c.swapMaxMb}M`,
     `CPUWeight=${c.cpuWeight}`,
     `TasksMax=${c.tasksMax}`,
+    '',
+  ].join('\n')
+}
+
+/**
+ * The drop-in for herdr's user unit: puts TMPDIR on disk under the node user's home so agent
+ * temp files do not fill a tmpfs /tmp in RAM (#1049).
+ */
+export function tmpdirDropIn(): string {
+  return [
+    `# agent-board: keep temp files off a tmpfs /tmp. ${NOTE}`,
+    '[Service]',
+    `Environment=TMPDIR=${TMP_DIR}`,
     '',
   ].join('\n')
 }

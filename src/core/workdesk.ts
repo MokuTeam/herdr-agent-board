@@ -22,12 +22,18 @@ export type WorkdeskMcpConfig = {
 
 export type WorkdeskConfig = WorkdeskMcpConfig & {
   masters: Map<string, string>
+  verifyProjects?: ReadonlySet<string>
   fallback: string
+  routeNodeMasters?: true
   onlyTaskId?: number
   topologyDeviceId?: string
 }
 
 export const projectKey = (name: string): string => name.trim().toLowerCase()
+
+const legacyMasters = new Map(Object.entries(DEFAULT_MASTERS).map(([project, name]) => [projectKey(project), name]))
+
+export const legacyWorkdeskMaster = (project: string): string | undefined => legacyMasters.get(projectKey(project))
 
 export const object = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
@@ -60,11 +66,12 @@ export function workdeskConfig(raw: unknown): WorkdeskConfig | null {
   const config = object(raw)
   const mcp = workdeskMcpConfig(raw)
   if (!config || !mcp) return null
-  const { masters = {}, fallback = 'Coordinator-backup', onlyTaskId } = config
+  const { masters = {}, fallback = 'Coordinator-backup', onlyTaskId, verifyProjects = [] } = config
   if (!localWord(fallback) || (onlyTaskId !== undefined && !validTaskId(onlyTaskId))) return null
+  if (!Array.isArray(verifyProjects) || !verifyProjects.every(localWord)) return null
   const routes = object(masters)
   if (!routes) return null
-  const mapping = new Map(Object.entries(DEFAULT_MASTERS).map(([project, name]) => [projectKey(project), name]))
+  const mapping = new Map<string, string>()
   for (const [project, name] of Object.entries(routes)) {
     if (!localWord(project) || !localWord(name)) return null
     mapping.set(projectKey(project), name.trim())
@@ -73,7 +80,9 @@ export function workdeskConfig(raw: unknown): WorkdeskConfig | null {
   return {
     ...mcp,
     masters: mapping,
+    ...(verifyProjects.length && { verifyProjects: new Set(verifyProjects.map(projectKey)) }),
     fallback: fallback.trim(),
+    ...(config.routeNodeMasters === true && { routeNodeMasters: true }),
     ...(onlyTaskId !== undefined && { onlyTaskId }),
     ...(typeof device === 'string' && DEVICE_ID.test(device) && { topologyDeviceId: device }),
   }
@@ -107,6 +116,7 @@ export type WorkdeskTask = {
   key?: string
   title: string
   project: string
+  projectKey?: string
   description: string
   acceptance: string
   url: string
@@ -133,12 +143,13 @@ export function workdeskTask(raw: unknown): WorkdeskTask | null {
     (executor_model !== 'codex' && executor_model !== 'claude-opus')
   )
     return null
-  const { key, assignment_id, revision } = task
+  const { key, project_key, assignment_id, revision } = task
   const assignment = validAssignmentId(assignment_id) && validTaskId(revision) ? { id: assignment_id, revision } : null
   return {
     id,
     title,
     project,
+    ...(typeof project_key === 'string' && /^[A-Z]{1,12}$/.test(project_key) && { projectKey: project_key }),
     description,
     acceptance,
     url,

@@ -9,6 +9,8 @@
 // Pure: the wake process reads herdr, the processes and the files, and hands them in.
 import { AGY_AGENT, isAgySession } from '../agy.ts'
 import { sameDir } from '../launch/names.ts'
+import { MODEL_NEEDED, plainModel } from '../resume.ts'
+import { asFreedPlace, type FreedPlace } from './freed.ts'
 
 /** An Antigravity CLI session put to sleep. */
 export interface AgySleeper {
@@ -25,6 +27,11 @@ export interface AgySleeper {
   /** `agy`'s command line as herdr showed it; [] when not known (`launch.agy` is used on resume). */
   argv: string[]
   slept_at: number
+  /** Where it comes back when wake closed its pane (#204, #888). */
+  freed?: FreedPlace
+  /** The terminal and shell pid when kept in its pane (#243, #888). */
+  terminal?: string
+  shellPid?: number
   [extra: string]: unknown
 }
 
@@ -36,11 +43,13 @@ const record = (v: unknown): Record<string, unknown> | null =>
 const time = (v: unknown): v is number => typeof v === 'number' && Math.abs(v) <= 8.64e15
 const text = (v: unknown): v is string => typeof v === 'string'
 const filled = (v: unknown): v is string => typeof v === 'string' && v !== ''
+const pidNum = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0
 
 function asSleeper(key: string, value: unknown): AgySleeper | null {
   const e = record(value)
   if (!e || e.session !== key || !isAgySession(key) || !filled(e.pane) || !text(e.cwd) || !time(e.slept_at)) return null
   if (!Array.isArray(e.argv) || !e.argv.every(text)) return null
+  const freed = asFreedPlace(e.freed)
   return {
     ...e,
     session: key,
@@ -49,6 +58,9 @@ function asSleeper(key: string, value: unknown): AgySleeper | null {
     cwd: e.cwd,
     argv: e.argv,
     slept_at: e.slept_at,
+    ...(freed ? { freed } : {}),
+    ...(filled(e.terminal) ? { terminal: e.terminal } : {}),
+    ...(pidNum(e.shellPid) ? { shellPid: e.shellPid } : {}),
   }
 }
 
@@ -64,21 +76,38 @@ export function asAgySleepers(value: unknown): AgySleepers | null {
   return Object.fromEntries(kept)
 }
 
-/** The line typed into a pane to wake the session; null when `session` is not a conversation UUID. */
-export function agyWakeLine(session: string): string | null {
-  return isAgySession(session) ? `board resume --agy ${session}` : null
+/**
+ * The line typed into a pane to wake the session, with `--model <name>` when one is given (#1117);
+ * null when `session` is not a conversation UUID, or the model is not a plainModel.
+ */
+export function agyWakeLine(session: string, model?: string): string | null {
+  if (!isAgySession(session) || (model !== undefined && !plainModel(model))) return null
+  return `board resume --agy ${session}${model === undefined ? '' : ` --model ${model}`}`
 }
 
-export const AGY_RESUME_USAGE = 'board resume --agy <conversation id>'
+export const AGY_RESUME_USAGE = 'board resume --agy <conversation id> [--model <name>]'
 
-/** `board resume --agy <id>`'s conversation UUID; throws with the usage. */
-export function parseAgyResume(args: readonly string[]): string {
-  const rest = args.filter(a => a !== '--agy')
+/** `board resume --agy <id> [--model <name>]`'s conversation UUID, and the model; throws with the usage. */
+export function parseAgyResumeArgs(args: readonly string[]): { session: string; model?: string } {
+  const rest: string[] = []
+  let model: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const arg = String(args[i])
+    if (arg === '--agy') continue
+    if (arg === '--model') {
+      const value = args[++i]
+      if (value === undefined || !plainModel(value)) throw new Error(`${MODEL_NEEDED}. ${AGY_RESUME_USAGE}`)
+      model = value
+    } else rest.push(arg)
+  }
   if (rest.length !== 1) throw new Error(`which Antigravity session? ${AGY_RESUME_USAGE}`)
   const id = String(rest[0])
   if (!isAgySession(id)) throw new Error(`"${id}" is not an Antigravity conversation id. ${AGY_RESUME_USAGE}`)
-  return id
+  return { session: id, ...(model !== undefined && { model }) }
 }
+
+/** `board resume --agy <id>`'s conversation UUID; throws with the usage. */
+export const parseAgyResume = (args: readonly string[]): string => parseAgyResumeArgs(args).session
 
 // `agy --help` options, by what a wake does with them. Kept: interactive session options
 // (permissions, workspace dirs, agent/model/effort/mode, sandbox, remote, settings). Dropped:
@@ -137,11 +166,13 @@ export function isAgyProgram(program: unknown): boolean {
  * it (or `fallback`, e.g. `launch.agy`, when `argv` is empty): `agy`, the interactive options kept,
  * then `--conversation <session>`. Positional prompts and everything after `--` are left out.
  * Unknown `--name=value` options are kept; an unknown `--name` without `=` returns `{ error }`.
+ * `model` (#1117, `--model`) stands in for the `--model` the command line had.
  */
 export function agyResumeArgv(
   argv: readonly string[],
   session: string,
   fallback: readonly string[] = [AGY_AGENT],
+  model?: string,
 ): { argv: string[] } | { error: string } {
   const source = argv.length ? argv : fallback.length ? fallback : [AGY_AGENT]
   const [first, ...rest] = source
@@ -153,7 +184,9 @@ export function agyResumeArgv(
     if (!arg.startsWith('-') || arg === '-') continue
     const eq = arg.indexOf('=')
     const name = eq > 0 ? arg.slice(0, eq) : arg
-    if (VALUE_KEPT.has(name)) {
+    if (model !== undefined && name === '--model') {
+      if (eq < 0) i++
+    } else if (VALUE_KEPT.has(name)) {
       if (eq > 0) kept.push(arg)
       else if (i + 1 < rest.length) kept.push(arg, String(rest[++i]))
     } else if (VALUE_DROPPED.has(name)) {
@@ -163,7 +196,22 @@ export function agyResumeArgv(
     else if (eq > 0) kept.push(arg)
     else return { error: `its command line has an option wake cannot read: ${arg}` }
   }
-  return { argv: [...kept, '--conversation', session] }
+  return { argv: [...kept, ...(model === undefined ? [] : ['--model', model]), '--conversation', session] }
+}
+
+/**
+ * The command line when agyResumeArgv cannot read the one agy had: launch.agy's as it is, with
+ * `model` (#1117) in place of any --model it names, then the conversation.
+ */
+export function agyFallbackArgv(fallback: readonly string[], session: string, model?: string): string[] {
+  const [program = AGY_AGENT, ...rest] = fallback.length ? fallback : [AGY_AGENT]
+  const kept: string[] = [program]
+  for (let i = 0; i < rest.length; i++) {
+    const arg = String(rest[i])
+    if (model !== undefined && arg === '--model') i++
+    else if (model === undefined || !arg.startsWith('--model=')) kept.push(arg)
+  }
+  return [...kept, ...(model === undefined ? [] : ['--model', model]), '--conversation', session]
 }
 
 /** A pane as herdr's snapshot shows it, the fields read here. */
@@ -191,15 +239,16 @@ export const agySleepLabel = (s: Pick<AgySleeper, 'name'>): string => `💤 ${s.
  */
 export function agySleeperPane(
   snap: Pick<AgySnapshot, 'panes'>,
-  s: Pick<AgySleeper, 'pane' | 'name' | 'cwd'>,
+  s: Pick<AgySleeper, 'pane' | 'name' | 'cwd' | 'freed'>,
 ): AgyPane | undefined {
+  if (s.freed) return undefined
   const p = snap.panes.find(x => x.pane_id === s.pane)
   if (!p || p.agent) return undefined
   return p.label === agySleepLabel(s) || sameDir(p.cwd, s.cwd) ? p : undefined
 }
 
 /** An `agy` sleeper as `GET /sleeping?agents=all` lists it. */
-export interface AgySleepingAnswer {
+export interface AgySleepingAnswer<Agent extends 'agy' | 'codex' = 'agy'> {
   name: string
   /** Its own pane while herdr has it as it was left; '' when it wakes in a new tab. */
   pane: string
@@ -207,12 +256,22 @@ export interface AgySleepingAnswer {
   workspace: string
   slept_at: string
   exited: false
-  agent: 'agy'
+  agent: Agent
   cwd: string
 }
 
 /** Every `agy` sleeper, its pane only while still its own (`agySleeperPane`), its workspace's label as herdr has it now. */
-export function agySleepingOf(snap: AgySnapshot, sleepers: AgySleepers): AgySleepingAnswer[] {
+export function agySleepingOf(snap: AgySnapshot, sleepers: AgySleepers): AgySleepingAnswer[]
+export function agySleepingOf<Agent extends 'agy' | 'codex'>(
+  snap: AgySnapshot,
+  sleepers: AgySleepers,
+  agent: Agent,
+): AgySleepingAnswer<Agent>[]
+export function agySleepingOf(
+  snap: AgySnapshot,
+  sleepers: AgySleepers,
+  agent: 'agy' | 'codex' = AGY_AGENT,
+): AgySleepingAnswer<'agy' | 'codex'>[] {
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   return Object.values(sleepers).map(s => {
     const own = agySleeperPane(snap, s)
@@ -224,18 +283,20 @@ export function agySleepingOf(snap: AgySnapshot, sleepers: AgySleepers): AgySlee
       workspace,
       slept_at: new Date(s.slept_at).toISOString(),
       exited: false,
-      agent: AGY_AGENT,
+      agent,
       cwd: s.cwd,
     }
   })
 }
 
 /** The sleepers whose session runs again in a pane (woken by hand, by the board or after a restart). */
-export function agyWoken(snap: Pick<AgySnapshot, 'panes'>, sleepers: AgySleepers): string[] {
+export function agyWoken(
+  snap: Pick<AgySnapshot, 'panes'>,
+  sleepers: AgySleepers,
+  agent: 'agy' | 'codex' = AGY_AGENT,
+): string[] {
   const running = new Set(
-    snap.panes.flatMap(p =>
-      p.agent === AGY_AGENT && p.agent_session?.value ? [p.agent_session.value.toLowerCase()] : [],
-    ),
+    snap.panes.flatMap(p => (p.agent === agent && p.agent_session?.value ? [p.agent_session.value.toLowerCase()] : [])),
   )
   return Object.keys(sleepers).filter(id => running.has(id.toLowerCase()))
 }

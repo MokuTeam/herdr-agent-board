@@ -96,4 +96,12 @@ test('nothing a route, the phone, the tunnel or Team reaches makes or edits a wa
   assert.deepEqual(using('addWatch'), ['src/adapters/schedule-store.ts', 'src/entrypoints/watch-cli.ts'])
   // updateWatch: the store and the scheduler's probe pass (its bookkeeping, never the command).
   assert.deepEqual(using('updateWatch'), ['src/adapters/schedule-store.ts', 'src/services/watches.ts'])
+  // rekeyWatch: the store, wired by app.ts into the device move alone. It can only change key,
+  // from/movedFrom keys, name and cwd (updating cwd on a move into this computer changes where
+  // the probe runs), never the probe command or its timing.
+  assert.deepEqual(using('rekeyWatch'), [
+    'src/adapters/schedule-store.ts',
+    'src/server/app.ts',
+    'src/services/nodes/move-device.ts',
+  ])
 })

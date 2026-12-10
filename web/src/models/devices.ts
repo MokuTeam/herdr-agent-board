@@ -3,6 +3,13 @@
 // of a start placed on a device (8.3), and the words of a node-offline answer. A board without
 // `nodes` sends no `devices` and no item with a `device`: nothing here draws, the switch is not
 // there, and every filter passes what it passed before.
+import {
+  AUTO_COLOR_COUNT,
+  DEVICE_COLORS,
+  deviceColorFallback,
+  normalizeDeviceColor,
+  resolveDeviceColors,
+} from '../../../src/core/device-color.ts'
 import { type GitLack, gitLacks } from '../../../src/core/git-access.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { NodesPanelSettings } from '../../../src/core/nodes.ts'
@@ -13,15 +20,34 @@ import { ago } from './card.ts'
 import { loggedOut, loginCommand } from './node-setup.ts'
 import type { ProfileOption } from './profiles.ts'
 
+export { DEVICE_COLORS }
+
+/** The automatic colours (#758's seven), in order: the Automatic swatch's wheel (#789). */
+export const AUTO_COLOR_HEXES: readonly string[] = DEVICE_COLORS.slice(0, AUTO_COLOR_COUNT).map(s => s.hex)
+
 type Devices = readonly BoardDevice[] | undefined
 
+/** Whether the board has at least one remote device configured alongside the master. */
+export const hasNodes = (devices: Devices): boolean => !!devices && devices.some(d => d.id !== 'local')
+
+const isLocalTitle = (title: string | undefined): boolean => !!title && title.trim().toLowerCase() === 'local'
+
+const defaultDeviceTitle = (d: Pick<BoardDevice, 'id' | 'selfId' | 'status'>, t: Translator): string =>
+  d.id === 'local' ? d.selfId || d.status?.id || t('node.dev.master') : d.id
+
 /**
- * What the owner reads for a device: this computer is "This computer" while config.json gives it
- * no title of its own (its title is then its id, `local`); any other device its title.
+ * What the owner reads for a device: the master's own row (`local`) shows its custom title, else its
+ * configured device id (`selfId` / `status.id`), else "master"; any other device its title or id.
+ * A stored placeholder title "local" (any case) is normalised to the device id.
  */
-export function deviceTitle(d: Pick<BoardDevice, 'id' | 'title' | 'kind'>, t: Translator): string {
-  // By id: a revoked device with no link has no kind either.
-  return d.id === 'local' && (!d.title || d.title === d.id) ? t('node.dev.here') : d.title
+export function deviceTitle(
+  d: Pick<BoardDevice, 'id' | 'title' | 'kind'> & Partial<Pick<BoardDevice, 'selfId' | 'status'>>,
+  t: Translator,
+): string {
+  const title = d.title?.trim() ?? ''
+  if (title && !isLocalTitle(title)) return title
+  if (d.id !== 'local') return d.id
+  return d.selfId || d.status?.id || t('node.dev.master')
 }
 
 /** A device by its id; null when the payload does not list it. */
@@ -35,6 +61,8 @@ export interface NodeLook {
   id: string
   /** Its title from `devices`; its id while the payload does not list it. */
   title: string
+  /** Resolved #rrggbb colour for the card corner and Settings, Devices legend (#758). */
+  color: string
   /** The master does not hear it: its cards are its last ones, greyed. */
   offline: boolean
   /** While offline, how old those cards are ("as of 8 min ago"); '' while it is heard. */
@@ -52,16 +80,25 @@ function asOf(d: BoardDevice | null, now: number, t: Translator): string {
 }
 
 /**
- * The device of a card (or a launch) of another device; null for this computer's own, which has
- * no `device`. One the payload does not list is not heard either.
+ * The device of a card (or a launch): every machine is named when the board has at least one
+ * remote node; null on standalone boards or single-device boards without remote nodes.
  */
 export function nodeLook(item: Pick<Item, 'device'>, devices: Devices, now: number, t: Translator): NodeLook | null {
   const id = item.device
-  if (!id) return null
+  if (!id) {
+    if (!hasNodes(devices)) return null
+    const master = deviceOf(devices, 'local')
+    if (!master) return null
+    const colors = resolveDeviceColors(devices ?? [])
+    const color = colors.get('local')?.hex ?? deviceColorFallback('local').hex
+    return { id: 'local', title: deviceTitle(master, t), color, offline: false, asOf: '', why: '' }
+  }
   const d = deviceOf(devices, id)
   const title = d ? deviceTitle(d, t) : id
-  if (d && reachable(d)) return { id, title, offline: false, asOf: '', why: '' }
-  return { id, title, offline: true, asOf: asOf(d, now, t), why: t('node.offline', { name: title }) }
+  const colors = resolveDeviceColors(devices ?? [])
+  const color = colors.get(id)?.hex ?? deviceColorFallback(id).hex
+  if (d && reachable(d)) return { id, title, color, offline: false, asOf: '', why: '' }
+  return { id, title, color, offline: true, asOf: asOf(d, now, t), why: t('node.offline', { name: title }) }
 }
 
 /**
@@ -150,7 +187,11 @@ const titles = new Map<string, string>()
 
 /** Keeps the devices' titles of a master's payload (BoardProvider, only for a payload that has `devices`). */
 export function knowDevices(devices: readonly BoardDevice[]): void {
-  for (const d of devices) titles.set(d.id, d.title)
+  for (const d of devices) {
+    const raw = d.title?.trim() ?? ''
+    const title = raw && !isLocalTitle(raw) ? raw : d.id === 'local' ? d.selfId || d.status?.id || '' : d.id
+    titles.set(d.id, title)
+  }
 }
 
 /**
@@ -158,6 +199,8 @@ export function knowDevices(devices: readonly BoardDevice[]): void {
  * `{ error: 'node-offline', device }`): "server-1 is not reachable". Null for any other answer.
  */
 export function offlineAnswer(reply: { error?: unknown; device?: unknown }, t: Translator): string | null {
+  // A node's call its master answers (#780, core/master-relay.ts RELAY_ERRORS.offline) while the shared board is away.
+  if (reply.error === 'node-master-offline') return t('node.err.masterOffline')
   if (reply.error !== 'node-offline') return null
   const id = typeof reply.device === 'string' ? reply.device : ''
   return id ? t('node.offline', { name: titles.get(id) || id }) : t('node.offlineAny')
@@ -188,6 +231,8 @@ export function isPanelReply(v: unknown): v is { settings?: PanelSettings } {
 export function refusedText(status: number, error: unknown, t: Translator): string | null {
   if (status !== 400 || typeof error !== 'string') return null
   if (error === 'title') return t('node.dev.refused', { field: t('node.dev.name') })
+  if (error === 'color') return t('node.dev.refused', { field: t('node.dev.color') })
+  if (error === 'marker') return t('node.dev.refused', { field: t('node.marker.title') })
   if (['maxSessions', 'minFreeMemMb', 'maxLoad'].includes(error))
     return t('node.dev.refused', { field: t(`node.dev.${error}`) })
   // The list the panel showed is not the board's any more (a device added or left out meanwhile).
@@ -206,6 +251,12 @@ export interface DeviceRow {
   rawTitle: string
   /** The default name shown when no custom title is set ("This computer" for local, else the id). */
   defaultTitle: string
+  /** Resolved #rrggbb colour for the legend swatch and card corner (#758). */
+  color: string
+  /** Palette swatch id or #rrggbb hex currently resolved for this device (#758). */
+  colorId: string
+  /** No colour of its own in config.json: the automatic one (#789's Automatic swatch). */
+  autoColor: boolean
   /** This computer: no link line, no Pause. */
   here: boolean
   /** The link in words; null for this computer. */
@@ -218,6 +269,8 @@ export interface DeviceRow {
   /** Its version, and whether it runs this board's commit (null: not known). */
   version: string | null
   same: boolean | null
+  /** How it takes an update (#793), in words: by git or from an archive; null for this computer or a node that does not say. */
+  updates: string | null
   /** Another version, an update on its way or one that failed (#590), in words; `offer`: the Update button. */
   update: UpdateLine | null
   /** Each profile's bundle as the status has it. */
@@ -226,6 +279,8 @@ export interface DeviceRow {
   drain: boolean
   /** A sync gives it the secrets its profile needs (#604); this computer's row has no such switch. */
   giveSecrets: boolean
+  /** It keeps its own profiles and gets no bundle (#802); this computer's row has no such switch. */
+  ownProfiles: boolean
   /** The secrets its last syncs gave, and those to give by hand, in words (#604). */
   secrets: string[]
   /** What an agent there cannot do for want of git, an identity, a GitHub login or gh, in words (#609). */
@@ -248,7 +303,19 @@ export interface UpdateLine {
 }
 
 /** Failures the button cannot mend: the row says to update by hand instead. */
-const BY_HAND: ReadonlySet<string> = new Set(['platform', 'no-checkout', 'restart', 'not-built', 'revoked'])
+const BY_HAND: ReadonlySet<string> = new Set([
+  'platform',
+  'no-checkout',
+  'restart',
+  'not-built',
+  'revoked',
+  // a checkout the node does not move by itself, or a folder with a .git it keeps (#793)
+  'git-dirty',
+  'git-ahead',
+  'git-diverged',
+  'git-locks',
+  'kept-old',
+])
 /** The codes the panel has words for; any other is quoted. */
 const UPDATE_CODES: ReadonlySet<string> = new Set([
   'offline',
@@ -272,6 +339,14 @@ const UPDATE_CODES: ReadonlySet<string> = new Set([
   'update',
   'loads',
   'node',
+  'git',
+  'git-dirty',
+  'git-fetch',
+  'git-ahead',
+  'git-commit',
+  'git-diverged',
+  'git-locks',
+  'kept-old',
 ])
 
 /**
@@ -364,6 +439,7 @@ export function deviceRows(
   schedules?: readonly ScheduleEntry[],
   items?: readonly Pick<Item, 'key' | 'name'>[],
 ): DeviceRow[] {
+  const colors = resolveDeviceColors(devices)
   return devices.map(d => {
     const s = d.status
     const here = d.kind === null
@@ -390,13 +466,21 @@ export function deviceRows(
           }
         : null
     const title = deviceTitle(d, t)
-    const rawTitle = d.title && d.title !== d.id ? d.title : ''
-    const defaultTitle = d.id === 'local' ? t('node.dev.here') : d.id
+    const defaultTitle = defaultDeviceTitle(d, t)
+    const trimmedTitle = d.title?.trim() ?? ''
+    const rawTitle =
+      trimmedTitle && !isLocalTitle(trimmedTitle) && trimmedTitle !== d.id && trimmedTitle !== defaultTitle
+        ? trimmedTitle
+        : ''
+    const resolvedColor = colors.get(d.id) ?? deviceColorFallback(d.id)
     return {
       id: d.id,
       title,
       rawTitle,
       defaultTitle,
+      color: resolvedColor.hex,
+      colorId: resolvedColor.id,
+      autoColor: normalizeDeviceColor(d.color) === null,
       here,
       link: here ? null : linkWords(d, now, t, settings?.noToken?.includes(d.id) ?? false),
       linkState: d.link?.state ?? null,
@@ -404,6 +488,7 @@ export function deviceRows(
       memory,
       version: s?.version || null,
       same: here ? null : d.sameCommit,
+      updates: here || !s?.updates ? null : t(s.updates === 'git' ? 'node.dev.updatesGit' : 'node.dev.updatesArchive'),
       update: updateLine(d, t),
       bundles: (s?.profiles ?? []).flatMap(p =>
         p.bundle ? [t('node.dev.bundle', { profile: p.id, seq: p.bundle.seq })] : [],
@@ -411,6 +496,7 @@ export function deviceRows(
       paused: d.paused,
       drain: d.drain,
       giveSecrets: d.giveSecrets !== false,
+      ownProfiles: d.ownProfiles === true,
       secrets: secretLines(settings?.secrets?.[d.id], t),
       git: d.kind === null ? [] : gitLacks(d.status).map(k => t(GIT_LACK[k], { device: title })),
       held: heldForDevice(d, schedules, items, t),
@@ -510,8 +596,8 @@ export function thresholdTyped(
  * A device's title as left: the trimmed string to send ('' resets to the default), or null when
  * nothing changed. Typing the device's own id resets to the default too.
  */
-export function deviceTitleEdited(id: string, rawTitle: string, value: string): string | null {
+export function deviceTitleEdited(id: string, rawTitle: string, value: string, defaultTitle = id): string | null {
   const trimmed = value.trim()
-  const next = trimmed === id ? '' : trimmed
+  const next = trimmed === id || trimmed === defaultTitle || isLocalTitle(trimmed) ? '' : trimmed
   return next === rawTitle ? null : next
 }

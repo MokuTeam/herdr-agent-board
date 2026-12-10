@@ -3,7 +3,7 @@
 // transcript, `project` in history.jsonl); on the target, the shared part of a file merged by key
 // into its own (settings.json, .claude.json), or history.jsonl's lines joined with its own. The
 // target's own secrets, state and hooks stay as they are. Pure.
-import { BROWSER_MCP } from '../desktop.ts'
+import { BOARD_MCP_NAME, BROWSER_MCP } from '../desktop.ts'
 import { type Move, moved, type Platform } from './paths.ts'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -132,8 +132,8 @@ function mergeMcps(own: unknown, shared: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = { ...mine }
   if (!isRecord(shared)) return out
   for (const [name, server] of Object.entries(shared)) {
-    // the board's own browser MCP server: the target's install's, whatever comes
-    if (!isRecord(server) || name === BROWSER_MCP) continue
+    // the board's own browser MCP server and its agent-board one: the target's install's, whatever comes
+    if (!isRecord(server) || name === BROWSER_MCP || name === BOARD_MCP_NAME) continue
     const theirs = isRecord(mine[name]) ? (mine[name] as Record<string, unknown>) : {}
     out[name] = {
       ...server,

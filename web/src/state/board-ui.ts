@@ -68,6 +68,8 @@ export interface BoardUi {
   viewed: Seen
   /** The key of the session in the sheet. */
   open: string | null
+  /** The last session key opened via Next / N, so the round continues after the sheet closes. */
+  lastAttention?: string
   /** Counts the openings: a session opened again (its card clicked) starts its sheet over. */
   opened: number
   /** The latest opening asked for the message box ("Write"). */
@@ -103,7 +105,7 @@ export type BoardAction =
   | { type: 'query'; text: string }
   | { type: 'column'; id: ColumnId | null }
   | { type: 'toggleSleepers' }
-  | { type: 'open'; key: string | null; compose?: boolean; browser?: boolean }
+  | { type: 'open'; key: string | null; compose?: boolean; browser?: boolean; attention?: boolean }
   | { type: 'viewed'; item: AttentionItem }
   | { type: 'limits'; open: boolean }
   | ({ type: 'toast'; text: string; error: boolean } & ToastOptions)
@@ -191,6 +193,7 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
         opened: state.opened + 1,
         compose: !!action.compose,
         browser: !!action.browser,
+        ...(action.attention && { lastAttention: action.key }),
       }
     case 'viewed':
       return { ...state, viewed: recordView(state.viewed, action.item) }

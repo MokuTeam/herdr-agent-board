@@ -66,6 +66,19 @@ const sessionStart = (box: Sandbox, sid: string) => ({ hook_event_name: 'Session
 const briefIn = (box: Sandbox, card: Card | null): string =>
   brief(normalizeConfig({ language: 'en' }), card, box.dir, { ...box.env, HERDR_PANE_ID: 'p1' })
 
+test('native Claude hook gates Workdesk owner guidance by exact local configuration', async () => {
+  const box = await sandbox()
+  englishConfig(box)
+  writeFileSync(configFile(box), JSON.stringify({ language: 'en', workdesk: { workerBriefSessions: ['worker'] } }))
+  const env = { HERDR_ENV: '1' }
+  const worker = await runHook(box, sessionStart(box, 'worker'), 'p1', env)
+  const other = await runHook(box, sessionStart(box, 'another-worker'), 'p1', env)
+  expect(worker).toContain('Workdesk rule 8')
+  expect(worker).toContain('CronCreate and ScheduleWakeup')
+  expect(other).not.toContain('Workdesk rule 8')
+  expect(other).toContain('board ask')
+})
+
 test('SessionStart in a herdr pane: the full brief, and the card remembers it was briefed', async () => {
   const box = await sandbox()
   englishConfig(box)
@@ -139,10 +152,11 @@ test("Code Mode's background output is not the user: ask, pin and wait stay, not
   putCard(box, card)
   const input = { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: POLL_EVENT }
   assert.equal(await runHook(box, { ...input, source: 'poll_event' }), '')
-  // Only the profile, as on every event.
-  const { profile, profileDir, updatedAt, ...rest } = cardOf(box, 's1') ?? {}
+  // Only the profile and lastPromptAt, as on every UserPromptSubmit.
+  const { profile, profileDir, updatedAt, lastPromptAt, ...rest } = cardOf(box, 's1') ?? {}
   assert.deepEqual(rest, card)
   assert.equal(profile, 'default')
+  assert.equal(typeof lastPromptAt, 'number')
   // Under pi's bridge too: herdr is asked nothing for it.
   assert.equal(await runHook(box, { ...input, source: 'poll_event' }, 'w6:p1', { PI_CODING_AGENT: 'true' }), '')
   expect(box.calls()).toEqual([])
@@ -414,7 +428,7 @@ test('a work session reports work; a folder no profile has keeps the folder and 
   expect(cardOf(box, 's3')?.profileDir).toBe(join(box.dir, 'odd'))
 })
 
-test('outside a herdr pane nothing is written; an unchanged profile is not written again', async () => {
+test('outside a herdr pane nothing is written; an unchanged profile keeps its fields while UserPromptSubmit updates lastPromptAt', async () => {
   const box = await sandbox()
   const work = { CLAUDE_CONFIG_DIR: profileFolder(box, '.claude-work') }
   expect(await runHook(box, sessionStart(box, 's1'), null, work)).toBe('')
@@ -425,11 +439,61 @@ test('outside a herdr pane nothing is written; an unchanged profile is not writt
   const first = cardOf(box, 's1')
   expect(first).toMatchObject({ profile: 'work', profileDir: work.CLAUDE_CONFIG_DIR })
   expect(typeof first?.updatedAt).toBe('number')
+  expect(typeof first?.lastPromptAt).toBe('number')
   await Bun.sleep(5)
   expect(await runHook(box, prompt, 'p1', work)).toBe('')
-  expect(cardOf(box, 's1')).toEqual(first)
+  const second = cardOf(box, 's1')
+  expect(second).toMatchObject({ profile: 'work', profileDir: work.CLAUDE_CONFIG_DIR })
+  expect(second?.lastPromptAt).toBeGreaterThan(first?.lastPromptAt as number)
   // The profiles are only read: config.json is written where it was before (a first brief), not here.
   expect(existsSync(configFile(box))).toBe(false)
+})
+
+test('hook records lastPromptAt on UserPromptSubmit and lastStopAt on Stop/StopFailure, ignoring subagents (#1183)', async () => {
+  const box = await sandbox()
+  putCard(box, { key: 's1', briefV: BRIEF_VERSION })
+
+  await runHook(box, { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: 'run work' })
+  const p1 = cardOf(box, 's1')?.lastPromptAt as number
+  expect(typeof p1).toBe('number')
+
+  await Bun.sleep(5)
+  await runHook(box, { hook_event_name: 'Stop', session_id: 's1', cwd: box.dir })
+  const s1 = cardOf(box, 's1')?.lastStopAt as number
+  expect(s1).toBeGreaterThan(p1)
+
+  await Bun.sleep(5)
+  await runHook(box, {
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 's1',
+    cwd: box.dir,
+    prompt: notification('Agent "Sub" finished'),
+  })
+  const p2 = cardOf(box, 's1')?.lastPromptAt as number
+  expect(p2).toBeGreaterThan(s1)
+
+  await Bun.sleep(5)
+  await runHook(box, { hook_event_name: 'StopFailure', session_id: 's1', cwd: box.dir })
+  const s2 = cardOf(box, 's1')?.lastStopAt as number
+  expect(s2).toBeGreaterThan(p2)
+
+  // Subagent hooks carry agent_id and must not overwrite the parent session's turn timestamps.
+  await Bun.sleep(5)
+  await runHook(box, {
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 's1',
+    agent_id: 'sub-1',
+    cwd: box.dir,
+    prompt: 'sub prompt',
+  })
+  await runHook(box, {
+    hook_event_name: 'Stop',
+    session_id: 's1',
+    agent_id: 'sub-1',
+    cwd: box.dir,
+  })
+  expect(cardOf(box, 's1')?.lastPromptAt).toBe(p2)
+  expect(cardOf(box, 's1')?.lastStopAt).toBe(s2)
 })
 
 // After a herdr restart, herdr types each pane's resume command into a new shell, which has the
@@ -657,4 +721,56 @@ test('threads on (#379): the start brief gains their block, with agents only; a 
   // Agents off: the owner's threads, no block.
   writeFileSync(configFile(box), JSON.stringify({ language: 'en', threads: { agents: false } }))
   assert.ok(!(await runHook(box, sessionStart(box, 's1'))).includes('board thread'))
+})
+
+test('Claude with agent-board MCP registered (#911): MCP-first brief, team, waitReminder; boardMcp: false reverts', async () => {
+  const box = await sandbox()
+  const home = box.env.USERPROFILE as string
+  writeConfig(box, { language: 'en', team: { hub: 'wss://hub.example', name: 'anna' } })
+  writeFileSync(
+    join(home, '.claude.json'),
+    JSON.stringify({ mcpServers: { 'agent-board': { type: 'http', url: 'http://127.0.0.1:12422/mcp' } } }),
+  )
+  putCard(box, { key: 's1', wait: 'CI' })
+  useLanguage('en')
+  const start = JSON.parse(await runHook(box, sessionStart(box, 's1'))).hookSpecificOutput.additionalContext as string
+  expect(start).toContain("Use the `agent-board` MCP server's tools")
+  expect(start).toContain('- card: op `cat`')
+  expect(start).toContain('- team: op `roster`')
+  expect(start).toContain('- Fallback: if the MCP server is unavailable')
+  expect(start).not.toContain('- board doing')
+
+  // Prompt wait reminder uses MCP wording when MCP is registered.
+  const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: 'go on' }
+  expect(await runHook(box, prompt)).toBe(context('UserPromptSubmit', waitReminder({ wait: 'CI' }, true)))
+
+  // Prompt presenceNews uses MCP wording (`card op ask`) when MCP is registered.
+  const presenceDir = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board')
+  mkdirSync(presenceDir, { recursive: true })
+  writeFileSync(join(presenceDir, 'presence.json'), JSON.stringify({ state: 'call', since: 5000, by: 'auto' }))
+  putCard(box, { key: 's1', wait: 'CI', presenceSeen: 1000, briefV: BRIEF_VERSION })
+  const callNews = JSON.parse(await runHook(box, prompt)).hookSpecificOutput.additionalContext as string
+  expect(callNews).toContain(waitReminder({ wait: 'CI' }, true))
+  expect(callNews).toContain('card op ask')
+  expect(callNews).not.toContain('board ask')
+
+  // Custom profile without its own .claude.json keeps command brief; with it gets MCP-first brief.
+  const work = profileFolder(box, '.claude-work')
+  putCard(box, { key: 's2' })
+  const workNoMcp = JSON.parse(await runHook(box, sessionStart(box, 's2'), 'p1', { CLAUDE_CONFIG_DIR: work }))
+    .hookSpecificOutput.additionalContext as string
+  expect(workNoMcp).toContain('- board doing')
+  expect(workNoMcp).not.toContain('- card: op')
+
+  writeFileSync(join(work, '.claude.json'), JSON.stringify({ mcpServers: { 'agent-board': { type: 'http' } } }))
+  const workMcp = JSON.parse(await runHook(box, sessionStart(box, 's2'), 'p1', { CLAUDE_CONFIG_DIR: work }))
+    .hookSpecificOutput.additionalContext as string
+  expect(workMcp).toContain('- card: op `cat`')
+
+  // boardMcp: false turns MCP brief off even when .claude.json has the entry.
+  writeConfig(box, { language: 'en', boardMcp: false })
+  const off = JSON.parse(await runHook(box, sessionStart(box, 's1'))).hookSpecificOutput.additionalContext as string
+  expect(off).toContain('- board doing')
+  expect(off).not.toContain("agent-board` MCP server's tools")
+  expect(await runHook(box, prompt)).toBe(context('UserPromptSubmit', waitReminder({ wait: 'CI' }, false)))
 })

@@ -222,7 +222,9 @@ describe('a board on a PC (no serverMode)', () => {
 
   test('no desktop routes, no card with `desktop`: those paths answer as any unknown one', async () => {
     const paths = routeTable(proc).map(r => r.path)
-    expect(paths.some(p => p.includes('desktop') || p.includes('browser'))).toBe(false)
+    expect(paths.some(p => p.includes('desktop'))).toBe(false)
+    // of /api/browser/, only main's browser viewer (#1185, routes/browser.ts): a desktop's op is no path of its own
+    expect(paths.filter(p => p.includes('browser'))).toEqual(['^\\/api\\/browser\\/'])
     const unknown = async (path: string, method: string) => {
       const res = await fetch(`${url}${path}`, {
         method,
@@ -232,13 +234,11 @@ describe('a board on a PC (no serverMode)', () => {
       return [res.status, await res.text()]
     }
     for (const method of ['GET', 'POST'])
-      for (const path of [
-        '/api/desktop/s1/vnc',
-        '/api/desktop/s1/video',
-        '/api/desktop/s1/control',
-        '/api/browser/call',
-      ])
+      for (const path of ['/api/desktop/s1/vnc', '/api/desktop/s1/video', '/api/desktop/s1/control'])
         expect(await unknown(path, method)).toEqual(await unknown('/api/no-such-route/s1', method))
+    for (const method of ['GET', 'POST'])
+      for (const path of ['/api/browser/call', '/api/browser/cdp', '/api/browser/start'])
+        expect(await unknown(path, method)).toEqual(await unknown('/api/browser/no-such-op', method))
     let items: Record<string, unknown>[] = []
     for (let i = 0; i < 50 && !items.length; i++) {
       items = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }).items

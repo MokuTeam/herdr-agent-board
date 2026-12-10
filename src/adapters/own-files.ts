@@ -35,7 +35,10 @@ export function realOrNearest(path: string): string {
  * would reach that server), unless the state folder is itself on a share. The uploads folder is
  * resolved once, when the check is made.
  */
-export function uploadsCheck(platform: string = process.platform): (path: string) => boolean {
+export function uploadsCheck(
+  platform: string = process.platform,
+  onError?: (err: unknown) => void,
+): (path: string) => boolean {
   const win = platform === 'win32'
   const odd = (p: string): boolean => win && oddWindowsPath(p)
   // a device path (\\?\, \\.\, \??\) or a stream (a colon past the drive), on a share too
@@ -52,7 +55,8 @@ export function uploadsCheck(platform: string = process.platform): (path: string
     try {
       const real = realpathSync.native(full)
       return underFolder(real, uploads, platform) && statSync(real).isFile()
-    } catch {
+    } catch (err) {
+      onError?.(err)
       return false
     }
   }

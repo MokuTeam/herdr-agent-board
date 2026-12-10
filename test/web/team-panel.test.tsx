@@ -406,7 +406,10 @@ describe('a thread on show', () => {
       buttons(render(props(on(`${ANA}/general`, { topic: { title }, draft: 'hi' }))), 'Start the topic')[0]
     expect(start('')?.attrs.has('disabled')).toBe(true)
     expect(start('Release')?.attrs.has('disabled')).toBe(false)
-    const inputs = findAll(render(props(on(`${ANA}/general`, { topic: { title: '' } }))), el => el.tag === 'input')
+    const topicBox = findAll(render(props(on(`${ANA}/general`, { topic: { title: '' } }))), el =>
+      hasClass(el, 'team-topic'),
+    )
+    const inputs = findAll(topicBox, el => el.tag === 'input')
     expect(inputs.map(i => i.attrs.get('aria-label'))).toEqual(['Topic', 'Link (optional, http or https)'])
   })
 
@@ -639,7 +642,7 @@ describe('agent drafts and agent requests (#231, #216)', () => {
     const parts = mark.flatMap(m => m.children)
     expect(parts.slice(0, 2).map(c => text([c]))).toEqual([
       'draft from an agent',
-      'held: the last messages all came from agents',
+      'held: too many agent messages in the loop window',
     ])
     // Then when the agent wrote it (#415).
     expect(parts).toHaveLength(3)

@@ -9,15 +9,24 @@
 //    session on the master or a third device, openForNode() resolves the target and mints a grant
 //    scoped to `ownerDevice` so services/nodes/pilot-bridge.ts can proxy the call over the link.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isRecord } from '../../adapters/json-store.ts'
+import { dirname, join } from 'node:path'
+import { isRecord, readJson, replaceFile } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import { t } from '../../core/lang.ts'
-import { callable, callLink } from '../../core/mokupilot.ts'
-import { isRegisteredNodeViewer, mokupilotMode, resolveMode, type Viewer } from '../../core/mokupilot-mode.ts'
+import { callHarnessOf, callLink, pilotCallable } from '../../core/mokupilot.ts'
+import { mokupilotMode, resolveMode, type Viewer } from '../../core/mokupilot-mode.ts'
 import { dropMovedCards } from '../../core/node-items.ts'
-import { configuredNodeAddresses, LOCAL, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
-import { isPilotCallId, type PilotSessionSummary, parseOpenRequest, UUID } from '../../core/pilot-call.ts'
+import { LOCAL, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
+import {
+  isPilotCallId,
+  type PilotHarness,
+  type PilotSessionSummary,
+  parseOpenRequest,
+  UUID,
+} from '../../core/pilot-call.ts'
 import { type ProfileSet, profileLabel } from '../../core/profiles.ts'
 import type { Config, Item } from '../../core/types.ts'
 import { type CallResult, callProfileEnv, startCall } from '../mokupilot.ts'
@@ -40,6 +49,7 @@ export interface NodePilotCallGrant {
   cwd: string
   profile: string
   profileFolder: string
+  harness?: PilotHarness
   /** Sessions this grant may resume: the origin session plus any fork UUID it created. */
   allowedSessions: Set<string>
   /** Run IDs started under this grant. */
@@ -60,7 +70,7 @@ export interface NodePilotCalls {
   openLocal(rawBody: unknown): Promise<Response>
   /** List callable sessions for MokuPilot running on the master itself (#700, #730). */
   sessionsLocal(): Response
-  /** Whether MokuPilot node bridge opt-in is enabled for `device` (`local` or a non-revoked node id, #730). */
+  /** Whether MokuPilot node bridge is enabled for `device` (`local` or a non-revoked node id, #730, #738). */
   bridgeEnabled(device: string): boolean
   /** Whether a node item may set `call.parent` to `parentKey` under an active/recent bridge grant (#730). */
   allowsCallParent(callingDevice: string, parentKey: string): boolean
@@ -83,6 +93,10 @@ export interface NodePilotCalls {
   uploadFiles(grant: NodePilotCallGrant, rawBody: string): Promise<Response>
   /** Queue a post-call report for the grant's origin session on the target. */
   deliverReport(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
+  /** Queue a call-start notice and card wait for the grant's origin session on the target. */
+  deliverCallStart(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
+  /** Queue a call-end notice and clear the call wait on the target. */
+  deliverCallEnd(grant: NodePilotCallGrant, rawBody: unknown): Promise<Response>
   /** End and revoke a grant, closing any active runs on the target. */
   end(grant: NodePilotCallGrant): Promise<Response>
   /** Close all grants (board shutdown). */
@@ -107,11 +121,10 @@ export interface NodePilotCallsDeps {
   masterId?: () => string
   /** Master's Claude profiles (#700). */
   profiles?: () => ProfileSet
-  /** Registered node addresses allowed to request node-card mokupilot:// links (#700). */
-  nodeAddresses?: () => readonly string[]
   home?: string
   platform?: string
   env?: Record<string, string | undefined>
+  stateDir?: string
   /** Grant TTL in ms (default 6 hours). */
   grantTtlMs?: number
   /** Probe timeout in ms (default 5 s). */
@@ -120,11 +133,24 @@ export interface NodePilotCallsDeps {
   maxGrantsPerNode?: number
 }
 
+type SerializedGrant = Omit<NodePilotCallGrant, 'allowedSessions' | 'runs'> & {
+  allowedSessions: string[]
+  runs: string[]
+}
+
+interface OriginFork {
+  origin: string
+  device: string
+  at: number
+  expiresAt: number
+}
+
 const CHECK_TIMEOUT_MS = 5000
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
 const DEFAULT_MAX_GRANTS_PER_NODE = 16
 const CALL_PARENT_TTL_MS = 24 * 3600 * 1000
 const MAX_PARENTS_PER_NODE = 64
+const MAX_FORKS_PER_DEVICE = 64
 const jsonRes = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
@@ -134,21 +160,29 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb)
 }
 
-/** Extract a Claude session UUID from a buffered SSE `line` event (`system.init`), if present. */
+/** Extract a Claude or Antigravity session UUID from a buffered SSE `line` event (`system.init` or agy `init`), if present. */
 export function extractInitSessionId(chunk: string): string | null {
   for (const rawLine of chunk.split('\n')) {
     if (!rawLine.startsWith('data: ')) continue
     try {
       const outer = JSON.parse(rawLine.slice(6)) as { line?: unknown }
-      if (typeof outer?.line !== 'string' || !outer.line.includes('session_id')) continue
-      const inner = JSON.parse(outer.line) as { type?: unknown; subtype?: unknown; session_id?: unknown }
-      if (
-        inner?.type === 'system' &&
-        inner.subtype === 'init' &&
-        typeof inner.session_id === 'string' &&
-        UUID.test(inner.session_id)
-      ) {
-        return inner.session_id
+      if (typeof outer?.line !== 'string') continue
+      if (outer.line.includes('session_id')) {
+        const inner = JSON.parse(outer.line) as { type?: unknown; subtype?: unknown; session_id?: unknown }
+        if (
+          inner?.type === 'system' &&
+          inner.subtype === 'init' &&
+          typeof inner.session_id === 'string' &&
+          UUID.test(inner.session_id)
+        ) {
+          return inner.session_id
+        }
+      }
+      if (outer.line.includes('conversation_id')) {
+        const inner = JSON.parse(outer.line) as { event?: unknown; conversation_id?: unknown }
+        if (inner?.event === 'init' && typeof inner.conversation_id === 'string' && UUID.test(inner.conversation_id)) {
+          return inner.conversation_id
+        }
       }
     } catch {}
   }
@@ -170,22 +204,203 @@ function parseJsonBody(rawBody: string): { ok: true; value: unknown } | { ok: fa
 export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
   const grants = new Map<string, NodePilotCallGrant>()
   const grantedParents = new Map<string, Map<string, number>>()
+  const originForks = new Map<string, OriginFork>()
+  const grantsFile = join(deps.stateDir ?? stateDir(), 'pilot-call-grants.json')
   const stdinChains = new Map<string, Promise<void>>()
   const own = deps.own ?? ownAddresses
-  const nodeAddresses = deps.nodeAddresses ?? (() => configuredNodeAddresses(nodesConfig(deps.cfg.nodes)))
   const launch = deps.launch ?? startCall
   const grantTtlMs = deps.grantTtlMs ?? knobMs('BOARD_PILOT_GRANT_TTL_MS', DEFAULT_GRANT_TTL_MS)
   const checkTimeoutMs = deps.checkTimeoutMs ?? knobMs('BOARD_PILOT_CHECK_MS', CHECK_TIMEOUT_MS)
   const maxGrantsPerNode = Math.max(1, deps.maxGrantsPerNode ?? DEFAULT_MAX_GRANTS_PER_NODE)
+  const ownerKey = (ownerDevice?: string): string => ownerDevice ?? LOCAL
+  const isForkExpired = (entry: OriginFork, now: number): boolean =>
+    entry.expiresAt <= now || entry.at + grantTtlMs <= now
 
-  function sweep(): void {
+  function recordOriginFork(forkId: string, grant: NodePilotCallGrant): boolean {
+    const origin = grant.session.toLowerCase()
+    const device = ownerKey(grant.ownerDevice)
     const now = Date.now()
-    for (const [id, g] of grants) if (g.expiresAt <= now) grants.delete(id)
+    if (forkId === origin) return false
+    const prev = originForks.get(forkId)
+    if (prev && !isForkExpired(prev, now) && (prev.origin !== origin || prev.device !== device)) {
+      return false
+    }
+    originForks.delete(forkId)
+    let count = 0
+    let oldestKey: string | undefined
+    let oldestAt = Infinity
+    for (const [k, v] of originForks) {
+      if (isForkExpired(v, now)) {
+        originForks.delete(k)
+        continue
+      }
+      if (v.device === device) {
+        count++
+        if (v.at < oldestAt) {
+          oldestAt = v.at
+          oldestKey = k
+        }
+      }
+    }
+    if (count >= MAX_FORKS_PER_DEVICE && oldestKey !== undefined) {
+      originForks.delete(oldestKey)
+    }
+    originForks.set(forkId, { origin, device, at: now, expiresAt: now + grantTtlMs })
+    return true
+  }
+
+  function saveState(): void {
+    try {
+      if (grants.size === 0 && grantedParents.size === 0 && originForks.size === 0) {
+        rmSync(grantsFile, { force: true })
+        return
+      }
+      const grantsOut = [...grants.values()].map(g => ({
+        ...g,
+        allowedSessions: [...g.allowedSessions],
+        runs: [...g.runs],
+      }))
+      const parentsOut = Object.fromEntries(
+        [...grantedParents].filter(([, m]) => m.size > 0).map(([d, m]) => [d, Object.fromEntries(m)]),
+      )
+      const forksOut = Object.fromEntries(originForks)
+      mkdirSync(dirname(grantsFile), { recursive: true })
+      replaceFile(
+        grantsFile,
+        JSON.stringify({ version: 1, grants: grantsOut, grantedParents: parentsOut, originForks: forksOut }),
+        undefined,
+        0o600,
+      )
+    } catch (err) {
+      deps.log(`pilot-call: saving grants failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  function loadState(): void {
+    if (!nodesConfig(deps.cfg.nodes) || !existsSync(grantsFile)) return
+    const raw = readJson(grantsFile, isRecord)
+    if (raw?.version !== 1 || !Array.isArray(raw.grants)) return
+    const now = Date.now()
+    let dirty = false
+    const countByOwner = new Map<string, number>()
+    for (const e of raw.grants) {
+      if (
+        !isRecord(e) ||
+        !isPilotCallId(e.id) ||
+        typeof e.token !== 'string' ||
+        !e.token ||
+        typeof e.expiresAt !== 'number' ||
+        e.expiresAt <= now
+      ) {
+        dirty = true
+        continue
+      }
+      const s = e as unknown as SerializedGrant
+      if (s.ownerDevice) {
+        const n = countByOwner.get(s.ownerDevice) ?? 0
+        if (n >= maxGrantsPerNode) {
+          dirty = true
+          continue
+        }
+        countByOwner.set(s.ownerDevice, n + 1)
+      }
+      const localTarget = s.target?.kind === 'local'
+      if (localTarget && Array.isArray(s.runs) && s.runs.length > 0) dirty = true
+      grants.set(s.id, {
+        ...s,
+        allowedSessions: new Set(Array.isArray(s.allowedSessions) ? s.allowedSessions : []),
+        runs: localTarget ? new Set() : new Set(Array.isArray(s.runs) ? s.runs : []),
+      })
+    }
+    if (isRecord(raw.grantedParents)) {
+      for (const [dev, rec] of Object.entries(raw.grantedParents)) {
+        if (!isRecord(rec)) continue
+        const kept = Object.entries(rec).filter((x): x is [string, number] => typeof x[1] === 'number' && x[1] > now)
+        if (kept.length !== Object.keys(rec).length) dirty = true
+        if (kept.length > MAX_PARENTS_PER_NODE) {
+          kept.sort((a, b) => a[1] - b[1])
+          kept.splice(0, kept.length - MAX_PARENTS_PER_NODE)
+          dirty = true
+        }
+        if (kept.length > 0) grantedParents.set(dev, new Map(kept))
+      }
+    }
+    if (isRecord(raw.originForks)) {
+      const byDevice = new Map<string, [string, OriginFork][]>()
+      for (const [rawFork, rec] of Object.entries(raw.originForks)) {
+        const forkId = rawFork.toLowerCase()
+        if (
+          !UUID.test(forkId) ||
+          !isRecord(rec) ||
+          typeof rec.origin !== 'string' ||
+          !UUID.test(rec.origin) ||
+          typeof rec.device !== 'string' ||
+          rec.device.length === 0 ||
+          typeof rec.at !== 'number' ||
+          !Number.isFinite(rec.at)
+        ) {
+          dirty = true
+          continue
+        }
+        const origin = rec.origin.toLowerCase()
+        if (forkId === origin) {
+          dirty = true
+          continue
+        }
+        const expiresAt =
+          typeof rec.expiresAt === 'number' && Number.isFinite(rec.expiresAt) ? rec.expiresAt : rec.at + grantTtlMs
+        if (expiresAt <= now || rec.at + grantTtlMs <= now) {
+          dirty = true
+          continue
+        }
+        if (rawFork !== forkId || rec.origin !== origin) dirty = true
+        const list = byDevice.get(rec.device) ?? []
+        list.push([forkId, { origin, device: rec.device, at: rec.at, expiresAt }])
+        byDevice.set(rec.device, list)
+      }
+      for (const list of byDevice.values()) {
+        if (list.length > MAX_FORKS_PER_DEVICE) {
+          list.sort((a, b) => a[1].at - b[1].at)
+          list.splice(0, list.length - MAX_FORKS_PER_DEVICE)
+          dirty = true
+        }
+        for (const [forkId, entry] of list) originForks.set(forkId, entry)
+      }
+    }
+    if (dirty) saveState()
+  }
+
+  loadState()
+
+  function sweep(persist = true): void {
+    const now = Date.now()
+    let removed = false
+    for (const [id, g] of grants) {
+      if (g.expiresAt <= now) {
+        grants.delete(id)
+        removed = true
+      }
+    }
+    for (const [dev, map] of grantedParents) {
+      for (const [k, exp] of map)
+        if (exp <= now) {
+          map.delete(k)
+          removed = true
+        }
+      if (map.size === 0) grantedParents.delete(dev)
+    }
+    for (const [forkId, entry] of originForks) {
+      if (isForkExpired(entry, now)) {
+        originForks.delete(forkId)
+        removed = true
+      }
+    }
+    if (removed && persist) saveState()
   }
 
   function bridgeEnabled(device: string): boolean {
     const dev = nodesConfig(deps.cfg.nodes)?.devices[device]
-    return !!dev && !dev.revoked && dev.pilotBridge === true
+    return !!dev && !dev.revoked && dev.pilotBridge !== false
   }
 
   function grantsForNode(callingDevice: string): number {
@@ -234,7 +449,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
 
   async function probeNode(
     device: string,
-    body: { session: string; cwd: string; profile: string; profileFolder: string },
+    body: { session: string; cwd: string; profile: string; profileFolder: string; harness?: PilotHarness },
   ): Promise<{ ok: true; cwd: string; profile: string } | { ok: false; status: number; error: string }> {
     const r = reach(device)
     if ('error' in r) return { ok: false, status: r.status, error: r.error }
@@ -298,8 +513,19 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     cwd: string
     profile: string
     profileFolder: string
+    harness?: PilotHarness
   }): NodePilotCallGrant {
-    sweep()
+    sweep(false)
+    const origin = o.session.toLowerCase()
+    const device = ownerKey(o.ownerDevice)
+    // Only fork UUIDs observed in system.init for this origin and calling device may be resumed in-place
+    // (never the live origin session).
+    const allowedSessions = new Set<string>()
+    for (const [forkId, entry] of originForks) {
+      if (entry.origin === origin && entry.device === device && forkId !== origin) {
+        allowedSessions.add(forkId)
+      }
+    }
     const grantId = randomBytes(16).toString('base64url')
     const token = randomBytes(32).toString('base64url')
     const grant: NodePilotCallGrant = {
@@ -314,12 +540,13 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       cwd: o.cwd,
       profile: o.profile,
       profileFolder: o.profileFolder,
-      // Only fork UUIDs observed in system.init may be resumed in-place (never the live origin session).
-      allowedSessions: new Set(),
+      ...(o.harness && { harness: o.harness }),
+      allowedSessions,
       runs: new Set(),
       expiresAt: Date.now() + grantTtlMs,
     }
     grants.set(grantId, grant)
+    saveState()
     return grant
   }
 
@@ -337,6 +564,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         kind: 'caller-local'
         session: string
         cwd: string
+        harness?: PilotHarness
       }
     | {
         kind: 'resolved'
@@ -348,6 +576,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         cwd: string
         profile: string
         profileFolder: string
+        harness?: PilotHarness
         foundItem?: Item | undefined
       }
     | { kind: 'error'; status: number; error: string }
@@ -358,17 +587,19 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
     const masterId = currentMasterId()
     const lower = parsed.session.toLowerCase()
     const isCallableSession = (i: Item): boolean =>
-      !i.call && !i.day && callable(i) && String(i.session).toLowerCase() === lower
+      !i.call && !i.day && pilotCallable(i) && String(i.session).toLowerCase() === lower
 
     const items = mergedItems()
     let target: NodePilotCallGrant['target'] | null = null
     let foundItem: Item | undefined
+    let inferredHarness: PilotHarness | undefined
 
     if (parsed.device) {
       if (callingDevice && parsed.device === callingDevice) {
         const hit = items.find(i => i.device === callingDevice && isCallableSession(i))
         if (!hit) return { kind: 'error', status: 404, error: t('mokupilot.err.sessionNotFound') }
-        return { kind: 'caller-local', session: parsed.session, cwd: hit.cwd || '' }
+        const h = callHarnessOf(hit)
+        return { kind: 'caller-local', session: parsed.session, cwd: hit.cwd || '', ...(h === 'agy' && { harness: h }) }
       }
       if (parsed.device === LOCAL || (masterId && parsed.device === masterId)) {
         target = { kind: 'local' }
@@ -381,7 +612,13 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const hit = items.find(isCallableSession)
       if (hit) {
         if (callingDevice && hit.device === callingDevice) {
-          return { kind: 'caller-local', session: parsed.session, cwd: hit.cwd || '' }
+          const h = callHarnessOf(hit)
+          return {
+            kind: 'caller-local',
+            session: parsed.session,
+            cwd: hit.cwd || '',
+            ...(h === 'agy' && { harness: h }),
+          }
         }
         foundItem = hit
         target = hit.device ? { kind: 'node', device: hit.device } : { kind: 'local' }
@@ -394,6 +631,18 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         })
         if (localCheck.status === 200) {
           target = { kind: 'local' }
+        } else if (localCheck.status === 404) {
+          const agyCheck = await deps.localPilotCall.check({
+            session: parsed.session,
+            cwd: parsed.cwd,
+            profile: '',
+            profileFolder: '',
+            harness: 'agy',
+          })
+          if (agyCheck.status === 200) {
+            target = { kind: 'local' }
+            inferredHarness = 'agy'
+          }
         }
       }
     }
@@ -409,11 +658,15 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       }
     }
 
+    const itemHarness = foundItem ? callHarnessOf(foundItem) : null
+    const harness: PilotHarness | undefined = itemHarness === 'agy' ? 'agy' : inferredHarness
+
     const probeReq = {
       session: parsed.session,
       cwd: callingDevice ? foundItem?.cwd || '' : parsed.cwd || foundItem?.cwd || '',
       profile: foundItem?.profile || '',
       profileFolder: foundItem?.profileFolder || '',
+      ...(harness && { harness }),
     }
 
     if (target.kind === 'local') {
@@ -438,6 +691,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         cwd: body.cwd,
         profile,
         profileFolder: probeReq.profileFolder,
+        ...(harness && { harness }),
         foundItem,
       }
     }
@@ -457,6 +711,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       cwd: check.cwd,
       profile: check.profile,
       profileFolder: probeReq.profileFolder,
+      ...(harness && { harness }),
       foundItem,
     }
   }
@@ -501,7 +756,13 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
               if (!droppingLine && lineBuf) {
                 const initSid = extractInitSessionId(lineBuf)
                 if (initSid && initSid.toLowerCase() !== grant.session.toLowerCase()) {
-                  grant.allowedSessions.add(initSid.toLowerCase())
+                  const lower = initSid.toLowerCase()
+                  const addedToGrant = !grant.allowedSessions.has(lower)
+                  if (addedToGrant) grant.allowedSessions.add(lower)
+                  if (grants.has(grant.id)) {
+                    const recorded = recordOriginFork(lower, grant)
+                    if (addedToGrant || recorded) saveState()
+                  }
                 }
               }
               lineBuf = ''
@@ -548,7 +809,9 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const device = item.device || at?.device || ''
       if (!device || !at) return { ok: false, error: t('err.gone') }
       if (item.call || item.day) return { ok: false, error: t('err.noPane') }
-      if (!callable(item)) return { ok: false, error: t('mokupilot.err.notClaude') }
+      const h = callHarnessOf(item)
+      if (!h) return { ok: false, error: t('mokupilot.err.notClaude') }
+      const harness: PilotHarness | undefined = h === 'agy' ? 'agy' : undefined
       if (deps.cfg.mokupilot === false) return { ok: false, error: t('mokupilot.err.off') }
 
       const mode = mokupilotMode(deps.cfg.mokupilot)
@@ -565,13 +828,11 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         cwd: item.cwd || '',
         profile: item.profile || '',
         profileFolder: item.profileFolder || '',
+        ...(harness && { harness }),
       })
       if (!probe.ok) return { ok: false, error: probe.error, ...where }
 
       if (decided.resolved === 'link') {
-        if (!isRegisteredNodeViewer(viewer, nodeAddresses())) {
-          return { ok: false, error: t('mokupilot.err.nodeLink'), ...where }
-        }
         const url = callLink(item, probe.cwd)
         if (!url) return { ok: false, error: t('mokupilot.err.notClaude'), ...where }
         return { ok: true, state: 'link', url, ...where }
@@ -586,6 +847,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         cwd: probe.cwd,
         profile: probe.profile,
         profileFolder: item.profileFolder || '',
+        ...(harness && { harness }),
       })
 
       const url = `http://127.0.0.1:${deps.port()}/api/mokupilot/node-call/${grant.id}`
@@ -601,7 +863,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         },
       })
       if (!started.ok) {
-        grants.delete(grant.id)
+        if (grants.delete(grant.id)) saveState()
         return started
       }
       deps.log(`pilot-call: launched MokuPilot for ${item.key} via grant ${grant.id.slice(0, 8)}`)
@@ -668,6 +930,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
             locality: 'local',
             session: resolved.session,
             ...(resolved.cwd && { cwd: resolved.cwd }),
+            ...(resolved.harness && { harness: resolved.harness }),
           },
         }
       }
@@ -685,8 +948,10 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         cwd: resolved.cwd,
         profile: resolved.profile,
         profileFolder: resolved.profileFolder,
+        ...(resolved.harness && { harness: resolved.harness }),
       })
       recordCallParent(callingDevice, grant.prefixedKey)
+      saveState()
       deps.log(
         `pilot-call: opened bridge grant ${grant.id.slice(0, 8)} for node ${callingDevice} -> ${resolved.prefixedKey}`,
       )
@@ -701,6 +966,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
           session: grant.session,
           cwd: grant.cwd,
           profile: grant.profile,
+          ...(grant.harness && { harness: grant.harness }),
         },
       }
     },
@@ -714,9 +980,24 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         return jsonRes(resolved.status, { ok: false, error: resolved.error })
       }
       if (resolved.kind === 'caller-local') {
-        return jsonRes(200, { ok: true, locality: 'local', session: resolved.session })
+        return jsonRes(200, {
+          ok: true,
+          locality: 'local',
+          session: resolved.session,
+          ...(resolved.harness && { harness: resolved.harness }),
+        })
       }
       if (resolved.target.kind === 'local') {
+        if (resolved.harness === 'agy') {
+          return jsonRes(200, {
+            ok: true,
+            locality: 'local',
+            session: resolved.session,
+            cwd: resolved.cwd,
+            profile: '',
+            harness: 'agy',
+          })
+        }
         const set = deps.profiles?.()
         const env = deps.env ?? process.env
         const home = deps.home ?? homedir()
@@ -750,6 +1031,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         cwd: resolved.cwd,
         profile: resolved.profile,
         profileFolder: resolved.profileFolder,
+        ...(resolved.harness && { harness: resolved.harness }),
       })
       const url = `http://127.0.0.1:${deps.port()}/api/mokupilot/node-call/${grant.id}`
       return jsonRes(200, {
@@ -761,6 +1043,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         parent: grant.prefixedKey,
         session: grant.session,
         cwd: grant.cwd,
+        ...(grant.harness && { harness: grant.harness }),
       })
     },
 
@@ -775,7 +1058,9 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const items = mergedItems()
       const out: PilotSessionSummary[] = []
       for (const it of items) {
-        if (it.call || it.day || !callable(it)) continue
+        if (it.call || it.day) continue
+        const h = callHarnessOf(it)
+        if (!h) continue
         out.push({
           key: it.key,
           session: String(it.session),
@@ -785,18 +1070,27 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
           category: it.category,
           profile: it.profile ?? null,
           status: it.status,
+          ...(h === 'agy' && { harness: h }),
         })
       }
       return out
     },
 
     revokeForNode(callingDevice) {
-      grantedParents.delete(callingDevice)
+      let changed = grantedParents.delete(callingDevice)
+      for (const [forkId, entry] of originForks) {
+        if (entry.device === callingDevice) {
+          originForks.delete(forkId)
+          changed = true
+        }
+      }
       for (const [id, grant] of [...grants.entries()]) {
         if (grant.ownerDevice !== callingDevice) continue
         grants.delete(id)
+        changed = true
         void closeGrantRuns(grant, true)
       }
+      if (changed) saveState()
     },
 
     async startRun(grant, rawBody) {
@@ -819,14 +1113,16 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         ...(typeof rawBody.effort === 'string' && { effort: rawBody.effort }),
         fullAccess: rawBody.fullAccess === true,
         fork,
+        ...(grant.harness && { harness: grant.harness }),
         ...(rawBody.mcp !== undefined && { mcp: rawBody.mcp }),
       }
       if (grant.target.kind === 'local') {
         if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
         const ans = await deps.localPilotCall.start(forwarded)
         const body = ans.body as { ok?: unknown; id?: unknown }
-        if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id)) {
+        if (ans.status === 200 && body?.ok === true && isPilotCallId(body.id) && !grant.runs.has(body.id)) {
           grant.runs.add(body.id)
+          if (grants.has(grant.id)) saveState()
         }
         return answerToResponse(ans)
       }
@@ -834,8 +1130,9 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       const text = await res.text()
       try {
         const parsed = JSON.parse(text) as { ok?: unknown; id?: unknown }
-        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id)) {
+        if (res.ok && parsed.ok === true && isPilotCallId(parsed.id) && !grant.runs.has(parsed.id)) {
           grant.runs.add(parsed.id)
+          if (grants.has(grant.id)) saveState()
         }
       } catch {}
       return new Response(text, {
@@ -929,6 +1226,8 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
         session: grant.session,
         report: rawBody.report,
         ...(typeof rawBody.reportId === 'string' && { reportId: rawBody.reportId }),
+        ...(typeof rawBody.callId === 'string' && { callId: rawBody.callId }),
+        ...(typeof rawBody.harness === 'string' && { harness: rawBody.harness }),
       }
       if (grant.target.kind === 'local') {
         if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
@@ -937,8 +1236,40 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       return forwardJson(grant.target.device, '/api/node/pilot-call/report', JSON.stringify(forwarded))
     },
 
+    async deliverCallStart(grant, rawBody) {
+      if (!isRecord(rawBody)) return jsonRes(400, { ok: false, error: 'invalid call-start request' })
+      const forwarded = {
+        session: grant.session,
+        ...(typeof rawBody.fork === 'string' && { fork: rawBody.fork }),
+        ...(typeof rawBody.title === 'string' && { title: rawBody.title }),
+        start: rawBody.start,
+        ...(typeof rawBody.callId === 'string' && { callId: rawBody.callId }),
+        ...(typeof rawBody.harness === 'string' && { harness: rawBody.harness }),
+      }
+      if (grant.target.kind === 'local') {
+        if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
+        return answerToResponse(await deps.localPilotCall.deliverCallStart(forwarded))
+      }
+      return forwardJson(grant.target.device, '/api/node/pilot-call/call-start', JSON.stringify(forwarded))
+    },
+
+    async deliverCallEnd(grant, rawBody) {
+      if (!isRecord(rawBody)) return jsonRes(400, { ok: false, error: 'invalid call-end request' })
+      const forwarded = {
+        session: grant.session,
+        callId: rawBody.callId,
+        ...(typeof rawBody.reason === 'string' && { reason: rawBody.reason }),
+        ...(typeof rawBody.harness === 'string' && { harness: rawBody.harness }),
+      }
+      if (grant.target.kind === 'local') {
+        if (!deps.localPilotCall) return jsonRes(500, { ok: false, error: 'local pilot-call runner unavailable' })
+        return answerToResponse(await deps.localPilotCall.deliverCallEnd(forwarded))
+      }
+      return forwardJson(grant.target.device, '/api/node/pilot-call/call-end', JSON.stringify(forwarded))
+    },
+
     async end(grant) {
-      grants.delete(grant.id)
+      if (grants.delete(grant.id)) saveState()
       await closeGrantRuns(grant, false)
       return jsonRes(200, { ok: true })
     },
@@ -949,6 +1280,7 @@ export function createNodePilotCalls(deps: NodePilotCallsDeps): NodePilotCalls {
       }
       grants.clear()
       grantedParents.clear()
+      originForks.clear()
     },
   }
 }

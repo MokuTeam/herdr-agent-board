@@ -30,8 +30,9 @@
 // only, or agents too, and with Team on, shared over it or kept on this board.
 // Presence (#172, src/core/presence.ts) is the board's: Off, or on with how it notices the user
 // went away (by itself, only an offer, by hand only), and after how many idle minutes.
-// Auto-compact (#378, src/core/compact.ts) is the board's: Off, or the default limit every session
-// without one of its own compacts at (a session's own is set on its sheet or with `board compact`).
+// Auto-compact (#1052, src/core/compact.ts) is the board's: Off (uses profile settings.json), or the
+// default CLAUDE_CODE_AUTO_COMPACT_WINDOW token limit for Claude sessions without one of their own
+// (a session's own is set on its sheet or with `board compact`).
 // Watches (#486), Decisions (#487, with whether a default may answer) and Away journal (#489) after
 // Threads, and under Threads while they are on, Case files (#488) and Verified done (#492): Off or
 // On, on the local board's page, each with one line on what it does (#596).
@@ -246,7 +247,7 @@ function threadParts(now: SettingsNow): MenuEntry[] {
 }
 
 /** The default limits Settings → Auto-compact offers (#378); config.json or the CLI may hold any other. */
-export const COMPACT_CHOICES = ['200k', '300k', '400k', '500k', '50%', '75%'] as const
+export const COMPACT_CHOICES = ['200k', '300k', '400k', '500k'] as const
 
 function compactItem(now: SettingsNow, edit: { disabled?: boolean; reason?: string }): MenuEntry[] {
   const { t, compact } = now
@@ -264,7 +265,7 @@ function compactItem(now: SettingsNow, edit: { disabled?: boolean; reason?: stri
         { separator: true as const },
         ...choices.map(at => ({
           id: `compact:${at}`,
-          label: at.endsWith('%') ? t('set.compact.share', { share: at }) : t('set.compact.tokens', { tokens: at }),
+          label: t('set.compact.tokens', { tokens: at }),
           checked: compact === at,
         })),
       ],

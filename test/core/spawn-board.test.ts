@@ -25,7 +25,7 @@ const launch = (more: Record<string, unknown>) => ({
   ...more,
 })
 
-test('a new session is placeable; a resume, a fork, a pane, a session id, a profile folder, a Workdesk worker and --trust are not', () => {
+test('a new session is placeable; a resume, a fork, a pane, a session id, a profile folder and a Workdesk worker are not', () => {
   expect(placeable(opts())).toBe(true)
   expect(placeable(opts('--model', 'opus', '--agent', 'pi', '--label', 'x'))).toBe(true)
   for (const more of [
@@ -36,18 +36,32 @@ test('a new session is placeable; a resume, a fork, a pane, a session id, a prof
     ['--config-dir', '/p'],
     ['--keep-env'],
     ['--workdesk-worker'],
-    ['--trust'],
   ])
     expect([more[0], placeable(opts(...more))]).toEqual([more[0], false])
 })
 
-test('the caller is found by its Claude id, else by its pane, never among a node’s items', () => {
+test('--trust goes with a placed Claude or Antigravity start (#798, #898); with pi or codex the start stays here', () => {
+  expect(placeable(opts('--trust'))).toBe(true)
+  expect(placeable(opts('--trust', '--agent', 'claude'))).toBe(true)
+  expect(placeable(opts('--trust', '--agent', 'agy'))).toBe(true)
+  expect(placeable(opts('--trust', '--agent', 'pi'))).toBe(false)
+  expect(placeable({ ...opts('--trust'), agent: 'codex' })).toBe(false)
+  const facts = { cwd: '/w', message: '', workspace: { id: 'w1' } }
+  expect(launchBody(opts('--trust'), facts).trust).toBe(true)
+  expect(launchBody(opts('--trust', '--agent', 'agy'), facts)).toMatchObject({ agent: 'agy', trust: true })
+  // Without it the request is as before: no trust key at all.
+  expect('trust' in launchBody(opts(), facts)).toBe(false)
+})
+
+test('the caller is found by its session id (including headless day cards), else by its pane, never among a node’s items', () => {
   const items = [
     { key: '@server-1:x', session: 'x', pane: 'wA:p1', device: 'server-1' },
     { key: 'pane-wA:p1', session: null, pane: 'wA:p1' },
     { key: SID, session: SID, pane: 'wA:p2' },
+    { key: 'day-1', session: 'day-1', pane: null, day: true, workspace: '' },
   ] as unknown as Item[]
   expect(callerOf(items, { CLAUDE_CODE_SESSION_ID: SID })?.key).toBe(SID)
+  expect(callerOf(items, { CLAUDE_CODE_SESSION_ID: 'day-1', HERDR_PANE_ID: '' })?.key).toBe('day-1')
   expect(callerOf(items, { HERDR_PANE_ID: 'wA:p1' })?.key).toBe('pane-wA:p1')
   expect(callerOf(items, { CLAUDE_CODE_SESSION_ID: 'other', HERDR_PANE_ID: 'wA:p9' })).toBeUndefined()
 })
@@ -193,5 +207,41 @@ test('outcomeOf uses renamed device titles in refusals and failure lines while k
   expect(outcomeOf(done, { ...followed, device: 'server-1' }, en)).toEqual({
     kind: 'printed',
     line: `pane=@server-1:p4 name=Acme agent=${key} device=server-1 session=${SID}`,
+  })
+})
+
+test('outcomeOf with agent agy: names Antigravity on trust dialog and uses real conversation UUID when done (#898)', () => {
+  const REAL_AGY_ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  const key = `@laptop:${SID}`
+  const devices = [{ id: 'laptop', title: 'Laptop' }]
+  const ownTrust = {
+    items: [],
+    launches: [launch({ state: 'trust', pane: 'wA:p3', agent: 'agy' })],
+  }
+  expect(outcomeOf(ownTrust, followed, en)).toEqual({
+    kind: 'failed',
+    error:
+      'Antigravity in wA:p3 waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.',
+  })
+  const nodeTrust = {
+    items: [],
+    launches: [launch({ id: key, device: 'laptop', state: 'trust', agent: 'agy' })],
+    devices,
+  }
+  expect(outcomeOf(nodeTrust, { ...followed, device: 'laptop' }, en)).toEqual({
+    kind: 'failed',
+    error:
+      'Antigravity on Laptop waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.',
+  })
+  const nodeDone = {
+    items: [],
+    launches: [
+      launch({ id: key, device: 'laptop', state: 'done', agent: 'agy', pane: 'p7', key: `@laptop:${REAL_AGY_ID}` }),
+    ],
+    devices,
+  }
+  expect(outcomeOf(nodeDone, { ...followed, device: 'laptop' }, en)).toEqual({
+    kind: 'printed',
+    line: `pane=@laptop:p7 name=Acme agent=@laptop:${REAL_AGY_ID} device=laptop session=${REAL_AGY_ID}`,
   })
 })

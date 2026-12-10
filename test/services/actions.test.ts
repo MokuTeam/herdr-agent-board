@@ -205,3 +205,65 @@ describe('waking a session of another profile than the board’s', () => {
     expect(wakes).toBe(1)
   })
 })
+
+describe('send with free: true and Claude hook turn timestamps (#1183)', () => {
+  const RULE = '─'.repeat(40)
+  const screen = (typed = '') => ['● done', RULE, `❯ ${typed}`, RULE, '  ⏵⏵ bypass permissions on'].join('\n')
+
+  function putCard(box: Awaited<ReturnType<typeof sandbox>>, key: string, patch: Record<string, unknown>): void {
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(join(box.cards, `${key}.json`), JSON.stringify({ key, ...patch }))
+  }
+
+  test('refuses when working with prompt newer than stop, sends when stop is newer, and keeps draft/blocked/non-Claude guards', async () => {
+    const runSend = async (
+      kind: 'claude' | 'codex' | 'agy',
+      status: 'working' | 'blocked',
+      card: Record<string, unknown>,
+      typed = '',
+    ) => {
+      const box = await sandbox()
+      putCard(box, 'expected', card)
+      box.state({
+        'agent get': { result: { agent: { agent: kind, agent_status: status, agent_session: { value: 'expected' } } } },
+        'agent read': { text: screen(typed) },
+        'agent prompt': { result: {} },
+      })
+      const out = await box.run('send', {
+        item: { pane: 'pane1', session: 'expected', agent: kind, name: 'Test', sleeping: false },
+        cfg: { language: 'en' },
+        text: 'hello',
+        opts: { free: true, draft: true },
+      }).exited
+      assert.equal(out.code, 0, out.stderr)
+      return {
+        result: JSON.parse(out.stdout) as Record<string, unknown>,
+        prompts: box.calls().filter(c => c[1] === 'prompt'),
+      }
+    }
+
+    const active = await runSend('claude', 'working', { lastPromptAt: 2000, lastStopAt: 1000 })
+    expect(active.result).toMatchObject({ ok: false, busy: true })
+    expect(active.prompts).toEqual([])
+
+    const stopped = await runSend('claude', 'working', { lastPromptAt: 2000, lastStopAt: 3000 })
+    expect(stopped.result).toEqual({ ok: true })
+    expect(stopped.prompts).toEqual([['agent', 'prompt', 'pane1', 'hello']])
+
+    const drafted = await runSend('claude', 'working', { lastPromptAt: 2000, lastStopAt: 3000 }, 'unfinished')
+    expect(drafted.result).toMatchObject({ ok: false, busy: true, draft: true })
+    expect(drafted.prompts).toEqual([])
+
+    const blocked = await runSend('claude', 'blocked', { lastPromptAt: 2000, lastStopAt: 3000 })
+    expect(blocked.result).toMatchObject({ ok: false, busy: true, dialog: true })
+    expect(blocked.prompts).toEqual([])
+
+    const codex = await runSend('codex', 'working', { lastPromptAt: 2000, lastStopAt: 3000 })
+    expect(codex.result).toMatchObject({ ok: false, busy: true })
+    expect(codex.prompts).toEqual([])
+
+    const agy = await runSend('agy', 'working', { lastPromptAt: 2000, lastStopAt: 3000 })
+    expect(agy.result).toMatchObject({ ok: false, busy: true })
+    expect(agy.prompts).toEqual([])
+  })
+})

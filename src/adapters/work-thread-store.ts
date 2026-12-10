@@ -24,6 +24,7 @@ import {
   MINE,
   type Party,
   type Proposed,
+  type SessionParty,
   type SharedScope,
   sharedOf,
   sharingOf,
@@ -73,6 +74,7 @@ interface HeadRow {
   origin: string | null
   ref: string | null
   state: string | null
+  continue_local: number | null
   verify: string | null
 }
 
@@ -92,11 +94,13 @@ interface EntryRow {
   private: number
   closed: number | null
   out: string | null
+  notified: string | null
 }
 
 const HEAD_COLUMNS =
-  'id, key, lane, title, summary, status, waiting_on, proposed, assignee, parent, scope, created_by, created_at, updated_at, done_at, rev, origin, ref, state, verify'
-const ENTRY_COLUMNS = 'id, thread, n, seq, at, author, type, text, fields, links, files, reply_to, private, closed, out'
+  'id, key, lane, title, summary, status, waiting_on, proposed, assignee, parent, scope, created_by, created_at, updated_at, done_at, rev, origin, ref, state, verify, continue_local'
+const ENTRY_COLUMNS =
+  'id, thread, n, seq, at, author, type, text, fields, links, files, reply_to, private, closed, out, notified'
 
 const parse = (s: string | null): unknown => {
   if (s === null) return null
@@ -167,6 +171,7 @@ function headOf(r: HeadRow): ThreadHead {
     ...(r.origin !== null && { origin: parse(r.origin) }),
     // Case files (#488): only once set, so the heads of a board without them are as they were.
     ...(r.ref !== null && r.ref !== '' && { ref: r.ref }),
+    ...(r.continue_local !== null && { continueLocal: r.continue_local === 1 }),
     ...(stateOf(r.state) && { state: stateOf(r.state) as CaseState }),
     ...(verifyOf(r.verify) && { verify: verifyOf(r.verify) as VerifyHead }),
   }
@@ -200,6 +205,10 @@ function entryOf(r: EntryRow): ThreadEntry {
   const set = parse(r.fields) as EntrySet | null
   const links = parse(r.links) as ThreadLink[] | null
   const files = parse(r.files) as ThreadFile[] | null
+  const rawNotified = parse(r.notified)
+  const notified = Array.isArray(rawNotified)
+    ? rawNotified.filter((p): p is SessionParty => isParty(p) && p.kind === 'session')
+    : null
   return {
     id: r.id,
     thread: r.thread,
@@ -216,6 +225,7 @@ function entryOf(r: EntryRow): ThreadEntry {
     ...(r.private === 1 && { private: true }),
     ...(r.closed !== null && { closed: r.closed }),
     ...(isEntryOut(r.out) && { out: r.out }),
+    ...(notified?.length && { notified }),
   }
 }
 
@@ -281,10 +291,17 @@ function sameKey(db: BoardDb, key: string, exact = false): ThreadHead | null {
 export interface ListFilter {
   lane?: string
   status?: ThreadStatus
+  assignee?: string
   /** Done and dropped ones too. */
   closed?: boolean
   /** Only these ids. */
   ids?: readonly string[]
+}
+
+const SESSION_ASSIGNEE = "json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?"
+
+export function hasDoingThread(db: BoardDb, assignee: string): boolean {
+  return !!db.db.query(`SELECT 1 FROM threads WHERE status = 'doing' AND ${SESSION_ASSIGNEE} LIMIT 1`).get(assignee)
 }
 
 /** Heads, the newest change first. */
@@ -299,6 +316,10 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
     where.push('status = ?')
     params.push(f.status)
   } else if (!f.closed) where.push("status NOT IN ('done', 'dropped')")
+  if (f.assignee !== undefined) {
+    where.push(SESSION_ASSIGNEE)
+    params.push(f.assignee)
+  }
   if (f.ids) {
     if (!f.ids.length) return []
     where.push(`id IN (${f.ids.map(() => '?').join(', ')})`)
@@ -306,6 +327,17 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
   }
   const sql = `SELECT ${HEAD_COLUMNS} FROM threads${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, key`
   return (db.db.query(sql).all(...params) as HeadRow[]).map(headOf)
+}
+
+export function pairedContinuationThreads(db: BoardDb): ThreadHead[] {
+  return (
+    db.db
+      .query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE continue_local = 1
+        AND json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') LIKE '@%:%'`)
+      .all() as HeadRow[]
+  )
+    .map(headOf)
+    .filter(head => head.scope === 'local')
 }
 
 /** The threads that carry an outside reference (#488), whatever their status; the caller matches them (core/work-cases.ts sameRef). */
@@ -483,6 +515,14 @@ export function setOut(db: BoardDb | Tx, id: string, out: EntryOut | null): bool
   return db.db.query('UPDATE thread_entries SET out = ? WHERE id = ?').run(out, id).changes > 0
 }
 
+/** Sessions actually notified of an entry (#1192). Bookkeeping, as `setOut` is: no journal row, the revision stays. */
+export function setNotified(db: BoardDb | Tx, id: string, notified: readonly SessionParty[]): boolean {
+  return (
+    db.db.query('UPDATE thread_entries SET notified = ? WHERE id = ?').run(json(notified.length ? notified : null), id)
+      .changes > 0
+  )
+}
+
 /** A thread's scope (#394), changed with the entry that says so. */
 export function setScope(tx: Tx, id: string, scope: ThreadScope): void {
   tx.db.query('UPDATE threads SET scope = ? WHERE id = ?').run(JSON.stringify(scope), id)
@@ -565,11 +605,13 @@ export interface EntryInput {
   out?: EntryOut
   /** Its counter, when another board gave it (#394); else one above the thread's. */
   n?: number
+  /** Sessions directly notified when this entry was written (#1192). */
+  notified?: SessionParty[]
 }
 
 const insertEntry = (tx: Tx, e: ThreadEntry): void => {
   tx.db
-    .query(`INSERT INTO thread_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .query(`INSERT INTO thread_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       e.id,
       e.thread,
@@ -586,6 +628,7 @@ const insertEntry = (tx: Tx, e: ThreadEntry): void => {
       e.private ? 1 : 0,
       e.closed ?? null,
       e.out ?? null,
+      json(e.notified?.length ? e.notified : null),
     )
 }
 
@@ -611,17 +654,18 @@ const saveHead = (tx: Tx, h: ThreadHead, fresh: boolean): void => {
     h.ref ?? null,
     json(h.state),
     json(h.verify),
+    h.continueLocal === undefined ? null : Number(h.continueLocal),
   ]
   if (fresh)
     tx.db
       .query(
-        `INSERT INTO threads (${HEAD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO threads (${HEAD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(...values)
   else
     tx.db
       .query(
-        `UPDATE threads SET key = ?2, lane = ?3, title = ?4, summary = ?5, status = ?6, waiting_on = ?7, proposed = ?8, assignee = ?9, parent = ?10, scope = ?11, created_by = ?12, created_at = ?13, updated_at = ?14, done_at = ?15, rev = ?16, origin = ?17, ref = ?18, state = ?19, verify = ?20 WHERE id = ?1`,
+        `UPDATE threads SET key = ?2, lane = ?3, title = ?4, summary = ?5, status = ?6, waiting_on = ?7, proposed = ?8, assignee = ?9, parent = ?10, scope = ?11, created_by = ?12, created_at = ?13, updated_at = ?14, done_at = ?15, rev = ?16, origin = ?17, ref = ?18, state = ?19, verify = ?20, continue_local = ?21 WHERE id = ?1`,
       )
       .run(...values)
 }
@@ -674,6 +718,11 @@ export function createThread(
     ref?: string
     /** It asks for verification from the start (#492); `lane`: because its lane is in verify.lanes. */
     verify?: { on: true; lane: boolean }
+    continueLocal?: true
+    /** Lane was only the creator's default (not given by --lane or --to) (#903). */
+    laneDefault?: boolean
+    /** Sessions directly notified on creation (#1192). */
+    notified?: SessionParty[]
   },
 ): { head: ThreadHead; entry: ThreadEntry } {
   const id = input.id ?? randomUUID()
@@ -701,10 +750,12 @@ export function createThread(
     title: input.title,
     status: input.status,
     lane: input.lane,
+    ...(input.laneDefault && { laneDefault: true as const }),
     ...(input.assignee && { assignee: input.assignee }),
     ...(input.parent && { parent: input.parent }),
     ...(input.summary && { summary: input.summary }),
     ...(input.ref && { ref: input.ref }),
+    ...(input.continueLocal && { continueLocal: true }),
     ...(input.verify && { verify: true, ...(input.verify.lane && { verifyLane: true as const }) }),
   }
   const head = applyEntry(empty, {
@@ -730,6 +781,7 @@ export function createThread(
     type: 'system',
     text: input.text ?? '',
     set,
+    ...(input.notified?.length && { notified: input.notified }),
   }
   insertEntry(tx, entry)
   return { head, entry }
@@ -779,6 +831,7 @@ export function appendEntry(
     ...((input.private || home) && { private: true }),
     ...(input.closed !== undefined && { closed: input.closed }),
     ...(input.out && { out: input.out }),
+    ...(input.notified?.length && { notified: input.notified }),
   }
   // A shared thread (#394): every entry it holds, this one among them, in the order every board
   // folds it in; an entry that came late lands where it belongs.
@@ -966,20 +1019,42 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
  * `@<device>:<id>` and back): the threads it created or is assigned, its watches and its cursor
  * follow it. A watch or a cursor the new key has already stays as it is. How many rows changed.
  */
-export function rekeySession(tx: Tx, from: string, to: string): number {
+export function rekeySession(tx: Tx, from: string, to: string, name?: string): number {
   if (!from || !to || from === to) return 0
+  const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
   let n = 0
   for (const col of ['created_by', 'assignee'] as const)
-    n += tx.db
-      .query(
-        `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
-      )
-      .run(from, to).changes
-  n += tx.db.query('UPDATE OR IGNORE thread_watch SET session = ?2 WHERE session = ?1').run(from, to).changes
+    n += nextName
+      ? tx.db
+          .query(
+            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2, '$.name', ?3) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
+          )
+          .run(from, to, nextName).changes
+      : tx.db
+          .query(
+            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
+          )
+          .run(from, to).changes
+  n += nextName
+    ? tx.db
+        .query('UPDATE OR IGNORE thread_watch SET session = ?2, name = ?3 WHERE session = ?1')
+        .run(from, to, nextName).changes
+    : tx.db.query('UPDATE OR IGNORE thread_watch SET session = ?2 WHERE session = ?1').run(from, to).changes
   tx.db.query('DELETE FROM thread_watch WHERE session = ?1').run(from)
   n += tx.db.query('UPDATE OR IGNORE thread_cursor SET session = ?2 WHERE session = ?1').run(from, to).changes
   tx.db.query('DELETE FROM thread_cursor WHERE session = ?1').run(from)
   return n
+}
+
+/** Keys of open threads currently assigned to `session`. */
+export function openThreadKeys(db: BoardDb, session: string): string[] {
+  if (!session) return []
+  const rows = db.db
+    .query(
+      "SELECT key FROM threads WHERE json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') = ?1 AND status NOT IN ('done', 'dropped') ORDER BY updated_at DESC",
+    )
+    .all(session) as { key: string }[]
+  return rows.map(r => r.key)
 }
 
 /** The threads a session counts as its own: those it created or is assigned. */

@@ -1,10 +1,13 @@
 // Types shared across the board. Grows with each ported module.
 
 import type { BgTaskSummary, RunningBgTask } from './bg-task.ts'
+import type { BrowserTakeoverEntry, ItemBrowserView } from './browser-view.ts'
 import type { CallView } from './call-agent.ts'
+import type { CardCallWait } from './call-start.ts'
+import type { ChainLink, ChainLinkView } from './card-chain.ts'
 import type { Checklist } from './checklist.ts'
 import type { CompactView } from './compact.ts'
-import type { CardDecision } from './decisions.ts'
+import type { CardDecision, DecisionAnswer } from './decisions.ts'
 import type { FormQuestion } from './dialogs/question-form.ts'
 import type { HelperSummary } from './helpers.ts'
 import type { FailureKind } from './launch/launcher-command.ts'
@@ -13,6 +16,8 @@ import type { LoginFillView } from './login-fill.ts'
 import type { LoginSaveView } from './login-save.ts'
 import type { LostAccess } from './lost-access.ts'
 import type { LaunchPlace } from './placement.ts'
+import type { StartWait } from './start-gate.ts'
+import type { ItemSwitchEnd, ItemSwitching } from './switch-block.ts'
 import type { Todo } from './todos.ts'
 
 export type Lang = 'en' | 'ru'
@@ -44,6 +49,10 @@ export interface TurnMark {
 
 /** The agent's card: what it (or the user) wrote about a session. Unknown fields survive. */
 export interface Card {
+  /** The owner marked this session as a master of its lane or project (#867). */
+  teamMaster?: true
+  /** Attribution of a start made by an owner service, kept across status updates. */
+  serviceStartBy?: string
   key?: string
   category?: string
   doing?: string
@@ -51,6 +60,10 @@ export interface Card {
   doingAt?: number
   wait?: string
   waitSince?: number
+  /** Active MokuPilot call-start wait marker (#1008), cleared by matching call-report or card change. */
+  callWait?: CardCallWait
+  /** Active MokuPilot call-start waits keyed by callId (#1008), supporting concurrent calls. */
+  callWaits?: CardCallWait[]
   result?: string
   ask?: string
   askSince?: number
@@ -86,6 +99,9 @@ export interface Card {
   /** A fork's: the id of the session it is a fork of, and when it started (its copied lines are older). */
   forkOf?: string
   forkAt?: number
+  /** Handoff link (#634): the source session this card continued from, or the target that took over. */
+  handoffFrom?: { key: string; name: string; agent: string; at: number }
+  handoffTo?: { key: string; name: string; agent: string; at: number }
   /** The session key or pane-<id> of the parent session that started this one with spawn-agent (#632). */
   parent?: string
   /** The user keeps it in sight: first in its column, whole, left out of a tidy-up. */
@@ -103,16 +119,18 @@ export interface Card {
   todoSeq?: number
   /** The open tasks this session was last told of (#319, core/todos.ts todosNews). */
   todosSeen?: string
-  /** Its own auto-compact limit (#378, core/compact.ts): tokens, `60%` of the window, or `never`; absent: Settings' default. */
+  /** Its own auto-compact limit (#1052, core/compact.ts): tokens (`300k`) or `never`; absent: Settings' default. */
   compactAt?: number | string
-  /** What its summary must keep, typed after /compact (#378); absent: Settings' default's. */
-  compactNote?: string
-  /** The board's last /compact for it (#378, core/compact.ts CompactRun). */
-  compactRun?: unknown
-  /** When the board's compactions of it ended (#378, the newest 20), for its conversation's lines. */
-  compactDone?: unknown
   /** Active mid-turn mark (#633, core/turn-resume.ts): present while a Claude turn runs, cleared when it ends. */
   midTurn?: TurnMark
+  /** When Claude Code's UserPromptSubmit hook last fired for this session (#1183). */
+  lastPromptAt?: number
+  /** When Claude Code's Stop or StopFailure hook last fired for this session (#1183). */
+  lastStopAt?: number
+  /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
+  chain?: ChainLink[]
+  /** Browser tab takeover and release entries (#1185, core/browser-view.ts). */
+  browserLog?: BrowserTakeoverEntry[]
   [extra: string]: unknown
 }
 
@@ -167,6 +185,8 @@ export type LaunchState = 'starting' | 'waiting' | 'trust' | 'done' | 'failed' |
 /** The step a launch is at, shown on its card (`launch.step.<step>`). */
 export type LaunchStep =
   | 'prepare'
+  /** Waits for its turn to start (#1207, core/start-gate.ts): `turn` says why. */
+  | 'queue'
   | 'worktree'
   | 'workspace'
   | 'tab'
@@ -187,6 +207,7 @@ export type LaunchFailure = FailureKind | 'message'
 
 /** A launch as the board payload shows it. */
 export interface LaunchView {
+  by?: string
   id: string
   /** The id of the session it resumes (Return, from the archive), null for a new one; a board before the archive sent none. */
   resume?: string | null
@@ -221,6 +242,8 @@ export interface LaunchView {
   device?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
   place?: LaunchPlace
+  /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
+  turn?: StartWait
 }
 
 export interface Config {
@@ -231,6 +254,11 @@ export interface Config {
   refreshSec: number
   wakeUrl: string | null
   scheduleWaitMin: number
+  /**
+   * The quiet window (core/quiet-window.ts), as config.json has it: `{ start, end, timeZone }`;
+   * the scheduler holds its due runs inside it. Not set: none.
+   */
+  quietWindow?: unknown
   launch?: LaunchSpec
   /** The web board's port (12422 when not set), as config.json has it. */
   port?: unknown
@@ -263,6 +291,8 @@ export interface Config {
   backup?: unknown
   /** Node housekeeping (#652: memory guard and leftover browser tab sweep), off by default: read through core/housekeeping.ts. */
   housekeeping?: unknown
+  /** How many starts and wakes run at once, and how long one waits its turn (core/start-gate.ts startRuleOf, #1207). */
+  starts?: unknown
   /** The board's update of itself from git (#617), as config.json has it: read through core/self-update.ts autoUpdateConfig. */
   autoUpdate?: unknown
   /** Time tracking (#233), as config.json has it: read through core/time.ts timeConfig. */
@@ -273,7 +303,7 @@ export interface Config {
   vault?: unknown
   /** The calendar (#328), as config.json has it: read through core/calendar.ts calendarConfig. */
   calendar?: unknown
-  /** Auto-compact's default (#378, `{ at, note }`), as config.json has it: read through core/compact.ts compactConfig. */
+  /** Auto-compact's default (#1052, `{ at }` or a bare token limit), as config.json has it: read through core/compact.ts compactConfig. */
   compact?: unknown
   /** Threads (#379, `true` or an object), as config.json has it: read through core/work-threads.ts threadsConfig. */
   threads?: unknown
@@ -297,6 +327,10 @@ export interface Config {
   turnResume?: unknown
   /** Minutes before a running background task is flagged as potentially stuck (#676); default 30, 0 disables. */
   bgTaskStuckMin?: unknown
+  /** Limits on the starts sessions make (#815, an object): read through core/spawn-limits.ts spawnLimitsOf. */
+  spawnLimits?: unknown
+  /** Live browser viewer (#1185): `false` disables all browser view routes and polling; object overrides bridge `url`/`dataDir`. */
+  browserView?: unknown
   [extra: string]: unknown
 }
 
@@ -322,6 +356,7 @@ export interface TranscriptInfo {
   replied?: boolean
   /** lastText is Claude Code's own API error message (isApiErrorMessage on its line, #489). */
   apiError?: boolean
+  apiErrorAt?: number
   /** The newest turn ended in a lost-access error (usage limit, logged out, expired login) with no success after (#632). */
   lostAccess?: LostAccess
   /** The time of its newest user or assistant line. */
@@ -349,6 +384,8 @@ export interface TranscriptInfo {
 
 /** A board item: one agent session, merged from herdr, its card and its transcript. */
 export interface Item {
+  teamMaster?: true
+  by?: string
   key: string
   session: string | null
   pane: string | null
@@ -362,6 +399,14 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
+  queued?: StartWait
+  /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
+  chain?: ChainLinkView[]
+  /** Its move to the other agent, under way or kept as it is (#1119, core/switch-block.ts); absent otherwise. */
+  switching?: ItemSwitching
+  /** How its last move asked through the web board ended, for ten minutes after (#1119, core/switch-block.ts). */
+  switchEnd?: ItemSwitchEnd
   /** Panes it had before, closed by wake as it went to sleep (#204), from its card: the board's links find it by them. */
   formerPanes?: string[]
   /** A sleeper read from the new wake's session file, not answered by a wake (integrations/wake.ts); absent for the others. */
@@ -373,12 +418,16 @@ export interface Item {
   doingAt?: number | null
   wait?: string
   waitSince?: number | null
+  /** Active MokuPilot call IDs waiting on this session (#1008), for one-step call-end resolution. */
+  callIds?: string[]
   result?: string
   title?: string
   prompt?: string
   lastText?: string
   /** Its last words are Claude Code's own API error message (isApiErrorMessage, #489); absent otherwise. Kept off the payload. */
   apiError?: true
+  /** The timestamp of that API error, for the end-of-turn observer. Kept off the payload. */
+  apiErrorAt?: number
   /** Lost-access state from the session's transcript (#632); cleared on the next successful turn. */
   lostAccess?: LostAccess
   /** The time of its transcript's newest user or assistant line (#321), else null. */
@@ -426,9 +475,16 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /**
+   * The owner's service agent (#819, core/team-services.ts): a program with no pane that writes in
+   * Team through the board's MCP as this card. Never woken, put to sleep or archived; absent for the others.
+   */
+  service?: true
   /** Its Claude process: whether it runs, since when, the pipe other sessions write to (server only). */
   alive?: boolean
   since?: number | null
+  /** When its current herdr pane started, when known (server only, #1185). */
+  paneStartedAt?: number | null
   pipe?: string
   transcript?: string | null
   /** Its known profile's id (core/profiles.ts sessionProfile); null when not known. */
@@ -451,8 +507,19 @@ export interface Item {
   checklist?: Checklist
   /** Active background tasks keeping the session busy or potentially stuck (#676); absent when none. */
   bgTasks?: BgTaskSummary
+  /**
+   * A Claude session whose hooks reported Stop after its last UserPromptSubmit while herdr still
+   * reports `working` (e.g. background tasks running, #1183): idle deliveries may proceed while
+   * the card stays in Working.
+   */
+  promptFree?: true
   /** Its open question's options, recommendation and default (#487), while config.json turns decisions on; absent when none. */
   decision?: CardDecision
+  /**
+   * On a node (#784): the owner's answer typed in the terminal to the question its master held, as
+   * the hook noted it on the card; the master records it as the owner's. Absent on any other board.
+   */
+  decisionAnswer?: DecisionAnswer
   /** Its auto-compact (#378, core/compact.ts compactView): absent when neither it nor Settings has a limit. */
   compact?: CompactView
   /**
@@ -470,6 +537,8 @@ export interface Item {
   movedAt?: number
   /** The Telegram routing key (`topic:...` or cwd) for this session, populated on nodes (#701). */
   tgKey?: string
+  /** Browser tabs currently held by this session (#1185), omitted when none. */
+  browser?: ItemBrowserView
   [extra: string]: unknown
 }
 

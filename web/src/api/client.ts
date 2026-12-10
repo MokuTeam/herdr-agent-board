@@ -10,12 +10,13 @@ import type {
   RemovedOne,
   ReturnedOne,
 } from '../../../src/core/archive.ts'
+import { type BrowserTakeoverEntry, isTakeoverEntry } from '../../../src/core/browser-view.ts'
 import type { PublicDialog } from '../../../src/core/dialogs/questions.ts'
 import type { PublicHelper, WorkflowRun } from '../../../src/core/helpers.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { QueuedPrompt } from '../../../src/core/queue.ts'
 import type { SlashCommand } from '../../../src/core/slash-commands.ts'
-import type { SessionSpend, SpendCounts } from '../../../src/core/spend.ts'
+import type { CardSpend, ChainSpendCover, SpendCounts } from '../../../src/core/spend.ts'
 import type { ConversationTurn } from '../../../src/core/transcript.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { offlineAnswer } from '../models/devices.ts'
@@ -47,8 +48,10 @@ export interface SessionDetail {
   /** Its subagents, forks, workflow agents and teammates, newest first, and its workflow runs. */
   helpers?: PublicHelper[]
   workflows?: WorkflowRun[]
-  /** Token spend across this session's transcript (#636); omitted when absent or 0. */
-  spend?: SessionSpend | null
+  /** Token spend across this session's transcript (#636), or its card's chain (#1119); omitted when absent or 0. */
+  spend?: CardSpend | null
+  /** Brief history of browser takeover and hand-back actions recorded on the card (#1185). */
+  browserLog?: BrowserTakeoverEntry[]
 }
 
 // A notice: a background task reporting back, a board reminder, or a MokuPilot call's results
@@ -79,11 +82,21 @@ export const isSpendCounts: Guard<SpendCounts> = (value): value is SpendCounts =
   numField(value.total) &&
   numField(value.responses)
 
-export const isSessionSpend: Guard<SessionSpend> = (value): value is SessionSpend =>
+/** What a card's spend covers over its chain (src/core/spend.ts ChainSpendCover). */
+const isChainSpendCover: Guard<ChainSpendCover> = (value): value is ChainSpendCover =>
+  isReply(value) &&
+  numField(value.sessions) &&
+  numField(value.counted) &&
+  numField(value.agy) &&
+  numField(value.missing) &&
+  numField(value.elsewhere)
+
+export const isSessionSpend: Guard<CardSpend> = (value): value is CardSpend =>
   isReply(value) &&
   isSpendCounts(value.total) &&
   isReply(value.byDay) &&
-  Object.values(value.byDay).every(isSpendCounts)
+  Object.values(value.byDay).every(isSpendCounts) &&
+  (value.chain === undefined || isChainSpendCover(value.chain))
 
 export const isSessionDetail: Guard<SessionDetail> = (value): value is SessionDetail =>
   isReply(value) &&
@@ -98,7 +111,8 @@ export const isSessionDetail: Guard<SessionDetail> = (value): value is SessionDe
   typeof value.checkout === 'boolean' &&
   isListOf(value.helpers, isHelper) &&
   isListOf(value.workflows, isWorkflowRun) &&
-  (value.spend === undefined || value.spend === null || isSessionSpend(value.spend))
+  (value.spend === undefined || value.spend === null || isSessionSpend(value.spend)) &&
+  isListOf(value.browserLog, isTakeoverEntry)
 
 /** The server said no (status, or `ok: false`); `message` is its `error` when it gave one. */
 export class ApiError extends Error {
@@ -119,6 +133,27 @@ export function errorText(err: unknown, t: Translator): string {
   return t('err.offline', { why: err instanceof Error ? err.message : String(err) })
 }
 
+/**
+ * A failed call that got no answer of the board's: none at all (the connection dropped, the page went
+ * offline, a proxy cut it), a server error with no board reply in it (a proxy's own page in its
+ * place), or a master's word that its link to the node dropped once it had asked (deliveryUnknown,
+ * server/routes/node-proxy.ts). What it asked for may have run all the same.
+ */
+export function answerLost(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true
+  if (err.reply.deliveryUnknown === true) return true
+  return err.status >= 500 && typeof err.reply.ok !== 'boolean' && typeof err.reply.error !== 'string'
+}
+
+/**
+ * A refusal's words as a panel shows them: an offline device's card or the shared board away (#780)
+ * in plain words, else the answer's own error, else `fallback`.
+ */
+export function refusalText(value: unknown, fallback: string, t: Translator): string {
+  const reply = isReply(value) ? value : {}
+  return offlineAnswer(reply, t) ?? (typeof reply.error === 'string' && reply.error ? reply.error : fallback)
+}
+
 /** An answer's JSON, {} when it has none. */
 export async function replyOf(res: Response): Promise<unknown> {
   try {
@@ -136,7 +171,7 @@ export const postJson = (path: string, body: unknown, init: RequestInit = {}): P
   fetch(path, {
     ...init,
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...BOARD_HEADER },
+    headers: { ...(isReply(init.headers) ? init.headers : {}), 'content-type': 'application/json', ...BOARD_HEADER },
     body: JSON.stringify(body),
   })
 
@@ -210,6 +245,10 @@ async function sessionCommands(key: string, signal: AbortSignal): Promise<SlashC
  */
 async function upload(name: string, file: Blob, key?: string | null): Promise<string> {
   const url = key && parseNodeKey(key) ? `/api/upload?key=${encodeURIComponent(key)}` : '/api/upload'
+  return uploadTo(url, name, file)
+}
+
+async function uploadTo(url: string, name: string, file: Blob): Promise<string> {
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -230,7 +269,16 @@ export function pageLog(text: string): void {
   void postJson('/api/log', { text }).catch(() => {})
 }
 
-export const api = { board, get, post, session, sessionCommands, sessionMeter, upload }
+export const api = {
+  board,
+  get,
+  post,
+  session,
+  sessionCommands,
+  sessionMeter,
+  upload,
+  uploadTeam: (name: string, file: Blob) => uploadTo('/api/team/upload', name, file),
+}
 
 // ---------------------------------------------------------------- the archive
 

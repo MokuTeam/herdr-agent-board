@@ -10,7 +10,9 @@ import { api, errorText } from '../../api/client.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
+  isMokupilotLaunchReply,
   isMokupilotView,
+  launchToastLine,
   MOKUPILOT_MODES,
   type MokupilotMode,
   type MokupilotView,
@@ -18,6 +20,7 @@ import {
   whyLine,
 } from '../../models/mokupilot.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import { classNames } from '../class-names.ts'
 import { Panel, type PanelBack } from '../panel/Panel.tsx'
 
 export interface MokupilotPanelProps {
@@ -32,6 +35,7 @@ export function MokupilotPanel({ open, onClose, back }: MokupilotPanelProps) {
   const latest = useLatest({ t, toast })
   const [view, setView] = useState<MokupilotView | null>(null)
   const [saving, setSaving] = useState(false)
+  const [launching, setLaunching] = useState(false)
 
   const ask = useCallback(async () => {
     try {
@@ -60,6 +64,21 @@ export function MokupilotPanel({ open, onClose, back }: MokupilotPanelProps) {
     setSaving(false)
   }
 
+  const launch = async () => {
+    setLaunching(true)
+    try {
+      const res = await api.post('/api/mokupilot/launch', {}, isMokupilotLaunchReply)
+      const { t, toast } = latest.current
+      toast(launchToastLine(res, t))
+      await ask()
+    } catch (err) {
+      const { t, toast } = latest.current
+      toast(errorText(err, t), true)
+    } finally {
+      setLaunching(false)
+    }
+  }
+
   return (
     <Panel
       id="mokupilot-sheet"
@@ -74,7 +93,13 @@ export function MokupilotPanel({ open, onClose, back }: MokupilotPanelProps) {
         </>
       }
     >
-      <MokupilotBody view={view} disabled={!canEdit || !view || saving} onChoose={mode => void choose(mode)} />
+      <MokupilotBody
+        view={view}
+        disabled={!canEdit || !view || saving}
+        launching={launching}
+        onChoose={mode => void choose(mode)}
+        onLaunch={() => void launch()}
+      />
     </Panel>
   )
 }
@@ -83,7 +108,9 @@ export interface MokupilotBodyProps {
   /** GET /api/mokupilot's answer; null while the board is asked. */
   view: MokupilotView | null
   disabled: boolean
+  launching?: boolean
   onChoose(mode: MokupilotMode): void
+  onLaunch?: () => void
 }
 
 /** MokuPilot missing on the board's computer is a warning only when a call from this browser would
@@ -93,10 +120,46 @@ function missingMatters(view: MokupilotView): boolean {
 }
 
 /** The three choices, each with its line; under Auto where a call from this browser starts now. */
-export function MokupilotBody({ view, disabled, onChoose }: MokupilotBodyProps) {
+export function MokupilotBody({ view, disabled, launching, onChoose, onLaunch }: MokupilotBodyProps) {
   const t = useT()
+  const target = view?.target ?? null
+  const statusKey = target
+    ? !target.online
+      ? 'mokupilot.status.offline'
+      : target.running
+        ? 'mokupilot.status.running'
+        : 'mokupilot.status.installed'
+    : null
   return (
     <div className="sheet-body cats-body mokupilot-body">
+      {target && statusKey && (
+        <div className="mokupilot-app">
+          <div className="mokupilot-app-info">
+            <span
+              className={classNames('mokupilot-dot', target.running && 'running', !target.online && 'offline')}
+              aria-hidden="true"
+            />
+            <div className="mokupilot-app-text">
+              <div className="mokupilot-app-head">
+                <strong>MokuPilot</strong>
+                {target.version && <span className="mokupilot-ver">v{target.version}</span>}
+              </div>
+              <span className="sheet-meta">{t(statusKey, { device: target.title })}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            id="mokupilot-launch-btn"
+            className="mokupilot-launch-btn"
+            disabled={disabled || !!launching || !target.online || !onLaunch}
+            title={t(target.running ? 'mokupilot.showHint' : 'mokupilot.launchHint', { device: target.title })}
+            aria-label={t(target.running ? 'mokupilot.showHint' : 'mokupilot.launchHint', { device: target.title })}
+            onClick={() => onLaunch?.()}
+          >
+            {t(target.running ? 'mokupilot.show' : 'mokupilot.launch')}
+          </button>
+        </div>
+      )}
       {view?.off && <p className="sheet-meta mokupilot-off">{t('mokupilot.offNote')}</p>}
       <div className="mokupilot-modes" role="radiogroup" aria-label={t('mokupilot.about')}>
         {MOKUPILOT_MODES.map(mode => (

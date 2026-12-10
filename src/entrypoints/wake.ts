@@ -9,7 +9,7 @@
 // status file, whose other fields are kept.
 //
 //   bun src/entrypoints/wake.ts                          the process
-//   bun src/entrypoints/wake.ts --reap-dry               the reaper's verdict for every Claude pane,
+//   bun src/entrypoints/wake.ts --reap-dry               the reaper's verdict for every Claude and agy pane,
 //                                                        one line each
 //   bun src/entrypoints/wake.ts --deliver <key> <text>   one message routed by hand as the Telegram
 //                                                        router would, tg-mcp not asked; prints the
@@ -36,6 +36,7 @@ import { configFile, liveConfig, loadConfig, readConfigFile } from '../adapters/
 import { followedJson } from '../adapters/followed-json.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { ensureLocalKey, keyMatches, LOCAL_KEY_HEADER } from '../adapters/local-key.ts'
+import { readAllNodeEnvFiles } from '../adapters/node-env.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { boardOnPath } from '../adapters/resume-report.ts'
 import { oldRouterAt, wakeAnswers } from '../adapters/wake-api.ts'
@@ -49,6 +50,7 @@ import { isNodeOnly, parseRouteItemsBody, wakeMasterTimeoutMs } from '../core/wa
 import type { RouteItem } from '../core/wake/route.ts'
 import type { TelegramStatus } from '../core/wake/status.ts'
 import { defaultDeps } from '../services/deps.ts'
+import { startGateFor } from '../services/start-gate.ts'
 import { defaultAgyOps } from '../services/wake/agy.ts'
 import { createWakeEngine, type WakeEngine } from '../services/wake/engine.ts'
 import { PORT_TAKEN_EXIT, RESTART_EXIT } from '../services/wake/supervisor.ts'
@@ -101,8 +103,14 @@ function roundMs(): number | null {
  */
 const claudeJson = followedJson(join(homedir(), '.claude.json'))
 
-const telegramSaid = (s: WakeConfig): string =>
-  (!isNodeOnly(cfg) && s.telegram === 'auto' && telegramTarget(s, claudeJson())?.host) || 'Telegram off'
+const targetOf = (s: WakeConfig): TelegramTarget | null =>
+  telegramTarget(s, claudeJson(), { env: process.env, envFiles: () => readAllNodeEnvFiles(log) })
+
+const telegramSaid = (s: WakeConfig): string => {
+  if (isNodeOnly(cfg) || s.telegram !== 'auto') return 'Telegram off'
+  const t = targetOf(s)
+  return t ? (t.tokenSource ? `${t.host} (token from ${t.tokenSource})` : t.host) : 'Telegram off'
+}
 const reaperSaid = (s: WakeConfig): string =>
   s.reaper.enabled ? `reaper on (${s.reaper.idleMinutes} min)` : 'reaper off'
 
@@ -159,6 +167,8 @@ try {
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),
+    // One queue with the board's starts, at most so many at once, none while memory is short (#1207).
+    startGate: startGateFor(() => cfg),
     log,
     // --reap-dry and --deliver: the session file is peeked at, never set aside nor written.
     readOnly: reapDry || deliverArgs !== null,
@@ -176,7 +186,7 @@ const reaperLoop = (): Loop => every(roundMs() ?? REAP_EVERY_MS, 'reaper', () =>
 function telegramNow(): TelegramTarget | null {
   if (isNodeOnly(cfg)) return null
   const s = settings()
-  return !leaving && s.telegram === 'auto' ? telegramTarget(s, claudeJson()) : null
+  return !leaving && s.telegram === 'auto' ? targetOf(s) : null
 }
 
 const boardPort = (): number => {
@@ -216,7 +226,7 @@ function followTelegram(): void {
 
 /** Whether the file already says `b`; a file without Telegram's state says off. */
 const sameTelegram = (a: TelegramStatus | undefined, b: TelegramStatus): boolean =>
-  (a?.state ?? 'off') === b.state && a?.host === b.host && a?.error === b.error
+  (a?.state ?? 'off') === b.state && a?.host === b.host && a?.tokenSource === b.tokenSource && a?.error === b.error
 
 /**
  * Telegram's state into wake's status file, its other fields as they are (its time too: the board
@@ -303,15 +313,30 @@ async function api(req: Request, url: URL): Promise<unknown> {
   if (req.method === 'GET' && path === '/sleeping')
     return url.searchParams.get('agents') === 'all' ? engine.sleepingAll() : engine.sleeping()
   if (req.method === 'GET' && path === '/awake') return engine.awake()
-  if (req.method === 'POST' && path === '/wake') return engine.wake((await bodyOf(req)).target)
+  if (req.method === 'POST' && path === '/wake') {
+    const body = await bodyOf(req)
+    return engine.wake(body.target, body.agent === 'codex' ? 'codex' : undefined)
+  }
   if (req.method === 'POST' && path === '/sleep') {
     const body = await bodyOf(req)
-    return body.piSession === undefined ? engine.sleep(body.target) : engine.adoptPi(body.target, body.piSession)
+    return body.piSession === undefined
+      ? engine.sleep(body.target, body.agent === 'codex' ? 'codex' : undefined)
+      : engine.adoptPi(body.target, body.piSession)
   }
   // A sleeper moved to another profile (#250, `board move`): its entry follows.
   if (req.method === 'POST' && path === '/profile') {
     const body = await bodyOf(req)
     return engine.moveProfile(body.session, body.dir)
+  }
+  // A session moved to another agent in its pane (#1117, `board switch`): the pane held while the
+  // move runs ({ pane, session }, or let go of with release: true), then the old session forgotten.
+  if (req.method === 'POST' && path === '/hold') {
+    const body = await bodyOf(req)
+    return body.release === true ? engine.release(body.pane, body.session) : engine.hold(body.pane, body.session)
+  }
+  if (req.method === 'POST' && path === '/moved') {
+    const body = await bodyOf(req)
+    return engine.moved(body.pane, body.from)
   }
   // Master-to-node Telegram delivery (#701): local match only, never on a standalone board.
   if (req.method === 'POST' && path === '/route' && nodeConfig(cfg.node) !== null) {
@@ -356,7 +381,7 @@ function keyRefused(req: Request): boolean {
 
 /**
  * 200 with the answer pretty-printed (a one-space indent, as the old router's), 404 with an empty
- * body, 500 { ok: false, error }; 403 for a web page, 503 for a new sleep or wake on the way out.
+ * body, 500 { ok: false, error }; 403 for a web page, 503 for a new sleep, wake or hold on the way out.
  * GET /alive is this process's pid, the engine and herdr never asked.
  */
 async function answer(req: Request, port: number): Promise<Response> {
@@ -367,7 +392,11 @@ async function answer(req: Request, port: number): Promise<Response> {
     if (req.method === 'GET' && path === '/alive')
       return new Response(JSON.stringify({ pid: process.pid }, null, 1), { headers: JSON_HEADERS })
     if (keyRefused(req)) return failed(403, "on the board's server only the board's own programs may use wake")
-    if (leaving && req.method === 'POST' && (path === '/wake' || path === '/sleep' || path === '/route'))
+    if (
+      leaving &&
+      req.method === 'POST' &&
+      (path === '/wake' || path === '/sleep' || path === '/route' || path === '/hold')
+    )
       return failed(503, leaving.why)
     const out = await api(req, url)
     if (out === null) return new Response(null, { status: 404 })

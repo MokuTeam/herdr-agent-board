@@ -7,6 +7,7 @@
 // the local board only, and only while config.json's `nodes` is on: app.ts picks these routes for
 // /api/nodes itself, so the board's route table, which every remote listener and a node's door
 // serve, is the same as without `nodes`.
+import { hostname } from 'node:os'
 import type { EditResult } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import {
@@ -21,6 +22,7 @@ import {
 import { FIELD_NAME, MAX_FIELDS, SINK_ID } from '../../core/secrets.ts'
 import type { BundleSync } from '../../services/nodes/bundle-sync.ts'
 import type { ComputerSetup } from '../../services/nodes/computer-setup.ts'
+import type { FnSync } from '../../services/nodes/fn-sync.ts'
 import type { MasterHandover } from '../../services/nodes/handover.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
 import type { RelaySetup } from '../../services/nodes/relay-setup.ts'
@@ -196,6 +198,17 @@ export function handoverRoutes(handover: () => MasterHandover): Route[] {
       async handle(_req, ctx) {
         const body = await ctx.body()
         const h = handover()
+        let sudoPassword: string | undefined
+        if (body.sudoPassword !== undefined) {
+          if (
+            typeof body.sudoPassword !== 'string' ||
+            /[\r\n]/.test(body.sudoPassword) ||
+            body.sudoPassword.length > 1024
+          ) {
+            return json(400, { ok: false, error: 'sudoPassword' })
+          }
+          if (body.sudoPassword) sudoPassword = body.sudoPassword
+        }
         if (body.op === 'check') {
           if (typeof body.to !== 'string' || !body.to) return json(400, { ok: false, error: 'missing target device' })
           try {
@@ -204,8 +217,10 @@ export function handoverRoutes(handover: () => MasterHandover): Route[] {
               ...(typeof body.reverseLink === 'string' && { reverseLink: body.reverseLink }),
               ...(typeof body.nodePort === 'number' && { nodePort: body.nodePort }),
               ...(body.allowOfflineNodes === true && { allowOfflineNodes: true }),
+              ...(sudoPassword !== undefined && { sudoPassword }),
             })
-            return json(200, { ok: true, plan, view: h.view() })
+            const view = h.view()
+            return json(200, { ok: true, plan, ...(view.need && { need: view.need }), view })
           } catch (err) {
             return json(409, { ok: false, error: err instanceof Error ? err.message : String(err), view: h.view() })
           }
@@ -217,6 +232,7 @@ export function handoverRoutes(handover: () => MasterHandover): Route[] {
             ...(typeof body.reverseLink === 'string' && { reverseLink: body.reverseLink }),
             ...(typeof body.nodePort === 'number' && { nodePort: body.nodePort }),
             ...(body.allowOfflineNodes === true && { allowOfflineNodes: true }),
+            ...(sudoPassword !== undefined && { sudoPassword }),
           })
           return json(res.ok ? 200 : 409, { ...res, view: h.view() })
         }
@@ -225,6 +241,7 @@ export function handoverRoutes(handover: () => MasterHandover): Route[] {
             ...(typeof body.id === 'string' && { id: body.id }),
             ...(body.localOnly === true && { localOnly: true }),
             ...(body.discardSinceCommit === true && { discardSinceCommit: true }),
+            ...(sudoPassword !== undefined && { sudoPassword }),
           })
           return json(res.ok ? 200 : 409, { ...res, view: h.view() })
         }
@@ -267,6 +284,7 @@ export function nodesRoutes(
   revoker?: Revoker,
   updater?: Pick<NodeUpdater, 'view' | 'ship'>,
   held?: () => Record<string, number>,
+  functions?: Pick<FnSync, 'syncAll'>,
 ): Route[] {
   const off = () => json(404, { error: 'nodes' })
   /** The devices with each one's update (#590) and held entry count (#695) beside its link. */
@@ -302,6 +320,7 @@ export function nodesRoutes(
       noToken: panel ? devices.filter(d => d.kind !== null && !panel.hasToken(d.id)).map(d => d.id) : [],
       next: (await panel?.next(cfg).catch(() => null)) ?? null,
       ...secretsOf(devices),
+      ...(cfg?.relay && { relay: { host: cfg.relay.host, sshPort: cfg.relay.sshPort } }),
     }
   }
   /** Per linked device with any, the secrets given and to give (#604), from the last syncs: names only. */
@@ -340,18 +359,23 @@ export function nodesRoutes(
           let refused: string | null = null
           let after: NodesConfig | null = null
           const r = panel.edit(nodes => {
-            const done = applyNodesEdit(nodes, edit)
+            const done = applyNodesEdit(nodes, edit, hostname())
             if ('error' in done) {
               refused = done.error
               return false
             }
-            after = nodesConfig(nodes)
+            after = nodesConfig(nodes, hostname())
             return done.changed
           })
           if (refused) return json(400, { error: refused })
           if (!r.ok) return json(409, r)
           if (edit.op === 'lanes' && edit.shown) panel.keepSeen(edit.shown)
           return json(200, { ok: true, settings: await settingsOf(after) })
+        }
+        // `{ op: 'sync-functions', dryRun? }` (#864): the MokuTab functions registry synced over every owner device now.
+        if (body.op === 'sync-functions' && functions) {
+          if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return json(400, { error: 'dryRun' })
+          return json(200, await functions.syncAll({ dryRun: body.dryRun === true }))
         }
         if (typeof body.id !== 'string') return json(400, { error: 'op' })
         if (body.op === 'sync' && bundles) {

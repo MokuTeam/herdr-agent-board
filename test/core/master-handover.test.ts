@@ -4,18 +4,26 @@ import {
   buildOldMasterNodeConfig,
   buildOldMasterRelayNodeConfig,
   buildTargetMasterConfig,
+  collectDirectProbeAddresses,
+  describeOldMasterLinkProblem,
   flipNodesConfig,
+  formatDirectHttpsUrl,
   formatHandoverPlan,
   formatHandoverResult,
   HANDOVER_VERSION,
   type HandoverManifest,
   isBackupTargetSelf,
+  isDirectProbeIp,
+  isNodeListedOffline,
   isSafeHandoverRelPath,
   packHandoverBundle,
   parseMasterCliArgs,
   parseReverseLinkSpec,
+  relayTargetEndpoint,
+  resolveHandoverDoorPort,
   unpackHandoverBundle,
 } from '../../src/core/master-handover.ts'
+import { nodesConfig } from '../../src/core/nodes.ts'
 
 const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex')
 
@@ -165,9 +173,10 @@ describe('core/master-handover (#697)', () => {
       lanes: ['atlas', 'agent-board'],
       relay: { host: 'relay.example.com', sshPort: 22, user: 'agent-board-relay-m' },
       devices: {
-        local: { title: 'Anna Laptop', maxSessions: 4, minFreeMemMb: 2048, tags: ['mac'] },
+        local: { title: 'Anna Laptop', color: 'bronze', maxSessions: 4, minFreeMemMb: 2048, tags: ['mac'] },
         'server-1': {
           title: 'Atlas Server',
+          color: 'teal',
           link: { kind: 'ssh', host: 'atlas.example.com', sshPort: 22, user: 'agent-board-link', port: 12430 },
           maxSessions: 12,
           tags: ['linux'],
@@ -197,15 +206,65 @@ describe('core/master-handover (#697)', () => {
     expect((flipped.devices as Record<string, unknown>)['revoked-box']).toBeUndefined()
     expect((flipped.devices as Record<string, unknown>).local).toEqual({
       title: 'Atlas Server',
+      color: 'teal',
       maxSessions: 12,
       tags: ['linux'],
     })
     expect((flipped.devices as Record<string, unknown>).laptop).toEqual({
       title: 'Anna Laptop',
+      color: 'bronze',
       maxSessions: 4,
       minFreeMemMb: 2048,
       tags: ['mac'],
       link: { kind: 'relay', socket: 'laptop' },
+      ownProfiles: true,
+    })
+
+    // #752: when old local had no title or had "local", handover uses oldMasterTitle (hostname) and never writes "local"
+    const unnamedFlip = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1'],
+        devices: {
+          local: { title: 'local', maxSessions: 4 },
+          'server-1': { title: 'local', link: { kind: 'direct', url: 'http://127.0.0.1:12430' } },
+        },
+      },
+      {
+        oldMasterId: 'laptop',
+        targetId: 'server-1',
+        oldMasterTitle: 'Anna-MacBook',
+        reverseLink: { kind: 'relay', socket: 'laptop' },
+      },
+    )
+    expect((unnamedFlip.devices as Record<string, Record<string, unknown>>).local).toEqual({})
+    expect((unnamedFlip.devices as Record<string, Record<string, unknown>>).laptop).toEqual({
+      title: 'Anna-MacBook',
+      maxSessions: 4,
+      link: { kind: 'relay', socket: 'laptop' },
+      ownProfiles: true,
+    })
+
+    const literalLocalFallback = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1'],
+        devices: {
+          local: { title: 'Local' },
+          'server-1': { title: 'LOCAL', link: { kind: 'direct', url: 'http://127.0.0.1:12430' } },
+        },
+      },
+      {
+        oldMasterId: 'laptop',
+        targetId: 'server-1',
+        oldMasterTitle: 'LOCAL',
+        reverseLink: { kind: 'relay', socket: 'laptop' },
+      },
+    )
+    expect((literalLocalFallback.devices as Record<string, Record<string, unknown>>).local).toEqual({})
+    expect((literalLocalFallback.devices as Record<string, Record<string, unknown>>).laptop).toEqual({
+      link: { kind: 'relay', socket: 'laptop' },
+      ownProfiles: true,
     })
 
     const oldCfg = {
@@ -278,6 +337,8 @@ describe('core/master-handover (#697)', () => {
     expect(committedOld.boardEvents).toBeUndefined()
     expect(committedOld.remote).toBeUndefined()
     expect(committedOld.presence).toBeUndefined()
+    // the old master's backups would send its stale board.db to the new master's targets (#777)
+    expect(committedOld.backup).toBeUndefined()
     expect(committedOld.port).toBe(12422)
     expect((committedOld.tunnel as Record<string, unknown>).on).toBe(false)
     expect(committedOld.node).toEqual({
@@ -285,11 +346,86 @@ describe('core/master-handover (#697)', () => {
       port: 12430,
       tls: true,
       relay: { host: 'relay.example.com', sshPort: 22, user: 'agent-board-relay-n', socket: 'laptop' },
+      ownProfiles: true,
     })
+
+    const committedOptOut = buildOldMasterNodeConfig(
+      {
+        ...oldCfg,
+        nodes: { ...oldNodes, devices: { ...oldNodes.devices, local: { title: 'Laptop', pilotBridge: false } } },
+      },
+      {
+        nodeConfig: {
+          id: 'laptop',
+          port: 12430,
+          tls: true,
+          relay: buildOldMasterRelayNodeConfig(oldNodes.relay, 'laptop'),
+        },
+        keepNodesFrozen: false,
+      },
+    )
+    expect((committedOptOut.node as Record<string, unknown>).pilotBridge).toBe(false)
   })
 
-  test('flipNodesConfig carries pilotBridge between target device, local, and old master (#730)', () => {
-    const withTargetEnabled = flipNodesConfig(
+  test('the old master keeps its backup section while frozen and drops it at commit (#777)', () => {
+    const old = { port: 12422, backup: { folder: '/home/anna/Sync' }, nodes: { id: 'laptop', devices: {} } }
+    const nodeConfig = { id: 'laptop', port: 12430 }
+    const frozen = buildOldMasterNodeConfig(old, { nodeConfig, keepNodesFrozen: true })
+    expect(frozen.backup).toEqual({ folder: '/home/anna/Sync' })
+    const committed = buildOldMasterNodeConfig(old, { nodeConfig, keepNodesFrozen: false })
+    expect(committed.backup).toBeUndefined()
+    expect(old.backup).toEqual({ folder: '/home/anna/Sync' })
+  })
+
+  test('flipNodesConfig carries pilotBridge: false between target device, local, and old master (#730, #738)', () => {
+    const withBothDisabled = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1'],
+        devices: {
+          local: { title: 'Laptop', pilotBridge: false },
+          'server-1': {
+            title: 'Server 1',
+            pilotBridge: false,
+            link: { kind: 'direct', url: 'http://127.0.0.1:12430' },
+          },
+        },
+      },
+      {
+        oldMasterId: 'laptop',
+        targetId: 'server-1',
+        reverseLink: { kind: 'direct', url: 'http://127.0.0.1:12431' },
+      },
+    )
+    expect((withBothDisabled.devices as Record<string, Record<string, unknown>>).local?.pilotBridge).toBe(false)
+    expect((withBothDisabled.devices as Record<string, Record<string, unknown>>).laptop?.pilotBridge).toBe(false)
+
+    const withDefaultEnabled = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1'],
+        devices: {
+          local: { title: 'Laptop' },
+          'server-1': {
+            title: 'Server 1',
+            link: { kind: 'direct', url: 'http://127.0.0.1:12430' },
+          },
+        },
+      },
+      {
+        oldMasterId: 'laptop',
+        targetId: 'server-1',
+        reverseLink: { kind: 'direct', url: 'http://127.0.0.1:12431' },
+      },
+    )
+    expect('pilotBridge' in ((withDefaultEnabled.devices as Record<string, Record<string, unknown>>).local ?? {})).toBe(
+      false,
+    )
+    expect(
+      'pilotBridge' in ((withDefaultEnabled.devices as Record<string, Record<string, unknown>>).laptop ?? {}),
+    ).toBe(false)
+
+    const withExplicitTrue = flipNodesConfig(
       {
         id: 'laptop',
         order: ['local', 'server-1'],
@@ -308,33 +444,12 @@ describe('core/master-handover (#697)', () => {
         reverseLink: { kind: 'direct', url: 'http://127.0.0.1:12431' },
       },
     )
-    expect((withTargetEnabled.devices as Record<string, Record<string, unknown>>).local?.pilotBridge).toBe(true)
-    expect((withTargetEnabled.devices as Record<string, Record<string, unknown>>).laptop?.pilotBridge).toBe(true)
-
-    const withNeitherEnabled = flipNodesConfig(
-      {
-        id: 'laptop',
-        order: ['local', 'server-1'],
-        devices: {
-          local: { title: 'Laptop' },
-          'server-1': {
-            title: 'Server 1',
-            link: { kind: 'direct', url: 'http://127.0.0.1:12430' },
-          },
-        },
-      },
-      {
-        oldMasterId: 'laptop',
-        targetId: 'server-1',
-        reverseLink: { kind: 'direct', url: 'http://127.0.0.1:12431' },
-      },
-    )
-    expect('pilotBridge' in ((withNeitherEnabled.devices as Record<string, Record<string, unknown>>).local ?? {})).toBe(
+    expect('pilotBridge' in ((withExplicitTrue.devices as Record<string, Record<string, unknown>>).local ?? {})).toBe(
       false,
     )
-    expect(
-      'pilotBridge' in ((withNeitherEnabled.devices as Record<string, Record<string, unknown>>).laptop ?? {}),
-    ).toBe(false)
+    expect('pilotBridge' in ((withExplicitTrue.devices as Record<string, Record<string, unknown>>).laptop ?? {})).toBe(
+      false,
+    )
   })
 
   test('parseMasterCliArgs and formatters handle handover, dry-run, rollback, and status', () => {
@@ -391,5 +506,281 @@ describe('core/master-handover (#697)', () => {
       verify: { ok: true, checks: [{ name: 'nodes', ok: true, detail: '1 node(s) online' }] },
     })
     expect(resLines[0]).toContain('ok · handover ho-1 complete')
+  })
+
+  test('direct probe helpers, relay endpoint, flipNodesConfig with relay, and relay dry-run output (#740)', () => {
+    expect(isDirectProbeIp('127.0.0.1')).toBe(false)
+    expect(isDirectProbeIp('::1')).toBe(false)
+    expect(isDirectProbeIp('169.254.1.2')).toBe(false)
+    expect(isDirectProbeIp('fe80::1')).toBe(false)
+    expect(isDirectProbeIp('100.88.1.2')).toBe(true)
+    expect(isDirectProbeIp('192.168.1.10')).toBe(true)
+    expect(
+      collectDirectProbeAddresses(['127.0.0.1', '192.168.1.10', '203.0.113.5', '100.88.1.2', '100.88.1.2']),
+    ).toEqual(['100.88.1.2', '192.168.1.10', '203.0.113.5'])
+    expect(formatDirectHttpsUrl('100.88.1.2', 12430)).toBe('https://100.88.1.2:12430')
+    expect(formatDirectHttpsUrl('fd7a:115c:a1e0::1', 12430)).toBe('https://[fd7a:115c:a1e0::1]:12430')
+
+    expect(
+      relayTargetEndpoint({ kind: 'ssh', host: 'atlas.example.com', sshPort: 2222, user: 'agent-board', port: 12430 }),
+    ).toEqual({ host: 'atlas.example.com', sshPort: 2222 })
+    expect(relayTargetEndpoint({ kind: 'direct', url: 'https://192.168.1.50:12430' })).toEqual({
+      host: '192.168.1.50',
+      sshPort: 22,
+    })
+    expect(relayTargetEndpoint({ kind: 'direct', url: 'http://127.0.0.1:12430' })).toBeNull()
+    expect(relayTargetEndpoint({ kind: 'relay', socket: 'node-1' })).toBeNull()
+
+    const flipped = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1'],
+        devices: {
+          local: { title: 'Anna Laptop' },
+          'server-1': {
+            title: 'Atlas',
+            link: { kind: 'ssh', host: 'atlas.example.com', sshPort: 2222, user: 'agent-board', port: 12430 },
+          },
+        },
+      },
+      {
+        oldMasterId: 'laptop',
+        targetId: 'server-1',
+        reverseLink: { kind: 'relay', socket: 'laptop' },
+        relay: { host: 'atlas.example.com', sshPort: 2222, user: 'agent-board-relay-m' },
+      },
+    )
+    const parsed = nodesConfig(flipped)
+    expect(parsed?.problems).toEqual([])
+    expect(parsed?.relay).toEqual({ host: 'atlas.example.com', sshPort: 2222, user: 'agent-board-relay-m' })
+
+    const lines = formatHandoverPlan({
+      ok: true,
+      from: 'laptop',
+      to: 'server-1',
+      targetTitle: 'Atlas',
+      commit: 'abc12345',
+      reverseLink: { kind: 'relay', socket: 'laptop' },
+      checks: [{ id: 'reverseLink', ok: true, detail: 'relay will be set up on server-1', blocking: true }],
+      items: [{ category: 'db', files: 1, bytes: 4096 }],
+      totalFiles: 1,
+      totalBytes: 4096,
+      requiredFreeMb: 64,
+      targetFreeMb: 2000,
+      rekey: { dbChanges: 0, scheduleEntries: 0, watchEntries: 0, ownerWatchSessions: 0 },
+      otherNodes: [],
+      carryBackupServer: false,
+      normalizeTunnelKey: false,
+      relaySetup: { host: 'atlas.example.com', sshPort: 2222, user: 'agent-board-relay-m', needsSudoPassword: false },
+      errors: [],
+      warnings: [],
+    })
+    expect(lines.some(l => l.includes('relay') && l.includes('atlas.example.com:2222'))).toBe(true)
+  })
+
+  test('resolveHandoverDoorPort checks bindability, auto-picks when default is taken, and refuses explicit taken port (#742)', async () => {
+    expect(await resolveHandoverDoorPort({ preferred: 12430, isFree: () => true })).toEqual({
+      ok: true,
+      port: 12430,
+      preferred: 12430,
+      autoPicked: false,
+      alreadyListening: false,
+    })
+
+    // Taken default skips 12430 and reserved board ports 12421/12422
+    const taken = new Set([12420, 12421, 12422, 12423])
+    expect(await resolveHandoverDoorPort({ preferred: 12420, isFree: p => !taken.has(p) })).toEqual({
+      ok: true,
+      port: 12424,
+      preferred: 12420,
+      autoPicked: true,
+      alreadyListening: false,
+    })
+
+    // Explicit taken port refuses with plain sentence naming the port
+    const explicitTaken = await resolveHandoverDoorPort({ explicit: 12430, preferred: 12430, isFree: () => false })
+    expect(explicitTaken).toEqual({
+      ok: false,
+      error: 'node door port 12430 on 127.0.0.1 is already in use',
+    })
+
+    // Own door already listening passes without invoking isFree
+    let probed = false
+    expect(
+      await resolveHandoverDoorPort({
+        preferred: 12430,
+        ownListeningPort: 12430,
+        isFree: () => {
+          probed = true
+          return false
+        },
+      }),
+    ).toEqual({
+      ok: true,
+      port: 12430,
+      preferred: 12430,
+      autoPicked: false,
+      alreadyListening: true,
+    })
+    expect(probed).toBe(false)
+
+    // Range exhausted
+    expect(await resolveHandoverDoorPort({ preferred: 12430, range: 2, isFree: () => false })).toEqual({
+      ok: false,
+      error: 'no free node door port on 127.0.0.1 (tried 12430-12432)',
+    })
+  })
+
+  test('isNodeListedOffline and describeOldMasterLinkProblem identify exact nodes and local door/relay causes (#742)', () => {
+    expect(isNodeListedOffline('not online: laptop (connecting), server-2 (offline)', 'laptop')).toBe(true)
+    expect(isNodeListedOffline('missing: laptop; not online: server-2 (connecting)', 'laptop')).toBe(true)
+    expect(isNodeListedOffline('not online: laptop-2 (connecting)', 'laptop')).toBe(false)
+    expect(isNodeListedOffline('master node links are not active', 'laptop')).toBe(false)
+
+    expect(
+      describeOldMasterLinkProblem(
+        { listening: null, error: 'Cannot listen on 127.0.0.1:12430: EADDRINUSE', relay: null },
+        { port: 12430, usesRelay: true },
+      ),
+    ).toBe('door not listening on port 12430 (Cannot listen on 127.0.0.1:12430: EADDRINUSE)')
+
+    expect(
+      describeOldMasterLinkProblem(
+        { listening: 12430, error: null, relay: { state: 'off', idleReason: 'no relay key at /s/node/relay-key' } },
+        { port: 12430, usesRelay: true },
+      ),
+    ).toBe('relay dial not started (no relay key at /s/node/relay-key)')
+
+    expect(
+      describeOldMasterLinkProblem(
+        {
+          listening: 12430,
+          error: null,
+          relay: { state: 'error', error: 'ssh line 1\nPermission denied (publickey).' },
+        },
+        { port: 12430, usesRelay: true },
+      ),
+    ).toBe('relay dial ssh exited: Permission denied (publickey).')
+
+    expect(
+      describeOldMasterLinkProblem(
+        { listening: 12430, error: null, relay: { state: 'connected' } },
+        { port: 12430, usesRelay: true },
+      ),
+    ).toBeNull()
+
+    expect(
+      describeOldMasterLinkProblem({ listening: 12430, error: null, relay: null }, { port: 12430, usesRelay: false }),
+    ).toBeNull()
+  })
+
+  test('buildTargetMasterConfig carries master-level wake.telegram while preserving target wake settings (#748)', () => {
+    const flipped = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1'],
+        devices: {
+          local: { title: 'Anna Laptop' },
+          'server-1': { title: 'Atlas Server', link: { kind: 'direct', url: 'http://127.0.0.1:12430' } },
+        },
+      },
+      { oldMasterId: 'laptop', targetId: 'server-1', reverseLink: { kind: 'direct', url: 'http://127.0.0.1:12431' } },
+    )
+
+    // 1. Old master has wake.telegram: 'auto', target has its own wake port/reaper without telegram
+    const autoToTarget = buildTargetMasterConfig(
+      {
+        wake: {
+          enabled: true,
+          telegram: 'auto',
+          port: 12421,
+          reaper: { enabled: true, idleMinutes: 90 },
+          workspace: 'Old',
+        },
+      },
+      { port: 12425, wake: { enabled: true, port: 12429, reaper: { enabled: false, idleMinutes: 45 } } },
+      { flippedNodes: flipped, keepTargetNode: true },
+    )
+    expect(autoToTarget.wake).toEqual({
+      enabled: true,
+      port: 12429,
+      reaper: { enabled: false, idleMinutes: 45 },
+      telegram: 'auto',
+    })
+
+    // 2. Target with no wake section gets wake: { telegram: 'auto' }
+    const autoToMissing = buildTargetMasterConfig(
+      { wake: { telegram: 'auto' } },
+      { port: 12425 },
+      { flippedNodes: flipped, keepTargetNode: true },
+    )
+    expect(autoToMissing.wake).toEqual({ telegram: 'auto' })
+
+    // 3. Target with boolean wake preserves its enabled switch alongside carried telegram
+    expect(
+      buildTargetMasterConfig(
+        { wake: { telegram: 'auto' } },
+        { wake: true },
+        { flippedNodes: flipped, keepTargetNode: true },
+      ).wake,
+    ).toEqual({ enabled: true, telegram: 'auto' })
+    expect(
+      buildTargetMasterConfig(
+        { wake: { telegram: 'auto' } },
+        { wake: false },
+        { flippedNodes: flipped, keepTargetNode: true },
+      ).wake,
+    ).toEqual({ enabled: false, telegram: 'auto' })
+
+    // 4. Old master with Telegram off clears a stale wake.telegram: 'auto' on target
+    const offToStale = buildTargetMasterConfig(
+      { wake: { enabled: true } },
+      { wake: { enabled: true, telegram: 'auto', port: 12429 } },
+      { flippedNodes: flipped, keepTargetNode: true },
+    )
+    expect(offToStale.wake).toEqual({ enabled: true, telegram: 'off', port: 12429 })
+
+    // 5. Both Telegram off and no explicit telegram: target wake is left untouched
+    const bothOff = buildTargetMasterConfig(
+      { wake: { enabled: true } },
+      { port: 12425 },
+      { flippedNodes: flipped, keepTargetNode: true },
+    )
+    expect(bothOff.wake).toBeUndefined()
+  })
+})
+
+describe('the old master keeps its own profiles (#802)', () => {
+  test('the flip marks the old master ownProfiles; the new local and the helpers get no mark', () => {
+    const flipped = flipNodesConfig(
+      {
+        id: 'laptop',
+        order: ['local', 'server-1', 'server-2'],
+        devices: {
+          local: { title: 'Anna Laptop' },
+          'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:12430' } },
+          'server-2': { link: { kind: 'direct', url: 'http://127.0.0.1:12431' }, maxSessions: 2 },
+        },
+      },
+      { oldMasterId: 'laptop', targetId: 'server-1', reverseLink: { kind: 'direct', url: 'http://127.0.0.1:12440' } },
+    )
+    const devices = flipped.devices as Record<string, Record<string, unknown>>
+    expect(devices.laptop?.ownProfiles).toBe(true)
+    expect(devices.local?.ownProfiles).toBeUndefined()
+    expect(devices['server-2']).toEqual({ link: { kind: 'direct', url: 'http://127.0.0.1:12431' }, maxSessions: 2 })
+    // The section the new master reads keeps the mark (no problem drops the device).
+    const read = nodesConfig(flipped, 'server-1')
+    expect(read?.devices.laptop?.ownProfiles).toBe(true)
+    expect(read?.problems).toEqual([])
+  })
+
+  test('the old master as a node refuses bundles: node.ownProfiles, frozen or committed', () => {
+    for (const keepNodesFrozen of [true, false]) {
+      const cfg = buildOldMasterNodeConfig(
+        { nodes: { id: 'laptop', devices: {} } },
+        { nodeConfig: { id: 'laptop', port: 12430 }, keepNodesFrozen },
+      )
+      expect((cfg.node as Record<string, unknown>).ownProfiles).toBe(true)
+    }
   })
 })

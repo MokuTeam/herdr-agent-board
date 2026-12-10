@@ -2,12 +2,14 @@
 // command it types into the new tab (a profile's start command, else `launch.claude`), and whether
 // text typed into a prompt is still on screen. The board's own launcher
 // (services/launch/launcher.ts) uses the same rules.
+import { LANE_ID } from '../categories.ts'
 import { t } from '../lang.ts'
+import { DEVICE_ID, LOCAL } from '../node-key.ts'
 import { MODEL_MAX, readModel } from './model.ts'
 import { checkName } from './names.ts'
 
 export const USAGE =
-  'spawn-agent --name <Name> --cwd <folder> [--label <tab label>] [--brief-file <file> | --brief <text>] [--workspace <herdr workspace id>] [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>] [--pane <pane id>] [--profile <id>] [--model <id or alias>] [--agent claude|pi|agy|codex] [--trust] [--workdesk-worker] [--effort <level>] [--approval on-request|never] [--sandbox read-only|workspace-write|danger-full-access]'
+  'spawn-agent --name <Name> --cwd <folder> [--new-folder] [--label <tab label>] [--brief-file <file> | --brief <text>] [--workspace <herdr workspace id>] [--timeout-sec 120] [--session-id <uuid> | --resume <uuid>] [--fork <uuid>] [--pane <pane id>] [--profile <id>] [--model <id or alias>] [--agent claude|pi|agy|codex] [--device <id|local>] [--lane <id>] [--trust] [--workdesk-worker] [--effort <level>] [--approval on-request|never] [--sandbox read-only|workspace-write|danger-full-access]'
 
 /** `spawn-agent --help`: the usage, then what is easy to get wrong. */
 export const HELP = `${USAGE}
@@ -21,13 +23,33 @@ default of every later session in the profile.
 own id), no Claude profile (--profile, --config-dir, --keep-env) and no --trust (Codex asks about the
 folder in its own dialog). --model is Codex's -m; --effort <level> is model_reasoning_effort for that
 model; --approval and --sandbox are Codex's -a and -s. Without them Codex runs on the user's
-config.toml. If config.json sets \`codexHome\`, the tab gets CODEX_HOME=<that folder>.`
+config.toml. If config.json sets \`codexHome\`, the tab gets CODEX_HOME=<that folder>.
+
+--device <id|local> starts the session on that machine of the board's (#760): an id from the board's
+devices, or local for the board's own computer (the master). On a node the start goes to the master,
+which places it. Without it the board places the session by its rules, as before.
+
+--lane <id> puts the session in that lane outright; without it, a folder matching a category wins,
+else the spawning session's own lane.`
 
 /**
  * Set by the board's own launcher on the spawn-agent it runs (services/launch/launcher.ts): that one
  * starts the session itself and never asks the board back (#505), whatever its arguments.
  */
 export const LAUNCHER_CHILD = 'BOARD_SPAWN_CHILD'
+
+/**
+ * Set by the board on every launcher it runs (services/launch/launcher.ts, #815): a start the owner
+ * asked the board for, never counted against a session's limits, whatever identity the board's own
+ * env carries.
+ */
+export const OWNER_START = 'BOARD_OWNER_START'
+
+/**
+ * Set by the board's MCP on the command it runs for a caller it names (entrypoints/mcp-http.ts,
+ * #815): that caller is a session even when only its pane is known, so its starts are gated.
+ */
+export const MCP_CALLER = 'BOARD_MCP_CALLER'
 
 /**
  * What spawn-agent prints when the session runs on this computer, which the board and agents read:
@@ -45,6 +67,7 @@ the key (key-2 while a session has that name); --cwd to the folder of a session 
 export interface SpawnOptions {
   name: string
   cwd: string
+  newFolder?: true
   label?: string
   briefFile?: string
   brief?: string
@@ -93,6 +116,13 @@ export interface SpawnOptions {
    * With it --name and --cwd may be left out: the key, and the folder of a session that held the case.
    */
   thread?: string
+  /**
+   * The machine to start on (#760): a device id of the board's `nodes`, or `local` for the board's
+   * own computer (the master). Only a start the board may place takes it.
+   */
+  device?: string
+  /** The lane id to place the session in (#903), overriding folder category and spawner inheritance. */
+  lane?: string
   help?: never
 }
 
@@ -135,7 +165,10 @@ const OPTIONS: Record<string, Key> = {
   sandbox: 'sandbox',
   trust: 'trust',
   workdeskworker: 'workdeskWorker',
+  newfolder: 'newFolder',
   thread: 'thread',
+  device: 'device',
+  lane: 'lane',
   help: 'help',
   h: 'help',
 }
@@ -179,6 +212,7 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
   let keepEnv = false
   let trust = false
   let workdeskWorker = false
+  let newFolder = false
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i])
     const m = /^--?([A-Za-z][A-Za-z-]*)(?:[=:]([\s\S]*))?$/.exec(arg)
@@ -194,6 +228,11 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
       // A flag: a value given with it (--keep-env=no) would read as one it does not take.
       if (m[2] !== undefined) throw new Error(`${arg.replace(/[=:][\s\S]*$/, '')} takes no value`)
       keepEnv = true
+      continue
+    }
+    if (key === 'newFolder') {
+      if (m[2] !== undefined) throw new Error('--new-folder takes no value')
+      newFolder = true
       continue
     }
     if (key === 'workdeskWorker') {
@@ -234,6 +273,8 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     throw new Error('give --session-id or --resume, not both')
   if (out.fork !== undefined && !UUID.test(out.fork))
     throw new Error(`--fork must be a session id (a UUID), not "${out.fork}"`)
+  if (newFolder && (out.resume || out.fork || out.pane || thread))
+    throw new Error('--new-folder is for a new project session')
   if (out.fork !== undefined && out.resume !== undefined) throw new Error('give --resume or --fork, not both')
   const { label, briefFile, brief, workspace, sessionId, resume, fork, pane, profile, configDir } = out
   // A model as Claude or pi takes it; blank is none, the profile's default.
@@ -256,7 +297,6 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     throw new Error('--workdesk-worker requires a new work session')
   if (pi && (resume !== undefined || fork !== undefined))
     throw new Error('--agent pi starts a new session: give it no --resume or --fork')
-  if (agy && fork !== undefined) throw new Error('--agent agy does not support --fork')
   if (thread && (resume !== undefined || fork !== undefined || pi || agy || codex || workdeskWorker))
     throw new Error(
       '--thread starts a fresh Claude session: give it no --resume, --fork, --agent pi/agy/codex or --workdesk-worker',
@@ -280,9 +320,32 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
   const effort = out.effort?.trim()
   if (effort !== undefined && !/^[a-z][a-z0-9_-]{0,31}$/i.test(effort))
     throw new Error(`--effort must be a reasoning level such as low, medium or high, not "${out.effort}"`)
+  // A machine (#760): only a new session the board may place goes to one.
+  const device = out.device?.trim()
+  if (device !== undefined) {
+    if (device !== LOCAL && !DEVICE_ID.test(device))
+      throw new Error(`--device must be a device id of the board's or local, not "${out.device}"`)
+    const fixed = [
+      ...(resume !== undefined ? ['--resume'] : []),
+      ...(fork !== undefined ? ['--fork'] : []),
+      ...(pane !== undefined ? ['--pane'] : []),
+      ...(sessionId !== undefined ? ['--session-id'] : []),
+      ...(configDir !== undefined ? ['--config-dir'] : []),
+      ...(keepEnv ? ['--keep-env'] : []),
+      // --trust goes with a placed Claude or Antigravity start (#798, #898); with another agent the start stays here.
+      ...(trust && (pi || codex) ? ['--trust'] : []),
+      ...(workdeskWorker ? ['--workdesk-worker'] : []),
+      ...(thread ? ['--thread'] : []),
+    ]
+    if (fixed.length) throw new Error(`--device places a new session: give it no ${fixed.join(', ')}`)
+  }
+  const lane = out.lane?.trim().toLowerCase()
+  if (out.lane !== undefined && (!lane || !LANE_ID.test(lane)))
+    throw new Error(`--lane must be a lane id (letters, digits, - and _), not "${out.lane}"`)
   return {
     name,
     cwd: out.cwd ?? '',
+    ...(newFolder && { newFolder: true }),
     timeoutSec,
     ...(label !== undefined && { label }),
     ...(briefFile !== undefined && { briefFile }),
@@ -303,6 +366,8 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     ...(trust && { trust: true }),
     ...(workdeskWorker && { workdeskWorker: true }),
     ...(thread && { thread }),
+    ...(device !== undefined && { device }),
+    ...(lane !== undefined && { lane }),
   }
 }
 
@@ -460,4 +525,21 @@ export function stillTyped(shown: unknown, text: unknown): boolean {
   const squeeze = (s: unknown): string => String(s ?? '').replace(/\s+/g, '')
   const head = squeeze(String(text ?? '').split('\n')[0]).slice(0, 30)
   return (!!head && squeeze(shown).includes(head)) || /Pasted text/.test(String(shown ?? ''))
+}
+
+/**
+ * Manual `herdr agent prompt` hint printed on launch/brief failure. Under Windows Git Bash
+ * (`MSYSTEM` set on win32), prefix `MSYS_NO_PATHCONV=1` so MSYS does not rewrite a leading
+ * slash (e.g. `/rename <Name>`) into a Git installation path (#898).
+ */
+export function promptHint(
+  pane: string,
+  text: string,
+  {
+    platform = process.platform,
+    env = process.env,
+  }: { platform?: string; env?: Record<string, string | undefined> } = {},
+): string {
+  const cmd = `herdr agent prompt ${pane} "${text}"`
+  return platform === 'win32' && env.MSYSTEM ? `MSYS_NO_PATHCONV=1 ${cmd}` : cmd
 }

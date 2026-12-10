@@ -14,8 +14,16 @@
 // - Without one: the same check, keys as the node has them. That is what the offline copy keeps.
 import { type BgTaskSummary, MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { checklistActive, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT } from './checklist.ts'
+import { decisionAnswerOf } from './decisions.ts'
+import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
+import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
+import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts'
+import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
+import { giveUpHow, isMoveKey } from './session-switch.ts'
+import { waitOf } from './start-gate.ts'
+import { SWITCH_AGENTS, SWITCH_END_LINES, SWITCH_PHASES } from './switch-block.ts'
 import type { Item, LaunchView } from './types.ts'
 
 /** What a node's payload gives the master's: never its fsToken, profiles, setup or limits. */
@@ -25,10 +33,18 @@ export interface NodePart {
   schedules: ScheduleEntry[]
   /** The node's machine name (COMPUTERNAME / hostname) for matching Telegram pane hints (#701). */
   machine?: string
+  /** Its own lanes (#923): from `ownLanes` of a node that draws its master's, else its `categories`. */
+  lanes?: DeviceLane[]
+  /** MokuPilot status on this node (#956). */
+  mokupilotStatus?: MokupilotStatus
+  /** Whether Antigravity CLI forks are available on this node (#960). */
+  agyFork?: true
+  /** What board switch can move a session to on this node (#1119). */
+  switchTo?: SwitchTargets
 }
 
-/** The longest strings kept, as long as the board's own items carry. */
-const LEN = {
+/** The longest strings kept, as long as the board's own items carry (a move's record too, services/session-switch.ts moveView). */
+export const LEN = {
   /** A key: a Claude session id, `pane-<id>`, a pi session file's path. Longer: the item is left out. */
   key: 1024,
   /** A session, pane, workspace, profile or helper id. */
@@ -120,6 +136,8 @@ const words =
     return out
   }
 
+/** A lane: its id, title and colour, nothing of its folders. */
+const LANE = shape({ id: nonEmpty(LEN.id), title: str(LEN.id), color: str(LEN.id) }, ['id', 'title', 'color'])
 const COLUMN = oneOf('work', 'me', 'ext', 'done', 'idle')
 const STATUS = oneOf('idle', 'working', 'blocked', 'done', 'unknown', 'sleeping')
 const ATTENTION = oneOf('', 'decision', 'ask', 'question', 'later', 'access')
@@ -197,31 +215,14 @@ const call = shape(
   },
   ['phase', 'since', 'parent', 'helpers', 'tasks'],
 )
-const compactRun = shape(
-  {
-    state: oneOf('sent', 'done', 'failed'),
-    at: num,
-    from: num,
-    limit: num,
-    setting: str(32),
-    to: num,
-    doneAt: num,
-    measured: yes,
-    hold: yes,
-  },
-  ['state', 'at', 'from', 'limit', 'setting'],
-)
 const compact = shape(
   {
     own: str(32),
-    note: str(LEN.text),
     limit: str(32),
     source: oneOf('session', 'default', 'never', 'off'),
     tokens: orNull(num),
-    run: orNull(compactRun),
-    done: list(num, 20),
   },
-  ['own', 'note', 'limit', 'source', 'tokens', 'run'],
+  ['own', 'limit', 'source', 'tokens'],
 )
 const todo = shape(
   {
@@ -275,6 +276,12 @@ const bgTasks: Check = (v, k) => {
   if (!got || !Number.isInteger(got.count) || got.count <= 0 || got.stuckMin < 0) return undefined
   return got
 }
+const rawBrowser = shape({ count: num, holder: oneOf('agent', 'person') }, ['count', 'holder'])
+const browser: Check = (v, k) => {
+  const got = rawBrowser(v, k) as { count: number; holder: 'agent' | 'person' } | undefined
+  if (!got || !Number.isInteger(got.count) || got.count <= 0) return undefined
+  return got
+}
 const secret = shape(
   {
     id: str(LEN.id),
@@ -296,6 +303,7 @@ const secret = shape(
 
 /** A launch as the payload shows it (core/types.ts LaunchView). */
 const LAUNCH: Record<string, Check> = {
+  by: str(LEN.name),
   id: ref,
   resume: orNull(ref),
   fork: orNull(ref),
@@ -307,6 +315,7 @@ const LAUNCH: Record<string, Check> = {
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
   step: oneOf(
     'prepare',
+    'queue',
     'worktree',
     'workspace',
     'tab',
@@ -319,6 +328,7 @@ const LAUNCH: Record<string, Check> = {
     'trusting',
   ),
   error: str(LEN.text),
+  turn: v => waitOf(v) ?? undefined,
   kind: str(32),
   pane: orNull(str(LEN.id)),
   key: orNull(ref),
@@ -353,9 +363,52 @@ const LAUNCH_REQUIRED = [
 ]
 const launch = shape(LAUNCH, LAUNCH_REQUIRED)
 
+/**
+ * A link of a card's chain (#1118, core/card-chain.ts ChainLinkView): board switch's, so a session id
+ * of Claude Code or agy as the node has it, like an item's `session`. Anything else (a node's
+ * prefix, a path, a line break) is no link.
+ */
+const chainLink = shape(
+  {
+    provider: oneOf(...SWITCH_AGENTS),
+    profile: str(LEN.id),
+    session: v => (typeof v === 'string' && SESSION_ID.test(v) ? v : undefined),
+    from: num,
+    to: num,
+  },
+  ['provider', 'session'],
+)
+/** A card's chain whole or not at all (a link left out would give the card another session's past), its last links when long. */
+const chain: Check = (v, k) => {
+  if (!Array.isArray(v) || !v.length) return undefined
+  const links = v.slice(-MOST.list).map(x => chainLink(x, k))
+  return links.every(l => l !== undefined) ? links : undefined
+}
+/**
+ * Its move to the other agent (#1119, core/switch-block.ts ItemSwitching). Of a move kept as it is,
+ * only why: the way out is a command the page offers to run, which itemOf writes from the key.
+ */
+const switching = shape(
+  {
+    to: oneOf(...SWITCH_AGENTS),
+    phase: oneOf(...SWITCH_PHASES),
+    at: num,
+    kept: shape({ why: str(LEN.text) }, ['why']),
+    waitsForWake: v => (v === true ? true : undefined),
+  },
+  ['to', 'phase', 'at'],
+)
+/** How its last move asked through the node's page or its master ended (#1119, core/switch-block.ts ItemSwitchEnd). */
+const switchEnd = shape(
+  { ok: bool, to: oneOf(...SWITCH_AGENTS), at: num, lines: list(str(LEN.text), SWITCH_END_LINES) },
+  ['ok', 'to', 'at', 'lines'],
+)
+
 /** The optional fields of an item (core/types.ts Item). Server-only ones (transcript, pipe, ...) are not among them. */
 const ITEM: Record<string, Check> = {
+  by: str(LEN.name),
   sleeping: bool,
+  queued: v => waitOf(v) ?? undefined,
   movedTo: nonEmpty(LEN.id),
   movedAt: num,
   formerPanes: list(str(LEN.id), 20),
@@ -366,6 +419,7 @@ const ITEM: Record<string, Check> = {
   doingAt: orNull(num),
   wait: str(LEN.text),
   waitSince: orNull(num),
+  callIds: list(str(LEN.id), 20),
   result: str(LEN.text),
   title: str(LEN.text),
   prompt: str(LEN.text),
@@ -399,6 +453,7 @@ const ITEM: Record<string, Check> = {
   todos: list(todo),
   checklist,
   bgTasks,
+  promptFree: yes,
   compact,
   secrets: list(secret, 20),
   launch: orNull(launch),
@@ -412,6 +467,14 @@ const ITEM: Record<string, Check> = {
     ['kind', 'resetsAt', 'at'],
   ),
   tgKey: nonEmpty(LEN.path),
+  // Its open question's decision (#781): the master shows its own copy while the card carries this.
+  decision: v => linkDecisionOf(v) ?? undefined,
+  // The owner's answer typed at the node to the question the master held (#784): the master records it.
+  decisionAnswer: v => decisionAnswerOf(v) ?? undefined,
+  chain,
+  switching,
+  switchEnd,
+  browser,
 }
 
 /** One item of a node, or null when it has no usable key or name, or is not the node's own. */
@@ -419,6 +482,7 @@ function itemOf(
   raw: unknown,
   k: Rekey,
   device: string | null,
+  now: number,
   allowParent?: (parentKey: string) => boolean,
 ): Item | null {
   if (!isObject(raw) || Object.hasOwn(raw, 'device')) return null
@@ -451,7 +515,19 @@ function itemOf(
       more.call = { ...more.call, parent: null }
     }
   }
+  // A kept move's way out, which the page offers to run on this board: written here from the key this
+  // board knows the card by, never the node's text, and only for a key a move's card can have (a
+  // session id or a pane's key, core/session-switch.ts isMoveKey); otherwise, and with no device, none.
+  if (isObject(more.switching) && isObject(more.switching.kept))
+    more.switching = {
+      ...more.switching,
+      kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
+    }
   Object.assign(item, more)
+  // How its last move ended, by the node's clock (#1119): never later than this board's now, so a
+  // node whose clock runs ahead cannot keep it on a card it no longer updates (its offline copy)
+  // past the ten minutes this board counts from the read.
+  if (item.switchEnd && item.switchEnd.at > now) item.switchEnd = { ...item.switchEnd, at: now }
   if (device) item.device = device
   return item
 }
@@ -541,12 +617,12 @@ export function dropMovedCards(items: readonly Item[], masterId = ''): Item[] {
 /**
  * The part of a node's payload the master shows, checked; null when it is not a payload's shape
  * at all. `device`: the node's id, for the master's payload; null for the offline copy, which keeps
- * the node's own keys.
+ * the node's own keys. `now`: this board's clock, which no time the node gives runs ahead of.
  */
 export function nodePart(
   raw: unknown,
   device: string | null,
-  options?: { allowParent?: (parentKey: string) => boolean },
+  options?: { allowParent?: (parentKey: string) => boolean; now?: number },
 ): NodePart | null {
   if (!isObject(raw)) return null
   const k: Rekey = device ? key => nodeKey(device, key) : key => key
@@ -555,9 +631,10 @@ export function nodePart(
   const launches: LaunchView[] = []
   const schedules: ScheduleEntry[] = []
   const seen = new Set<string>()
+  const now = options?.now ?? Date.now()
   for (const x of Array.isArray(raw.items) ? raw.items : []) {
     if (items.length >= MOST.items) break
-    const item = itemOf(x, k, device, options?.allowParent)
+    const item = itemOf(x, k, device, now, options?.allowParent)
     // Two items with one key: the first, as find() on the node would.
     if (item && !seen.has(item.key)) {
       seen.add(item.key)
@@ -577,5 +654,19 @@ export function nodePart(
     if (e && (e as ScheduleEntry).kind !== 'watch') schedules.push(tag(e as ScheduleEntry))
   }
   const machine = nonEmpty(LEN.id)(raw.machine, k) as string | undefined
-  return { items, launches, schedules, ...(machine && { machine }) }
+  // The offline copy keeps them as `lanes`.
+  const lanes = list(LANE)(raw.ownLanes ?? raw.lanes ?? raw.categories, k) as DeviceLane[] | undefined
+  const mokupilotStatus = mokupilotStatusOf(raw.mokupilotStatus)
+  const to = isObject(raw.switchTo) ? raw.switchTo : {}
+  const switchTo = switchTargets(to.agy === true, to.claude === true)
+  return {
+    items,
+    launches,
+    schedules,
+    ...(machine && { machine }),
+    ...(lanes && lanes.length > 0 && { lanes }),
+    ...(mokupilotStatus && { mokupilotStatus }),
+    ...(raw.agyFork === true && { agyFork: true as const }),
+    ...(switchTo && { switchTo }),
+  }
 }

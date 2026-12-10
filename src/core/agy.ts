@@ -4,6 +4,7 @@
 // Thinking blocks, system wrappers and tool outputs stay out of the conversation thread.
 import type { RunningBgTask } from './bg-task.ts'
 import { MAX_BG_TASK_DETAIL } from './bg-task.ts'
+import { slugName } from './launch/names.ts'
 import { boardNotice } from './notices.ts'
 import {
   type ConversationTurn,
@@ -18,6 +19,64 @@ import type { ToolCall, TranscriptInfo } from './types.ts'
 export const AGY_AGENT = 'agy'
 export const isAgyItem = (item: { agent?: string | undefined }): boolean => item.agent === AGY_AGENT
 export const isAgySession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
+
+/**
+ * Automatic display name for an Antigravity (`agy`) pane (#650): `agy` does not update the
+ * terminal title, so prefer herdr's agent name, a non-numeric tab label (set by `spawn-agent
+ * --name`), pane label, or conversation title before falling back to the shell's terminal title.
+ */
+export function agyAutoName(opts: {
+  agentName?: string | undefined
+  tabLabel?: string | undefined
+  paneLabel?: string | undefined
+  title?: string | undefined
+  terminalTitle?: string | undefined
+  paneId: string
+}): string {
+  const herdrName = opts.agentName?.trim() || ''
+  const rawTab = opts.tabLabel?.trim() || ''
+  const tabLabel = rawTab && !/^\d+$/.test(rawTab) ? rawTab : ''
+  // Keep spawn-agent's original capitalization when herdr's lowercased slug matches the tab label.
+  if (herdrName && tabLabel && slugName(tabLabel) === herdrName) return tabLabel
+  if (herdrName) return herdrName
+  if (tabLabel) return tabLabel
+  const paneLabel = opts.paneLabel?.trim() || ''
+  if (paneLabel) return paneLabel
+  const title = opts.title?.trim() || ''
+  if (title) return title
+  return opts.terminalTitle?.trim() || opts.paneId
+}
+
+/** What agyPaneName reads of herdr's snapshot: its tabs' labels and its agents' names. */
+interface AgyNameSnapshot {
+  tabs: readonly { tab_id: string; label?: string }[]
+  agents?: readonly { pane_id: string; name?: string }[]
+}
+
+/**
+ * An agy pane's name (agyAutoName) from what herdr's snapshot says of it: herdr's agent name (its
+ * `agents` entry, else the pane's own), its tab's label, its label, its terminal's title; `title`
+ * is the conversation's. The board names a running agy card that has no name of its own by it, and
+ * wake puts the session to sleep under it (#1180), so asleep, in its `💤` label and in a tab a wake
+ * opens, it keeps the name it had while it ran.
+ */
+export function agyPaneName(
+  snap: AgyNameSnapshot,
+  pane: { pane_id: string; tab_id?: string; name?: string; label?: string; terminal_title_stripped?: string },
+  title?: string,
+): string {
+  // shortcut: herdr's agents and tabs are scanned once per agy pane (the board built two maps per
+  // refresh before), nothing at tens of panes; build the maps once per snapshot when boards hold
+  // hundreds of agy panes.
+  return agyAutoName({
+    agentName: snap.agents?.find(a => a.pane_id === pane.pane_id)?.name || pane.name,
+    tabLabel: pane.tab_id ? snap.tabs.find(t => t.tab_id === pane.tab_id)?.label : undefined,
+    paneLabel: pane.label,
+    title,
+    terminalTitle: pane.terminal_title_stripped,
+    paneId: pane.pane_id,
+  })
+}
 
 type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
@@ -474,8 +533,10 @@ export function parseAgyTail(lines: readonly string[]): TranscriptInfo {
  * The last turns of an Antigravity transcript for the session sheet, without thinking or
  * system metadata wrappers; messages whole, within the thread's budget (fitThread).
  */
-export function parseAgyConversation(lines: readonly string[], limit = 40): ConversationTurn[] {
-  return fitThread(readTranscript(lines).conversation.slice(-limit))
+export function parseAgyConversation(lines: readonly string[], limit = 40, textOnly = false): ConversationTurn[] {
+  const conv = readTranscript(lines).conversation
+  const kept = textOnly ? conv.filter(t => t.role === 'user' || t.role === 'assistant') : conv
+  return fitThread(kept.slice(-limit))
 }
 
 /**

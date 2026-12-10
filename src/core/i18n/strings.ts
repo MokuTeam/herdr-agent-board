@@ -10,6 +10,7 @@ import { ARCHIVE_STRINGS } from './archive-strings.ts'
 import { ASIDE_STRINGS } from './aside-strings.ts'
 import { BACKUP_STRINGS } from './backup-strings.ts'
 import { BG_TASK_STRINGS } from './bg-task-strings.ts'
+import { BROWSER_STRINGS } from './browser-strings.ts'
 import { CAL_STRINGS } from './cal-strings.ts'
 import { CALL_STRINGS } from './call-strings.ts'
 import { COMPACT_STRINGS } from './compact-strings.ts'
@@ -20,21 +21,27 @@ import { DESKTOP_STRINGS } from './desktop-strings.ts'
 import { FEATURE_STRINGS } from './feature-strings.ts'
 import { FIRST_LOGIN_STRINGS } from './first-login-strings.ts'
 import { FORK_STRINGS } from './fork-strings.ts'
+import { HANDOFF_STRINGS } from './handoff-strings.ts'
 import { HELPER_STRINGS } from './helper-strings.ts'
 import { INSTALL_STRINGS } from './install-strings.ts'
 import { JOURNAL_STRINGS } from './journal-strings.ts'
 import { LAUNCH_STRINGS } from './launch-strings.ts'
+import { MENTION_STRINGS } from './mention-strings.ts'
 import { NODE_STRINGS } from './node-strings.ts'
+import { NS_SESSIONS_STRINGS } from './ns-sessions-strings.ts'
 import { ONESHOT_STRINGS } from './oneshot-strings.ts'
 import { PRESENCE_STRINGS } from './presence-strings.ts'
 import { PROFILE_STRINGS } from './profile-strings.ts'
+import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
 import { SERVER_STRINGS } from './server-strings.ts'
 import { SETUP_STRINGS } from './setup-strings.ts'
 import { SLASH_STRINGS } from './slash-strings.ts'
+import { SPAWN_STRINGS } from './spawn-strings.ts'
 import { SPEND_STRINGS } from './spend-strings.ts'
+import { SWITCH_STRINGS } from './switch-strings.ts'
 import { SYNC_STRINGS } from './sync-strings.ts'
 import { SYSTEM_STRINGS } from './system-strings.ts'
 import { TEAM_STRINGS } from './team-strings.ts'
@@ -233,6 +240,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'card.noReply': 'No reply needed',
     'card.sleep': 'Put to sleep',
     'card.write': 'Message',
+    'card.service': 'Service agent · writes in Team through the MCP',
     'card.focus': 'Go to herdr',
     'card.pinned': 'You put it here. It goes back by itself once the session works again',
     'card.favorite': 'Favorite: first in its column and whole, however long it idles',
@@ -271,6 +279,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sent.to': 'Sent to {name}',
     'sent.files': ['{n} file', '{n} files'],
     'msg.files': ['File', 'Files'],
+    'chan.via': 'Sent through {via}',
+    'chan.voice': 'voice',
+    'chan.transcribed': 'transcribed',
+    'chan.attached': '(file attached)',
+    'chan.attached.named': '({name} attached)',
+    'chan.attached.photo': '(photo attached)',
+    'chan.attached.voice': '(voice message)',
+    'chan.attached.audio': '(audio attached)',
+    'chan.attached.video': '(video attached)',
+    'chan.attached.document': '(document attached)',
+    'chan.attached.sticker': '(sticker)',
     'msg.err.file': 'A file the board did not take in its uploads',
     'busy.waking': 'Waking…',
     'busy.sleeping': 'Putting to sleep…',
@@ -369,6 +388,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.waiting': 'Waits for your answer',
     'qa.thread.closed': 'Closed without an answer',
     'err.send': 'Could not send to {name}: {why}',
+    'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
+    'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
     'err.pinWork': 'A session lands in {col} by itself while it works',
@@ -383,8 +404,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.cat.other': '{title} is the fallback lane and stays',
     'err.language': 'Unknown language {lang}',
     'err.foldWaiting': 'Unknown way to fold {mode}',
-    'err.configUnreadable':
-      'config.json does not read as JSON (a comma too many, say): fix it by hand first. Nothing was changed.',
+    'err.configUnreadable': 'config.json does not read as JSON ({why}): fix it by hand first. Nothing was changed.',
     'err.configBusy':
       'config.json is being changed by another process, or one stopped while changing it: try again in a moment (a lock left behind goes after 30 seconds).',
     'err.fs.missing': 'Not found: {path}',
@@ -509,7 +529,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.nodeCheck': 'Node {device} cannot run this call: {why}',
     'mokupilot.err.masterOffline': 'Master board is offline: cannot reach sessions on other devices',
     'mokupilot.err.sessionNotFound': 'Session not found on this board or any online device',
-    'mokupilot.err.bridgeOff': 'MokuPilot node bridge is disabled for this device (enable pilotBridge in config.json)',
+    'mokupilot.err.bridgeOff': 'MokuPilot node bridge is turned off for this device',
     'set.mokupilot': 'MokuPilot…',
     'mokupilot.title': 'MokuPilot',
     'mokupilot.about': 'Where “Call in MokuPilot” starts the call.',
@@ -532,6 +552,25 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.hereMissing': 'MokuPilot is not installed on the board’s computer: a call cannot start there.',
     'mokupilot.hereMissingFine':
       'MokuPilot is not installed on the board’s computer. Nothing is wrong: calls from this browser start on the computer you view from.',
+    'mokupilot.err.launcherVersion': 'Unsupported MokuPilot launcher.json version: {v}',
+    'mokupilot.err.launchTemplate': 'mokupilot.command uses call placeholders and cannot launch MokuPilot directly',
+    'mokupilot.err.notInstalled': 'MokuPilot is not installed on any available device',
+    'mokupilot.err.launchNodeOffline': 'Device {device} is offline: cannot launch MokuPilot there',
+    'mokupilot.err.launchNodeOld':
+      'Device {device} does not support MokuPilot launch yet: update the board on that node',
+    'mokupilot.launch': 'Launch MokuPilot',
+    'mokupilot.show': 'Show MokuPilot',
+    'mokupilot.launchOn': 'Launch MokuPilot ({device})',
+    'mokupilot.showOn': 'Show MokuPilot ({device})',
+    'mokupilot.launchHint': 'Launch MokuPilot on {device}',
+    'mokupilot.showHint': 'Show MokuPilot on {device}',
+    'mokupilot.status.running': 'Running on {device}',
+    'mokupilot.status.installed': 'Installed on {device}',
+    'mokupilot.status.offline': 'Offline ({device})',
+    'mokupilot.launchedOn': 'MokuPilot launched on {device}',
+    'mokupilot.shownOn': 'MokuPilot window brought up on {device}',
+    'mokupilot.alreadyRunningOn': 'MokuPilot is already running on {device}',
+    'mokupilot.thisDevice': 'this computer',
     'sheet.sleep': 'Put to sleep',
     'sheet.sleepHint': 'Claude exits, the pane stays. Wake it from here, from herdr or with a message',
     'sheet.sleepBusy': 'The session is working: it can sleep once it is done',
@@ -556,6 +595,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sleep.entry': 'Put to sleep once free',
     'sheet.asleep': 'Asleep',
     'panel.place': 'Where the panel sits',
+    'panel.showSide': 'Switch to side panel',
+    'panel.showModal': 'Switch to modal window',
     'panel.right': 'Docked right',
     'panel.left': 'Docked left',
     'panel.bottom': 'Docked at the bottom',
@@ -567,6 +608,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'row.status': 'Status',
     'row.doing': 'Doing',
     'row.task': 'Task',
+    'card.teamMaster': 'Master',
     'card.recap': 'Recap',
     'card.recapAge': 'When Claude Code wrote this recap of the session',
     'row.wait': 'Waits for',
@@ -705,6 +747,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
+    'sched.codexDeliveryUnknown': 'Delivery unconfirmed. Check the Codex conversation before resending.',
     'sched.mode.onTime': 'On time',
     'sched.mode.idle': 'When free',
     'sched.mode.onTimeHint':
@@ -977,6 +1020,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'card.noReply': 'Не ждёт ответа',
     'card.sleep': 'Усыпить',
     'card.write': 'Написать',
+    'card.service': 'Сервисный агент · пишет в Team через MCP',
     'card.focus': 'Перейти в herdr',
     'card.pinned': 'Ты перенёс сюда. Вернётся само, когда сессия снова заработает',
     'card.favorite': 'Избранная: первая в своей колонке и целиком, сколько бы ни простаивала',
@@ -1013,6 +1057,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sent.to': 'Отправлено в {name}',
     'sent.files': ['{n} файл', '{n} файла', '{n} файлов'],
     'msg.files': ['Файл', 'Файлы', 'Файлы'],
+    'chan.via': 'Отправлено через {via}',
+    'chan.voice': 'голосовое',
+    'chan.transcribed': 'расшифровано',
+    'chan.attached': '(файл во вложении)',
+    'chan.attached.named': '({name} во вложении)',
+    'chan.attached.photo': '(фото во вложении)',
+    'chan.attached.voice': '(голосовое сообщение)',
+    'chan.attached.audio': '(аудио во вложении)',
+    'chan.attached.video': '(видео во вложении)',
+    'chan.attached.document': '(документ во вложении)',
+    'chan.attached.sticker': '(стикер)',
     'msg.err.file': 'Файла нет среди загруженных на доску',
     'busy.waking': 'Бужу…',
     'busy.sleeping': 'Усыпляю…',
@@ -1116,6 +1171,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.waiting': 'Ждёт твоего ответа',
     'qa.thread.closed': 'Закрыт без ответа',
     'err.send': 'Не отправил в {name}: {why}',
+    'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
+    'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
     'err.pinWork': 'В {col} сессия попадает сама, когда работает',
@@ -1131,7 +1188,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.language': 'Нет языка {lang}',
     'err.foldWaiting': 'Нет такого способа сворачивать: {mode}',
     'err.configUnreadable':
-      'config.json не читается как JSON (например, лишняя запятая): сначала поправьте его вручную. Ничего не изменено.',
+      'config.json не читается как JSON ({why}): сначала поправьте его вручную. Ничего не изменено.',
     'err.configBusy':
       'config.json сейчас меняет другой процесс, или он остановился посреди изменения: попробуйте чуть позже (оставленная блокировка снимается через 30 секунд).',
     'err.fs.missing': 'Не найдено: {path}',
@@ -1249,7 +1306,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.nodeCheck': 'Нода {device} не может запустить этот звонок: {why}',
     'mokupilot.err.masterOffline': 'Основная доска не в сети: нельзя связаться с сессиями на других устройствах',
     'mokupilot.err.sessionNotFound': 'Сессия не найдена на этой доске и ни на одном устройстве в сети',
-    'mokupilot.err.bridgeOff': 'Мост MokuPilot для этого устройства выключен (включи pilotBridge в config.json)',
+    'mokupilot.err.bridgeOff': 'Мост MokuPilot выключен для этого устройства',
     'set.mokupilot': 'MokuPilot…',
     'mokupilot.title': 'MokuPilot',
     'mokupilot.about': 'Где кнопка «Звонок в MokuPilot» начинает звонок.',
@@ -1271,6 +1328,26 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.hereMissing': 'На компьютере доски MokuPilot не установлен: звонок там не начнётся.',
     'mokupilot.hereMissingFine':
       'На компьютере доски MokuPilot не установлен. Всё в порядке: звонок из этого браузера начнётся на компьютере, с которого смотришь.',
+    'mokupilot.err.launcherVersion': 'Неподдерживаемая версия launcher.json MokuPilot: {v}',
+    'mokupilot.err.launchTemplate':
+      'mokupilot.command использует шаблоны звонка и не подходит для обычного запуска MokuPilot',
+    'mokupilot.err.notInstalled': 'MokuPilot не установлен ни на одном доступном устройстве',
+    'mokupilot.err.launchNodeOffline': 'Устройство {device} не в сети: нельзя запустить MokuPilot там',
+    'mokupilot.err.launchNodeOld':
+      'Устройство {device} ещё не поддерживает запуск MokuPilot: обнови доску на этой ноде',
+    'mokupilot.launch': 'Запустить MokuPilot',
+    'mokupilot.show': 'Показать MokuPilot',
+    'mokupilot.launchOn': 'Запустить MokuPilot ({device})',
+    'mokupilot.showOn': 'Показать MokuPilot ({device})',
+    'mokupilot.launchHint': 'Запустить MokuPilot на {device}',
+    'mokupilot.showHint': 'Показать MokuPilot на {device}',
+    'mokupilot.status.running': 'Запущен на {device}',
+    'mokupilot.status.installed': 'Установлен на {device}',
+    'mokupilot.status.offline': 'Не в сети ({device})',
+    'mokupilot.launchedOn': 'MokuPilot запущен на {device}',
+    'mokupilot.shownOn': 'Окно MokuPilot показано на {device}',
+    'mokupilot.alreadyRunningOn': 'MokuPilot уже запущен на {device}',
+    'mokupilot.thisDevice': 'этом компьютере',
     'sheet.sleep': 'Усыпить',
     'sheet.sleepHint': 'Claude выйдет, панель останется. Разбудить можно отсюда, из herdr или сообщением',
     'sheet.sleepBusy': 'Сессия работает: усыпить можно, когда закончит',
@@ -1295,6 +1372,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sleep.entry': 'Уснёт, когда освободится',
     'sheet.asleep': 'Спит',
     'panel.place': 'Где стоит панель',
+    'panel.showSide': 'Переключить на боковую панель',
+    'panel.showModal': 'Переключить на модальное окно',
     'panel.right': 'Справа',
     'panel.left': 'Слева',
     'panel.bottom': 'Снизу',
@@ -1306,6 +1385,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'row.status': 'Статус',
     'row.doing': 'Делает',
     'row.task': 'Задача',
+    'card.teamMaster': 'Мастер',
     'card.recap': 'Сводка',
     'card.recapAge': 'Когда Claude Code написал эту сводку сессии',
     'row.wait': 'Ждёт',
@@ -1444,6 +1524,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',
+    'sched.codexDeliveryUnknown': 'Доставка не подтверждена. Проверь диалог Codex перед повторной отправкой.',
     'sched.mode.onTime': 'Вовремя',
     'sched.mode.idle': 'Когда свободна',
     'sched.mode.onTimeHint':
@@ -1552,6 +1633,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
 for (const code of Object.keys(LAUNCH_STRINGS) as Lang[]) Object.assign(STRINGS[code], LAUNCH_STRINGS[code])
 // So do the web board's terminal's.
 for (const code of Object.keys(TERMINAL_STRINGS) as Lang[]) Object.assign(STRINGS[code], TERMINAL_STRINGS[code])
+// And the live browser viewer's (#1185).
+for (const code of Object.keys(BROWSER_STRINGS) as Lang[]) Object.assign(STRINGS[code], BROWSER_STRINGS[code])
 // A session's helpers and the sessions it works with, likewise.
 for (const code of Object.keys(HELPER_STRINGS) as Lang[]) Object.assign(STRINGS[code], HELPER_STRINGS[code])
 // So does the setup check.
@@ -1565,6 +1648,8 @@ for (const code of Object.keys(REMOTE_STRINGS) as Lang[]) Object.assign(STRINGS[
 for (const code of Object.keys(ARCHIVE_STRINGS) as Lang[]) Object.assign(STRINGS[code], ARCHIVE_STRINGS[code])
 // And a fork of a session.
 for (const code of Object.keys(FORK_STRINGS) as Lang[]) Object.assign(STRINGS[code], FORK_STRINGS[code])
+for (const code of Object.keys(HANDOFF_STRINGS) as Lang[]) Object.assign(STRINGS[code], HANDOFF_STRINGS[code])
+for (const code of Object.keys(SWITCH_STRINGS) as Lang[]) Object.assign(STRINGS[code], SWITCH_STRINGS[code])
 // And Stop and Send now on a working session (#330).
 for (const code of Object.keys(TURN_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_STRINGS[code])
 // And a side question to a session.
@@ -1589,6 +1674,8 @@ for (const code of Object.keys(SECRET_STRINGS) as Lang[]) Object.assign(STRINGS[
 for (const code of Object.keys(VAULT_STRINGS) as Lang[]) Object.assign(STRINGS[code], VAULT_STRINGS[code])
 // And the peer network (#231).
 for (const code of Object.keys(TEAM_STRINGS) as Lang[]) Object.assign(STRINGS[code], TEAM_STRINGS[code])
+// And addressing a peer's agent (#832).
+for (const code of Object.keys(MENTION_STRINGS) as Lang[]) Object.assign(STRINGS[code], MENTION_STRINGS[code])
 // And the board's database and its backup (#233).
 for (const code of Object.keys(BACKUP_STRINGS) as Lang[]) Object.assign(STRINGS[code], BACKUP_STRINGS[code])
 // And time tracking on it (#233).
@@ -1602,6 +1689,8 @@ for (const code of Object.keys(FIRST_LOGIN_STRINGS) as Lang[]) Object.assign(STR
 for (const code of Object.keys(SERVER_STRINGS) as Lang[]) Object.assign(STRINGS[code], SERVER_STRINGS[code])
 // And making a server a node (#509).
 for (const code of Object.keys(NODE_STRINGS) as Lang[]) Object.assign(STRINGS[code], NODE_STRINGS[code])
+// And the NetSuite session store view and notices (#897).
+for (const code of Object.keys(NS_SESSIONS_STRINGS) as Lang[]) Object.assign(STRINGS[code], NS_SESSIONS_STRINGS[code])
 // And setting up the relay on a server for machines behind NAT (#511).
 for (const code of Object.keys(RELAY_STRINGS) as Lang[]) Object.assign(STRINGS[code], RELAY_STRINGS[code])
 // And what the one command says on the server ("Do it myself").
@@ -1624,3 +1713,6 @@ for (const code of Object.keys(TURN_RESUME_STRINGS) as Lang[]) Object.assign(STR
 for (const code of Object.keys(SPEND_STRINGS) as Lang[]) Object.assign(STRINGS[code], SPEND_STRINGS[code])
 // And background task tracking (#676).
 for (const code of Object.keys(BG_TASK_STRINGS) as Lang[]) Object.assign(STRINGS[code], BG_TASK_STRINGS[code])
+for (const code of Object.keys(SPAWN_STRINGS) as Lang[]) Object.assign(STRINGS[code], SPAWN_STRINGS[code])
+// And the quiet window (#1096).
+for (const code of Object.keys(QUIET_WINDOW_STRINGS) as Lang[]) Object.assign(STRINGS[code], QUIET_WINDOW_STRINGS[code])

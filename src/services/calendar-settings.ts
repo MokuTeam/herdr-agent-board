@@ -3,9 +3,14 @@
 // added. An ICS source's address never goes into config.json: it is written to its own file
 // (adapters/calendar-cache.ts), and the view says only whether one is set.
 
-import { existsSync } from 'node:fs'
 import { icsAddress, removeIcsAddress, writeIcsAddress } from '../adapters/calendar-cache.ts'
-import { configBusy, configFile, readConfigFile, withConfigFile } from '../adapters/config-file.ts'
+import {
+  configBusy,
+  configUnreadableError,
+  inspectConfigFile,
+  readConfigFile,
+  withConfigFile,
+} from '../adapters/config-file.ts'
 import type { BoardDb } from '../adapters/db.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import {
@@ -19,6 +24,7 @@ import {
   SOURCE_ID,
   syncWindow,
 } from '../core/calendar.ts'
+import { DEFAULT_CONFIG } from '../core/categories.ts'
 import { t } from '../core/lang.ts'
 import { localZone } from '../core/time.ts'
 import { fetchSource, forgetSource, type SourceView, sourceViews } from './calendar.ts'
@@ -125,11 +131,12 @@ function sourceFields(b: Raw): Raw {
 
 /** Edits under the file's lock: `change` gets `calendar` as an object (made when missing) and says ok. */
 function edit(change: (cal: Raw) => SettingsResult): SettingsResult {
-  if (!readConfigFile() && existsSync(configFile()))
-    return { ok: false, code: 'configUnreadable', error: t('err.configUnreadable') }
   try {
-    return withConfigFile((raw, save) => {
-      const file = raw ?? {}
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid')
+        return { ok: false, code: 'configUnreadable', error: configUnreadableError(state.error) }
+      const file = state.kind === 'ok' ? state.raw : structuredClone<Raw>(DEFAULT_CONFIG as unknown as Raw)
       const cal: Raw = isRecord(file.calendar)
         ? { ...file.calendar }
         : file.calendar === true

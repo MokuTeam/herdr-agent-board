@@ -8,8 +8,10 @@
 // - fetch(): a request to the node with its bearer token, X-Board: 1 on writes and no Origin; over
 //   ssh with the door's own Host, which it checks. Only while the door was found to be this
 //   device's: 503 node-offline before that and while refused.
-// - The payload stream: `GET /api/events`, its unnamed data lines read as the page reads them
-//   (core/payload-check.ts). Every byte, pings too, says the node is there.
+// - The payload stream: `GET /api/events?delta=1`, its unnamed data lines and `patch` events
+//   (core/board-patch.ts) read as the page reads them (core/payload-check.ts). A node from before
+//   patches ignores the query and sends each payload whole. Every byte, pings too, says the node
+//   is there.
 // - Offline: no byte for 90 s (BOARD_NODE_DEAD_MS in tests). A silent stream is then dropped; the
 //   last payload stays.
 // - Again after a drop with the tunnel's backoff (core/tunnel.ts backoffMs), which starts over once
@@ -20,10 +22,12 @@
 //   included: the door locks out a caller after five wrong tokens a minute.
 // - status(): `GET /api/node/status` every 30 s while the stream is open, and when asked, each
 //   within 1.5 s.
-import { isCertError } from '../../adapters/door-cert.ts'
+import { createHash } from 'node:crypto'
+import { createPinnedFetch, isCertError, type PinnedFetch } from '../../adapters/door-cert.ts'
 import type { PidRecord, SshChild } from '../../adapters/ssh.ts'
+import { applyBoardPatch } from '../../core/board-patch.ts'
 import { takeEvents } from '../../core/event-stream.ts'
-import { NODE_API } from '../../core/node-door.ts'
+import { MASTER_BOARD_URL_HEADER, NODE_API } from '../../core/node-door.ts'
 import {
   type DeviceConfig,
   type DeviceView,
@@ -81,8 +85,12 @@ export interface LinkDeps {
   ssh?: SshPipeDeps
   /** For a link of kind relay. */
   relay?: RelayPipeDeps
+  /** Optional pinned TLS config for `direct` https:// links (handover over tailnet/LAN). */
+  directTls?: () => BunFetchRequestInit['tls'] | undefined
   /** This board's own commit (adapters/git.ts headCommit), to say whether the node runs the same; '' unknown. */
   commit?: () => string
+  /** This master's public board URL to advertise to the node (#744); null when none. */
+  boardUrl?: () => string | null
 }
 
 /** The link's waits: production's, or a test's (adapters/pacing.ts knobs and pace). */
@@ -167,9 +175,13 @@ interface Pipe {
 
 const NOTHING = { reset: async () => {}, close: async () => {}, killNow: () => {} }
 
-const directPipe = (url: string): Pipe => ({
+const directPipe = (url: string, directTls?: () => BunFetchRequestInit['tls'] | undefined): Pipe => ({
   ...NOTHING,
-  open: async () => ({ ok: true, base: url.replace(/\/+$/, '') }),
+  open: async () => {
+    const base = url.replace(/\/+$/, '')
+    const tls = base.startsWith('https://') ? directTls?.() : undefined
+    return { ok: true, base, ...(tls ? { tls } : {}) }
+  },
 })
 
 const notBuilt = (kind: string): Pipe => ({
@@ -349,7 +361,7 @@ function relayPipe(d: RelayPipeDeps, clock: Clock, log: (t: string) => void): Pi
 function pipeFor(device: DeviceConfig, deps: LinkDeps): Pipe {
   const link = device.link
   if (!link) return notBuilt('local')
-  if (link.kind === 'direct') return directPipe(link.url)
+  if (link.kind === 'direct') return directPipe(link.url, deps.directTls)
   if (link.kind === 'ssh' && deps.ssh)
     return sshPipe(link, deps.ssh, deps.clock, t => deps.log(`node ${device.id}: ${t}`))
   if (link.kind === 'relay' && deps.relay)
@@ -373,6 +385,35 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   let nodeStatus: NodeStatus | null = null
   /** The door, once its hello said it is this device's; null before, while refused, and when the pipe fails. */
   let door: Door | null = null
+  let pinnedClient: {
+    base: string
+    tls: NonNullable<BunFetchRequestInit['tls']>
+    caKey: string | null
+    client: PinnedFetch
+  } | null = null
+  const caKeyOf = (ca: unknown): string | null => {
+    if (typeof ca === 'string' || ca instanceof Uint8Array) return createHash('sha256').update(ca).digest('hex')
+    return null
+  }
+  const dropPinnedClient = (): void => {
+    if (!pinnedClient) return
+    pinnedClient.client.close()
+    pinnedClient = null
+  }
+  const pinnedFor = (base: string, tls: NonNullable<BunFetchRequestInit['tls']>): PinnedFetch => {
+    const caKey = caKeyOf(tls.ca)
+    if (
+      pinnedClient &&
+      pinnedClient.base === base &&
+      (pinnedClient.tls === tls || (caKey !== null && pinnedClient.caKey === caKey))
+    ) {
+      return pinnedClient.client
+    }
+    dropPinnedClient()
+    const client = createPinnedFetch(tls)
+    pinnedClient = { base, tls, caKey, client }
+    return client
+  }
   let attempt = 1
   let retry: unknown = null
   let statusTimer: unknown = null
@@ -430,6 +471,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   /** A cause waiting does not heal: tried again in a minute (`afterMs` when the node says longer); never for a link not built. */
   function refuse(reason: LinkReason, detail: string, afterMs = 0): void {
     door = null
+    dropPinnedClient()
     if (closed) return
     const now = clock.now()
     const wait = Math.max(Math.round(REFUSED_RETRY_MS * cfg.pace), afterMs)
@@ -455,8 +497,16 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
   }
 
   function call(o: Door, path: string, init: RequestInit, token: string | null): Promise<Response> {
-    return ask(`${o.base}${path}`, { ...init, headers: headers(init, token, o), ...(o.tls && { tls: o.tls }) })
+    const url = `${o.base}${path}`
+    const h = headers(init, token, o)
+    if (!deps.fetch && o.tls && o.base.startsWith('https://')) {
+      return pinnedFor(o.base, o.tls).fetch(url, { ...init, headers: h })
+    }
+    return ask(url, { ...init, headers: h, ...(o.tls && { tls: o.tls }) })
   }
+
+  const boardUrlHeader = (): Record<string, string> =>
+    deps.boardUrl ? { [MASTER_BOARD_URL_HEADER]: deps.boardUrl() ?? 'none' } : {}
 
   /** Drops an active stream and marks the link refused for a door certificate mismatch. */
   function refuseCert(): void {
@@ -472,7 +522,12 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     const token = deps.token()
     if (!o || !token || status.state === 'refused') return null
     try {
-      const res = await call(o, '/api/node/status', { signal: AbortSignal.timeout(ASK_MS) }, token)
+      const res = await call(
+        o,
+        '/api/node/status',
+        { ...(deps.boardUrl && { headers: boardUrlHeader() }), signal: AbortSignal.timeout(ASK_MS) },
+        token,
+      )
       const got = res.ok ? nodeStatusOf(await res.json()) : null
       if (!res.ok) await res.body?.cancel()
       if (got) nodeStatus = got
@@ -530,6 +585,10 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     const decoder = new TextDecoder()
     let rest = ''
     let refusedOne = false
+    /** The payload as this stream has it, which its next patch changes. */
+    let whole: unknown = null
+    /** At least the size of `whole`: patches add to it, and past the limit it is measured. */
+    let size = 0
     try {
       for (;;) {
         const next = await reader.read()
@@ -551,13 +610,22 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
             refuse('token', 'the node forgot this master')
             return
           }
-          if (e.name) continue
+          if (e.name && e.name !== 'patch') continue
           let value: unknown
           try {
             value = JSON.parse(e.data)
           } catch {
             value = null
           }
+          if (e.name) {
+            value = applyBoardPatch(whole, value)
+            // Out of step with the node: the next stream starts with its payload whole.
+            if (!value) return log('a change that does not fit the payload before it: the stream dropped')
+          }
+          whole = value
+          size = e.name ? size + e.data.length : e.data.length
+          if (size > MOST_EVENT_CHARS) size = JSON.stringify(whole).length
+          if (size > MOST_EVENT_CHARS) return log('a payload grown larger than the board takes: the stream dropped')
           if (isBoardPayload(value)) took(value)
           else if (!refusedOne) {
             refusedOne = true
@@ -606,7 +674,12 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
     stream = held
     let res: Response
     try {
-      res = await call(o, '/api/events', { signal: held.ac.signal }, token)
+      res = await call(
+        o,
+        '/api/events?delta=1',
+        { ...(deps.boardUrl && { headers: boardUrlHeader() }), signal: held.ac.signal },
+        token,
+      )
     } catch (err) {
       stream = null
       if (held.drop) return afterDrop(held.drop)
@@ -734,6 +807,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
         stream.drop = 'again'
         stream.ac.abort()
       }
+      dropPinnedClient()
       void pipe.reset().then(kick)
     },
     killNow: () => pipe.killNow(),
@@ -741,6 +815,7 @@ export function createLink({ device, cfg, deps }: { device: DeviceConfig; cfg: L
       if (closed) return
       closed = true
       door = null
+      dropPinnedClient()
       cancelRetry()
       statusOff()
       clock.clearInterval(watch)

@@ -7,6 +7,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { NODE_STRINGS } from '../../src/core/i18n/node-strings.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
+import { herdrUnit } from '../../src/core/node-install-consts.ts'
 import {
   ceilingFor,
   ceilingProblem,
@@ -23,7 +24,7 @@ import {
   readNodeLook,
   readNodeRun,
 } from '../../src/core/node-plan.ts'
-import { linkFence, linkKeysLine, sliceDropIn } from '../../src/core/node-texts.ts'
+import { linkFence, linkKeysLine, sliceDropIn, tmpdirDropIn } from '../../src/core/node-texts.ts'
 import { SUPPORTED } from '../../src/core/server-look.ts'
 import type { Text } from '../../src/core/server-plan.ts'
 
@@ -38,6 +39,7 @@ const facts = (over: Partial<NodeFacts> = {}): NodeFacts => ({
   memAvailableMb: 7400,
   swapTotalMb: 0,
   homeFreeMb: 50_000,
+  tmpTmpfs: false,
   systemd: true,
   sudo: 'password',
   has: ['curl', 'git', 'unzip', 'tar', 'runuser', 'loginctl', 'useradd'],
@@ -242,6 +244,7 @@ describe('the plan', () => {
       'plugin',
       'config',
       'install',
+      'tmpdir',
       'unit',
       'link',
       'hello',
@@ -343,8 +346,9 @@ describe('how the run is built', () => {
       [2, 'user'],
       [3, 'slice'],
       [4, 'linger'],
-      [12, 'unit'],
-      [13, 'link'],
+      [12, 'tmpdir'],
+      [13, 'unit'],
+      [14, 'link'],
     ] as const) {
       const start = s.indexOf(`echo '@@step ${id} start'`)
       const ahead = s.indexOf('rec running || back', start)
@@ -381,6 +385,67 @@ describe('how the run is built', () => {
   })
 })
 
+describe('TMPDIR drop-in and masking tmp.mount (#1049)', () => {
+  test('tmpdirDropIn sets TMPDIR to ~/.cache/tmp', () => {
+    expect(tmpdirDropIn()).toContain('[Service]\nEnvironment=TMPDIR=/home/agent-board/.cache/tmp\n')
+  })
+
+  test('herdrUnit keeps OOMPolicy=continue without putting CPUWeight or MemoryLow on shared session cgroup (#1208)', () => {
+    const unit = herdrUnit()
+    expect(unit).toContain('OOMPolicy=continue')
+    expect(unit).not.toContain('CPUWeight=')
+    expect(unit).not.toContain('MemoryLow=')
+    expect(unit).not.toMatch(/OOMScoreAdjust=-/)
+  })
+
+  test('disk /tmp: creates ~/.cache/tmp (700) and drop-in, nothing about tmp.mount', () => {
+    const p = nodePlan(facts({ tmpTmpfs: false }), wanted())
+    if (!p.ok) throw new Error('refused')
+    expect(p.plan.steps.map(s => s.id)).toContain('tmpdir')
+    expect(p.plan.steps.map(s => s.id)).not.toContain('tmp-mount')
+    const tmpdir = p.plan.steps.find(s => s.id === 'tmpdir')
+    expect(tmpdir?.commands.join('\n')).toContain('chmod 700')
+    expect(tmpdir?.commands.join('\n')).toContain('herdr.service.d/tmpdir.conf')
+    expect(tmpdir?.record).toEqual([{ kind: 'tmpdir' }])
+    expect(p.plan.words.map(t => words(t)).join('\n')).not.toContain('tmp.mount')
+    expect(p.plan.warnings.map(t => words(t)).join('\n')).not.toContain('tmp.mount')
+    expect(nodeRunScript(p.plan, RUN)).not.toContain('tmp.mount')
+  })
+
+  test('tmpfs /tmp: masks tmp.mount and says it applies at the next reboot', () => {
+    const p = nodePlan(facts({ tmpTmpfs: true }), wanted())
+    if (!p.ok) throw new Error('refused')
+    const ids = p.plan.steps.map(s => s.id)
+    expect(ids.indexOf('tmpdir')).toBeGreaterThan(-1)
+    expect(ids.indexOf('tmp-mount')).toBe(ids.indexOf('tmpdir') + 1)
+    expect(ids.indexOf('unit')).toBe(ids.indexOf('tmp-mount') + 1)
+    const tm = p.plan.steps.find(s => s.id === 'tmp-mount')
+    expect(tm?.commands.join('\n')).toContain("systemctl mask 'tmp.mount'")
+    expect(tm?.undo.join('\n')).toContain("systemctl unmask 'tmp.mount'")
+    expect(tm?.record).toEqual([{ kind: 'tmp-mount' }])
+    expect(p.plan.words.map(t => words(t, en)).join('\n')).toContain('next reboot')
+    expect(p.plan.words.map(t => words(t, ru)).join('\n')).toContain('перезагрузки')
+    const lines = p.plan.steps.flatMap(st => [...st.skipIf, ...st.commands, ...st.check, ...st.undo])
+    const writes =
+      />\s*("\$H[/"]|'\/home\/agent-board)|\b(cp|mv|mkdir|chmod|install|tar)\b[^|;&]*\s("\$H[/"]|'\/home\/agent-board)/
+    expect(lines.filter(l => writes.test(l) && !/^\s*(asNode|putAs|printf '%s\\n' \S+ \| putAs)/.test(l))).toEqual([])
+  })
+
+  test('readNodeLook reads @@tmp-tmpfs and nodeRecord / nodeUndoPlan handle tmpdir and tmp-mount', () => {
+    expect(readNodeLook(['@@tmp-tmpfs yes', '@@end'])?.tmpTmpfs).toBe(true)
+    expect(readNodeLook(['@@tmp-tmpfs no', '@@end'])?.tmpTmpfs).toBe(false)
+    expect(readNodeLook(['@@end'])?.tmpTmpfs).toBe(false)
+    const r = nodeRecord({ ...applied([]), items: [{ kind: 'tmpdir' }, { kind: 'tmp-mount' }] })
+    expect(r?.items).toEqual([{ kind: 'tmpdir' }, { kind: 'tmp-mount' }])
+    const undo = nodeUndoPlan(applied([{ kind: 'tmpdir' }, { kind: 'tmp-mount' }]), { work: false })
+    expect(undo.steps.map(s => s.id)).toEqual(['check', 'tmpdir', 'tmp-mount'])
+    expect(undo.steps.find(s => s.id === 'tmpdir')?.commands.join('\n')).toContain('tmpdir.conf')
+    expect(undo.steps.find(s => s.id === 'tmp-mount')?.commands.join('\n')).toContain("systemctl unmask 'tmp.mount'")
+    const diskUndo = nodeUndoPlan(applied([{ kind: 'tmpdir' }]), { work: false })
+    expect(diskUndo.steps.map(s => s.id)).toEqual(['check', 'tmpdir'])
+  })
+})
+
 describe('no script the plan can emit holds a secret', () => {
   test('the master token crosses as its hash only, and a password reaches no script', async () => {
     const token = 'canary-token-5f2a9c'
@@ -409,6 +474,8 @@ describe('no script the plan can emit holds a secret', () => {
       { kind: 'user', name: 'agent-board' },
       { kind: 'linger' },
       { kind: 'slice', uid: 1001 },
+      { kind: 'tmpdir' },
+      { kind: 'tmp-mount' },
       { kind: 'unit' },
       { kind: 'keysdir' },
       { kind: 'keys' },
@@ -454,12 +521,14 @@ describe('the record and its Undo', () => {
         { kind: 'user', name: 'agent-board' },
         { kind: 'linger' },
         { kind: 'slice', uid: 1001 },
+        { kind: 'tmpdir' },
+        { kind: 'tmp-mount' },
         { kind: 'unit' },
         { kind: 'keys' },
         { kind: 'fence' },
         { kind: 'user', name: 'agent-board-link' },
       ]),
-    ).toEqual(['check', 'unit', 'linger', 'fence', 'keys', 'link-user', 'slice', 'user'])
+    ).toEqual(['check', 'unit', 'tmpdir', 'linger', 'fence', 'keys', 'link-user', 'slice', 'tmp-mount', 'user'])
     const kept = nodeUndoPlan(applied([{ kind: 'user', name: 'agent-board' }]), { work: false })
     expect(words(kept.words[1] as Text)).toBe('/home/agent-board/work stays, given to root.')
     const none = nodeUndoPlan(applied([{ kind: 'fence' }]), { work: true })

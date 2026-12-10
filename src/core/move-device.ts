@@ -12,12 +12,15 @@
 // with the session as a small bundle of those files (#616 part 2), within caps, applied on the
 // target's checkout at the same commit. Ignored files (node_modules, a venv, build output, caches,
 // .env) never travel; the target rebuilds what it needs, and a secret goes through #604's path.
+import { SYNTHETIC_FROM_KEYS } from './db-rekey.ts'
 import { type GitIdentity, identityOf } from './git-access.ts'
 import { checkBranch } from './launch/names.ts'
 import { MOVE_USAGE } from './move.ts'
 import { DEVICE_ID, LOCAL } from './node-key.ts'
 import { repoAddress, subdirTravels } from './portable.ts'
 import { SESSION_ID } from './resume.ts'
+import type { ScheduleEntry } from './schedule-rules.ts'
+import type { WatchEntry } from './watches.ts'
 
 export { LOCAL }
 
@@ -26,19 +29,30 @@ export interface DeviceMoveArgs {
   targets: string[]
   device: string
   dryRun: boolean
+  json?: true
 }
 
 /** `board move`: a profile move or a device move, never both; throws with the usage. */
 export function parseMoveAny(
   args: readonly string[],
-): { targets: string[]; profile: string; device?: undefined } | (DeviceMoveArgs & { profile?: undefined }) {
+):
+  | { targets: string[]; profile: string; device?: undefined; json?: true }
+  | (DeviceMoveArgs & { profile?: undefined }) {
   const targets: string[] = []
   let profile: string | undefined
   let device: string | undefined
   let dryRun = false
+  let json = false
+  let rest = false
   for (let i = 0; i < args.length; i++) {
     const arg = String(args[i])
-    if (arg === '--dry-run') dryRun = true
+    if (rest) {
+      if (arg.trim()) targets.push(arg)
+      continue
+    }
+    if (arg === '--') rest = true
+    else if (arg === '--dry-run') dryRun = true
+    else if (arg === '--json') json = true
     else if (arg === '--profile' || arg === '--device') {
       const value = args[++i]
       if (value === undefined || value.startsWith('-'))
@@ -52,11 +66,11 @@ export function parseMoveAny(
   if (profile !== undefined && device !== undefined) throw new Error(`--profile or --device, not both. ${MOVE_USAGE}`)
   if (device !== undefined) {
     if (device !== LOCAL && !DEVICE_ID.test(device)) throw new Error(`"${device}" is not a device id. ${MOVE_USAGE}`)
-    return { targets, device, dryRun }
+    return { targets, device, dryRun, ...(json && { json: true }) }
   }
   if (dryRun) throw new Error(`--dry-run is for a move to another device. ${MOVE_USAGE}`)
   if (!profile) throw new Error(`to which profile or device? ${MOVE_USAGE}`)
-  return { targets, profile }
+  return { targets, profile, ...(json && { json: true }) }
 }
 
 /** Why a folder does not travel: the card and `board move` say it in one line (moveWhyText). */
@@ -399,13 +413,13 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
   }
 }
 
-/** The schedule entries that travel: reminders and repeating ones; a restart, a sleep or a call report is this board's own. */
+/** The schedule entries that travel: reminders and repeating ones; a restart, a sleep, a call report, or master-db-bound entries stay behind. */
 export function entriesToCarry(
   entries: readonly { id: string; key: string; text: string; next: number; kind?: string; [k: string]: unknown }[],
   key: string,
 ): PackEntry[] {
   return entries
-    .filter(e => e.key === key && !e.kind && !e.receipt)
+    .filter(e => e.key === key && !e.kind && !e.receipt && e.decision === undefined && e.ownerPosts === undefined)
     .slice(0, MAX_PACK_ENTRIES)
     .map(e => ({
       id: e.id,
@@ -417,6 +431,89 @@ export function entriesToCarry(
       ...(e.noWake === true && { noWake: true }),
       ...(e.idle === true && { idle: true }),
     }))
+}
+
+/** Whether a master-held schedule entry belongs to the moving session and follows it across devices. */
+export function isMasterMoveEntry(e: Pick<ScheduleEntry, 'key' | 'kind' | 'receipt'>, oldKey: string): boolean {
+  return !!oldKey && e.key === oldKey && (!e.kind || e.kind === 'telegram') && !e.receipt
+}
+
+/** Whether a master-held schedule entry matches one already traveling in the move pack. */
+export function isCarriedDuplicate(
+  e: Pick<ScheduleEntry, 'id' | 'text'>,
+  carried: readonly Pick<PackEntry, 'id' | 'text'>[],
+  sameBoard: boolean,
+): boolean {
+  return carried.some(c => c.id === e.id && (sameBoard || c.text === e.text))
+}
+
+/** Master-held schedule entries that need re-keying (excluding duplicates of pack entries). */
+export function masterEntriesToRekey<T extends Pick<ScheduleEntry, 'id' | 'key' | 'text' | 'kind' | 'receipt'>>(
+  entries: readonly T[],
+  oldKey: string,
+  carried: readonly Pick<PackEntry, 'id' | 'text'>[],
+  sameBoard: boolean,
+): T[] {
+  return entries.filter(e => isMasterMoveEntry(e, oldKey) && !isCarriedDuplicate(e, carried, sameBoard))
+}
+
+/**
+ * Re-key a master-held schedule entry for a moved session and drop stale device/delivery fields
+ * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`).
+ */
+export function rekeyMovedEntry(
+  entry: ScheduleEntry,
+  oldKey: string,
+  newKey: string,
+  opts?: { name?: string },
+): ScheduleEntry | undefined {
+  if (!oldKey || !newKey || oldKey === newKey || entry.key !== oldKey) return undefined
+  const {
+    pane: _pane,
+    cwd: _cwd,
+    why: _why,
+    tried: _tried,
+    waited: _waited,
+    gone: _gone,
+    pendingSince: _pendingSince,
+    ...rest
+  } = entry
+  const next: ScheduleEntry = {
+    ...rest,
+    key: newKey,
+    ...(opts?.name && { name: opts.name }),
+  }
+  if (entry.from && entry.from.key === oldKey && !SYNTHETIC_FROM_KEYS.has(entry.from.key)) {
+    next.from = { ...entry.from, key: newKey, ...(opts?.name && { name: opts.name }) }
+  }
+  if (entry.movedFrom && entry.movedFrom.key === oldKey) {
+    next.movedFrom = { ...entry.movedFrom, key: newKey }
+  }
+  return next
+}
+
+/** Re-key a probe watch for a moved session, clearing stale `pane` and `goneSince`. */
+export function rekeyMovedWatch(
+  watch: WatchEntry,
+  oldKey: string,
+  newKey: string,
+  opts?: { name?: string; cwd?: string },
+): WatchEntry | undefined {
+  if (!oldKey || !newKey || oldKey === newKey || watch.key !== oldKey) return undefined
+  const { pane: _pane, goneSince: _goneSince, ...rest } = watch
+  const next: WatchEntry = {
+    ...rest,
+    key: newKey,
+    ...(opts?.name && { name: opts.name }),
+    ...(opts?.cwd && { cwd: opts.cwd }),
+  }
+  if (watch.from && watch.from.key === oldKey && !SYNTHETIC_FROM_KEYS.has(watch.from.key)) {
+    next.from = { ...watch.from, key: newKey, ...(opts?.name && { name: opts.name }) }
+  }
+  if (watch.movedFrom && watch.movedFrom.key === oldKey) {
+    next.movedFrom = { ...watch.movedFrom, key: newKey }
+  }
+  return next
 }
 
 /**

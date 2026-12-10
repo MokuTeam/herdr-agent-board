@@ -14,6 +14,8 @@ import {
 import type { ToolCall, TranscriptInfo } from './types.ts'
 
 export const CODEX_AGENT = 'codex'
+export const CONTINUATION_HEADER = '[board reminder; thread continuation]'
+export const CODEX_THREAD_TURN = /^codex(?::[a-f0-9]{64})?$/
 export const isCodexItem = (item: { agent?: string | undefined }): boolean => item.agent === CODEX_AGENT
 export const isCodexSession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 
@@ -75,6 +77,13 @@ function userText(item: Rec): string {
     .replace(/^# AGENTS\.md instructions for [^\n]*\n\s*<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>\s*/g, '')
     .replace(/<environment_context>[\s\S]*?<\/environment_context>/g, '')
     .trim()
+}
+
+/** Whether this rollout record contains the exact user message submitted to Codex. */
+export function codexUserEcho(line: string, text: string): boolean {
+  const record = parse(line)
+  const item = rec(record?.payload)
+  return record?.type === 'response_item' && item?.type === 'message' && item.role === 'user' && userText(item) === text
 }
 
 function toolInput(item: Rec): Rec | null {
@@ -233,8 +242,10 @@ export function parseCodexTail(lines: readonly string[]): TranscriptInfo {
  * The last turns of a rollout, without its duplicate events or internal context; messages whole,
  * within the thread's budget (fitThread).
  */
-export function parseCodexConversation(lines: readonly string[], limit = 40): ConversationTurn[] {
-  return fitThread(readRollout(lines).conversation.slice(-limit))
+export function parseCodexConversation(lines: readonly string[], limit = 40, textOnly = false): ConversationTurn[] {
+  const conv = readRollout(lines).conversation
+  const kept = textOnly ? conv.filter(t => t.role === 'user' || t.role === 'assistant') : conv
+  return fitThread(kept.slice(-limit))
 }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

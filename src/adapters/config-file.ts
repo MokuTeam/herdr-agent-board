@@ -4,7 +4,7 @@
 // category of a session from its folder (the longest match wins) until the agent sets one
 // itself. Agents may use ids that are not listed: they get a lane too. `profiles` are the Claude
 // config folders sessions run in (core/profiles.ts), the ones found on this computer added.
-import { existsSync, mkdirSync, statSync, watch } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { BG_TASK_STUCK_DEFAULT_MIN, BG_TASK_STUCK_MAX_MIN } from '../core/bg-task.ts'
@@ -29,9 +29,12 @@ import {
   resolveProfileDir,
   shownProfiles,
 } from '../core/profiles.ts'
+import { quietWindowOf } from '../core/quiet-window.ts'
 import { autoUpdateConfig, isEvery, isTimeOfDay } from '../core/self-update.ts'
 import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
+import { editedSpawnLimits } from '../core/spawn-limits.ts'
+import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
 import { fieldProblem, type TunnelField } from '../core/tunnel.ts'
@@ -52,7 +55,8 @@ import {
   verifySettingsOf,
 } from '../core/work-threads.ts'
 import { allCards, writeCard } from './cards.ts'
-import { isRecord, readJson, replaceFile, withLock } from './json-store.ts'
+import { isRecord, replaceFile, withLock } from './json-store.ts'
+import { masterOwnedEdit } from './master-flags-store.ts'
 import { configDir } from './paths.ts'
 import { findProfileDirs } from './profiles.ts'
 
@@ -60,10 +64,37 @@ type Raw = Record<string, unknown>
 /** What an edit answers the web board and the CLI with. */
 export type EditResult = { ok: true } | { ok: false; error: string }
 
+/** What config.json is on disk right now: missing, a valid JSON object, or unreadable / invalid. */
+export type ConfigFileState = { kind: 'missing' } | { kind: 'ok'; raw: Raw } | { kind: 'invalid'; error: string }
+
 export const configFile = (): string => join(configDir(), 'config.json')
 
+/** Read config.json telling missing, valid JSON object, and parse/read failure apart. */
+export function inspectConfigFile(path: string = configFile()): ConfigFileState {
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'invalid', error: err instanceof Error ? err.message : String(err) }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (err) {
+    return { kind: 'invalid', error: err instanceof Error ? err.message : String(err) }
+  }
+  if (!isRecord(parsed)) return { kind: 'invalid', error: 'JSON root must be an object' }
+  return { kind: 'ok', raw: parsed }
+}
+
+export const configUnreadableError = (why: string): string => t('err.configUnreadable', { why })
+
 /** config.json as it is on disk, or null when it is missing or no JSON object (half-written, say). */
-export const readConfigFile = (): Raw | null => readJson(configFile(), isRecord)
+export const readConfigFile = (): Raw | null => {
+  const state = inspectConfigFile()
+  return state.kind === 'ok' ? state.raw : null
+}
 
 function writeRaw(raw: Raw): void {
   mkdirSync(configDir(), { recursive: true })
@@ -93,10 +124,11 @@ export const configBusy = (err: unknown): boolean =>
  */
 function editConfig(change: (raw: Raw) => EditResult): EditResult {
   try {
-    return withConfigFile((had, save) => {
+    return withConfigFile((_, save) => {
       // there but not JSON (a comma too many): never replaced by the defaults, the owner's settings with it
-      if (!had && existsSync(configFile())) return { ok: false, error: t('err.configUnreadable') }
-      const raw = had ?? structuredClone<Raw>(DEFAULT_CONFIG)
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return { ok: false, error: configUnreadableError(state.error) }
+      const raw = state.kind === 'ok' ? state.raw : structuredClone<Raw>(DEFAULT_CONFIG)
       const r = change(raw)
       if (r.ok) save(raw)
       return r
@@ -122,12 +154,13 @@ export function editNodeSlice(change: (raw: Raw) => Raw): EditResult {
 }
 
 export function loadConfig(): Config {
-  const raw = readConfigFile()
-  if (!raw && !existsSync(configFile())) {
+  const state = inspectConfigFile()
+  if (state.kind === 'missing') {
     try {
       writeRaw(DEFAULT_CONFIG)
     } catch {}
   }
+  const raw = state.kind === 'ok' ? state.raw : null
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   useLanguage(typeof raw?.language === 'string' ? raw.language : DEFAULT_CONFIG.language)
   return normalizeConfig(raw)
@@ -328,6 +361,27 @@ export function editSettings(body: unknown): EditResult {
         raw.turnResume = Object.keys(rest).length ? { ...rest, on: false } : false
       }
     }
+    // Agent starts (#815, core/spawn-limits.ts): the limits on the starts sessions make.
+    const spawnLimits = isRecord(body) ? body.spawnLimits : undefined
+    if (spawnLimits !== undefined) {
+      const next = editedSpawnLimits(raw.spawnLimits, spawnLimits)
+      if (next === null) return { ok: false, error: t('err.spawnLimits') }
+      if (next === undefined) delete raw.spawnLimits
+      else raw.spawnLimits = next
+    }
+    // The quiet window (#1096, core/quiet-window.ts): { start, end, timeZone? } sets it, null or
+    // false takes it out (no window, as a board that never had one).
+    const quietWindow = isRecord(body) ? body.quietWindow : undefined
+    if (quietWindow !== undefined) {
+      const next = quietWindowOf(quietWindow)
+      if (next === null) delete raw.quietWindow
+      else if ('error' in next) return { ok: false, error: t('err.quietWindow') }
+      else {
+        const { start, end } = next.window
+        const zone = isRecord(quietWindow) ? quietWindow.timeZone : undefined
+        raw.quietWindow = typeof zone === 'string' && zone ? { start, end, timeZone: zone } : { start, end }
+      }
+    }
     const bgTaskStuckMin = isRecord(body) ? body.bgTaskStuckMin : undefined
     if (bgTaskStuckMin !== undefined) {
       if (bgTaskStuckMin === '' || bgTaskStuckMin === null) {
@@ -382,6 +436,9 @@ export function editPresence(body: unknown): EditResult {
   )
     return { ok: false, error: t('err.presenceMinutes', { max: MAX_IDLE_MINUTES }) }
   return editConfig(raw => {
+    // On a node it is set on the master (#775).
+    const owned = masterOwnedEdit(raw)
+    if (owned) return owned
     const now = presenceConfig(raw.presence)
     if (b.on === false || (b.on === undefined && !now && b.mode === undefined && b.idleMinutes === undefined)) {
       delete raw.presence
@@ -404,6 +461,8 @@ export function editTodos(body: unknown): EditResult {
   const mode = isRecord(body) ? body.mode : undefined
   if (!isTodoMode(mode)) return { ok: false, error: t('todo.err.mode') }
   return editConfig(raw => {
+    const owned = masterOwnedEdit(raw)
+    if (owned) return owned
     if (mode === 'none') delete raw.todos
     else raw.todos = mode === 'agents' ? true : mode === 'auto' ? { autoClose: true } : { agents: false }
     return { ok: true }
@@ -462,6 +521,8 @@ export function editThreads(body: unknown): EditResult & { on?: boolean } {
     return { ok: false, error: t('thread.err.mode') }
   let on = false
   const r = editConfig(raw => {
+    const owned = masterOwnedEdit(raw)
+    if (owned) return owned
     if (change.mode === undefined && !threadsConfig(raw.threads)) return { ok: false, error: t('thread.err.off') }
     let next = touched ? threadsSetting(raw.threads, change) : raw.threads
     if (next !== undefined) {
@@ -497,6 +558,8 @@ export function editFeatures(body: unknown): EditResult {
   const given = FEATURE_SWITCHES.filter(k => b[k] !== undefined)
   if (!given.length || given.some(k => typeof b[k] !== 'boolean')) return { ok: false, error: t('feature.err.setting') }
   return editConfig(raw => {
+    const owned = masterOwnedEdit(raw)
+    if (owned) return owned
     for (const key of ['watches', 'decisions', 'journal'] as const) {
       if (typeof b[key] !== 'boolean') continue
       const next = switched(raw[key], b[key])
@@ -539,23 +602,39 @@ export function editAutoUpdate(body: unknown): EditResult {
 }
 
 /**
- * Node housekeeping (#652, core/housekeeping.ts), from Settings → Housekeeping…:
- * `{ memory?: { on?, warnMb?, actionMb?, exclude? }, tabs?: { on?, idleMinutes?, intervalMin?, mokutabPort? } }`.
+ * Node housekeeping (#652, #1043, #1048, core/housekeeping.ts), from Settings -> Housekeeping...:
+ * `{ memory?: { on?, warnMb?, actionMb?, exclude? }, tabs?: { on?, idleMinutes?, intervalMin?, mokutabPort? }, profiles?: { on?, idleMinutes?, intervalMin?, exclude?, users? }, claudeTmp?: { on?, maxAgeDays? } }`.
  * Off by default; a value of the wrong type refuses the whole edit and writes nothing.
  */
 export function editHousekeeping(body: unknown): EditResult {
   const b: Raw = isRecord(body) ? body : {}
   const memIn = b.memory === undefined ? null : isRecord(b.memory) ? b.memory : false
   const tabsIn = b.tabs === undefined ? null : isRecord(b.tabs) ? b.tabs : false
-  if (memIn === false || tabsIn === false || (!memIn && !tabsIn))
+  const profIn = b.profiles === undefined ? null : isRecord(b.profiles) ? b.profiles : false
+  const tmpIn = b.claudeTmp === undefined ? null : isRecord(b.claudeTmp) ? b.claudeTmp : false
+  if (
+    memIn === false ||
+    tabsIn === false ||
+    profIn === false ||
+    tmpIn === false ||
+    (!memIn && !tabsIn && !profIn && !tmpIn)
+  )
     return { ok: false, error: 'housekeeping: invalid settings' }
   const optInt = (v: unknown, min: number, max: number): boolean =>
     v === undefined || v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
+  const optNum = (v: unknown, min: number, max: number): boolean =>
+    v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max)
   if (memIn) {
     if (
       (memIn.on !== undefined && typeof memIn.on !== 'boolean') ||
       !optInt(memIn.warnMb, 256, 1_048_576) ||
       !optInt(memIn.actionMb, 256, 1_048_576) ||
+      !optInt(memIn.swapMb, 1, 1_048_576) ||
+      !optNum(memIn.psiSomeAvg10, 1, 100) ||
+      !optNum(memIn.loadFactor, 0.5, 100) ||
+      !optInt(memIn.pressureMinIdleMin, 0, 1440) ||
+      !optInt(memIn.pressureMaxSleepPerRound, 1, 20) ||
+      !optInt(memIn.pressureIntervalSec, 5, 3600) ||
       (memIn.notifyTo !== undefined && memIn.notifyTo !== null && typeof memIn.notifyTo !== 'string') ||
       (memIn.exclude !== undefined &&
         (!Array.isArray(memIn.exclude) || !memIn.exclude.every(x => typeof x === 'string')))
@@ -573,6 +652,31 @@ export function editHousekeeping(body: unknown): EditResult {
     )
       return { ok: false, error: 'housekeeping: invalid tab sweep settings' }
   }
+  if (profIn) {
+    const validUsers = (v: unknown): boolean => {
+      if (v === undefined || v === null) return true
+      if (!isRecord(v)) return false
+      return Object.entries(v).every(
+        ([k, val]) =>
+          k.trim().length > 0 &&
+          k.trim().length <= 64 &&
+          (val === null || (Array.isArray(val) && val.every(x => typeof x === 'string'))),
+      )
+    }
+    if (
+      (profIn.on !== undefined && typeof profIn.on !== 'boolean') ||
+      !optInt(profIn.idleMinutes, 5, 10_080) ||
+      !optInt(profIn.intervalMin, 5, 1440) ||
+      (profIn.exclude !== undefined &&
+        (!Array.isArray(profIn.exclude) || !profIn.exclude.every(x => typeof x === 'string'))) ||
+      !validUsers(profIn.users)
+    )
+      return { ok: false, error: 'housekeeping: invalid browser profile settings' }
+  }
+  if (tmpIn) {
+    if ((tmpIn.on !== undefined && typeof tmpIn.on !== 'boolean') || !optInt(tmpIn.maxAgeDays, 1, 365))
+      return { ok: false, error: 'housekeeping: invalid claude temp sweep settings' }
+  }
   return editConfig(raw => {
     const prev: Raw = isRecord(raw.housekeeping) ? structuredClone(raw.housekeeping) : {}
     if (memIn) {
@@ -585,6 +689,17 @@ export function editHousekeeping(body: unknown): EditResult {
       else if (typeof memIn.warnMb === 'number') m.warnMb = memIn.warnMb
       if (memIn.actionMb === null) delete m.actionMb
       else if (typeof memIn.actionMb === 'number') m.actionMb = memIn.actionMb
+      for (const key of [
+        'swapMb',
+        'psiSomeAvg10',
+        'loadFactor',
+        'pressureMinIdleMin',
+        'pressureMaxSleepPerRound',
+        'pressureIntervalSec',
+      ] as const) {
+        if (memIn[key] === null) delete m[key]
+        else if (typeof memIn[key] === 'number') m[key] = memIn[key]
+      }
       if (memIn.notifyTo === null) delete m.notifyTo
       else if (typeof memIn.notifyTo === 'string') {
         const clean = memIn.notifyTo.trim().slice(0, 120)
@@ -614,6 +729,53 @@ export function editHousekeeping(body: unknown): EditResult {
       if (Object.keys(tb).length) prev.tabs = tb
       else delete prev.tabs
     }
+    if (profIn) {
+      const pf: Raw = isRecord(prev.profiles) ? { ...prev.profiles } : {}
+      if (typeof profIn.on === 'boolean') {
+        if (profIn.on) pf.on = true
+        else delete pf.on
+      }
+      if (profIn.idleMinutes === null) delete pf.idleMinutes
+      else if (typeof profIn.idleMinutes === 'number') pf.idleMinutes = profIn.idleMinutes
+      if (profIn.intervalMin === null) delete pf.intervalMin
+      else if (typeof profIn.intervalMin === 'number') pf.intervalMin = profIn.intervalMin
+      if (Array.isArray(profIn.exclude)) {
+        const clean = profIn.exclude.map(x => String(x).trim()).filter(Boolean)
+        if (clean.length) pf.exclude = clean
+        else delete pf.exclude
+      }
+      if (profIn.users === null) {
+        delete pf.users
+      } else if (isRecord(profIn.users)) {
+        const users: Raw = isRecord(pf.users) ? { ...pf.users } : {}
+        for (const [k, rawList] of Object.entries(profIn.users)) {
+          const key = k.trim()
+          if (!key) continue
+          if (rawList === null) {
+            delete users[key]
+          } else if (Array.isArray(rawList)) {
+            const clean = [...new Set(rawList.map(x => String(x).trim()).filter(Boolean))]
+            if (clean.length) users[key] = clean
+            else delete users[key]
+          }
+        }
+        if (Object.keys(users).length) pf.users = users
+        else delete pf.users
+      }
+      if (Object.keys(pf).length) prev.profiles = pf
+      else delete prev.profiles
+    }
+    if (tmpIn) {
+      const ct: Raw = isRecord(prev.claudeTmp) ? { ...prev.claudeTmp } : {}
+      if (typeof tmpIn.on === 'boolean') {
+        if (tmpIn.on) ct.on = true
+        else delete ct.on
+      }
+      if (tmpIn.maxAgeDays === null) delete ct.maxAgeDays
+      else if (typeof tmpIn.maxAgeDays === 'number') ct.maxAgeDays = tmpIn.maxAgeDays
+      if (Object.keys(ct).length) prev.claudeTmp = ct
+      else delete prev.claudeTmp
+    }
     if (Object.keys(prev).length) raw.housekeeping = prev
     else delete raw.housekeeping
     return { ok: true }
@@ -626,19 +788,48 @@ export function editHousekeeping(body: unknown): EditResult {
  * edit (liveConfig).
  */
 export function joinTeam(team: { hub: string; name: string }): EditResult {
-  const raw = readConfigFile() ?? structuredClone<Raw>(DEFAULT_CONFIG)
-  raw.team = { ...(isRecord(raw.team) ? raw.team : {}), hub: team.hub, name: team.name }
-  writeRaw(raw)
-  return { ok: true }
+  return editConfig(raw => {
+    raw.team = { ...(isRecord(raw.team) ? raw.team : {}), hub: team.hub, name: team.name }
+    return { ok: true }
+  })
+}
+
+/**
+ * Service agents (#819, core/team-services.ts): `change` gets the list as config.json has it and
+ * gives the new one, written into `team.services` under the lock (dropped when empty). Refused when
+ * the team is off: a service agent is one of the team's.
+ */
+export function editTeamServices(
+  change: (now: ServiceAgent[]) => { ok: true; services: ServiceAgent[] } | { ok: false; error: string },
+): EditResult {
+  return editConfig(raw => {
+    if (!isRecord(raw.team)) return { ok: false, error: 'off' }
+    const r = change(serviceAgents(raw.team))
+    if (!r.ok) return r
+    const { services: _was, ...rest } = raw.team
+    raw.team = r.services.length ? { ...rest, services: r.services } : rest
+    return { ok: true }
+  })
 }
 
 /** Leave it: `team` goes out of config.json. The key and the messages stay in the state folder. */
 export function leaveTeam(): EditResult {
-  const raw = readConfigFile()
-  if (!raw || !('team' in raw)) return { ok: true }
-  delete raw.team
-  writeRaw(raw)
-  return { ok: true }
+  const pre = inspectConfigFile()
+  if (pre.kind === 'missing') return { ok: true }
+  if (pre.kind === 'invalid') return { ok: false, error: configUnreadableError(pre.error) }
+  try {
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return { ok: false, error: configUnreadableError(state.error) }
+      if (state.kind === 'missing' || !('team' in state.raw)) return { ok: true }
+      delete state.raw.team
+      save(state.raw)
+      return { ok: true }
+    })
+  } catch (err) {
+    if (configBusy(err)) return { ok: false, error: t('err.configBusy') }
+    throw err
+  }
 }
 
 /**
@@ -733,11 +924,14 @@ export function withTimeProjects(raw: Raw, lane: string, projects: readonly stri
  * `board time add --new-project` and by the import. Nothing is written when every one is there.
  */
 export function addTimeProjects(lane: string, projects: readonly string[]): EditResult {
-  if (!readConfigFile())
-    return existsSync(configFile()) ? { ok: false, error: t('err.configUnreadable') } : { ok: true }
+  const pre = inspectConfigFile()
+  if (pre.kind === 'missing') return { ok: true }
+  if (pre.kind === 'invalid') return { ok: false, error: configUnreadableError(pre.error) }
   try {
-    return withConfigFile((raw, save) => {
-      if (raw && withTimeProjects(raw, lane, projects).length) save(raw)
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid') return { ok: false, error: configUnreadableError(state.error) }
+      if (state.kind === 'ok' && withTimeProjects(state.raw, lane, projects).length) save(state.raw)
       return { ok: true }
     })
   } catch (err) {
@@ -805,10 +999,11 @@ export function editWake(body: unknown): EditResult {
  */
 export function takeOverWake(fields: Raw): EditResult {
   try {
-    return withConfigFile((raw, save) => {
-      if (!raw && existsSync(configFile()))
-        return { ok: false, error: `${configFile()} does not read as JSON; nothing was taken over` }
-      const next = raw ?? structuredClone<Raw>(DEFAULT_CONFIG)
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind === 'invalid')
+        return { ok: false, error: `${configFile()} does not read as JSON (${state.error}); nothing was taken over` }
+      const next = state.kind === 'ok' ? state.raw : structuredClone<Raw>(DEFAULT_CONFIG)
       const section: Raw = isRecord(next.wake)
         ? { ...next.wake }
         : next.wake === undefined
@@ -1086,14 +1281,15 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
 export function saveFoundProfiles(inheritedDir: string, home: string = homedir()): boolean {
   // Only into a file that is there: the board's loadConfig makes it, with its defaults, on first use
   // (none: not even its folder, nor the lock in it)
-  if (!readConfigFile()) return false
+  if (inspectConfigFile().kind !== 'ok') return false
   try {
-    return withConfigFile((raw, save) => {
-      if (!raw) return false
-      const profiles = profilesIn(raw, home, inheritedDir)
+    return withConfigFile((_, save) => {
+      const state = inspectConfigFile()
+      if (state.kind !== 'ok') return false
+      const profiles = profilesIn(state.raw, home, inheritedDir)
       if (!profiles.added.length) return false
       profiles.save()
-      save(raw)
+      save(state.raw)
       return true
     })
   } catch (err) {

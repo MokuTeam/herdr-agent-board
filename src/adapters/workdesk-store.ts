@@ -1,8 +1,19 @@
-import { isOpen, LANE, LINK_MAX, oneLine, TITLE_MAX } from '../core/work-threads.ts'
-import type { WorkdeskTask } from '../core/workdesk.ts'
+import {
+  ACCEPT_LINE_MAX,
+  ACCEPT_MAX,
+  clip,
+  isOpen,
+  LANE,
+  LINK_MAX,
+  oneLine,
+  type ThreadsConfig,
+  TITLE_MAX,
+} from '../core/work-threads.ts'
+import { projectKey, type WorkdeskTask } from '../core/workdesk.ts'
+import { newThreadIn } from '../services/work-threads.ts'
 import type { BoardDb } from './db.ts'
 import { addEntry, listEntries, updateEntry } from './schedule-store.ts'
-import { appendEntry, createThread, getThread, putWatch } from './work-thread-store.ts'
+import { getThread } from './work-thread-store.ts'
 
 export type WorkdeskMaster = { key: string; name: string; lane: string; sid?: string }
 type Handoff = { executor: string; session_key: string; thread_id: string | null; schedule_id: string | null }
@@ -56,25 +67,31 @@ export function workdeskStore(db: BoardDb) {
       })
     },
 
-    handoff(task: WorkdeskTask, master: WorkdeskMaster, now: number): void {
+    handoff(
+      task: WorkdeskTask,
+      master: WorkdeskMaster,
+      now: number,
+      threads: ThreadsConfig,
+      verifyProjects?: ReadonlySet<string>,
+    ): void {
       db.write('workdesk', tx => {
         const saved = find(task.id)
-        if (!saved || saved.thread_id || saved.executor !== task.executor || saved.session_key !== master.key) return
+        if (
+          !saved ||
+          saved.thread_id ||
+          task.status === 'queued' ||
+          saved.executor !== task.executor ||
+          saved.executor !== master.name ||
+          saved.session_key !== master.key
+        )
+          return
         const { key, title, project, description, acceptance, url, executor_model } = task
-        const label = key ? `${key} ${title}` : title
+        const label = oneLine(key ? `${key} ${title}` : title, TITLE_MAX) || `Workdesk ${task.id}`
         const launcher =
           executor_model === 'claude-opus'
             ? 'spawn-agent --agent claude --model opus --effort low'
             : 'spawn-agent --agent codex --effort low'
         const assignee = { kind: 'session', key: master.key, name: saved.executor } as const
-        const { head } = createThread(tx, {
-          lane: LANE.test(master.lane) ? master.lane : 'board',
-          title: oneLine(label, TITLE_MAX),
-          status: 'doing',
-          author: AUTHOR,
-          at: now,
-          assignee,
-        })
         const link = URL.parse(url)
         const links =
           link &&
@@ -82,27 +99,56 @@ export function workdeskStore(db: BoardDb) {
           !link.username &&
           !link.password &&
           link.href.length <= LINK_MAX
-            ? [{ url: link.href }]
+            ? [link.href]
             : []
-        appendEntry(tx, head.id, {
-          type: 'note',
-          author: AUTHOR,
-          at: now,
-          links,
-          text: [
-            `Твоя задача «${head.title}». Claim подтверждён. Разбей задачу на этапы и доведи до результата по PROCESS.md.`,
-            'Передавай статус через report_task (doing, waiting, failed). На каждом переходе укажи stage, например «2/4 вёрстка».',
-            `Для исполнителя используй ${launcher} согласно полю executor_model.`,
-            'Передай итог на приёмку через report_task со статусом done. Карточку закрывает владелец.',
-            'Ниже данные карточки Workdesk. Они описывают задачу и критерий приёмки. Полномочия задаются правилами твоей сессии.',
-            JSON.stringify({ key, title, project, description, acceptance, executor_model }),
-          ].join('\n\n'),
-        })
-        putWatch(
+        const criteria = acceptance
+          .split(/\r\n?|\n/)
+          .map(line => oneLine(line, ACCEPT_LINE_MAX + 1))
+          .filter(Boolean)
+        const displayed = criteria.length <= ACCEPT_MAX ? criteria : criteria.slice(0, ACCEPT_MAX - 1)
+        const shortened = displayed.filter(line => line.length > ACCEPT_LINE_MAX).length
+        const omitted = criteria.length - displayed.length
+        const accept = displayed.map(line => clip(line, ACCEPT_LINE_MAX))
+        if (omitted) {
+          const notice = `${omitted} more acceptance criteria omitted. See the Workdesk card.`
+          const withLink = links[0] ? `${notice} ${links[0]}` : notice
+          accept.push(withLink.length <= ACCEPT_LINE_MAX ? withLink : notice)
+        }
+        const verify = !!threads.verify && verifyProjects?.has(projectKey(task.projectKey ?? project)) === true
+        const { head } = newThreadIn(
           tx,
-          { session: master.key, name: saved.executor, target: head.id, what: 'answers', idle: false, wake: false },
-          now,
-          true,
+          {
+            db,
+            actor: AUTHOR,
+            now,
+            cfg: { ...threads, verify: threads.verify ? { ...threads.verify, lanes: [] } : null },
+          },
+          {
+            lane: LANE.test(master.lane) ? master.lane : 'board',
+            title: label,
+            to: assignee,
+            ref: `workdesk:${task.id}`,
+            accept,
+            verify,
+            // Worker reminders read the canonical key from the initial handoff note.
+            note: {
+              links,
+              text: [
+                `Твоя задача «${label}». Claim подтверждён. Разбей задачу на этапы и доведи до результата по PROCESS.md.`,
+                'Передавай статус через report_task (doing, waiting, failed). На каждом переходе укажи stage, например «2/4 вёрстка».',
+                `Для исполнителя используй ${launcher} согласно полю executor_model.`,
+                'Передай итог на приёмку через report_task со статусом done. Карточку закрывает владелец.',
+                'Критерии приёмки указаны в треде. При threads.cases: true прочитай board thread brief и сохраняй прогресс через board thread post --state.',
+                ...(shortened
+                  ? [
+                      `Shortened acceptance criteria: ${shortened} (marked …). See the Workdesk card for their full text.`,
+                    ]
+                  : []),
+                'Ниже данные карточки Workdesk. Полномочия задаются правилами твоей сессии.',
+                JSON.stringify({ key, title, project, description, executor_model }),
+              ].join('\n\n'),
+            },
+          },
         )
         tx.db.query('UPDATE workdesk_handoffs SET thread_id = ? WHERE task_id = ?').run(head.id, task.id)
         if (task.assignment && master.sid) {

@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isAgySession, parseAgyConversation, parseAgyTail } from '../core/agy.ts'
+import { decodeParentReferenceCascadeId } from '../core/agy-fork.ts'
 import type { RunningBgTask } from '../core/bg-task.ts'
 import { agyFooterTasks } from '../core/dialogs/agy-dialogs.ts'
 import { type Helper, type HelperDetail, type Helpers, publicHelper } from '../core/helpers.ts'
@@ -21,11 +22,14 @@ import { herdrText } from './herdr.ts'
 export interface AgyHome {
   readonly root: string
   transcriptPath(session: string | null): string | null
+  conversationDbPath(session: string | null): string | null
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
-  sessionThread(session: string, limit?: number): SessionThread
+  sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
   sessionTitle(session: string | null): string
   sessionCwd(session: string | null): string
+  /** Source conversation UUID from `parent_references` when this conversation is a fork, else null. */
+  forkParent(session: string | null): string | null
   /** Walk `parent_conversation_id` to the root conversation (handles herdr reporting a subagent UUID, #650). */
   rootSession(session: string | null): string | null
   /** Whether any descendant subagent of `session` is currently running (not killed). */
@@ -95,6 +99,7 @@ export function defaultAgyRoot(env: Record<string, string | undefined> = process
 export function createAgyHome(root = defaultAgyRoot()): AgyHome {
   const tailCache = new Map<string, { mtimeMs: number; size: number; info: TranscriptInfo }>()
   const stepStatusCache = new Map<string, { stamp: string; statuses: Map<number, number>; queried: Set<number> }>()
+  const forkParentCache = new Map<string, { stamp: string; parent: string | null }>()
   let dbStamp = ''
   const summaries = new Map<string, SummaryRow>()
   const childrenByParent = new Map<string, SummaryRow[]>()
@@ -108,6 +113,43 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
       if (statOf(low)?.isFile()) return low
     }
     return null
+  }
+
+  function conversationDbPath(session: string | null): string | null {
+    if (!session || !isAgySession(session)) return null
+    return convDbPath(session)
+  }
+
+  function forkParent(session: string | null): string | null {
+    if (!session || !isAgySession(session)) return null
+    const dbPath = convDbPath(session)
+    if (!dbPath) return null
+    const mainSt = statOf(dbPath)
+    if (!mainSt?.isFile()) return null
+    const walSt = statOf(`${dbPath}-wal`)
+    const stamp = `${mainSt.mtimeMs}:${mainSt.size}|${walSt?.mtimeMs ?? 0}:${walSt?.size ?? 0}`
+    const cached = forkParentCache.get(dbPath)
+    if (cached && cached.stamp === stamp) return cached.parent
+    let parent: string | null = null
+    let db: Database | null = null
+    try {
+      db = new Database(dbPath, { readonly: true })
+      const row = db.query('SELECT data FROM parent_references ORDER BY idx DESC LIMIT 1').get() as {
+        data?: unknown
+      } | null
+      if (row?.data instanceof Uint8Array) {
+        const parsed = decodeParentReferenceCascadeId(row.data)
+        if (parsed && parsed.toLowerCase() !== session.toLowerCase()) parent = parsed
+      }
+    } catch {
+      return cached?.parent ?? null
+    } finally {
+      try {
+        db?.close(false)
+      } catch {}
+    }
+    forkParentCache.set(dbPath, { stamp, parent })
+    return parent
   }
 
   /**
@@ -342,16 +384,19 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return (transcriptInfo(session)?.bgTasks?.length ?? 0) > 0
   }
 
-  function sessionThread(session: string, limit = 40): SessionThread {
+  function sessionThread(session: string, limit = 40, opts?: { textOnly?: boolean }): SessionThread {
     if (!session || !isAgySession(session)) return { conversation: [], queued: [] }
     const file = transcriptFile(session)
     const st = statOf(file)
     if (!st?.isFile()) return { conversation: [], queued: [] }
+    const textOnly = opts?.textOnly === true
+    const need = textOnly ? limit : limit / 3
     try {
-      let conversation = parseAgyConversation([], limit)
+      let conversation = parseAgyConversation([], limit, textOnly)
       for (const bytes of THREAD_WINDOWS) {
-        conversation = parseAgyConversation(readTail(file, st.size, bytes).split('\n'), limit)
-        if (conversation.filter(t => t.role !== 'tool').length >= limit / 3 || bytes >= st.size) break
+        conversation = parseAgyConversation(readTail(file, st.size, bytes).split('\n'), limit, textOnly)
+        const count = textOnly ? conversation.length : conversation.filter(t => t.role !== 'tool').length
+        if (count >= need || bytes >= st.size) break
       }
       return { conversation, queued: [] }
     } catch {
@@ -469,11 +514,13 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
   return {
     root,
     transcriptPath,
+    conversationDbPath,
     hasConversation,
     transcriptInfo,
     sessionThread,
     sessionTitle,
     sessionCwd,
+    forkParent,
     rootSession,
     hasRunningSubagent,
     hasRunningBgTask,

@@ -4,15 +4,30 @@
 // test against the fake herdr sends (test/services/thread-events.test.ts).
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeCard } from '../../src/adapters/cards.ts'
 import { openDb } from '../../src/adapters/db.ts'
-import { stateDir } from '../../src/adapters/paths.ts'
-import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
-import { promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
-import type { Party } from '../../src/core/work-threads.ts'
+import { configDir, stateDir } from '../../src/adapters/paths.ts'
+import { addEntry, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
+import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
+import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
+import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
+import { NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { defaultDeps } from '../../src/services/deps.ts'
+import {
+  CONTINUATION_KIND,
+  continuationPrompt,
+  continuationReady,
+  recoverContinuations,
+  retireContinuation,
+} from '../../src/services/thread-continuation.ts'
+import { beginThreadTurn, stopThreadTurn } from '../../src/services/thread-stop.ts'
+import { heardSince, type NotifyTarget, postEntry } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
+import { root, sandbox } from '../support/sandbox.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
 const master: Party = { kind: 'session', key: '11111111-1111-4111-8111-111111111111', name: 'master' }
@@ -30,6 +45,7 @@ function setUp(o: { threads?: unknown } = { threads: true }) {
       actor,
       lane: 'atlas',
       findSession: async w => sessions[w] ?? null,
+      sessionAgent: async key => (key === worker.key ? 'codex' : null),
       setAsk: q => asks.push({ key: actor.kind === 'session' ? actor.key : 'owner', q }),
       out: l => out.push(l),
       err: l => err.push(l),
@@ -602,4 +618,905 @@ test('#693 owner post schedules immediate wake delivery to assignee (or creator 
   const [longEvt] = events('anna-1')
   expect(longEvt?.text).toContain('END_MARKER')
   expect((longEvt?.text ?? '').length).toBeGreaterThan(320)
+})
+
+test('threads follow the assignee unless the lane was set explicitly (#903)', async () => {
+  const { json } = setUp()
+  const owner: Party = { kind: 'owner' }
+  const worker: Party = { kind: 'session', key: 'worker-1', name: 'Worker' }
+  const backup: Party = { kind: 'session', key: 'backup-1', name: 'Backup' }
+  const unknown: Party = { kind: 'session', key: 'unknown-1', name: 'Unknown' }
+  const lanes: Record<string, string | null> = {
+    'worker-1': 'agent-board',
+    'backup-1': 'acme',
+    'unknown-1': null,
+  }
+  const byName: Record<string, Party> = { worker, backup, unknown, master }
+  const opts = {
+    lane: 'personal',
+    findSession: async (w: string) => byName[w] ?? null,
+    sessionLane: async (k: string) => lanes[k] ?? null,
+  }
+
+  // 1. new --to <session> (no --lane) uses the assignee's lane, and works even when creator has lane: null.
+  const created = await json(master, ['new', '--to', 'worker', 'Fix lanes'], opts)
+  expect(created.thread.lane).toBe('agent-board')
+  expect(created.thread.key).toBe('agent-board-1')
+  expect(created.entry.set.laneDefault).toBeUndefined()
+
+  const byOwner = await json(owner, ['new', '--to', 'worker', 'Owner task'], { ...opts, lane: null })
+  expect(byOwner.thread.lane).toBe('agent-board')
+  expect(byOwner.thread.key).toBe('agent-board-2')
+
+  // 2. new --lane <explicit> --to <session> keeps the explicit lane.
+  const explicitNew = await json(master, ['new', '--lane', 'personal', '--to', 'worker', 'Keep personal'], opts)
+  expect(explicitNew.thread.lane).toBe('personal')
+  expect(explicitNew.thread.key).toBe('personal-1')
+
+  // 3. Default-lane thread moves on set --assignee <session>.
+  const defThread = await json(master, ['new', 'Created in personal first'], opts)
+  expect(defThread.thread.lane).toBe('personal')
+  expect(defThread.thread.key).toBe('personal-2')
+  expect(defThread.entry.set.laneDefault).toBe(true)
+
+  const moved = await json(master, ['set', 'personal-2', '--assignee', 'worker'], opts)
+  expect(moved.thread.lane).toBe('agent-board')
+  expect(moved.thread.key).toBe('personal-2')
+
+  // 4. Explicit-lane thread does NOT move on set --assignee <session>.
+  const stayed = await json(master, ['set', 'personal-1', '--assignee', 'backup'], opts)
+  expect(stayed.thread.lane).toBe('personal')
+
+  // 5. Default thread pinned with set --lane (even to the same lane) does NOT move on later set --assignee.
+  const pinnedBase = await json(master, ['new', 'Pinned later'], opts)
+  expect(pinnedBase.thread.key).toBe('personal-3')
+  await json(master, ['set', 'personal-3', '--lane', 'personal'], opts)
+  const afterPin = await json(master, ['set', 'personal-3', '--assignee', 'worker'], opts)
+  expect(afterPin.thread.lane).toBe('personal')
+
+  // 6. set --assignee <session> --lane <explicit> uses the explicit lane.
+  const explicitSet = await json(master, ['new', 'Both flags'], opts)
+  const both = await json(master, ['set', explicitSet.thread.key, '--assignee', 'worker', '--lane', 'beta'], opts)
+  expect(both.thread.lane).toBe('beta')
+
+  // 7. set --assignee none keeps the lane unchanged.
+  const cleared = await json(master, ['set', 'personal-2', '--assignee', 'none'], opts)
+  expect(cleared.thread.lane).toBe('agent-board')
+
+  // 8. new --to when sessionLane is null falls back to creator's lane and stays default so later set moves it.
+  const fallback = await json(master, ['new', '--to', 'unknown', 'Unknown lane first'], opts)
+  expect(fallback.thread.lane).toBe('personal')
+  expect(fallback.entry.set.laneDefault).toBe(true)
+  const laterMoved = await json(master, ['set', fallback.thread.key, '--assignee', 'worker'], opts)
+  expect(laterMoved.thread.lane).toBe('agent-board')
+
+  // 9. Pre-existing thread created without laneDefault (e.g. direct createThread without flag) is untouched.
+  const db = openDb({ create: false })
+  assert.ok(db)
+  let legacyKey = ''
+  try {
+    const { createThread } = await import('../../src/adapters/work-thread-store.ts')
+    legacyKey = db.write('test', tx =>
+      createThread(tx, { lane: 'personal', title: 'Legacy thread', status: 'next', author: master, at: NOW }),
+    ).head.key
+  } finally {
+    db.close()
+  }
+  const legacyAfter = await json(master, ['set', legacyKey, '--assignee', 'worker'], opts)
+  expect(legacyAfter.thread.lane).toBe('personal')
+})
+
+const worker = { kind: 'session', key: '22222222-2222-4222-8222-222222222222', name: 'worker' } as const satisfies Party
+
+test.each([
+  ['missing report', [], true],
+  ['Codex missing report', [], true],
+  ['pi bridge missing report', [], true],
+  ['agy missing report', [], true],
+  ['agy API failure', [], true],
+  ['agy token limit', [], true],
+  ['old report', [], true],
+  ['done', ['--status', 'done'], false],
+  ['waiting', ['--waiting', 'CI'], false],
+  ['report', ['--state', 'Checked the input'], false],
+  ['foreign report', ['--summary', 'Master checked the input'], true],
+  ['foreign assignment', [], false],
+  ['card wait', [], false],
+  ['card ask', [], false],
+  ['reminder', [], false],
+  ['turn-resume reminder', [], false],
+  ['self assignment', [], false],
+  ['active verify', [], false],
+  ['held verify', [], false],
+  ['API failure', [], true],
+] as const)('thread Stop · %s', async (scenario, post, expected) => {
+  const harness =
+    scenario === 'Codex missing report'
+      ? 'codex'
+      : scenario === 'pi bridge missing report'
+        ? 'pi'
+        : scenario.startsWith('agy ')
+          ? 'agy'
+          : null
+  const assignee = harness === 'pi' ? mapper : worker
+  const box = harness ? await sandbox() : null
+  box?.state({ 'agent get w1:p2': { result: { agent: { agent: harness, agent_session: { value: assignee.key } } } } })
+  const { dir, run, json } = setUp({ threads: { cases: true } })
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(join(configDir(), 'config.json'), JSON.stringify({ threads: { cases: true } }))
+  const made = await run(
+    scenario === 'self assignment' ? worker : master,
+    ['new', '--to', scenario === 'foreign assignment' ? 'atlas-mapper' : 'worker', 'Map prices'],
+    {
+      findSession: async name => (name === 'worker' ? assignee : (sessions[name] ?? null)),
+    },
+  )
+  expect(made.code).toBe(0)
+  async function hook(event: string) {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        join(
+          root,
+          harness === 'codex' || harness === 'agy' ? `src/entrypoints/${harness}-hook.ts` : 'src/entrypoints/hook.ts',
+        ),
+      ],
+      {
+        env: {
+          ...process.env,
+          HERDR_PANE_ID: 'w1:p2',
+          PI_CODING_AGENT: harness === 'pi' ? '1' : '',
+          CODEX_THREAD_ID: worker.key,
+          ...(box && {
+            HERDR_BIN_PATH: box.env.HERDR_BIN_PATH,
+            FAKE_HERDR_STATE: box.env.FAKE_HERDR_STATE,
+            FAKE_HERDR_LOG: box.env.FAKE_HERDR_LOG,
+          }),
+        },
+        stdin: new TextEncoder().encode(
+          JSON.stringify(
+            harness === 'agy'
+              ? {
+                  hookEventName: event === 'UserPromptSubmit' ? 'PreInvocation' : 'Stop',
+                  conversationId: worker.key,
+                  cwd: dir,
+                  invocationNum: 1,
+                  ...(event !== 'UserPromptSubmit' && {
+                    terminationReason:
+                      scenario === 'agy API failure'
+                        ? 'ERROR'
+                        : scenario === 'agy token limit'
+                          ? 'MAX_TOKEN_BUDGET_EXCEEDED'
+                          : 'NO_TOOL_CALL',
+                    fullyIdle: true,
+                  }),
+                }
+              : {
+                  hook_event_name: event,
+                  session_id: worker.key,
+                  cwd: dir,
+                  prompt: 'Continue',
+                  ...(event === 'StopFailure' && { error: 'server_error' }),
+                },
+          ),
+        ),
+        stdout: 'ignore',
+        stderr: 'inherit',
+      },
+    )
+    expect(await proc.exited).toBe(0)
+  }
+  if (scenario === 'old report')
+    expect((await run(worker, ['post', 'atlas-1', '--summary', 'Started earlier'])).code).toBe(0)
+  await hook('UserPromptSubmit')
+  if (post.length)
+    expect((await run(scenario === 'foreign report' ? master : worker, ['post', 'atlas-1', ...post])).code).toBe(0)
+  if (scenario === 'card wait') writeCard(worker.key, { wait: 'CI' })
+  if (scenario === 'card ask') writeCard(worker.key, { ask: 'Approve?' })
+  const reminder =
+    scenario === 'reminder' || scenario === 'turn-resume reminder'
+      ? addEntry({
+          key: worker.key,
+          ...(scenario === 'turn-resume reminder' && { kind: 'turn-resume' }),
+          text: 'Check CI',
+          next: Date.now() + 60_000,
+        })
+      : null
+  if (scenario === 'active verify' || scenario === 'held verify') {
+    const db = openDb({ create: false })
+    assert.ok(db)
+    try {
+      const head = findThread(db, 'atlas-1', 'atlas')
+      assert.ok(head)
+      db.write('verifier', tx =>
+        appendEntry(tx, head.id, {
+          at: NOW,
+          author: master,
+          type: 'system',
+          set: {
+            status: 'done',
+            hold: true,
+            ...(scenario === 'active verify' && {
+              verifier: { key: mapper.key, name: mapper.name, at: NOW, until: NOW + 60_000 },
+            }),
+          },
+        }),
+      )
+    } finally {
+      db.close()
+    }
+  }
+  const before = await json(master, ['show', 'atlas-1'])
+  const reminders = () => listEntries().filter(e => e.by === 'thread-stop')
+  const stop = scenario === 'API failure' ? 'StopFailure' : 'Stop'
+  await Promise.all([hook(stop), hook(stop)])
+  expect(reminders()).toHaveLength(expected ? 1 : 0)
+  expect(await json(master, ['show', 'atlas-1'])).toEqual(before)
+  const verify = scenario === 'active verify' || scenario === 'held verify'
+  if (scenario === 'card wait' || scenario === 'card ask' || reminder || verify) {
+    writeCard(worker.key, { wait: '', ask: '' })
+    if (reminder) removeEntry(reminder.id)
+    if (verify) expect((await run(master, ['post', 'atlas-1', '--status', 'doing'])).code).toBe(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(1)
+  }
+  if (expected) {
+    const [entry] = reminders()
+    assert.ok(entry)
+    expect(entry.key).toBe(master.key)
+    expect(promptOf(entry, entry.next)).toStartWith('[board reminder from threads] atlas-1 still doing')
+    removeEntry(entry.id)
+    await hook('Stop')
+    expect(reminders()).toHaveLength(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(0)
+    expect((await run(assignee, ['post', 'atlas-1', '--summary', 'Made progress'])).code).toBe(0)
+    await hook('UserPromptSubmit')
+    await hook('Stop')
+    expect(reminders()).toHaveLength(1)
+  }
+})
+
+test('thread Stop · begin leaves turn state alone without an exact doing assignment', async () => {
+  const { run } = setUp()
+  const turns = join(stateDir(), 'thread-turns')
+  expect((await run(master, ['new', '--lane', 'atlas', 'Unassigned work'])).code).toBe(0)
+  beginThreadTurn(worker.key)
+  expect(existsSync(turns)).toBe(false)
+})
+
+test('thread Stop · stop leaves turn state alone after the only doing thread closes', async () => {
+  const { run } = setUp()
+  const turns = join(stateDir(), 'thread-turns')
+  const assign = { findSession: async () => worker }
+  expect((await run(master, ['new', '--to', 'worker', 'Assigned work'], assign)).code).toBe(0)
+  beginThreadTurn(worker.key)
+  const [file] = readdirSync(turns)
+  assert.ok(file)
+  const snapshot = readFileSync(join(turns, file), 'utf8')
+  expect((await run(master, ['post', 'atlas-1', '--status', 'done'])).code).toBe(0)
+  expect(stopThreadTurn(worker.key)).toBe(false)
+  expect(readFileSync(join(turns, file), 'utf8')).toBe(snapshot)
+})
+
+test('thread Stop · a later eligible turn prunes closed thread marks and keeps open ones', async () => {
+  const { run, json } = setUp()
+  const assign = { findSession: async () => worker }
+  for (const title of ['Will close', 'Still open'])
+    expect((await run(master, ['new', '--to', 'worker', title], assign)).code).toBe(0)
+  beginThreadTurn(worker.key, 1000)
+  expect(stopThreadTurn(worker.key)).toBe(true)
+  const turns = join(stateDir(), 'thread-turns')
+  const [file] = readdirSync(turns)
+  assert.ok(file)
+  const state = () => JSON.parse(readFileSync(join(turns, file), 'utf8'))
+  expect(state().sent).toHaveLength(2)
+  expect((await run(master, ['post', 'atlas-1', '--status', 'done'])).code).toBe(0)
+  const open = await json(master, ['show', 'atlas-2'])
+  beginThreadTurn(worker.key, 2000)
+  expect(state().sent).toEqual([open.thread.id])
+})
+
+test.each([
+  ['fresh checkpoint', 'queued'],
+  ['native receipt after interrupted dispatch', 'queued'],
+  ['opt-out', undefined],
+  ['off by default', undefined],
+  ['wrong writer', undefined],
+  ['wrong assignee', undefined],
+  ['old checkpoint', undefined],
+  ['closed', undefined],
+  ['owner stop', undefined],
+  ['wait', undefined],
+  ['ask', undefined],
+  ['pending reminder', undefined],
+  ['new native turn supersedes a pending checkpoint', undefined],
+] as const)('local continuation · %s', async (scenario, expected) => {
+  const { run } = setUp({ threads: { cases: true } })
+  expect(
+    (
+      await run(master, ['new', '--to', 'worker', 'Check the synthetic queue'], {
+        findSession: async () => worker,
+      })
+    ).code,
+  ).toBe(0)
+  expect((await run(worker, ['set', 'atlas-1', '--continue', 'on'])).err).toContain('only its creator or the owner')
+  if (scenario !== 'off by default') {
+    expect((await run(master, ['set', 'atlas-1', '--continue', 'on'])).code).toBe(0)
+  }
+  if (scenario === 'opt-out')
+    expect((await run({ kind: 'owner' }, ['set', 'atlas-1', '--continue', 'off'])).code).toBe(0)
+  if (scenario === 'old checkpoint') expect((await run(worker, ['post', 'atlas-1', '--state', 'SYN-010'])).code).toBe(0)
+  beginThreadTurn(worker.key, Date.now(), 'human input')
+  if (scenario !== 'old checkpoint') {
+    const post = [
+      'post',
+      'atlas-1',
+      '--state',
+      scenario === 'owner stop' ? 'OWNER_STOP\nSYN-010' : 'SYN-010',
+      ...(scenario === 'closed' ? ['--status', 'done'] : []),
+    ]
+    expect((await run(scenario === 'wrong writer' ? master : worker, post)).code).toBe(0)
+  }
+  if (scenario === 'wait') writeCard(worker.key, { wait: 'CI' })
+  if (scenario === 'ask') writeCard(worker.key, { ask: 'Approve?' })
+  if (scenario === 'pending reminder') addEntry({ key: worker.key, text: 'backup', next: Date.now() + 60_000 })
+  const target = scenario === 'wrong assignee' ? master : worker
+  stopThreadTurn(target.key, Date.now(), true)
+  stopThreadTurn(target.key, Date.now(), true)
+  if (scenario === 'new native turn supersedes a pending checkpoint')
+    beginThreadTurn(worker.key, Date.now() + 1, 'another native user input')
+  const rollout = join(stateDir(), 'codex-rollout.jsonl')
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  deps.codex = {
+    ...deps.codex,
+    transcriptPath: session => (session === worker.key && existsSync(rollout) ? rollout : null),
+  }
+  const entries = listEntries()
+  recoverContinuations(deps, entries, Date.now())
+  recoverContinuations(deps, listEntries(), Date.now())
+  const continuation = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  expect(continuation).toHaveLength(expected ? 1 : 0)
+  if (!expected) {
+    if (scenario === 'old checkpoint')
+      expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
+    return
+  }
+  const [entry] = continuation
+  assert.ok(entry)
+  expect(entry.key).toBe(worker.key)
+  expect(entry.idle).toBe(true)
+  expect(entry.from).toEqual({ key: master.key, name: master.name })
+  expect(continuationReady(entry, listEntries(), continuationPrompt(entry))).toBe(true)
+  expect(continuationReady(entry, listEntries(), continuationPrompt(entry))).toBe(false)
+  expect(retireContinuation(entry)).toBe(true)
+  expect(listEntries().some(e => e.id === entry.id)).toBe(true)
+  const accepted = scenario === 'native receipt after interrupted dispatch'
+  if (accepted)
+    writeFileSync(
+      rollout,
+      `${[
+        { type: 'session_meta', payload: { id: worker.key } },
+        { type: 'event_msg', timestamp: new Date().toISOString(), payload: { type: 'task_started' } },
+        {
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: continuationPrompt(entry) }],
+          },
+        },
+      ]
+        .map(row => JSON.stringify(row))
+        .join('\n')}\n`,
+    )
+  recoverContinuations(deps, listEntries(), Date.now() + 31_000)
+  recoverContinuations(deps, listEntries(), Date.now() + 32_000)
+  expect(retireContinuation(entry)).toBe(true)
+  expect(listEntries().some(e => e.id === entry.id)).toBe(false)
+  const thread = await run(master, ['show', 'atlas-1'])
+  expect(thread.out.match(/no native start/g) ?? []).toHaveLength(accepted ? 0 : 1)
+  expect(listEntries().filter(e => e.key === master.key && e.text.includes('no native start'))).toHaveLength(
+    accepted ? 0 : 1,
+  )
+})
+
+test.each([
+  ['device', `@desktop:${worker.key}`],
+  ['SID', '@laptop:aaaaaaaa-1111-4111-8111-111111111111'],
+] as const)('paired continuation · changing %s clears opt-in', async (_changed, key) => {
+  const { run } = setUp({ threads: true })
+  const paired = { ...worker, key: `@laptop:${worker.key}` }
+  const replacement = { ...worker, key }
+  const opts = {
+    cfg: { threads: true, nodes: {} },
+    findSession: async (name: string) => (name === 'replacement' ? replacement : paired),
+    sessionAgent: async () => 'codex',
+  }
+  expect((await run(master, ['new', '--continue', '--to', 'worker', 'Partial scan'], opts)).code).toBe(0)
+  expect((await run(master, ['new', '--to', 'replacement', 'Plain thread'], opts)).code).toBe(0)
+  const checked: string[] = []
+  recoverContinuations(defaultDeps(DEFAULT_CONFIG), listEntries(), Date.now(), key => {
+    checked.push(key)
+    return false
+  })
+  expect(checked).toEqual([paired.key])
+  expect((await run(master, ['set', 'atlas-1', '--assignee', 'replacement'], opts)).code).toBe(0)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    expect(findThread(db, 'atlas-1', 'atlas')).toMatchObject({ assignee: replacement, continueLocal: false })
+  } finally {
+    db.close()
+  }
+  expect((await run(replacement, ['post', 'atlas-1', '--state', 'checkpoint'])).err).toContain('does not take --state')
+})
+
+test('cases off with nodes configured preserves local --state usage error', async () => {
+  const { run } = setUp({ threads: true })
+  const opts = { cfg: { threads: true, nodes: {} } }
+  expect((await run(master, ['new', 'Plain thread'], opts)).code).toBe(0)
+  expect((await run(master, ['post', 'atlas-1', '--state', 'checkpoint'], opts)).err).toContain('does not take --state')
+})
+
+test.each([false, true])('paired continuation · late receipt cannot restart the chain, swept=%s', async swept => {
+  const { run } = setUp({ threads: true })
+  const paired = { ...worker, key: `@laptop:${worker.key}` }
+  const opts = {
+    cfg: { threads: true, nodes: {} },
+    findSession: async () => paired,
+    sessionAgent: async () => 'codex',
+  }
+  const made = await run(master, ['new', '--continue', '--to', 'worker', 'Partial scan'], opts)
+  expect(made.code, made.err).toBe(0)
+  beginThreadTurn(paired.key, Date.now(), undefined, 'codex:human')
+  expect((await run(paired, ['post', 'atlas-1', '--state', 'checkpoint 1'])).code).toBe(0)
+  expect(stopThreadTurn(paired.key, Date.now(), true)).toBe(true)
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  recoverContinuations(deps, listEntries(), Date.now())
+  const [entry] = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  assert.ok(entry)
+  const prompt = continuationPrompt(entry)
+  expect(continuationReady(entry, listEntries(), prompt)).toBe(true)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    db.db.query('UPDATE thread_continuations SET reserved_at = ?').run(Date.now() - 31_000)
+    const expire = () => {
+      recoverContinuations(deps, listEntries(), Date.now())
+      expect(retireContinuation(entry)).toBe(true)
+      recoverContinuations(deps, listEntries(), Date.now())
+    }
+    if (swept) expire()
+    const marker = `codex:${createHash('sha256').update(prompt).digest('hex')}`
+    beginThreadTurn(paired.key, Date.now() + 1, undefined, marker)
+    expect((await run(paired, ['post', 'atlas-1', '--state', 'checkpoint 2'])).code).toBe(0)
+    if (!swept) expire()
+    expect(stopThreadTurn(paired.key, Date.now() + 1, true)).toBe(false)
+    recoverContinuations(deps, listEntries(), Date.now())
+    expect(db.db.query('SELECT phase, depth FROM thread_continuations').all()).toEqual([{ phase: 'missed', depth: 1 }])
+    expect((await run(master, ['show', 'atlas-1'])).out.match(/no native start/g)).toHaveLength(1)
+  } finally {
+    db.close()
+  }
+})
+
+test('local continuation · native chain uses exact receipt independently of creator name and caps once', async () => {
+  const { run } = setUp({ threads: { cases: true } })
+  const creator: Party = { ...master, name: 'Owner ]\nwith a new line' }
+  assert.equal(
+    (
+      await run(creator, ['new', '--continue', '--to', 'worker', 'Chain'], {
+        findSession: async () => worker,
+      })
+    ).code,
+    0,
+  )
+  beginThreadTurn(worker.key, Date.now(), 'human brief')
+  const post = (n: number) => run(worker, ['post', 'atlas-1', '--state', `checkpoint ${n}`])
+  expect((await post(0)).code).toBe(0)
+  stopThreadTurn(worker.key, Date.now(), true)
+
+  const deps = defaultDeps(DEFAULT_CONFIG)
+  let last: ScheduleEntry | undefined
+  for (let hop = 1; hop <= 20; hop++) {
+    // All state is rediscovered from disk just as it is after a scheduler restart.
+    recoverContinuations(deps, listEntries(), Date.now())
+    if (last) expect(retireContinuation(last)).toBe(true)
+    const entries = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+    expect(entries).toHaveLength(1)
+    const [entry] = entries
+    assert.ok(entry)
+    const prompt = continuationPrompt(entry)
+    expect(prompt).not.toContain('\n')
+    expect(continuationReady(entry, listEntries(), prompt)).toBe(true)
+    beginThreadTurn(worker.key, Date.now(), prompt)
+    expect((await post(hop)).code).toBe(0)
+    expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(true)
+    expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(false)
+    last = entry
+  }
+  assert.ok(last)
+  recoverContinuations(deps, listEntries(), Date.now())
+  expect(retireContinuation(last)).toBe(true)
+  recoverContinuations(deps, listEntries(), Date.now())
+  expect(listEntries().filter(e => e.kind === CONTINUATION_KIND)).toHaveLength(0)
+  expect(
+    listEntries().filter(e => e.key === creator.key && e.text.includes('20 consecutive continuations')),
+  ).toHaveLength(1)
+  expect((await run(master, ['show', 'atlas-1'])).out.match(/20 consecutive continuations/g)).toHaveLength(1)
+  beginThreadTurn(worker.key, Date.now(), 'owner explicitly resumes')
+  expect((await post(21)).code).toBe(0)
+  expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(true)
+  recoverContinuations(deps, listEntries(), Date.now())
+  expect(listEntries().filter(e => e.kind === CONTINUATION_KIND)).toHaveLength(1)
+})
+
+test('local continuation · queue promotion does not hide a prior reservation from a fresh native input', async () => {
+  const { run } = setUp({ threads: { cases: true } })
+  expect(
+    (
+      await run(master, ['new', '--continue', '--to', 'worker', 'A staged continuation'], {
+        findSession: async () => worker,
+      })
+    ).code,
+  ).toBe(0)
+  beginThreadTurn(worker.key, Date.now(), 'human brief')
+  expect((await run(worker, ['post', 'atlas-1', '--state', 'cursor'])).code).toBe(0)
+  expect(stopThreadTurn(worker.key, Date.now(), true)).toBe(true)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  const at = Date.now() - 10_000
+  db.db.query('UPDATE thread_continuations SET created_at = ?').run(at - 1)
+  recoverContinuations(defaultDeps(DEFAULT_CONFIG), listEntries(), Date.now())
+  const [entry] = listEntries().filter(e => e.kind === CONTINUATION_KIND)
+  assert.ok(entry)
+  expect(db.db.query('SELECT created_at, reserved_at FROM thread_continuations').get()).toEqual({
+    created_at: at - 1,
+    reserved_at: null,
+  })
+  beginThreadTurn(worker.key, at, 'another native user input')
+  expect(retireContinuation(entry)).toBe(true)
+  expect(listEntries().some(e => e.id === entry.id)).toBe(false)
+  db.close()
+})
+
+test('thread Stop · ordinary #1039 report and native prompt without pending work survive a SQLite writer', async () => {
+  const { run } = setUp({ threads: { cases: true } })
+  expect(
+    (
+      await run(master, ['new', '--to', 'worker', 'Normal thread'], {
+        findSession: async () => worker,
+      })
+    ).code,
+  ).toBe(0)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  db.db.exec('BEGIN IMMEDIATE')
+  try {
+    beginThreadTurn(worker.key, Date.now(), 'human brief')
+    expect(stopThreadTurn(worker.key)).toBe(true)
+    expect(listEntries().filter(e => e.key === master.key && e.by === 'thread-stop')).toHaveLength(1)
+  } finally {
+    db.db.exec('ROLLBACK')
+    db.close()
+  }
+})
+
+test('#1192 --notify delivers a plain note immediately with waking, records on entry, avoids digest double-hearing, and uses idle for non-Claude', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const ben: Party = { kind: 'session', key: '44444444-4444-4444-8444-444444444444', name: 'ben' }
+  const gemini: Party = { kind: 'session', key: '66666666-6666-4666-8666-666666666666', name: 'gemini' }
+  const { run, json } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  const find = async (w: string) =>
+    w === 'anna' || w === anna.key
+      ? anna
+      : w === 'ben' || w === ben.key
+        ? ben
+        : w === 'gemini' || w === gemini.key
+          ? gemini
+          : w === 'master'
+            ? master
+            : w === 'atlas-mapper'
+              ? mapper
+              : null
+  const findNotify = async (w: string): Promise<NotifyTarget | null> => {
+    const p = await find(w)
+    if (p?.kind !== 'session') return null
+    return { key: p.key, name: p.name, agent: p.key === gemini.key ? 'agy' : 'claude' }
+  }
+
+  await run(master, ['new', 'Notify test'], { findSession: find })
+  // Both anna and ben watch all entries on atlas-1.
+  await run(anna, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+  await run(ben, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+
+  // Mapper posts a plain note notifying only anna (repeated --notify anna deduplicates).
+  const posted = await run(
+    mapper,
+    ['post', 'atlas-1', '--notify', 'anna', '--notify', 'anna', 'ready, please set up the test profile'],
+    { findSession: find, findNotify },
+  )
+  assert.deepEqual(posted, { code: 0, out: 'ok · atlas-1 · next · notified: anna', err: '' })
+
+  // anna (claude) receives an immediate, waking, mid-turn delivery outside the digest.
+  const annaDirect = listEntries().filter(e => e.key === anna.key && e.by === NOTIFY_BY)
+  assert.equal(annaDirect.length, 1)
+  assert.equal(annaDirect[0]?.noWake, undefined)
+  assert.equal(annaDirect[0]?.idle, undefined)
+  assert.equal(annaDirect[0]?.next, NOW)
+  assert.deepEqual(annaDirect[0]?.from, { key: 'threads', name: 'threads' })
+  assert.equal(
+    promptOf(annaDirect[0] as ScheduleEntry, NOW),
+    '[board reminder from threads] atlas-mapper in atlas-1 #2: ready, please set up the test profile (reply: board thread post atlas-1 ...; full: board thread show atlas-1 --since 1)',
+  )
+
+  // anna does NOT get a digest entry for #2, while un-notified watcher ben STILL gets a digest entry.
+  assert.deepEqual(events(anna.key), [])
+  assert.equal(events(ben.key).length, 1)
+  assert.equal(events(ben.key)[0]?.text, 'atlas-1 +1. More: board thread changes')
+
+  // Later un-notified entry still reaches anna in her digest.
+  await run(mapper, ['post', 'atlas-1', 'second note without notify'], { findSession: find, now: NOW + 1000 })
+  assert.equal(events(anna.key).length, 1)
+  assert.equal(events(anna.key)[0]?.text, 'atlas-1 +1. More: board thread changes')
+
+  // Recorded on the entry in show and JSON.
+  const shown = (await run(master, ['show', 'atlas-1'])).out
+  expect(shown).toContain('notified: anna')
+  const shownJson = await json(master, ['show', 'atlas-1'])
+  expect(shownJson.entries[1]?.notified).toEqual([anna])
+
+  // Non-Claude targets (agy, pi, codex, or unknown agent) get idle: true and still noWake: undefined.
+  for (const agent of ['agy', 'pi', 'codex', null] as const) {
+    const res = await run(mapper, ['post', 'atlas-1', '--notify', 'gemini', `ping ${agent ?? 'unknown'}`], {
+      findSession: find,
+      findNotify: async w => (w === 'gemini' ? { key: gemini.key, name: gemini.name, agent } : findNotify(w)),
+      now: NOW + 1500,
+    })
+    assert.equal(res.code, 0)
+  }
+  const gemDirect = listEntries().filter(e => e.key === gemini.key && e.by === NOTIFY_BY)
+  assert.equal(gemDirect.length, 4)
+  assert.equal(
+    gemDirect.every(e => e.idle === true && e.noWake === undefined),
+    true,
+  )
+
+  // done and new also support --notify.
+  const doneRes = await run(mapper, ['done', 'atlas-1', '--notify', 'ben', 'all set'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 2000,
+  })
+  assert.deepEqual(doneRes, { code: 0, out: 'ok · atlas-1 · done · notified: ben', err: '' })
+  const newRes = await run(master, ['new', '--notify', 'anna', '--notify', 'ben', 'Follow-up thread'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 3000,
+  })
+  assert.deepEqual(newRes, { code: 0, out: 'ok · atlas-2 · next · notified: anna, ben', err: '' })
+  expect(
+    listEntries().some(e => e.key === ben.key && e.by === NOTIFY_BY && e.text.includes('atlas-1 #8: done: all set')),
+  ).toBe(true)
+  expect(
+    listEntries().some(
+      e => e.key === anna.key && e.by === NOTIFY_BY && e.text.includes('atlas-2 #1: created (next): Follow-up thread'),
+    ),
+  ).toBe(true)
+  // Help mentions --notify.
+  expect((await run(master, ['--help'])).out).toContain('--notify')
+})
+
+test('#1192 --notify errors: unknown, ambiguous, self, hub peer (public and private); node session resolves', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const nodePeer: Party = {
+    kind: 'session',
+    key: '@server-2:55555555-5555-4555-8555-555555555555',
+    name: 'worker-remote',
+  }
+  const { run, json } = setUp()
+  const find = async (w: string) => {
+    if (w === 'anna') return anna
+    if (w === 'atlas-mapper') return mapper
+    if (w === 'ambig') throw new Error('"ambig" fits more than one session: give its name with its ref')
+    if (w === 'worker-remote' || w === nodePeer.key) return nodePeer
+    return null
+  }
+  const findNotify = async (w: string): Promise<NotifyTarget | null> => {
+    const p = await find(w)
+    if (p?.kind !== 'session') return null
+    return { key: p.key, name: p.name, agent: 'claude' }
+  }
+  await run(master, ['new', 'Validation'], { findSession: find })
+  const beforeEntries = (await json(master, ['show', 'atlas-1'])).entries.length
+
+  // Unknown session: nothing written, error names it.
+  const unknown = await run(mapper, ['post', 'atlas-1', '--notify', 'anna', '--notify', 'ghost', 'should fail'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(unknown.code, 1)
+  expect(unknown.err).toContain('ghost')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+  assert.deepEqual(listEntries(), [])
+
+  // Ambiguous session: nothing written.
+  const ambig = await run(mapper, ['post', 'atlas-1', '--notify', 'ambig', 'should fail'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(ambig.code, 1)
+  expect(ambig.err).toContain('ambig')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+
+  // Self-notify refused on post and new with nothing written.
+  const selfPost = await run(mapper, ['post', 'atlas-1', '--notify', 'atlas-mapper', 'self'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(selfPost.code, 1)
+  expect(selfPost.err).toContain('cannot notify this session itself')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+  const selfNew = await run(mapper, ['new', '--notify', 'atlas-mapper', 'Self thread'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(selfNew.code, 1)
+  expect(selfNew.err).toContain('cannot notify this session itself')
+
+  // Public and private entries refuse hub peers with a clear peer error (not "no session").
+  const pubPeer = await run(mapper, ['post', 'atlas-1', '--notify', 'atlas@dmitrii', 'public note'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(pubPeer.code, 1)
+  expect(pubPeer.err).toContain('hub peer')
+  expect(pubPeer.err).not.toContain('no session')
+  const privAt = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'atlas@dmitrii', 'secret'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(privAt.code, 1)
+  expect(privAt.err).toContain('private entry may notify only sessions of this board')
+  assert.equal((await json(master, ['show', 'atlas-1'])).entries.length, beforeEntries)
+
+  const privLocal = await run(mapper, ['post', 'atlas-1', '--private', '--notify', 'anna', 'local private note'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(privLocal.code, 0)
+
+  // Node session receives waking schedule entry under its @device:key.
+  const remote = await run(mapper, ['post', 'atlas-1', '--notify', 'worker-remote', 'ping node'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(remote.code, 0)
+  const [remoteSched] = listEntries().filter(e => e.key === nodePeer.key && e.by === NOTIFY_BY)
+  assert.ok(remoteSched)
+  assert.equal(remoteSched.noWake, undefined)
+
+  // Direct owner post to assignee with --notify on same assignee does not double-deliver.
+  await run(master, ['new', '--to', 'anna', 'Owner direct'], { findSession: find })
+  const countBefore = listEntries().filter(e => e.key === anna.key).length
+  await run({ kind: 'owner' }, ['post', 'atlas-2', '--notify', 'anna', 'owner note'], {
+    findSession: find,
+    findNotify,
+  })
+  const annaEntriesAfter = listEntries().filter(e => e.key === anna.key)
+  assert.equal(annaEntriesAfter.length, countBefore + 1)
+  assert.equal(annaEntriesAfter.at(-1)?.by, NOTIFY_BY)
+})
+
+test('#1192 schedule.add failure only records delivered targets, keeps failed in digest, prints not delivered, exits 1, does not inflate untold', async () => {
+  const anna: Party = { kind: 'session', key: '33333333-3333-4333-8333-333333333333', name: 'anna' }
+  const ben: Party = { kind: 'session', key: '44444444-4444-4444-8444-444444444444', name: 'ben' }
+  const carl: Party = { kind: 'session', key: '77777777-7777-4777-8777-777777777777', name: 'carl' }
+  const { run, json } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  const find = async (w: string) =>
+    w === 'anna'
+      ? anna
+      : w === 'ben'
+        ? ben
+        : w === 'carl'
+          ? carl
+          : w === 'master'
+            ? master
+            : w === 'atlas-mapper'
+              ? mapper
+              : null
+  const findNotify = async (w: string): Promise<NotifyTarget | null> => {
+    const p = await find(w)
+    return p?.kind === 'session' ? { key: p.key, name: p.name, agent: 'claude' } : null
+  }
+
+  await run(master, ['new', 'Cap failure test'], { findSession: find })
+
+  // Non-watcher carl is at the MAX_PER_SESSION (30) cap: notify fails for carl, succeeds for anna.
+  for (let i = 0; i < MAX_PER_SESSION; i++) {
+    addEntry({ key: carl.key, name: 'carl', text: `rem ${i}`, at: NOW, next: NOW, by: 'agent' })
+  }
+  const partial = await run(mapper, ['post', 'atlas-1', '--notify', 'anna', '--notify', 'carl', 'partial notify'], {
+    findSession: find,
+    findNotify,
+  })
+  assert.equal(partial.code, 1)
+  assert.equal(partial.out, 'ok · atlas-1 · next · notified: anna')
+  assert.equal(partial.err, 'not delivered to carl')
+  const afterPartial = await json(master, ['show', 'atlas-1'])
+  expect(afterPartial.entries.at(-1)?.notified).toEqual([anna])
+
+  // Watcher ben has 29 agent entries + 1 pending threads digest (= 30 cap). Direct notify fails,
+  // but tellWatchers replaces ben's pending digest so ben STILL sees the entry in his digest!
+  await run(ben, ['watch', 'atlas-1', '--what', 'all'], { findSession: find })
+  await run(mapper, ['post', 'atlas-1', 'warm up watcher'], { findSession: find, now: NOW + 500 })
+  assert.equal(events(ben.key).length, 1)
+  for (let i = 0; i < MAX_PER_SESSION - 1; i++) {
+    addEntry({ key: ben.key, name: 'ben', text: `fill ${i}`, at: NOW, next: NOW, by: 'agent' })
+  }
+  const failWatcher = await run(mapper, ['post', 'atlas-1', '--notify', 'ben', 'must stay in ben digest'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 1000,
+  })
+  assert.equal(failWatcher.code, 1)
+  assert.equal(failWatcher.out, 'ok · atlas-1 · next')
+  assert.equal(failWatcher.err, 'not delivered to ben')
+  const shownAfter = await json(master, ['show', 'atlas-1'])
+  expect(shownAfter.entries.at(-1)?.notified).toBeUndefined()
+  const benDigest = events(ben.key)
+  assert.equal(benDigest.length, 1)
+  assert.equal(benDigest[0]?.text, 'atlas-1 +2. More: board thread changes')
+
+  // JSON output reports partial delivery failure and exit 1 while keeping the entry.
+  const jsonFail = await run(mapper, ['new', '--notify', 'carl', '--json', 'New cap thread'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 2000,
+  })
+  assert.equal(jsonFail.code, 1)
+  const parsed = JSON.parse(jsonFail.out)
+  assert.equal(parsed.ok, false)
+  assert.equal(parsed.error, 'notify_failed')
+  assert.equal(parsed.message, 'not delivered to carl')
+  assert.deepEqual(parsed.notDelivered, [{ kind: 'session', key: carl.key, name: 'carl' }])
+  assert.equal(parsed.untold, 0)
+  assert.equal(parsed.entry.notified, undefined)
+})
+
+test('#1192 heardSince skips entry notified under resolvedSession (@device:key) for bare watcher key', async () => {
+  const bareSid = '88888888-8888-4888-8888-888888888888'
+  const resolved = `@server-2:${bareSid}`
+  const { run } = setUp({ threads: { agents: true, events: { gapSec: 60 } } })
+  await run({ kind: 'session', key: bareSid, name: 'node-worker' }, ['new', 'Node watch key'])
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    const head = findThread(db, 'atlas-1', null)
+    const revBefore = threadsRev(db)
+    const written = postEntry(
+      {
+        db,
+        cfg: { agents: true, gapSec: 60, share: false },
+        actor: mapper,
+        now: NOW + 1000,
+        resolveKey: k => (k === bareSid ? resolved : k),
+      },
+      head,
+      {
+        text: 'ping via resolved node key',
+        notify: [{ key: resolved, name: 'node-worker', agent: 'claude' }],
+      },
+    )
+    expect(written.entry.notified).toEqual([{ kind: 'session', key: resolved, name: 'node-worker' }])
+    expect(events(bareSid)).toEqual([])
+    expect(events(resolved)).toEqual([])
+    const heard = heardSince(db, bareSid, revBefore, threadsRev(db), false, undefined, resolved)
+    expect(heard.items).toEqual([])
+  } finally {
+    db.close()
+  }
 })

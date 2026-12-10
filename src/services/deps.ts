@@ -8,7 +8,8 @@ import { localFetch } from '../adapters/local-key.ts'
 import { createPiHome, type PiHome } from '../adapters/pi-home.ts'
 import { createProfileHomes, type ProfileHomes } from '../adapters/profile-homes.ts'
 import { findProfileDirs, inheritedProfileDir } from '../adapters/profiles.ts'
-import { wakeAgyFile, wakePiFile, wakeSessionsFile } from '../adapters/wake-files.ts'
+import type { StartGate } from '../adapters/start-gate.ts'
+import { wakeAgyFile, wakeCodexFile, wakePiFile, wakeSessionsFile } from '../adapters/wake-files.ts'
 import { onServer } from '../core/on-server.ts'
 import { mergeProfiles, type ProfileSet, profileSet } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
@@ -39,6 +40,12 @@ export interface Deps {
    * sleepers wake's session file still has while wake is off.
    */
   wake: SleepProvider
+  /**
+   * The start gate (#1207, services/start-gate.ts): the board's launches and its own wakes wait their
+   * turn there, in one queue with the wake process's. Set by the board's server; absent elsewhere, a
+   * start goes at once.
+   */
+  startGate?: StartGate
   log: (text: string) => void
 }
 
@@ -77,7 +84,9 @@ export function defaultDeps(cfg: Config, log: (text: string) => void = () => {})
       const old = sharedHerdrWake(cfg.wakeUrl)
       const file = wakeSessionsFile()
       // pi's and agy's sleepers keep their cards too (#178, #631), from wake's files beside it.
-      const asleep = !mode.on && (existsSync(file) || existsSync(wakePiFile()) || existsSync(wakeAgyFile()))
+      const asleep =
+        !mode.on &&
+        (existsSync(file) || existsSync(wakePiFile()) || existsSync(wakeAgyFile()) || existsSync(wakeCodexFile()))
       return asleep ? sharedFileSleepers(old, file) : old
     },
     log,

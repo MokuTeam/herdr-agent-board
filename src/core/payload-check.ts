@@ -1,6 +1,7 @@
 // The board payload's shape as a reader relies on it: the page (web/src/api/client.ts), and a
 // master reading a node's event stream (services/nodes/link.ts). Pure, and the page imports it, so
 // both take one check: a payload the page would refuse is refused by the master too.
+import { mokupilotStatusOf } from './mokupilot.ts'
 import type { BoardPayload, BoardProfile } from './payload.ts'
 
 export type Guard<T> = (value: unknown) => value is T
@@ -43,6 +44,13 @@ export const isBoardProfile: Guard<BoardProfile> = (value): value is BoardProfil
   isProfileLimits(value.limits) &&
   (value.command === undefined || typeof value.command === 'string')
 
+const isNodeMaster = (value: unknown): boolean =>
+  isReply(value) &&
+  typeof value.nodeId === 'string' &&
+  typeof value.name === 'string' &&
+  (value.url === null || typeof value.url === 'string') &&
+  typeof value.online === 'boolean'
+
 /** The board payload's shape, as far as the page relies on it (src/core/payload.ts). */
 export const isBoardPayload: Guard<BoardPayload> = (value): value is BoardPayload =>
   isReply(value) &&
@@ -52,8 +60,11 @@ export const isBoardPayload: Guard<BoardPayload> = (value): value is BoardPayloa
   // The terminal's (a board before it sent neither): whether it is on, the sessions with a shell.
   (value.terminal === undefined || typeof value.terminal === 'boolean') &&
   (value.shells === undefined || (Array.isArray(value.shells) && value.shells.every(s => typeof s === 'string'))) &&
+  (value.browserView === undefined || typeof value.browserView === 'boolean') &&
   // Whether MokuPilot is here for calls (a board before it did not say).
   (value.mokupilot === undefined || typeof value.mokupilot === 'boolean') &&
+  // Local MokuPilot status (#956; a board before it did not say).
+  (value.mokupilotStatus === undefined || mokupilotStatusOf(value.mokupilotStatus) !== null) &&
   // Whether the board can fork a session (a board before forks did not say).
   (value.fork === undefined || typeof value.fork === 'boolean') &&
   // Whether the board can ask side questions (a board before them did not say).
@@ -71,4 +82,6 @@ export const isBoardPayload: Guard<BoardPayload> = (value): value is BoardPayloa
   // The team's unread messages (#355), likewise.
   (value.teamUnread === undefined || typeof value.teamUnread === 'number') &&
   // What the owner's phone asked and waits for the passkey here (#377), only while some does.
-  (value.teamWaiting === undefined || typeof value.teamWaiting === 'number')
+  (value.teamWaiting === undefined || typeof value.teamWaiting === 'number') &&
+  // Master info on a node's local board (#744).
+  (value.nodeMaster === undefined || isNodeMaster(value.nodeMaster))

@@ -20,8 +20,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
+import { agentGet } from '../../adapters/herdr.ts'
 import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-outbox.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { packSendBundle } from '../../adapters/send-files.ts'
+import { CODEX_AGENT, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { SPAWN_FOLLOW_MAX_SEC } from '../../core/launch/spawn-node.ts'
 import {
   fileTooBig,
   isCallId,
@@ -33,6 +37,7 @@ import {
   uplinkCallOf,
   uplinkResultOf,
 } from '../../core/node-uplink.ts'
+import type { Item } from '../../core/types.ts'
 import { FILES_MAX } from '../../core/work-threads.ts'
 
 /** A write waits this long for the master before the command says it is kept. */
@@ -41,6 +46,8 @@ export const KEPT_MS = 20_000
 export const SLOW_MS = 35_000
 /** Any other read waits this long while a master's stream is open. */
 export const READ_MS = 10_000
+/** spawn-agent's start (#760): the master follows it up to SPAWN_FOLLOW_MAX_SEC, then answers. */
+export const SPAWN_MS = (SPAWN_FOLLOW_MAX_SEC + 30) * 1000
 const PING_MS = 20_000
 
 /** A call as the stream carries it, as the board's other streams name an event (server/sse.ts). */
@@ -66,6 +73,7 @@ export interface NodeUplink {
 
 export interface NodeUplinkOptions {
   outbox?: Outbox
+  items?(): readonly Pick<Item, 'key' | 'session' | 'pane' | 'agent'>[]
   log(text: string): void
 }
 
@@ -94,6 +102,8 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
   const waiters = new Map<string, Set<(r: UplinkResult) => void>>()
   let ping: ReturnType<typeof setInterval> | null = null
   let closed = false
+  // Keep the accepted order on replay, including writes in the same millisecond.
+  let lastQueuedAt = outbox.list().at(-1)?.at ?? 0
 
   function write(client: ReadableStreamDefaultController<Uint8Array>, text: string): void {
     try {
@@ -130,6 +140,22 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
 
   /** The files a call names, copied and registered by their number; or why not, in the words a local post uses. */
   function register(id: string, paths: string[], cmd: string): { files: OutboxCall['files'] } | { error: string } {
+    if (cmd === 'send') {
+      if (!paths.length) return { files: [] }
+      const packed = packSendBundle(paths)
+      if ('error' in packed) return { error: packed.error }
+      return {
+        files: [
+          {
+            n: 0,
+            name: 'send.tar',
+            size: packed.bytes.length,
+            sha256: createHash('sha256').update(packed.bytes).digest('hex'),
+            path: outbox.copy(id, 0, packed.bytes),
+          },
+        ],
+      }
+    }
     if (paths.length > FILES_MAX) return { error: `${paths.length} files; ${FILES_MAX} at most` }
     const files: OutboxCall['files'] = []
     for (const [n, path] of paths.entries()) {
@@ -174,6 +200,54 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         validatedSelf = { why: self.why }
       }
     }
+    const turn = cmd === 'thread' && argv[0] === 'turn'
+    let forwarded = argv as string[]
+    if (turn) {
+      const [, phase, stamp, wait, pane, nativeSid = session, marker] = forwarded
+      if (
+        session.startsWith('@') ||
+        !nativeSid ||
+        nativeSid.startsWith('@') ||
+        argv.length < 5 ||
+        argv.length > 7 ||
+        (marker !== undefined && (!CODEX_THREAD_TURN.test(marker) || (phase === 'stop' && marker !== 'codex'))) ||
+        !pane ||
+        pane.length > 256 ||
+        (phase !== 'start' && phase !== 'stop') ||
+        !/^\d{1,15}$/.test(stamp ?? '') ||
+        Number(stamp) <= 0 ||
+        (wait !== '0' && wait !== '1') ||
+        (Array.isArray(files) && files.length)
+      )
+        return { status: 200, body: answered({ code: 126, out: [], err: ['invalid thread turn session'] }) }
+      const agent = await agentGet(pane, 1500, true).catch(() => null)
+      let knownKey = session === nativeSid
+      if (agent?.kind === 'claude' && agent.session === nativeSid && !knownKey) {
+        knownKey =
+          session === `pane-${pane}` ||
+          (!!agent.terminal && session === `term-${agent.terminal}`) ||
+          !!o
+            .items?.()
+            .some(
+              item =>
+                item.agent === 'claude' && item.pane === pane && item.session === nativeSid && item.key === session,
+            )
+      }
+      if (closed) return { status: 503, body: { error: 'node' } }
+      if (
+        !agent?.kind ||
+        agent.session !== nativeSid ||
+        !knownKey ||
+        (marker && (agent.kind !== CODEX_AGENT || session !== nativeSid || !isCodexSession(nativeSid)))
+      )
+        return {
+          status: 200,
+          body: answered({ code: 126, out: [], err: ['thread turn does not match the pane session'] }),
+        }
+      // Native identity is checked locally. The master receives the existing card-key wire format.
+      forwarded = forwarded.slice(0, 5)
+      if (marker) forwarded.push(marker)
+    }
     // Kept or not by what the command is, not by what the caller says.
     const keep = isKeptCall(cmd, argv)
     if (!keep && !clients.size) return { status: 200, body: { state: 'unreachable' } satisfies CallAnswer }
@@ -188,14 +262,14 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
       const kept: OutboxCall = {
         id,
         cmd,
-        argv: argv as string[],
+        argv: forwarded,
         session,
         lane: (lane as string | null | undefined) ?? null,
         files: got.files,
         ...(validatedSelf && { self: validatedSelf }),
         ...(claimed !== undefined && { claimed }),
         keep,
-        at: Date.now(),
+        at: Math.max(Date.now(), lastQueuedAt + 1),
       }
       // What the master would not take (too many or too long arguments, a session's key it cannot
       // read) is refused now, not kept to be refused later where nobody reads it.
@@ -208,21 +282,35 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
       }
       // Written before the command waits: a board that stops now still has it.
       outbox.write(kept)
+      lastQueuedAt = kept.at
       const event = callEvent(publicOf(kept))
       for (const client of [...clients]) write(client, event)
     }
+    if (turn) return { status: 200, body: { state: 'kept', id } satisfies CallAnswer }
     const verdict = (cmd === 'thread' || cmd === 'threads') && argv[0] === 'verdict'
+    // spawn-agent's start (#760): the master follows it until it shows, up to SPAWN_FOLLOW_MAX_SEC.
+    const spawn = cmd === 'spawn'
     const ms =
       keep || verdict
         ? knobMs('BOARD_NODE_KEPT_MS', KEPT_MS)
-        : isSlowCall(cmd, argv as string[])
-          ? knobMs('BOARD_NODE_SLOW_MS', SLOW_MS)
-          : knobMs('BOARD_NODE_READ_MS', READ_MS)
+        : spawn
+          ? knobMs('BOARD_NODE_SPAWN_MS', SPAWN_MS)
+          : isSlowCall(cmd, argv as string[])
+            ? knobMs('BOARD_NODE_SLOW_MS', SLOW_MS)
+            : knobMs('BOARD_NODE_READ_MS', READ_MS)
     const result = await wait(id, ms)
     if (result) return { status: 200, body: answered(result) }
     if (keep) return { status: 200, body: { state: 'kept', id } satisfies CallAnswer }
     // Not kept: no master takes it later.
     outbox.remove(id)
+    // A start the master took may run by now: never "unreachable", which would start it here too.
+    if (spawn)
+      return {
+        status: 200,
+        body: failed(
+          "the board's computer did not say what became of the start: see the board before starting it again",
+        ),
+      }
     return { status: 200, body: { state: 'unreachable' } satisfies CallAnswer }
   }
 

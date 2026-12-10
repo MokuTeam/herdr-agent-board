@@ -1292,6 +1292,60 @@ describe('the admin’s login by password (the simple-setup spec)', () => {
     expect(pw.prompts()).toEqual([])
     expect(pw.leads()).toEqual([])
   })
+
+  test('if config.json breaks while Apply runs, finish refuses to overwrite it, says so, and the next Look fills the summary in', async () => {
+    let breakOnApply = false
+    const broken = '{"language":"en",'
+    const b = await useBoard(
+      { sudo: 'nopasswd', flavor: 'sudo', fixture: fixture('debian13', 'caddy-unit') },
+      {
+        spawn: (bin, args, stdin, ms, login) => {
+          if (breakOnApply) writeFileSync(configFile(), broken)
+          return spawnRemote(bin, args, stdin, ms, login)
+        },
+      },
+    )
+    expect(await b.look()).toEqual(OK)
+    const p = planOf(b.setup)
+    b.server({ run: { lines: goesThrough(p) } })
+    breakOnApply = true
+    expect(await b.apply({ plan: p.id })).toEqual(OK)
+    await b.until(['done', 'failed'])
+
+    const v = b.setup.view()
+    expect(v.phase).toBe('failed')
+    expect(v.error).toContain('The server was set up, but config.json could not take the summary')
+    expect(v.error).toContain('does not read as JSON')
+    expect(readFileSync(configFile(), 'utf8')).toBe(broken)
+    expect(v.setup).toBeNull()
+
+    // Once the owner fixes config.json, the next Look fills in the summary from the server's record.
+    writeFileSync(
+      configFile(),
+      JSON.stringify({
+        language: 'en',
+        tunnel: { host: 'ssh.example.com', user: 'boardtunnel', domain: 'board.example.com', admin: { user: 'admin' } },
+      }),
+    )
+    breakOnApply = false
+    const applied = withRecord(b.fake.dir, 'debian13', 'caddy-unit', {
+      case: '2',
+      address: 'https://board.example.com',
+      at: '2026-11-28T12:00:00.000Z',
+    })
+    b.server({ fixture: applied })
+    expect(await b.look()).toEqual(OK)
+    expect(b.tunnel().setup).toEqual({
+      case: '2',
+      address: 'https://board.example.com',
+      at: '2026-11-28T12:00:00.000Z',
+    })
+    expect(b.setup.view().setup).toEqual({
+      case: '2',
+      address: 'https://board.example.com',
+      at: '2026-11-28T12:00:00.000Z',
+    })
+  })
 })
 
 describe('the board installed on the server itself (path B of the board on a server)', () => {

@@ -4,20 +4,25 @@
 // races herdr's PreInvocation identity hook is still briefed while herdr reports the pane as `agy`.
 import { homedir } from 'node:os'
 import { type CardPatch, readCard, writeCard } from '../adapters/cards.ts'
-import { loadConfig } from '../adapters/config-file.ts'
+import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
+import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
+import { boardMcpRegistered } from '../adapters/mcp-register.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { BRIEF_VERSION, brief, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
 import { decisionsConfig } from '../core/decisions.ts'
+import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { isNotice } from '../core/notices.ts'
 import { secretsConfig, usableSinks } from '../core/secrets.ts'
+import { teamConfig } from '../core/team.ts'
 import { todosConfig, todosNews } from '../core/todos.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { threadsConfig } from '../core/work-threads.ts'
+import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
 function emit(context: string | null): void {
   if (context) {
@@ -36,13 +41,16 @@ async function main(): Promise<void> {
   const input: unknown = JSON.parse(raw || '{}')
   if (!isRecord(input)) return emit(null)
   const event = input.hookEventName
-  if (event !== 'SessionStart' && event !== 'PreInvocation') return emit(null)
+  if (event !== 'SessionStart' && event !== 'PreInvocation' && event !== 'Stop') return emit(null)
   const sid = input.conversationId
   const pane = process.env.HERDR_PANE_ID
   if (!pane || typeof sid !== 'string' || !isAgySession(sid)) return emit(null)
   const own = process.env.ANTIGRAVITY_CONVERSATION_ID
   if (own && own !== sid) return emit(null)
 
+  const rawConfig = readConfigFile()
+  const trackTurn = rawConfig && threadTurnsEnabled(rawConfig)
+  if (event === 'Stop' && !trackTurn) return emit(null)
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== AGY_AGENT) return emit(null)
   // If herdr already knows the pane's conversation id, only that root conversation may write its card.
@@ -62,6 +70,11 @@ async function main(): Promise<void> {
     await reportAgySession(pane, sid, transcript).catch(() => {})
   }
 
+  if (event === 'Stop') {
+    if (rawConfig && agent.session === sid) await threadTurn(rawConfig, sid, 'stop', pane).catch(() => {})
+    return emit(null)
+  }
+
   const card = readCard(sid)
   const patch: CardPatch = {}
   const parentClaude = process.env.CLAUDE_CODE_SESSION_ID || false
@@ -75,16 +88,22 @@ async function main(): Promise<void> {
     (steps !== null ? card?.agyTurnSteps !== steps : typeof input.invocationNum !== 'number' || invNum <= 1)
   if (steps !== null && card?.agyTurnSteps !== steps) patch.agyTurnSteps = steps
 
+  if (isNewTurn && rawConfig && trackTurn && agent.session === sid)
+    await threadTurn(rawConfig, sid, 'start', pane).catch(() => {})
   if (isNewTurn && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     if (!isNotice(input.lastUserInput)) Object.assign(patch, { ask: '', askSince: '' })
   }
 
   const cfg = loadConfig()
-  const todos = todosConfig(cfg.todos)
+  // On a node (#775): the features its master has on; without `node` nothing is read and these are cfg's own.
+  const flags = nodeMasterFlags(cfg)
+  const gated = withMasterFlags(cfg, flags)
+  const via = briefFlags(flags)
+  const todos = todosConfig(gated.todos)
   let context: string | null = null
   if (event === 'SessionStart' || Number(card?.briefV ?? 0) < BRIEF_VERSION) {
-    const presence = presenceForBrief(cfg)
+    const presence = presenceForBrief(cfg) ?? via.presence
     const cwd =
       typeof input.cwd === 'string' && input.cwd
         ? input.cwd
@@ -92,20 +111,61 @@ async function main(): Promise<void> {
           ? input.workspacePaths[0]
           : ''
     const sinks = cfg.secrets === undefined ? [] : usableSinks(secretsConfig(cfg.secrets, { home: homedir() }))
-    const calendar = calendarConfig(cfg.calendar) !== null
-    const threads = threadsConfig(cfg.threads)
-    const watches = watchesConfig(cfg.watches) !== null
-    const decisions = decisionsConfig(cfg.decisions)
-    context = [
-      brief(cfg, card, cwd, process.env, 'Antigravity', presence, todos, sinks, calendar, threads, watches, decisions),
-      `Use \`board --session ${sid} <command>\` for the commands above if a tool shell does not inherit the herdr pane environment.`,
-    ].join('\n')
+    const calendar = calendarConfig(cfg.calendar) !== null || via.calendar
+    const threads = threadsConfig(cfg.threads) ?? threadsConfig(via.threads)
+    const watches = watchesConfig(gated.watches) !== null
+    const decisions = decisionsConfig(gated.decisions)
+    const mcp = boardMcpRegistered('agy', { rawConfig: readConfigFile() })
+    if (mcp) {
+      const team = teamConfig(cfg.team) !== null || via.team
+      context = brief(
+        cfg,
+        card,
+        cwd,
+        process.env,
+        'Antigravity',
+        presence,
+        todos,
+        sinks,
+        calendar,
+        threads,
+        watches,
+        decisions,
+        {
+          mcp: true,
+          team,
+          session: sid,
+        },
+      )
+    } else {
+      context = [
+        brief(
+          cfg,
+          card,
+          cwd,
+          process.env,
+          'Antigravity',
+          presence,
+          todos,
+          sinks,
+          calendar,
+          threads,
+          watches,
+          decisions,
+        ),
+        `Use \`board --session ${sid} <command>\` for the commands above if a tool shell does not inherit the herdr pane environment.`,
+      ].join('\n')
+    }
+    const stale = presence && presence === via.presence ? staleFlagsLine(flags, Date.now()) : null
+    if (stale) context = `${context}\n${stale}`
     Object.assign(patch, { briefedAt: Date.now(), briefV: BRIEF_VERSION })
     if (presence) patch.presenceSeen = presence.since
     else if (card?.presenceSeen !== undefined) patch.presenceSeen = ''
   } else if (isNewTurn) {
-    if (card?.wait) context = waitReminder(card)
-    const news = presenceNews(card)
+    let mcp: boolean | undefined
+    const isMcp = (): boolean => (mcp ??= boardMcpRegistered('agy', { rawConfig: readConfigFile() }))
+    if (card?.wait) context = waitReminder(card, isMcp())
+    const news = presenceNews(card, isMcp)
     if (news) {
       context = context ? `${context}\n${news.line}` : news.line
       patch.presenceSeen = news.seen

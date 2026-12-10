@@ -20,9 +20,9 @@ import { sameDir } from '../../src/core/launch/names.ts'
 import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
-import { worktreeSubdir } from '../../src/services/launch/run.ts'
+import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { trustScreen } from '../support/trust-screen.ts'
+import { agyTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
 // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
 useLanguage('en')
@@ -840,7 +840,55 @@ test('a launch into a checkout links its workspace with worktree open, and reuse
     box.calls().some(a => a[0] === 'tab' && (a[1] === 'rename' || a[1] === 'close') && a[2] === 'w61:t1'),
     false,
   )
-}, 30_000)
+
+  // Brand-new linked workspace (already_open: false) whose launch opens a second tab (work profile)
+  // closes the empty first tab on Windows (#888), while Linux/macOS keep origin/main behavior.
+  assert.equal(spareWorktreeRootTab('win32'), true)
+  assert.equal(spareWorktreeRootTab('linux'), false)
+  assert.equal(spareWorktreeRootTab('darwin'), false)
+  const b2 = await boardServer(
+    box2 => ({
+      launch: { agent: 'claude', linkedWorkspaces: true },
+      ...PROFILES(box2),
+    }),
+    { PATH: process.env.PATH ?? '' },
+  )
+  const repo2 = join(b2.box.dir, 'FreshWt')
+  mkdirSync(repo2, { recursive: true })
+  writeFileSync(join(repo2, 'a.txt'), 'a')
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'init', '-q', '-b', 'main'], {
+    cwd: repo2,
+    stdio: 'pipe',
+  })
+  execFileSync('git', ['add', '.'], { cwd: repo2, stdio: 'pipe' })
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init'], {
+    cwd: repo2,
+    stdio: 'pipe',
+  })
+  b2.box.state({
+    ...HERDR,
+    'worktree open': {
+      result: {
+        already_open: false,
+        workspace: { workspace_id: 'w62', label: '14313' },
+        tab: { tab_id: 'w62:t1' },
+        root_pane: { pane_id: 'w62:p1', terminal_id: 'term-init' },
+      },
+    },
+    'pane list': {
+      result: { panes: [{ pane_id: 'w62:p1', agent: null, tab_id: 'w62:t1', terminal_id: 'term-init' }] },
+    },
+  })
+  const l2 = await b2.launched(
+    await b2.started({ name: '14313', cwd: repo2, category: 'acme', profile: 'work', workspace: { create: '14313' } }),
+  )
+  assert.equal(l2.state, 'done', l2.error)
+  assert.equal(
+    b2.box.calls().some(a => a[0] === 'tab' && a[1] === 'close' && a[2] === 'w62:t1'),
+    process.platform === 'win32',
+    JSON.stringify(b2.box.calls()),
+  )
+}, 60_000)
 
 for (const [mode, config, made] of [
   ['as before', { launch: { agent: 'claude' } }, 'repo-feature-x'],
@@ -1179,6 +1227,198 @@ test('Claude asks to trust a new folder: the launch waits on its card, and on re
   assert.equal(l.state, 'done', l.error)
   assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
   noEnv(box)
+}, 40_000)
+
+// spawn-agent --trust (#798): a start the board places carries it, and the board that runs it answers
+// the folder-trust dialog for the launch's own folder, as spawn-agent does. Read only while the
+// board places (`nodes`): a board without it takes no such word from a request.
+const trustedStart = (dir: string, rename: { text: string }[]) => ({
+  ...HERDR,
+  'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+  'agent get': idle,
+  'pane read': {
+    seq: [
+      { text: trustScreen(dir, { selected: 'no', width: 30 }) },
+      { text: trustScreen(dir, { selected: 'no', width: 30 }) },
+      { text: trustScreen(dir, { selected: 'yes', width: 30 }) },
+      ...rename,
+    ],
+  },
+})
+
+test('#798: a placed start with --trust has its folder trusted by the board itself, then is named and briefed', async () => {
+  const { box, launched, started } = await boardServer({ ...VIA_HERDR, nodes: {} })
+  const dir = join(box.dir, 'a placed project')
+  mkdirSync(dir)
+  box.state(trustedStart(dir, [{ text: 'Session renamed to: Fresh one' }]))
+  const id = await started({
+    name: 'Fresh one',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+    message: 'Say hello.',
+    trust: true,
+  })
+  const l = await launched(id)
+  assert.equal(l.state, 'done', l.error)
+  assert.deepEqual(keysSent(box), ['wA:p9 down', 'wA:p9 enter'])
+  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
+}, 40_000)
+
+test('#798: a /rename Claude drops right after the trust dialog is typed once more, so the start keeps its name', async () => {
+  const { box, launched, started } = await boardServer({ ...VIA_HERDR, nodes: {} })
+  const dir = join(box.dir, 'a placed project')
+  mkdirSync(dir)
+  // Ten reads with no "Session renamed": the first /rename went nowhere; the second one takes.
+  const nothing = Array.from({ length: 10 }, () => ({ text: 'Claude Code' }))
+  box.state(trustedStart(dir, [...nothing, { text: 'Session renamed to: Fresh one' }]))
+  const id = await started({
+    name: 'Fresh one',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+    message: 'Say hello.',
+    trust: true,
+  })
+  const l = await launched(id)
+  assert.equal(l.state, 'done', l.error)
+  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
+}, 40_000)
+
+test('#798: without nodes a request that says trust is as before: the card asks, no key goes', async () => {
+  const { box, board, started } = await boardServer(VIA_HERDR)
+  const dir = join(box.dir, 'a fresh project')
+  mkdirSync(dir)
+  box.state({ ...trustedStart(dir, []), 'agent get': blocked })
+  const id = await started({
+    name: 'Fresh one',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+    message: 'Say hello.',
+    trust: true,
+  })
+  await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+  await sleep(300)
+  assert.deepEqual(keysSent(box), [])
+  assert.deepEqual(promptsSent(box), [])
+}, 40_000)
+
+test('#898: a placed agy start with --trust passes --trust to spawn-agent, and run.ts handles agyTrustScreen on herdrLauncher', async () => {
+  // 1. spawnAgentLauncher passes --trust when l.trust is true and omits it when unset.
+  const builtin = await boardServer({ nodes: {}, launch: { agy: ['agy', '--dangerously-skip-permissions'] } })
+  writeConfig(builtin.box, { launch: { agy: ['agy', '--dangerously-skip-permissions'] } })
+  const dir1 = join(builtin.box.dir, 'agy-builtin')
+  mkdirSync(dir1)
+  const AGY_ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  const agyReady = {
+    result: {
+      pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'agy', agent_status: 'idle', agent_session: { value: AGY_ID } },
+    },
+  }
+  const agyBlocked = {
+    result: {
+      pane: {
+        pane_id: 'wA:p9',
+        tab_id: 'wA:t9',
+        agent: 'agy',
+        agent_status: 'blocked',
+        agent_session: { value: AGY_ID },
+      },
+    },
+  }
+  builtin.box.state({
+    ...HERDR,
+    'pane run': { result: null },
+    'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, agyBlocked, agyReady] },
+    'pane read': { seq: [{ text: agyTrustScreen(dir1) }, { text: 'Conversation renamed to: Agy One\n' }] },
+  })
+  const l1 = await builtin.launched(
+    await builtin.started({
+      name: 'Agy One',
+      cwd: dir1,
+      category: 'acme',
+      workspace: { id: 'wA' },
+      agent: 'agy',
+      message: 'Go',
+      trust: true,
+    }),
+  )
+  assert.equal(l1.state, 'done', JSON.stringify(l1))
+  assert.ok(
+    builtin.box.calls().some(c => c.join(' ') === 'pane run wA:p9 agy --dangerously-skip-permissions'),
+    JSON.stringify(builtin.box.calls()),
+  )
+  assert.deepEqual(keysSent(builtin.box), ['wA:p9 enter'])
+  assert.deepEqual(promptsSent(builtin.box), ['wA:p9 /rename Agy One', 'wA:p9 Go'])
+
+  // 2. herdrLauncher with launch.agent: 'agy' recognizes agyTrustScreen, answers with trust: true, and retries /rename once if dropped.
+  const herdrAgy = await boardServer({ launch: { agent: 'agy' }, nodes: {} })
+  const dir2 = join(herdrAgy.box.dir, 'agy-herdr')
+  mkdirSync(dir2)
+  const nothing = Array.from({ length: 10 }, () => ({ text: 'Antigravity' }))
+  herdrAgy.box.state({
+    ...HERDR,
+    'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+    'agent get': { result: { agent: { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY_ID } } } },
+    'pane read': {
+      seq: [
+        { text: agyTrustScreen(dir2, { selected: 'no' }) },
+        { text: agyTrustScreen(dir2, { selected: 'no' }) },
+        { text: agyTrustScreen(dir2, { selected: 'yes' }) },
+        ...nothing,
+        { text: 'Conversation renamed to: Agy Two\n' },
+      ],
+    },
+  })
+  const l2 = await herdrAgy.launched(
+    await herdrAgy.started({
+      name: 'Agy Two',
+      cwd: dir2,
+      category: 'acme',
+      workspace: { id: 'wA' },
+      message: 'Hello agy',
+      trust: true,
+    }),
+  )
+  assert.equal(l2.state, 'done', JSON.stringify(l2))
+  assert.deepEqual(keysSent(herdrAgy.box), ['wA:p9 up', 'wA:p9 enter'])
+  assert.deepEqual(promptsSent(herdrAgy.box), ['wA:p9 /rename Agy Two', 'wA:p9 /rename Agy Two', 'wA:p9 Hello agy'])
+
+  // 3. Claude with trust: true on spawnAgentLauncher does NOT pass --trust to spawn-agent (handled by run.ts, as on main).
+  const builtinClaude = await boardServer({ nodes: {} })
+  const dir3 = join(builtinClaude.box.dir, 'claude-builtin')
+  mkdirSync(dir3)
+  const claudeBlocked = {
+    result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'blocked' } },
+  }
+  builtinClaude.box.state({
+    ...HERDR,
+    'pane run': { result: null },
+    'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, claudeBlocked] },
+    'agent get': idle,
+    'pane read': {
+      seq: [
+        { text: trustScreen(dir3, { selected: 'yes' }) },
+        { text: trustScreen(dir3, { selected: 'yes' }) },
+        { text: 'Session renamed to: Claude Three\n' },
+      ],
+    },
+  })
+  const l3 = await builtinClaude.launched(
+    await builtinClaude.started({
+      name: 'Claude Three',
+      cwd: dir3,
+      category: 'acme',
+      workspace: { id: 'wA' },
+      message: 'Go claude',
+      trust: true,
+    }),
+  )
+  assert.equal(l3.state, 'done', JSON.stringify(l3))
+  assert.ok(builtinClaude.box.calls().some(c => c[0] === 'agent' && c[1] === 'get'))
+  assert.deepEqual(keysSent(builtinClaude.box), ['wA:p9 enter'])
+  assert.deepEqual(promptsSent(builtinClaude.box), ['wA:p9 /rename Claude Three', 'wA:p9 Go claude'])
 }, 40_000)
 
 // A dialog Claude draws after herdr called it ready (#602): on the owner's first node the Code Mode

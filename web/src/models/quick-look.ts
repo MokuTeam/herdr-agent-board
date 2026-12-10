@@ -39,7 +39,7 @@ export type HistoryState = { loading: true } | HistoryReply
 
 /** What the quick look shows a step of. */
 export type LookTarget =
-  | { kind: 'file'; path: string; line: number | null }
+  | { kind: 'file'; path: string; line: number | null; key?: string | undefined }
   /** `cache`: the changes as last read. */
   | { kind: 'changes'; key: string; cache?: ChangesLook }
   | { kind: 'history'; key: string; cwd: string; query?: string; result?: HistoryState }
@@ -78,6 +78,13 @@ export const isChangesLook = (d: LookData): d is ChangesLook => 'available' in d
 
 export type LookMode = 'view' | 'source'
 
+/** Whether a preview has both a rendered view and a source view (Markdown, or HTML that was not cut). */
+export function hasViewMode(d: LookData | Preview | null | undefined): boolean {
+  if (!d) return false
+  if (d.kind === 'markdown') return true
+  return d.kind === 'html' && 'text' in d && typeof d.text === 'string' && !d.truncated && !d.error && !d.dir
+}
+
 /** What the quick look draws from. */
 export interface LookView {
   hidden: boolean
@@ -93,13 +100,16 @@ export interface LookView {
   data: LookData | null
   /** The step on show is being loaded. */
   loading: boolean
-  /** Markdown as rendered or as source. */
+  /** Markdown or HTML as rendered or as source. */
   mode: LookMode
+  /** Single-use ticket for rendering HTML (`undefined` while minting, `null` when none or failed). */
+  htmlTicket?: string | null | undefined
 }
 
 export interface QuickLookDeps {
   t(): Translator
-  preview(path: string): Promise<Preview>
+  preview(path: string, key?: string): Promise<Preview>
+  htmlTicket?(path: string, key?: string): Promise<string | null>
   changes(key: string): Promise<Changes>
   history(key: string, query: string): Promise<HistoryReply>
   changed(view: LookView): void
@@ -133,6 +143,8 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
   let data: LookData | null = null
   let loading = false
   let mode: LookMode = 'view'
+  let modeKind: string | null = null
+  let htmlTicket: string | null | undefined = null
   let seq = 0
 
   const view = (): LookView => ({
@@ -145,6 +157,7 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
     data,
     loading,
     mode,
+    htmlTicket,
   })
   const changed = () => deps.changed(view())
   function drawHead(next: LookHead): void {
@@ -159,18 +172,36 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
     changed()
   }
 
+  async function mintHtml(path: string, key?: string): Promise<string | null> {
+    if (!deps.htmlTicket) return null
+    try {
+      return await (key ? deps.htmlTicket(path, key) : deps.htmlTicket(path))
+    } catch {
+      return null
+    }
+  }
+
   async function show(fresh = false): Promise<void> {
     const target = stack.at(-1)
     if (!target) return
     const at = ++seq
+    htmlTicket = null
     if (target.kind === 'changes') return showChanges(target, at, fresh)
     if (target.kind === 'history') return shown({ kind: 'history', name: deps.t()('history.title'), path: target.cwd })
     drawHead({ path: target.path, name: fileName(target.path), kind: 'file' })
     loading = true
     changed()
-    const d = await deps.preview(target.path)
+    const d = await (target.key ? deps.preview(target.path, target.key) : deps.preview(target.path))
     if (at !== seq) return
-    if (d.kind !== 'markdown') mode = 'view'
+    if (!hasViewMode(d) || d.kind !== modeKind) {
+      mode = 'view'
+      modeKind = hasViewMode(d) ? (d.kind ?? null) : null
+    }
+    if (d.kind === 'html' && hasViewMode(d) && mode === 'view') {
+      const ticket = await mintHtml(d.path ?? target.path, target.key)
+      if (at !== seq) return
+      htmlTicket = ticket
+    }
     shown({ ...d, line: target.line })
   }
 
@@ -231,6 +262,24 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
     setMode(next) {
       if (!data) return
       mode = next
+      modeKind = hasViewMode(data) ? (data.kind ?? null) : null
+      if (next === 'source') {
+        htmlTicket = null
+        changed()
+        return
+      }
+      const target = stack.at(-1)
+      if (isFileLook(data) && data.kind === 'html' && hasViewMode(data) && target?.kind === 'file') {
+        htmlTicket = undefined
+        const at = ++seq
+        changed()
+        void mintHtml(data.path ?? target.path, target.key).then(ticket => {
+          if (at !== seq || mode !== 'view') return
+          htmlTicket = ticket
+          changed()
+        })
+        return
+      }
       changed()
     },
     search(query) {
@@ -246,6 +295,7 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
       closing = false
       data = null
       loading = false
+      htmlTicket = null
       changed()
     },
   }

@@ -6,7 +6,7 @@
 //
 //   board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] "<title>"
 //   board thread post <key> [--status <s>] [--summary "<line>"] [--waiting "<on what>"]
-//                           [--file <path>]... [--link <url>]... [--reply <entry>] [--private] ["<text>"]
+//                           [--file <path>]... [--link <url>]... [--reply <entry>] [--private] [--settle] ["<text>"]
 //   board thread done <key> ["<summary>"]
 //   board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on)
 //   board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
@@ -40,8 +40,15 @@ import {
   verifyingThreads,
   watchesOf,
 } from '../adapters/work-thread-store.ts'
-import { type AskSpec, askSpec, type DecisionsConfig, type ReservedDecision } from '../core/decisions.ts'
-import { KEPT_SUBS } from '../core/node-uplink.ts'
+import {
+  type AskSpec,
+  askSpec,
+  type CardDecision,
+  type DecisionsConfig,
+  type ReservedDecision,
+} from '../core/decisions.ts'
+import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
+import { hasDecisionFlags, KEPT_SUBS, type UplinkSettled } from '../core/node-uplink.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { OWNER } from '../core/owner-watch.ts'
 import { parseTaskFile, TaskFileError } from '../core/thread-import.ts'
@@ -49,6 +56,7 @@ import type { Config } from '../core/types.ts'
 import { caseBriefText, caseHeadLines, caseSessionViews, isCase, sameRef, sameRefNote } from '../core/work-cases.ts'
 import {
   isOpen,
+  isSession,
   isThreadStatus,
   isWatchWhat,
   LANE,
@@ -56,15 +64,20 @@ import {
   laneTarget,
   listLine,
   MINE,
+  oneLine,
   type Party,
   partyName,
   SHOW_LAST,
   sharingOf,
   showText,
+  THREAD_KEY,
+  type ThreadEntry,
+  type ThreadFile,
   type ThreadHead,
   type ThreadsConfig,
   threadLink,
   threadsConfig,
+  WAITING_MAX,
   type Watch,
   writeLine,
 } from '../core/work-threads.ts'
@@ -73,10 +86,14 @@ import { type CaseResolvers, readCase } from '../services/work-cases.ts'
 import { requestShare } from '../services/work-share.ts'
 import {
   askOwner,
+  beforeAsk,
   changesFor,
   type EventSchedule,
   filePath,
+  type NotifyTarget,
   newThread,
+  openAsk,
+  pairedCheckpointWriter,
   postEntry,
   setFields,
   type ThreadsCtx,
@@ -85,15 +102,15 @@ import {
   watch,
 } from '../services/work-threads.ts'
 import { giveVerdict, type SelfAnswer, verdictGate } from '../services/work-verify.ts'
-import { callBoard, type NodeCall, type NodeCallAnswer } from './node-call.ts'
+import { callBoard, forwardNodeCall, type NodeCall, type NodeCallAnswer, type OwnerCallBody } from './node-call.ts'
 
 export type { NodeCall, NodeCallAnswer }
 export { callBoard }
 
-export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] "<title>"
+export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] [--notify <session>]... "<title>"
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
-                        [--file <path>]... [--link <url>]... [--reply <entry>] [--private] ["<text>"]
-board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]...
+                        [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
+board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
 board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on)
 board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
 board thread show <key> [--last <n>] [--since <n>] [--full]
@@ -109,6 +126,7 @@ board thread share <key> <name|team|channel> [--history]
   <key>: a key (atlas-12), the first 8 characters of an id, or a bare number in your lane. Every
   command takes --json. A thread's creator hears of its status changes, its assignee of the owner's
   answers: one line, "[board reminder from threads] atlas-13 done: <summary>", never its own changes.
+  --notify <session>: delivers the entry to that session at once, waking it if it sleeps (repeatable; name or key, as board send takes).
   watch --owner: whatever starts or stops waiting on the owner, any lane, a card's board ask too, as
   "[board reminder from asks] anna asks the owner: <question> · ben: settled"; not your own.
   share asks the owner to share the thread with a teammate's board; on a shared thread every entry
@@ -125,8 +143,9 @@ board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
-board thread new [--lane <id>] [--ref <ticket id or link>] "<title>"
+board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Codex session> --continue] "<title>"
 board thread set <key> --ref <r|none>
+board thread set <key> --continue on|off      Codex checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too
 board thread post <key> --state "<where it stands, what is next, what it waits on>"
 board thread done <key> --state "<where it stands>" ["<summary>"]
@@ -140,9 +159,12 @@ const usageText = (cfg: ThreadsConfig | null): string =>
 
 /** The flags each command takes: with a value, and bare. `--json` and `--help` go with every one. */
 const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
-  new: { values: ['--lane', '--parent', '--to'], bare: ['--doing'] },
-  post: { values: ['--status', '--summary', '--waiting', '--file', '--link', '--reply'], bare: ['--private'] },
-  done: { values: ['--summary', '--file', '--link', '--reply'], bare: ['--private'] },
+  new: { values: ['--lane', '--parent', '--to', '--notify'], bare: ['--doing'] },
+  post: {
+    values: ['--status', '--summary', '--waiting', '--file', '--link', '--reply', '--notify'],
+    bare: ['--private', '--settle'],
+  },
+  done: { values: ['--summary', '--file', '--link', '--reply', '--notify'], bare: ['--private'] },
   // --option, --recommend, --default-after: decisions (#487), only while they are on (parseArgs).
   ask: { values: ['--option', '--recommend', '--default-after'], bare: [] },
   set: { values: ['--title', '--assignee', '--lane', '--parent'], bare: [] },
@@ -159,18 +181,34 @@ const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[]
 const EVERY = ['--json', '--help']
 // Decisions' flags on `ask` (#487).
 const DECISION_FLAGS = ['--option', '--recommend', '--default-after']
-/** The words before a lone `--`: after it everything is text. */
-const beforeDashes = (args: readonly string[]): readonly string[] =>
-  args.includes('--') ? args.slice(0, args.indexOf('--')) : args
+/** The words without decisions' flags and their values before a lone `--` (#781): the question's own. */
+function withoutDecisionFlags(args: readonly string[]): string[] {
+  const out: string[] = []
+  const cut = args.indexOf('--')
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string
+    if ((cut < 0 || i < cut) && DECISION_FLAGS.includes(a)) {
+      i++
+      continue
+    }
+    out.push(a)
+  }
+  return out
+}
 
 /** The flags case files add (#488), only while they are on: off, every command takes what it took. */
 const CASE_FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
   new: { values: ['--ref'], bare: [] },
   set: { values: ['--ref'], bare: [] },
   list: { values: ['--ref'], bare: [] },
+  brief: { values: [], bare: [] },
+}
+
+const CONTINUATION_FLAGS: typeof CASE_FLAGS = {
+  new: { values: [], bare: ['--continue'] },
+  set: { values: ['--continue'], bare: [] },
   post: { values: ['--state'], bare: [] },
   done: { values: ['--state'], bare: [] },
-  brief: { values: [], bare: [] },
 }
 
 /** The flags and the command verified done adds (#492), only while threads.verify is on: off, every command takes what it took. */
@@ -185,11 +223,14 @@ function flagsOf(
   sub: string,
   cases: boolean,
   verify = false,
+  paired = false,
 ): { values: readonly string[]; bare: readonly string[] } | undefined {
   const own = FLAGS[sub]
-  const more = [cases ? CASE_FLAGS[sub] : undefined, verify ? VERIFY_FLAGS[sub] : undefined].filter(
-    (m): m is { values: readonly string[]; bare: readonly string[] } => !!m,
-  )
+  const more = [
+    cases ? CASE_FLAGS[sub] : undefined,
+    cases || paired ? CONTINUATION_FLAGS[sub] : undefined,
+    verify ? VERIFY_FLAGS[sub] : undefined,
+  ].filter((m): m is { values: readonly string[]; bare: readonly string[] } => !!m)
   if (!more.length) return own
   return {
     values: [...(own?.values ?? []), ...more.flatMap(m => m.values)],
@@ -218,9 +259,9 @@ export function parseArgs(
   sub: string,
   rest: readonly string[],
   cases = false,
-  o: { decisions?: boolean; verify?: boolean } = {},
+  o: { decisions?: boolean; verify?: boolean; paired?: boolean } = {},
 ): Args {
-  const flags = flagsOf(sub, cases, o.verify)
+  const flags = flagsOf(sub, cases, o.verify, o.paired)
   // Decisions off (#487): `ask` takes no value flag, as on main, so what it prints is main's.
   const known = (sub === 'ask' && !o.decisions ? undefined : flags) ?? { values: [], bare: [] }
   const words: string[] = []
@@ -238,22 +279,37 @@ export function parseArgs(
       values.set(a, [...(values.get(a) ?? []), v])
       i++
     } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
-    else if (a.startsWith('--') && flags)
-      throw new Usage(`board thread ${sub} does not take ${a} (put -- before text that starts with --)`)
+    else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
   return { words, one: f => values.get(f)?.at(-1), all: f => values.get(f) ?? [], has: f => bare.has(f) }
 }
 
+function unknownFlag(sub: string, flag: string): Usage {
+  return new Usage(`board thread ${sub} does not take ${flag} (put -- before text that starts with --)`)
+}
+
+export interface ThreadAskSettled {
+  thread: string
+  session?: string
+  question?: string
+  asker?: string
+}
+
 export interface ThreadCmdContext {
   /** `node`: this board is a node, and every command goes to its master (#508). */
-  cfg: Pick<Config, 'threads' | 'port' | 'node'>
+  cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
   actor: Party
   /** The session's lane (its card's category, else the folder's), null outside one. */
   lane: string | null
   /** A session on the board by its name, pane or key, for --to and --assignee; null when none is. */
   findSession: (word: string) => Promise<Party | null>
+  /** A session on the board for --notify, resolved like `board send` (with pane/cwd when local); falls back to findSession when omitted. */
+  findNotify?: (word: string) => Promise<NotifyTarget | null>
+  /** A session's lane by its key (#903), used when `--to` or `--assignee` picks a session without `--lane`. */
+  sessionAgent?: (key: string) => Promise<string | null>
+  sessionLane?: (key: string) => Promise<string | null> | string | null
   /** A session on the board by its key alone (an imported item's owner_id); null when none has it. */
   sessionByKey?: (key: string) => Promise<Party | null>
   /**
@@ -277,6 +333,15 @@ export interface ThreadCmdContext {
    */
   reserveAsk?: (spec: AskSpec) => Promise<ReservedDecision | undefined>
   releaseAsk?: (reserved: ReservedDecision) => void | Promise<void>
+  /**
+   * On a node (#781): puts the question on the session's card with the decision its master holds for
+   * it, so the master's board and this one show its options; `setAsk` without it.
+   */
+  setNodeAsk?: (question: string, decision: CardDecision) => void
+  /** Settles an open thread ask (decision, scheduled default, and card ask) when the thread closes or `--settle` runs (#844). */
+  settleAsk?: (info: ThreadAskSettled) => void | Promise<void>
+  /** On a node (#844): clears the matching ask/decision on this session's card when the master settled it. */
+  clearNodeAsk?: (settled: UplinkSettled) => void
   /** Whether the session it writes as is the one running the command (`--session` names another). */
   own?: () => Promise<boolean>
   /** config.json's `decisions` (#487), read: null while off. */
@@ -300,8 +365,12 @@ export interface ThreadCmdContext {
   sendOut?: (thread: string, entry: string) => Promise<SentLine | null>
   /** On a node (#508): hands the call to this node's board, `POST /api/node/call`; the tests' stand-in. */
   call?: (body: NodeCall) => Promise<NodeCallAnswer>
+  /** On a node outside a session (#797): a thread read as the owner's, `POST /api/node-cli`; the tests' stand-in. */
+  callOwner?: (body: OwnerCallBody) => Promise<NodeCallAnswer>
   /** Case files (#488): what the board knows of sessions now, and their reminders; asked only for a case's sessions. */
   cases?: CaseResolvers
+  /** On a node (#1035): fetches a thread file into the node's uploads and returns its local path. */
+  resolveFile?: (file: ThreadFile, masterPath: string) => Promise<string>
 }
 
 /**
@@ -370,16 +439,16 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     }
     // On a node every command goes to the master, which holds the threads (#508): this computer's
     // database is not opened. Without `node` the command runs here, as it always has.
-    if (nodeConfig(ctx.cfg.node)) {
-      // Decisions (#487) are this computer's in phase 1: the master holds no question of a node's session.
-      if (ctx.decisions && sub === 'ask' && DECISION_FLAGS.some(f => beforeDashes(args).includes(f)))
-        throw new ThreadError(
-          'decisions',
-          "decisions are for this computer's sessions in phase 1: ask without --option, --recommend and --default-after",
-        )
-      return await forward(sub, args, ctx, out, json)
-    }
-    const a = parseArgs(sub, args, !!cfg?.cases, { decisions: !!ctx.decisions, verify: !!cfg?.verify })
+    // Decisions (#781): a question with options goes too, and the master holds it.
+    // `open` stays here (#849): it raises this computer's board window, as a notification clicked does,
+    // and the node's board passes the reveal on to the master's page in it (#841).
+    if (nodeConfig(ctx.cfg.node) && sub === 'open') return await openOnNode(args, ctx, out, json)
+    if (nodeConfig(ctx.cfg.node)) return await forward(sub, args, ctx, out, json)
+    const a = parseArgs(sub, args, !!cfg?.cases, {
+      decisions: !!ctx.decisions,
+      verify: !!cfg?.verify,
+      paired: !!ctx.cfg.nodes || (ctx.actor.kind === 'session' && !!parseNodeKey(ctx.actor.key)),
+    })
     const base = `http://127.0.0.1:${typeof ctx.cfg.port === 'number' ? ctx.cfg.port : 12422}/`
 
     // How MokuPilot finds the board (9.1): its address and whether threads are on, on or off.
@@ -401,7 +470,7 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     const said = cfg.verify && self ? (line: string) => out(hideVerifiers(db as BoardDb, line, self)) : out
     const run = new Run(db, cfg, { ...ctx, lane }, a, base, now, said, json)
     await run.dispatch(sub)
-    return 0
+    return run.exitCode
   } catch (err) {
     const code = err instanceof ThreadError ? err.code : err instanceof DbError ? `db_${err.problem}` : 'failed'
     const message = err instanceof Error ? err.message : String(err)
@@ -411,6 +480,34 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
   } finally {
     if (db && !ctx.db) db.close()
   }
+}
+
+/**
+ * `board thread open <key>` on a node (#849): this computer's board window raised, or one opened when
+ * there is none (services/web-open.ts), and the thread shown in it: the node's board tells the
+ * master's page there (#841). The master is not asked to open anything: it would raise its own window
+ * (core/node-uplink.ts NOT_FROM_NODE). A session's or not; the key in full, as the lane's bare
+ * numbers live on the master. What it prints is what `open` prints on a board without `node`.
+ */
+async function openOnNode(
+  args: readonly string[],
+  ctx: ThreadCmdContext,
+  out: (line: string) => void,
+  json: boolean,
+): Promise<number> {
+  const words = args.filter(w => w !== '--json' && w !== '--')
+  const key = (words[0] ?? '').trim().toLowerCase()
+  if (words.length !== 1 || !THREAD_KEY.test(key)) {
+    const message = "usage: board thread open <key> (on a node, the thread's full key, as atlas-12)"
+    if (json) out(JSON.stringify({ ok: false, error: 'usage', message }))
+    else (ctx.err ?? console.error)(message)
+    return 1
+  }
+  const url = threadLink(`http://127.0.0.1:${typeof ctx.cfg.port === 'number' ? ctx.cfg.port : 12422}/`, key)
+  const r = ctx.openBoard ? await ctx.openBoard(key) : { ok: false as const, error: 'cannot open the board' }
+  if (json) out(JSON.stringify({ ok: r.ok, key, url, ...(!r.ok && { message: r.error }) }))
+  else out(r.ok ? `ok · ${key} · ${url}` : `${r.error} · ${key} · ${url}`)
+  return 0
 }
 
 /**
@@ -433,6 +530,18 @@ async function forward(
     return 1
   }
   const actor = ctx.actor
+  // Outside a session (#797): a read goes up the relay as the owner's, as `board time` does there.
+  if (actor.kind !== 'session' && OWNER_THREAD_SUBS.has(sub))
+    return forwardNodeCall({
+      cmd: 'thread',
+      argv: [sub, ...args],
+      session: null,
+      port: ctx.cfg.port,
+      json,
+      callOwner: ctx.callOwner,
+      out,
+      err,
+    })
   if (actor.kind !== 'session')
     return fail(
       'no_session',
@@ -462,23 +571,33 @@ async function forward(
   }
   const answer = await (ctx.call ?? callBoard(ctx.cfg.port))(body)
   if (!answer) return fail('board', 'the board does not run on this computer: nothing was sent')
-  // The question on this session's card, as a local ask puts it there; the card rides to the master.
+  // The question on this session's card, as a local ask puts it there; the card rides to the master,
+  // with the decision the master holds for it when it asked with options (#781).
+  const answered = answer.state === 'answered' ? (answer.decision ?? null) : null
   const asked = (): void => {
     if (sub !== 'ask') return
-    const question = args
+    const question = withoutDecisionFlags(args)
       .filter(a => a !== '--json' && a !== '--')
       .slice(1)
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim()
-    if (question) ctx.setAsk?.(question)
+    if (!question) return
+    if (answered && ctx.setNodeAsk) ctx.setNodeAsk(question, answered)
+    else ctx.setAsk?.(question)
   }
   if (answer.state === 'answered') {
     for (const line of answer.out) out(line)
     for (const line of answer.err) err(line)
-    if (answer.code === 0) asked()
+    if (answer.code === 0) {
+      asked()
+      if (answer.settled && ctx.clearNodeAsk) ctx.clearNodeAsk(answer.settled)
+    }
     return answer.code
   }
+  // A question with options (#784) needs the master now: never kept to go later without its options.
+  const withOptions = sub === 'ask' && hasDecisionFlags(argv)
+  if (withOptions) return fail('unreachable', 'the head is not reachable, ask again later')
   if (answer.state === 'kept') {
     asked()
     if (json) out(JSON.stringify({ ok: true, kept: true, id: answer.id }))
@@ -502,7 +621,11 @@ function hideVerifiers(db: BoardDb, line: string, self: string): string {
   return out
 }
 
+const looksLikePeer = (word: string): boolean => word.includes('@') && !parseNodeKey(word)
+
 class Run {
+  exitCode = 0
+
   constructor(
     readonly db: BoardDb,
     readonly cfg: ThreadsConfig,
@@ -547,18 +670,48 @@ class Run {
     return p
   }
 
+  async notifyTargets(words: readonly string[], priv: boolean): Promise<NotifyTarget[]> {
+    const out: NotifyTarget[] = []
+    for (const raw of words) {
+      const word = raw.trim()
+      if (!word) throw new Usage('--notify needs a session')
+      const found = this.ctx.findNotify
+        ? await this.ctx.findNotify(word)
+        : await this.ctx.findSession(word).then(p => (p?.kind === 'session' ? { key: p.key, name: p.name } : null))
+      if (!found) {
+        if (looksLikePeer(word))
+          throw new ThreadError(
+            priv ? 'private_notify' : 'notify',
+            priv
+              ? `--notify: a private entry may notify only sessions of this board, never a hub peer ("${word}")`
+              : `--notify: "${word}" is a hub peer; only sessions of this board can be notified`,
+          )
+        throw new ThreadError('no_session', `--notify: no session "${word}" on the board`)
+      }
+      out.push(found)
+    }
+    return out
+  }
+
   /** A write's one line, or its JSON; an entry of a shared thread is sent first (#394), and how it went said. */
   async wrote(w: Written, extra: string[] = []): Promise<void> {
+    const failed = w.notifyFailed ?? []
+    if (failed.length) this.exitCode = 1
     const sent =
       w.entry.out === 'queued'
         ? await (this.ctx.sendOut?.(w.head.id, w.entry.id) ?? Promise.resolve(null)).catch(() => null)
         : w.entry.out === 'held'
           ? { out: 'held', reason: "the owner's own: send it from the board's page" }
           : undefined
-    if (this.json)
+    if (this.json) {
       this.out(
         JSON.stringify({
-          ok: true,
+          ok: failed.length === 0,
+          ...(failed.length && {
+            error: 'notify_failed',
+            message: `not delivered to ${failed.map(partyName).join(', ')}`,
+            notDelivered: failed,
+          }),
           thread: w.head,
           entry: w.entry,
           told: w.told.length,
@@ -567,15 +720,17 @@ class Run {
           ...(w.sameRef && { sameRef: w.sameRef }),
         }),
       )
-    else
-      this.out(
-        writeLine(w.head, [
-          ...extra,
-          ...(sent !== undefined ? [sentWords(sent)] : []),
-          ...(w.untold ? [`${w.untold} watching not told: they read board thread changes`] : []),
-          ...sameRefNote(w.sameRef),
-        ]),
-      )
+      return
+    }
+    this.out(
+      writeLine(w.head, [
+        ...extra,
+        ...(sent !== undefined ? [sentWords(sent)] : []),
+        ...(w.untold ? [`${w.untold} watching not told: they read board thread changes`] : []),
+        ...sameRefNote(w.sameRef),
+      ]),
+    )
+    if (failed.length) (this.ctx.err ?? console.error)(`not delivered to ${failed.map(partyName).join(', ')}`)
   }
 
   async dispatch(sub: string): Promise<void> {
@@ -584,26 +739,41 @@ class Run {
       case 'new': {
         const title = a.words.join(' ')
         if (!title.trim()) throw new Usage('usage: board thread new [--lane <id>] "<title>"')
-        const lane = a.one('--lane') ?? this.ctx.lane
-        if (!lane)
-          throw new ThreadError('no_lane', 'this session has no lane: board cat <id> first, or give --lane <id>')
+        const explicitLane = a.one('--lane')
         const parentWord = a.one('--parent')
         const parent = parentWord ? this.thread(parentWord) : null
         const toWord = a.one('--to')
         const to = toWord ? await this.party(toWord, '--to') : null
+        const rawToLane =
+          !explicitLane && to?.kind === 'session' && this.ctx.sessionLane ? await this.ctx.sessionLane(to.key) : null
+        const toLane = rawToLane && LANE.test(rawToLane.toLowerCase()) ? rawToLane.toLowerCase() : null
+        const lane = explicitLane ?? toLane ?? this.ctx.lane
+        if (!lane)
+          throw new ThreadError('no_lane', 'this session has no lane: board cat <id> first, or give --lane <id>')
+        const laneDefault = !explicitLane && !toLane
         const ref = a.one('--ref')
         const accept = a.all('--accept')
+        const notify = await this.notifyTargets(a.all('--notify'), false)
         const w = newThread(this.write, {
           lane,
           title,
           parent,
           to,
           doing: a.has('--doing'),
+          ...(a.has('--continue') && {
+            continueLocal: true,
+            continuationAgent: to?.kind === 'session' ? ((await this.ctx.sessionAgent?.(to.key)) ?? null) : null,
+          }),
+          ...(laneDefault && { laneDefault: true }),
           ...(ref !== undefined && { ref }),
           ...(a.has('--verify') && { verify: true }),
           ...(accept.length && { accept }),
+          ...(notify.length && { notify }),
         })
-        return this.wrote(w, w.head.assignee ? [partyName(w.head.assignee)] : [])
+        return this.wrote(w, [
+          ...(w.head.assignee ? [partyName(w.head.assignee)] : []),
+          ...(w.entry.notified?.length ? [`notified: ${w.entry.notified.map(partyName).join(', ')}`] : []),
+        ])
       }
       case 'post':
       case 'done': {
@@ -613,6 +783,12 @@ class Run {
         const status = sub === 'done' ? 'done' : a.one('--status')
         if (status !== undefined && !isThreadStatus(status))
           throw new Usage(`--status is next, doing, waiting, owner, done or dropped, not "${status}"`)
+        const actorKey = this.ctx.actor.kind === 'session' ? this.ctx.actor.key : null
+        const settle = sub === 'post' && a.has('--settle')
+        if (settle) {
+          if (!actorKey) throw new ThreadError('no_session', '--settle is for the session that asked')
+          if (status === 'owner') throw new Usage('--settle cannot go with --status owner')
+        }
         const reply = a.one('--reply')
         const files = a.all('--file')
         // done's words are its summary, unless --summary gives one: then they are a note.
@@ -620,21 +796,75 @@ class Run {
         const note = sub === 'done' && a.one('--summary') === undefined ? '' : text
         const waiting = a.one('--waiting')
         const state = a.one('--state')
+        if (state !== undefined && !this.cfg.cases && !pairedCheckpointWriter(head, this.ctx.actor))
+          throw unknownFlag(sub, '--state')
+        const needPrev = settle || head.status === 'owner' || status === 'done' || status === 'dropped'
+        const prevEntries = needPrev ? entriesOf(this.db, head.id) : []
+        const prevAsk = needPrev ? openAsk(head, prevEntries) : null
+        if (settle && actorKey && prevAsk && !isSession(prevAsk.author, actorKey))
+          throw new ThreadError('not_asker', `${head.key}'s open question is ${partyName(prevAsk.author)}'s, not yours`)
+        let effectiveStatus = status
+        let effectiveWaiting = waiting
+        if (
+          settle &&
+          prevAsk &&
+          actorKey &&
+          isSession(prevAsk.author, actorKey) &&
+          status === undefined &&
+          waiting === undefined
+        ) {
+          const before = beforeAsk(head, prevEntries, prevAsk)
+          effectiveStatus = before.status
+          if (before.status === 'waiting' && before.waitingOn) effectiveWaiting = before.waitingOn
+        }
+        const notify = await this.notifyTargets(a.all('--notify'), a.has('--private'))
         const w = postEntry(this.write, head, {
           ...(state !== undefined && { state }),
           text: note,
-          ...(status && { status }),
+          ...(effectiveStatus && { status: effectiveStatus }),
           ...(summary !== undefined && { summary }),
-          ...(waiting !== undefined && { waitingOn: waiting }),
+          ...(effectiveWaiting !== undefined && { waitingOn: effectiveWaiting }),
           files,
           links: a.all('--link'),
           ...(reply && { replyTo: findEntry(this.db, head.id, reply).id }),
           ...(a.has('--private') && { private: true }),
           ...(a.all('--accept').length && { accept: a.all('--accept') }),
           ...(sub === 'post' && this.write.actor.kind === 'owner' && { directOwner: true }),
+          ...(notify.length && { notify }),
         })
+        const askInfo =
+          prevAsk?.author.kind === 'session'
+            ? { question: oneLine(prevAsk.text, WAITING_MAX), asker: prevAsk.author.key }
+            : {}
+        if (settle && actorKey) {
+          await this.ctx.settleAsk?.({
+            thread: head.id,
+            session: actorKey,
+            ...(prevAsk && isSession(prevAsk.author, actorKey)
+              ? { question: oneLine(prevAsk.text, WAITING_MAX), asker: actorKey }
+              : {}),
+          })
+        } else if (!isOpen(w.head.status) || (head.status === 'owner' && w.head.status !== 'owner')) {
+          await this.ctx.settleAsk?.({ thread: head.id, ...askInfo })
+        } else if (
+          actorKey &&
+          w.head.proposed &&
+          (!head.proposed || w.head.proposed.at !== head.proposed.at) &&
+          isSession(w.head.proposed.by, actorKey)
+        ) {
+          await this.ctx.settleAsk?.({
+            thread: head.id,
+            session: actorKey,
+            ...(prevAsk && isSession(prevAsk.author, actorKey)
+              ? { question: oneLine(prevAsk.text, WAITING_MAX), asker: actorKey }
+              : {}),
+          })
+        }
         const n = w.entry.files?.length ?? 0
-        return this.wrote(w, n ? [`${n} ${n === 1 ? 'file' : 'files'}`] : [])
+        return this.wrote(w, [
+          ...(n ? [`${n} ${n === 1 ? 'file' : 'files'}`] : []),
+          ...(w.entry.notified?.length ? [`notified: ${w.entry.notified.map(partyName).join(', ')}`] : []),
+        ])
       }
       case 'ask': {
         const [key, ...words] = a.words
@@ -674,19 +904,36 @@ class Run {
       }
       case 'set': {
         const head = this.thread(a.words[0])
-        const assignee = a.one('--assignee')
+        const assigneeWord = a.one('--assignee')
         const parent = a.one('--parent')
         const title = a.one('--title')
         const lane = a.one('--lane')
         const ref = a.one('--ref')
+        const continuation = a.one('--continue')
+        if (continuation !== undefined && continuation !== 'on' && continuation !== 'off')
+          throw new Usage('--continue is on or off')
         const verify = a.one('--verify')
         if (verify !== undefined && verify !== 'on' && verify !== 'off')
           throw new Usage(`--verify is on or off, not "${verify}"`)
+        const assignee = assigneeWord !== undefined ? await this.party(assigneeWord, '--assignee') : undefined
+        const assigneeLane =
+          lane === undefined && assignee?.kind === 'session' && this.ctx.sessionLane
+            ? await this.ctx.sessionLane(assignee.key)
+            : undefined
+        const continuationHolder = assignee === undefined ? head.assignee : assignee
         const w = setFields(this.write, head, {
+          ...(continuation === 'on' && {
+            continuationAgent:
+              continuationHolder?.kind === 'session'
+                ? ((await this.ctx.sessionAgent?.(continuationHolder.key)) ?? null)
+                : null,
+          }),
           ...(ref !== undefined && { ref: ref.trim().toLowerCase() === 'none' ? null : ref }),
           ...(verify !== undefined && { verify: verify === 'on' }),
+          ...(continuation !== undefined && { continueLocal: continuation === 'on' }),
           ...(title !== undefined && { title }),
-          ...(assignee !== undefined && { assignee: await this.party(assignee, '--assignee') }),
+          ...(assignee !== undefined && { assignee }),
+          ...(assigneeLane && { assigneeLane }),
           ...(lane !== undefined && { lane }),
           ...(parent !== undefined && {
             parent: parent.toLowerCase() === 'none' ? null : this.thread(parent),
@@ -762,12 +1009,25 @@ class Run {
     }
   }
 
+  async resolveFiles(entries: readonly ThreadEntry[]): Promise<(f: ThreadFile) => string> {
+    const map = new Map<string, string>()
+    if (this.ctx.resolveFile) {
+      for (const e of entries) {
+        for (const f of e.files ?? []) {
+          if (!map.has(f.ref)) map.set(f.ref, await this.ctx.resolveFile(f, filePath(f.ref, this.ctx.state)))
+        }
+      }
+    }
+    return f => map.get(f.ref) ?? filePath(f.ref, this.ctx.state)
+  }
+
   /** `brief <key>` (#488): the case for a fresh session, without a model (core/work-cases.ts caseBriefText). */
   async brief(): Promise<void> {
     const head = this.thread(this.a.words[0])
     if (this.a.words.length > 1) throw new Usage('usage: board thread brief <key>')
     const c = await readCase(this.db, head, this.ctx.cases ?? {})
     const parent = head.parent ? getThread(this.db, head.parent) : null
+    const fileAt = await this.resolveFiles(c.entries)
     const text = caseBriefText({
       head,
       entries: c.entries,
@@ -776,7 +1036,7 @@ class Run {
       reminders: c.reminders,
       link: threadLink(this.base, head.key),
       now: this.now,
-      fileAt: f => filePath(f.ref, this.ctx.state),
+      fileAt,
       keyOfId: id => getThread(this.db, id)?.key ?? id.slice(0, 8),
       parentKey: parent?.key ?? null,
     })
@@ -813,6 +1073,7 @@ class Run {
     // thread that is no case is shown as before, and nobody is asked where its sessions are.
     const c =
       this.cfg.cases && isCase(head) ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false }) : null
+    const fileAt = await this.resolveFiles(entries)
     if (this.json) {
       this.out(
         JSON.stringify({
@@ -826,7 +1087,7 @@ class Run {
           children: kids.map(k => ({ key: k.key, status: k.status, title: k.title })),
           entries: entries.map(e => ({
             ...e,
-            ...(e.files && { files: e.files.map(f => ({ ...f, path: filePath(f.ref, this.ctx.state) })) }),
+            ...(e.files && { files: e.files.map(f => ({ name: f.name, size: f.size, ref: f.ref, path: fileAt(f) })) }),
           })),
           earlier: Math.max(0, total - entries.length),
         }),
@@ -841,7 +1102,7 @@ class Run {
         children: { done: kids.filter(k => k.status === 'done').length, all: kids.length },
         earlier: Math.max(0, total - entries.length),
         keyOfId: id => getThread(this.db, id)?.key ?? id.slice(0, 8),
-        fileAt: f => filePath(f.ref, this.ctx.state),
+        fileAt,
         full,
         ...(sharingOf(head) && { shared: true }),
         ...(c && { caseLines: caseHeadLines(head, c.sessions, c.live, this.now) }),

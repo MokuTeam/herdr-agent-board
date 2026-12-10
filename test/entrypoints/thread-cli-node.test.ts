@@ -3,6 +3,8 @@
 // the master answered; this computer's database is never opened. Without `node` each command runs
 // as it always has, with no request to any board on its way. The running pair is in
 // test/server/node-uplink.test.ts.
+// `board thread open` on a node (#849) stays on the node: its board window raised and the thread shown
+// there (web-open.ts, the reveal through the master: test/server/node-reveal.test.ts); nothing goes up.
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -176,6 +178,7 @@ test('fileArgs: the value of each --file of a post or a done, as the command rea
   expect(fileArgs('done', ['k', '--file', 'a', 'summary'])).toEqual([2])
   // A value of another flag, and text after a lone --, are none.
   expect(fileArgs('post', ['k', '--summary', '--file', '--waiting', 'x'])).toEqual([])
+  expect(fileArgs('post', ['k', '--notify', '--file', '--file', 'a'])).toEqual([4])
   expect(fileArgs('post', ['k', '--', '--file', 'a'])).toEqual([])
   expect(fileArgs('post', ['k', '--file'])).toEqual([])
   // Commands that take no file.
@@ -195,6 +198,7 @@ test('board cal on a node forwards over the uplink, checks session, carries push
     } = {},
   ) => {
     const calls: NodeCall[] = []
+    const owners: { cmd: string; argv: string[]; lane?: string }[] = []
     const out: string[] = []
     const err: string[] = []
     const code = await calCmd(args, {
@@ -207,8 +211,12 @@ test('board cal on a node forwards over the uplink, checks session, carries push
         calls.push(body)
         return o.answer === undefined ? { state: 'answered', code: 0, out: ['ok'], err: [] } : o.answer
       },
+      callOwner: async body => {
+        owners.push(body)
+        return o.answer === undefined ? { state: 'answered', code: 0, out: ['owner ok'], err: [] } : o.answer
+      },
     })
-    return { code, out, err, calls }
+    return { code, out, err, calls, owners }
   }
 
   // Forwarding a read (no call id) and a write (remembered UUID call id) even when calendar is off on the node.
@@ -258,12 +266,16 @@ test('board cal on a node forwards over the uplink, checks session, carries push
   const unreach = await runCal(['list'], { answer: { state: 'unreachable' } })
   expect(unreach).toMatchObject({ code: 1, err: ["the board's computer is not reachable"] })
 
+  // Outside a session (#780): the owner's, up the relay, never the uplink.
   const asUser = await runCal(['list'], { actor: 'user' })
   expect(asUser.calls).toEqual([])
-  expect(asUser).toMatchObject({
-    code: 1,
-    err: ["run it from a session: on a node, board cal goes to the board's computer as a session's"],
-  })
+  expect(asUser.owners).toEqual([{ cmd: 'cal', argv: ['list'], lane: 'atlas' }])
+  expect(asUser).toMatchObject({ code: 0, out: ['owner ok'], err: [] })
+  // A push carries a file: outside a session it is refused here, before anything goes up.
+  const ownerPush = await runCal(['push', '--file', 'events.json'], { actor: 'user' })
+  expect(ownerPush.owners).toEqual([])
+  expect(ownerPush.calls).toEqual([])
+  expect(ownerPush.code).toBe(1)
 
   // Help stays local even on a node.
   const help = await runCal(['--help'])
@@ -328,6 +340,7 @@ test('board time on a node forwards all subcommands over the uplink, checks sess
     } = {},
   ) => {
     const calls: NodeCall[] = []
+    const owners: { cmd: string; argv: string[]; lane?: string }[] = []
     const out: string[] = []
     const err: string[] = []
     const code = await timeCmd(args, {
@@ -340,8 +353,12 @@ test('board time on a node forwards all subcommands over the uplink, checks sess
         calls.push(body)
         return o.answer === undefined ? { state: 'answered', code: 0, out: ['ok'], err: [] } : o.answer
       },
+      callOwner: async body => {
+        owners.push(body)
+        return o.answer === undefined ? { state: 'answered', code: 0, out: ['owner ok'], err: [] } : o.answer
+      },
     })
-    return { code, out, err, calls }
+    return { code, out, err, calls, owners }
   }
 
   // Forwarding a write (remembered UUID id) and a read (no id) with session and lane, even when time is off on the node.
@@ -396,12 +413,16 @@ test('board time on a node forwards all subcommands over the uplink, checks sess
   })
   const noBoard = await runTime(['list'], { answer: null })
   expect(noBoard).toMatchObject({ code: 1, err: ['the board does not run on this computer: nothing was sent'] })
+  // Outside a session (#780): the owner's, up the relay, never the uplink; an import's file stays with a session.
   const asUser = await runTime(['list'], { actor: 'user' })
   expect(asUser.calls).toEqual([])
-  expect(asUser).toMatchObject({
-    code: 1,
-    err: ["run it from a session: on a node, board time goes to the board's computer as a session's"],
-  })
+  expect(asUser.owners).toEqual([{ cmd: 'time', argv: ['list'], lane: 'atlas' }])
+  expect(asUser).toMatchObject({ code: 0, out: ['owner ok'], err: [] })
+  const ownerAway = await runTime(['list', '--json'], { actor: 'user', answer: { state: 'unreachable' } })
+  expect(JSON.parse(ownerAway.out[0] ?? '{}')).toMatchObject({ ok: false, error: 'unreachable' })
+  const ownerImport = await runTime(['import', 'entries.csv'], { actor: 'user' })
+  expect(ownerImport.owners).toEqual([])
+  expect(ownerImport.code).toBe(1)
 
   // Help stays local even on a node.
   const help = await runTime(['add', '--help'])
@@ -448,4 +469,100 @@ test('case files on a node: --ref, --state and brief go to the master as typed; 
   const r = await run(['post', 'atlas-1', '--state', '--file', '--file', 'r.md'])
   expect(r.calls[0]?.files).toEqual([resolve('r.md')])
   expect(nothingWritten()).toBe(true)
+})
+
+test('outside a session on a node, a thread read goes up the relay as the owner; nothing is opened here (#797)', async () => {
+  isolatedHome()
+  const owners: unknown[] = []
+  const r = await run(['list', '--json'], {
+    actor: { kind: 'owner' },
+    over: {
+      callOwner: async body => {
+        owners.push(body)
+        return { state: 'answered', code: 0, out: ['{"ok":true,"threads":[]}'], err: [] }
+      },
+    },
+  })
+  expect(r).toMatchObject({ code: 0, out: ['{"ok":true,"threads":[]}'], calls: [] })
+  expect(owners).toEqual([{ cmd: 'thread', argv: ['list', '--json'] }])
+  expect(nothingWritten()).toBe(true)
+  // The master away: said in words, as for board time.
+  const away = await run(['show', 'atlas-1'], {
+    actor: { kind: 'owner' },
+    over: { callOwner: async () => ({ state: 'unreachable' }) },
+  })
+  expect(away).toMatchObject({ code: 1, calls: [], err: ["the board's computer is not reachable"] })
+  // A write still needs a session, and nothing goes either way.
+  const post = await run(['post', 'atlas-1', 'x'], {
+    actor: { kind: 'owner' },
+    over: { callOwner: async () => Promise.reject(new Error('never')) },
+  })
+  expect(post).toMatchObject({ code: 1, calls: [] })
+})
+
+test('on a node, board thread open stays here: the board window and the thread in it, nothing sent to the master', async () => {
+  isolatedHome()
+  for (const actor of [me, { kind: 'owner' } as unknown as Party]) {
+    const opened: string[] = []
+    const owner: unknown[] = []
+    const r = await run(['open', 'Atlas-12'], {
+      actor,
+      over: {
+        openBoard: async key => {
+          opened.push(key)
+          return { ok: true, url: 'http://127.0.0.1:12422/' }
+        },
+        callOwner: async body => {
+          owner.push(body)
+          return { state: 'answered', code: 0, out: [], err: [] }
+        },
+      },
+    })
+    expect(r).toMatchObject({ code: 0, out: ['ok · atlas-12 · http://127.0.0.1:12422/#thread=atlas-12'], err: [] })
+    expect(opened).toEqual(['atlas-12'])
+    expect(r.calls).toEqual([])
+    expect(owner).toEqual([])
+  }
+  // --json, a peer's key, the port of this board.
+  const opened: string[] = []
+  const j = await run(['open', 'atlas-12@peer_1', '--json'], {
+    cfg: { node: NODE, port: 12500 },
+    over: {
+      openBoard: async key => {
+        opened.push(key)
+        return { ok: true, url: 'http://127.0.0.1:12500/' }
+      },
+    },
+  })
+  expect(j.out.map(l => JSON.parse(l))).toEqual([
+    { ok: true, key: 'atlas-12@peer_1', url: 'http://127.0.0.1:12500/#thread=atlas-12%40peer_1' },
+  ])
+  expect(opened).toEqual(['atlas-12@peer_1'])
+  expect(j.calls).toEqual([])
+  expect(nothingWritten()).toBe(true)
+})
+
+test("on a node, board thread open says what the board said when it could not, and wants the thread's full key", async () => {
+  isolatedHome()
+  const failed = await run(['open', 'atlas-12'], {
+    over: { openBoard: async () => ({ ok: false, error: 'The board is not running' }) },
+  })
+  expect(failed).toMatchObject({
+    code: 0,
+    out: ['The board is not running · atlas-12 · http://127.0.0.1:12422/#thread=atlas-12'],
+  })
+  expect(failed.calls).toEqual([])
+  for (const args of [['open'], ['open', '12'], ['open', 'not a key'], ['open', 'atlas-12', 'atlas-13']]) {
+    let asked = 0
+    const r = await run(args, {
+      over: {
+        openBoard: async () => {
+          asked++
+          return { ok: true, url: '' }
+        },
+      },
+    })
+    expect([args, r.code, asked, r.calls.length]).toEqual([args, 1, 0, 0])
+    expect(r.err.join('\n')).toContain("the thread's full key")
+  }
 })

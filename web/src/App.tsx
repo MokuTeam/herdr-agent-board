@@ -8,11 +8,15 @@
 // server's page, its state (Settings → Server…, the head's chip).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Board } from './components/Board.tsx'
+import { BrowserView } from './components/browser/BrowserView.tsx'
 import type { CalendarFocus } from './components/calendar/CalendarPanel.tsx'
 import { Reminders } from './components/calendar/Reminders.tsx'
 import { FileChips } from './components/files/FileChip.tsx'
+import { PictureLook } from './components/files/PictureLook.tsx'
 import { QuickLook } from './components/files/QuickLook.tsx'
 import { ForkPop } from './components/fork/ForkPop.tsx'
+import { HandoffPop } from './components/fork/HandoffPop.tsx'
+import { SwitchPop } from './components/fork/SwitchPop.tsx'
 import { HelpersWindow } from './components/helpers/HelpersWindow.tsx'
 import { AwayStrip } from './components/journal/AwayStrip.tsx'
 import { closeLimits, LimitsPop } from './components/LimitsPop.tsx'
@@ -25,6 +29,8 @@ import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
 import { SetupPop } from './components/SetupPop.tsx'
 import { SidePanels } from './components/SidePanels.tsx'
+import { SleighBells } from './components/SleighBells.tsx'
+import { SnowCanvas } from './components/SnowCanvas.tsx'
 import { LoginFills, loginFillsOf } from './components/secrets/LoginFill.tsx'
 import { LoginSaves, loginSavesOf } from './components/secrets/LoginSave.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
@@ -33,12 +39,14 @@ import { Toolbar } from './components/Toolbar.tsx'
 import { Terminal } from './components/terminal/Terminal.tsx'
 import { useArchive } from './hooks/useArchive.ts'
 import { useBoardKeys } from './hooks/useBoardKeys.ts'
+import { useBrowserView } from './hooks/useBrowserView.ts'
 import { useContextMenus } from './hooks/useContextMenus.ts'
 import { useDecisions } from './hooks/useDecisions.ts'
 import { useDialogHistory } from './hooks/useDialogHistory.ts'
 import { useFileChips } from './hooks/useFileChips.ts'
 import { useFileLinks } from './hooks/useFileLinks.ts'
 import { useFork } from './hooks/useFork.ts'
+import { useHandoff } from './hooks/useHandoff.ts'
 import { useHelpers } from './hooks/useHelpers.ts'
 import { useJournal } from './hooks/useJournal.ts'
 import { useLaunch } from './hooks/useLaunch.ts'
@@ -55,6 +63,7 @@ import { useSchedule } from './hooks/useSchedule.ts'
 import { useSegmentPicks } from './hooks/useSegmentPicks.ts'
 import { useSettingsMenu } from './hooks/useSettingsMenu.ts'
 import { useSetupNote } from './hooks/useSetupNote.ts'
+import { useSwitch } from './hooks/useSwitch.ts'
 import { useTerminal } from './hooks/useTerminal.ts'
 import { useTerminalKeys } from './hooks/useTerminalKeys.ts'
 import { useThreadLinks } from './hooks/useThreadLinks.ts'
@@ -63,7 +72,8 @@ import { useTodos } from './hooks/useTodos.ts'
 import { useToolbarMenu } from './hooks/useToolbarMore.ts'
 import { useT } from './i18n/I18nProvider.tsx'
 import { linkDecisionsSheet } from './models/decisions.ts'
-import { pageLayers } from './models/lifecycle.ts'
+import { pageLayers, withLayerAfter } from './models/lifecycle.ts'
+import { backupAlert } from './models/master-owned.ts'
 import { adminHere, keptAuth, remotePage } from './models/remote-page.ts'
 import { offersServer } from './models/server-state.ts'
 import {
@@ -78,7 +88,9 @@ import { proposedCount } from './models/todos.ts'
 import { scheduleBadge } from './models/toolbar.ts'
 import { isWakeView, noteShown } from './models/wake.ts'
 import { useBoardContext } from './state/BoardProvider.tsx'
+import { filesLayer, pictureLook, pictureOpen } from './state/picture-look.ts'
 import { storage } from './state/storage.ts'
+import { useStore } from './state/store.ts'
 
 type SettingsChild =
   | 'profiles'
@@ -284,6 +296,10 @@ export function App() {
   const archive = useArchive()
   // A fork of a session in a new tab: its window, out of the button or the card it was asked from.
   const fork = useFork()
+  // Hand off a session to another agent or Claude profile (#634).
+  const handoff = useHandoff()
+  // Move a session to the other agent in its own pane, with its whole conversation (#1119).
+  const switcher = useSwitch()
   // The launch window, and the cards of sessions on their way; without fresh data the board says why.
   // Retry on a fork opens its window again with what it was given.
   const launch = useLaunch({
@@ -297,9 +313,14 @@ export function App() {
   // Paths in the chat become chips; a chip, the sheet's Changes and History open the quick look.
   const chips = useFileChips()
   const quickLook = useQuickLook(chips.upgrade)
+  // A picture from a Team message full size over the panel, on the phone's page (#873).
+  const picture = useStore(pictureLook)
+  const pictureShown = !!picture && !picture.closing
   const openUrl = useFileLinks(quickLook.look)
   // A shell in the session's folder, or the session's own terminal, live in a window.
   const terminal = useTerminal(href => void openUrl(href))
+  // Live view and input takeover of a session's active browser tab (#1185).
+  const browser = useBrowserView()
   // Subagents, forks, workflow agents and teammates of the session in the sheet: the list, and one
   // helper's conversation drawn as the session's is.
   const helpers = useHelpers()
@@ -320,7 +341,13 @@ export function App() {
     rename: rename.start,
     launch: launch.menus,
     terminal: terminal.openTerminal,
+    browser: browser.openBrowser,
     fork: fork.show,
+    handoff: handoff.show,
+    switchAgent: switcher.show,
+    // Arms the card's Give up, whose next press gives up (#1119): giving up cannot be taken back.
+    giveUpMove: key => switcher.armGiveUp(key),
+    gaveUp: switcher.gaveUp,
     archive,
   })
   // Settings (the gear): light or dark, the language, where the panels sit, sleeping sessions, the profiles.
@@ -413,11 +440,19 @@ export function App() {
     openNextAttention,
     newSession,
     // They take their keys first; the terminal window too, even while its screen has not the keys.
-    layerOpen: () => menus.menu.isOpen() || launch.isOpen() || terminal.isOpen() || helpers.isOpen() || fork.isOpen(),
-    quickLookOpen: quickLook.isOpen,
+    layerOpen: () =>
+      menus.menu.isOpen() ||
+      launch.isOpen() ||
+      terminal.engine.blocksBoardKeys() ||
+      browser.engine.blocksBoardKeys() ||
+      helpers.isOpen() ||
+      fork.isOpen() ||
+      switcher.isOpen(),
+    quickLookOpen: () => quickLook.isOpen() || pictureOpen(),
     panelOpen: () => !!panels.place.openPanel(),
     closePanel: () => {
-      if (!backToSettings()) panels.closeOpen()
+      if (backToSettings()) return
+      ;(panels.place.focusedPanel(document.activeElement) ?? panels.place.sidebarPanel())?.close()
     },
     rename: rename.start,
     sessionPanelOpen: () => !!panels.place.openPanel(),
@@ -430,11 +465,12 @@ export function App() {
   // Layers above the board, topmost first (models/lifecycle.ts PAGE_LAYERS): Back on a phone
   // closes them one at a time (the quick look and the helpers window a step at a time), and on
   // any viewport steps back from an inner Settings page to the Settings list (#679).
-  useDialogHistory(
+  const dialogLayers = withLayerAfter(
     pageLayers({
       menu: { open: menus.open, close: () => menus.menu.close() },
       launch: { open: launch.shown, close: launch.close },
-      files: { open: quickLook.open, close: quickLook.back },
+      // The picture look is a file shown over the board too: Back closes it first.
+      files: filesLayer(quickLook, pictureShown),
       terminal: { open: terminal.open, close: terminal.close },
       helpers: { open: helpers.open, close: helpers.back },
       limits: { open: ui.limitsOpen, close: () => closeLimits(dispatch, limitsAnchor, true) },
@@ -442,12 +478,14 @@ export function App() {
       panels: {
         open: panels.open,
         close: () => {
-          if (!backToSettings()) panels.closeOpen()
+          if (!backToSettings()) panels.place.sidebarPanel()?.close()
         },
       },
     }),
-    { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null },
+    'terminal',
+    { open: browser.open, close: browser.close },
   )
+  useDialogHistory(dialogLayers, { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null })
   // A card kept in sight while the board makes room for a panel stays below the toolbar.
   useEffect(() => {
     panels.place.boardTop = () => document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? 0
@@ -463,7 +501,8 @@ export function App() {
 
   // Wake's alert where its switches are: this computer's page, owner-admin (#694), the board's own server.
   const wakeDown = offersWakeSettings(!adminHere(), data) && isWakeView(data?.wake) && noteShown(data.wake, now)
-  const systemAlert = setup.shown || !!data?.backup?.problem || wakeDown
+  // On a node the master backs up (#777): its own backup's problem is no alert here (#797).
+  const systemAlert = setup.shown || backupAlert(data) || wakeDown
   const sched = scheduleBadge(data?.schedules ?? [], now)
   const railAlert =
     systemAlert ||
@@ -507,7 +546,7 @@ export function App() {
         drawerOpen={drawerOpen}
         onCloseDrawer={() => setDrawerOpen(false)}
         activePlace={activePlace}
-        onBoard={() => panels.closeOpen()}
+        onBoard={() => panels.place.sidebarPanel()?.close()}
         {...(decisionsOn && { onDecisions: () => setDecisionsOpen(was => !was) })}
         {...(threads && { onThreads: () => threads.setShown(!threads.shown) })}
         {...(offersTeam(data) && { onTeam: () => (team ? setTeam(false) : openTeam()) })}
@@ -556,6 +595,8 @@ export function App() {
           railAlert={railAlert}
         />
         <AwayStrip journal={journal} />
+        <SnowCanvas />
+        <SleighBells />
         <Board
           onNewSession={newSession}
           onLaneHead={openCategories}
@@ -567,6 +608,9 @@ export function App() {
           launch={launch.slots}
           takeovers={launch.takeovers}
           archive={archive}
+          onHandoff={handoff.show}
+          onGiveUp={key => void switcher.giveUp(key)}
+          onBrowser={browser.openBrowser}
         />
       </div>
       <SidePanels
@@ -765,6 +809,7 @@ export function App() {
           onRename: rename.start,
           onRenameWorkspace: (key, name) => rename.start(key, name, 'workspace'),
           onTerminal: terminal.openTerminal,
+          onBrowser: browser.openBrowser,
           helpers,
           onArchive: key => void archive.archiveSession(key),
           onFork: fork.show,
@@ -781,11 +826,16 @@ export function App() {
       <SetupPop setup={setup} />
       <FileChips chips={chips} />
       <QuickLook engine={quickLook.engine} />
+      {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
+      {remotePage() && <PictureLook />}
       <Terminal engine={terminal.engine} />
+      <BrowserView engine={browser.engine} />
       <HelpersWindow engine={helpers.engine} upgrade={chips.upgrade} />
       <LaunchDialog launch={launch.dialog} refs={launch.refs} />
       {/* Only while it is open or folding away: the page is as it was otherwise. */}
       {!fork.hidden && <ForkPop fork={fork} />}
+      {!handoff.hidden && <HandoffPop handoff={handoff} />}
+      {!switcher.hidden && <SwitchPop switcher={switcher} />}
       <ContextMenu engine={menus.menu} />
       <RenameField rename={rename} />
       {data?.calendar && <Reminders onOpen={showEvent} />}

@@ -6,24 +6,29 @@
 // Time tracking…, Sleep and wake…'s switches and Server… (models/settings-menu.ts offersSecrets,
 // offersBackup, offersTimeSettings, offersWakeSettings; models/server-state.ts offersServer), and
 // Passwords with its vault (offersVault); never Remote access… there (offersAccess).
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FOLD_MODES, type FoldMode } from '../../../../src/core/fold-mode.ts'
 import { LANGUAGES } from '../../../../src/core/i18n/translator.ts'
 import { PRESENCE_MODES, type PresenceMode } from '../../../../src/core/presence.ts'
+import type { QuietWindow, QuietWindowView } from '../../../../src/core/quiet-window.ts'
+import { SPAWN_CHOICES, SPAWN_NUMBERS, type SpawnNumber } from '../../../../src/core/spawn-limits.ts'
 import { TODO_MODES, type TodoMode, todoModeOf } from '../../../../src/core/todos.ts'
 import { THREAD_MODES } from '../../../../src/core/work-threads.ts'
-import { api, errorText } from '../../api/client.ts'
+import { api, type BoardPayload, errorText, isBoardPayload } from '../../api/client.ts'
 import { usePanelPlace } from '../../hooks/usePanelLayout.ts'
 import {
   chooseCompact,
   chooseFold,
   chooseLanguage,
   choosePresence,
+  chooseQuietWindow,
+  chooseSpawnLimits,
   chooseTurnResume,
   endLogin,
   type FeatureSetting,
   offersDevices,
   type PresenceSetting,
+  type SpawnLimitsSetting,
   type ThreadsSetting,
 } from '../../hooks/useSettingsMenu.ts'
 import type { SetupNoteState } from '../../hooks/useSetupNote.ts'
@@ -32,6 +37,8 @@ import { backupNoteText } from '../../models/backup.ts'
 import { CARD_TEXT_KEY, CARD_TEXTS, type CardText, cardTextNow, setCardText } from '../../models/card-text.ts'
 import { reachable } from '../../models/devices.ts'
 import { LOOK_KEY, LOOKS, lookNow, setLook } from '../../models/look.ts'
+import { backupAlert, masterOwnedNow, onNodePage } from '../../models/master-owned.ts'
+import { masterScoped, offersBoardScope, type SettingsScope, scopedPath } from '../../models/master-scope.ts'
 import { DOCKS, type Dock } from '../../models/panel-layout.ts'
 import { offersProfiles } from '../../models/profiles.ts'
 import { adminHere, keptAuth, ownerAdminPage, remotePage } from '../../models/remote-page.ts'
@@ -52,12 +59,24 @@ import {
 import { reducedMotion } from '../../models/spring.ts'
 import { offersTeam, teamBadge } from '../../models/team.ts'
 import { setTheme, THEME_KEY, THEMES, themeNow } from '../../models/theme.ts'
+import { zonesOf } from '../../models/time-settings.ts'
 import { isWakeView, noteShown } from '../../models/wake.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { storage } from '../../state/storage.ts'
 import { classNames } from '../class-names.ts'
 import { ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
+import { setBellsEnabled, useBellsEnabled } from '../SleighBells.tsx'
+import {
+  setIciclesEnabled,
+  setSnowEnabled,
+  setSnowFull,
+  useIciclesEnabled,
+  useSnowEnabled,
+  useSnowLight,
+} from '../SnowCanvas.tsx'
+import { OwnerServices } from './OwnerServices.tsx'
+import { Segmented } from './Segmented.tsx'
 import { VerifySettings } from './VerifySettings.tsx'
 
 export type SettingsSection = 'display' | 'board' | 'features' | 'integrations' | 'system'
@@ -92,10 +111,19 @@ function openVault(): void {
   else window.location.assign('/vault/')
 }
 
+/** How often The whole board reads the master's settings again while Settings is open (#887). */
+const MASTER_READ_MS = 5000
+
 const crossFade = (): ((apply: () => void) => unknown) | undefined =>
   typeof document !== 'undefined' && typeof document.startViewTransition === 'function' && !reducedMotion.matches
     ? apply => document.startViewTransition(apply)
     : undefined
+
+/** What a limit on agent starts offers (#815): Settings' choices, and the one config.json holds if it is another. */
+const spawnChoices = (key: SpawnNumber, now: number): number[] => {
+  const list: number[] = [...SPAWN_CHOICES[key]]
+  return list.includes(now) ? list : [now, ...list]
+}
 
 function Switch({
   checked,
@@ -121,35 +149,74 @@ function Switch({
   )
 }
 
-function Segmented<T extends string>({
-  value,
-  options,
+/**
+ * The quiet window's hours and zone (#1096). The times are saved when the field is left, as
+ * Updates' time of day is; the zone when it is picked.
+ */
+function QuietHours({
+  view,
   disabled,
-  label,
-  onChange,
+  onSave,
 }: {
-  value: T
-  options: readonly { value: T; label: string }[]
-  disabled?: boolean
-  label: string
-  onChange(value: T): void
+  view: QuietWindowView
+  disabled: boolean
+  onSave(next: QuietWindow): void
 }) {
+  const t = useT()
+  const [start, setStart] = useState(view.start)
+  const [end, setEnd] = useState(view.end)
+  useEffect(() => setStart(view.start), [view.start])
+  useEffect(() => setEnd(view.end), [view.end])
+  const saved = { start: view.start, end: view.end, timeZone: view.timeZone }
+  const keep = (next: QuietWindow) => {
+    if (next.start && next.end && (next.start !== view.start || next.end !== view.end)) onSave(next)
+  }
   return (
-    // biome-ignore lint/a11y/useSemanticElements: group keeps compact inline flex sizing without fieldset min-inline-size
-    <div className="set-seg" role="group" aria-label={label}>
-      {options.map(opt => (
-        <button
-          key={opt.value}
-          type="button"
-          aria-pressed={opt.value === value}
+    <>
+      <div className="set-row">
+        <div className="set-lbl">
+          <b>{t('set.quiet.hours')}</b>
+        </div>
+        <span className="set-quiet-hours">
+          <input
+            type="time"
+            className="set-input set-input-num"
+            aria-label={t('set.quiet.start')}
+            disabled={disabled}
+            value={start}
+            onChange={e => setStart(e.currentTarget.value)}
+            onBlur={() => keep({ ...saved, start })}
+          />
+          <input
+            type="time"
+            className="set-input set-input-num"
+            aria-label={t('set.quiet.end')}
+            disabled={disabled}
+            value={end}
+            onChange={e => setEnd(e.currentTarget.value)}
+            onBlur={() => keep({ ...saved, end })}
+          />
+        </span>
+      </div>
+      <div className="set-row">
+        <div className="set-lbl">
+          <b>{t('set.quiet.zone')}</b>
+        </div>
+        <select
+          className="set-select"
+          aria-label={t('set.quiet.zone')}
           disabled={disabled}
-          className={classNames('set-seg-opt', opt.value === value && 'on')}
-          onClick={() => onChange(opt.value)}
+          value={view.timeZone}
+          onChange={e => onSave({ ...saved, timeZone: e.currentTarget.value })}
         >
-          {opt.label}
-        </button>
-      ))}
-    </div>
+          {zonesOf(view.timeZone, view.localZone).map(z => (
+            <option key={z} value={z}>
+              {z}
+            </option>
+          ))}
+        </select>
+      </div>
+    </>
   )
 }
 
@@ -203,8 +270,17 @@ export function SettingsPanel({
   const t = useT()
   const { choose } = useLanguage()
   const { data, ui, canEdit, dispatch, toast, now } = useBoardContext()
+  const snowOn = useSnowEnabled()
+  const iciclesOn = useIciclesEnabled()
+  const snowLight = useSnowLight()
+  const bellsOn = useBellsEnabled()
   const place = usePanelPlace()
+  const [ownerServicesOpen, showOwnerServices] = useState(false)
   const [section, setSection] = useState<SettingsSection>('display')
+  // This computer or The whole board (#887): on a node's own page only, This computer until switched.
+  const [scopePick, setScopePick] = useState<SettingsScope>('here')
+  const [master, setMaster] = useState<BoardPayload | null>(null)
+  const [masterError, setMasterError] = useState('')
   // Preserve list scroll position when opening an inner Settings page and returning (#679).
   const paneRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
@@ -242,22 +318,99 @@ export function SettingsPanel({
   const cardText = cardTextNow(rootEl)
   const isRemote = remotePage()
   const canAdmin = adminHere()
-  const languages = data?.languages ?? LANGUAGES
-  const presenceMode: PresenceMode | 'none' = data?.presence?.mode ?? 'none'
-  const idleMinutes = data?.presence?.idleMinutes ?? 15
-  const todosMode: TodoMode = todoModeOf(data?.todos ?? null)
-  const threadsInfo = data && canAdmin ? threadsNow(data) : null
-  const features = data && canAdmin ? featuresNow(data) : null
-  const compact = data?.compactDefault
-  const turnResumeOn = data?.turnResume !== false
+  const scopeOffered = offersBoardScope(data, isRemote)
+  const scope: SettingsScope = scopeOffered ? scopePick : 'here'
+  const wholeBoard = scope === 'board'
+  // The whole board (#887): the master's payload, read through the relay while Settings is open.
+  const readMaster = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await api.get(masterScoped('/api/board'), isBoardPayload, signal ? { signal } : undefined)
+        setMaster(next)
+        setMasterError('')
+      } catch (err) {
+        if (!signal?.aborted) setMasterError(errorText(err, t))
+      }
+    },
+    [t],
+  )
+  useEffect(() => {
+    if (!open || !wholeBoard) return
+    const controller = new AbortController()
+    void readMaster(controller.signal)
+    const timer = setInterval(() => void readMaster(controller.signal), MASTER_READ_MS)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+    }
+  }, [open, wholeBoard, readMaster])
+  // What the rows show: this board's payload, or the master's in The whole board.
+  const view = wholeBoard ? master : data
+  const languages = view?.languages ?? LANGUAGES
+  const langNow = wholeBoard ? (master?.lang ?? t.lang) : t.lang
+  // A node's master-owned features (#775): shown as the master has them, and written there through
+  // the relay (#780); Tasks stay read-only here.
+  const masterOwned = wholeBoard ? null : (data?.masterFlags ?? null)
+  // On a node (#797): each row says whose it is, this computer's own or the master's.
+  const onNode = onNodePage(data) && !wholeBoard
+  const headName = masterOwned?.master || data?.nodeMaster?.name || ''
+  const headLabel = headName ? t('node.scope.head', { name: headName }) : t('node.scope.headNone')
+  const hereMark = onNode ? <small className="set-owned">{t('node.scope.here')}</small> : null
+  const ownedNote = masterOwned ? (
+    <small className="set-owned" title={new Date(masterOwned.at).toLocaleString()}>
+      {headLabel}
+    </small>
+  ) : null
+  // As the master has them, not this computer's own (off) values.
+  const owned = masterOwned ? masterOwnedNow(masterOwned) : null
+  const presenceMode: PresenceMode | 'none' = owned ? owned.presence : (view?.presence?.mode ?? 'none')
+  const idleMinutes = view?.presence?.idleMinutes ?? 15
+  const todosMode: TodoMode = owned ? owned.todos : todoModeOf(view?.todos ?? null)
+  const threadsInfo =
+    view && canAdmin ? (owned ? { mode: owned.threads, share: owned.threadsShare } : threadsNow(view)) : null
+  const features =
+    view && canAdmin
+      ? owned
+        ? {
+            watches: owned.watches,
+            decisions: owned.decisions,
+            ...(owned.decisions && { decisionsDefaults: owned.decisionsDefaults }),
+            journal: owned.journal,
+            ...(owned.threads !== 'none' && { threadsCases: owned.threadsCases }),
+            ...(owned.threads !== 'none' &&
+              owned.threadsVerify !== undefined && { threadsVerify: owned.threadsVerify }),
+          }
+        : featuresNow(view)
+      : null
+  const compact = view?.compactDefault
+  // Agent starts (#815): this computer's own limits; a board before them sends none.
+  // Written on the computer itself only (#815): not shown on another device's page; the master's
+  // in The whole board (#887), read-only.
+  const spawnLimits = wholeBoard ? master?.spawnLimits : canAdmin && !isRemote ? data?.spawnLimits : undefined
+  const spawnEdit = canEdit && !wholeBoard
+  const turnResumeOn = view?.turnResume !== false
+  const quiet = view?.quietWindow
   const compactChoices =
     compact && !COMPACT_CHOICES.includes(compact as (typeof COMPACT_CHOICES)[number])
       ? [...COMPACT_CHOICES, compact]
       : [...COMPACT_CHOICES]
 
   const backupProblem = data?.backup?.problem
-  const wakeDown = offersWakeSettings(!canAdmin, data) && isWakeView(data?.wake) && noteShown(data.wake, now)
-  const systemWarn = !!setup?.shown || !!backupProblem || wakeDown
+  const wakeDown =
+    !wholeBoard && offersWakeSettings(!canAdmin, data) && isWakeView(data?.wake) && noteShown(data.wake, now)
+  const systemWarn = !wholeBoard && (!!setup?.shown || backupAlert(data) || wakeDown)
+  // Where Settings writes a path of the board's (#887), and a fresh read of the master after it.
+  const at = (path: string) => scopedPath(path, scope)
+  // The whole board shows its rows once the master's settings are read.
+  const ready = !wholeBoard || !!master
+  const after = <T,>(p: Promise<T>): Promise<T> => {
+    if (wholeBoard)
+      void p.then(
+        () => readMaster(),
+        () => readMaster(),
+      )
+    return p
+  }
 
   const pickTheme = (next: string) => {
     setTheme(next, { root: rootEl, keep: v => storage.set(THEME_KEY, v), transition: crossFade() })
@@ -272,29 +425,43 @@ export function SettingsPanel({
     setCardText(next, { root: rootEl, keep: v => storage.set(CARD_TEXT_KEY, v), transition: crossFade() })
     bump()
   }
+  const saveSettings = (body: object) => after(api.post(at('/api/settings'), body))
   const pickLang = (lang: string) => {
-    void chooseLanguage(lang, { t, canEdit, choose, save: body => api.post('/api/settings', body), toast })
+    // The master's language (#887): this page keeps its own.
+    if (wholeBoard) {
+      if (!canEdit) return toast(t('live.off'), true)
+      if (lang === langNow) return
+      saveSettings({ language: lang }).catch(err => toast(errorText(err, t), true))
+      return
+    }
+    void chooseLanguage(lang, { t, canEdit, choose, save: saveSettings, toast })
   }
   const pickFold = (mode: FoldMode) => {
-    void chooseFold(mode, { t, canEdit, save: body => api.post('/api/settings', body), toast })
+    void chooseFold(mode, { t, canEdit, save: saveSettings, toast })
   }
-  const pickCompact = (at: string) => {
-    void chooseCompact(at, { t, canEdit, save: body => api.post('/api/settings', body), toast })
+  const pickCompact = (limit: string) => {
+    void chooseCompact(limit, { t, canEdit, save: saveSettings, toast })
   }
   const pickTurnResume = (on: boolean) => {
-    void chooseTurnResume(on, { t, canEdit, save: body => api.post('/api/settings', body), toast })
+    void chooseTurnResume(on, { t, canEdit, save: saveSettings, toast })
   }
+  const pickQuiet = (next: QuietWindow | null) => {
+    void chooseQuietWindow(next, { t, canEdit, save: saveSettings, toast })
+  }
+  const pickSpawn = (change: SpawnLimitsSetting) => {
+    void chooseSpawnLimits(change, { t, canEdit: spawnEdit, save: saveSettings, toast })
+  }
+  // Presence, Threads and the features go to the master from a node already (#780).
   const pickPresence = (body: PresenceSetting) => {
-    void choosePresence(body, { t, canEdit, save: b => api.post('/api/presence', b), toast })
+    void choosePresence(body, { t, canEdit, save: b => after(api.post('/api/presence', b)), toast })
   }
   const pickTodos = (mode: TodoMode) => {
     if (!canEdit) return toast(t('live.off'), true)
-    api.post('/api/todos', { op: 'settings', mode }).catch(err => toast(errorText(err, t), true))
+    after(api.post(at('/api/todos'), { op: 'settings', mode })).catch(err => toast(errorText(err, t), true))
   }
   const pickThreads = (body: ThreadsSetting) => {
     if (!canEdit) return toast(t('live.off'), true)
-    api
-      .post('/api/threads-settings', body)
+    after(api.post('/api/threads-settings', body))
       .then(r => {
         const note = (r as { note?: unknown } | null)?.note
         if (typeof note === 'string' && note) toast(note, true)
@@ -303,7 +470,7 @@ export function SettingsPanel({
   }
   const pickFeature = (body: FeatureSetting) => {
     if (!canEdit) return toast(t('live.off'), true)
-    api.post('/api/feature-settings', body).catch(err => toast(errorText(err, t), true))
+    after(api.post('/api/feature-settings', body)).catch(err => toast(errorText(err, t), true))
   }
 
   const sections: { id: SettingsSection; label: string; icon: ReactNode; warn?: boolean }[] = [
@@ -314,7 +481,7 @@ export function SettingsPanel({
     { id: 'system', label: t('set.sec.system'), icon: <ShieldIcon />, warn: systemWarn },
   ]
 
-  const todosRow = data ? (
+  const todosRow = view ? (
     <div className="set-row">
       <div className="set-lbl">
         <b>{t('set.todos')}</b>
@@ -322,7 +489,7 @@ export function SettingsPanel({
       </div>
       <Segmented
         label={t('set.todos')}
-        disabled={!canEdit}
+        disabled={!canEdit || !!masterOwned}
         value={todosMode}
         options={TODO_MODES.map(id => ({ value: id, label: t(`set.todos.${id}`) }))}
         onChange={pickTodos}
@@ -366,6 +533,34 @@ export function SettingsPanel({
         </nav>
 
         <div className="set-pane" ref={paneRef} onScroll={rememberScroll}>
+          {scopeOffered && (
+            <div className="set-group set-scope-switch">
+              <div className="set-row">
+                <div className="set-lbl">
+                  <b>{t('node.scope.switch')}</b>
+                  {wholeBoard && (
+                    <small>
+                      {headName ? t('node.scope.wholeNote', { name: headName }) : t('node.scope.wholeNoteNone')}
+                    </small>
+                  )}
+                </div>
+                <Segmented
+                  label={t('node.scope.switch')}
+                  value={scope}
+                  options={[
+                    { value: 'here' as const, label: t('node.scope.thisComputer') },
+                    { value: 'board' as const, label: t('node.scope.wholeBoard') },
+                  ]}
+                  onChange={next => setScopePick(next)}
+                />
+              </div>
+              {wholeBoard && !master && (
+                <p className={classNames('set-row', masterError && 'set-err')} role={masterError ? 'alert' : undefined}>
+                  {masterError || t('node.scope.reading')}
+                </p>
+              )}
+            </div>
+          )}
           {section === 'display' && (
             <section className="set-section">
               <div className="set-sec-head">
@@ -437,7 +632,45 @@ export function SettingsPanel({
                     onToggle={() => dispatch({ type: 'toggleSleepers' })}
                   />
                 </div>
-                {data?.foldWaiting && (
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.snow')}</b>
+                    <small>{t('set.snow.note')}</small>
+                  </div>
+                  <Switch checked={snowOn} label={t('set.snow')} onToggle={() => setSnowEnabled(!snowOn)} />
+                </div>
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.icicles')}</b>
+                    <small>{t('set.icicles.note')}</small>
+                  </div>
+                  <Switch
+                    checked={snowOn && iciclesOn}
+                    disabled={!snowOn}
+                    label={t('set.icicles')}
+                    onToggle={() => setIciclesEnabled(!iciclesOn)}
+                  />
+                </div>
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.snowFull')}</b>
+                    <small>{t('set.snowFull.note')}</small>
+                  </div>
+                  <Switch
+                    checked={snowOn && !snowLight}
+                    disabled={!snowOn}
+                    label={t('set.snowFull')}
+                    onToggle={() => setSnowFull(snowLight)}
+                  />
+                </div>
+                <div className="set-row">
+                  <div className="set-lbl">
+                    <b>{t('set.bells')}</b>
+                    <small>{t('set.bells.note')}</small>
+                  </div>
+                  <Switch checked={bellsOn} label={t('set.bells')} onToggle={() => setBellsEnabled(!bellsOn, true)} />
+                </div>
+                {view?.foldWaiting && (
                   <div className="set-row">
                     <div className="set-lbl">
                       <b>{t('set.fold')}</b>
@@ -447,7 +680,7 @@ export function SettingsPanel({
                       className="set-select"
                       aria-label={t('set.fold')}
                       disabled={!canEdit}
-                      value={data.foldWaiting}
+                      value={view.foldWaiting}
                       onChange={e => pickFold(e.currentTarget.value as FoldMode)}
                     >
                       {FOLD_MODES.map(id => (
@@ -462,7 +695,7 @@ export function SettingsPanel({
             </section>
           )}
 
-          {section === 'board' && (
+          {section === 'board' && ready && (
             <section className="set-section">
               <div className="set-sec-head">
                 <h3>{t('set.sec.board')}</h3>
@@ -473,12 +706,13 @@ export function SettingsPanel({
                   <div className="set-lbl">
                     <b>{t('set.lang')}</b>
                     <small>{t('set.lang.note')}</small>
+                    {hereMark}
                   </div>
                   <select
                     className="set-select"
                     aria-label={t('set.lang')}
                     disabled={!canEdit}
-                    value={t.lang}
+                    value={langNow}
                     onChange={e => pickLang(e.currentTarget.value)}
                   >
                     {Object.entries(languages).map(([code, name]) => (
@@ -488,11 +722,11 @@ export function SettingsPanel({
                     ))}
                   </select>
                 </div>
-                {data && (
+                {view && (
                   <div className="set-row">
                     <div className="set-lbl">
                       <b>{t('set.presence')}</b>
-                      <small>{t('set.presence.note')}</small>
+                      <small>{masterOwned ? headLabel : t('set.presence.note')}</small>
                     </div>
                     <select
                       className="set-select"
@@ -512,7 +746,7 @@ export function SettingsPanel({
                     </select>
                   </div>
                 )}
-                {data && presenceMode !== 'none' && presenceMode !== 'off' && (
+                {view && presenceMode !== 'none' && presenceMode !== 'off' && (
                   <div className="set-row">
                     <div className="set-lbl">
                       <b>{t('set.presence.idleLabel')}</b>
@@ -537,6 +771,7 @@ export function SettingsPanel({
                     <div className="set-lbl">
                       <b>{t('set.compact')}</b>
                       <small>{t('set.compact.note')}</small>
+                      {hereMark}
                     </div>
                     <select
                       className="set-select"
@@ -548,19 +783,18 @@ export function SettingsPanel({
                       <option value="off">{t('set.compact.off')}</option>
                       {compactChoices.map(at => (
                         <option key={at} value={at}>
-                          {at.endsWith('%')
-                            ? t('set.compact.share', { share: at })
-                            : t('set.compact.tokens', { tokens: at })}
+                          {t('set.compact.tokens', { tokens: at })}
                         </option>
                       ))}
                     </select>
                   </div>
                 )}
-                {data && (
+                {view && (
                   <div className="set-row">
                     <div className="set-lbl">
                       <b>{t('set.turnResume')}</b>
                       <small>{t('set.turnResume.note')}</small>
+                      {hereMark}
                     </div>
                     <Switch
                       checked={turnResumeOn}
@@ -570,17 +804,77 @@ export function SettingsPanel({
                     />
                   </div>
                 )}
-                {isRemote && todosRow}
+                {quiet && (
+                  <>
+                    <div className="set-row">
+                      <div className="set-lbl">
+                        <b>{t('set.quiet')}</b>
+                        <small>{quiet.error ? t('set.quiet.invalid') : t('set.quiet.note')}</small>
+                        {hereMark}
+                      </div>
+                      <Switch
+                        checked={quiet.on}
+                        disabled={!canEdit}
+                        label={t('set.quiet')}
+                        onToggle={() =>
+                          pickQuiet(quiet.on ? null : { start: quiet.start, end: quiet.end, timeZone: quiet.timeZone })
+                        }
+                      />
+                    </div>
+                    {quiet.on && <QuietHours view={quiet} disabled={!canEdit} onSave={pickQuiet} />}
+                  </>
+                )}
+                {spawnLimits && (
+                  <>
+                    <div className="set-row">
+                      <div className="set-lbl">
+                        <b>{t('set.spawn')}</b>
+                        <small>{wholeBoard ? t('node.scope.spawnHere') : t('set.spawn.note')}</small>
+                        {hereMark}
+                      </div>
+                      <Switch
+                        checked={spawnLimits.agents}
+                        disabled={!spawnEdit}
+                        label={t('set.spawn')}
+                        onToggle={() => pickSpawn({ agents: !spawnLimits.agents })}
+                      />
+                    </div>
+                    {spawnLimits.agents &&
+                      SPAWN_NUMBERS.map(key => (
+                        <div className="set-row" key={key}>
+                          <div className="set-lbl">
+                            <b>{t(`set.spawn.${key}`)}</b>
+                          </div>
+                          <select
+                            className="set-select"
+                            aria-label={t(`set.spawn.${key}`)}
+                            disabled={!spawnEdit}
+                            value={spawnLimits[key]}
+                            onChange={e => pickSpawn({ [key]: Number(e.currentTarget.value) })}
+                          >
+                            {spawnChoices(key, spawnLimits[key]).map(n => (
+                              <option key={n} value={n}>
+                                {n === 0 ? t('set.spawn.none') : n}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                  </>
+                )}
+                {/* Where Features is not shown (#797): with it, Tasks are there only. */}
+                {isRemote && !canAdmin && todosRow}
               </div>
             </section>
           )}
 
-          {section === 'features' && canAdmin && (
+          {section === 'features' && canAdmin && ready && (
             <section className="set-section">
               <div className="set-sec-head">
                 <h3>{t('set.sec.features')}</h3>
                 <span className="set-scope">{t('set.scope.board')}</span>
               </div>
+              {ownedNote}
               <div className="set-group">
                 {todosRow}
                 {threadsInfo && (
@@ -706,21 +1000,21 @@ export function SettingsPanel({
             </section>
           )}
 
-          {section === 'integrations' && (
+          {section === 'integrations' && ready && (
             <section className="set-section">
               <div className="set-sec-head">
                 <h3>{t('set.sec.integrations')}</h3>
                 <span className="set-scope">{t('set.scope.panels')}</span>
               </div>
               <div className="set-group">
-                {offersProfiles(data?.profiles) && (
+                {!wholeBoard && offersProfiles(data?.profiles) && (
                   <LinkRow
                     label={t('set.profiles')}
                     meta={<span>{t('set.integrations.shown', { n: shownProfiles })}</span>}
                     onClick={openChild(onOpenProfiles)}
                   />
                 )}
-                {isWakeView(data?.wake) && (
+                {!wholeBoard && isWakeView(data?.wake) && (
                   <LinkRow
                     label={t('set.wake')}
                     meta={<span>{wakeDown ? t('wake.stopped') : t('set.integrations.on')}</span>}
@@ -733,21 +1027,21 @@ export function SettingsPanel({
                     label={t('set.calendar')}
                     meta={
                       <span>
-                        {data?.calendar
-                          ? data.calendar.failing > 0
+                        {view?.calendar
+                          ? view.calendar.failing > 0
                             ? t('set.integrations.problem')
                             : t('set.integrations.on')
                           : t('set.integrations.off')}
                       </span>
                     }
-                    warn={(data?.calendar?.failing ?? 0) > 0}
+                    warn={(view?.calendar?.failing ?? 0) > 0}
                     onClick={openChild(onOpenCalendarSettings)}
                   />
                 )}
                 {offersTimeSettings(!canAdmin, data) && (
                   <LinkRow
                     label={t('set.time')}
-                    meta={<span>{data?.time ? t('set.integrations.on') : t('set.integrations.off')}</span>}
+                    meta={<span>{view?.time ? t('set.integrations.on') : t('set.integrations.off')}</span>}
                     onClick={openChild(onOpenTimeSettings)}
                   />
                 )}
@@ -760,7 +1054,14 @@ export function SettingsPanel({
                     onClick={openChild(onOpenTeam)}
                   />
                 )}
-                {offersMokupilot(data) && <LinkRow label={t('set.mokupilot')} onClick={openChild(onOpenMokupilot)} />}
+                {!isRemote && !onNode && (
+                  <LinkRow label={t('ownerServices.title')} onClick={() => showOwnerServices(value => !value)} />
+                )}
+                {/* The master's in The whole board (#887): its passkey signs in a window on this page. */}
+                {open && !isRemote && !onNode && ownerServicesOpen && <OwnerServices key={scope} scope={scope} />}
+                {!wholeBoard && offersMokupilot(data) && (
+                  <LinkRow label={t('set.mokupilot')} onClick={openChild(onOpenMokupilot)} />
+                )}
                 {offersDevices(isRemote, ownerAdminPage()) && (
                   <LinkRow
                     label={t('node.set.devices')}
@@ -772,33 +1073,49 @@ export function SettingsPanel({
                     onClick={openChild(onOpenDevices)}
                   />
                 )}
-                {!!data?.remote && <LinkRow label={t('set.phones')} onClick={openChild(onOpenPhones)} />}
-                {offersAccess(!canAdmin, data) && <LinkRow label={t('set.access')} onClick={openChild(onOpenAccess)} />}
+                {!wholeBoard && !!data?.remote && <LinkRow label={t('set.phones')} onClick={openChild(onOpenPhones)} />}
+                {!wholeBoard && offersAccess(!canAdmin, data) && (
+                  <LinkRow label={t('set.access')} onClick={openChild(onOpenAccess)} />
+                )}
                 {isRemote && <LinkRow label={t('set.localPaths')} onClick={openChild(onOpenLocalPaths)} />}
               </div>
+              {wholeBoard && (
+                <div className="set-group">
+                  <p className="set-row set-note">{t('node.scope.later')}</p>
+                  <p className="set-row set-note">{t('node.scope.oneComputer')}</p>
+                </div>
+              )}
             </section>
           )}
 
-          {section === 'system' && (
+          {section === 'system' && ready && (
             <section className="set-section">
               <div className="set-sec-head">
                 <h3>{t('set.sec.system')}</h3>
                 <span className="set-scope">{t('set.scope.panels')}</span>
               </div>
               <div className="set-group">
-                {onOpenSecrets && offersSecrets(isRemote, data) && (
+                {!wholeBoard && onOpenSecrets && offersSecrets(isRemote, data) && (
                   <LinkRow label={t('set.secrets')} onClick={openChild(onOpenSecrets)} />
                 )}
-                {offersBackup(!canAdmin, data) && (
+                {!wholeBoard && offersBackup(!canAdmin, data) && (
                   <LinkRow
                     label={t('set.backup')}
-                    meta={<span>{backupProblem ? backupNoteText(backupProblem, t) : t('set.integrations.on')}</span>}
-                    warn={!!backupProblem}
+                    meta={
+                      <span>
+                        {onNode
+                          ? headLabel
+                          : backupProblem
+                            ? backupNoteText(backupProblem, t)
+                            : t('set.integrations.on')}
+                      </span>
+                    }
+                    warn={!onNode && !!backupProblem}
                     onClick={openChild(onOpenBackup)}
                   />
                 )}
                 {canAdmin && <LinkRow label={t('set.updates')} onClick={openChild(onOpenUpdates)} />}
-                {canAdmin && (
+                {!wholeBoard && canAdmin && (
                   <LinkRow
                     label={t('set.housekeeping')}
                     meta={
@@ -812,11 +1129,11 @@ export function SettingsPanel({
                     onClick={openChild(onOpenHousekeeping)}
                   />
                 )}
-                {onOpenServer && offersServer(isRemote, data, keptAuth) && (
+                {!wholeBoard && onOpenServer && offersServer(isRemote, data, keptAuth) && (
                   <LinkRow label={t('set.server')} onClick={openChild(onOpenServer)} />
                 )}
-                {offersVault(isRemote, data) && <LinkRow label={t('set.vault')} onClick={openVault} />}
-                {setup && (
+                {!wholeBoard && offersVault(isRemote, data) && <LinkRow label={t('set.vault')} onClick={openVault} />}
+                {!wholeBoard && setup && (
                   <LinkRow
                     label={t('set.setup')}
                     meta={<span>{t(setup.shown ? 'set.setup.warn' : 'set.setup.ok')}</span>}
@@ -824,7 +1141,8 @@ export function SettingsPanel({
                     onClick={() => setup.toggle()}
                   />
                 )}
-                {isRemote && keptAuth() === 'login' && (
+                {wholeBoard && <p className="set-row set-note">{t('node.scope.oneComputer')}</p>}
+                {!wholeBoard && isRemote && keptAuth() === 'login' && (
                   <LinkRow label={t('set.signOut')} danger onClick={() => void endLogin({ t, toast })} />
                 )}
               </div>

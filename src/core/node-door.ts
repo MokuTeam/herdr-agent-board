@@ -1,3 +1,5 @@
+import { WORKDESK_NODE_REMINDER } from './workdesk-node-reminder.ts'
+import { WORKDESK_NODE_SESSIONS } from './workdesk-topology.ts'
 // The master door on a node (#498, docs/design/nodes 6.1, 6.2): which of the board's routes its
 // master may call through it, as data, and the refusal of everything else. No I/O: the door itself
 // is server/node-listener.ts.
@@ -8,6 +10,9 @@
 
 /** The version of the node link (6.5): the master places work only on a node whose own equals its. */
 export const NODE_API = 1
+
+/** Header the master sends on authenticated door requests to advertise its public board URL (#744). */
+export const MASTER_BOARD_URL_HEADER = 'x-master-board-url'
 
 export interface DoorRoute {
   method: 'GET' | 'POST' | 'PUT'
@@ -34,12 +39,16 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // The node's payload.
   { method: 'GET', path: '/api/events' },
   { method: 'GET', path: '/api/board' },
+  // The node's own local token spend (#1003).
+  { method: 'GET', path: '/api/spend' },
   // The card and its sheet.
   { method: 'GET', path: session('') },
   { method: 'GET', path: session('/(changes|history|meter)') },
   {
     method: 'POST',
-    path: session('/(answer|permit|stop|sendnow|message|wake|sleep|restart|rename|workspace|card|archive|fork|aside)'),
+    path: session(
+      '/(answer|permit|stop|sendnow|message|urgent|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|switch|aside|callstart|callreport|callend)',
+    ),
   },
   // The bulk actions, with the node's own keys.
   { method: 'POST', path: '/api/sleep' },
@@ -49,11 +58,16 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // The terminal: its stream is a GET, the rest are POSTs.
   { method: 'GET', path: new RegExp(`^/api/term/${KEY}/(agent|shell)/stream$`) },
   { method: 'POST', path: new RegExp(`^/api/term/${KEY}/(agent|shell)/(open|close|input)$`) },
+  // Browser viewer (#1185): tabs and stream are GETs, input is a POST.
+  { method: 'GET', path: new RegExp(`^/api/browser/${KEY}/(tabs|stream)$`) },
+  { method: 'POST', path: new RegExp(`^/api/browser/${KEY}/input$`) },
   // File chips, quick look, a file sent with a message.
   { method: 'POST', path: '/api/fs/stat' },
   { method: 'POST', path: '/api/fs/preview' },
+  { method: 'POST', path: '/api/fs/html' },
   { method: 'POST', path: '/api/fs/dirs' },
   { method: 'GET', path: '/api/fs/raw' },
+  { method: 'GET', path: '/api/fs/html' },
   { method: 'GET', path: '/api/fs/download' },
   { method: 'GET', path: /^\/uploads\/\d{4}-\d{2}-\d{2}\/[^/]+$/ },
   { method: 'POST', path: '/api/upload' },
@@ -66,6 +80,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|dismiss)$/ },
   // The node's facts (6.3) and a start from the master (6.4), on this door only.
   { method: 'GET', path: '/api/node/status', door: true },
+  { method: 'POST', path: WORKDESK_NODE_REMINDER, door: true },
+  { method: 'GET', path: WORKDESK_NODE_SESSIONS, door: true },
   { method: 'POST', path: '/api/node/launch', door: true },
   // The profile bundle (9.3): what the node has, a blob by its hash, the commit.
   { method: 'GET', path: new RegExp(`^/api/node/bundle/${KEY}$`), door: true },
@@ -102,17 +118,36 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/node\/pilot-call\/[A-Za-z0-9_-]{8,64}\/(stdin|mcp-reply|close)$/, door: true },
   { method: 'POST', path: '/api/node/pilot-call/files', door: true },
   { method: 'POST', path: '/api/node/pilot-call/report', door: true },
+  { method: 'POST', path: '/api/node/pilot-call/call-start', door: true },
+  { method: 'POST', path: '/api/node/pilot-call/call-end', door: true },
   // Node-to-master MokuPilot call bridge (#700): reverse RPC + SSE stream relay over the master's link.
   { method: 'GET', path: '/api/node/pilot-bridge', door: true },
   { method: 'GET', path: /^\/api\/node\/pilot-bridge\/req\/[A-Za-z0-9_-]{8,64}\/body$/, door: true },
   { method: 'POST', path: /^\/api\/node\/pilot-bridge\/res\/[A-Za-z0-9_-]{8,64}$/, door: true },
   { method: 'POST', path: /^\/api\/node\/pilot-bridge\/stream\/[A-Za-z0-9_-]{8,64}$/, door: true },
+  // Plain Launch / Show MokuPilot on this node (#956).
+  { method: 'POST', path: '/api/node/mokupilot/launch', door: true },
+  // The master relay (#764): the stream the master holds for this node's requests to it, a large
+  // body of one, the answer's head and its stream chunks.
+  { method: 'GET', path: '/api/node/master-relay', door: true },
+  { method: 'GET', path: /^\/api\/node\/master-relay\/req\/[A-Za-z0-9_-]{8,64}\/body$/, door: true },
+  { method: 'POST', path: /^\/api\/node\/master-relay\/res\/[A-Za-z0-9_-]{8,64}$/, door: true },
+  { method: 'POST', path: /^\/api\/node\/master-relay\/stream\/[A-Za-z0-9_-]{8,64}$/, door: true },
+  // The master's feature flags (#775): which master-owned features are on there, and the user's presence.
+  { method: 'POST', path: '/api/node/master-flags', door: true },
+  // The owner's desk (#788): this computer's idle time for the master's presence, and its notifications.
+  { method: 'GET', path: '/api/node/desk', door: true },
+  { method: 'POST', path: '/api/node/desk-toast', door: true },
   // Activate a newly staged relay dial key after claim rotation (#513).
   { method: 'POST', path: '/api/node/relay-key', door: true },
   // Telegram message routing from the master (#701).
   { method: 'POST', path: '/api/node/telegram', door: true },
   // Guided master handover (#697): preflight, backup/prepare, bundle, apply, verify, commit, rollback, re-pair.
   { method: 'GET', path: '/api/node/handover/check', door: true },
+  // The MokuTab functions registry (#864): the master reads, bundles and moves the node's folder.
+  { method: 'GET', path: '/api/node/functions', door: true },
+  { method: 'POST', path: '/api/node/functions/bundle', door: true },
+  { method: 'POST', path: '/api/node/functions/take', door: true },
   { method: 'POST', path: '/api/node/handover/prepare', door: true },
   { method: 'PUT', path: '/api/node/handover/bundle', door: true },
   { method: 'POST', path: '/api/node/handover/apply', door: true },
@@ -121,6 +156,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: '/api/node/handover/rollback', door: true },
   { method: 'POST', path: '/api/node/handover/pair', door: true },
   { method: 'POST', path: '/api/node/handover/unpair', door: true },
+  { method: 'POST', path: '/api/node/handover/probe', door: true },
+  { method: 'POST', path: '/api/node/handover/relay', door: true },
 ]
 
 const allows = (r: DoorRoute, method: string, rawPath: string, path: string): boolean =>

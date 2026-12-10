@@ -31,7 +31,8 @@
 //
 // --trust answers two startup dialogs with Yes instead of stopping there: the folder-trust dialog
 // for --cwd itself, and "Allow external CLAUDE.md file imports?" when every file it lists is in
-// the user's own Claude folders. Any other dialog still stops the start.
+// the user's own Claude folders. Any other dialog still stops the start. A placed start (#798) takes it
+// along: the board that runs it answers the folder-trust dialog for its folder.
 //
 // --model starts the session on that model: `--model <id>` after the start command and the
 // profile's arguments (pi's own --model for pi), so the profile's default stays as it is; typing
@@ -47,6 +48,12 @@
 // name=<Name> waiting=<device>:<kind>", exit 0). The spawn-agent the board's own launcher runs never
 // asks it back.
 //
+// --device <id|local> (#760) pins a placed start to that machine (local: the board's own computer);
+// a device the board does not list, one offline, or a board that cannot be asked fails at once. On a
+// node (`node` without `nodes`) a new session is the master's to place (services/launch/spawn-node.ts):
+// it goes up the node's uplink, and a master that cannot be asked or that does not place it leaves
+// it to this computer, saying why, unless --device names another machine.
+//
 // --thread <key> (case files, #488, services/launch/case-start.ts) starts a fresh session from the
 // case's brief, always on this computer, and gives it the thread; the line ends in " thread=<key>".
 import { homedir } from 'node:os'
@@ -60,13 +67,18 @@ import {
   claudeCommand,
   HELP,
   LAUNCHER_CHILD,
+  MCP_CALLER,
+  OWNER_START,
   parseArgs,
   type SpawnOptions,
   spawnLine,
   withConvertedPaths,
 } from '../core/launch/spawn-args.ts'
+import type { SpawnParty } from '../core/spawn-limits.ts'
 import type { Config } from '../core/types.ts'
+import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
+import type { SpawnGate } from '../services/launch/spawn-gate.ts'
 
 // Started by the sh shim under Git Bash (core/install-plan.ts GIT_BASH_PATHS, #490): the arguments
 // came as typed, so a brief or a name that starts with / stays itself, and the folder and file
@@ -77,34 +89,75 @@ const gitBash = takeGitBashArgs()
 // given, and nothing it starts inherits the mark.
 const launcherChild = process.env[LAUNCHER_CHILD] !== undefined
 delete process.env[LAUNCHER_CHILD]
+// Every launcher the board runs marks the start as the owner's (#815): no session's limits hold.
+const ownerStart = process.env[OWNER_START] !== undefined
+delete process.env[OWNER_START]
 
 /**
- * On a node (#507), the profile's env file for the new tab. Without `node` in config.json nothing
- * of it is loaded or read.
+ * The profile's env file (#507) for the new tab, on a node or the master alike (#824): a board made
+ * the master by a handover keeps its node's files. No file, no variables.
  */
-async function nodeEnvOf(cfg: Config): Promise<Pick<Parameters<typeof spawnAgent>[1] & object, 'nodeEnv'>> {
-  if (cfg.node === undefined || cfg.node === null || cfg.node === false) return {}
-  const { nodeConfig } = await import('../core/nodes.ts')
-  if (nodeConfig(cfg.node) === null) return {}
+async function nodeEnvOf(): Promise<Pick<Parameters<typeof spawnAgent>[1] & object, 'nodeEnv'>> {
   const { readNodeEnv } = await import('../adapters/node-env.ts')
   return { nodeEnv: profile => readNodeEnv(profile, msg => console.error(`spawn-agent: ${msg}`)) }
 }
 
 /**
  * Start the session here, in this computer's herdr. `kase` (#488, --thread): told once herdr reports
- * an agent in the new pane, and once the session is up, its words go after the spawn line.
+ * an agent in the new pane, and once the session is up, its words go after the spawn line. Returns
+ * the line to print and the session it started.
  */
 async function startHere(
   o: SpawnOptions,
   cfg: Config,
   kase?: { onAgent(pane: string): void; started(r: { session: string | null; name: string }): string },
-): Promise<void> {
+): Promise<{ line: string; child: SpawnParty }> {
+  // Its turn of the start gate first (#1207). A launcher the board runs (OWNER_START on every one,
+  // LAUNCHER_CHILD with `nodes`) starts within the board's own turn: a second one would wait on it.
+  const turn = launcherChild || ownerStart ? null : await takeTurn(o, cfg)
+  try {
+    return await startNow(o, cfg, kase)
+  } finally {
+    turn?.release()
+  }
+}
+
+/**
+ * A turn of the start gate (#1207, services/start-gate.ts): one queue with the wakes and the board's
+ * starts, at most so many at once, none while the memory guard says memory is short. What it waits
+ * for goes to stderr; a wait that runs out is the start's failure, with why.
+ */
+async function takeTurn(o: SpawnOptions, cfg: Config): Promise<{ release(): void }> {
+  const [{ startGateFor }, { waitWords }] = await Promise.all([
+    import('../services/start-gate.ts'),
+    import('../core/start-gate.ts'),
+  ])
+  const turn = await startGateFor(() => cfg).take({
+    kind: 'spawn',
+    name: o.name,
+    ...(o.resume && { session: o.resume }),
+    onWait: w => console.error(`spawn-agent: queued, ${waitWords(w)}`),
+  })
+  if (!turn.ok) throw new Error(`not started: ${turn.error}`)
+  return turn
+}
+
+async function startNow(
+  o: SpawnOptions,
+  cfg: Config,
+  kase?: { onAgent(pane: string): void; started(r: { session: string | null; name: string }): string },
+): Promise<{ line: string; child: SpawnParty }> {
   const launch = cfg.launch ?? {}
   const register = o.workdeskWorker
-    ? await (await import('../services/workdesk-workers.ts')).prepareWorkerLaunch(cfg.workdesk)
+    ? await (await import('../services/workdesk-workers.ts')).prepareWorkerLaunch(cfg)
     : null
   const home = homedir()
+  const { nodeConfig } = await import('../core/nodes.ts')
+  const node = nodeConfig(cfg.node)
+  const policy = node?.folders === 'strict' ? projectFolders(node, { home }) : null
+  if (o.newFolder && !policy) throw new Error('--new-folder requires node.folders = strict on this device')
   const r = await spawnAgent(o, {
+    ...(policy && { folderPolicy: policy }),
     ...(o.agent === 'pi'
       ? { pi: piCommand(launch.pi) }
       : o.agent === 'agy'
@@ -114,15 +167,22 @@ async function startHere(
           : { claude: claudeCommand(launch.claude, launch.args) }),
     log: msg => console.error(`spawn-agent: ${msg}`),
     profiles: loadProfiles({ home }),
+    categories: cfg.categories,
+    compact: cfg.compact,
+    launcherChild,
     env: process.env,
     home,
     ticketNames: launch.linkedWorkspaces === true,
-    ...(await nodeEnvOf(cfg)),
-    ...(kase && { onAgent: kase.onAgent }),
+    ...(await nodeEnvOf()),
+    // herdr reported an agent in the new pane: a start that fails after this still runs (#815).
+    onAgent: pane => {
+      opened = pane
+      kase?.onAgent(pane)
+    },
   })
   if (register) {
     try {
-      register(r.kind, r.session)
+      await register(r.kind, r.session)
     } catch (err) {
       // The worker is already running. Keep the normal success line and avoid a duplicate launch.
       console.error(
@@ -130,7 +190,52 @@ async function startHere(
       )
     }
   }
-  console.log(`${spawnLine(r)}${kase ? kase.started(r) : ''}`)
+  return {
+    line: `${spawnLine(r)}${kase ? kase.started(r) : ''}`,
+    child: { pane: r.pane, ...(r.session && { session: r.session }) },
+  }
+}
+
+/** The pane herdr reported an agent in, once a start here got that far. */
+let opened: string | null = null
+
+/**
+ * The limits on a session's starts (#815, services/launch/spawn-gate.ts): null for the owner's
+ * starts (no session in the env, a launcher the board runs), which load none of it.
+ */
+async function gateOf(o: SpawnOptions, cfg: Config): Promise<SpawnGate | null> {
+  if (launcherChild || ownerStart) return null
+  const env = process.env
+  // A pane alone: pi in it, or the board's MCP running this for a caller it named by its pane.
+  const pi = !!(env.PI_CODING_AGENT || env[MCP_CALLER]) && !!env.HERDR_PANE_ID
+  if (!env.CLAUDE_CODE_SESSION_ID && !env.ANTIGRAVITY_CONVERSATION_ID && !env.CODEX_THREAD_ID && !pi) return null
+  const { gateSpawn } = await import('../services/launch/spawn-gate.ts')
+  return gateSpawn(o, { env, cfg, log: line => console.error(`spawn-agent: ${line}`) })
+}
+
+/** Start it: here, placed by the board, or up to a node's master; the line to print. */
+async function start(o: SpawnOptions, cfg: Config): Promise<{ line: string; child?: SpawnParty }> {
+  // Case files (#488): --thread starts here, never placed, from the case's brief.
+  if (o.thread) return startCase(o, cfg)
+  const hasNodes = cfg.nodes !== undefined && cfg.nodes !== null && cfg.nodes !== false
+  const hasNode = cfg.node !== undefined && cfg.node !== null && cfg.node !== false
+  // On a node (#760) the master places a new session; nothing of that is loaded elsewhere.
+  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(o, cfg) : undefined
+  if (node !== undefined) return node !== null ? { line: node } : startHere(o, cfg)
+  // With `nodes` the board places a new session (#505); without it, nothing of that is loaded.
+  const placed =
+    hasNodes && !launcherChild
+      ? await (await import('../services/launch/spawn-board.ts')).askBoard(o, cfg, {
+          profiles: loadProfiles({ home: homedir() }),
+          env: process.env,
+          home: homedir(),
+        })
+      : null
+  if (placed !== null) return { line: placed }
+  // --device (#760) on a board with no other machine: only its own computer is one.
+  if (o.device !== undefined && o.device !== 'local' && !hasNodes && !launcherChild)
+    throw new Error(`--device ${o.device}: this board has no other devices (no nodes in its config.json)`)
+  return startHere(o, cfg)
 }
 
 try {
@@ -141,25 +246,49 @@ try {
     console.log(`${HELP}\n\n${CASES_HELP}`)
   } else {
     const cfg = loadConfig()
-    // Case files (#488): --thread starts here, never placed, from the case's brief.
-    if (o.thread) await startCase(o, cfg)
-    else {
-      // With `nodes` the board places a new session (#505); without it, nothing of that is loaded.
-      const placed =
-        cfg.nodes !== undefined && cfg.nodes !== null && cfg.nodes !== false && !launcherChild
-          ? await (await import('../services/launch/spawn-board.ts')).askBoard(o, cfg, {
-              profiles: loadProfiles({ home: homedir() }),
-              env: process.env,
-              home: homedir(),
-            })
-          : null
-      if (placed !== null) console.log(placed)
-      else await startHere(o, cfg)
+    // A session's start passes its limits first (#815), wherever it then runs.
+    const gate = await gateOf(o, cfg)
+    let started: { line: string; child?: SpawnParty }
+    try {
+      started = await start(o, cfg)
+    } catch (err) {
+      // Failed after herdr reported the agent (a dialog, a brief that did not reach): it runs, so it counts.
+      gate?.settle(opened === null ? null : '', opened === null ? undefined : { pane: opened })
+      throw err
     }
+    gate?.settle(started.line, started.child)
+    console.log(started.line)
   }
 } catch (err) {
   console.error(`spawn-agent: ${err instanceof Error ? err.message : String(err)}`)
   process.exitCode = 1
+}
+
+/**
+ * On a node (#760): the start the master made (its line), null to start it here, or undefined when
+ * the master is not asked at all: not a node board after all, or a start the placer does not take.
+ */
+async function nodeStart(o: SpawnOptions, cfg: Config): Promise<string | null | undefined> {
+  const [{ askMaster, boardHere, pureNode }, { placeable }] = await Promise.all([
+    import('../services/launch/spawn-node.ts'),
+    import('../core/launch/spawn-board.ts'),
+  ])
+  const node = await pureNode(cfg)
+  if (!node || !placeable(o)) return undefined
+  const [{ callBoard }, { herdrName }] = await Promise.all([
+    import('./node-call.ts'),
+    import('../services/launch/spawn-board.ts'),
+  ])
+  return askMaster(o, node, {
+    profiles: loadProfiles({ home: homedir() }),
+    env: process.env,
+    home: homedir(),
+    call: callBoard(cfg.port),
+    board: boardHere(cfg.port),
+    herdrName,
+    log: line => console.error(`spawn-agent: ${line}`),
+    ownLauncher: !!(cfg.launch?.command || cfg.launch?.agent),
+  })
 }
 
 /**
@@ -170,7 +299,7 @@ try {
  * assignee under the minted id, whether or not it finished starting; what is left to do is said on
  * stderr. No agent, and the case stays with its holder.
  */
-async function startCase(o: SpawnOptions, cfg: Config): Promise<void> {
+async function startCase(o: SpawnOptions, cfg: Config): Promise<{ line: string; child: SpawnParty }> {
   if (cfg.node !== undefined && cfg.node !== null && cfg.node !== false) {
     const { nodeConfig } = await import('../core/nodes.ts')
     if (nodeConfig(cfg.node) !== null)
@@ -195,7 +324,7 @@ async function startCase(o: SpawnOptions, cfg: Config): Promise<void> {
   for (const note of kase.notes) console.error(`spawn-agent: ${kase.key} ${note}`)
   let ran: string | null = null
   try {
-    await startHere(kase.options, cfg, {
+    return await startHere(kase.options, cfg, {
       onAgent: pane => {
         ran = pane
       },

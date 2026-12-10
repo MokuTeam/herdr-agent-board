@@ -7,7 +7,13 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'
 import type { Config, Item, Vars } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
-import { type Terminals, type TermMessage, type TermResult, terminalOn } from '../../services/terminals.ts'
+import {
+  type TermInputOrder,
+  type Terminals,
+  type TermMessage,
+  type TermResult,
+  terminalOn,
+} from '../../services/terminals.ts'
 import { json, type Route } from '../http.ts'
 
 export interface TerminalApp {
@@ -25,9 +31,16 @@ const MAX_QUEUED = 2 << 20
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream',
-  'cache-control': 'no-store',
+  'cache-control': 'no-cache, no-transform',
   connection: 'keep-alive',
+  'x-accel-buffering': 'no',
   'x-content-type-options': 'nosniff',
+}
+
+const ORDER_HEADER = /^([A-Za-z0-9_-]{1,64}):([1-9]\d{0,8})$/
+function orderOf(req: Request): TermInputOrder | undefined {
+  const m = ORDER_HEADER.exec(req.headers.get('x-term-order') ?? '')
+  return m?.[1] ? { client: m[1], seq: Number(m[2]) } : undefined
 }
 
 /** The screen, then line diffs, as Server-Sent Events; `watch` starts the reads and returns their stop. */
@@ -110,17 +123,38 @@ export function terminalRoute(app: TerminalApp): Route {
   }
 
   /** What the terminal's buttons and keys do. Errors come back as text keys (core/i18n). */
-  async function action(item: Item, target: string, op: string, body: unknown): Promise<TermResult> {
+  async function action(
+    req: Request,
+    item: Item,
+    target: string,
+    op: string,
+    body: unknown,
+    wantTiming: boolean,
+  ): Promise<TermResult> {
     const fail = (key: string, vars: Vars = {}): TermResult => ({
       ok: false,
       error: t(key, { name: item.name, ...vars }),
     })
+    const trace = op === 'input' && wantTiming ? terminals.startTrace(target) : undefined
+    let traced = false
     try {
       if (op === 'input') {
         const fields = fieldsOf(body)
-        const p = await terminals.inputPane(item, target, fields.session)
-        if ('error' in p) return fail(p.error)
-        const r = await terminals.input(p.pane, fields.steps)
+        const p = await terminals.inputPane(item, target, fields.session, trace ? { trace } : undefined)
+        if ('error' in p) {
+          if (trace) {
+            terminals.logTrace(item.pane ?? '', trace, p.error)
+            traced = true
+          }
+          return fail(p.error)
+        }
+        traced = true
+        const order = orderOf(req)
+        const r = await terminals.input(p.pane, fields.steps, {
+          ...(trace && { trace }),
+          ...(order && { order }),
+          signal: req.signal,
+        })
         return r.ok ? r : fail(r.error, { why: r.why ?? '' })
       }
       if (target !== 'shell') return fail('term.err.target')
@@ -142,6 +176,7 @@ export function terminalRoute(app: TerminalApp): Route {
       if (app.cfg.raiseTerminal !== false) void raiseTerminal(app.cfg)
       return { ok: true }
     } catch (err) {
+      if (trace && !traced) terminals.logTrace(item.pane ?? '', trace, whyOf(err))
       // herdr's message only: nothing typed or read goes to the log or back.
       return fail('term.err.herdr', { why: whyOf(err) })
     }
@@ -164,8 +199,12 @@ export function terminalRoute(app: TerminalApp): Route {
       // It runs commands on this computer: only from the board's own page, on fresh herdr data.
       const refused = ctx.refuse('board-header') ?? ctx.refuse('origin') ?? ctx.refuse('fresh-data')
       if (refused) return refused
-      const r = await action(item, target, op, await ctx.rawBody())
-      return json(r.ok ? 200 : 409, r)
+      const wantTiming = ctx.url.searchParams.get('timing') === '1' || terminals.timingEnabled()
+      const reqOrder = op === 'input' ? orderOf(req) : undefined
+      const r = await action(req, item, target, op, await ctx.rawBody(), wantTiming)
+      const res = json(r.ok ? 200 : 409, r)
+      if (reqOrder) res.headers.set('x-term-order', `${reqOrder.client}:${reqOrder.seq}`)
+      return res
     },
   }
 }

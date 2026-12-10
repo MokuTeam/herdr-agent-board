@@ -27,14 +27,17 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { cleanupAgyClone, cloneAgyConversation } from '../../adapters/agy-fork.ts'
+import { defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { noDaemonArgs } from '../../adapters/codex-flags.ts'
-import { dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { codexHomeOf, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
 import { herdr, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { launchDir, ROOT } from '../../adapters/paths.ts'
 import { runTree } from '../../adapters/process.ts'
 import { forgetProfilePane, recordProfilePane } from '../../adapters/profile-panes.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
+import { COMPACT_WINDOW_ENV } from '../../core/compact.ts'
 import { t } from '../../core/lang.ts'
 import { AGY_AGENT, agyCommand, CLAUDE_AGENT, codexCommand, piCommand } from '../../core/launch/agents.ts'
 import {
@@ -47,7 +50,7 @@ import {
 } from '../../core/launch/launcher-command.ts'
 import { modelArgs } from '../../core/launch/model.ts'
 import { slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
-import { choosesSession, claudeCommand, LAUNCHER_CHILD } from '../../core/launch/spawn-args.ts'
+import { choosesSession, claudeCommand, LAUNCHER_CHILD, OWNER_START } from '../../core/launch/spawn-args.ts'
 import { envRejected } from '../../core/profiles.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { LaunchFailure, LaunchSpec, LaunchStep } from '../../core/types.ts'
@@ -110,12 +113,17 @@ export interface LaunchContext {
   readonly resume: string | null
   /** The id of the session whose conversation it starts with (a fork), null for none. */
   readonly fork: string | null
+  readonly agyFork?: true
   readonly pane: string | null
   /**
    * The board knows the session only by `sessionGiven` (a verifier, #492): the launcher starts Claude
    * under that id or refuses before it opens anything. A node's start (#504) keeps today's way.
    */
   readonly exactSession?: boolean
+  /** spawn-agent --trust (#798, #898): answer the folder-trust dialog for this folder. */
+  readonly trust?: boolean
+  /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in tokens for Claude launches, null/undefined when unset. */
+  readonly compactWindow?: number | null
 }
 
 /** What a launcher tells the board while it works, so the card can show it and go to it. */
@@ -164,12 +172,20 @@ const codeOf = (err: unknown): string | undefined =>
 type Env = Readonly<Record<string, string>>
 
 /**
- * CLAUDE_CONFIG_DIR for what the board opens or runs for a launch: none when it keeps the env it
- * inherited. On a node, the env file's variables beside it (they never name CLAUDE_CONFIG_DIR).
+ * CLAUDE_CONFIG_DIR and CLAUDE_CODE_AUTO_COMPACT_WINDOW for what the board opens or runs for a
+ * launch: none when it keeps the env it inherited and has no compact window. On a node, the env
+ * file's variables beside it (they never name CLAUDE_CONFIG_DIR).
  */
-function profileEnv(l: Pick<LaunchContext, 'configDir' | 'nodeEnv'>): Env | undefined {
-  const own = l.configDir === null ? undefined : { CLAUDE_CONFIG_DIR: l.configDir }
-  return l.nodeEnv && Object.keys(l.nodeEnv).length ? { ...l.nodeEnv, ...own } : own
+export function profileEnv(
+  l: Pick<LaunchContext, 'configDir' | 'nodeEnv' | 'compactWindow'> & { agent?: string },
+): Env | undefined {
+  const own: Record<string, string> = {}
+  if (l.configDir !== null) own.CLAUDE_CONFIG_DIR = l.configDir
+  if (l.agent === CLAUDE_AGENT && l.compactWindow != null) own[COMPACT_WINDOW_ENV] = String(l.compactWindow)
+  const hasOwn = Object.keys(own).length > 0
+  const hasNode = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
+  if (!hasOwn && !hasNode) return undefined
+  return { ...l.nodeEnv, ...own }
 }
 
 /**
@@ -189,8 +205,16 @@ export function withoutValues(err: unknown, vars: Readonly<Record<string, string
  * (`codexHome`, install.ts --codex-home), when there is one. A fork stays with the home it was
  * started in (`codex fork` looks the session up there); any other agent is not asked.
  */
-const codexEnv = (l: { agent?: string; codexFork?: unknown }): Env | undefined => {
-  const home = l.agent === CODEX_AGENT && !l.codexFork ? dedicatedCodexHome() : null
+type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null }
+
+function codexEnv(l: CodexLaunch): Env | undefined {
+  if (l.agent !== CODEX_AGENT || l.codexFork) return undefined
+  if (l.resume) {
+    const rollout = createCodexHome().transcriptPath(l.resume)
+    if (!rollout) throw new LaunchError(t('archive.err.noTranscript', { name: l.resume }), 'launcher')
+    return { CODEX_HOME: codexHomeOf(rollout) }
+  }
+  const home = dedicatedCodexHome()
   return home ? { CODEX_HOME: home } : undefined
 }
 
@@ -199,7 +223,7 @@ const codexEnv = (l: { agent?: string; codexFork?: unknown }): Env | undefined =
  * not take --env (older than 0.9.5) fails the launch saying so, before any Claude runs.
  */
 export async function openInProfile<T>(
-  l: Pick<LaunchContext, 'configDir' | 'nodeEnv'> & { agent?: string; codexFork?: unknown },
+  l: Pick<LaunchContext, 'configDir' | 'nodeEnv' | 'compactWindow'> & { agent?: string } & CodexLaunch,
   open: (env: Env | undefined) => Promise<T>,
 ): Promise<T> {
   const codex = codexEnv(l)
@@ -210,6 +234,8 @@ export async function openInProfile<T>(
       throw new LaunchError(t('launch.err.codexEnv', { dir: codex.CODEX_HOME ?? '' }), 'launcher')
     if (l.configDir !== null && envRejected(err))
       throw new LaunchError(t('launch.err.env', { dir: l.configDir }), 'launcher')
+    if (!codex && l.configDir === null && l.compactWindow != null && envRejected(err))
+      return await open(l.nodeEnv && Object.keys(l.nodeEnv).length ? l.nodeEnv : undefined)
     throw withoutValues(err, l.nodeEnv)
   }
 }
@@ -237,10 +263,12 @@ export function launcherFor(
     fork = false,
     mark = false,
     codexFork,
+    agyFork,
     codex = false,
-  }: { resume?: boolean; fork?: boolean; mark?: boolean; codexFork?: true; codex?: boolean } = {},
+  }: { resume?: boolean; fork?: boolean; mark?: boolean; codexFork?: true; agyFork?: true; codex?: boolean } = {},
 ): Launcher {
   if (codexFork && fork) return herdrLauncher({ agent: 'codex' }, true)
+  if (agyFork && fork) return spawnAgentLauncher(spec ?? {}, mark)
   if (codex)
     return herdrLauncher({ agent: 'codex', ...(spec?.timeoutSec !== undefined && { timeoutSec: spec.timeoutSec }) })
   const takes = (key: 'resume' | 'fork') => usesPlaceholder(spec?.command, key)
@@ -283,7 +311,12 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       if (l.exactSession && (kind !== 'claude' || chooses)) throw new LaunchError(t('verify.err.launcher'), 'launcher')
       // A session is resumed (or forked) by its id: not by another agent, nor by arguments that
       // pick one (launches.ts refuses it before the launch; said here too before a tab is opened).
-      if ((l.resume || l.fork) && !codexFork && herdrCannotResume(spec, l.profileArgs))
+      if (
+        (l.resume || l.fork) &&
+        !codexFork &&
+        !(kind === CODEX_AGENT && l.resume && !l.fork) &&
+        herdrCannotResume(spec, l.profileArgs)
+      )
         throw new LaunchError(t('archive.err.cannotResume'), 'launcher')
       on.step('tab')
       let pane: string
@@ -309,7 +342,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       let sessionId: string | null = null
       if (l.resume) {
         sessionId = l.resume
-        args.push(kind === AGY_AGENT ? '--conversation' : '--resume', l.resume)
+        args.push(kind === AGY_AGENT ? '--conversation' : kind === CODEX_AGENT ? 'resume' : '--resume', l.resume)
       } else if (codexFork && l.fork) {
         // Codex allocates the new id itself. The root hook reports it through herdr.
         // The shell carries only a UUID. The tab already has the rollout's folder.
@@ -447,8 +480,21 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
             : [...(l.profileCommand ?? claudeCommand(spec.claude, spec.args)), ...l.profileArgs]
       if (l.exactSession && (other || choosesSession(line))) throw new LaunchError(t('verify.err.launcher'), 'launcher')
       // Codex picks its own session id: the board has none to give it.
+      // Antigravity clones the conversation DB upfront so its card and --conversation id exist immediately.
       let sessionId: string | null = l.resume
-      if (!l.resume && !codex && (l.fork || !choosesSession(line))) {
+      let preClonedAgy = false
+      if (isAgy && l.fork) {
+        if (choosesSession(line)) throw new LaunchError(t('fork.err.agyLauncher'), 'launcher')
+        const cloned = cloneAgyConversation(l.fork)
+        if (!cloned.ok) {
+          if (cloned.code === 'no-db')
+            throw new LaunchError(t('fork.err.noTranscript', { session: l.fork }), 'launcher')
+          throw new LaunchError(t('fork.err.agyClone', { session: l.fork, why: cloned.error }), 'launcher')
+        }
+        sessionId = cloned.id
+        preClonedAgy = true
+        on.session(sessionId)
+      } else if (!l.resume && !codex && (l.fork || !choosesSession(line))) {
         sessionId = l.sessionGiven ?? randomUUID()
         on.session(sessionId)
       }
@@ -456,29 +502,48 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
       const args = [SPAWN_AGENT, '--name', l.name, '--cwd', l.cwd, '--label', l.label]
       args.push('--timeout-sec', String(readySec), ...where)
       // The profile: the env as herdr makes it, or the folder the board checked.
-      // Codex has no Claude profile: it gets neither (spawn-agent refuses them).
-      if (!codex) args.push(...(l.configDir === null ? ['--keep-env'] : ['--config-dir', l.configDir]))
+      // Codex and Antigravity forks have no Claude profile: they get neither.
+      if (!codex && !(isAgy && l.fork))
+        args.push(...(l.configDir === null ? ['--keep-env'] : ['--config-dir', l.configDir]))
       if (other) args.push('--agent', l.agent)
+      if (l.trust && isAgy) args.push('--trust')
       args.push(...modelArgs(l.model))
       if (codex && l.effort) args.push('--effort', l.effort)
-      return runLauncher(l, on, {
-        command: messageFile => ({
-          file: process.execPath,
-          args: [
-            ...args,
-            ...(messageFile ? ['--brief-file', messageFile] : []),
-            ...(l.fork ? ['--fork', l.fork] : []),
-            ...(l.resume ? ['--resume', l.resume] : sessionId ? ['--session-id', sessionId] : []),
-          ],
-        }),
-        messageFile: true,
-        step: 'agent',
-        timeout: (readySec + 60) * 1000,
-        sessionId,
-        builtin: true,
-        // With `nodes` (`mark`) spawn-agent run by the board never asks the board back (#505), whatever its arguments.
-        env: mark ? { [LAUNCHER_CHILD]: '1' } : undefined,
-      })
+      let openedPane: string | null = l.pane
+      const wrappedEvents: LaunchEvents = {
+        ...on,
+        pane: (p, term) => {
+          openedPane = p
+          on.pane(p, term)
+        },
+      }
+      try {
+        return await runLauncher(l, wrappedEvents, {
+          command: messageFile => ({
+            file: process.execPath,
+            args: [
+              ...args,
+              ...(messageFile ? ['--brief-file', messageFile] : []),
+              ...(l.fork ? ['--fork', l.fork] : []),
+              ...(l.resume
+                ? ['--resume', l.resume]
+                : sessionId && (isAgy ? !!l.fork : true)
+                  ? ['--session-id', sessionId]
+                  : []),
+            ],
+          }),
+          messageFile: true,
+          step: 'agent',
+          timeout: (readySec + 60) * 1000,
+          sessionId,
+          builtin: true,
+          // With `nodes` (`mark`) spawn-agent run by the board never asks the board back (#505), whatever its arguments.
+          env: mark ? { [LAUNCHER_CHILD]: '1' } : undefined,
+        })
+      } catch (err) {
+        if (preClonedAgy && sessionId && !openedPane) cleanupAgyClone(defaultAgyRoot(), sessionId)
+        throw err
+      }
     },
   }
 }
@@ -514,6 +579,8 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
     const env: Record<string, string | undefined> = { ...process.env, ...run.env, HERDR_WORKSPACE_ID: l.workspaceId }
     delete env.HERDR_PANE_ID
     delete env.HERDR_TAB_ID
+    // The owner's start (#815): spawn-agent counts none of it against a session's limits.
+    env[OWNER_START] = '1'
     const r = await runTree(exe, args, { timeout: run.timeout, env, cwd: l.cwd })
     const out = parseLauncherOutput(r.stdout)
     if (out.pane) {
@@ -549,7 +616,7 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
     return {
       pane,
       sessionId: run.sessionId,
-      agent: 'claude',
+      agent: run.builtin ? l.agent : 'claude',
       dialog: true,
       failure: waits ? null : error,
       named: false,

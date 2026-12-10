@@ -1,7 +1,8 @@
 // spawn-agent asks the board (#505, docs/design/nodes 8.5), the logic without the network: which
 // starts the board may place, the request spawn-agent posts for one, and what the board's payload
 // says became of it, as the line spawn-agent prints. services/launch/spawn-board.ts asks.
-import { nodeKey, parseNodeKey } from '../nodes.ts'
+import { AGY_AGENT, isAgySession } from '../agy.ts'
+import { LOCAL, nodeKey, parseNodeKey } from '../nodes.ts'
 import { isPiItem, piSessionId } from '../pi.ts'
 import type { Item, LaunchView, Translator } from '../types.ts'
 import { deviceName, refusalText } from './place-text.ts'
@@ -10,8 +11,9 @@ import type { SpawnOptions } from './spawn-args.ts'
 /**
  * Whether the placer may take this start: a new session an agent asks for. Not a resume, a fork,
  * a start in a pane, a Workdesk worker, nor a start that names its session id or its profile
- * folder (the board's own launcher calling, --session-id, --config-dir, --keep-env). Nor one with
- * --trust: the board's starts do not answer the trust dialog for the agent, its card asks the owner.
+ * folder (the board's own launcher calling, --session-id, --config-dir, --keep-env). --trust goes
+ * with the start (#798, #898): the board that runs it answers the folder-trust dialog for its own
+ * folder, as spawn-agent does, for Claude and Antigravity; with pi or Codex it stays here.
  */
 export const placeable = (o: SpawnOptions): boolean =>
   o.resume === undefined &&
@@ -21,11 +23,11 @@ export const placeable = (o: SpawnOptions): boolean =>
   o.sessionId === undefined &&
   o.configDir === undefined &&
   !o.keepEnv &&
-  !o.trust
+  (!o.trust || o.agent === undefined || o.agent === AGY_AGENT)
 
-/** The session that runs spawn-agent, as the board shows it: by its Claude or Antigravity id, else by its herdr pane. */
+/** The session that runs spawn-agent, as the board shows it: by its session id, else by its herdr pane. */
 export function callerOf(items: readonly Item[], env: Record<string, string | undefined>): Item | undefined {
-  const own = env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID
+  const own = env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CODEX_THREAD_ID
   const pane = env.HERDR_PANE_ID
   const here = items.filter(i => !i.device)
   return (
@@ -53,6 +55,7 @@ export function launchBody(o: SpawnOptions, f: BoardStartFacts): Record<string, 
   return {
     name: o.name,
     cwd: f.cwd,
+    ...(o.newFolder && { newFolder: true }),
     ...(o.label?.trim() && { label: o.label.trim() }),
     message: f.message,
     workspace: f.workspace,
@@ -61,8 +64,45 @@ export function launchBody(o: SpawnOptions, f: BoardStartFacts): Record<string, 
     ...(f.parent && { parent: f.parent }),
     ...(o.model && { model: o.model }),
     ...(o.agent && { agent: o.agent }),
+    // --trust (#798): read only while the board places.
+    ...(o.trust && { trust: true }),
+    // --device (#760): the board's "Where", read only while it has `nodes`.
+    ...(o.device && { pin: { device: o.device } }),
     byHand: false,
   }
+}
+
+/** A folder as spawn-agent was given it, trimmed and unquoted: one of another machine, not resolved here. */
+export const writtenDir = (p: string): string =>
+  String(p)
+    .trim()
+    .replace(/^["']|["']$/g, '')
+
+/**
+ * The device --device names (#760), as the board's payload lists its devices: `local`, or the
+ * master's own id (the local row's `selfId`), is the board's own computer; another id must be a
+ * device of the board that is not revoked and whose link is online. Throws with what is wrong.
+ */
+export function pinnedDevice(devices: unknown, asked: string): string {
+  if (asked === LOCAL) return LOCAL
+  const list = Array.isArray(devices)
+    ? devices.filter((d): d is Record<string, unknown> => typeof d === 'object' && d !== null)
+    : []
+  if (list.some(d => d.id === LOCAL && d.selfId === asked)) return LOCAL
+  const found = list.find(d => d.id === asked)
+  if (!found) {
+    const known = list.map(d => (d.id === LOCAL && typeof d.selfId === 'string' ? d.selfId : String(d.id)))
+    throw new Error(
+      `--device ${asked}: the board has no such device${known.length ? ` (it has ${known.join(', ')}; local is the board's own computer)` : ''}`,
+    )
+  }
+  if (found.revoked) throw new Error(`--device ${asked}: the device was taken off the board`)
+  const link = typeof found.link === 'object' && found.link !== null ? (found.link as { state?: unknown }) : null
+  if (link?.state !== 'online')
+    throw new Error(
+      `--device ${asked}: the device is ${typeof link?.state === 'string' ? link.state : 'not connected'}, so the start cannot go there now`,
+    )
+  return asked
 }
 
 /** The start as spawn-agent follows it: the launch's id, the session id the board gave it, and what was seen so far. */
@@ -129,7 +169,15 @@ export function outcomeOf(
         d !== null &&
         typeof (d as { id?: unknown }).id === 'string' &&
         typeof (d as { title?: unknown }).title === 'string'
-          ? [{ id: (d as { id: string }).id, title: (d as { title: string }).title }]
+          ? [
+              {
+                id: (d as { id: string }).id,
+                title: (d as { title: string }).title,
+                ...(typeof (d as { selfId?: unknown }).selfId === 'string' && {
+                  selfId: (d as { selfId: string }).selfId,
+                }),
+              },
+            ]
           : [],
       )
     : undefined
@@ -150,11 +198,13 @@ export function outcomeOf(
           : own.error
       return { kind: 'failed', error: why || 'the board could not start it: see its card on the board' }
     }
-    if (DIALOG.has(own.state))
+    if (DIALOG.has(own.state)) {
+      const title = own.agent === AGY_AGENT ? 'Antigravity' : 'Claude'
       return {
         kind: 'failed',
-        error: `Claude in ${own.pane ?? 'its tab'} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
+        error: `${title} in ${own.pane ?? 'its tab'} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
       }
+    }
   }
   if (device && session) {
     const key = nodeKey(device, session)
@@ -162,16 +212,22 @@ export function outcomeOf(
     const theirs = launches.find(l => l.device === device && l.id === key)
     if (theirs?.state === 'failed')
       return { kind: 'failed', error: `on ${label}: ${theirs.error || 'the start failed: see its card on the board'}` }
-    if (theirs && DIALOG.has(theirs.state))
+    if (theirs && DIALOG.has(theirs.state)) {
+      const title = theirs.agent === AGY_AGENT ? 'Antigravity' : 'Claude'
       return {
         kind: 'failed',
-        error: `Claude on ${label} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
+        error: `${title} on ${label} waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.`,
       }
+    }
     const item = items.find(i => i.device === device && ofSession(i, session))
     if (item && (!theirs || theirs.state === 'done'))
       return { kind: 'printed', line: nodeLine(device, item.pane, session, f.name) }
     // Done there, its card not on the board yet (pi's is keyed by its file only once pi is up).
-    if (theirs?.state === 'done') return { kind: 'printed', line: nodeLine(device, theirs.pane, session, f.name) }
+    if (theirs?.state === 'done') {
+      const real = theirs.agent === AGY_AGENT ? parseNodeKey(theirs.key ?? '')?.key : undefined
+      const realSession = real && isAgySession(real) ? real : session
+      return { kind: 'printed', line: nodeLine(device, theirs.pane, realSession, f.name) }
+    }
     return { kind: 'pending', device, seen }
   }
   // On this computer: the board's own launcher ran it, and its launch says the pane once it is done.

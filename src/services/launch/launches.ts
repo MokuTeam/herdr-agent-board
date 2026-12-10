@@ -3,6 +3,7 @@
 // starting card at once and a clear reason when it fails. This keeps them: starting one, linking
 // it to the session it started, the card's buttons (dismiss, go to it, trust, close its tab) and
 // what the new-session window offers, the agents a start may pick among it (core/launch/agents.ts).
+import { hostname } from 'node:os'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { cachedCodexModels } from '../../adapters/codex-home.ts'
 import { herdr, paneTab, paneTabTerminal, workspaceList } from '../../adapters/herdr.ts'
@@ -21,14 +22,16 @@ import {
 import { failureKind } from '../../core/launch/launcher-command.ts'
 import { sameDir } from '../../core/launch/names.ts'
 import { refusalText } from '../../core/launch/place-text.ts'
+import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
-import { nodesConfig } from '../../core/nodes.ts'
+import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
 import { shownProfiles } from '../../core/profiles.ts'
 import type { Item, LaunchView } from '../../core/types.ts'
 import { raiseTerminal } from '../../integrations/terminal-window.ts'
 import type { Deps } from '../deps.ts'
 import { herdrCannotResume, LaunchError, type LauncherInfo, launcherFor, removeLeftoverMessages } from './launcher.ts'
+import { projectFolders } from './project-folders.ts'
 import { checkRequest, type ParentFacts } from './request.ts'
 import { type Launch, launchRunner, newLaunch } from './run.ts'
 
@@ -43,6 +46,7 @@ export interface LaunchOptions {
   focused: string
   board: string
   recent: string[]
+  folders?: 'strict'
   /** The setup's ticket conventions: linked workspaces, -wt/<ticket> paths, case- names. */
   linkedWorkspaces: boolean
   /** The launcher can start a session on a model of its own: the window offers the field. */
@@ -61,7 +65,9 @@ export type StartResult = { ok: true; id: string; session?: string } | { ok: fal
  * keeps when that card is not on the board (checkRequest).
  */
 export interface StartOptions {
+  by?: string
   codexFork?: true
+  agyFork?: true
   resume?: string | null
   fork?: string | null
   parent?: ParentFacts | null
@@ -76,6 +82,19 @@ export interface StartOptions {
   sessionId?: string | null
   /** A verifier's start on a worker's node (#675): placed there with that node's own folder and profile. */
   remote?: string | null
+  /**
+   * spawn-agent on a node (#760, services/nodes/spawn-from.ts): the folder is that node's, as its
+   * facts say, and the placer applies the rule of core/portable.ts to them. `nodeProfile`: the
+   * request's profile is the node's own id, which this board does not have.
+   */
+  origin?: { device: string; facts: NodeFolderFacts; nodeProfile?: boolean } | null
+  /**
+   * spawn-agent --trust (#798): from a node's session (spawn-from.ts), or a master's start for this
+   * node (services/node/launch.ts). The board answers the folder-trust dialog for the launch's folder.
+   */
+  trust?: boolean
+  /** Keep this launch local to the current board instead of letting the node placer move it (#634). */
+  localOnly?: boolean | undefined
 }
 
 /** How a launch went, for a start of the server's own that waits on it (a verifier, #492); null once it is gone. */
@@ -83,6 +102,8 @@ export interface LaunchState {
   state: Launch['state']
   error: string
   sessionId: string | null
+  pane?: string | null | undefined
+  key?: string | null | undefined
 }
 
 /**
@@ -137,6 +158,7 @@ const codeOf = (err: unknown): string | undefined =>
 // A card with nothing else on it was only the launch's: the board wrote the lane and the profile
 // it is meant to run in, the hooks the profile it reports.
 const LANE_ONLY = [
+  'serviceStartBy',
   'key',
   'category',
   'updatedAt',
@@ -158,6 +180,7 @@ const view = (l: Launch): LaunchView => ({
   fork: l.fork,
   name: l.name,
   cwd: l.cwd,
+  ...(l.newFolder && { newFolder: true }),
   category: l.category,
   workspace: l.workspaceLabel,
   workspaceId: l.workspaceId || null,
@@ -174,9 +197,11 @@ const view = (l: Launch): LaunchView => ({
   newWorkspace: l.newWorkspace && !l.workspaceId,
   profile: l.profile,
   parent: l.parent,
+  ...(l.by && { by: l.by }),
   agent: l.agent,
   model: l.model,
   ...(l.place && { place: l.place }),
+  ...(l.turn && { turn: l.turn }),
 })
 
 /** Whether `pi` is a command on the board's PATH (a .ps1 or .cmd on Windows too). */
@@ -220,6 +245,8 @@ export function createLaunches({
       l.step = name
       changed()
     },
+    // A launch waits its turn with the wakes (#1207): the board's gate, when it has one.
+    ...(deps.startGate && { startGate: deps.startGate }),
   })
 
   async function start(
@@ -234,24 +261,43 @@ export function createLaunches({
       sessionId = null,
       remote = null,
       codexFork,
+      agyFork,
+      origin = null,
+      trust = false,
+      localOnly = false,
+      by,
     }: StartOptions = {},
   ): Promise<StartResult> {
     if (frozen()) {
       return { ok: false, field: 'launcher', error: 'Master handover is in progress; new session starts are paused.' }
     }
     const categories = new Set([...deps.cfg.categories.map(c => c.id), ...items.map(i => i.category)])
-    // Resume, fork, a node's own start from its master and a local verifier (#492) are never placed:
-    // they run where they are, a local verifier in the worker's folder on this computer. A node
-    // verifier (#675, `remote` set) goes through the placer, pinned to its worker's node.
-    const placing = resume || fork || node || (sessionId && !remote) ? null : placer()
+    // Resume, fork, localOnly handoff, a node's own start from its master and a local verifier (#492)
+    // are never placed: they run where they are. A node verifier (#675, `remote` set) goes through
+    // the placer, pinned to its worker's node.
+    const placing = resume || fork || node || localOnly || (sessionId && !remote) ? null : placer()
     if (remote && !placing) return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: remote }) }
+    if (origin && !placing)
+      return { ok: false, field: 'pin', error: t('place.refuse.no-device', { pin: origin.device }) }
     // Only the board's own spawn-agent types a profile's start command: the others never read it.
-    const launcher = launcherFor(deps.cfg.launch, { resume: !!resume, fork: !!fork, ...(codexFork && { codexFork }) })
+    const launcher = launcherFor(deps.cfg.launch, {
+      resume: !!resume,
+      fork: !!fork,
+      ...(codexFork && { codexFork }),
+      ...(agyFork && { agyFork }),
+    })
+    const localNode = nodeConfig(deps.cfg.node)
+    const strict = localNode?.folders === 'strict'
+    if (strict && resume && (!isRecord(body) || !String(body.cwd ?? '').trim())) {
+      const missing = await projectFolders(localNode).cwd(null)
+      if (!missing.ok) return { ok: false, field: 'cwd', error: missing.why }
+    }
     const r = await checkRequest(body, {
-      // A node's start runs in its master's lane, which the bundle (T10) may not have brought yet.
-      categories: node ? null : categories,
-      ...(codexFork ? { codexFork } : { profiles: deps.profiles() }),
+      // A node's start runs in its master's lane, and an agent's --lane may name any lane id (#903).
+      categories: node || !byHand ? null : categories,
+      ...(codexFork ? { codexFork } : agyFork ? { agyFork } : { profiles: deps.profiles() }),
       items,
+      strictFolders: strict && !resume && !fork,
       typesCommand: launcher.kind === 'builtin',
       ...(parent && { parent }),
       // A start of the server's own (a fork, a verifier) picks no agent: Claude Code's.
@@ -260,7 +306,12 @@ export function createLaunches({
         fork || sessionId || node?.exactSession
           ? []
           : resume
-            ? launchAgents(deps.cfg.launch, () => false, agyOnPath)
+            ? launchAgents(
+                deps.cfg.launch,
+                () => false,
+                agyOnPath,
+                isRecord(body) && body.agent === CODEX_AGENT ? codexOnPath : undefined,
+              )
             : launchAgents(deps.cfg.launch, piOnPath, agyOnPath, codexOnPath),
       standard: offered => (resume ? CLAUDE_AGENT : defaultAgent(deps.cfg.launch, offered)),
       pi: deps.cfg.launch?.pi,
@@ -268,14 +319,28 @@ export function createLaunches({
       // "Where" and a node's folder are read only while the board places (#504).
       ...(placing && { pins: true }),
       ...(placing && remote && { remote, nodeProfile: true }),
+      ...(placing &&
+        origin && { remote: origin.device, anyPin: true, ...(origin.nodeProfile && { nodeProfile: true }) }),
     })
     if (!r.ok) return r
+    if (strict && !placing) {
+      const policy = projectFolders(localNode)
+      const checked = r.launch.newFolder ? await policy.newProject(r.launch.cwd) : await policy.cwd(r.launch.cwd)
+      if (!checked.ok) return { ok: false, field: 'cwd', error: checked.why }
+      r.launch.cwd = checked.path
+    }
     // launch.agent whose arguments pick the session cannot resume one: refused before anything runs.
-    if (resume && launcher.kind === 'herdr' && herdrCannotResume(deps.cfg.launch ?? {}, r.launch.profileArgs))
+    if (
+      resume &&
+      r.launch.agent !== CODEX_AGENT &&
+      launcher.kind === 'herdr' &&
+      herdrCannotResume(deps.cfg.launch ?? {}, r.launch.profileArgs)
+    )
       return { ok: false, field: 'launcher', error: t('archive.err.cannotResume') }
     if (
       fork &&
       !codexFork &&
+      !agyFork &&
       launcher.kind === 'herdr' &&
       herdrCannotResume(deps.cfg.launch ?? {}, r.launch.profileArgs)
     )
@@ -284,11 +349,15 @@ export function createLaunches({
     // A new Codex session starts through herdr's launcher whatever the config's (run.ts).
     const starts =
       r.launch.agent === CODEX_AGENT && !codexFork ? launcherFor(deps.cfg.launch, { codex: true }) : launcher
-    if (r.launch.model && !starts.takesModel) return { ok: false, field: 'model', error: t('launch.err.modelLauncher') }
+    if (!r.launch.remote && r.launch.model && !starts.takesModel)
+      return { ok: false, field: 'model', error: t('launch.err.modelLauncher') }
     // A resumed session keeps its conversation: no first message goes into it. A fork starts with
     // a copy of its source's in the source's folder: no worktree.
     const request = resume ? { ...r.launch, message: '' } : fork ? { ...r.launch, worktree: null } : r.launch
     const l = newLaunch(request, items, resume, fork)
+    if (by) l.by = by
+    if (origin) l.originFacts = origin.facts
+    if (trust && !resume && !fork) l.trust = true
     if (node) {
       l.id = node.session
       l.sessionGiven = node.session
@@ -382,11 +451,11 @@ export function createLaunches({
       }
       if (!it) continue
       if (
-        l.codexFork &&
+        (l.codexFork || (l.agent === CODEX_AGENT && l.resume)) &&
         (it.agent !== 'codex' ||
-          !l.sessionId ||
+          !(l.sessionId || l.resume) ||
           !isCodexSession(it.session ?? '') ||
-          it.session?.toLowerCase() !== l.sessionId.toLowerCase())
+          it.session?.toLowerCase() !== (l.sessionId || l.resume)?.toLowerCase())
       )
         continue
       claimed.add(it.key)
@@ -398,14 +467,17 @@ export function createLaunches({
         try {
           writeCard(it.key, {
             category: l.category,
-            // Codex has no Claude profile: a fork keeps its name and source, a new one its model.
+            // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
             ...(l.codexFork
               ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
-              : l.agent === CODEX_AGENT
-                ? {}
-                : { profileWant: l.profile }),
+              : l.agyFork
+                ? { ...(l.fork && forkCard(l.fork)) }
+                : l.agent === CODEX_AGENT
+                  ? {}
+                  : { profileWant: l.profile }),
             ...(l.model && { modelWant: l.model }),
             ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
+            ...(l.by && { serviceStartBy: l.by }),
           })
           // pi's card is under its file and agy's under its conversation id: the start card goes once moved.
           if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded)) removeCard(l.carded)
@@ -443,7 +515,8 @@ export function createLaunches({
 
   /**
    * Take a launch off the board. A failed one goes; one still running only stops showing: it
-   * goes on, and its session still gets its lane (a dialog it waits on is given up on).
+   * goes on, and its session still gets its lane (a dialog it waits on is given up on). One that
+   * still waits for its turn at the start gate (#1207) opens nothing: it fails as dismissed.
    */
   function dismiss(id: string): LaunchActionResult {
     const l = launches.get(id)
@@ -486,6 +559,10 @@ export function createLaunches({
     const cfg = deps.cfg
     const agents = launchAgents(cfg.launch, piOnPath, agyOnPath, codexOnPath)
     const launcher = launcherFor(cfg.launch)
+    const recent = await deps.homes.recentFolders(shownProfiles(deps.profiles().list).map(p => p.dir))
+    const localNode = nodeConfig(cfg.node)
+    const policy = localNode?.folders === 'strict' ? projectFolders(localNode) : null
+    const allowed = policy ? await Promise.all([...recent, ...policy.hints()].map(dir => policy.cwd(dir))) : null
     return {
       launcher: launcher.describe(),
       agents,
@@ -495,7 +572,8 @@ export function createLaunches({
       focused,
       board: (cfg.placement ?? 'workspace') === 'workspace' ? (cfg.workspace ?? 'Board') : '',
       // Of the profiles the owner shows: a hidden one's folders are not offered.
-      recent: await deps.homes.recentFolders(shownProfiles(deps.profiles().list).map(p => p.dir)),
+      recent: allowed ? [...new Set(allowed.flatMap(dir => (dir.ok ? [dir.path] : [])))] : recent,
+      ...(policy && { folders: 'strict' as const }),
       linkedWorkspaces: cfg.launch?.linkedWorkspaces === true,
       takesModel: launcher.takesModel,
       error,
@@ -540,13 +618,13 @@ export function createLaunches({
     let error = l.error
     if (l.state === 'failed' && !error) {
       if (l.place?.refuse) {
-        const cfg = nodesConfig(deps.cfg.nodes)
+        const cfg = nodesConfig(deps.cfg.nodes, hostname())
         const titles = cfg
           ? Object.fromEntries(Object.entries(cfg.devices).map(([dev, d]) => [dev, d.title]))
           : undefined
         error = refusalText(l.place.refuse, t, titles)
       } else if (l.place?.queueFull) error = t('place.queueFull')
     }
-    return { state: l.state, error, sessionId: l.sessionId }
+    return { state: l.state, error, sessionId: l.sessionId, pane: l.pane, key: l.key }
   }
 }

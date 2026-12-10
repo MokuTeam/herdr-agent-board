@@ -4,12 +4,15 @@
 import { isDevice, LOCAL } from './node-key.ts'
 import { type LinkConfig, NODE_PORT, type NodeConfig } from './nodes.ts'
 import { RELAY_NODE_USER, relaySocketStem } from './relay-texts.ts'
+import { wakeConfig } from './wake/config.ts'
 
 export const HANDOVER_MAGIC = 'MHB1'
 export const HANDOVER_VERSION = 1
 export const MIN_HANDOVER_FREE_MB = 64
 export const HANDOVER_DISK_MULTIPLIER = 3
 export const MAX_HANDOVER_BUNDLE_BYTES = 256 * 1024 * 1024
+export const HANDOVER_DOOR_PORT_RANGE = 20
+const RESERVED_BOARD_PORTS = new Set([12421, 12422])
 
 export const HANDOVER_CATEGORIES = [
   'db',
@@ -27,7 +30,17 @@ export const HANDOVER_CATEGORIES = [
 export type HandoverCategory = (typeof HANDOVER_CATEGORIES)[number]
 
 export interface HandoverCheckItem {
-  id: 'master' | 'target' | 'online' | 'commit' | 'targetRole' | 'backup' | 'disk' | 'reverseLink' | 'otherNodes'
+  id:
+    | 'master'
+    | 'target'
+    | 'online'
+    | 'commit'
+    | 'targetRole'
+    | 'backup'
+    | 'disk'
+    | 'doorPort'
+    | 'reverseLink'
+    | 'otherNodes'
   ok: boolean
   detail: string
   blocking: boolean
@@ -71,6 +84,7 @@ export interface HandoverPlan {
   to: string
   targetTitle: string
   commit: string
+  nodePort?: number
   reverseLink: LinkConfig | null
   checks: HandoverCheckItem[]
   items: HandoverSummaryItem[]
@@ -87,6 +101,12 @@ export interface HandoverPlan {
   otherNodes: { id: string; online: boolean }[]
   carryBackupServer: boolean
   normalizeTunnelKey: boolean
+  relaySetup?: {
+    host: string
+    sshPort: number
+    user: string
+    needsSudoPassword: boolean
+  }
   errors: string[]
   warnings: string[]
 }
@@ -105,7 +125,17 @@ export interface HandoverVerifyResult {
 
 export type HandoverPhase = 'idle' | 'checking' | 'checked' | 'running' | 'done' | 'failed' | 'rolled-back'
 
-export type HandoverStep = 'check' | 'freeze' | 'backup' | 'pair' | 'ship' | 'apply' | 'verify' | 'commit' | 'rollback'
+export type HandoverStep =
+  | 'check'
+  | 'relay'
+  | 'freeze'
+  | 'backup'
+  | 'pair'
+  | 'ship'
+  | 'apply'
+  | 'verify'
+  | 'commit'
+  | 'rollback'
 
 export interface HandoverStateRecord {
   v: 1
@@ -117,6 +147,7 @@ export interface HandoverStateRecord {
   peerId: string
   otherNodes: string[]
   enrolledSocket?: string
+  relayApplied?: boolean
   at: number
 }
 
@@ -132,6 +163,7 @@ export interface HandoverView {
   canRollback: boolean
   rollbackNeedsConfirm: boolean
   rollbackReason?: string
+  need?: 'sudoPassword'
   state: HandoverStateRecord | null
 }
 
@@ -294,6 +326,108 @@ export function isBackupTargetSelf(serverHost: string, selfNames: readonly strin
 
 const PORT_OK = (n: number): boolean => Number.isInteger(n) && n > 0 && n < 65536
 
+export type DoorPortResolution =
+  | { ok: true; port: number; preferred: number; autoPicked: boolean; alreadyListening: boolean }
+  | { ok: false; error: string }
+
+/**
+ * Checks whether the old master's node door port is free on 127.0.0.1.
+ * When `explicit` is omitted and `preferred` is in use, picks the next free port in a small range.
+ * When `explicit` is given and in use, refuses with a plain message naming the port.
+ */
+export async function resolveHandoverDoorPort(o: {
+  explicit?: number
+  preferred: number
+  ownListeningPort?: number | null
+  isFree: (port: number) => Promise<boolean> | boolean
+  range?: number
+}): Promise<DoorPortResolution> {
+  if (o.explicit !== undefined) {
+    if (!PORT_OK(o.explicit)) return { ok: false, error: `invalid node door port ${o.explicit}` }
+    if (o.ownListeningPort === o.explicit) {
+      return { ok: true, port: o.explicit, preferred: o.explicit, autoPicked: false, alreadyListening: true }
+    }
+    if (await o.isFree(o.explicit)) {
+      return { ok: true, port: o.explicit, preferred: o.explicit, autoPicked: false, alreadyListening: false }
+    }
+    return { ok: false, error: `node door port ${o.explicit} on 127.0.0.1 is already in use` }
+  }
+
+  const start = PORT_OK(o.preferred) ? o.preferred : NODE_PORT
+  if (o.ownListeningPort === start) {
+    return { ok: true, port: start, preferred: start, autoPicked: false, alreadyListening: true }
+  }
+  if (await o.isFree(start)) {
+    return { ok: true, port: start, preferred: start, autoPicked: false, alreadyListening: false }
+  }
+  const span = o.range ?? HANDOVER_DOOR_PORT_RANGE
+  const end = Math.min(65535, start + span)
+  for (let p = start + 1; p <= end; p++) {
+    if (RESERVED_BOARD_PORTS.has(p)) continue
+    if (o.ownListeningPort === p) {
+      return { ok: true, port: p, preferred: start, autoPicked: true, alreadyListening: true }
+    }
+    if (await o.isFree(p)) {
+      return { ok: true, port: p, preferred: start, autoPicked: true, alreadyListening: false }
+    }
+  }
+  return { ok: false, error: `no free node door port on 127.0.0.1 (tried ${start}-${end})` }
+}
+
+export interface OldMasterDoorDiag {
+  listening: number | null
+  error: string | null
+  relay?: {
+    state: 'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+    error?: string
+    idleReason?: string | null
+  } | null
+}
+
+/** True when a failing `nodes` verify detail lists `nodeId` as missing or not online. */
+export function isNodeListedOffline(detail: string, nodeId: string): boolean {
+  if (!detail || !nodeId) return false
+  for (const part of detail.split(';')) {
+    const trimmed = part.trim()
+    const colon = trimmed.indexOf(':')
+    if (colon < 0) continue
+    const prefix = trimmed.slice(0, colon).trim()
+    if (prefix !== 'missing' && prefix !== 'not online') continue
+    for (const raw of trimmed.slice(colon + 1).split(',')) {
+      const token = raw.trim().split(/[\s(]/, 1)[0]
+      if (token === nodeId) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Formats why the old master failed to link back to the new master during verify,
+ * when the old master's own door or relay dialer knows the reason.
+ */
+export function describeOldMasterLinkProblem(
+  diag: OldMasterDoorDiag | null | undefined,
+  expected: { port: number; usesRelay: boolean },
+): string | null {
+  if (!diag) return null
+  if (diag.listening !== expected.port) {
+    return diag.error
+      ? `door not listening on port ${expected.port} (${diag.error})`
+      : `door not listening on port ${expected.port}`
+  }
+  if (!expected.usesRelay) return null
+  if (!diag.relay) return 'relay dial not started'
+  if (diag.relay.state === 'off') {
+    return diag.relay.idleReason ? `relay dial not started (${diag.relay.idleReason})` : 'relay dial not started'
+  }
+  if (diag.relay.state === 'reconnecting' || diag.relay.state === 'error') {
+    const errLine = diag.relay.error?.trim().split(/\r?\n/).filter(Boolean).at(-1)
+    return errLine ? `relay dial ssh exited: ${errLine}` : `relay dial ${diag.relay.state}`
+  }
+  if (diag.relay.state === 'connecting') return 'relay dial still connecting'
+  return null
+}
+
 /**
  * Resolves the reverse link the new master will use to dial the old master after handover.
  * Supports explicit `--reverse-link`:
@@ -422,9 +556,10 @@ export function parseReverseLinkSpec(o: {
 const pickDeviceLimits = (raw: Record<string, unknown> | undefined): Record<string, unknown> => {
   const out: Record<string, unknown> = {}
   if (!raw) return out
-  for (const key of ['title', 'maxSessions', 'minFreeMemMb', 'maxLoad', 'tags', 'drain', 'pilotBridge'] as const) {
+  for (const key of ['title', 'color', 'maxSessions', 'minFreeMemMb', 'maxLoad', 'tags', 'drain'] as const) {
     if (raw[key] !== undefined) out[key] = structuredClone(raw[key])
   }
+  if (raw.pilotBridge === false) out.pilotBridge = false
   return out
 }
 
@@ -433,7 +568,8 @@ const pickDeviceLimits = (raw: Record<string, unknown> | undefined): Record<stri
  * - `nodes.id` becomes `targetId`
  * - `nodes.order` maps `targetId` -> `'local'` and `'local'` -> `oldMasterId`
  * - `nodes.devices.local` takes `targetId`'s thresholds/tags/title/drain/pilotBridge (without `link`)
- * - `nodes.devices[oldMasterId]` takes old `local` thresholds/tags/title/drain/pilotBridge + `link: reverseLink`
+ * - `nodes.devices[oldMasterId]` takes old `local` thresholds/tags/title/drain/pilotBridge + `link: reverseLink`,
+ *   and `ownProfiles: true` (#802): its profiles are the originals, so no bundle goes back to it
  * - non-revoked third-party devices are preserved as-is; `targetId` is removed from `devices`
  */
 export function flipNodesConfig(
@@ -443,22 +579,35 @@ export function flipNodesConfig(
     targetId: string
     oldMasterTitle?: string
     reverseLink: LinkConfig
+    relay?: { host: string; sshPort?: number; user?: string }
   },
 ): Record<string, unknown> {
-  const { oldMasterId, targetId, oldMasterTitle, reverseLink } = opts
+  const { oldMasterId, targetId, oldMasterTitle, reverseLink, relay } = opts
   const oldDevices = isObj(oldNodesRaw.devices) ? oldNodesRaw.devices : {}
   const oldLocalRaw = isObj(oldDevices[LOCAL]) ? oldDevices[LOCAL] : {}
   const targetRaw = isObj(oldDevices[targetId]) ? oldDevices[targetId] : {}
 
   const nextDevices: Record<string, unknown> = {}
-  nextDevices[LOCAL] = pickDeviceLimits(targetRaw)
+  const nextLocalEntry = pickDeviceLimits(targetRaw)
+  if (typeof nextLocalEntry.title === 'string' && nextLocalEntry.title.trim().toLowerCase() === LOCAL) {
+    delete nextLocalEntry.title
+  }
+  nextDevices[LOCAL] = nextLocalEntry
 
   const oldMasterEntry = pickDeviceLimits(oldLocalRaw)
-  if (!oldMasterEntry.title && oldMasterTitle) oldMasterEntry.title = oldMasterTitle
+  const rawOldTitle = typeof oldMasterEntry.title === 'string' ? oldMasterEntry.title.trim() : ''
+  const cleanOldTitle = rawOldTitle && rawOldTitle.toLowerCase() !== LOCAL ? rawOldTitle : ''
+  const trimmedFallback = typeof oldMasterTitle === 'string' ? oldMasterTitle.trim() : ''
+  const fallbackTitle = trimmedFallback && trimmedFallback.toLowerCase() !== LOCAL ? trimmedFallback : ''
+  if (cleanOldTitle) oldMasterEntry.title = cleanOldTitle
+  else if (fallbackTitle) oldMasterEntry.title = fallbackTitle
+  else delete oldMasterEntry.title
   oldMasterEntry.link = reverseLink
   for (const key of ['profiles', 'sinks', 'mcp', 'accept', 'paused', 'giveSecrets'] as const) {
     if (oldLocalRaw[key] !== undefined) oldMasterEntry[key] = structuredClone(oldLocalRaw[key])
   }
+  // The old master's profiles are the owner's originals (#802): the new master never sends it a bundle.
+  oldMasterEntry.ownProfiles = true
   nextDevices[oldMasterId] = oldMasterEntry
 
   for (const [id, entry] of Object.entries(oldDevices)) {
@@ -485,6 +634,7 @@ export function flipNodesConfig(
     id: targetId,
     order: nextOrder,
     devices: nextDevices,
+    ...(relay && !oldNodesRaw.relay ? { relay: structuredClone(relay) } : {}),
   }
   return next
 }
@@ -509,7 +659,8 @@ const MASTER_ROLE_KEYS = [
 
 /**
  * Builds the new master's config.json by merging master-role sections onto the target's existing
- * machine-local config (preserving target's port, profiles, launch, wake, housekeeping, etc.).
+ * machine-local config (preserving target's port, profiles, launch, housekeeping, and the rest of
+ * wake while carrying master-level wake.telegram).
  */
 export function buildTargetMasterConfig(
   oldConfigRaw: Record<string, unknown>,
@@ -528,6 +679,19 @@ export function buildTargetMasterConfig(
     } else {
       delete next[key]
     }
+  }
+  const oldWake = isObj(oldConfigRaw.wake) ? oldConfigRaw.wake : null
+  const oldTelegram = wakeConfig(oldConfigRaw.wake).telegram
+  const oldTelegramExplicit = oldWake?.telegram === 'auto' || oldWake?.telegram === 'off'
+  const targetTelegram = wakeConfig(next.wake).telegram
+  if (oldTelegram !== targetTelegram || oldTelegramExplicit) {
+    const section: Record<string, unknown> = isObj(next.wake)
+      ? { ...next.wake }
+      : next.wake === undefined
+        ? {}
+        : { enabled: wakeConfig(next.wake).enabled }
+    section.telegram = oldTelegram
+    next.wake = section
   }
   if (opts.normalizeTunnelKey && isObj(next.tunnel)) {
     const tunnel = { ...next.tunnel }
@@ -559,14 +723,16 @@ const OLD_MASTER_STRIP_KEYS = [
   'boardEvents',
   'remote',
   'presence',
+  // the old master's backups would send its stale board.db to the same targets as the new master's (#726, #777)
+  'backup',
 ] as const
 
 /**
  * Builds the old master's config.json as a node of the new master.
  * While `keepNodesFrozen` is true (before commit), `nodes` stays present so the old master keeps
  * its outbound link to verify/commit/rollback the new master. On commit (`keepNodesFrozen: false`),
- * master-only sections (`nodes`, `team`, `threads`, `time`, `calendar`, `watches`, etc.) are
- * stripped and `tunnel.on` is turned off so only the new master runs them.
+ * master-only sections (`nodes`, `team`, `threads`, `time`, `calendar`, `watches`, `backup`, etc.)
+ * are stripped and `tunnel.on` is turned off so only the new master runs them.
  */
 export function buildOldMasterNodeConfig(
   oldConfigRaw: Record<string, unknown>,
@@ -583,6 +749,13 @@ export function buildOldMasterNodeConfig(
   },
 ): Record<string, unknown> {
   const next: Record<string, unknown> = structuredClone(oldConfigRaw)
+  const oldLocal =
+    isObj(oldConfigRaw.nodes) && isObj(oldConfigRaw.nodes.devices) && isObj(oldConfigRaw.nodes.devices[LOCAL])
+      ? oldConfigRaw.nodes.devices[LOCAL]
+      : null
+  const oldNode = isObj(oldConfigRaw.node) ? oldConfigRaw.node : null
+  const bridgeOff =
+    typeof oldLocal?.pilotBridge === 'boolean' ? oldLocal.pilotBridge === false : oldNode?.pilotBridge === false
   const node: Record<string, unknown> = {
     id: opts.nodeConfig.id,
     port: opts.nodeConfig.port,
@@ -590,6 +763,9 @@ export function buildOldMasterNodeConfig(
     ...(opts.nodeConfig.listen !== undefined && { listen: opts.nodeConfig.listen }),
     ...(opts.nodeConfig.tls && { tls: true }),
     ...(opts.nodeConfig.relay && { relay: structuredClone(opts.nodeConfig.relay) }),
+    ...(bridgeOff && { pilotBridge: false }),
+    // Its profiles are the originals (#802): as a node it refuses every bundle a master sends.
+    ownProfiles: true,
   }
   next.node = node
   if (!opts.keepNodesFrozen) {
@@ -741,6 +917,92 @@ const CATEGORY_LABEL: Record<HandoverCategory, string> = {
   backup: 'backup key / server drop key',
 }
 
+/** True when `ip` is a Tailscale CGNAT IPv4 (100.64.0.0/10) or Tailscale IPv6 (fd7a:115c:a1e0::/48). */
+export function isTailscaleIp(ip: string): boolean {
+  const s = ip.trim().toLowerCase()
+  const parts = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+  if (parts) {
+    const a = Number(parts[1])
+    const b = Number(parts[2])
+    return a === 100 && b >= 64 && b <= 127
+  }
+  return s.startsWith('fd7a:115c:a1e0:')
+}
+
+const isPrivateIpv4 = (ip: string): boolean => {
+  const parts = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+  if (!parts) return false
+  const a = Number(parts[1])
+  const b = Number(parts[2])
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
+/** Whether `raw` is a non-loopback, non-link-local IP address suitable for direct reachability probing. */
+export function isDirectProbeIp(raw: string): boolean {
+  const s = raw.trim().replace(/^\[|\]$/g, '')
+  if (!s || /\s/.test(s) || s.includes('%')) return false
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+  if (v4) {
+    const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])]
+    if (octets.some(o => o < 0 || o > 255)) return false
+    const [a = 0, b = 0] = octets
+    if (a === 0 || a === 127 || (a === 169 && b === 254)) return false
+    return true
+  }
+  const low = s.toLowerCase()
+  if (!low.includes(':') || low === '::' || low === '::1') return false
+  if (low.startsWith('fe8') || low.startsWith('fe9') || low.startsWith('fea') || low.startsWith('feb')) return false
+  return /^[0-9a-f:]+$/.test(low)
+}
+
+/**
+ * Deduplicates and orders direct reachability candidate IPs: Tailscale first, then private RFC1918
+ * IPv4, then public IPv4, then IPv6.
+ */
+export function collectDirectProbeAddresses(addrs: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of addrs) {
+    const ip = raw.trim().replace(/^\[|\]$/g, '')
+    if (!isDirectProbeIp(ip)) continue
+    const key = ip.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(ip)
+  }
+  const rank = (ip: string): number => {
+    if (isTailscaleIp(ip)) return 0
+    if (ip.includes(':')) return 3
+    if (isPrivateIpv4(ip)) return 1
+    return 2
+  }
+  return out.sort((a, b) => rank(a) - rank(b))
+}
+
+/** Builds an `https://<host>:<port>` URL, bracketing bare IPv6 literals. */
+export function formatDirectHttpsUrl(host: string, port: number): string {
+  const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+  return `https://${h}:${port}`
+}
+
+/** Extracts SSH host/port where a target device can host the relay, or null when unsupported. */
+export function relayTargetEndpoint(
+  targetLink: LinkConfig | null | undefined,
+): { host: string; sshPort: number } | null {
+  if (!targetLink) return null
+  if (targetLink.kind === 'ssh') return { host: targetLink.host, sshPort: targetLink.sshPort }
+  if (targetLink.kind === 'direct') {
+    try {
+      const host = normalizeHost(new URL(targetLink.url).hostname)
+      if (!host || LOOPBACK_HOSTS.has(host)) return null
+      return { host, sshPort: 22 }
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
 /** Formats a handover dry-run plan into human-readable lines for CLI output. */
 export function formatHandoverPlan(plan: HandoverPlan): string[] {
   const lines: string[] = [
@@ -749,6 +1011,9 @@ export function formatHandoverPlan(plan: HandoverPlan): string[] {
   for (const c of plan.checks) {
     const tag = c.ok ? 'ok' : c.blocking ? 'fail' : 'warn'
     lines.push(`  [${tag}] ${c.id}: ${c.detail}`)
+  }
+  if (plan.relaySetup) {
+    lines.push(`relay · set up on ${plan.to} (${plan.relaySetup.host}:${plan.relaySetup.sshPort})`)
   }
   lines.push(
     `state to move · ${plan.totalFiles} file(s), ${Math.ceil(plan.totalBytes / 1024)} KB (requires ${plan.requiredFreeMb} MB free on ${plan.to})`,

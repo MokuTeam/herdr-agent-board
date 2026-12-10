@@ -178,7 +178,7 @@ test('the brief: the block only while decisions are on, for Claude, and without 
   expect(lines[at + 1]).toStartWith(
     '  With options: board ask "<question>" --option "<label>" --option "<label>" [--recommend <n>] [--default-after 2h]',
   )
-  expect(lines[at + 1]).toContain('never for something that cannot be undone or goes out to another person')
+  expect(lines[at + 1]).toContain('Only for reversible actions that stay local (no sends, posts or payments).')
   // Everything else as it was.
   expect(lines.filter((_, i) => i !== at + 1).join('\n')).toBe(off)
   const noDefaults = brief(cfg, null, '/x', env, 'Claude', null, null, [], false, null, false, { defaults: false })
@@ -205,11 +205,17 @@ test('the brief with watches (#486) on too: both lines, each where it goes; with
   const lines = both.split('\n')
   expect(lines[lines.findIndex(l => l.startsWith('- board ask ')) + 1]).toStartWith('  With options: board ask')
   // Its block within the limit a feature's block has (core/work-threads.ts BRIEF_MAX).
-  for (const block of [decisionsBrief({ defaults: true }), decisionsBrief({ defaults: false })])
+  for (const block of [
+    decisionsBrief({ defaults: true }),
+    decisionsBrief({ defaults: false }),
+    decisionsBrief({ defaults: true }, true),
+    decisionsBrief({ defaults: false }, true),
+  ])
     expect(block.length).toBeLessThanOrEqual(BRIEF_MAX)
+  expect(decisionsBrief({ defaults: true }, true)).toContain('`card` op `ask`')
 })
 
-test("a device's card on the master (#501): its decision is not carried, so the master draws no buttons for it", () => {
+test("a device's card on the master (#781): its decision is carried, so the master can show its own copy of it", () => {
   const sid = '1f0e3c1a-5b7d-4c2e-9a10-3c4b5d6e7f80'
   const part = nodePart(
     {
@@ -234,5 +240,21 @@ test("a device's card on the master (#501): its decision is not carried, so the 
   const item = part?.items[0]
   expect(item?.key).toBe(`@studio:${sid}`)
   expect(item?.question).toBe('Merge now?')
-  expect(item && 'decision' in item).toBe(false)
+  expect(item?.decision).toEqual({ id: 'd1', options: ['yes', 'no'], recommend: 1, defaultAt: 1 })
+  // One that does not read as a decision (no options, a label with a control character) is left out.
+  for (const decision of [{ id: 'd2', options: [] }, { id: 'd3', options: ['a\u0007', 'b'] }, 'd4']) {
+    const raw = { key: sid, session: sid, pane: 'w1:p1', workspace: 'w1', status: 'idle', name: 'atlas 12', decision }
+    const bad = nodePart({ items: [raw] }, 'studio')?.items[0]
+    expect(bad?.key).toBe(`@studio:${sid}`)
+    expect(bad && 'decision' in bad).toBe(false)
+  }
+})
+
+test('decision briefs tell CLI and MCP agents how to ask a self-contained question', () => {
+  for (const mcp of [false, true]) {
+    const line = decisionsBrief({ defaults: false }, mcp)
+    expect(line).toContain('the decision and context on the card')
+    expect(line).toContain('name concrete choices')
+    expect(line).toContain('mark and explain the recommendation')
+  }
 })

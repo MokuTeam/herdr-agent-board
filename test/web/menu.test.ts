@@ -119,8 +119,9 @@ const categories = [
 const real = (items: MenuEntry[] | null | undefined): MenuItem[] =>
   (items ?? []).filter((i): i is MenuItem => !isSeparator(i))
 const ids = (items: MenuEntry[] | null | undefined) => real(items).map(i => i.id)
-/** A card's menu without the board's own Favorites item (#64), which upstream's has not. */
-const upstream = (items: MenuEntry[]) => items.filter(i => isSeparator(i) || i.id !== 'favorite')
+/** A card's menu without items added after b2c5afa (Favorites #64, Handoff #634). */
+const upstream = (items: MenuEntry[]) =>
+  items.filter(i => isSeparator(i) || (i.id !== 'favorite' && i.id !== 'handoff'))
 const find = (items: MenuEntry[] | null | undefined, id: string): MenuItem | undefined =>
   real(items).find(i => i.id === id)
 const idle = {
@@ -150,6 +151,26 @@ test('a card’s menu forks a Claude session where the board can: after the call
   assert.equal(find(cardMenu(claude, fresh), 'fork'), undefined)
   assert.equal(find(cardMenu({ ...claude, session: null }, { ...fresh, fork: true }), 'fork'), undefined)
   assert.equal(find(cardMenu({ ...claude, agent: 'codex' }, { ...fresh, fork: true }), 'fork'), undefined)
+})
+
+test('a card’s menu offers handoff for local and node sessions with a folder, refused mid-turn or in MokuPilot', () => {
+  const m = cardMenu(idle, fresh)
+  const item = find(m, 'handoff')
+  assert.equal(item?.label, 'Continue in another agent…')
+  assert.equal(item?.disabled, undefined)
+  // Offered on another device too (#634), and disabled when that device is offline.
+  assert.equal(find(cardMenu(idle, { ...fresh, device: { title: 's1', why: '' } }), 'handoff')?.disabled, undefined)
+  assert.equal(
+    find(cardMenu(idle, { ...fresh, device: { title: 's1', why: 's1 is offline' } }), 'handoff')?.disabled,
+    true,
+  )
+  // Disabled when working or dialog-blocked, or stale herdr data.
+  assert.equal(find(cardMenu({ ...idle, status: 'working' }, fresh), 'handoff')?.disabled, true)
+  assert.equal(find(cardMenu({ ...idle, status: 'blocked' }, fresh), 'handoff')?.disabled, true)
+  assert.equal(find(cardMenu(idle, { ...fresh, canMutate: false }), 'handoff')?.disabled, true)
+  // Absent without cwd or for a MokuPilot call agent.
+  assert.equal(find(cardMenu({ ...idle, cwd: '' }, fresh), 'handoff'), undefined)
+  assert.equal(find(cardMenu({ ...idle, pane: null, call: { id: 'c1' } }, fresh), 'handoff'), undefined)
 })
 
 test('a card’s menu offers a MokuPilot call for a Claude session when MokuPilot is here, also with stale herdr data', () => {
@@ -183,6 +204,7 @@ test('a card’s menu follows its state', () => {
     'favorite',
     'category',
     'status',
+    'handoff',
     'reveal',
     'changes',
     'history',
@@ -230,7 +252,7 @@ test('Restart sits by Put to sleep for a Claude session: also mid-turn, gray whi
   assert.equal(find(cardMenu(claude, { ...fresh, canMutate: false }), 'restart')?.disabled, true)
   // Asleep, waking it is the restart; another agent, or a pane without a Claude session, has none.
   assert.equal(find(cardMenu({ ...claude, sleeping: true, status: 'sleeping' }, fresh), 'restart'), undefined)
-  assert.equal(find(cardMenu({ ...claude, agent: 'codex' }, fresh), 'restart'), undefined)
+  assert.equal(find(cardMenu({ ...claude, agent: 'pi' }, fresh), 'restart'), undefined)
   assert.equal(find(cardMenu({ ...claude, session: null }, fresh), 'restart'), undefined)
 })
 
@@ -281,7 +303,7 @@ test('a card’s menu is upstream’s cardMenu at #58 (Restart, Archive), case b
           { agent: 'claude', status: 'blocked', column: 'me' },
           { agent: 'claude', sleeping: true, status: 'sleeping' },
           { agent: 'claude', session: null },
-          { agent: 'codex' },
+          { agent: 'pi' },
           {},
         ])
           for (const extra of [
@@ -293,7 +315,19 @@ test('a card’s menu is upstream’s cardMenu at #58 (Restart, Archive), case b
           ]) {
             const it = { ...idle, ...fields }
             const c = { ...fresh, ...extra, t: tr, canMutate, canEdit }
-            assert.deepEqual(upstream(cardMenu(it, c)), was(it, c))
+            const menu = cardMenu(it, c)
+            if (it.agent === 'claude' && !it.session) {
+              // #1093: pane-only Claude cards offer Archive (closes without Return), unlike upstream.
+              const arch = find(menu, 'archive')
+              assert.ok(arch)
+              if (!canMutate || extra.archiveWhy) assert.equal(arch.disabled, true)
+              assert.deepEqual(
+                upstream(menu).filter(i => isSeparator(i) || i.id !== 'archive'),
+                was(it, c),
+              )
+            } else {
+              assert.deepEqual(upstream(menu), was(it, c))
+            }
           }
 })
 
@@ -339,6 +373,8 @@ test('lanes, the board, starting sessions and file chips have menus of their own
   assert.deepEqual(ids(launchMenu({ state: 'starting', pane: null }, fresh)), ['copy:cwd', 'dismiss'])
   assert.deepEqual(ids(chipMenu({ dir: true }, fresh)), ['look', 'open', 'reveal', 'copyPath', 'newHere'])
   assert.deepEqual(ids(chipMenu({ dir: false }, fresh)), ['look', 'open', 'reveal', 'copyPath'])
+  assert.deepEqual(ids(chipMenu({ dir: true, remote: true }, fresh)), ['look', 'copyPath', 'newHere'])
+  assert.deepEqual(ids(chipMenu({ dir: false, remote: true }, fresh)), ['look', 'copyPath'])
 })
 
 test('the browser keeps its own menu in fields, on selected text, on links, and with Shift', () => {

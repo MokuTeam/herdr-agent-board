@@ -1,7 +1,9 @@
 // The route table and what every route shares: JSON answers, the request's JSON body, and the
 // guards. Routes are tried in order and the first that answers wins, as main's `if` chain did.
+
 import { isRecord } from '../adapters/json-store.ts'
 import { t } from '../core/lang.ts'
+import { OWNER_SERVICE_HEADER } from '../core/owner-services.ts'
 
 /**
  * board-header: POSTs carry `X-Board: 1`, which a page on another site cannot send without a CORS
@@ -43,6 +45,14 @@ export interface RouteContext {
   upgrade?: Upgrade
   /** Whether this request arrived through a remote listener (Tailscale, serve, tunnel). */
   remote: boolean
+  /** The device whose board relayed this request up to this master (#764), as the relay names it; unset for any other. */
+  relayFrom?: string
+  /**
+   * The owner on node `relayFrom` asked for this master's own settings (#887, core/master-relay.ts
+   * MASTER_SCOPE): the routes kept for this computer's loopback answer it, and its passkey window is
+   * on the node's page.
+   */
+  masterScope?: true
 }
 
 /** A request made a WebSocket (Bun's server.upgrade), with what the socket carries. */
@@ -79,6 +89,10 @@ export interface GuardState {
   ownFiles?: (target: string) => boolean
   /** True when dispatching from a remote listener (Tailscale, serve, tunnel). */
   remote?: boolean
+  /** A node's relayed request (server/app.ts replayRelayed): the device that sent it. */
+  relayFrom?: string
+  /** Settings → The whole board from that node's page (#887). */
+  masterScope?: true
 }
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
@@ -175,6 +189,7 @@ export async function dispatch(
   peer: () => string = () => '',
   upgrade?: Upgrade,
 ) {
+  if (path !== '/mcp' && req.headers.has(OWNER_SERVICE_HEADER)) return json(403, { error: 'MCP only' })
   let parsed: Promise<unknown> | undefined
   const rawBody = (): Promise<unknown> => {
     parsed ??= readBody(req)
@@ -195,6 +210,8 @@ export async function dispatch(
       ownFile: target => !!state.ownFiles?.(target),
       ...(upgrade && { upgrade }),
       remote: state.remote === true,
+      ...(state.relayFrom && { relayFrom: state.relayFrom }),
+      ...(state.relayFrom && state.masterScope && { masterScope: true as const }),
     }
     for (const guard of route.guard ?? []) {
       const refused = ctx.refuse(guard)

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  BOARD_MCP_NAME,
   BROWSER_MCP,
   browserFor,
   browserMcpEntry,
@@ -38,6 +39,7 @@ import {
   xvncArgs,
 } from '../../src/core/desktop.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
+import { BOARD_MCP, boardMcpUrl, claudeMcpEntry, stdioMcpEntry } from '../../src/core/mcp-register.ts'
 import { reminderNotice } from '../../src/core/notices.ts'
 import { mergeClaudeJson } from '../../src/core/profile-sync/rewrite.ts'
 import { shareClaudeJson } from '../../src/core/profile-sync/secrets.ts'
@@ -388,6 +390,17 @@ test('the profile sync never carries the board’s browser MCP server either way
   const target = { mcpServers: { [BROWSER_MCP]: browserMcpEntry('/srv/board') } }
   const merged = mergeClaudeJson(target, { mcpServers: { [BROWSER_MCP]: entry, other: { command: 'npx' } } })
   expect(merged.mcpServers).toEqual({ [BROWSER_MCP]: browserMcpEntry('/srv/board'), other: { command: 'npx' } })
+})
+
+test('the profile sync never carries the board’s agent-board MCP entry either way (#814): HTTP on a PC, the stdio relay on the board’s server', () => {
+  const pc = claudeMcpEntry(boardMcpUrl(12422))
+  const server = stdioMcpEntry('/home/agent/.bun/bin/bun', '/home/agent/agent-board/src/entrypoints/cli.ts')
+  const source = { mcpServers: { [BOARD_MCP]: pc, other: { command: 'npx', args: ['x'] } } }
+  expect(shareClaudeJson(source, null).value.mcpServers).toEqual({ other: { command: 'npx', args: ['x'] } })
+  const merged = mergeClaudeJson({ mcpServers: { [BOARD_MCP]: server } }, { mcpServers: { [BOARD_MCP]: pc } })
+  expect(merged.mcpServers).toEqual({ [BOARD_MCP]: server })
+  // the name the sync's modules know it by (the page bundles them) is core/mcp-register.ts's
+  expect(BOARD_MCP_NAME).toBe(BOARD_MCP)
 })
 
 test('the install’s plan says what the browsers need, only when something is missing', () => {

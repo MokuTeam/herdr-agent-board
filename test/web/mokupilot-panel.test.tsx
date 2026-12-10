@@ -2,12 +2,22 @@
 // each, under Auto where a call from this browser starts right now and what decided it, under the
 // link what MokuPilot there needs; offered in the Settings menu only while the board offers calls.
 import { describe, expect, test } from 'bun:test'
+import { createRef } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { MokupilotBody } from '../../web/src/components/mokupilot/MokupilotPanel.tsx'
+import { Toolbar } from '../../web/src/components/Toolbar.tsx'
 import type { MenuEntry } from '../../web/src/models/menu-model.ts'
-import { isMokupilotView, type MokupilotView, nowLine, whyLine } from '../../web/src/models/mokupilot.ts'
+import {
+  isMokupilotLaunchReply,
+  isMokupilotView,
+  launchToastLine,
+  type MokupilotView,
+  mokupilotToolbarTarget,
+  nowLine,
+  whyLine,
+} from '../../web/src/models/mokupilot.ts'
 import { offersMokupilot, settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
-import { board, renderInBoard } from './support/board.tsx'
+import { board, payload, renderInBoard } from './support/board.tsx'
 import { findAll, type Node } from './support/markup.ts'
 
 const text = (nodes: Node[]): string => nodes.map(n => (n.kind === 'text' ? n.text : text(n.children))).join('')
@@ -150,5 +160,130 @@ describe('Settings → MokuPilot…', () => {
     ])
     expect(settingsMenu({ ...now, mokupilot: true })[3]).toEqual({ id: 'mokupilot', label: 'MokuPilot…' })
     expect(settingPicked('mokupilot')).toEqual({ kind: 'mokupilot' })
+  })
+})
+
+describe('Launch / Show MokuPilot UI (#956)', () => {
+  test('panel shows Launch/Show button with device name when target is present and hides it when null', () => {
+    const none = render({ ...VIEW, target: null }).nodes
+    expect(findAll(none, el => el.attrs.get('id') === 'mokupilot-launch-btn')).toHaveLength(0)
+
+    const installed = render({
+      ...VIEW,
+      target: {
+        device: 'win-box',
+        title: 'WinBox',
+        installed: true,
+        running: false,
+        version: '1.4.0',
+        online: true,
+      },
+    })
+    expect(installed.all).toContain('Installed on WinBox')
+    expect(installed.all).toContain('v1.4.0')
+    expect(installed.all).toContain('Launch MokuPilot')
+
+    const running = render({
+      ...VIEW,
+      target: {
+        device: 'win-box',
+        title: 'WinBox',
+        installed: true,
+        running: true,
+        version: '1.4.0',
+        online: true,
+      },
+    })
+    expect(running.all).toContain('Running on WinBox')
+    expect(running.all).toContain('Show MokuPilot')
+    expect(
+      isMokupilotView({
+        ...VIEW,
+        target: { device: 'local', title: 'Local', installed: true, running: false, version: null, online: true },
+      }),
+    ).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'shown', device: 'local', deviceTitle: 'Local' })).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'launched', device: 'local', deviceTitle: 'Local' })).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'running', device: 'local', deviceTitle: 'Local' })).toBe(true)
+    expect(isMokupilotLaunchReply({ ok: true, state: 'other', device: 'local', deviceTitle: 'Local' })).toBe(false)
+
+    const en = translator('en')
+    expect(launchToastLine({ state: 'shown', deviceTitle: 'WinBox' }, en)).toBe('MokuPilot window brought up on WinBox')
+    expect(launchToastLine({ state: 'launched', deviceTitle: 'WinBox' }, en)).toBe('MokuPilot launched on WinBox')
+    expect(launchToastLine({ state: 'running', deviceTitle: 'WinBox' }, en)).toBe(
+      'MokuPilot is already running on WinBox',
+    )
+    const ru = translator('ru')
+    expect(launchToastLine({ state: 'shown', deviceTitle: 'WinBox' }, ru)).toBe('Окно MokuPilot показано на WinBox')
+    expect(launchToastLine({ state: 'launched', deviceTitle: 'WinBox' }, ru)).toBe('MokuPilot запущен на WinBox')
+  })
+
+  test('toolbar shows Launch/Show MokuPilot with device name only when a device has MokuPilot', () => {
+    expect(
+      mokupilotToolbarTarget(
+        payload({ mokupilotStatus: { installed: false, running: false, version: null } }),
+        'this computer',
+      ),
+    ).toBeNull()
+    expect(
+      mokupilotToolbarTarget(
+        payload({
+          devices: [
+            {
+              id: 'local',
+              title: 'Mac',
+              kind: null,
+              link: null,
+              status: null,
+              sameCommit: true,
+              payloadAt: null,
+              paused: false,
+              drain: false,
+              maxSessions: null,
+              minFreeMemMb: null,
+              maxLoad: null,
+              mokupilotStatus: { installed: false, running: false, version: null },
+            },
+            {
+              id: 'win',
+              title: 'WinPC',
+              kind: 'tailnet',
+              link: { state: 'online', since: 1, heardAt: 1 },
+              status: null,
+              sameCommit: true,
+              payloadAt: null,
+              paused: false,
+              drain: false,
+              maxSessions: null,
+              minFreeMemMb: null,
+              maxLoad: null,
+              mokupilotStatus: { installed: true, running: true, version: '2.0.0' },
+            },
+          ],
+        }),
+        'this computer',
+      ),
+    ).toEqual({ device: 'win', title: 'WinPC', running: true, version: '2.0.0' })
+
+    const withoutMp = renderInBoard(
+      <Toolbar limitsAnchor={createRef<HTMLButtonElement>()} />,
+      board({ data: payload({}) }),
+      'en',
+    )
+    expect(findAll(withoutMp, el => el.attrs.get('id') === 'mokupilot-launch-tb')).toHaveLength(0)
+
+    const withMp = renderInBoard(
+      <Toolbar limitsAnchor={createRef<HTMLButtonElement>()} />,
+      board({
+        data: payload({
+          machine: 'Studio',
+          mokupilotStatus: { installed: true, running: false, version: '2.0.0' },
+        }),
+      }),
+      'en',
+    )
+    const btns = findAll(withMp, el => el.attrs.get('id') === 'mokupilot-launch-tb')
+    expect(btns).toHaveLength(1)
+    expect(text(btns)).toContain('Launch MokuPilot (Studio)')
   })
 })

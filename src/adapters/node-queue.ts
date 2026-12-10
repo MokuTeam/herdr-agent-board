@@ -29,9 +29,10 @@ export type NodeSource =
       worktree: { branch: string } | null
       identity?: GitIdentity
     }
-  | { kind: 'path'; cwd: string; worktree: { branch: string } | null }
+  | { kind: 'path'; cwd: string; worktree: { branch: string } | null; newFolder?: true }
 
 export interface QueueEntry {
+  by?: string
   /** The launch's id on the master's board. */
   id: string
   /** The session id it starts with, wherever it goes: a node's identity of the start. */
@@ -54,6 +55,8 @@ export interface QueueEntry {
   sentAt?: number
   /** True when the start must use `session` as an exact Claude session id (a verifier, #675). */
   exactSession?: true
+  /** spawn-agent --trust (#798): the board that runs it answers the folder-trust dialog. */
+  trust?: true
 }
 
 interface QueueFile {
@@ -78,7 +81,9 @@ const isEntry = (v: unknown): v is QueueEntry =>
   isRecord(v.task) &&
   optionalDevice(v.syncing) &&
   optionalDevice(v.sent) &&
-  optionalAt(v.sentAt)
+  optionalAt(v.sentAt) &&
+  (v.by === undefined || typeof v.by === 'string') &&
+  (v.trust === undefined || v.trust === true)
 const isQueueFile = (v: unknown): v is QueueFile => isRecord(v) && v.version === 1 && Array.isArray(v.entries)
 
 export interface NodeQueue {

@@ -82,26 +82,51 @@ export async function doorProxy(doorPort: number): Promise<DoorProxy> {
     }
     const headers = new Headers(req.headers)
     headers.set('host', `127.0.0.1:${doorPort}`)
-    const sent = req.body ? await req.arrayBuffer() : null
+    const isNdjsonStream =
+      req.body !== null && (req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/x-ndjson')
+    const sent = req.body && !isNdjsonStream ? await req.arrayBuffer() : null
     received.push({
       request: `${req.method} ${url.pathname}`,
       headers: Object.fromEntries(req.headers),
       body: sent ? new TextDecoder().decode(sent) : '',
     })
+    let forwardAc: AbortController | null = null
+    let streamReqEntry: { end(): void } | null = null
+    const onReqAbort = (): void => forwardAc?.abort()
+    if (isNdjsonStream) {
+      forwardAc = new AbortController()
+      if (req.signal.aborted) forwardAc.abort()
+      else req.signal.addEventListener('abort', onReqAbort, { once: true })
+      const entry = {
+        end() {
+          streaming.delete(entry)
+          forwardAc?.abort()
+        },
+      }
+      streamReqEntry = entry
+      streaming.add(entry)
+    }
     const forward = (): Promise<Response> =>
       fetch(`http://127.0.0.1:${doorPort}${url.pathname}${url.search}`, {
         method: req.method,
         headers,
-        ...(sent && { body: sent }),
-        signal: req.signal,
+        ...(isNdjsonStream && req.body ? { body: req.body } : sent ? { body: sent } : {}),
+        signal: forwardAc ? forwardAc.signal : req.signal,
       })
     const instead = proxy.intercept ? await proxy.intercept(req.method, url.pathname, forward) : null
-    if (instead) return instead
+    if (instead) {
+      if (streamReqEntry) streaming.delete(streamReqEntry)
+      req.signal.removeEventListener('abort', onReqAbort)
+      return instead
+    }
     let res: Response
     try {
       res = await forward()
     } catch {
       return new Response('', { status: 502 })
+    } finally {
+      if (streamReqEntry) streaming.delete(streamReqEntry)
+      req.signal.removeEventListener('abort', onReqAbort)
     }
     if (!res.body || !(res.headers.get('content-type') ?? '').startsWith('text/event-stream')) return res
     const reader = res.body.getReader()

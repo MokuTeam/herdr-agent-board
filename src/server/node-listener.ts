@@ -17,16 +17,18 @@
 // with the web board's guards. A master's open event streams end, with the event a phone's do, the moment
 // it is forgotten.
 
+import { hostname } from 'node:os'
 import { type DoorCert, ensureDoorCert } from '../adapters/door-cert.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import type { NodeJoinStore } from '../adapters/node-join-store.ts'
 import { type MasterRecord, masterName, type NodeStore } from '../adapters/node-store.ts'
 import { RateLimiter } from '../core/access.ts'
-import { doorRoute, loopbackHost, NODE_API } from '../core/node-door.ts'
+import { doorRoute, loopbackHost, MASTER_BOARD_URL_HEADER, NODE_API } from '../core/node-door.ts'
 import { JOIN_CODE, sameJoinCode } from '../core/node-join.ts'
-import { type NodeConfig, nodeConfig } from '../core/nodes.ts'
+import { type NodeConfig, nodeConfig, validMasterUrl } from '../core/nodes.ts'
 import { bearerOf } from '../core/remote.ts'
 import type { Config } from '../core/types.ts'
+import { ownAddresses } from '../services/tunnel.ts'
 import { dispatch, type GuardState, json, peerOf, type Route } from './http.ts'
 import type { Hello } from './remote.ts'
 import { decoded, endsWhenGone } from './streams.ts'
@@ -51,6 +53,12 @@ export interface NodeListenerOptions {
   doorCert?: (nodeId: string) => DoorCert
   /** Called whenever the door starts listening, moves, or closes. */
   onChange?: () => void
+  /** Called when a master's online state or advertised board URL changes (#744). */
+  onMasterChange?: () => void
+  /** Local network addresses accepted in `Host` when `node.listen === 'tailnet'` (tests). */
+  ownAddresses?: () => string[]
+  /** Machine hostname accepted in `Host` when `node.listen === 'tailnet'` (tests). */
+  hostName?: () => string
 }
 
 export interface NodeListener {
@@ -60,6 +68,10 @@ export interface NodeListener {
   configChanged(): void
   /** The port it listens on, or null. */
   listening(): number | null
+  /** Last bind or listen error while not listening, or null. */
+  error(): string | null
+  /** Ids of masters with an open /api/events stream on this door (#744). */
+  connectedMasters(): ReadonlySet<string>
   close(): Promise<void>
 }
 
@@ -72,8 +84,9 @@ const RETRY_MS = 30_000
 const WRONG_TOKENS = { perAddress: 5, overall: 5, windowMs: 60_000 }
 
 /**
- * The master a request to one of the door's own routes came with, as the door verified its token
- * (#510): `POST /api/node/leave` forgets that one and no other.
+ * The master a request through the door came with, as the door verified its token (#510): `POST
+ * /api/node/leave` forgets that one and no other, and a board route the master asked through the
+ * door is told apart from the node's own page (#1117, board switch).
  */
 const callers = new WeakMap<Request, MasterRecord>()
 export const doorMaster = (req: Request): MasterRecord | null => callers.get(req) ?? null
@@ -82,6 +95,7 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
   let server: Server | null = null
   let bound: number | null = null
   let boundTls: boolean | null = null
+  let boundListen: 'loopback' | 'tailnet' | null = null
   let boundCertFp: string | null = null
   let node: NodeConfig | null = null
   let error: string | null = null
@@ -91,6 +105,20 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
   const configKey = (): string => JSON.stringify(o.cfg.node ?? null)
   let lastConfig = configKey()
   const wrong = new RateLimiter(WRONG_TOKENS)
+  const connected = new Map<string, number>()
+  const markConnected = (id: string): void => {
+    const count = connected.get(id) ?? 0
+    connected.set(id, count + 1)
+    if (count === 0) o.onMasterChange?.()
+  }
+  const markDisconnected = (id: string): void => {
+    const count = connected.get(id) ?? 0
+    if (count <= 1) {
+      if (connected.delete(id)) o.onMasterChange?.()
+    } else {
+      connected.set(id, count - 1)
+    }
+  }
   let claiming = false
   let lastClaim: {
     nonce: string
@@ -192,12 +220,26 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
     }
   }
 
+  function tailnetHostAllowed(rawHost: string): boolean {
+    if (loopbackHost(rawHost)) return true
+    const m = /^(\[[^\]]*\]|[^:[\]]*)(?::(\d{1,5}))?$/.exec(rawHost.trim())
+    if (!m) return false
+    const bare = (m[1] ?? '').replace(/^\[|\]$/g, '')
+    if (!bare) return false
+    const self = (o.hostName ?? hostname)().toLowerCase()
+    if (self && bare === self) return true
+    return (o.ownAddresses ?? ownAddresses)().some(a => a.toLowerCase() === bare)
+  }
+
   async function answer(req: Request, srv?: Server): Promise<Response> {
     // The door as this request found it, should a sync change it meanwhile.
     const here = node
     const port = bound
     if (!here || port === null) return json(503, { error: 'node' })
-    if (!loopbackHost((req.headers.get('host') ?? '').toLowerCase())) return json(403, { error: 'host' })
+    const rawHost = (req.headers.get('host') ?? '').toLowerCase()
+    if (!(boundListen === 'tailnet' ? tailnetHostAllowed(rawHost) : loopbackHost(rawHost))) {
+      return json(403, { error: 'host' })
+    }
     if (req.headers.has('origin')) return json(403, { error: 'origin' })
     let url: URL | undefined
     let master: MasterRecord | null = null
@@ -235,10 +277,53 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
       if (path === null) return json(400, { error: 'path' })
       const route = doorRoute(req.method, raw, path)
       if (!route) return json(404, { error: 'not found' })
-      if (route.door) callers.set(req, master)
+      const rawBoardUrl = req.headers.get(MASTER_BOARD_URL_HEADER)
+      if (rawBoardUrl !== null) {
+        const trimmed = rawBoardUrl.trim()
+        const clear = trimmed === '' || trimmed === 'none'
+        const next = clear ? null : validMasterUrl(trimmed)
+        if (clear || next !== null) {
+          const current = master.boardUrl ?? null
+          if (next !== current) {
+            try {
+              if (o.store.setBoardUrl(master.id, next)) o.onMasterChange?.()
+            } catch {}
+          }
+        }
+      }
+      callers.set(req, master)
       const res = await dispatch(route.door ? o.doorRoutes : o.routes, req, url, path, o.guards, () => peerOf(srv, req))
       const id = master.id
-      return endsWhenGone(res, gone => o.store.watch(id, gone), { 'x-accel-buffering': 'no' })
+      const isEventStream =
+        req.method === 'GET' &&
+        raw === '/api/events' &&
+        res.body !== null &&
+        (res.headers.get('content-type') ?? '').startsWith('text/event-stream')
+      if (!isEventStream) {
+        return endsWhenGone(res, gone => o.store.watch(id, gone), { 'x-accel-buffering': 'no' })
+      }
+      markConnected(id)
+      let ended = false
+      const disconnect = (): void => {
+        if (ended) return
+        ended = true
+        markDisconnected(id)
+      }
+      req.signal.addEventListener('abort', disconnect, { once: true })
+      return endsWhenGone(
+        res,
+        gone => {
+          const unwatch = o.store.watch(id, () => {
+            disconnect()
+            gone()
+          })
+          return () => {
+            unwatch()
+            disconnect()
+          }
+        },
+        { 'x-accel-buffering': 'no' },
+      )
     } catch (err) {
       // The path only: a query can carry the page's file token.
       o.log(`node door ${req.method} ${url ? url.pathname : ''}: ${messageOf(err)}`)
@@ -252,21 +337,33 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
     server = null
     bound = null
     boundTls = null
+    boundListen = null
     boundCertFp = null
     lastClaim = null
+    if (connected.size > 0) {
+      connected.clear()
+      o.onMasterChange?.()
+    }
     if (s) {
       await s.stop(true)
       o.onChange?.()
     }
   }
 
-  function listen(port: number, tlsOn: boolean, id: string): void {
+  function listen(port: number, tlsOn: boolean, listenMode: 'loopback' | 'tailnet', id: string): void {
+    if (listenMode === 'tailnet' && !tlsOn) {
+      const next = 'Cannot listen on tailnet without TLS'
+      if (next !== error) o.log(`node door: ${next}`)
+      error = next
+      return
+    }
+    const bindHost = listenMode === 'tailnet' ? '0.0.0.0' : '127.0.0.1'
     try {
       // Only load or generate a door certificate when `node.tls` is true.
       const pair = tlsOn ? (o.doorCert ?? (n => ensureDoorCert(n)))(id) : null
       // Not development, no idle timeout, no port reuse: as the web board's own server (app.ts).
       server = Bun.serve({
-        hostname: '127.0.0.1',
+        hostname: bindHost,
         port,
         idleTimeout: 0,
         development: false,
@@ -276,12 +373,13 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
       })
       bound = port
       boundTls = tlsOn
+      boundListen = listenMode
       boundCertFp = pair?.fingerprint ?? null
       error = null
-      o.log(`node door: listening on 127.0.0.1:${port} as ${id}${tlsOn ? ' (tls)' : ''}`)
+      o.log(`node door: listening on ${bindHost}:${port} as ${id}${tlsOn ? ' (tls)' : ''}`)
       o.onChange?.()
     } catch (err) {
-      const next = `Cannot listen on 127.0.0.1:${port}: ${messageOf(err)}`
+      const next = `Cannot listen on ${bindHost}:${port}: ${messageOf(err)}`
       if (next !== error) o.log(`node door: ${next}`)
       error = next
     }
@@ -301,10 +399,10 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
         error = null
         return
       }
-      if (!server || bound !== node.port || boundTls !== node.tls) {
+      if (!server || bound !== node.port || boundTls !== node.tls || boundListen !== node.listen) {
         // Nothing awaited on the way to the first listen: it listens once sync() has had its turn.
         if (server) await stop()
-        listen(node.port, node.tls, node.id)
+        listen(node.port, node.tls, node.listen, node.id)
       }
       // A port another program holds is tried again, while `node` asks for the door.
       if (!server && !closed) retry = setTimeout(() => void sync(), RETRY_MS)
@@ -332,6 +430,8 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
       void sync()
     },
     listening: () => bound,
+    error: () => error,
+    connectedMasters: () => new Set(connected.keys()),
     async close() {
       closed = true
       clearTimeout(retry)

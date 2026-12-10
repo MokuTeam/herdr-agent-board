@@ -1,6 +1,15 @@
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, resolve } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
@@ -11,6 +20,7 @@ import { profileReport, profileTag, sessionProfile } from '../../src/core/profil
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { isolatedHome } from '../support/env.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
@@ -118,13 +128,31 @@ test('a folder as given: ~ is the home folder', () => {
 
 test('spawn-agent starts Claude in a new tab, names it in herdr and Claude, sends the brief, and says where', async () => {
   const box = await sandbox()
-  box.state(STATE)
+  const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  box.state({
+    ...STATE,
+    'pane get': {
+      seq: [
+        { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+        {
+          result: {
+            pane: {
+              pane_id: 'wA:p9',
+              tab_id: 'wA:t9',
+              agent: 'claude',
+              agent_status: 'idle',
+              agent_session: { value: sid },
+            },
+          },
+        },
+      ],
+    },
+  })
   boardConfig(box, { launch: { claude: ['claude-tg', '--model', 'opus 4'] } })
   const dir = join(box.dir, 'Acme project')
   mkdirSync(dir)
   const brief = join(box.dir, 'brief.txt')
   writeFileSync(brief, '\uFEFF-Check the invoices.\nThen report.\n')
-  const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
   const r = await runSpawn(box, [
     '-Name',
     'Acme invoices',
@@ -351,6 +379,25 @@ test('unset, ~/.claude, a trailing slash and another drive case start the child 
   await Promise.all(
     variants.map(async variant => {
       const { box, home, dir } = await profileBox({ claude: ['claude-tg', '--model', 'opus 4'] })
+      box.state({
+        ...STATE,
+        'pane get': {
+          seq: [
+            { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+            {
+              result: {
+                pane: {
+                  pane_id: 'wA:p9',
+                  tab_id: 'wA:t9',
+                  agent: 'claude',
+                  agent_status: 'idle',
+                  agent_session: { value: SID },
+                },
+              },
+            },
+          ],
+        },
+      })
       const brief = join(box.dir, 'brief.txt')
       writeFileSync(brief, '﻿-Check the invoices.\nThen report.\n')
       const own = variant(home)
@@ -552,6 +599,25 @@ test('--keep-env leaves the tab as herdr makes it, even from a work env; --confi
 
 test('--profile default starts the child as before, without --env, even from a work env', async () => {
   const { box, dir, work } = await profileBox({ claude: ['claude-tg', '--model', 'opus 4'] })
+  box.state({
+    ...STATE,
+    'pane get': {
+      seq: [
+        { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+        {
+          result: {
+            pane: {
+              pane_id: 'wA:p9',
+              tab_id: 'wA:t9',
+              agent: 'claude',
+              agent_status: 'idle',
+              agent_session: { value: SID },
+            },
+          },
+        },
+      ],
+    },
+  })
   const brief = join(box.dir, 'brief.txt')
   writeFileSync(brief, '\uFEFF-Check the invoices.\nThen report.\n')
   const r = await runSpawn(
@@ -1541,6 +1607,7 @@ test.each(['claude', 'codex'])(
         },
         owner,
         Date.now(),
+        workdeskThreads,
       )
       const env = {
         HERDR_PANE_ID: masterPane,
@@ -1898,3 +1965,319 @@ test('spawn-agent --thread: an agent herdr named once and gone by the failure ge
   const shown = JSON.parse((await boardCli(box, ['thread', 'show', 'atlas-1', '--json'])).stdout)
   assert.equal(shown.thread.assignee.key, OLD)
 }, 60_000)
+
+test('spawn-agent on win32 closes empty created tab on failure with last 10 screen lines in error; linux leaves it (#888)', async () => {
+  const emptyPane = { pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', terminal_id: 'term-9', agent: null }
+  const sidebarPane = { pane_id: 'wA:s9', tab_id: 'wA:t9', workspace_id: 'wA', label: 'Sidebar' }
+  const runInBox = async (state: Record<string, unknown>, opts: { platform: string; rows?: string; name: string }) => {
+    const box = await sandbox()
+    box.state(state)
+    const src = join(root, 'src').replaceAll('\\', '/')
+    const script = join(box.dir, 'spawn-case.ts')
+    writeFileSync(
+      script,
+      `
+import { spawnAgent } from '${src}/services/launch/spawn-agent.ts'
+try {
+  await spawnAgent(
+    { name: ${JSON.stringify(opts.name)}, cwd: ${JSON.stringify(box.dir)}, workspace: 'wA', timeoutSec: 1 },
+    {
+      platform: ${JSON.stringify(opts.platform)},
+      ${opts.rows ? `processTable: async () => ${opts.rows},` : ''}
+    },
+  )
+  console.log(JSON.stringify({ ok: true }))
+} catch (err) {
+  console.log(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+}
+`,
+    )
+    const proc = Bun.spawn([process.execPath, script], {
+      cwd: root,
+      env: { ...box.env, ...PACED },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    assert.equal(await proc.exited, 0, err)
+    const res = JSON.parse(out.trim().split('\n').at(-1) ?? '{}') as { ok: boolean; error: string }
+    return { res, calls: box.calls() }
+  }
+
+  // Linux control: exact main behavior (zero process-info/close calls).
+  const linux = await runInBox(
+    {
+      ...STATE,
+      'pane get': { result: { pane: emptyPane } },
+      'pane read': { text: 'claude: command not found\nPS>' },
+    },
+    { platform: 'linux', name: 'LinuxFail' },
+  )
+  assert.equal(linux.res.ok, false)
+  assert.equal(
+    linux.calls.some(c => c[1] === 'close' || c[1] === 'process-info'),
+    false,
+  )
+  assert.equal(linux.res.error.includes('Last terminal output:'), false)
+
+  // win32 timeout before agent starts: closes tab AND appends last 10 non-empty screen lines.
+  const screen12 = Array.from({ length: 12 }, (_, i) => `line-${i + 1}`).join('\n')
+  const idleRows = JSON.stringify([{ pid: 4000, ppid: 1, bytes: 1024, name: 'pwsh' }])
+  const timedOut = await runInBox(
+    {
+      ...STATE,
+      'pane get': { result: { pane: emptyPane } },
+      'pane process-info': { result: { process_info: { shell_pid: 4000, foreground_processes: [{ pid: 4000 }] } } },
+      'pane read': { text: screen12 },
+      'pane list': { result: { panes: [emptyPane, sidebarPane] } },
+      'tab close': { result: null },
+    },
+    { platform: 'win32', rows: idleRows, name: 'NeverUp' },
+  )
+  assert.equal(timedOut.res.ok, false)
+  assert.ok(timedOut.calls.some(c => c.join(' ') === 'tab close wA:t9'))
+  assert.ok(timedOut.res.error.includes('Last terminal output:\nline-3\n'))
+  assert.ok(timedOut.res.error.includes('line-12'))
+  assert.equal(timedOut.res.error.includes('line-2\n'), false)
+
+  // win32 shared tab with user pane -> closes only the spawn pane and keeps tail.
+  const shared = await runInBox(
+    {
+      ...STATE,
+      'pane run': { error: 'exec failed', code: 'exec_failed' },
+      'pane get': { result: { pane: emptyPane } },
+      'pane process-info': { result: { process_info: { shell_pid: 4000, foreground_processes: [{ pid: 4000 }] } } },
+      'pane read': { text: 'pwsh error: boom' },
+      'pane list': {
+        result: { panes: [emptyPane, { pane_id: 'wA:u1', tab_id: 'wA:t9', workspace_id: 'wA', label: 'user' }] },
+      },
+      'pane close': { result: null },
+    },
+    { platform: 'win32', rows: idleRows, name: 'RunFail' },
+  )
+  assert.equal(shared.res.ok, false)
+  assert.ok(shared.calls.some(c => c.join(' ') === 'pane close wA:p9'))
+  assert.equal(
+    shared.calls.some(c => c[0] === 'tab' && c[1] === 'close'),
+    false,
+  )
+  assert.ok(shared.res.error.includes('Last terminal output:\npwsh error: boom'))
+
+  // win32 child process under pwsh in processTable -> leaves pane open and does not append output.
+  const childBusy = await runInBox(
+    {
+      ...STATE,
+      'pane get': { result: { pane: emptyPane } },
+      'pane process-info': { result: { process_info: { shell_pid: 4000, foreground_processes: [{ pid: 4000 }] } } },
+      'tab close': { result: null },
+      'pane close': { result: null },
+    },
+    {
+      platform: 'win32',
+      rows: JSON.stringify([
+        { pid: 4000, ppid: 1, bytes: 1024, name: 'pwsh' },
+        { pid: 4001, ppid: 4000, bytes: 1024, name: 'node' },
+      ]),
+      name: 'ChildBusy',
+    },
+  )
+  assert.equal(childBusy.res.ok, false)
+  assert.equal(
+    childBusy.calls.some(c => c[1] === 'close'),
+    false,
+  )
+
+  // Once an agent was seen (blocked dialog), never closes the tab even on win32.
+  const seenBlocked = await runInBox(
+    {
+      ...STATE,
+      'pane get': { result: { pane: { ...emptyPane, agent: 'claude', agent_status: 'blocked' } } },
+      'tab close': { result: null },
+      'pane close': { result: null },
+    },
+    { platform: 'win32', rows: idleRows, name: 'Blocked' },
+  )
+  assert.equal(seenBlocked.res.ok, false)
+  assert.equal(
+    seenBlocked.calls.some(c => c[1] === 'close'),
+    false,
+  )
+}, 60_000)
+
+test('spawn-agent inherits spawner lane when folder matches no category, respects folder match and --lane, and leaves plain/resume alone (#903)', async () => {
+  const CALLER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const runIn = async (box: Sandbox, cwd: string, args: string[], extra: Record<string, string> = {}) => {
+    const proc = Bun.spawn([process.execPath, SPAWN, ...args], {
+      cwd,
+      env: { ...box.env, ...PACED, ...extra },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    return { code: await proc.exited, stdout, stderr }
+  }
+  const spawnedCard = (box: Sandbox) => {
+    const paneRun = box
+      .calls()
+      .map(c => c.join(' '))
+      .find(c => c.startsWith('pane run wA:p9 '))
+    const m = /--session-id ([0-9a-f-]{36})/.exec(paneRun ?? '')
+    return { paneRun, sid: m?.[1] ?? null, card: m?.[1] ? cardOf(box, m[1]) : null }
+  }
+
+  // 1. Caller card category inherited when target folder matches no configured category.
+  const b1 = await profileBox()
+  const unmatched1 = join(b1.box.dir, 'unmatched-1')
+  mkdirSync(unmatched1, { recursive: true })
+  mkdirSync(b1.box.cards, { recursive: true })
+  writeFileSync(join(b1.box.cards, `${CALLER}.json`), JSON.stringify({ key: CALLER, category: 'agent-board' }))
+  const r1 = await runSpawn(b1.box, ['--name', 'Worker', '--cwd', unmatched1, '--workspace', 'wA'], {
+    CLAUDE_CODE_SESSION_ID: CALLER,
+  })
+  assert.equal(r1.code, 0, r1.stderr)
+  expect(spawnedCard(b1.box).card).toMatchObject({ category: 'agent-board', parent: CALLER })
+
+  // 2. Caller without card.category inherits lane from caller's own folder when target folder is unmatched.
+  const b2 = await profileBox()
+  const callerFolder = join(b2.box.dir, 'caller-atlas')
+  const unmatched2 = join(b2.box.dir, 'unmatched-2')
+  mkdirSync(callerFolder, { recursive: true })
+  mkdirSync(unmatched2, { recursive: true })
+  boardConfig(b2.box, {
+    language: 'en',
+    categories: [{ id: 'atlas', title: 'Atlas', color: 'blue', paths: [callerFolder] }],
+  })
+  const r2 = await runIn(b2.box, callerFolder, ['--name', 'Worker', '--cwd', unmatched2, '--workspace', 'wA'], {
+    CLAUDE_CODE_SESSION_ID: CALLER,
+  })
+  assert.equal(r2.code, 0, r2.stderr)
+  expect(spawnedCard(b2.box).card).toMatchObject({ category: 'atlas', parent: CALLER })
+
+  // 3. Explicit folder category match wins over caller's lane (does not force inherited lane).
+  const b3 = await profileBox()
+  const matched3 = join(b3.box.dir, 'matched-acme')
+  mkdirSync(matched3, { recursive: true })
+  mkdirSync(b3.box.cards, { recursive: true })
+  writeFileSync(join(b3.box.cards, `${CALLER}.json`), JSON.stringify({ key: CALLER, category: 'personal' }))
+  boardConfig(b3.box, {
+    language: 'en',
+    categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [matched3] }],
+  })
+  const r3 = await runSpawn(b3.box, ['--name', 'Worker', '--cwd', matched3, '--workspace', 'wA'], {
+    CLAUDE_CODE_SESSION_ID: CALLER,
+  })
+  assert.equal(r3.code, 0, r3.stderr)
+  expect(spawnedCard(b3.box).card?.category).toBeUndefined()
+
+  // 4. --lane overrides both explicit folder category match and caller's lane.
+  const b4 = await profileBox()
+  const matched4 = join(b4.box.dir, 'matched-acme-4')
+  mkdirSync(matched4, { recursive: true })
+  mkdirSync(b4.box.cards, { recursive: true })
+  writeFileSync(join(b4.box.cards, `${CALLER}.json`), JSON.stringify({ key: CALLER, category: 'personal' }))
+  boardConfig(b4.box, {
+    language: 'en',
+    categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [matched4] }],
+  })
+  const r4 = await runSpawn(
+    b4.box,
+    ['--name', 'Worker', '--cwd', matched4, '--workspace', 'wA', '--lane', 'agent-board'],
+    { CLAUDE_CODE_SESSION_ID: CALLER },
+  )
+  assert.equal(r4.code, 0, r4.stderr)
+  expect(spawnedCard(b4.box).card).toMatchObject({ category: 'agent-board', parent: CALLER })
+
+  // 5. Unaffected setups: no caller / no --lane leaves command without --session-id; --resume keeps existing lane.
+  const b5 = await profileBox()
+  const plainDir = join(b5.box.dir, 'plain-dir')
+  mkdirSync(plainDir, { recursive: true })
+  const r5 = await runSpawn(b5.box, ['--name', 'Plain', '--cwd', plainDir, '--workspace', 'wA'])
+  assert.equal(r5.code, 0, r5.stderr)
+  assert.equal(spawnedCard(b5.box).paneRun, 'pane run wA:p9 claude')
+  assert.equal(existsSync(b5.box.cards), false)
+
+  const b6 = await profileBox()
+  const resumeDir = join(b6.box.dir, 'resume-dir')
+  mkdirSync(resumeDir, { recursive: true })
+  transcript(join(b6.box.env.HOME as string, '.claude'), resumeDir)
+  mkdirSync(b6.box.cards, { recursive: true })
+  writeFileSync(join(b6.box.cards, `${CALLER}.json`), JSON.stringify({ key: CALLER, category: 'personal' }))
+  writeFileSync(join(b6.box.cards, `${SID}.json`), JSON.stringify({ key: SID, category: 'acme' }))
+  const r6 = await runSpawn(b6.box, ['--name', 'Resumed', '--cwd', resumeDir, '--workspace', 'wA', '--resume', SID], {
+    CLAUDE_CODE_SESSION_ID: CALLER,
+  })
+  assert.equal(r6.code, 0, r6.stderr)
+  expect(cardOf(b6.box, SID)).toMatchObject({ key: SID, category: 'acme' })
+}, 60_000)
+
+test('spawn-agent reports a board-chosen Claude session id to herdr when pane get reports no agent_session', async () => {
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane report-agent-session': { result: null },
+  })
+  const dir = join(box.dir, 'Verify work')
+  mkdirSync(dir)
+  const r = await runSpawn(box, ['--name', 'verify-180', '--cwd', dir, '--workspace', 'wA', '--session-id', SID])
+  assert.equal(r.code, 0, r.stderr)
+  const reported = box.calls().find(c => c[0] === 'pane' && c[1] === 'report-agent-session')
+  assert.ok(reported, JSON.stringify(box.calls()))
+  assert.deepEqual(reported.slice(0, 7), [
+    'pane',
+    'report-agent-session',
+    'wA:p9',
+    '--source',
+    'herdr:claude',
+    '--agent',
+    'claude',
+  ])
+  assert.equal(reported[7], '--seq')
+  assert.ok(Number(reported[8]) > 0)
+  assert.deepEqual(reported.slice(9), ['--agent-session-id', SID])
+
+  // When launch.claude already picks its own session (--continue), --session-id is not on argv and must not be reported.
+  const box2 = await sandbox()
+  box2.state({
+    ...STATE,
+    'pane report-agent-session': { result: null },
+  })
+  boardConfig(box2, { launch: { claude: ['claude', '--continue'] } })
+  const dir2 = join(box2.dir, 'Cont work')
+  mkdirSync(dir2)
+  const r2 = await runSpawn(box2, ['--name', 'cont-1', '--cwd', dir2, '--workspace', 'wA', '--session-id', SID])
+  assert.equal(r2.code, 0, r2.stderr)
+  assert.equal(
+    box2.calls().some(c => c[0] === 'pane' && c[1] === 'report-agent-session'),
+    false,
+  )
+}, 30_000)
+
+test('#1145 direct CLI checks the canonical parent of a new project before creating a folder or opening a pane', async () => {
+  const box = await sandbox()
+  box.state(STATE)
+  const work = join(box.dir, 'Shared')
+  const outside = join(box.dir, 'Other')
+  mkdirSync(work)
+  mkdirSync(outside)
+  symlinkSync(outside, join(work, 'redirect'), process.platform === 'win32' ? 'junction' : 'dir')
+  boardConfig(box, { node: { id: 'target', workRoot: work, folders: 'strict' } })
+  const start = (cwd: string, ...args: string[]) =>
+    runSpawn(box, ['--name', 'Acme invoices', '--cwd', cwd, '--keep-env', '--workspace', 'wA', ...args])
+  const forbidden = await start(outside)
+  assert.equal(forbidden.code, 1)
+  assert.match(forbidden.stderr, /outside the configured roots/)
+  const redirected = await start(join(work, 'redirect', 'new'), '--new-folder')
+  assert.equal(redirected.code, 1)
+  assert.match(redirected.stderr, /existing allowed parent/)
+  assert.equal(existsSync(join(outside, 'new')), false)
+  const wanted = join(work, 'Local % проект')
+  const unknown = await start(wanted)
+  assert.equal(unknown.code, 1)
+  assert.equal(existsSync(wanted), false)
+  assert.deepEqual(box.calls(), [])
+  const created = await start(wanted, '--new-folder')
+  assert.equal(created.code, 0, created.stderr)
+  assert.equal(existsSync(wanted), true)
+  const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
+  assert.equal(tab?.[tab.indexOf('--cwd') + 1], realpathSync.native(wanted))
+})

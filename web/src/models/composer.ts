@@ -1,6 +1,7 @@
-// The message box under the conversation: Enter sends, Shift+Enter breaks the line; files come in
-// through the clip, a paste or a drop and upload at once, and the message carries their paths.
-// When it can send, what its buttons say, and the toast once it went.
+// The message box under the conversation: Enter sends on desktop (Shift+Enter breaks the line) and
+// inserts a new line on coarse-pointer touch devices (where Send sends); files come in through the
+// clip, a paste or a drop and upload at once, and the message carries their paths. When it can
+// send, what its buttons say, and the toast once it went.
 import type { Translator } from '../../../src/core/types.ts'
 
 export type AttachmentStatus = 'uploading' | 'done' | 'error'
@@ -17,9 +18,35 @@ export interface Attachment {
   path: string
 }
 
-/** Enter sends (not while an input method composes a word); Shift+Enter is a new line. */
-export const sendsOnKey = (e: { key: string; shiftKey: boolean; isComposing: boolean }): boolean =>
-  e.key === 'Enter' && !e.shiftKey && !e.isComposing
+/** Media query for a touch screen whose primary pointer is a finger (phone, PWA, tablet). */
+export const COARSE_POINTER_QUERY = '(pointer: coarse)'
+
+/** Whether this browser's primary pointer is coarse (touch screen, no hardware Shift+Enter). */
+export const isCoarsePointer = (): boolean =>
+  (typeof globalThis.matchMedia === 'function'
+    ? globalThis.matchMedia(COARSE_POINTER_QUERY)?.matches
+    : typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(COARSE_POINTER_QUERY)?.matches
+      : false) === true
+
+export interface ComposerKey {
+  key: string
+  shiftKey: boolean
+  isComposing: boolean
+  /** Legacy IME composition keyCode (229 on WebKit/Safari/Android). */
+  keyCode?: number | undefined
+  /** Coarse-pointer touch device override; defaults to live `(pointer: coarse)`. */
+  coarse?: boolean | undefined
+}
+
+/**
+ * Whether Enter in a message composer sends:
+ * - On a coarse-pointer touch device (phone, PWA), Enter inserts a new line and Send sends.
+ * - On desktop, Enter sends and Shift+Enter inserts a new line.
+ * - IME composition (`isComposing` or legacy `keyCode === 229`) never sends, on any device.
+ */
+export const sendsOnKey = (e: ComposerKey): boolean =>
+  e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !(e.coarse ?? isCoarsePointer())
 
 export const isUploading = (list: readonly Attachment[]): boolean => list.some(a => a.status === 'uploading')
 

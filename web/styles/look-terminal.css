@@ -279,6 +279,15 @@
 :root[data-look="terminal"] .card-top[data-give~="profile"] > .profile-tag { min-width: 0; padding: 0; }
 :root[data-look="terminal"] .card-top[data-give~="profile"] > .profile-tag::before { content: "[" attr(data-mark); content: "[" attr(data-mark) / ""; }
 
+/* Card corner keyboard tooltip in Terminal style (#758): outlined box, no shadow. */
+:root[data-look="terminal"] .card-device-corner:focus-visible::after,
+:root[data-look="terminal"] .card-device-stripe:focus-visible::after { border-radius: var(--radius); background: var(--bg); box-shadow: 0 0 0 1px var(--accent); }
+/* The stripe (#789) on the edge itself: Terminal cards are square and a compact one has 3px of padding. */
+:root[data-look="terminal"] .card-device-stripe.at-left { left: 0; }
+:root[data-look="terminal"] .card-device-stripe.at-right { right: 0; }
+:root[data-look="terminal"] .card-device-stripe.at-top { top: 0; }
+:root[data-look="terminal"] .card-device-stripe.at-bottom { bottom: 0; }
+
 /* The body: one line each. What it does in the text color, what it said dim, the rest in color. */
 :root[data-look="terminal"] .what,
 :root[data-look="terminal"] .said,
@@ -628,11 +637,22 @@
 :root[data-look="terminal"] .team-avatar { border-radius: var(--radius); background: none; box-shadow: inset 0 0 0 1px var(--tone, var(--label-3)); }
 :root[data-look="terminal"] .team-day span, :root[data-look="terminal"] .team-jump { border-radius: var(--radius); background: var(--t-bg); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: 0 0 0 1px var(--t-edge); }
 :root[data-look="terminal"] .team-row, :root[data-look="terminal"] .team-compose-row, :root[data-look="terminal"] .team-draft, :root[data-look="terminal"] .team-topic { border-radius: var(--radius); }
+:root[data-look="terminal"] .team-side { background: none; }
+:root[data-look="terminal"] .team-side-sticky { background: var(--t-bg, var(--panel)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-look="terminal"] .team-search { border-radius: var(--radius); background: none; box-shadow: inset 0 0 0 1px var(--t-edge); }
+:root[data-look="terminal"] .team-search:focus-within { background: none; box-shadow: inset 0 0 0 1px var(--accent); }
+:root[data-look="terminal"] .team-older-toggle { border-radius: var(--radius); }
 :root[data-look="terminal"] .team-row.active { background: none; box-shadow: inset 0 0 0 1px var(--accent); }
 :root[data-look="terminal"] .team-send { border-radius: var(--radius); background: none; box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
 :root[data-look="terminal"] .team-send:disabled { box-shadow: inset 0 0 0 1px var(--t-edge); color: var(--label-3); }
 :root[data-look="terminal"] .team-body .team-send-text, :root[data-look="terminal"] .team-body .mini.primary { background: none; box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
 :root[data-look="terminal"] .team-unread { border-radius: 4px; }
+:root[data-look="terminal"] .team-msg-bar { border-radius: var(--radius); background: var(--surface); border-color: var(--t-edge); box-shadow: 0 0 0 1px var(--t-edge); }
+:root[data-look="terminal"] .team-bar-emoji, :root[data-look="terminal"] .team-bar-btn { border-radius: var(--radius); }
+:root[data-look="terminal"] .team-react-chip { border-radius: var(--radius); background: none; border-color: var(--t-edge); }
+:root[data-look="terminal"] .team-react-chip.me { border-color: var(--accent); background: none; color: var(--accent); }
+:root[data-look="terminal"] .team-emoji-picker { border-radius: var(--radius); background: var(--surface); border-color: var(--t-edge); box-shadow: 0 0 0 1px var(--t-edge); }
+:root[data-look="terminal"] .team-emoji-search, :root[data-look="terminal"] .team-react-pick, :root[data-look="terminal"] .team-emoji-btn { border-radius: var(--radius); }
 
 /* Threads (#392, threads.css): square chips and rows, outlined status and lane pills, the
    question and the proposed close as rules on the left, as the rest of the look does. */
@@ -738,3 +758,7 @@
 :root[data-look="terminal"] .card-todo-fill { background: var(--accent); opacity: 0.75; }
 :root[data-look="terminal"] #sheet .sheet-card .checklist-bar { border-radius: 0; background: none; box-shadow: inset 0 0 0 1px var(--t-edge); }
 :root[data-look="terminal"] #sheet .sheet-card .checklist-bar-fill { background: var(--accent); }
+
+/* Node local board banner (#744): outlined, monospace, no fills. */
+:root[data-look="terminal"] .node-master-banner { border-radius: var(--radius); background: none; border-color: var(--t-edge); font-family: var(--mono); }
+:root[data-look="terminal"] .node-master-banner.offline { background: none; border-color: var(--orange); }

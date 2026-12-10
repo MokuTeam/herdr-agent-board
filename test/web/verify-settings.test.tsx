@@ -361,7 +361,9 @@ describe('Verified done section in SettingsPanel (#680)', () => {
     const customModelInput = sec.querySelector('input[aria-label="Model (Custom...)"]') as HTMLInputElement
     expect(customModelInput.value).toBe('claude-opus-5-5')
 
-    // Per-device profile selects rendered for local and server-1:
+    // Per-device profile selects rendered for local and server-1, with master named by title/selfId (never "local"):
+    const devLabels = [...sec.querySelectorAll('.set-verify-dev')].map(el => el.textContent)
+    expect(devLabels.slice(0, 2)).toEqual(['laptop', 'Build box'])
     expect((sec.querySelector('select[aria-label*="local"]') as HTMLSelectElement).value).toBe('work')
     expect((sec.querySelector('select[aria-label*="server-1"]') as HTMLSelectElement).value).toBe('default')
 
@@ -465,6 +467,37 @@ describe('Verified done section in SettingsPanel (#680)', () => {
     expect((host.querySelector('.set-verify-row .set-switch') as HTMLButtonElement).disabled).toBe(true)
     expect((sec.querySelector('select[aria-label="Модель"]') as HTMLSelectElement).disabled).toBe(true)
 
+    await unmount()
+  })
+
+  test('normalises "local" (any case) on remote and master devices in VerifySettings (#758)', async () => {
+    const view = makeView({ model: 'opus', profile: { local: 'work', laptop: 'default' } }, true)
+    answers([200, view], [200, view])
+
+    const [masterDev, remoteDev] = DEVICES
+    if (!masterDev || !remoteDev) throw new Error('missing devices')
+    const localTitledDevices: BoardDevice[] = [
+      { ...masterDev, title: 'Local', selfId: 'server-2' },
+      { ...remoteDev, id: 'laptop', title: 'LOCAL' },
+    ]
+    const { host, unmount } = await mountSettings(
+      payload({
+        profiles: PROFILES,
+        categories: CATEGORIES,
+        devices: localTitledDevices,
+        threads: { rev: 1, needsOwner: 0 },
+      }),
+    )
+    await click(host.querySelectorAll('.set-tab')[2])
+    await click(host.querySelector('.set-verify-btn'))
+    await act(async () => {
+      await Bun.sleep(10)
+    })
+
+    const sec = host.querySelector('#set-verify-section')
+    if (!sec) throw new Error('expected #set-verify-section')
+    const devLabels = [...sec.querySelectorAll('.set-verify-dev')].map(el => el.textContent)
+    expect(devLabels.slice(0, 2)).toEqual(['server-2', 'laptop'])
     await unmount()
   })
 })

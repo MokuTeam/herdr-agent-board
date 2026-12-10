@@ -78,6 +78,12 @@ const TEAM_OPEN = [
   '/api/team/welcome',
   '/api/team/trust',
   `/api/team/threads/team/${CHANNEL}/members`,
+  // main's Team panel since (#832, #819, #854): the directories, service agents, a channel deleted, left or back
+  '/api/team/directory',
+  '/api/team/services',
+  `/api/team/threads/team/${CHANNEL}/delete`,
+  `/api/team/threads/team/${CHANNEL}/leave`,
+  `/api/team/threads/team/${CHANNEL}/restore`,
 ]
 /**
  * What of the team stays the machine's there too: the passkeys and their confirmation window, a
@@ -99,6 +105,9 @@ const TEAM_KEPT: [string, string][] = [
   ['/api/team/agents%2F..%2Fpasskeys', '/api/team/agents/../passkeys'],
   ['/api/team/threads/team/..%2Fpasskeys/members', '/api/team/threads/team/../passkeys/members'],
   ['/api/team/threads/team/%2E%2E%2F%2E%2E%2Fpasskeys/members', '/api/team/threads/team/../../passkeys/members'],
+  ['/api/team/%73ervices', '/api/team/services'],
+  ['/api/team/threads/team/..%2Fpasskeys/delete', '/api/team/threads/team/../passkeys/delete'],
+  ['/api/team/agent-react', '/api/team/agent-react'],
 ]
 
 describe('remoteRefusal', () => {

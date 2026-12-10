@@ -98,54 +98,139 @@ const ctxless = ({ device: _, ...rest }: Item): Item => rest
 
 const ids = (entries: MenuEntry[]) => entries.flatMap(e => ('id' in e && e.id ? [e.id] : []))
 
-describe('the device chip (#502)', () => {
-  test('a card of another device carries the chip with the device’s title in its identity row, under the name row', () => {
+describe('the device corner (#502, #758)', () => {
+  const rowClasses = (nodes: Node[]) => {
+    const [article] = findAll(nodes, el => el.tag === 'article')
+    return (article?.children ?? []).flatMap(n => (n.kind === 'element' ? [n.attrs.get('class') ?? ''] : []))
+  }
+
+  test('a card of another device shows only a subtle coloured corner with zero text on the card and no extra row', () => {
     const data = payload({
       items: [local, remote],
-      devices: [device('local', 'laptop'), device('server-1', 'Hetzner box')],
+      devices: [device('local', 'laptop'), device('server-1', 'Hetzner box', { color: 'rose' })],
     })
     const card = drawCard(remote, data)
-    const [row] = byClassAll(card, 'card-ident')
-    expect(row).toBeDefined()
-    expect(html(row ? [row] : [])).toContain('>Hetzner box<')
-    // Not in the name row: the name keeps its room.
+    expect(byClassAll(card, 'card-ident')).toEqual([])
+    expect(byClassAll(card, 'card-device')).toEqual([])
+    const [corner] = byClassAll(card, 'card-device-corner')
+    expect(corner).toBeDefined()
+    expect(corner?.attrs.get('role')).toBe('img')
+    expect(corner?.attrs.get('tabindex')).toBe('0')
+    expect(corner?.attrs.get('title')).toBe('Agent on Hetzner box')
+    expect(corner?.attrs.get('aria-label')).toBe('Agent on Hetzner box')
+    expect(corner?.attrs.get('data-tip')).toBe('Agent on Hetzner box')
+    expect(corner?.attrs.get('style')).toBe('--device:#D64F86')
+    // No machine text badge anywhere in card-top or card body.
     const [top] = byClassAll(card, 'card-top')
-    expect(html(top ? [top] : [])).not.toContain('device-chip')
-    // Heard: no greying, no age, its tooltip names where it runs.
+    expect(top).toBeDefined()
+    expect(html(top ? [top] : [])).not.toContain('Hetzner box')
+    // Top-level layout flow inside <article> matches standalone (card-device-corner is position: absolute).
+    expect(rowClasses(card).filter(c => !c.includes('card-device-corner'))).toEqual(
+      rowClasses(drawCard(ctxless(remote), payload({ items: [ctxless(remote)] }))),
+    )
+    // Heard: no greying, no age, tooltip says which machine.
     expect(html(card)).not.toContain('node-offline')
     expect(html(card)).not.toContain('device-as-of')
-    expect(html(card)).toContain('title="Runs on Hetzner box"')
   })
 
-  test('a card of this computer has no chip and no identity row, also on a master’s board', () => {
+  test('a card of the master carries its coloured corner when the board has nodes, and keeps focus (#752, #758)', () => {
     const data = payload({ items: [local, remote], devices: DEVICES })
-    const card = html(drawCard(local, data))
-    expect(card).not.toContain('card-ident')
-    expect(card).not.toContain('device-chip')
-    expect(card).not.toContain('node-offline')
+    const card = drawCard(local, data)
+    const out = html(card)
+    expect(byClassAll(card, 'card-ident')).toEqual([])
+    expect(byClassAll(card, 'card-device')).toEqual([])
+    const [corner] = byClassAll(card, 'card-device-corner')
+    expect(corner).toBeDefined()
+    expect(corner?.attrs.get('title')).toBe('Agent on laptop')
+    expect(corner?.attrs.get('aria-label')).toBe('Agent on laptop')
+    expect(out).not.toContain('>laptop<')
+    expect(out).not.toContain('node-offline')
+    expect(out).toContain('data-act="focus"')
+    expect(rowClasses(card).filter(c => !c.includes('card-device-corner'))).toEqual(
+      rowClasses(drawCard(local, payload({ items: [local] }))),
+    )
+
+    // "local" (any case) normalises to selfId for master and to device id for remote devices, everywhere (#758).
+    const remoteLaptop = item({ key: '@laptop:c', name: 'Gamma', column: 'work', device: 'laptop' })
+    const localTitledDevices = [device('local', 'Local', { selfId: 'server-2' }), device('laptop', 'LOCAL')]
+    const unnamedMaster = drawCard(local, payload({ items: [local, remoteLaptop], devices: localTitledDevices }))
+    const [masterCorner] = byClassAll(unnamedMaster, 'card-device-corner')
+    expect(masterCorner?.attrs.get('title')).toBe('Agent on server-2')
+    expect(masterCorner?.attrs.get('aria-label')).toBe('Agent on server-2')
+    expect(html(unnamedMaster)).not.toContain('local')
+    expect(html(unnamedMaster)).not.toContain('This computer')
+
+    const unnamedRemote = drawCard(remoteLaptop, payload({ items: [local, remoteLaptop], devices: localTitledDevices }))
+    const [remoteCorner] = byClassAll(unnamedRemote, 'card-device-corner')
+    expect(remoteCorner?.attrs.get('title')).toBe('Agent on laptop')
+    expect(remoteCorner?.attrs.get('aria-label')).toBe('Agent on laptop')
+    expect(html(unnamedRemote)).not.toContain('LOCAL')
+
+    const head = html(
+      renderInBoard(
+        <SheetHead item={remoteLaptop} missing={false} />,
+        board({ data: payload({ items: [remoteLaptop], devices: localTitledDevices }) }),
+      ),
+    )
+    expect(head).toContain('>laptop<')
+    expect(head).not.toContain('>LOCAL<')
+
+    const picker = html(drawToolbar(payload({ items: [local, remoteLaptop], devices: localTitledDevices })))
+    expect(picker).toMatch(/data-id="local"[^>]*>server-2<span class="n">1</)
+    expect(picker).toMatch(/data-id="laptop"[^>]*>laptop<span class="n">1</)
+    expect(picker).not.toContain('>LOCAL<')
+
+    knowDevices([device('laptop', 'Local')])
+    expect(errorText(new ApiError(503, { error: 'node-offline', device: 'laptop' }), t)).toBe('laptop is not reachable')
+
+    // Non-ASCII and % in master title render intact in corner tooltip and aria-label.
+    const special = drawCard(
+      local,
+      payload({
+        lang: 'ru',
+        items: [local, remote],
+        devices: [device('local', 'Сервер 50%'), device('server-1', 'server-1')],
+      }),
+      'ru',
+    )
+    const [ruCorner] = byClassAll(special, 'card-device-corner')
+    expect(ruCorner?.attrs.get('title')).toBe('Агент на Сервер 50%')
+    expect(ruCorner?.attrs.get('aria-label')).toBe('Агент на Сервер 50%')
   })
 
-  test('without devices in the payload (a board without nodes) a card draws none of it', () => {
-    const card = html(drawCard(local, payload({ items: [local] })))
-    expect(card).not.toContain('card-ident')
-    expect(card).not.toContain('device')
-    expect(card).toContain('data-act="focus"')
+  test('without remote nodes (standalone or single-device nodes), a card draws no device corner or badge (#502, #752, #758)', () => {
+    const baseline = html(drawCard(local, payload({ items: [local] })))
+    for (const data of [
+      payload({ items: [local] }),
+      payload({ items: [local], devices: [device('local', 'laptop')] }),
+    ]) {
+      const card = html(drawCard(local, data))
+      expect(card).not.toContain('card-ident')
+      expect(card).not.toContain('card-device')
+      expect(card).not.toContain('device-chip')
+      expect(card).toContain('data-act="focus"')
+      expect(card).toBe(baseline)
+    }
   })
 
-  test('a compact card (asleep in Idle) keeps its one name row and gets the chip in a row of its own', () => {
+  test('a compact card (asleep in Idle) keeps its single row with the coloured corner and zero text (#758)', () => {
     const asleep = item({ ...remote, sleeping: true, status: 'sleeping' })
     const card = drawCard(asleep, payload({ items: [asleep], devices: DEVICES }))
     const [article] = findAll(card, el => el.tag === 'article')
     expect(article && hasClass(article, 'compact')).toBe(true)
-    const rows = (article?.children ?? []).flatMap(n => (n.kind === 'element' ? [n.attrs.get('class') ?? ''] : []))
-    expect(rows.slice(0, 2)).toEqual(['card-top', 'card-ident'])
+    expect(rowClasses(card)).toEqual(['card-device-corner', 'card-top', 'card-actions'])
+    expect(html(card)).not.toContain('>server-1<')
   })
 
-  test('in Russian: the chip’s tooltip and the age in Russian', () => {
+  test('in Russian: the corner tooltip says "Агент на ..." and the offline age is in Russian', () => {
     const data = payload({ lang: 'ru', items: [remote], devices: [device('local', 'ноутбук'), offline()] })
     const card = html(drawCard(remote, data, 'ru'))
     expect(card).toContain('данные 8 мин назад')
     expect(card).toContain('server-1 не на связи')
+    const onlineRu = html(
+      drawCard(local, payload({ lang: 'ru', items: [local], devices: [device('local', 'ноутбук'), offline()] }), 'ru'),
+    )
+    expect(onlineRu).toContain('title="Агент на ноутбук"')
   })
 })
 
@@ -156,7 +241,11 @@ describe('an offline device (#502)', () => {
     const out = html(card)
     const [article] = findAll(card, el => el.tag === 'article')
     expect(article && hasClass(article, 'node-offline')).toBe(true)
+    expect(byClassAll(card, 'card-ident')).toEqual([])
+    const [top] = byClassAll(card, 'card-top')
+    expect(html(top ? [top] : [])).toContain('class="device-as-of"')
     expect(out).toContain('>as of 8 min ago<')
+    expect(out).not.toContain('class="age"')
     // Sleep and "no reply needed" answer that the device is not reachable, gray.
     const sleep = findAll(card, el => el.attrs.get('data-act') === 'sleep')[0]
     expect(sleep?.attrs.get('title')).toBe('server-1 is not reachable')
@@ -170,7 +259,7 @@ describe('an offline device (#502)', () => {
     expect(nodeLook(remote, [offline()], NOW, t)?.asOf).toBe('as of 8 min ago')
     expect(nodeLook(remote, [offline({ payloadAt: null })], NOW, t)?.asOf).toBe('as of 8 min ago')
     const never = offline({ payloadAt: null, link: { state: 'connecting', since: NOW, heardAt: null } })
-    expect(nodeLook(remote, [never], NOW, t)).toEqual({
+    expect(nodeLook(remote, [never], NOW, t)).toMatchObject({
       id: 'server-1',
       title: 'server-1',
       offline: true,
@@ -179,8 +268,17 @@ describe('an offline device (#502)', () => {
     })
     // A device the payload does not list is not heard either, named by its id.
     expect(nodeLook(remote, [], NOW, t)?.why).toBe('server-1 is not reachable')
-    // This computer's card: nothing.
-    expect(nodeLook(local, DEVICES, NOW, t)).toBeNull()
+    // Master's card: its machine name and colour when the board has nodes; null on standalone or single-device boards.
+    expect(nodeLook(local, DEVICES, NOW, t)).toMatchObject({
+      id: 'local',
+      title: 'laptop',
+      offline: false,
+      asOf: '',
+      why: '',
+    })
+    expect(nodeLook(local, DEVICES, NOW, t)?.color).toMatch(/^#[0-9a-f]{6}$/i)
+    expect(nodeLook(local, [device('local', 'laptop')], NOW, t)).toBeNull()
+    expect(nodeLook(local, undefined, NOW, t)).toBeNull()
   })
 
   test('a node-offline answer of the server is worded with the device’s title', () => {
@@ -267,8 +365,8 @@ describe('a node card’s actions (#502)', () => {
   })
 })
 
-describe('the session sheet’s head (#502)', () => {
-  test('names the device first on its line, with the age while offline; none for this computer’s', () => {
+describe('the session sheet’s head (#502, #752)', () => {
+  test('names the device first on its line (master too when nodes exist), with the age while offline; none without nodes', () => {
     const data = payload({
       items: [remote, local],
       devices: [device('local', 'laptop'), offline({ title: 'Hetzner box' })],
@@ -278,7 +376,12 @@ describe('the session sheet’s head (#502)', () => {
     expect(head).toContain('>Hetzner box<')
     expect(head).toContain('>as of 8 min ago<')
     const mine = html(renderInBoard(<SheetHead item={local} missing={false} />, board({ data })))
-    expect(mine).not.toContain('sheet-device')
+    expect(mine).toContain('class="sheet-device"')
+    expect(mine).toContain('>laptop<')
+    const standalone = html(
+      renderInBoard(<SheetHead item={local} missing={false} />, board({ data: payload({ items: [local] }) })),
+    )
+    expect(standalone).not.toContain('sheet-device')
   })
 })
 
@@ -315,12 +418,49 @@ describe('a start placed on a device (#502, design 8.3)', () => {
     ...(devices && { devices, now: NOW }),
   })
 
-  test('its launch card shows the device’s chip; one of this computer none', () => {
+  test('its launch card shows the coloured corner when placed (master too when nodes exist); none without nodes or while choosing', () => {
     const on = html(renderInBoard(<LaunchCard launch={launch({ device: 'server-1' })} look={look(DEVICES)} />, board()))
-    expect(on).toContain('class="card-ident"')
-    expect(on).toContain('>server-1<')
+    expect(on).not.toContain('card-ident')
+    expect(on).toContain('class="card-device-corner"')
+    expect(on).toContain('title="Agent on server-1"')
+    expect(on).not.toContain('>server-1<')
+    const cloningRemote = html(
+      renderInBoard(
+        <LaunchCard launch={launch({ step: 'cloning', place: { device: 'server-1' } })} look={look(DEVICES)} />,
+        board(),
+      ),
+    )
+    expect(cloningRemote).toContain('class="card-device-corner"')
+    expect(cloningRemote).toContain('title="Agent on server-1"')
     const here = html(renderInBoard(<LaunchCard launch={launch()} look={look(DEVICES)} />, board()))
-    expect(here).not.toContain('card-ident')
+    expect(here).toContain('class="card-device-corner"')
+    expect(here).toContain('title="Agent on laptop"')
+    const placedLocal = html(
+      renderInBoard(<LaunchCard launch={launch({ place: { device: 'local' } })} look={look(DEVICES)} />, board()),
+    )
+    expect(placedLocal).toContain('class="card-device-corner"')
+    expect(placedLocal).toContain('title="Agent on laptop"')
+    const localTitledRemote = html(
+      renderInBoard(
+        <LaunchCard
+          launch={launch({ device: 'laptop' })}
+          look={look([device('local', 'Local', { selfId: 'server-2' }), device('laptop', 'Local')])}
+        />,
+        board(),
+      ),
+    )
+    expect(localTitledRemote).toContain('title="Agent on laptop"')
+    expect(localTitledRemote).not.toContain('Local')
+    const choosing = html(
+      renderInBoard(<LaunchCard launch={launch({ step: 'placing', place: {} })} look={look(DEVICES)} />, board()),
+    )
+    expect(choosing).not.toContain('card-device-corner')
+    const standalone = html(renderInBoard(<LaunchCard launch={launch()} look={look()} />, board()))
+    expect(standalone).not.toContain('card-device-corner')
+    const standalonePlacedLocal = html(
+      renderInBoard(<LaunchCard launch={launch({ place: { device: 'local' } })} look={look()} />, board()),
+    )
+    expect(standalonePlacedLocal).not.toContain('card-device-corner')
   })
 
   test('the placer’s words, from the payload’s fields; nothing for values not sent yet', () => {
@@ -490,12 +630,70 @@ describe('the device switch (#502)', () => {
   })
 })
 
+describe('the machine marker as Settings, Devices set it (#789)', () => {
+  const marked = (deviceMarker: BoardPayload['deviceMarker'], devices = DEVICES) =>
+    payload({ items: [local, remote], devices, ...(deviceMarker && { deviceMarker }) })
+  const markOf = (nodes: Node[]) =>
+    findAll(nodes, el => hasClass(el, 'card-device-corner') || hasClass(el, 'card-device-stripe'))
+  const classOf = (nodes: Node[]) => markOf(nodes).map(el => el.attrs.get('class'))
+
+  test('none set, or today’s corner set: the very element #758 drew', () => {
+    const plain = drawCard(remote, marked(undefined))
+    expect(classOf(plain)).toEqual(['card-device-corner'])
+    const same = drawCard(remote, marked({ style: 'corner', position: 'bottom-right', size: 'medium' }))
+    expect(html(same)).toBe(html(plain))
+  })
+
+  test('each place and size of the corner, and the stripe on each side', () => {
+    const cases: [NonNullable<BoardPayload['deviceMarker']>, string][] = [
+      [{ style: 'corner', position: 'top-left', size: 'medium' }, 'card-device-corner at-top-left'],
+      [{ style: 'corner', position: 'top-right', size: 'small' }, 'card-device-corner at-top-right size-small'],
+      [{ style: 'corner', position: 'bottom-left', size: 'large' }, 'card-device-corner at-bottom-left size-large'],
+      [{ style: 'stripe', position: 'left', size: 'medium' }, 'card-device-stripe at-left'],
+      [{ style: 'stripe', position: 'right', size: 'large' }, 'card-device-stripe at-right size-large'],
+      [{ style: 'stripe', position: 'top', size: 'small' }, 'card-device-stripe at-top size-small'],
+      [{ style: 'stripe', position: 'bottom', size: 'medium' }, 'card-device-stripe at-bottom'],
+    ]
+    for (const [m, want] of cases) {
+      const card = drawCard(remote, marked(m))
+      expect(classOf(card)).toEqual([want])
+      const [mark] = markOf(card)
+      // The same words for hover, keyboard and a screen reader, the device's colour.
+      expect(mark?.attrs.get('aria-label')).toBe('Agent on server-1')
+      expect(mark?.attrs.get('data-tip')).toBe('Agent on server-1')
+      expect(mark?.attrs.get('tabindex')).toBe('0')
+      expect(mark?.attrs.get('style')).toMatch(/^--device:#[0-9A-Fa-f]{6}$/)
+    }
+  })
+
+  test('off: no marker, the card otherwise as with one; an offline stripe greys as the corner does', () => {
+    const off = drawCard(remote, marked({ style: 'off', position: 'bottom-right', size: 'medium' }))
+    expect(markOf(off)).toEqual([])
+    const withCorner = drawCard(remote, marked(undefined))
+    const strip = (nodes: Node[]) => html(nodes).replace(/<span class="card-device-corner"[^>]*><\/span>/, '')
+    expect(html(off)).toBe(strip(withCorner))
+    const gone = drawCard(
+      remote,
+      marked({ style: 'stripe', position: 'left', size: 'medium' }, [device('local', 'laptop'), offline()]),
+    )
+    expect(classOf(gone)).toEqual(['card-device-stripe at-left offline'])
+  })
+
+  test('a board without remote devices draws no marker whatever the payload says', () => {
+    const lone = payload({ items: [local], deviceMarker: { style: 'stripe', position: 'top', size: 'large' } })
+    expect(markOf(drawCard(local, lone))).toEqual([])
+    expect(html(drawCard(local, lone))).toBe(html(drawCard(local, payload({ items: [local] }))))
+  })
+})
+
 // ---------------------------------------------------------------- nodes.css, and the phone's width
 
-describe('nodes.css (#502)', () => {
+describe('nodes.css (#502, #758)', () => {
   const css = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'nodes.css'), 'utf8')
   const OWN = [
-    '.card-ident',
+    '.card-device-corner',
+    // The stripe a board may pick instead (#789).
+    '.card-device-stripe',
     '.device-chip',
     '.device-dot',
     '.device-title',
@@ -504,35 +702,64 @@ describe('nodes.css (#502)', () => {
     '.sheet-device',
     // Settings, Devices (#510).
     '.devices-',
+    // Node local board banner (#744).
+    '.node-master-banner',
   ]
   const body = (selector: string) => {
     const at = css.indexOf(`\n${selector} {`)
     return at < 0 ? '' : css.slice(at, css.indexOf('}', at))
   }
 
-  test('every rule selects by a class of its own: a board without devices draws as before', () => {
+  test('every rule selects by a class of its own: a board without remote nodes draws as before', () => {
     const selectors = selectorsOf(css)
     expect(selectors.length).toBeGreaterThan(0)
     for (const s of selectors) expect(OWN.some(own => s.includes(own))).toBe(true)
-    // Nothing of the name row's.
-    for (const s of selectors) expect(/\.card-top|\.name\b/.test(s)).toBe(false)
+    expect(css).not.toContain('.card-ident')
   })
 
-  test('at a phone’s width the chip keeps its own row and gives way inside it, never taking the name’s room', () => {
-    // No rule of a narrow screen moves the row: it is a line of its own at every width.
+  test('coloured corner adds zero card height, exposes focus tooltip, and stays isolated in Terminal and wrap modes (#758)', () => {
+    // Positioned at the bottom-right corner (#771; the card actions sit top-right): zero card height impact at every width.
     expect(css).not.toMatch(/@media[^{]*max-width/)
-    expect(body('.card-ident')).toContain('display: flex;')
-    expect(body('.card-ident')).toContain('min-width: 0;')
-    // A long title is cut inside the chip, the chip inside the row.
-    expect(body('.device-chip')).toContain('flex: 0 1 auto;')
-    expect(body('.device-chip')).toContain('min-width: 0;')
-    expect(body('.device-chip')).toContain('max-width: 100%;')
-    expect(body('.device-title')).toContain('text-overflow: ellipsis;')
-    // The greying leaves the card's buttons their own showing on hover (app.css: opacity 0 until hovered).
-    expect(css).toContain('.card.node-offline > :not(.card-ident):not(.card-actions) {')
+    expect(body('.card-device-corner')).toContain('position: absolute;')
+    expect(body('.card-device-corner')).toContain('bottom: 0;')
+    expect(body('.card-device-corner')).toContain('right: 0;')
+    expect(body('.card-device-corner')).not.toContain('top: 0;')
+    expect(body('.card-device-corner:focus-visible::after')).toContain('content: attr(data-tip);')
+    // The greying leaves the card's corner, offline age, and buttons un-dimmed.
+    expect(css).toContain(
+      '.card.node-offline > :not(.card-top):not(.card-actions):not(.card-device-corner):not(.card-device-stripe),',
+    )
+    expect(css).toContain('.card.node-offline > .card-top > :not(.device-as-of) {')
     expect(body('.card.node-offline > .card-actions')).not.toContain('opacity')
-    // The age beside it keeps its words whole.
     expect(body('.device-as-of')).toContain('flex: none;')
+
+    const terminalCss = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'look-terminal.css'), 'utf8')
+    expect(terminalCss).toContain(':root[data-look="terminal"] .card-device-corner:focus-visible::after')
+    const wrapCss = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'card-wrap.css'), 'utf8')
+    expect(wrapCss).toContain(':root[data-card-text="wrap"] .card-top > .device-as-of')
+  })
+
+  test('the marker’s places, sizes and stripe (#789): absolute, clear of the card buttons, in every look', () => {
+    expect(body('.card-device-stripe')).toContain('position: absolute;')
+    expect(body('.card-device-stripe.at-left')).toContain('left: 3px;')
+    expect(body('.card-device-stripe.at-top')).toContain('top: 3px;')
+    expect(body('.card-device-stripe.size-small')).toContain('--mark: 2px;')
+    expect(body('.card-device-stripe.size-large')).toContain('--mark: 4px;')
+    expect(body('.card-device-corner.size-small')).toContain('width: 8px;')
+    expect(body('.card-device-corner.size-large')).toContain('width: 14px;')
+    expect(body('.card-device-corner.at-top-left')).toContain('top: 0; left: 0;')
+    expect(body('.card-device-stripe:focus-visible::after')).toContain('content: attr(data-tip);')
+    // Top-right steps aside while the card's buttons show there.
+    expect(css).toContain('.card:hover > .card-device-corner.at-top-right:has(~ .card-actions),')
+    expect(css).toContain('.card-device-corner ~ .card-actions,\n.card-device-stripe ~ .card-actions { z-index: 2; }')
+    expect(css).toMatch(
+      /@media \(hover: none\) \{\n {2}\.card:hover > \.card-device-corner\.at-top-right:has\(~ \.card-actions\) \{ opacity: 1; \}/,
+    )
+    // Reduced motion and forced colours cover the stripe too.
+    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[^}]*\.card-device-stripe,/)
+    expect(css).toContain('.card-device-stripe.offline { background: Highlight; }')
+    const terminalCss = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'look-terminal.css'), 'utf8')
+    expect(terminalCss).toContain(':root[data-look="terminal"] .card-device-stripe:focus-visible::after')
   })
 
   test('the page links it after the sheets it may build on', () => {

@@ -3,6 +3,7 @@
 // Motion and dragging are the board's (hooks/useFlip.ts, hooks/useCardDrag.ts); the card only says
 // what it is. One asleep in "Waiting" folds down to its name, what it waits for and its time, and
 // unfolds in place while pointed at, as the board's Settings say (hooks/useFold.ts, styles/fold.css).
+
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -10,9 +11,11 @@ import {
   type PointerEvent,
   type ReactNode,
   type Ref,
+  useEffect,
   useRef,
 } from 'react'
 import { foldModeOf } from '../../../src/core/fold-mode.ts'
+import { turnText } from '../../../src/core/start-gate.ts'
 import { canStop } from '../../../src/core/turn-keys.ts'
 import type { Item, LaunchView, ToolCall } from '../../../src/core/types.ts'
 import { useDecisions } from '../hooks/useDecisions.ts'
@@ -21,6 +24,7 @@ import { useHeadFit } from '../hooks/useHeadFit.ts'
 import { useWordClip } from '../hooks/useWordClip.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { unseenResult } from '../models/attention.ts'
+import { browserButton } from '../models/browser.ts'
 import { type CallLines as CallView, callLines, inMokupilot } from '../models/call.ts'
 import {
   ago,
@@ -42,19 +46,25 @@ import {
   questionLine,
 } from '../models/card.ts'
 import { nameParts } from '../models/card-head.ts'
-import { nodeLook, nodeOffline } from '../models/devices.ts'
+import { type NodeLook, nodeLook, nodeOffline } from '../models/devices.ts'
 import { pendingQuestions } from '../models/question-model.ts'
 import { restartOf, restartView } from '../models/restart.ts'
+import { ARM_MS, pressStop } from '../models/stop-guard.ts'
+import { heldFor, switchHeld, switchLine } from '../models/switch.ts'
 import { COLUMN_COLORS } from '../models/toolbar.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useStore } from '../state/store.ts'
+import { armGiveUp, disarmGiveUp, gaveUpMoves, giveUpArmed } from '../state/switch-gave-up.ts'
 import { AlarmBadge } from './AlarmBadge.tsx'
+import { BrowserIcon } from './browser/BrowserView.tsx'
 import { classNames } from './class-names.ts'
 import { DecisionButtons } from './decisions/DecisionButtons.tsx'
-import { CardIdentity } from './devices/DeviceChip.tsx'
+import { CardDeviceCorner } from './devices/DeviceChip.tsx'
 import { HelpersChip, Relations } from './helpers/CardHelpers.tsx'
 import {
   CheckGlyph,
   ClockGlyph,
+  CrossGlyph,
   FocusGlyph,
   MoonGlyph,
   PhoneGlyph,
@@ -67,6 +77,7 @@ import {
   WriteGlyph,
 } from './icons.tsx'
 import { ModelTag } from './ModelTag.tsx'
+import { plainWebLinks } from './PlainWebLinks.tsx'
 import { ProfileTag } from './ProfileTag.tsx'
 import { ProviderMark } from './ProviderMark.tsx'
 import { StopButton } from './StopButton.tsx'
@@ -131,6 +142,7 @@ export function Card(props: CardProps) {
       data-col={item.column}
       data-busy={busy}
       onPointerDown={(e: PointerEvent<HTMLElement>) => {
+        if (e.target instanceof Element && e.target.closest('a.ask-link')) return
         fold.onPointerDown(e)
         onPointerDown(e)
       }}
@@ -163,14 +175,19 @@ export function Card(props: CardProps) {
 
 function CardContent({ item, launch, folding }: { item: Item; launch: LaunchSlots | undefined; folding: boolean }) {
   const t = useT()
-  const { data } = useBoardContext()
+  const { data, now } = useBoardContext()
   const oneLine = compact(item, data?.schedules)
   const checklist = !oneLine && !folding ? cardChecklist(item, t) : null
+  const node = nodeLook(item, data?.devices, now, t)
   return (
     <>
-      <CardTop item={item} />
-      {/* A card of another device (#502): its identity row with the device; none for this computer's. */}
-      <CardIdentity item={item} />
+      {node && <CardDeviceCorner node={node} />}
+      <CardTop item={item} node={node} />
+      {item.teamMaster && <div className="card-meter">{t('card.teamMaster')}</div>}
+      {/* A wake asked for that waits for its turn to start (#1207). */}
+      {item.queued && <div className="card-meter">{turnText(item.queued, t)}</div>}
+      {item.by && <div className="card-meter">{t('ownerServices.by', { by: item.by })}</div>}
+      {item.service && !item.by && <div className="card-meter">{t('card.service')}</div>}
       {item.agent === 'codex' && item.model && item.effort && (
         <div className="card-meter">
           {item.model} · {item.effort}
@@ -199,7 +216,7 @@ function ChecklistEdge({ checklist }: { checklist: CardChecklist }) {
   )
 }
 
-function CardTop({ item }: { item: Item }) {
+function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const t = useT()
   const { ui, now } = useBoardContext()
   const age = cardAge(item, now, t)
@@ -222,7 +239,7 @@ function CardTop({ item }: { item: Item }) {
       )}
       {/* Its own browser while it runs: a click opens the session with it shown. */}
       {item.desktop?.running && (
-        <button type="button" className="desk-mark" data-act="browser" title={t('desk.mark')}>
+        <button type="button" className="desk-mark" data-act="desk" title={t('desk.mark')}>
           <ScreenGlyph />
         </button>
       )}
@@ -241,9 +258,15 @@ function CardTop({ item }: { item: Item }) {
         </span>
       )}
       <AlarmBadge item={item} />
-      <span className="age" title={age.title || undefined}>
-        {age.text}
-      </span>
+      {node?.offline ? (
+        <span className="device-as-of" title={node.why || age.title || undefined}>
+          {node.asOf}
+        </span>
+      ) : (
+        <span className="age" title={age.title || undefined}>
+          {age.text}
+        </span>
+      )}
     </div>
   )
 }
@@ -466,6 +489,7 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
         bgTask && <BgTaskLine task={bgTask} />
       )}
       <RestartLine item={item} />
+      <SwitchLine item={item} />
       <HelpersChip item={item} />
       <Relations item={item} />
       <MeterLine item={item} />
@@ -551,6 +575,7 @@ function CallLine({ call }: { call: CallView }) {
 /** Under "Needs me": a question form's first question and options, else the question or the kind of stop. */
 function CardAsk({ item }: { item: Item }) {
   const t = useT()
+  const { canMutate } = useBoardContext()
   const questions = pendingQuestions(item)
   if (questions) {
     const line = questionLine(questions, t)
@@ -558,7 +583,7 @@ function CardAsk({ item }: { item: Item }) {
       <div className="ask qa-card">
         <div className="qa-card-q">
           <b>{t('att.ask')}:</b> {line.header && <span className="qa-tag">{line.header}</span>}
-          {line.question}
+          {plainWebLinks(questions[0]?.question ?? '') ?? line.question}
         </div>
         <div className="qa-card-opts">
           {line.options}
@@ -571,7 +596,7 @@ function CardAsk({ item }: { item: Item }) {
   const ask = askLine(item, t)
   const line = (
     <>
-      <b>{ask.label}:</b> {ask.text}
+      <b>{ask.label}:</b> {plainWebLinks(item.question ?? '') ?? ask.text}
     </>
   )
   // Asked in its browser: the ask clamps its text on its own and "Open its browser" stays under it
@@ -588,6 +613,16 @@ function CardAsk({ item }: { item: Item }) {
         <div className="ask">{line}</div>
       )}
       {item.decision && <CardDecision item={item} />}
+      {item.lostAccess && !inMokupilot(item) && !!item.cwd && (
+        <button
+          type="button"
+          className="button card-handoff-offer"
+          data-act="handoff"
+          disabled={!canMutate || item.status === 'working'}
+        >
+          {t('handoff.offer')}
+        </button>
+      )}
     </>
   )
 }
@@ -597,7 +632,7 @@ function OpenBrowser({ item }: { item: Item }) {
   const t = useT()
   if (!item.desktop?.asks) return null
   return (
-    <button type="button" className="button desk-ask" data-act="browser">
+    <button type="button" className="button desk-ask" data-act="desk">
       <ScreenGlyph />
       <span>{t('desk.openIt')}</span>
     </button>
@@ -668,21 +703,127 @@ function RestartLine({ item }: { item: Item }) {
   )
 }
 
+/**
+ * Its move to the other agent (#1119), a line like the restart's: under way and where it stands,
+ * kept as it is and why with Give up, or for ten minutes how it ended. The move goes on whatever
+ * the page does, so a page drawn anew shows it as it is.
+ */
+function SwitchLine({ item }: { item: Item }) {
+  const t = useT()
+  const { now, canMutate, data } = useBoardContext()
+  const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const armedAt = useStore(giveUpArmed).get(item.key) ?? null
+  const line = switchLine(item, now, t, gaveUp)
+  if (!line) return null
+  // On a node's own page a kept move is given up through its master alone (switch.err.node).
+  const offer = line.kind === 'kept' && !data?.nodeMaster
+  // Give up pressed once: the line says what giving up does, and a screen reader hears it.
+  const armed = offer && armedAt !== null
+  // A card that moved already, its move waiting only for wake (#1129), stays where it is.
+  const hint = t(item.switching?.waitsForWake ? 'switch.card.giveUpArmedWake' : 'switch.card.giveUpArmed')
+  return (
+    <div className={classNames('now switch', line.kind)} title={armed ? hint : line.title}>
+      {line.kind === 'moving' ? (
+        <SpinGlyph />
+      ) : line.kind === 'moved' ? (
+        <CheckGlyph />
+      ) : line.kind === 'failed' ? (
+        <CrossGlyph />
+      ) : (
+        <ClockGlyph />
+      )}
+      <span className="tool">{line.label}</span>
+      {offer ? (
+        <span className="detail" role="status">
+          {armed ? hint : line.detail}
+        </span>
+      ) : (
+        line.detail && <span className="detail">{line.detail}</span>
+      )}
+      {offer && <GiveUpButton item={item} armedAt={armedAt} disabled={!canMutate} />}
+    </div>
+  )
+}
+
+/**
+ * Give up on a kept move's line (#1119), armed as Stop is (StopButton.tsx, models/stop-guard.ts):
+ * giving up can take the card off the board while its source runs nowhere and leaves the target a
+ * session of its own, so the first press (or the menu's Give up, hooks/useSwitch.ts armGiveUp) only
+ * arms it, and a second one goes on to the board (Board.tsx onGiveUp). Left alone, Escape, the
+ * pointer or the focus going elsewhere puts it back.
+ */
+function GiveUpButton({ item, armedAt, disabled }: { item: Item; armedAt: number | null; disabled: boolean }) {
+  const t = useT()
+  const armed = armedAt !== null
+  useEffect(() => {
+    if (armedAt === null) return
+    const id = setTimeout(() => disarmGiveUp(item.key), Math.max(0, ARM_MS - (Date.now() - armedAt)))
+    return () => clearTimeout(id)
+  }, [armedAt, item.key])
+  const disarm = () => disarmGiveUp(item.key)
+  return (
+    <button
+      type="button"
+      className={classNames('button switch-give-up', armed && 'armed')}
+      data-act="giveUp"
+      disabled={disabled}
+      onClick={(e: MouseEvent<HTMLButtonElement>) => {
+        const now = Date.now()
+        const press = pressStop(armedAt, now, e.detail)
+        // The second press goes on to the board, which gives the move up; any other stays here.
+        if (press === 'fire') return disarm()
+        e.stopPropagation()
+        if (press === 'arm') armGiveUp(item.key, now)
+      }}
+      onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+        // A held Enter repeats its click: it presses once.
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) return e.preventDefault()
+        if (e.key !== 'Escape' || !armed) return
+        e.stopPropagation()
+        disarm()
+      }}
+      onBlur={disarm}
+      // A mouse that leaves takes the press back; a finger lifting leaves too, and keeps it.
+      onPointerLeave={(e: PointerEvent<HTMLButtonElement>) => {
+        if (e.pointerType === 'mouse') disarm()
+      }}
+    >
+      {t(armed ? 'switch.card.giveUpSure' : 'switch.card.giveUp')}
+    </button>
+  )
+}
+
 function CardActions({ item }: { item: Item }) {
   const t = useT()
   const { canMutate, canEdit, data, now } = useBoardContext()
+  // A move to the other agent holds it (#1119): what types into its pane says why it waits, as the
+  // service refuses it (models/switch.ts heldFor, by the route's name for the action).
+  const gaveUp = useStore(gaveUpMoves).has(item.key)
+  const held = switchHeld(item, t, gaveUp)
+  const heldWhy = (action: string): string | undefined => heldFor(action, held) || undefined
   const q = (s: string) => t('q', { s })
   // A MokuPilot call agent (#326) runs in MokuPilot, not in a pane: nothing to focus, put to sleep
   // or type into from the board.
   const away = inMokupilot(item)
   // A card of another device (#502): its herdr pane is not on this computer, so no Go to herdr;
   // while the master does not hear the device, what goes there answers that it is not reachable.
-  const node = nodeLook(item, data?.devices, now, t)
-  const why = node?.why || undefined
+  const why = item.device ? nodeLook(item, data?.devices, now, t)?.why || undefined : undefined
+  const bv = browserButton(item, data, t)
   return (
     <div className="card-actions">
+      {bv.show && (
+        <button
+          type="button"
+          className={classNames('card-browser-btn', bv.active && 'is-active')}
+          data-act="browser"
+          title={bv.title}
+          aria-label={bv.title}
+        >
+          <BrowserIcon />
+        </button>
+      )}
       {/* Its turn interrupted with its program's own key, where the board knows it (#330). */}
-      {canStop(item) && !away && <StopButton item={item} />}
+      {canStop(item) && !away && <StopButton item={item} held={heldWhy('stop')} />}
       {dismissable(item) && (
         <button
           type="button"
@@ -694,17 +835,27 @@ function CardActions({ item }: { item: Item }) {
         </button>
       )}
       {!item.sleeping && !!item.session && !inTurn(item) && !away && (
-        <button type="button" data-act="sleep" title={why ?? t('card.sleep')} disabled={!canMutate || !!why}>
+        <button
+          type="button"
+          data-act="sleep"
+          title={why ?? heldWhy('sleep') ?? t('card.sleep')}
+          disabled={!canMutate || !!why || !!heldWhy('sleep')}
+        >
           <MoonGlyph />
         </button>
       )}
       {/* A day session (#331) takes messages: MokuPilot types its day's inbox into it. */}
       {(!away || item.day) && (
-        <button type="button" data-act="write" title={t('card.write')}>
+        <button
+          type="button"
+          data-act="write"
+          title={heldWhy('message') ?? t('card.write')}
+          disabled={!!heldWhy('message')}
+        >
           <WriteGlyph />
         </button>
       )}
-      {!away && !node && (
+      {!away && !item.device && (
         <button type="button" data-act="focus" title={t('card.focus')} disabled={!canMutate}>
           <FocusGlyph />
         </button>

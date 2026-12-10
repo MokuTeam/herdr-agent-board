@@ -471,3 +471,39 @@ test('#693 delivery failure system entry on a local thread renders in the feed',
   const html = render(<ThreadPane view={view} onOpen={() => {}} onBack={() => {}} />, board(), threads())
   expect(html).toContain('Not delivered to anna (on server-1): node offline')
 })
+
+test('#1192 ThreadPane shows notified sessions on message and status-only entries without doubling', () => {
+  const anna: Party = { kind: 'session', key: 's-anna', name: 'anna' }
+  const view: ThreadView = {
+    head: row({ key: 'atlas-3', status: 'doing', assignee: mapper }),
+    children: [],
+    entries: [
+      entry(1, {
+        author: master,
+        type: 'system',
+        set: { title: 'Map', status: 'doing', lane: 'atlas' },
+        notified: [mapper],
+      }),
+      entry(2, {
+        author: mapper,
+        type: 'note',
+        text: 'ready for review',
+        notified: [master, anna],
+      }),
+      entry(3, {
+        author: mapper,
+        type: 'note',
+        text: 'finished mapping',
+        set: { status: 'done', summary: 'all mapped' },
+        notified: [master],
+      }),
+    ],
+    earlier: 0,
+    ask: null,
+  }
+  const html = render(<ThreadPane view={view} onOpen={() => {}} onBack={() => {}} />, board(), threads())
+  expect(html).toContain('<span class="wt-notified">notified: atlas-mapper</span>')
+  expect(html).toContain('<span class="wt-notified">notified: atlas-master, anna</span>')
+  // Entry 3 renders both a status notice and a message bubble; notified appears only once (on the message).
+  expect(html.match(/notified: atlas-master<\/span>/g)).toHaveLength(1)
+})

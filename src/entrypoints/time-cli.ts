@@ -31,6 +31,7 @@ import { addTimeProjects } from '../adapters/config-file.ts'
 import { type BoardDb, openDb } from '../adapters/db.ts'
 import {
   addEntry,
+  type ChangeOpts,
   changeOf,
   editEntry,
   getEntry,
@@ -68,6 +69,7 @@ import {
   hm,
   instantIn,
   isDate,
+  isMaster,
   knownZone,
   outsideProject,
   parseWhen,
@@ -85,6 +87,7 @@ import {
 import { type DateFormat, dayTotals, parseMap, rowsFromCsv, rowsFromJson, type TogglRow } from '../core/time-import.ts'
 import type { Config } from '../core/types.ts'
 import { withNewProject, writeRefusal } from '../services/time.ts'
+import type { OwnerCallBody } from './node-call.ts'
 import type { NodeCall, NodeCallAnswer } from './thread-cli.ts'
 
 const FLAGS_WITH_VALUE = new Set([
@@ -169,6 +172,8 @@ export interface TimeCmdContext {
   err?: (line: string) => void
   /** On a node (#644): hands the call to this node's board, `POST /api/node/call`; the tests' stand-in. */
   call?: (body: NodeCall) => Promise<NodeCallAnswer>
+  /** On a node outside a session (#780): the owner's call up the relay; the tests' stand-in. */
+  callOwner?: (body: OwnerCallBody) => Promise<NodeCallAnswer>
   now?: number
 }
 
@@ -335,12 +340,24 @@ async function forward(
     else err(message)
     return 1
   }
-  if (typeof ctx.actor === 'string')
-    return fail(
-      'no_session',
-      "run it from a session: on a node, board time goes to the board's computer as a session's",
-    )
   const [sub = 'list', ...args] = rest
+  // Outside a session (#780): the owner's, up the relay; its master runs it as on its own computer.
+  if (typeof ctx.actor === 'string') {
+    if (sub === 'import')
+      return fail('no_session', "run it from a session: on a node, board time import's file goes with a session's call")
+    const { forwardNodeCall } = await import('./node-call.ts')
+    return forwardNodeCall({
+      cmd: 'time',
+      argv: [...rest],
+      session: null,
+      lane: ctx.lane,
+      port: ctx.cfg.port,
+      json,
+      ...(ctx.callOwner && { callOwner: ctx.callOwner }),
+      out,
+      err,
+    })
+  }
   let files: string[] = []
   if (sub === 'import') {
     const pos = timeImportFileArg(args)
@@ -390,6 +407,12 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
   const force = a.has('--force')
   const expect = a.one('--expect') !== undefined ? Number(a.one('--expect')) : undefined
   if (expect !== undefined && !Number.isInteger(expect)) throw new TimeError('time.err.flagValue', { flag: '--expect' })
+  /** How a change of an entry is made: `--force`, the revision read, and a master's say over its lane. */
+  const change: ChangeOpts = {
+    force,
+    master: client => isMaster(conf, ctx.actor, ctx.lane, client),
+    ...(expect !== undefined && { expect }),
+  }
   const now = ctx.now ?? Date.now()
   /** A note for a person reading a day while the config does not check out (JSON carries `problems`). */
   const problems = conf.problems.length ? problemsText(conf.problems, t) : null
@@ -540,7 +563,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
               ...(billable !== undefined && { billable }),
             },
             ctx.actor,
-            { force, ...(expect !== undefined && { expect }) },
+            change,
           )
         const e = a.has('--new-project') ? withNewProject(conf, edit, x => x) : edit(conf)
         // entered somewhere already: the change is to be made there too
@@ -565,7 +588,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
       const db = writable()
       try {
         const was = getEntry(db, id)
-        const e = moveEntry(db, conf, id, date, ctx.actor, { force, ...(expect !== undefined && { expect }) })
+        const e = moveEntry(db, conf, id, date, ctx.actor, change)
         const marks = marksFor(db, [e]).get(e.id)
         print(
           [
@@ -585,9 +608,8 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
       if (!id) throw new TimeError('time.err.usage')
       const db = writable()
       try {
-        const o = { force, ...(expect !== undefined && { expect }) }
         const was = getEntry(db, id)
-        const e = sub === 'rm' ? removeEntry(db, id, ctx.actor, o) : restoreEntry(db, id, ctx.actor, o)
+        const e = sub === 'rm' ? removeEntry(db, id, ctx.actor, change) : restoreEntry(db, id, ctx.actor, change)
         const marks = marksFor(db, [e]).get(e.id)
         // removed, entered somewhere: to be taken out there too; back: to be entered again there
         print(

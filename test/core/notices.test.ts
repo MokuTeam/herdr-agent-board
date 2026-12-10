@@ -297,6 +297,60 @@ test("in the conversation a call's results are a notice, not the user answering"
   assert.equal(parseTranscriptTail(lines).replied, false)
 })
 
+test('a MokuPilot call-start prompt is a notice, not user input', () => {
+  const body = '# Loadsmart bi-weekly\nStart: 2026-11-30T21:00:00Z\nFork: fork-123'
+  const prompt = promptOf({ id: 'cs1', key: 's1', kind: 'call-start', text: body, next: Date.now() }, Date.now())
+  const n = callNotice(prompt)
+  assert.deepEqual(n, {
+    kind: 'call',
+    start: true,
+    status: 'event',
+    name: 'Loadsmart bi-weekly',
+    note: '',
+    detail: body,
+  })
+  assert.equal(isNotice(prompt), true)
+  assert.deepEqual(boardNotice(prompt), n)
+  const lines = [
+    line({ type: 'user', message: { content: 'deploy it' }, timestamp: '2026-10-17T10:00:00Z' }),
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Waiting.' }] } }),
+    line({ type: 'user', message: { content: prompt }, timestamp: '2026-10-17T11:00:00Z' }),
+  ]
+  const conv = parseConversation(lines)
+  assert.deepEqual(
+    conv.map(c => c.role),
+    ['user', 'assistant', 'notice'],
+  )
+  assert.equal(parseTranscriptTail(lines).replied, false)
+
+  const updatePrompt = promptOf(
+    { id: 'cs-u', key: 's1', kind: 'call-start-update', text: 'fork id is now fork-456', next: Date.now() },
+    Date.now(),
+  )
+  assert.equal(updatePrompt, '[mokupilot call start] fork id is now fork-456')
+  const updateNotice = callNotice(updatePrompt)
+  assert.equal(updateNotice?.start, true)
+  assert.equal(isNotice(updatePrompt), true)
+
+  const endPrompt = promptOf(
+    { id: 'ce-1', key: 's1', kind: 'call-end', text: 'MokuPilot call ended (Sync): discarded', next: Date.now() },
+    Date.now(),
+  )
+  assert.equal(endPrompt, '[mokupilot call end] MokuPilot call ended (Sync): discarded')
+  const endNotice = callNotice(endPrompt)
+  assert.equal(endNotice?.end, true)
+  assert.equal(isNotice(endPrompt), true)
+  const endConv = parseConversation([
+    line({ type: 'user', message: { content: 'deploy it' }, timestamp: '2026-10-17T10:00:00Z' }),
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Waiting.' }] } }),
+    line({ type: 'user', message: { content: endPrompt }, timestamp: '2026-10-17T11:05:00Z' }),
+  ])
+  assert.deepEqual(
+    endConv.map(c => c.role),
+    ['user', 'assistant', 'notice'],
+  )
+})
+
 test("codeModeEvent: Code Mode's queued envelope with or without its nonce (#424, #445), not a typed line", () => {
   const at = '2026-11-20T06:58:27.985Z'
   for (const envelope of [

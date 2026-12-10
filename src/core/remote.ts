@@ -123,7 +123,7 @@ export const DESK_REMOTE_OPS: ReadonlySet<unknown> = new Set(['approve', 'deny',
  * state but on the board's own server through its domain's login (ownServerSettings).
  */
 export const localOnly = (path: string): boolean =>
-  /^\/api\/(remote|access|wake|backup|time-settings|calendar-settings|links\/log|team|process|threads|threads-settings|feature-settings|self-update|mokupilot\/node-call|housekeeping|system)(\/|$)/.test(
+  /^\/api\/(remote|access|wake|backup|time-settings|calendar-settings|links\/log|team|owner-services|process|threads|threads-settings|feature-settings|self-update|mokupilot\/node-call|housekeeping|system)(\/|$)/.test(
     path,
   )
 
@@ -148,7 +148,7 @@ export const ownerThreads = (path: string): boolean => /^\/api\/threads(\/[^/]+)
  * a desk (isOwnerLogin); never a Tailscale user `remote.allow` lets in.
  */
 const OWNER_TEAM =
-  /^\/api\/team(?:\/(?:thread\/[^/]+|threads(?:\/[^/]+\/[^/]+(?:\/(?:mute|unmute))?)?|send|draft\/[^/]+\/(?:send|discard)|read|unread))?$/
+  /^\/api\/team(?:\/(?:thread\/[^/]+|threads(?:\/[^/]+\/[^/]+(?:\/(?:mute|unmute))?)?|send|upload|react|draft\/[^/]+\/(?:send|discard)|read|unread))?$/
 
 export const ownerTeam = (path: string): boolean => OWNER_TEAM.test(path)
 
@@ -199,13 +199,16 @@ export const ownServerSettings = (path: string): boolean => /^\/api\/(backup|tim
  * What of the team beyond ownerTeam the board's own server opens to the owner's domain login, with
  * the team on, as ownServerSettings opens Settings: the Team panel's own calls on the computer's
  * page, the owner's switches (GET and POST /api/team/agents: all agents, each person, channel and
- * the team chat with its lanes, loop pause and mute, the listener cleared), a new member's welcome
- * (/api/team/welcome), accepting a changed key (/api/team/trust) and a channel's more members
- * (/api/team/threads/team/<id>/members). Not the passkeys or their confirmation window (on
- * localhost), a notification's click (focus), nor an agent's own calls (draft, post, listen,
+ * the team chat with its lanes, loop pause and mute, the listener cleared, an agent's alias), a new
+ * member's welcome (/api/team/welcome), accepting a changed key (/api/team/trust), a channel's more
+ * members, deleting, leaving or bringing back a channel (/api/team/threads/team/<id>/members,
+ * delete, leave, restore: #854), the peers' agent directories (/api/team/directory, #832) and the
+ * board's service agents (/api/team/services, #819). Not the passkeys or their confirmation window
+ * (on localhost), a notification's click (focus), nor an agent's own calls (draft, post, listen,
  * assign, release), which come from the board command on the machine.
  */
-const OWN_SERVER_TEAM = /^\/api\/team\/(?:agents|welcome|trust|threads\/team\/[^/]+\/members)$/
+const OWN_SERVER_TEAM =
+  /^\/api\/team\/(?:agents|welcome|trust|directory|services|threads\/team\/[^/]+\/(?:members|delete|leave|restore))$/
 
 export const ownServerTeam = (path: string): boolean => OWN_SERVER_TEAM.test(path)
 

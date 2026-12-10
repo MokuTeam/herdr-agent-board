@@ -1,53 +1,17 @@
-// Web model and response guards for token spend (#636).
+// Web model and response guards for token spend (#636, #1003).
 import {
   addDays,
+  type CardSpend,
   formatTokens,
+  isSpendReport,
   type SessionSpend,
   type SpendCounts,
-  type SpendReport,
 } from '../../../src/core/spend.ts'
 import type { Lang, Translator } from '../../../src/core/types.ts'
-import { isSpendCounts } from '../api/client.ts'
 
+export { isSpendReport }
 export type SpendView = 'week' | 'day'
 export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day']
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-
-const isCountsMap = (v: unknown): v is Record<string, SpendCounts> => isObj(v) && Object.values(v).every(isSpendCounts)
-
-export function isSpendReport(v: unknown): v is SpendReport {
-  return (
-    isObj(v) &&
-    typeof v.from === 'string' &&
-    typeof v.to === 'string' &&
-    typeof v.zone === 'string' &&
-    (v.lane === null || typeof v.lane === 'string') &&
-    isSpendCounts(v.total) &&
-    Array.isArray(v.lanes) &&
-    v.lanes.every(
-      l =>
-        isObj(l) &&
-        typeof l.lane === 'string' &&
-        isSpendCounts(l.counts) &&
-        isCountsMap(l.byDay) &&
-        typeof l.sessions === 'number',
-    ) &&
-    Array.isArray(v.days) &&
-    v.days.every(d => isObj(d) && typeof d.day === 'string' && isSpendCounts(d.counts) && isCountsMap(d.byLane)) &&
-    Array.isArray(v.sessions) &&
-    v.sessions.every(
-      s =>
-        isObj(s) &&
-        typeof s.key === 'string' &&
-        typeof s.name === 'string' &&
-        typeof s.lane === 'string' &&
-        typeof s.agent === 'string' &&
-        isSpendCounts(s.counts) &&
-        isCountsMap(s.byDay),
-    )
-  )
-}
 
 export function spendSheetLine(spend: SessionSpend, today: string, t: Translator): string {
   const c = spend.total
@@ -65,7 +29,7 @@ export function spendSheetLine(spend: SessionSpend, today: string, t: Translator
   return base
 }
 
-export function spendSheetTooltip(spend: SessionSpend, today: string, t: Translator): string {
+export function spendSheetTooltip(spend: CardSpend, today: string, t: Translator): string {
   const c = spend.total
   const parts = [
     `${t('spend.total')}: ${c.total.toLocaleString()}`,
@@ -77,6 +41,13 @@ export function spendSheetTooltip(spend: SessionSpend, today: string, t: Transla
   ]
   const todayCount = spend.byDay[today]?.total ?? 0
   if (todayCount > 0) parts.push(t('spend.sheetToday', { today: todayCount.toLocaleString() }))
+  // A card that followed its session to other ids (#1119): how many of its sessions the numbers cover.
+  if (spend.chain) {
+    parts.push(t('spend.chain', { n: spend.chain.sessions, counted: spend.chain.counted }))
+    if (spend.chain.agy > 0) parts.push(t('spend.chainAgy', { n: spend.chain.agy }))
+    if (spend.chain.missing > 0) parts.push(t('spend.chainMissing', { n: spend.chain.missing }))
+    if (spend.chain.elsewhere > 0) parts.push(t('spend.chainElsewhere', { n: spend.chain.elsewhere }))
+  }
   return parts.join(' · ')
 }
 

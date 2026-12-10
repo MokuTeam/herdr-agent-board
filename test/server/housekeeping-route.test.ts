@@ -1,7 +1,8 @@
 // Settings → Housekeeping… route tests (#652): local-only enforcement, X-Board guard,
 // immediate fresh view & timer sync on POST settings, read-only dry-run, and error validation.
-import { describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { configFile } from '../../src/adapters/config-file.ts'
 import type { Config } from '../../src/core/types.ts'
@@ -14,6 +15,11 @@ import { isolatedHome } from '../support/env.ts'
 
 const STATE = { port: 12422, token: '', stale: () => false }
 const readRawConfig = (): Record<string, unknown> => JSON.parse(readFileSync(configFile(), 'utf8'))
+
+const dirs: string[] = []
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop() as string, { recursive: true, force: true })
+})
 
 function freshConfig(raw: Record<string, unknown>): void {
   isolatedHome()
@@ -30,6 +36,10 @@ describe('/api/housekeeping route', () => {
     }
 
     freshConfig({ language: 'en' })
+    const tmpBase = mkdtempSync(join(tmpdir(), 'hk-route-tmp-'))
+    dirs.push(tmpBase)
+    const claudeTmpRoot = join(tmpBase, 'claude-1001')
+    mkdirSync(claudeTmpRoot, { recursive: true })
     const cfg: Config = { language: 'en' } as Config
     let intervals = 0
     let clears = 0
@@ -38,6 +48,9 @@ describe('/api/housekeeping route', () => {
       deps: { cfg } as unknown as Deps,
       items: () => [],
       log: () => {},
+      claudeTmpRoots: [claudeTmpRoot],
+      platform: 'linux',
+      startProfile: async ({ name }) => ({ started: name === 'bb', reason: 'error', detail: 'unknown' }) as const,
       clock: {
         now: () => 1_780_000_000_000,
         setTimeout,
@@ -48,6 +61,7 @@ describe('/api/housekeeping route', () => {
         },
       },
       load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 6000, load: [0.3, 0.3, 0.3] }),
+      pressure: async () => ({ swapUsedMb: 512, psiMemSomeAvg10: 2.5, load1m: 0.3 }),
       inspect: async () => ({ reachable: true, leasesKnown: true, leases: [], profiles: [] }),
     })
 
@@ -68,10 +82,13 @@ describe('/api/housekeeping route', () => {
       return { status: res.status, body: (await res.json()) as Record<string, unknown> }
     }
 
-    // Initial GET: off by default, zero timers armed.
+    // Initial GET: off by default, zero timers armed, live status returns pressure & sleepOrder.
     const initial = await call('GET')
     expect(initial.status).toBe(200)
     expect((initial.body.config as { memory: { on: boolean }; tabs: { on: boolean } }).memory.on).toBe(false)
+    expect((initial.body.pressure as { active: boolean; signals: unknown[] }).active).toBe(false)
+    expect((initial.body.pressure as { signals: unknown[] }).signals).toHaveLength(4)
+    expect(initial.body.sleepOrder).toEqual([])
     expect(intervals).toBe(0)
 
     // POST without X-Board -> 403 and config untouched.
@@ -79,18 +96,58 @@ describe('/api/housekeeping route', () => {
     expect('housekeeping' in readRawConfig()).toBe(false)
 
     // POST settings -> writes config AND immediately updates view + arms timer without waiting for watcher.
-    const enabled = await call('POST', { op: 'settings', memory: { on: true, warnMb: 3500, actionMb: 2500 } })
+    const enabled = await call('POST', {
+      op: 'settings',
+      memory: {
+        on: true,
+        warnMb: 3500,
+        actionMb: 2500,
+        swapMb: 2048,
+        psiSomeAvg10: 25,
+        loadFactor: 2.5,
+        pressureMinIdleMin: 3,
+        pressureMaxSleepPerRound: 5,
+        pressureIntervalSec: 15,
+      },
+    })
     expect(enabled.status).toBe(200)
     expect(enabled.body.ok).toBe(true)
     expect(changed).toBe(1)
     expect(intervals).toBe(1)
     expect(
-      (enabled.body.view as { config: { memory: { on: boolean; warnMb: number; actionMb: number } } }).config.memory,
+      (
+        enabled.body.view as {
+          config: {
+            memory: {
+              on: boolean
+              warnMb: number
+              actionMb: number
+              swapMb: number
+              psiSomeAvg10: number
+              loadFactor: number
+              pressureMinIdleMin: number
+              pressureMaxSleepPerRound: number
+              pressureIntervalSec: number
+            }
+          }
+        }
+      ).config.memory,
     ).toMatchObject({
       on: true,
       warnMb: 3500,
       actionMb: 2500,
+      swapMb: 2048,
+      psiSomeAvg10: 25,
+      loadFactor: 2.5,
+      pressureMinIdleMin: 3,
+      pressureMaxSleepPerRound: 5,
+      pressureIntervalSec: 15,
     })
+
+    // Invalid pressure settings -> 400.
+    expect((await call('POST', { op: 'settings', memory: { psiSomeAvg10: 150 } })).status).toBe(400)
+    expect((await call('POST', { op: 'settings', memory: { loadFactor: 0.1 } })).status).toBe(400)
+    expect((await call('POST', { op: 'settings', memory: { pressureIntervalSec: 2 } })).status).toBe(400)
 
     // Invalid settings (warnMb < actionMb) -> 400 and keeps previous values.
     const bad = await call('POST', { op: 'settings', memory: { warnMb: 1000, actionMb: 2500 } })
@@ -108,6 +165,41 @@ describe('/api/housekeeping route', () => {
     expect(dry.status).toBe(200)
     expect(dry.body.ok).toBe(true)
     expect((dry.body.report as { memory: { level: string } }).memory.level).toBe('ok')
+    expect((dry.body.report as { claudeTmp: { roots: string[] } }).claudeTmp.roots).toEqual([claudeTmpRoot])
+
+    // Enable and disable claudeTmp settings.
+    const tmpOn = await call('POST', { op: 'settings', claudeTmp: { on: true, maxAgeDays: 5 } })
+    expect(tmpOn.status).toBe(200)
+    expect(
+      (tmpOn.body.view as { config: { claudeTmp: { on: boolean; maxAgeDays: number } } }).config.claudeTmp,
+    ).toMatchObject({
+      on: true,
+      maxAgeDays: 5,
+    })
+    expect((await call('POST', { op: 'settings', claudeTmp: { maxAgeDays: 0 } })).status).toBe(400)
+    expect((await call('POST', { op: 'settings', claudeTmp: { on: false, maxAgeDays: null } })).status).toBe(200)
+
+    // Profile idle close settings + start-profile op.
+    const profSet = await call('POST', {
+      op: 'settings',
+      profiles: { on: true, idleMinutes: 45, users: { pf: ['powerfactors'] } },
+    })
+    expect(profSet.status).toBe(200)
+    expect(
+      (
+        profSet.body.view as {
+          config: { profiles: { on: boolean; idleMinutes: number; users: Record<string, string[]> } }
+        }
+      ).config.profiles,
+    ).toMatchObject({
+      on: true,
+      idleMinutes: 45,
+      users: { pf: ['powerfactors'] },
+    })
+    const started = await call('POST', { op: 'start-profile', profile: 'bb' })
+    expect(started.status).toBe(200)
+    expect(started.body.ok).toBe(true)
+    expect((await call('POST', { op: 'start-profile' })).status).toBe(400)
 
     // Unknown op -> 400.
     expect((await call('POST', { op: 'bogus' })).status).toBe(400)

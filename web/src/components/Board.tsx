@@ -38,6 +38,12 @@ export interface BoardProps {
   roomBelow?: () => number
   /** The archive: a card dragged onto its place, which comes up with the drag, goes there. */
   archive?: Pick<Archive, 'archiveSession'>
+  /** Continue the session in another agent or profile (#634). */
+  onHandoff?: (key: string, from: HTMLElement | null) => void
+  /** Give up the card's move to the other agent kept as it is (#1119, its Give up). */
+  onGiveUp?: (key: string) => void
+  /** Live browser viewer of the session (#1185). */
+  onBrowser?: (key: string, from: HTMLElement | null) => void
 }
 
 const buttonOf = (e: MouseEvent<HTMLElement>): HTMLElement | null | undefined =>
@@ -58,15 +64,18 @@ export function Board({
   takeovers,
   roomBelow,
   archive,
+  onHandoff,
+  onGiveUp,
+  onBrowser,
 }: BoardProps) {
   const t = useT()
   const { data, ui, canMutate, canEdit, dispatch, toast } = useBoardContext()
-  const { visible } = useBoardView()
+  const { visible, lanes: categories } = useBoardView()
   const actions = useSessionActions()
   const goToSession = useGoToSession()
   const root = useRef<HTMLElement>(null)
   const dropPlace = useRef<HTMLDivElement>(null)
-  const lanes = data ? lanesOf(data, visible, ui.filter, ui.moves) : []
+  const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves) : []
   const itemOf = (key: string): Item | undefined => data?.items.find(i => i.key === key)
   // The card whose sessions are marked; a card no longer on show marks none.
   const [relatedTo, setRelatedTo] = useState<string | null>(null)
@@ -108,6 +117,7 @@ export function Board({
   }
 
   function onCardClick(e: MouseEvent<HTMLElement>, key: string): void {
+    if (e.target instanceof Element && e.target.closest('a.ask-link')) return
     if (getSelection()?.isCollapsed === false) return
     if (drag.justDragged(key)) return
     // A starting session's own buttons; its card opens nothing.
@@ -116,9 +126,13 @@ export function Board({
     const act = button?.dataset.act
     if (act === 'focus') void actions.focusSession(key)
     else if (act === 'write') open(key, true)
-    else if (act === 'browser') open(key, false, true)
+    // The agent's own browser on the board's own server (desk-mark, desk-ask): the session with its Browser fold.
+    else if (act === 'desk') open(key, false, true)
     else if (act === 'dismiss') void actions.dismissAsk(key)
     else if (act === 'sleep') void actions.sleepSession(key)
+    else if (act === 'handoff') onHandoff?.(key, button ?? null)
+    else if (act === 'giveUp') onGiveUp?.(key)
+    else if (act === 'browser') onBrowser?.(key, button ?? null)
     else if (act === 'rel') goToSession(button?.dataset.key ?? '')
     // Stop takes its own presses (StopButton.tsx): the card opens nothing.
     else if (act === 'stop') return

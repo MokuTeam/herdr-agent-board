@@ -192,14 +192,23 @@ function checkTimes(start: number, stop: number): void {
   if (stop - start > 24 * 3600_000) throw new TimeError('time.err.tooLong')
 }
 
-/** May `actor` change this entry? The owner may change any; a session its own, or any with `force`. */
-function mayChange(e: TimeEntry, actor: Actor, force: boolean): void {
-  if (actor === 'user' || actor === 'import' || force) return
+/** How a change is made: `force` (the owner asked), `expect` (the revision read), `master` (core/time.ts isMaster for the session). */
+export interface ChangeOpts {
+  force?: boolean
+  expect?: number
+  /** Whether the session is the master of this lane: it changes the lane's entries of other sessions. */
+  master?: (client: string) => boolean
+}
+
+/** May `actor` change this entry? The owner may change any; a session its own, its lane's master the lane's, or any with `force`. */
+function mayChange(e: TimeEntry, actor: Actor, o: ChangeOpts): void {
+  if (actor === 'user' || actor === 'import' || o.force) return
   const own = typeof e.by !== 'string' && e.by.key === actor.key
-  if (!own)
+  if (!own && !o.master?.(e.client))
     throw new TimeError('time.err.notYours', {
       id: e.id,
       by: typeof e.by === 'string' ? t(`time.by.${e.by}`) : e.by.name || e.by.key,
+      lane: e.client,
     })
 }
 
@@ -380,14 +389,14 @@ function changed(
   db: BoardDb,
   id: string,
   actor: Actor,
-  o: { force?: boolean; expect?: number },
+  o: ChangeOpts,
   fn: (e: TimeEntry) => TimeEntry,
   op: string,
 ): TimeEntry {
   return db.write(actorText(actor), tx => {
     const e = getEntry(db, id)
     if (!e) throw new TimeError('time.err.gone', { id })
-    mayChange(e, actor, !!o.force)
+    mayChange(e, actor, o)
     if (o.expect !== undefined && o.expect !== e.rev) throw new TimeError('time.err.changedSince', { id, rev: e.rev })
     const next = fn(e)
     if (
@@ -414,7 +423,7 @@ export function editEntry(
   id: string,
   ch: EntryChange,
   actor: Actor,
-  o: { force?: boolean; expect?: number } = {},
+  o: ChangeOpts = {},
 ): TimeEntry {
   checkConfig(c)
   return changed(
@@ -473,7 +482,7 @@ export function raiseEntry(
   c: TimeConfig,
   id: string,
   actor: Actor,
-  o: { force?: boolean; expect?: number; billed?: number } = {},
+  o: ChangeOpts & { billed?: number } = {},
 ): TimeEntry {
   checkConfig(c)
   return changed(
@@ -517,13 +526,13 @@ export function trimLine(
   c: TimeConfig,
   id: string,
   actor: Actor,
-  o: { force?: boolean; expect?: number; billed?: number } = {},
+  o: ChangeOpts & { billed?: number } = {},
 ): TimeEntry {
   checkConfig(c)
   return db.write(actorText(actor), tx => {
     const e = getEntry(db, id)
     if (!e) throw new TimeError('time.err.gone', { id })
-    mayChange(e, actor, !!o.force)
+    mayChange(e, actor, o)
     if (o.expect !== undefined && o.expect !== e.rev) throw new TimeError('time.err.changedSince', { id, rev: e.rev })
     if (e.deleted) throw new TimeError('time.err.removed', { id })
     const entries = listEntries(db, { from: e.date, to: e.date, client: e.client })
@@ -546,7 +555,7 @@ export function trimLine(
     const now = Date.now()
     let named = e
     for (const [x, take] of cuts) {
-      mayChange(x, actor, !!o.force)
+      mayChange(x, actor, o)
       const saved = {
         ...x,
         stop: isoOf(Date.parse(x.stop) - take * 1000),
@@ -588,7 +597,7 @@ export function moveEntry(
   id: string,
   date: string,
   actor: Actor,
-  o: { force?: boolean; expect?: number } = {},
+  o: ChangeOpts = {},
 ): TimeEntry {
   checkConfig(c)
   return changed(
@@ -609,22 +618,12 @@ export function moveEntry(
 }
 
 /** An entry removed: it stays, marked, out of every list and total. Removing a removed one changes nothing. */
-export function removeEntry(
-  db: BoardDb,
-  id: string,
-  actor: Actor,
-  o: { force?: boolean; expect?: number } = {},
-): TimeEntry {
+export function removeEntry(db: BoardDb, id: string, actor: Actor, o: ChangeOpts = {}): TimeEntry {
   return changed(db, id, actor, o, e => (e.deleted ? e : { ...e, deleted: Date.now() }), 'remove')
 }
 
 /** A removed entry back; one that is not removed stays as it is. */
-export function restoreEntry(
-  db: BoardDb,
-  id: string,
-  actor: Actor,
-  o: { force?: boolean; expect?: number } = {},
-): TimeEntry {
+export function restoreEntry(db: BoardDb, id: string, actor: Actor, o: ChangeOpts = {}): TimeEntry {
   return changed(
     db,
     id,
@@ -1194,4 +1193,38 @@ export function unpostEntries(
     }
     return removed
   })
+}
+
+/**
+ * Re-assign a session's time entries (`by` and `changed_by`) from `from` to `to` (with optional
+ * updated display name) inside an existing write transaction. Returns the number of `by` rows moved.
+ */
+export function rekeyTimeSession(tx: Tx, from: string, to: string, name?: string): number {
+  if (!from || !to || from === to) return 0
+  const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
+  const byMoved = nextName
+    ? tx.db
+        .query(
+          "UPDATE time_entries SET by = json_set(by, '$.key', ?2, '$.name', ?3) WHERE json_valid(by) AND json_extract(by, '$.key') = ?1",
+        )
+        .run(from, to, nextName).changes
+    : tx.db
+        .query(
+          "UPDATE time_entries SET by = json_set(by, '$.key', ?2) WHERE json_valid(by) AND json_extract(by, '$.key') = ?1",
+        )
+        .run(from, to).changes
+  if (nextName) {
+    tx.db
+      .query(
+        "UPDATE time_entries SET changed_by = json_set(changed_by, '$.key', ?2, '$.name', ?3) WHERE json_valid(changed_by) AND json_extract(changed_by, '$.key') = ?1",
+      )
+      .run(from, to, nextName)
+  } else {
+    tx.db
+      .query(
+        "UPDATE time_entries SET changed_by = json_set(changed_by, '$.key', ?2) WHERE json_valid(changed_by) AND json_extract(changed_by, '$.key') = ?1",
+      )
+      .run(from, to)
+  }
+  return byMoved
 }

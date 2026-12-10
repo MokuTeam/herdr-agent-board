@@ -47,8 +47,10 @@ export interface NodeServer {
 let runs = 0
 
 /** A fresh Ubuntu 24.04 of 8 GB on the fake root (sshd including drop-ins), with the plugin's archive and the door's hello. */
-export function nodeServer(o: { hello?: boolean } = {}): NodeServer {
+export function nodeServer(o: { hello?: boolean; tmpTmpfs?: boolean } = {}): NodeServer {
   const root = fakeRoot('include', { node: true })
+  if (o.tmpTmpfs)
+    writeFileSync(root.path('/proc/mounts'), '/dev/vda1 / ext4 rw,relatime 0 0\ntmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n')
   const src = mkdtempSync(join(tmpdir(), 'board-node-plugin-'))
   try {
     writeFileSync(join(src, 'package.json'), '{"name":"agent-board"}\n')

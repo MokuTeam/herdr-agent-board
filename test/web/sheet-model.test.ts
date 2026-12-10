@@ -16,6 +16,9 @@ import {
   headButtons,
   liveEdit,
   NO_HEAD_BUTTONS,
+  NODE_LIVE_MS,
+  NODE_TURN_MS,
+  nodeLivePoll,
   sessionMissing,
   sheetAvailability,
   sheetHead,
@@ -79,6 +82,23 @@ describe('a new board and the open session’s detail', () => {
   })
 })
 
+test("a node session's thread reads itself again while live: a message sent, a turn of late, a turn waiting (#938)", () => {
+  const node = { device: 'win-laptop' }
+  const at = (fields: Partial<Parameters<typeof nodeLivePoll>[0]>) =>
+    nodeLivePoll({ item: node, nudgedAt: 0, newest: 0, lastRole: 'assistant', now: NOW, ...fields })
+  expect(at({ nudgedAt: NOW - 1000, newest: NOW - 3_600_000 })).toBe(true)
+  expect(at({ newest: NOW - 10_000 })).toBe(true)
+  expect(at({ newest: NOW - NODE_LIVE_MS })).toBe(false)
+  expect(at({})).toBe(false)
+  // A reply after 3 min: while its last turn waits (a user line, a tool at work), up to 30 min.
+  expect(at({ nudgedAt: NOW - 10 * 60_000, newest: NOW - 5 * 60_000, lastRole: 'tool' })).toBe(true)
+  expect(at({ nudgedAt: NOW - 10 * 60_000, lastRole: 'user' })).toBe(true)
+  expect(at({ newest: NOW - NODE_TURN_MS, lastRole: 'tool' })).toBe(false)
+  // A card of this computer, or one gone: never.
+  expect(at({ item: {}, nudgedAt: NOW, newest: NOW })).toBe(false)
+  expect(at({ item: undefined, nudgedAt: NOW, newest: NOW })).toBe(false)
+})
+
 describe('the head', () => {
   test('context: percent and rounded thousands, raw tokens, nothing; unknown size reads as before', () => {
     expect(contextText({ context: 85_400, contextPct: 42.4 }, t)).toBe('context 42% · 85k')
@@ -134,6 +154,15 @@ describe('the head', () => {
       archiveHidden: true,
       archiveTitle: t('archive.why.notClaude'),
     })
+    // A pane-only Claude session shows Archive with the no-return hint (or why it cannot go now).
+    expect(headButtons({ ...a, agent: 'claude', status: 'idle', session: null }, t)).toMatchObject({
+      archiveHidden: false,
+      archiveTitle: t('archive.sheetHintNoReturn'),
+    })
+    expect(headButtons({ ...a, agent: 'claude', status: 'working', session: null }, t)).toMatchObject({
+      archiveHidden: false,
+      archiveTitle: t('archive.why.working'),
+    })
     // A MokuPilot call: with MokuPilot here, for a Claude session with an id.
     expect(headButtons({ ...a, agent: 'claude' }, t, true).mokupilotHidden).toBe(false)
     expect(headButtons({ ...a, agent: 'codex' }, t, true).mokupilotHidden).toBe(true)
@@ -164,7 +193,7 @@ describe('the head', () => {
     const a = item({ key: 'a', status: 'working', agent: 'claude' })
     expect(headButtons(a, t)).toMatchObject({ restartHidden: false, restartTitle: t('sheet.restartHint') })
     expect(headButtons({ ...a, sleeping: true }, t).restartHidden).toBe(true)
-    expect(headButtons({ ...a, agent: 'codex' }, t).restartHidden).toBe(true)
+    expect(headButtons({ ...a, agent: 'pi' }, t).restartHidden).toBe(true)
     expect(headButtons({ ...a, session: null }, t).restartHidden).toBe(true)
     const restart = { id: 'r1', key: 'a', kind: 'restart', text: '', next: NOW, why: 'tasks' }
     expect(headButtons(a, t, false, [restart]).restartTitle).toBe(
@@ -193,6 +222,7 @@ describe('what works now', () => {
       files: false,
       restart: false,
       archive: false,
+      held: '',
     })
     expect(sheetAvailability({ ...scene, turn: true }, t).sleep).toBe(true)
     // A turn does not gray Restart (it waits for the turn by itself); a restart on its way does.
@@ -201,6 +231,21 @@ describe('what works now', () => {
     expect(sheetAvailability({ ...scene, canMutate: false }, t).restart).toBe(true)
     expect(sheetAvailability({ ...scene, missing: true }, t).restart).toBe(true)
   })
+  test('a move to the other agent holds it: what types into its pane, ends or wakes it waits, saying why (#1119)', () => {
+    const held = t('switch.moving', { name: 'x' })
+    const av = sheetAvailability({ ...scene, held }, t)
+    expect([av.wake, av.sleep, av.restart, av.archive, av.held]).toEqual([true, true, true, true, held])
+    // Looking, its fields, a new session beside it: as before.
+    expect([av.focus, av.edit, av.dismiss, av.newHere, av.files, av.blocked]).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ])
+  })
+
   test('without fresh herdr data the herdr actions stop; without the board the edits too', () => {
     const stale = sheetAvailability({ ...scene, canMutate: false }, t)
     expect([stale.blocked, stale.focus, stale.wake, stale.sleep, stale.newHere, stale.edit, stale.files]).toEqual([

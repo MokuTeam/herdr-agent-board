@@ -1,6 +1,6 @@
 // An agent's own browser on its card (Card.tsx): a small mark only while it runs, "Open its
 // browser" under the question when the agent asks for it there, both opening the session with its
-// Browser fold (data-act="browser": Board.tsx, the board's `open` with `browser`). A card without
+// Browser fold (data-act="desk": Board.tsx, the board's `open` with `browser`). A card without
 // one, or with one stopped, is drawn exactly as before, and so is its session panel.
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -22,7 +22,7 @@ const desktop = (fields: Partial<ItemDesktop> = {}): ItemDesktop => ({
   ...fields,
 })
 const card = (it: Item) => bothCards({ items: [it] }, it.key)
-const marks = (html: string) => html.match(/data-act="browser"/g)?.length ?? 0
+const marks = (html: string) => html.match(/data-act="desk"/g)?.length ?? 0
 
 describe('the browser mark', () => {
   test('a card without a browser, or with one stopped, is the old page’s card as before', () => {
@@ -39,7 +39,7 @@ describe('the browser mark', () => {
     const it = item({ key: 'a', name: 'Alpha', column: 'work', desktop: desktop() })
     const { react } = card(it)
     expect(marks(react)).toBe(1)
-    expect(react).toMatch(/<button[^>]*class="desk-mark"[^>]*data-act="browser"/)
+    expect(react).toMatch(/<button[^>]*class="desk-mark"[^>]*data-act="desk"/)
     // Not the class of a terminal's screen (app.css .screen: its grey box and padding hid the icon).
     expect(react).not.toMatch(/<svg[^>]*class="[^"]*\bscreen\b/)
     expect(react).toContain('title="Its browser is running: open it"')
@@ -51,7 +51,7 @@ describe('the browser mark', () => {
     const asks = item({ key: 'a', name: 'Alpha', column: 'me', question: 'Sign in to GitHub for me', attention: 'ask' })
     const { react } = card({ ...asks, desktop: desktop({ asks: true }) })
     expect(marks(react)).toBe(2)
-    expect(react).toMatch(/<div class="ask desk-asking">.*Sign in to GitHub for me.*<button[^>]*data-act="browser"/s)
+    expect(react).toMatch(/<div class="ask desk-asking">.*Sign in to GitHub for me.*<button[^>]*data-act="desk"/s)
     expect(react).toContain('Open its browser')
     // Not asking: the mark alone.
     expect(marks(card({ ...asks, desktop: desktop() }).react)).toBe(1)
@@ -121,11 +121,11 @@ describe('a browser ask, while the agent works on', () => {
     const { react } = card(asking)
     expect(react).toContain('data-col="me"')
     expect(react).toMatch(
-      /<div class="ask-q">\s*<b>In its browser:<\/b>\s*Sign in to GitHub as acme-bot\s*<\/div>\s*<button[^>]*data-act="browser"/,
+      /<div class="ask-q">\s*<b>In its browser:<\/b>\s*Sign in to GitHub as acme-bot\s*<\/div>\s*<button[^>]*data-act="desk"/,
     )
     const ru = bothCards({ items: [asking], lang: 'ru' }, 'a').react
     expect(ru).toMatch(
-      /<div class="ask-q">\s*<b>В его браузере:<\/b>\s*Sign in to GitHub as acme-bot\s*<\/div>\s*<button[^>]*data-act="browser"/,
+      /<div class="ask-q">\s*<b>В его браузере:<\/b>\s*Sign in to GitHub as acme-bot\s*<\/div>\s*<button[^>]*data-act="desk"/,
     )
   })
 
@@ -135,7 +135,7 @@ describe('a browser ask, while the agent works on', () => {
     const it = { ...asking, question: long, desktop: desktop({ asks: true, ask: long }) }
     // the box holds the clamped text and, beside it rather than in it, the button
     expect(bothCards({ items: [it], lang: 'ru' }, 'a').react).toMatch(
-      /<div class="ask desk-asking">\s*<div class="ask-q">\s*<b>В его браузере:<\/b>\s*Тест 5[^<]*<\/div>\s*<button class="button desk-ask" data-act="browser"[^>]*>[\s\S]*?<span>Открыть его браузер<\/span>\s*<\/button>\s*<\/div>/,
+      /<div class="ask desk-asking">\s*<div class="ask-q">\s*<b>В его браузере:<\/b>\s*Тест 5[^<]*<\/div>\s*<button class="button desk-ask" data-act="desk"[^>]*>[\s\S]*?<span>Открыть его браузер<\/span>\s*<\/button>\s*<\/div>/,
     )
     // the page's sheets: .ask clamps its whole box (app.css); the browser's ask unclamps it and
     // clamps its text instead (desktop.css), wrapped card text too (card-wrap.css, after its .ask rule)

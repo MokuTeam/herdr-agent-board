@@ -17,6 +17,7 @@ import {
   holdDecision,
   insertDecision,
   openDecisions,
+  openThreadDecisions,
   type Via,
 } from '../adapters/decision-store.ts'
 import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
@@ -34,6 +35,7 @@ import {
   type DecisionsPayload,
   type DecisionView,
   type DefaultedView,
+  decisionAnswerOf,
   decisionsConfig,
   defaultLine,
   durationWords,
@@ -45,7 +47,8 @@ import { parseNodeKey } from '../core/nodes.ts'
 import { cardsWaiting } from '../core/owner-watch.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Card, Item } from '../core/types.ts'
-import { type Party, threadsConfig } from '../core/work-threads.ts'
+import { isOpen, isSession, type Party, threadsConfig } from '../core/work-threads.ts'
+import { cardMoving } from './card-moving.ts'
 import { beforeAsk, openAsk, postEntry, withThreadsDb } from './work-threads.ts'
 
 /** The board's database for one call (the web board's kept connection, else one of its own). */
@@ -94,16 +97,23 @@ export interface AskInput {
   schedule?: DecisionSchedule
   /** Its id and default, reserved before (reserveDecision). */
   reserved?: ReservedDecision
+  /**
+   * A node's session (#781), asked through the node's uplink: the master holds its question for the
+   * prefixed key (core/nodes.ts nodeKey). Only services/nodes/uplink.ts sets it.
+   */
+  device?: boolean
 }
 
 /**
  * A question's id and its default in the schedule, before anything else is written: at the
  * session's cap this refuses with nothing changed. `board thread ask` takes it before it writes the
  * thread's question (releaseDecision gives it back when that write fails); `board ask` through
- * askDecision. A device's session (#501) asks on its own board: decisions are this computer's.
+ * askDecision. A device's key is taken only from its node's uplink (#781, `device`).
  */
-export function reserveDecision(a: Pick<AskInput, 'key' | 'name' | 'spec' | 'now' | 'schedule'>): ReservedDecision {
-  if (parseNodeKey(a.key)) throw new DecisionError('device', "a device's session asks on its own board")
+export function reserveDecision(
+  a: Pick<AskInput, 'key' | 'name' | 'spec' | 'now' | 'schedule' | 'device'>,
+): ReservedDecision {
+  if (parseNodeKey(a.key) && !a.device) throw new DecisionError('device', "a device's session asks on its own board")
   const schedule = a.schedule ?? fileSchedule
   const id = randomBytes(4).toString('hex')
   const { spec } = a
@@ -133,8 +143,8 @@ export const releaseDecision = (r: ReservedDecision, schedule: DecisionSchedule 
  * A question with its options: the default goes into the schedule first (refused at the session's
  * cap, which leaves everything as it was); then an open one of the same card is withdrawn (replaced)
  * and its default taken back; then the card, then the row (a queue built between the two finds the
- * card's id with no row yet, which it leaves alone). A device's session (#501) asks on its own
- * board: decisions are this computer's.
+ * card's id with no row yet, which it leaves alone). A node's session (#781) asks through its
+ * node's uplink: the card written here is the master's copy for the prefixed key.
  */
 export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null } {
   const schedule = a.schedule ?? fileSchedule
@@ -312,37 +322,71 @@ export function markAnswering(
 }
 
 /**
- * The scheduler, before a default goes (and again right before it is typed): 'go'; 'wait' while
- * the owner's answer is being typed in; 'drop' once the question is answered, withdrawn, replaced
- * or held (the owner's prompt cleared the card's ask: no prompt from the owner since, or it does
- * not go), or defaults are off in the live config. An entry for a device's session (#501) is not
- * this board's to decide: decisions are this computer's, and `board ask` never puts one there.
- */
-/**
- * Whether the thread still asks the decision's own question: its open ask is the entry the decision
- * was asked with (one asked before that was kept: by the session that asked). Another session's
- * question on the same thread, or none, is not this decision's to answer.
+ * Whether the thread still asks the decision's own question: the thread is still open, not proposed
+ * done by the asking session, and its open ask is the entry the decision was asked with (one asked
+ * before that was kept: by the session that asked). Another session's question on the same thread,
+ * or none, is not this decision's to answer.
  */
 export function ownThreadAsk(db: BoardDb, thread: NonNullable<CardDecision['thread']>, key: string): boolean {
   const head = getThread(db, thread.id)
-  const ask = head ? openAsk(head, entriesOf(db, head.id)) : null
+  if (!head || !isOpen(head.status)) return false
+  if (head.proposed && isSession(head.proposed.by, key)) return false
+  const ask = openAsk(head, entriesOf(db, head.id))
   if (!ask) return false
   return thread.ask ? ask.id === thread.ask : ask.author.kind === 'session' && ask.author.key === key
 }
 
+// A node's card takes a while to show the master a decision the master just wrote for it (the node
+// writes it once the uplink answers, its payload comes every few seconds): until then a card without
+// it is not taken for one that dropped it.
+export const NODE_SETTLE_MS = 60_000
+
+/**
+ * A node session's open decision (#781) against its card as the node shows it: 'open' while that
+ * card carries the same decision; 'gone' once it no longer does (an answer typed in at the node, a
+ * `board doing`, another question); 'unknown' while the card is not seen, or just asked.
+ */
+export function nodeDecisionState(
+  item: Pick<Item, 'decision'> | undefined,
+  id: string,
+  askedAt: number,
+  now: number,
+): 'open' | 'gone' | 'unknown' {
+  if (!item) return 'unknown'
+  if (cardDecisionOf(item.decision)?.id === id) return 'open'
+  return now - askedAt < NODE_SETTLE_MS ? 'unknown' : 'gone'
+}
+
+/**
+ * The scheduler, before a default goes (and again right before it is typed): 'go'; 'wait' while
+ * the owner's answer is being typed in; 'drop' once the question is answered, withdrawn, replaced
+ * or held (the owner's prompt cleared the card's ask: no prompt from the owner since, or it does
+ * not go), or defaults are off in the live config. An entry for a node's session (#781) goes only
+ * with `o.item` (the master's view of the nodes' cards), while that card still carries the
+ * decision: without it, as before, it is not this board's to decide.
+ */
 export function defaultDue(
   entry: ScheduleEntry,
   cfg: { decisions?: unknown } | undefined,
   now: number,
+  o: { item?: (key: string) => Item | undefined } = {},
 ): 'go' | 'wait' | 'drop' {
   const id = typeof entry.decision === 'string' ? entry.decision : ''
-  if (parseNodeKey(entry.key)) return 'drop'
+  const node = parseNodeKey(entry.key) !== null
+  if (node && !o.item) return 'drop'
   // Defaults turned off (or decisions altogether) since it was asked: nothing decides by itself.
   if (cfg && !decisionsConfig(cfg.decisions)?.defaults) return 'drop'
   const card = readCard(entry.key)
   const cd = cardDecisionOf(card?.decision)
   if (!id || !card?.ask || cd?.id !== id || cd.held !== undefined || cd.defaultAt === undefined) return 'drop'
   if (answeringOf(card, now)) return 'wait'
+  if (node && o.item) {
+    const askedAt = typeof card.askSince === 'number' ? card.askSince : 0
+    const state = nodeDecisionState(o.item(entry.key), id, askedAt, now)
+    if (state === 'gone') return 'drop'
+    // Just asked and not on the node's card yet: it goes once the card shows it, or drops.
+    if (state === 'unknown' && o.item(entry.key)) return 'wait'
+  }
   const row = readDecisionsDb(db => getDecision(db, id), null)
   if (row && row.answeredAt !== null) return 'drop'
   // A thread's question the thread no longer asks (another session asked on it since): not its default.
@@ -402,7 +446,7 @@ const typed = (entry: string): boolean => readLog(300).some(r => isRecord(r) && 
 function threadDefault(db: BoardDb, row: DecisionRow, label: string, now: number): void {
   try {
     const head = getThread(db, row.thread as string)
-    if (!head) return
+    if (!head || !isOpen(head.status) || (head.proposed && isSession(head.proposed.by, row.session))) return
     const entries = entriesOf(db, head.id)
     const ask = openAsk(head, entries)
     if (!ask) return
@@ -447,11 +491,12 @@ const LEFT_MS = 86_400_000
 /**
  * Open rows no card points at any more (an ask cleared by `board doing`, by a Codex session's
  * hook, by another session's message): withdrawn, so the record never shows them open. An open
- * one whose default left the schedule by hand: held.
+ * one whose default left the schedule by hand: held. A card half moved to another key (#1118) is
+ * left as it is until its move ends: its row is under one key, the card that carries it under the other.
  */
 function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: number): void {
   for (const row of openDecisions(db)) {
-    if (now - row.askedAt < SETTLE_MS) continue
+    if (now - row.askedAt < SETTLE_MS || cardMoving(row.session)) continue
     const card = cards.get(row.session)
     // A card written a moment ago may be the hook's on its way to closing the row itself; one not
     // read at all (a read that failed, a session gone) is left for a day.
@@ -489,6 +534,61 @@ function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: num
   }
 }
 
+/**
+ * Node sessions' open decisions (#781) their node's card no longer carries (answered at the node,
+ * withdrawn by `board doing`, replaced by a plain ask): closed here, with this board's copy of the
+ * card's ask, and their default taken back. The owner's answer when the node's card notes it (#784:
+ * typed in the session's terminal), else withdrawn. A card the master does not see is left as it
+ * is, and so is one whose answer this board is typing in (the page's answer closes it).
+ */
+export function settleNodeDecisions(
+  db: BoardDb,
+  items: readonly Item[],
+  cards: ReadonlyMap<string, Card>,
+  now: number,
+  schedule: DecisionSchedule = fileSchedule,
+): void {
+  const byKey = new Map(items.map(i => [i.key, i]))
+  for (const [key, card] of cards) {
+    if (!parseNodeKey(key)) continue
+    const cd = cardDecisionOf(card.decision)
+    if (!cd || !card.ask) continue
+    const askedAt = typeof card.askSince === 'number' ? card.askSince : 0
+    const item = byKey.get(key)
+    if (nodeDecisionState(item, cd.id, askedAt, now) !== 'gone' || answeringOf(card, now)) continue
+    const typed = decisionAnswerOf(item?.decisionAnswer)
+    const owner = typed?.id === cd.id
+    try {
+      closeCardDecision(
+        db,
+        key,
+        owner
+          ? { answer: typed.answer, answeredBy: 'owner', via: 'prompt', at: now }
+          : { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now },
+        { id: cd.id, ask: true, schedule, ...(owner && { by: 'owner' }) },
+      )
+    } catch {}
+  }
+}
+
+/**
+ * Node sessions' cards (#781) as this board shows them: a decision only while this board holds it
+ * open, as this board has it (held, answering, its default); none while decisions are off here.
+ */
+export function nodeItemsDecisions<T extends Pick<Item, 'key' | 'decision'>>(
+  items: readonly T[],
+  cards: ReadonlyMap<string, Card>,
+  on: boolean,
+): T[] {
+  return items.map(item => {
+    if (item.decision === undefined) return item
+    const { decision, ...rest } = item
+    const held = cards.get(item.key)
+    const kept = on && held?.ask ? cardDecisionOf(held.decision) : null
+    return (kept && kept.id === cardDecisionOf(decision)?.id ? { ...rest, decision: kept } : rest) as T
+  })
+}
+
 /** One waiting card as the queue shows it. */
 function viewOf(key: string, who: string, card: Card | undefined, question: string): DecisionView {
   const cd = card?.ask ? cardDecisionOf(card.decision) : null
@@ -519,30 +619,147 @@ const defaultedOf = (db: BoardDb, since: number): DefaultedView[] =>
     at: r.answeredAt ?? 0,
   }))
 
+/**
+ * Withdraws open decisions for `threadId` (optionally scoped to `o.session`), cancels their
+ * scheduled defaults, and clears the matching ask/decision off each card. Returns the session keys
+ * settled.
+ */
+export function settleThreadDecisions(
+  db: BoardDb,
+  threadId: string,
+  now: number,
+  o: { session?: string; by?: string; schedule?: DecisionSchedule } = {},
+): string[] {
+  const by = o.by ?? 'agent'
+  const schedule = o.schedule ?? fileSchedule
+  const settled = new Set<string>()
+  for (const row of openThreadDecisions(db, threadId, o.session)) {
+    closeCardDecision(
+      db,
+      row.session,
+      { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now },
+      { id: row.id, ask: true, by, schedule },
+    )
+    settled.add(row.session)
+  }
+  if (o.session && !settled.has(o.session)) {
+    const cd = cardDecisionOf(readCard(o.session)?.decision)
+    if (cd?.thread?.id === threadId) {
+      closeCardDecision(
+        db,
+        o.session,
+        { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now },
+        { id: cd.id, ask: true, by, schedule },
+      )
+      settled.add(o.session)
+    }
+  }
+  return [...settled]
+}
+
+/**
+ * Whether an open thread-linked decision is already settled on its thread: the thread is closed,
+ * proposed done by the asking session, or moved off `owner` without an owner `answer` entry
+ * (leaving answered threads to `clearAsk`, and never racing an in-flight answer).
+ */
+function threadAskSettled(db: BoardDb, row: DecisionRow, card: Card | undefined, now: number): boolean {
+  if (!row.thread) return false
+  if (card && answeringOf(card, now)) return false
+  const head = getThread(db, row.thread)
+  if (!head || !isOpen(head.status)) return true
+  if (head.proposed && isSession(head.proposed.by, row.session)) return true
+  if (head.status !== 'owner') {
+    const entries = entriesOf(db, head.id)
+    const askId = cardDecisionOf(card?.decision)?.thread?.ask
+    const askIdx = askId
+      ? entries.findIndex(e => e.id === askId)
+      : entries.findLastIndex(e => e.type === 'ask' && isSession(e.author, row.session))
+    const answered =
+      askIdx >= 0
+        ? entries.slice(askIdx + 1).some(e => e.type === 'answer' && (!askId || e.replyTo === askId))
+        : entries.some(e => e.type === 'answer')
+    return !answered
+  }
+  return false
+}
+
+/**
+ * Withdraws any open thread decisions whose threads are already done, dropped, proposed done by
+ * the asker, or moved off `owner` without an answer, but not a card's half moved to another key
+ * (#1118): its card is not under the row's key yet. Returns the settled session keys.
+ */
+export function settleStaleThreadDecisions(
+  db: BoardDb,
+  cards: ReadonlyMap<string, Card>,
+  now: number,
+  schedule: DecisionSchedule = fileSchedule,
+): Set<string> {
+  const settled = new Set<string>()
+  for (const row of openDecisions(db)) {
+    if (!row.thread || cardMoving(row.session) || !threadAskSettled(db, row, cards.get(row.session), now)) continue
+    try {
+      closeCardDecision(
+        db,
+        row.session,
+        { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now },
+        { id: row.id, ask: true, by: 'board', schedule },
+      )
+      settled.add(row.session)
+    } catch {}
+  }
+  return settled
+}
+
 /** The payload's queue: owner-watch's set (cards with an ask, the board's own asks), with their options. */
 export function decisionsPayload(
   items: readonly Item[],
   cards: ReadonlyMap<string, Card>,
   o: { now: number; defaults: boolean; seen?: number },
 ): DecisionsPayload {
-  const items_ = orderQueue(
-    cardsWaiting(items, cards).map(w => viewOf(w.card?.key ?? '', w.who, cards.get(w.card?.key ?? ''), w.text)),
-  )
   const seen = o.seen ?? seenAt()
+  let liveCards = cards
   const defaulted = readDecisionsDb(db => {
-    settleLeftOvers(db, cards, o.now)
+    // Only a master with nodes' cards in view has any (#781).
+    if (items.some(i => parseNodeKey(i.key))) settleNodeDecisions(db, items, cards, o.now)
+    const settled = settleStaleThreadDecisions(db, cards, o.now)
+    if (settled.size) {
+      const updated = new Map(cards)
+      for (const key of settled) {
+        const next = readCard(key)
+        if (next) updated.set(key, next)
+        else updated.delete(key)
+      }
+      liveCards = updated
+    }
+    settleLeftOvers(db, liveCards, o.now)
     return defaultedOf(db, seen)
   }, [] as DefaultedView[])
+  // A node's card (#781) is in the queue only while this board holds a question of it: its plain asks
+  // stay on its card, as before.
+  const own = items.filter(i => !parseNodeKey(i.key) || cardDecisionOf(liveCards.get(i.key)?.decision))
+  const items_ = orderQueue(
+    cardsWaiting(own, liveCards).map(w => viewOf(w.card?.key ?? '', w.who, liveCards.get(w.card?.key ?? ''), w.text)),
+  )
   return { items: items_, defaulted, defaults: o.defaults }
 }
 
 /** `board decisions`: the same from the cards alone (no herdr), for a day assistant. */
-export function decisionsFromCards(cards: ReadonlyMap<string, Card>): DecisionView[] {
+export function decisionsFromCards(cards: ReadonlyMap<string, Card>, now = Date.now()): DecisionView[] {
   // A session's name as its open question's row has it (the card keeps only a name the owner gave).
-  const names = new Map(readDecisionsDb(db => openDecisions(db), [] as DecisionRow[]).map(r => [r.session, r.name]))
+  const { names, settledIds } = readDecisionsDb(
+    db => {
+      const open = openDecisions(db)
+      const settled = new Set<string>()
+      for (const r of open) if (r.thread && threadAskSettled(db, r, cards.get(r.session), now)) settled.add(r.id)
+      return { names: new Map(open.map(r => [r.session, r.name])), settledIds: settled }
+    },
+    { names: new Map<string, string>(), settledIds: new Set<string>() },
+  )
   const list: DecisionView[] = []
   for (const [key, card] of cards) {
     if (typeof card.ask !== 'string' || !card.ask.trim()) continue
+    const cd = cardDecisionOf(card.decision)
+    if (cd && settledIds.has(cd.id)) continue
     const who = (typeof card.name === 'string' && card.name) || names.get(key) || key.slice(0, 8)
     list.push(viewOf(key, who, card, card.ask.trim()))
   }

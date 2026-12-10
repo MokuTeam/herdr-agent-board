@@ -122,7 +122,7 @@ test('#619 board send on the board’s computer: to a node’s session and to on
       code: 1,
       out: 'board: that is this session: nothing was sent',
     })
-    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>"')
+    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>" [--file <path>]...')
     expect(board.calls).toEqual([])
     expect(scheduled(box)).toHaveLength(2)
   } finally {
@@ -166,10 +166,11 @@ async function runCli(
   box: Sandbox,
   args: string[],
   stdin?: string,
+  extraEnv: Record<string, string> = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), ...args], {
     cwd: root,
-    env: { ...box.env, CLAUDE_CODE_SESSION_ID: '' },
+    env: { ...box.env, CLAUDE_CODE_SESSION_ID: '', ...extraEnv },
     ...(stdin !== undefined && { stdin: new TextEncoder().encode(stdin) }),
     stdout: 'pipe',
     stderr: 'pipe',
@@ -225,13 +226,17 @@ test('#628 board agents lists local and node sessions (including agy), marks sel
     expect(viaMaster.code).toBe(0)
     expect(viaMaster.stdout.trim()).toBe('Laptop Work [3e4f5a6b]  ·  claude  ·  laptop  ·  working')
 
-    for (const fallback of [
-      { state: 'answered', code: 126, out: [], err: ['board agents is not taken from a node'] },
-      { state: 'unreachable' },
-    ]) {
+    for (const [fallback, expectedErr] of [
+      [
+        { state: 'answered', code: 126, out: [], err: ['board agents is not taken from a node'] },
+        'board agents is not taken from a node',
+      ],
+      [{ state: 'unreachable' }, "the board's computer did not answer: showing this computer's sessions only"],
+    ] as const) {
       answer = fallback
       const localFallback = await runCli(box, ['agents', '--session', AGY])
       expect(localFallback.code).toBe(0)
+      expect(localFallback.stderr).toContain(expectedErr)
       expect(localFallback.stdout.trim().split('\n')).toEqual([
         'Agent-board Master [3e4f5a6b]  ·  claude  ·  done',
         'Gemini-dev [509dfc37]  ·  agy  ·  working  ·  (this session)',
@@ -279,5 +284,399 @@ test('#628 board mcp --agents serves ListAgents and SendMessage over stdio JSON-
     expect(scheduled(box)).toMatchObject([{ key: MON, text: 'hello via mcp', from: { key: ME, name: 'Laptop Work' } }])
   } finally {
     board.stop()
+  }
+})
+
+test('#912 board agents without a session on a node goes via /api/node-cli, and pane shells without herdr resolve via /api/board', async () => {
+  const box = await sandbox()
+  const PANE_SID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
+  const calls: { path: string; body: unknown }[] = []
+  let cliAnswer: { status: number; body: unknown } = {
+    status: 200,
+    body: {
+      code: 0,
+      out: ['Master Session [3e4f5a6b]  ·  claude  ·  master-box  ·  working'],
+      err: [],
+    },
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (req.method === 'GET' && path === '/api/board')
+        return Response.json({
+          items: [
+            {
+              key: PANE_SID,
+              session: PANE_SID,
+              agent: 'claude',
+              name: 'Pane Worker',
+              pane: 'w5:p7',
+              cwd: '/tmp/work',
+              status: 'working',
+            },
+          ],
+        })
+      const body = await req.json()
+      calls.push({ path, body })
+      if (req.method === 'POST' && path === '/api/node-cli')
+        return Response.json(cliAnswer.body, { status: cliAnswer.status })
+      if (req.method === 'POST' && path === '/api/node/call')
+        return Response.json({
+          state: 'answered',
+          code: 0,
+          out: ['Pane Worker [509dfc37]  ·  claude  ·  node win-node  ·  working  ·  (this session)'],
+          err: [],
+        })
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    // On a node without a session: uses /api/node-cli for plain and --json agents.
+    config(box, { port: server.port, node: { id: 'win-node', port: 12430 } })
+    const noSess = await runCli(box, ['agents'])
+    expect(noSess.code, noSess.stderr).toBe(0)
+    expect(noSess.stdout.trim()).toBe('Master Session [3e4f5a6b]  ·  claude  ·  master-box  ·  working')
+    expect(calls.at(-1)).toEqual({ path: '/api/node-cli', body: { cmd: 'agents', argv: [] } })
+
+    cliAnswer = {
+      status: 200,
+      body: {
+        code: 0,
+        out: [JSON.stringify([{ key: ME, name: 'Master Session', self: false }])],
+        err: [],
+      },
+    }
+    const noSessJson = await runCli(box, ['agents', '--json'])
+    expect(noSessJson.code, noSessJson.stderr).toBe(0)
+    expect(JSON.parse(noSessJson.stdout)).toMatchObject([{ key: ME, name: 'Master Session' }])
+    expect(calls.at(-1)).toEqual({ path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } })
+
+    // Offline master on /api/node-cli (503 node-master-offline): falls back to local board with a note on stderr.
+    cliAnswer = { status: 503, body: { ok: false, error: 'node-master-offline' } }
+    const offlineFallback = await runCli(box, ['agents'])
+    expect(offlineFallback.code, offlineFallback.stderr).toBe(0)
+    expect(offlineFallback.stderr).toContain(
+      "the board's computer did not answer: showing this computer's sessions only",
+    )
+    expect(offlineFallback.stdout.trim()).toBe('Pane Worker [509dfc37]  ·  claude  ·  working')
+
+    // In a herdr pane when HERDR_BIN_PATH is broken/missing from PATH: falls back to /api/board for pane resolution.
+    const brokenHerdrEnv = {
+      HERDR_PANE_ID: 'w5:p7',
+      HERDR_BIN_PATH: join(box.dir, 'missing-herdr.exe'),
+    }
+    const viaPane = await runCli(box, ['agents'], undefined, brokenHerdrEnv)
+    expect(viaPane.code, viaPane.stderr).toBe(0)
+    expect(viaPane.stdout.trim()).toBe(
+      'Pane Worker [509dfc37]  ·  claude  ·  node win-node  ·  working  ·  (this session)',
+    )
+    expect(calls.at(-1)).toEqual({
+      path: '/api/node/call',
+      body: { cmd: 'agents', argv: [], session: PANE_SID, lane: null, files: [] },
+    })
+
+    const sendViaPane = await runCli(box, ['send', 'Master Session', 'hello from pane'], undefined, brokenHerdrEnv)
+    expect(sendViaPane.code, sendViaPane.stderr).toBe(0)
+    expect(calls.at(-1)).toEqual({
+      path: '/api/node/call',
+      body: { cmd: 'send', argv: ['Master Session', 'hello from pane'], session: PANE_SID, lane: null, files: [] },
+    })
+
+    // Standalone board (no `node`): never touches /api/node/call or /api/node-cli, and never uses paneOf /api/board fallback.
+    calls.length = 0
+    config(box, { port: server.port })
+    const standalone = await runCli(box, ['agents'])
+    expect(standalone.code, standalone.stderr).toBe(0)
+    expect(standalone.stderr).toBe('')
+    expect(standalone.stdout.trim()).toBe('Pane Worker [509dfc37]  ·  claude  ·  working')
+    const standaloneSend = await runCli(box, ['send', 'Master Session', 'hello'], undefined, brokenHerdrEnv)
+    expect(standaloneSend.code).not.toBe(0)
+    expect(calls).toEqual([])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('#1126 board send --now delivers immediately when /urgent succeeds and falls back to queue with reason otherwise', async () => {
+  const box = await sandbox()
+  const AGY_ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
+  const urgentCalls: { path: string; body: unknown }[] = []
+  let urgentAnswer: { status: number; body: unknown } = { status: 200, body: { ok: true } }
+  const boardPayload = {
+    items: [
+      { key: ME, session: ME, agent: 'claude', name: 'Laptop Work', pane: 'w1:p1', status: 'working' },
+      { key: MON, session: MON, agent: 'claude', name: 'Monitor', pane: 'w1:p2', cwd: 'C:\\Work', status: 'working' },
+      { key: AGY_ID, session: AGY_ID, agent: 'agy', name: 'Gemini', pane: 'w1:p3', status: 'working' },
+    ],
+    devices: [{ id: 'local', link: null, status: { id: 'laptop' } }],
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (req.method === 'GET' && path === '/api/board') return Response.json(boardPayload)
+      if (req.method === 'POST' && path.endsWith('/urgent')) {
+        urgentCalls.push({ path, body: await req.json() })
+        return Response.json(urgentAnswer.body, { status: urgentAnswer.status })
+      }
+      if (req.method === 'POST' && path === '/api/node/call') {
+        urgentCalls.push({ path, body: await req.json() })
+        return Response.json({ state: 'answered', code: 0, out: ['ok · typed in now'], err: [] })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  try {
+    config(box, { port: server.port, nodes: { id: 'laptop' } })
+    const ok = await send(box, ['--now', 'Monitor', 'stop tests now'])
+    expect(ok).toEqual({
+      code: 0,
+      out: 'ok · typed in now for Monitor [4f5a6b7c] on laptop; the answer comes back as a board reminder',
+    })
+    expect(urgentCalls).toHaveLength(1)
+    expect(urgentCalls[0]?.path).toBe(`/api/session/${MON}/urgent`)
+    expect(urgentCalls[0]?.body).toMatchObject({
+      text: '[board reminder from Laptop Work; answer with board send "Laptop Work [3e4f5a6b]" "<your answer>"] stop tests now',
+      session: MON,
+    })
+    expect(scheduled(box)).toEqual([])
+
+    // Refusal with dialog -> falls back to normal schedule entry with reason.
+    urgentAnswer = { status: 409, body: { ok: false, busy: true, dialog: true, why: 'dialog open' } }
+    const dialog = await send(box, ['--now', 'Monitor', 'queued dialog'])
+    expect(dialog.code).toBe(0)
+    expect(dialog.out).toContain('ok · queued for Monitor [4f5a6b7c] on laptop (queued: dialog open):')
+    expect(scheduled(box)).toMatchObject([{ key: MON, text: 'queued dialog', idle: true }])
+
+    // Older board returning 404 -> falls back cleanly.
+    urgentAnswer = { status: 404, body: { error: 'not found' } }
+    const older = await send(box, ['--now', 'Monitor', 'queued older'])
+    expect(older.code).toBe(0)
+    expect(older.out).toContain('(queued: older board does not support --now)')
+
+    // Unsupported harness (agy) -> skips HTTP /urgent and queues directly.
+    const callsBeforeAgy = urgentCalls.length
+    const agy = await send(box, ['--now', 'Gemini', 'queued agy'])
+    expect(agy.code).toBe(0)
+    expect(agy.out).toContain('(queued: agy does not support mid-turn delivery)')
+    expect(urgentCalls).toHaveLength(callsBeforeAgy)
+
+    // On a node: forwards --now via /api/node/call.
+    config(box, { port: server.port, node: { id: 'server-2', port: 12430 } })
+    const nodeRes = await send(box, ['--now', 'Monitor', 'from node'])
+    expect(nodeRes).toEqual({ code: 0, out: 'ok · typed in now' })
+    expect(urgentCalls.at(-1)).toEqual({
+      path: '/api/node/call',
+      body: { cmd: 'send', argv: ['--now', '--', 'Monitor', 'from node'], session: ME, lane: null, files: [] },
+    })
+
+    // Sleeping Claude target -> queues immediately with zero /urgent calls.
+    config(box, { port: server.port, nodes: { id: 'laptop' } })
+    boardPayload.items[1] = {
+      key: MON,
+      session: MON,
+      agent: 'claude',
+      name: 'Monitor',
+      pane: 'w1:p2',
+      cwd: 'C:\\Work',
+      status: 'sleeping',
+      sleeping: true,
+    } as never
+    const callsBeforeSleeper = urgentCalls.length
+    const sleeper = await send(box, ['--now', 'Monitor', 'queued sleeper'])
+    expect(sleeper.code).toBe(0)
+    expect(sleeper.out).toContain('(queued: session is asleep)')
+    expect(urgentCalls).toHaveLength(callsBeforeSleeper)
+
+    // 503 node-offline without notSent: true -> delivery unknown (exit 1, NOT queued).
+    boardPayload.items[1] = {
+      key: MON,
+      session: MON,
+      agent: 'claude',
+      name: 'Monitor',
+      pane: 'w1:p2',
+      cwd: 'C:\\Work',
+      status: 'working',
+    }
+    urgentAnswer = { status: 503, body: { error: 'node-offline', device: 'laptop' } }
+    const countBeforeDrop = scheduled(box).length
+    const drop = await send(box, ['--now', 'Monitor', 'must not queue twice'])
+    expect(drop.code).toBe(1)
+    expect(drop.out).toContain('went offline while delivering')
+    expect(scheduled(box)).toHaveLength(countBeforeDrop)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('#1192 real cli findNotify resolves via nodes and without nodes, handles /clear chain, ambiguity, hub peer, self, and idle for non-Claude', async () => {
+  const box = await sandbox()
+  const OLD_MON = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const DUP_A = '12121212-1111-4111-8111-111111111111'
+  const DUP_B = '34343434-2222-4222-8222-222222222222'
+  const boardPayload = {
+    items: [
+      { key: ME, session: ME, agent: 'claude', name: 'Laptop Work', pane: 'w1:p1', cwd: 'C:\\Work', status: 'working' },
+      {
+        key: MON,
+        session: MON,
+        agent: 'claude',
+        name: 'Monitor',
+        pane: 'w1:p2',
+        cwd: 'C:\\Work\\Monitor',
+        status: 'idle',
+        chain: [{ session: OLD_MON }, { session: MON }],
+      },
+      {
+        key: `@server-2:${N1}`,
+        session: N1,
+        agent: 'agy',
+        name: 'Agent-board Master',
+        device: 'server-2',
+        pane: 'w5:p2',
+        status: 'idle',
+      },
+      { key: DUP_A, session: DUP_A, agent: 'claude', name: 'Dup', pane: 'w1:p3', status: 'idle' },
+      { key: DUP_B, session: DUP_B, agent: 'claude', name: 'Dup', pane: 'w1:p4', status: 'idle' },
+    ],
+    devices: [
+      { id: 'server-2', link: { state: 'online' } },
+      { id: 'local', link: null, status: { id: 'laptop' } },
+    ],
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === '/api/board') return Response.json(boardPayload)
+      return new Response(null, { status: 404 })
+    },
+  })
+  const runThread = async (args: string[]) => {
+    const proc = Bun.spawn(
+      [process.execPath, join(root, 'src/entrypoints/cli.ts'), 'thread', ...args, '--session', ME],
+      {
+        cwd: root,
+        env: { ...box.env, CLAUDE_CODE_SESSION_ID: '', HERDR_PANE_ID: '' },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    return { code: await proc.exited, stdout: stdout.trim(), stderr: stderr.trim() }
+  }
+  try {
+    config(box, { port: server.port, threads: true, nodes: { id: 'laptop' } })
+    expect((await runThread(['new', '--lane', 'atlas', 'CLI findNotify'])).code).toBe(0)
+
+    // Pre-/clear session key resolves via chain to Monitor (Claude -> mid-turn, pane/cwd carried);
+    // remote agy node target resolves to @server-2:N1 with idle: true.
+    const ok = await runThread([
+      'post',
+      'atlas-1',
+      '--notify',
+      OLD_MON,
+      '--notify',
+      'Agent-board Master',
+      'chained and remote',
+    ])
+    expect(ok).toEqual({ code: 0, stdout: 'ok · atlas-1 · next · notified: Monitor, Agent-board Master', stderr: '' })
+    const entries = scheduled(box).filter(e => e.by === 'threads-notify')
+    expect(entries).toHaveLength(2)
+    const monEntry = entries.find(e => e.key === MON)
+    expect(monEntry).toMatchObject({ key: MON, pane: 'w1:p2', cwd: 'C:\\Work\\Monitor' })
+    expect(monEntry?.noWake).toBeUndefined()
+    expect(monEntry?.idle).toBeUndefined()
+    const remoteEntry = entries.find(e => e.key === `@server-2:${N1}`)
+    expect(remoteEntry).toMatchObject({ key: `@server-2:${N1}`, idle: true })
+    expect(remoteEntry?.pane).toBeUndefined()
+    expect(remoteEntry?.cwd).toBeUndefined()
+    expect(remoteEntry?.noWake).toBeUndefined()
+
+    // Unknown, ambiguous, public hub-peer, and self-notify all refuse with exit 1 and write no entry.
+    const countBefore = JSON.parse((await runThread(['show', 'atlas-1', '--json'])).stdout).entries.length
+    const missing = await runThread(['post', 'atlas-1', '--notify', 'no-such-session', 'nope'])
+    expect(missing.code).toBe(1)
+    expect(missing.stderr).toContain('no session "no-such-session"')
+
+    const ambig = await runThread(['post', 'atlas-1', '--notify', 'Dup', 'nope'])
+    expect(ambig.code).toBe(1)
+    expect(ambig.stderr).toContain('fits more than one session')
+
+    const peer = await runThread(['post', 'atlas-1', '--notify', 'atlas@dmitrii', 'nope'])
+    expect(peer.code).toBe(1)
+    expect(peer.stderr).toContain('hub peer')
+    expect(peer.stderr).not.toContain('no session')
+
+    const selfRes = await runThread(['post', 'atlas-1', '--notify', 'Laptop Work', 'nope'])
+    expect(selfRes.code).toBe(1)
+    expect(selfRes.stderr).toContain('cannot notify this session itself')
+
+    expect(JSON.parse((await runThread(['show', 'atlas-1', '--json'])).stdout).entries.length).toBe(countBefore)
+
+    // No-nodes path: resolves local panes from herdr snapshot without /api/board (Claude mid-turn, codex idle).
+    server.stop(true)
+    config(box, { threads: true, web: false })
+    const CODEX_ID = '56565656-3333-4333-8333-333333333333'
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: [
+              { pane_id: 'p1', agent: 'claude', agent_session: { value: ME }, agent_status: 'working', cwd: box.dir },
+              { pane_id: 'p2', agent: 'claude', agent_session: { value: MON }, agent_status: 'idle', cwd: box.dir },
+              {
+                pane_id: 'p3',
+                agent: 'codex',
+                agent_session: { value: CODEX_ID },
+                agent_status: 'working',
+                cwd: box.dir,
+              },
+              { pane_id: 'p4', agent: 'claude', agent_session: { value: DUP_A }, agent_status: 'idle', cwd: box.dir },
+              { pane_id: 'p5', agent: 'claude', agent_session: { value: DUP_B }, agent_status: 'idle', cwd: box.dir },
+            ],
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+    })
+    mkdirSync(box.cards, { recursive: true })
+    for (const c of [
+      { key: ME, name: 'Laptop Work' },
+      { key: MON, name: 'Local Claude' },
+      { key: CODEX_ID, name: 'Local Codex' },
+      { key: DUP_A, name: 'Same Local' },
+      { key: DUP_B, name: 'Same Local' },
+    ]) {
+      writeFileSync(join(box.cards, `${c.key}.json`), JSON.stringify(c))
+    }
+
+    const noNodesOk = await runThread([
+      'post',
+      'atlas-1',
+      '--notify',
+      'Local Claude',
+      '--notify',
+      'Local Codex',
+      'local only',
+    ])
+    expect(noNodesOk).toEqual({
+      code: 0,
+      stdout: 'ok · atlas-1 · next · notified: Local Claude, Local Codex',
+      stderr: '',
+    })
+    const localSched = scheduled(box).filter(e => e.text.includes('local only'))
+    const localClaudeEntry = localSched.find(e => e.key === MON)
+    expect(localClaudeEntry).toMatchObject({ key: MON, pane: 'p2' })
+    expect(localClaudeEntry?.idle).toBeUndefined()
+    expect(localSched.find(e => e.key === CODEX_ID)).toMatchObject({ key: CODEX_ID, pane: 'p3', idle: true })
+    expect((await runThread(['post', 'atlas-1', '--notify', 'Same Local', 'fail'])).code).toBe(1)
+    expect((await runThread(['post', 'atlas-1', '--notify', 'ghost', 'fail'])).code).toBe(1)
+  } finally {
+    server.stop(true)
   }
 })

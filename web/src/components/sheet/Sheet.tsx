@@ -30,6 +30,7 @@ import { useSessionActions } from '../../hooks/useSessionActions.ts'
 import { type DetailSnapshot, useSessionDetail } from '../../hooks/useSessionDetail.ts'
 import { useSheetDensity } from '../../hooks/useSheetDensity.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import { browserButton } from '../../models/browser.ts'
 import { asksInBrowser, inTurn } from '../../models/card.ts'
 import { ConversationScroll } from '../../models/conversation-scroll.ts'
 import { nodeLook } from '../../models/devices.ts'
@@ -40,20 +41,26 @@ import {
   askedView,
   detailNotice,
   headButtons,
+  itemAgyFork,
   NO_HEAD_BUTTONS,
   sessionMissing,
   sheetAvailability,
   threadPlaceholder,
 } from '../../models/sheet.ts'
 import { reducedMotion } from '../../models/spring.ts'
+import { switchHeld } from '../../models/switch.ts'
 import { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import type { BoardUi } from '../../state/board-ui.ts'
+import { useStore } from '../../state/store.ts'
+import { gaveUpMoves } from '../../state/switch-gave-up.ts'
+import { BrowserLog } from '../browser/BrowserLog.tsx'
 import { classNames } from '../class-names.ts'
 import { DecisionButtons } from '../decisions/DecisionButtons.tsx'
 import { DecisionRecord } from '../decisions/DecisionRecord.tsx'
 import { HelpersStrip } from '../helpers/HelpersStrip.tsx'
 import { CheckGlyph, ScreenGlyph } from '../icons.tsx'
+import { plainWebLinks } from '../PlainWebLinks.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { AskedCompact } from './AskedCompact.tsx'
 import { BrowserFold } from './BrowserFold.tsx'
@@ -71,7 +78,7 @@ export interface SheetSlots {
    */
   question?: ((item: Item, detail: SessionDetail | null) => ReactNode) | undefined
   /** After the conversation is drawn: its paths (data-path) become file chips (25c, files.upgrade). */
-  upgradeFiles?: ((body: HTMLElement, cwd: string) => void) | undefined
+  upgradeFiles?: ((body: HTMLElement, cwd: string, key?: string | null) => void) | undefined
   /** The quick look of the checkout's changes, opened from `button` (25c). */
   onChanges?: ((key: string, button: HTMLElement) => void) | undefined
   /** The quick look of the project's past sessions, opened from `button` (25c). */
@@ -94,6 +101,8 @@ export interface SheetSlots {
   onNewSession?: OpenLaunch | undefined
   /** "Terminal": the terminal window of the session, from the button (hooks/useTerminal.ts). */
   onTerminal?: ((key: string, button: HTMLElement) => void) | undefined
+  /** "Browser": the live browser viewer of the session (hooks/useBrowserView.ts). */
+  onBrowser?: ((key: string, button: HTMLElement) => void) | undefined
   /** The session's helpers in their window (hooks/useHelpers.ts): it reads the sheet's detail. */
   helpers?: HelpersUi | undefined
   /** "Archive": off the board until Return (hooks/useArchive.ts). */
@@ -153,6 +162,7 @@ export function Sheet(slots: SheetSlots) {
     onRenameWorkspace,
     onNewSession,
     onTerminal,
+    onBrowser,
     helpers,
     onArchive,
     onFork,
@@ -231,7 +241,7 @@ export function Sheet(slots: SheetSlots) {
   // browser or back): its paths are new.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when to look, not what it reads
   useLayoutEffect(() => {
-    if (body.current && drawn) upgradeFiles?.(body.current, cwd)
+    if (body.current && drawn) upgradeFiles?.(body.current, cwd, shown.key)
   }, [detail.value.data, drawn, shown.key, cwd, t, upgradeFiles, chatHost])
   const form = shown.item ? question?.(shown.item, detail.value.data) : null
   const hasForm = form !== null && form !== undefined && form !== false
@@ -255,6 +265,7 @@ export function Sheet(slots: SheetSlots) {
   const buttons: SessionButtons = {
     focus: at(actions.focusSession),
     terminal: button => open && onTerminal?.(open, button),
+    browser: button => open && onBrowser?.(open, button),
     wake: at(actions.wakeSession),
     sleep: at(actions.sleepSession),
     restart: at(actions.restartSession),
@@ -270,6 +281,7 @@ export function Sheet(slots: SheetSlots) {
     <Panel
       id="sheet"
       kind="session"
+      cardWindow="session"
       open={open !== null}
       onClose={() => dispatch({ type: 'open', key: null })}
       about={() => cardOf(open)}
@@ -381,6 +393,9 @@ export function SheetView(props: SheetViewProps) {
   const shownMissing = sessionMissing(detail.key, onBoard(detail.key), detail.status)
   const openItem = open ? data?.items.find(i => i.key === open) : undefined
   const schedules = data?.schedules ?? []
+  // A move to the other agent holds it (#1119): what types into its pane waits, saying why.
+  const gaveUp = useStore(gaveUpMoves).has(open ?? '')
+  const held = openItem ? switchHeld(openItem, t, gaveUp) : ''
   const availability = sheetAvailability(
     {
       canMutate,
@@ -391,6 +406,7 @@ export function SheetView(props: SheetViewProps) {
       archiveBlocked: !!archiveBlock(openItem, schedules),
       // A session of an offline device (#502); nothing for this computer's.
       ...(openItem?.device && { unreachable: nodeLook(openItem, data?.devices, now, t)?.why ?? '' }),
+      held,
     },
     t,
   )
@@ -441,6 +457,7 @@ export function SheetView(props: SheetViewProps) {
             <Screen screen={detail.data?.screen ?? ''} form={hasForm} asking={asking} />
             {/* Decisions (#487): the session's closed questions, while the board has them on. */}
             {data?.decisions && <DecisionRecord item={item} />}
+            {detail.data?.browserLog?.length ? <BrowserLog entries={detail.data.browserLog} /> : null}
             <div className="section-title">{t('thread.title')}</div>
             <div className="thread">
               <Conversation
@@ -459,9 +476,20 @@ export function SheetView(props: SheetViewProps) {
         item={item}
         availability={availability}
         buttons={
-          item ? headButtons(item, t, !!data?.mokupilot, schedules, !!data?.fork, !!data?.codexFork) : NO_HEAD_BUTTONS
+          item
+            ? headButtons(
+                item,
+                t,
+                !!data?.mokupilot,
+                schedules,
+                !!data?.fork,
+                !!data?.codexFork,
+                itemAgyFork(item, data),
+              )
+            : NO_HEAD_BUTTONS
         }
         term={item ? termButton(item, data, t) : undefined}
+        browser={item ? browserButton(item, data, t) : undefined}
         changesHidden={!detail.data?.checkout}
         present={!!openItem && detail.status !== 'missing'}
         canMutate={canMutate}
@@ -637,7 +665,7 @@ function Asked({
   return (
     <div className="asked">
       <b>{asked.why}</b>
-      {asked.text}
+      {plainWebLinks(asked.text) ?? asked.text}
       {onBrowser ? (
         <div className="asked-actions">
           <button type="button" className="button desk-ask" data-desk="open" onClick={onBrowser}>

@@ -224,7 +224,7 @@ function newWorld(): FakeWorld {
 // The board's own Favorites item (#64) is not upstream's: test/web/menu.test.ts has its tests.
 const ids = (items: readonly MenuEntry[]): unknown =>
   items
-    .filter(it => it.separator || it.id !== 'favorite')
+    .filter(it => it.separator || (it.id !== 'favorite' && it.id !== 'handoff'))
     .map(it =>
       it.separator
         ? '—'

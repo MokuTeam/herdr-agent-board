@@ -168,6 +168,52 @@ test('a session changes its own entries; another’s only with force; the owner 
   db.close()
 })
 
+test('a master changes another session’s entry of its lane without force: edit, move, remove, restore, the journal naming the master', () => {
+  const db = fresh()
+  const { entry } = addEntry(db, conf, base, me)
+  const lane = (client: string) => client === 'a'
+  const elsewhere = (client: string) => client === 'b'
+  // a master of another lane is refused as any session is, saying whose lane can change it
+  assert.equal(
+    keyOf(() => moveEntry(db, conf, entry.id, '2026-10-29', other, { master: elsewhere })),
+    'time.err.notYours',
+  )
+  assert.match(
+    (() => {
+      try {
+        removeEntry(db, entry.id, other, { master: elsewhere })
+      } catch (err) {
+        return String((err as Error).message)
+      }
+      return ''
+    })(),
+    /master of lane a can change it; use --force only when the owner asked/,
+  )
+  const edited = editEntry(db, conf, entry.id, { description: 'Case 10001 X: renamed' }, other, { master: lane })
+  assert.deepEqual([edited.by, edited.changedBy, edited.rev], [me, other, 2])
+  assert.equal(moveEntry(db, conf, entry.id, '2026-10-29', other, { master: lane }).date, '2026-10-29')
+  assert.ok(removeEntry(db, entry.id, other, { master: lane }).deleted)
+  assert.equal(restoreEntry(db, entry.id, other, { master: lane }).deleted, undefined)
+  // each change is journaled by the master, the entry keeping its writer
+  const rows = db.db
+    .query("SELECT by, op, after FROM journal WHERE store = 'time' AND ref = ? ORDER BY seq")
+    .all(entry.id) as {
+    by: string
+    op: string
+    after: string
+  }[]
+  assert.deepEqual(
+    rows.slice(1).map(r => r.op),
+    ['edit', 'move', 'remove', 'restore'],
+  )
+  for (const r of rows.slice(1)) {
+    assert.deepEqual(JSON.parse(r.by), other)
+    assert.deepEqual(JSON.parse(r.after).changedBy, other)
+    assert.deepEqual(JSON.parse(r.after).by, me)
+  }
+  db.close()
+})
+
 test('--expect refuses a change to an entry changed since; a repeat of a change changes nothing', () => {
   const db = fresh()
   const { entry } = addEntry(db, conf, base, me)

@@ -22,9 +22,24 @@ export const UNDO_MS = 8000
 export const returnToastMs = (closeAt: number | null | undefined, undoMs: number, now: number): number =>
   Math.max(2500, Math.min(7000, (closeAt ?? now + undoMs) - now - 1200))
 
-/** What the toast says after a tidy-up (several at once). */
-export const archivedManyText = (done: readonly { name: string }[], t: Translator): string =>
-  done.length === 1 ? t('archive.done', { name: done[0]?.name ?? '' }) : t('archive.doneMany', { n: done.length })
+/** What the toast says after a tidy-up or bulk archive (one or many). */
+export function archivedManyText(
+  done: readonly { name: string; noReturn?: boolean; held?: number }[],
+  t: Translator,
+): string {
+  if (done.length === 1) {
+    const first = done[0]
+    if (first?.noReturn) {
+      const n = first.held ?? 0
+      return t(n ? 'archive.doneNoReturnHeld' : 'archive.doneNoReturn', { name: first.name, n })
+    }
+    return t('archive.done', { name: first?.name ?? '' })
+  }
+  const noReturn = done.filter(d => d.noReturn).length
+  if (noReturn === done.length) return t('archive.doneManyNoReturn', { n: done.length })
+  if (noReturn > 0) return t('archive.doneManyMixed', { n: done.length, k: noReturn })
+  return t('archive.doneMany', { n: done.length })
+}
 
 /** What the toast says when sessions come back: resumed (or on their way back already), or put back as they were. */
 export function returnedText(
@@ -101,6 +116,8 @@ export interface ArchiveRowView {
   extra: string
   /** The extra's tooltip: what waits with it. */
   extraTitle: string | null
+  /** Target session when archived by handoff (#634). */
+  handoffTo?: { key: string; name: string; agent: string; at: number } | null
   /** A Return of it is on its way. */
   returning: boolean
   returnDisabled: boolean
@@ -143,6 +160,7 @@ export function archiveRowView(r: PublicArchiveRecord, s: RowScene): ArchiveRowV
     cwd: r.cwd,
     extra: extra.filter((x): x is string => !!x).join(' · '),
     extraTitle: r.held && !listed ? t('archive.heldHint') : null,
+    handoffTo: r.handoffTo ?? null,
     returning,
     returnDisabled: returning || !s.canMutate,
     armed: s.armed,

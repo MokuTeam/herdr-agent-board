@@ -1,8 +1,9 @@
 // Token spend per session and per lane, by local day (#636).
 // Pure: no node: imports, shared by the server, CLI, and web UI.
-import { addDays, dateIn, isDate, localZone, spanLength } from './time.ts'
+import { parseNodeKey } from './node-key.ts'
+import { addDays, dateIn, isDate, knownZone, localZone, spanLength } from './time.ts'
 
-export { addDays, dateIn, isDate, localZone, spanLength }
+export { addDays, dateIn, isDate, knownZone, localZone, spanLength }
 
 export type SpendAgent = 'claude' | 'codex' | 'pi'
 
@@ -20,6 +21,27 @@ export interface SessionSpend {
   byDay: Record<string, SpendCounts>
 }
 
+/**
+ * What a card's spend covers when the card followed its session to other ids (#1118, #1119): its
+ * native sessions, the ones whose files were read, the agy ones, which have no spend yet (#1152),
+ * the ones not read (no file of theirs here, or a session of another agent), and the ones counted
+ * on another card (one with a card of its own again, or another card's past: core/card-chain.ts
+ * earlierLinks). The last four add up to the first.
+ */
+export interface ChainSpendCover {
+  sessions: number
+  counted: number
+  agy: number
+  missing: number
+  elsewhere: number
+}
+
+/** A card's spend: its session's, or its chain's summed, with what that covers. */
+export interface CardSpend extends SessionSpend {
+  /** Only for a card with a chain of two sessions or more. */
+  chain?: ChainSpendCover
+}
+
 export interface SpendSessionRow {
   key: string
   name: string
@@ -27,6 +49,10 @@ export interface SpendSessionRow {
   agent: SpendAgent
   counts: SpendCounts
   byDay: Record<string, SpendCounts>
+  /** Device id in a multi-device report (#1003); omitted on single-machine reports. */
+  device?: string
+  /** Target device id from card.moved.to (#1003), stripped when merged across devices. */
+  movedTo?: string
 }
 
 export interface SpendLaneRow {
@@ -42,6 +68,26 @@ export interface SpendDayRow {
   byLane: Record<string, SpendCounts>
 }
 
+export type SpendDeviceStatus = 'ok' | 'offline' | 'old' | 'error'
+
+export interface SpendDeviceRow {
+  id: string
+  title: string
+  status: SpendDeviceStatus
+  counts?: SpendCounts
+  sessions?: number
+  detail?: string
+}
+
+export interface DeviceSpendPart {
+  id: string
+  title: string
+  local?: boolean
+  status: SpendDeviceStatus
+  report?: SpendReport
+  detail?: string
+}
+
 export interface SpendReport {
   from: string
   to: string
@@ -51,6 +97,11 @@ export interface SpendReport {
   lanes: SpendLaneRow[]
   days: SpendDayRow[]
   sessions: SpendSessionRow[]
+  /** Per-device breakdown when the board has configured remote devices (#1003). */
+  devices?: SpendDeviceRow[]
+  /** Set on a node when master could not be reached and CLI fell back to local transcripts (#1003). */
+  localOnly?: true
+  localNote?: string
 }
 
 export interface SpendParseOptions {
@@ -132,6 +183,17 @@ function bucketOf(map: Record<string, SpendCounts>, key: string): SpendCounts {
   const b = emptyCounts()
   map[key] = b
   return b
+}
+
+/** Several sessions' spend as one (#1119): their counts and their days added up. */
+export function sumSpends(spends: readonly SessionSpend[]): SessionSpend {
+  const total = emptyCounts()
+  const byDay: Record<string, SpendCounts> = {}
+  for (const s of spends) {
+    addCounts(total, s.total)
+    for (const [d, c] of Object.entries(s.byDay)) addCounts(bucketOf(byDay, d), c)
+  }
+  return { total, byDay }
 }
 
 function summarizeEntries(entries: Iterable<TokenEntry>): SessionSpend {
@@ -393,42 +455,40 @@ export interface AggregateSessionInput {
   lane: string
   agent: SpendAgent
   spend: SessionSpend
+  movedTo?: string
+  /** The key of the card this session was before the card followed its session to another id (#1119): counted into that card's row. */
+  card?: string
 }
 
-/** Pure aggregation of per-session spend into a SpendReport for `[from, to]` and optional `lane`. */
-export function aggregateSpend(input: {
+function sliceByDay(
+  byDayInput: Readonly<Record<string, SpendCounts>>,
+  from: string,
+  to: string,
+): { counts: SpendCounts; byDay: Record<string, SpendCounts> } {
+  const counts = emptyCounts()
+  const byDay: Record<string, SpendCounts> = {}
+  for (const [d, c] of Object.entries(byDayInput)) {
+    if (d < from || d > to || c.total <= 0) continue
+    byDay[d] = cloneCounts(c)
+    addCounts(counts, c)
+  }
+  return { counts, byDay }
+}
+
+function buildReportFromRows(input: {
   from: string
   to: string
   zone: string
-  lane?: string | null
-  sessions: readonly AggregateSessionInput[]
+  lane: string | null
+  rows: SpendSessionRow[]
 }): SpendReport {
-  const { from, to, zone, lane = null } = input
+  const { from, to, zone, lane, rows } = input
   const total = emptyCounts()
   const laneMap = new Map<string, SpendLaneRow>()
   const dayMap = new Map<string, SpendDayRow>()
-  const sessions: SpendSessionRow[] = []
 
-  for (const s of input.sessions) {
-    if (lane && s.lane !== lane) continue
-    const counts = emptyCounts()
-    const byDay: Record<string, SpendCounts> = {}
-    for (const [d, c] of Object.entries(s.spend.byDay)) {
-      if (d < from || d > to || c.total <= 0) continue
-      byDay[d] = cloneCounts(c)
-      addCounts(counts, c)
-    }
-    if (counts.total <= 0) continue
-
-    sessions.push({
-      key: s.key,
-      name: s.name,
-      lane: s.lane,
-      agent: s.agent,
-      counts,
-      byDay,
-    })
-    addCounts(total, counts)
+  for (const s of rows) {
+    addCounts(total, s.counts)
 
     let laneRow = laneMap.get(s.lane)
     if (!laneRow) {
@@ -436,8 +496,8 @@ export function aggregateSpend(input: {
       laneMap.set(s.lane, laneRow)
     }
     laneRow.sessions += 1
-    addCounts(laneRow.counts, counts)
-    for (const [d, c] of Object.entries(byDay)) {
+    addCounts(laneRow.counts, s.counts)
+    for (const [d, c] of Object.entries(s.byDay)) {
       addCounts(bucketOf(laneRow.byDay, d), c)
 
       let dayRow = dayMap.get(d)
@@ -452,7 +512,262 @@ export function aggregateSpend(input: {
 
   const lanes = [...laneMap.values()].sort((a, b) => b.counts.total - a.counts.total || a.lane.localeCompare(b.lane))
   const days = [...dayMap.values()].sort((a, b) => a.day.localeCompare(b.day))
-  sessions.sort((a, b) => b.counts.total - a.counts.total || a.key.localeCompare(b.key))
+  const sessions = [...rows].sort((a, b) => b.counts.total - a.counts.total || a.key.localeCompare(b.key))
 
   return { from, to, zone, lane, total, lanes, days, sessions }
+}
+
+/** Pure aggregation of per-session spend into a SpendReport for `[from, to]` and optional `lane`. */
+export function aggregateSpend(input: {
+  from: string
+  to: string
+  zone: string
+  lane?: string | null
+  sessions: readonly AggregateSessionInput[]
+}): SpendReport {
+  const { from, to, zone, lane = null } = input
+  // A card's earlier sessions (#1119) go into the row of the card's own session, with its name and
+  // lane; with none of that in the input, into one row of their own under the card's key.
+  const groups: { head: AggregateSessionInput; spends: SessionSpend[] }[] = []
+  const byKey = new Map<string, { head: AggregateSessionInput; spends: SessionSpend[] }>()
+  for (const s of input.sessions) {
+    if (s.card !== undefined) continue
+    const group = { head: s, spends: [s.spend] }
+    groups.push(group)
+    if (!byKey.has(s.key)) byKey.set(s.key, group)
+  }
+  for (const s of input.sessions) {
+    if (s.card === undefined) continue
+    const group = byKey.get(s.card)
+    if (group) group.spends.push(s.spend)
+    else {
+      const own = { head: { ...s, key: s.card }, spends: [s.spend] }
+      groups.push(own)
+      byKey.set(s.card, own)
+    }
+  }
+
+  const rows: SpendSessionRow[] = []
+  for (const { head: s, spends } of groups) {
+    if (lane && s.lane !== lane) continue
+    const { counts, byDay } = sliceByDay(spends.length === 1 ? s.spend.byDay : sumSpends(spends).byDay, from, to)
+    if (counts.total <= 0) continue
+
+    rows.push({
+      key: s.key,
+      name: s.name,
+      lane: s.lane,
+      agent: s.agent,
+      counts,
+      byDay,
+      ...(s.movedTo && { movedTo: s.movedTo }),
+    })
+  }
+
+  return buildReportFromRows({ from, to, zone, lane, rows })
+}
+
+const nonNegNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+
+export function isSpendCounts(v: unknown): v is SpendCounts {
+  const o = rec(v)
+  return (
+    !!o &&
+    nonNegNum(o.input) &&
+    nonNegNum(o.output) &&
+    nonNegNum(o.cacheRead) &&
+    nonNegNum(o.cacheWrite) &&
+    nonNegNum(o.total) &&
+    nonNegNum(o.responses)
+  )
+}
+
+const isCountsMap = (v: unknown): v is Record<string, SpendCounts> => {
+  const o = rec(v)
+  return !!o && Object.values(o).every(isSpendCounts)
+}
+
+const DEVICE_STATUSES: ReadonlySet<unknown> = new Set(['ok', 'offline', 'old', 'error'])
+
+export function isSpendDeviceRow(v: unknown): v is SpendDeviceRow {
+  const o = rec(v)
+  return (
+    !!o &&
+    typeof o.id === 'string' &&
+    typeof o.title === 'string' &&
+    DEVICE_STATUSES.has(o.status) &&
+    (o.counts === undefined || isSpendCounts(o.counts)) &&
+    (o.sessions === undefined || nonNegNum(o.sessions)) &&
+    (o.detail === undefined || typeof o.detail === 'string')
+  )
+}
+
+export function isSpendReport(v: unknown): v is SpendReport {
+  const o = rec(v)
+  return (
+    !!o &&
+    typeof o.from === 'string' &&
+    typeof o.to === 'string' &&
+    typeof o.zone === 'string' &&
+    (o.lane === null || typeof o.lane === 'string') &&
+    isSpendCounts(o.total) &&
+    Array.isArray(o.lanes) &&
+    o.lanes.every(l => {
+      const lr = rec(l)
+      return (
+        !!lr &&
+        typeof lr.lane === 'string' &&
+        isSpendCounts(lr.counts) &&
+        isCountsMap(lr.byDay) &&
+        nonNegNum(lr.sessions)
+      )
+    }) &&
+    Array.isArray(o.days) &&
+    o.days.every(d => {
+      const dr = rec(d)
+      return !!dr && typeof dr.day === 'string' && isSpendCounts(dr.counts) && isCountsMap(dr.byLane)
+    }) &&
+    Array.isArray(o.sessions) &&
+    o.sessions.every(s => {
+      const sr = rec(s)
+      return (
+        !!sr &&
+        typeof sr.key === 'string' &&
+        typeof sr.name === 'string' &&
+        typeof sr.lane === 'string' &&
+        typeof sr.agent === 'string' &&
+        isSpendCounts(sr.counts) &&
+        isCountsMap(sr.byDay) &&
+        (sr.device === undefined || typeof sr.device === 'string') &&
+        (sr.movedTo === undefined || typeof sr.movedTo === 'string')
+      )
+    }) &&
+    (o.devices === undefined || (Array.isArray(o.devices) && o.devices.every(isSpendDeviceRow))) &&
+    (o.localOnly === undefined || o.localOnly === true) &&
+    (o.localNote === undefined || typeof o.localNote === 'string')
+  )
+}
+
+const LEGACY_MASTER = 'board'
+
+/**
+ * Pure merge of per-device SpendReports on the master (#1003): sums online devices, prefixes remote
+ * session keys (`@<device>:<key>`), deduplicates sessions moved between devices without double-counting,
+ * and records offline/old/error devices alongside online totals.
+ */
+export function mergeSpendReports(input: {
+  from: string
+  to: string
+  zone: string
+  lane: string | null
+  parts: readonly DeviceSpendPart[]
+  masterId?: string
+}): SpendReport {
+  const { from, to, zone, lane, parts } = input
+  const countedIds = new Set(parts.filter(p => p.status === 'ok' && p.report).map(p => p.id))
+  const masterId = input.masterId ?? parts.find(p => p.local)?.id ?? ''
+  const hasBoardNode = parts.some(p => !p.local && p.id === LEGACY_MASTER)
+
+  interface CandidateEntry {
+    part: DeviceSpendPart
+    partIndex: number
+    bareKey: string
+    row: SpendSessionRow
+    movedTarget: string
+  }
+
+  const groups = new Map<string, CandidateEntry[]>()
+  for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+    const part = parts[partIndex] as DeviceSpendPart
+    if (part.status !== 'ok' || !part.report) continue
+    for (const s of part.report.sessions) {
+      if (lane && s.lane !== lane) continue
+      const { counts, byDay } = sliceByDay(s.byDay, from, to)
+      if (counts.total <= 0) continue
+      const bareKey = parseNodeKey(s.key)?.key ?? s.key
+      const rawMoved = s.movedTo ?? ''
+      const movedTarget = rawMoved === LEGACY_MASTER && masterId && !hasBoardNode ? masterId : rawMoved
+      // pane-* keys are machine-local and must not collide across devices.
+      const dedupKey = bareKey.startsWith('pane-') ? `${part.id}:${s.agent}:${bareKey}` : `${s.agent}:${bareKey}`
+      const entry: CandidateEntry = {
+        part,
+        partIndex,
+        bareKey,
+        row: {
+          key: part.local ? bareKey : `@${part.id}:${bareKey}`,
+          name: s.name,
+          lane: s.lane,
+          agent: s.agent,
+          counts,
+          byDay,
+          device: part.id,
+        },
+        movedTarget,
+      }
+      const list = groups.get(dedupKey)
+      if (list) list.push(entry)
+      else groups.set(dedupKey, [entry])
+    }
+  }
+
+  const winners: CandidateEntry[] = []
+  for (const list of groups.values()) {
+    const isSuperseded = (e: CandidateEntry): boolean =>
+      !!e.movedTarget && e.movedTarget !== e.part.id && countedIds.has(e.movedTarget)
+    if (list.length === 1) {
+      const only = list[0] as CandidateEntry
+      if (lane !== null && isSuperseded(only)) continue
+      winners.push(only)
+      continue
+    }
+    const active = list.filter(e => !isSuperseded(e))
+    if (active.length === 0 && lane !== null) continue
+    const pool = active.length > 0 ? active : list
+    pool.sort(
+      (a, b) =>
+        b.row.counts.total - a.row.counts.total ||
+        b.row.counts.responses - a.row.counts.responses ||
+        a.partIndex - b.partIndex,
+    )
+    if (pool[0]) winners.push(pool[0])
+  }
+
+  const deviceTotals = new Map<string, { counts: SpendCounts; sessions: number }>()
+  for (const w of winners) {
+    let cur = deviceTotals.get(w.part.id)
+    if (!cur) {
+      cur = { counts: emptyCounts(), sessions: 0 }
+      deviceTotals.set(w.part.id, cur)
+    }
+    cur.sessions += 1
+    addCounts(cur.counts, w.row.counts)
+  }
+
+  const devices: SpendDeviceRow[] = parts.map(p => {
+    if (p.status === 'ok') {
+      const d = deviceTotals.get(p.id)
+      return {
+        id: p.id,
+        title: p.title,
+        status: 'ok',
+        counts: d?.counts ?? emptyCounts(),
+        sessions: d?.sessions ?? 0,
+      }
+    }
+    return {
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      ...(p.detail && { detail: p.detail }),
+    }
+  })
+
+  const base = buildReportFromRows({
+    from,
+    to,
+    zone,
+    lane,
+    rows: winners.map(w => w.row),
+  })
+  return { ...base, devices }
 }

@@ -4,12 +4,19 @@
 // node-undo, so the slow parts of the three run side by side.
 import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createNodeStore } from '../../src/adapters/node-store.ts'
 import { ceilingFor, nodeLookScript, nodePlan, nodeRunScript, nodeUndoPlan } from '../../src/core/node-plan.ts'
-import { herdrUnit, linkFence, linkKeysLine, profileBlock, sliceDropIn } from '../../src/core/node-texts.ts'
+import {
+  herdrUnit,
+  linkFence,
+  linkKeysLine,
+  profileBlock,
+  sliceDropIn,
+  tmpdirDropIn,
+} from '../../src/core/node-texts.ts'
 import { nodeConfig } from '../../src/core/nodes.ts'
 import { sh } from '../support/fake-root.ts'
 import { LINK_KEY, nodeServer, stepsOf, TOKEN, TOKEN_HASH } from '../support/node-root.ts'
@@ -28,6 +35,7 @@ test.skipIf(!sh)(
       const scripts: [string, string][] = [['look', nodeLookScript({ port: 12430, linkKey: LINK_KEY })]]
       for (const [name, over, facts] of [
         ['apply', {}, f],
+        ['apply-tmpfs', {}, { ...f, tmpTmpfs: true }],
         ['apply-packages', { packages: true }, f],
         ['apply-copy', {}, { ...f, serverBun: { path: '/usr/local/bin/bun', version: '1.4.5' } }],
       ] as const) {
@@ -45,6 +53,8 @@ test.skipIf(!sh)(
           { kind: 'user' as const, name: 'agent-board' as const },
           { kind: 'linger' as const },
           { kind: 'slice' as const, uid: 1001 },
+          { kind: 'tmpdir' as const },
+          { kind: 'tmp-mount' as const },
           { kind: 'unit' as const },
           { kind: 'keysdir' as const },
           { kind: 'keys' as const },
@@ -85,6 +95,7 @@ test.skipIf(!sh)(
       memTotalMb: 7957,
       memAvailableMb: 7128,
       systemd: true,
+      tmpTmpfs: false,
       sudo: 'root',
       user: 'none',
       linkUser: 'none',
@@ -144,6 +155,7 @@ describe.skipIf(!sh)('Apply on the fake root', () => {
         'plugin',
         'config',
         'install',
+        'tmpdir',
         'unit',
         'link',
         'hello',
@@ -176,6 +188,7 @@ describe.skipIf(!sh)('Apply on the fake root', () => {
         { kind: 'user', name: 'agent-board' },
         { kind: 'slice', uid: 900 },
         { kind: 'linger' },
+        { kind: 'tmpdir' },
         { kind: 'unit' },
         { kind: 'user', name: 'agent-board-link' },
         { kind: 'keysdir' },
@@ -186,6 +199,12 @@ describe.skipIf(!sh)('Apply on the fake root', () => {
     // the node user's home, written by that user
     const home = s.root.home()
     expect(home['/home/agent-board/.config/systemd/user/herdr.service']).toBe(herdrUnit())
+    expect(home['/home/agent-board/.config/systemd/user/herdr.service.d/tmpdir.conf']).toBe(
+      tmpdirDropIn().replaceAll('/home/agent-board', `${R}/home/agent-board`),
+    )
+    expect(existsSync(s.root.path('/home/agent-board/.cache/tmp'))).toBe(true)
+    if (process.platform !== 'win32')
+      expect(statSync(s.root.path('/home/agent-board/.cache/tmp')).mode & 0o777).toBe(0o700)
     expect(home['/home/agent-board/.profile']).toBe(profileBlock())
     expect(JSON.parse(home['/home/agent-board/.config/herdr/plugins/config/agent-board/config.json'] ?? '')).toEqual({
       node: { id: 'server-1', port: 12430 },
@@ -216,6 +235,7 @@ describe.skipIf(!sh)('Apply on the fake root', () => {
       ]),
     )
     const log = s.root.log()
+    expect(log).not.toContain('tmp.mount')
     for (const line of [
       'loginctl enable-linger agent-board',
       'systemctl daemon-reload',
@@ -253,6 +273,7 @@ describe.skipIf(!sh)('Apply on the fake root', () => {
         'plugin',
         'config',
         'install',
+        'tmpdir',
         'unit',
         'link',
       ].map(id => `${id} skip`),
@@ -275,4 +296,65 @@ describe.skipIf(!sh)('Apply on the fake root', () => {
     ])
       expect([changing, more.includes(changing)]).toEqual([changing, false])
   }, 240_000)
+
+  test('tmpfs /tmp: Look sees it, Apply makes drop-in + dir and masks tmp.mount, second Apply skips both', () => {
+    const s = nodeServer({ tmpTmpfs: true })
+    expect(s.look().tmpTmpfs).toBe(true)
+    const run = s.apply({ only: ['user', 'tmpdir', 'tmp-mount'] })
+    expect(run.result).toBe('applied')
+    expect(stepsOf(run)).toEqual(['check ok', 'user ok', 'tmpdir ok', 'tmp-mount ok'])
+    expect(existsSync(s.root.path('/home/agent-board/.cache/tmp'))).toBe(true)
+    expect(s.root.home()['/home/agent-board/.config/systemd/user/herdr.service.d/tmpdir.conf']).toBe(
+      tmpdirDropIn().replaceAll('/home/agent-board', `${s.root.R}/home/agent-board`),
+    )
+    expect(existsSync(s.root.path('/state/masked-tmp.mount'))).toBe(true)
+    expect(s.root.log().split('\n')).toContain('systemctl mask tmp.mount')
+    expect(s.record()?.items).toEqual([
+      { kind: 'user', name: 'agent-board' },
+      { kind: 'tmpdir' },
+      { kind: 'tmp-mount' },
+    ])
+    const logged = s.root.log().length
+    const again = s.apply({ only: ['user', 'tmpdir', 'tmp-mount'] })
+    expect(again.result).toBe('applied')
+    expect(stepsOf(again)).toEqual(['check ok', 'user skip', 'tmpdir skip', 'tmp-mount skip'])
+    expect(s.root.log().slice(logged)).not.toContain('systemctl mask')
+  }, 60_000)
+})
+
+describe.skipIf(!sh)('the plugin step and a git checkout (#793, #795)', () => {
+  const HOME = '/home/agent-board'
+  test('a plugin folder, a .old or a .new that holds a .git: the step fails in words and every one of them is kept', () => {
+    const s = nodeServer()
+    expect(s.apply().result).toBe('applied')
+    const put = (rel: string, data: string): void => {
+      mkdirSync(dirname(s.root.path(`${HOME}/${rel}`)), { recursive: true })
+      writeFileSync(s.root.path(`${HOME}/${rel}`), data)
+    }
+    for (const [d, rel] of [
+      ['agent-board', 'agent-board/.git/HEAD'],
+      ['agent-board.old', 'agent-board.old/.git/HEAD'],
+      ['agent-board.new', 'agent-board.new/.git'],
+    ] as const) {
+      // the plugin no longer holds the archive the board sends: its step runs again
+      rmSync(s.root.path(`${HOME}/agent-board/.archive-sha256`), { force: true })
+      put(rel, 'ref')
+      put(`${d}/mine.txt`, 'mine')
+      const run = s.apply({ only: ['plugin'] })
+      expect(stepsOf(run)).toContain('plugin fail')
+      expect(run.result).not.toBe('applied')
+      expect(run.said.join('\n')).toContain(`${d} holds a git checkout (.git): it is kept`)
+      expect(readFileSync(s.root.path(`${HOME}/${rel}`), 'utf8')).toBe('ref')
+      expect(readFileSync(s.root.path(`${HOME}/${d}/mine.txt`), 'utf8')).toBe('mine')
+      // the plugin's own files are where they were
+      expect(readFileSync(s.root.path(`${HOME}/agent-board/package.json`), 'utf8')).toBe('{"name":"agent-board"}\n')
+      rmSync(s.root.path(`${HOME}/${d}`), { recursive: true, force: true })
+      if (d === 'agent-board') put('agent-board/package.json', '{"name":"agent-board"}\n')
+    }
+    // with none of them left, the step runs as before and puts the plugin in place
+    rmSync(s.root.path(`${HOME}/agent-board/.archive-sha256`), { force: true })
+    const again = s.apply({ only: ['plugin'] })
+    expect(stepsOf(again)).toContain('plugin ok')
+    expect(existsSync(s.root.path(`${HOME}/agent-board/.archive-sha256`))).toBe(true)
+  }, 120_000)
 })

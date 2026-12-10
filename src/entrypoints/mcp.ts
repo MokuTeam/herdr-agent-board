@@ -26,8 +26,8 @@ export interface AgentsMcpOptions {
   version: string
   /** Lists all reachable sessions on the board (`board agents`). */
   listAgents: () => Promise<ThreadRun>
-  /** Queues a message to a session on the board (`board send <to> <message>`). */
-  sendMessage: (to: string, message: string) => Promise<ThreadRun>
+  /** Queues a message to a session on the board (`board send [--now] <to> <message>`). */
+  sendMessage: (to: string, message: string, opts?: { now?: boolean }) => Promise<ThreadRun>
 }
 
 const STATUSES = ['next', 'doing', 'waiting', 'owner', 'done', 'dropped']
@@ -47,12 +47,16 @@ export const AGENT_TOOLS = [
   {
     name: 'SendMessage',
     description:
-      'Send a message to another session on the board (Claude, Antigravity, pi, Codex, or on a connected device). The board types it in once the target session is free, waking it first if it sleeps; the reply comes back as a board reminder.',
+      'Send a message to another session on the board (Claude, Antigravity, pi, Codex, or on a connected device). The board types it in once the target session is free, waking it first if it sleeps; the reply comes back as a board reminder. Set now: true for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
         to: { type: 'string', description: 'Target session name, "Name [ref]", or key from ListAgents' },
         message: { type: 'string', description: 'Message text to send (at most 2000 characters)' },
+        now: {
+          type: 'boolean',
+          description: 'urgent only: type in mid-turn right away; falls back to the queue if not possible',
+        },
       },
       required: ['to', 'message'],
       additionalProperties: false,
@@ -83,7 +87,7 @@ export const TOOLS = [
   {
     name: 'thread',
     description:
-      "Write to the board's threads: new (a thread), post (progress, status, summary, files), ask (a question for the owner), set (title, assignee, parent), watch. Returns the one line `board thread` prints.",
+      "Write to the board's threads: new (a thread), post (progress, status, summary, files, notify), ask (a question for the owner), set (title, assignee, parent), watch. Returns the one line `board thread` prints.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -96,6 +100,11 @@ export const TOOLS = [
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
         parent: { type: 'string', description: 'new, set: the parent thread key' },
         files: { type: 'array', items: { type: 'string' }, maxItems: 5, description: 'post: paths of reports' },
+        notify: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'post, new: sessions to notify at once (name or key)',
+        },
       },
       required: ['op'],
       additionalProperties: false,
@@ -104,16 +113,16 @@ export const TOOLS = [
 ] as const
 
 /** A call's refusal before the command runs: the argument named, and why. */
-class Bad extends Error {}
+export class Bad extends Error {}
 
-const str = (v: unknown, name: string): string | undefined => {
+export const str = (v: unknown, name: string): string | undefined => {
   if (v === undefined || v === null) return undefined
   if (typeof v !== 'string') throw new Bad(`${name} must be a string`)
   return v
 }
 
 /** A key, lane, session or parent: a word, never one that would read as a flag. */
-const word = (v: unknown, name: string): string | undefined => {
+export const word = (v: unknown, name: string): string | undefined => {
   const s = str(v, name)?.trim()
   if (s === undefined || s === '') return undefined
   if (s.startsWith('-') || /\s/.test(s)) throw new Bad(`${name}: "${s}" is not a ${name}`)
@@ -121,7 +130,7 @@ const word = (v: unknown, name: string): string | undefined => {
 }
 
 /** A session reference for `to`: allows spaces (e.g. "anna [1a2b3c4d]"), rejects flags and control characters. */
-const targetWord = (v: unknown, name: string): string | undefined => {
+export const targetWord = (v: unknown, name: string): string | undefined => {
   const s = str(v, name)?.trim()
   if (s === undefined || s === '') return undefined
   // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars in session references
@@ -170,6 +179,15 @@ export function writeArgv(a: Record<string, unknown>): string[] {
   const summary = str(a.summary, 'summary')
   const files = a.files === undefined ? [] : a.files
   if (!Array.isArray(files) || !files.every(f => typeof f === 'string')) throw new Bad('files must be paths')
+  if (a.notify !== undefined && !Array.isArray(a.notify)) throw new Bad('notify must be session names or keys')
+  const notify = Array.isArray(a.notify)
+    ? a.notify.map(n => {
+        const s = targetWord(n, 'notify')
+        if (s === undefined) throw new Bad('notify cannot contain blank entries')
+        return s
+      })
+    : []
+  if (notify.length && op !== 'post' && op !== 'new') throw new Bad('notify goes with post or new')
   if (op === 'new') {
     if (!title?.trim()) throw new Bad('new needs a title')
     return [
@@ -177,6 +195,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       ...(parent ? ['--parent', parent] : []),
       ...(to ? ['--to', to] : []),
       ...(status === 'doing' && !to ? ['--doing'] : []),
+      ...notify.flatMap(n => ['--notify', n]),
       '--',
       title,
     ]
@@ -188,6 +207,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       ...(status ? ['--status', status] : []),
       ...(summary !== undefined ? ['--summary', summary] : []),
       ...files.flatMap(f => ['--file', f as string]),
+      ...notify.flatMap(n => ['--notify', n]),
       ...(text ? ['--', text] : []),
     ]
   if (op === 'ask') {
@@ -216,14 +236,15 @@ interface Request {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const PROTOCOL = '2025-06-18'
 
-type ToolAnswer = { content: { type: 'text'; text: string }[]; isError?: true }
+export type ToolAnswer = { content: { type: 'text'; text: string }[]; isError?: true }
 
-function toToolAnswer(r: ThreadRun): ToolAnswer {
+export function toToolAnswer(r: ThreadRun): ToolAnswer {
   const text = [...r.out, ...r.err].join('\n').trim() || (r.code === 0 ? 'ok' : 'failed')
   return { content: [{ type: 'text', text }], ...(r.code !== 0 && { isError: true as const }) }
 }
 
-function jsonRpcServer(o: {
+/** JSON-RPC 2.0 for MCP over one message at a time: the stdio servers here and the board's HTTP one (#813). */
+export function jsonRpcServer(o: {
   version: string
   tools: readonly unknown[]
   call: (name: unknown, args: Record<string, unknown>) => Promise<ToolAnswer>
@@ -308,9 +329,12 @@ export function createAgentsMcpServer(o: AgentsMcpOptions): { handle(line: strin
         if (name === 'SendMessage') {
           const to = str(args.to, 'to')?.trim()
           const message = str(args.message, 'message')
+          if (args.now !== undefined && typeof args.now !== 'boolean') throw new Bad('now must be a boolean')
           if (!to) throw new Bad('SendMessage needs to: the target session name or key')
           if (!message?.trim()) throw new Bad('SendMessage needs message: the text to send')
-          return toToolAnswer(await o.sendMessage(to, message))
+          return toToolAnswer(
+            args.now === true ? await o.sendMessage(to, message, { now: true }) : await o.sendMessage(to, message),
+          )
         }
         throw new Bad(`no tool "${String(name)}": ListAgents or SendMessage`)
       } catch (err) {

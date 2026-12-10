@@ -8,18 +8,25 @@
 //    that the master subscribes to (services/nodes/pilot-bridge.ts), so no inbound connection from
 //    node to master is ever needed (works behind NAT and ssh/relay links).
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
+import { isRecord, readJson, replaceFile } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import { t } from '../../core/lang.ts'
-import { callable } from '../../core/mokupilot.ts'
+import { callHarnessOf } from '../../core/mokupilot.ts'
 import { nodeConfig } from '../../core/nodes.ts'
 import {
   isPilotCallId,
+  MAX_BRIDGE_STREAM_BATCH_BYTES,
   PILOT_BRIDGE_INLINE_BYTES,
+  PILOT_BRIDGE_STREAM_HEADER,
+  PILOT_BRIDGE_STREAM_NDJSON,
   type PilotBridgeOp,
   type PilotBridgeRequest,
+  type PilotHarness,
   type PilotSessionSummary,
   parseBridgeResponse,
   parseBridgeStreamChunk,
@@ -44,6 +51,7 @@ export interface NodePilotBridge {
   reqBody(reqId: string): Response
   respond(reqId: string, rawBody: unknown): Answer
   streamChunk(streamId: string, rawBody: unknown, signal?: AbortSignal): Promise<Answer>
+  streamNdjson(streamId: string, body: ReadableStream<Uint8Array> | null, signal?: AbortSignal): Promise<Answer>
 
   // Local MokuPilot-facing endpoints (server/routes/pilot-call.ts)
   open(rawBody: unknown): Promise<Response>
@@ -59,6 +67,8 @@ export interface NodePilotBridge {
   ): Promise<Response>
   uploadFiles(grant: NodeBridgeGrant, rawBody: string): Promise<Response>
   deliverReport(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
+  deliverCallStart(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
+  deliverCallEnd(grant: NodeBridgeGrant, rawBody: unknown): Promise<Response>
   end(grant: NodeBridgeGrant): Promise<Response>
   sync(): void
   close(): void
@@ -74,6 +84,7 @@ export interface NodePilotBridgeDeps {
   home?: string
   platform?: string
   env?: Record<string, string | undefined>
+  stateDir?: string
   grantTtlMs?: number
   rpcTimeoutMs?: number
   startTimeoutMs?: number
@@ -87,10 +98,18 @@ interface PendingRpc {
 }
 
 interface ActiveStream {
+  readonly signal: AbortSignal
   write(chunk: string, signal?: AbortSignal): Promise<boolean>
   end(): void
   abort(): void
 }
+
+interface PersistedBridgeGrants {
+  version: 1
+  grants: NodeBridgeGrant[]
+}
+
+export const pilotBridgeGrantsFile = (dir = stateDir()): string => join(dir, 'pilot-bridge-grants.json')
 
 const DEFAULT_GRANT_TTL_MS = 6 * 3600 * 1000
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
@@ -135,6 +154,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
   const encoder = new TextEncoder()
   const clients = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const grants = new Map<string, NodeBridgeGrant>()
+  const grantsFile = pilotBridgeGrantsFile(deps.stateDir)
   const pendingRpcs = new Map<string, PendingRpc>()
   const pendingBodies = new Map<string, string>()
   const expiredStarts = new Map<string, { grantId: string; at: number }>()
@@ -142,7 +162,62 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
   let ping: ReturnType<typeof setInterval> | null = null
   let closed = false
 
-  const enabled = (): boolean => nodeConfig(deps.cfg.node)?.pilotBridge === true
+  const enabled = (): boolean => {
+    const nc = nodeConfig(deps.cfg.node)
+    return nc !== null && nc.pilotBridge !== false
+  }
+
+  function saveGrants(): void {
+    try {
+      if (grants.size === 0) {
+        if (existsSync(grantsFile)) rmSync(grantsFile, { force: true })
+        return
+      }
+      mkdirSync(dirname(grantsFile), { recursive: true })
+      const payload: PersistedBridgeGrants = { version: 1, grants: [...grants.values()] }
+      replaceFile(grantsFile, JSON.stringify(payload), undefined, 0o600)
+    } catch (err) {
+      deps.log(`pilot-bridge: saving grants failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  function loadGrants(): void {
+    if (!enabled() || !existsSync(grantsFile)) return
+    const raw = readJson(grantsFile, isRecord)
+    if (raw?.version !== 1 || !Array.isArray(raw.grants)) {
+      deps.log('pilot-bridge: ignoring malformed persisted grants file')
+      return
+    }
+    const now = Date.now()
+    let dirty = false
+    for (const entry of raw.grants) {
+      if (
+        !isRecord(entry) ||
+        !isPilotCallId(entry.id) ||
+        typeof entry.token !== 'string' ||
+        !entry.token ||
+        !isPilotCallId(entry.remoteGrantId) ||
+        typeof entry.expiresAt !== 'number' ||
+        !Number.isFinite(entry.expiresAt)
+      ) {
+        dirty = true
+        continue
+      }
+      if (entry.expiresAt <= now) {
+        dirty = true
+        continue
+      }
+      grants.set(entry.id, {
+        id: entry.id,
+        token: entry.token,
+        remoteGrantId: entry.remoteGrantId,
+        expiresAt: entry.expiresAt,
+      })
+    }
+    if (dirty) saveGrants()
+  }
+
+  loadGrants()
 
   function disconnectAll(): void {
     if (ping) {
@@ -159,10 +234,17 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     clients.clear()
   }
 
-  function sweepGrants(): void {
+  function sweepGrants(persist = true): void {
     const now = Date.now()
-    for (const [id, g] of grants) if (g.expiresAt <= now) grants.delete(id)
+    let removed = false
+    for (const [id, g] of grants) {
+      if (g.expiresAt <= now) {
+        grants.delete(id)
+        removed = true
+      }
+    }
     for (const [id, s] of expiredStarts) if (now - s.at > EXPIRED_START_TTL_MS) expiredStarts.delete(id)
+    if (removed && persist) saveGrants()
   }
 
   function timeoutFor(op: PilotBridgeOp): number {
@@ -254,7 +336,23 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
     })
   }
 
-  function localOpenResponse(session: string, cwd: string, profile: string, item?: Item): Response {
+  function localOpenResponse(
+    session: string,
+    cwd: string,
+    profile: string,
+    item?: Item,
+    harness?: PilotHarness,
+  ): Response {
+    if (harness === 'agy') {
+      return jsonRes(200, {
+        ok: true,
+        locality: 'local',
+        session,
+        cwd,
+        profile: '',
+        harness: 'agy',
+      })
+    }
     const set = deps.profiles()
     const profItem = { profile: profile || item?.profile || null, profileFolder: item?.profileFolder ?? '' }
     const prof = callProfileEnv(profItem, set, { env, home, platform })
@@ -277,7 +375,9 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
   function localSessions(): PilotSessionSummary[] {
     const out: PilotSessionSummary[] = []
     for (const it of deps.items()) {
-      if (it.call || it.day || it.movedTo || !callable(it)) continue
+      if (it.call || it.day || it.movedTo) continue
+      const h = callHarnessOf(it)
+      if (!h) continue
       out.push({
         key: it.key,
         session: String(it.session),
@@ -287,9 +387,40 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
         category: it.category,
         profile: it.profile ?? null,
         status: it.status,
+        ...(h === 'agy' && { harness: h }),
       })
     }
     return out
+  }
+
+  async function applyStreamChunk(
+    streamId: string,
+    active: ActiveStream,
+    rawBody: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ answer: Answer; done: boolean }> {
+    const chunk = parseBridgeStreamChunk(rawBody)
+    if (!chunk) return { answer: { status: 400, body: { ok: false, error: 'invalid stream chunk' } }, done: false }
+    let payload = ''
+    if (chunk.events) {
+      for (const ev of chunk.events) payload += `event: ${ev.name}\ndata: ${ev.data}\n\n`
+    }
+    if (chunk.error) {
+      payload += `event: exit\ndata: ${JSON.stringify({ code: -1, stderr: chunk.error })}\n\n`
+    }
+    if (payload) {
+      const ok = await active.write(payload, signal)
+      if (!ok) {
+        activeStreams.delete(streamId)
+        active.abort()
+        return { answer: { status: 404, body: { ok: false, error: 'stream closed' } }, done: false }
+      }
+    }
+    if (chunk.done) {
+      activeStreams.delete(streamId)
+      active.end()
+    }
+    return { answer: { status: 200, body: { ok: true } }, done: chunk.done === true }
   }
 
   return {
@@ -341,6 +472,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store',
           connection: 'keep-alive',
+          [PILOT_BRIDGE_STREAM_HEADER]: PILOT_BRIDGE_STREAM_NDJSON,
         },
       })
     },
@@ -395,28 +527,111 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       if (!isPilotCallId(streamId)) return { status: 404, body: { ok: false, error: 'not found' } }
       const active = activeStreams.get(streamId)
       if (!active) return { status: 404, body: { ok: false, error: 'stream closed' } }
-      const chunk = parseBridgeStreamChunk(rawBody)
-      if (!chunk) return { status: 400, body: { ok: false, error: 'invalid stream chunk' } }
-      let payload = ''
-      if (chunk.events) {
-        for (const ev of chunk.events) payload += `event: ${ev.name}\ndata: ${ev.data}\n\n`
+      return (await applyStreamChunk(streamId, active, rawBody, signal)).answer
+    },
+
+    async streamNdjson(streamId, body, signal) {
+      if (!isPilotCallId(streamId)) return { status: 404, body: { ok: false, error: 'not found' } }
+      const active = activeStreams.get(streamId)
+      if (!active) return { status: 404, body: { ok: false, error: 'stream closed' } }
+      if (!body) return { status: 400, body: { ok: false, error: 'invalid stream body' } }
+
+      const combinedAc = new AbortController()
+      const abortCombined = (): void => combinedAc.abort()
+      if (signal?.aborted || active.signal.aborted) combinedAc.abort()
+      else {
+        signal?.addEventListener('abort', abortCombined, { once: true })
+        active.signal.addEventListener('abort', abortCombined, { once: true })
       }
-      if (chunk.error) {
-        payload += `event: exit\ndata: ${JSON.stringify({ code: -1, stderr: chunk.error })}\n\n`
+
+      const reader = body.getReader()
+      const stopReader = (): void => void reader.cancel().catch(() => {})
+      if (combinedAc.signal.aborted) stopReader()
+      else combinedAc.signal.addEventListener('abort', stopReader, { once: true })
+
+      const maxLineBytes = MAX_BRIDGE_STREAM_BATCH_BYTES + 4096
+      const decoder = new TextDecoder()
+      let lineParts: Uint8Array[] = []
+      let pendingBytes = 0
+
+      const processLineBytes = async (bytes: Uint8Array): Promise<{ answer: Answer; done: boolean } | null> => {
+        const text = decoder.decode(bytes).trim()
+        if (!text) return null
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(text)
+        } catch {
+          return { answer: { status: 400, body: { ok: false, error: 'invalid stream chunk' } }, done: false }
+        }
+        return await applyStreamChunk(streamId, active, parsed, combinedAc.signal)
       }
-      if (payload) {
-        const ok = await active.write(payload, signal)
-        if (!ok) {
-          activeStreams.delete(streamId)
-          active.abort()
+
+      try {
+        for (;;) {
+          if (combinedAc.signal.aborted) {
+            return { status: 404, body: { ok: false, error: 'stream closed' } }
+          }
+          const next = await reader.read()
+          if (next.done) {
+            if (pendingBytes > 0) {
+              const tail = lineParts.length === 1 && lineParts[0] ? lineParts[0] : Buffer.concat(lineParts)
+              lineParts = []
+              pendingBytes = 0
+              const res = await processLineBytes(tail)
+              if (res && (res.answer.status !== 200 || res.done)) return res.answer
+            }
+            return combinedAc.signal.aborted && active.signal.aborted
+              ? { status: 404, body: { ok: false, error: 'stream closed' } }
+              : { status: 200, body: { ok: true } }
+          }
+          const chunk = next.value
+          let start = 0
+          for (;;) {
+            const nl = chunk.indexOf(0x0a, start)
+            if (nl < 0) {
+              const remLen = chunk.byteLength - start
+              if (remLen > 0) {
+                if (pendingBytes + remLen > maxLineBytes) {
+                  return { status: 413, body: { ok: false, error: 'too-big' } }
+                }
+                lineParts.push(start === 0 ? chunk : chunk.subarray(start))
+                pendingBytes += remLen
+              }
+              break
+            }
+            const sliceLen = nl - start
+            if (pendingBytes + sliceLen > maxLineBytes) {
+              return { status: 413, body: { ok: false, error: 'too-big' } }
+            }
+            let lineBytes: Uint8Array
+            if (lineParts.length === 0) {
+              lineBytes = chunk.subarray(start, nl)
+            } else {
+              if (sliceLen > 0) lineParts.push(chunk.subarray(start, nl))
+              lineBytes = Buffer.concat(lineParts)
+              lineParts = []
+              pendingBytes = 0
+            }
+            start = nl + 1
+            const res = await processLineBytes(lineBytes)
+            if (res && (res.answer.status !== 200 || res.done)) return res.answer
+            if (combinedAc.signal.aborted) {
+              return { status: 404, body: { ok: false, error: 'stream closed' } }
+            }
+          }
+        }
+      } catch (err) {
+        if (combinedAc.signal.aborted) {
           return { status: 404, body: { ok: false, error: 'stream closed' } }
         }
+        throw err
+      } finally {
+        signal?.removeEventListener('abort', abortCombined)
+        active.signal.removeEventListener('abort', abortCombined)
+        combinedAc.signal.removeEventListener('abort', stopReader)
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
       }
-      if (chunk.done) {
-        activeStreams.delete(streamId)
-        active.end()
-      }
-      return { status: 200, body: { ok: true } }
     },
 
     async open(rawBody) {
@@ -429,25 +644,41 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       const lower = parsed.session.toLowerCase()
       const localItem = deps
         .items()
-        .find(i => !i.call && !i.day && !i.movedTo && callable(i) && String(i.session).toLowerCase() === lower)
-      let foreignCwdFallback: { cwd: string; profile: string } | null = null
+        .find(i => !i.call && !i.day && !i.movedTo && !!callHarnessOf(i) && String(i.session).toLowerCase() === lower)
+      const itemHarness = localItem ? callHarnessOf(localItem) : null
+      let activeHarness: PilotHarness | undefined = itemHarness === 'agy' ? 'agy' : undefined
+      let foreignCwdFallback: { cwd: string; profile: string; harness?: PilotHarness } | null = null
 
       if (!parsed.device || (selfId && parsed.device === selfId)) {
         const movedAway = !localItem && !!readCard(parsed.session)?.moved
-        const check = await deps.localPilotCall.check({
+        let check = await deps.localPilotCall.check({
           session: parsed.session,
           cwd: parsed.cwd || localItem?.cwd || '',
           profile: localItem?.profile || '',
           profileFolder: localItem?.profileFolder || '',
+          ...(activeHarness && { harness: activeHarness }),
         })
+        if (!localItem && check.status === 404) {
+          const agyCheck = await deps.localPilotCall.check({
+            session: parsed.session,
+            cwd: parsed.cwd || '',
+            profile: '',
+            profileFolder: '',
+            harness: 'agy',
+          })
+          if (agyCheck.status === 200) {
+            check = agyCheck
+            activeHarness = 'agy'
+          }
+        }
         const checkBody = check.body as Record<string, unknown>
         if (!movedAway && check.status === 200 && checkBody.ok === true && typeof checkBody.cwd === 'string') {
           const profile = typeof checkBody.profile === 'string' ? checkBody.profile : localItem?.profile || ''
           const foreignCwd = !parsed.device && !!parsed.cwd && !localItem && !isDir(parsed.cwd) && clients.size > 0
           if (!foreignCwd) {
-            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem)
+            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem, activeHarness)
           }
-          foreignCwdFallback = { cwd: checkBody.cwd, profile }
+          foreignCwdFallback = { cwd: checkBody.cwd, profile, ...(activeHarness && { harness: activeHarness }) }
         }
         if (parsed.device && selfId && parsed.device === selfId) {
           return jsonRes(check.status, check.body)
@@ -456,7 +687,13 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
 
       if (!clients.size) {
         if (foreignCwdFallback) {
-          return localOpenResponse(parsed.session, foreignCwdFallback.cwd, foreignCwdFallback.profile, localItem)
+          return localOpenResponse(
+            parsed.session,
+            foreignCwdFallback.cwd,
+            foreignCwdFallback.profile,
+            localItem,
+            foreignCwdFallback.harness,
+          )
         }
         return jsonRes(503, { ok: false, error: t('mokupilot.err.masterOffline') })
       }
@@ -470,21 +707,23 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
 
       if (res.status === 200 && data?.ok === true) {
         if (data.locality === 'local') {
+          const remoteHarness: PilotHarness | undefined = data.harness === 'agy' ? 'agy' : activeHarness
           const check = await deps.localPilotCall.check({
             session: parsed.session,
             cwd: parsed.cwd || (typeof data.cwd === 'string' ? data.cwd : '') || localItem?.cwd || '',
             profile: localItem?.profile || '',
             profileFolder: localItem?.profileFolder || '',
+            ...(remoteHarness && { harness: remoteHarness }),
           })
           const checkBody = check.body as Record<string, unknown>
           if (check.status === 200 && checkBody.ok === true && typeof checkBody.cwd === 'string') {
             const profile = typeof checkBody.profile === 'string' ? checkBody.profile : localItem?.profile || ''
-            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem)
+            return localOpenResponse(parsed.session, checkBody.cwd, profile, localItem, remoteHarness)
           }
           return jsonRes(check.status, check.body)
         }
         if (data.locality === 'remote' && isPilotCallId(data.grantId)) {
-          sweepGrants()
+          sweepGrants(false)
           const id = randomBytes(16).toString('base64url')
           const token = randomBytes(32).toString('base64url')
           grants.set(id, {
@@ -493,6 +732,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
             remoteGrantId: data.grantId,
             expiresAt: Date.now() + grantTtlMs,
           })
+          saveGrants()
           const url = `http://127.0.0.1:${deps.port()}/api/mokupilot/node-call/${id}`
           return jsonRes(200, {
             ok: true,
@@ -503,12 +743,19 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
             parent: data.parent,
             session: data.session,
             cwd: data.cwd,
+            ...(data.harness === 'agy' && { harness: 'agy' }),
           })
         }
       }
 
       if (res.status === 404 && foreignCwdFallback) {
-        return localOpenResponse(parsed.session, foreignCwdFallback.cwd, foreignCwdFallback.profile, localItem)
+        return localOpenResponse(
+          parsed.session,
+          foreignCwdFallback.cwd,
+          foreignCwdFallback.profile,
+          localItem,
+          foreignCwdFallback.harness,
+        )
       }
 
       return new Response(text, {
@@ -549,6 +796,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
         return new Response(null, { status: 499 })
       }
       const streamId = newId()
+      const streamAbort = new AbortController()
       let ended = false
       let eof = false
       let pingTimer: ReturnType<typeof setInterval> | null = null
@@ -564,6 +812,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       const cleanup = (notifyMaster: boolean): void => {
         if (ended) return
         ended = true
+        streamAbort.abort()
         queue.length = 0
         queuedBytes = 0
         activeStreams.delete(streamId)
@@ -647,6 +896,7 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
             req.signal.addEventListener('abort', onAbort, { once: true })
 
             activeStreams.set(streamId, {
+              signal: streamAbort.signal,
               write,
               end: () => {
                 if (ended || eof) return
@@ -706,14 +956,26 @@ export function createNodePilotBridge(deps: NodePilotBridgeDeps): NodePilotBridg
       return rpc('report', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
     },
 
+    deliverCallStart(grant, rawBody) {
+      return rpc('call-start', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
+    },
+
+    deliverCallEnd(grant, rawBody) {
+      return rpc('call-end', { grantId: grant.remoteGrantId, body: JSON.stringify(rawBody ?? {}) })
+    },
+
     async end(grant) {
-      grants.delete(grant.id)
+      if (grants.delete(grant.id)) saveGrants()
       if (!clients.size) return jsonRes(200, { ok: true })
       return rpc('end', { grantId: grant.remoteGrantId, body: '{}' })
     },
 
     sync() {
-      if (!enabled()) disconnectAll()
+      if (!enabled()) {
+        const had = grants.size > 0
+        disconnectAll()
+        if (had || existsSync(grantsFile)) saveGrants()
+      }
     },
 
     close() {

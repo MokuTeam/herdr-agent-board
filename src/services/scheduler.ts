@@ -53,20 +53,31 @@
 import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
-import { herdr } from '../adapters/herdr.ts'
+import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
+import { busyForIdle } from '../core/board.ts'
+import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
-import { parseNodeKey } from '../core/nodes.ts'
+import { matchNodeKey, nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
 import { profileLabel, sessionProfile } from '../core/profiles.ts'
-import { cleanText, NODE_OFFLINE_WHY, promptOf, type ScheduleEntry, targetOf } from '../core/schedule-rules.ts'
+import { inQuietWindow, quietWindowOf } from '../core/quiet-window.ts'
+import {
+  CODEX_DELIVERY_UNKNOWN,
+  cleanText,
+  NODE_OFFLINE_WHY,
+  promptOf,
+  type ScheduleEntry,
+  targetOf,
+} from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
 import { watchesConfig } from '../core/watches.ts'
-import { nextRun } from '../core/when.ts'
+import { nextRun, scheduleZone } from '../core/when.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { type ActionResult, checkWake, readyToSleep, send, sleepSession, wake } from './actions.ts'
@@ -75,10 +86,29 @@ import { collect } from './board.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
 import { moveAsleep, moveTarget } from './move.ts'
+import type { Link } from './nodes/link.ts'
+import {
+  CONTINUATION_KIND,
+  CONTINUATION_NOTICE,
+  CONTINUATION_TIMEOUT_MS,
+  continuationNoticeReady,
+  continuationPrompt,
+  continuationReady,
+  recoverContinuations,
+  retireContinuation,
+  settleContinuation,
+} from './thread-continuation.ts'
 import { currentWakeMode } from './wake/mode.ts'
 import { watchPass } from './watches.ts'
 import { recordOwnerPostFailure } from './work-threads.ts'
 import type { Verifier } from './work-verify.ts'
+import { passScopedWorkdeskReminders } from './workdesk-node-reminders.ts'
+import {
+  deliverScheduledWorkdeskReminder,
+  deliverWokenWorkdeskReminder,
+  workdeskSleeperReminders,
+  workdeskSleeperTarget,
+} from './workdesk-worker-reminders.ts'
 
 // A run on its way (waking a session takes up to three minutes) holds its claim this long.
 const CLAIM_MS = 5 * 60_000
@@ -129,6 +159,10 @@ export type RemoteSent =
       draft?: boolean
       offline?: boolean
       end?: boolean
+      deliveryUnknown?: true
+      beforeSend?: true
+      /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
+      moving?: boolean
     }
 
 /**
@@ -141,7 +175,14 @@ export interface RemoteDelivery {
   send(
     key: string,
     text: string,
-    o: { requestId: string; idle: boolean; noWake: boolean; draft?: boolean },
+    o: {
+      requestId: string
+      idle: boolean
+      noWake: boolean
+      draft?: boolean
+      verifyDelivery?: boolean
+      continuationBudgetMs?: number
+    },
   ): Promise<RemoteSent>
 }
 
@@ -158,6 +199,7 @@ export function startScheduler({
   remote,
   remoteItems,
   verify,
+  workdeskNodeLink,
 }: {
   deps: Deps
   onChange?: () => void
@@ -166,6 +208,7 @@ export function startScheduler({
   remoteItems?: () => readonly Item[]
   /** Verified done (#492, services/work-verify.ts): its sweep on every tick, its `verify` entries. */
   verify?: Verifier
+  workdeskNodeLink?: (device: string) => Pick<Link, 'fetch'> | null
 }): {
   stop(): void
   /** Pause scheduled ticks during a master handover (#697). */
@@ -193,8 +236,10 @@ export function startScheduler({
   const heldDevices = new Set<string>()
   const wokenDevices = new Set<string>()
   let waking = 0
+  let quietNote = '' // what the log last said about the quiet window
   let timer: ReturnType<typeof setTimeout> | undefined
   let ticking = false
+  let scopedWorkdesk: Promise<void> | undefined
   let stopped = false
   let paused = false
   // Watches (#486, services/watches.ts): their probes, only while config.json's `watches` is on.
@@ -210,6 +255,13 @@ export function startScheduler({
     if (ticking || stopped || paused) return
     ticking = true
     try {
+      if (workdeskNodeLink && cfg.workdesk && cfg.nodes && !scopedWorkdesk) {
+        scopedWorkdesk = passScopedWorkdeskReminders(deps, workdeskNodeLink, () => !stopped && !paused)
+          .catch(err => log(`Workdesk node reminder: ${messageOf(err)}`))
+          .finally(() => {
+            scopedWorkdesk = undefined
+          })
+      }
       const archived = await closeDue(deps, { log }).catch((err: unknown) => {
         log(`archive: ${messageOf(err)}`)
         return null
@@ -225,6 +277,32 @@ export function startScheduler({
       const woken = new Set(wokenDevices)
       wokenDevices.clear()
       const all = listEntries()
+      if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) {
+        try {
+          const via = remoteItems ? remote?.() : null
+          const byKey = via && remoteItems ? new Map(remoteItems().map(item => [item.key, item])) : null
+          recoverContinuations(
+            deps,
+            all,
+            now,
+            via && byKey
+              ? key => {
+                  const at = parseNodeKey(key)
+                  const item = byKey.get(key)
+                  return !!(
+                    at &&
+                    item?.agent &&
+                    item.session &&
+                    via.deviceState?.(at.device) === 'online' &&
+                    (!isCodexItem(item) || item.session !== at.key)
+                  )
+                }
+              : undefined,
+          )
+        } catch (err) {
+          log(`thread continuation recovery: ${messageOf(err)}`)
+        }
+      }
       heldDevices.clear()
       for (const e of all) {
         if (e.why !== NODE_OFFLINE_WHY) continue
@@ -241,9 +319,28 @@ export function startScheduler({
         return !!at && woken.has(at.device)
       }
       // Due: what may go now. One tried a moment ago still goes along with another due beside it.
-      const ready = all.filter(e => e.next <= now && !later(e) && workdeskDue(e))
+      const ready = all.filter(
+        e =>
+          e.next <= now &&
+          !later(e) &&
+          workdeskDue(e) &&
+          (e.why !== CODEX_DELIVERY_UNKNOWN || delivered.get(e.id) === e.next),
+      )
       const due = ready.filter(e => !flying.has(e.key) && (!tried(e) || remoteWoke(e)))
-      if (!due.length) return
+      const workdeskReminders = workdeskSleeperReminders(deps)
+      if (!due.length && !workdeskReminders.length) return
+      // The quiet window (core/quiet-window.ts): due runs wait for its end, not counted as waiting,
+      // so nothing wakes or prompts a session by itself meanwhile.
+      const quiet = quietWindowOf(cfg.quietWindow)
+      if (quiet && 'error' in quiet) {
+        if (quietNote !== quiet.error) log(`schedule: quietWindow ignored: ${quiet.error}`)
+        quietNote = quiet.error
+      } else if (quiet && inQuietWindow(quiet.window, now)) {
+        const { start, end, timeZone } = quiet.window
+        if (quietNote !== 'held') log(`schedule: quiet window ${start}-${end} ${timeZone}: due runs held until it ends`)
+        quietNote = 'held'
+        return
+      } else quietNote = ''
       // Keep remote deliveries for the same session strictly FIFO when an earlier entry waits on dialog/draft/busy.
       const headBlocked = (e: ScheduleEntry): boolean =>
         ready.some(
@@ -255,15 +352,88 @@ export function startScheduler({
             (!earlier.idle || !!e.idle),
         )
       // Fresh: whether a session sleeps or works decides what happens now.
-      const items = await collect(deps)
+      let native: HerdrSnapshot | undefined
+      const items = await collect(
+        deps,
+        workdeskReminders.length
+          ? {
+              observed: snapshot => {
+                native = snapshot
+              },
+            }
+          : {},
+      )
+      if (native && !paused && !stopped) {
+        for (const pending of workdeskReminders) {
+          if (flying.has(pending.master)) continue
+          const target = workdeskSleeperTarget(deps, pending, native, items)
+          if (target && waking >= MAX_WAKING) continue
+          flying.add(pending.master)
+          const run = target
+            ? wakeForReminder(target, true).then(async result => {
+                if (result.ok && !stopped && !paused) await deliverWokenWorkdeskReminder(deps, pending)
+                if (!result.ok) log(result.error)
+              })
+            : deliverScheduledWorkdeskReminder(deps, pending, native, items)
+          void run
+            .catch(err => log(`Workdesk worker reminder ${pending.id}: ${messageOf(err)}`))
+            .finally(() => {
+              flying.delete(pending.master)
+              if (target) onChange()
+            })
+        }
+      }
       const set = deps.profiles()
       // A session's profile: as its item on the board says, else (gone from the board) its card.
       const profileOf = (key: string): Pick<Item, 'profile' | 'profileFolder'> =>
         items.find(i => i.key === key) ?? sessionProfile(readCard(key), set.list)
       const profileIdOf = (key: string): string | undefined => itemProfile(profileOf(key), set.list)?.id
       let changed = false
+      const dispatchRemote = (entry: ScheduleEntry, via: RemoteDelivery, device: string): void => {
+        if (flying.has(entry.key)) return
+        if ((!entry.kind || entry.kind === 'telegram') && !entry.receipt) {
+          const devState = via.deviceState?.(device)
+          if (devState === 'revoked' || devState === 'forgotten') {
+            if (claim(entry.id, now)) {
+              endRemote(entry, now, devState === 'revoked' ? 'node-revoked' : 'node-forgotten')
+              changed = true
+            }
+            return
+          }
+          if (devState === 'offline') {
+            if (holdNode(entry, now)) changed = true
+            heldDevices.add(device)
+            return
+          }
+        }
+        if (headBlocked(entry)) return
+        flying.add(entry.key)
+        let settled = false
+        const remoteItem = remoteItems?.().find(i => i.key === entry.key)
+        viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem))
+          .then(done => {
+            settled = done
+          })
+          .catch(err => log(`schedule ${entry.id}: ${messageOf(err)}`))
+          .finally(() => {
+            flying.delete(entry.key)
+            onChange()
+            if (settled && !stopped) {
+              wokenDevices.add(device)
+              plan(0)
+            }
+          })
+      }
       for (const entry of due) {
         if (!workdeskDue(entry)) continue
+        const continuation = entry.kind === CONTINUATION_KIND
+        try {
+          if (continuation && retireContinuation(entry)) continue
+          if (entry.kind === CONTINUATION_NOTICE && !continuationNoticeReady(entry)) continue
+        } catch (err) {
+          log(`thread continuation ${entry.id}: ${messageOf(err)}`)
+          continue
+        }
         if (delivered.get(entry.id) === entry.next) {
           finish(entry)
           continue
@@ -281,9 +451,22 @@ export function startScheduler({
             })
           continue
         }
+        const at = parseNodeKey(entry.key)
+        const via = at || (!continuation && entry.why === 'gone' && remoteItems) ? (remote?.() ?? null) : null
+        const retargetKey =
+          !at &&
+          via &&
+          remoteItems &&
+          entry.why === 'gone' &&
+          (!entry.kind || entry.kind === 'telegram') &&
+          !entry.receipt
+            ? matchNodeKey(entry.key, [...items, ...remoteItems()])
+            : null
         // A decision's default (#487, services/decisions.ts): only while its question is still open.
-        if (entry.decision !== undefined) {
-          const open = defaultDue(entry, cfg, Date.now())
+        if (entry.decision !== undefined && !retargetKey) {
+          // A node session's (#781): against its card as the master sees it, only while there are nodes.
+          const theirs = at && remoteItems ? remoteItems() : null
+          const open = defaultDue(entry, cfg, Date.now(), theirs ? { item: k => theirs.find(i => i.key === k) } : {})
           if (open === 'wait') continue
           if (open === 'drop') {
             removeEntry(entry.id, 'cancelled')
@@ -292,44 +475,60 @@ export function startScheduler({
           }
         }
         // Another device's session (#501): through its node, never this computer's herdr.
-        const at = parseNodeKey(entry.key)
-        const via = at ? (remote?.() ?? null) : null
-        if (via && at) {
-          if (flying.has(entry.key)) continue
-          if ((!entry.kind || entry.kind === 'telegram') && !entry.receipt) {
-            const devState = via.deviceState?.(at.device)
-            if (devState === 'revoked' || devState === 'forgotten') {
-              if (claim(entry.id, now)) {
-                endRemote(entry, now, devState === 'revoked' ? 'node-revoked' : 'node-forgotten')
-                changed = true
-              }
-              continue
-            }
-            if (devState === 'offline') {
-              if (holdNode(entry, now)) changed = true
-              heldDevices.add(at.device)
-              continue
-            }
+        if (continuation && at) {
+          if (flying.has(entry.key) || headBlocked(entry)) continue
+          const item = remoteItems?.().find(i => i.key === entry.key)
+          if (via?.deviceState?.(at.device) !== 'online' || !item) {
+            holdPairedContinuation(entry, now)
+            continue
           }
-          if (headBlocked(entry)) continue
+          if (item.status === 'working') {
+            if (entry.pendingSince !== undefined) updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
+            continue
+          }
           flying.add(entry.key)
-          let settled = false
-          viaNode(entry, via, at.device)
-            .then(done => {
-              settled = done
-            })
-            .catch(err => log(`schedule ${entry.id}: ${messageOf(err)}`))
+          void continueOnNode(entry, via)
+            .catch(err => log(`thread continuation ${entry.id}: ${messageOf(err)}`))
             .finally(() => {
               flying.delete(entry.key)
               onChange()
-              if (settled && !stopped) {
-                wokenDevices.add(at.device)
-                plan(0)
-              }
             })
           continue
         }
-        const { item, other } = targetOf(entry, items, profileIdOf)
+        if (via && at) {
+          dispatchRemote(entry, via, at.device)
+          continue
+        }
+        const { item, other } = continuation
+          ? {
+              item: items.find(i => i.key === entry.key && i.session === entry.key && isCodexItem(i)),
+              other: '' as const,
+            }
+          : targetOf(entry, items, profileIdOf)
+        // A session being moved to the other agent (#1117, services/session-switch.ts): nothing is
+        // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
+        // follows once the move ends (the card's move takes its entries along).
+        if (switchUnderWay(entry.key) || (item && item.key !== entry.key && switchUnderWay(item.key))) continue
+        // One-time recovery (#869): an entry held as "gone" under a node session's bare key is
+        // retargeted to its full `@<node>:<key>` once, when uniquely matched on the aggregate.
+        if (!item && !other && via && retargetKey) {
+          const retargeted = updateEntry(entry.id, e => {
+            if (e.key !== entry.key || e.why !== 'gone' || e.claim) return undefined
+            const { why: _w, tried: _t, waited: _wa, gone: _g, ...rest } = e
+            return { ...rest, key: retargetKey }
+          })
+          if (retargeted) {
+            log(`schedule ${entry.id}: retargeted bare key ${entry.key} -> ${retargetKey}`)
+            changed = true
+            if (retargeted.decision !== undefined) {
+              plan(0)
+              continue
+            }
+            const nextAt = parseNodeKey(retargeted.key)
+            if (nextAt) dispatchRemote(retargeted, via, nextAt.device)
+            continue
+          }
+        }
         // An entry that does not wake (`noWake`, a thread's event, services/work-threads.ts): a
         // sleeping session gets it once it is awake again, however long that takes. It waits
         // without taking the session's turn, so another entry of it (a reminder that wakes it)
@@ -404,6 +603,14 @@ export function startScheduler({
     return more
   }
 
+  function wakeForReminder(item: Item, exactSid = false): Promise<ActionResult> {
+    waking++
+    return wake(deps, item, { exactSid }).finally(() => {
+      waking--
+      deps.wake.forget()
+    })
+  }
+
   /**
    * `other`: why it does not go to the session now in its pane (another profile's), '' for none.
    * `more`: reminders that go with it as one prompt, a line each (alongside); claimed, sent, held
@@ -415,6 +622,21 @@ export function startScheduler({
     other: string,
     more: ScheduleEntry[] = [],
   ): Promise<void> {
+    const continuation = entry.kind === CONTINUATION_KIND
+    const cancelContinuation = () => {
+      settleContinuation(entry, 'cancelled')
+      removeEntry(entry.id, 'cancelled')
+    }
+    if (
+      continuation &&
+      (!threadsConfig(cfg.threads) ||
+        nodeConfig(cfg.node) ||
+        item?.status === 'blocked' ||
+        item?.lostAccess ||
+        (item?.sleeping && deps.codex.transcriptInfo(entry.key)?.lostAccess) ||
+        !continuationReady(entry, listEntries()))
+    )
+      return cancelContinuation()
     if (entry.kind === 'restart') return restart(entry, item)
     if (entry.kind === 'sleep') return sleep(entry, item)
     const receipt = entry.receipt ? verifyReport(entry) : null // Before even waking a session.
@@ -427,7 +649,7 @@ export function startScheduler({
     // On time (the default) goes into a working session too, queued into its turn as the user's
     // own mid-turn messages are; `idle` entries wait until it is free. A dialog always waits:
     // typing would answer it.
-    const held = item && !item.sleeping && (item.status === 'blocked' || (entry.idle && item.status === 'working'))
+    const held = item && !item.sleeping && (item.status === 'blocked' || (entry.idle && busyForIdle(item)))
     let why = !item ? other || 'gone' : held ? (item.status === 'blocked' ? 'dialog' : 'busy') : ''
     // All of them wait together, so they are tried together again.
     let batch = [entry, ...more]
@@ -446,11 +668,7 @@ export function startScheduler({
       entry = first
       let r: Awaited<ReturnType<typeof send>> = { ok: true }
       if (item.sleeping) {
-        waking++
-        r = await wake(deps, item).finally(() => {
-          waking--
-          deps.wake.forget()
-        })
+        r = await wakeForReminder(item, continuation)
         // Cancelled while the session woke up: nothing to send.
         if (r.ok) batch = batch.filter(e => getEntry(e.id))
         const left = batch[0]
@@ -460,6 +678,13 @@ export function startScheduler({
           for (const e of batch) hold(e, now)
           return
         }
+      }
+      const verifyDelivery = isCodexItem(item)
+      if (r.ok && verifyDelivery && !entry.receipt && !continuation) {
+        batch = batch.filter(e => holdCodexDelivery(e, now))
+        const left = batch[0]
+        if (!left) return
+        entry = left
       }
       if (r.ok && entry.receipt) {
         const state = beginReport(entry)
@@ -485,13 +710,24 @@ export function startScheduler({
           // Woken in another pane (a pi session whose own was gone, #178): the message goes there.
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
-          const text = batch.map(e => promptOf(e, at)).join('\n')
+          const text = continuation ? continuationPrompt(entry) : batch.map(e => promptOf(e, at)).join('\n')
+          let permitted = true
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
             free: !!entry.idle,
             draft: true,
+            verifyDelivery,
+            ...(continuation && {
+              permitCodexDelivery: () =>
+                (permitted =
+                  !!getEntry(entry.id) &&
+                  !!threadsConfig(cfg.threads) &&
+                  !nodeConfig(cfg.node) &&
+                  continuationReady(entry, listEntries(), text)),
+            }),
             // Woken just now: herdr may name it in its pane a few seconds later (#267).
             woken: !!item.sleeping,
           })
+          if (!permitted) return cancelContinuation()
         } catch (err) {
           if (entry.receipt) settleReport(entry, 'delivery-unknown')
           throw err
@@ -507,10 +743,13 @@ export function startScheduler({
           return
         }
       }
+      if (continuation && !r.ok && !r.deliveryUnknown) settleContinuation(entry, 'retry')
+      if (continuation && !r.ok && r.deliveryUnknown) return
       if (r.ok) {
         for (const e of batch) sent(e)
         return
       }
+      if (r.deliveryUnknown) return
       why = whyNot(r)
     }
     for (const e of batch) wait(e, now, why, !item)
@@ -536,29 +775,60 @@ export function startScheduler({
   const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
     r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
 
+  function holdPairedContinuation(entry: ScheduleEntry, now: number): void {
+    const since = entry.pendingSince
+    if (typeof since !== 'number') updateEntry(entry.id, e => ({ ...e, pendingSince: now }))
+    else if (now - since >= CONTINUATION_TIMEOUT_MS && continuationReady(entry, listEntries()))
+      settleContinuation(entry, 'missed')
+  }
+
+  async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
+    const text = continuationPrompt(entry)
+    if (!continuationReady(entry, listEntries(), text)) return
+    // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
+    const result = await via.send(entry.key, text, {
+      requestId: `${entry.id}-${entry.next}`,
+      idle: true,
+      noWake: false,
+      verifyDelivery: true,
+      continuationBudgetMs: CONTINUATION_TIMEOUT_MS,
+    })
+    // A pre-link refusal or explicit busy response proves the native input was never inserted.
+    if (result.ok || result.deliveryUnknown) return
+    if (result.beforeSend || result.busy) settleContinuation(entry, 'retry')
+    if (result.beforeSend) holdPairedContinuation(entry, Date.now())
+    else if (result.busy && entry.pendingSince !== undefined)
+      updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
+  }
+
   /**
    * A plain reminder for another device's session, sent through its node, which types it into its
    * own herdr (waking it unless `noWake`). A restart, a sleep or a call's results is the node's own
    * scheduler's to run: held here as for a session not on this board. The request's id is the run's,
-   * so a run sent twice is typed once (core/message-gate.ts on the node). Returns whether the entry
-   * finished (sent or ended), so another queued entry for the same session can go next.
+   * so a run sent twice is typed once. Returns whether the entry finished, so another can go next.
    */
-  async function viaNode(entry: ScheduleEntry, via: RemoteDelivery, device: string): Promise<boolean> {
+  async function viaNode(entry: ScheduleEntry, via: RemoteDelivery, device: string, codex: boolean): Promise<boolean> {
     const now = Date.now()
-    if ((entry.kind && entry.kind !== 'telegram') || entry.receipt) {
+    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
       wait(entry, now, 'gone', true)
       return false
     }
     if (!claim(entry.id, now)) return false
+    if (codex && !holdCodexDelivery(entry, now)) return false
     const r = await via.send(entry.key, promptOf(entry, Date.now()), {
       requestId: `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
       ...(entry.kind === 'telegram' && { draft: true }),
+      verifyDelivery: true,
     })
     if (r.ok) {
       sent(entry)
       return true
+    }
+    if (r.deliveryUnknown) {
+      holdCodexDelivery(entry, now)
+      return false
     }
     if (r.offline) {
       holdNode(entry, now)
@@ -652,8 +922,13 @@ export function startScheduler({
       await nameAgain(item)
       if (stopped || !getEntry(entry.id)) return
     }
-    const r = await send(deps, item, promptOf(entry, Date.now()), { free: true, draft: true })
-    if (!r.ok) return wait(entry, now, whyNot(r), false)
+    const verifyDelivery = isCodexItem(item)
+    if (verifyDelivery && !holdCodexDelivery(entry, now)) return
+    const r = await send(deps, item, promptOf(entry, Date.now()), { free: true, draft: true, verifyDelivery })
+    if (!r.ok) {
+      if (!r.deliveryUnknown) wait(entry, now, whyNot(r), false)
+      return
+    }
     const failed = typeof entry.failed === 'string' ? entry.failed : ''
     return failed ? sent(entry, 'failed', failed) : sent(entry)
   }
@@ -786,7 +1061,7 @@ export function startScheduler({
     id: entry.id,
     key: entry.key,
     name: entry.name,
-    text: entry.kind === 'call' ? callTitle(entry.text) : entry.text,
+    text: entry.kind === 'call' || entry.kind === 'call-start' ? callTitle(entry.text) : entry.text,
     ...(entry.kind && { kind: entry.kind }),
     ...(entry.kind === 'restart' && { by: entry.by }),
     cron: entry.cron,
@@ -826,6 +1101,7 @@ export function startScheduler({
     }
     const goneRuns = gone ? (Number(entry.gone) || 0) + 1 : 0
     const drop = !entry.cron || goneRuns >= GONE_RUNS
+    if (drop && entry.kind === CONTINUATION_KIND) settleContinuation(entry, 'missed')
     if (drop) removeEntry(entry.id, 'missed')
     else
       updateEntry(entry.id, e =>
@@ -838,6 +1114,15 @@ export function startScheduler({
     if (drop && Array.isArray(entry.ownerPosts) && entry.ownerPosts.length && threadsConfig(cfg.threads)) {
       if (recordOwnerPostFailure(entry, why, now, log)) onChange()
     }
+  }
+
+  /** Persist before submitting. After a crash or an uncertain result only the owner resolves it. */
+  function holdCodexDelivery(entry: ScheduleEntry, now: number): boolean {
+    return !!updateEntry(entry.id, e => ({
+      ...e,
+      pendingSince: e.pendingSince ?? now,
+      why: CODEX_DELIVERY_UNKNOWN,
+    }))
   }
 
   /**
@@ -909,7 +1194,8 @@ export function startScheduler({
   /** A cron entry after a run: its next time, the waiting fields cleared. */
   function settle(e: ScheduleEntry, now: number, counts: Record<string, unknown>): ScheduleEntry | undefined {
     const { pendingSince, tried, waited, why, claim, gone, ...rest } = e
-    const next = e.cron ? nextRun(e.cron, now) : null
+    // On the owner's clock (#806): config.json's time.zone, else this computer's.
+    const next = e.cron ? nextRun(e.cron, now, scheduleZone(cfg.time)) : null
     // null deletes the file; the store's type only names the "no change" case.
     return (next === null ? null : { ...rest, ...counts, next }) as ScheduleEntry | undefined
   }

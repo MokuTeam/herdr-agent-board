@@ -12,6 +12,7 @@ import { addEntry } from '../adapters/schedule-store.ts'
 import { t } from '../core/lang.ts'
 import { inPane } from '../core/links.ts'
 import { lostAccessLine, lostAccessSignature } from '../core/lost-access.ts'
+import { parseNodeKey } from '../core/nodes.ts'
 import type { Card, Item } from '../core/types.ts'
 
 export const lostAccessFile = (): string => join(stateDir(), 'lost-access.json')
@@ -33,6 +34,7 @@ export interface LostAccessOptions {
   ) => void
   cards?: () => ReadonlyMap<string, Card>
   file?: string
+  onFailedTurn?: (item: Item, accessAt: number) => boolean | Promise<boolean>
 }
 
 const isState = (v: unknown): v is Record<string, string> =>
@@ -60,11 +62,12 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
   const deliverToSession =
     opts.deliverToSession ??
     ((target, text, now, from, o) => {
+      const local = !parseNodeKey(target.key)
       addEntry({
         key: target.key,
         name: target.name || target.autoName || target.key.slice(0, 8),
-        ...(target.pane && { pane: target.pane }),
-        ...(target.cwd && { cwd: target.cwd }),
+        ...(local && target.pane && { pane: target.pane }),
+        ...(local && target.cwd && { cwd: target.cwd }),
         text,
         at: now,
         next: now,
@@ -81,7 +84,21 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
   return {
     async observe(items, now = Date.now()) {
       // Fast path for setups with no active incidents and none on disk: zero reads, writes, or calls.
-      if (!loaded && !existsSync(file) && !items.some(i => i.lostAccess)) return false
+      let scheduled = false
+      // An API error can finish a turn without taking away access (for example a provider 400).
+      // The exact error timestamp keeps older transcript history from consuming a new prompt.
+      if (opts.onFailedTurn) {
+        for (const item of items) {
+          const at = item.lostAccess?.at || item.apiErrorAt
+          if (!at || item.sleeping) continue
+          try {
+            if (await opts.onFailedTurn(item, at)) scheduled = true
+          } catch (err) {
+            opts.log(`failed turn reminder: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+      }
+      if (!loaded && !existsSync(file) && !items.some(i => i.lostAccess)) return scheduled
 
       if (!loaded) {
         loaded = true
@@ -98,8 +115,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
         }
       }
 
-      const fresh = items.filter(i => i.lostAccess && !active.has(i.key))
-      let scheduled = false
+      const fresh = items.filter(item => item.lostAccess && !active.has(item.key))
       if (fresh.length) {
         let cardsMap: ReadonlyMap<string, Card> | null = null
         const getCards = (): ReadonlyMap<string, Card> => (cardsMap ??= loadCards())

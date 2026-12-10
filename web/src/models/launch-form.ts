@@ -32,6 +32,7 @@ export interface LaunchContext {
 export interface LaunchFields {
   name: string
   cwd: string
+  newFolder?: boolean
   workspace: string
   newWorkspace: string
   wt: boolean
@@ -243,7 +244,7 @@ export function formProblems(
   const bad = checkName(f.name)
   if (bad) out.name = t(bad, { max: NAME_MAX })
   if (!f.cwd.trim()) out.cwd = t('launch.err.cwdEmpty')
-  else if (check && (!check.exists || !check.dir) && check.path)
+  else if (check && (!check.exists || !check.dir) && check.path && (check.exists || check.slow || !f.newFolder))
     out.cwd = t(check.slow ? 'launch.err.cwdSlow' : check.exists ? 'launch.err.cwdFile' : 'launch.err.cwdMissing', {
       path: check.path,
     })
@@ -296,6 +297,7 @@ export type StartWorkspace = { id: string; label: string } | { create: string }
 export interface StartBody {
   name: string
   cwd: string
+  newFolder?: true
   category: string
   workspace: StartWorkspace
   message: string
@@ -306,6 +308,8 @@ export interface StartBody {
   agent?: string
   /** The model it starts on (#380); left out for the profile's default. */
   model?: string
+  /** Target device pin in multi-node setups (#948); omitted on single-device boards. */
+  pin?: { device: string }
 }
 
 /**
@@ -325,6 +329,7 @@ export function startBody(
     agent?: string
     /** The launcher takes a model (the window offers the field): a model typed goes. */
     takesModel?: boolean
+    pin?: { device: string }
   },
 ): StartBody {
   const model = s.takesModel ? f.model.trim() : ''
@@ -334,21 +339,24 @@ export function startBody(
     : { create: f.newWorkspace.trim() }
   return {
     name: f.name.trim(),
-    cwd: (s.check?.exists && s.check.input === cwd && s.check.path) || cwd,
+    cwd: (!f.newFolder && s.check?.exists && s.check.input === cwd && s.check.path) || cwd,
+    ...(f.newFolder && { newFolder: true }),
     category: s.category,
     workspace,
     message: f.message.trim(),
-    ...(s.git && f.wt ? { worktree: { branch: f.branch.trim() } } : {}),
+    ...(!f.newFolder && s.git && f.wt ? { worktree: { branch: f.branch.trim() } } : {}),
     ...(s.profile === undefined ? {} : { profile: s.profile }),
     ...(s.parent === undefined ? {} : { parent: s.parent }),
     ...(s.agent === undefined ? {} : { agent: s.agent }),
     ...(model ? { model } : {}),
+    ...(s.pin ? { pin: s.pin } : {}),
   }
 }
 
 /** The page's own card for a start, until the server's board has the launch. */
 export function startedLaunch(id: string, body: StartBody, now: number): LaunchView {
   const ws = body.workspace
+  const remoteDevice = body.pin?.device && body.pin.device !== 'local' ? body.pin.device : undefined
   return {
     id,
     name: body.name,
@@ -371,5 +379,6 @@ export function startedLaunch(id: string, body: StartBody, now: number): LaunchV
     ...(body.parent === undefined ? {} : { parent: body.parent }),
     ...(body.agent === undefined ? {} : { agent: body.agent }),
     ...(body.model === undefined ? {} : { model: body.model }),
+    ...(remoteDevice && { device: remoteDevice, place: { device: remoteDevice } }),
   }
 }

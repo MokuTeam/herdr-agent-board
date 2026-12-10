@@ -1,17 +1,19 @@
 // Browser profile discovery, mokutab-bridge lease/tab inspection, and safe CDP tab closure (#652).
 // Only invoked when `housekeeping.tabs.on` is true or `board housekeeping --dry-run` is run;
 // boards without housekeeping never touch Chrome, CDP, or mokutab.
-import { readdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { type BrowserProfileConfig, type BrowserTabInfo, type TabLeaseInfo, tabSeenKey } from '../core/housekeeping.ts'
-import { isRecord, readJson, replaceFile } from './json-store.ts'
+import { isRecord, readJson, replaceFile, updateJson } from './json-store.ts'
+import { knobMs, pace } from './pacing.ts'
 import { stateDir } from './paths.ts'
 
 export interface DiscoveredProfile {
   name: string
   cdpPort?: number
   mokutabPort?: number
+  users?: string[]
 }
 
 export interface BrowserInspection {
@@ -19,7 +21,14 @@ export interface BrowserInspection {
   reachable: boolean
   leasesKnown: boolean
   leases: TabLeaseInfo[]
-  profiles: { name: string; cdpPort?: number; tabs: BrowserTabInfo[]; error?: boolean }[]
+  profiles: {
+    name: string
+    cdpPort?: number
+    managed?: boolean
+    users?: string[]
+    tabs: BrowserTabInfo[]
+    error?: boolean
+  }[]
   note?: string
 }
 
@@ -27,11 +36,98 @@ export type TabCloseOutcome =
   | { closed: true }
   | { closed: false; reason: 'beforeunload' | 'not-found' | 'ambiguous' | 'error'; detail?: string }
 
+export type ProfileCloseOutcome =
+  | { closed: true; method: 'cdp' }
+  | { closed: false; reason: 'not-running' | 'timeout' | 'error'; detail?: string }
+
+export type ProfileStartOutcome =
+  | { started: true }
+  | { started: false; reason: 'already-running' | 'not-managed' | 'timeout' | 'error'; detail?: string }
+
+export interface ProfileIdleState {
+  seen: Record<string, number>
+  started: Record<string, number>
+  active: Record<string, number>
+  stopped: Record<string, number>
+}
+
 /** State file remembering when tabs without Chrome lastAccessed were first observed. */
 export const housekeepingTabsFile = (): string => join(stateDir(), 'housekeeping-tabs.json')
 
+/** State file remembering when idle profiles were first seen, started, or stopped. */
+export const housekeepingProfilesFile = (): string => join(stateDir(), 'housekeeping-profiles.json')
+
 const isSeenMap = (v: unknown): v is Record<string, number> =>
   isRecord(v) && Object.values(v).every(x => typeof x === 'number' && Number.isFinite(x) && x > 0)
+
+function sanitizeTimestamps(v: unknown): Record<string, number> {
+  if (!isRecord(v)) return {}
+  const out: Record<string, number> = {}
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) out[k] = val
+  }
+  return out
+}
+
+export function readProfileState(file: string = housekeepingProfilesFile()): ProfileIdleState {
+  const raw = readJson(file, isRecord)
+  return {
+    seen: sanitizeTimestamps(raw?.seen),
+    started: sanitizeTimestamps(raw?.started),
+    active: sanitizeTimestamps(raw?.active),
+    stopped: sanitizeTimestamps(raw?.stopped),
+  }
+}
+
+export function updateProfileState(
+  change: (cur: ProfileIdleState) => ProfileIdleState,
+  file: string = housekeepingProfilesFile(),
+): ProfileIdleState {
+  const normalize = (raw: Record<string, unknown> | null): ProfileIdleState => ({
+    seen: sanitizeTimestamps(raw?.seen),
+    started: sanitizeTimestamps(raw?.started),
+    active: sanitizeTimestamps(raw?.active),
+    stopped: sanitizeTimestamps(raw?.stopped),
+  })
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    let out = normalize(null)
+    updateJson(
+      file,
+      raw => {
+        out = change(normalize(raw))
+        return { seen: out.seen, started: out.started, active: out.active, stopped: out.stopped }
+      },
+      isRecord,
+      { mode: 0o600 },
+    )
+    return out
+  } catch {
+    return change(normalize(null))
+  }
+}
+
+export function updateProfileSeen(
+  prev: Readonly<Record<string, number>>,
+  profiles: readonly { name: string; error?: boolean }[],
+  now: number,
+  reachable = true,
+): Record<string, number> {
+  if (!reachable) return { ...prev }
+  const next: Record<string, number> = {}
+  const failed = new Set<string>()
+  for (const p of profiles) {
+    if (p.error) {
+      failed.add(p.name)
+      continue
+    }
+    next[p.name] = prev[p.name] ?? now
+  }
+  for (const name of failed) {
+    if (prev[name] !== undefined) next[name] = prev[name]
+  }
+  return next
+}
 
 export function readTabSeen(file: string = housekeepingTabsFile()): Record<string, number> {
   return readJson(file, isSeenMap) ?? {}
@@ -101,10 +197,20 @@ export function discoverBrowserProfiles(home: string = homedir()): DiscoveredPro
       const name = kv.get('PROFILE') || file.slice(0, -4)
       const cdp = Number(kv.get('CDP_PORT'))
       const moku = Number(kv.get('MOKUTAB_PORT'))
+      const usersRaw = kv.get('USERS') ?? ''
+      const users = [
+        ...new Set(
+          usersRaw
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean),
+        ),
+      ]
       out.push({
         name,
         ...(Number.isInteger(cdp) && cdp > 0 && cdp < 65536 && { cdpPort: cdp }),
         ...(Number.isInteger(moku) && moku > 0 && moku < 65536 && { mokutabPort: moku }),
+        ...(users.length > 0 && { users }),
       })
     } catch {}
   }
@@ -234,6 +340,41 @@ function parseTabsFromMokutab(raw: unknown): BrowserTabInfo[] {
   return tabs
 }
 
+function parseMokutabLeases(raw: unknown): TabLeaseInfo[] {
+  const leases: TabLeaseInfo[] = []
+  if (!Array.isArray(raw)) return leases
+  for (const l of raw) {
+    if (isRecord(l) && typeof l.profile === 'string' && typeof l.tabId === 'number') {
+      leases.push({ profile: l.profile, tabId: l.tabId })
+    }
+  }
+  return leases
+}
+
+/**
+ * Lightweight lease poll (`chrome_list_profiles` only, no tab enumeration) so leases acquired
+ * and released between periodic profile sweeps still reset the profile idle clock.
+ */
+export async function inspectBrowserLeases(opts: {
+  mokutabPort: number
+  timeoutMs?: number
+}): Promise<{ reachable: boolean; leasesKnown: boolean; leases: TabLeaseInfo[] }> {
+  const client = await createMokutabClient(opts.mokutabPort, opts.timeoutMs ?? 3000)
+  if (!client) return { reachable: false, leasesKnown: false, leases: [] }
+  try {
+    const info = await client.call('chrome_list_profiles', {})
+    const r = isRecord(info) ? info : null
+    if (!r) return { reachable: false, leasesKnown: false, leases: [] }
+    return {
+      reachable: true,
+      leasesKnown: Array.isArray(r.leases),
+      leases: parseMokutabLeases(r.leases),
+    }
+  } finally {
+    await client.close()
+  }
+}
+
 /**
  * Inspect connected browser profiles, their tabs, and active mokutab leases.
  * Uses `mokutab-bridge` on 127.0.0.1:<mokutabPort> (the source of truth for leases, windows, pinned,
@@ -244,8 +385,10 @@ export async function inspectBrowsers(opts: {
   configuredProfiles: readonly BrowserProfileConfig[]
   home?: string
   timeoutMs?: number
+  platform?: NodeJS.Platform
 }): Promise<BrowserInspection> {
   const discovered = discoverBrowserProfiles(opts.home)
+  const discoveredByName = new Map(discovered.map(d => [d.name, d]))
   const cdpByProfile = new Map<string, number>()
   for (const d of discovered) if (d.cdpPort) cdpByProfile.set(d.name, d.cdpPort)
   for (const c of opts.configuredProfiles) if (c.cdpPort) cdpByProfile.set(c.name, c.cdpPort)
@@ -275,14 +418,7 @@ export async function inspectBrowsers(opts: {
     const connected = Array.isArray(r.connected_profiles)
       ? r.connected_profiles.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
       : []
-    const leases: TabLeaseInfo[] = []
-    if (Array.isArray(r.leases)) {
-      for (const l of r.leases) {
-        if (isRecord(l) && typeof l.profile === 'string' && typeof l.tabId === 'number') {
-          leases.push({ profile: l.profile, tabId: l.tabId })
-        }
-      }
-    }
+    const leases = parseMokutabLeases(r.leases)
     const wantNames = opts.configuredProfiles.length
       ? opts.configuredProfiles.map(p => p.name).filter(n => connected.includes(n))
       : connected
@@ -291,12 +427,20 @@ export async function inspectBrowsers(opts: {
     for (const name of wantNames) {
       const rawTabs = await client.call('get_windows_and_tabs', { profile: name })
       const cdpPort = cdpByProfile.get(name)
+      const disc = discoveredByName.get(name)
+      const managed = (opts.platform ?? process.platform) === 'linux' && disc !== undefined
+      const users = disc?.users
+      const meta = {
+        ...(cdpPort !== undefined && { cdpPort }),
+        managed,
+        ...(users && users.length > 0 && { users }),
+      }
       if (!isRecord(rawTabs) || !Array.isArray(rawTabs.windows)) {
-        profiles.push({ name, ...(cdpPort !== undefined && { cdpPort }), tabs: [], error: true })
+        profiles.push({ name, ...meta, tabs: [], error: true })
         continue
       }
       const tabs = parseTabsFromMokutab(rawTabs)
-      profiles.push({ name, ...(cdpPort !== undefined && { cdpPort }), tabs })
+      profiles.push({ name, ...meta, tabs })
     }
     return {
       reachable: true,
@@ -396,4 +540,229 @@ export async function closeBrowserTabSafely(opts: {
     return { closed: false, reason: 'error', detail: 'no CDP port for beforeunload check' }
   }
   return closeTabViaCdp(opts.cdpPort, opts.url, opts.timeoutMs)
+}
+
+const VALID_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+
+/**
+ * Ensure `Default/Preferences` in a stopped Chrome profile sets `session.restore_on_startup = 1`
+ * so session cookies and open tabs survive a clean stop and restart. Call only while Chrome is
+ * stopped so Chrome does not overwrite the file at shutdown. When an existing file cannot be
+ * read or parsed as a JSON object, leaves it untouched and logs instead of overwriting it.
+ */
+export function ensureSessionRestorePreference(profileDir: string, log?: (msg: string) => void): boolean {
+  const defaultDir = join(profileDir, 'Default')
+  const prefsFile = join(defaultDir, 'Preferences')
+  let raw: string
+  try {
+    raw = readFileSync(prefsFile, 'utf8')
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== 'ENOENT') {
+      log?.(`chrome preferences unreadable in ${prefsFile}; leaving untouched`)
+      return false
+    }
+    mkdirSync(defaultDir, { recursive: true })
+    replaceFile(prefsFile, JSON.stringify({ session: { restore_on_startup: 1 } }))
+    return true
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    log?.(`chrome preferences unparseable in ${prefsFile}; leaving untouched`)
+    return false
+  }
+  if (!isRecord(parsed)) {
+    log?.(`chrome preferences invalid root in ${prefsFile}; leaving untouched`)
+    return false
+  }
+  const session = isRecord(parsed.session) ? { ...parsed.session } : {}
+  if (session.restore_on_startup === 1) return false
+  session.restore_on_startup = 1
+  mkdirSync(defaultDir, { recursive: true })
+  replaceFile(prefsFile, JSON.stringify({ ...parsed, session }))
+  return true
+}
+
+/** Check whether Chrome CDP is listening on `127.0.0.1:<cdpPort>`. */
+export async function isCdpReachable(cdpPort: number, timeoutMs = 1500): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!res.ok) return false
+    const raw = (await res.json()) as unknown
+    return isRecord(raw) && typeof raw.webSocketDebuggerUrl === 'string' && raw.webSocketDebuggerUrl.length > 0
+  } catch {
+    return false
+  }
+}
+
+async function isSystemdChromeExited(name: string): Promise<boolean> {
+  try {
+    const proc = Bun.spawn(
+      ['systemctl', '--user', 'show', '-p', 'ActiveState', '--value', `agent-board-chrome@${name}.service`],
+      { stdout: 'pipe', stderr: 'ignore' },
+    )
+    const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()])
+    if (code !== 0) return true
+    const state = stdout.trim()
+    return state !== 'active' && state !== 'activating' && state !== 'deactivating' && state !== 'reloading'
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Stop a Chrome profile cleanly via CDP `Browser.close` and wait for both its CDP port and
+ * systemd unit (when named on Linux) to exit. Never sends SIGKILL/SIGTERM so cookies flush cleanly.
+ */
+export async function closeProfileViaCdp(
+  cdpPort: number,
+  opts?: { timeoutMs?: number; pollMs?: number; profileName?: string; isExited?: () => Promise<boolean> },
+): Promise<ProfileCloseOutcome> {
+  const timeoutMs = opts?.timeoutMs ?? knobMs('BOARD_PROFILE_CLOSE_MS', 15_000)
+  const pollMs = opts?.pollMs ?? Math.max(10, Math.round(250 * pace()))
+  let wsUrl = ''
+  try {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`, {
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 3000)),
+    })
+    if (!res.ok) return { closed: false, reason: 'error', detail: `CDP HTTP ${res.status}` }
+    const raw = (await res.json()) as unknown
+    if (!isRecord(raw) || typeof raw.webSocketDebuggerUrl !== 'string' || !raw.webSocketDebuggerUrl) {
+      return { closed: false, reason: 'error', detail: 'missing webSocketDebuggerUrl' }
+    }
+    wsUrl = raw.webSocketDebuggerUrl
+  } catch {
+    return { closed: false, reason: 'not-running' }
+  }
+
+  const deadline = Date.now() + timeoutMs
+  const sendOutcome = await new Promise<{ ok: true } | { ok: false; detail: string }>(resolve => {
+    let settled = false
+    let sentClose = false
+    const finish = (outcome: { ok: true } | { ok: false; detail: string }, ws?: WebSocket): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        ws?.close()
+      } catch {}
+      resolve(outcome)
+    }
+    const ws = new WebSocket(wsUrl)
+    const timer = setTimeout(
+      () => finish({ ok: false, detail: 'CDP Browser.close timeout' }, ws),
+      Math.max(200, Math.min(timeoutMs, 5000)),
+    )
+    ws.onopen = () => {
+      sentClose = true
+      ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+    }
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as { id?: number; error?: { message?: string } }
+        if (msg.id === 1) {
+          if (msg.error) finish({ ok: false, detail: msg.error.message || 'Browser.close error' }, ws)
+          else finish({ ok: true }, ws)
+        }
+      } catch {}
+    }
+    ws.onclose = () => {
+      if (sentClose) finish({ ok: true })
+      else finish({ ok: false, detail: 'CDP closed before Browser.close' })
+    }
+    ws.onerror = () => {
+      if (sentClose) finish({ ok: true })
+      else finish({ ok: false, detail: 'CDP websocket error' }, ws)
+    }
+  })
+
+  if (!sendOutcome.ok) return { closed: false, reason: 'error', detail: sendOutcome.detail }
+
+  const checkExited =
+    opts?.isExited ??
+    (opts?.profileName && process.platform === 'linux' ? () => isSystemdChromeExited(opts.profileName as string) : null)
+  let cdpGone = false
+  while (Date.now() < deadline) {
+    if (!cdpGone) cdpGone = !(await isCdpReachable(cdpPort, 1000))
+    if (cdpGone && (!checkExited || (await checkExited()))) return { closed: true, method: 'cdp' }
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
+  if (!cdpGone) cdpGone = !(await isCdpReachable(cdpPort, 1000))
+  if (cdpGone && (!checkExited || (await checkExited()))) return { closed: true, method: 'cdp' }
+  return {
+    closed: false,
+    reason: 'timeout',
+    detail: cdpGone
+      ? 'browser process still exiting after Browser.close'
+      : 'browser still listening after Browser.close',
+  }
+}
+
+async function startSystemdChromeUnit(name: string): Promise<{ ok: boolean; error?: string }> {
+  if (process.platform !== 'linux') {
+    return { ok: false, error: 'managed browser units require Linux systemd' }
+  }
+  try {
+    const proc = Bun.spawn(['systemctl', '--user', 'start', `agent-board-chrome@${name}.service`], {
+      stdout: 'ignore',
+      stderr: 'pipe',
+    })
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+    if (code === 0) return { ok: true }
+    return { ok: false, error: stderr.trim() || `systemctl exited ${code}` }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * Start a stopped managed browser profile on demand, ensuring `session.restore_on_startup = 1`
+ * is persisted in `Default/Preferences` before Chrome launches, then waiting for CDP readiness.
+ */
+export async function startBrowserProfile(opts: {
+  name: string
+  cdpPort?: number
+  home?: string
+  timeoutMs?: number
+  pollMs?: number
+  log?: (msg: string) => void
+  runStart?: (name: string) => Promise<{ ok: boolean; error?: string }>
+}): Promise<ProfileStartOutcome> {
+  if (!VALID_PROFILE_NAME.test(opts.name)) {
+    return { started: false, reason: 'not-managed', detail: 'invalid profile name' }
+  }
+  const home = opts.home ?? homedir()
+  const discovered = discoverBrowserProfiles(home)
+  const found = discovered.find(d => d.name === opts.name)
+  if (!found) {
+    return { started: false, reason: 'not-managed', detail: `unknown managed browser profile: ${opts.name}` }
+  }
+  const cdpPort = opts.cdpPort ?? found.cdpPort
+
+  if (cdpPort !== undefined && (await isCdpReachable(cdpPort))) {
+    return { started: false, reason: 'already-running' }
+  }
+
+  ensureSessionRestorePreference(join(home, 'browser', 'profiles', opts.name), opts.log)
+
+  const runStart = opts.runStart ?? startSystemdChromeUnit
+  const startRes = await runStart(opts.name)
+  if (!startRes.ok) {
+    return { started: false, reason: 'error', ...(startRes.error && { detail: startRes.error }) }
+  }
+
+  if (cdpPort === undefined) return { started: true }
+
+  const timeoutMs = opts.timeoutMs ?? knobMs('BOARD_PROFILE_START_MS', 30_000)
+  const pollMs = opts.pollMs ?? Math.max(10, Math.round(250 * pace()))
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await isCdpReachable(cdpPort, 1000)) return { started: true }
+    await new Promise(resolve => setTimeout(resolve, pollMs))
+  }
+  if (await isCdpReachable(cdpPort, 1000)) return { started: true }
+  return { started: false, reason: 'timeout', detail: 'CDP did not become reachable after start' }
 }

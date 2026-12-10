@@ -1,9 +1,11 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { openDb } from '../../src/adapters/db.ts'
+import { clockIn, localZone } from '../../src/core/time.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(15_000)
@@ -106,6 +108,20 @@ describe('startScheduler', () => {
     assert.equal(runs(box)[0]?.result, 'sent')
   })
 
+  test('continuation recovery failure leaves an ordinary reminder deliverable', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'aaaaa7', text: 'ordinary reminder', next: Date.now() - 1000 })
+    const db = openDb({ path: join(dirOf(box), '..', 'board.db') })
+    assert.ok(db)
+    db.db.exec('DROP TABLE thread_continuations')
+    db.close()
+    await scheduler(box, { threads: true })
+    await until(() => prompts(box).length === 1 && runs(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] ordinary reminder'])
+    assert.equal(runs(box)[0]?.result, 'sent')
+  })
+
   test('after the board was off: a one-off says how late, a cron entry runs once for all it missed', async () => {
     const box = await sandbox()
     const top = new Date()
@@ -123,6 +139,27 @@ describe('startScheduler', () => {
     assert.ok(cron && cron.next > Date.now())
     assert.equal(cron.runs, 1)
     assert.equal(cron.claim, undefined)
+  })
+
+  test("#806 a cron entry's next run is on the owner's clock (time.zone); without one, on this computer's", async () => {
+    const other = localZone() === 'Pacific/Kiritimati' ? 'Asia/Yerevan' : 'Pacific/Kiritimati'
+    const zoned = await sandbox()
+    herdrWith(zoned, 'idle')
+    put(zoned, { id: 'dddd01', text: 'monitor', cron: '57 7 * * *', next: thisMinute() })
+    await scheduler(zoned, { time: { zone: other } })
+    await until(() => runs(zoned).length === 1)
+    const z = read(zoned, 'dddd01')
+    assert.ok(z && z.next > Date.now())
+    assert.deepEqual(clockIn(z.next, other), [7, 57, 0])
+
+    const plain = await sandbox()
+    herdrWith(plain, 'idle')
+    put(plain, { id: 'dddd02', text: 'monitor', cron: '57 7 * * *', next: thisMinute() })
+    await scheduler(plain)
+    await until(() => runs(plain).length === 1)
+    const p = read(plain, 'dddd02')
+    assert.ok(p && p.next > Date.now())
+    assert.deepEqual([new Date(p.next).getHours(), new Date(p.next).getMinutes()], [7, 57])
   })
 
   test('on time, a working session gets it queued into its turn; a dialog and a draft still hold it', async () => {
@@ -149,34 +186,112 @@ describe('startScheduler', () => {
   })
 
   test("a Codex session: a reminder is not typed over a draft in its composer; Claude's screen read stays Claude's", async () => {
+    const sid = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
     const codexHerdr = (box: Sandbox, status: string, text: string): void => {
       const snapshot = {
-        panes: [{ pane_id: 'p1', agent: 'codex', agent_session: { value: 's1' }, agent_status: status, cwd: box.dir }],
+        panes: [{ pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, agent_status: status, cwd: box.dir }],
         tabs: [],
         workspaces: [],
       }
       box.state({
         'api snapshot': { result: { snapshot } },
-        'agent get': { result: { agent: { agent: 'codex', agent_status: status, agent_session: { value: 's1' } } } },
+        'agent get': { result: { agent: { agent: 'codex', agent_status: status, agent_session: { value: sid } } } },
         'agent read': { text },
         'agent prompt': { result: {} },
       })
     }
     const free = await sandbox()
     codexHerdr(free, 'idle', '\x1b[1m›\x1b[22m \x1b[2mAsk Codex to do anything\x1b[0m\n \x1b[2m? for shortcuts\x1b[0m')
-    put(free, { id: 'cdcd11', text: 'into the empty composer', at: Date.now() - 1000, next: Date.now() - 1000 })
+    put(free, {
+      id: 'cdcd11',
+      key: sid,
+      text: 'into the empty composer',
+      at: Date.now() - 1000,
+      next: Date.now() - 1000,
+    })
     await scheduler(free)
-    await until(() => prompts(free).length === 1)
-    assert.deepEqual(prompts(free), ['[board reminder] into the empty composer'])
+    await until(() => String(read(free, 'cdcd11')?.why).includes('journal'))
+    assert.deepEqual(prompts(free), [])
 
     const draft = await sandbox()
     codexHerdr(draft, 'working', '\x1b[1m›\x1b[22m the user types\n \x1b[2m? for shortcuts\x1b[0m')
-    put(draft, { id: 'cdcd12', text: 'not over a draft', at: Date.now() - 1000, next: Date.now() - 1000 })
+    put(draft, { id: 'cdcd12', key: sid, text: 'not over a draft', at: Date.now() - 1000, next: Date.now() - 1000 })
     await scheduler(draft)
     await until(() => read(draft, 'cdcd12')?.why === 'draft')
     await sleep(400)
     assert.deepEqual(prompts(draft), [])
   })
+
+  test.each(['echo', 'no echo', 'pane changed', 'preflight retry'] as const)(
+    'Codex RPC success with %s',
+    async outcome => {
+      const box = await sandbox()
+      const sid = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
+      const home = join(box.dir, 'codex')
+      const folder = join(home, 'sessions', '2026', '11', '27')
+      const rollout = join(folder, `rollout-2026-11-27T09-00-00-${sid}.jsonl`)
+      const prompt = '[board reminder] Verify 100% — доставка'
+      const echo = JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+      })
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(
+        rollout,
+        `${JSON.stringify({ type: 'session_meta', payload: { id: sid, cwd: box.dir } })}\n${echo}\n`,
+      )
+      const pane = {
+        pane_id: 'p1',
+        terminal_id: 'term_original',
+        agent: 'codex',
+        agent_status: 'idle',
+        agent_session: { value: sid },
+        cwd: box.dir,
+      }
+      const state = (terminal = pane.terminal_id, liveSid = sid) =>
+        box.state({
+          'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+          'pane get': { result: { pane: { ...pane, terminal_id: terminal, agent_session: { value: liveSid } } } },
+          'agent get': { result: { agent: pane } },
+          'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+          'agent prompt': { result: {} },
+        })
+      if (outcome === 'preflight retry') state(pane.terminal_id, '00000000-0000-0000-0000-000000000000')
+      else state()
+      put(box, { id: 'c0de01', key: sid, text: 'Verify 100% — доставка', next: Date.now() - 1000 })
+      const proc = box.run(
+        'scheduler',
+        { scheduleTickSec: 0.15, wakeUrl: null },
+        { CODEX_HOME: home, BOARD_CODEX_DELIVERY_MS: '550' },
+      )
+      if (outcome === 'preflight retry') {
+        await until(() => String(read(box, 'c0de01')?.why).includes('another session'))
+        expect(prompts(box)).toEqual([])
+        state()
+      }
+      await until(() => prompts(box).length === 1)
+      if (outcome === 'pane changed') state('term_replacement')
+      if (outcome !== 'no echo') appendFileSync(rollout, `${echo}\n`)
+      if (outcome === 'echo' || outcome === 'preflight retry') {
+        await until(() => runs(box).some(run => run.result === 'sent'))
+        expect(read(box, 'c0de01')).toBeNull()
+      } else {
+        await until(() => read(box, 'c0de01')?.why === 'delivery-unknown')
+        await sleep(800)
+        expect(read(box, 'c0de01')).not.toBeNull()
+        expect(runs(box)).toEqual([])
+      }
+      expect(prompts(box)).toEqual([prompt])
+      proc.kill()
+      await proc.exited
+      if (outcome === 'no echo') {
+        const restarted = box.run('scheduler', { scheduleTickSec: 0.15, wakeUrl: null }, { CODEX_HOME: home })
+        await until(() => restarted.messages.some(m => (m as { ready?: boolean }).ready))
+        await sleep(500)
+        expect(prompts(box)).toEqual([prompt])
+      }
+    },
+  )
 
   test('--idle: a working session gets it once it is free; one that stays busy has it logged as missed', async () => {
     const box = await sandbox()
@@ -687,6 +802,75 @@ describe('startScheduler', () => {
     await sleep(300)
     assert.equal(read(box, 'fffff1'), null)
   })
+
+  test('#1183 idle entry reaches a working Claude card once lastStopAt > lastPromptAt; real working, blocked, and non-Claude still hold', async () => {
+    const box = await sandbox()
+    mkdirSync(box.cards, { recursive: true })
+    const cardPath = join(box.cards, 's1.json')
+    writeFileSync(cardPath, JSON.stringify({ key: 's1', lastPromptAt: 2000, lastStopAt: 1000 }))
+    herdrWith(box, 'working')
+    put(box, { id: 'f11830', idle: true, text: 'when stop newer', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box, { scheduleWaitMin: 1 })
+    await until(() => read(box, 'f11830')?.pendingSince)
+    await sleep(600)
+    assert.deepEqual(prompts(box), [])
+    assert.equal(read(box, 'f11830')?.why, 'busy')
+
+    writeFileSync(cardPath, JSON.stringify({ key: 's1', lastPromptAt: 2000, lastStopAt: 3000 }))
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] when stop newer'])
+
+    // Blocked Claude session with lastStopAt > lastPromptAt still holds on dialog.
+    const blocked = await sandbox()
+    mkdirSync(blocked.cards, { recursive: true })
+    writeFileSync(join(blocked.cards, 's1.json'), JSON.stringify({ key: 's1', lastPromptAt: 2000, lastStopAt: 3000 }))
+    herdrWith(blocked, 'blocked')
+    put(blocked, { id: 'f11831', idle: true, text: 'dialog waits', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(blocked, { scheduleWaitMin: 1 })
+    await until(() => read(blocked, 'f11831')?.pendingSince)
+    await sleep(400)
+    assert.deepEqual(prompts(blocked), [])
+    assert.equal(read(blocked, 'f11831')?.why, 'dialog')
+
+    // Non-Claude (codex) working session still holds even if card has lastStopAt > lastPromptAt.
+    const codex = await sandbox()
+    mkdirSync(codex.cards, { recursive: true })
+    writeFileSync(join(codex.cards, 'c1.json'), JSON.stringify({ key: 'c1', lastPromptAt: 2000, lastStopAt: 3000 }))
+    codex.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: [
+              {
+                pane_id: 'p1',
+                agent: 'codex',
+                agent_session: { value: 'c1' },
+                agent_status: 'working',
+                cwd: codex.dir,
+              },
+            ],
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+      'agent get': { result: { agent: { agent: 'codex', agent_status: 'working', agent_session: { value: 'c1' } } } },
+      'agent prompt': { result: {} },
+    })
+    put(codex, {
+      id: 'f11832',
+      key: 'c1',
+      idle: true,
+      text: 'codex waits',
+      at: Date.now() - 1000,
+      next: Date.now() - 1000,
+    })
+    await scheduler(codex, { scheduleWaitMin: 1 })
+    await until(() => read(codex, 'f11832')?.pendingSince)
+    await sleep(400)
+    assert.deepEqual(prompts(codex), [])
+    assert.equal(read(codex, 'f11832')?.why, 'busy')
+  })
 })
 
 test('a call report waits for a working session, then goes in as information; the log keeps its title', async () => {
@@ -703,4 +887,58 @@ test('a call report waits for a working session, then goes in as information; th
   assert.ok(prompt.startsWith(`[mokupilot call report]\n${text}\n\nThis is for your information`), prompt)
   assert.deepEqual([runs(box)[0]?.result, runs(box)[0]?.kind, runs(box)[0]?.text], ['sent', 'call', 'Release 2.4 call'])
   assert.equal(read(box, 'dddd01'), null)
+})
+
+describe('quiet window', () => {
+  const hhmm = (ms: number): string => new Date(ms).toISOString().slice(11, 16)
+  const around = (): Record<string, string> => ({
+    start: hhmm(Date.now() - HOUR),
+    end: hhmm(Date.now() + HOUR),
+    timeZone: 'UTC',
+  })
+
+  test('a reminder due inside the quiet window waits, not sent and not counted as waiting; it goes once the window is gone', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee1', text: 'not at night', at: Date.now() - 1000, next: Date.now() - 1000 })
+    const proc = await scheduler(box, { quietWindow: around() })
+    await sleep(1500)
+    assert.deepEqual(prompts(box), [])
+    assert.deepEqual(runs(box), [])
+    const held = read(box, 'eeeee1')
+    assert.ok(held)
+    assert.equal(held?.why, undefined)
+    assert.equal(held?.pendingSince, undefined)
+    assert.ok(
+      proc.messages.some(m => /quiet window .* due runs held until it ends/.test(String((m as { log?: string }).log))),
+    )
+    // The owner turns the window off in Settings: the held reminder goes on the next tick.
+    proc.send({ cfg: { quietWindow: null } })
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] not at night'])
+  })
+
+  test('outside the quiet window a due reminder goes as usual', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee2', text: 'by day', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box, {
+      quietWindow: { start: hhmm(Date.now() + HOUR), end: hhmm(Date.now() + 2 * HOUR), timeZone: 'UTC' },
+    })
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] by day'])
+  })
+
+  test('a window with a bad zone is ignored with a line in the log, and the reminder goes', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    put(box, { id: 'eeeee3', text: 'bad zone', at: Date.now() - 1000, next: Date.now() - 1000 })
+    const proc = await scheduler(box, { quietWindow: { ...around(), timeZone: 'Mars/Olympus' } })
+    await until(() => prompts(box).length === 1)
+    assert.ok(
+      proc.messages.some(
+        m => (m as { log?: string }).log === 'schedule: quietWindow ignored: unknown time zone Mars/Olympus',
+      ),
+    )
+  })
 })

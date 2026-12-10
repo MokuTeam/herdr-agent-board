@@ -10,9 +10,13 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import type { WebSocketHandler } from 'bun'
+import { defaultAgyRoot } from '../adapters/agy-home.ts'
+import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
+import { agyProcessIn } from '../adapters/agy-processes.ts'
+import { listArchive } from '../adapters/archive-store.ts'
 import { allCards, readCard, writeCard } from '../adapters/cards.ts'
 import {
   editNodes,
@@ -25,39 +29,56 @@ import {
 } from '../adapters/config-file.ts'
 import { dbFile } from '../adapters/db.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
-import { archiveCommit, headCommit } from '../adapters/git.ts'
+import { archiveCommit, archiveStamp, headCommit } from '../adapters/git.ts'
 import { gitTools, masterGit } from '../adapters/git-access.ts'
 import {
   handoverStageDir,
+  moveShippedOldMasterState,
   readHandoverState,
   restoreLocalBackup,
+  shippedStateMoved,
   writeHandoverState,
 } from '../adapters/handover-store.ts'
-import { workspaceList } from '../adapters/herdr.ts'
+import { snapshot, workspaceList } from '../adapters/herdr.ts'
+import { hasDesktop, observe as observeComputer } from '../adapters/idle.ts'
 import { isRecord } from '../adapters/json-store.ts'
+import { knownFolders } from '../adapters/known-folders.ts'
 import { ensureLocalKey, keyMatches, LOCAL_KEY_HEADER } from '../adapters/local-key.ts'
 import { activateNodeRelayKey, createNodeJoinStore, stageNodeRelayKey } from '../adapters/node-join-store.ts'
 import {
   createDeviceStore,
   createNodeStore,
   dropRelayCredentials,
+  type NodeStore,
   nodeDir,
   nodesDir,
   readLanesSeen,
   relayKeyPath,
   writeLanesSeen,
 } from '../adapters/node-store.ts'
+import { readNsNotifyPrefs, updateNsNotifyPrefs } from '../adapters/ns-sessions-prefs.ts'
+import { createNsTokens, NS_TOKEN_RESCAN_MS, nsBridgeDirs } from '../adapters/ns-store-tokens.ts'
 import { omarchyTheme } from '../adapters/omarchy.ts'
 import { ownFileCheck } from '../adapters/own-files.ts'
 import { knobMs, pace, pause } from '../adapters/pacing.ts'
 import { archiveDir, cardsDir, pluginRoot, ROOT, scheduleDir, stateDir } from '../adapters/paths.ts'
-import { goLater, pluginCommit, startGuard, touchCode } from '../adapters/plugin-update.ts'
+import { goLater, holdsGit, pluginCommit, startGuard, touchCode } from '../adapters/plugin-update.ts'
 import { fetchProbe, PROBE_TIMEOUT_MS, probeOrigin, probeOriginAt } from '../adapters/probe.ts'
 import { programsOnPath } from '../adapters/process.ts'
 import { inheritedProfileDir } from '../adapters/profiles.ts'
-import { addEntry, listEntries, watchesDir } from '../adapters/schedule-store.ts'
+import {
+  addEntry,
+  endWatches,
+  listEntries,
+  listWatches,
+  rekeyWatch,
+  removeEntry,
+  updateEntry,
+  watchesDir,
+} from '../adapters/schedule-store.ts'
 import { writeSink } from '../adapters/secret-sinks.ts'
 import {
+  adoptArchive,
   backupSettings,
   bunInstall,
   gitIn,
@@ -85,72 +106,141 @@ import {
   sshVersion,
   writePidRecord,
 } from '../adapters/ssh.ts'
-import { rekeySession } from '../adapters/work-thread-store.ts'
+import { switchesDir } from '../adapters/switch-records.ts'
+import { rekeyTimeSession } from '../adapters/time-store.ts'
+import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
+import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
+import { boardPatcher } from '../core/board-patch.ts'
+import {
+  nodeSlicesView,
+  nodesAnswerForNode,
+  withNodeDecisions,
+  withNodeItems,
+  withNodeLanes,
+} from '../core/board-slices.ts'
 import { NODE_PROGRAMS } from '../core/bundle.ts'
+import { itemLane } from '../core/categories.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { deskLanguages } from '../core/desktop.ts'
 import { journalConfig } from '../core/journal.ts'
 import { t } from '../core/lang.ts'
+import { agyCommand } from '../core/launch/agents.ts'
+import {
+  BOARD_SLICES_PATH,
+  BULK_FIELD,
+  DECISIONS_PATH,
+  MASTER_CONFIRM_PATH,
+  MASTER_SCOPE_PREFIX,
+  masterBulkBody,
+  masterDeviceId,
+  masterLaunchBody,
+  masterNodesBody,
+  masterScheduleBody,
+  masterScopeBody,
+  masterScopePath,
+  NODE_CLI_PATH,
+  NODE_REVEAL_PATH,
+  type NodeReveal,
+  ownerCliOf,
+  type RelayWho,
+  relayDevicesPath,
+  relayedDecisions,
+  relayOwnerSetting,
+  relayOwnerTeam,
+} from '../core/master-relay.ts'
 import { messageGate } from '../core/message-gate.ts'
 import { isRoutableNodeAddress } from '../core/mokupilot-mode.ts'
+import { masterHeldIds, withMasterDecisions } from '../core/node-decisions.ts'
 import { dropMovedCards } from '../core/node-items.ts'
 import { JOIN_TTL_MS } from '../core/node-join.ts'
+import { pageWithNodeMaster } from '../core/node-master-page.ts'
+import { keyedPath, nodePath } from '../core/node-proxy.ts'
 import {
   configuredNodeAddresses,
   deviceIdFromHost,
   fillThresholds,
+  isNodeOnly,
   LOCAL,
   markRevoked,
+  type NodeMasterPayload,
   nodeConfig,
+  nodeKey,
   nodesConfig,
   parseNodeKey,
+  pickNodeMaster,
+  resolveBoardKey,
 } from '../core/nodes.ts'
+import { createNsStore } from '../core/ns-sessions.ts'
+import { setAccountNotify } from '../core/ns-sessions-notify.ts'
 import { pageWithLook } from '../core/omarchy-theme.ts'
 import { onServer, serverModeOf } from '../core/on-server.ts'
 import type { BackupPayload, CalendarPayload, TimePayload } from '../core/payload.ts'
 import type { Observation } from '../core/presence.ts'
 import { shownProfiles } from '../core/profiles.ts'
 import { pwaPage } from '../core/pwa.ts'
+import { ownerTeam } from '../core/remote.ts'
 import { heldByDevice } from '../core/schedule-rules.ts'
 import type { SetupFacts } from '../core/setup.ts'
+import { SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { toastBody } from '../core/team-unread.ts'
 import { MAX_NAME } from '../core/team-wire.ts'
-import { boardPorts, forwardSpec, publicHosts, sshArgs, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
+import {
+  boardPorts,
+  forwardSpec,
+  masterBoardUrl,
+  publicHosts,
+  sshArgs,
+  tunnelConfig,
+  tunnelProblems,
+} from '../core/tunnel.ts'
 import type { Config, Item } from '../core/types.ts'
 import { vaultConfig, vaultOwnerPath } from '../core/vault.ts'
 import { watchesConfig } from '../core/watches.ts'
+import { scheduleZone } from '../core/when.ts'
 import { threadsConfig, verifyKeptOff } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { workdeskEventsConfig } from '../core/workdesk-events.ts'
-import { teamDesktop } from '../integrations/team-toast.ts'
+import { childRunner, createHttpMcp } from '../entrypoints/mcp-http.ts'
+import { type NoticeDesktop, noticeDesktop } from '../integrations/notice-toast.ts'
+import { type ReminderDesktop, reminderDesktop } from '../integrations/reminder-toast.ts'
+import { type TeamDesktop, teamDesktop } from '../integrations/team-toast.ts'
 import { createAccess } from '../services/access.ts'
-import { askArchive } from '../services/archive.ts'
+import { askArchive, dropHeld } from '../services/archive.ts'
 import { backupView, startBackups } from '../services/backup.ts'
 import { createBackupServer } from '../services/backup-server.ts'
 import { createBoardEvents } from '../services/board-events.ts'
+import { type BrowserViewService, createBrowserView } from '../services/browser-view.ts'
 import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
+import { cardRekeyFile, finishCardRekey } from '../services/card-rekey.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
-import { startCompactor } from '../services/compactor.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
-import { decisionsPayload } from '../services/decisions.ts'
+import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
 import type { Deps } from '../services/deps.ts'
 import { createDesktops } from '../services/desktop.ts'
 import { createFirstLogin } from '../services/first-login.ts'
 import { createHousekeeping } from '../services/housekeeping.ts'
 import { createJournal } from '../services/journal.ts'
 import { createLaunches } from '../services/launch/launches.ts'
+import { projectFolders } from '../services/launch/project-folders.ts'
+import { readLocalAttachment } from '../services/local-attachment-read.ts'
 import { createLoginFills } from '../services/login-fill.ts'
 import { createLoginSaves } from '../services/login-save.ts'
-import { mokupilotCheck } from '../services/mokupilot.ts'
+import { launchMokupilot, mokupilotCheck, mokupilotStatusCheck } from '../services/mokupilot.ts'
 import { createMoveIn, type MoveIn } from '../services/move-in.ts'
 import { createMoveOut, type MoveOut } from '../services/move-out.ts'
 import { createNodeBundle, nodeBundleDeps } from '../services/node/bundle.ts'
+import { createCheckouts } from '../services/node/checkout.ts'
+import { createNodeDesk } from '../services/node/desk.ts'
+import { createNodeFunctions, functionsDir, type NodeFunctions } from '../services/node/fn-sync.ts'
 import { createNodeGit } from '../services/node/git-access.ts'
-import { createNodeHandover } from '../services/node/handover.ts'
+import { createLocalRelayOps, createNodeHandover } from '../services/node/handover.ts'
 import { createNodeLaunch } from '../services/node/launch.ts'
+import { createNodeMasterFlags, type NodeMasterFlags } from '../services/node/master-flags.ts'
+import { createMasterRelay, type MasterRelay } from '../services/node/master-relay.ts'
+import { createNodeMasterSlices, type NodeMasterSlices } from '../services/node/master-slices.ts'
 import { createNodePilotBridge, type NodePilotBridge } from '../services/node/pilot-bridge.ts'
 import { createNodePilotCall, type NodePilotCall } from '../services/node/pilot-call.ts'
 import { createRelayDial, type RelayDial } from '../services/node/relay-dial.ts'
@@ -169,8 +259,19 @@ import {
   probeComputerDoor,
   readRelayHostKey,
 } from '../services/nodes/computer-setup-io.ts'
+import { createDesks } from '../services/nodes/desks.ts'
+import {
+  createFnSync,
+  createFnSyncRunner,
+  fnSyncDevices,
+  linkReplica,
+  localReplica,
+} from '../services/nodes/fn-sync.ts'
 import { createMasterHandover, type MasterHandover } from '../services/nodes/handover.ts'
 import { createNodeLinks, linkTimes, type NodeLinks } from '../services/nodes/links.ts'
+import { masterFlagsFor } from '../services/nodes/master-flags.ts'
+import { createMasterRelayRunner, type MasterRelayRunner } from '../services/nodes/master-relay.ts'
+import { createNodeMokupilotLaunch } from '../services/nodes/mokupilot-launch.ts'
 import { moveToDevice } from '../services/nodes/move-device.ts'
 import { createPilotBridgeRunner, type PilotBridgeRunner } from '../services/nodes/pilot-bridge.ts'
 import { createNodePilotCalls, type NodePilotCalls } from '../services/nodes/pilot-call.ts'
@@ -182,6 +283,7 @@ import { createNodeSetup, type NodeSetup } from '../services/nodes/setup.ts'
 import { createNodesTelegram } from '../services/nodes/telegram.ts'
 import { createNodeUpdater, type NodeUpdater } from '../services/nodes/update.ts'
 import { createUplinkRunner, type UplinkRunner } from '../services/nodes/uplink.ts'
+import { createNsSessionsNotify } from '../services/ns-sessions-notify.ts'
 import { tellOwnerWatchers } from '../services/owner-watch.ts'
 import { createPresence } from '../services/presence.ts'
 import { createProfileSync } from '../services/profile-sync.ts'
@@ -192,9 +294,23 @@ import { startScheduler } from '../services/scheduler.ts'
 import { auditBundle, giveSecret } from '../services/secrets.ts'
 import { createSelfUpdate } from '../services/self-update.ts'
 import { createServerSetup } from '../services/server-setup.ts'
+import {
+  boardWakeOf,
+  commitRecorded,
+  commitSwitch,
+  createMovesShown,
+  giveUpMove,
+  type RecoverPorts,
+  recoverSwitches,
+  switchMaster,
+  switchRunMs,
+  tellAfterMove,
+} from '../services/session-switch.ts'
 import { createSetupChecks } from '../services/setup-check.ts'
 import { sleepMany } from '../services/sleep.ts'
+import { createSwitchFollow, followSwitch } from '../services/switch-follow.ts'
 import { createSystemState } from '../services/system-state.ts'
+import { readTeamAttachment } from '../services/team-attachment-read.ts'
 import { createTeamConfirm } from '../services/team-confirm.ts'
 import { createTeam } from '../services/team-hub.ts'
 import { createTeamNotify, type TeamNotify } from '../services/team-notify.ts'
@@ -213,40 +329,46 @@ import {
 import { createTurnResume } from '../services/turn-resume.ts'
 import { createVault } from '../services/vault.ts'
 import { createVaultHold } from '../services/vault-hold.ts'
+import { reportAgySession } from '../services/wake/agy.ts'
 import { createWakeControl, startWakeStart } from '../services/wake/control.ts'
 import { createWorkHub, type WorkHub } from '../services/work-hub.ts'
 import { keepThreadsDb, threadsPayload, withThreadsDb } from '../services/work-threads.ts'
 import { createVerifier } from '../services/work-verify.ts'
 import { createWorkdeskDialog } from '../services/workdesk-dialog.ts'
 import { runWorkdeskEvents, workdeskEventHandlers } from '../services/workdesk-events.ts'
+import { workdeskNodeReminderDoor } from '../services/workdesk-node-reminders.ts'
 import { createWorkdeskWatcher } from '../services/workdesk-watcher.ts'
 import { createBoardState } from './board-state.ts'
 import { dispatch, json, peerOf, type Route } from './http.ts'
-import { createNodeListener, type NodeListener } from './node-listener.ts'
+import { createNodeListener, doorMaster, type NodeListener } from './node-listener.ts'
 import { createRemoteListener } from './remote.ts'
 import { accessRoutes } from './routes/access.ts'
 import { archiveRoutes } from './routes/archive.ts'
 import { backupRoutes } from './routes/backup.ts'
 import { boardRoutes } from './routes/board.ts'
 import { boardEventRoutes } from './routes/board-events.ts'
+import { browserRoute } from './routes/browser.ts'
 import { calendarRoutes, eventReveal } from './routes/calendar.ts'
 import { decisionsRoutes } from './routes/decisions.ts'
 import { desktopRoutes } from './routes/desktop.ts'
-import { fsRoutes } from './routes/fs.ts'
+import { createHtmlTickets, fsRoutes } from './routes/fs.ts'
 import { housekeepingRoutes } from './routes/housekeeping.ts'
 import { journalRoutes } from './routes/journal.ts'
 import { launchRoutes } from './routes/launch.ts'
 import { linksRoutes } from './routes/links.ts'
+import { mcpRoutes } from './routes/mcp.ts'
 import { mokupilotRoutes } from './routes/mokupilot.ts'
 import { moveRoute } from './routes/move.ts'
-import { nodeCallRoutes, nodeDoorRoutes } from './routes/node.ts'
+import { masterRelayRoute, nodeCallRoutes, nodeDoorRoutes } from './routes/node.ts'
 import { createNodeProxy, type NodeProxy } from './routes/node-proxy.ts'
 import { computerSetupRoutes, handoverRoutes, nodeSetupRoutes, nodesRoutes, relaySetupRoutes } from './routes/nodes.ts'
+import { nsNodeRoute, nsSessionRoutes } from './routes/ns-sessions.ts'
+import { ownerServicesRoutes } from './routes/owner-services.ts'
 import { pageLogRoute } from './routes/page-log.ts'
 import { pilotCallRoutes } from './routes/pilot-call.ts'
 import { presenceRoutes } from './routes/presence.ts'
 import { remoteRoutes } from './routes/remote.ts'
-import { revealRoute, revealState } from './routes/reveal.ts'
+import { nodeRevealAnswer, revealRoute, revealState } from './routes/reveal.ts'
 import { scheduleRoute } from './routes/schedule.ts'
 import { secretsRoutes } from './routes/secrets.ts'
 import { selfUpdateRoutes } from './routes/self-update.ts'
@@ -256,6 +378,7 @@ import { setupRoute } from './routes/setup.ts'
 import { sleepRoute } from './routes/sleep.ts'
 import { spendRoutes } from './routes/spend.ts'
 import { staticRoute } from './routes/static.ts'
+import { createSwitchEnds, runSwitchChild, switchRoutes } from './routes/switch.ts'
 import { systemRoutes } from './routes/system.ts'
 import { teamRoutes } from './routes/team.ts'
 import { teamNotifyRoutes, teamReveal } from './routes/team-notify.ts'
@@ -266,6 +389,7 @@ import { todosRoutes } from './routes/todos.ts'
 import { vaultRoutes } from './routes/vault.ts'
 import { wakeRoutes } from './routes/wake.ts'
 import { createBroadcaster } from './sse.ts'
+import { adminOpOf, decoded, remoteRefusal } from './streams.ts'
 import { createTunnelListener } from './tunnel.ts'
 import { openProbeListener } from './tunnel-probe.ts'
 import { pruneUploads, uploadRoutes } from './uploads.ts'
@@ -294,6 +418,8 @@ const runningCommit = (): Promise<string> => {
 }
 /** After a node's update the board ends this long after its answer, so the answer reaches the master first. */
 const RESTART_AFTER_MS = 1000
+/** How long a node's reveal waits for its master (#841): web-open.ts gives up on the node at 3 s. */
+const REVEAL_UP_MS = 2500
 /** A Windows node's board that came back on the commit of its update settles it once it has stayed up this long after its start (#699). */
 const UPDATE_STABLE_MS = 10_000
 
@@ -383,7 +509,20 @@ export interface ServerOptions {
   presenceObserve?: () => Promise<Observation>
   /** How often detection asks (30 s); tests ask sooner. */
   presenceIntervalMs?: number
+  /** Whether this computer has a desktop (adapters/idle.ts hasDesktop, #788); tests say. */
+  presenceDesktop?: () => boolean
+  /** The MokuTab bridge data dirs that get a NetSuite store token (#860, adapters/ns-store-tokens.ts); tests hand in their own. */
+  nsBridgeDirs?: () => string[]
+  /** How often the board rescans MokuTab bridge state dirs for ns-store-token (60 s); tests ask sooner. */
+  nsTokenRescanMs?: number
 }
+
+/** The forms that add a device to this board (Settings → Devices), a master's alone. */
+const SETUP_PATHS: ReadonlySet<string> = new Set([
+  '/api/nodes/setup',
+  '/api/nodes/relay/setup',
+  '/api/nodes/computer/setup',
+])
 
 /** `deps.cfg` is the live config (liveConfig): call the returned refresh from its onChange. */
 export async function startServer({
@@ -393,8 +532,21 @@ export async function startServer({
   wakeStarter,
   presenceObserve,
   presenceIntervalMs,
+  presenceDesktop,
+  nsBridgeDirs: nsDirs,
+  nsTokenRescanMs,
 }: ServerOptions): Promise<BoardServer> {
   const { cfg, log } = deps
+  // The NetSuite session store (#860): values in this memory only; the master's, a pure node relays.
+  const nsStore = createNsStore()
+  // Each MokuTab bridge state dir here gets <dir>/ns-store-token (its URL on line 2 when not the
+  // default), written once the board listens (below), rescanned periodically, and rescanned when a
+  // token does not match (adapters/ns-store-tokens.ts).
+  const nsTokens = createNsTokens({
+    dirs: nsDirs ?? (() => nsBridgeDirs(homedir())),
+    url: () => `http://127.0.0.1:${server.port ?? port}/api/ns-sessions`,
+    log,
+  })
   const initialNoFileCfg = readConfigFile() === null ? structuredClone(cfg) : null
   // Crash recovery (#697): recover any incomplete handover before opening SQLite DBs or services.
   const bootHandover = readHandoverState()
@@ -430,6 +582,27 @@ export async function startServer({
       delete (cfg as unknown as Record<string, unknown>).node
       log(`handover ${bootHandover.id}: completed deferred node-door removal after commit`)
     }
+  } else if (bootHandover?.role === 'old-master' && bootHandover.phase === 'committed' && isNodeOnly(cfg)) {
+    // A node its handover demoted before #777 still holds the master's state live: moved aside once,
+    // before any database opens (a rollback still puts it back), and its stale backup target dropped.
+    try {
+      if (!shippedStateMoved(bootHandover.id)) {
+        const moved = moveShippedOldMasterState(bootHandover.id, log)
+        log(`handover ${bootHandover.id}: moved ${moved} files the new master took over aside`)
+      }
+    } catch (err) {
+      log(`handover ${bootHandover.id}: moving the shipped state aside failed: ${messageOf(err)}`)
+    }
+    if (Object.hasOwn(readConfigFile() ?? {}, 'backup')) {
+      withConfigFile((current, save) => {
+        if (!current || !Object.hasOwn(current, 'backup')) return
+        const next = { ...current }
+        delete next.backup
+        save(next)
+      })
+      delete (cfg as unknown as Record<string, unknown>).backup
+      log(`handover ${bootHandover.id}: dropped the backup target the new master took over`)
+    }
   } else if (oldMasterStillMaster) {
     log(`handover ${bootHandover?.id}: old master committed before finishing demotion; staying write-frozen`)
   } else if (handoverFrozen) {
@@ -445,6 +618,12 @@ export async function startServer({
     saveFoundProfiles(inheritedProfileDir())
   } catch (err) {
     log(`profiles: ${messageOf(err)}`)
+  }
+  // Repair stale or broken-quoted agy statusLine after a board move or archive update (#961).
+  try {
+    repairAgyStatusLine({ root: pluginRoot(), log })
+  } catch (err) {
+    log(`agy statusLine: ${messageOf(err)}`)
   }
   // The React page (web/src/main.tsx) is bundled in memory (Bun.build) and served as /app.js, with
   // what it runs before it paints (web/src/theme.ts) as /theme.js; their version, with the page's
@@ -475,6 +654,8 @@ export async function startServer({
   const selfUpdate = createSelfUpdate({
     git: (args, ms) => gitIn(pluginRoot(), args, ms),
     isCheckout: () => existsSync(join(pluginRoot(), '.git')),
+    archiveCommit: () => archiveStamp(pluginRoot()),
+    adoptArchive: commit => adoptArchive(pluginRoot(), commit),
     node: () => nodeConfig(cfg.node) !== null,
     config: () => cfg.autoUpdate,
     canRestart: typeof process.send === 'function',
@@ -485,6 +666,9 @@ export async function startServer({
     install: () => bunInstall(pluginRoot()),
     installer: () => runInstaller(pluginRoot()),
     backupSettings: () => backupSettings(),
+    repairAgy: () => {
+      repairAgyStatusLine({ root: pluginRoot(), log })
+    },
     // The merge rewrote code files and one more is touched: run.ts restarts the board and
     // wake-run.ts wake, as on any code change. A board whose run.ts did not answer in 10 s restarts
     // itself as a node's update does (quit(75)).
@@ -504,12 +688,13 @@ export async function startServer({
     changed: () => board.publish(),
   })
   // The terminal (services/terminals.ts): shells the board opened in sessions' folders, and live panes.
-  const terminals = createTerminals({ onChange: () => board.publish() })
+  const terminals = createTerminals({ onChange: () => board.publish(), log })
   // What of the board is not set up on this computer, for the page's quiet note.
   const setup = createSetupChecks({ deps, onChange: () => board.publish(), ...(gather && { gather }) })
   // Whether MokuPilot is here for calls with a fork of a session: looked up again when its
   // setting changes, and once a minute for one installed or removed meanwhile.
   const mokupilot = mokupilotCheck(cfg)
+  const mokupilotStatus = mokupilotStatusCheck(cfg)
   // Side questions to a session go as Claude Code's /btw in its pane: nothing to look up here.
   const aside = () => true
   // A notification click asks for a session: pages that connect right after are told it too.
@@ -520,11 +705,29 @@ export async function startServer({
   const teamShown = teamReveal()
   // `board thread open` asks for a thread the same way (#392).
   const threadShown = threadOpenState()
+  let browserView: BrowserViewService | null = null
+  let remoteViewing = (): boolean => false
+  let viewersToNodes = (): void => {}
   // The ping keeps a quiet stream open, and tells a master's link a node is there (#499): every
   // 20 s, sooner only in a test that sets BOARD_EVENTS_PING_MS (adapters/pacing.ts).
   const events = createBroadcaster(() => board.payload(), {
     pingMs: knobMs('BOARD_EVENTS_PING_MS', 20_000),
     greet: () => reveals.greet() + eventsShown.greet() + teamShown.greet() + threadShown.greet(),
+    // The page and a master reading this node ask for what changed only (#1075).
+    patch: boardPatcher(),
+    isViewer: req => doorMaster(req) === null,
+    onClients: () => {
+      browserView?.syncPolling()
+      viewersToNodes()
+    },
+  })
+  // Live browser tab viewer (#1185, services/browser-view.ts): polls MokuTab only while a board page is open.
+  browserView = createBrowserView({
+    cfg,
+    items: () => board.items(),
+    viewers: () => events.viewers() + (remoteViewing() ? 1 : 0),
+    onChange: () => board.publish(),
+    log,
   })
   // GET /api/threads/events (#392): its own stream, made on its first client. The routes use the
   // connection the payload keeps.
@@ -628,7 +831,11 @@ export async function startServer({
   // Headless master admin (#694): resolved lazily once board, localNodeRoutes and localSetupRoutes
   // are set up below (never called before start() wires routes and begins listening).
   const remoteAdminRoutes = (path: string): Route[] | null =>
-    path === '/api/nodes' && localNodeRoutes ? localNodeRoutes : path === '/api/nodes/setup' ? localSetupRoutes : null
+    path === '/api/nodes' && localNodeRoutes
+      ? localNodeRoutes
+      : path === '/api/nodes/setup' && !isNodeOnly(cfg)
+        ? localSetupRoutes
+        : null
   const listener = createRemoteListener({
     cfg,
     webPort: port,
@@ -666,6 +873,14 @@ export async function startServer({
     },
     log,
   })
+  let nodeLinks: NodeLinks | null = null
+  let lastMasterBoardUrl = masterBoardUrl(cfg.tunnel)
+  const syncMasterBoardUrl = (): void => {
+    const next = masterBoardUrl(cfg.tunnel)
+    if (next === lastMasterBoardUrl) return
+    lastMasterBoardUrl = next
+    nodeLinks?.syncBoardUrl()
+  }
   const probes = createProbes()
   const tunnel = createTunnelListener({
     cfg,
@@ -680,6 +895,7 @@ export async function startServer({
     frozen: () => handoverFrozen,
     onChange: () => {
       accessChanged()
+      syncMasterBoardUrl()
       void supervisor.sync()
     },
     // On the board's own server (core/on-server.ts): the first login through its one-time link.
@@ -808,13 +1024,45 @@ export async function startServer({
     server: serverSetup,
     sync: profileSync,
   })
+  // A master's nodes hear of a change of the user's presence (#775); set once the relay runner is made.
+  let presenceToNodes = (): void => {}
+  // This computer's desk (#788): its idle time and its own notifiers, made when first used.
+  const desktopHere = presenceDesktop ?? (() => hasDesktop())
+  const observeHere = presenceObserve ?? (() => observeComputer())
+  let ownReminders: ReminderDesktop | undefined
+  let ownTeam: TeamDesktop | undefined
+  let ownNotice: NoticeDesktop | undefined
+  const localReminders = (): ReminderDesktop => (ownReminders ??= reminderDesktop(log))
+  const localTeam = (): TeamDesktop => (ownTeam ??= teamDesktop(log))
+  const localNotice = (): NoticeDesktop => (ownNotice ??= noticeDesktop(log))
+  // A master's desks (#788, services/nodes/desks.ts): with `nodes` on, presence reads the most
+  // recently active of its nodes' computers and its own (only where it has a desktop), and the
+  // reminders and Team's notifications go to that one. Without `nodes` none of it is asked: the
+  // board reads its own computer and shows its own notifications, as before.
+  const desks = createDesks({
+    on: () => nodesConfig(cfg.nodes) !== null,
+    links: () => nodeLinks,
+    deviceIds: () => Object.keys(nodesConfig(cfg.nodes)?.devices ?? {}).filter(id => id !== LOCAL),
+    ownerAllowed(id) {
+      const d = nodesConfig(cfg.nodes, hostname())?.devices[id]
+      return !!d && !d.revoked && d.owner !== false && id !== LOCAL
+    },
+    desktopHere,
+    observeHere,
+    local: { reminder: localReminders, team: localTeam, notice: localNotice },
+    log,
+  })
   // The user's presence (#172): nothing is read, asked or shown while config.json has no `presence`.
   const presence = createPresence({
     cfg,
     log,
-    ...(presenceObserve && { observe: presenceObserve }),
+    observe: () => (desks.on() ? desks.observe() : observeHere()),
     ...(presenceIntervalMs && { intervalMs: presenceIntervalMs }),
-    onChange: () => board.publish(),
+    onChange: () => {
+      board.publish()
+      // A master tells its nodes (#775): their sessions hear the user's presence from it.
+      presenceToNodes()
+    },
     sessions: () => board.items().map(i => i.key),
   })
   // The away journal (#489): nothing is opened, read or shown while config.json has no `journal`.
@@ -825,6 +1073,9 @@ export async function startServer({
     viewers: () => events.size(),
     onChange: () => board.publish(),
   })
+  // A card's move to another session id that a stop cut short (#1118) finishes now: one check for
+  // the marker, nothing else on a board that never moved one.
+  if (existsSync(cardRekeyFile())) finishCardRekey({ journal: journal.keys, log })
   // Continue mid-turn Claude sessions after a restart (#633): on by default, off when `turnResume` is false.
   const turnResume = createTurnResume({ cfg, log })
   // The peer network (#231): no socket, timer or file while config.json has no valid `team`.
@@ -835,7 +1086,7 @@ export async function startServer({
   let teamNotify: TeamNotify | null = null
   const notifyOf = (): TeamNotify =>
     (teamNotify ??= createTeamNotify({
-      desktop: teamDesktop(log),
+      desktop: { show: toast => (desks.on() ? desks.team : localTeam()).show(toast) },
       // The service's own name for a peer (roster, pins, the key's start), one line, cut.
       nameOf: peer => toastBody(team.nameOf(peer), MAX_NAME),
     }))
@@ -847,7 +1098,9 @@ export async function startServer({
     log,
     version: PLUGIN_VERSION || 'dev',
     onChange: () => {
+      teamNotify?.changed()
       board.publish()
+      directorySoon()
       // What waits for the hub goes once it is there; drafts and history files are followed up.
       if (workHub?.on()) void workHub.flush()
     },
@@ -877,17 +1130,42 @@ export async function startServer({
       }
       board.publish()
     },
+    onReaction: e => {
+      try {
+        notifyOf().reaction?.(e)
+      } catch (err) {
+        log(`team: a reaction notification failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
   })
   // The master's devices in the payload (#500): made with the links below, the first time
   // config.json has `nodes`; until then the board's payload is what it was without them.
   let nodeAggregate: NodeAggregate | null = null
+  const allItems = (): Item[] =>
+    nodeAggregate ? [...board.items(), ...(nodeAggregate.part()?.items ?? [])] : board.items()
+  const resolveSessionKey = (key: string): string => (nodeAggregate ? resolveBoardKey(key, allItems()) : key)
   const teamRouter = createTeamRouter({
     team,
     cfg,
-    items: () => (nodeAggregate ? [...board.items(), ...(nodeAggregate.part()?.items ?? [])] : board.items()),
+    items: allItems,
     schedule: noticeSchedule,
     log,
   })
+  // The peers' agent directories (#832) follow the team's news (a peer came online, the hub took
+  // one) shortly after, and the board's sessions once a minute (one archived reaches nobody now).
+  // A board that never exposed an agent reads two small files and sends nothing.
+  let directoryTimer: ReturnType<typeof setTimeout> | null = null
+  function directorySoon(): void {
+    if (directoryTimer || !team.view()) return
+    directoryTimer = setTimeout(() => {
+      directoryTimer = null
+      void teamRouter
+        .syncDirectory()
+        .catch(err => log(`team: directory: ${err instanceof Error ? err.message : String(err)}`))
+    }, 1500)
+    directoryTimer.unref?.()
+  }
+  const directoryTick = setInterval(directorySoon, 60_000)
   workHub = createWorkHub({
     cfg,
     team,
@@ -895,6 +1173,7 @@ export async function startServer({
     gated: () => teamConfirm.required(),
     log,
     changed: () => board.publish(),
+    resolveKey: resolveSessionKey,
   })
   const work = workHub
   // The head's count: read again whenever the team changed (a message, a trim, a trust).
@@ -941,11 +1220,12 @@ export async function startServer({
   // The confirmation window is on http://localhost:<port>, and a browser may try [::1] for
   // `localhost` before 127.0.0.1. While team is on the board holds [::1]:<port> as well, so no other
   // program can stand there and show a window of its own; if one already does, confirmations are
-  // refused (teamConfirm.safe) until it is gone. Without `team` nothing listens on ::1, as before.
+  // refused (teamConfirm.safe) until it is gone. Opening an owner-service confirmation also holds it.
   let loopback6: ReturnType<typeof Bun.serve> | null = null
   let loopbackTaken = false
+  let ownerConfirmationOpen = false
   function holdLoopback6(): void {
-    const on = teamConfig(cfg.team) !== null
+    const on = teamConfig(cfg.team) !== null || ownerConfirmationOpen
     if (!on) {
       void loopback6?.stop(true)
       loopback6 = null
@@ -980,11 +1260,13 @@ export async function startServer({
   const backupCfg = (): Config => ({ ...cfg, backup: loadConfig().backup })
   // one connection to the database for the board's life: the payload and the Time panel's reads and writes
   keepTimeDb(true)
-  const backups = startBackups({ cfg: backupCfg, onChange: () => board.publish() })
+  // A node's database is the master's old one (#777): no schedule, no line, and the panel says so.
+  const backups = startBackups({ cfg: backupCfg, onChange: () => board.publish(), onNode: () => isNodeOnly(cfg) })
   if (handoverFrozen) backups.pause()
   const backupServer = createBackupServer({ cfg: backupCfg, spawn: spawnRemote })
   const backupLine = (): BackupPayload | null => {
     if (!existsSync(dbFile()) && !cfg.backup) return null
+    if (isNodeOnly(cfg)) return null
     const v = backupView(cfg)
     let last: number | null = null
     for (const s of Object.values(v.states)) if (s?.lastOk && (last === null || s.lastOk > last)) last = s.lastOk
@@ -1006,7 +1288,15 @@ export async function startServer({
   })
   // Its reminders (#335): while the calendar and its reminders are on, one timer for the next one
   // due, the desktop's notification and the payload's reminders on show; off, no timer.
-  const reminders = createCalendarReminders({ cfg, log, onChange: () => board.publish() })
+  const reminders = createCalendarReminders({
+    cfg,
+    log,
+    onChange: () => board.publish(),
+    desktop: {
+      show: toast => (desks.on() ? desks.reminder : localReminders()).show(toast),
+      clear: id => (desks.on() ? desks.reminder : localReminders()).clear(id),
+    },
+  })
   // The line's revision moves with every copy written and every board event changed, an agent's
   // `board cal push` or `add` too: the reminders look again then.
   let calendarRev = ''
@@ -1061,7 +1351,24 @@ export async function startServer({
   const workdesk = createWorkdeskWatcher({
     cfg,
     items: () => (board.stale() ? null : board.items()),
+    nodeItems: () => {
+      const part = nodeAggregate?.part()
+      if (!part) return []
+      const connected = new Set(part.devices.filter(device => device.link?.state === 'online').map(device => device.id))
+      return part.items.filter(item => item.device && connected.has(item.device))
+    },
     observation: () => board.observation(),
+    nodeActivity: () => {
+      const links = nodeLinks
+      if (!links) return undefined
+      return async (device, signal) => {
+        const link = links.link(device)
+        if (link?.state().state !== 'online' || signal.aborted) return null
+        const { readWorkdeskNodeSessions } = await import('../services/workdesk-node-roster.ts')
+        const snapshot = await readWorkdeskNodeSessions(link, signal)
+        return nodeLinks === links && links.link(device) === link && link.state().state === 'online' ? snapshot : null
+      }
+    },
     streamDriven,
     stageTracking: boardEvents.enabled,
     stages: rows => boardEvents.stages(rows),
@@ -1082,6 +1389,14 @@ export async function startServer({
       out: createMoveOut({ deps, items: board.items, log }),
       in: createMoveIn({
         node: () => nodeConfig(cfg.node),
+        nodes: () => nodesConfig(cfg.nodes, hostname()),
+        known: () =>
+          knownFolders({
+            sessions: board.items(),
+            archived: listArchive(),
+            profileDirs: deps.profiles().list.map(p => p.dir),
+            home: homedir(),
+          }),
         profiles: () => deps.profiles(),
         start: (body, session) => launches.start(body, board.items(), { resume: session }),
         launch: id => launches.list().find(l => l.id === id),
@@ -1090,15 +1405,104 @@ export async function startServer({
         log,
       }),
     })
+  // Declared before createBoardState so board.publish() never hits TDZ before doorFollows() runs.
+  let door: NodeListener | null = null
+  let doorStore: NodeStore | null = null
+  // The MokuTab functions folder on this computer (#864): read by a node's door and status and by a
+  // master's sync only, made the first time one of them asks.
+  let ownFns: NodeFunctions | null = null
+  const ownFunctions = (): NodeFunctions => (ownFns ??= createNodeFunctions({ dir: functionsDir(), log }))
+
+  /** A pure node's master as its page shows it (#744); null on any other board. */
+  function nodeMasterNow(): NodeMasterPayload | null {
+    const n = nodeConfig(cfg.node)
+    if (!n || nodesConfig(cfg.nodes) !== null || !door || !doorStore) return null
+    try {
+      return pickNodeMaster(n.id, doorStore.list(), door.connectedMasters())
+    } catch {
+      return null
+    }
+  }
+  /**
+   * A reveal sent up to this node's master (#841): only while the node's page goes there (the master
+   * online with its board's URL, #744), so the board's window shows the master's page. Null on any
+   * other board, and when the master did not answer within REVEAL_UP_MS: what waits on it (web-open.ts)
+   * gives up after 3 s.
+   */
+  async function revealUp(what: NodeReveal): Promise<Response | null> {
+    const m = nodeMasterNow()
+    const relay = masterRelay
+    if (!m?.online || !m.url || !relay?.online()) return null
+    // Given up on, the request goes too: the relay drops its wait and tells the master (`close`).
+    const gone = new AbortController()
+    const req = new Request(`http://127.0.0.1${NODE_REVEAL_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: JSON.stringify(what),
+      signal: gone.signal,
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>(resolve => {
+      timer = setTimeout(
+        () => {
+          gone.abort()
+          resolve(null)
+        },
+        knobMs('BOARD_REVEAL_UP_MS', REVEAL_UP_MS),
+      )
+    })
+    try {
+      const sent = relay
+        .relay(req, { rawPath: NODE_REVEAL_PATH, search: '', remote: false, refuse: () => null })
+        .then(res => res ?? null)
+      const res = await Promise.race([sent, late])
+      if (!res) log(`reveal up: no answer from the master`)
+      else if (!res.ok) log(`reveal up: HTTP ${res.status}`)
+      return res
+    } catch (err) {
+      log(`reveal up: ${messageOf(err)}`)
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  /** The name of the machine this node's board is served from, for a node's one-line notes (#777); null when none is paired. */
+  function masterNameHere(): string | null {
+    const n = nodeConfig(cfg.node)
+    if (!n || !doorStore) return null
+    try {
+      return pickNodeMaster(n.id, doorStore.list(), door?.connectedMasters() ?? new Set())?.name || null
+    } catch {
+      return null
+    }
+  }
+  // A node's copy of its master's feature flags (#775, services/node/master-flags.ts); null without `node`.
+  let nodeFlags: NodeMasterFlags | null = null
+  // A node's copy of its master's payload parts (#780, services/node/master-slices.ts); null without `node`.
+  let nodeSlices: NodeMasterSlices | null = null
+  /** The questions this node's cards carry for its master, as masterDecisions last saw them (#784). */
+  let heldForMaster = ''
+  // Moves of a card to the other agent (#1119): their records are read at a refresh only while there
+  // may be one (the look at them below saw their folder, a refresh found one, or a move began through
+  // this board in the last two looks), so a board that moves no card reads nothing more.
+  const switchLookMs = knobMs('BOARD_SWITCH_LOOK_MS', 30_000)
+  const movesShown = createMovesShown(2 * switchLookMs, undefined, undefined, log)
+  // How the moves asked through this board ended (#1119): on their cards for ten minutes.
+  const switchEnds = createSwitchEnds(SWITCH_END_MS)
   const board = createBoardState({
     deps,
     launches,
     terminals,
+    browserView: {
+      summaryFor: k => browserView?.summaryFor(k),
+      stopAll: () => browserView?.stopAll(),
+    },
     version: bundle.version,
     push: payload => events.send(payload),
     setup: setup.summary,
     wake: wake.current,
     mokupilot,
+    mokupilotStatus,
     remote: listener.view,
     aside,
     accessRev: () => accessRev,
@@ -1126,7 +1530,50 @@ export async function startServer({
     nodes: () => nodeAggregate,
     journal,
     turnResume,
+    moves: movesShown.read,
+    switchEnds: switchEnds.read,
     allowCallParent: (device, parentKey) => nodePilotCalls?.allowsCallParent(device, parentKey) ?? false,
+    nodeMaster: nodeMasterNow,
+    // A node's master-owned features (#775): only once its master sent them; Settings shows them as the master's.
+    masterFlags: () => {
+      const f = nodeConfig(cfg.node) ? nodeFlags?.current() : null
+      if (!f) return null
+      let name = f.master
+      try {
+        const n = nodeConfig(cfg.node)
+        const m = n && door && doorStore ? pickNodeMaster(n.id, doorStore.list(), door.connectedMasters()) : null
+        if (m?.name) name = m.name
+      } catch {}
+      return {
+        master: name,
+        at: f.at,
+        on: [...f.on],
+        ...(f.threads && { threads: f.threads }),
+        ...(f.todos && { todos: f.todos }),
+        ...(f.decisions && { decisions: f.decisions }),
+        ...(f.presence && { presenceMode: f.presence.mode }),
+      }
+    },
+    // A node's master-run parts of the payload (#780): only once its master gave them.
+    // Since #786 also Team's numbers and the master's devices, rebased so this computer is `local`.
+    masterSlices: () => {
+      const n = nodeConfig(cfg.node)
+      if (!n) return null
+      const got = nodeSlices?.current() ?? null
+      const view = got
+        ? nodeSlicesView(got, {
+            self: n.id,
+            ownTeam: teamConfig(cfg.team) !== null,
+            ownDevices: nodesConfig(cfg.nodes) !== null,
+            online: masterRelay?.online() ?? false,
+          })
+        : null
+      // Threads on at the master (#797): its page shows them, their routes go up the relay, also
+      // before its slices came or from a master whose slices carry none (an older one).
+      if (!view?.threads && nodeFlags?.current()?.on.includes('threads'))
+        return { ...view, threads: { rev: 0, needsOwner: 0 } }
+      return view
+    },
     // Threads (#379): while config.json turns them on, the revision and the count that waits on
     // the owner (two queries a refresh); off, nothing is read.
     threads: () => {
@@ -1141,8 +1588,49 @@ export async function startServer({
       const on = decisionsConfig(cfg.decisions)
       return on ? decisionsPayload(items, allCards(), { now: Date.now(), defaults: on.defaults }) : null
     },
+    // A node's questions with options as its master holds them (#784): only on a node, once its
+    // master gave them. A change of what its cards carry for the master asks the master again, so a
+    // question just asked shows at once.
+    masterDecisions: () => {
+      if (!nodeSlices) return null
+      const cards = allCards()
+      const held = masterHeldIds(cards)
+      if (held !== heldForMaster) {
+        heldForMaster = held
+        nodeSlices.poke()
+      }
+      const got = nodeSlices.current()?.decisions
+      if (!got) return null
+      return {
+        items: list => withMasterDecisions(list, null, got, cards).items,
+        queue: own => withMasterDecisions([], own, got, cards).decisions,
+      }
+    },
+    // Nodes' cards (#781): a decision shows as this board holds it; the cards are read only for one that has any.
+    nodeDecisions: items =>
+      items.some(i => i.decision !== undefined)
+        ? nodeItemsDecisions(items, allCards(), decisionsConfig(cfg.decisions) !== null)
+        : [...items],
   })
   board.publish()
+  // NetSuite session death & expiry notices (#897): fires once per session lifetime for accounts
+  // without auto-renew or toggled on; zero timers while the store holds no live/dying entries.
+  // Read notify prefs once and refresh in place when toggled, avoiding disk reads per store change.
+  let nsNotifyPrefs = readNsNotifyPrefs()
+  const nsPrefs = {
+    get: () => nsNotifyPrefs,
+    set: (account: string, value: boolean | null) => {
+      nsNotifyPrefs = updateNsNotifyPrefs(cur => setAccountNotify(cur, account, value))
+      return nsNotifyPrefs
+    },
+  }
+  const nsNotify = createNsSessionsNotify({
+    store: nsStore,
+    prefs: nsPrefs.get,
+    desktop: { show: toast => (desks.on() ? desks.notice : localNotice()).show(toast) },
+    items: board.items,
+    log,
+  })
   // A pi day's task board copied into threads (#393), before each refresh: a change of pi's file is in
   // the payload's threads revision with it. Off, it returns at the config's threads key.
   const piTasks = piDayMirror({
@@ -1166,15 +1654,19 @@ export async function startServer({
       withThreadsDb(false, db => {
         if (!db) return
         dayWatches({ db, cfg: c, items, now: Date.now(), log })
-        tellOwnerWatchers({ db, cfg: c, items, now: Date.now(), log })
+        tellOwnerWatchers({ db, cfg: c, items, now: Date.now(), log, resolveKey: resolveSessionKey })
       })
     } catch (err) {
       log(`owner watch: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
+  let onItemsRefreshed: (() => void) | null = null
   const refresh = (): void => {
     piTasks.tick()
-    void board.refresh().then(ownerTick)
+    void board.refresh().then(() => {
+      ownerTick()
+      onItemsRefreshed?.()
+    })
   }
   // After Install from the Profiles panel, and the install a show runs: the panel's note and "Setup
   // incomplete" follow at once, not at the next refresh and the next check in up to 10 minutes;
@@ -1188,6 +1680,7 @@ export async function startServer({
   const housekeeping = createHousekeeping({
     deps,
     items: board.items,
+    stale: board.stale,
     log,
     async notifyRemote(target, text) {
       if (!nodeUplink) return
@@ -1202,6 +1695,91 @@ export async function startServer({
       })
     },
   })
+  onItemsRefreshed = () => {
+    void housekeeping.ensureActiveProfiles().catch(err => log(`housekeeping active profiles: ${messageOf(err)}`))
+  }
+
+  const mokupilotLauncher = createNodeMokupilotLaunch({
+    cfg,
+    links: () => nodeLinks,
+    aggregate: () => nodeAggregate,
+    localStatus: mokupilotStatus,
+    onLaunched: () => board.publish(),
+    log,
+  })
+
+  const rekeyCardState = (from: string, to: string, name: string): { threads: number; time: number } =>
+    withThreadsDb(false, db =>
+      db?.write('handoff', tx => ({
+        threads: rekeySession(tx, from, to, name),
+        time: rekeyTimeSession(tx, from, to, name),
+      })),
+    ) ?? { threads: 0, time: 0 }
+  const openThreads = (key: string): string[] => withThreadsDb(false, db => (db ? openThreadKeys(db, key) : [])) ?? []
+
+  // A move to the other agent (#1117, services/session-switch.ts): the card follows it here, and a
+  // move cut short is finished or undone here, one at a time: at the start, then on a timer while
+  // <state>/switches is there (a target that comes up late, a record a command stopped after the
+  // start left). A round with no record is one look at that folder. No conversation is read or
+  // rendered in this process.
+  const rekeyCtx = { journal: journal.keys, log }
+  let switchTurn: Promise<unknown> = Promise.resolve()
+  const recoverPorts = (): RecoverPorts => {
+    let agyProgram: string[] = ['agy']
+    try {
+      agyProgram = agyCommand(cfg.launch?.agy)
+    } catch {}
+    return {
+      io: cliWakeHerdr,
+      agyRoot: defaultAgyRoot(),
+      agyProgram,
+      commit: async m => commitSwitch(rekeyCtx, m),
+      log,
+      now: Date.now,
+      wake: boardWakeOf(deps.wake),
+      // As the scheduler reads it (services/scheduler.ts patience).
+      waitMin: Number(cfg.scheduleWaitMin) > 0 ? Number(cfg.scheduleWaitMin) : 240,
+      agyOps: {
+        agyProcess: pane => agyProcessIn(pane),
+        reportSession: (pane, session) => reportAgySession(pane, session, deps.agy.transcriptPath(session)),
+      },
+    }
+  }
+  /** One at a time: a look, a give-up and a commit never cross on the same record. */
+  const inSwitchTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = switchTurn.then(fn)
+    switchTurn = next.catch(() => {})
+    return next
+  }
+  const recoverSwitch = (key?: string) => inSwitchTurn(() => recoverSwitches(recoverPorts(), key))
+  // A master follows its nodes' moves (services/switch-follow.ts), each once in this process.
+  const switchFollow = createSwitchFollow(followSwitch, log)
+  let switchLook: ReturnType<typeof setTimeout> | null = null
+  let switchLooking = true
+  const lookAtSwitches = (): void => {
+    const again = (ms: number): void => {
+      if (switchLooking) switchLook = setTimeout(lookAtSwitches, Math.max(1, Math.min(ms, switchLookMs)))
+    }
+    const there = existsSync(switchesDir())
+    movesShown.seen(there)
+    if (!there) {
+      again(switchLookMs)
+      return
+    }
+    recoverSwitch().then(
+      r => {
+        if (r.settled) refresh()
+        again(r.again ?? switchLookMs)
+      },
+      err => {
+        log(`switch: ${messageOf(err)}`)
+        again(switchLookMs)
+      },
+    )
+  }
+  lookAtSwitches()
+
+  const htmlTickets = createHtmlTickets()
 
   // The order of main's `if` chain: the first route that answers wins.
   routes.push(
@@ -1218,16 +1796,23 @@ export async function startServer({
     ...boardRoutes(board, events),
     // The edge log, every link event read from the transcripts (adapters/edge-log.ts); this computer only.
     ...linksRoutes(board),
-    ...fsRoutes(),
+    ...fsRoutes(htmlTickets),
     ...uploadRoutes(),
-    revealRoute(board, events, reveals, word => threadReveal({ cfg }, events, threadShown, word)),
+    revealRoute(board, events, reveals, word => threadReveal({ cfg }, events, threadShown, word), revealUp),
     settingsRoute(),
     // Settings → Watches, Decisions, Away journal (#596), on this computer only.
     featureSettingsRoute(),
-    // Settings → MokuPilot…: where a call starts, here or on the viewer's computer.
-    ...mokupilotRoutes(cfg),
+    // Settings → MokuPilot…: where a call starts, and launching/showing MokuPilot.
+    ...mokupilotRoutes(cfg, { launcher: mokupilotLauncher }),
     // The user's presence: read, switched and set (the page, the phone, the Android app).
     ...presenceRoutes(presence),
+    // The NetSuite session store (#860, #897): a MokuTab bridge's; a pure node relays it to its master.
+    ...nsSessionRoutes({
+      store: () => (isNodeOnly(cfg) ? null : nsStore),
+      tokenOk: given => nsTokens.check(given),
+      prefs: nsPrefs,
+      log,
+    }),
     // The away journal (#489): its list and the strip's dismiss (404 while off).
     ...journalRoutes(journal, () => journalConfig(cfg.journal) !== null),
     // The peer network: roster, threads, sends (local only; nothing answers while `team` is off).
@@ -1241,6 +1826,18 @@ export async function startServer({
       },
       teamConfirm,
       work,
+      () => ownerConfirmationOpen,
+      refresh,
+    ),
+    ...ownerServicesRoutes(
+      teamConfirm,
+      () => {
+        ownerConfirmationOpen = true
+        holdLoopback6()
+      },
+      refresh,
+      () => !isNodeOnly(cfg),
+      () => !!threadsConfig(cfg.threads),
     ),
     // The owner read a thread, or clicked a team notification on the desktop (#355).
     ...teamNotifyRoutes({
@@ -1255,17 +1852,22 @@ export async function startServer({
         cfg,
         changed: () => board.publish(),
         async tell(key, text) {
-          if (parseNodeKey(key) && nodeProxy) {
-            const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-            return r.ok ? { ok: true } : { ok: false, error: r.error }
-          }
-          const { t } = await import('../core/lang.ts')
-          const { collect } = await import('../services/board.ts')
-          const { send } = await import('../services/actions.ts')
-          const item = (await collect(deps)).find(i => i.key === key)
-          if (!item) return { ok: false, error: t('err.gone') }
-          const r = await send(deps, item, text)
-          return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+          key = resolveSessionKey(key)
+          const to = key
+          // During a move to the other agent (#1117), kept for the session the card ends up with.
+          return tellAfterMove(to, text, async () => {
+            if (parseNodeKey(to) && nodeProxy) {
+              const r = await nodeProxy.send(to, text, { requestId: randomUUID(), idle: false, noWake: false })
+              return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+            }
+            const { t } = await import('../core/lang.ts')
+            const { collect } = await import('../services/board.ts')
+            const { send } = await import('../services/actions.ts')
+            const item = (await collect(deps)).find(i => i.key === to)
+            if (!item) return { ok: false, error: t('err.gone') }
+            const r = await send(deps, item, text)
+            return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+          })
         },
         async clearAsk(key, question, answer) {
           const { readCard, writeCard } = await import('../adapters/cards.ts')
@@ -1287,13 +1889,37 @@ export async function startServer({
           }
           writeCard(key, { ask: '', askSince: '' })
         },
+        async settleThread(threadId, prev) {
+          let settled: string[] = []
+          if (decisionsConfig(cfg.decisions)) {
+            const { settleThreadDecisions, withDecisionsDb } = await import('../services/decisions.ts')
+            try {
+              settled = withDecisionsDb(db => settleThreadDecisions(db, threadId, Date.now(), { by: 'owner' }))
+            } catch {}
+          }
+          if (prev && !settled.includes(prev.asker)) {
+            const { readCard: readCardNow, writeCard } = await import('../adapters/cards.ts')
+            const card = readCardNow(prev.asker)
+            if (card && card.decision === undefined && card.ask === prev.question)
+              writeCard(prev.asker, { ask: '', askSince: '' })
+          }
+        },
         work,
         confirm: teamConfirm,
         // Case files (#488): a case's sessions as the board sees them now (its items, the nodes' items
         // where it is a master with them, the archive).
         caseLive: keys => liveOf(keys, board.stale() ? null : caseItems(board.items(), nodeAggregate?.part() ?? null)),
+        // Assignee's lane (#903): item's real lane, falling back to its local card when unshown.
+        sessionLane: key => {
+          const all = [...board.items(), ...(nodeAggregate?.part()?.items ?? [])]
+          const found = all.find(i => i.key === key)
+          const fromItem = itemLane(found, cfg)
+          if (fromItem) return fromItem
+          return !parseNodeKey(key) ? itemLane({ category: readCard(key)?.category, categorySet: true }) : null
+        },
         // Settings turned them on (#410): the skill where the install action puts it.
         skill: () => installThreadsSkill(deps.profiles().list),
+        resolveSessionKey,
       },
       threadRevs,
     ),
@@ -1302,7 +1928,8 @@ export async function startServer({
     // Decisions (#487): an option or the owner's words typed in, Hold, the record; the phone too.
     ...decisionsRoutes({
       cfg,
-      find: board.find,
+      // A node's session too (#781): its questions with options are this board's.
+      find: key => board.findAny(key),
       log,
       refresh,
       changed: () => board.publish(),
@@ -1311,12 +1938,21 @@ export async function startServer({
       confirm: teamConfirm,
       async tell(key, text) {
         const { t } = await import('../core/lang.ts')
-        const { collect } = await import('../services/board.ts')
-        const { send } = await import('../services/actions.ts')
-        const item = (await collect(deps)).find(i => i.key === key)
-        if (!item) return { ok: false, error: t('err.gone') }
-        const r = await send(deps, item, text)
-        return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+        // During a move to the other agent (#1117), kept for the session the card ends up with.
+        return tellAfterMove(key, text, async () => {
+          // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
+          if (parseNodeKey(key)) {
+            if (!nodeProxy) return { ok: false, error: t('err.gone') }
+            const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
+            return r.ok ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+          }
+          const { collect } = await import('../services/board.ts')
+          const { send } = await import('../services/actions.ts')
+          const item = (await collect(deps)).find(i => i.key === key)
+          if (!item) return { ok: false, error: t('err.gone') }
+          const r = await send(deps, item, text)
+          return r.ok ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+        })
       },
     }),
     // The owner's secrets: a request's submit writes the sink (the board's own store where config.json
@@ -1325,13 +1961,29 @@ export async function startServer({
     ...secretsRoutes({ refresh, profiles: () => deps.profiles().list, log }),
     // Time entries by day and client, as billed (#233): read only, the remote page too.
     ...timeRoutes(cfg),
-    // Token spend by lane and local day (#636): read only, the remote page too.
-    ...spendRoutes({ cfg, deps, items: board.items }),
+    // Token spend by lane and local day (#636, #1003): read only, the remote page too.
+    ...spendRoutes({
+      cfg,
+      deps,
+      items: board.items,
+      nodes: () => {
+        if (!nodeLinks) return null
+        const conf = nodesConfig(cfg.nodes, hostname())
+        return conf ? { conf, links: nodeLinks } : null
+      },
+    }),
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
     // Settings → Backup… (#233): the passphrase, the targets, the server's setup; this computer only.
-    ...backupRoutes({ cfg, server: backupServer, now: () => backups.now(true), changed: () => board.publish() }),
-    // Settings → Updates… (#617): the board's update of itself from git; this computer only.
+    ...backupRoutes({
+      cfg,
+      server: backupServer,
+      now: () => backups.now(true),
+      changed: () => board.publish(),
+      onNode: () => isNodeOnly(cfg),
+      masterName: masterNameHere,
+    }),
+    // Settings → Updates… (#617): one schedule on the master, also shown on its paired nodes.
     ...selfUpdateRoutes({
       updater: selfUpdate,
       load: readSelfUpdate,
@@ -1344,6 +1996,7 @@ export async function startServer({
         return { branch: branch.ok ? branch.out.trim() : null, commit: commit.out.trim() }
       },
       node: () => nodeConfig(cfg.node) !== null,
+      masterId: () => nodesConfig(cfg.nodes, hostname())?.id,
       canRestart: typeof process.send === 'function',
       changed: () => board.publish(),
     }),
@@ -1372,6 +2025,13 @@ export async function startServer({
                 items: () => dropMovedCards([...board.items(), ...(nodeAggregate?.part()?.items ?? [])], masterId),
                 rekeyThreads: (from, to) => {
                   withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
+                },
+                masterSchedule: {
+                  listEntries,
+                  updateEntry,
+                  removeEntry: id => removeEntry(id, 'cancelled'),
+                  listWatches,
+                  rekeyWatch,
                 },
                 log,
                 startWaitMs: knobMs('BOARD_MOVE_START_WAIT_MS', 120_000),
@@ -1436,6 +2096,28 @@ export async function startServer({
           },
         })
       : []),
+    browserRoute({ cfg, browserView, find: board.find }),
+    // board switch (#1117, routes/switch.ts): before the session routes, which do not know it.
+    ...switchRoutes({
+      find: board.find,
+      commit: (from, to) => commitRecorded(rekeyCtx, from, to, Date.now()),
+      // `board switch` asks here before every move: the card shows the move from its first refresh.
+      recover: key => {
+        movesShown.begins()
+        return recoverSwitch(key)
+      },
+      giveUp: key => inSwitchTurn(() => giveUpMove(recoverPorts(), key)),
+      run: (argv, fromMaster) => {
+        movesShown.begins()
+        return runSwitchChild(ROOT, argv, switchRunMs(), fromMaster)
+      },
+      masterOf: req => {
+        const name = switchMaster(cfg)
+        return name === null ? null : { name, door: doorMaster(req) !== null }
+      },
+      changed: refresh,
+      ended: switchEnds.note,
+    }),
     // Updated once `nodes` starts so MokuPilot link calls can recognize registered node viewers.
     ...sessionRoutes({
       deps,
@@ -1446,6 +2128,77 @@ export async function startServer({
       gate: messageGate(),
       answering: new Set(),
       nodeAddresses: () => registeredNodeAddresses(),
+      rekeyCardState,
+      openThreads,
+    }),
+    // The board's MCP for sessions of any agent kind (#813): each call the board command as its caller.
+    ...mcpRoutes({
+      ownerServicesEnabled: () => !isNodeOnly(cfg),
+      mcp: createHttpMcp({
+        version: PLUGIN_VERSION || 'dev',
+        readLocalAttachment: (scope, offset) =>
+          threadsConfig(cfg.threads) ? readLocalAttachment(scope, offset) : Promise.resolve('not found'),
+        readAttachment: request => readTeamAttachment(team, request, log),
+        run: childRunner({
+          root: ROOT,
+          env: () => process.env,
+          cwd: ROOT,
+          exists: existsSync,
+          workspaceOf: async pane => (await snapshot()).panes.find(p => p.pane_id === pane)?.workspace_id ?? undefined,
+          fallbackWorkspace: async caller => {
+            const workspaces = await workspaceList()
+            if (!workspaces.length) return undefined
+            if (caller.ownerService) return (workspaces.find(w => w.focused) ?? workspaces[0])?.id
+            const byLabel = (label: string | null | undefined): string | undefined => {
+              const trimmed = label?.trim()
+              return trimmed ? workspaces.find(w => w.label === trimmed)?.id : undefined
+            }
+            if (caller.session) {
+              const items = board.items()
+              const it = items.find(i => !i.device && (i.key === caller.session || i.session === caller.session))
+              const own = byLabel(it?.workspace)
+              if (own) return own
+              if (it?.category) {
+                const sibling = items.find(
+                  i => !i.device && i.category === it.category && i.key !== it.key && byLabel(i.workspace),
+                )
+                const laneWs = byLabel(sibling?.workspace)
+                if (laneWs) return laneWs
+              }
+            }
+            const boardWs = process.env.HERDR_WORKSPACE_ID?.trim()
+            if (boardWs && workspaces.some(w => w.id === boardWs)) return boardWs
+            return (workspaces.find(w => w.focused) ?? workspaces[0])?.id
+          },
+        }),
+      }),
+      find: ref => {
+        const items = board.items()
+        let it =
+          (ref.pane && items.find(i => i.pane === ref.pane)) ||
+          (ref.session &&
+            (items.find(i => !i.device && (i.key === ref.session || i.session === ref.session)) ??
+              items.find(i => i.key === ref.session || i.session === ref.session))) ||
+          null
+        let resolvedSession: string | undefined
+        if (!it && !ref.pane && !ref.session && ref.workspace) {
+          const days = items.filter(i => i.day && !i.pane && !i.device && !i.sleeping)
+          if (days.length === 1) {
+            it = days[0] ?? null
+            if (it) resolvedSession = it.key
+          }
+        }
+        // Its Claude folder as its hooks reported it, or as the day's registry reported it: the profile a session's own command runs in.
+        const dir = readCard(it?.key ?? ref.session ?? '')?.profileDir ?? it?.claudeRoot
+        const configDir = typeof dir === 'string' && isAbsolute(dir) ? dir : undefined
+        if (!it && !configDir) return null
+        return {
+          ...(it?.pane && { pane: it.pane }),
+          ...(resolvedSession && { session: resolvedSession }),
+          ...(it?.cwd && { cwd: it.cwd }),
+          ...(configDir && { configDir }),
+        }
+      },
     }),
     // The Omarchy theme's colors for the Terminal style, on a computer with Omarchy.
     {
@@ -1463,7 +2216,9 @@ export async function startServer({
         })
       },
     },
-    staticRoute(WEB, bundle, page, viewerExtras),
+    // A pure node's page carries its master (#797): a tab in the background goes to it too. Any
+    // other board's page goes out as it was.
+    staticRoute(WEB, bundle, html => pageWithNodeMaster(page(html), nodeMasterNow()), viewerExtras),
   )
   // The board's own routes, as they are without `nodes`: the master door serves these (a node
   // passes nothing on to nodes of its own), and the node proxy hands them a bulk request's local part.
@@ -1515,6 +2270,14 @@ export async function startServer({
       }
       if (req.method !== 'GET' && path.startsWith('/api/') && path !== '/api/presence' && ownOrigin(req))
         presence.touch()
+      // Adding a server or a computer on a node would make a second master by accident (#777): it
+      // goes to the master over the relay instead (#786), as Devices does.
+      if (SETUP_PATHS.has(path) && isNodeOnly(cfg)) {
+        const up = masterRelayFirst
+          ? await dispatch([masterRelayFirst], req, url, path, guards, () => peerOf(srv, req))
+          : null
+        return up ?? json(409, { ok: false, error: t('node.add.onNode') })
+      }
       const selected =
         path === '/api/board-events' || path === '/api/board-events/ack'
           ? localEventRoutes
@@ -1545,6 +2308,204 @@ export async function startServer({
       // The path only: a query can carry the page's token.
       log(`${req.method} ${url ? url.pathname : req.url.split('?')[0]}: ${messageOf(err)}`)
       return json(500, { error: messageOf(err) })
+    }
+  }
+
+  /**
+   * A request a node relayed (#764, services/nodes/master-relay.ts), run against this board's routes as a
+   * remote owner's would be: what stays with this computer's screen or this board alone is refused
+   * (server/streams.ts remoteRefusal; threads are the owner's, #392), writes wait out a handover,
+   * and the guards see a remote caller. This board's own relay route, when it is a node too, is
+   * left out: what a node asks of it is answered here.
+   */
+  async function replayRelayed(incoming: Request, from?: { device: string; who: RelayWho }): Promise<Response> {
+    let req = incoming
+    let url = new URL(req.url)
+    const raw = url.pathname
+    const path = decoded(raw)
+    if (path === null) return json(400, { error: 'path' })
+    if (handoverFrozen && req.method !== 'GET' && req.method !== 'HEAD')
+      return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
+    // One of this board's own sessions, as a node's page names it beside its own (#904,
+    // core/board-slices.ts itemsForNode): answered here by its own key.
+    const keyed = from ? keyedPath(raw) : null
+    if (keyed && keyed.device === (nodesConfig(cfg.nodes, hostname())?.id ?? '')) {
+      const own = new URL(url)
+      own.pathname = nodePath(keyed)
+      return replayRelayed(new Request(own, req), from)
+    }
+    // Settings → The whole board on a node's page (#887): this board's own settings, Owner services
+    // and the passkey's window, the owner's on that device only, the declared paths only.
+    if (from && raw.startsWith(`${MASTER_SCOPE_PREFIX}/`)) {
+      if (from.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
+      const inner = masterScopePath(req.method, raw)
+      const innerPath = inner === null ? null : decoded(inner)
+      if (inner === null || innerPath === null) return json(404, { ok: false, error: 'not found' })
+      const innerUrl = new URL(`${inner}${url.search}`, url)
+      const body = req.method === 'POST' ? await req.arrayBuffer() : undefined
+      if (body && !masterScopeBody(innerPath, new TextDecoder().decode(body)))
+        return json(403, { ok: false, error: 'master-scope-op' })
+      const innerReq = new Request(innerUrl, { method: req.method, headers: req.headers, ...(body && { body }) })
+      // None of them acts on this computer's screen; the check stays for any path added later.
+      const refused = remoteRefusal(inner, innerPath, { owner: true, ownerAdmin: true })
+      if (refused) return refused
+      const table = masterRelayFirst ? routes.filter(r => r !== masterRelayFirst) : routes
+      return replayAdmin(innerReq, innerUrl, innerPath, table, from.device, req.method !== 'GET', true)
+    }
+    // For a node only (#780): the payload's master-run parts, and a sessionless terminal's command as the owner's.
+    if (req.method === 'GET' && raw === BOARD_SLICES_PATH) {
+      // The node's own page asks as the owner; a node session reads its panels by their own paths.
+      if (from?.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
+      // Since #784 with the master's decisions for that node's sessions; since #904 with the other
+      // machines' sessions, this board's own under its id; since #923 with its lanes.
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const slices = withNodeLanes(
+        withNodeDecisions(board.slices(), board.decisions(), from.device),
+        board.shownCategories(),
+      )
+      return json(200, { ok: true, slices: withNodeItems(slices, board.shownItems(), from.device, selfId) })
+    }
+    if (req.method === 'POST' && raw === NODE_CLI_PATH) {
+      if (from?.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
+      const call = ownerCliOf(await req.json().catch(() => null))
+      if (!call) return json(400, { ok: false, error: 'call' })
+      if (!uplinkRunner) return json(503, { ok: false, error: 'uplink' })
+      return json(200, await uplinkRunner.ownerCall(from.device, call))
+    }
+    // A notification clicked or a thread opened on a node whose page is here now (#841): this board's
+    // pages show it, as for one of its own. The owner's only; what it may name: routes/reveal.ts.
+    if (req.method === 'POST' && raw === NODE_REVEAL_PATH && from) {
+      if (from.who.kind !== 'owner') return json(403, { ok: false, error: 'owner' })
+      return nodeRevealAnswer(await req.json().catch(() => null), from.device, {
+        findAny: board.findAny,
+        events,
+        state: reveals,
+        thread: word => threadReveal({ cfg }, events, threadShown, word),
+      })
+    }
+    // A node's page answers its own sessions' questions here (#781): their keys as this board names them.
+    if (raw === DECISIONS_PATH && from) {
+      const body = req.method === 'POST' ? await req.json().catch(() => null) : undefined
+      const next = relayedDecisions(req.method, url, body, from.device)
+      if (!next) return json(400, { ok: false, error: 'key' })
+      url = next.url
+      req = new Request(url, {
+        method: req.method,
+        headers: req.headers,
+        ...(req.method === 'POST' && { body: JSON.stringify(next.body) }),
+      })
+    }
+    // A node's bulk request (#786): a key of this board's own loses its prefix, a move to this
+    // board's own id is a move to `local`; every other machine's key goes on to the node proxy.
+    if (from && req.method === 'POST' && BULK_FIELD[raw]) {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterBulkBody(raw, await req.json().catch(() => null), selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
+    if (from && req.method === 'POST' && raw === '/api/schedule') {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterScheduleBody(await req.json().catch(() => null), selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
+    // A node's New session options / dirs / launch (#948): `local` becomes `from.device`, this master's `selfId` becomes `local`.
+    if (from && req.method === 'GET' && raw === '/api/launch/options') {
+      const dev = url.searchParams.get('device')
+      if (dev) {
+        const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+        const mapped = masterDeviceId(dev, from.device, selfId)
+        if (mapped === LOCAL) url.searchParams.delete('device')
+        else url.searchParams.set('device', mapped)
+        req = new Request(url, { method: req.method, headers: req.headers })
+      }
+    }
+    if (from && req.method === 'POST' && (raw === '/api/fs/dirs' || raw === '/api/launch')) {
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      const body = masterLaunchBody(await req.json().catch(() => null), from.device, selfId)
+      req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+    }
+    const owner = from?.who.kind === 'owner'
+    // Devices and its setup forms (#786): a master's own, the owner's on each paired device (never a
+    // node session's), each change in the admin log. Answered by the same routes as on this
+    // computer (answer() picks them there); a board without `nodes` has none of them.
+    if (from && relayDevicesPath(raw)) {
+      if (!owner) return json(403, { ok: false, error: 'owner' })
+      const picked =
+        raw === '/api/nodes'
+          ? localNodeRoutes
+          : isNodeOnly(cfg)
+            ? null
+            : raw === '/api/nodes/setup'
+              ? localSetupRoutes
+              : raw === '/api/nodes/relay/setup'
+                ? localRelaySetupRoutes
+                : localComputerSetupRoutes
+      if (!picked) return json(404, { ok: false, error: 'not found' })
+      if (raw !== '/api/nodes') return replayAdmin(req, url, path, picked, from.device, req.method !== 'GET')
+      // The node's page names itself `local` and this board by its id: its device ids are read
+      // this board's way, and the answer goes back in its terms (core/board-slices.ts).
+      const selfId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+      if (req.method === 'POST') {
+        const body = masterNodesBody(await req.json().catch(() => null), from.device, selfId)
+        req = new Request(url, { method: req.method, headers: req.headers, body: JSON.stringify(body) })
+      }
+      const res = await replayAdmin(req, url, path, picked, from.device, req.method !== 'GET')
+      if (!(res.headers.get('content-type') ?? '').includes('application/json')) return res
+      const answer = await res.json().catch(() => null)
+      return json(res.status, nodesAnswerForNode(answer, from.device, selfId))
+    }
+    // The settings of the features the master runs for every machine (#780), which a remote
+    // listener keeps on this computer (localOnly), are the owner's on each of its paired devices
+    // too; never a node session's. What acts on this computer's screen stays refused. Each write of
+    // them goes into the admin log, as an owner-admin login's does through the tunnel.
+    const setting = relayOwnerSetting(req.method, raw, from?.who)
+    // Team (#786): the owner's on each paired device as at the computer, but the passkey's own
+    // window; a change of what agents or peers may do goes into the admin log.
+    const team = owner && relayOwnerTeam(req.method, raw)
+    const refused = remoteRefusal(raw, path, { owner: true, ownerAdmin: setting || team })
+    if (refused) return refused
+    const table = masterRelayFirst ? routes.filter(r => r !== masterRelayFirst) : routes
+    const device = from?.device ?? 'unknown'
+    if (team) return replayAdmin(req, url, path, table, device, req.method !== 'GET' && !ownerTeam(raw))
+    return replayAdmin(req, url, path, table, device, setting && req.method !== 'GET')
+  }
+
+  /**
+   * A relayed request run against `table` as a remote caller's; with `log`, in the admin log as the
+   * owner's on `device`; with `scope`, as Settings → The whole board on its page (#887).
+   */
+  async function replayAdmin(
+    req: Request,
+    url: URL,
+    path: string,
+    table: Route[],
+    device: string,
+    log: boolean,
+    scope = false,
+  ): Promise<Response> {
+    if (log && !board.checkAdminAudit()) return json(503, { ok: false, error: 'audit' })
+    const op = log ? await adminOpOf(req) : undefined
+    let res: Response | undefined
+    try {
+      res = await dispatch(table, req, url, path, {
+        ...guards,
+        remote: true,
+        relayFrom: device,
+        ...(scope && { masterScope: true as const }),
+      })
+      return res
+    } finally {
+      if (log)
+        board.recordAdmin({
+          kind: 'admin',
+          at: Date.now(),
+          method: req.method,
+          path: path.slice(0, 200),
+          ...(op && { op }),
+          status: res?.status ?? 500,
+          via: 'relay',
+          who: `owner on ${device}`,
+          from: device,
+        })
     }
   }
 
@@ -1581,17 +2542,21 @@ export async function startServer({
   process.on('exit', supervisor.killNow)
   // A login by password's ssh runs in a session of its own: ended with the board too.
   process.on('exit', endLogins)
+  nsTokens.refresh()
 
   // The master door on a node (#498, server/node-listener.ts), its masters and its status: made the
   // first time config.json has `node`, and from then on following it. Without `node` nothing of it
   // exists: no listener, no timer, no file read.
-  let door: NodeListener | null = null
   let relayDial: RelayDial | null = null
   // A node's calls to its master (#508, services/node/uplink.ts): the outbox and its stream on the
   // door, and `POST /api/node/call` for this computer's own `board thread`, on this listener alone.
   let nodeUplink: NodeUplink | null = null
   let nodePilotCall: NodePilotCall | null = null
   let nodePilotBridge: NodePilotBridge | null = null
+  // A node's requests to its master (#764, services/node/master-relay.ts): the route first in this board's
+  // own table (never the door's), and the stream the master holds on the door.
+  let masterRelay: MasterRelay | null = null
+  let masterRelayFirst: Route | null = null
   // A node's update of its plugin (#590), made with the door; on Windows (#699) it is told when the
   // start is whole (the end of startServer).
   let nodeUpdate = null as NodeUpdate | null
@@ -1600,6 +2565,7 @@ export async function startServer({
   let localPilotCallRoutes: Route[] | null = null
   let nodePilotCalls: NodePilotCalls | null = null
   let pilotBridgeRunner: PilotBridgeRunner | null = null
+  let masterRelayRunner: MasterRelayRunner | null = null
 
   function ensureLocalPilotCall(): NodePilotCall {
     if (nodePilotCall) return nodePilotCall
@@ -1607,8 +2573,11 @@ export async function startServer({
       profiles: () => deps.profiles(),
       homes: deps.homes,
       items: board.items,
+      agy: deps.agy,
+      launch: () => deps.cfg.launch,
       refresh,
       log,
+      zone: () => scheduleZone(cfg.time),
     })
     process.on('exit', nodePilotCall.closeAll)
     return nodePilotCall
@@ -1637,6 +2606,7 @@ export async function startServer({
     if (door) {
       door.configChanged()
       nodePilotBridge?.sync()
+      masterRelay?.sync()
       relayDialFollows()
       return
     }
@@ -1660,6 +2630,8 @@ export async function startServer({
     })
     const status = createNodeStatus({
       node: () => nodeConfig(cfg.node),
+      // The MokuTab functions folder's stamp (#864): one look at the folder, nothing without it.
+      functions: () => ownFunctions().stamp(),
       items: board.items,
       launches: () => launches.list(),
       profiles: () => shownProfiles(deps.profiles().list),
@@ -1671,8 +2643,11 @@ export async function startServer({
       git: () => nodeGit.facts(),
       agyLimits: () => localAgyLimits(cfg.launch),
       addresses: () => ownAddresses().filter(isRoutableNodeAddress),
+      // A checkout updates by git in place, anything else from the master's archive (#793).
+      updates: () => (holdsGit(pluginRoot()) ? 'git' : 'archive'),
     })
-    // The plugin at the master's commit (#590): unpacked beside this one, installed, swapped in.
+    // The plugin at the master's commit (#590): unpacked beside this one, installed, swapped in; a
+    // plugin that is a git checkout is updated in place by git instead, never replaced (#793).
     // Then the board ends with 75 and run.ts, the pane's process, starts it again from the plugin's
     // folder: herdr and the agents' panes are not touched. The code touched first wakes the watchers
     // of run.ts and wake-run.ts, so wake comes back on the new code too. On Windows (#699) the folder
@@ -1693,6 +2668,13 @@ export async function startServer({
       guard: (file, old) => startGuard(join(old, 'src', 'entrypoints', 'node-update-guard.ts'), file),
       // After the answer, so it reaches the master before the files change and the board restarts.
       go: file => goLater(file, RESTART_AFTER_MS, log),
+      // The board runs the installer once for each commit it starts on (#797), as the board's own
+      // update does, so the skills in the Claude profiles are the running code's.
+      installer: () => runInstaller(root),
+      backupSettings: () => backupSettings(),
+      repairAgy: () => {
+        repairAgyStatusLine({ root, log })
+      },
       restart: old => {
         touchCode(old)
         touchCode(root)
@@ -1706,7 +2688,7 @@ export async function startServer({
       log,
     })
     nodeUpdate = update
-    const uplink = createNodeUplink({ log })
+    const uplink = createNodeUplink({ items: board.items, log })
     nodeUplink = uplink
     localCallRoutes = nodeCallRoutes(uplink)
     const pilotCall = ensureLocalPilotCall()
@@ -1718,19 +2700,87 @@ export async function startServer({
       profiles: () => deps.profiles(),
       log,
     })
-    const nodeTelegram = createNodeTelegram({ cfg, profiles: () => deps.profiles(), log, refresh })
+    const upRelay = createMasterRelay({
+      cfg,
+      items: board.items,
+      log,
+      // What this node answers itself (#786): a Team of its own config.json, `GET /api/launch/options?device=local`
+      // for its own new-session window (#948), `GET /api/spend?...&local=1` for local fallback (#1003),
+      // and a start the master placed here.
+      stays: (entry, raw, search) =>
+        entry.group === 'team'
+          ? teamConfig(cfg.team) !== null
+          : entry.group === 'spend' && raw === '/api/spend'
+            ? new URLSearchParams(search).get('local') === '1'
+            : entry.group === 'launch' && raw === '/api/launch/options'
+              ? new URLSearchParams(search).get('device') === LOCAL
+              : entry.group === 'launch' && /^\/api\/launch\/[\w-]+\//.test(raw)
+                ? launches.list().some(l => l.id === raw.split('/')[3])
+                : false,
+    })
+    const upFlags = createNodeMasterFlags({ cfg, log, changed: () => void runRefresh() })
+    nodeFlags = upFlags
+    upFlags.apply()
+    // The master's time, calendar, journal and presence for this node's page (#780).
+    const upSlices = createNodeMasterSlices({
+      relay: upRelay,
+      flags: upFlags.current,
+      changed: () => void runRefresh(),
+      log,
+    })
+    nodeSlices = upSlices
+    masterRelay = upRelay
+    // An answer or a Hold the master took (#784): its decisions again at once, so the page shows it.
+    masterRelayFirst = masterRelayRoute(upRelay, (method, rawPath, status) => {
+      if (method === 'POST' && rawPath === DECISIONS_PATH && status === 200) upSlices.poke()
+      // The master waits for the passkey (#887): its window opens on this board's localhost, which
+      // [::1] must reach here, as for a confirmation of this board's own; held [::1] is asked again.
+      if (status === 428 && rawPath.startsWith(`${MASTER_SCOPE_PREFIX}/`)) {
+        ownerConfirmationOpen = true
+        holdLoopback6()
+      }
+    })
+    routes.unshift(masterRelayFirst)
+    // The passkey's window for the master (#887) is on this board's localhost: while another program
+    // holds [::1] here it could show a window of its own with the master's challenge, so the window
+    // waits, as a confirmation of this board's own does (teamConfirm.safe).
+    routes.unshift({
+      method: 'ANY',
+      path: MASTER_CONFIRM_PATH,
+      handle: () => (loopbackTaken ? json(503, { ok: false, error: 'loopback' }) : undefined),
+    })
+    // Before the relay (#860): the bridge's store token is checked here, where it was written.
+    routes.unshift(nsNodeRoute(upRelay, given => nsTokens.check(given)))
+    const nodeTelegram = createNodeTelegram({
+      cfg,
+      profiles: () => deps.profiles(),
+      log,
+      refresh,
+      ...(deps.startGate && { startGate: deps.startGate }),
+    })
     refreshLocalPilotCallRoutes()
     const nodeLaunch = createNodeLaunch({
       node: () => nodeConfig(cfg.node),
       start: (body, session, o) =>
         launches.start(body, board.items(), {
           node: { session, ...(o?.exactSession && { exactSession: true }) },
+          ...(o?.trust && { trust: true }),
+          ...(o?.by && { by: o.by }),
         }),
       launch: id => launches.list().find(l => l.id === id),
       profiles: () => deps.profiles(),
       workspaces: () => workspaceList(8000),
+      // A start by a repository's address runs in a checkout this computer already has (#816).
+      known: () =>
+        knownFolders({
+          sessions: board.items(),
+          archived: listArchive(),
+          profileDirs: deps.profiles().list.map(p => p.dir),
+          home: homedir(),
+        }),
     })
     const nodeStore = createNodeStore()
+    doorStore = nodeStore
     const nodeJoin = createNodeJoinStore()
     const nodeHandover = createNodeHandover({
       cfg,
@@ -1742,6 +2792,12 @@ export async function startServer({
       beforeDbReplace,
       afterDbReplace,
       reloadConfig: reloadLiveConfig,
+      relayOps: createLocalRelayOps({
+        cfg,
+        hostName: () => hostname(),
+        log,
+        createSetup: deps => createRelaySetup(deps as never),
+      }),
       log,
     })
     door = createNodeListener({
@@ -1759,9 +2815,12 @@ export async function startServer({
       // profile bundle its master sends (#506) and a secret given to one of its sinks (#507).
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
+        workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
         bundle: nodeBundle,
         secrets: nodeSecrets,
+        // Its own profiles (#802): the live config's `node.ownProfiles`, as the status reads it.
+        ownProfiles: () => nodeConfig(cfg.node)?.ownProfiles === true,
         uplink,
         // A secret the owner gives one of this node's sinks (#507): config.json as it is now, as a
         // form's answer reads it, so the sink checked is the one the bundle last wrote.
@@ -1793,6 +2852,7 @@ export async function startServer({
           } finally {
             nodePilotCall?.closeAll()
             nodePilotBridge?.close()
+            upRelay.drop()
             nodeStore.forget(master)
           }
         },
@@ -1800,6 +2860,24 @@ export async function startServer({
         move: movers(),
         pilotCall,
         pilotBridge: nodePilotBridge,
+        masterRelay: upRelay,
+        // Each post of the flags (the master's stream just opened, or every 5 minutes) asks for the slices too.
+        masterFlags: {
+          take(raw) {
+            const answer = upFlags.take(raw)
+            upSlices.poke()
+            browserView?.syncPolling()
+            return answer
+          },
+        },
+        // The owner's desk (#788): the master asks this computer's idle time and sends its notifications here.
+        desk: createNodeDesk({
+          desktop: desktopHere,
+          observe: observeHere,
+          reminder: localReminders,
+          team: localTeam,
+          notice: localNotice,
+        }),
         telegram: nodeTelegram,
         relayKey: async publicKey => {
           const r = activateNodeRelayKey(publicKey, nodeDir())
@@ -1808,28 +2886,49 @@ export async function startServer({
           return { status: 200, body: { ok: true, rotated: r.rotated } }
         },
         handover: nodeHandover,
+        functions: ownFunctions(),
+        mokupilotLaunch: async () => {
+          const r = await launchMokupilot(cfg)
+          if (r.ok) {
+            board.publish()
+            return { status: 200, body: r }
+          }
+          return { status: 409, body: r }
+        },
       }),
       log,
-      onChange: () => void relayDial?.sync(),
+      onChange: () => {
+        void relayDial?.sync()
+        board.publish()
+      },
+      onMasterChange: () => {
+        browserView?.syncPolling()
+        board.publish()
+      },
     })
-    relayDialFollows()
+    remoteViewing = () => (door?.connectedMasters().size ?? 0) > 0 && nodeFlags?.current()?.pageOpen === true
     void door.sync()
+    browserView?.syncPolling()
+    relayDialFollows()
+    board.publish()
   }
 
   // The master's links to its nodes (#499, services/nodes/links.ts) and `/api/nodes` on this board
   // alone: made the first time config.json has `nodes`, and from then on following it. Without
   // `nodes` nothing of it exists: no ssh, no timer, no file, no route.
-  let nodeLinks: NodeLinks | null = null
   const registeredNodeAddresses = (): string[] => {
     const conf = nodesConfig(cfg.nodes, hostname())
     if (!conf || !nodeLinks?.on()) return []
     const out = [...configuredNodeAddresses(conf)]
     for (const dev of nodeLinks.view().devices) {
+      const cfgDev = conf.devices[dev.id]
       if (
+        !cfgDev ||
+        cfgDev.revoked ||
         dev.revoked ||
         dev.link?.state !== 'online' ||
         !dev.status?.addresses ||
-        conf.devices[dev.id]?.pilotBridge !== true
+        cfgDev.pilotBridge === false
       )
         continue
       for (const addr of dev.status.addresses) {
@@ -1842,6 +2941,8 @@ export async function startServer({
   let localTelegramRoutes: Route[] | null = null
   let nodeProxy: NodeProxy | null = null
   let bundleSync: BundleSync | null = null
+  // The MokuTab functions registry synced through this master (#864): made with the links, gone with them.
+  let fnSyncRunner: { kick(): void; close(): void } | null = null
   let uplinkRunner: UplinkRunner | null = null
   let nodeRevoker: Revoker | null = null
   // "Add a server" (#509, services/nodes/setup.ts): the form's two routes on this listener alone,
@@ -1970,15 +3071,47 @@ export async function startServer({
         beforeDbReplace,
         afterDbReplace,
         reloadConfig: reloadLiveConfig,
+        checkLocalRelay: co =>
+          createLocalRelayOps({
+            cfg,
+            hostName: () => hostname(),
+            log,
+            createSetup: deps => createRelaySetup(deps as never),
+          }).check(co),
+        undoLocalRelay: uo =>
+          createLocalRelayOps({
+            cfg,
+            hostName: () => hostname(),
+            log,
+            createSetup: deps => createRelaySetup(deps as never),
+          }).undo(uo),
+        localDoor: () => ({
+          listening: door?.listening() ?? null,
+          error: door?.error() ?? null,
+          relay: relayDial
+            ? {
+                state: relayDial.status().state,
+                ...(relayDial.status().error && { error: relayDial.status().error }),
+                idleReason: relayDial.idleReason(),
+              }
+            : null,
+        }),
         log,
       })),
   )
   let nodeUpdater: NodeUpdater | null = null
   let scheduler: ReturnType<typeof startScheduler> | null = null
   function linksFollow(): void {
+    // `nodes` gone from config.json while the board runs (an old master a handover's commit made a
+    // node, #726): what only a master runs is closed, not left idle behind the config's gates.
+    if (nodeLinks && nodesConfig(cfg.nodes) === null) {
+      masterNodesStop(nodeLinks)
+      return
+    }
     if (nodeLinks) {
       nodeLinks.configChanged()
       pilotBridgeRunner?.sync()
+      masterRelayRunner?.sync()
       scheduler?.wakeDevices()
       return
     }
@@ -1986,8 +3119,15 @@ export async function startServer({
     if (nodesConfig(cfg.nodes)?.relay && existsSync(pendingEnrolsFile())) {
       void computerSetupInstance().sweepExpired()
     }
-    nodeLinks = createNodeLinks({ cfg, log, commit: runningCommit })
-    nodeLinks.onChange(id => scheduler?.wakeDevice(id))
+    nodeLinks = createNodeLinks({ cfg, log, commit: runningCommit, boardUrl: () => masterBoardUrl(cfg.tunnel) })
+    const masterLinks = nodeLinks
+    masterLinks.onChange(id => {
+      scheduler?.wakeDevice(id)
+      // A node's session moved to the other agent (#1117): followed from the chain its card shows, as
+      // the aggregate checked it (#1119), from the payload that just came.
+      const items = masterLinks.link(id)?.payload() ? (nodeAggregate?.devicePart(id)?.items ?? []) : []
+      if (switchFollow.node(id, items)) refresh()
+    })
     // Where a new session runs (#504), and the Devices row of this computer (#500): this computer's
     // own status by the code a node answers with.
     const ownStatus = createNodeStatus({
@@ -2042,6 +3182,28 @@ export async function startServer({
       // The owner's git identity with every bundle, and his GitHub login with the secrets (#609).
       git: masterGit(gitTools()),
     })
+    // The MokuTab functions registry (#864): this computer's folder and each owner device's online.
+    const fnLinks = nodeLinks
+    const masterId = (): string => nodesConfig(cfg.nodes, hostname())?.id ?? 'master'
+    const online = (id: string): boolean => fnLinks.link(id)?.state().state === 'online'
+    const fnSyncNow = createFnSync({
+      dir: join(stateDir(), 'fn-sync'),
+      replicas: () => [
+        localReplica(masterId(), ownFunctions()),
+        ...fnSyncDevices(nodesConfig(cfg.nodes, hostname()), online).flatMap(id => {
+          const link = fnLinks.link(id)
+          return link ? [linkReplica(id, link)] : []
+        }),
+      ],
+      log,
+    })
+    fnSyncRunner = createFnSyncRunner({
+      sync: fnSyncNow,
+      local: ownFunctions(),
+      nodes: () => nodesConfig(cfg.nodes, hostname()),
+      links: fnLinks,
+      log,
+    })
     // Requests for a node's card (#501): first in the route table, which the phones' listener and the
     // tunnel share, so they reach it after their own refusals. Without `nodes` the table is main's.
     const aggregate = nodeAggregate
@@ -2055,7 +3217,6 @@ export async function startServer({
       remoteItems: () => aggregate.part()?.items ?? [],
       masterId: () => nodesConfig(cfg.nodes, hostname())?.id ?? '',
       profiles: () => deps.profiles(),
-      nodeAddresses: registeredNodeAddresses,
     })
     nodePilotCalls = pilotCalls
     refreshLocalPilotCallRoutes()
@@ -2065,6 +3226,41 @@ export async function startServer({
       log,
       deviceIds: () => Object.keys(nodesConfig(cfg.nodes)?.devices ?? {}).filter(id => id !== LOCAL),
     })
+    // Requests a node relays (#764): run here as a remote owner's would be, the node proxy included.
+    const deviceOf = (id: string) => {
+      const d = nodesConfig(cfg.nodes, hostname())?.devices[id]
+      return d && !d.revoked && id !== LOCAL ? d : null
+    }
+    masterRelayRunner = createMasterRelayRunner({
+      links: nodeLinks,
+      log,
+      deviceIds: () => Object.keys(nodesConfig(cfg.nodes)?.devices ?? {}).filter(id => id !== LOCAL),
+      selfId: () => nodesConfig(cfg.nodes, hostname())?.id ?? '',
+      ownerAllowed: id => {
+        const d = deviceOf(id)
+        return !!d && d.owner !== false
+      },
+      sessionKnown(id, key) {
+        if (!deviceOf(id)) return false
+        try {
+          return !!board.findAny(nodeKey(id, key))
+        } catch {
+          return false
+        }
+      },
+      replay: (req, from) => replayRelayed(req, from),
+      // The master-owned features for the nodes (#775).
+      flags: () =>
+        masterFlagsFor(cfg, nodesConfig(cfg.nodes, hostname())?.id ?? '', presence.view(), events.viewers() > 0),
+    })
+    presenceToNodes = () => masterRelayRunner?.flagsChanged()
+    let lastPageOpen = events.viewers() > 0
+    viewersToNodes = () => {
+      const open = events.viewers() > 0
+      if (open === lastPageOpen) return
+      lastPageOpen = open
+      masterRelayRunner?.flagsChanged()
+    }
     nodeProxy = createNodeProxy({
       cfg,
       links: nodeLinks,
@@ -2080,6 +3276,23 @@ export async function startServer({
         const r = await pilotCalls.startForItem(item, viewer)
         return json(r.ok ? 200 : 409, r)
       },
+      onNodeHandoff(from, to, name) {
+        const r = rekeyCardState(from, to, name)
+        board.publish()
+        return r
+      },
+      onNodeSwitch(from, to, name) {
+        if (switchFollow.moved(from, to, name)) refresh()
+      },
+      openThreads,
+      cancelMasterSchedule(key) {
+        const mine = listEntries().filter(e => e.key === key)
+        for (const e of mine) removeEntry(e.id)
+        const n = mine.length + dropHeld(key).length + endWatches(key, []).length
+        if (n) refresh()
+        return n
+      },
+      htmlTickets,
     })
     routes.unshift(nodeProxy.route)
     const nodesTelegram = createNodesTelegram({
@@ -2127,7 +3340,25 @@ export async function startServer({
       webPort: () => Number(server.port) || Number(cfg.port) || 12422,
       setPresence: (state, from) => presence.set(state, from),
       frozen: () => handoverFrozen,
+      // spawn-agent on a node (#760): placed by this board as one of its own starts.
+      spawn: {
+        start: (body, options) => {
+          const masterId = nodesConfig(cfg.nodes, hostname())?.id ?? ''
+          return launches.start(
+            body,
+            dropMovedCards([...board.items(), ...(aggregate.part()?.items ?? [])], masterId),
+            options,
+          )
+        },
+        profiles: () => deps.profiles(),
+        workspaces: () => workspaceList(8000),
+        herdrName: async pane => (await import('../services/launch/spawn-board.ts')).herdrName(pane),
+        dismiss: id => {
+          launches.dismiss(id)
+        },
+      },
     })
+    const masterCheckouts = createCheckouts()
     const placer = createPlacer({
       cfg,
       links: nodeLinks,
@@ -2140,6 +3371,17 @@ export async function startServer({
       updating: id => nodeUpdater?.updating(id) ?? false,
       // board-state.ts tells the placer this computer's sessions after each read of herdr.
       awaitsBoard: true,
+      // A node's repository a session it asked for runs in here (#760).
+      checkout: async source => {
+        const target = nodeConfig(cfg.node)
+        const got =
+          target?.folders === 'strict'
+            ? await masterCheckouts.folderOf(target.workRoot, source, { policy: projectFolders(target) })
+            : await masterCheckouts.folderOf(nodesConfig(cfg.nodes, hostname())?.workRoot ?? '~/work', source)
+        return got.ok
+          ? { ok: true, cwd: got.cwd, ...(got.worktreeDone && target?.folders === 'strict' && { worktreeDone: true }) }
+          : got
+      },
       fillThresholds: (id, given) => {
         const r = editNodes(raw => fillThresholds(raw, id, given))
         if (!r.ok) log(`placer: the thresholds of ${id} were not written: ${r.error}`)
@@ -2209,9 +3451,61 @@ export async function startServer({
       nodeRevoker,
       nodeUpdater,
       () => heldByDevice(listEntries()),
+      fnSyncNow,
     )
     // Their ssh dies with the board, also on an exit that skips close().
     process.on('exit', nodeLinks.killNow)
+  }
+
+  /**
+   * Closes and drops what linksFollow made for a master (#726): the node proxy's route and the
+   * Devices routes leave the tables, the runners and the links stop. All of it is dropped at once,
+   * so `nodes` coming back (a rollback) makes everything afresh; the closes finish behind it.
+   */
+  function masterNodesStop(links: NodeLinks): void {
+    if (nodeProxy) {
+      const at = routes.indexOf(nodeProxy.route)
+      if (at >= 0) routes.splice(at, 1)
+    }
+    nodeProxy = null
+    localNodeRoutes = null
+    localTelegramRoutes = null
+    presenceToNodes = () => {}
+    viewersToNodes = () => {}
+    const aggregate = nodeAggregate
+    const bridge = pilotBridgeRunner
+    const relay = masterRelayRunner
+    const uplink = uplinkRunner
+    const calls = nodePilotCalls
+    const parts = [nodePlacer, nodeUpdater, nodeRevoker, bundleSync, fnSyncRunner]
+    nodeAggregate = null
+    pilotBridgeRunner = null
+    masterRelayRunner = null
+    uplinkRunner = null
+    nodePilotCalls = null
+    nodePlacer = null
+    nodeUpdater = null
+    nodeRevoker = null
+    bundleSync = null
+    fnSyncRunner = null
+    nodeLinks = null
+    refreshLocalPilotCallRoutes()
+    if (aggregate) {
+      aggregate.close()
+      process.off('exit', aggregate.close)
+    }
+    calls?.close()
+    for (const p of parts) p?.close()
+    void (async () => {
+      await bridge?.close()
+      await relay?.close()
+      await uplink?.close()
+      await links.close()
+      process.off('exit', links.killNow)
+    })()
+      .then(() => log('nodes: off in config.json, the master links are closed'))
+      .catch(err => log(`nodes: closing the master links: ${messageOf(err)}`))
+    board.publish()
   }
 
   const poll = setInterval(refresh, Math.max(1, cfg.refreshSec ?? 2) * 1000)
@@ -2221,6 +3515,7 @@ export async function startServer({
   const selfUpdateSays = (err: unknown): void => log(`self-update: ${err instanceof Error ? err.message : String(err)}`)
   const selfUpdateResume = setTimeout(() => void selfUpdate.resume().catch(selfUpdateSays), 10_000)
   const selfUpdateTick = setInterval(() => void selfUpdate.tick().catch(selfUpdateSays), 60_000)
+  nsTokens.start(nsTokenRescanMs ?? knobMs('BOARD_NS_TOKEN_RESCAN_MS', NS_TOKEN_RESCAN_MS))
   const watchers = [
     watchFolder(cards, 150, refresh, log),
     // Entries added or cancelled by agents (`board remind`), and runs the scheduler made.
@@ -2296,6 +3591,7 @@ export async function startServer({
       const at = parseNodeKey(key)
       return launches.cancelQueued?.(launchId ?? '', at?.key ?? key) ?? false
     },
+    resolveKey: resolveSessionKey,
   })
   // A reminder for a node's card goes through its node (#501): asked only for a key with a device's
   // prefix, which exists only with `nodes`.
@@ -2322,13 +3618,15 @@ export async function startServer({
     remote: () => nodeProxy,
     remoteItems: () => nodeAggregate?.part()?.items ?? [],
     verify: verifier,
+    workdeskNodeLink: device => {
+      const link = nodeLinks?.link(device)
+      return link?.state().state === 'online' ? link : null
+    },
   })
   if (handoverFrozen) scheduler.pause()
   workdesk.configChanged()
   workdeskDialog.configChanged()
   void configureWorkdeskStream()
-  // Auto-compact (#378) beside it, for the same reason: one board types /compact.
-  const compactor = startCompactor({ deps, onChange: refresh })
   // Shells a board before this one opened and that are gone by now are forgotten.
   if (terminalOn(cfg)) void terminals.prune()
   setup.start()
@@ -2353,10 +3651,11 @@ export async function startServer({
   let lastView = viewConfig()
   let lastSettings = tunnelSettings()
 
-  // On Windows (#699) a node's update is settled by the board that came back on its commit: here,
-  // when the whole start is done (a later throw in this function never gets here), and once it
-  // stayed up a while. Nowhere else is anything scheduled.
-  if (nodePlatform === 'win32' && nodeUpdate) {
+  // A node's update is settled by the board that came back on its commit: here, when the whole
+  // start is done (a later throw in this function never gets here), and once it stayed up a while.
+  // On Windows (#699) that takes the guard's record; everywhere the installer runs once per commit.
+  // Only a node has one: a board that is no node schedules nothing.
+  if (nodeUpdate) {
     const settled = nodeUpdate
     void pause(UPDATE_STABLE_MS)
       .then(() => settled.started())
@@ -2390,6 +3689,8 @@ export async function startServer({
   }
 
   async function runRefresh(): Promise<void> {
+    // A node's master-owned card features (#775) back in the live config after a reload of config.json.
+    nodeFlags?.apply()
     listener.configChanged()
     tunnel.configChanged()
     const view = viewConfig()
@@ -2400,6 +3701,7 @@ export async function startServer({
     const settings = tunnelSettings()
     if (settings !== lastSettings) {
       lastSettings = settings
+      syncMasterBoardUrl()
       void supervisor.sync()
     }
     // Turned on in config.json (by hand, or from the panel): started at once.
@@ -2421,6 +3723,7 @@ export async function startServer({
     housekeeping.sync()
     await board.refresh()
     ownerTick()
+    onItemsRefreshed?.()
   }
 
   async function reloadLiveConfig(): Promise<void> {
@@ -2428,7 +3731,8 @@ export async function startServer({
     for (const k of Object.keys(cfg)) delete (cfg as unknown as Record<string, unknown>)[k]
     Object.assign(cfg, next)
     await runRefresh()
-    await Promise.all([door?.sync(), relayDial?.sync(), nodeLinks?.follow()])
+    await door?.sync()
+    await Promise.all([relayDial?.sync(), nodeLinks?.follow()])
   }
 
   return {
@@ -2440,9 +3744,15 @@ export async function startServer({
     // (a new host, say) here, and the listener's port through its onChange.
     refresh: runRefresh,
     async close() {
+      nsTokens.stop()
+      nsStore.clear()
       clearInterval(poll)
       clearTimeout(selfUpdateResume)
       clearInterval(selfUpdateTick)
+      clearInterval(directoryTick)
+      if (directoryTimer) clearTimeout(directoryTimer)
+      switchLooking = false
+      if (switchLook) clearTimeout(switchLook)
       housekeeping.close()
       for (const watcher of watchers) watcher.close()
       watchesWatcher?.close()
@@ -2452,9 +3762,9 @@ export async function startServer({
       workdeskStream?.controller.abort()
       await Promise.all([workdesk.stop(), workdeskDialog.stop(), workdeskStream?.task])
       await boardEvents.stop()
+      nsNotify.stop()
       journal.stop()
       turnResume.stop()
-      compactor.stop()
       backups.stop()
       wake.stop()
       presence.stop()
@@ -2466,6 +3776,7 @@ export async function startServer({
       reminders.stop()
       team.stop()
       terminals.stopAll()
+      browserView.stopAll()
       setup.stop()
       accessOut.cancel()
       events.close()
@@ -2485,6 +3796,9 @@ export async function startServer({
       await door?.close()
       nodePilotBridge?.close()
       await pilotBridgeRunner?.close()
+      masterRelay?.close()
+      nodeSlices?.close()
+      await masterRelayRunner?.close()
       if (nodePilotCall) {
         nodePilotCall.closeAll()
         process.off('exit', nodePilotCall.closeAll)
@@ -2502,6 +3816,7 @@ export async function startServer({
       computerSetup?.close()
       await relayPool.closeAll()
       bundleSync?.close()
+      fnSyncRunner?.close()
       if (nodeLinks) {
         await nodeLinks.close()
         process.off('exit', nodeLinks.killNow)

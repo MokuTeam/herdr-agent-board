@@ -126,6 +126,8 @@ describe('spend HTTP routes', () => {
     const report = await spendRes.json()
     expect(isSpendReport(report)).toBe(true)
     if (!isSpendReport(report)) throw new Error('expected SpendReport')
+    expect('devices' in report).toBe(false)
+    expect('localOnly' in report).toBe(false)
     expect(report.total.total).toBe(650 + 450 + 130)
     expect(report.lanes.map(l => [l.lane, l.sessions])).toEqual([['atlas', 3]])
 

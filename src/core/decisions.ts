@@ -171,7 +171,7 @@ export const DECISIONS_FROM = { key: 'decisions', name: 'decisions' } as const
 // Prompts no person typed that the hook still counts as the user's on main (it clears the ask):
 // another session's message, a teammate's, an agent's. A Telegram message (<channel>) is the owner's.
 const PEER_TAG = /^\s*<(?:task-notification|cross-session-message|agent-message|teammate-message)\b/
-// A slash command: the board's own /compact (services/compactor.ts) or one the owner typed; neither
+// A slash command (such as /compact or /clear) typed into the session; it never
 // answers a question (an option never starts with /, core/decisions.ts askSpec).
 const SLASH = /^\s*\//
 
@@ -239,6 +239,42 @@ export function orderQueue<T extends Pick<DecisionView, 'defaultAt' | 'held' | '
     if (ra !== null || rb !== null) return ra === null ? 1 : rb === null ? -1 : ra - rb
     return (a.askedAt ?? Number.MAX_SAFE_INTEGER) - (b.askedAt ?? Number.MAX_SAFE_INTEGER)
   })
+}
+
+/**
+ * A decision as a node's card keeps it (#781): its master holds the question, and the mark tells
+ * this computer's hook and `board` not to look for it in their own database.
+ */
+export const masterHeld = (d: CardDecision): CardDecision => ({ ...d, master: true }) as CardDecision
+
+/** Whether a card's raw decision is one its master holds (masterHeld). */
+export const heldByMaster = (raw: unknown): boolean =>
+  typeof raw === 'object' && raw !== null && (raw as Record<string, unknown>).master === true
+
+/**
+ * The owner's own answer to a question its master holds (#784): a node's hook notes it on the card
+ * when the owner types it in the session's terminal, and the master, seeing the card without the
+ * question, records it as the owner's instead of withdrawn.
+ */
+export interface DecisionAnswer {
+  id: string
+  /** The prompt's first line, clipped (answerText). */
+  answer: string
+  at: number
+}
+
+/** What the node's hook notes for the master-held decision `raw` on the owner's prompt; null for any other prompt. */
+export function decisionAnswerFor(raw: unknown, prompt: unknown, now: number): DecisionAnswer | null {
+  const id = cardDecisionOf(raw)?.id
+  return id && ownerPrompt(prompt) ? { id, answer: answerText(prompt), at: now } : null
+}
+
+/** A noted answer as a card or a node's item carries it, or null. */
+export function decisionAnswerOf(raw: unknown): DecisionAnswer | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const { id, answer, at } = raw as Record<string, unknown>
+  if (typeof id !== 'string' || !id || id.length > 64 || typeof answer !== 'string' || answer.length > 500) return null
+  return typeof at === 'number' && Number.isFinite(at) ? { id, answer, at } : null
 }
 
 /** A card's decision as kept, when it reads as one. */

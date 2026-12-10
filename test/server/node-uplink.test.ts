@@ -13,19 +13,33 @@
 //   without their paths; `POST /api/node/call` is not on the door.
 // - A thread notice the master holds for the node's session is typed into the node's fake herdr.
 // - Without `node`: no `/api/node/call`, and `board thread` writes this board's own database.
+
+import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
+import { createOutbox } from '../../src/adapters/node-outbox.ts'
 import { makeKey } from '../../src/core/backup-file.ts'
 import { boxBytes, generateKey, sign } from '../../src/core/team.ts'
 import { generateBoxKey } from '../../src/core/team-box.ts'
+import { createNodeUplink } from '../../src/services/node/uplink.ts'
 import { startHarness } from '../hub/harness.ts'
 import { serveBoard } from '../support/board-server.ts'
+import { tool } from '../support/mcp-client.ts'
 import { type FakePane, nodeBoard, nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { SCREEN } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
@@ -693,7 +707,7 @@ test('#698 shared-state commands from a node reach master state, enforce trust b
   expect((await nodeCli(['away', 'off'])).stdout.trim()).toBe('ok · here')
   expect((await nodeCli(['presence'])).stdout).toContain('here')
 
-  // board list, cats, journal, spend: list omits free-text master notes and hides server-2; spend runs locally on node.
+  // board list, cats, journal, spend: list omits free-text notes, server-2's too (#772); spend runs locally on node.
   const jr = await nodeCli(['journal', '--since', '1h', '--json'])
   expect(jr.code, jr.stderr).toBe(0)
   expect(JSON.parse(jr.stdout)).toMatchObject({ ok: true })
@@ -727,7 +741,7 @@ test('#698 shared-state commands from a node reach master state, enforce trust b
   expect(decHuman.stdout).toContain('master question?')
   expect(decHuman.stdout).toContain('node question?')
 
-  // board remind/every aimed at master session lands on master; own remind stays local; server-2 hidden.
+  // board remind/every aimed at master session lands on master; own remind stays local; server-2's session too (#772).
   const rem = await nodeCli(['remind', '--session', MASTER_S, '--idle', 'in', '20m', 'check master'])
   expect(rem.code, rem.stderr).toBe(0)
   const remMatch = /reminder ([0-9a-f]{6})/.exec(rem.stdout)
@@ -743,9 +757,14 @@ test('#698 shared-state commands from a node reach master state, enforce trust b
   const evId = /every ([0-9a-f]{6})/.exec(ev.stdout)?.[1] as string
   expect(existsSync(join(masterSchedDir, `${evId}.json`))).toBe(true)
 
-  const remHidden = await nodeCli(['remind', '--session', HIDDEN_S, 'in', '20m', 'nope'])
-  expect(remHidden.code).toBe(1)
-  expect(remHidden.stderr).toContain(`no session "${HIDDEN_S}"`)
+  // Another node's session (#772): held on the master for its prefixed key, sent through its node.
+  const remPeer = await nodeCli(['remind', '--session', HIDDEN_S, 'in', '20m', 'to the other node'])
+  expect(remPeer.code, remPeer.stderr).toBe(0)
+  const remPeerId = /reminder ([0-9a-f]{6})/.exec(remPeer.stdout)?.[1] as string
+  expect(existsSync(join(nodeSchedDir, `${remPeerId}.json`))).toBe(false)
+  const peerEntry = JSON.parse(readFileSync(join(masterSchedDir, `${remPeerId}.json`), 'utf8'))
+  expect(peerEntry).toMatchObject({ key: `@${node2.id}:${HIDDEN_S}`, text: 'to the other node' })
+  expect(peerEntry).not.toHaveProperty('pane')
 
   // Own reminder without --session stays local on the node.
   const localRem = await nodeCli(['remind', 'in', '20m', 'local note'])
@@ -759,6 +778,31 @@ test('#698 shared-state commands from a node reach master state, enforce trust b
   expect(unsched.code, unsched.stderr).toBe(0)
   expect(unsched.stdout).toContain(`ok · removed ${remId}`)
   expect(existsSync(join(masterSchedDir, `${remId}.json`))).toBe(false)
+
+  // #806: what the master holds for this node session, keyed @<node>:<session> as a handover leaves
+  // it, is listed by board schedule on the node beside its own, and board unschedule all reaches it.
+  writeFileSync(
+    join(masterSchedDir, 'ab806c.json'),
+    JSON.stringify({
+      id: 'ab806c',
+      key: `@${node.id}:${S}`,
+      name: 'node session',
+      text: 'handed over',
+      cron: '57 7 * * *',
+      next: Date.now() + 3 * 3_600_000,
+      created: Date.now(),
+      by: 'agent',
+    }),
+  )
+  const sched = await nodeCli(['schedule'])
+  expect(sched.code, sched.stderr).toBe(0)
+  expect(sched.stdout).toContain(`${localRemId} · `)
+  expect(sched.stdout).toMatch(/^ab806c · .+ · every "57 7 \* \* \*" · on time · handed over$/m)
+  const unAll = await nodeCli(['unschedule', 'all'])
+  expect(unAll.code, unAll.stderr).toBe(0)
+  expect(unAll.stdout).toContain("ok · removed 1 entry held by the board's computer")
+  expect(existsSync(join(masterSchedDir, 'ab806c.json'))).toBe(false)
+  expect(existsSync(join(nodeSchedDir, `${localRemId}.json`))).toBe(false)
 
   // When master is offline: cal fails as unreachable; same-node remind, list, cats, spend, decisions work locally.
   await node.proxy.cut('drop')
@@ -918,3 +962,803 @@ test('#698 board team from a node reaches master team, keeps draft offline, pull
     hub.stop()
   }
 }, 90_000)
+
+test('#912 node CLI board agents, board send, board list, thread, and schedule match MCP across master and peer nodes', async () => {
+  const MASTER_S = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const S1 = 'bbbbbbbb-2222-4222-8222-222222222222'
+  const S2 = 'cccccccc-3333-4333-8333-333333333333'
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: true, scheduleTickSec: 10 },
+    panes: (id, box) =>
+      id === 'server-1'
+        ? [{ pane_id: 'p1', agent: 'claude', agent_session: { value: S1 }, agent_status: 'idle', cwd: box.dir }]
+        : [{ pane_id: 'p2', agent: 'agy', agent_session: { value: S2 }, agent_status: 'idle', cwd: box.dir }],
+    masterPanes: box => [
+      { pane_id: 'm1', agent: 'claude', agent_session: { value: MASTER_S }, agent_status: 'idle', cwd: box.dir },
+    ],
+  })
+  const [node1, node2] = pair.nodes as [PairNode, PairNode]
+  herdrOf(node1.box, [
+    { pane_id: 'p1', agent: 'claude', agent_session: { value: S1 }, agent_status: 'idle', cwd: node1.box.dir },
+  ])
+  herdrOf(node2.box, [
+    { pane_id: 'p2', agent: 'agy', agent_session: { value: S2 }, agent_status: 'idle', cwd: node2.box.dir },
+  ])
+  nodeConfigFile(node1)
+  nodeConfigFile(node2)
+  writeConfig(pair.master.box, { language: 'en', port: portOf(pair.master.url), threads: true })
+  await pair.waitDevice(node1.id, d => d.link?.state === 'online', 10_000)
+  await pair.waitDevice(node2.id, d => d.link?.state === 'online', 10_000)
+
+  expect((await cli(pair.master.box, ['cat', 'atlas', '--session', MASTER_S])).code).toBe(0)
+  expect((await cli(node1.box, ['cat', 'atlas', '--session', S1])).code).toBe(0)
+  expect((await cli(node2.box, ['cat', 'atlas', '--session', S2])).code).toBe(0)
+  await waitFor('master sees all three sessions', async () => {
+    const payload = (await (await fetch(`${pair.master.url}/api/board`)).json()) as {
+      items: { key: string; name?: string }[]
+    }
+    return payload.items.some(i => i.key === MASTER_S) &&
+      payload.items.some(i => i.key === `@${node1.id}:${S1}`) &&
+      payload.items.some(i => i.key === `@${node2.id}:${S2}`)
+      ? payload.items
+      : null
+  })
+
+  // Create a thread and a master-held schedule entry for node1's session.
+  const made = await cli(node1.box, ['thread', 'new', '--session', S1, 'Cross-device CLI check'])
+  expect(made.code, made.stderr).toBe(0)
+  const masterSchedDir = join(stateFolder(pair.master.box), 'schedule')
+  mkdirSync(masterSchedDir, { recursive: true })
+  writeFileSync(
+    join(masterSchedDir, 'ab912c.json'),
+    JSON.stringify({
+      id: 'ab912c',
+      key: `@${node1.id}:${S1}`,
+      name: 'p1',
+      text: 'master held',
+      at: Date.now() + 20 * 60_000,
+      next: Date.now() + 20 * 60_000,
+      created: Date.now(),
+      by: 'agent',
+    }),
+  )
+
+  // Compare MCP agents(list) on node1 against CLI `board agents` (with HERDR_PANE_ID and broken HERDR_BIN_PATH).
+  const mcpAgents = await tool(node1.url, 'agents', { op: 'list' }, { 'x-board-pane': 'p1' })
+  expect(mcpAgents.error, mcpAgents.text).toBe(false)
+  const paneEnv = { HERDR_PANE_ID: 'p1', HERDR_BIN_PATH: join(node1.box.dir, 'missing-herdr.exe') }
+  const cliAgents = await node1.box.run('cli', { args: ['agents'], env: {} }, paneEnv).exited
+  expect(cliAgents.code, cliAgents.stderr).toBe(0)
+  expect(cliAgents.stdout.trim()).toBe(mcpAgents.text)
+  expect(cliAgents.stdout).toContain('m1 [aaaaaaaa]')
+  expect(cliAgents.stdout).toContain('p1 [bbbbbbbb]')
+  expect(cliAgents.stdout).toContain('(this session)')
+  expect(cliAgents.stdout).toContain('p2 [cccccccc]')
+
+  const cliAgentsJson = await node1.box.run('cli', { args: ['agents', '--json'], env: {} }, paneEnv).exited
+  expect(cliAgentsJson.code, cliAgentsJson.stderr).toBe(0)
+  expect(JSON.parse(cliAgentsJson.stdout)).toMatchObject([
+    { key: MASTER_S, self: false },
+    { key: `@${node1.id}:${S1}`, device: node1.id, self: true },
+    { key: `@${node2.id}:${S2}`, device: node2.id, self: false },
+  ])
+
+  // Sessionless CLI on node1 (`board agents` and `board list`): reaches master via /api/node-cli.
+  const ownerAgents = await node1.box.run('cli', { args: ['agents'], env: {} }).exited
+  expect(ownerAgents.code, ownerAgents.stderr).toBe(0)
+  expect(ownerAgents.stdout).toContain('m1 [aaaaaaaa]')
+  expect(ownerAgents.stdout).toContain('p1 [bbbbbbbb]')
+  expect(ownerAgents.stdout).toContain('p2 [cccccccc]')
+  expect(ownerAgents.stdout).not.toContain('(this session)')
+
+  const ownerList = await node1.box.run('cli', { args: ['list'], env: {} }).exited
+  expect(ownerList.code, ownerList.stderr).toBe(0)
+  expect(ownerList.stdout).toContain('m1')
+  expect(ownerList.stdout).toContain('p1')
+  expect(ownerList.stdout).toContain('p2')
+
+  // `board send` from node1 CLI reaches master session (by name, "Name [ref]", and @<masterId>:<key>) and peer node.
+  const masterId = (
+    (await (await fetch(`${pair.master.url}/api/board`)).json()) as {
+      devices?: { id: string; status?: { id?: string } }[]
+    }
+  ).devices?.find(d => d.id === 'local')?.status?.id
+  expect(masterId).toBeTruthy()
+  for (const [to, msg] of [
+    ['m1', 'cli send by name'],
+    ['m1 [aaaaaaaa]', 'cli send by ref'],
+    [`@${masterId}:${MASTER_S}`, 'cli send by master prefix'],
+    ['p2', 'cli send to peer node'],
+  ] as const) {
+    const sent = await node1.box.run('cli', { args: ['send', to, msg], env: {} }, paneEnv).exited
+    expect(sent.code, sent.stderr).toBe(0)
+    expect(sent.stdout).toContain('ok · queued for ')
+  }
+  const schedDir = join(stateFolder(pair.master.box), 'schedule')
+  const texts = readdirSync(schedDir)
+    .filter(f => f.endsWith('.json'))
+    .map(f => (JSON.parse(readFileSync(join(schedDir, f), 'utf8')) as { text: string }).text)
+  expect(texts).toEqual(
+    expect.arrayContaining([
+      'cli send by name',
+      'cli send by ref',
+      'cli send by master prefix',
+      'cli send to peer node',
+    ]),
+  )
+
+  // Other read commands (`board thread list`, `board schedule`) from node1 shell with broken HERDR_BIN_PATH.
+  const threadsOut = await node1.box.run('cli', { args: ['thread', 'list'], env: {} }, paneEnv).exited
+  expect(threadsOut.code, threadsOut.stderr).toBe(0)
+  expect(threadsOut.stdout).toContain('Cross-device CLI check')
+  const schedOut = await node1.box.run('cli', { args: ['schedule'], env: {} }, paneEnv).exited
+  expect(schedOut.code, schedOut.stderr).toBe(0)
+  expect(schedOut.stdout).toContain('master held')
+}, 90_000)
+
+test('thread turn routes by authenticated device even when two nodes share a native SID', async () => {
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: true, scheduleTickSec: 0.2 },
+    panes: (id, box) =>
+      pane(box).map(p => ({
+        ...p,
+        agent_status: id === 'server-2' ? 'working' : 'idle',
+      })),
+    masterPanes: () => [],
+  })
+  const [node, other] = pair.nodes
+  if (!node || !other) throw new Error('need both nodes')
+  nodeConfigFile(node)
+  nodeConfigFile(other)
+  writeConfig(pair.master.box, { language: 'en', port: portOf(pair.master.url), threads: true, scheduleTickSec: 0.2 })
+  for (const n of [node, other]) {
+    herdrOf(
+      n.box,
+      pane(n.box).map(p => ({ ...p, agent_status: n === other ? 'working' : 'idle' })),
+    )
+    await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+    expect((await cli(n.box, ['cat', 'atlas', '--session', S])).code).toBe(0)
+  }
+  await cardLane(pair.master.url, 'atlas')
+  const made = await cli(other.box, ['--session', S, 'thread', 'new', '--lane', 'atlas', '--to', K, 'Build'])
+  expect(made.code, made.stderr).toBe(0)
+  async function drain(n: PairNode) {
+    const dir = join(stateFolder(n.box), 'node', 'outbox')
+    await waitFor('thread turn acknowledged', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+  }
+  async function turn(n: PairNode, phase: string, session = S, wait = '0') {
+    const answer = await call(n, { cmd: 'thread', argv: ['turn', phase, String(Date.now()), wait, 'p1'], session })
+    if (answer.state === 'kept') await drain(n)
+    return answer
+  }
+  expect(await turn(other, 'start', K)).toMatchObject({ state: 'answered', code: 126 })
+  expect(await turn(node, 'start', 'wrong-sid')).toMatchObject({ state: 'answered', code: 126 })
+  async function hook(node: PairNode, event: 'UserPromptSubmit' | 'Stop' | 'StopFailure') {
+    const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/hook.ts')], {
+      env: { ...node.box.env, HERDR_PANE_ID: 'p1', PI_CODING_AGENT: '' },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({
+          hook_event_name: event,
+          session_id: S,
+          cwd: node.box.dir,
+          prompt: 'Build',
+          ...(event === 'StopFailure' && { error: 'server_error' }),
+        }),
+      ),
+      stdout: 'ignore',
+    })
+    expect(await proc.exited).toBe(0)
+    await drain(node)
+  }
+  const reminders = () => {
+    const dir = join(stateFolder(pair.master.box), 'schedule')
+    return existsSync(dir)
+      ? readdirSync(dir)
+          .filter(n => n.endsWith('.json'))
+          .flatMap(n => {
+            const row = JSON.parse(readFileSync(join(dir, n), 'utf8'))
+            return row.by === 'thread-stop' ? [row] : []
+          })
+      : []
+  }
+  expect(await turn(other, 'start')).toMatchObject({ state: 'kept' })
+  expect(await turn(other, 'stop')).toMatchObject({ state: 'kept' })
+  expect(reminders()).toHaveLength(0)
+  await waitFor('threads feature flag', async () => {
+    const path = join(stateFolder(node.box), 'node', 'master-flags.json')
+    return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).on.includes('threads')
+  })
+  await hook(node, 'UserPromptSubmit')
+  expect((await cli(node.box, ['--session', S, 'wait', 'CI'])).code).toBe(0)
+  await hook(node, 'Stop')
+  expect(reminders()).toHaveLength(0)
+  expect((await cli(node.box, ['--session', S, 'doing', 'Build'])).code).toBe(0)
+  await hook(node, 'UserPromptSubmit')
+  await hook(node, 'StopFailure')
+  expect(reminders()).toMatchObject([{ key: `@${other.id}:${S}`, text: 'atlas-1 still doing, no report this turn.' }])
+  expect(existsSync(join(stateFolder(node.box), 'thread-turns'))).toBe(false)
+  expect((await thread(pair.master.url, 'atlas-1'))?.head.status).toBe('doing')
+  await hook(node, 'StopFailure')
+  expect(reminders()).toHaveLength(1)
+  const notices = () => prompts(other.box).filter(p => p[3]?.includes('atlas-1 still doing, no report this turn.'))
+  herdrOf(other.box, pane(other.box))
+  await waitFor('creator received exactly one notice', async () => notices().length === 1 && reminders().length === 0)
+  expect(prompts(node.box)).toHaveLength(0)
+  herdrOf(
+    other.box,
+    pane(other.box).map(p => ({ ...p, agent_status: 'working' })),
+  )
+  pair.master.proc.kill()
+  await pair.master.proc.exited
+  const restarted = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+  const ready = () =>
+    fetch(`${restarted.url}/api/nodes`)
+      .then(r => r.json())
+      .then((data: { devices: { id: string; link: { state: string } }[] }) =>
+        data.devices.some(d => d.id === node.id && d.link.state === 'online'),
+      )
+  await waitFor('uplink after restart', ready)
+  expect(await turn(node, 'start')).toMatchObject({ state: 'kept' })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'kept' })
+  expect(reminders()).toHaveLength(0)
+  expect(notices()).toHaveLength(1)
+  expect(await turn(node, 'start')).toMatchObject({ state: 'kept' })
+  expect((await cli(node.box, ['--session', S, 'thread', 'post', 'atlas-1', '--summary', 'Progress'])).code).toBe(0)
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'kept' })
+  expect(reminders()).toHaveLength(0)
+  expect(notices()).toHaveLength(1)
+  expect(await turn(node, 'start')).toMatchObject({ state: 'kept' })
+  expect(await turn(node, 'stop')).toMatchObject({ state: 'kept' })
+  expect(reminders()).toHaveLength(1)
+}, 60_000)
+
+test('a paired thread turn is kept when the master is offline', async () => {
+  const pair = await nodePair({
+    count: 1,
+    env: ENV,
+    masterCfg: { threads: true },
+    panes: (_id, box) => pane(box),
+  })
+  const node = pair.nodes[0]
+  if (!node) throw new Error('need the node')
+  herdrOf(node.box, pane(node.box))
+  nodeConfigFile(node)
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  pair.master.proc.kill()
+  await pair.master.proc.exited
+  const body = await call(node, {
+    cmd: 'thread',
+    argv: ['turn', 'start', String(Date.now()), '0', 'p1'],
+    session: S,
+  })
+  expect(body).toMatchObject({ state: 'kept' })
+  expect(outboxCount(node)).toBe(1)
+  await waitFor('Threads enabled on node', async () => {
+    const file = join(stateFolder(node.box), 'node', 'master-flags.json')
+    return existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).on.includes('threads')
+  })
+  await nativeHook(node, 'hook', { hook_event_name: 'Stop', session_id: S }, { CLAUDE_CODE_SESSION_ID: 'pane-p1' })
+  expect(
+    createOutbox({ dir: outboxOf(node) })
+      .list()
+      .map(call => [call.argv[1], call.session]),
+  ).toEqual([
+    ['start', S],
+    ['stop', 'pane-p1'],
+  ])
+}, 30_000)
+
+test('Claude thread turn verifies the native SID independently of fork, term and pane card keys', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  box.state({
+    'agent get': {
+      result: { agent: { pane_id: 'p1', terminal_id: 't1', agent: 'claude', agent_session: { value: S } } },
+    },
+  })
+  const outbox = createOutbox({ dir: join(box.dir, 'outbox') })
+  const up = createNodeUplink({
+    outbox,
+    items: () => [{ key: 'fork-card', session: S, pane: 'p1', agent: 'claude' }],
+    log: () => {},
+  })
+  async function turn(id: string, session: string, nativeSid: string, phase = 'start') {
+    return up.call({ id, cmd: 'thread', argv: ['turn', phase, '100', '0', 'p1', nativeSid], session })
+  }
+  expect((await turn('foreign', 'fork-card', 'another-sid')).body).toMatchObject({ code: 126 })
+  expect((await turn('foreign', 'fork-other', S)).body).toMatchObject({ code: 126 })
+  expect((await turn('foreign', 'term-t2', S)).body).toMatchObject({ code: 126 })
+  expect((await turn('foreign', 'pane-p2', S)).body).toMatchObject({ code: 126 })
+  for (const [id, key] of ['fork-card', 'term-t1', 'pane-p1'].entries()) {
+    expect((await turn(`valid-${id}`, key, S)).body).toMatchObject({ state: 'kept' })
+  }
+  expect((await turn('valid-0', 'fork-card', S)).body).toMatchObject({ state: 'kept' })
+  expect((await turn('a-stop', 'fork-card', S, 'stop')).body).toMatchObject({ state: 'kept' })
+  up.close()
+  const restarted = createNodeUplink({ outbox, log: () => {} })
+  const reader = restarted.stream(new Request('http://127.0.0.1')).body?.getReader()
+  if (!reader) throw new Error('need the restarted stream')
+  const replay: Record<string, unknown>[] = []
+  try {
+    await reader.read()
+    for (let i = 0; i < 4; i++) {
+      const row = new TextDecoder().decode((await reader.read()).value)
+      const data = row.split('\n')[1]
+      if (!data?.startsWith('data: ')) throw new Error('need a queued call')
+      replay.push(JSON.parse(data.slice('data: '.length)))
+    }
+  } finally {
+    await reader.cancel()
+    restarted.close()
+  }
+  expect(replay.map(row => [row.id, row.session])).toEqual([
+    ['valid-0', 'fork-card'],
+    ['valid-1', 'term-t1'],
+    ['valid-2', 'pane-p1'],
+    ['a-stop', 'fork-card'],
+  ])
+  expect(replay[0]?.argv).toEqual(['turn', 'start', '100', '0', 'p1'])
+})
+
+test('paired Codex continuation reserves one revision and dispatches to its authenticated device', async () => {
+  const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+  const codexPane = (box: Sandbox, status: 'working' | 'idle') => ({
+    ...pane(box)[0],
+    pane_id: 'p1',
+    terminal_id: 'term-original',
+    agent: 'codex',
+    agent_session: { value: sid },
+    agent_status: status,
+  })
+  const rollout = (box: Sandbox) =>
+    join(box.dir, 'codex', 'sessions', '2026', '12', '05', `rollout-2026-12-05T09-00-00-${sid}.jsonl`)
+  const pair = await nodePair({
+    count: 2,
+    env: ENV,
+    masterCfg: { threads: { on: true, cases: true }, scheduleTickSec: 0.2 },
+    masterPanes: () => [],
+    panes: (_id, box) => [codexPane(box, 'working')],
+    nodeCfg: () => ({ refreshSec: 0.2 }),
+    nodeEnv: () => ({ BOARD_CODEX_DELIVERY_MS: '5000' }),
+    nodeSetup: (_id, box) => {
+      box.env.CODEX_HOME = join(box.dir, 'codex')
+      mkdirSync(join(box.env.CODEX_HOME, 'sessions', '2026', '12', '05'), { recursive: true })
+      writeFileSync(rollout(box), `${JSON.stringify({ type: 'session_meta', payload: { id: sid, cwd: box.dir } })}\n`)
+    },
+  })
+  const [node, other] = pair.nodes
+  if (!node || !other) throw new Error('need both nodes')
+  const target = `@${node.id}:${sid}`
+  for (const n of [node, other]) {
+    nodeConfigFile(n)
+    n.box.state({
+      'agent get': {
+        result: { agent: { pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, agent_status: 'working' } },
+      },
+    })
+    await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+    await waitFor('threads feature flag', async () => {
+      const path = join(stateFolder(n.box), 'node', 'master-flags.json')
+      return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).on.includes('threads')
+    })
+  }
+  writeConfig(pair.master.box, pair.masterConfig)
+  const made = await cli(other.box, [
+    '--session',
+    sid,
+    'thread',
+    'new',
+    '--lane',
+    'atlas',
+    '--to',
+    target,
+    'Partial scan',
+  ])
+  expect(made.code, made.stderr).toBe(0)
+  // Seed the existing flag to exercise the lifecycle and dispatcher before the CLI opt-in is implemented.
+  const db = new Database(join(stateFolder(pair.master.box), 'board.db'))
+  try {
+    db.query("UPDATE threads SET continue_local = 1 WHERE key = 'atlas-1'").run()
+    const runs = () => db.query('SELECT phase FROM thread_continuations').all()
+    async function turn(n: PairNode, event: 'UserPromptSubmit' | 'Stop', prompt = 'Scan') {
+      await nativeHook(n, 'codex-hook', { hook_event_name: event, session_id: sid, prompt })
+      const dir = join(stateFolder(n.box), 'node', 'outbox')
+      await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+    }
+    await turn(node, 'UserPromptSubmit')
+    expect(readdirSync(join(stateFolder(pair.master.box), 'thread-turns'))).toHaveLength(1)
+    expect(
+      await call(node, {
+        cmd: 'thread',
+        argv: ['turn', 'stop', String(Date.now()), '0', 'p1', S, 'codex'],
+        session: S,
+      }),
+    ).toMatchObject({ state: 'answered', code: 126 })
+    const post = await cli(node.box, [
+      '--session',
+      sid,
+      'thread',
+      'post',
+      'atlas-1',
+      '--state',
+      '9 checked, 0 submitted',
+    ])
+    expect(post.code, post.stderr).toBe(0)
+    await turn(other, 'Stop')
+    expect(runs()).toEqual([])
+    await turn(node, 'Stop')
+    expect(runs()).toHaveLength(1)
+    await turn(node, 'Stop')
+    expect(runs()).toHaveLength(1)
+    const messages = () => node.proxy.requests.filter(req => req.includes('/message'))
+    await node.proxy.cut('drop')
+    await pair.waitDevice(node.id, d => d.link?.state === 'offline', 10_000)
+    expect(runs()).toEqual([{ phase: 'queued' }])
+    expect(messages()).toHaveLength(0)
+    node.proxy.restore()
+    await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+
+    // A move refuses the first send before native insertion. The scheduler retries the
+    // same reservation after the refusal, then loses the successful HTTP response.
+    let movingRefused = false
+    let responseLost = false
+    node.proxy.intercept = async (method, path, forward) => {
+      if (method !== 'POST' || !path.endsWith('/message')) return null
+      if (!movingRefused) {
+        movingRefused = true
+        return Response.json({ ok: false, code: 'moving', error: 'it is being moved' }, { status: 409 })
+      }
+      const response = await forward()
+      expect(response.status).toBe(200)
+      responseLost = true
+      return new Response('delivery response lost', { status: 502 })
+    }
+    const idle = codexPane(node.box, 'idle')
+    node.box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: [idle],
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+      'agent get': { result: { agent: idle } },
+      'pane get': { result: { pane: idle } },
+      'agent prompt': { result: {} },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+    })
+    node.proc.send('refresh')
+    await waitFor('master sees the recovered device idle', async () => {
+      const { items } = await fetch(`${pair.master.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'idle')
+    })
+    const prompt = await waitFor(
+      'continuation delivered to opted-in device',
+      async () => prompts(node.box).find(p => p[3]?.includes('atlas-1 checkpoint rev'))?.[3],
+    )
+    appendFileSync(
+      rollout(node.box),
+      `${JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+      })}\n`,
+    )
+    await waitFor('node sent the uncertain result', async () => responseLost)
+    await turn(other, 'UserPromptSubmit', prompt)
+    expect(runs()).toEqual([{ phase: 'dispatching' }])
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    await waitFor('uplink after master restart', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.filter((d: { link?: { state: string } }) => d.link?.state === 'online').length === 2
+    })
+    expect(messages()).toHaveLength(2)
+    node.proxy.intercept = null
+    await turn(node, 'UserPromptSubmit', prompt)
+    expect(runs()).toEqual([{ phase: 'started' }])
+    expect(prompts(node.box)).toHaveLength(1)
+    expect(prompts(other.box)).toHaveLength(0)
+    await turn(node, 'UserPromptSubmit', prompt)
+    await turn(node, 'Stop')
+    expect(prompts(node.box)).toHaveLength(1)
+
+    const schedule = join(stateFolder(pair.master.box), 'schedule')
+    await waitFor(
+      'previous continuation retired',
+      async () =>
+        !readdirSync(schedule).some(
+          f => f.endsWith('.json') && readFileSync(join(schedule, f), 'utf8').includes('atlas-1 checkpoint rev'),
+        ),
+    )
+    const created = await cli(other.box, [
+      '--session',
+      sid,
+      'thread',
+      'new',
+      '--lane',
+      'atlas',
+      '--to',
+      target,
+      'Stop after next checkpoint',
+    ])
+    expect(created.code, created.stderr).toBe(0)
+    const state = (text: string) => cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-2', '--state', text])
+    expect((await state('checkpoint without opt-in')).code).not.toBe(0)
+    const wrongActor = await cli(node.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
+    expect(wrongActor.stderr).toContain('only its creator or the owner')
+    const optedIn = await cli(other.box, ['--session', sid, 'thread', 'set', 'atlas-2', '--continue', 'on'])
+    expect(optedIn.code, optedIn.stderr).toBe(0)
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('OWNER_STOP\n9 checked, 0 submitted')).code).toBe(0)
+    await turn(node, 'Stop')
+    expect(runs()).toEqual([{ phase: 'started' }])
+
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('checkpoint while waiting')).code).toBe(0)
+    expect((await cli(node.box, ['--session', sid, 'wait', 'CI'])).code).toBe(0)
+    await turn(node, 'Stop')
+    expect(runs()).toEqual([{ phase: 'started' }])
+    expect((await cli(node.box, ['--session', sid, 'doing', 'Next checkpoint'])).code).toBe(0)
+
+    const working = codexPane(node.box, 'working')
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [working], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: working } },
+    })
+    await waitFor('master sees worker busy', async () => {
+      const { items } = await fetch(`${restarted.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; status: string }) => i.key === target && i.status === 'working')
+    })
+    await turn(node, 'UserPromptSubmit')
+    expect((await state('checkpoint before offline delivery')).code).toBe(0)
+    await turn(node, 'Stop')
+    const offlineRun = () =>
+      db
+        .query("SELECT phase FROM thread_continuations WHERE thread = (SELECT id FROM threads WHERE key = 'atlas-2')")
+        .get()
+    await waitFor(
+      'offline candidate queued while busy',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'queued',
+    )
+    await node.proxy.cut('drop')
+    const heldFile = await waitFor('offline candidate remains queued before dispatch', async () => {
+      if ((offlineRun() as { phase?: string } | null)?.phase !== 'queued') return
+      return readdirSync(schedule)
+        .filter(f => f.endsWith('.json'))
+        .map(f => join(schedule, f))
+        .find(f => {
+          const entry = JSON.parse(readFileSync(f, 'utf8'))
+          return entry.kind === 'thread-continuation' && entry.key === target && typeof entry.pendingSince === 'number'
+        })
+    })
+    const held = JSON.parse(readFileSync(heldFile, 'utf8'))
+    writeFileSync(heldFile, JSON.stringify({ ...held, pendingSince: Date.now() - 31_000 }))
+    await waitFor(
+      'offline attempt expired',
+      async () => (offlineRun() as { phase?: string } | null)?.phase === 'missed',
+    )
+    node.proxy.restore()
+    await waitFor('worker link returned', async () => {
+      const { devices } = await fetch(`${restarted.url}/api/nodes`).then(r => r.json())
+      return devices.some(
+        (d: { id: string; link?: { state: string } }) => d.id === node.id && d.link?.state === 'online',
+      )
+    })
+    await turn(node, 'Stop')
+    expect(offlineRun()).toEqual({ phase: 'missed' })
+    const shown = await thread(restarted.url, 'atlas-2')
+    expect(shown?.entries.filter(e => e.text.includes('no native start for atlas-2'))).toHaveLength(1)
+    expect(prompts(node.box)).toHaveLength(1)
+    expect(messages()).toHaveLength(2)
+
+    const replacement = { ...idle, agent: 'claude' }
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [replacement], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: replacement } },
+    })
+    await waitFor(
+      'new agent revokes paired opt-in',
+      async () =>
+        (db.query("SELECT continue_local AS enabled FROM threads WHERE key = 'atlas-2'").get() as { enabled: number })
+          .enabled === 0,
+    )
+    expect((await state('checkpoint from replacement agent')).code).not.toBe(0)
+
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [idle], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: idle } },
+      'pane get': { result: { pane: idle } },
+      'agent prompt': { result: {} },
+      'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m' },
+    })
+    node.proc.send('refresh')
+    await waitFor('node sees the restored Codex pane', async () => {
+      const { items } = await fetch(`${node.url}/api/board`).then(r => r.json())
+      return items.some((i: { key: string; agent: string }) => i.key === sid && i.agent === 'codex')
+    })
+
+    const nodeMessage = (text: string, legacyDeadline: number) =>
+      fetch(`${node.url}/api/session/${sid}/message`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({
+          text,
+          session: sid,
+          draft: true,
+          continuationBudgetMs: 30_000,
+          continuationDeadline: legacyDeadline,
+        }),
+      }).then(r => r.json())
+    for (const [command, label] of [
+      ['wait', 'Waiting for CI'],
+      ['ask', 'Approve checkpoint?'],
+    ] as const) {
+      expect((await cli(node.box, ['--session', sid, command, label])).code).toBe(0)
+      expect(await nodeMessage(label, Date.now() + 30_000)).toMatchObject({ ok: false })
+      expect(prompts(node.box)).toHaveLength(1)
+      expect((await cli(node.box, ['--session', sid, 'doing', 'Ready'])).code).toBe(0)
+    }
+
+    // A legacy timestamp from a clock one minute behind must not override the node's local budget.
+    const skewPrompt = '[board reminder; thread continuation] node-local budget test'
+    const delivery = nodeMessage(skewPrompt, Date.now() - 30_000)
+    try {
+      await waitFor(
+        'native input with clock skew',
+        async () => {
+          return prompts(node.box).some(p => p[3] === skewPrompt)
+        },
+        5000,
+      )
+      appendFileSync(
+        rollout(node.box),
+        `${JSON.stringify({
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: skewPrompt }] },
+        })}\n`,
+      )
+      expect(await delivery).toMatchObject({ ok: true, codexDeliveryConfirmed: true })
+    } finally {
+      await delivery
+    }
+  } finally {
+    db.close()
+  }
+}, 60_000)
+
+async function nativeHook(
+  node: PairNode,
+  entrypoint: 'hook' | 'codex-hook' | 'agy-hook',
+  input: Record<string, unknown>,
+  env: Record<string, string> = {},
+): Promise<number> {
+  const start = performance.now()
+  const proc = Bun.spawn([process.execPath, join(root, `src/entrypoints/${entrypoint}.ts`)], {
+    env: { ...node.box.env, HERDR_PANE_ID: 'p1', PI_CODING_AGENT: '', CLAUDE_CODE_SESSION_ID: '', ...env },
+    stdin: new TextEncoder().encode(JSON.stringify({ cwd: node.box.dir, ...input })),
+    stdout: 'ignore',
+  })
+  expect(await proc.exited).toBe(0)
+  return performance.now() - start
+}
+
+test('Threads off on the paired master produces zero hook HTTP calls to Board', async () => {
+  const { node } = await threadPair(false)
+  const flagFile = join(stateFolder(node.box), 'node', 'master-flags.json')
+  await waitFor('master says Threads off', async () => {
+    if (!existsSync(flagFile)) return false
+    const flags = JSON.parse(readFileSync(flagFile, 'utf8'))
+    return flags.master === 'laptop' && !flags.on.includes('threads')
+  })
+  const received: string[] = []
+  const board = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      received.push(new URL(req.url).pathname)
+      return new Response('unexpected hook request', { status: 500 })
+    },
+  })
+  try {
+    writeConfig(node.box, {
+      port: board.port,
+      node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+      threads: true,
+    })
+    for (const event of ['UserPromptSubmit', 'Stop', 'StopFailure']) {
+      await nativeHook(node, 'hook', { hook_event_name: event, session_id: S, prompt: 'Build' })
+    }
+    const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+    for (const agent of ['codex', 'agy'] as const) {
+      node.box.state({
+        'agent get': { result: { agent: { pane_id: 'p1', agent, agent_session: { value: sid } } } },
+      })
+      if (agent === 'codex') {
+        for (const event of ['UserPromptSubmit', 'Stop']) {
+          await nativeHook(node, 'codex-hook', { hook_event_name: event, session_id: sid, prompt: 'Build' })
+        }
+      } else {
+        for (const event of ['PreInvocation', 'Stop']) {
+          await nativeHook(node, 'agy-hook', { hookEventName: event, conversationId: sid, invocationNum: 1 })
+        }
+      }
+    }
+    expect(received).toEqual([])
+    expect(outboxCount(node)).toBe(0)
+  } finally {
+    board.stop(true)
+  }
+}, 30_000)
+
+test.skipIf(process.env.BOARD_MEASURE_THREAD_HOOK !== '1')(
+  'Claude hook latency with Threads enabled, with the paired master online and offline',
+  async () => {
+    const baselinePair = await threadPair(false)
+    const { pair, node } = await threadPair()
+    const flagsAre = (target: PairNode, on: boolean) => {
+      const file = join(stateFolder(target.box), 'node', 'master-flags.json')
+      return waitFor(
+        'master Threads flag',
+        async () => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).on.includes('threads') === on,
+      )
+    }
+    const events = ['UserPromptSubmit', 'Stop']
+    const sample = async (target: PairNode, count: number) => {
+      const times: Record<string, number[]> = {}
+      for (let i = 0; i < count; i++) {
+        for (const event of events) {
+          const elapsed = await nativeHook(target, 'hook', { hook_event_name: event, session_id: S, prompt: 'Build' })
+          times[event] ??= []
+          times[event].push(elapsed)
+        }
+      }
+      return times
+    }
+    const count = 20
+    await flagsAre(baselinePair.node, false)
+    await sample(baselinePair.node, 2)
+    const baseline = await sample(baselinePair.node, count)
+    expect(outboxCount(baselinePair.node)).toBe(0)
+    await flagsAre(node, true)
+    await sample(node, 2)
+    const online = await sample(node, count)
+    await waitFor('online calls acknowledged', async () => outboxCount(node) === 0)
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const offline = await sample(node, count)
+    expect(outboxCount(node)).toBe(count * events.length)
+    const stats = (values: number[]) => {
+      const sorted = [...values].sort((a, b) => a - b)
+      const p50 =
+        ((sorted[Math.floor((sorted.length - 1) / 2)] ?? 0) + (sorted[Math.floor(sorted.length / 2)] ?? 0)) / 2
+      return { p50: Number(p50.toFixed(2)), max: Number(Math.max(...sorted).toFixed(2)) }
+    }
+    for (const event of events) {
+      const base = baseline[event] ?? []
+      const alive = online[event] ?? []
+      const away = offline[event] ?? []
+      console.log(
+        JSON.stringify({
+          event,
+          count,
+          baselineMs: stats(base),
+          onlineMs: stats(alive),
+          offlineMs: stats(away),
+          addedOnlineMs: stats(alive.map((ms, i) => ms - (base[i] ?? 0))),
+          addedOfflineMs: stats(away.map((ms, i) => ms - (base[i] ?? 0))),
+        }),
+      )
+    }
+    const restarted = await serveBoard(pair.master.box, { ...pair.masterConfig, threads: true }, pair.env)
+    expect(restarted.proc).toBeDefined()
+    await waitFor('offline calls retried and acknowledged', async () => outboxCount(node) === 0)
+  },
+  60_000,
+)

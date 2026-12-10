@@ -17,7 +17,13 @@
 // `did` and of the log.
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { configFile, type EditResult, readConfigFile, takeOverWake } from '../../adapters/config-file.ts'
+import {
+  configFile,
+  type EditResult,
+  inspectConfigFile,
+  readConfigFile,
+  takeOverWake,
+} from '../../adapters/config-file.ts'
 import { asSnapshot, type HerdrSnapshot } from '../../adapters/herdr.ts'
 import { moveOldHooksIn } from '../../adapters/hook-settings.ts'
 import { ROOT, stateDir } from '../../adapters/paths.ts'
@@ -231,8 +237,10 @@ export async function switchOver(o: SwitchOptions): Promise<SwitchResult> {
   }
 
   // Nothing is changed while the board's config.json does not read: the wake section goes there.
-  const board = readConfigFile()
-  if (!board && existsSync(configFile())) return failed(`${configFile()} does not read as JSON; nothing was taken over`)
+  const boardState = inspectConfigFile()
+  if (boardState.kind === 'invalid')
+    return failed(`${configFile()} does not read as JSON (${boardState.error}); nothing was taken over`)
+  const board = boardState.kind === 'ok' ? boardState.raw : null
   const folders = oldWakeFolders(o.env, o.home)
   const oldConfigFile = join(folders.config, 'config.json')
   const oldSessionsFile = join(folders.state, 'sessions.json')

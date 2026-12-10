@@ -20,7 +20,20 @@ test.skipIf(!sh)(
     expect(run.result).toBe('rolled-back')
     expect(run.steps.at(-1)).toEqual({ id: 'hello', state: 'fail' })
     expect(run.undone).toEqual(
-      ['link', 'unit', 'config', 'plugin', 'claude', 'herdr', 'bun', 'profile', 'linger', 'slice', 'user'].map(id => ({
+      [
+        'link',
+        'unit',
+        'tmpdir',
+        'config',
+        'plugin',
+        'claude',
+        'herdr',
+        'bun',
+        'profile',
+        'linger',
+        'slice',
+        'user',
+      ].map(id => ({
         id,
         ok: true,
       })),
@@ -129,6 +142,25 @@ test.skipIf(!sh)(
     await s.root.runCut(nodeRunScript({ ...plan.plan, steps }, { id: 'cut-1', at: '2026-11-21T10:00:00Z' }), 3)
     expect(s.record()?.state).toBe('applied')
     expect(s.record()?.items.map(i => i.kind)).toEqual(['user', 'slice', 'linger'])
+  },
+  120_000,
+)
+
+test.skipIf(!sh)(
+  'rollback on tmpfs /tmp unmasks tmp.mount and removes TMPDIR drop-in and dir',
+  () => {
+    const s = nodeServer({ hello: false, tmpTmpfs: true })
+    const run = s.apply({ only: ['user', 'linger', 'tmpdir', 'tmp-mount', 'hello'], waitS: 2 })
+    expect(run.result).toBe('rolled-back')
+    expect(run.undone).toEqual([
+      { id: 'tmp-mount', ok: true },
+      { id: 'tmpdir', ok: true },
+      { id: 'linger', ok: true },
+      { id: 'user', ok: true },
+    ])
+    expect(s.root.log().split('\n')).toContain('systemctl unmask tmp.mount')
+    expect(exists(s.root.path('/state/masked-tmp.mount'))).toBe(false)
+    expect(exists(s.root.path('/home/agent-board'))).toBe(false)
   },
   120_000,
 )

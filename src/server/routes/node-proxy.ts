@@ -24,7 +24,12 @@
 //   node's (from its payload, kept in this process by the link) on the way out.
 // - A device that is not reachable: 503 `{ error: 'node-offline', device }`; one refused for its
 //   link's version: 503 `node-api`. A device config.json does not have: 404, as a session that is gone.
+
 import { isRecord } from '../../adapters/json-store.ts'
+import { knobMs } from '../../adapters/pacing.ts'
+import { busyForIdle } from '../../core/board.ts'
+import { browserViewOn } from '../../core/browser-view.ts'
+import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import {
   type Asked,
@@ -41,7 +46,7 @@ import {
   rekeyOutcome,
   splitTargets,
 } from '../../core/node-proxy.ts'
-import { type NodesConfig, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
+import { LOCAL, type NodesConfig, nodeKey, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { Link } from '../../services/nodes/link.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
@@ -50,6 +55,7 @@ import { auditForwarded } from '../../services/secrets.ts'
 import { terminalOn } from '../../services/terminals.ts'
 import { type Body, type Guard, json, type Route, type RouteContext } from '../http.ts'
 import { MAX_UPLOAD } from '../uploads.ts'
+import type { HtmlTicketStore } from './fs.ts'
 
 export interface NodeProxyApp {
   /** The live config: `nodes` and `terminal` are read at each request. */
@@ -63,8 +69,18 @@ export interface NodeProxyApp {
   remote(): Item[]
   /** The board's own routes, without this one: this computer's part of a bulk request. */
   local: readonly Route[]
+  /** Single-use ticket store shared with fsRoutes for rendering node HTML files safely. */
+  htmlTickets?: HtmlTicketStore
   /** Starting a MokuPilot call for a node card runs MokuPilot on the master (#618). */
   pilotCall?(req: Request, ctx: RouteContext, p: KeyedPath): Promise<Response>
+  /** Move master-side threads and time entries when a node session completes a handoff (#634). */
+  onNodeHandoff?(from: string, to: string, name: string): { threads: number; time: number }
+  /** A node session moved to the other agent (#1117): this board's threads, time and schedule follow its new key. */
+  onNodeSwitch?(from: string, to: string, name: string): void
+  /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
+  openThreads?(key: string): string[]
+  /** Remove master-held schedule entries for a node session (`board unschedule all`, #997). */
+  cancelMasterSchedule?(key: string): number
 }
 
 export interface NodeProxy extends RemoteDelivery {
@@ -85,6 +101,16 @@ const DESKTOP = new Set(['/api/fs/open', '/api/open-url', '/api/reveal'])
 const ARCHIVE_OPS: ReadonlySet<unknown> = new Set(['archive', 'return', 'remove'])
 /** As the board's own bulk routes: more than a lane shows. */
 const MAX_TARGETS = 200
+
+/**
+ * How long a scheduled delivery waits for the node's answer (#876). The link stays online through a
+ * short drop (a node's update restarts its board in seconds), so nothing else ends a request the
+ * node will never answer, and the session's queue on the master would wait behind it for good. The
+ * node's own work for one (a wake, its named wait, the typing) ends well within it.
+ * BOARD_NODE_SEND_MS in tests.
+ */
+const NODE_SEND_MS = 120_000
+const sendMs = (): number => knobMs('BOARD_NODE_SEND_MS', NODE_SEND_MS)
 
 const desktop = (): Response => json(403, { error: 'desktop' })
 const gone = (): Response => json(404, { error: t('err.gone') })
@@ -107,7 +133,7 @@ function refusal(ctx: RouteContext, guards: readonly Guard[]): Response | null {
 }
 
 /** `res` with only the headers the page reads; `done` once its body ended or was dropped. */
-function passed(res: Response, done: () => void): Response {
+function passed(res: Response, done: () => void, onCancel?: () => void): Response {
   const headers = answerHeaders(res.headers)
   if (!res.body) {
     done()
@@ -127,6 +153,7 @@ function passed(res: Response, done: () => void): Response {
       controller.enqueue(next.value)
     },
     cancel() {
+      onCancel?.()
       done()
       return reader.cancel().catch(() => {})
     },
@@ -159,7 +186,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
 
   /**
    * `path` asked of the device through `link`. The answer ends when the caller goes, when the link
-   * stops being online, and when the device leaves config.json: a terminal's stream too.
+   * stops being online, when the device leaves config.json (a terminal's stream too), and when
+   * `limit` aborts.
    */
   async function forward(
     device: string,
@@ -167,10 +195,13 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     path: string,
     init: RequestInit,
     req?: Request,
+    limit?: AbortSignal,
+    opts?: { markNotSent?: boolean; uncertainOnDrop?: boolean },
   ): Promise<Response> {
     const ac = new AbortController()
     const end = (): void => ac.abort()
     req?.signal.addEventListener('abort', end, { once: true })
+    limit?.addEventListener('abort', end, { once: true })
     const offState = link.onState(s => {
       if (s.state !== 'online') end()
     })
@@ -184,6 +215,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       offState()
       offLinks()
       req?.signal.removeEventListener('abort', end)
+      limit?.removeEventListener('abort', end)
     }
     try {
       const res = await link.fetch(path, { ...init, signal: ac.signal })
@@ -197,13 +229,15 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         if (isRecord(said) && said.error === 'node-offline' && !('device' in said)) {
           await res.body?.cancel()
           done()
-          return offline(device)
+          return opts?.markNotSent ? json(503, { error: 'node-offline', device, notSent: true }) : offline(device)
         }
       }
-      return passed(res, done)
+      return passed(res, done, end)
     } catch {
       done()
-      return offline(device)
+      return opts?.uncertainOnDrop
+        ? json(503, { error: 'node-offline', device, deliveryUnknown: true })
+        : offline(device)
     }
   }
 
@@ -214,6 +248,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
 
   async function keyed(req: Request, ctx: RouteContext, p: KeyedPath): Promise<Response> {
     if (p.area === 'term' && !terminalOn(app.cfg)) return json(404, { error: t('term.off') })
+    if (p.area === 'browser' && !browserViewOn(app.cfg)) return json(404, { error: t('browser.off') })
     if (desktopRest(p.area, p.rest)) return desktop()
     if (req.method !== 'GET' && req.method !== 'POST') return json(405, { error: 'method' })
     // MokuPilot runs on the master computer, with the call agent running on the node (#618).
@@ -222,29 +257,144 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (refused) return refused
       return app.pilotCall(req, ctx, p)
     }
-    const stream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
+    // Handoff on a node (#634): map target Claude profile, forward master's open threads, and rekey master threads/time.
+    if (p.area === 'session' && p.rest === '/handoff' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r) return r.refused
+      const rawBody = await ctx.rawBody()
+      const sent: Record<string, unknown> = isRecord(rawBody) ? { ...rawBody } : {}
+      const profilesMap = conf()?.devices[p.device]?.profiles
+      if (typeof sent.to === 'string' && /^claude:/i.test(sent.to.trim())) {
+        const pid = sent.to.trim().slice(7).trim()
+        sent.to = `claude:${profilesMap?.[pid] ?? pid}`
+      }
+      if (typeof sent.profile === 'string' && sent.profile) {
+        sent.profile = profilesMap?.[sent.profile] ?? sent.profile
+      }
+      const oldMasterKey = nodeKey(p.device, p.key)
+      const masterThreads = app.openThreads?.(oldMasterKey) ?? []
+      if (masterThreads.length) {
+        const prev = Array.isArray(sent.threads) ? sent.threads.filter((x): x is string => typeof x === 'string') : []
+        sent.threads = [...new Set([...masterThreads, ...prev])]
+      }
+      const res = await forward(
+        p.device,
+        r.link,
+        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+        jsonInit(sent),
+        req,
+      )
+      const answer = await answerOf(res)
+      if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.key === 'string') {
+        const newMasterKey = nodeKey(p.device, answer.key)
+        const moved = app.onNodeHandoff?.(oldMasterKey, newMasterKey, String(answer.name ?? '')) ?? {
+          threads: 0,
+          time: 0,
+        }
+        return json(res.status, {
+          ...answer,
+          key: newMasterKey,
+          oldKey: oldMasterKey,
+          ...(typeof answer.id === 'string' && { id: nodeKey(p.device, answer.id) }),
+          threadsMoved: (Number(answer.threadsMoved) || 0) + moved.threads,
+          timeMoved: (Number(answer.timeMoved) || 0) + moved.time,
+        })
+      }
+      return json(res.status, isRecord(answer) ? answer : { ok: false, error: `HTTP ${res.status}` })
+    }
+    // board switch on a node (#1117): the move runs there, as the node's own board switch; the
+    // master maps a Claude profile to the node's, and its own threads and time follow the new key.
+    if (p.area === 'session' && p.rest === '/switch' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r) return r.refused
+      const rawBody = await ctx.rawBody()
+      const sent: Record<string, unknown> = isRecord(rawBody) ? { ...rawBody } : {}
+      if (typeof sent.to === 'string' && /^claude:/i.test(sent.to.trim())) {
+        const pid = sent.to.trim().slice(7).trim()
+        sent.to = `claude:${conf()?.devices[p.device]?.profiles?.[pid] ?? pid}`
+      }
+      const oldMasterKey = nodeKey(p.device, p.key)
+      const name = app.find(oldMasterKey)?.name ?? ''
+      // The link dropping once the move was asked is not "not reachable": the move may run on there
+      // (deliveryUnknown, as the urgent send's, #1126). One down before it was sent still is.
+      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req, undefined, {
+        uncertainOnDrop: true,
+      })
+      const answer = await answerOf(res)
+      if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.to === 'string') {
+        const newMasterKey = nodeKey(p.device, answer.to)
+        app.onNodeSwitch?.(oldMasterKey, newMasterKey, name)
+        return json(res.status, { ...answer, from: oldMasterKey, to: newMasterKey })
+      }
+      return json(res.status, isRecord(answer) ? answer : { ok: false, error: `HTTP ${res.status}` })
+    }
+    if (p.area === 'session' && p.rest === '/urgent' && req.method === 'POST') {
+      const refused = refusal(ctx, WRITE)
+      if (refused) return refused
+      const r = reach(p.device)
+      if ('refused' in r)
+        return r.code === 'node-offline'
+          ? json(503, { error: 'node-offline', device: p.device, notSent: true })
+          : r.refused
+      return forward(
+        p.device,
+        r.link,
+        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+        jsonInit(await ctx.rawBody()),
+        req,
+        undefined,
+        { markNotSent: true, uncertainOnDrop: true },
+      )
+    }
+    const termStream = p.area === 'term' && req.method === 'GET' && /^\/(agent|shell)\/stream$/.test(p.rest)
+    const browserStream = p.area === 'browser' && req.method === 'GET' && p.rest === '/stream'
+    const browserTabs = p.area === 'browser' && req.method === 'GET' && p.rest === '/tabs'
+    const stream = termStream || browserStream
     // A terminal's other requests are POSTs, as on this board (routes/terminal.ts).
-    if (p.area === 'term' && req.method === 'GET' && !stream) return json(405, { error: 'method' })
-    // The stream: this board's token on the way in, EventSource sending no header (routes/terminal.ts).
-    const refused = stream ? ctx.refuse('fs-token') : req.method === 'POST' ? refusal(ctx, WRITE) : null
+    if (p.area === 'term' && req.method === 'GET' && !termStream) return json(405, { error: 'method' })
+    if (p.area === 'browser' && req.method === 'GET' && !browserStream && !browserTabs)
+      return json(405, { error: 'method' })
+    if (p.area === 'browser' && req.method === 'POST' && p.rest !== '/input') return json(405, { error: 'method' })
+    // The stream and /tabs carry sensitive tab metadata and pixels: require fs-token on the way
+    // in and swap for the node's own fsToken on the way across.
+    const refused =
+      stream || browserTabs
+        ? (ctx.refuse('fs-token') ?? (browserTabs ? ctx.refuse('origin') : null))
+        : req.method === 'POST'
+          ? refusal(ctx, WRITE)
+          : null
     if (refused) return refused
     const r = reach(p.device)
     if ('refused' in r) return r.refused
-    if (stream) {
+    if (stream || browserTabs) {
       const token = r.link.payload()?.fsToken
       if (!token) return offline(p.device)
       return forward(
         p.device,
         r.link,
         `${nodePath(p)}${nodeQuery(ctx.url.searchParams, [], { t: token })}`,
-        { method: 'GET' },
+        stream ? { method: 'GET' } : { method: 'GET', headers: pickHeaders(req.headers, FORWARDED_REQUEST_HEADERS) },
         req,
       )
     }
+    const termOrder = p.area === 'term' ? req.headers.get('x-term-order') : null
+    const browserOrder = p.area === 'browser' ? req.headers.get('x-browser-order') : null
     const init: RequestInit =
       req.method === 'GET'
         ? { method: 'GET', headers: pickHeaders(req.headers, FORWARDED_REQUEST_HEADERS) }
-        : jsonInit(await ctx.rawBody())
+        : {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(termOrder && { 'x-term-order': termOrder }),
+              ...(browserOrder && { 'x-browser-order': browserOrder }),
+            },
+            body: JSON.stringify(await ctx.rawBody()),
+          }
     // This board's file token is never sent on: the node has a token of its own.
     return forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
   }
@@ -368,13 +518,22 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     })
   }
 
-  /** A request whose body names a node's key: `field` carries it, the node is sent `send` in its place. */
+  /** A request whose body names a node's key or an explicit target device for `/api/fs/dirs`. */
   async function byBody(ctx: RouteContext, path: string): Promise<Response | undefined> {
     const body = await ctx.rawBody().catch(() => undefined)
     if (!isRecord(body)) return undefined
     if (DESKTOP.has(path)) return deviceKey(body.key) ? desktop() : undefined
     if (path === '/api/todos' && body.op === 'settings') return undefined
-    const field = path === '/api/schedule' ? 'id' : 'key'
+    if (path === '/api/fs/dirs' && typeof body.device === 'string' && body.device) {
+      if (body.device === LOCAL) return undefined
+      const refused = ctx.refuse('board-header')
+      if (refused) return refused
+      const r = reach(body.device)
+      if ('refused' in r) return r.refused
+      const { device: _device, key: _key, ...rest } = body
+      return forward(body.device, r.link, path, jsonInit(rest))
+    }
+    const field = path === '/api/schedule' && body.op !== 'cancel-all' ? 'id' : 'key'
     const at = deviceKey(body[field])
     if (!at) return undefined
     const refused = ctx.refuse('board-header')
@@ -384,7 +543,15 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     // The file routes read the session's folder from the body: the node knows no key there.
     const { [field]: _, ...rest } = body
     const sent = path.startsWith('/api/fs/') ? rest : { ...rest, [field]: at.key }
-    return forward(at.device, r.link, path, jsonInit(sent))
+    const res = await forward(at.device, r.link, path, jsonInit(sent))
+    if (path === '/api/schedule' && body.op === 'cancel-all' && res.ok) {
+      const answer = await answerOf(res.clone())
+      const masterRemoved = app.cancelMasterSchedule?.(String(body.key)) ?? 0
+      const base = isRecord(answer) ? answer : { ok: true }
+      const nodeRemoved = typeof base.removed === 'number' ? base.removed : 0
+      return json(res.status, { ...base, removed: nodeRemoved + masterRemoved })
+    }
+    return res
   }
 
   /** The owner's answer to a secret form a node's card holds (design 10, item 2). Never logged, never kept. */
@@ -441,7 +608,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         if (size > MAX_UPLOAD) return json(413, { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }) })
         chunks.push(chunk)
       }
-    const headers = pickHeaders(req.headers, ['x-filename'])
+    const headers = pickHeaders(req.headers, ['x-filename', 'x-unpack', 'x-sha256'])
     headers.set('content-type', 'application/octet-stream')
     const res = await forward(
       at.device,
@@ -453,8 +620,24 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     const answer = await answerOf(res)
     if (!isRecord(answer)) return json(res.status, { ok: false, error: `HTTP ${res.status}` })
     // Its link on this board's page: through here, to the node's file.
-    if (typeof answer.url === 'string') answer.url = `${answer.url}?key=${encodeURIComponent(key)}`
+    if (typeof answer.url === 'string' && answer.url) answer.url = `${answer.url}?key=${encodeURIComponent(key)}`
     return json(res.status, answer)
+  }
+
+  /** New session options for a specific device (`GET /api/launch/options?device=<id>`). */
+  async function launchOptions(req: Request, ctx: RouteContext): Promise<Response | undefined> {
+    const device = ctx.url.searchParams.get('device')
+    if (!device || device === LOCAL) return undefined
+    const r = reach(device)
+    if ('refused' in r) return r.refused
+    const query = nodeQuery(ctx.url.searchParams, ['device'])
+    return forward(
+      device,
+      r.link,
+      `/api/launch/options${query}`,
+      { method: 'GET', headers: pickHeaders(req.headers, FORWARDED_REQUEST_HEADERS) },
+      req,
+    )
   }
 
   /** Bytes of a node's file: `/api/fs/(raw|download)` with this board's token in, the node's out; `/uploads/...`. */
@@ -475,6 +658,32 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     return forward(at.device, r.link, `${ctx.rawPath}${query}`, init, req)
   }
 
+  /** Single-use ticket for rendering a node's HTML file, minted from its `/api/fs/preview` answer. */
+  async function htmlTicket(req: Request, ctx: RouteContext): Promise<Response | undefined> {
+    const body = await ctx.rawBody().catch(() => undefined)
+    if (!isRecord(body)) return undefined
+    const at = deviceKey(body.key)
+    if (!at) return undefined
+    const refused = ctx.refuse('board-header')
+    if (refused) return refused
+    if (!app.htmlTickets) return json(404, { error: 'not found' })
+    const r = reach(at.device)
+    if ('refused' in r) return r.refused
+    const { key: _, ...rest } = body
+    const res = await forward(at.device, r.link, '/api/fs/preview', jsonInit(rest), req)
+    const answer = await answerOf(res)
+    if (!res.ok || !isRecord(answer))
+      return json(res.status, isRecord(answer) ? answer : { error: `HTTP ${res.status}` })
+    if (answer.error === 'missing') return json(404, { error: 'not found' })
+    if (answer.error === 'denied') return json(403, { error: 'denied' })
+    if (typeof answer.error === 'string') return json(500, { error: answer.error })
+    if (answer.dir || answer.kind !== 'html' || typeof answer.text !== 'string') return json(403, { error: 'not html' })
+    if (answer.truncated) return json(413, { error: 'truncated' })
+    const targetPath = typeof answer.path === 'string' && answer.path ? answer.path : String(body.path ?? '')
+    const ticket = app.htmlTickets.mint({ path: targetPath, key: String(body.key), html: answer.text })
+    return json(200, { ticket })
+  }
+
   const route: Route = {
     method: 'ANY',
     // Every path: what is not for a node goes on to the board's own routes, which answer it as before.
@@ -488,12 +697,14 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         const field = BULK[path]
         if (field) return bulk(req, ctx, path, field)
         if (BY_KEY.has(path) || DESKTOP.has(path) || path === '/api/schedule') return byBody(ctx, path)
+        if (path === '/api/fs/html') return htmlTicket(req, ctx)
         const s = SECRET.exec(ctx.rawPath)
         if (s) return secret(req, ctx, s[1] ?? '')
         if (path === '/api/upload') return upload(req, ctx)
         return undefined
       }
       if (req.method === 'GET') {
+        if (path === '/api/launch/options') return launchOptions(req, ctx)
         if (path === '/api/fs/raw' || path === '/api/fs/download') return bytes(req, ctx, true)
         if (UPLOADS.test(ctx.rawPath)) return bytes(req, ctx, false)
       }
@@ -517,28 +728,59 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     route,
     deviceState,
     async send(key, text, o): Promise<RemoteSent> {
+      const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
-      if (!at) return { ok: false, gone: true, error: 'gone' }
+      if (!at) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       // Device and link state come before cached session data so an offline snapshot never expires entries.
       const state = deviceState(at.device)
       if (state === 'forgotten') return { ok: false, end: true, error: 'node-forgotten' }
       if (state === 'revoked') return { ok: false, end: true, error: 'node-revoked' }
-      if (state === 'offline') return { ok: false, offline: true, error: 'node-offline' }
+      if (state === 'offline') return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const item = app.find(key)
-      if (!item) return { ok: false, gone: true, error: 'gone' }
+      if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
+      if (
+        o.continuationBudgetMs !== undefined &&
+        (!isCodexItem(item) || item.session !== at.key || !isCodexSession(at.key))
+      )
+        return { ok: false, gone: true, error: 'Codex continuation session changed' }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
-      if (o.idle && item.status === 'working') return { ok: false, busy: true, error: 'busy' }
+      if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
-      if (!link) return { ok: false, offline: true, error: 'node-offline' }
+      if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
+      const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)
+      const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
+      const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(
         at.device,
         link,
         nodePath({ area: 'session', key: at.key, rest: '/message' }),
-        jsonInit({ text, session: item.session ?? null, requestId: o.requestId, ...(o.draft && { draft: true }) }),
+        jsonInit({
+          text,
+          session: item.session ?? null,
+          requestId: o.requestId,
+          ...(o.draft && { draft: true }),
+          ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
+          ...(o.continuationBudgetMs !== undefined && {
+            continuationBudgetMs: o.continuationBudgetMs,
+            // Older nodes enforce the original deadline. Updated nodes use their own clock.
+            continuationDeadline: Date.now() + o.continuationBudgetMs,
+          }),
+        }),
+        undefined,
+        limit,
       )
       const answer = await answerOf(res)
-      if (res.ok && isRecord(answer) && answer.ok === true) return { ok: true }
+      if (res.ok && isRecord(answer) && answer.ok === true)
+        return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
+      if (
+        verifyDelivery &&
+        (limit.aborted || res.status >= 500 || (isRecord(answer) && answer.deliveryUnknown === true))
+      )
+        return uncertain
+      // No answer in time (#876): not sent as far as the master knows; the entry waits and goes
+      // again on a later tick, with the same request id (core/message-gate.ts on the node).
+      if (limit.aborted) return { ok: false, error: 'node-timeout' }
       if (isOffline(res)) {
         const nowState = deviceState(at.device)
         if (nowState === 'forgotten') return { ok: false, end: true, error: 'node-forgotten' }
@@ -553,6 +795,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
         ...(a.draft === true && { draft: true }),
+        // Being moved to the other agent there (#1117): it waits as for a session at work.
+        ...(a.code === 'moving' && { busy: true, moving: true }),
       }
     },
   }

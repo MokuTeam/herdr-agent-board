@@ -39,8 +39,11 @@ import { branchPushed, checkoutFacts, checkoutIdentity, gitInfo, headCommit } fr
 import { createNodeQueue, type NodeQueue, type NodeSource, type QueueEntry } from '../../adapters/node-queue.ts'
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { ROOT } from '../../adapters/paths.ts'
+import { AGY_AGENT } from '../../core/agy.ts'
+import { CODEX_AGENT } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { checkBranch } from '../../core/launch/names.ts'
+import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { NODE_API } from '../../core/node-door.ts'
 import { defaultThresholds, LOCAL, type NodeStatus, type NodesConfig, nodeKey, nodesConfig } from '../../core/nodes.ts'
 import {
@@ -81,6 +84,8 @@ const RESEND_MS = 1000
 /** A node that clones a repository answers when it is done: a big one takes minutes. */
 const LAUNCH_ANSWER_MS = 11 * 60_000
 const TURNS: readonly NodeTurn[] = ['full', 'profile', 'repo', 'bundle']
+/** A start whose profile sync failed this many times, the link up each time, stops with the reason (#802). */
+export const SYNC_TRIES = 3
 
 export interface PlacerOptions {
   /** The live config. */
@@ -128,6 +133,13 @@ export interface PlacerOptions {
     identity?: typeof checkoutIdentity
   }
   exists?: (path: string) => boolean
+  /**
+   * A repository as a folder of this computer (services/node/checkout.ts), for a start a node's
+   * session asked for (#760) that runs here. Absent: such a start is turned away here.
+   */
+  checkout?: (
+    source: Extract<NodeSource, { kind: 'repo' }>,
+  ) => Promise<{ ok: true; cwd: string; worktreeDone?: true } | { ok: false; why: string }>
 }
 
 export interface Placer extends LaunchPlacer {
@@ -158,6 +170,10 @@ interface Held {
   sentAt: number | null
   /** The node whose profile is being synced before the launch request (#588). */
   syncing: string | null
+  /** A node's repository this computer could not check out (#760), why: it is not cloned again. */
+  noCheckout?: string
+  /** Profile syncs of this start that failed with the link up (#802): at SYNC_TRIES it stops. */
+  syncFails?: number
   /**
    * Last `sent` / `syncing` written to queue.json for this entry, so toQueue avoids redundant
    * writes yet never leaves stale markers on disk.
@@ -395,6 +411,8 @@ export function createPlacer(o: PlacerOptions): Placer {
           ? { syncing: h.syncing }
           : {}),
       ...(l.exactSession && { exactSession: true as const }),
+      ...(l.by && { by: l.by }),
+      ...(l.trust && { trust: true as const }),
     }
   }
 
@@ -423,7 +441,47 @@ export function createPlacer(o: PlacerOptions): Placer {
     timerFollows()
   }
 
-  function runHere(h: Held, v: Extract<Verdict, { on: string }>): void {
+  async function runHere(h: Held, v: Extract<Verdict, { on: string }>): Promise<'ran' | 'turned'> {
+    // A node's folder that may leave (#760): this computer runs it in a checkout of its own.
+    if (h.task.origin !== LOCAL && h.source?.kind === 'repo') {
+      const url = h.source.url
+      let why = h.noCheckout
+      if (why === undefined) {
+        h.l.step = 'cloning'
+        o.launches.changed()
+        const got = o.checkout
+          ? await o.checkout(h.source)
+          : { ok: false as const, why: 'no checkout on this computer' }
+        if (h.gone || closed) {
+          release(h.l.sessionGiven ?? '')
+          return 'ran'
+        }
+        if (got.ok) {
+          h.l.cwd = got.cwd
+          if (got.worktreeDone) h.l.worktree = null
+          delete h.l.remote
+        } else {
+          why = got.why
+          h.noCheckout = why
+          o.log(`placer: ${h.l.name}: no checkout of ${url} here: ${why}`)
+        }
+      }
+      if (why !== undefined) {
+        // Another device may still take it; this computer is not asked to clone it again.
+        const pin = h.task.pin
+        const here = !!pin && 'device' in pin && pin.device === LOCAL
+        if (!here && (nodes()?.order ?? []).some(id => id !== LOCAL && !h.left.has(id))) return turn(h, LOCAL, 'repo')
+        const p = placeOf(h)
+        delete p.device
+        delete p.wait
+        p.checkout = why
+        h.l.state = 'failed'
+        h.l.error = `this computer could not check out ${url}: ${why}`
+        release(h.l.sessionGiven ?? '')
+        letGo(h)
+        return 'ran'
+      }
+    }
     const p = placeOf(h)
     delete p.device
     delete p.wait
@@ -432,6 +490,7 @@ export function createPlacer(o: PlacerOptions): Placer {
     h.l.step = 'prepare'
     letGo(h)
     o.launches.runLocal(h.l)
+    return 'ran'
   }
 
   function toQueue(h: Held, wait: Blocker | undefined): void {
@@ -483,10 +542,20 @@ export function createPlacer(o: PlacerOptions): Placer {
       profile,
       agent: l.agent,
       model: l.model ?? '',
+      ...(l.effort && { effort: l.effort }),
       message: l.message,
       workspace: l.workspaceLabel,
-      source: h.source,
+      ...(l.remote === device && l.workspaceId && { workspaceId: l.workspaceId }),
+      ...(l.remote === device && l.newWorkspace && { newWorkspace: true }),
+      // A node's own folder (#760) goes back to it as that folder, not as a clone of its repository.
+      source:
+        h.source?.kind === 'repo' && h.task.origin !== LOCAL && device === h.task.origin
+          ? { kind: 'path', cwd: l.cwd, worktree: l.worktree }
+          : h.source,
       ...(l.exactSession && { exactSession: true }),
+      ...(l.by && { by: l.by }),
+      // spawn-agent --trust (#798): the node answers the folder-trust dialog for its folder.
+      ...(l.trust && { trust: true }),
     }
   }
 
@@ -514,6 +583,14 @@ export function createPlacer(o: PlacerOptions): Placer {
     r.why === 'offline' ||
     (r.why === 'node' && (r.detail === 'error' || r.detail === 'node-offline'))
 
+  /**
+   * Whether a device keeps its own profiles (#802): config.json marks it, or its status says so. Such a
+   * device gets no bundle; placement has checked already that the start's profile is there.
+   */
+  function ownProfiles(device: string): boolean {
+    return !!nodes()?.devices[device]?.ownProfiles || !!o.links.link(device)?.view().status?.ownProfiles
+  }
+
   /** The start on a node: acknowledged, turned away (try the next device), or lost (back to the queue). */
   async function send(
     h: Held,
@@ -525,7 +602,8 @@ export function createPlacer(o: PlacerOptions): Placer {
     p.device = device
     delete p.wait
     h.l.state = 'starting'
-    if (o.bundle && !skipSync) {
+    const needsProfileSync = !!h.l.profile && h.l.agent !== CODEX_AGENT && h.l.agent !== AGY_AGENT
+    if (o.bundle && !skipSync && needsProfileSync && !ownProfiles(device)) {
       if (h.gone || closed) {
         if (closed) release(session)
         return 'done'
@@ -559,6 +637,21 @@ export function createPlacer(o: PlacerOptions): Placer {
         o.log(
           `placer: ${h.l.name}: the profile ${h.l.profile} not synced to ${device}: ${r.why}${r.detail ? ` (${r.detail})` : ''}`,
         )
+        // Failing with the link up: tried again only SYNC_TRIES times in all, then the card says why (#802).
+        if (o.links.link(device)?.state().state === 'online' && r.why !== 'offline') {
+          h.syncFails = (h.syncFails ?? 0) + 1
+          if (h.syncFails >= SYNC_TRIES) {
+            release(session)
+            h.l.state = 'failed'
+            h.l.error = t('node.place.syncGaveUp', {
+              name: nodes()?.devices[device]?.title ?? device,
+              why: `${r.why}${r.detail ? `: ${r.detail}` : ''}`,
+              n: String(SYNC_TRIES),
+            })
+            letGo(h)
+            return 'done'
+          }
+        }
         if (!syncLost(r, device)) return turn(h, device, turnOf(r))
         release(session)
         toQueue(h, { device, kind: 'offline' })
@@ -704,7 +797,10 @@ export function createPlacer(o: PlacerOptions): Placer {
           return
         }
         if ('on' in v) {
-          if (v.on === LOCAL) return runHere(h, v)
+          if (v.on === LOCAL) {
+            if ((await runHere(h, v)) === 'turned') continue
+            return
+          }
           if ((await send(h, v.on)) === 'turned') continue
           return
         }
@@ -803,6 +899,50 @@ export function createPlacer(o: PlacerOptions): Placer {
 
   // ---------------------------------------------------------------- a start the placer takes
 
+  /**
+   * A start a node's session asked for (#760), its folder that node's (`origin`): it stays there (its
+   * own folder) unless the lane may leave, the node's checkout is clean and pushed to a remote any
+   * device can clone, and the brief names no file of the node. Then it goes anywhere as a repository,
+   * and back to the node as its folder (bodyOf).
+   */
+  function originTask(
+    l: Launch,
+    base: Omit<Task, 'origin' | 'portable'>,
+    origin: string,
+    facts: NodeFolderFacts,
+    cfg: NodesConfig,
+  ): { task: Task; source: NodeSource } {
+    const stay = (p: Portable): { task: Task; source: NodeSource } => ({
+      task: { ...base, origin, portable: p },
+      source: { kind: 'path', cwd: l.cwd, worktree: l.worktree, ...(l.newFolder && { newFolder: true }) },
+    })
+    const c = facts.checkout
+    const verdict = portable({
+      lane: l.category,
+      lanes: cfg.lanes,
+      checkout: c ? { remote: c.url, clean: c.clean, headPushed: c.headPushed && !!c.branch } : null,
+      worktree: null,
+      brief: '',
+      exists: () => false,
+    })
+    if (!verdict.ok) return stay(verdict)
+    if (facts.localPath) return stay({ ok: false, why: { kind: 'local-path', path: facts.localPath } })
+    if (!c?.url || c.subdir === null) return stay({ ok: false, why: { kind: 'no-remote' } })
+    if (c.branch && checkBranch(c.branch)) return stay({ ok: false, why: { kind: 'name', name: c.branch } })
+    if (!subdirTravels(c.subdir)) return stay({ ok: false, why: { kind: 'name', name: c.subdir } })
+    return {
+      task: { ...base, origin, portable: verdict },
+      source: {
+        kind: 'repo',
+        url: c.url,
+        ref: c.branch,
+        subdir: c.subdir,
+        worktree: l.worktree,
+        ...(facts.identity && { identity: facts.identity }),
+      },
+    }
+  }
+
   /** What the task is: its lane may leave, its folder travels in git, its brief names nothing of here. */
   async function taskOf(
     l: Launch,
@@ -817,17 +957,20 @@ export function createPlacer(o: PlacerOptions): Placer {
       byHand,
       ...(l.pin && { pin: l.pin }),
     }
+    // spawn-agent on a node (#760): the rule of core/portable.ts over what the node read of its folder.
+    if (l.remote && l.originFacts) return originTask(l, base, l.remote, l.originFacts, cfg)
     if (l.remote) {
       // A folder of the pinned node: it starts there or nowhere.
       return {
         task: { ...base, origin: l.remote, portable: { ok: true } },
-        source: { kind: 'path', cwd: l.cwd, worktree: l.worktree },
+        source: { kind: 'path', cwd: l.cwd, worktree: l.worktree, ...(l.newFolder && { newFolder: true }) },
       }
     }
     const home = (p: Portable): { task: Task; source: null } => ({
       task: { ...base, origin: LOCAL, portable: p },
       source: null,
     })
+    if (l.newFolder) return home({ ok: false, why: { kind: 'no-remote' } })
     if (!laneLeaves(l.category, cfg.lanes)) return home({ ok: false, why: { kind: 'lane' } })
     const [facts, info] = await Promise.all([git.checkout(l.cwd), git.info(l.cwd)])
     const branch = info && info.branch !== 'HEAD' ? info.branch : ''
@@ -871,6 +1014,8 @@ export function createPlacer(o: PlacerOptions): Placer {
     l.id = e.id
     l.sessionGiven = e.session
     if (e.exactSession) l.exactSession = true
+    if (e.by) l.by = e.by
+    if (e.trust) l.trust = true
     l.startedAt = e.at
     l.state = 'queued'
     l.step = 'placing'

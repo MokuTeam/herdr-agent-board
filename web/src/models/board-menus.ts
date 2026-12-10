@@ -8,7 +8,8 @@
 // page's (hooks/useContextMenus.ts).
 import { archiveBlock } from '../../../src/core/archive.ts'
 import { itemProfile, shownProfiles } from '../../../src/core/item-profile.ts'
-import type { BoardDevice } from '../../../src/core/payload.ts'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
+import type { BoardDevice, SwitchTargets } from '../../../src/core/payload.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { deviceTitle, nodeLook, reachable } from './devices.ts'
@@ -30,6 +31,8 @@ import {
 } from './menu-model.ts'
 import { deskPage, remotePage } from './remote-page.ts'
 import { boardOnServer } from './settings-menu.ts'
+import { itemAgyFork } from './sheet.ts'
+import { switchTargetsOf } from './switch.ts'
 
 export const LONG_PRESS_MS = 480
 export const SLOP = 9 // px a finger may wander before a long press becomes a scroll
@@ -83,10 +86,18 @@ export interface BoardMenuActions {
   history(key: string, from: MenuOrigin): unknown
   /** The terminal window of the session (hooks/useTerminal.ts). */
   terminal(key: string, from: MenuOrigin): unknown
+  /** The browser viewer window of the session (hooks/useBrowserView.ts). */
+  browser?(key: string, from: MenuOrigin): unknown
   /** A MokuPilot call whose agent is a fork of the session. */
   mokupilot(key: string, from: MenuOrigin): unknown
   /** A fork of the session in a new tab: its window (hooks/useFork.ts). */
   fork(key: string, from: MenuOrigin): unknown
+  /** Continue the session in another agent or profile (#634). */
+  handoff?(key: string, from: MenuOrigin): unknown
+  /** Move the session to the other agent in its own pane (#1119): its window (hooks/useSwitch.ts). */
+  switchAgent?(key: string, from: MenuOrigin): unknown
+  /** Give up its move kept as it is (#1119), by the move's record. */
+  giveUpMove?(key: string): unknown
   /** Off the board until Return: its tab closes, Claude keeps the conversation (hooks/useArchive.ts). */
   archive(key: string, from: MenuOrigin): unknown
   /** To the Claude profile `id`, keeping its conversation (#256, models/profile-move.ts). */
@@ -112,8 +123,8 @@ export interface BoardMenuActions {
   sleepers(): unknown
   search(): unknown
   copy(text: string | null | undefined, done: string): unknown
-  openPath(path: string, how: 'open' | 'reveal'): unknown
-  look(target: { path: string; line: number | null }, el: Element): unknown
+  openPath(path: string, how: 'open' | 'reveal', key?: string): unknown
+  look(target: { path: string; line: number | null; key?: string }, el: Element): unknown
   focusLaunch(id: string): unknown
 }
 
@@ -144,19 +155,27 @@ export interface BoardMenuDeps {
     data: {
       categories: readonly MenuCategory[]
       terminal?: boolean | undefined
+      browserView?: boolean | undefined
       mokupilot?: boolean | undefined
       /** The board runs on its own server (src/core/on-server.ts). */
       server?: boolean | undefined
       fork?: boolean | undefined
       codexFork?: boolean | undefined
+      agyFork?: boolean | undefined
       /** The schedule: a restart of a session on its way grays its Restart. */
       schedules?: readonly ScheduleEntry[] | undefined
       /** The Claude profiles (a board before them sent none). */
       profiles?: readonly (MenuProfile & { hidden: boolean })[] | undefined
       /** A master's devices (#502); absent on every other board. */
       devices?: readonly BoardDevice[] | undefined
+      /** Where board switch can move a session on this computer (#1119); absent when nowhere. */
+      switchTo?: SwitchTargets | undefined
+      /** A node's own page (#744): its sessions move only through its master. */
+      nodeMaster?: unknown
     }
   }
+  /** A card's kept move was given up from this page and the board has not dropped it yet (#1119). */
+  gaveUp?: ((key: string) => boolean) | undefined
   /** The board's sessions, for a lane's: those its menu moves to another profile. */
   items?: (() => readonly Item[]) | undefined
   /** The open menu's items again: a check in it turned on or off (components/menu/menu-engine.ts update). */
@@ -203,12 +222,14 @@ export function menuFor(target: unknown, at: Point, board: BoardMenuDeps): Board
   const chip = el.closest<HTMLElement>('[data-fs="file"], [data-fs="dir"]')
   if (chip) {
     const path = chip.dataset.abs ?? ''
+    const key = chip.dataset.key || undefined
+    const remote = !!key && !!parseNodeKey(key)
     return {
-      items: chipMenu({ dir: chip.dataset.fs === 'dir' }, ctxOf(board)),
+      items: chipMenu({ dir: chip.dataset.fs === 'dir', ...(remote && { remote: true }) }, ctxOf(board)),
       label: path,
       pick: id => {
-        if (id === 'look') board.do.look({ path, line: Number(chip.dataset.line) || null }, chip)
-        else if (id === 'open' || id === 'reveal') board.do.openPath(path, id)
+        if (id === 'look') board.do.look({ path, line: Number(chip.dataset.line) || null, ...(key && { key }) }, chip)
+        else if (id === 'open' || id === 'reveal') key ? board.do.openPath(path, id, key) : board.do.openPath(path, id)
         else if (id === 'copyPath')
           board.do.copy(chip.dataset.line ? `${path}:${chip.dataset.line}` : path, t('ql.copied'))
         else if (id === 'newHere') board.do.newSession({ cwd: path }, chip)
@@ -276,10 +297,11 @@ function movable(board: BoardMenuDeps): MenuProfile[] | undefined {
 function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: Point): BoardMenu {
   const t = board.t()
   const state = board.state()
-  const nameEl = el.matches?.('.card') ? el.querySelector('.name') : el
+  const onCard = !!el.matches?.('.card')
+  const nameEl = onCard ? el.querySelector('.name') : el
   const profiles = movable(board)
   // A card of another device (#502); none for this computer's.
-  const node = nodeLook(it, state.data.devices, Date.now(), t)
+  const node = it.device ? nodeLook(it, state.data.devices, Date.now(), t) : null
   // A master's devices, for the card's Device (#616): a revoked one is none to move to.
   const devices = (state.data.devices ?? [])
     .filter(d => !d.revoked)
@@ -292,9 +314,11 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
     items: cardMenu(it, {
       ...ctxOf(board),
       terminal: state.data.terminal !== false,
+      browserView: state.data.browserView !== false,
       mokupilot: !!state.data.mokupilot,
       fork: !!state.data.fork,
       codexFork: !!state.data.codexFork,
+      agyFork: itemAgyFork(it, state.data),
       categories: state.data.categories,
       column: board.column(it),
       category: board.category(it),
@@ -303,6 +327,11 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       ...(profiles && { profiles, profile: itemProfile(it, state.data.profiles ?? [])?.id ?? '' }),
       ...(node && { device: { title: node.title, why: node.why } }),
       ...(devices.length >= 2 && { devices, deviceAt: it.device ?? 'local' }),
+      switchTo: switchTargetsOf(it, state.data),
+      gaveUp: board.gaveUp?.(key) ?? false,
+      schedules: state.data.schedules,
+      nodePage: !!state.data.nodeMaster,
+      ...(!onCard && { fromSheet: true }),
     }),
     pick: id => {
       const [what, arg = ''] = id.split(/:(.*)/s)
@@ -321,6 +350,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
           cwd: it.cwd,
           session: it.session,
           pane: it.pane,
+          giveUp: it.switching?.kept?.how,
         }
         return void board.do.copy(values[arg], t('menu.copied'))
       }
@@ -330,6 +360,10 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (id === 'reveal') return void board.do.openPath(it.cwd, 'open')
       if (id === 'newHere') return void board.do.newSession({ item: it }, from)
       if (id === 'modelOk') return void board.do.modelOk?.(key, from)
+      if (id === 'handoff') return void board.do.handoff?.(key, from)
+      if (id === 'switch') return void board.do.switchAgent?.(key, from)
+      if (id === 'giveUp') return void board.do.giveUpMove?.(key)
+      if (id === 'browser') return void board.do.browser?.(key, from)
       if (isCardAction(id)) board.do[id](key, from)
     },
   }
@@ -465,7 +499,7 @@ export function keyPoint(r: { left: number; top: number; width: number; height: 
  * decides; the buttons stay in the row, hidden, and keep their state).
  */
 export const SHEET_MORE: readonly (readonly string[])[] = [
-  ['sheet-mokupilot', 'sheet-fork', 'sheet-term', 'sheet-changes', 'sheet-history'],
+  ['sheet-mokupilot', 'sheet-fork', 'sheet-term', 'sheet-browser', 'sheet-changes', 'sheet-history'],
   ['sheet-new'],
   ['sheet-wake', 'sheet-sleep', 'sheet-restart', 'sheet-archive'],
 ]

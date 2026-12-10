@@ -18,19 +18,24 @@ import {
 import { join } from 'node:path'
 import {
   type Ack,
+  compareMessageTime,
   type DeliveryState,
   type Envelope,
   type ErrorCode,
   type FileRef,
+  GENERAL,
   generateKey,
   isMessageId,
   type KeyPair,
   type Message,
   type OutState,
+  type ReactionOp,
   type Via,
   type WorkPost,
 } from '../core/team.ts'
 import { type BoxKeyPair, generateBoxKey } from '../core/team-box.ts'
+import { readDirectory, validAlias, validCode } from '../core/team-directory.ts'
+import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Alg } from '../core/webauthn.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import {
@@ -39,6 +44,7 @@ import {
   teamAuditFile,
   teamBlobsFile,
   teamBoxFile,
+  teamDirectoryFile,
   teamDraftsFile,
   teamFilesDir,
   teamInboxFile,
@@ -46,6 +52,7 @@ import {
   teamOutboxFile,
   teamPasskeysFile,
   teamPinsFile,
+  teamReactionsFile,
   teamThreadsFile,
 } from './paths.ts'
 
@@ -139,6 +146,7 @@ export async function ensureBoxKey(): Promise<BoxKeyPair> {
 export interface InFile {
   state: 'pending' | 'ready' | 'failed'
   ref?: FileRef
+  plaintextSha256?: string
   name?: string
   type?: string
   size?: number
@@ -176,6 +184,11 @@ export interface InboxItem {
   replyTo?: string
   /** A team post's copy (#370): the post's id, the same on every member's copy. */
   post?: string
+  /**
+   * The handle of this board's agent the copy named (#832), as the sender wrote it: kept so that
+   * agent's answer in the team chat or a channel is weighed by the sender's switches (#875).
+   */
+  at?: string
   /** When the signed ack went out (null: not yet, or the hub was away). */
   ackedAt: number | null
   /** A file in it (#371). */
@@ -294,6 +307,10 @@ export function releaseHeld(peer: string): number {
   })
 }
 
+/** Changes the outbox under its lock: `fn` edits each peer's list in place. */
+export const changeOutbox = <R>(fn: (peers: Record<string, OutboxItem[]>) => R): R =>
+  changeLists<OutboxItem, R>(teamOutboxFile(), fn)
+
 export const readOutbox = (peer: string): OutboxItem[] => readLists<OutboxItem>(teamOutboxFile())[peer] ?? []
 export const readAllOutbox = (): Record<string, OutboxItem[]> => readLists<OutboxItem>(teamOutboxFile())
 
@@ -337,6 +354,209 @@ export function refuseOut(id: string, code: ErrorCode, at: number): boolean {
   })
 }
 
+/** Removes all inbox messages of `thread`, returning how many went. Creates or writes nothing when none match. */
+export function dropThreadInbox(thread: string): number {
+  if (!Object.values(readAllInbox()).some(list => list.some(i => i.thread === thread))) return 0
+  return changeLists<InboxItem, number>(teamInboxFile(), peers => {
+    let n = 0
+    for (const [p, list] of Object.entries(peers)) {
+      const kept = list.filter(i => i.thread !== thread)
+      n += list.length - kept.length
+      if (kept.length) peers[p] = kept
+      else delete peers[p]
+    }
+    return n
+  })
+}
+
+/** Removes all outbox items of `thread`, returning how many went. Creates or writes nothing when none match. */
+export function dropThreadOutbox(thread: string): number {
+  if (!Object.values(readAllOutbox()).some(list => list.some(o => o.thread === thread))) return 0
+  return changeLists<OutboxItem, number>(teamOutboxFile(), peers => {
+    let n = 0
+    for (const [p, list] of Object.entries(peers)) {
+      const kept = list.filter(o => o.thread !== thread)
+      n += list.length - kept.length
+      if (kept.length) peers[p] = kept
+      else delete peers[p]
+    }
+    return n
+  })
+}
+
+// ---- Reactions (#687)
+
+/** One reactor's latest state on a message in a thread (`by` is `'me'` or a peer id). */
+export interface ReactionEntry {
+  thread: string
+  /** Wire message id (a pair message id, or a team post id). */
+  target: string
+  by: string
+  emoji: string
+  op: ReactionOp
+  ts: string
+  id: string
+  held?: boolean
+}
+
+/** An outgoing reaction copy waiting to be delivered/acked through the hub. */
+export interface ReactionOutboxItem {
+  env: Envelope
+  id: string
+  to: string
+  state: OutState
+  at: number
+  code?: ErrorCode
+}
+
+export const KEEP_REACTION_ENTRIES = 5000
+export const KEEP_REACTION_OUTBOX = 500
+
+type ReactionsFile = { v: 1; entries: ReactionEntry[]; outbox: ReactionOutboxItem[] }
+const isReactions = (v: unknown): v is ReactionsFile =>
+  isRecord(v) && v.v === 1 && Array.isArray(v.entries) && Array.isArray(v.outbox)
+
+const readReactionsFile = (): ReactionsFile | null => readJson(teamReactionsFile(), isReactions)
+
+/** Reaction entries kept on this board. Creates nothing. */
+export const readReactions = (): ReactionEntry[] => readReactionsFile()?.entries ?? []
+
+/** Outgoing reaction copies kept on this board. Creates nothing. */
+export const readReactionOutbox = (): ReactionOutboxItem[] => readReactionsFile()?.outbox ?? []
+
+function changeReactions<R>(fn: (file: ReactionsFile) => R): R {
+  mkdirSync(stateDir(), { recursive: true })
+  let result: R | undefined
+  updateJson(
+    teamReactionsFile(),
+    (cur: ReactionsFile | null) => {
+      const f: ReactionsFile = cur
+        ? { v: 1, entries: [...cur.entries], outbox: [...cur.outbox] }
+        : { v: 1, entries: [], outbox: [] }
+      result = fn(f)
+      if (f.entries.length > KEEP_REACTION_ENTRIES) {
+        // Prune oldest removed entries first, then oldest remaining entries.
+        const excess = f.entries.length - KEEP_REACTION_ENTRIES
+        const removes = f.entries
+          .map((e, i) => ({ e, i }))
+          .filter(x => x.e.op === 'remove')
+          .sort((a, b) => compareMessageTime({ ts: a.e.ts, id: a.e.id }, { ts: b.e.ts, id: b.e.id }))
+        const drop = new Set(removes.slice(0, excess).map(x => x.i))
+        if (drop.size < excess) {
+          const rest = f.entries
+            .map((e, i) => ({ e, i }))
+            .filter(x => !drop.has(x.i))
+            .sort((a, b) => compareMessageTime({ ts: a.e.ts, id: a.e.id }, { ts: b.e.ts, id: b.e.id }))
+          for (const x of rest.slice(0, excess - drop.size)) drop.add(x.i)
+        }
+        f.entries = f.entries.filter((_, i) => !drop.has(i))
+      }
+      if (f.outbox.length > KEEP_REACTION_OUTBOX) {
+        const settled = f.outbox
+          .map((o, i) => ({ o, i }))
+          .filter(x => x.o.state !== 'queued' && x.o.state !== 'delivered')
+          .sort((a, b) => a.o.at - b.o.at)
+        const excess = f.outbox.length - KEEP_REACTION_OUTBOX
+        const drop = new Set(settled.slice(0, excess).map(x => x.i))
+        f.outbox = f.outbox.filter((_, i) => !drop.has(i))
+      }
+      return f
+    },
+    isReactions,
+    PRIVATE,
+  )
+  return result as R
+}
+
+/**
+ * Applies a reaction entry using LWW convergence on `(ts, id)`.
+ * Returns whether the entry won (`applied`) and whether the visible active state flipped (`changed`).
+ */
+export function applyReaction(entry: ReactionEntry): { applied: boolean; changed: boolean } {
+  return changeReactions(f => {
+    const idx = f.entries.findIndex(
+      e => e.thread === entry.thread && e.target === entry.target && e.by === entry.by && e.emoji === entry.emoji,
+    )
+    const existing = idx >= 0 ? f.entries[idx] : undefined
+    if (existing && compareMessageTime({ ts: entry.ts, id: entry.id }, { ts: existing.ts, id: existing.id }) <= 0)
+      return { applied: false, changed: false }
+    const wasActive = existing?.op === 'add' && !existing.held
+    const nowActive = entry.op === 'add' && !entry.held
+    if (idx >= 0) f.entries[idx] = entry
+    else f.entries.push(entry)
+    return { applied: true, changed: wasActive !== nowActive }
+  })
+}
+
+/** Saves outgoing reaction copies (once per id). */
+export function addReactionOutbox(items: ReactionOutboxItem[]): void {
+  if (!items.length) return
+  changeReactions(f => {
+    const ids = new Set(f.outbox.map(o => o.id))
+    for (const item of items) {
+      if (ids.has(item.id)) continue
+      ids.add(item.id)
+      f.outbox.push(item)
+    }
+  })
+}
+
+/** Updates an outgoing reaction copy's delivery state; false when no such reaction copy exists (writes nothing). */
+export function setReactionOutState(id: string, state: DeliveryState, at: number): boolean {
+  if (!readReactionOutbox().some(i => i.id === id)) return false
+  return changeReactions(f => {
+    let hit = false
+    for (const i of f.outbox)
+      if (i.id === id && RANK[state] > RANK[i.state]) {
+        i.state = state
+        i.at = at
+        hit = true
+      }
+    return hit
+  })
+}
+
+/** Refuses an outgoing reaction copy; false when no queued reaction copy matches (writes nothing). */
+export function refuseReactionOut(id: string, code: ErrorCode, at: number): boolean {
+  if (!readReactionOutbox().some(i => i.id === id && i.state === 'queued')) return false
+  return changeReactions(f => {
+    let hit = false
+    for (const i of f.outbox)
+      if (i.id === id && i.state === 'queued') {
+        i.state = 'refused'
+        i.code = code
+        i.at = at
+        hit = true
+      }
+    return hit
+  })
+}
+
+/** Releases held reactions from `peer` once their key is trusted; writes nothing when none are held. */
+export function releaseHeldReactions(peer: string): number {
+  if (!readReactions().some(e => e.by === peer && e.held === true)) return 0
+  return changeReactions(f => {
+    let n = 0
+    for (const e of f.entries) {
+      if (e.by === peer && e.held) {
+        delete e.held
+        n++
+      }
+    }
+    return n
+  })
+}
+
+/** Removes all reactions on `thread`, returning how many went. Creates or writes nothing when none match. */
+export function dropThreadReactions(thread: string): number {
+  if (!readReactions().some(e => e.thread === thread)) return 0
+  return changeReactions(f => {
+    const before = f.entries.length
+    f.entries = f.entries.filter(e => e.thread !== thread)
+    return before - f.entries.length
+  })
+}
+
 // ---- Drafts
 
 /** What an agent drafted for a person to send; nothing leaves the board until the person presses Send. */
@@ -371,7 +591,8 @@ const isDrafts = (v: unknown): v is DraftsFile => isRecord(v) && v.v === 1 && is
 export const readDrafts = (): Draft[] =>
   Object.values(bare(readJson(teamDraftsFile(), isDrafts)?.drafts ?? {})).sort((a, b) => a.createdAt - b.createdAt)
 
-function changeDrafts<R>(fn: (drafts: Record<string, Draft>) => R): R {
+/** Changes the drafts under their lock: `fn` edits the map in place. */
+export function changeDrafts<R>(fn: (drafts: Record<string, Draft>) => R): R {
   mkdirSync(stateDir(), { recursive: true })
   let result: R | undefined
   updateJson(
@@ -403,7 +624,43 @@ export const takeDraft = (id: string): Draft | null =>
     return d ?? null
   })
 
+/** Removes all held drafts (and their attached draft files) for `thread`, returning how many went. */
+export function dropThreadDrafts(thread: string): number {
+  const matches = (d: Draft): boolean => `${d.to}/${d.thread?.id ?? GENERAL}` === thread
+  if (!readDrafts().some(matches)) return 0
+  const dropped = changeDrafts(drafts => {
+    const removed: Draft[] = []
+    for (const [id, d] of Object.entries(drafts)) {
+      if (!matches(d)) continue
+      removed.push(d)
+      delete drafts[id]
+    }
+    return removed
+  })
+  for (const d of dropped) if (d.file) dropDraftFile(d.file.path)
+  return dropped.length
+}
+
 // ---- Threads (#216)
+
+/** An archived channel (#854): deleted by its creator; read-only here and kept out of the active list unless restored. */
+export interface ChannelArchive {
+  at: number
+  by: string
+  restored?: boolean
+}
+
+/** An outgoing signed channel notice (#854) waiting to be delivered/acked through the hub. */
+export interface ChannelNoticeOutboxItem {
+  env: Envelope
+  id: string
+  to: string
+  state: OutState
+  at: number
+  code?: ErrorCode
+}
+
+export const KEEP_CHANNEL_NOTICES = 200
 
 /** A thread as this board keeps it: in a pair (scope: the peer's id) or the team (scope: `team`). */
 export interface ThreadRecord {
@@ -424,9 +681,12 @@ export interface ThreadRecord {
    * sent to them alone. Absent: the whole team's.
    */
   members?: string[]
+  /** Deleted by its creator (#854): kept locally as read-only archive until removed or restored. */
+  archived?: ChannelArchive
 }
-type ThreadsFile = { v: 1; threads: Record<string, ThreadRecord> }
-const isThreads = (v: unknown): v is ThreadsFile => isRecord(v) && v.v === 1 && isRecord(v.threads)
+type ThreadsFile = { v: 1; threads: Record<string, ThreadRecord>; notices?: ChannelNoticeOutboxItem[] }
+const isThreads = (v: unknown): v is ThreadsFile =>
+  isRecord(v) && v.v === 1 && isRecord(v.threads) && (v.notices === undefined || Array.isArray(v.notices))
 
 /** Every thread by its key. Creates nothing. */
 export const readThreads = (): Record<string, ThreadRecord> =>
@@ -441,12 +701,90 @@ export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>) => 
     (cur: ThreadsFile | null) => {
       const threads = bare(cur?.threads ?? {})
       result = fn(threads)
-      return { v: 1 as const, threads }
+      return {
+        v: 1 as const,
+        threads,
+        ...(cur?.notices?.length && { notices: cur.notices }),
+      }
     },
     isThreads,
     PRIVATE,
   )
   return result as R
+}
+
+/** Outgoing channel notices kept on this board (#854). Creates nothing. */
+export const readChannelNotices = (): ChannelNoticeOutboxItem[] => readJson(teamThreadsFile(), isThreads)?.notices ?? []
+
+function changeChannelNotices<R>(fn: (notices: ChannelNoticeOutboxItem[]) => R): R {
+  mkdirSync(stateDir(), { recursive: true })
+  let result: R | undefined
+  updateJson(
+    teamThreadsFile(),
+    (cur: ThreadsFile | null) => {
+      const threads = bare(cur?.threads ?? {})
+      const notices = [...(cur?.notices ?? [])]
+      result = fn(notices)
+      if (notices.length > KEEP_CHANNEL_NOTICES) {
+        const settled = notices
+          .map((n, i) => ({ n, i }))
+          .filter(x => x.n.state !== 'queued' && x.n.state !== 'delivered')
+          .sort((a, b) => a.n.at - b.n.at)
+        const excess = notices.length - KEEP_CHANNEL_NOTICES
+        const drop = new Set(settled.slice(0, excess).map(x => x.i))
+        const trimmed = notices.filter((_, i) => !drop.has(i))
+        return { v: 1 as const, threads, ...(trimmed.length && { notices: trimmed }) }
+      }
+      return { v: 1 as const, threads, ...(notices.length && { notices }) }
+    },
+    isThreads,
+    PRIVATE,
+  )
+  return result as R
+}
+
+/** Saves outgoing signed channel notices (once per id). */
+export function addChannelNotices(items: ChannelNoticeOutboxItem[]): void {
+  if (!items.length) return
+  changeChannelNotices(notices => {
+    const ids = new Set(notices.map(n => n.id))
+    for (const item of items) {
+      if (ids.has(item.id)) continue
+      ids.add(item.id)
+      notices.push(item)
+    }
+  })
+}
+
+/** Updates an outgoing channel notice's delivery state; false when no such notice exists (writes nothing). */
+export function setChannelNoticeState(id: string, state: DeliveryState, at: number): boolean {
+  if (!readChannelNotices().some(n => n.id === id)) return false
+  return changeChannelNotices(notices => {
+    let hit = false
+    for (const n of notices)
+      if (n.id === id && RANK[state] > RANK[n.state]) {
+        n.state = state
+        n.at = at
+        hit = true
+      }
+    return hit
+  })
+}
+
+/** Refuses an outgoing channel notice; false when no queued notice matches (writes nothing). */
+export function refuseChannelNotice(id: string, code: ErrorCode, at: number): boolean {
+  if (!readChannelNotices().some(n => n.id === id && n.state === 'queued')) return false
+  return changeChannelNotices(notices => {
+    let hit = false
+    for (const n of notices)
+      if (n.id === id && n.state === 'queued') {
+        n.state = 'refused'
+        n.code = code
+        n.at = at
+        hit = true
+      }
+    return hit
+  })
 }
 
 // ---- What agents may do (#216)
@@ -466,6 +804,8 @@ export interface PeerAgents {
   loop?: number
 }
 export interface AgentSettings {
+  /** Limit direct peer addressing to marked masters (#867). Absent on existing boards. */
+  mastersOnly?: true
   /** The owner's global off: overrides every peer. */
   off: boolean
   /** The session that gets notices of new threads and of threads nobody handles. */
@@ -505,10 +845,87 @@ export function changeAgents<R>(fn: (s: AgentSettings) => R): R {
 function readAgentsFrom(f: AgentsFile): AgentSettings {
   return {
     off: f.off === true,
+    ...(f.mastersOnly === true && { mastersOnly: true }),
     listener: isRecord(f.listener) && typeof f.listener.key === 'string' ? f.listener : null,
     peers: bare(f.peers),
     paused: bare(isRecord(f.paused) ? (f.paused as Record<string, number>) : {}),
   }
+}
+
+// ---- Agent directories (#832)
+
+/**
+ * What went to a peer last: the list, its mark (core/team-directory.ts), the message, how far it
+ * got (`sent`: no word from the hub yet; `queued`: the hub has it; `acked`: the peer's board
+ * took it; `expired`: it never did), when, and how many in a row expired unread.
+ */
+export interface DirectorySent {
+  mark: string
+  list: DirectoryEntry[]
+  id: string
+  state: 'sent' | 'queued' | 'acked' | 'expired'
+  at: number
+  misses: number
+}
+/** A peer's directory as it came: its list, and the time and id of the message that brought it. */
+export interface DirectoryGot {
+  list: DirectoryEntry[]
+  ts: string
+  id: string
+}
+export interface DirectoryState {
+  sent: Record<string, DirectorySent>
+  got: Record<string, DirectoryGot>
+  /** This board's handles, by session key: kept, so an address stays the session's. */
+  handles: Record<string, string>
+  aliases: Record<string, string>
+}
+type DirectoryFile = { v: 1 } & Partial<DirectoryState>
+const isDirectoryFile = (v: unknown): v is DirectoryFile => isRecord(v) && v.v === 1
+const SENT_STATES: readonly DirectorySent['state'][] = ['sent', 'queued', 'acked', 'expired']
+
+function directoryFrom(f: DirectoryFile | null): DirectoryState {
+  const sent = bare<DirectorySent>({})
+  const got = bare<DirectoryGot>({})
+  const handles = bare<string>({})
+  const aliases = bare<string>({})
+  for (const [peer, s] of Object.entries(isRecord(f?.sent) ? f.sent : {})) {
+    const list = isRecord(s) ? readDirectory(s.list, true) : null
+    if (!list || !isRecord(s) || typeof s.mark !== 'string' || typeof s.id !== 'string') continue
+    const state = SENT_STATES.find(x => x === s.state) ?? 'sent'
+    const at = typeof s.at === 'number' ? s.at : 0
+    const misses = typeof s.misses === 'number' && s.misses >= 0 ? Math.floor(s.misses) : 0
+    sent[peer] = { mark: s.mark, list, id: s.id, state, at, misses }
+  }
+  for (const [peer, g] of Object.entries(isRecord(f?.got) ? f.got : {})) {
+    const list = isRecord(g) ? readDirectory(g.list, true) : null
+    if (list && isRecord(g) && typeof g.ts === 'string' && typeof g.id === 'string')
+      got[peer] = { list, ts: g.ts, id: g.id }
+  }
+  for (const [key, h] of Object.entries(isRecord(f?.handles) ? f.handles : {})) if (validCode(h)) handles[key] = h
+  for (const [key, alias] of Object.entries(isRecord(f?.aliases) ? f.aliases : {}))
+    if (validAlias(alias)) aliases[key] = alias
+  return { sent, got, handles, aliases }
+}
+
+/** The directories sent and received, and the handles; empty while there is no file. Creates nothing. */
+export const readDirectoryState = (): DirectoryState => directoryFrom(readJson(teamDirectoryFile(), isDirectoryFile))
+
+/** Changes them under their lock: `fn` edits them in place. */
+export function changeDirectoryState<R>(fn: (d: DirectoryState) => R): R {
+  mkdirSync(stateDir(), { recursive: true })
+  let result: R | undefined
+  updateJson(
+    teamDirectoryFile(),
+    (cur: DirectoryFile | null) => {
+      const d = directoryFrom(cur)
+      result = fn(d)
+      return { v: 1 as const, ...d }
+    },
+    isDirectoryFile,
+    PRIVATE,
+  )
+  return result as R
 }
 
 // ---- The owner's passkeys (#224)

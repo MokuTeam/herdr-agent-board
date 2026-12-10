@@ -30,24 +30,30 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { type CardPatch, readCard, writeCard } from '../adapters/cards.ts'
-import { loadConfig } from '../adapters/config-file.ts'
+import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
+import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
+import { boardMcpRegistered } from '../adapters/mcp-register.ts'
 import { secretStoreFile } from '../adapters/paths.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { readStdin } from '../adapters/stdin.ts'
-import { BRIEF_VERSION, brief, waitReminder } from '../core/brief.ts'
+import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
-import { decisionsConfig } from '../core/decisions.ts'
+import { type DecisionAnswer, decisionAnswerFor, decisionsConfig, heldByMaster } from '../core/decisions.ts'
 import { heldQuestionOf } from '../core/held-question.ts'
+import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
+import { nodeConfig } from '../core/nodes.ts'
 import { isNotice } from '../core/notices.ts'
 import { type Profile, profileReport } from '../core/profiles.ts'
 import { secretsConfig, usableSinks, withDefaultStore } from '../core/secrets.ts'
+import { teamConfig } from '../core/team.ts'
 import { todosConfig, todosNews } from '../core/todos.ts'
 import type { Config } from '../core/types.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { threadsConfig } from '../core/work-threads.ts'
+import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
@@ -130,12 +136,24 @@ async function main(): Promise<void> {
     if (asking) writeCard(sid, { asking })
     return
   }
+  if (event === 'Stop' || event === 'StopFailure') {
+    const now = Date.now()
+    if (!input.agent_id) writeCard(sid, { lastStopAt: now })
+    const cfg = readConfigFile()
+    if (cfg && threadTurnsEnabled(cfg)) {
+      const bridgeKey = await boardKeyOf(pane, sid)
+      const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
+      await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid).catch(() => {})
+    }
+    return
+  }
   const card = readCard(sid)
   // What changes on the card, written at once. First the session's folder and its profile, where
   // the card says otherwise.
   const dir = inheritedProfileDir()
   const profiles = loadProfiles()
   const patch: CardPatch = profileReport(card, dir, profiles)
+  if (event === 'UserPromptSubmit' && !input.agent_id) patch.lastPromptAt = Date.now()
   // Code Mode runs UserPromptSubmit on its background code's output too, with source poll_event
   // (#424): nobody wrote, so the ask and the pin stay, and no brief or line goes in.
   if (event === 'UserPromptSubmit' && input.source === 'poll_event') {
@@ -165,12 +183,30 @@ async function main(): Promise<void> {
   // pi's card is told the profile too: the folder this Claude runs in is the account pi's turn
   // goes to, whichever of the bridge's providers it took.
   const boardKey = event === 'UserPromptSubmit' ? await boardKeyOf(pane, sid) : null
+  if (event === 'UserPromptSubmit') {
+    const cfg = readConfigFile()
+    if (cfg && threadTurnsEnabled(cfg)) {
+      const bridgeKey = boardKey
+      const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
+      await threadTurn(cfg, key, 'start', pane, Date.now(), undefined, bridgeKey ?? sid).catch(() => {})
+    }
+  }
   const boardCard = boardKey ? readCard(boardKey) : card
   // Decisions (#487): the decision the ask carries is closed first, the owner's answer or withdrawn,
   // from the cards as read: the board, seeing a card without it, would take it for one left behind.
+  // A node's card (#784): the owner's answer to the question its master holds, noted on the card.
+  const typed = new Map<typeof card, DecisionAnswer>()
   if (event === 'UserPromptSubmit' && !fromBoard) {
     for (const c of [card, boardKey ? boardCard : null]) {
       if (!c?.ask || c.decision === undefined) continue
+      // A node's card (#781) carries the decision its master holds: the card loses it below, which
+      // the master reads as withdrawn, or as the owner's answer noted here (#784); this computer's
+      // database is not opened for it.
+      if (heldByMaster(c.decision)) {
+        const note = decisionAnswerFor(c.decision, input.prompt, Date.now())
+        if (note) typed.set(c, note)
+        continue
+      }
       const { closeOnPrompt } = await import('../services/decisions.ts')
       try {
         closeOnPrompt(c, input.prompt, Date.now())
@@ -180,16 +216,26 @@ async function main(): Promise<void> {
   if (event === 'UserPromptSubmit') {
     const done = answered(card)
     if (done) Object.assign(patch, done)
+    const note = typed.get(card)
+    if (note) patch.decisionAnswer = note
     const piPatch: CardPatch = boardKey ? { ...profileReport(boardCard, dir, profiles), ...answered(boardCard) } : {}
+    const piNote = boardKey ? typed.get(boardCard) : undefined
+    if (piNote) piPatch.decisionAnswer = piNote
     if (boardKey && Object.keys(piPatch).length) writeCard(boardKey, piPatch)
   }
+  const briefVersion = briefVersionFor('Claude')
   let context: string | null = null
   let cfg: Config | undefined
   const briefed = card?.briefV ?? (card?.briefedAt ? 1 : 0)
-  if (event === 'SessionStart' || (event === 'UserPromptSubmit' && Number(briefed) < BRIEF_VERSION)) {
+  if (event === 'SessionStart' || (event === 'UserPromptSubmit' && Number(briefed) < briefVersion)) {
     cfg = loadConfig()
-    // The user's presence (#172), only where config.json turned it on.
-    const presence = presenceForBrief(cfg)
+    // On a node (#775): the features its master has on, which config.json there no longer has.
+    // Without `node` nothing is read: `gated` is cfg and `via` says nothing.
+    const flags = nodeMasterFlags(cfg)
+    const gated = withMasterFlags(cfg, flags)
+    const via = briefFlags(flags)
+    // The user's presence (#172), only where config.json (or a node's master) turned it on.
+    const presence = presenceForBrief(cfg) ?? via.presence
     // The secret sinks (#273), only where config.json has a `secrets` section or the owner ever set a
     // secret in the board's own store (the sink where config.json defines none): else the brief is as it was.
     const conf =
@@ -199,7 +245,9 @@ async function main(): Promise<void> {
     const sinks = conf ? usableSinks(conf) : []
     const stores = sinks.filter(id => conf?.sinks.get(id)?.kind === 'store')
     // The calendar (#328), only while config.json turns it on: else the brief is as it was.
-    const calendar = calendarConfig(cfg.calendar) !== null
+    const calendar = calendarConfig(cfg.calendar) !== null || via.calendar
+    const mcp = boardMcpRegistered('claude', { rawConfig: readConfigFile(), profileDir: dir })
+    const team = teamConfig(cfg.team) !== null || via.team
     context = brief(
       cfg,
       card,
@@ -207,24 +255,31 @@ async function main(): Promise<void> {
       process.env,
       'Claude',
       presence,
-      todosConfig(cfg.todos),
+      todosConfig(gated.todos),
       sinks,
       calendar,
       // Threads (#379), only while config.json turns them on: else the brief is as it was.
-      threadsConfig(cfg.threads),
+      threadsConfig(cfg.threads) ?? threadsConfig(via.threads),
       // Watches (#486), only while config.json turns them on: else the brief is as it was.
-      watchesConfig(cfg.watches) !== null,
+      watchesConfig(gated.watches) !== null,
       // Decisions (#487), likewise.
-      decisionsConfig(cfg.decisions),
+      decisionsConfig(gated.decisions),
+      { mcp, team, workdeskSession: sid },
       stores,
     )
-    Object.assign(patch, { briefedAt: Date.now(), briefV: BRIEF_VERSION })
+    // The presence a node's master last said, when it has not been heard from for a while: its age.
+    const stale = presence && presence === via.presence ? staleFlagsLine(flags, Date.now()) : null
+    if (stale) context = `${context}\n${stale}`
+    Object.assign(patch, { briefedAt: Date.now(), briefV: briefVersion })
     if (presence) patch.presenceSeen = presence.since
     else if (card?.presenceSeen !== undefined) patch.presenceSeen = ''
   } else if (event === 'UserPromptSubmit') {
-    if (boardCard?.wait) context = waitReminder(boardCard)
+    let mcp: boolean | undefined
+    const isMcp = (): boolean =>
+      (mcp ??= boardMcpRegistered('claude', { rawConfig: readConfigFile(), profileDir: dir }))
+    if (boardCard?.wait) context = waitReminder(boardCard, isMcp())
     // Presence changed since this session was told: one line. A card that never heard of it reads nothing.
-    const news = presenceNews(card)
+    const news = presenceNews(card, isMcp)
     if (news) {
       context = context ? `${context}\n${news.line}` : news.line
       patch.presenceSeen = news.seen
@@ -236,7 +291,9 @@ async function main(): Promise<void> {
   const start = event === 'SessionStart'
   if ((start || event === 'UserPromptSubmit') && (card?.todos !== undefined || card?.todosSeen !== undefined)) {
     cfg ??= loadConfig()
-    const tasks = todosConfig(cfg.todos)?.agents ? todosNews(start && card ? { ...card, todosSeen: '' } : card) : null
+    const tasks = todosConfig(withMasterFlags(cfg, nodeMasterFlags(cfg)).todos)?.agents
+      ? todosNews(start && card ? { ...card, todosSeen: '' } : card)
+      : null
     if (tasks) {
       if (tasks.line) context = context ? `${context}\n${tasks.line}` : tasks.line
       patch.todosSeen = tasks.seen

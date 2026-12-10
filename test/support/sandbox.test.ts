@@ -1,10 +1,12 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { root, sandbox, until } from './sandbox.ts'
+import { isolatedHome } from './env.ts'
+import { HERDR_GUARD_BIN, HERDR_GUARD_SOCKET } from './herdr-guard.ts'
+import { enterSandbox, root, sandbox, until } from './sandbox.ts'
 
 let dirs: string[] = []
 
@@ -98,6 +100,185 @@ test('a test run cut off midway leaves nothing its sandbox started running, a de
       rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }, 40_000)
+
+test('until awaits async predicates and still handles sync predicates and timeouts', async () => {
+  let asyncCalls = 0
+  await until(async () => {
+    await Bun.sleep(15)
+    return ++asyncCalls >= 3
+  }, 2000)
+  expect(asyncCalls).toBe(3)
+
+  await expect(until(async () => false, 60)).rejects.toThrow('Timed out waiting for test fixture')
+
+  let syncCalls = 0
+  await until(() => ++syncCalls >= 3, 2000)
+  expect(syncCalls).toBe(3)
+
+  await expect(until(() => false, 60)).rejects.toThrow('Timed out waiting for test fixture')
+})
+
+test('sandbox strips inherited HERDR_* env, routes bare herdr on PATH to fake, and fails loudly without FAKE_HERDR_STATE (#1094)', async () => {
+  const box = await sandbox()
+  box.state({ 'agent list': { result: { agents: [] } } })
+
+  const herdrKeys = Object.keys(box.env).filter(k => k.startsWith('HERDR_'))
+  expect(herdrKeys.sort()).toEqual(['HERDR_BIN_PATH', 'HERDR_SOCKET_PATH'])
+  expect(box.env.HERDR_SOCKET_PATH).toBe(join(box.dir, 'no-herdr.sock'))
+
+  // Bare `herdr` on PATH hits the fake even when HERDR_BIN_PATH is empty.
+  const viaPath = Bun.spawnSync(['herdr', 'agent', 'list'], { env: { ...box.env, HERDR_BIN_PATH: '' } })
+  expect(viaPath.exitCode).toBe(0)
+  expect(JSON.parse(viaPath.stdout.toString())).toEqual({ result: { agents: [] } })
+  expect(box.calls()).toEqual([['agent', 'list']])
+
+  // Invoking the fake herdr binary without FAKE_HERDR_STATE fails loudly instead of silently reading nothing.
+  const noState = Bun.spawnSync(['herdr', 'workspace', 'list'], {
+    env: { PATH: box.env.PATH ?? '' },
+  })
+  expect(noState.exitCode).not.toBe(0)
+  expect(noState.stderr.toString()).toContain('FAKE_HERDR_STATE')
+})
+
+test('enterSandbox strips inherited HERDR_* vars, routes in-process herdr() and bare herdr to fake, and restores env (#1094)', async () => {
+  const box = await sandbox()
+  box.state({ 'workspace list': { result: { workspaces: [{ workspace_id: 'w1', label: 'Fake' }] } } })
+  const savedBefore = {
+    HERDR_ENV: process.env.HERDR_ENV,
+    HERDR_PANE_ID: process.env.HERDR_PANE_ID,
+    HERDR_WORKSPACE_ID: process.env.HERDR_WORKSPACE_ID,
+    HERDR_TAB_ID: process.env.HERDR_TAB_ID,
+    HERDR_BIN_PATH: process.env.HERDR_BIN_PATH,
+    HERDR_SOCKET_PATH: process.env.HERDR_SOCKET_PATH,
+    TMPDIR: process.env.TMPDIR,
+  }
+  const hostTmp = process.env.TMPDIR
+  process.env.HERDR_ENV = '1'
+  process.env.HERDR_PANE_ID = 'w9:p9'
+  process.env.HERDR_WORKSPACE_ID = 'w9'
+  process.env.HERDR_TAB_ID = 'w9:t9'
+  process.env.HERDR_SOCKET_PATH = '/tmp/real-herdr.sock'
+  process.env.HERDR_BIN_PATH = '/usr/local/bin/real-herdr'
+
+  let cleanup: (() => void | Promise<void>) | undefined
+  try {
+    enterSandbox(box, {}, { after: fn => (cleanup = fn) })
+    expect(process.env.HERDR_ENV).toBeUndefined()
+    expect(process.env.HERDR_PANE_ID).toBeUndefined()
+    expect(process.env.HERDR_WORKSPACE_ID).toBeUndefined()
+    expect(process.env.HERDR_TAB_ID).toBeUndefined()
+    expect(process.env.HERDR_BIN_PATH).toBe(box.env.HERDR_BIN_PATH as string)
+    expect(process.env.HERDR_SOCKET_PATH).toBe(box.env.HERDR_SOCKET_PATH as string)
+    expect(process.env.TMPDIR).toBe(hostTmp)
+
+    const { herdr } = await import('../../src/adapters/herdr.ts')
+    expect(await herdr(['workspace', 'list'])).toEqual({ workspaces: [{ workspace_id: 'w1', label: 'Fake' }] })
+    const bare = Bun.spawnSync(['herdr', 'workspace', 'list'], { env: process.env })
+    expect(bare.exitCode).toBe(0)
+    expect(box.calls()).toEqual([
+      ['workspace', 'list'],
+      ['workspace', 'list'],
+    ])
+
+    await cleanup?.()
+    expect(process.env.HERDR_ENV).toBe('1')
+    expect(process.env.HERDR_PANE_ID).toBe('w9:p9')
+    expect(process.env.HERDR_BIN_PATH).toBe('/usr/local/bin/real-herdr')
+    expect(process.env.HERDR_SOCKET_PATH).toBe('/tmp/real-herdr.sock')
+  } finally {
+    for (const [k, v] of Object.entries(savedBefore)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+})
+
+test('preload guard strips inherited HERDR_* and blocks any un-sandboxed herdr call (#1094)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-guard-'))
+  try {
+    const marker = join(dir, 'canary-ran')
+    const canary = join(dir, process.platform === 'win32' ? 'canary.cmd' : 'canary.sh')
+    writeFileSync(
+      canary,
+      process.platform === 'win32' ? `@echo ran > "${marker}"\r\n` : `#!/bin/sh\necho ran > "${marker}"\n`,
+    )
+    if (process.platform !== 'win32') chmodSync(canary, 0o755)
+    const guardPath = fileURLToPath(new URL('./herdr-guard.ts', import.meta.url))
+    const script = [
+      "import { herdr } from './src/adapters/herdr.ts';",
+      'const leaked = Object.keys(process.env).filter(k => k.startsWith("HERDR_") && k !== "HERDR_BIN_PATH" && k !== "HERDR_SOCKET_PATH");',
+      'let errMsg = "";',
+      'try { await herdr(["workspace", "list"]); } catch (err) { errMsg = err instanceof Error ? err.message : String(err); }',
+      'console.log(JSON.stringify({ leaked, bin: process.env.HERDR_BIN_PATH, sock: process.env.HERDR_SOCKET_PATH, errMsg }));',
+    ].join(' ')
+    const r = Bun.spawnSync([process.execPath, '--preload', guardPath, '-e', script], {
+      cwd: root,
+      env: {
+        ...process.env,
+        FAKE_HERDR_STATE: '',
+        HERDR_ENV: '1',
+        HERDR_PANE_ID: 'w9:p9',
+        HERDR_WORKSPACE_ID: 'w9',
+        HERDR_TAB_ID: 'w9:t9',
+        HERDR_SOCKET_PATH: '/real/herdr.sock',
+        HERDR_BIN_PATH: canary,
+      },
+    })
+    expect(r.exitCode, r.stderr.toString()).toBe(0)
+    const out = JSON.parse(r.stdout.toString().trim()) as {
+      leaked: string[]
+      bin: string
+      sock: string
+      errMsg: string
+    }
+    expect(out.leaked).toEqual([])
+    expect(out.bin).toBe(HERDR_GUARD_BIN)
+    expect(out.sock).toBe(HERDR_GUARD_SOCKET)
+    expect(out.errMsg).toContain('ENOENT')
+    expect(existsSync(marker)).toBe(false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('isolatedHome() and enterSandbox() unwind in LIFO order in both nesting orders (#1094)', () => {
+  const snapshot = () => ({
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    APPDATA: process.env.APPDATA,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    HERDR_BIN_PATH: process.env.HERDR_BIN_PATH,
+    HERDR_SOCKET_PATH: process.env.HERDR_SOCKET_PATH,
+    BOARD_SSH_BIN_PATH: process.env.BOARD_SSH_BIN_PATH,
+    PATH: process.env.PATH,
+    FAKE_HERDR_STATE: process.env.FAKE_HERDR_STATE,
+    FAKE_HERDR_LOG: process.env.FAKE_HERDR_LOG,
+    homedir: homedir(),
+  })
+  const before = snapshot()
+
+  test('isolatedHome() then enterSandbox() restores pre-test env and homedir', async () => {
+    const isoDir = isolatedHome()
+    const box = await sandbox()
+    enterSandbox(box)
+    expect(process.env.HOME).toBe(join(box.dir, 'home'))
+    expect(process.env.HERDR_BIN_PATH).toBe(box.env.HERDR_BIN_PATH as string)
+    expect(existsSync(isoDir)).toBe(true)
+  })
+
+  test('enterSandbox() then isolatedHome() restores pre-test env and homedir', async () => {
+    const box = await sandbox()
+    enterSandbox(box)
+    const isoDir = isolatedHome()
+    expect(process.env.HOME).toBe(join(isoDir, 'home'))
+    expect(process.env.HERDR_BIN_PATH).toBe(join(isoDir, 'no-herdr.exe'))
+  })
+
+  afterAll(() => {
+    expect(snapshot()).toEqual(before)
+    expect(process.env.HERDR_BIN_PATH).toBe(HERDR_GUARD_BIN)
+  })
+})
 
 afterAll(() => {
   // Registered by onTestFinished: the directory is gone once the test ended.

@@ -48,6 +48,12 @@ export const DEVTOOLS_MCP_VERSION = '1.11.0'
 export const DEVTOOLS_MCP = 'chrome-devtools-mcp'
 /** The board's MCP server in a Claude profile (user scope): the agent's tools are mcp__board-browser__*. */
 export const BROWSER_MCP = 'board-browser'
+/**
+ * The board's own MCP entry in every harness (#814, core/mcp-register.ts BOARD_MCP), which the
+ * profile sync leaves to each side's install as it leaves BROWSER_MCP: named here too, as the page
+ * bundles the sync's modules and core/mcp-register.ts reads node:util.
+ */
+export const BOARD_MCP_NAME = 'agent-board'
 /** How long the wrapper holds a call while the owner has the browser, by default. */
 export const HOLD_MS = 10 * 60_000
 /** The browsers the board runs, in this order: Google Chrome stable, then Debian's Chromium. */

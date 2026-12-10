@@ -2,13 +2,19 @@
 // 1. Half-open SSE reconnect supersedes stale client & fails waiting RPCs/streams; oversize break cancels reader.
 // 2. Byte-bounded back-pressure on streamChunk holds ack until the MokuPilot reader drains.
 // 3. openForNode security: caller cwd ignored, bare-UUID local fallback blocked, grant isolation between nodes.
-// 4. startForItem link mode only bypasses nodeLink error for registered node viewers.
+// 4. startForItem link mode returns mokupilot:// link for any viewer (including NAT) while keeping node probe; auto/local unchanged (#754).
 // 5. Longer timeouts for start/files RPCs and cleanup close(kill:true) when start finishes after 504.
 import { describe, expect, onTestFinished, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { PilotBridgeRequest } from '../../src/core/pilot-call.ts'
+import {
+  MAX_BRIDGE_STREAM_BATCH_BYTES,
+  PILOT_BRIDGE_NDJSON_TYPE,
+  PILOT_BRIDGE_STREAM_HEADER,
+  PILOT_BRIDGE_STREAM_NDJSON,
+  type PilotBridgeRequest,
+} from '../../src/core/pilot-call.ts'
 import { profileSet } from '../../src/core/profiles.ts'
 import type { Config, Item } from '../../src/core/types.ts'
 import { createNodePilotBridge } from '../../src/services/node/pilot-bridge.ts'
@@ -60,15 +66,18 @@ function makeBridge(over: Partial<Parameters<typeof createNodePilotBridge>[0]> =
     close: () => ({ status: 404, body: { ok: false } }),
     uploadFiles: () => ({ status: 404, body: { ok: false } }),
     deliverReport: async () => ({ status: 404, body: { ok: false } }),
+    deliverCallStart: async () => ({ status: 404, body: { ok: false } }),
+    deliverCallEnd: async () => ({ status: 404, body: { ok: false } }),
     closeAll: () => {},
   }
   const bridge = createNodePilotBridge({
-    cfg: { node: { id: 'server-1', port: 12430, workRoot: dir, pilotBridge: true } } as Config,
+    cfg: { node: { id: 'server-1', port: 12430, workRoot: dir } } as Config,
     port: () => 12422,
     localPilotCall,
     items: () => [],
     profiles: () => profiles,
     log: () => {},
+    stateDir: dir,
     ...over,
   })
   onTestFinished(() => bridge.close())
@@ -228,13 +237,14 @@ describe('NodePilotBridge reconnect, back-pressure, and timeouts (#729)', () => 
           nodes: {
             id: 'laptop',
             devices: {
-              'server-1': { pilotBridge: true, link: { kind: 'direct', url: 'http://127.0.0.1:12430' } },
+              'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:12430' } },
             },
           },
         } as Config,
         links: { link: () => null, onChange: () => () => {} },
         port: () => 12422,
         log: () => {},
+        stateDir: scratchDir(),
       }),
       log: () => {},
     })
@@ -445,6 +455,8 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       close: () => ({ status: 200, body: { ok: true } }),
       uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
       closeAll: () => {},
     }
 
@@ -463,9 +475,8 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
         nodes: {
           id: 'laptop',
           devices: {
-            local: { pilotBridge: true },
-            'server-1': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
-            'server-2': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+            'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+            'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
           },
         },
       } as Config,
@@ -475,6 +486,7 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: fakeLocalCall,
       ownItems: () => [masterItem],
       remoteItems: () => [server2Item],
@@ -525,15 +537,22 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
     expect(calls.authorizeForNode('server-1', localGrantId)).toBeNull()
   })
 
-  test('startForItem refuses non-node viewers in link mode with nodeLink, while allowing registered nodes', async () => {
+  test('startForItem returns mokupilot:// link for any viewer in link and auto-remote modes while preserving node probe and local/auto-local launch (#754)', async () => {
     const dir = scratchDir()
+    let probeCwd = dir
+    let linkState: 'online' | 'offline' = 'online'
+    let checkStatus = 200
+    let checkBody: Record<string, unknown> = { ok: true, cwd: probeCwd, profile: 'default' }
+    let launchCount = 0
+
     const fakeLink: Link = {
       id: 'server-1',
-      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      state: () => ({ state: linkState, since: 0, heardAt: 0 }),
       async fetch(path: string) {
         if (path === '/api/node/pilot-call/check') {
-          return new Response(JSON.stringify({ ok: true, cwd: dir, profile: 'default' }), {
-            status: 200,
+          const body = checkStatus === 200 ? { ok: true, cwd: probeCwd, profile: 'default' } : checkBody
+          return new Response(JSON.stringify(body), {
+            status: checkStatus,
             headers: { 'content-type': 'application/json' },
           })
         }
@@ -541,57 +560,143 @@ describe('NodePilotCalls security isolation & viewer check (#729)', () => {
       },
     } as unknown as Link
 
-    const calls = createNodePilotCalls({
-      cfg: {
-        mokupilot: { mode: 'link' },
-        nodes: {
-          id: 'laptop',
-          devices: {
-            'server-1': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+    const fakeLaunch = (async () => {
+      launchCount++
+      return {
+        ok: true as const,
+        state: 'launched' as const,
+        file: '/bin/mokupilot',
+        resolved: 'local' as const,
+        why: 'mode-local' as const,
+      }
+    }) as unknown as NonNullable<Parameters<typeof createNodePilotCalls>[0]['launch']>
+
+    const mkCalls = (mokupilot: Config['mokupilot']) => {
+      const calls = createNodePilotCalls({
+        cfg: {
+          mokupilot,
+          nodes: {
+            id: 'laptop',
+            devices: {
+              'server-1': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+            },
           },
-        },
-      } as unknown as Config,
-      links: { link: id => (id === 'server-1' ? fakeLink : null), onChange: () => () => {} },
-      port: () => 12422,
-      log: () => {},
-    })
-    onTestFinished(() => calls.close())
+        } as unknown as Config,
+        links: { link: id => (id === 'server-1' ? fakeLink : null), onChange: () => () => {} },
+        port: () => 12422,
+        log: () => {},
+        stateDir: dir,
+        own: () => ['100.64.0.1'],
+        launch: fakeLaunch,
+      })
+      onTestFinished(() => calls.close())
+      return calls
+    }
 
     const nodeItem = makeItem({ key: `@server-1:${SID_MASTER}`, device: 'server-1', session: SID_MASTER, cwd: dir })
 
-    // Plain browser or phone (unregistered address): gets mokupilot.err.nodeLink error.
+    // 1. mode: 'link' returns mokupilot:// link for every viewer (registered node, NAT, tunnel, or direct).
+    const linkCalls = mkCalls({ mode: 'link' })
     for (const viewer of [
       undefined,
       { peer: '127.0.0.1', forwardedFor: null },
       { peer: '127.0.0.1', forwardedFor: '100.64.0.99' },
+      { peer: '127.0.0.1', forwardedFor: '192.168.1.50' },
+      { peer: '203.0.113.42', forwardedFor: null },
       { peer: '100.64.0.99', forwardedFor: '100.64.0.12' },
+      { peer: '127.0.0.1', forwardedFor: '100.64.0.12' },
     ]) {
-      const r = await calls.startForItem(nodeItem, viewer)
-      expect(r.ok).toBe(false)
-      if (!r.ok) expect(r.error).toContain('master computer')
+      const r = await linkCalls.startForItem(nodeItem, viewer)
+      expect(r).toEqual({
+        ok: true,
+        state: 'link',
+        url: `mokupilot://call?claude-session=${SID_MASTER}&cwd=${encodeURIComponent(dir)}`,
+        resolved: 'link',
+        why: 'mode-link',
+      })
     }
+    expect(launchCount).toBe(0)
 
-    // Registered node viewer: gets mokupilot:// link.
-    const okNode = await calls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '100.64.0.12' })
-    expect(okNode).toEqual({
+    // Probe cwd (including Windows path, spaces, Cyrillic, and '%') is used and percent-encoded.
+    probeCwd = 'C:\\Users\\anna\\atlas проект 100%'
+    const winRes = await linkCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '192.168.1.50' })
+    expect(winRes).toEqual({
+      ok: true,
+      state: 'link',
+      url: `mokupilot://call?claude-session=${SID_MASTER}&cwd=${encodeURIComponent(probeCwd)}`,
+      resolved: 'link',
+      why: 'mode-link',
+    })
+    probeCwd = dir
+
+    // Target node probe failures still surface in link mode (offline, outdated 404, failed check).
+    linkState = 'offline'
+    const offRes = await linkCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '192.168.1.50' })
+    expect(offRes.ok).toBe(false)
+    if (!offRes.ok) expect(offRes.error.toLowerCase()).toContain('offline')
+    linkState = 'online'
+
+    checkStatus = 404
+    const oldRes = await linkCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '192.168.1.50' })
+    expect(oldRes.ok).toBe(false)
+    if (!oldRes.ok) expect(oldRes.error.toLowerCase()).toContain('update')
+
+    checkStatus = 409
+    checkBody = { ok: false, error: 'session folder missing' }
+    const chkRes = await linkCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '192.168.1.50' })
+    expect(chkRes.ok).toBe(false)
+    if (!chkRes.ok) expect(chkRes.error).toContain('session folder missing')
+    checkStatus = 200
+
+    // 2. mode: 'auto': remote/NAT viewer gets link without launch; local viewer still launches locally.
+    const autoCalls = mkCalls({ mode: 'auto' })
+    const autoRemote = await autoCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '203.0.113.42' })
+    expect(autoRemote).toEqual({
       ok: true,
       state: 'link',
       url: `mokupilot://call?claude-session=${SID_MASTER}&cwd=${encodeURIComponent(dir)}`,
       resolved: 'link',
-      why: 'mode-link',
+      why: 'forwarded-other',
+      viewer: '203.0.113.42',
     })
+    expect(launchCount).toBe(0)
+
+    const autoLocal = await autoCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '100.64.0.1' })
+    expect(autoLocal.ok).toBe(true)
+    expect(launchCount).toBe(1)
+
+    // 3. mode: 'local': remote/NAT viewer still launches locally.
+    const localCalls = mkCalls({ mode: 'local' })
+    const localRemote = await localCalls.startForItem(nodeItem, { peer: '127.0.0.1', forwardedFor: '192.168.1.50' })
+    expect(localRemote.ok).toBe(true)
+    expect(launchCount).toBe(2)
   })
 })
 
-describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)', () => {
-  test('NodePilotBridge refuses /open, /sessions, and /pilot-bridge SSE when node.pilotBridge is not opted in', async () => {
+describe('MokuPilot bridge caps, opt-out, stdin order, and stream safety (#730, #738)', () => {
+  test('NodePilotBridge is on by default for node, and refuses /open, /sessions, and /pilot-bridge SSE when pilotBridge: false or node missing', async () => {
     const dir = scratchDir()
-    const bridge = makeBridge({
+    const defaultBridge = makeBridge({
       cfg: { node: { id: 'server-1', port: 12430, workRoot: dir } } as Config,
     })
-    expect((await bridge.open({ session: SID_MASTER })).status).toBe(403)
-    expect((await bridge.sessions()).status).toBe(403)
-    expect(bridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge')).status).toBe(404)
+    expect((await defaultBridge.open({ session: SID_MASTER })).status).toBe(503)
+    expect((await defaultBridge.sessions()).status).toBe(200)
+    expect(defaultBridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge')).status).toBe(200)
+
+    const optedOut = makeBridge({
+      cfg: { node: { id: 'server-1', port: 12430, workRoot: dir, pilotBridge: false } } as Config,
+    })
+    const openOff = await optedOut.open({ session: SID_MASTER })
+    expect(openOff.status).toBe(403)
+    const openOffBody = (await openOff.json()) as { error: string }
+    expect(openOffBody.error).not.toContain('config.json')
+    expect((await optedOut.sessions()).status).toBe(403)
+    expect(optedOut.stream(new Request('http://127.0.0.1/api/node/pilot-bridge')).status).toBe(404)
+
+    const noNode = makeBridge({ cfg: {} as Config })
+    expect((await noNode.open({ session: SID_MASTER })).status).toBe(403)
+    expect((await noNode.sessions()).status).toBe(403)
+    expect(noNode.stream(new Request('http://127.0.0.1/api/node/pilot-bridge')).status).toBe(404)
   })
 
   test('NodePilotBridge.streamChunk rejects newline-injected event data with 400', async () => {
@@ -640,7 +745,7 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
     expect(text).not.toContain('event: exit')
   })
 
-  test('NodePilotCalls enforces pilotBridge opt-in and per-node grant caps, and allowsCallParent tracks active/recent grants', async () => {
+  test('NodePilotCalls enables bridge by default, enforces pilotBridge: false opt-out and per-node grant caps, and allowsCallParent tracks active/recent grants', async () => {
     const dir = scratchDir()
     const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'anna-master') })
     const localCall: NodePilotCall = {
@@ -652,14 +757,16 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
       close: () => ({ status: 200, body: { ok: true } }),
       uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
       closeAll: () => {},
     }
     const cfg = {
       nodes: {
         id: 'laptop',
         devices: {
-          'server-1': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
-          'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+          'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+          'server-2': { pilotBridge: false, link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
         },
       },
     } as Config
@@ -669,6 +776,7 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
       links: { link: () => null, onChange: () => () => {} },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: localCall,
       ownItems: () => [masterItem],
       masterId: () => 'laptop',
@@ -676,16 +784,18 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
     })
     onTestFinished(() => calls.close())
 
-    // Master local /open and /sessions are off unless nodes.devices.local.pilotBridge is true.
-    expect((await calls.openLocal({ session: SID_MASTER })).status).toBe(403)
-    expect(calls.sessionsLocal().status).toBe(403)
+    // Master local /open and /sessions are on by default when nodes is configured.
+    expect(calls.bridgeEnabled('local')).toBe(true)
+    expect((await calls.openLocal({ session: SID_MASTER })).status).toBe(200)
+    expect(calls.sessionsLocal().status).toBe(200)
 
-    // Non-opted-in server-2 is rejected with 403.
+    // Opted-out server-2 is rejected with 403.
     expect((await calls.openForNode('server-2', { session: SID_MASTER })).status).toBe(403)
     expect(calls.bridgeEnabled('server-2')).toBe(false)
     expect(calls.allowsCallParent('server-2', SID_MASTER)).toBe(false)
 
-    // Opted-in server-1 can open up to maxGrantsPerNode (2); 3rd gets 429.
+    // Default-enabled server-1 can open up to maxGrantsPerNode (2); 3rd gets 429.
+    expect(calls.bridgeEnabled('server-1')).toBe(true)
     const g1 = await calls.openForNode('server-1', { session: SID_MASTER })
     const g2 = await calls.openForNode('server-1', { session: SID_MASTER })
     expect(g1.status).toBe(200)
@@ -707,6 +817,33 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
     calls.revokeForNode('server-1')
     expect(calls.allowsCallParent('server-1', SID_MASTER)).toBe(false)
     expect(calls.authorizeForNode('server-1', (g3.body as { grantId: string }).grantId)).toBeNull()
+
+    // Explicit local pilotBridge: false turns off local /open and /sessions; missing nodes leaves all off.
+    const localOffCalls = createNodePilotCalls({
+      cfg: { nodes: { id: 'laptop', devices: { local: { pilotBridge: false } } } } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: localCall,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => localOffCalls.close())
+    expect(localOffCalls.bridgeEnabled('local')).toBe(false)
+    expect((await localOffCalls.openLocal({ session: SID_MASTER })).status).toBe(403)
+    expect(localOffCalls.sessionsLocal().status).toBe(403)
+
+    const plainCalls = createNodePilotCalls({
+      cfg: {} as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+    })
+    onTestFinished(() => plainCalls.close())
+    expect(plainCalls.bridgeEnabled('local')).toBe(false)
+    expect(plainCalls.bridgeEnabled('server-1')).toBe(false)
   })
 
   test('PilotBridgeRunner enforces per-device dispatch, hasBody, and stream caps and orders stdin per run', async () => {
@@ -742,6 +879,8 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
       close: () => ({ status: 200, body: { ok: true } }),
       uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
       deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
       closeAll: () => {},
     }
 
@@ -750,15 +889,16 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
         nodes: {
           id: 'laptop',
           devices: {
-            'server-1': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
-            'server-2': { pilotBridge: true, link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
-            'server-off': { link: { kind: 'tailnet', address: '100.64.0.13', port: 12430 } },
+            'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+            'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+            'server-off': { pilotBridge: false, link: { kind: 'tailnet', address: '100.64.0.13', port: 12430 } },
           },
         },
       } as Config,
       links: { link: () => null, onChange: () => () => {} },
       port: () => 12422,
       log: () => {},
+      stateDir: dir,
       localPilotCall: fakeLocal,
       ownItems: () => [masterItem],
       masterId: () => 'laptop',
@@ -911,5 +1051,1431 @@ describe('MokuPilot bridge caps, opt-in, stdin order, and stream safety (#730)',
     await new Promise(r => setTimeout(r, 40))
     expect(responses.get('req-sess-after')?.status).toBe(200)
     expect(responses.get('req-s2-end')?.status).toBe(200)
+  })
+
+  test('node pilot bridge forwards deliverCallEnd over bridge req stream', async () => {
+    const bridge = makeBridge()
+    const streamRes = bridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const s = await readBridgeReqs(streamRes)
+    const callP = bridge.deliverCallEnd(
+      {
+        id: 'local-grant-1',
+        token: 'tok',
+        remoteGrantId: 'grant12345',
+        expiresAt: Date.now() + 60_000,
+      },
+      { callId: 'c1', reason: 'discarded', harness: 'agy' },
+    )
+    const req = await s.nextReq()
+    expect(req.op).toBe('call-end')
+    expect(req.grantId).toBe('grant12345')
+    expect(JSON.parse(req.body ?? '{}')).toEqual({ callId: 'c1', reason: 'discarded', harness: 'agy' })
+    bridge.respond(req.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, id: 'ce-1' }),
+    })
+    const res = await callP
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, id: 'ce-1' })
+    await s.reader.cancel()
+  })
+})
+
+describe('bridge grant persistence across restart (#1025)', () => {
+  test('node bridge grants survive restart with 0600 state file, drop expired entries, and clear on end or opt-out', async () => {
+    const dir = scratchDir()
+    const grantsPath = join(dir, 'pilot-bridge-grants.json')
+
+    const bridge1 = makeBridge({ stateDir: dir, grantTtlMs: 60_000 })
+    const stream1 = bridge1.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const s1 = await readBridgeReqs(stream1)
+
+    const openP = bridge1.open({ session: SID_MASTER })
+    const openReq = await s1.nextReq()
+    bridge1.respond(openReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-persist-remote',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const openBody = (await (await openP).json()) as { ok: boolean; url: string; token: string }
+    expect(openBody.ok).toBe(true)
+    const grantId = openBody.url.split('/').pop() as string
+    const token = openBody.token
+
+    expect(existsSync(grantsPath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(grantsPath).mode & 0o777).toBe(0o600)
+    }
+
+    // Simulated graceful restart: close first instance, create second over the same stateDir.
+    await s1.reader.cancel()
+    bridge1.close()
+
+    const bridge2 = makeBridge({ stateDir: dir, grantTtlMs: 60_000 })
+    expect(bridge2.authorize(grantId, 'Bearer wrong-token')).toBeNull()
+    const grant2 = bridge2.authorize(grantId, `Bearer ${token}`)
+    expect(grant2).not.toBeNull()
+    expect(grant2?.remoteGrantId).toBe('grant-persist-remote')
+    if (!grant2) throw new Error('expected persisted grant after restart')
+
+    // Preserved remoteGrantId still forwards RPCs over a new bridge stream.
+    const stream2 = bridge2.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const s2 = await readBridgeReqs(stream2)
+    const callP = bridge2.deliverCallEnd(grant2, { callId: 'c-persist', reason: 'done' })
+    const callReq = await s2.nextReq()
+    expect(callReq.op).toBe('call-end')
+    expect(callReq.grantId).toBe('grant-persist-remote')
+    bridge2.respond(callReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, id: 'ce-persist' }),
+    })
+    expect((await callP).status).toBe(200)
+
+    // Ending the grant removes it from disk so a third instance refuses it.
+    const endP = bridge2.end(grant2)
+    const endReq = await s2.nextReq()
+    expect(endReq.op).toBe('end')
+    bridge2.respond(endReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true }),
+    })
+    expect((await endP).status).toBe(200)
+    expect(existsSync(grantsPath)).toBe(false)
+
+    await s2.reader.cancel()
+    bridge2.close()
+
+    const bridge3 = makeBridge({ stateDir: dir, grantTtlMs: 60_000 })
+    expect(bridge3.authorize(grantId, `Bearer ${token}`)).toBeNull()
+    bridge3.close()
+
+    // Expired grant is dropped on restart and pruned from disk.
+    const expDir = scratchDir()
+    const expPath = join(expDir, 'pilot-bridge-grants.json')
+    const shortBridge = makeBridge({ stateDir: expDir, grantTtlMs: 30 })
+    const expStream = shortBridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const sExp = await readBridgeReqs(expStream)
+    const expOpenP = shortBridge.open({ session: SID_MASTER })
+    const expReq = await sExp.nextReq()
+    shortBridge.respond(expReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-expired-remote',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const expBody = (await (await expOpenP).json()) as { url: string; token: string }
+    const expGrantId = expBody.url.split('/').pop() as string
+    await sExp.reader.cancel()
+    shortBridge.close()
+
+    await new Promise(r => setTimeout(r, 50))
+    const restartedExp = makeBridge({ stateDir: expDir, grantTtlMs: 60_000 })
+    expect(restartedExp.authorize(expGrantId, `Bearer ${expBody.token}`)).toBeNull()
+    expect(existsSync(expPath)).toBe(false)
+    restartedExp.close()
+
+    // Opting out via sync() clears persisted grants; disabled/unconfigured bridge writes nothing.
+    const offDir = scratchDir()
+    const offPath = join(offDir, 'pilot-bridge-grants.json')
+    const nodeCfg: Record<string, unknown> = { id: 'server-1', port: 12430, workRoot: offDir }
+    const cfgMutable = { node: nodeCfg } as Config
+    const offBridge = makeBridge({ cfg: cfgMutable, stateDir: offDir, grantTtlMs: 60_000 })
+    const offStream = offBridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    const sOff = await readBridgeReqs(offStream)
+    const offOpenP = offBridge.open({ session: SID_MASTER })
+    const offReq = await sOff.nextReq()
+    offBridge.respond(offReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-optout-remote',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const offBody = (await (await offOpenP).json()) as { url: string; token: string }
+    const offGrantId = offBody.url.split('/').pop() as string
+    expect(existsSync(offPath)).toBe(true)
+    nodeCfg.pilotBridge = false
+    offBridge.sync()
+    expect(existsSync(offPath)).toBe(false)
+    expect(offBridge.authorize(offGrantId, `Bearer ${offBody.token}`)).toBeNull()
+    await sOff.reader.cancel()
+    offBridge.close()
+
+    const plainDir = scratchDir()
+    const plainBridge = makeBridge({ cfg: {} as Config, stateDir: plainDir })
+    expect(existsSync(join(plainDir, 'pilot-bridge-grants.json'))).toBe(false)
+    plainBridge.close()
+  })
+
+  test('master bridge grants survive restart with 0600 state file, keep limits and runs/forks, and drop expired entries', async () => {
+    const dir = scratchDir()
+    const grantsPath = join(dir, 'pilot-call-grants.json')
+    const FORK_SID = '44444444-5555-6666-7777-888888888888'
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'atlas-master') })
+    const server2Item = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: join(dir, 'atlas-server2'),
+    })
+    const startBodies: Record<string, unknown>[] = []
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async raw => {
+        startBodies.push(raw as Record<string, unknown>)
+        return { status: 200, body: { ok: true, id: RUN_ID } }
+      },
+      events: () => {
+        const initLine = JSON.stringify({
+          line: JSON.stringify({ type: 'system', subtype: 'init', session_id: FORK_SID }),
+        })
+        const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const fakeServer2Link: Pick<Link, 'fetch' | 'state' | 'onState'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      onState: () => () => {},
+      async fetch(path: string) {
+        if (path === '/api/node/pilot-call/check') {
+          return new Response(JSON.stringify({ ok: true, cwd: server2Item.cwd, profile: 'default' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (path === '/api/node/pilot-call/start') {
+          return new Response(JSON.stringify({ ok: true, id: RUN_ID }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }
+
+    const mkCalls = (grantTtlMs = 60_000, cfgOverride?: Config) =>
+      createNodePilotCalls({
+        cfg:
+          cfgOverride ??
+          ({
+            nodes: {
+              id: 'laptop',
+              devices: {
+                'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+                'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+              },
+            },
+          } as Config),
+        links: {
+          link: id => (id === 'server-2' ? (fakeServer2Link as unknown as Link) : null),
+          onChange: () => () => {},
+        },
+        port: () => 12422,
+        log: () => {},
+        stateDir: dir,
+        localPilotCall: fakeLocal,
+        ownItems: () => [masterItem],
+        remoteItems: () => [server2Item],
+        masterId: () => 'laptop',
+        grantTtlMs,
+        maxGrantsPerNode: 2,
+      })
+
+    const calls1 = mkCalls(60_000)
+    const openBridge = await calls1.openForNode('server-1', { session: SID_MASTER })
+    expect(openBridge.status).toBe(200)
+    const bridgeGrantId = (openBridge.body as { grantId: string }).grantId
+    const bridgeGrant1 = calls1.authorizeForNode('server-1', bridgeGrantId)
+    if (!bridgeGrant1) throw new Error('expected bridge grant')
+
+    const startRes = await calls1.startRun(bridgeGrant1, { fork: true })
+    expect(startRes.status).toBe(200)
+    const evRes = await calls1.events(bridgeGrant1, RUN_ID, new Request('http://127.0.0.1/events'))
+    await evRes.text()
+
+    const openLocalRes = await calls1.openLocal({ device: 'server-2', session: SID_SERVER2 })
+    expect(openLocalRes.status).toBe(200)
+    const localBody = (await openLocalRes.json()) as { url: string; token: string }
+    const localGrantId = localBody.url.split('/').pop() as string
+    const localGrant1 = calls1.authorize(localGrantId, `Bearer ${localBody.token}`)
+    if (!localGrant1) throw new Error('expected local grant')
+    expect((await calls1.startRun(localGrant1, { fork: true })).status).toBe(200)
+
+    expect(existsSync(grantsPath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(grantsPath).mode & 0o777).toBe(0o600)
+    }
+
+    // Simulated restart: close first instance, open second over same stateDir.
+    calls1.close()
+    const calls2 = mkCalls(60_000)
+
+    const bridgeGrant2 = calls2.authorizeForNode('server-1', bridgeGrantId)
+    expect(bridgeGrant2).not.toBeNull()
+    expect(calls2.authorizeForNode('server-2', bridgeGrantId)).toBeNull()
+    expect(calls2.authorize(bridgeGrantId, `Bearer ${localBody.token}`)).toBeNull()
+    if (!bridgeGrant2) throw new Error('expected bridge grant after restart')
+
+    const localGrant2 = calls2.authorize(localGrantId, `Bearer ${localBody.token}`)
+    expect(localGrant2).not.toBeNull()
+    if (!localGrant2) throw new Error('expected local grant after restart')
+    expect(calls2.authorize(localGrantId, 'Bearer wrong-token')).toBeNull()
+    expect(calls2.authorizeForNode('server-1', localGrantId)).toBeNull()
+    expect(calls2.allowsCallParent('server-1', SID_MASTER)).toBe(true)
+
+    // Local runs are dropped on master restart; remote node runs and observed fork UUIDs are kept.
+    const postLocalRun = await calls2.runPost(
+      bridgeGrant2,
+      RUN_ID,
+      'stdin',
+      JSON.stringify({ line: '{"type":"user"}' }),
+    )
+    expect(postLocalRun.status).toBe(404)
+    const postRemoteRun = await calls2.runPost(
+      localGrant2,
+      RUN_ID,
+      'stdin',
+      JSON.stringify({ line: '{"type":"user"}' }),
+    )
+    expect(postRemoteRun.status).toBe(200)
+    const resumeFork = await calls2.startRun(bridgeGrant2, { fork: false, session: FORK_SID })
+    expect(resumeFork.status).toBe(200)
+    expect(startBodies.at(-1)?.session).toBe(FORK_SID)
+
+    // Per-node grant limit (maxGrantsPerNode = 2) includes surviving grants.
+    const secondGrant = await calls2.openForNode('server-1', { session: SID_MASTER })
+    expect(secondGrant.status).toBe(200)
+    const thirdGrant = await calls2.openForNode('server-1', { session: SID_MASTER })
+    expect(thirdGrant.status).toBe(429)
+
+    // Revoking server-1 clears its persisted grants/parents while keeping localGrantId across another restart.
+    calls2.revokeForNode('server-1')
+    calls2.close()
+
+    const calls3 = mkCalls(60_000)
+    expect(calls3.authorizeForNode('server-1', bridgeGrantId)).toBeNull()
+    expect(calls3.allowsCallParent('server-1', SID_MASTER)).toBe(false)
+    expect(calls3.authorize(localGrantId, `Bearer ${localBody.token}`)).not.toBeNull()
+    calls3.close()
+
+    // Expired grants are dropped on restart and cleaned from disk.
+    const expDir = scratchDir()
+    const expPath = join(expDir, 'pilot-call-grants.json')
+    const shortCalls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: expDir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+      grantTtlMs: 30,
+    })
+    const expOpen = await shortCalls.openForNode('server-1', { session: SID_MASTER })
+    expect(expOpen.status).toBe(200)
+    const expGrantId = (expOpen.body as { grantId: string }).grantId
+    shortCalls.close()
+
+    await new Promise(r => setTimeout(r, 50))
+    const restartedExp = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: expDir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+      grantTtlMs: 60_000,
+    })
+    expect(restartedExp.authorizeForNode('server-1', expGrantId)).toBeNull()
+    expect(restartedExp.allowsCallParent('server-1', SID_MASTER)).toBe(true)
+    expect((JSON.parse(readFileSync(expPath, 'utf8')) as { grants: unknown[] }).grants).toEqual([])
+    restartedExp.revokeForNode('server-1')
+    expect(existsSync(expPath)).toBe(false)
+    restartedExp.close()
+
+    // Non-master setup does no state-file I/O.
+    const plainDir = scratchDir()
+    const plainCalls = createNodePilotCalls({
+      cfg: {} as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: plainDir,
+    })
+    expect(existsSync(join(plainDir, 'pilot-call-grants.json'))).toBe(false)
+    plainCalls.close()
+  })
+})
+
+describe('Pilot bridge streaming events and non-blocking RPC replies (#1029)', () => {
+  test('events of one stream are not held behind an in-flight POST on a delayed fake door and keep order', async () => {
+    const dir = scratchDir()
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'stream-master') })
+    const DELAY_MS = 60
+    const TOTAL_EVENTS = 10
+
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    const openGrant = await calls.openForNode('server-1', { session: SID_MASTER })
+    const grantId = (openGrant.body as { grantId: string }).grantId
+    const grant = calls.authorizeForNode('server-1', grantId)
+    if (!grant) throw new Error('expected grant')
+    grant.runs.add(RUN_ID)
+
+    let pushReq: ((req: PilotBridgeRequest) => void) | null = null
+    let streamPostCount = 0
+    const received: { name: string; data: string }[] = []
+    let sawDone = false
+
+    const fakeLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              pushReq = req => {
+                controller.enqueue(new TextEncoder().encode(`event: req\ndata: ${JSON.stringify(req)}\n\n`))
+              }
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream',
+              [PILOT_BRIDGE_STREAM_HEADER]: PILOT_BRIDGE_STREAM_NDJSON,
+            },
+          })
+        }
+        if (path.startsWith('/api/node/pilot-bridge/stream/')) {
+          streamPostCount++
+          const ct = new Headers(init?.headers).get('content-type')
+          if (ct === PILOT_BRIDGE_NDJSON_TYPE && init?.body instanceof ReadableStream) {
+            const reader = (init.body as ReadableStream<Uint8Array>).getReader()
+            const dec = new TextDecoder()
+            let buf = ''
+            const deliveries: Promise<void>[] = []
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              buf += dec.decode(value, { stream: true })
+              for (;;) {
+                const nl = buf.indexOf('\n')
+                if (nl < 0) break
+                const line = buf.slice(0, nl).trim()
+                buf = buf.slice(nl + 1)
+                if (!line) continue
+                const parsed = JSON.parse(line) as {
+                  events?: { name: string; data: string }[]
+                  done?: boolean
+                }
+                deliveries.push(
+                  new Promise<void>(resolve =>
+                    setTimeout(() => {
+                      if (parsed.events) received.push(...parsed.events)
+                      if (parsed.done) sawDone = true
+                      resolve()
+                    }, DELAY_MS),
+                  ),
+                )
+              }
+            }
+            await Promise.all(deliveries)
+            return new Response(JSON.stringify({ ok: true }), { status: 200 })
+          }
+          await new Promise(r => setTimeout(r, DELAY_MS))
+          const chunk = JSON.parse(String(init?.body ?? '{}')) as {
+            events?: { name: string; data: string }[]
+            done?: boolean
+          }
+          if (chunk.events) received.push(...chunk.events)
+          if (chunk.done) sawDone = true
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (fakeLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+
+    for (const fn of listeners) fn('server-1')
+    const waitStart = Date.now()
+    while (!pushReq && Date.now() < waitStart + 2000) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!pushReq) throw new Error('bridge stream did not connect')
+    const sendReq: (req: PilotBridgeRequest) => void = pushReq
+
+    sendReq({ id: 'req-ev-stream-1', op: 'events', grantId, runId: RUN_ID, streamId: 'stream-fast-1' })
+    while (!streamController && Date.now() < waitStart + 2000) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!streamController) throw new Error('local events stream did not open')
+    const ctrl: ReadableStreamDefaultController<Uint8Array> = streamController
+
+    const enc = new TextEncoder()
+    const t0 = Date.now()
+    for (let i = 0; i < TOTAL_EVENTS; i++) {
+      ctrl.enqueue(enc.encode(`event: line\ndata: ${JSON.stringify({ seq: i })}\n\n`))
+      await new Promise(r => setTimeout(r, 5))
+    }
+    ctrl.enqueue(enc.encode('event: exit\ndata: {"code":0,"stderr":""}\n\n'))
+    ctrl.close()
+
+    const deadline = Date.now() + 3000
+    while (!sawDone && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    const elapsedMs = Date.now() - t0
+
+    expect(sawDone).toBe(true)
+    expect(streamPostCount).toBe(1)
+    expect(received.filter(e => e.name === 'line').map(e => (JSON.parse(e.data) as { seq: number }).seq)).toEqual(
+      Array.from({ length: TOTAL_EVENTS }, (_, i) => i),
+    )
+    expect(received.at(-1)?.name).toBe('exit')
+    // Must arrive in roughly one delay (+ emit spacing), NOT TOTAL_EVENTS * DELAY_MS (600 ms).
+    expect(elapsedMs).toBeLessThan(DELAY_MS * 3.5)
+  })
+
+  test('end-to-end NodePilotBridge.streamNdjson delivers events in order over delayed streaming POST', async () => {
+    const dir = scratchDir()
+    const DELAY_MS = 50
+    const TOTAL_EVENTS = 10
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'e2e-ndjson') })
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const bridge = makeBridge()
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    let streamPosts = 0
+    const delayedLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          return bridge.stream(
+            new Request('http://127.0.0.1/api/node/pilot-bridge', {
+              ...(init?.signal ? { signal: init.signal } : {}),
+            }),
+          )
+        }
+        if (path.startsWith('/api/node/pilot-bridge/res/')) {
+          const reqId = path.split('/').pop() as string
+          const ans = bridge.respond(reqId, JSON.parse(String(init?.body ?? '{}')))
+          return new Response(JSON.stringify(ans.body), { status: ans.status })
+        }
+        if (path.startsWith('/api/node/pilot-bridge/stream/')) {
+          streamPosts++
+          const streamId = path.split('/').pop() as string
+          const body = init?.body as ReadableStream<Uint8Array>
+          const delayedBody = new ReadableStream<Uint8Array>({
+            start(controller) {
+              const reader = body.getReader()
+              void (async () => {
+                try {
+                  for (;;) {
+                    const { done, value } = await reader.read()
+                    if (done) {
+                      setTimeout(() => {
+                        try {
+                          controller.close()
+                        } catch {}
+                      }, DELAY_MS)
+                      break
+                    }
+                    const copy = Uint8Array.from(value)
+                    setTimeout(() => {
+                      try {
+                        controller.enqueue(copy)
+                      } catch {}
+                    }, DELAY_MS)
+                  }
+                } catch {}
+              })()
+            },
+          })
+          const ans = await bridge.streamNdjson(streamId, delayedBody, init?.signal ?? undefined)
+          return new Response(JSON.stringify(ans.body), { status: ans.status })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (delayedLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+    for (const fn of listeners) fn('server-1')
+
+    const openRes = await bridge.open({ session: SID_MASTER })
+    const openBody = (await openRes.json()) as { ok: boolean; url: string; token: string }
+    expect(openBody.ok).toBe(true)
+    const grant = bridge.authorize(openBody.url.split('/').pop() as string, `Bearer ${openBody.token}`)
+    if (!grant) throw new Error('expected grant')
+
+    const startRes = await bridge.startRun(grant, { fork: true })
+    const runId = ((await startRes.json()) as { id: string }).id
+
+    const evRes = await bridge.events(grant, runId, new Request('http://127.0.0.1/events'))
+    if (!evRes.body) throw new Error('expected events body')
+    const waitCtrlDeadline = Date.now() + 2000
+    while (!streamController && Date.now() < waitCtrlDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!streamController) throw new Error('expected local events controller')
+    const ctrl: ReadableStreamDefaultController<Uint8Array> = streamController
+
+    const enc = new TextEncoder()
+    const t0 = Date.now()
+    for (let i = 0; i < TOTAL_EVENTS; i++) {
+      ctrl.enqueue(enc.encode(`event: line\ndata: ${JSON.stringify({ seq: i })}\n\n`))
+      await new Promise(r => setTimeout(r, 4))
+    }
+    ctrl.enqueue(enc.encode('event: exit\ndata: {"code":0,"stderr":""}\n\n'))
+    ctrl.close()
+
+    const reader = evRes.body.getReader()
+    const dec = new TextDecoder()
+    let sseBuf = ''
+    const seqs: number[] = []
+    let sawExit = false
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      sseBuf += dec.decode(value, { stream: true })
+      for (;;) {
+        const sep = sseBuf.indexOf('\n\n')
+        if (sep < 0) break
+        const block = sseBuf.slice(0, sep)
+        sseBuf = sseBuf.slice(sep + 2)
+        let evName = ''
+        let evData = ''
+        for (const l of block.split('\n')) {
+          if (l.startsWith('event:')) evName = l.slice(6).trim()
+          else if (l.startsWith('data:')) evData += l.slice(5).trimStart()
+        }
+        if (evName === 'line' && evData) seqs.push((JSON.parse(evData) as { seq: number }).seq)
+        if (evName === 'exit') sawExit = true
+      }
+    }
+    const elapsedMs = Date.now() - t0
+    expect(streamPosts).toBe(1)
+    expect(sawExit).toBe(true)
+    expect(seqs).toEqual(Array.from({ length: TOTAL_EVENTS }, (_, i) => i))
+    expect(elapsedMs).toBeLessThan(DELAY_MS * 3.5)
+  })
+
+  test('NodePilotBridge.streamNdjson enforces framing, size/newline validation, backpressure, and abort', async () => {
+    const bridge = makeBridge({ streamQueueBytes: 1024 })
+    const stream = bridge.stream(new Request('http://127.0.0.1/api/node/pilot-bridge'))
+    expect(stream.headers.get(PILOT_BRIDGE_STREAM_HEADER)).toBe(PILOT_BRIDGE_STREAM_NDJSON)
+    const s = await readBridgeReqs(stream)
+
+    const openP = bridge.open({ session: SID_MASTER })
+    const openReq = await s.nextReq()
+    bridge.respond(openReq.id, {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        locality: 'remote',
+        grantId: 'grant-ndjson-1',
+        device: 'laptop',
+        parent: SID_MASTER,
+        session: SID_MASTER,
+        cwd: '/tmp/atlas',
+      }),
+    })
+    const openBody = (await (await openP).json()) as { url: string; token: string }
+    const grant = bridge.authorize(openBody.url.split('/').pop() as string, `Bearer ${openBody.token}`)
+    if (!grant) throw new Error('expected grant')
+
+    const nextEventsId = async (): Promise<string> => {
+      for (;;) {
+        const r = await s.nextReq()
+        if (r.op === 'events' && r.streamId) return r.streamId
+      }
+    }
+
+    // 1. Multi-line + split UTF-8/JSON boundaries + empty keepalive lines + backpressure + done.
+    const evRes = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events'))
+    const streamId = await nextEventsId()
+    if (!evRes.body) throw new Error('missing events body')
+    const sseReader = evRes.body.getReader()
+
+    const enc = new TextEncoder()
+    let ndjsonCtrl!: ReadableStreamDefaultController<Uint8Array>
+    const ndjsonBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        ndjsonCtrl = c
+      },
+    })
+    const streamP = bridge.streamNdjson(streamId, ndjsonBody)
+
+    const line1 = `${JSON.stringify({ events: [{ name: 'line', data: JSON.stringify({ text: 'Привет-1' }) }] })}\n`
+    const line2 = `${JSON.stringify({ events: [{ name: 'line', data: JSON.stringify({ text: 'A'.repeat(1200) }) }] })}\n`
+    const line3 = `${JSON.stringify({ events: [{ name: 'line', data: JSON.stringify({ text: 'B'.repeat(1200) }) }] })}\n`
+
+    // Send keepalive newline + split UTF-8 line1 across two chunks + line2 in same chunk.
+    const line1Bytes = enc.encode(line1)
+    const splitAt = Math.floor(line1Bytes.byteLength / 2)
+    ndjsonCtrl.enqueue(enc.encode('\n   \n'))
+    ndjsonCtrl.enqueue(line1Bytes.subarray(0, splitAt))
+    const combinedTail = new Uint8Array(line1Bytes.byteLength - splitAt + enc.encode(line2).byteLength)
+    combinedTail.set(line1Bytes.subarray(splitAt), 0)
+    combinedTail.set(enc.encode(line2), line1Bytes.byteLength - splitAt)
+    ndjsonCtrl.enqueue(combinedTail)
+    ndjsonCtrl.enqueue(enc.encode(line3))
+    ndjsonCtrl.enqueue(enc.encode(`${JSON.stringify({ done: true })}\n`))
+    ndjsonCtrl.close()
+
+    // Drain SSE reader -> streamP must resolve 200 with all payloads intact in order.
+    const dec = new TextDecoder()
+    let collected = ''
+    for (;;) {
+      const { done, value } = await sseReader.read()
+      if (done) break
+      collected += dec.decode(value, { stream: true })
+    }
+    expect(await streamP).toEqual({ status: 200, body: { ok: true } })
+    expect(collected).toContain('Привет-1')
+    expect(collected.indexOf('Привет-1')).toBeLessThan(collected.indexOf('A'.repeat(100)))
+    expect(collected.indexOf('A'.repeat(100))).toBeLessThan(collected.indexOf('B'.repeat(100)))
+
+    // 2. Oversized line returns 413 immediately.
+    const evRes2 = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events'))
+    const sid2 = await nextEventsId()
+    const oversizeBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode('x'.repeat(MAX_BRIDGE_STREAM_BATCH_BYTES + 4097)))
+        c.close()
+      },
+    })
+    expect((await bridge.streamNdjson(sid2, oversizeBody)).status).toBe(413)
+    await evRes2.body?.cancel().catch(() => {})
+
+    // 3. Newline-injected event data returns 400 and does not emit injected SSE event.
+    const evRes3 = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events'))
+    const sid3 = await nextEventsId()
+    const badBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(
+          enc.encode(`${JSON.stringify({ events: [{ name: 'line', data: 'ok\n\nevent: exit\ndata: {}' }] })}\n`),
+        )
+        c.close()
+      },
+    })
+    expect((await bridge.streamNdjson(sid3, badBody)).status).toBe(400)
+    await bridge.streamChunk(sid3, { done: true })
+    expect(await evRes3.text()).not.toContain('event: exit')
+
+    // 4. Aborting consumer mid-stall unblocks streamNdjson with 404 and cancels body stream.
+    const ac4 = new AbortController()
+    const evRes4 = await bridge.events(grant, RUN_ID, new Request('http://127.0.0.1/events', { signal: ac4.signal }))
+    const sid4 = await nextEventsId()
+    let bodyCanceled = false
+    const stalledBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode(`${JSON.stringify({ events: [{ name: 'line', data: 'X'.repeat(1200) }] })}\n`))
+        c.enqueue(enc.encode(`${JSON.stringify({ events: [{ name: 'line', data: 'Y'.repeat(1200) }] })}\n`))
+      },
+      cancel() {
+        bodyCanceled = true
+      },
+    })
+    let settled4 = false
+    const p4 = bridge.streamNdjson(sid4, stalledBody).then(ans => {
+      settled4 = true
+      return ans
+    })
+    await new Promise(r => setTimeout(r, 30))
+    expect(settled4).toBe(false)
+    ac4.abort()
+    await evRes4.body?.cancel().catch(() => {})
+    expect(await p4).toEqual({ status: 404, body: { ok: false, error: 'stream closed' } })
+    expect(bodyCanceled).toBe(true)
+  })
+
+  test('legacy node without x-pilot-bridge-stream header keeps application/json postChunk path', async () => {
+    const dir = scratchDir()
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'legacy-node') })
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () =>
+        new Response('event: line\ndata: {"seq":1}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    const openGrant = await calls.openForNode('server-1', { session: SID_MASTER })
+    const grantId = (openGrant.body as { grantId: string }).grantId
+    const grant = calls.authorizeForNode('server-1', grantId)
+    if (!grant) throw new Error('expected grant')
+    grant.runs.add(RUN_ID)
+
+    let pushReq: ((req: PilotBridgeRequest) => void) | null = null
+    const contentTypes: (string | null)[] = []
+    const chunks: Record<string, unknown>[] = []
+    const legacyLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                pushReq = req =>
+                  controller.enqueue(new TextEncoder().encode(`event: req\ndata: ${JSON.stringify(req)}\n\n`))
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        if (path.startsWith('/api/node/pilot-bridge/stream/')) {
+          contentTypes.push(new Headers(init?.headers).get('content-type'))
+          chunks.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (legacyLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+
+    for (const fn of listeners) fn('server-1')
+    const waitDeadline = Date.now() + 2000
+    while (!pushReq && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!pushReq) throw new Error('expected bridge stream')
+    ;(pushReq as (req: PilotBridgeRequest) => void)({
+      id: 'req-legacy-ev',
+      op: 'events',
+      grantId,
+      runId: RUN_ID,
+      streamId: 'stream-legacy-1',
+    })
+
+    while (!chunks.some(c => c.done === true) && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    expect(contentTypes.length).toBeGreaterThanOrEqual(2)
+    expect(contentTypes.every(ct => ct === 'application/json')).toBe(true)
+    expect(chunks.flatMap(c => (c.events as { name: string }[] | undefined) ?? []).map(e => e.name)).toEqual([
+      'line',
+      'exit',
+    ])
+  })
+
+  test('consecutive stdin calls stay ordered without waiting for the previous postRes RTT', async () => {
+    const dir = scratchDir()
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'stdin-fast') })
+    const stdinTimes: { line: string; at: number }[] = []
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () => new Response('', { status: 404 }),
+      stdin: (_runId, raw) => {
+        stdinTimes.push({ line: String((raw as { line?: unknown }).line ?? ''), at: Date.now() })
+        return { status: 200, body: { ok: true } }
+      },
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: { 'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } } },
+        },
+      } as Config,
+      links: { link: () => null, onChange: () => () => {} },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    const openGrant = await calls.openForNode('server-1', { session: SID_MASTER })
+    const grantId = (openGrant.body as { grantId: string }).grantId
+    const grant = calls.authorizeForNode('server-1', grantId)
+    if (!grant) throw new Error('expected grant')
+    grant.runs.add(RUN_ID)
+
+    const RES_DELAY_MS = 80
+    let pushReq: ((req: PilotBridgeRequest) => void) | null = null
+    const responses = new Map<string, number>()
+
+    const slowResLink: Pick<Link, 'fetch' | 'state'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-bridge') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                pushReq = req =>
+                  controller.enqueue(new TextEncoder().encode(`event: req\ndata: ${JSON.stringify(req)}\n\n`))
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        if (path.startsWith('/api/node/pilot-bridge/res/')) {
+          await new Promise(r => setTimeout(r, RES_DELAY_MS))
+          const reqId = path.split('/').pop() as string
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as { status: number }
+          responses.set(reqId, parsed.status)
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        return new Response('', { status: 404 })
+      },
+    }
+
+    const listeners = new Set<(id: string) => void>()
+    const runner = createPilotBridgeRunner({
+      links: {
+        link: id => (id === 'server-1' ? (slowResLink as Link) : null),
+        onChange: fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      },
+      pilotCalls: calls,
+      log: () => {},
+    })
+    onTestFinished(() => runner.close())
+
+    for (const fn of listeners) fn('server-1')
+    const waitDeadline = Date.now() + 2000
+    while (!pushReq && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    if (!pushReq) throw new Error('expected bridge stream')
+    const sendReq: (req: PilotBridgeRequest) => void = pushReq
+
+    const t0 = Date.now()
+    sendReq({ id: 'req-stdin-fast-1', op: 'stdin', grantId, runId: RUN_ID, body: JSON.stringify({ line: 'first' }) })
+    sendReq({ id: 'req-stdin-fast-2', op: 'stdin', grantId, runId: RUN_ID, body: JSON.stringify({ line: 'second' }) })
+
+    while (stdinTimes.length < 2 && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    const deliveryElapsed = Date.now() - t0
+    expect(stdinTimes.map(x => x.line)).toEqual(['first', 'second'])
+    expect(deliveryElapsed).toBeLessThan(RES_DELAY_MS - 20)
+
+    while (responses.size < 2 && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 5))
+    }
+    expect(responses.get('req-stdin-fast-1')).toBe(200)
+    expect(responses.get('req-stdin-fast-2')).toBe(200)
+  })
+})
+
+describe('new grant resumes earlier call fork for same origin and device (#1031)', () => {
+  test('resumes fork for same origin and calling device after grant ends, while refusing other origin, other device, unknown session, and live origin', async () => {
+    const dir = scratchDir()
+    const FORK_1 = '44444444-5555-6666-7777-888888888888'
+    const FORK_LOCAL = '55555555-6666-7777-8888-999999999999'
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'atlas-master') })
+    const server2Item = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: join(dir, 'atlas-server2'),
+    })
+    const localStarts: Record<string, unknown>[] = []
+    const remoteStarts: Record<string, unknown>[] = []
+
+    const fakeLocal: NodePilotCall = {
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async raw => {
+        localStarts.push(raw as Record<string, unknown>)
+        return { status: 200, body: { ok: true, id: RUN_ID } }
+      },
+      events: () => {
+        const initLine = JSON.stringify({
+          line: JSON.stringify({ type: 'system', subtype: 'init', session_id: FORK_1 }),
+        })
+        const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    }
+
+    const fakeServer2Link: Pick<Link, 'fetch' | 'state' | 'onState'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      onState: () => () => {},
+      async fetch(path: string, init?: RequestInit) {
+        if (path === '/api/node/pilot-call/check') {
+          return new Response(JSON.stringify({ ok: true, cwd: server2Item.cwd, profile: 'default' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (path === '/api/node/pilot-call/start') {
+          remoteStarts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          return new Response(JSON.stringify({ ok: true, id: RUN_ID }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (path === `/api/node/pilot-call/${RUN_ID}/events`) {
+          const initLine = JSON.stringify({
+            line: JSON.stringify({ type: 'system', subtype: 'init', session_id: FORK_LOCAL }),
+          })
+          const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }
+
+    const calls = createNodePilotCalls({
+      cfg: {
+        nodes: {
+          id: 'laptop',
+          devices: {
+            'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+            'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+          },
+        },
+      } as Config,
+      links: {
+        link: id => (id === 'server-2' ? (fakeServer2Link as unknown as Link) : null),
+        onChange: () => () => {},
+      },
+      port: () => 12422,
+      log: () => {},
+      stateDir: dir,
+      localPilotCall: fakeLocal,
+      ownItems: () => [masterItem],
+      remoteItems: () => [server2Item],
+      masterId: () => 'laptop',
+    })
+    onTestFinished(() => calls.close())
+
+    // 1. server-1 opens grant A for SID_MASTER, forks FORK_1, and grant A ends.
+    const openA = await calls.openForNode('server-1', { session: SID_MASTER })
+    expect(openA.status).toBe(200)
+    const grantA = calls.authorizeForNode('server-1', (openA.body as { grantId: string }).grantId)
+    if (!grantA) throw new Error('expected grantA')
+    expect((await calls.startRun(grantA, { fork: true })).status).toBe(200)
+    await (await calls.events(grantA, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await calls.end(grantA)).status).toBe(200)
+
+    // 2. server-1 opens grant B for SID_MASTER and resumes FORK_1.
+    const openB = await calls.openForNode('server-1', { session: SID_MASTER })
+    expect(openB.status).toBe(200)
+    const grantB = calls.authorizeForNode('server-1', (openB.body as { grantId: string }).grantId)
+    if (!grantB) throw new Error('expected grantB')
+    const resumeOk = await calls.startRun(grantB, { fork: false, session: FORK_1 })
+    expect(resumeOk.status).toBe(200)
+    expect(localStarts.at(-1)).toMatchObject({ session: FORK_1, fork: false })
+
+    // 3. Unknown session and live origin session stay 403 on grant B.
+    expect((await calls.startRun(grantB, { fork: false, session: SID_UNLISTED })).status).toBe(403)
+    const liveOriginRes = await calls.startRun(grantB, { fork: false, session: SID_MASTER })
+    expect(liveOriginRes.status).toBe(403)
+    expect(await liveOriginRes.json()).toEqual({ ok: false, error: 'session not allowed for this call grant' })
+
+    // 4. Other origin on same device gets 403 for FORK_1.
+    const openOtherOrigin = await calls.openForNode('server-1', { device: 'server-2', session: SID_SERVER2 })
+    expect(openOtherOrigin.status).toBe(200)
+    const grantOtherOrigin = calls.authorizeForNode('server-1', (openOtherOrigin.body as { grantId: string }).grantId)
+    if (!grantOtherOrigin) throw new Error('expected grantOtherOrigin')
+    expect((await calls.startRun(grantOtherOrigin, { fork: false, session: FORK_1 })).status).toBe(403)
+
+    // 5. Other device with same origin gets 403 for FORK_1.
+    const openOtherDev = await calls.openForNode('server-2', { session: SID_MASTER })
+    expect(openOtherDev.status).toBe(200)
+    const grantOtherDev = calls.authorizeForNode('server-2', (openOtherDev.body as { grantId: string }).grantId)
+    if (!grantOtherDev) throw new Error('expected grantOtherDev')
+    expect((await calls.startRun(grantOtherDev, { fork: false, session: FORK_1 })).status).toBe(403)
+
+    // 6. Master-launched grants follow the same rule and stay isolated from remote node devices.
+    const openM1 = await calls.openLocal({ device: 'server-2', session: SID_SERVER2 })
+    expect(openM1.status).toBe(200)
+    const m1Body = (await openM1.json()) as { url: string; token: string }
+    const grantM1 = calls.authorize(m1Body.url.split('/').pop() as string, `Bearer ${m1Body.token}`)
+    if (!grantM1) throw new Error('expected grantM1')
+    expect((await calls.startRun(grantM1, { fork: true })).status).toBe(200)
+    await (await calls.events(grantM1, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await calls.end(grantM1)).status).toBe(200)
+
+    const openM2 = await calls.openLocal({ device: 'server-2', session: SID_SERVER2 })
+    expect(openM2.status).toBe(200)
+    const m2Body = (await openM2.json()) as { url: string; token: string }
+    const grantM2 = calls.authorize(m2Body.url.split('/').pop() as string, `Bearer ${m2Body.token}`)
+    if (!grantM2) throw new Error('expected grantM2')
+    const masterResume = await calls.startRun(grantM2, { fork: false, session: FORK_LOCAL })
+    expect(masterResume.status).toBe(200)
+    expect(remoteStarts.at(-1)).toMatchObject({ session: FORK_LOCAL, fork: false })
+
+    // server-1 grant for SID_SERVER2 cannot resume master's FORK_LOCAL, and master grant cannot resume server-1's FORK_1.
+    expect((await calls.startRun(grantOtherOrigin, { fork: false, session: FORK_LOCAL })).status).toBe(403)
+    expect((await calls.startRun(grantM2, { fork: false, session: FORK_1 })).status).toBe(403)
+  })
+
+  test('fork record survives restart over same stateDir, clears on revokeForNode, and expires with grant TTL', async () => {
+    const dir = scratchDir()
+    const grantsPath = join(dir, 'pilot-call-grants.json')
+    const FORK_PERSIST = '66666666-7777-8888-9999-aaaaaaaaaaaa'
+    const FORK_EXP = '77777777-8888-9999-aaaa-bbbbbbbbbbbb'
+    const masterItem = makeItem({ key: SID_MASTER, session: SID_MASTER, cwd: join(dir, 'atlas-master') })
+    const server2Item = makeItem({
+      key: `@server-2:${SID_SERVER2}`,
+      device: 'server-2',
+      session: SID_SERVER2,
+      cwd: join(dir, 'atlas-server2'),
+    })
+
+    const mkFakeLocal = (forkId: string): NodePilotCall => ({
+      check: async () => ({ status: 200, body: { ok: true, cwd: masterItem.cwd, profile: 'default' } }),
+      start: async () => ({ status: 200, body: { ok: true, id: RUN_ID } }),
+      events: () => {
+        const initLine = JSON.stringify({
+          line: JSON.stringify({ type: 'system', subtype: 'init', session_id: forkId }),
+        })
+        const body = `event: line\ndata: ${initLine}\n\nevent: exit\ndata: {"code":0,"stderr":""}\n\n`
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+      stdin: () => ({ status: 200, body: { ok: true } }),
+      mcpReply: () => ({ status: 200, body: { ok: true } }),
+      close: () => ({ status: 200, body: { ok: true } }),
+      uploadFiles: () => ({ status: 200, body: { ok: true, paths: {} } }),
+      deliverReport: async () => ({ status: 200, body: { ok: true, id: 'r1' } }),
+      deliverCallStart: async () => ({ status: 200, body: { ok: true, id: 's1' } }),
+      deliverCallEnd: async () => ({ status: 200, body: { ok: true, id: 'e1' } }),
+      closeAll: () => {},
+    })
+
+    const fakeServer2Link: Pick<Link, 'fetch' | 'state' | 'onState'> = {
+      state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+      onState: () => () => {},
+      async fetch(path: string) {
+        if (path === '/api/node/pilot-call/check') {
+          return new Response(JSON.stringify({ ok: true, cwd: server2Item.cwd, profile: 'default' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    }
+
+    const mkCalls = (stateDir: string, grantTtlMs: number, forkId: string) =>
+      createNodePilotCalls({
+        cfg: {
+          nodes: {
+            id: 'laptop',
+            devices: {
+              'server-1': { link: { kind: 'tailnet', address: '100.64.0.11', port: 12430 } },
+              'server-2': { link: { kind: 'tailnet', address: '100.64.0.12', port: 12430 } },
+            },
+          },
+        } as Config,
+        links: {
+          link: id => (id === 'server-2' ? (fakeServer2Link as unknown as Link) : null),
+          onChange: () => () => {},
+        },
+        port: () => 12422,
+        log: () => {},
+        stateDir,
+        localPilotCall: mkFakeLocal(forkId),
+        ownItems: () => [masterItem],
+        remoteItems: () => [server2Item],
+        masterId: () => 'laptop',
+        grantTtlMs,
+      })
+
+    // 1. Grant A creates FORK_PERSIST, grant A ends, instance restarts over same stateDir.
+    const calls1 = mkCalls(dir, 60_000, FORK_PERSIST)
+    const openA = await calls1.openForNode('server-1', { session: SID_MASTER })
+    expect(openA.status).toBe(200)
+    const grantA = calls1.authorizeForNode('server-1', (openA.body as { grantId: string }).grantId)
+    if (!grantA) throw new Error('expected grantA')
+    expect((await calls1.startRun(grantA, { fork: true })).status).toBe(200)
+    await (await calls1.events(grantA, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await calls1.end(grantA)).status).toBe(200)
+    calls1.close()
+
+    expect(existsSync(grantsPath)).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(grantsPath).mode & 0o777).toBe(0o600)
+    }
+    const persisted = JSON.parse(readFileSync(grantsPath, 'utf8')) as {
+      originForks?: Record<string, { origin: string; device: string; at: number }>
+    }
+    expect(persisted.originForks?.[FORK_PERSIST]?.origin).toBe(SID_MASTER)
+    expect(persisted.originForks?.[FORK_PERSIST]?.device).toBe('server-1')
+
+    const calls2 = mkCalls(dir, 60_000, FORK_PERSIST)
+    onTestFinished(() => calls2.close())
+    const openB = await calls2.openForNode('server-1', { session: SID_MASTER })
+    expect(openB.status).toBe(200)
+    const grantB = calls2.authorizeForNode('server-1', (openB.body as { grantId: string }).grantId)
+    if (!grantB) throw new Error('expected grantB')
+    expect((await calls2.startRun(grantB, { fork: false, session: FORK_PERSIST })).status).toBe(200)
+
+    const openOtherDev = await calls2.openForNode('server-2', { session: SID_MASTER })
+    const grantOtherDev = calls2.authorizeForNode('server-2', (openOtherDev.body as { grantId: string }).grantId)
+    if (!grantOtherDev) throw new Error('expected grantOtherDev')
+    expect((await calls2.startRun(grantOtherDev, { fork: false, session: FORK_PERSIST })).status).toBe(403)
+
+    const openOtherOrigin = await calls2.openForNode('server-1', { device: 'server-2', session: SID_SERVER2 })
+    const grantOtherOrigin = calls2.authorizeForNode('server-1', (openOtherOrigin.body as { grantId: string }).grantId)
+    if (!grantOtherOrigin) throw new Error('expected grantOtherOrigin')
+    expect((await calls2.startRun(grantOtherOrigin, { fork: false, session: FORK_PERSIST })).status).toBe(403)
+
+    calls2.revokeForNode('server-1')
+    const openAfterRevoke = await calls2.openForNode('server-1', { session: SID_MASTER })
+    const grantAfterRevoke = calls2.authorizeForNode('server-1', (openAfterRevoke.body as { grantId: string }).grantId)
+    if (!grantAfterRevoke) throw new Error('expected grantAfterRevoke')
+    expect((await calls2.startRun(grantAfterRevoke, { fork: false, session: FORK_PERSIST })).status).toBe(403)
+
+    // 2. TTL expiry in-process drops expired fork records before minting a new grant.
+    const expDir1 = scratchDir()
+    const shortCalls1 = mkCalls(expDir1, 30, FORK_EXP)
+    onTestFinished(() => shortCalls1.close())
+    const shortOpen1 = await shortCalls1.openForNode('server-1', { session: SID_MASTER })
+    const shortGrant1 = shortCalls1.authorizeForNode('server-1', (shortOpen1.body as { grantId: string }).grantId)
+    if (!shortGrant1) throw new Error('expected shortGrant1')
+    expect((await shortCalls1.startRun(shortGrant1, { fork: true })).status).toBe(200)
+    await (await shortCalls1.events(shortGrant1, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await shortCalls1.end(shortGrant1)).status).toBe(200)
+
+    await new Promise(r => setTimeout(r, 60))
+    const shortOpen2 = await shortCalls1.openForNode('server-1', { session: SID_MASTER })
+    const shortGrant2 = shortCalls1.authorizeForNode('server-1', (shortOpen2.body as { grantId: string }).grantId)
+    if (!shortGrant2) throw new Error('expected shortGrant2')
+    expect((await shortCalls1.startRun(shortGrant2, { fork: false, session: FORK_EXP })).status).toBe(403)
+
+    // 3. TTL expiry across restart prunes expired fork records from disk on load.
+    const expDir2 = scratchDir()
+    const expPath2 = join(expDir2, 'pilot-call-grants.json')
+    const shortCalls2 = mkCalls(expDir2, 30, FORK_EXP)
+    const expOpenA = await shortCalls2.openForNode('server-1', { session: SID_MASTER })
+    const expGrantA = shortCalls2.authorizeForNode('server-1', (expOpenA.body as { grantId: string }).grantId)
+    if (!expGrantA) throw new Error('expected expGrantA')
+    expect((await shortCalls2.startRun(expGrantA, { fork: true })).status).toBe(200)
+    await (await shortCalls2.events(expGrantA, RUN_ID, new Request('http://127.0.0.1/events'))).text()
+    expect((await shortCalls2.end(expGrantA)).status).toBe(200)
+    shortCalls2.close()
+
+    await new Promise(r => setTimeout(r, 60))
+    const restarted = mkCalls(expDir2, 60_000, FORK_EXP)
+    onTestFinished(() => restarted.close())
+    const afterExp = JSON.parse(readFileSync(expPath2, 'utf8')) as { originForks?: Record<string, unknown> }
+    expect(afterExp.originForks).toEqual({})
+    const restartedOpen = await restarted.openForNode('server-1', { session: SID_MASTER })
+    const restartedGrant = restarted.authorizeForNode('server-1', (restartedOpen.body as { grantId: string }).grantId)
+    if (!restartedGrant) throw new Error('expected restartedGrant')
+    expect((await restarted.startRun(restartedGrant, { fork: false, session: FORK_EXP })).status).toBe(403)
   })
 })

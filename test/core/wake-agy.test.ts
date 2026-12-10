@@ -3,7 +3,7 @@
 // `agySleeperPane`, `agySleepingOf`, `agyWoken`, `findAgySleeper`, and `agyProcessOf`.
 import { describe, expect, test } from 'bun:test'
 import { agyProcessOf } from '../../src/adapters/agy-processes.ts'
-import { agyDraft } from '../../src/core/dialogs/agy-dialogs.ts'
+import { agyDraft, agyFeedbackSurvey } from '../../src/core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../src/core/dialogs/input-box.ts'
 import {
   type AgySleeper,
@@ -48,10 +48,76 @@ describe('agyDraft', () => {
     const picker = [RULE, '> ', RULE, '❯ Option 1', 'Enter to select · ↑/↓ to navigate'].join('\n')
     expect(agyDraft(picker)).toBeNull()
 
+    const surveyFooter = [
+      RULE,
+      '> ',
+      RULE,
+      " How's the CLI experience so far? Help us improve:",
+      ' [1] Good  [2] Fine  [3] Bad  [0] Skip',
+    ].join('\n')
+    expect(agyDraft(surveyFooter)).toBeNull()
+
     const cut = [RULE, '> hello'].join('\n')
     expect(agyDraft(cut)).toBeNull()
 
     expect(agyDraft('plain shell output $ ')).toBeNull()
+  })
+})
+
+describe('agyFeedbackSurvey', () => {
+  const SURVEY = [" How's the CLI experience so far? Help us improve:", ' [1] Good  [2] Fine  [3] Bad  [0] Skip']
+
+  test('detects the exact HaTS survey fixture at the bottom of an agy pane', () => {
+    expect(agyFeedbackSurvey(SURVEY.join('\n'))).toBe(true)
+
+    const ansiSurvey = [
+      '● Done.',
+      `\x1b[38;5;8m${RULE}\x1b[0m`,
+      '\x1b[38;5;12m>\x1b[0m \x1b[2mAsk anything...\x1b[0m',
+      `\x1b[38;5;8m${RULE}\x1b[0m`,
+      `\x1b[1m${SURVEY[0]}\x1b[0m`,
+      `\x1b[38;5;14m${SURVEY[1]}\x1b[0m`,
+      `\x1b[38;5;8m${RULE}\x1b[0m`,
+      '? for shortcuts                                 Gemini 4 Neon · high',
+      '',
+    ].join('\n')
+    expect(agyFeedbackSurvey(ansiSurvey)).toBe(true)
+
+    const bareWithRules = ['● Done.', RULE, ...SURVEY, RULE].join('\n')
+    expect(agyFeedbackSurvey(bareWithRules)).toBe(true)
+  })
+
+  test('does not match when the user has typed text in the input box, or on real model questions and dialogs', () => {
+    const withDraft = [RULE, '> check the PR', RULE, ...SURVEY, '? for shortcuts   Gemini 4 Neon'].join('\n')
+    expect(agyFeedbackSurvey(withDraft)).toBe(false)
+
+    const modelQuestion = ['Which approach do you prefer?', ' [1] Option A  [2] Option B  [3] Option C  [0] Skip'].join(
+      '\n',
+    )
+    expect(agyFeedbackSurvey(modelQuestion)).toBe(false)
+
+    const numberedList = ['1. Yes, apply the patch', '2. No, keep it as is'].join('\n')
+    expect(agyFeedbackSurvey(numberedList)).toBe(false)
+
+    const permissionDialog = [
+      'Yes, allow tool call',
+      '❯ Allow once',
+      '  Deny',
+      'Enter to confirm · ↑/↓ to navigate',
+    ].join('\n')
+    expect(agyFeedbackSurvey(permissionDialog)).toBe(false)
+
+    const quotedInScrollback = [
+      ...SURVEY,
+      '● Continuing with the next task.',
+      RULE,
+      '> ',
+      RULE,
+      '? for shortcuts   Gemini 4 Neon',
+    ].join('\n')
+    expect(agyFeedbackSurvey(quotedInScrollback)).toBe(false)
+
+    expect(agyFeedbackSurvey([RULE, '> ', RULE, '? for shortcuts'].join('\n'))).toBe(false)
   })
 })
 

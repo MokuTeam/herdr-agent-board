@@ -8,12 +8,14 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { MovePack } from '../../src/core/move-device.ts'
+import { type MovePack, rekeyMovedWatch } from '../../src/core/move-device.ts'
 import type { LinkStatus, NodesConfig } from '../../src/core/nodes.ts'
+import type { ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import type { Item } from '../../src/core/types.ts'
+import type { WatchEntry } from '../../src/core/watches.ts'
 import type { MoveIn } from '../../src/services/move-in.ts'
 import type { MoveOut } from '../../src/services/move-out.ts'
-import { moveToDevice } from '../../src/services/nodes/move-device.ts'
+import { type MasterScheduleOps, moveToDevice } from '../../src/services/nodes/move-device.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const SHA = 'a'.repeat(64)
@@ -233,4 +235,388 @@ test('refusals use the device title when renamed (#601)', async () => {
     'local',
   )
   expect(already[0]).toMatchObject({ result: 'refused', why: 'it is on Work Laptop already' })
+
+  const unnamedNodes = {
+    ...NODES,
+    id: 'server-2',
+    devices: {
+      ...NODES.devices,
+      'server-1': { id: 'server-1', title: 'Local', link: { kind: 'direct', url: 'http://x' }, profiles: {} },
+      local: { id: 'local', title: 'LOCAL', link: null, profiles: {} },
+    },
+  } as unknown as NodesConfig
+  const alreadyUnnamed = await moveToDevice(
+    {
+      nodes: () => unnamedNodes,
+      link: () => null,
+      out: {} as MoveOut,
+      in: {} as MoveIn,
+      items: () => [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item],
+      rekeyThreads: () => {},
+      log: () => {},
+    },
+    [S],
+    'local',
+  )
+  expect(alreadyUnnamed[0]).toMatchObject({ result: 'refused', why: 'it is on server-2 already' })
+
+  const remoteLocalTitleOffline = await moveToDevice(
+    {
+      nodes: () => unnamedNodes,
+      link: () => ({
+        state: () => ({ state: 'offline', since: 0 }) as unknown as LinkStatus,
+        fetch: async () => ok({}),
+      }),
+      out: {} as MoveOut,
+      in: {} as MoveIn,
+      items: () => [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item],
+      rekeyThreads: () => {},
+      log: () => {},
+    },
+    [S],
+    'server-1',
+  )
+  expect(remoteLocalTitleOffline[0]).toMatchObject({ result: 'refused', why: 'server-1 is not reachable now' })
+})
+
+function memoryMasterSchedule(
+  initialEntries: ScheduleEntry[],
+  initialWatches: WatchEntry[],
+): {
+  ops: MasterScheduleOps
+  entries: Map<string, ScheduleEntry>
+  watches: Map<string, WatchEntry>
+} {
+  const entries = new Map(initialEntries.map(e => [e.id, structuredClone(e)]))
+  const watches = new Map(initialWatches.map(w => [w.id, structuredClone(w)]))
+  return {
+    entries,
+    watches,
+    ops: {
+      listEntries: () => [...entries.values()],
+      updateEntry(id, change) {
+        const cur = entries.get(id)
+        if (!cur) return undefined
+        const next = change(structuredClone(cur))
+        if (next === undefined) return undefined
+        if (next === null) {
+          entries.delete(id)
+          return null
+        }
+        entries.set(id, next)
+        return next
+      },
+      removeEntry(id) {
+        const cur = entries.get(id) ?? null
+        entries.delete(id)
+        return cur
+      },
+      listWatches: () => [...watches.values()],
+      rekeyWatch(id, oldKey, newKey, opts) {
+        const cur = watches.get(id)
+        if (!cur) return undefined
+        const next = rekeyMovedWatch(structuredClone(cur), oldKey, newKey, opts)
+        if (!next) return undefined
+        watches.set(id, next)
+        return next
+      },
+    },
+  }
+}
+
+test('node to master move re-keys master-held entries and watches without duplicating pack entries (#996)', async () => {
+  const S_OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const oldKey = `@server-1:${S}`
+  const nodePack: MovePack = {
+    ...PACK,
+    from: 'server-1',
+    entries: [
+      { id: 'n1', text: 'node-only reminder', next: 1000 },
+      { id: 'dup1', text: 'shared reminder', next: 2000 },
+    ],
+  }
+  const store = memoryMasterSchedule(
+    [
+      {
+        id: 'm1',
+        key: oldKey,
+        name: 'OldAtlas',
+        pane: 'w9:p1',
+        cwd: '/node/atlas',
+        why: 'node-offline',
+        tried: 100,
+        waited: 50,
+        gone: 1,
+        pendingSince: 90,
+        text: 'master held reminder',
+        next: 3000,
+        from: { key: oldKey, name: 'OldAtlas' },
+      },
+      { id: 'dup1', key: oldKey, name: 'OldAtlas', text: 'shared reminder', next: 2000 },
+      { id: 'mr1', key: oldKey, name: 'OldAtlas', text: '', next: 4000, kind: 'restart' },
+      { id: 'o1', key: `@server-1:${S_OTHER}`, name: 'Other', text: 'do not touch', next: 5000 },
+    ],
+    [
+      {
+        id: 'w1',
+        kind: 'watch',
+        key: oldKey,
+        name: 'OldAtlas',
+        pane: 'w9:p1',
+        cwd: '/node/atlas',
+        goneSince: 100,
+        text: 'wait ci',
+        next: 6000,
+        probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+      },
+      {
+        id: 'w2',
+        kind: 'watch',
+        key: `@server-1:${S_OTHER}`,
+        name: 'Other',
+        text: 'other watch',
+        next: 7000,
+        probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+      },
+    ],
+  )
+  const settledPacks: MovePack[] = []
+  const link = {
+    state: () => ({ state: 'online', since: 0 }) as unknown as LinkStatus,
+    fetch: async (path: string) => {
+      if (path === '/api/node/move/out') return ok({ ok: true, pack: nodePack, key: S, wasAwake: false })
+      if (path.startsWith(`/api/node/move/out/${S}/finish`)) return ok({ ok: true, notes: [] })
+      return new Response('', { status: 404 })
+    },
+  }
+  const localIn: MoveIn = {
+    check: async () => ({ ok: true, cwd: '/master/atlas', missing: [] }),
+    put: async () => ({ ok: true }),
+    commit: async () => ({ ok: true, cwd: '/master/atlas', launch: 'L1', notes: [] }),
+    settle: raw => {
+      const p = raw as MovePack
+      settledPacks.push(p)
+      return { ok: true, entries: p.entries.length }
+    },
+    launchState: () => 'done',
+  }
+  const opts = {
+    nodes: () => NODES,
+    link: () => link,
+    out: {} as MoveOut,
+    in: localIn,
+    items: () => [{ key: oldKey, session: S, name: 'Atlas', agent: 'claude' } as Item],
+    rekeyThreads: () => {},
+    masterSchedule: store.ops,
+    log: () => {},
+    startWaitMs: 2000,
+  }
+
+  const [dry] = await moveToDevice(opts, [oldKey], 'local', { dryRun: true })
+  expect(dry).toMatchObject({ result: 'plan', plan: { entries: 3, watches: 1 } })
+  expect(store.entries.get('m1')?.key).toBe(oldKey)
+
+  const [moved] = await moveToDevice(opts, [oldKey], 'local')
+  expect(moved).toMatchObject({ result: 'moved', newKey: S })
+  expect(moved?.notes).toContain('3 schedule entries moved')
+  expect(moved?.notes).toContain('1 watch moved')
+  expect(settledPacks[0]?.entries.map(e => e.id)).toEqual(['n1'])
+  expect(store.entries.get('m1')).toEqual({
+    id: 'm1',
+    key: S,
+    name: 'Atlas',
+    text: 'master held reminder',
+    next: 3000,
+    from: { key: S, name: 'Atlas' },
+  })
+  expect(store.entries.get('dup1')).toMatchObject({ key: S, name: 'Atlas', text: 'shared reminder' })
+  expect(store.entries.get('mr1')?.key).toBe(oldKey)
+  expect(store.entries.get('o1')?.key).toBe(`@server-1:${S_OTHER}`)
+  expect(store.watches.get('w1')).toMatchObject({
+    key: S,
+    name: 'Atlas',
+    cwd: '/master/atlas',
+    probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+  })
+  expect(store.watches.get('w1')?.pane).toBeUndefined()
+  expect(store.watches.get('w1')?.goneSince).toBeUndefined()
+  expect(store.watches.get('w2')?.key).toBe(`@server-1:${S_OTHER}`)
+})
+
+test('node to node move re-keys master-held entries to target node and drops duplicate master copy (#996)', async () => {
+  const S_OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const nodes2 = {
+    ...NODES,
+    devices: {
+      ...NODES.devices,
+      'server-2': { id: 'server-2', title: 'Server 2', link: { kind: 'direct', url: 'http://y' }, profiles: {} },
+    },
+  } as unknown as NodesConfig
+  const oldKey = `@server-1:${S}`
+  const newKey = `@server-2:${S}`
+  const nodePack: MovePack = {
+    ...PACK,
+    from: 'server-1',
+    entries: [
+      { id: 'n1', text: 'node-only reminder', next: 1000 },
+      { id: 'dup1', text: 'shared reminder', next: 2000 },
+    ],
+  }
+  const store = memoryMasterSchedule(
+    [
+      { id: 'm1', key: oldKey, name: 'OldAtlas', pane: 'w1:p1', cwd: '/s1/atlas', text: 'master held', next: 3000 },
+      { id: 'dup1', key: oldKey, name: 'OldAtlas', text: 'shared reminder', next: 2000 },
+      { id: 'o1', key: `@server-1:${S_OTHER}`, text: 'unrelated', next: 4000 },
+    ],
+    [],
+  )
+  const settledCounts: number[] = []
+  const linkFor = (id: string) => ({
+    state: () => ({ state: 'online', since: 0 }) as unknown as LinkStatus,
+    fetch: async (path: string, init: RequestInit = {}) => {
+      if (id === 'server-1') {
+        if (path === '/api/node/move/out') return ok({ ok: true, pack: nodePack, key: S, wasAwake: false })
+        if (path.startsWith(`/api/node/move/out/${S}/finish`)) return ok({ ok: true, notes: [] })
+      }
+      if (id === 'server-2') {
+        if (path === '/api/node/move/in/check') return ok({ ok: true, cwd: '/s2/atlas', missing: [] })
+        if (path === '/api/node/move/in/commit') return ok({ ok: true, cwd: '/s2/atlas', launch: 'L2', notes: [] })
+        if (path.startsWith('/api/node/move/in/launch/')) return ok({ state: 'done' })
+        if (path === '/api/node/move/in/settle') {
+          const body = JSON.parse(String(init.body ?? '{}')) as { pack?: MovePack }
+          const n = body.pack?.entries.length ?? 0
+          settledCounts.push(n)
+          return ok({ ok: true, entries: n })
+        }
+      }
+      return new Response('', { status: 404 })
+    },
+  })
+  const opts = {
+    nodes: () => nodes2,
+    link: (id: string) => linkFor(id),
+    out: {} as MoveOut,
+    in: {} as MoveIn,
+    items: () => [{ key: oldKey, session: S, name: 'Atlas', agent: 'claude' } as Item],
+    rekeyThreads: () => {},
+    masterSchedule: store.ops,
+    log: () => {},
+    startWaitMs: 2000,
+  }
+
+  const [dry] = await moveToDevice(opts, [oldKey], 'server-2', { dryRun: true })
+  expect(dry).toMatchObject({ result: 'plan', plan: { entries: 3, watches: 0 } })
+
+  const [moved] = await moveToDevice(opts, [oldKey], 'server-2')
+  expect(moved).toMatchObject({ result: 'moved', newKey })
+  expect(settledCounts).toEqual([2])
+  expect(moved?.notes).toContain('3 schedule entries moved')
+  expect(store.entries.get('m1')).toEqual({
+    id: 'm1',
+    key: newKey,
+    name: 'Atlas',
+    text: 'master held',
+    next: 3000,
+  })
+  expect(store.entries.has('dup1')).toBe(false)
+  expect(store.entries.get('o1')?.key).toBe(`@server-1:${S_OTHER}`)
+})
+
+test('master to node move carries pack entries and re-keys non-pack master entries and watches (#996)', async () => {
+  const S_OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const newKey = `@server-1:${S}`
+  const masterPack: MovePack = {
+    ...PACK,
+    from: 'laptop',
+    entries: [{ id: 'p1', text: 'plain carried', next: 1000 }],
+  }
+  const store = memoryMasterSchedule(
+    [
+      { id: 'p1', key: S, name: 'Atlas', text: 'plain carried', next: 1000 },
+      {
+        id: 'd1',
+        key: S,
+        name: 'Atlas',
+        pane: 'w1:p1',
+        cwd: '/m/atlas',
+        text: 'choose',
+        next: 2000,
+        decision: 'dec-1',
+      },
+      { id: 'r1', key: S, name: 'Atlas', text: '', next: 3000, kind: 'restart' },
+      { id: 'o1', key: S_OTHER, name: 'Other', text: 'other', next: 4000 },
+    ],
+    [
+      {
+        id: 'w1',
+        kind: 'watch',
+        key: S,
+        name: 'Atlas',
+        pane: 'w1:p1',
+        cwd: '/m/atlas',
+        text: 'wait deploy',
+        next: 5000,
+        probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+      },
+    ],
+  )
+  const localOut: MoveOut = {
+    pack: async () => ({ ok: true, pack: masterPack, key: S, wasAwake: false }),
+    file: () => join(dir, 't.jsonl'),
+    abort: async () => ({ ok: true, woken: false }),
+    finish: async () => {
+      store.ops.removeEntry('p1')
+      return { ok: true, notes: [] }
+    },
+  }
+  const link = {
+    state: () => ({ state: 'online', since: 0 }) as unknown as LinkStatus,
+    fetch: async (path: string, init: RequestInit = {}) => {
+      if (path === '/api/node/move/in/check') return ok({ ok: true, cwd: '/n/atlas', missing: [] })
+      if (path === '/api/node/move/in/commit') return ok({ ok: true, cwd: '/n/atlas', launch: 'L1', notes: [] })
+      if (path.startsWith('/api/node/move/in/launch/')) return ok({ state: 'done' })
+      if (path === '/api/node/move/in/settle') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { pack?: MovePack }
+        return ok({ ok: true, entries: body.pack?.entries.length ?? 0 })
+      }
+      return new Response('', { status: 404 })
+    },
+  }
+  const opts = {
+    nodes: () => NODES,
+    link: () => link,
+    out: localOut,
+    in: {} as MoveIn,
+    items: () => [{ key: S, session: S, name: 'Atlas', agent: 'claude' } as Item],
+    rekeyThreads: () => {},
+    masterSchedule: store.ops,
+    log: () => {},
+    startWaitMs: 2000,
+  }
+
+  const [dry] = await moveToDevice(opts, [S], 'server-1', { dryRun: true })
+  expect(dry).toMatchObject({ result: 'plan', plan: { entries: 2, watches: 1 } })
+
+  const [moved] = await moveToDevice(opts, [S], 'server-1')
+  expect(moved).toMatchObject({ result: 'moved', newKey })
+  expect(moved?.notes).toContain('2 schedule entries moved')
+  expect(moved?.notes).toContain('1 watch moved')
+  expect(store.entries.has('p1')).toBe(false)
+  expect(store.entries.get('d1')).toEqual({
+    id: 'd1',
+    key: newKey,
+    name: 'Atlas',
+    text: 'choose',
+    next: 2000,
+    decision: 'dec-1',
+  })
+  expect(store.entries.get('r1')?.key).toBe(S)
+  expect(store.entries.get('o1')?.key).toBe(S_OTHER)
+  expect(store.watches.get('w1')).toMatchObject({
+    key: newKey,
+    name: 'Atlas',
+    cwd: '/m/atlas',
+    probe: { cmd: 'true', everyMs: 60_000, timeoutMs: 5000 },
+  })
+  expect(store.watches.get('w1')?.pane).toBeUndefined()
 })

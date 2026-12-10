@@ -18,7 +18,9 @@ import { createDeviceStore, createNodeStore } from '../../src/adapters/node-stor
 import { LOGIN_COOKIE } from '../../src/core/access.ts'
 import type { BoardPayload } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
+import { fakeMokutabBridge } from '../support/fake-mokutab-bridge.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
@@ -37,18 +39,28 @@ const codexPane = (box: Sandbox, id: string): FakePane => ({
 })
 
 /** A fake herdr whose panes take a prompt and show a screen. */
-function herdrOf(box: Sandbox, panes: FakePane[]): void {
+function herdrOf(box: Sandbox, panes: FakePane[], agentStatus = 'idle'): void {
+  const first = panes[0]
   box.state({
     'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } },
-    'agent get': { result: { agent: { agent_status: 'idle' } } },
+    ...(first && { 'pane get': { result: { pane: first } } }),
+    'agent get': { result: { agent: { agent: first?.agent ?? 'codex', agent_status: agentStatus } } },
     'agent prompt': { result: {} },
     'pane read': { text: 'PS> the node screen\n' },
   })
 }
 
-/** What the node's door was asked since `from`, without the link's own status and stream. */
+/** What the node's door was asked since `from`, without the link's own status, stream and master-relay calls. */
 const askedSince = (requests: string[], from: number): string[] =>
-  requests.slice(from).filter(r => r !== 'GET /api/node/status' && r !== 'GET /api/events' && r !== 'GET /api/hello')
+  requests
+    .slice(from)
+    .filter(
+      r =>
+        r !== 'GET /api/node/status' &&
+        r !== 'GET /api/events' &&
+        r !== 'GET /api/hello' &&
+        !/^(GET|POST) \/api\/node\/master-relay(\/|$)/.test(r),
+    )
 
 const prompts = (box: Sandbox): string[][] => box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt')
 
@@ -106,6 +118,29 @@ function holding(dir: string, text: string): string[] {
 }
 
 describe('a node card through the master', () => {
+  test('a legacy Codex node success without a submission receipt stays visible on the master', async () => {
+    const pair = await nodePair({
+      panes: (_id, box) => [codexPane(box, 'p')],
+      masterCfg: { scheduleTickSec: 0.2 },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    herdrOf(pair.master.box, [])
+    await boardWhen(pair.master.url, board => keys(board).includes(K))
+    let attempts = 0
+    node.proxy.intercept = async (method, path) => {
+      if (method !== 'POST' || !path.endsWith('/message')) return null
+      attempts++
+      return Response.json({ ok: true })
+    }
+    const held = entry(pair.master.box, { id: 'd1d2d4', key: K, text: 'unconfirmed', next: Date.now() - 1000 })
+    await until(() => attempts >= 1)
+    await Bun.sleep(850)
+    expect(JSON.parse(readFileSync(held, 'utf8')).why).toBe('delivery-unknown')
+    expect(attempts).toBe(1)
+    expect(prompts(node.box)).toEqual([])
+  }, 30_000)
+
   test('actions, the sheet, files, uploads, schedule edits and reminders reach the node; desktop routes do not', async () => {
     const tunnelPort = await unusedPort()
     const masterWake = await fakeWake()
@@ -200,6 +235,11 @@ describe('a node card through the master', () => {
     expect(JSON.stringify(preview.body)).toContain('anna on the node')
     const stat = await answer(await post(at('/api/fs/stat'), { key: K, paths: [file] }))
     expect((stat.body.items as { exists: boolean }[])[0]?.exists).toBe(true)
+    const relStat = await answer(await post(at('/api/fs/stat'), { key: K, cwd: node.box.dir, paths: ['notes.txt'] }))
+    expect((relStat.body.items as { exists: boolean; path: string }[])[0]).toMatchObject({
+      exists: true,
+      path: file,
+    })
     expect(node.proxy.requests).toContain('POST /api/fs/preview')
     expect(node.proxy.requests).toContain('POST /api/fs/stat')
 
@@ -224,6 +264,26 @@ describe('a node card through the master', () => {
     expect(download.status).toBe(200)
     expect(download.headers.get('content-disposition')).toContain('pic.png')
     await download.body?.cancel()
+
+    // HTML quick look (#1006): POST mints via the node's /api/fs/preview through the door, GET serves from the master with HTML_CSP and no fs-token.
+    const htmlFile = join(node.box.dir, 'report.html')
+    const htmlBody = '<!doctype html><html><body><script>window.ok=1</script></body></html>'
+    writeFileSync(htmlFile, htmlBody)
+    const ownHtml = join(stateFolder(node.box), 'node', 'own.html')
+    writeFileSync(ownHtml, '<p>secret</p>')
+    expect((await post(at('/api/fs/html'), { key: K, path: ownHtml })).status).toBe(403)
+    const htmlMint = await answer(await post(at('/api/fs/html'), { key: K, path: htmlFile }))
+    expect(htmlMint.status, JSON.stringify(htmlMint.body)).toBe(200)
+    const htmlTicket = String(htmlMint.body.ticket ?? '')
+    expect(htmlTicket.length).toBeGreaterThan(0)
+    const htmlRes = await fetch(at(`/api/fs/html?ticket=${encodeURIComponent(htmlTicket)}`))
+    expect(htmlRes.status).toBe(200)
+    expect(htmlRes.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(htmlRes.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(htmlRes.headers.get('cache-control')).toBe('no-store')
+    expect(await htmlRes.text()).toBe(htmlBody)
+    expect((await fetch(at(`/api/fs/html?ticket=${encodeURIComponent(htmlTicket)}`))).status).toBe(403)
 
     // An upload lands in the node's uploads; the message carries the node's path.
     const name = 'заметки 100%.txt'
@@ -256,11 +316,15 @@ describe('a node card through the master', () => {
     expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(200)
     expect(existsSync(nodeEntry)).toBe(false)
 
-    // A reminder the master holds for the node's card goes through the node into its pane.
+    // A scheduled Codex reminder reaches the node, where missing native identity prevents submission.
     const held = entry(master.box, { id: 'd1d2d3', key: K, text: 'from the master', next: Date.now() - 1000 })
-    await until(() => prompts(node.box).some(c => c[3]?.includes('from the master')), 10_000)
-    await until(() => !existsSync(held), 5000)
+    await until(() => String(JSON.parse(readFileSync(held, 'utf8')).why ?? '').includes('journal'), 10_000)
+    expect(
+      node.proxy.received.some(r => r.request.endsWith('/message') && JSON.parse(r.body).verifyDelivery === true),
+    ).toBe(true)
+    expect(prompts(node.box).some(c => c[3]?.includes('from the master'))).toBe(false)
     expect(prompts(master.box)).toEqual([])
+    await post(at('/api/schedule'), { id: 'd1d2d3', op: 'cancel' })
 
     // The tunnel: its refusals first, the node never asked; what it lets through reaches the node.
     const caddy = viaCaddy(`http://127.0.0.1:${tunnelPort}`, `${LOGIN_COOKIE}=${LOGIN}`)
@@ -281,6 +345,14 @@ describe('a node card through the master', () => {
     })
     expect(away.status, await away.clone().text()).toBe(200)
     expect(prompts(node.box).at(-1)?.slice(2)).toEqual(['p', 'from the phone'])
+    const tunnelMint = await caddy.post('/api/fs/html', { key: K, path: htmlFile })
+    expect(tunnelMint.status).toBe(200)
+    const { ticket: tunnelTicket } = (await tunnelMint.json()) as { ticket: string }
+    const tunnelHtml = await caddy.get(`/api/fs/html?ticket=${encodeURIComponent(tunnelTicket)}`)
+    expect(tunnelHtml.status).toBe(200)
+    expect(tunnelHtml.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(tunnelHtml.headers.get('x-frame-options')).toBeNull()
+    expect(await tunnelHtml.text()).toBe(htmlBody)
 
     const route = routeTable(master.proc)
     expect(route[0]).toEqual({ method: 'ANY', path: '^\\/' })
@@ -312,16 +384,18 @@ describe('a node card through the master', () => {
     const sentMove = node.proxy.received.filter(r => r.request === 'POST /api/move')
     expect(sentMove.map(r => JSON.parse(r.body))).toEqual([{ targets: ['pane-p'], profile: 'nodework' }])
 
-    // Each side answers for its own (both refuse a session that is not Claude's, and say so), the
+    // Each side answers for its own (both refuse a working session and say so), the
     // node's outcome under the key the master asked for.
+    herdrOf(node.box, [codexPane(node.box, 'p')], 'working')
+    herdrOf(master.box, [codexPane(master.box, 'm')], 'working')
     const bulkSeen = node.proxy.requests.length
     const archived = await answer(await post(at('/api/archive'), { op: 'archive', keys: [K, 'pane-m'] }))
     expect(archived.status, JSON.stringify(archived.body)).toBe(409)
     expect(
       (archived.body.failed as { key: string; name: string; why: string }[]).map(f => [f.key, f.name, f.why]),
     ).toEqual([
-      [K, 'p', 'archive.why.notClaude'],
-      ['pane-m', 'm', 'archive.why.notClaude'],
+      [K, 'p', 'archive.why.working'],
+      ['pane-m', 'm', 'archive.why.working'],
     ])
     expect(askedSince(node.proxy.requests, bulkSeen)).toEqual(['POST /api/archive'])
 
@@ -405,6 +479,8 @@ describe('a node card through the master', () => {
     const stream = await fetch(streamAt(outside))
     expect(stream.status).toBe(200)
     expect(stream.headers.get('content-type')).toBe('text/event-stream')
+    expect(stream.headers.get('cache-control')).toBe('no-cache, no-transform')
+    expect(stream.headers.get('x-accel-buffering')).toBe('no')
     const reader = stream.body?.getReader()
     if (!reader) throw new Error('no stream')
     const decoder = new TextDecoder()
@@ -415,6 +491,23 @@ describe('a node card through the master', () => {
       seen += decoder.decode(next.value, { stream: true })
     }
     expect(node.proxy.requests.some(r => r.startsWith(`GET /api/term/pane-p/agent/stream`))).toBe(true)
+    // Proxied terminal input forwards x-term-order to the node.
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [codexPane(node.box, 'p')], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: { agent_status: 'idle' } } },
+      'agent prompt': { result: {} },
+      'pane read': { text: 'PS> the node screen\n' },
+      'pane send-text': { result: null },
+    })
+    const termInputRes = await post(
+      `${master.url}/api/term/${encodeURIComponent(K)}/agent/input`,
+      { session: null, steps: [{ text: 'hi' }] },
+      { 'x-term-order': 'c9:1' },
+    )
+    expect(termInputRes.status).toBe(200)
+    const sentInput = node.proxy.received.findLast(r => r.request === 'POST /api/term/pane-p/agent/input')
+    expect(sentInput?.headers['x-term-order']).toBe('c9:1')
+
     // The node forgets the master, as `board node forget` does: the stream ends.
     const store = createNodeStore({ dir: join(stateFolder(node.box), 'node') })
     const [held] = store.list()
@@ -460,7 +553,8 @@ describe('a node card through the master', () => {
       PAIR_ENV,
     )
     await until(async () => {
-      const res = await fetch(`${url}/api/nodes`)
+      const res = await fetch(`${url}/api/nodes`).catch(() => null)
+      if (!res?.ok) return false
       const devices = ((await res.json()) as { devices: { id: string; link: { reason?: string } | null }[] }).devices
       return devices.find(d => d.id === 'server-1')?.link?.reason === 'api'
     }, 10_000)
@@ -470,6 +564,173 @@ describe('a node card through the master', () => {
     expect([r.status, r.body]).toEqual([503, { error: 'node-api', device: 'server-1' }])
     expect(asked.filter(a => !a.endsWith('/api/hello'))).toEqual([])
   }, 30_000)
+
+  test('browser view proxies item.browser, tabs, stream with token swap, input and browserView off', async () => {
+    const bridge = await fakeMokutabBridge({
+      tabs: [
+        {
+          pane: 'p',
+          session: null,
+          mcp_session_started: '2026-12-07T17:00:00.000Z',
+          profile: 'work',
+          tab_id: 77,
+          window_id: 1,
+          url: 'https://node.example/',
+          title: 'Node Tab',
+          kind: 'lease',
+          since: '2026-12-07T17:01:00.000Z',
+          holder: { kind: 'agent', since: '2026-12-07T17:01:00.000Z' },
+        },
+      ],
+    })
+    onTestFinished(() => bridge.close())
+
+    const pair = await nodePair({
+      panes: (_id, box) => [{ ...codexPane(box, 'p'), started_at: '2026-12-07T16:50:00.000Z' }],
+      masterCfg: { browserView: { on: true, url: 'http://127.0.0.1:1' } },
+      nodeCfg: () => ({ browserView: { url: bridge.url, dataDir: bridge.dataDir } }),
+      env: { ...PAIR_ENV, BOARD_BROWSER_POLL_MS: '60' },
+    })
+    const { master } = pair
+    const node = pair.nodes[0]
+    if (!node) throw new Error('missing node')
+
+    // With only the node link open (no board page on master), node MUST NOT poll bridge (#1185).
+    await Bun.sleep(150)
+    expect(bridge.tabsCalls.length).toBe(0)
+
+    // Opening a real /api/events viewer on master triggers pageOpen -> node polls -> item.browser flows.
+    const eventsAc = new AbortController()
+    let eventsReader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    void fetch(`${master.url}/api/events`, { signal: eventsAc.signal }).then(async res => {
+      eventsReader = res.body?.getReader()
+      await eventsReader?.read().catch(() => {})
+    })
+    onTestFinished(() => {
+      eventsAc.abort()
+      void eventsReader?.cancel().catch(() => {})
+    })
+
+    const shown = await boardWhen(master.url, b => b.items.find(i => i.key === K)?.browser?.count === 1)
+    expect(shown.items.find(i => i.key === K)?.browser).toEqual({ count: 1, holder: 'agent' })
+
+    const outside = shown.fsToken
+    const inside = (await board(node.url)).fsToken
+
+    // GET /tabs requires fs-token (node's token rejected) and swaps token across the link.
+    expect((await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/tabs`)).status).toBe(403)
+    expect((await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/tabs?t=${inside}`)).status).toBe(403)
+    const tabsRes = await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/tabs?t=${outside}`)
+    expect(tabsRes.status).toBe(200)
+    const tabsBody = (await tabsRes.json()) as { tabs: { tab_id: number }[]; supported: boolean }
+    expect(tabsBody.supported).toBe(true)
+    expect(tabsBody.tabs.map(t => t.tab_id)).toEqual([77])
+
+    // Wrong GET op under browser is 405; POST without X-Board is 403.
+    expect((await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/other`)).status).toBe(405)
+    expect(
+      (
+        await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/input`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: null, type: 'take' }),
+        })
+      ).status,
+    ).toBe(403)
+
+    // GET /stream takes master fsToken outside and swaps to node fsToken inside.
+    expect(
+      (await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/stream?profile=work&tab_id=77&t=${inside}`))
+        .status,
+    ).toBe(403)
+    const streamRes = await fetch(
+      `${master.url}/api/browser/${encodeURIComponent(K)}/stream?profile=work&tab_id=77&t=${outside}`,
+    )
+    expect(streamRes.status).toBe(200)
+    const reader = streamRes.body?.getReader()
+    if (!reader) throw new Error('no stream')
+    const decoder = new TextDecoder()
+    let seen = ''
+    while (!seen.includes('"holder":"agent"')) {
+      const next = await reader.read()
+      if (next.done) throw new Error(`stream ended early: ${seen}`)
+      seen += decoder.decode(next.value, { stream: true })
+    }
+
+    // POST /input forwards session, take & mouse input and echoes x-browser-order over the link.
+    const took = await post(`${master.url}/api/browser/${encodeURIComponent(K)}/input`, {
+      session: null,
+      profile: 'work',
+      tab_id: 77,
+      type: 'take',
+    })
+    expect(took.status).toBe(200)
+    const orderedMouse = await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1', 'x-browser-order': 'np:1' },
+      body: JSON.stringify({
+        session: null,
+        profile: 'work',
+        tab_id: 77,
+        type: 'mouse',
+        event: 'down',
+        x: 10,
+        y: 20,
+        button: 'left',
+        click_count: 1,
+        modifiers: 0,
+      }),
+    })
+    expect(orderedMouse.status).toBe(200)
+    expect(orderedMouse.headers.get('x-browser-order')).toBe('np:1')
+    await until(() => bridge.inputs.some(i => i.msg.type === 'mouse'), 3000)
+
+    // Master page closing /stream closes the node's bridge stream and releases control.
+    await reader.cancel()
+    await until(() => bridge.inputs.some(i => i.msg.type === 'release') || bridge.releaseOnCloseCount >= 1, 5000)
+    const nodeCardPath = join(node.box.cards, 'pane-p.json')
+    await until(() => {
+      try {
+        const card = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as {
+          browserLog?: { op: string; reason?: string }[]
+        }
+        return card.browserLog?.some(e => e.op === 'release' && e.reason === 'close')
+      } catch {
+        return false
+      }
+    }, 5000)
+
+    // Reopen stream, then node forgets master -> proxied stream ends cleanly.
+    const streamRes2 = await fetch(
+      `${master.url}/api/browser/${encodeURIComponent(K)}/stream?profile=work&tab_id=77&t=${outside}`,
+    )
+    expect(streamRes2.status).toBe(200)
+    const reader2 = streamRes2.body?.getReader()
+    if (!reader2) throw new Error('no stream 2')
+    const store = createNodeStore({ dir: join(stateFolder(node.box), 'node') })
+    const [held] = store.list()
+    expect(store.forget(held?.id ?? '')).toBe(true)
+    const ended = await Promise.race([
+      (async () => {
+        for (;;) {
+          const next = await reader2.read().catch(() => ({ done: true as const, value: undefined }))
+          if (next.done) return true
+        }
+      })(),
+      Bun.sleep(5000).then(() => false),
+    ])
+    expect(ended).toBe(true)
+
+    // browserView: false on master disables proxy routes as 404.
+    const offPair = await nodePair({
+      masterCfg: { browserView: false },
+      panes: (_id, box) => [codexPane(box, 'p')],
+    })
+    const offTok = (await board(offPair.master.url)).fsToken
+    expect((await fetch(`${offPair.master.url}/api/browser/${encodeURIComponent(K)}/tabs?t=${offTok}`)).status).toBe(
+      404,
+    )
+  }, 60_000)
 })
 
 describe('without nodes', () => {
@@ -487,5 +748,68 @@ describe('without nodes', () => {
     await until(() => readFileSync(due, 'utf8') !== written, 10_000)
     expect(JSON.parse(readFileSync(due, 'utf8')).why).toBe('gone')
     expect(prompts(box)).toEqual([])
+  }, 30_000)
+})
+
+describe('node proxy idle delivery with Claude hook turn timestamps (#1183)', () => {
+  const RULE = '─'.repeat(40)
+  const claudeScreen = ['● done', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on'].join('\n')
+
+  test('idle entry reaches a working node Claude card once lastStopAt > lastPromptAt while card stays in working', async () => {
+    const claudePane = (box: Sandbox): FakePane => ({
+      pane_id: 'c',
+      agent: 'claude',
+      agent_session: { value: SID },
+      agent_status: 'working',
+      cwd: box.dir,
+    })
+    const pair = await nodePair({
+      panes: (_id, box) => [claudePane(box)],
+      masterCfg: { scheduleTickSec: 0.2 },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [claudePane(node.box)], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'working', agent_session: { value: SID } } } },
+      'agent read': { text: claudeScreen },
+      'agent prompt': { result: {} },
+    })
+    herdrOf(pair.master.box, [])
+    mkdirSync(node.box.cards, { recursive: true })
+    const cardPath = join(node.box.cards, `${SID}.json`)
+    writeFileSync(cardPath, JSON.stringify({ key: SID, lastPromptAt: 2000, lastStopAt: 1000 }))
+
+    const remoteSid = `@server-1:${SID}`
+    const whileBusy = await boardWhen(
+      pair.master.url,
+      b => !!b.items.find(i => i.key === remoteSid && i.status === 'working'),
+    )
+    const busyItem = whileBusy.items.find(i => i.key === remoteSid)
+    expect(busyItem?.column).toBe('work')
+    expect(busyItem?.promptFree).toBeUndefined()
+
+    const held = entry(pair.master.box, {
+      id: 'a11830',
+      key: remoteSid,
+      idle: true,
+      text: 'node idle message',
+      next: Date.now() - 1000,
+    })
+    await until(() => JSON.parse(readFileSync(held, 'utf8')).why === 'busy', 10_000)
+    await Bun.sleep(400)
+    expect(prompts(node.box)).toEqual([])
+
+    writeFileSync(cardPath, JSON.stringify({ key: SID, lastPromptAt: 2000, lastStopAt: 3000 }))
+    const whileFree = await boardWhen(
+      pair.master.url,
+      b => !!b.items.find(i => i.key === remoteSid && i.promptFree === true),
+    )
+    const freeItem = whileFree.items.find(i => i.key === remoteSid)
+    expect(freeItem?.status).toBe('working')
+    expect(freeItem?.column).toBe('work')
+
+    await until(() => prompts(node.box).length === 1, 10_000)
+    expect(prompts(node.box)).toEqual([['agent', 'prompt', 'c', '[board reminder] node idle message']])
   }, 30_000)
 })

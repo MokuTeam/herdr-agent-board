@@ -4,17 +4,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { Config, Item } from '../../src/core/types.ts'
 
-export type RunnerMode =
-  | 'open'
-  | 'send'
-  | 'answer'
-  | 'server'
-  | 'cli'
-  | 'scheduler'
-  | 'compactor'
-  | 'write'
-  | 'detached'
-  | 'wake-io'
+export type RunnerMode = 'open' | 'send' | 'answer' | 'server' | 'cli' | 'scheduler' | 'write' | 'detached' | 'wake-io'
 
 // The input a test handed over: each mode reads the fields its test wrote.
 type RunnerInput = {
@@ -31,7 +21,7 @@ type RunnerInput = {
   failPatch?: boolean
   /** send's options (services/actions.ts): a message's `pictures`, say. */
   options?: { free?: boolean; draft?: boolean; pictures?: boolean }
-  opts?: { look?: boolean; anyway?: boolean }
+  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean }
 }
 const input = <T = RunnerInput>(): T => JSON.parse(process.env.TEST_INPUT ?? 'null') as T
 const send = (message: unknown): void => {
@@ -49,14 +39,16 @@ const mode = process.argv[2]
 if (mode === 'open') {
   await import('../../src/entrypoints/open.ts')
 } else if (mode === 'send') {
-  const { send: sendText } = await import('../../src/services/actions.ts')
+  const { send: sendText, sendUrgent } = await import('../../src/services/actions.ts')
   const { defaultDeps } = await import('../../src/services/deps.ts')
   const { item, cfg, text, options, opts } = input()
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   if (cfg.language) (await import('../../src/core/lang.ts')).useLanguage(cfg.language)
-  console.log(
-    JSON.stringify(await sendText(defaultDeps(cfg), item, text, options || opts ? { ...options, ...opts } : undefined)),
-  )
+  const { urgent, ...sendOpts } = opts ?? {}
+  const out = urgent
+    ? await sendUrgent(defaultDeps(cfg), item, text)
+    : await sendText(defaultDeps(cfg), item, text, options || opts ? { ...options, ...sendOpts } : undefined)
+  console.log(JSON.stringify(out))
 } else if (mode === 'answer') {
   // services/answer.ts against the fake herdr: a question form, a permission prompt, or one own answer typed.
   const { answerPermission, answerQuestions, paneIO } = await import('../../src/services/answer.ts')
@@ -115,6 +107,8 @@ if (mode === 'open') {
     // Never this computer's idle time: presence detection hears nothing unless a test says so
     // (TEST_PRESENCE_OBS: a file with the observation), every TEST_PRESENCE_MS when given.
     ...(Number(process.env.TEST_PRESENCE_MS) > 0 && { presenceIntervalMs: Number(process.env.TEST_PRESENCE_MS) }),
+    // TEST_PRESENCE_DESKTOP=0: a computer without a desktop (a headless master, #788); a desktop otherwise.
+    presenceDesktop: () => process.env.TEST_PRESENCE_DESKTOP !== '0',
     presenceObserve: async () => {
       const file = process.env.TEST_PRESENCE_OBS
       return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { idleSec: null, locked: null }
@@ -149,17 +143,14 @@ if (mode === 'open') {
   const { defaultDeps } = await import('../../src/services/deps.ts')
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   useLanguage('en')
-  startScheduler({ deps: defaultDeps(input(), (text: string) => send({ log: text })) })
+  const cfg = input<Config>()
+  startScheduler({ deps: defaultDeps(cfg, (text: string) => send({ log: text })) })
   send({ ready: true })
-} else if (mode === 'compactor') {
-  // Auto-compact (#378) on its own, as the board runs it beside the scheduler.
-  const { useLanguage } = await import('../../src/core/lang.ts')
-  const { startCompactor } = await import('../../src/services/compactor.ts')
-  const { defaultDeps } = await import('../../src/services/deps.ts')
-  // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
-  useLanguage('en')
-  startCompactor({ deps: defaultDeps(input(), (text: string) => send({ log: text })) })
-  send({ ready: true })
+  // `{ cfg }`: a change to the live config, as a save in Settings makes it.
+  process.on('message', message => {
+    const next = (message as { cfg?: Partial<Config> } | null)?.cfg
+    if (next) Object.assign(cfg, next)
+  })
 } else if (mode === 'write') {
   const { existsSync } = await import('node:fs')
   const { writeCard } = await import('../../src/adapters/cards.ts')

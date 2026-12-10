@@ -10,6 +10,7 @@ import type { DeviceView } from '../core/nodes.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
 import type { CaseReminder, SessionLive } from '../core/work-cases.ts'
+import { NOTIFY_BY } from '../core/work-threads.ts'
 import type { CaseResolvers } from './work-cases.ts'
 
 /** The board's items as far as a case needs them. */
@@ -88,7 +89,12 @@ export function liveOf(keys: readonly string[], items: readonly Known[] | null):
 
 /** A schedule entry that is a reminder of the session's own (not a thread or team notice, a sleep or a restart). */
 const isReminder = (e: Pick<ScheduleEntry, 'by' | 'kind'>): boolean =>
-  e.by !== 'threads' && e.by !== 'team' && e.by !== 'asks' && e.kind !== 'sleep' && e.kind !== 'restart'
+  e.by !== 'threads' &&
+  e.by !== NOTIFY_BY &&
+  e.by !== 'team' &&
+  e.by !== 'asks' &&
+  e.kind !== 'sleep' &&
+  e.kind !== 'restart'
 
 const reminderOf = (e: ScheduleEntry, parked: boolean): CaseReminder => ({
   session: e.key,

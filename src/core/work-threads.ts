@@ -12,7 +12,7 @@
 
 import { switched, switchedOff, withField } from './feature-switch.ts'
 import { readModel } from './launch/model.ts'
-import { DEVICE_ID, LOCAL } from './node-key.ts'
+import { DEVICE_ID, LOCAL, parseNodeKey } from './node-key.ts'
 import { MAX_TEXT } from './schedule-rules.ts'
 import type { CaseSessionView } from './work-cases.ts'
 
@@ -32,6 +32,8 @@ export type Party =
   | { kind: 'session'; key: string; name: string }
   | { kind: 'peer'; peer: string; name: string; agent?: string }
 
+export type SessionParty = Extract<Party, { kind: 'session' }>
+
 export type EntryType = 'note' | 'ask' | 'answer' | 'system'
 
 /** The head fields an entry may change. `assignee` and `parent` null: cleared. */
@@ -43,9 +45,12 @@ export interface EntrySet {
   assignee?: Party | null
   parent?: string | null
   lane?: string
+  /** Lane was only the creator's default (not given by --lane or --to) (#903). */
+  laneDefault?: true
   /** Case files (#488, core/work-cases.ts): the case's outside reference (null: cleared), and where it stands. */
   ref?: string | null
   state?: string
+  continueLocal?: boolean
   /** Verification on or off (#492); `verifyLane`: turned on by `verify.lanes`. */
   verify?: boolean
   verifyLane?: true
@@ -73,6 +78,8 @@ export interface ThreadLink {
 
 /** A file of an entry: copied into the state folder (`ref`, relative to it), so a deleted worktree does not take it along. */
 export interface ThreadFile {
+  id?: string
+  plaintextSha256?: string
   name: string
   size: number
   ref: string
@@ -98,6 +105,8 @@ export interface ThreadEntry {
   closed?: number
   /** On a shared thread (#394): how far it got to the peers, or where it came from (EntryOut). */
   out?: EntryOut
+  /** Sessions directly notified when this entry was written (#1192). */
+  notified?: SessionParty[]
 }
 
 /**
@@ -224,6 +233,7 @@ export interface ThreadHead {
   /** Case files (#488): present only once set, so a board without them gives the heads it always gave. */
   ref?: string
   state?: CaseState
+  continueLocal?: boolean
   /** Verification (#492): absent on a thread that never had it, so such a head is as it always was. */
   verify?: VerifyHead
 }
@@ -743,7 +753,16 @@ export function applyEntry(head: ThreadHead, entry: ThreadEntry): ThreadHead {
   if (s.title !== undefined) next.title = s.title
   if (s.summary !== undefined && !proposes) next.summary = s.summary
   if (s.lane !== undefined) next.lane = s.lane
-  if (s.assignee !== undefined) next.assignee = s.assignee
+  if (s.assignee !== undefined) {
+    next.assignee = s.assignee
+    if (
+      head.continueLocal &&
+      head.assignee?.kind === 'session' &&
+      parseNodeKey(head.assignee.key) &&
+      !isSession(s.assignee, head.assignee.key)
+    )
+      next.continueLocal = false
+  }
   if (s.parent !== undefined) next.parent = s.parent
   if (s.status !== undefined) {
     if (proposes) {
@@ -767,10 +786,18 @@ export function applyEntry(head: ThreadHead, entry: ThreadEntry): ThreadHead {
     if (s.ref) next.ref = s.ref
     else delete next.ref
   }
+  if (s.continueLocal !== undefined) next.continueLocal = s.continueLocal
   if (s.state !== undefined) next.state = { text: s.state, at: entry.at, by: entry.author }
   const verify = foldVerify(head, next, s)
   if (verify) next.verify = verify
   return next
+}
+
+/** Whether the thread's lane is still only the creator's default (never set via --lane or --to, nor changed later) (#903). */
+export function laneIsDefault(entries: readonly ThreadEntry[]): boolean {
+  const first = entries.find(e => e.type === 'system' && e.n === 1)
+  if (!first?.set?.laneDefault) return false
+  return !entries.some(e => e.id !== first.id && e.set?.lane !== undefined)
 }
 
 /**
@@ -889,6 +916,7 @@ export function entryWords(
   if (s.verify !== undefined) parts.push(`verify ${s.verify ? 'on' : 'off'}`)
   if (s.accept) parts.push(`accept: ${s.accept}`)
   if (s.verifier) parts.push(`starting verifier ${s.verifier.name}`)
+  if (e.notified?.length) parts.push(`notified: ${e.notified.map(partyName).join(', ')}`)
   const peer = e.author.kind === 'peer'
   const said = (t: string): string => (peer ? quotedPeer(t) : t)
   if (e.type === 'ask') parts.push(`asks the owner: ${said(e.text)}`)
@@ -1082,6 +1110,47 @@ export function digestLine(items: readonly DigestItem[]): string {
 
 /** The tag a thread event is typed with, from the scheduler's `from`: `[board reminder from threads]`. */
 export const EVENT_FROM = { key: 'threads', name: 'threads' } as const
+/** The `by` of a direct `--notify` delivery (#1192): does not collide with the watch digest's pending entry. */
+export const NOTIFY_BY = 'threads-notify'
+
+/**
+ * The immediate notification line for a `--notify` entry (#1192):
+ * `<author> in <key> #<n>: <body> (reply: board thread post <key> ...; full: board thread show <key> --since <n-1>)`
+ * Bounded to `MAX_TEXT` with control characters stripped.
+ */
+export function notifyLine(
+  head: Pick<ThreadHead, 'key' | 'title' | 'status'>,
+  entry: Pick<ThreadEntry, 'n' | 'author' | 'type' | 'text' | 'set' | 'files' | 'links'>,
+): string {
+  const author = partyName(entry.author) || 'owner'
+  const prefix = `${author} in ${head.key} #${entry.n}: `
+  const since = Math.max(0, entry.n - 1)
+  const suffix = ` (reply: board thread post ${head.key} ...; full: board thread show ${head.key} --since ${since})`
+  const s = entry.set ?? {}
+  let body: string
+  if (entry.type === 'system' && entry.n === 1 && s.title) {
+    body = `created (${s.status ?? head.status}): ${s.title}${entry.text ? ` · ${entry.text}` : ''}`
+  } else {
+    const statusWord = s.status ? (s.hold ? `${s.status} (held for verification)` : s.status) : ''
+    if (entry.text) {
+      if (statusWord && s.summary) body = `${statusWord}: ${s.summary} · ${entry.text}`
+      else if (statusWord) body = `${statusWord}: ${entry.text}`
+      else if (s.summary) body = `${s.summary} · ${entry.text}`
+      else body = entry.text
+    } else if (statusWord && s.summary) body = `${statusWord}: ${s.summary}`
+    else if (statusWord && s.waitingOn) body = `${statusWord}: ${s.waitingOn}`
+    else if (statusWord) body = statusWord
+    else if (s.summary) body = s.summary
+    else if (s.waitingOn) body = `waiting on: ${s.waitingOn}`
+    else if (entry.files?.length)
+      body = `attached ${entry.files.length === 1 ? `file ${entry.files[0]?.name}` : `${entry.files.length} files`}`
+    else if (entry.links?.length) body = `link ${entry.links[0]?.url}`
+    else body = head.title || 'update'
+  }
+  const cleanBody = cleanText(body, Number.POSITIVE_INFINITY) || head.title || 'update'
+  const bodyMax = Math.max(8, MAX_TEXT - prefix.length - suffix.length)
+  return `${prefix}${clip(cleanBody, bodyMax)}${suffix}`
+}
 
 // ------------------------------------------------------------------ the routes (5.3)
 
@@ -1123,10 +1192,21 @@ export const CASES_BRIEF =
   '  A case you hold: post --state "<where it stands, what next>" before you stop; board thread brief <key> reads one.'
 
 /** The brief's block while threads are on and agents take part (5.2): at most BRIEF_MAX characters. */
-export function threadsBrief(cfg?: Pick<ThreadsConfig, 'cases'> | null): string {
+export function threadsBrief(cfg?: Pick<ThreadsConfig, 'cases'> | null, mcp = false): string {
+  if (mcp) {
+    return [
+      '- threads / thread: work handed to you as a thread (a key like atlas-12) is reported there, not by messaging whoever handed it out; they hear one line.',
+      '  `threads` op `list` (mine, lane), `show` (key, last, since), `changes`; `thread` op `new`, `post` (key, status, summary, text, files, notify to ping sessions at once), `ask` (key, text), `set`, `watch`. See the agent-board-threads skill.',
+      ...(cfg?.cases
+        ? [
+            '  A case you hold (CLI): `board thread post <key> --state "<where it stands, what next>"` before stopping; `board thread brief <key>` reads one.',
+          ]
+        : []),
+    ].join('\n')
+  }
   return [
     '- board thread: work handed to you as a thread (a key like atlas-12) is reported in that thread, not in a message to whoever handed it out; they hear one line.',
-    '  board thread post <key> [--status doing|waiting|done] [--summary "<one line>"] [--file <report>] ["<note>"]: progress and results, a long report as --file. board thread ask <key> "<question>": it needs the owner. board thread --help for the rest; the agent-board-threads skill for handing work out by thread.',
+    '  board thread post <key> [--status doing|waiting|done] [--summary "<one line>"] [--file <report>] [--notify <session>] ["<note>"]: progress, results, or ping a session at once. board thread ask <key> "<question>": needs the owner. board thread --help for more; agent-board-threads skill for handing work out.',
     ...(cfg?.cases ? [CASES_BRIEF] : []),
   ].join('\n')
 }

@@ -201,6 +201,10 @@ export class MiniElement extends MiniNode {
   get children(): MiniElement[] {
     return this.childNodes.filter((c): c is MiniElement => c instanceof MiniElement)
   }
+  /** A <select>'s options, which react-dom reads to mark the chosen one; none for another element. */
+  get options(): MiniElement[] | undefined {
+    return this.tagName === 'SELECT' ? this.querySelectorAll('option') : undefined
+  }
   /** Read back as its text only. */
   get innerHTML(): string {
     return this.textContent

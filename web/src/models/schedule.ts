@@ -54,6 +54,7 @@ const WAITS: Record<string, string> = {
 
 /** Why a due entry has not gone out yet; nothing while it is not waiting. A restart: how it stands. */
 export function pendingText(e: ScheduleEntry, t: Translator): string {
+  if (e.why === 'delivery-unknown') return t('sched.codexDeliveryUnknown')
   if (e.kind === 'restart') return restartText(e, t)
   if (!e.pendingSince) return ''
   const why = e.why
@@ -121,6 +122,8 @@ export function entryView(
 export function entryText(e: { kind?: unknown; text: string }, t: Translator): string {
   if (e.kind === 'restart') return e.text ? `${t('restart.entry')}: ${e.text}` : t('restart.entry')
   if (e.kind === 'sleep') return t('sleep.entry')
+  if (e.kind === 'call-start' || e.kind === 'call-start-update') return `${t('call.started')}: ${callTitle(e.text)}`
+  if (e.kind === 'call-end') return `${t('call.ended')}: ${callTitle(e.text)}`
   return e.kind === 'call' ? `${t('notice.call')}: ${callTitle(e.text)}` : e.text
 }
 

@@ -6,17 +6,19 @@
 // the board's route table is the same, and the local hello is byte for byte main's.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { createNodeStore } from '../../src/adapters/node-store.ts'
+import { relayMatch } from '../../src/core/master-relay.ts'
 import { doorRefusal, NODE_API } from '../../src/core/node-door.ts'
 import { NODE_PORT } from '../../src/core/nodes.ts'
 import { REMOTE_API } from '../../src/core/remote.ts'
+import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
+import { NODE_ONLY_ROUTES, routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
 
 const TOKEN_A = 'A'.repeat(43)
 const TOKEN_B = 'B'.repeat(43)
@@ -163,6 +165,35 @@ const mainHello = (): string =>
  * through the door, or refused, by accident.
  */
 const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'refused'][]> = {
+  // The master relay (#764): first in a node's own table but for the NetSuite store's check (#860),
+  // never the door's; what it passes up to
+  // the master is no path of the door's, so a master never asks a node for its own threads.
+  'ANY ^\\/api\\/': [
+    ['GET', '/api/threads', 'refused'],
+    ['GET', '/api/threads/events', 'refused'],
+    ['POST', '/api/threads/atlas-1', 'refused'],
+  ],
+  // Passkey window loopback guard for master-scoped settings on a node (#887): local only.
+  'ANY ^\\/api\\/master\\/team\\/confirm\\/': [
+    ['GET', '/api/master/team/confirm/AAAAAAAAAAAAAAAAAAAAAA', 'refused'],
+    ['POST', '/api/master/team/confirm/AAAAAAAAAAAAAAAAAAAAAA', 'refused'],
+  ],
+  // The NetSuite session store (#860): a bridge on this computer, with its token; a node's own route
+  // (first, before the relay) checks it and passes the rest up to its master's store.
+  'ANY ^\\/api\\/ns-sessions(?:\\/|$)': [
+    ['GET', '/api/ns-sessions/list', 'refused'],
+    ['POST', '/api/ns-sessions/entry', 'refused'],
+  ],
+  'POST /api/ns-sessions/entry': [['POST', '/api/ns-sessions/entry', 'refused']],
+  'GET /api/ns-sessions/entry': [['GET', '/api/ns-sessions/entry', 'refused']],
+  'POST /api/ns-sessions/touch': [['POST', '/api/ns-sessions/touch', 'refused']],
+  'POST /api/ns-sessions/dead': [['POST', '/api/ns-sessions/dead', 'refused']],
+  'POST /api/ns-sessions/lock': [['POST', '/api/ns-sessions/lock', 'refused']],
+  'POST /api/ns-sessions/unlock': [['POST', '/api/ns-sessions/unlock', 'refused']],
+  'GET /api/ns-sessions/list': [['GET', '/api/ns-sessions/list', 'refused']],
+  'GET /api/ns-sessions/events': [['GET', '/api/ns-sessions/events', 'refused']],
+  'POST /api/ns-sessions/forget': [['POST', '/api/ns-sessions/forget', 'refused']],
+  'POST /api/ns-sessions/notify': [['POST', '/api/ns-sessions/notify', 'refused']],
   'GET /api/setup': [['GET', '/api/setup', 'refused']],
   'GET /api/process': [['GET', '/api/process', 'refused']],
   'GET /api/hello': [['GET', '/api/hello', 'door']],
@@ -176,6 +207,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/fs/dirs': [['POST', '/api/fs/dirs', 'door']],
   'POST /api/fs/stat': [['POST', '/api/fs/stat', 'door']],
   'POST /api/fs/preview': [['POST', '/api/fs/preview', 'door']],
+  'POST /api/fs/html': [['POST', '/api/fs/html', 'door']],
   'POST /api/fs/open': [['POST', '/api/fs/open', 'refused']],
   'POST ^\\/api\\/fs\\/': [
     ['POST', '/api/fs/list', 'refused'],
@@ -183,6 +215,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   ],
   'POST /api/open-url': [['POST', '/api/open-url', 'refused']],
   'GET /api/fs/raw': [['GET', '/api/fs/raw', 'door']],
+  'GET /api/fs/html': [['GET', '/api/fs/html', 'door']],
   'GET /api/fs/download': [['GET', '/api/fs/download', 'door']],
   'POST /api/upload': [['POST', '/api/upload', 'door']],
   'GET ^\\/uploads\\/(\\d{4}-\\d{2}-\\d{2})\\/([^/]+)$': [['GET', '/uploads/2026-11-21/a.png', 'door']],
@@ -220,6 +253,14 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
     ['POST', '/api/term/x1/agent/focus', 'refused'],
     ['POST', '/api/term/x1/agent/stream', 'refused'],
   ],
+  'ANY ^\\/api\\/browser\\/': [
+    ['GET', '/api/browser/x1/tabs', 'door'],
+    ['GET', '/api/browser/x1/stream', 'door'],
+    ['POST', '/api/browser/x1/input', 'door'],
+    ['POST', '/api/browser/x1/tabs', 'refused'],
+    ['GET', '/api/browser/x1/input', 'refused'],
+    ['GET', '/api/browser/x1/other', 'refused'],
+  ],
   'ANY ^\\/api\\/session\\/([^/]+)(?:\\/(\\w+))?$': [
     ['GET', '/api/session/x1', 'door'],
     ['POST', '/api/session/x1/wake', 'door'],
@@ -235,27 +276,37 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET ^\\/api\\/session\\/([^/]+)\\/helper\\/([A-Za-z0-9-]{1,120})$': [
     ['GET', '/api/session/x1/helper/h1', 'refused'],
   ],
-  'POST ^\\/api\\/session\\/([^/]+)\\/(answer|permit|archive|workspace|fork|stop|sendnow)$': [
+  'POST ^\\/api\\/session\\/([^/]+)\\/(answer|permit|archive|workspace|fork|handoff|stop|sendnow)$': [
     ['POST', '/api/session/x1/answer', 'door'],
     ['POST', '/api/session/x1/permit', 'door'],
     ['POST', '/api/session/x1/archive', 'door'],
     ['POST', '/api/session/x1/workspace', 'door'],
     ['POST', '/api/session/x1/fork', 'door'],
+    ['POST', '/api/session/x1/handoff', 'door'],
     ['POST', '/api/session/x1/stop', 'door'],
     ['POST', '/api/session/x1/sendnow', 'door'],
   ],
   'POST ^\\/api\\/session\\/([^/]+)\\/(mokupilot)$': [['POST', '/api/session/x1/mokupilot', 'refused']],
   'POST ^\\/api\\/session\\/([^/]+)\\/aside$': [['POST', '/api/session/x1/aside', 'door']],
-  'POST ^\\/api\\/session\\/([^/]+)\\/(focus|wake|sleep|restart|message)$': [
+  // board switch (#1117): the master asks a node's board to move its session; the card's commit and
+  // the recovery of a move cut short are the node's own command's, never the door's.
+  'POST ^\\/api\\/session\\/([^/]+)\\/switch$': [['POST', '/api/session/x1/switch', 'door']],
+  'POST /api/switch/commit': [['POST', '/api/switch/commit', 'refused']],
+  'POST /api/switch/recover': [['POST', '/api/switch/recover', 'refused']],
+  'POST ^\\/api\\/session\\/([^/]+)\\/(focus|wake|sleep|restart|message|urgent)$': [
     ['POST', '/api/session/x1/focus', 'refused'],
     ['POST', '/api/session/x1/wake', 'door'],
     ['POST', '/api/session/x1/sleep', 'door'],
     ['POST', '/api/session/x1/restart', 'door'],
     ['POST', '/api/session/x1/message', 'door'],
+    ['POST', '/api/session/x1/urgent', 'door'],
   ],
   'POST ^\\/api\\/session\\/([^/]+)\\/(\\w+)$': [
     ['POST', '/api/session/x1/rename', 'door'],
     ['POST', '/api/session/x1/card', 'door'],
+    ['POST', '/api/session/x1/callstart', 'door'],
+    ['POST', '/api/session/x1/callend', 'door'],
+    ['POST', '/api/session/x1/callreport', 'door'],
     ['POST', '/api/session/x1/other', 'refused'],
   ],
   // For the board on this computer only (core/remote.ts localOnly), and the rest of the board's
@@ -266,8 +317,14 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/links/log': [['GET', '/api/links/log', 'refused']],
   'GET /api/mokupilot': [['GET', '/api/mokupilot', 'refused']],
   'POST /api/mokupilot': [['POST', '/api/mokupilot', 'refused']],
+  'POST /api/mokupilot/launch': [['POST', '/api/mokupilot/launch', 'refused']],
   'GET /api/presence': [['GET', '/api/presence', 'refused']],
   'POST /api/presence': [['POST', '/api/presence', 'refused']],
+  // The board's MCP (#813): this computer's own sessions only, never a master's.
+  'ANY /mcp': [
+    ['POST', '/mcp', 'refused'],
+    ['GET', '/mcp', 'refused'],
+  ],
   // the away journal (#489) is this computer's owner's, as presence is: phase 1 stays local
   'GET /api/journal': [['GET', '/api/journal', 'refused']],
   'POST /api/journal': [['POST', '/api/journal', 'refused']],
@@ -277,20 +334,43 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/team/threads': [['GET', '/api/team/threads', 'refused']],
   'GET ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)$': [['GET', '/api/team/threads/team/general', 'refused']],
   'POST /api/team/post': [['POST', '/api/team/post', 'refused']],
+  'POST /api/team/upload': [['POST', '/api/team/upload', 'refused']],
+  'GET ^\\/api\\/team\\/files\\/([^/]+)\\/([^/]+)\\/([^/]+)\\/([^/]+)$': [
+    ['GET', '/api/team/files/team/general/id/photo.png', 'refused'],
+  ],
+  'POST /api/team/react': [['POST', '/api/team/react', 'refused']],
+  'POST /api/team/agent-react': [['POST', '/api/team/agent-react', 'refused']],
   'POST ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)\\/(assign|release|mute|unmute)$': [
     ['POST', '/api/team/threads/team/general/mute', 'refused'],
   ],
   'POST /api/team/listen': [['POST', '/api/team/listen', 'refused']],
   'GET /api/team/agents': [['GET', '/api/team/agents', 'refused']],
+  // The peers' agent directories (#832) and the owner's service agents (#819): Team stays local.
+  'GET /api/team/directory': [['GET', '/api/team/directory', 'refused']],
   'POST /api/team/agents': [['POST', '/api/team/agents', 'refused']],
+  'POST /api/team/services': [['POST', '/api/team/services', 'refused']],
   'POST /api/team/draft': [['POST', '/api/team/draft', 'refused']],
   'POST ^\\/api\\/team\\/draft\\/([^/]+)\\/(send|discard)$': [['POST', '/api/team/draft/d1/send', 'refused']],
   'POST /api/team/trust': [['POST', '/api/team/trust', 'refused']],
   'POST ^\\/api\\/team\\/threads\\/team\\/([^/]+)\\/members$': [
     ['POST', '/api/team/threads/team/general/members', 'refused'],
   ],
+  // A team channel's delete, leave and restore (#855): the owner's, as its members are.
+  'POST ^\\/api\\/team\\/threads\\/team\\/([^/]+)\\/delete$': [
+    ['POST', '/api/team/threads/team/general/delete', 'refused'],
+  ],
+  'POST ^\\/api\\/team\\/threads\\/team\\/([^/]+)\\/leave$': [
+    ['POST', '/api/team/threads/team/general/leave', 'refused'],
+  ],
+  'POST ^\\/api\\/team\\/threads\\/team\\/([^/]+)\\/restore$': [
+    ['POST', '/api/team/threads/team/general/restore', 'refused'],
+  ],
   'GET /api/team/welcome': [['GET', '/api/team/welcome', 'refused']],
   'POST /api/team/welcome': [['POST', '/api/team/welcome', 'refused']],
+  'ANY /api/owner-services': [
+    ['GET', '/api/owner-services', 'refused'],
+    ['POST', '/api/owner-services', 'refused'],
+  ],
   'GET /api/team/passkeys': [['GET', '/api/team/passkeys', 'refused']],
   'POST /api/team/passkeys': [['POST', '/api/team/passkeys', 'refused']],
   'GET /api/team/confirm': [['GET', '/api/team/confirm', 'refused']],
@@ -310,7 +390,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/time': [['POST', '/api/time', 'refused']],
   'GET /api/time-settings': [['GET', '/api/time-settings', 'refused']],
   'POST /api/time-settings': [['POST', '/api/time-settings', 'refused']],
-  'GET /api/spend': [['GET', '/api/spend', 'refused']],
+  'GET /api/spend': [['GET', '/api/spend', 'door']],
   'POST /api/calendar-reminders': [['POST', '/api/calendar-reminders', 'refused']],
   'GET /api/calendar': [['GET', '/api/calendar', 'refused']],
   'POST /api/calendar': [['POST', '/api/calendar', 'refused']],
@@ -388,12 +468,23 @@ describe('the master door', () => {
         expect([method, raw, refused === null ? 'door' : 'refused']).toEqual([method, raw, door])
         // Through the door: a refused one is the door's 404. An allowed one reaches the board: a GET
         // answers as the web board answers it (hello aside, which has its own test), a POST is not
-        // the door's 404.
+        // the door's 404. A GET the node's own page passes up to its master (#786, the relay's
+        // table: the launch options) is the node's own answer on the door, which has no relay; the
+        // page's is the master's, and no master holds the relay's stream here.
         const [status, text] = await said(method === 'GET' ? master.get(raw) : master.post(raw, {}))
         if (door === 'refused') expect([method, raw, status, text]).toEqual([method, raw, 404, NOT_FOUND])
         else if (method === 'POST')
           expect([method, raw, status === 404 && text === NOT_FOUND]).toEqual([method, raw, false])
-        else if (raw !== '/api/hello')
+        else if (relayMatch(method, raw, () => true)?.kind === 'table') {
+          expect([method, raw, status]).toEqual([method, raw, 200])
+          const [pageStatus, pageText] = await said(fetch(url + raw))
+          expect([method, raw, pageStatus, JSON.parse(pageText).error]).toEqual([
+            method,
+            raw,
+            503,
+            'node-master-offline',
+          ])
+        } else if (raw !== '/api/hello')
           expect([method, raw, status, text]).toEqual([method, raw, ...(await said(fetch(url + raw)))])
       }
     }
@@ -432,6 +523,43 @@ describe('the master door', () => {
     expect(await answer(master.post('/api/sleep', { keys: [] }, { 'x-board': '' }))).toEqual([403, { error: 'header' }])
   })
 
+  test('HTML quick look ticket round trip through the door (#1006): POST mints, GET serves with HTML_CSP and sandbox, single use, own files refused', async () => {
+    const htmlFile = join(box.dir, 'report.html')
+    const htmlBody = '<!doctype html><html><body><script>window.x=1</script></body></html>'
+    writeFileSync(htmlFile, htmlBody)
+    const ownHtml = join(nodeFolder(box), 'own.html')
+    writeFileSync(ownHtml, '<p>secret</p>')
+
+    expect(await answer(master.post('/api/fs/html', { path: htmlFile }, { 'x-board': '' }))).toEqual([
+      403,
+      { error: 'header' },
+    ])
+    expect((await master.post('/api/fs/html', { path: ownHtml })).status).toBe(403)
+    expect(await answer(master.post('/api/fs/%68tml', { path: htmlFile }))).toEqual([404, { error: 'not found' }])
+    expect(await answer(master.get('/api/fs/%68tml?ticket=abc'))).toEqual([404, { error: 'not found' }])
+
+    const [mintStatus, mintBody] = await answer(master.post('/api/fs/html', { path: htmlFile }))
+    expect(mintStatus).toBe(200)
+    const { ticket } = mintBody as { ticket: string }
+    expect(typeof ticket).toBe('string')
+    expect(ticket.length).toBeGreaterThan(0)
+
+    const served = await master.get(`/api/fs/html?ticket=${encodeURIComponent(ticket)}`)
+    expect(served.status).toBe(200)
+    expect(served.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(served.headers.get('content-security-policy')).toBe(HTML_CSP)
+    expect(HTML_CSP).toMatch(/sandbox allow-scripts allow-popups(;|$)/)
+    expect(HTML_CSP).not.toMatch(/allow-same-origin/)
+    expect(served.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(served.headers.get('cache-control')).toBe('no-store')
+    expect(await served.text()).toBe(htmlBody)
+
+    expect(await answer(master.get(`/api/fs/html?ticket=${encodeURIComponent(ticket)}`))).toEqual([
+      403,
+      { error: 'ticket' },
+    ])
+  })
+
   test("GET /api/node/status on the door: the node's facts; the web board has no such route", async () => {
     const [status, body] = await answer(master.get('/api/node/status'))
     expect(status).toBe(200)
@@ -455,6 +583,40 @@ describe('the master door', () => {
     // The web board answers it as any path it has no route for.
     const none = await answer(fetch(`${url}/api/no-such-route`))
     expect(await answer(fetch(`${url}/api/node/status`))).toEqual(none)
+  })
+
+  test("POST /api/node/master-flags through the door (#775): kept beside the config, the node's page shows them as the master's", async () => {
+    const flags = {
+      master: 'laptop',
+      on: ['presence', 'watches', 'todos'],
+      presence: { state: 'away', since: 1000, by: 'user', mode: 'auto' },
+    }
+    expect(await answer(master.post('/api/node/master-flags', flags))).toEqual([200, { ok: true }])
+    const kept = JSON.parse(readFileSync(join(stateFolder(box), 'node', 'master-flags.json'), 'utf8'))
+    expect(kept).toMatchObject(flags)
+    // The user's presence where the node's hooks read it.
+    expect(JSON.parse(readFileSync(join(stateFolder(box), 'presence.json'), 'utf8'))).toEqual({
+      state: 'away',
+      since: 1000,
+      by: 'user',
+    })
+    let shown = ''
+    for (const deadline = Date.now() + 5000; Date.now() < deadline; await Bun.sleep(20)) {
+      const [, board] = await answer(fetch(`${url}/api/board`, { headers: { 'x-board': '1' } }))
+      shown = (board as { masterFlags?: { on: string[] } }).masterFlags?.on.join() ?? ''
+      if (shown) break
+    }
+    expect(shown).toBe('presence,watches,todos')
+    // Not the door's: the web board has no such route.
+    expect(
+      (
+        await fetch(`${url}/api/node/master-flags`, {
+          method: 'POST',
+          headers: { 'x-board': '1', 'content-type': 'application/json' },
+          body: '{}',
+        })
+      ).status,
+    ).not.toBe(200)
   })
 
   test('the Host must name loopback, any port; a request with an Origin is refused, before the token', async () => {
@@ -590,8 +752,12 @@ describe('without node', () => {
     const url = `http://127.0.0.1:${webPort}`
     const reloads = (): number => proc.messages.filter(m => (m as { reloaded?: boolean }).reloaded).length
 
-    // The same table, in the same order, as the board with `node`: the door adds no route to it.
-    expect(routeTable(proc)).toEqual(nodeTable)
+    // The same table, in the same order, as the board with `node` without the three routes only a
+    // node puts first: the NetSuite store's check of its bridge's token (#860), the passkey
+    // loopback guard for master-scoped settings (#887), then the master relay (#764). The door
+    // adds no route to it.
+    expect(nodeTable.slice(0, NODE_ONLY_ROUTES.length)).toEqual(NODE_ONLY_ROUTES)
+    expect(routeTable(proc)).toEqual(nodeTable.slice(NODE_ONLY_ROUTES.length))
     expect(await (await fetch(`${url}/api/hello`)).text()).toBe(mainHello())
     expect(await listens(doorPort)).toBe(false)
     if (defaultFree) expect(await listens(NODE_PORT)).toBe(false)

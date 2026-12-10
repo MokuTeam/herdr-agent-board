@@ -1,14 +1,17 @@
 // The side-panel shell the session sheet, the categories, the schedule, the archive and the profiles share: an
 // aside with a grip, the head and the panel's content, and the edges that resize it. Where it sits,
-// how it moves and the one-open-at-a-time rule are the shared place's (components/panel/place.ts
+// how it moves and which panels can share the screen are the shared place's (components/panel/place.ts
 // and motion.ts); `open` asks for it, `onClose` hears when it closed itself or gave way to another.
-import type { ReactNode, Ref } from 'react'
+import { type ReactNode, type Ref, useLayoutEffect } from 'react'
+import { useCardWindow } from '../../hooks/useCardWindow.ts'
 import type { DropHandlers } from '../../hooks/useFileDrop.ts'
 import { usePanel } from '../../hooks/usePanel.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import type { CardWindowKind } from '../../models/card-window.ts'
 import type { Edge } from '../../models/panel-layout.ts'
 import { EDGES, edgeChrome, type PanelChrome } from '../../models/panel-motion.ts'
 import { classNames } from '../class-names.ts'
+import { CardWindowSwitch } from './CardWindowSwitch.tsx'
 import { type PanelBack, PanelHead } from './PanelHead.tsx'
 
 export type { PanelBack }
@@ -95,22 +98,38 @@ interface ShellProps {
 
 export interface PanelProps extends ShellProps {
   open: boolean
+  cardWindow?: CardWindowKind
   onClose(): void
   /** The element the panel is about (the session's card): kept in its place on screen while the board makes room. */
   about?: () => Element | null
 }
 
-export function Panel({ open, onClose, about, ...shell }: PanelProps) {
-  const panel = usePanel({ open, onClose, about })
+export function Panel({ open, onClose, about, cardWindow, ...shell }: PanelProps) {
+  const choice = useCardWindow(cardWindow)
+  const modal = choice?.view === 'modal'
+  const tool = shell.kind === 'team' || shell.kind === 'threads' || shell.kind === 'schedule' ? shell.kind : undefined
+  const panel = usePanel({ open, modal, chat: shell.kind === 'session', tool, onClose, about })
+  const { ref, shown } = panel
+  useLayoutEffect(() => {
+    if (open && modal && shown && !ref.current?.contains(document.activeElement))
+      ref.current?.focus({ preventScroll: true })
+  }, [open, modal, shown, ref])
   return (
     <PanelView
       {...shell}
-      shown={panel.shown}
+      tools={
+        <>
+          {shell.tools}
+          {(open || panel.shown) && choice?.toggle && <CardWindowSwitch view={choice.view} onToggle={choice.toggle} />}
+        </>
+      }
+      modal={modal}
+      shown={panel.shown && (!modal || open)}
       chrome={panel.chrome}
       over={panel.over}
       menuOpen={panel.menuOpen}
       asideRef={panel.ref}
-      onPlace={panel.togglePlaceMenu}
+      onPlace={modal ? undefined : panel.togglePlaceMenu}
       onClose={panel.close}
     />
   )
@@ -119,12 +138,13 @@ export function Panel({ open, onClose, about, ...shell }: PanelProps) {
 export interface PanelViewProps extends ShellProps {
   /** In the page: from opening until it has left. */
   shown: boolean
+  modal?: boolean
   chrome: PanelChrome
   /** Docked at a side, the board makes it no room (the board keeps clear of it all the same, styles/beside.css). */
   over?: boolean
   menuOpen: boolean
   asideRef?: Ref<HTMLElement>
-  onPlace?: (button: HTMLElement) => void
+  onPlace?: ((button: HTMLElement) => void) | undefined
   onClose?: () => void
 }
 
@@ -141,6 +161,7 @@ export function PanelView(props: PanelViewProps) {
     measure = 'reading',
     children,
     shown,
+    modal = false,
     chrome,
     over = false,
     menuOpen,
@@ -156,7 +177,9 @@ export function PanelView(props: PanelViewProps) {
       id={id}
       aria-hidden={!shown}
       aria-label={t(label)}
-      data-dock={chrome.mode}
+      role={modal ? 'dialog' : undefined}
+      tabIndex={modal ? -1 : undefined}
+      data-dock={modal ? 'modal' : chrome.mode}
       data-measure={measure === 'full' ? 'full' : undefined}
       ref={asideRef}
       {...drop}
@@ -169,15 +192,14 @@ export function PanelView(props: PanelViewProps) {
           tools={tools}
           glyph={chrome.glyph}
           menuOpen={menuOpen}
+          hidePlace={modal}
           closeId={closeId}
           onPlace={onPlace}
           onClose={onClose}
         />
         {children}
       </div>
-      {EDGES.map(edge => (
-        <PanelEdge key={edge} edge={edge} chrome={chrome} />
-      ))}
+      {!modal && EDGES.map(edge => <PanelEdge key={edge} edge={edge} chrome={chrome} />)}
     </aside>
   )
 }

@@ -112,6 +112,12 @@ case " $* " in
       *" disable --now "*|*" stop "*) rm -f "$FAKE/state/user-active" ;;
       *" start "*|*" restart "*|*" enable --now "*) if [ "$rc" = 0 ]; then : > "$FAKE/state/user-active"; fi ;;
     esac ;;
+  *)
+    case "$1" in
+      mask) if [ "$rc" = 0 ]; then : > "$FAKE/state/masked-$2"; fi ;;
+      unmask) if [ "$rc" = 0 ]; then rm -f "$FAKE/state/masked-$2"; fi ;;
+      is-enabled) if [ -f "$FAKE/state/masked-$2" ]; then echo masked; exit 1; else echo static; exit 0; fi ;;
+    esac ;;
 esac
 exit $rc
 `,
@@ -295,6 +301,7 @@ export function fakeRoot(mode: 'include' | 'plain', opts: { node?: boolean; rela
       join(dir, 'proc', 'meminfo'),
       'MemTotal:        8148000 kB\nMemAvailable:    7300000 kB\nSwapTotal:       0 kB\n',
     )
+    writeFileSync(join(dir, 'proc', 'mounts'), '/dev/vda1 / ext4 rw,relatime 0 0\n')
     for (const [name, text] of Object.entries(INSTALLERS)) writeFileSync(join(dir, 'installers', name), text)
   }
   if (opts.relay) {

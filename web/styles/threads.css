@@ -176,6 +176,8 @@ button.wt-who:active { transform: scale(0.96); }
 .wt-share-note { flex: 1 1 100%; order: 9; color: var(--label-3); font-size: 11.5px; }
 .wt-out { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; color: var(--label-3); font-size: 11.5px; }
 .wt-notice-text .wt-out { margin-top: 0; }
+.wt-notified { display: inline-flex; align-items: center; margin-top: 4px; color: var(--label-3); font-size: 11.5px; }
+.wt-notice-text .wt-notified { margin-top: 0; margin-left: 6px; }
 .wt-out-held { color: var(--orange); }
 .wt-out-refused { color: var(--red); }
 .wt-out-copy { color: color-mix(in srgb, var(--purple) 78%, var(--label)); }

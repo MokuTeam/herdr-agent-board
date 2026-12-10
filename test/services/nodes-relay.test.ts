@@ -3,13 +3,14 @@
 // 'cert' before sending bearer token including message-only pinning errors, wrong host-key,
 // missing master key, and EN/RU device row rendering).
 import { describe, expect, onTestFinished, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, connect as netConnect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateDoorCert } from '../../src/adapters/door-cert.ts'
 import { createDeviceStore, type DeviceStore } from '../../src/adapters/node-store.ts'
 import { t as translate } from '../../src/core/lang.ts'
+import { NODE_API } from '../../src/core/node-door.ts'
 import type { DeviceConfig, LinkConfig } from '../../src/core/nodes.ts'
 import { RELAY_SOCKETS_DIR } from '../../src/core/relay-texts.ts'
 import { createLink, type Link, type LinkDeps } from '../../src/services/nodes/link.ts'
@@ -270,6 +271,127 @@ describe('createLink with relayPipeDeps', () => {
     } finally {
       unixProxy.close()
       rogueDoor.stop(true)
+      rmSync(socketsDir, { recursive: true, force: true })
+    }
+  })
+
+  test('createLink with relayPipeDeps reuses TLS connections across sequential requests', async () => {
+    const ssh = await useFakeSsh()
+    ssh.state({ ssh: { mode: 'forward' } })
+    const socketsDir = mkdtempSync(join(tmpdir(), 'board-relay-reuse-'))
+    const cert = generateDoorCert('mac-1')
+    const token = 'S'.repeat(43)
+    const door = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      tls: { cert: cert.cert, key: cert.key },
+      fetch(req) {
+        const path = new URL(req.url).pathname
+        if (path === '/api/hello') return Response.json({ node: { api: NODE_API, id: 'mac-1', claimed: true } })
+        if (path === '/api/node/status') {
+          return Response.json({
+            api: NODE_API,
+            id: 'mac-1',
+            version: '0.1.0',
+            commit: 'a'.repeat(40),
+            platform: 'linux',
+            arch: 'x64',
+            cpus: 4,
+            memTotalMb: 4096,
+            memAvailableMb: 2048,
+            load: [0.1, 0.1, 0.1],
+            sessions: { awake: 0, working: 0, asleep: 0 },
+            launches: 0,
+            workRootFreeMb: 10000,
+            profiles: [],
+            agents: [],
+            programs: [],
+            at: Date.now(),
+          })
+        }
+        if (path === '/api/events') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(
+                  new TextEncoder().encode(
+                    `data: ${JSON.stringify({
+                      items: [],
+                      launches: [],
+                      categories: [],
+                      swatches: [],
+                      columns: [],
+                      schedules: [],
+                      scheduleLog: [],
+                      version: '0.1.0',
+                      stale: false,
+                      fsToken: 'fs-1',
+                    })}\n\n`,
+                  ),
+                )
+              },
+            }),
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        if (path === '/api/term/s1/input' && req.method === 'POST') return Response.json({ ok: true })
+        return new Response('not found', { status: 404 })
+      },
+    })
+    let unixConns = 0
+    const sockPath = join(socketsDir, 'mac-1.sock')
+    const doorPort = door.port ?? 0
+    const unixProxy = createServer(client => {
+      unixConns += 1
+      const peer = netConnect(doorPort, '127.0.0.1')
+      client.pipe(peer)
+      peer.pipe(client)
+      client.on('error', () => peer.destroy())
+      peer.on('error', () => client.destroy())
+    })
+    await new Promise<void>(r => unixProxy.listen(sockPath, r))
+    await until(
+      () => existsSync(sockPath),
+      v => v,
+    )
+    try {
+      const store = createDeviceStore({ dir: join(ssh.dir, 'nodes') })
+      writeCert(store, 'mac-1', cert.cert)
+      mkdirSync(join(ssh.dir, 'nodes', 'relay'), { recursive: true })
+      writeFileSync(store.relayKeyPath('master'), 'fake-master-key\n')
+      const relayLink: LinkConfig = { kind: 'relay', socket: 'mac-1' }
+      const deps = relayPipeDeps(
+        'mac-1',
+        relayLink,
+        { host: 'ssh.example.com', sshPort: 22, user: 'agent-board-relay-m' },
+        store,
+        { knownHosts: () => join(ssh.dir, 'known_hosts'), socketsDir },
+      )
+      const link = linkTo(device('mac-1', relayLink), { token: () => token, relay: deps })
+      await until(
+        () => link.state(),
+        s => s.state === 'online',
+      )
+      await until(
+        () => link.view().status,
+        s => s !== null,
+      )
+      const connsBefore = unixConns
+      for (let i = 0; i < 6; i++) {
+        const res = await link.fetch('/api/term/s1/input', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: 'a' }),
+        })
+        expect(res.status).toBe(200)
+        await res.text()
+      }
+      expect(unixConns - connsBefore).toBe(0)
+      expect(unixConns).toBeLessThanOrEqual(2)
+      await link.close()
+    } finally {
+      unixProxy.close()
+      door.stop(true)
       rmSync(socketsDir, { recursive: true, force: true })
     }
   })

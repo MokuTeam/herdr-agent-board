@@ -140,6 +140,22 @@ describe('POST /api/nodes, the panel’s ops (#510)', () => {
     expect('local' in (savedNodes().devices as Record<string, unknown>)).toBe(false)
   })
 
+  test('set color updates device color, clears it, and refuses invalid colors (#758)', async () => {
+    isolatedHome()
+    seed({ language: 'en', port: 9, nodes: NODES })
+    const { post } = routes()
+    expect((await call(post, { op: 'set', id: 'server-1', color: 'rose' })).status).toBe(200)
+    expect((savedNodes().devices as Record<string, Record<string, unknown>>)['server-1']?.color).toBe('rose')
+    expect((await call(post, { op: 'set', id: 'local', color: 'teal' })).status).toBe(200)
+    expect((savedNodes().devices as Record<string, Record<string, unknown>>).local).toEqual({ color: 'teal' })
+    expect(await call(post, { op: 'set', id: 'server-1', color: 'neon' })).toEqual({
+      status: 400,
+      body: { error: 'color' },
+    })
+    expect((await call(post, { op: 'set', id: 'local', color: '' })).status).toBe(200)
+    expect('local' in (savedNodes().devices as Record<string, unknown>)).toBe(false)
+  })
+
   test('a bad value is refused with its field, and nothing is written', async () => {
     isolatedHome()
     seed({ language: 'en', nodes: NODES })
@@ -247,5 +263,22 @@ describe('POST /api/nodes, the panel’s ops (#510)', () => {
       ['server-1', 2],
       ['local', undefined],
     ])
+  })
+
+  test('GET includes settings.relay when nodes.relay is configured and omits it when unset (#740)', async () => {
+    isolatedHome()
+    seed({ language: 'en', nodes: NODES })
+    const unset = await call(routes().get)
+    expect((unset.body.settings as Record<string, unknown>).relay).toBeUndefined()
+
+    seed({
+      language: 'en',
+      nodes: { ...NODES, relay: { host: 'relay.example.com', sshPort: 2222, user: 'agent-board-relay-m' } },
+    })
+    const setRes = await call(routes().get)
+    expect((setRes.body.settings as Record<string, unknown>).relay).toEqual({
+      host: 'relay.example.com',
+      sshPort: 2222,
+    })
   })
 })

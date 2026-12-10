@@ -151,9 +151,10 @@ describe('SettingsPanel static rendering (#651)', () => {
       const sysTab = tabs[4]
       if (!sysTab) throw new Error('expected System tab')
       expect(findAll([sysTab], el => hasClass(el, 'set-tab-dot'))).toHaveLength(1)
-      // Display section renders inline theme/look/cardText/panel controls and Sleepers switch.
+      // Display section renders inline theme/look/cardText/panel controls and Sleepers + Snow + Icicles +
+      // Full winter effects + Sleigh bells switches.
       expect(findAll([panel], el => hasClass(el, 'set-seg')).length).toBeGreaterThanOrEqual(4)
-      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(1)
+      expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(5)
       // Zero em or en dashes anywhere in the rendered text.
       const fullText = textOf(panel)
       expect(fullText).not.toContain('\u2014')
@@ -511,5 +512,140 @@ describe('SettingsPanel interactive navigation (#651)', () => {
     expect(findAll([panel], el => hasClass(el, 'set-pane'))).toHaveLength(1)
     const css = readFileSync(join(import.meta.dir, '..', '..', 'web', 'styles', 'settings-panel.css'), 'utf8')
     expect(css).toContain('grid-template-columns: 192px minmax(0, 1fr);')
+  })
+
+  test('Sleigh bells toggle persists board.bells; summer default is off, winter on (#1091)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
+
+    dom.window.localStorage.removeItem('board.bells')
+    const host = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(
+        <I18nProvider lang="ru">
+          <BoardContext.Provider value={board({ data: fullPayload(), now: NOW })}>
+            <PanelProvider viewport={() => VP}>
+              <SettingsPanel {...baseProps()} />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+    })
+    const sw = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Бубенцы"]')
+    expect(sw).not.toBeNull()
+    const was = sw?.getAttribute('aria-checked') === 'true'
+    await act(async () => {
+      sw?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.bells')).toBe(was ? '0' : '1')
+    await act(async () => {
+      sw?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.bells')).toBe(was ? '1' : '0')
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
+  test('Snow toggle in Display persists board.snow in localStorage in both English and Russian', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
+
+    dom.window.localStorage.setItem('board.snow', '1')
+    const host = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(host)
+    const root = createRoot(host)
+
+    await act(async () => {
+      root.render(
+        <I18nProvider lang="ru">
+          <BoardContext.Provider value={board({ data: fullPayload(), now: NOW })}>
+            <PanelProvider viewport={() => VP}>
+              <SettingsPanel {...baseProps()} />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      )
+    })
+
+    const snowSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Снег"]')
+    expect(snowSwitch).not.toBeNull()
+    expect(snowSwitch?.getAttribute('aria-checked')).toBe('true')
+
+    await act(async () => {
+      snowSwitch?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.snow')).toBe('0')
+    expect(snowSwitch?.getAttribute('aria-checked')).toBe('false')
+
+    await act(async () => {
+      snowSwitch?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    })
+    expect(dom.window.localStorage.getItem('board.snow')).toBe('1')
+    expect(snowSwitch?.getAttribute('aria-checked')).toBe('true')
+
+    await act(async () => root.unmount())
+    host.remove()
+  })
+
+  test('Full winter effects in Display: on where the board is not a phone, and the switch persists board.snowFull (#1206)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const { SettingsPanel } = await import('../../web/src/components/settings/SettingsPanel.tsx')
+
+    dom.window.localStorage.setItem('board.snow', '1')
+    dom.window.localStorage.removeItem('board.snowFull')
+    const host = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider lang="ru">
+            <BoardContext.Provider value={board({ data: fullPayload(), now: NOW })}>
+              <PanelProvider viewport={() => VP}>
+                <SettingsPanel {...baseProps()} />
+              </PanelProvider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        )
+      })
+
+      const fullSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Зима в полную силу"]')
+      expect(fullSwitch).not.toBeNull()
+      // No choice made yet, and this is no phone: the full winter.
+      expect(fullSwitch?.getAttribute('aria-checked')).toBe('true')
+      expect(dom.window.localStorage.getItem('board.snowFull')).toBeNull()
+
+      await act(async () => {
+        fullSwitch?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      expect(dom.window.localStorage.getItem('board.snowFull')).toBe('0')
+      expect(fullSwitch?.getAttribute('aria-checked')).toBe('false')
+
+      await act(async () => {
+        fullSwitch?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      expect(dom.window.localStorage.getItem('board.snowFull')).toBe('1')
+      expect(fullSwitch?.getAttribute('aria-checked')).toBe('true')
+
+      // With the snow off there is nothing to make lighter: the switch is off and cannot be used.
+      const snowSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Снег"]')
+      await act(async () => {
+        snowSwitch?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      })
+      expect(fullSwitch?.getAttribute('aria-checked')).toBe('false')
+      expect(fullSwitch?.disabled).toBe(true)
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      dom.window.localStorage.removeItem('board.snowFull')
+      dom.window.localStorage.setItem('board.snow', '1')
+    }
+
+    const { DESIGN_STRINGS } = await import('../../src/core/i18n/design-strings.ts')
+    expect(DESIGN_STRINGS.en['set.snowFull']).toBe('Full winter effects')
+    expect(DESIGN_STRINGS.en['set.snowFull.note']).toContain('light winter')
+    expect(DESIGN_STRINGS.ru['set.snowFull.note']).toContain('лёгкая зима')
   })
 })

@@ -91,20 +91,37 @@ test('what the master takes, what a node keeps, and what is never run for a node
     'remind',
     'every',
     'unschedule',
+    'schedule',
+    'spawn',
+    'ask',
+    'workdesk',
   ])
+  // A node's `board schedule` (#806) is a read: neither kept nor remembered.
+  expect(isKeptCall('schedule', [])).toBe(false)
+  expect(isRememberedCall('schedule', [])).toBe(false)
+  expect(isKeptCall('workdesk', ['workers', 'link', 'sid'])).toBe(false)
+  expect(isRememberedCall('workdesk', ['workers', 'link', 'sid'])).toBe(true)
   expect(UPLINK_COMMANDS.has('spend')).toBe(false)
   expect([...KEPT_SUBS].sort()).toEqual(['ask', 'done', 'new', 'post', 'set', 'unwatch', 'watch'])
   expect([...TIME_WRITE_SUBS].sort()).toEqual(['add', 'edit', 'import', 'move', 'post', 'restore', 'rm', 'unpost'])
   expect([...CAL_WRITE_SUBS].sort()).toEqual(['add', 'edit', 'push', 'rm'])
   expect(Object.keys(NOT_FROM_NODE).sort()).toEqual(['import', 'open', 'share'])
-  expect(Object.keys(TEAM_NOT_FROM_NODE).sort()).toEqual(['join', 'watch'])
+  expect(Object.keys(TEAM_NOT_FROM_NODE).sort()).toEqual(['join', 'mark-master', 'watch'])
   expect(teamRefusal(['join', 'x'])).toContain('board team join')
   expect(teamRefusal(['watch'])).toContain('board team watch')
+  expect(teamRefusal(['mark-master'])).toContain('owner setting')
   expect(teamRefusal(['listen'])).toContain('owner to confirm')
   expect(teamRefusal(['listen', 'off'])).toBeNull()
   expect(teamRefusal(['loop', 'anna'])).toBeNull()
   expect(teamRefusal(['loop', 'anna', '5'])).toContain('owner to confirm')
   expect(isKeptCall('thread', ['post', 'k'])).toBe(true)
+  // A thread ask with options (#784): never kept to go later without them; still one decision when sent again.
+  expect(isKeptCall('thread', ['ask', 'k', 'q'])).toBe(true)
+  expect(isKeptCall('thread', ['ask', 'k', 'q', '--option', 'a', '--option', 'b'])).toBe(false)
+  expect(isKeptCall('thread', ['ask', 'k', 'q', '--default-after', '1h'])).toBe(false)
+  expect(isKeptCall('thread', ['ask', 'k', '--', 'q with --option x'])).toBe(true)
+  expect(isRememberedCall('thread', ['ask', 'k', 'q', '--option', 'a'])).toBe(true)
+  expect(isRememberedCall('thread', ['ask', 'k', 'q'])).toBe(true)
   expect(isKeptCall('team', ['draft', 'anna', 'hi'])).toBe(true)
   expect(isKeptCall('team', ['post', 'anna', 'hi'])).toBe(false)
   expect(isRememberedCall('cal', ['add'])).toBe(true)
@@ -116,6 +133,9 @@ test('what the master takes, what a node keeps, and what is never run for a node
   expect(isSlowCall('team', ['draft'])).toBe(false)
   expect(isSlowCall('time', ['post'])).toBe(true)
   expect(isSlowCall('time', ['list'])).toBe(false)
+  expect(isSlowCall('send', ['--now', '--', 'Monitor', 'hi'])).toBe(true)
+  expect(isSlowCall('send', ['Monitor', 'hi'])).toBe(false)
+  expect(isSlowCall('send', ['--', 'Monitor', '--now'])).toBe(false)
   expect(isRememberedCall('team', ['thread', 'k', '--read'])).toBe(true)
   expect(isRememberedCall('team', ['thread', 'k'])).toBe(false)
   expect(isRememberedCall('team', ['thread', 'k', '--', '--read'])).toBe(false)
