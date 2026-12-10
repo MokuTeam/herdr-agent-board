@@ -1740,7 +1740,10 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const dir = entry.profileDir ?? defaultProfileDir(homedir(), platform)
     const target = { pane, session: entry.session, profile: lineProfile(set, dir) }
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
-    const outcome = await wakeInPane(deps.herdr, target, { ...timing, timeoutMs, platform, fresh })
+    const { resumeLarge } = deps.settings()
+    const name = entry.name || entry.title
+    const o = { ...timing, timeoutMs, platform, fresh, resumeLarge, name }
+    const outcome = await wakeInPane(deps.herdr, target, o)
     if (outcome.ok) await awaken(pane)
     return outcome
   }
@@ -1793,6 +1796,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       tabs: tabOps,
       follow,
       timeoutMs: deps.settings().wakeTimeoutSec * 1000,
+      resumeLarge: deps.settings().resumeLarge,
       platform,
       timing,
       snapshot: snapshotNow,

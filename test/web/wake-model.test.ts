@@ -38,6 +38,7 @@ const view = (fields: Partial<WakeView> = {}): WakeView => ({
 const SETTINGS: WakeSettingsView = {
   reaper: { enabled: false, idleMinutes: 60, exclude: [], maxPerRound: 3 },
   telegram: 'off',
+  resumeLarge: 'summary',
   found: null,
   lastError: null,
   log: 'C:\\Users\\Иван Петров\\AppData\\Local\\herdr\\plugins\\agent-board\\wake.log',

@@ -33,6 +33,7 @@ import { readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
@@ -57,8 +58,10 @@ import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
+import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
+import { largeResume } from '../wake/resume-large.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
@@ -602,13 +605,24 @@ export function launchRunner({
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
-    const deadline = Date.now() + limit
+    let deadline = Date.now() + limit
+    const large = resumeOf(l)
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
       const agent = await agentNow(l)
-      if (ready(agent)) return agent
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      if (held) deadline = Math.max(deadline, held)
+      else if (ready(agent)) return agent
     }
     throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+  }
+
+  /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
+  function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
+    if (!l.resume && !l.fork) return null
+    const { resumeLarge } = wakeConfig(deps.cfg.wake)
+    const log = (text: string) => deps.log(`launch: ${text}`)
+    return largeResume(cliWakeHerdr, paneOf(l), { resumeLarge, name: l.name, now: Date.now, log })
   }
 
   /**
@@ -694,9 +708,12 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
+    const large = resumeOf(l)
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
       const agent = await agentNow(l)
+      // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
+      if (agent?.kind === CLAUDE_AGENT && (await large?.step(agent.status))) continue
       if (ready(agent)) {
         l.state = 'starting'
         return agent

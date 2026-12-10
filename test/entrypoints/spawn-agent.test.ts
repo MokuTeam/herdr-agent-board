@@ -19,6 +19,7 @@ import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../.
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { isolatedHome } from '../support/env.ts'
+import { resumeScreen } from '../support/resume-screen.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
@@ -911,6 +912,32 @@ test('spawn-agent --resume brings a session back by its id: no /rename, no brief
   assert.equal(no.code, 1)
   assert.match(no.stderr, /picks its own session/)
   assert.deepEqual(box2.calls(), [])
+}, 30_000)
+
+test('spawn-agent --resume answers the large-session question by wake.resumeLarge and waits out the compaction (#1226)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const start = async (resumeLarge?: string) => {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
+      'pane read': { text: resumeScreen() },
+    })
+    boardConfig(box, resumeLarge ? { wake: { resumeLarge } } : {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const r = await runSpawn(box, ['--name', 'Big', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+    return { ...r, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+  }
+
+  const summary = await start()
+  assert.equal(summary.code, 0, summary.stderr)
+  assert.deepEqual(summary.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(summary.stderr, /answered the large-session resume question in Big \(wA:p9\): summary/)
+
+  const ask = await start('ask')
+  assert.equal(ask.code, 1)
+  assert.match(ask.stderr, /waits for a dialog/)
+  assert.deepEqual(ask.keys, [])
 }, 30_000)
 
 test('an agent resumes a session in the profile whose folder holds its conversation: a work one gets --env work, the pane recorded, the card wants work', async () => {

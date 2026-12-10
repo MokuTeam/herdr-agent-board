@@ -65,6 +65,9 @@ export function wakeRoutes(wake: WakeControl): Route[] {
           case 'telegram':
             r = editWake({ telegram: body.mode ?? null })
             break
+          case 'resumeLarge':
+            r = editWake({ resumeLarge: body.mode ?? null })
+            break
           case 'start':
             r = await wake.start()
             break

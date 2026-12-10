@@ -13,6 +13,10 @@ export const WAKE_PORT = 12421
 
 export type TelegramMode = 'off' | 'auto'
 
+/** What the board answers to Claude's large-session resume question (#1226); `ask`: nothing. */
+export const RESUME_LARGE = ['summary', 'full', 'ask'] as const
+export type ResumeLarge = (typeof RESUME_LARGE)[number]
+
 export interface ReaperConfig {
   enabled: boolean
   idleMinutes: number
@@ -41,6 +45,7 @@ export interface WakeConfig {
    * beside it, and wakes in a new tab of its workspace (#204); false: its pane stays, `💤 <name>`.
    */
   closePanes: boolean
+  resumeLarge: ResumeLarge
 }
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -89,6 +94,7 @@ export function wakeConfig(section: unknown): WakeConfig {
     pollTimeoutSec: count(w.pollTimeoutSec, 25),
     listSleepingDays: count(w.listSleepingDays, 7),
     closePanes: w.closePanes !== false,
+    resumeLarge: RESUME_LARGE.find(m => m === w.resumeLarge) ?? 'summary',
   }
 }
 

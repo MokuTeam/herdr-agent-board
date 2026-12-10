@@ -5,7 +5,7 @@
 // same (its config watcher reads config.json a moment later). The payload's `wake`, GET /api/wake's
 // answer and Switch over's are read through their guards.
 import type { Translator } from '../../../src/core/types.ts'
-import type { ReaperConfig, TelegramMode } from '../../../src/core/wake/config.ts'
+import { RESUME_LARGE, type ReaperConfig, type ResumeLarge, type TelegramMode } from '../../../src/core/wake/config.ts'
 import type { WakeState } from '../../../src/core/wake/status.ts'
 import type { Switched, WakeSettingsView, WakeView } from '../../../src/core/wake/view.ts'
 import { shortWhen } from '../../../src/core/when-format.ts'
@@ -66,6 +66,7 @@ const isSettings = (v: unknown): v is WakeSettingsView =>
   Array.isArray(v.reaper.exclude) &&
   v.reaper.exclude.every(s => typeof s === 'string') &&
   (v.telegram === 'auto' || v.telegram === 'off') &&
+  RESUME_LARGE.some(m => m === v.resumeLarge) &&
   (v.found === null || (isRecord(v.found) && typeof v.found.host === 'string')) &&
   (v.lastError === null || typeof v.lastError === 'string') &&
   typeof v.log === 'string' &&
@@ -227,6 +228,7 @@ export interface WakePending {
   on?: boolean
   reaper?: Partial<Pick<ReaperConfig, 'enabled' | 'idleMinutes' | 'exclude'>>
   telegram?: TelegramMode
+  resumeLarge?: ResumeLarge
 }
 
 /** The view and settings with what was sent over them. */
@@ -241,6 +243,7 @@ export function withPending(
       ...settings,
       reaper: { ...settings.reaper, ...pending.reaper },
       telegram: pending.telegram ?? settings.telegram,
+      resumeLarge: pending.resumeLarge ?? settings.resumeLarge,
     },
   }
 }
@@ -256,6 +259,8 @@ export function settledPending(
   const left: WakePending = {}
   if (pending.on !== undefined && view?.on !== pending.on) left.on = pending.on
   if (pending.telegram !== undefined && settings?.telegram !== pending.telegram) left.telegram = pending.telegram
+  if (pending.resumeLarge !== undefined && settings?.resumeLarge !== pending.resumeLarge)
+    left.resumeLarge = pending.resumeLarge
   const reaper = Object.fromEntries(
     Object.entries(pending.reaper ?? {}).filter(
       ([k, v]) => !settings || !same(settings.reaper[k as keyof ReaperConfig], v),

@@ -22,6 +22,7 @@ import { agyCommand, CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { nodeConfig, nodeErrorLine, parseNodeKey } from '../core/nodes.ts'
 import { parseSwitchArgs, type SwitchTarget } from '../core/session-switch.ts'
 import type { Config, Item } from '../core/types.ts'
+import { wakeConfig } from '../core/wake/config.ts'
 import { readyToSleep } from '../services/actions.ts'
 import type { Deps } from '../services/deps.ts'
 import {
@@ -235,6 +236,7 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     // every 16 MB read, which keeps a 580 MB file's import near 300 MB instead of 890 MB.
     reading: { collect: fullCollection },
     io: cliWakeHerdr,
+    resumeLarge: wakeConfig(c.cfg.wake).resumeLarge,
     agyRoot: agyHome.root,
     agyProgram,
     commit: m => commitThrough(port, m),

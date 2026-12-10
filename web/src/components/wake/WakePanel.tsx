@@ -4,10 +4,11 @@
 // profiles that lack wake's hooks with Install (or have the separate plugin's), the reaper (on or
 // off, the minutes idle, the names never put to sleep, each saved when its field is left) and
 // Telegram (Auto or Off, what it found, what its router does while wake runs; Install claude-tg
-// once it is Auto and found tg-mcp). While the separate herdr-wake plugin holds wake: Switch over…,
+// once it is Auto and found tg-mcp) and the answer to Claude's large-session resume question. While the separate herdr-wake plugin holds wake: Switch over…,
 // asked once, then what it took over. What the takeover at wake's first start did (nobody asked:
 // the reaper and Telegram left off), until "Got it". Every change goes to the board at once
 // (hooks/useWake.ts) and comes back over the live stream. On a phone: the state line, read only.
+import { RESUME_LARGE } from '../../../../src/core/wake/config.ts'
 import type { Switched, WakeSettingsView, WakeView } from '../../../../src/core/wake/view.ts'
 import { useWake, type WakeActions } from '../../hooks/useWake.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -182,6 +183,7 @@ export function WakeBody(props: WakeBodyProps) {
       ))}
       {settings && <Reaper settings={settings} disabled={off} act={act} />}
       {settings && <Telegram settings={settings} router={routerLine(view, t)} disabled={off} act={act} />}
+      {settings && <LargeResume settings={settings} disabled={off} act={act} />}
     </div>
   )
 }
@@ -337,6 +339,36 @@ function Reaper({ settings, disabled, act }: SectionProps) {
           }}
         />
       </label>
+    </div>
+  )
+}
+
+/** What the board answers when Claude asks how to resume a large session. */
+function LargeResume({ settings, disabled, act }: SectionProps) {
+  const t = useT()
+  return (
+    <div className="wake-section">
+      <div className="wake-row">
+        <div className="wake-label">
+          <strong>{t('wake.resumeLarge')}</strong>
+          <span className="sheet-meta">{t('wake.resumeLarge.hint')}</span>
+        </div>
+        <span className="profile-shown wake-resume-large">
+          {RESUME_LARGE.map(mode => (
+            <button
+              type="button"
+              key={mode}
+              aria-pressed={settings.resumeLarge === mode}
+              disabled={disabled}
+              onClick={() => {
+                if (settings.resumeLarge !== mode) void act.resumeLarge(mode)
+              }}
+            >
+              {t(`wake.resumeLarge.${mode}`)}
+            </button>
+          ))}
+        </span>
+      </div>
     </div>
   )
 }

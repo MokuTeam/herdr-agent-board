@@ -20,8 +20,15 @@ test('without a wake section: the defaults, and no Telegram even with tg-mcp in 
     pollTimeoutSec: 25,
     listSleepingDays: 7,
     closePanes: true,
+    resumeLarge: 'summary',
   })
   expect(telegramTarget(c, TELEGRAM)).toBeNull()
+})
+
+test('resumeLarge: summary, full or ask as written; anything else is summary (#1226)', () => {
+  for (const v of ['summary', 'full', 'ask'] as const) expect(wakeConfig({ resumeLarge: v }).resumeLarge).toBe(v)
+  for (const v of [undefined, 'Full', 'never', 3, true, null])
+    expect(wakeConfig({ resumeLarge: v }).resumeLarge).toBe('summary')
 })
 
 test('closePanes: on unless the section says false (#204)', () => {
