@@ -102,6 +102,7 @@ describe('install: the settings it writes', () => {
       'UserPromptSubmit',
       'Stop',
       'StopFailure',
+      'SessionEnd',
       'PreToolUse',
     ])
   })
@@ -127,6 +128,7 @@ describe('install: the settings it writes', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [{ matcher: 'clear', ...ourHook }],
         PreToolUse: [ourAsk],
       })
     // Notifications going in: the board's entry in its place.
@@ -136,6 +138,7 @@ describe('install: the settings it writes', () => {
       SessionStart: [ourHook],
       Stop: [ourHook, { hooks: [notify] }],
       StopFailure: [ourHook],
+      SessionEnd: [{ matcher: 'clear', ...ourHook }],
       PreToolUse: [ourAsk, { matcher: 'AskUserQuestion', hooks: [notify] }],
       UserPromptSubmit: [ourHook],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
