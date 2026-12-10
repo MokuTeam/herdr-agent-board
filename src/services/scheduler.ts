@@ -57,6 +57,8 @@ import { type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
+import { switchUnderWay } from '../adapters/switch-records.ts'
+import { busyForIdle } from '../core/board.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
@@ -88,6 +90,7 @@ import type { Link } from './nodes/link.ts'
 import {
   CONTINUATION_KIND,
   CONTINUATION_NOTICE,
+  CONTINUATION_TIMEOUT_MS,
   continuationNoticeReady,
   continuationPrompt,
   continuationReady,
@@ -157,6 +160,9 @@ export type RemoteSent =
       offline?: boolean
       end?: boolean
       deliveryUnknown?: true
+      beforeSend?: true
+      /** Being moved to the other agent there (#1117); busy too, so it waits as for a session at work. */
+      moving?: boolean
     }
 
 /**
@@ -169,7 +175,14 @@ export interface RemoteDelivery {
   send(
     key: string,
     text: string,
-    o: { requestId: string; idle: boolean; noWake: boolean; draft?: boolean; verifyDelivery?: boolean },
+    o: {
+      requestId: string
+      idle: boolean
+      noWake: boolean
+      draft?: boolean
+      verifyDelivery?: boolean
+      continuationBudgetMs?: number
+    },
   ): Promise<RemoteSent>
 }
 
@@ -266,7 +279,26 @@ export function startScheduler({
       const all = listEntries()
       if (threadsConfig(cfg.threads) && !nodeConfig(cfg.node)) {
         try {
-          recoverContinuations(deps, all, now)
+          const via = remoteItems ? remote?.() : null
+          const byKey = via && remoteItems ? new Map(remoteItems().map(item => [item.key, item])) : null
+          recoverContinuations(
+            deps,
+            all,
+            now,
+            via && byKey
+              ? key => {
+                  const at = parseNodeKey(key)
+                  const item = byKey.get(key)
+                  return !!(
+                    at &&
+                    item?.agent &&
+                    item.session &&
+                    via.deviceState?.(at.device) === 'online' &&
+                    (!isCodexItem(item) || item.session !== at.key)
+                  )
+                }
+              : undefined,
+          )
         } catch (err) {
           log(`thread continuation recovery: ${messageOf(err)}`)
         }
@@ -419,8 +451,8 @@ export function startScheduler({
             })
           continue
         }
-        const at = continuation ? null : parseNodeKey(entry.key)
-        const via = !continuation && (at || (entry.why === 'gone' && remoteItems)) ? (remote?.() ?? null) : null
+        const at = parseNodeKey(entry.key)
+        const via = at || (!continuation && entry.why === 'gone' && remoteItems) ? (remote?.() ?? null) : null
         const retargetKey =
           !at &&
           via &&
@@ -443,6 +475,26 @@ export function startScheduler({
           }
         }
         // Another device's session (#501): through its node, never this computer's herdr.
+        if (continuation && at) {
+          if (flying.has(entry.key) || headBlocked(entry)) continue
+          const item = remoteItems?.().find(i => i.key === entry.key)
+          if (via?.deviceState?.(at.device) !== 'online' || !item) {
+            holdPairedContinuation(entry, now)
+            continue
+          }
+          if (item.status === 'working') {
+            if (entry.pendingSince !== undefined) updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
+            continue
+          }
+          flying.add(entry.key)
+          void continueOnNode(entry, via)
+            .catch(err => log(`thread continuation ${entry.id}: ${messageOf(err)}`))
+            .finally(() => {
+              flying.delete(entry.key)
+              onChange()
+            })
+          continue
+        }
         if (via && at) {
           dispatchRemote(entry, via, at.device)
           continue
@@ -453,6 +505,10 @@ export function startScheduler({
               other: '' as const,
             }
           : targetOf(entry, items, profileIdOf)
+        // A session being moved to the other agent (#1117, services/session-switch.ts): nothing is
+        // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
+        // follows once the move ends (the card's move takes its entries along).
+        if (switchUnderWay(entry.key) || (item && item.key !== entry.key && switchUnderWay(item.key))) continue
         // One-time recovery (#869): an entry held as "gone" under a node session's bare key is
         // retargeted to its full `@<node>:<key>` once, when uniquely matched on the aggregate.
         if (!item && !other && via && retargetKey) {
@@ -593,7 +649,7 @@ export function startScheduler({
     // On time (the default) goes into a working session too, queued into its turn as the user's
     // own mid-turn messages are; `idle` entries wait until it is free. A dialog always waits:
     // typing would answer it.
-    const held = item && !item.sleeping && (item.status === 'blocked' || (entry.idle && item.status === 'working'))
+    const held = item && !item.sleeping && (item.status === 'blocked' || (entry.idle && busyForIdle(item)))
     let why = !item ? other || 'gone' : held ? (item.status === 'blocked' ? 'dialog' : 'busy') : ''
     // All of them wait together, so they are tried together again.
     let batch = [entry, ...more]
@@ -719,16 +775,41 @@ export function startScheduler({
   const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
     r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
 
+  function holdPairedContinuation(entry: ScheduleEntry, now: number): void {
+    const since = entry.pendingSince
+    if (typeof since !== 'number') updateEntry(entry.id, e => ({ ...e, pendingSince: now }))
+    else if (now - since >= CONTINUATION_TIMEOUT_MS && continuationReady(entry, listEntries()))
+      settleContinuation(entry, 'missed')
+  }
+
+  async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
+    const text = continuationPrompt(entry)
+    if (!continuationReady(entry, listEntries(), text)) return
+    // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
+    const result = await via.send(entry.key, text, {
+      requestId: `${entry.id}-${entry.next}`,
+      idle: true,
+      noWake: false,
+      verifyDelivery: true,
+      continuationBudgetMs: CONTINUATION_TIMEOUT_MS,
+    })
+    // A pre-link refusal or explicit busy response proves the native input was never inserted.
+    if (result.ok || result.deliveryUnknown) return
+    if (result.beforeSend || result.busy) settleContinuation(entry, 'retry')
+    if (result.beforeSend) holdPairedContinuation(entry, Date.now())
+    else if (result.busy && entry.pendingSince !== undefined)
+      updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
+  }
+
   /**
    * A plain reminder for another device's session, sent through its node, which types it into its
    * own herdr (waking it unless `noWake`). A restart, a sleep or a call's results is the node's own
    * scheduler's to run: held here as for a session not on this board. The request's id is the run's,
-   * so a run sent twice is typed once (core/message-gate.ts on the node). Returns whether the entry
-   * finished (sent or ended), so another queued entry for the same session can go next.
+   * so a run sent twice is typed once. Returns whether the entry finished, so another can go next.
    */
   async function viaNode(entry: ScheduleEntry, via: RemoteDelivery, device: string, codex: boolean): Promise<boolean> {
     const now = Date.now()
-    if ((entry.kind && entry.kind !== 'telegram') || entry.receipt) {
+    if ((entry.kind && entry.kind !== 'telegram' && entry.kind !== CONTINUATION_NOTICE) || entry.receipt) {
       wait(entry, now, 'gone', true)
       return false
     }

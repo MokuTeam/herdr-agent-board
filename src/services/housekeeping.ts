@@ -33,22 +33,32 @@ import {
 } from '../adapters/housekeeping-browser.ts'
 import { pace } from '../adapters/pacing.ts'
 import { addEntry } from '../adapters/schedule-store.ts'
-import { cgroupMemory, type SysLoad, sysLoad } from '../adapters/sysload.ts'
+import {
+  cgroupMemory,
+  type LinuxPressure,
+  linuxPressure,
+  memoryReading,
+  type SysLoad,
+  sysLoad,
+} from '../adapters/sysload.ts'
 import { heldThreads, listThreads, verifyingThreads } from '../adapters/work-thread-store.ts'
 import {
-  bindingMemory,
   type CgroupMemory,
   CLAUDE_TMP_FIRST_DELAY_MS,
   CLAUDE_TMP_INTERVAL_MIN,
   type ClaudeTmpSweepPlan,
+  evaluatePressure,
   formatMb,
   formatMemoryActionNotice,
   formatMemoryHeadroom,
+  formatTriggeredSignals,
   type HousekeepingConfig,
   type HousekeepingDryRun,
   type HousekeepingLogEntry,
   housekeepingConfig,
   type MemoryBound,
+  type MemoryCandidate,
+  type MemoryPressure,
   PROFILE_LEASE_POLL_SEC,
   planClaudeTmpSweep,
   planMemoryGuard,
@@ -57,7 +67,7 @@ import {
   profileHeldByAwakeSession,
   type ThreadHold,
 } from '../core/housekeeping.ts'
-import { nodesConfig, parseNodeKey } from '../core/nodes.ts'
+import { localMinFreeMb, parseNodeKey } from '../core/nodes.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import type { Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
@@ -80,6 +90,8 @@ export interface HousekeepingView {
   lastMemTotalMb: number | null
   lastMemBound?: MemoryBound | null
   lastSliceLimitMb?: number | null
+  pressure?: MemoryPressure | null
+  sleepOrder?: MemoryCandidate[]
   log: HousekeepingLogEntry[]
 }
 
@@ -106,6 +118,8 @@ export interface Housekeeping {
   sweepClaudeTmp(force?: boolean): Promise<void>
   /** Read-only dry run of memory guard, tab sweep, idle profile close, and Claude temp dir sweep (never sleeps or deletes anything). */
   dryRun(): Promise<HousekeepingDryRun>
+  /** Read-only live status with current pressure signals and sleep order. */
+  status(): Promise<HousekeepingView>
   view(): HousekeepingView
   close(): void
 }
@@ -119,6 +133,7 @@ export interface HousekeepingOptions {
   clock?: Clock
   load?: () => Promise<SysLoad>
   cgroup?: () => Promise<CgroupMemory | null>
+  pressure?: () => Promise<LinuxPressure | null>
   sleep?: (deps: Deps, items: readonly Item[], targets: readonly string[]) => Promise<SleepOutcome[]>
   sendNotice?: (title: string, body: string) => Promise<void>
   /** Queue a reminder onto a local session card (e.g. MokuPilot day session / away channel). */
@@ -155,10 +170,7 @@ const LOG_MAX = 40
  *   (the same default formula the placer uses) unless `housekeeping.memory.actionMb` is explicitly set.
  */
 function placerMinFreeOf(cfg: Config): number | null {
-  const n = nodesConfig(cfg.nodes)
-  const local = n?.devices.local
-  if (local && typeof local.minFreeMemMb === 'number') return local.minFreeMemMb
-  return null
+  return localMinFreeMb(cfg.nodes)
 }
 
 /**
@@ -202,8 +214,10 @@ function matchNotifyItem(items: readonly Item[], target: string): Item | undefin
 export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   const clock = o.clock ?? realClock
   const armTimers = o.timers !== false
-  const load = o.load ?? sysLoad
-  const readCgroup = o.cgroup ?? (o.load ? async () => null : () => cgroupMemory())
+  const platform = o.platform ?? process.platform
+  const load = o.load ?? (() => sysLoad(platform))
+  const readCgroup = o.cgroup ?? (o.load ? async () => null : () => cgroupMemory(platform))
+  const readPressure = o.pressure ?? (o.load ? async () => null : () => linuxPressure(platform))
   const sleep = o.sleep ?? ((deps, items, targets) => sleepMany(deps, items, targets, { by: 'housekeeping' }))
   const sendDesktopNotice = o.sendNotice ?? ((title, body) => notify(title, body).catch(() => {}))
   const deliverToSession =
@@ -277,6 +291,10 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   let lastMemTotalMb: number | null = null
   let lastMemBound: MemoryBound | null = null
   let lastSliceLimitMb: number | null = null
+  let prevSwapUsedMb: number | null = null
+  let lastPressure: MemoryPressure | null = null
+  let lastSleepOrder: MemoryCandidate[] | undefined
+  let inPressure = false
   let nextEntryId = 1
   const entries: HousekeepingLogEntry[] = []
   let stoppedSeeded = false
@@ -306,8 +324,23 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   }
 
   const sampleMemory = async () => {
-    const [hw, slice] = await Promise.all([load(), readCgroup()])
-    return { hw, reading: bindingMemory(hw.memAvailableMb, slice) }
+    const [measured, pressure] = await Promise.all([memoryReading(load, readCgroup), readPressure()])
+    return { ...measured, pressure }
+  }
+
+  function updateMemTimer(cfg: HousekeepingConfig): void {
+    if (!armTimers || closed) return
+    if (!cfg.memory.on) inPressure = false
+    const sec = inPressure ? Math.min(cfg.memory.intervalSec, cfg.memory.pressureIntervalSec) : cfg.memory.intervalSec
+    const wantMemMs = cfg.memory.on ? Math.max(20, Math.round(sec * 1000 * pace())) : 0
+    if (wantMemMs !== memIntervalMs) {
+      if (memTimer !== null) {
+        clock.clearInterval(memTimer)
+        memTimer = null
+      }
+      memIntervalMs = wantMemMs
+      if (wantMemMs > 0) memTimer = clock.setInterval(() => void checkMemory(), wantMemMs)
+    }
   }
 
   const cfgNow = (): HousekeepingConfig => housekeepingConfig(o.deps.cfg.housekeeping)
@@ -681,7 +714,9 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     if (!force && !cfg.memory.on) return
     memBusy = true
     try {
-      const { hw, reading } = await sampleMemory()
+      const roundPrevSwapMb = prevSwapUsedMb
+      const initial = await sampleMemory()
+      const { hw, reading } = initial
       const now = clock.now()
       lastMemoryAt = now
       lastMemAvailableMb = reading.availableMb
@@ -689,14 +724,16 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       lastMemBound = reading.bound
       lastSliceLimitMb = reading.slice?.limitMb ?? null
       const wakeExclude = wakeConfig(o.deps.cfg.wake).reaper.exclude
-      const planAt = (at: number) =>
+      const planAt = (at: number, sample = initial) =>
         planMemoryGuard({
-          memAvailableMb: hw.memAvailableMb,
-          memTotalMb: hw.memTotalMb,
-          cpus: hw.cpus,
+          memAvailableMb: sample.hw.memAvailableMb,
+          memTotalMb: sample.hw.memTotalMb,
+          cpus: sample.hw.cpus,
           cfg: cfg.memory,
           placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
-          slice: reading.slice,
+          slice: sample.reading.slice,
+          pressure: sample.pressure,
+          prevSwapUsedMb: roundPrevSwapMb,
           items: o.items(),
           wakeExclude,
           holds: threadHoldsOf(o.deps.cfg, o.log),
@@ -704,11 +741,51 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
           now: at,
         })
       const plan = planAt(now)
+      lastPressure = plan.pressure ?? null
+      lastSleepOrder = plan.candidates
+
+      const evalSamplePressure = (sample: Awaited<ReturnType<typeof sampleMemory>>): MemoryPressure | null =>
+        sample.pressure
+          ? evaluatePressure({
+              reading: sample.reading,
+              cpus: sample.hw.cpus,
+              thresholds: plan.thresholds,
+              cfg: cfg.memory,
+              pressure: sample.pressure,
+              prevSwapUsedMb: roundPrevSwapMb,
+            })
+          : null
+
+      const stillNeedsAction = (sample: Awaited<ReturnType<typeof sampleMemory>>): boolean => {
+        const p = evalSamplePressure(sample)
+        return p
+          ? p.active
+          : sample.reading.availableMb === null || sample.reading.availableMb < plan.thresholds.actionMb
+      }
+
+      const finishRound = (
+        finalSample: Awaited<ReturnType<typeof sampleMemory>>,
+        finalPressure: MemoryPressure | null,
+      ): void => {
+        lastMemAvailableMb = finalSample.reading.availableMb
+        lastMemBound = finalSample.reading.bound
+        lastSliceLimitMb = finalSample.reading.slice?.limitMb ?? null
+        lastPressure = finalPressure
+        if (finalSample.pressure && finalSample.pressure.swapUsedMb !== null) {
+          prevSwapUsedMb = finalSample.pressure.swapUsedMb
+        }
+        const nextInPressure = finalPressure?.active === true
+        if (nextInPressure !== inPressure) {
+          inPressure = nextInPressure
+          updateMemTimer(cfg)
+        }
+      }
 
       const headroom = formatMemoryHeadroom(plan.memAvailableMb, plan.bound, plan.slice?.limitMb)
       if (plan.recovered) {
         warned = false
         record('memory-recover', `memory recovered on ${host} (${headroom})`)
+        finishRound(initial, plan.pressure ?? null)
         return
       }
 
@@ -717,27 +794,31 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         const msg = `Low memory on ${host}: ${headroom} (warning below ${formatMb(plan.thresholds.warnMb)})`
         record('memory-warn', msg)
         await notifyOwner('Housekeeping: low memory', msg, cfg, now)
+        finishRound(initial, plan.pressure ?? null)
         return
       }
 
-      if (plan.level !== 'action') return
+      if (plan.level !== 'action') {
+        finishRound(initial, plan.pressure ?? null)
+        return
+      }
 
-      // Below action threshold: stop idle managed browser profiles first (when profiles.on is set),
-      // then put idle sessions to sleep one by one (longest idle first) until binding available
-      // memory is back above the action threshold.
+      // Under action or pressure: stop idle managed browser profiles first (when profiles.on is set),
+      // then put idle sessions to sleep one by one (longest idle first) until pressure clears.
       const beforeAvail = plan.memAvailableMb ?? 0
       let closedProfiles: string[] = []
-      let after = reading
+      let afterSample = initial
+      const maxSleep = plan.pressure?.active ? cfg.memory.pressureMaxSleepPerRound : cfg.memory.maxSleepPerRound
 
       if (cfg.profiles.on) {
         seedStoppedNames()
         const profOutcome = await closeEligibleIdleProfiles(cfg, {
           stopAfterAvailCheck: async () => {
-            after = (await sampleMemory()).reading
-            lastMemAvailableMb = after.availableMb
-            lastMemBound = after.bound
-            lastSliceLimitMb = after.slice?.limitMb ?? null
-            return after.availableMb !== null && after.availableMb >= plan.thresholds.actionMb
+            afterSample = await sampleMemory()
+            lastMemAvailableMb = afterSample.reading.availableMb
+            lastMemBound = afterSample.reading.bound
+            lastSliceLimitMb = afterSample.reading.slice?.limitMb ?? null
+            return !stillNeedsAction(afterSample)
           },
         }).catch(err => {
           o.log(`housekeeping memory profiles: ${err instanceof Error ? err.message : String(err)}`)
@@ -747,43 +828,55 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       }
 
       const slept: string[] = []
-      if (after.availableMb === null || after.availableMb < plan.thresholds.actionMb) {
+      if (stillNeedsAction(afterSample)) {
         for (const candidate of plan.candidates) {
-          if (closed || slept.length >= cfg.memory.maxSleepPerRound) break
+          if (closed || slept.length >= maxSleep) break
           // Closing profiles and the sleeps before take time: it may have worked or taken a thread since.
           if (!planAt(clock.now()).candidates.some(c => c.key === candidate.key)) continue
           const outcomes = await sleep(o.deps, o.items(), [candidate.key])
           if (outcomes[0]?.result === 'asleep') {
             slept.push(candidate.name)
-            after = (await sampleMemory()).reading
-            lastMemAvailableMb = after.availableMb
-            lastMemBound = after.bound
-            lastSliceLimitMb = after.slice?.limitMb ?? null
-            if (after.availableMb !== null && after.availableMb >= plan.thresholds.actionMb) break
+            afterSample = await sampleMemory()
+            lastMemAvailableMb = afterSample.reading.availableMb
+            lastMemBound = afterSample.reading.bound
+            lastSliceLimitMb = afterSample.reading.slice?.limitMb ?? null
+            if (!stillNeedsAction(afterSample)) break
           }
         }
       }
 
+      const afterPressure = evalSamplePressure(afterSample)
+      const trigger = formatTriggeredSignals(plan.pressure)
+      const triggerSuffix = trigger ? ` [pressure: ${trigger}]` : ''
+
       if (closedProfiles.length || slept.length) {
-        const freedMb = after.availableMb !== null ? Math.max(0, after.availableMb - beforeAvail) : 0
+        const freedMb =
+          afterSample.reading.availableMb !== null ? Math.max(0, afterSample.reading.availableMb - beforeAvail) : 0
         const summary = formatMemoryActionNotice(
           closedProfiles,
           slept,
           freedMb,
-          after.availableMb,
-          after.bound,
-          after.slice?.limitMb,
+          afterSample.reading.availableMb,
+          afterSample.reading.bound,
+          afterSample.reading.slice?.limitMb,
         )
-        warned = after.availableMb === null || after.availableMb < plan.thresholds.warnMb
-        record(slept.length ? 'memory-sleep' : 'profile-close', `${host}: ${summary}`)
+        warned = afterPressure
+          ? afterPressure.active
+          : afterSample.reading.availableMb === null || afterSample.reading.availableMb < plan.thresholds.warnMb
+        record(slept.length ? 'memory-sleep' : 'profile-close', `${host}: ${summary}${triggerSuffix}`)
         const title = slept.length ? 'Housekeeping: slept idle sessions' : 'Housekeeping: stopped idle browser profiles'
-        await notifyOwner(title, `${host}: ${summary}`, cfg, now)
+        await notifyOwner(title, `${host}: ${summary}${triggerSuffix}`, cfg, now)
       } else if (plan.shouldWarn) {
         warned = true
-        const msg = `Low memory on ${host}: ${headroom} (action < ${formatMb(plan.thresholds.actionMb)}), no eligible idle sessions to sleep`
+        const msg = trigger
+          ? `Memory/load pressure on ${host}: ${trigger}, no eligible idle sessions to sleep`
+          : `Low memory on ${host}: ${headroom} (action < ${formatMb(plan.thresholds.actionMb)}), no eligible idle sessions to sleep`
         record('memory-warn', msg)
         await notifyOwner('Housekeeping: low memory', msg, cfg, now)
       }
+
+      lastSleepOrder = planAt(clock.now(), afterSample).candidates
+      finishRound(afterSample, afterPressure)
     } catch (err) {
       o.log(`housekeeping memory: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -958,7 +1051,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   async function dryRun(): Promise<HousekeepingDryRun> {
     const cfg = cfgNow()
     const now = clock.now()
-    const [{ hw, reading }, browser] = await Promise.all([
+    const [{ hw, reading, pressure }, browser] = await Promise.all([
       sampleMemory(),
       inspect({
         mokutabPort: cfg.tabs.mokutabPort,
@@ -982,6 +1075,8 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       cfg: cfg.memory,
       placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
       slice: reading.slice,
+      pressure,
+      prevSwapUsedMb,
       items,
       wakeExclude,
       holds: threadHoldsOf(o.deps.cfg, o.log),
@@ -1050,15 +1145,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     const cfg = cfgNow()
     if (cfg.profiles.on) seedStoppedNames()
     if (!armTimers) return
-    const wantMemMs = cfg.memory.on ? Math.max(20, Math.round(cfg.memory.intervalSec * 1000 * pace())) : 0
-    if (wantMemMs !== memIntervalMs) {
-      if (memTimer !== null) {
-        clock.clearInterval(memTimer)
-        memTimer = null
-      }
-      memIntervalMs = wantMemMs
-      if (wantMemMs > 0) memTimer = clock.setInterval(() => void checkMemory(), wantMemMs)
-    }
+    updateMemTimer(cfg)
 
     const wantTabMs = cfg.tabs.on ? Math.max(20, Math.round(cfg.tabs.intervalMin * 60_000 * pace())) : 0
     if (wantTabMs !== tabIntervalMs) {
@@ -1118,6 +1205,54 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
 
   sync()
 
+  const view = (): HousekeepingView => ({
+    config: cfgNow(),
+    warned,
+    lastMemoryAt,
+    lastTabsAt,
+    lastProfilesAt,
+    lastClaudeTmpAt,
+    lastMemAvailableMb,
+    lastMemTotalMb,
+    ...(lastMemBound && { lastMemBound }),
+    ...(lastSliceLimitMb !== null && { lastSliceLimitMb }),
+    ...(lastPressure && { pressure: lastPressure }),
+    ...(lastSleepOrder && { sleepOrder: lastSleepOrder }),
+    log: [...entries],
+  })
+
+  async function status(): Promise<HousekeepingView> {
+    const cfg = cfgNow()
+    const { hw, reading, pressure } = await sampleMemory()
+    const plan = planMemoryGuard({
+      memAvailableMb: hw.memAvailableMb,
+      memTotalMb: hw.memTotalMb,
+      cpus: hw.cpus,
+      cfg: cfg.memory,
+      placerMinFreeMb: placerMinFreeOf(o.deps.cfg),
+      slice: reading.slice,
+      pressure,
+      prevSwapUsedMb,
+      items: o.items(),
+      wakeExclude: wakeConfig(o.deps.cfg.wake).reaper.exclude,
+      holds: threadHoldsOf(o.deps.cfg, o.log),
+      warned,
+      now: clock.now(),
+    })
+    const base = view()
+    delete base.lastMemBound
+    delete base.lastSliceLimitMb
+    return {
+      ...base,
+      lastMemAvailableMb: reading.availableMb,
+      lastMemTotalMb: hw.memTotalMb,
+      ...(reading.bound && { lastMemBound: reading.bound }),
+      ...(reading.slice && { lastSliceLimitMb: reading.slice.limitMb }),
+      ...(plan.pressure && { pressure: plan.pressure }),
+      sleepOrder: plan.candidates,
+    }
+  }
+
   return {
     sync,
     checkMemory,
@@ -1128,19 +1263,8 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     pollProfileLeases,
     sweepClaudeTmp,
     dryRun,
-    view: () => ({
-      config: cfgNow(),
-      warned,
-      lastMemoryAt,
-      lastTabsAt,
-      lastProfilesAt,
-      lastClaudeTmpAt,
-      lastMemAvailableMb,
-      lastMemTotalMb,
-      ...(lastMemBound && { lastMemBound }),
-      ...(lastSliceLimitMb !== null && { lastSliceLimitMb }),
-      log: [...entries],
-    }),
+    status,
+    view,
     close() {
       closed = true
       if (memTimer !== null) {

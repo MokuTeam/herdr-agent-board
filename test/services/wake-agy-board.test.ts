@@ -4,7 +4,7 @@
 // lifecycle through the scheduler, SessionStart reporting, and web sheet/menu visibility.
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t, useLanguage } from '../../src/core/lang.ts'
 import type { Item } from '../../src/core/types.ts'
@@ -24,6 +24,15 @@ const LINE = `board resume --agy ${ID}`
 const SLEPT = Date.UTC(2026, 10, 23, 15)
 const RULE = '─'.repeat(40)
 const AGY_SCREEN = ['● Done.', '', RULE, '> ', RULE, '? for shortcuts   Gemini 4 Neon'].join('\n')
+const SURVEY_SCREEN = [
+  '● Done.',
+  '',
+  RULE,
+  '> ',
+  RULE,
+  " How's the CLI experience so far? Help us improve:",
+  ' [1] Good  [2] Fine  [3] Bad  [0] Skip',
+].join('\n')
 
 function agySession(box: Sandbox): { cwd: string; agyRoot: string } {
   const cwd = join(box.dir, 'Work', 'Проект x 50%')
@@ -70,7 +79,7 @@ function asleepInAgyFile(box: Sandbox, cwd: string): void {
 function herdrAgy(
   box: Sandbox,
   cwd: string,
-  o: { own: boolean; running?: boolean; wokenByWake?: boolean; codex?: boolean },
+  o: { own: boolean; running?: boolean; wokenByWake?: boolean; codex?: boolean; state?: Record<string, unknown> },
 ): void {
   const kind = o.codex ? 'codex' : 'agy'
   const screen = o.codex ? '› \x1b[2mAsk Codex\x1b[0m' : AGY_SCREEN
@@ -123,11 +132,13 @@ function herdrAgy(
     'pane send-keys': { result: {} },
     'pane rename': { result: {} },
     'agent prompt': { result: {} },
+    ...o.state,
   })
 }
 
 type Shown = {
   key: string
+  name?: string
   agent?: string
   sleeping?: boolean
   pane?: string | null
@@ -229,7 +240,12 @@ test('pane gone: sleeping agy card stays and Wake opens a new tab in its workspa
   herdrAgy(box, cwd, { own: false })
   const { card, post } = await board(box, { wake: false }, agyRoot)
   const shown = await card()
-  assert.deepEqual([shown.sleeping, shown.pane ?? null, shown.workspace], [true, null, 'Server'])
+  // What #1180 leaves as it was: an agy card asleep with no name of its own shows the name wake
+  // recorded (here the terminal's title), the one a move of it to Claude Code takes.
+  assert.deepEqual(
+    [shown.sleeping, shown.pane ?? null, shown.workspace, shown.name],
+    [true, null, 'Server', 'Gemini Dev'],
+  )
   const r = await post('wake')
   assert.equal(r.status, 200, JSON.stringify(r.body))
   expect(box.calls().find(c => c[0] === 'tab' && c[1] === 'create')).toEqual([
@@ -489,4 +505,52 @@ test('web sheet and card menu offer Sleep and Restart for awake agy, Wake for sl
 
   const piIds = cardMenu({ ...base, agent: 'pi' }, menuCtx).map(e => ('id' in e ? e.id : ''))
   expect(piIds).not.toContain('restart')
+})
+
+test('board sleep dismisses the agy feedback survey with 0, logs it to wake.log, and keeps real model questions up', async () => {
+  const box = await sandbox()
+  const { cwd, agyRoot } = agySession(box)
+  herdrAgy(box, cwd, {
+    own: true,
+    running: true,
+    state: {
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr transition
+      'agent read': { text: SURVEY_SCREEN, until: ['pane send-text'], then: { text: AGY_SCREEN } },
+      'pane send-text': { result: {} },
+    },
+  })
+  const wake = await fakeWake({
+    sleep: () => ({ ok: true, pane: 'w5:p9', name: 'Gemini Dev' }),
+  })
+  wakeRuns(box)
+  writeConfig(box, { wake: { enabled: true, port: wake.port } })
+  const env = { ANTIGRAVITY_APP_DATA_DIR: agyRoot, BOARD_TEST_PACE: '0.02' }
+
+  const slp = await cli(box, ['sleep', 'Gemini Dev'], env)
+  expect(slp.code).toBe(0)
+  expect(slp.out).toContain('1 put to sleep')
+  expect(slp.out).not.toContain('a dialog waits for an answer')
+  expect(box.calls()).toContainEqual(['pane', 'send-text', 'w5:p9', '0'])
+  const log = readFileSync(join(stateDir(box), 'wake.log'), 'utf8')
+  expect(log).toContain('dismissed feedback survey in Gemini Dev (w5:p9)')
+
+  // Real model question with numbered options must NOT be dismissed and stays kept up as a dialog.
+  const boxQ = await sandbox()
+  const { cwd: cwdQ, agyRoot: agyRootQ } = agySession(boxQ)
+  herdrAgy(boxQ, cwdQ, {
+    own: true,
+    running: true,
+    state: {
+      'agent read': { text: ['Choose an option:', ' [1] Keep  [2] Replace  [3] Cancel  [0] Skip'].join('\n') },
+    },
+  })
+  const wakeQ = await fakeWake({
+    sleep: () => ({ ok: true, pane: 'w5:p9', name: 'Gemini Dev' }),
+  })
+  wakeRuns(boxQ)
+  writeConfig(boxQ, { wake: { enabled: true, port: wakeQ.port } })
+  const slpQ = await cli(boxQ, ['sleep', 'Gemini Dev'], { ANTIGRAVITY_APP_DATA_DIR: agyRootQ, BOARD_TEST_PACE: '0.02' })
+  expect(slpQ.code).toBe(0)
+  expect(slpQ.out).toContain('kept up, a dialog waits for an answer')
+  expect(boxQ.calls().some(c => c[0] === 'pane' && c[1] === 'send-text')).toBe(false)
 })

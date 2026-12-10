@@ -276,6 +276,9 @@
 .snow-heaps { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; opacity: 1; transition: opacity 500ms ease; }
 .snow-heaps.away { opacity: 0; transition-duration: 140ms; }
 .snow-heaps > canvas { display: block; }
+.snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none; opacity: 1; transition: opacity 500ms ease; }
+.snow-icicles.away { opacity: 0; transition-duration: 140ms; }
+.snow-icicles > canvas { display: block; pointer-events: none; }
 .snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
 /* Frog-on-snowblower control (#1088): sits outside aria-hidden .snow-layer at the floor's bottom corner. */
 .snow-frog-stage { position: relative; z-index: 16; height: 0; pointer-events: none; user-select: none; }
@@ -296,12 +299,14 @@
 /* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
+:root[data-snow-rest] .snow-icicles { opacity: 0; }
 :root[data-snow-rest] .snow-frog-stage { opacity: 0; visibility: hidden; pointer-events: none; }
 :root[data-snow-rest] .snow-frog { pointer-events: none; }
 :root[data-snow="1"][data-snow-rest] .card::before { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .snow-heaps { transition: none; }
+  .snow-icicles { transition: none; }
   .snow-frog { transition: opacity 120ms ease; }
   .snow-frog:active { opacity: 0.78; }
   .snow-frog-snowman, .snow-frog-beanie { transition: none; }

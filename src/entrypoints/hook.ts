@@ -37,6 +37,7 @@ import { calendarConfig } from '../core/calendar.ts'
 import { type DecisionAnswer, decisionAnswerFor, decisionsConfig, heldByMaster } from '../core/decisions.ts'
 import { heldQuestionOf } from '../core/held-question.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
+import { nodeConfig } from '../core/nodes.ts'
 import { isNotice } from '../core/notices.ts'
 import { type Profile, profileReport } from '../core/profiles.ts'
 import { secretsConfig, usableSinks } from '../core/secrets.ts'
@@ -116,9 +117,13 @@ async function main(): Promise<void> {
     return
   }
   if (event === 'Stop' || event === 'StopFailure') {
+    const now = Date.now()
+    if (!input.agent_id) writeCard(sid, { lastStopAt: now })
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
-      await threadTurn((await boardKeyOf(pane, sid)) ?? sid, 'stop').catch(() => {})
+      const bridgeKey = await boardKeyOf(pane, sid)
+      const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
+      await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid).catch(() => {})
     }
     return
   }
@@ -128,6 +133,7 @@ async function main(): Promise<void> {
   const dir = inheritedProfileDir()
   const profiles = loadProfiles()
   const patch: CardPatch = profileReport(card, dir, profiles)
+  if (event === 'UserPromptSubmit' && !input.agent_id) patch.lastPromptAt = Date.now()
   // Code Mode runs UserPromptSubmit on its background code's output too, with source poll_event
   // (#424): nobody wrote, so the ask and the pin stay, and no brief or line goes in.
   if (event === 'UserPromptSubmit' && input.source === 'poll_event') {
@@ -156,7 +162,9 @@ async function main(): Promise<void> {
   if (event === 'UserPromptSubmit') {
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
-      await threadTurn(boardKey ?? sid, 'start').catch(() => {})
+      const bridgeKey = boardKey
+      const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
+      await threadTurn(cfg, key, 'start', pane, Date.now(), undefined, bridgeKey ?? sid).catch(() => {})
     }
   }
   const boardCard = boardKey ? readCard(boardKey) : card

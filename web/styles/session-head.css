@@ -104,6 +104,12 @@
 #sheet .sheet-card textarea:not(:disabled):hover, #sheet .sheet-card textarea:focus { background: var(--fill-2); }
 /* The line under the name breaks between its facts, after a separator, as it did. */
 .sheet-meta > .sep { white-space: normal; }
+/* A card that followed its session to other ids (#1119): its newest sessions as provider marks,
+   each with the time it began, after how many came before: one short fact, on one line as the
+   other facts are (web/src/models/sheet.ts CHAIN_SHOWN). */
+.sheet-chain { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; vertical-align: middle; }
+.sheet-chain > .provider-mark { display: inline-flex; flex: none; width: 12px; height: 12px; color: var(--label-2); }
+.sheet-chain > .provider-mark svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
 /* A question form to answer: the fields give way first, as they did under the head. */
 #sheet .sheet-inner:has(.sheet-question .qa) .sheet-card { max-height: 64px; }
 

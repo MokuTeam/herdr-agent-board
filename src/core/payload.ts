@@ -125,6 +125,8 @@ export interface BoardPayload {
   terminal?: boolean
   /** The sessions the board has a shell open for (services/terminals.ts). */
   shells?: string[]
+  /** Whether the board offers live browser viewing (config `browserView`); the page reads a missing one as on. */
+  browserView?: boolean
   /** Whether a session's sheet offers a MokuPilot call with a fork of it (services/mokupilot.ts). */
   mokupilot?: boolean
   /** Local MokuPilot installation and running state (`~/.meeting-copilot/launcher.json` & `app.json`). */
@@ -135,6 +137,8 @@ export interface BoardPayload {
   codexFork?: boolean
   /** Antigravity CLI forks use on-disk cloning and `agy --conversation` when `agy >= 1.5.18` is available. */
   agyFork?: boolean
+  /** What board switch can move a session to on this computer (#1119); absent when neither. */
+  switchTo?: SwitchTargets
   /** Whether the board can ask a session a side question here (services/aside.ts: /btw typed into the session). */
   aside?: boolean
   /** What of the board is not set up on this computer (core/setup.ts); null before the first check. */
@@ -300,10 +304,27 @@ export interface BoardDevice extends DeviceView {
   mokupilotStatus?: MokupilotStatus
   /** Whether Antigravity CLI forks are available on this device (#960); absent when no agy session can fork there. */
   agyFork?: boolean
+  /** What board switch can move a session to on this device (#1119); absent when neither, or from a node older than that. */
+  switchTo?: SwitchTargets
   /** The thresholds placement holds it to; null until the board writes them from its first status. */
   maxSessions: number | null
   minFreeMemMb: number | null
   maxLoad: number | null
+}
+
+/**
+ * What board switch (#1119) can move a session to on a computer: agy where it is installed, Claude Code
+ * where it is on PATH, said only where an agy card could move to it (its look on PATH is not made for
+ * a board without one).
+ */
+export interface SwitchTargets {
+  agy?: true
+  claude?: true
+}
+
+/** The targets as the payload says them: absent when neither. */
+export function switchTargets(agy: boolean, claude: boolean): SwitchTargets | undefined {
+  return agy || claude ? { ...(agy && { agy: true }), ...(claude && { claude: true }) } : undefined
 }
 
 /** What the board's payload says of the backup (#233). */

@@ -1,9 +1,17 @@
 import { useEffect, useState } from 'react'
-import type { OwnerService } from '../../../../src/core/owner-services.ts'
+import type { LocalAttachmentScope, OwnerService } from '../../../../src/core/owner-services.ts'
 import { api, errorText, isReply } from '../../api/client.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { type SettingsScope, scopedPath } from '../../models/master-scope.ts'
 import { ownerPost } from '../../models/team-confirm.ts'
+
+interface AttachmentChoice extends LocalAttachmentScope {
+  label: string
+}
+
+type OwnerServiceAction =
+  | { op: 'passkey' | 'add' | 'revoke'; name?: string; key?: string }
+  | ({ op: 'local-attachment-grant' | 'local-attachment-remove'; key: string } & LocalAttachmentScope)
 
 interface View {
   services: OwnerService[]
@@ -24,6 +32,10 @@ export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}
   const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [thread, setThread] = useState('')
+  const [choices, setChoices] = useState<AttachmentChoice[]>([])
+  const [attachment, setAttachment] = useState('')
+  const [serviceKey, setServiceKey] = useState('')
   useEffect(() => {
     const controller = new AbortController()
     void api.get(path, isView, { signal: controller.signal }).then(setView, err => {
@@ -32,7 +44,7 @@ export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}
     return () => controller.abort()
   }, [t, path])
 
-  const submit = async (action: { op: 'passkey' | 'add' | 'revoke'; name?: string; key?: string }) => {
+  const submit = async (action: OwnerServiceAction) => {
     setBusy(true)
     setError('')
     setToken('')
@@ -50,6 +62,40 @@ export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}
     }
   }
 
+  const loadFiles = async () => {
+    setBusy(true)
+    setError('')
+    setAttachment('')
+    setChoices([])
+    try {
+      const route = scopedPath(`/api/threads/${encodeURIComponent(thread.trim())}`, scope)
+      const result = await api.get(route, isReply)
+      if (
+        !isReply(result.head) ||
+        typeof result.head.id !== 'string' ||
+        result.head.scope !== 'local' ||
+        !Array.isArray(result.entries)
+      )
+        return
+      const threadId = result.head.id
+      const files: AttachmentChoice[] = []
+      for (const entry of result.entries) {
+        if (!isReply(entry) || typeof entry.id !== 'string' || !Array.isArray(entry.files)) continue
+        for (const file of entry.files) {
+          if (!isReply(file) || typeof file.id !== 'string' || typeof file.name !== 'string') continue
+          files.push({ thread: threadId, entry: entry.id, attachment: file.id, label: `#${entry.n} · ${file.name}` })
+        }
+      }
+      setChoices(files)
+    } catch (err) {
+      setError(errorText(err, t))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const selected = choices.find(file => file.attachment === attachment)
+  const key = view?.services.find(service => service.key === serviceKey)?.key ?? view?.services[0]?.key
+
   return (
     <div className="set-group">
       {view?.services.map(service => (
@@ -60,6 +106,89 @@ export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}
           </button>
         </div>
       ))}
+      {view?.services.flatMap(
+        service =>
+          service.localAttachments?.map(attachment => (
+            <div className="set-row" key={service.key + attachment.attachment}>
+              <span>
+                {service.name} · {attachment.attachment}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void submit({ op: 'local-attachment-remove', key: service.key, ...attachment })}
+              >
+                {t('ownerServices.localAttachmentRemove')}
+              </button>
+            </div>
+          )) ?? [],
+      )}
+      {view?.hasPasskey && key && (
+        <>
+          <form
+            className="set-row"
+            onSubmit={event => {
+              event.preventDefault()
+              void loadFiles()
+            }}
+          >
+            <input
+              aria-label={t('ownerServices.localAttachmentThread')}
+              placeholder={t('ownerServices.localAttachmentThread')}
+              value={thread}
+              disabled={busy}
+              onChange={event => {
+                setThread(event.target.value)
+                setChoices([])
+                setAttachment('')
+              }}
+            />
+            <button type="submit" disabled={busy || !thread.trim()}>
+              {t('ownerServices.localAttachmentLoad')}
+            </button>
+          </form>
+          {choices.length > 0 && (
+            <div className="set-row">
+              <select
+                aria-label={t('ownerServices.title')}
+                value={key}
+                disabled={busy}
+                onChange={event => setServiceKey(event.target.value)}
+              >
+                {view.services.map(service => (
+                  <option value={service.key} key={service.key}>
+                    {service.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={t('ownerServices.localAttachmentSelect')}
+                value={attachment}
+                disabled={busy}
+                onChange={event => setAttachment(event.target.value)}
+              >
+                <option value="">{t('ownerServices.localAttachmentSelect')}</option>
+                {choices.map(file => (
+                  <option key={file.attachment} value={file.attachment}>
+                    {file.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={busy || !selected}
+                onClick={() => {
+                  if (!selected) return
+                  const { label: _label, ...target } = selected
+                  void submit({ op: 'local-attachment-grant', key, ...target })
+                }}
+              >
+                {t('ownerServices.localAttachmentGrant')}
+              </button>
+            </div>
+          )}
+        </>
+      )}
       {view?.hasPasskey ? (
         <form
           className="set-row"

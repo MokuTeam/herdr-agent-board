@@ -85,8 +85,41 @@ export interface HerdrSnapshot {
 
 const asString = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+/** The herdr commands that type into a pane or close it, by their first two words; the pane is the third. */
+const WRITES = new Map<string, ReadonlySet<string>>([
+  ['pane', new Set(['run', 'send-keys', 'send-text', 'close'])],
+  ['agent', new Set(['prompt', 'send-keys'])],
+])
+
+/**
+ * The pane a herdr command types into or closes, or starts an agent in (`agent start --pane`); null
+ * for every other command (a read, a rename).
+ */
+export function paneWritten(args: readonly string[]): string | null {
+  if (args[0] === 'agent' && args[1] === 'start') {
+    const end = args.indexOf('--')
+    const own = end < 0 ? args : args.slice(0, end)
+    const at = own.indexOf('--pane')
+    return at > 1 ? (own[at + 1] ?? null) : null
+  }
+  const pane = args[2]
+  return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
+}
+
 /** `env`: herdr's environment instead of this process's. */
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
+  const pane = paneWritten(args)
+  if (pane === null) return exec(args, timeoutMs, env)
+  // Nothing is typed into a pane whose session is being moved to the other agent (#1117), but by the
+  // move. The guard loads with the first such write: a hook and a read load and look at nothing.
+  return import('./pane-guard.ts').then(async guard => {
+    const refused = await guard.paneHeld(pane)
+    if (refused !== null) throw new HerdrError(args, 'moving', refused)
+    return exec(args, timeoutMs, env)
+  })
+}
+
+function exec(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       herdrBin(env),
@@ -280,12 +313,19 @@ export function asAgent(answer: unknown): HerdrAgent | null {
 }
 
 /** The agent in a pane, or null when the pane has none. */
-export async function agentGet(pane: string, timeoutMs = 30_000): Promise<HerdrAgent | null> {
+export async function agentGet(
+  pane: string,
+  timeoutMs = 30_000,
+  includeTerminal = false,
+): Promise<(HerdrAgent & { terminal?: string | null }) | null> {
   const answer = await herdr(['agent', 'get', pane], timeoutMs)
   const agent = asAgent(answer)
-  if (agent?.kind !== CODEX_AGENT || agent.session) return agent
+  if (!agent) return null
+  if (!includeTerminal && (agent.kind !== CODEX_AGENT || agent.session)) return agent
   const terminal = isRecord(answer) && isRecord(answer.agent) ? stringAt(answer.agent, 'terminal_id') : null
-  return { ...agent, session: (await resumedSession(pane, terminal ?? '')) ?? null }
+  const session =
+    agent.kind === CODEX_AGENT && !agent.session ? await resumedSession(pane, terminal ?? '') : agent.session
+  return { ...agent, session, ...(includeTerminal && { terminal }) }
 }
 
 const isPid = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0

@@ -250,6 +250,14 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
     ['POST', '/api/term/x1/agent/focus', 'refused'],
     ['POST', '/api/term/x1/agent/stream', 'refused'],
   ],
+  'ANY ^\\/api\\/browser\\/': [
+    ['GET', '/api/browser/x1/tabs', 'door'],
+    ['GET', '/api/browser/x1/stream', 'door'],
+    ['POST', '/api/browser/x1/input', 'door'],
+    ['POST', '/api/browser/x1/tabs', 'refused'],
+    ['GET', '/api/browser/x1/input', 'refused'],
+    ['GET', '/api/browser/x1/other', 'refused'],
+  ],
   'ANY ^\\/api\\/session\\/([^/]+)(?:\\/(\\w+))?$': [
     ['GET', '/api/session/x1', 'door'],
     ['POST', '/api/session/x1/wake', 'door'],
@@ -277,6 +285,11 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   ],
   'POST ^\\/api\\/session\\/([^/]+)\\/(mokupilot)$': [['POST', '/api/session/x1/mokupilot', 'refused']],
   'POST ^\\/api\\/session\\/([^/]+)\\/aside$': [['POST', '/api/session/x1/aside', 'door']],
+  // board switch (#1117): the master asks a node's board to move its session; the card's commit and
+  // the recovery of a move cut short are the node's own command's, never the door's.
+  'POST ^\\/api\\/session\\/([^/]+)\\/switch$': [['POST', '/api/session/x1/switch', 'door']],
+  'POST /api/switch/commit': [['POST', '/api/switch/commit', 'refused']],
+  'POST /api/switch/recover': [['POST', '/api/switch/recover', 'refused']],
   'POST ^\\/api\\/session\\/([^/]+)\\/(focus|wake|sleep|restart|message|urgent)$': [
     ['POST', '/api/session/x1/focus', 'refused'],
     ['POST', '/api/session/x1/wake', 'door'],

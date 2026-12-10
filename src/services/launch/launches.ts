@@ -205,6 +205,7 @@ const view = (l: Launch): LaunchView => ({
   model: l.model,
   ...(l.advisor && { advisor: l.advisor }),
   ...(l.place && { place: l.place }),
+  ...(l.turn && { turn: l.turn }),
 })
 
 /** Whether `pi` is a command on the board's PATH (a .ps1 or .cmd on Windows too). */
@@ -248,6 +249,8 @@ export function createLaunches({
       l.step = name
       changed()
     },
+    // A launch waits its turn with the wakes (#1207): the board's gate, when it has one.
+    ...(deps.startGate && { startGate: deps.startGate }),
   })
 
   async function start(
@@ -520,7 +523,8 @@ export function createLaunches({
 
   /**
    * Take a launch off the board. A failed one goes; one still running only stops showing: it
-   * goes on, and its session still gets its lane (a dialog it waits on is given up on).
+   * goes on, and its session still gets its lane (a dialog it waits on is given up on). One that
+   * still waits for its turn at the start gate (#1207) opens nothing: it fails as dismissed.
    */
   function dismiss(id: string): LaunchActionResult {
     const l = launches.get(id)

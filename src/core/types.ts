@@ -1,8 +1,10 @@
 // Types shared across the board. Grows with each ported module.
 
 import type { BgTaskSummary, RunningBgTask } from './bg-task.ts'
+import type { BrowserTakeoverEntry, ItemBrowserView } from './browser-view.ts'
 import type { CallView } from './call-agent.ts'
 import type { CardCallWait } from './call-start.ts'
+import type { ChainLink, ChainLinkView } from './card-chain.ts'
 import type { Checklist } from './checklist.ts'
 import type { CompactView } from './compact.ts'
 import type { CardDecision, DecisionAnswer } from './decisions.ts'
@@ -12,6 +14,8 @@ import type { FailureKind } from './launch/launcher-command.ts'
 import type { ItemLinks } from './links.ts'
 import type { LostAccess } from './lost-access.ts'
 import type { LaunchPlace } from './placement.ts'
+import type { StartWait } from './start-gate.ts'
+import type { ItemSwitchEnd, ItemSwitching } from './switch-block.ts'
 import type { Todo } from './todos.ts'
 
 export type Lang = 'en' | 'ru'
@@ -113,6 +117,14 @@ export interface Card {
   compactAt?: number | string
   /** Active mid-turn mark (#633, core/turn-resume.ts): present while a Claude turn runs, cleared when it ends. */
   midTurn?: TurnMark
+  /** When Claude Code's UserPromptSubmit hook last fired for this session (#1183). */
+  lastPromptAt?: number
+  /** When Claude Code's Stop or StopFailure hook last fired for this session (#1183). */
+  lastStopAt?: number
+  /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
+  chain?: ChainLink[]
+  /** Browser tab takeover and release entries (#1185, core/browser-view.ts). */
+  browserLog?: BrowserTakeoverEntry[]
   [extra: string]: unknown
 }
 
@@ -167,6 +179,8 @@ export type LaunchState = 'starting' | 'waiting' | 'trust' | 'done' | 'failed' |
 /** The step a launch is at, shown on its card (`launch.step.<step>`). */
 export type LaunchStep =
   | 'prepare'
+  /** Waits for its turn to start (#1207, core/start-gate.ts): `turn` says why. */
+  | 'queue'
   | 'worktree'
   | 'workspace'
   | 'tab'
@@ -224,6 +238,8 @@ export interface LaunchView {
   device?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
   place?: LaunchPlace
+  /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
+  turn?: StartWait
 }
 
 export interface Config {
@@ -269,6 +285,8 @@ export interface Config {
   backup?: unknown
   /** Node housekeeping (#652: memory guard and leftover browser tab sweep), off by default: read through core/housekeeping.ts. */
   housekeeping?: unknown
+  /** How many starts and wakes run at once, and how long one waits its turn (core/start-gate.ts startRuleOf, #1207). */
+  starts?: unknown
   /** The board's update of itself from git (#617), as config.json has it: read through core/self-update.ts autoUpdateConfig. */
   autoUpdate?: unknown
   /** Time tracking (#233), as config.json has it: read through core/time.ts timeConfig. */
@@ -303,6 +321,8 @@ export interface Config {
   bgTaskStuckMin?: unknown
   /** Limits on the starts sessions make (#815, an object): read through core/spawn-limits.ts spawnLimitsOf. */
   spawnLimits?: unknown
+  /** Live browser viewer (#1185): `false` disables all browser view routes and polling; object overrides bridge `url`/`dataDir`. */
+  browserView?: unknown
   [extra: string]: unknown
 }
 
@@ -371,6 +391,14 @@ export interface Item {
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
+  queued?: StartWait
+  /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
+  chain?: ChainLinkView[]
+  /** Its move to the other agent, under way or kept as it is (#1119, core/switch-block.ts); absent otherwise. */
+  switching?: ItemSwitching
+  /** How its last move asked through the web board ended, for ten minutes after (#1119, core/switch-block.ts). */
+  switchEnd?: ItemSwitchEnd
   /** Panes it had before, closed by wake as it went to sleep (#204), from its card: the board's links find it by them. */
   formerPanes?: string[]
   /** A sleeper read from the new wake's session file, not answered by a wake (integrations/wake.ts); absent for the others. */
@@ -449,6 +477,8 @@ export interface Item {
   /** Its Claude process: whether it runs, since when, the pipe other sessions write to (server only). */
   alive?: boolean
   since?: number | null
+  /** When its current herdr pane started, when known (server only, #1185). */
+  paneStartedAt?: number | null
   pipe?: string
   transcript?: string | null
   /** Its known profile's id (core/profiles.ts sessionProfile); null when not known. */
@@ -465,6 +495,12 @@ export interface Item {
   checklist?: Checklist
   /** Active background tasks keeping the session busy or potentially stuck (#676); absent when none. */
   bgTasks?: BgTaskSummary
+  /**
+   * A Claude session whose hooks reported Stop after its last UserPromptSubmit while herdr still
+   * reports `working` (e.g. background tasks running, #1183): idle deliveries may proceed while
+   * the card stays in Working.
+   */
+  promptFree?: true
   /** Its open question's options, recommendation and default (#487), while config.json turns decisions on; absent when none. */
   decision?: CardDecision
   /**
@@ -489,5 +525,7 @@ export interface Item {
   movedAt?: number
   /** The Telegram routing key (`topic:...` or cwd) for this session, populated on nodes (#701). */
   tgKey?: string
+  /** Browser tabs currently held by this session (#1185), omitted when none. */
+  browser?: ItemBrowserView
   [extra: string]: unknown
 }

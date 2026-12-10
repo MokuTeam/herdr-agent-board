@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb } from '../adapters/db.ts'
-import { isRecord, updateJson } from '../adapters/json-store.ts'
+import { isRecord, renameWithRetry, updateJson } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, listEntries } from '../adapters/schedule-store.ts'
 import { entriesAfter, getThread, hasDoingThread, listThreads, threadsRev } from '../adapters/work-thread-store.ts'
@@ -12,13 +12,14 @@ import {
   type ContinuationTurn,
   continuationForPrompt,
   isContinuationForTurn,
+  pairedContinuationStart,
   reserveContinuation,
   supersedeContinuations,
 } from './thread-continuation.ts'
 import { withThreadsDb } from './work-threads.ts'
 
 type Turn = { since: number; at: number; continuation?: ContinuationTurn }
-type State = { turn?: Turn; cursor: number; sent: string[] }
+type State = { turn?: Turn; cursor: number; sent: string[]; pairedStart?: number }
 const isState = (v: unknown): v is State =>
   isRecord(v) &&
   typeof v.cursor === 'number' &&
@@ -29,6 +30,21 @@ const isState = (v: unknown): v is State =>
 const turnsDir = () => join(stateDir(), 'thread-turns')
 const turnFile = (assignee: string) => join(turnsDir(), `${createHash('sha256').update(assignee).digest('hex')}.json`)
 
+/**
+ * A session's turn file under another key (#1118: its card moved there), when it has one and the
+ * other key has none; true when it moved. Moves happen between turns, so no turn holds it.
+ */
+export function moveThreadTurn(from: string, to: string): boolean {
+  const src = turnFile(from)
+  const dst = turnFile(to)
+  if (!existsSync(src) || existsSync(dst)) return false
+  renameWithRetry(src, dst)
+  return true
+}
+
+/** Whether a session has a turn file. */
+export const hasThreadTurn = (key: string): boolean => existsSync(turnFile(key))
+
 function openSent(db: BoardDb, sent: readonly string[]): string[] {
   return sent.filter(id => {
     const head = getThread(db, id)
@@ -37,20 +53,25 @@ function openSent(db: BoardDb, sent: readonly string[]): string[] {
 }
 
 /** Use the local entry sequence so a report in the same millisecond still counts. */
-export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?: string): void {
+export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?: string, pairedCodex?: string): void {
   withThreadsDb(false, db => {
-    if (!db || !hasDoingThread(db, assignee)) return
+    if (!db) return
+    const receipt = pairedCodex === undefined ? undefined : pairedContinuationStart(db, assignee, pairedCodex)
+    if (!hasDoingThread(db, assignee)) return
     mkdirSync(turnsDir(), { recursive: true })
     updateJson(
       turnFile(assignee),
       state => {
-        if (state?.turn && state.turn.at >= at) return undefined
-        const continuation = codexPrompt === undefined ? undefined : continuationForPrompt(db, assignee, codexPrompt)
-        if (codexPrompt !== undefined && !continuation) supersedeContinuations(db, assignee, at)
+        if ((state?.turn?.at ?? 0) >= at || (state?.pairedStart ?? 0) >= at) return undefined
+        const continuation =
+          receipt ?? (codexPrompt === undefined ? undefined : continuationForPrompt(db, assignee, codexPrompt))
+        if ((codexPrompt !== undefined || pairedCodex !== undefined) && !continuation)
+          supersedeContinuations(db, assignee, pairedCodex === undefined ? at : Date.now())
         return {
           sent: openSent(db, state?.sent ?? []),
           cursor: state?.cursor ?? 0,
           turn: { since: threadsRev(db), at, ...(continuation && { continuation }) },
+          ...(pairedCodex !== undefined && { pairedStart: at }),
         }
       },
       isState,
@@ -58,7 +79,7 @@ export function beginThreadTurn(assignee: string, at = Date.now(), codexPrompt?:
   })
 }
 
-function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
+export function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
   const card = readCard(assignee)
   return !!(
     card?.wait ||
@@ -68,7 +89,12 @@ function hasThreadWait(assignee: string, from?: ContinuationTurn): boolean {
 }
 
 /** A lifecycle fallback supplies the transcript error timestamp to avoid consuming a newer turn. */
-export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex = false): boolean {
+export function stopThreadTurn(
+  assignee: string,
+  failedAt?: number,
+  nativeCodex = false,
+  remoteWaiting = false,
+): boolean {
   return withThreadsDb(false, db => {
     if (!db || !hasDoingThread(db, assignee)) return false
     const file = turnFile(assignee)
@@ -101,7 +127,7 @@ export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex 
               if (nativeCodex && entry.set?.state) checkpoints.set(entry.thread, entry)
             }
           }
-          if (hasThreadWait(assignee, turn.continuation)) return false
+          if (remoteWaiting || hasThreadWait(assignee, turn.continuation)) return false
 
           const now = Date.now()
           for (const head of listThreads(db, { status: 'doing', assignee })) {
@@ -151,7 +177,14 @@ export function stopThreadTurn(assignee: string, failedAt?: number, nativeCodex 
             retry = true
           }
         }
-        return sent.size || retry ? { sent: [...sent], cursor, ...(retry && { turn }) } : null
+        return sent.size || retry || state.pairedStart
+          ? {
+              sent: [...sent],
+              cursor,
+              ...(retry && { turn }),
+              ...(state.pairedStart && { pairedStart: state.pairedStart }),
+            }
+          : null
       },
       isState,
     )

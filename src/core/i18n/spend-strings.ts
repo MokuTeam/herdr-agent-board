@@ -39,6 +39,16 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'spend.col.sessions': 'Sessions',
     'spend.sheetLine': 'Spend {total} · in {input} · out {output} · cache {cache}',
     'spend.sheetToday': 'today {today}',
+    'spend.chain': ['Counted {counted} of {n} session of this card', 'Counted {counted} of {n} sessions of this card'],
+    'spend.chainAgy': [
+      '{n} Antigravity session not counted: no spend for Antigravity yet',
+      '{n} Antigravity sessions not counted: no spend for Antigravity yet',
+    ],
+    'spend.chainMissing': [
+      "{n} session not counted: its file is not here, or it is another agent's",
+      "{n} sessions not counted: their files are not here, or they are another agent's",
+    ],
+    'spend.chainElsewhere': ['{n} session counted on another card', '{n} sessions counted on other cards'],
     'spend.loading': 'Reading transcripts...',
     'spend.empty': 'No token spend in this period.',
     'spend.loadError': 'Could not load token spend: {error}',
@@ -82,6 +92,26 @@ export const SPEND_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'spend.col.sessions': 'Сессии',
     'spend.sheetLine': 'Расход {total} · вход {input} · выход {output} · кэш {cache}',
     'spend.sheetToday': 'сегодня {today}',
+    'spend.chain': [
+      'Учтено {counted} из {n} сессии карточки',
+      'Учтено {counted} из {n} сессий карточки',
+      'Учтено {counted} из {n} сессий карточки',
+    ],
+    'spend.chainAgy': [
+      '{n} сессия Antigravity не учтена: расход Antigravity пока не считается',
+      '{n} сессии Antigravity не учтены: расход Antigravity пока не считается',
+      '{n} сессий Antigravity не учтено: расход Antigravity пока не считается',
+    ],
+    'spend.chainMissing': [
+      '{n} сессия не учтена: её файла здесь нет, или это сессия другого агента',
+      '{n} сессии не учтены: их файлов здесь нет, или это сессии другого агента',
+      '{n} сессий не учтено: их файлов здесь нет, или это сессии другого агента',
+    ],
+    'spend.chainElsewhere': [
+      '{n} сессия учтена на другой карточке',
+      '{n} сессии учтены на других карточках',
+      '{n} сессий учтено на других карточках',
+    ],
     'spend.loading': 'Чтение транскриптов...',
     'spend.empty': 'За этот период расхода токенов нет.',
     'spend.loadError': 'Не удалось загрузить расход токенов: {error}',

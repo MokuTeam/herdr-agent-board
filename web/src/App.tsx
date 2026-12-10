@@ -7,6 +7,7 @@
 // board.
 import { useEffect, useRef, useState } from 'react'
 import { Board } from './components/Board.tsx'
+import { BrowserView } from './components/browser/BrowserView.tsx'
 import type { CalendarFocus } from './components/calendar/CalendarPanel.tsx'
 import { Reminders } from './components/calendar/Reminders.tsx'
 import { FileChips } from './components/files/FileChip.tsx'
@@ -14,6 +15,7 @@ import { PictureLook } from './components/files/PictureLook.tsx'
 import { QuickLook } from './components/files/QuickLook.tsx'
 import { ForkPop } from './components/fork/ForkPop.tsx'
 import { HandoffPop } from './components/fork/HandoffPop.tsx'
+import { SwitchPop } from './components/fork/SwitchPop.tsx'
 import { HelpersWindow } from './components/helpers/HelpersWindow.tsx'
 import { AwayStrip } from './components/journal/AwayStrip.tsx'
 import { closeLimits, LimitsPop } from './components/LimitsPop.tsx'
@@ -34,6 +36,7 @@ import { Toolbar } from './components/Toolbar.tsx'
 import { Terminal } from './components/terminal/Terminal.tsx'
 import { useArchive } from './hooks/useArchive.ts'
 import { useBoardKeys } from './hooks/useBoardKeys.ts'
+import { useBrowserView } from './hooks/useBrowserView.ts'
 import { useContextMenus } from './hooks/useContextMenus.ts'
 import { useDecisions } from './hooks/useDecisions.ts'
 import { useDialogHistory } from './hooks/useDialogHistory.ts'
@@ -57,6 +60,7 @@ import { useSchedule } from './hooks/useSchedule.ts'
 import { useSegmentPicks } from './hooks/useSegmentPicks.ts'
 import { useSettingsMenu } from './hooks/useSettingsMenu.ts'
 import { useSetupNote } from './hooks/useSetupNote.ts'
+import { useSwitch } from './hooks/useSwitch.ts'
 import { useTerminal } from './hooks/useTerminal.ts'
 import { useTerminalKeys } from './hooks/useTerminalKeys.ts'
 import { useThreadLinks } from './hooks/useThreadLinks.ts'
@@ -65,7 +69,7 @@ import { useTodos } from './hooks/useTodos.ts'
 import { useToolbarMenu } from './hooks/useToolbarMore.ts'
 import { useT } from './i18n/I18nProvider.tsx'
 import { linkDecisionsSheet } from './models/decisions.ts'
-import { pageLayers } from './models/lifecycle.ts'
+import { pageLayers, withLayerAfter } from './models/lifecycle.ts'
 import { backupAlert } from './models/master-owned.ts'
 import { adminHere, remotePage } from './models/remote-page.ts'
 import { offersTeam, teamBadge } from './models/team.ts'
@@ -263,6 +267,8 @@ export function App() {
   const fork = useFork()
   // Hand off a session to another agent or Claude profile (#634).
   const handoff = useHandoff()
+  // Move a session to the other agent in its own pane, with its whole conversation (#1119).
+  const switcher = useSwitch()
   // The launch window, and the cards of sessions on their way; without fresh data the board says why.
   // Retry on a fork opens its window again with what it was given.
   const launch = useLaunch({
@@ -282,6 +288,8 @@ export function App() {
   const openUrl = useFileLinks(quickLook.look)
   // A shell in the session's folder, or the session's own terminal, live in a window.
   const terminal = useTerminal(href => void openUrl(href))
+  // Live view and input takeover of a session's active browser tab (#1185).
+  const browser = useBrowserView()
   // Subagents, forks, workflow agents and teammates of the session in the sheet: the list, and one
   // helper's conversation drawn as the session's is.
   const helpers = useHelpers()
@@ -302,8 +310,13 @@ export function App() {
     rename: rename.start,
     launch: launch.menus,
     terminal: terminal.openTerminal,
+    browser: browser.openBrowser,
     fork: fork.show,
     handoff: handoff.show,
+    switchAgent: switcher.show,
+    // Arms the card's Give up, whose next press gives up (#1119): giving up cannot be taken back.
+    giveUpMove: key => switcher.armGiveUp(key),
+    gaveUp: switcher.gaveUp,
     archive,
   })
   // Settings (the gear): light or dark, the language, where the panels sit, sleeping sessions, the profiles.
@@ -391,7 +404,13 @@ export function App() {
     newSession,
     // They take their keys first; the terminal window too, even while its screen has not the keys.
     layerOpen: () =>
-      menus.menu.isOpen() || launch.isOpen() || terminal.engine.blocksBoardKeys() || helpers.isOpen() || fork.isOpen(),
+      menus.menu.isOpen() ||
+      launch.isOpen() ||
+      terminal.engine.blocksBoardKeys() ||
+      browser.engine.blocksBoardKeys() ||
+      helpers.isOpen() ||
+      fork.isOpen() ||
+      switcher.isOpen(),
     quickLookOpen: () => quickLook.isOpen() || pictureOpen(),
     panelOpen: () => !!panels.place.openPanel(),
     closePanel: () => {
@@ -409,7 +428,7 @@ export function App() {
   // Layers above the board, topmost first (models/lifecycle.ts PAGE_LAYERS): Back on a phone
   // closes them one at a time (the quick look and the helpers window a step at a time), and on
   // any viewport steps back from an inner Settings page to the Settings list (#679).
-  useDialogHistory(
+  const dialogLayers = withLayerAfter(
     pageLayers({
       menu: { open: menus.open, close: () => menus.menu.close() },
       launch: { open: launch.shown, close: launch.close },
@@ -426,8 +445,10 @@ export function App() {
         },
       },
     }),
-    { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null },
+    'terminal',
+    { open: browser.open, close: browser.close },
   )
+  useDialogHistory(dialogLayers, { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null })
   // A card kept in sight while the board makes room for a panel stays below the toolbar.
   useEffect(() => {
     panels.place.boardTop = () => document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? 0
@@ -541,6 +562,8 @@ export function App() {
           takeovers={launch.takeovers}
           archive={archive}
           onHandoff={handoff.show}
+          onGiveUp={key => void switcher.giveUp(key)}
+          onBrowser={browser.openBrowser}
         />
       </div>
       <SidePanels
@@ -716,6 +739,7 @@ export function App() {
           onRename: rename.start,
           onRenameWorkspace: (key, name) => rename.start(key, name, 'workspace'),
           onTerminal: terminal.openTerminal,
+          onBrowser: browser.openBrowser,
           helpers,
           onArchive: key => void archive.archiveSession(key),
           onFork: fork.show,
@@ -735,11 +759,13 @@ export function App() {
       {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
       {remotePage() && <PictureLook />}
       <Terminal engine={terminal.engine} />
+      <BrowserView engine={browser.engine} />
       <HelpersWindow engine={helpers.engine} upgrade={chips.upgrade} />
       <LaunchDialog launch={launch.dialog} refs={launch.refs} />
       {/* Only while it is open or folding away: the page is as it was otherwise. */}
       {!fork.hidden && <ForkPop fork={fork} />}
       {!handoff.hidden && <HandoffPop handoff={handoff} />}
+      {!switcher.hidden && <SwitchPop switcher={switcher} />}
       <ContextMenu engine={menus.menu} />
       <RenameField rename={rename} />
       {data?.calendar && <Reminders onOpen={showEvent} />}

@@ -40,6 +40,26 @@ const secretWaits = (card?: Card | null): boolean =>
 export const busy = (status: AgentStatus | string): boolean => status === 'working' || status === 'blocked'
 
 /**
+ * Whether a Claude session's hooks say its last turn ended (Stop or StopFailure newer than its
+ * last UserPromptSubmit, #1183). A positive `lastStopAt` with no `lastPromptAt` counts too.
+ */
+export function claudeTurnStopped(card: Pick<Card, 'lastPromptAt' | 'lastStopAt'> | null | undefined): boolean {
+  const stop = card?.lastStopAt
+  if (typeof stop !== 'number' || !Number.isFinite(stop) || stop <= 0) return false
+  const prompt = card?.lastPromptAt
+  if (typeof prompt === 'number' && Number.isFinite(prompt) && prompt > 0) return stop > prompt
+  return true
+}
+
+/**
+ * Whether an awake session is busy for an idle-only delivery (#1183): working, unless a Claude
+ * card's hooks already reported Stop after its last UserPromptSubmit (`promptFree`). Blocked
+ * states are checked separately.
+ */
+export const busyForIdle = (item: Pick<Item, 'status' | 'agent' | 'promptFree'>): boolean =>
+  item.status === 'working' && !(item.agent === 'claude' && item.promptFree === true)
+
+/**
  * Why a session needs the user, or '':
  *   decision  a dialog in the terminal holds it (permission, a question form): herdr says blocked
  *   access    the session's transcript ended in a lost-access error (usage limit, logged out, expired login)

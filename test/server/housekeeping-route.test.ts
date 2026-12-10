@@ -59,6 +59,7 @@ describe('/api/housekeeping route', () => {
         },
       },
       load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 6000, load: [0.3, 0.3, 0.3] }),
+      pressure: async () => ({ swapUsedMb: 512, psiMemSomeAvg10: 2.5, load1m: 0.3 }),
       inspect: async () => ({ reachable: true, leasesKnown: true, leases: [], profiles: [] }),
     })
 
@@ -79,10 +80,13 @@ describe('/api/housekeeping route', () => {
       return { status: res.status, body: (await res.json()) as Record<string, unknown> }
     }
 
-    // Initial GET: off by default, zero timers armed.
+    // Initial GET: off by default, zero timers armed, live status returns pressure & sleepOrder.
     const initial = await call('GET')
     expect(initial.status).toBe(200)
     expect((initial.body.config as { memory: { on: boolean }; tabs: { on: boolean } }).memory.on).toBe(false)
+    expect((initial.body.pressure as { active: boolean; signals: unknown[] }).active).toBe(false)
+    expect((initial.body.pressure as { signals: unknown[] }).signals).toHaveLength(4)
+    expect(initial.body.sleepOrder).toEqual([])
     expect(intervals).toBe(0)
 
     // POST without X-Board -> 403 and config untouched.
@@ -90,18 +94,58 @@ describe('/api/housekeeping route', () => {
     expect('housekeeping' in readRawConfig()).toBe(false)
 
     // POST settings -> writes config AND immediately updates view + arms timer without waiting for watcher.
-    const enabled = await call('POST', { op: 'settings', memory: { on: true, warnMb: 3500, actionMb: 2500 } })
+    const enabled = await call('POST', {
+      op: 'settings',
+      memory: {
+        on: true,
+        warnMb: 3500,
+        actionMb: 2500,
+        swapMb: 2048,
+        psiSomeAvg10: 25,
+        loadFactor: 2.5,
+        pressureMinIdleMin: 3,
+        pressureMaxSleepPerRound: 5,
+        pressureIntervalSec: 15,
+      },
+    })
     expect(enabled.status).toBe(200)
     expect(enabled.body.ok).toBe(true)
     expect(changed).toBe(1)
     expect(intervals).toBe(1)
     expect(
-      (enabled.body.view as { config: { memory: { on: boolean; warnMb: number; actionMb: number } } }).config.memory,
+      (
+        enabled.body.view as {
+          config: {
+            memory: {
+              on: boolean
+              warnMb: number
+              actionMb: number
+              swapMb: number
+              psiSomeAvg10: number
+              loadFactor: number
+              pressureMinIdleMin: number
+              pressureMaxSleepPerRound: number
+              pressureIntervalSec: number
+            }
+          }
+        }
+      ).config.memory,
     ).toMatchObject({
       on: true,
       warnMb: 3500,
       actionMb: 2500,
+      swapMb: 2048,
+      psiSomeAvg10: 25,
+      loadFactor: 2.5,
+      pressureMinIdleMin: 3,
+      pressureMaxSleepPerRound: 5,
+      pressureIntervalSec: 15,
     })
+
+    // Invalid pressure settings -> 400.
+    expect((await call('POST', { op: 'settings', memory: { psiSomeAvg10: 150 } })).status).toBe(400)
+    expect((await call('POST', { op: 'settings', memory: { loadFactor: 0.1 } })).status).toBe(400)
+    expect((await call('POST', { op: 'settings', memory: { pressureIntervalSec: 2 } })).status).toBe(400)
 
     // Invalid settings (warnMb < actionMb) -> 400 and keeps previous values.
     const bad = await call('POST', { op: 'settings', memory: { warnMb: 1000, actionMb: 2500 } })

@@ -152,10 +152,11 @@ test("Code Mode's background output is not the user: ask, pin and wait stay, not
   putCard(box, card)
   const input = { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: POLL_EVENT }
   assert.equal(await runHook(box, { ...input, source: 'poll_event' }), '')
-  // Only the profile, as on every event.
-  const { profile, profileDir, updatedAt, ...rest } = cardOf(box, 's1') ?? {}
+  // Only the profile and lastPromptAt, as on every UserPromptSubmit.
+  const { profile, profileDir, updatedAt, lastPromptAt, ...rest } = cardOf(box, 's1') ?? {}
   assert.deepEqual(rest, card)
   assert.equal(profile, 'default')
+  assert.equal(typeof lastPromptAt, 'number')
   // Under pi's bridge too: herdr is asked nothing for it.
   assert.equal(await runHook(box, { ...input, source: 'poll_event' }, 'w6:p1', { PI_CODING_AGENT: 'true' }), '')
   expect(box.calls()).toEqual([])
@@ -397,7 +398,7 @@ test('a work session reports work; a folder no profile has keeps the folder and 
   expect(cardOf(box, 's3')?.profileDir).toBe(join(box.dir, 'odd'))
 })
 
-test('outside a herdr pane nothing is written; an unchanged profile is not written again', async () => {
+test('outside a herdr pane nothing is written; an unchanged profile keeps its fields while UserPromptSubmit updates lastPromptAt', async () => {
   const box = await sandbox()
   const work = { CLAUDE_CONFIG_DIR: profileFolder(box, '.claude-work') }
   expect(await runHook(box, sessionStart(box, 's1'), null, work)).toBe('')
@@ -408,11 +409,61 @@ test('outside a herdr pane nothing is written; an unchanged profile is not writt
   const first = cardOf(box, 's1')
   expect(first).toMatchObject({ profile: 'work', profileDir: work.CLAUDE_CONFIG_DIR })
   expect(typeof first?.updatedAt).toBe('number')
+  expect(typeof first?.lastPromptAt).toBe('number')
   await Bun.sleep(5)
   expect(await runHook(box, prompt, 'p1', work)).toBe('')
-  expect(cardOf(box, 's1')).toEqual(first)
+  const second = cardOf(box, 's1')
+  expect(second).toMatchObject({ profile: 'work', profileDir: work.CLAUDE_CONFIG_DIR })
+  expect(second?.lastPromptAt).toBeGreaterThan(first?.lastPromptAt as number)
   // The profiles are only read: config.json is written where it was before (a first brief), not here.
   expect(existsSync(configFile(box))).toBe(false)
+})
+
+test('hook records lastPromptAt on UserPromptSubmit and lastStopAt on Stop/StopFailure, ignoring subagents (#1183)', async () => {
+  const box = await sandbox()
+  putCard(box, { key: 's1', briefV: BRIEF_VERSION })
+
+  await runHook(box, { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: 'run work' })
+  const p1 = cardOf(box, 's1')?.lastPromptAt as number
+  expect(typeof p1).toBe('number')
+
+  await Bun.sleep(5)
+  await runHook(box, { hook_event_name: 'Stop', session_id: 's1', cwd: box.dir })
+  const s1 = cardOf(box, 's1')?.lastStopAt as number
+  expect(s1).toBeGreaterThan(p1)
+
+  await Bun.sleep(5)
+  await runHook(box, {
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 's1',
+    cwd: box.dir,
+    prompt: notification('Agent "Sub" finished'),
+  })
+  const p2 = cardOf(box, 's1')?.lastPromptAt as number
+  expect(p2).toBeGreaterThan(s1)
+
+  await Bun.sleep(5)
+  await runHook(box, { hook_event_name: 'StopFailure', session_id: 's1', cwd: box.dir })
+  const s2 = cardOf(box, 's1')?.lastStopAt as number
+  expect(s2).toBeGreaterThan(p2)
+
+  // Subagent hooks carry agent_id and must not overwrite the parent session's turn timestamps.
+  await Bun.sleep(5)
+  await runHook(box, {
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 's1',
+    agent_id: 'sub-1',
+    cwd: box.dir,
+    prompt: 'sub prompt',
+  })
+  await runHook(box, {
+    hook_event_name: 'Stop',
+    session_id: 's1',
+    agent_id: 'sub-1',
+    cwd: box.dir,
+  })
+  expect(cardOf(box, 's1')?.lastPromptAt).toBe(p2)
+  expect(cardOf(box, 's1')?.lastStopAt).toBe(s2)
 })
 
 // After a herdr restart, herdr types each pane's resume command into a new shell, which has the

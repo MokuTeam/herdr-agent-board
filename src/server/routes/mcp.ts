@@ -67,6 +67,16 @@ export function callerOf(req: Request, find: FindCaller): Caller | null | string
   }
 }
 
+// A removed or unknown token gets the same file denial as a valid token without that grant.
+function isAttachmentCall(text: string): boolean {
+  try {
+    const call = JSON.parse(text)
+    return call?.method === 'tools/call' && call.params?.name === 'team' && call.params.arguments?.op === 'file'
+  } catch {
+    return false
+  }
+}
+
 async function bodyText(req: Request): Promise<string | null> {
   if (Number(req.headers.get('content-length') ?? 0) > BODY_MAX) return null
   if (!req.body) return ''
@@ -114,7 +124,7 @@ export function mcpRoutes(o: { mcp: HttpMcp; find: FindCaller; ownerServicesEnab
         const text = await bodyText(req)
         if (text === null) return rpcError(413, 'the message is too large')
         const service = token === null ? null : authenticateOwnerService(token)
-        if (token !== null && !service) return rpcError(401, 'Invalid owner service token')
+        if (token !== null && !service && !isAttachmentCall(text)) return rpcError(401, 'Invalid owner service token')
         const answer = await o.mcp.handle(text, service ? { session: service.key, ownerService: service } : caller)
         if (answer === null) return new Response(null, { status: 202 })
         return new Response(answer, {

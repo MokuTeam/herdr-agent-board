@@ -34,11 +34,17 @@ import {
   HEAP_CAP,
   heapCap,
   heapHeight,
+  ICE_LIGHT_DPR,
+  ICE_LIGHT_MAX_PIXELS,
+  ICE_MAX_PIXELS,
   IDLE_TIMEOUT_MS,
+  iceLayerScale,
   isWinterMonth,
   LAND_DEPTH_MIN,
   LEDGE,
   type Ledge,
+  LIGHT_AFTER,
+  LIGHT_FRAME_MS,
   LOW_CAP,
   MASS_LIMIT,
   MAX_CELLS,
@@ -47,6 +53,7 @@ import {
   MAX_GRAINS,
   MAX_ROWS,
   markAllDirty,
+  PHONE_QUERY,
   paintTile,
   placeGrain,
   planClearPasses,
@@ -54,11 +61,13 @@ import {
   removeGrain,
   resizeGrid,
   resolveSnowEnabled,
+  resolveSnowLight,
   rollClearEasterEgg,
   SCALE,
   SLOW_AFTER,
   SLOW_FRAME_MS,
   SNOW_KEY,
+  type SnowPace,
   type SnowWorld,
   SPRAY_CAP,
   seedStaticSnow,
@@ -75,6 +84,7 @@ import {
   tickGrid,
   tileBudget,
   tooSlow,
+  viewScale,
 } from '../../web/src/models/snow.ts'
 
 function seqRand(values: readonly number[]): () => number {
@@ -2176,5 +2186,88 @@ describe('multi-pass clear, taller drifts, card clearance, and easter eggs (#109
     expect(rollClearEasterEgg(() => 0.1999)).toBe('beanie')
     expect(rollClearEasterEgg(() => 0.2)).toBe('none')
     expect(rollClearEasterEgg(() => 0.99)).toBe('none')
+  })
+})
+
+describe("the light winter and the canvases' pixels (#1206)", () => {
+  test('a phone and frames that stayed slow get the light winter, and the choice in the settings goes over both', () => {
+    expect(resolveSnowLight(null)).toBe(false)
+    expect(resolveSnowLight(null, { phone: true })).toBe(true)
+    expect(resolveSnowLight(null, { slow: true })).toBe(true)
+    // '1': the full winter anyway. '0': the light one on any computer.
+    expect(resolveSnowLight('1', { phone: true, slow: true })).toBe(false)
+    expect(resolveSnowLight('0')).toBe(true)
+    expect(resolveSnowLight('0', { phone: false, slow: false })).toBe(true)
+    // A phone is a finger and a small screen, held either way: not a narrow window with a mouse, and
+    // not a tablet on its side (about 700 px high, where a phone on its side has 430 at most).
+    expect(PHONE_QUERY).toBe('(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)')
+  })
+
+  test('frames that stay slow bring the light winter before the rest, and 30 a second bring neither', () => {
+    const light: SnowPace = { avg: 0, n: 0 }
+    const rest: SnowPace = { avg: 0, n: 0 }
+    let lightAt = 0
+    let restAt = 0
+    for (let i = 1; i <= SLOW_AFTER * 2; i++) {
+      if (!lightAt && tooSlow(light, 50, LIGHT_FRAME_MS, LIGHT_AFTER)) lightAt = i
+      if (!restAt && tooSlow(rest, 50)) restAt = i
+    }
+    expect(lightAt).toBe(LIGHT_AFTER + 1)
+    expect(restAt).toBe(SLOW_AFTER + 1)
+    expect(lightAt).toBeLessThan(restAt)
+
+    // 42 ms a frame is too slow for the full winter and not for the light one.
+    const between: SnowPace = { avg: 0, n: 0 }
+    const kept: SnowPace = { avg: 0, n: 0 }
+    let trips = 0
+    for (let i = 0; i < 1000; i++) {
+      if (tooSlow(between, 42, LIGHT_FRAME_MS, LIGHT_AFTER)) trips++
+      expect(tooSlow(kept, 42)).toBe(false)
+    }
+    expect(trips).toBeGreaterThan(0)
+
+    const fine: SnowPace = { avg: 0, n: 0 }
+    for (let i = 0; i < 1000; i++) expect(tooSlow(fine, 1000 / 30, LIGHT_FRAME_MS, LIGHT_AFTER)).toBe(false)
+  })
+
+  test('the canvases keep within their pixels: on a phone with a tall board, on a dense screen, on a page of any length', () => {
+    // Over the window: the screen's density up to 2, and one canvas pixel to a CSS pixel in the light winter.
+    expect(viewScale(1, false)).toBe(1)
+    expect(viewScale(3, false)).toBe(2)
+    expect(viewScale(3, true)).toBe(1)
+    expect(viewScale(0, false)).toBe(1)
+
+    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long, three pixels to one.
+    const phone = iceLayerScale(390, 3994, 3, true)
+    expect(phone).toBeLessThanOrEqual(ICE_LIGHT_DPR)
+    expect(390 * 3994 * phone * phone).toBeLessThanOrEqual(ICE_LIGHT_MAX_PIXELS)
+    expect(phone).toBeGreaterThanOrEqual(1)
+    // A short page in the light winter is drawn at ICE_LIGHT_DPR, never at the screen's 3.
+    expect(iceLayerScale(390, 844, 3, true)).toBe(ICE_LIGHT_DPR)
+    expect(iceLayerScale(390, 844, 1, true)).toBe(1)
+
+    // The full winter is as before on what fitted before: the view's scale, else 1.
+    expect(iceLayerScale(1378, 1587, 1, false)).toBe(1)
+    expect(iceLayerScale(1378, 1400, 2, false)).toBe(2)
+    expect(iceLayerScale(1378, 1587, 2, false)).toBe(1)
+    expect(iceLayerScale(390, 3994, 3, false)).toBe(2)
+
+    // A page too long even for 1 (it had no limit): fewer pixels to a CSS pixel, and still within them.
+    for (const light of [false, true]) {
+      const most = light ? ICE_LIGHT_MAX_PIXELS : ICE_MAX_PIXELS
+      for (const [w, h] of [
+        [1400, 12_000],
+        [390, 20_000],
+        [2560, 9000],
+        [3000, 30_000],
+      ] as const) {
+        for (const dpr of [1, 1.5, 2, 3]) {
+          const scale = iceLayerScale(w, h, dpr, light)
+          expect(w * h * scale * scale).toBeLessThanOrEqual(most)
+          expect(scale).toBeLessThanOrEqual(dpr)
+        }
+      }
+    }
+    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.5)
   })
 })

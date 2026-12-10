@@ -3,11 +3,11 @@
 // closed). Safe rules are binding: never kill a process, never touch working/blocked/day/keep-awake
 // sessions, thread holders, running verifiers or the just-idle, never close
 // leased/pinned/last/beforeunload/recent tabs, and log URL hosts only.
-import type { CgroupMemory } from './sysload.ts'
+import type { CgroupMemory, LinuxPressure } from './sysload.ts'
 import type { Item } from './types.ts'
 import { matchesAny } from './wake/reaper.ts'
 
-export type { CgroupMemory }
+export type { CgroupMemory, LinuxPressure }
 export type MemoryBound = 'host' | 'slice'
 
 export interface MemoryGuardConfig {
@@ -26,6 +26,18 @@ export interface MemoryGuardConfig {
   maxSleepPerRound: number
   /** Minimum idle time before a session may be put to sleep, in minutes (default 10). */
   minIdleMin: number
+  /** Linux pressure threshold: swap used in MB above which swap growth triggers sleep (default 1024). */
+  swapMb: number
+  /** Linux pressure threshold: PSI memory some avg10 percentage above which sleep triggers (default 20). */
+  psiSomeAvg10: number
+  /** Linux pressure threshold: 1m load factor over CPU count above which sleep triggers (default 2). */
+  loadFactor: number
+  /** Minimum idle time in minutes while under pressure (default 2). */
+  pressureMinIdleMin: number
+  /** Maximum idle sessions to put to sleep in a single round while under pressure (default 6). */
+  pressureMaxSleepPerRound: number
+  /** Check interval in seconds while under pressure (default 20). */
+  pressureIntervalSec: number
 }
 
 export interface BrowserProfileConfig {
@@ -106,6 +118,27 @@ export interface MemorySkipped {
     | 'threads-unknown'
 }
 
+export type PressureSignalName = 'headroom' | 'swap' | 'psi' | 'load'
+
+export interface PressureSignal {
+  name: PressureSignalName
+  over: boolean
+  value: string
+  threshold: string
+}
+
+export interface MemoryPressure {
+  active: boolean
+  triggered: PressureSignalName[]
+  signals: PressureSignal[]
+  swapUsedMb: number | null
+  prevSwapUsedMb: number | null
+  swapDeltaMb: number | null
+  psiMemSomeAvg10: number | null
+  load1m: number | null
+  loadLimit: number | null
+}
+
 export interface MemoryPlan {
   level: 'unknown' | 'ok' | 'warn' | 'action'
   memAvailableMb: number | null
@@ -115,6 +148,8 @@ export interface MemoryPlan {
   thresholds: MemoryThresholds
   shouldWarn: boolean
   recovered: boolean
+  pressure?: MemoryPressure
+  minIdleMin?: number
   candidates: MemoryCandidate[]
   skipped: MemorySkipped[]
 }
@@ -251,6 +286,12 @@ export interface HousekeepingDryRun {
 export const DEFAULT_MEMORY_INTERVAL_SEC = 60
 export const DEFAULT_MAX_SLEEP_PER_ROUND = 4
 export const DEFAULT_MEMORY_MIN_IDLE_MIN = 10
+export const DEFAULT_PRESSURE_SWAP_MB = 1024
+export const DEFAULT_PRESSURE_PSI_SOME_AVG10 = 20
+export const DEFAULT_PRESSURE_LOAD_FACTOR = 2
+export const DEFAULT_PRESSURE_MIN_IDLE_MIN = 2
+export const DEFAULT_PRESSURE_MAX_SLEEP_PER_ROUND = 6
+export const DEFAULT_PRESSURE_INTERVAL_SEC = 20
 export const DEFAULT_TAB_IDLE_MIN = 120
 export const DEFAULT_TAB_INTERVAL_MIN = 30
 export const DEFAULT_PROFILE_IDLE_MIN = 60
@@ -266,6 +307,9 @@ const record = (v: unknown): Record<string, unknown> | null =>
 
 const intIn = (v: unknown, min: number, max: number): number | null =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : null
+
+const numIn = (v: unknown, min: number, max: number): number | null =>
+  typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : null
 
 const stringList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()) : []
@@ -319,6 +363,12 @@ export function housekeepingConfig(raw: unknown): HousekeepingConfig {
       intervalSec: intIn(mem?.intervalSec, 15, 3600) ?? DEFAULT_MEMORY_INTERVAL_SEC,
       maxSleepPerRound: intIn(mem?.maxSleepPerRound, 1, 20) ?? DEFAULT_MAX_SLEEP_PER_ROUND,
       minIdleMin: intIn(mem?.minIdleMin, 0, 1440) ?? DEFAULT_MEMORY_MIN_IDLE_MIN,
+      swapMb: intIn(mem?.swapMb, 1, 1_048_576) ?? DEFAULT_PRESSURE_SWAP_MB,
+      psiSomeAvg10: numIn(mem?.psiSomeAvg10, 1, 100) ?? DEFAULT_PRESSURE_PSI_SOME_AVG10,
+      loadFactor: numIn(mem?.loadFactor, 0.5, 100) ?? DEFAULT_PRESSURE_LOAD_FACTOR,
+      pressureMinIdleMin: intIn(mem?.pressureMinIdleMin, 0, 1440) ?? DEFAULT_PRESSURE_MIN_IDLE_MIN,
+      pressureMaxSleepPerRound: intIn(mem?.pressureMaxSleepPerRound, 1, 20) ?? DEFAULT_PRESSURE_MAX_SLEEP_PER_ROUND,
+      pressureIntervalSec: intIn(mem?.pressureIntervalSec, 5, 3600) ?? DEFAULT_PRESSURE_INTERVAL_SEC,
     },
     tabs: {
       on: tabs?.on === true,
@@ -387,6 +437,81 @@ export function bindingMemory(
   return { availableMb: host, bound: host !== null ? 'host' : null, slice: s }
 }
 
+export function evaluatePressure(input: {
+  reading: { availableMb: number | null; bound: MemoryBound | null; slice: CgroupMemory | null }
+  cpus: number
+  thresholds: MemoryThresholds
+  cfg: Pick<MemoryGuardConfig, 'swapMb' | 'psiSomeAvg10' | 'loadFactor'>
+  pressure: LinuxPressure
+  prevSwapUsedMb?: number | null
+}): MemoryPressure {
+  const { reading, thresholds, cfg, pressure } = input
+  const headroomOver = reading.availableMb !== null && reading.availableMb < thresholds.warnMb
+  const headroomSignal: PressureSignal = {
+    name: 'headroom',
+    over: headroomOver,
+    value: formatMemoryHeadroom(reading.availableMb, reading.bound, reading.slice?.limitMb),
+    threshold: `< ${formatMb(thresholds.warnMb)}`,
+  }
+
+  const swapUsedMb = pressure.swapUsedMb
+  const prevSwapUsedMb = input.prevSwapUsedMb ?? null
+  const swapDeltaMb = swapUsedMb !== null && prevSwapUsedMb !== null ? swapUsedMb - prevSwapUsedMb : null
+  const swapOver = swapUsedMb !== null && swapUsedMb > cfg.swapMb && swapDeltaMb !== null && swapDeltaMb > 0
+  const deltaStr =
+    swapDeltaMb !== null
+      ? swapDeltaMb > 0
+        ? `+${formatMb(swapDeltaMb)}`
+        : swapDeltaMb < 0
+          ? `-${formatMb(-swapDeltaMb)}`
+          : '+0 MB'
+      : null
+  const swapSignal: PressureSignal = {
+    name: 'swap',
+    over: swapOver,
+    value:
+      swapUsedMb === null
+        ? 'unknown'
+        : deltaStr !== null
+          ? `${formatMb(swapUsedMb)} (${deltaStr})`
+          : formatMb(swapUsedMb),
+    threshold: `> ${formatMb(cfg.swapMb)} & growing`,
+  }
+
+  const psi = pressure.psiMemSomeAvg10
+  const psiOver = psi !== null && psi > cfg.psiSomeAvg10
+  const psiSignal: PressureSignal = {
+    name: 'psi',
+    over: psiOver,
+    value: psi !== null ? `${psi.toFixed(1)}%` : 'unknown',
+    threshold: `> ${cfg.psiSomeAvg10}%`,
+  }
+
+  const load1m = pressure.load1m
+  const loadLimit = input.cpus > 0 ? Math.round(cfg.loadFactor * input.cpus * 100) / 100 : null
+  const loadOver = load1m !== null && loadLimit !== null && load1m > loadLimit
+  const loadSignal: PressureSignal = {
+    name: 'load',
+    over: loadOver,
+    value: load1m !== null ? load1m.toFixed(2) : 'unknown',
+    threshold: loadLimit !== null ? `> ${loadLimit.toFixed(2)} (${cfg.loadFactor}x ${input.cpus} CPUs)` : 'unknown',
+  }
+
+  const signals = [headroomSignal, swapSignal, psiSignal, loadSignal]
+  const triggered = signals.filter(s => s.over).map(s => s.name)
+  return {
+    active: triggered.length > 0,
+    triggered,
+    signals,
+    swapUsedMb,
+    prevSwapUsedMb,
+    swapDeltaMb,
+    psiMemSomeAvg10: psi,
+    load1m,
+    loadLimit,
+  }
+}
+
 export function planMemoryGuard(input: {
   memAvailableMb: number | null
   memTotalMb: number
@@ -394,6 +519,8 @@ export function planMemoryGuard(input: {
   cfg: MemoryGuardConfig
   placerMinFreeMb?: number | null
   slice?: CgroupMemory | null
+  pressure?: LinuxPressure | null
+  prevSwapUsedMb?: number | null
   items: readonly Item[]
   wakeExclude?: readonly string[]
   holds?: ReadonlyMap<string, ThreadHold> | null
@@ -406,6 +533,22 @@ export function planMemoryGuard(input: {
     { memTotalMb: input.memTotalMb, cpus: input.cpus },
     input.placerMinFreeMb,
   )
+  const reading = bindingMemory(input.memAvailableMb, input.slice)
+  const pressureState =
+    input.pressure != null
+      ? evaluatePressure({
+          reading,
+          cpus: input.cpus,
+          thresholds,
+          cfg: input.cfg,
+          pressure: input.pressure,
+          prevSwapUsedMb: input.prevSwapUsedMb ?? null,
+        })
+      : undefined
+  const effectiveMinIdleMin = pressureState?.active
+    ? Math.min(input.cfg.minIdleMin, input.cfg.pressureMinIdleMin)
+    : input.cfg.minIdleMin
+
   const exclude = [...(input.wakeExclude ?? []), ...input.cfg.exclude]
   const candidates: MemoryCandidate[] = []
   const skipped: MemorySkipped[] = []
@@ -466,7 +609,7 @@ export function planMemoryGuard(input: {
     // A process just started (a woken session) is not idle since its old transcript.
     const rawAt = Math.max(item.activity || item.lastAt || 0, item.since ?? 0)
     const idleAt = typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt > 0 ? rawAt : 0
-    if (input.cfg.minIdleMin > 0 && (!idleAt || now - idleAt < input.cfg.minIdleMin * 60_000)) {
+    if (effectiveMinIdleMin > 0 && (!idleAt || now - idleAt < effectiveMinIdleMin * 60_000)) {
       skipped.push({ key: item.key, name, reason: 'recent' })
       continue
     }
@@ -489,24 +632,24 @@ export function planMemoryGuard(input: {
     return ka - kb || a.name.localeCompare(b.name)
   })
 
-  const reading = bindingMemory(input.memAvailableMb, input.slice)
-  const extra = { ...(reading.bound && { bound: reading.bound }), ...(reading.slice && { slice: reading.slice }) }
-  if (reading.availableMb === null) {
-    return {
-      level: 'unknown',
-      memAvailableMb: null,
-      memTotalMb: input.memTotalMb,
-      ...extra,
-      thresholds,
-      shouldWarn: false,
-      recovered: false,
-      candidates,
-      skipped,
-    }
+  const extra = {
+    ...(reading.bound && { bound: reading.bound }),
+    ...(reading.slice && { slice: reading.slice }),
+    ...(pressureState && { pressure: pressureState, minIdleMin: effectiveMinIdleMin }),
   }
-
-  const level: MemoryPlan['level'] =
-    reading.availableMb < thresholds.actionMb ? 'action' : reading.availableMb < thresholds.warnMb ? 'warn' : 'ok'
+  const level: MemoryPlan['level'] = pressureState
+    ? pressureState.active
+      ? 'action'
+      : reading.availableMb === null
+        ? 'unknown'
+        : 'ok'
+    : reading.availableMb === null
+      ? 'unknown'
+      : reading.availableMb < thresholds.actionMb
+        ? 'action'
+        : reading.availableMb < thresholds.warnMb
+          ? 'warn'
+          : 'ok'
 
   return {
     level,
@@ -514,7 +657,7 @@ export function planMemoryGuard(input: {
     memTotalMb: input.memTotalMb,
     ...extra,
     thresholds,
-    shouldWarn: level !== 'ok' && !input.warned,
+    shouldWarn: level !== 'ok' && level !== 'unknown' && !input.warned,
     recovered: level === 'ok' && input.warned,
     candidates,
     skipped,
@@ -873,6 +1016,24 @@ export function planProfileIdleClose(input: {
   return { close, kept }
 }
 
+/** Short label for the pressure signals currently over threshold. */
+export function formatTriggeredSignals(pressure: MemoryPressure | null | undefined): string {
+  if (!pressure?.triggered.length) return ''
+  return pressure.signals
+    .filter(s => s.over)
+    .map(s => `${s.name} ${s.value} (${s.threshold})`)
+    .join(', ')
+}
+
+/** Per-signal lines for dry-run and status reports. */
+export function formatPressureLines(pressure: MemoryPressure): string[] {
+  const lines = [pressure.active ? `  pressure: active (over: ${pressure.triggered.join(', ')})` : '  pressure: ok']
+  for (const s of pressure.signals) {
+    lines.push(`  signal ${s.name}: ${s.value} (threshold ${s.threshold}) [${s.over ? 'OVER' : 'ok'}]`)
+  }
+  return lines
+}
+
 /** Human-readable lines for `board housekeeping --dry-run`. */
 export function formatDryRun(report: HousekeepingDryRun): string[] {
   const lines: string[] = []
@@ -884,6 +1045,7 @@ export function formatDryRun(report: HousekeepingDryRun): string[] {
   lines.push(
     `memory guard (${report.config.memory.on ? 'on' : 'off'}): ${headroom} · warn < ${formatMb(m.thresholds.warnMb)} · action < ${formatMb(m.thresholds.actionMb)} · state: ${m.level}`,
   )
+  if (m.pressure) lines.push(...formatPressureLines(m.pressure))
   if (m.level === 'action') {
     if (m.candidates.length) {
       lines.push(
@@ -891,6 +1053,14 @@ export function formatDryRun(report: HousekeepingDryRun): string[] {
       )
     } else {
       lines.push('  would sleep: none (no eligible idle sessions)')
+    }
+  } else if (m.pressure) {
+    if (m.candidates.length) {
+      lines.push(
+        `  sleep order (longest idle first): ${m.candidates.map(c => `${c.name}${c.idleMin !== null ? ` (${c.idleMin}m idle)` : ''}`).join(', ')}`,
+      )
+    } else {
+      lines.push('  sleep order (longest idle first): none (no eligible idle sessions)')
     }
   } else if (m.candidates.length) {
     lines.push(
@@ -948,6 +1118,60 @@ export function formatDryRun(report: HousekeepingDryRun): string[] {
       const extra = t.remove.length > 10 ? `, +${t.remove.length - 10} more` : ''
       const desc = t.remove.length ? `${shown.join(', ')}${extra}` : 'none'
       lines.push(`  would remove ${t.remove.length} (${desc}); keeping ${t.kept.length}`)
+    }
+  }
+  return lines
+}
+
+export interface HousekeepingStatusView {
+  config: HousekeepingConfig
+  lastClaudeTmpAt?: number | null | undefined
+  lastMemAvailableMb: number | null
+  lastMemBound?: MemoryBound | null | undefined
+  lastSliceLimitMb?: number | null | undefined
+  pressure?: MemoryPressure | null | undefined
+  sleepOrder?: MemoryCandidate[] | undefined
+  log: HousekeepingLogEntry[]
+}
+
+/** Human-readable lines for `board housekeeping status`. */
+export function formatStatus(view: HousekeepingStatusView, platform: string = 'linux'): string[] {
+  const lines: string[] = []
+  const mem = view.config.memory
+  const tabs = view.config.tabs
+  const prof = view.config.profiles
+  const avail = view.lastMemAvailableMb !== null ? formatMb(view.lastMemAvailableMb) : 'unknown'
+  const last =
+    view.lastMemBound === 'slice' && view.lastMemAvailableMb !== null && view.lastSliceLimitMb != null
+      ? `last: ${formatMemoryHeadroom(view.lastMemAvailableMb, view.lastMemBound, view.lastSliceLimitMb)}`
+      : `last available: ${view.lastSliceLimitMb != null && view.lastMemAvailableMb !== null ? `host ${avail}` : avail}`
+  lines.push(
+    `memory guard: ${mem.on ? 'on' : 'off'} (warn: ${mem.warnMb ? formatMb(mem.warnMb) : 'auto'}, action: ${mem.actionMb ? formatMb(mem.actionMb) : 'auto'}, ${last})`,
+  )
+  if (view.pressure) lines.push(...formatPressureLines(view.pressure))
+  if (view.sleepOrder !== undefined) {
+    if (view.sleepOrder.length) {
+      lines.push(
+        `  sleep order (longest idle first): ${view.sleepOrder.map(c => `${c.name}${c.idleMin !== null ? ` (${c.idleMin}m idle)` : ''}`).join(', ')}`,
+      )
+    } else if (view.pressure) {
+      lines.push('  sleep order (longest idle first): none (no eligible idle sessions)')
+    }
+  }
+  lines.push(`browser tabs: ${tabs.on ? 'on' : 'off'} (idle >= ${tabs.idleMinutes} min, every ${tabs.intervalMin} min)`)
+  lines.push(
+    `browser profiles: ${prof.on ? 'on' : 'off'} (idle >= ${prof.idleMinutes} min, every ${prof.intervalMin} min)`,
+  )
+  const tmp = view.config.claudeTmp
+  if (tmp && platform !== 'win32') {
+    lines.push(
+      `claude temp dirs: ${tmp.on ? 'on' : 'off'} (older than ${tmp.maxAgeDays}d${view.lastClaudeTmpAt ? `, last sweep: ${new Date(view.lastClaudeTmpAt).toISOString()}` : ''})`,
+    )
+  }
+  if (view.log.length) {
+    lines.push('recent:')
+    for (const entry of view.log.slice(0, 5)) {
+      lines.push(`  ${new Date(entry.at).toISOString()} · ${entry.text}`)
     }
   }
   return lines

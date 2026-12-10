@@ -348,4 +348,38 @@ describe('nodePart', () => {
     )
     expect(malformed?.mokupilotStatus).toBeUndefined()
   })
+
+  test('nodePart preserves promptFree: true and drops non-true values (#1183)', () => {
+    const got = nodePart(
+      {
+        items: [
+          item({ key: 'yes', promptFree: true }),
+          item({ key: 'false', promptFree: false }),
+          item({ key: 'str', promptFree: 'true' }),
+          item({ key: 'num', promptFree: 1 }),
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.items.map(i => [i.key, i.promptFree])).toEqual([
+      ['@server-1:yes', true],
+      ['@server-1:false', undefined],
+      ['@server-1:str', undefined],
+      ['@server-1:num', undefined],
+    ])
+  })
+  test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
+    const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }
+    const turn = { kind: 'starts', running: 2, max: 2 }
+    const part = nodePart(
+      {
+        items: [item({ sleeping: true, queued }), item({ key: OTHER, session: OTHER, queued: { kind: 'memory' } })],
+        launches: [launch({ step: 'queue', turn })],
+      },
+      'server-1',
+    )
+    expect(part?.items[0]).toMatchObject({ queued })
+    expect(part?.items[1]).not.toHaveProperty('queued')
+    expect(part?.launches[0]).toMatchObject({ step: 'queue', turn })
+  })
 })

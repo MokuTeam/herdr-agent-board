@@ -36,6 +36,7 @@ import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/sch
 import { postUpload } from '../../adapters/send-files.ts'
 import { formatListLines } from '../../core/board-list.ts'
 import { categoryInfo, itemLane } from '../../core/categories.ts'
+import { CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import {
   type CardDecision,
   cardDecisionOf,
@@ -585,6 +586,32 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       }
     }
     const sub = call.argv[0] ?? 'help'
+    if (sub === 'turn') {
+      const [, phase, stamp, wait, , marker] = call.argv
+      const at = Number(stamp)
+      if (
+        call.session.startsWith('@') ||
+        call.files.length ||
+        (call.argv.length !== 5 && call.argv.length !== 6) ||
+        (marker !== undefined &&
+          (!CODEX_THREAD_TURN.test(marker) ||
+            !isCodexSession(call.session) ||
+            (phase === 'stop' && marker !== 'codex'))) ||
+        (phase !== 'start' && phase !== 'stop') ||
+        !/^\d{1,15}$/.test(stamp ?? '') ||
+        at <= 0 ||
+        (wait !== '0' && wait !== '1')
+      )
+        return refused('invalid thread turn')
+      const who = sessionOf(id, call.session)
+      if (!who) return refused('not a session of the node')
+      if (threadsConfig(o.cfg.threads)) {
+        const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
+        if (phase === 'start') beginThreadTurn(who.key, at, undefined, marker)
+        else stopThreadTurn(who.key, at, marker === 'codex', wait === '1')
+      }
+      return { code: 0, out: [], err: [] }
+    }
     const not = Object.hasOwn(NOT_FROM_NODE, sub) ? NOT_FROM_NODE[sub] : undefined
     if (not) return refused(not)
     const who = sessionOf(id, call.session)
@@ -656,6 +683,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         ...(decided?.ctx ?? {}),
         ...settleCtx,
         findSession: async word => findSession(word),
+        findNotify: async word => findNotify(word),
+        sessionAgent: async key => {
+          const item = o.find(key) ?? o.items().find(i => i.key === key)
+          const paired = parseNodeKey(key)
+          if (paired && o.links.link(paired.device)?.state().state !== 'online') return null
+          return item?.session === (paired?.key ?? key) ? (item?.agent ?? null) : null
+        },
         sessionLane: async k => {
           const item = o.find(k) ?? o.items().find(i => i.key === k)
           const fromItem = itemLane(item, o.cfg)
@@ -1342,6 +1376,13 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return UUID.test(word) || /^pane-\S+$/.test(word) ? { kind: 'session', key: word, name: word.slice(0, 8) } : null
   }
 
+  /** Resolves a `--notify` session reference across master and nodes using the same rules as `board send`. */
+  async function findNotify(word: string) {
+    const { findNotifyTarget } = await import('../work-threads.ts')
+    const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    return findNotifyTarget(visibleItems(), word, own)
+  }
+
   /** An entry of a shared thread, sent by this board as `board thread` on this computer has it sent (#394). */
   async function sendOut(thread: string, entry: string): Promise<{ out: string; why?: string } | null> {
     const port = webPort()
@@ -1420,6 +1461,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             lane: null,
             idle: false,
             findSession: async word => findSession(word),
+            findNotify: async word => findNotify(word),
             out: l => out.push(l),
             err: l => err.push(l),
             ...((sub === 'show' || sub === 'brief') && {

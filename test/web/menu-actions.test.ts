@@ -120,6 +120,8 @@ function actionsWorld(fields: Partial<{ canEdit: boolean; canMutate: boolean; ac
     newSession: (ctx, from) => void calls.push(`newSession ${JSON.stringify(ctx)} ${nameOf(from)}`),
     openCategories: id => void calls.push(`openCategories ${id}`),
     rename: (key, el, kind) => void calls.push(`rename ${key} ${nameOf(el)}${kind ? ` ${kind}` : ''}`),
+    switchAgent: (key, from) => void calls.push(`switchAgent ${key} ${nameOf(from)}`),
+    giveUpMove: key => void calls.push(`giveUpMove ${key}`),
   }
   return { calls, deps, act: boardActions(deps) }
 }
@@ -167,6 +169,19 @@ describe('the menus’ actions', () => {
       `newSession {"item":${JSON.stringify(session)}} {"left":-2,"top":8,"right":22,"bottom":32,"width":24,"height":24}`,
       'look {"path":"/srv/a.ts","line":3} #card',
       'callMokuPilot "s1"',
+    ])
+  })
+
+  test('a card’s move to the other agent (#1119): its window from where it was asked, Give up by the card’s key', () => {
+    const { calls, act } = actionsWorld()
+    const card = asDom(page('card'))
+    act.switchAgent?.('s1', card)
+    act.switchAgent?.('s1', pointRect(10, 20))
+    act.giveUpMove?.('s1')
+    expect(calls).toEqual([
+      'switchAgent s1 #card',
+      'switchAgent s1 {"left":-2,"top":8,"right":22,"bottom":32,"width":24,"height":24}',
+      'giveUpMove s1',
     ])
   })
 

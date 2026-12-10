@@ -44,6 +44,19 @@ test("editWake turns wake on and off, keeps the section's other fields and the f
   expect(wakeConfig(saved().wake)).toMatchObject({ enabled: true, telegram: 'auto', port: 12421 })
 })
 
+test('resumeLarge: summary, full or ask are written; anything else is refused (#1226)', () => {
+  isolatedHome()
+  seed({ wake: true })
+  expect(editWake({ resumeLarge: 'ask' })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, resumeLarge: 'ask' })
+  for (const bad of ['never', null, 2])
+    expect(editWake({ resumeLarge: bad })).toEqual({
+      ok: false,
+      error: 'Resuming a large session: summary, full or ask',
+    })
+  expect(saved().wake).toEqual({ enabled: true, resumeLarge: 'ask' })
+})
+
 test('"wake": false is replaced by an object, and so is true', () => {
   isolatedHome()
   seed({ wake: false })

@@ -46,7 +46,12 @@ import { writeCard } from '../../adapters/cards.ts'
 import { editTeamServices } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
-import { addOwnerService } from '../../adapters/owner-services.ts'
+import {
+  addOwnerService,
+  ownerServices,
+  setAttachmentGrant,
+  setLocalAttachmentGrant,
+} from '../../adapters/owner-services.ts'
 import { uploadsDir } from '../../adapters/paths.ts'
 import {
   audit,
@@ -79,6 +84,8 @@ import { isThreadKey } from '../../core/team-unread.ts'
 import { MAX_MEMBERS } from '../../core/team-wire.ts'
 import type { Config } from '../../core/types.ts'
 import { safeName, TEAM_FILE_PATH } from '../../core/upload-name.ts'
+import { threadsConfig } from '../../core/work-threads.ts'
+import { localAttachment, readLocalAttachment } from '../../services/local-attachment-read.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { PostFile, PostTarget, TeamService } from '../../services/team-hub.ts'
 import type { TeamRouter } from '../../services/team-router.ts'
@@ -345,7 +352,7 @@ function peerOf(a: OwnerAction): string | null {
 export function teamRoutes(
   team: TeamService,
   router?: TeamRouter,
-  cfg?: Pick<Config, 'categories' | 'team'>,
+  cfg?: Pick<Config, 'categories' | 'team' | 'threads'>,
   /** The owner's switches changed (the team chat's mute among them): the unread count follows (#355). */
   onAgents?: () => void,
   confirm?: TeamConfirm,
@@ -489,6 +496,25 @@ export function teamRoutes(
       if (body.ok) ownerServicesChanged?.()
       return { status: body.ok ? 200 : 400, body }
     }
+    if (a.kind === 'owner-service-local-attachment-grant') {
+      const scope = { thread: a.thread, entry: a.entry, attachment: a.attachment }
+      const found = threadsConfig(cfg?.threads) && localAttachment(scope)
+      if (!found || found.file.plaintextSha256 !== a.sha256)
+        return { status: 404, body: { ok: false, error: 'not found' } }
+      const verified = await readLocalAttachment(scope, found.file.size)
+      if (typeof verified === 'string' || verified.sha256 !== a.sha256 || !setLocalAttachmentGrant(a.key, scope, true))
+        return { status: 404, body: { ok: false, error: 'not found' } }
+      ownerServicesChanged?.()
+      return { status: 200, body: { ok: true } }
+    }
+    if (a.kind === 'owner-service-attachment-grant') {
+      const thread = readThreads()[a.thread]
+      if (!thread || thread.archived || thread.createdAt !== a.createdAt)
+        return { status: 404, body: { ok: false, error: 'thread' } }
+      if (!setAttachmentGrant(a.key, a.thread, true)) return { status: 404, body: { ok: false, error: 'service' } }
+      ownerServicesChanged?.()
+      return { status: 200, body: { ok: true } }
+    }
     if (a.kind === 'service-add') return editServices({ add: { name: a.name, lane: a.lane } })
     // A passkey added or removed: the confirmation did it.
     return { status: 200, body: { ok: true } }
@@ -586,6 +612,25 @@ export function teamRoutes(
       }
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
+    if (a.kind === 'owner-service-local-attachment-grant') {
+      const found = localAttachment(a)
+      return {
+        kind: a.kind,
+        name: ownerServices().find(s => s.key === a.key)?.name ?? a.key,
+        title: found?.title,
+        file: found?.file.name,
+        thread: a.thread,
+        entry: a.entry,
+        attachment: a.attachment,
+      }
+    }
+    if (a.kind === 'owner-service-attachment-grant')
+      return {
+        kind: a.kind,
+        name: ownerServices().find(s => s.key === a.key)?.name ?? a.key,
+        thread: a.thread,
+        title: readThreads()[a.thread]?.title ?? null,
+      }
     if (a.kind === 'service-add')
       return { kind: a.kind, name: a.name, lane: categoryInfo(lanes(), a.lane).title || a.lane }
     if (a.kind === 'passkey-remove')

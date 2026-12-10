@@ -146,6 +146,7 @@ export async function ensureBoxKey(): Promise<BoxKeyPair> {
 export interface InFile {
   state: 'pending' | 'ready' | 'failed'
   ref?: FileRef
+  plaintextSha256?: string
   name?: string
   type?: string
   size?: number
@@ -305,6 +306,10 @@ export function releaseHeld(peer: string): number {
     return n
   })
 }
+
+/** Changes the outbox under its lock: `fn` edits each peer's list in place. */
+export const changeOutbox = <R>(fn: (peers: Record<string, OutboxItem[]>) => R): R =>
+  changeLists<OutboxItem, R>(teamOutboxFile(), fn)
 
 export const readOutbox = (peer: string): OutboxItem[] => readLists<OutboxItem>(teamOutboxFile())[peer] ?? []
 export const readAllOutbox = (): Record<string, OutboxItem[]> => readLists<OutboxItem>(teamOutboxFile())
@@ -586,7 +591,8 @@ const isDrafts = (v: unknown): v is DraftsFile => isRecord(v) && v.v === 1 && is
 export const readDrafts = (): Draft[] =>
   Object.values(bare(readJson(teamDraftsFile(), isDrafts)?.drafts ?? {})).sort((a, b) => a.createdAt - b.createdAt)
 
-function changeDrafts<R>(fn: (drafts: Record<string, Draft>) => R): R {
+/** Changes the drafts under their lock: `fn` edits the map in place. */
+export function changeDrafts<R>(fn: (drafts: Record<string, Draft>) => R): R {
   mkdirSync(stateDir(), { recursive: true })
   let result: R | undefined
   updateJson(

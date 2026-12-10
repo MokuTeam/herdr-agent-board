@@ -18,12 +18,14 @@ import { herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
+import { paneHolder } from '../../adapters/pane-guard.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
+import { readMoveRecord } from '../../adapters/switch-records.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
-import { isCodexItem } from '../../core/codex.ts'
+import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { limitText, parseCompactLimit } from '../../core/compact.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
@@ -38,6 +40,8 @@ import { isPiItem } from '../../core/pi.ts'
 import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
+import { giveUpHow } from '../../core/session-switch.ts'
+import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
@@ -75,7 +79,10 @@ import { forkSession } from '../../services/launch/fork.ts'
 import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
+import { keptReason } from '../../services/session-switch.ts'
 import { sessionSpend } from '../../services/spend.ts'
+import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
+import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
 import { sendNow, stopTurn, turnIO } from '../../services/turn.ts'
 import { type Body, type Handler, json, type Route } from '../http.ts'
@@ -138,7 +145,7 @@ function tailLimit(params?: URLSearchParams): number | undefined {
 
 async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
-  const { transcript: savedTranscript, claudeRoot, alive, since, pipe, apiError, ...shown } = item
+  const { transcript: savedTranscript, claudeRoot, alive, since, paneStartedAt: _p, pipe, apiError, ...shown } = item
   const transcript =
     savedTranscript ??
     (nodeConfig(deps.cfg.node)
@@ -202,6 +209,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const queued = alive ? thread.queued : []
   // Token spend from this session's transcript (#636); omitted when absent or unreadable.
   const spend = await sessionSpend(deps, item).catch(() => null)
+  const browserLog = readCard(item.key)?.browserLog
   return {
     item: shown,
     conversation,
@@ -212,6 +220,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
     dialog,
     checkout,
     ...(spend ? { spend } : {}),
+    ...(browserLog?.length ? { browserLog } : {}),
   }
 }
 
@@ -226,17 +235,37 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   // The card is for one session: a pane that holds another one now gets nothing. Panes with
   // no Claude session id (other agents) are matched by the card alone.
   if ((body.session ?? null) !== (item.session ?? null)) return Promise.resolve(changed(item))
+  const budget = body.continuationBudgetMs
+  const legacyDeadline = body.continuationDeadline
+  const continued = budget !== undefined || legacyDeadline !== undefined
+  const deadline =
+    typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
+      ? Date.now() + budget
+      : budget === undefined && typeof legacyDeadline === 'number'
+        ? legacyDeadline
+        : null
+  const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
+  if (
+    continued &&
+    (!item.session ||
+      item.key !== item.session ||
+      !isCodexSession(item.session) ||
+      !isCodexItem(item) ||
+      !canContinue())
+  )
+    return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
   const draft = body.draft === true
-  const verifyDelivery = body.verifyDelivery === true && isCodexItem(item)
-  const free = verifyDelivery && body.idleOnly === true
+  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
+  const free = verifyDelivery && (continued || body.idleOnly === true)
   const payload = [
     body.session ?? null,
     body.text,
     files,
     ...(anyway ? [true] : []),
     ...(verifyDelivery ? ['verify-delivery', free] : []),
+    ...(continued ? [budget ?? legacyDeadline] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -244,13 +273,20 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     const fresh = await freshItem(deps, item)
     // A card shown asleep is for its session wherever it woke meanwhile: a new tab (#204) too.
     const moved = item.sleeping && !!item.session
-    if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved)) return changed(item)
+    if (
+      !fresh ||
+      fresh.session !== item.session ||
+      (fresh.pane !== item.pane && !moved) ||
+      (continued && (fresh.key !== item.key || !isCodexItem(fresh) || !canContinue()))
+    )
+      return changed(item)
     return send(deps, fresh, [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n'), {
       look: true,
       anyway,
       verifyDelivery,
       free,
       ...(draft && { draft: true }),
+      ...(continued && { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }),
     })
   })
 }
@@ -467,6 +503,26 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
  */
 const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
 
+/**
+ * The refusal while a move holds the card (its record) or its pane (another card's move, the target
+ * of a move kept as it is running there, say): a kept one names why and the way out. Null: none.
+ */
+async function moving(item: Item): Promise<Result | null> {
+  const own = readMoveRecord(item.key)
+  const held = !own && item.pane ? await paneHolder(item.pane) : null
+  const rec = own ?? (held ? readMoveRecord(held.key) : null)
+  if (!rec) return null
+  const kept = keptReason(rec)
+  return {
+    ok: false,
+    code: 'moving',
+    error: kept
+      ? t('switch.kept', { why: kept, how: giveUpHow(rec) })
+      : t('switch.moving', { name: rec.key === item.key ? item.name : rec.name }),
+    why: 'session is being moved to the other agent',
+  }
+}
+
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
   app: SessionApp,
@@ -482,6 +538,10 @@ async function act(
   if ((item.call || item.day) && !item.pane && IN_MOKUPILOT_REFUSED.has(action))
     return { ok: false, error: t('err.noPane') }
   if (item.service && !item.pane && SERVICE_REFUSED.has(action)) return { ok: false, error: t('err.noPane') }
+  if (MOVING_REFUSED.has(action)) {
+    const held = await moving(item)
+    if (held) return held
+  }
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })
@@ -823,6 +883,8 @@ export function sessionRoutes(app: SessionApp): Route[] {
       path: /^\/api\/session\/([^/]+)\/aside$/,
       guard: ['board-header', 'origin', 'fresh-data'],
       handle: withItem(async (item, req, ctx) => {
+        const held = await moving(item)
+        if (held) return json(409, held)
         const r = await askAside(app.deps, item, (await ctx.body()).question, { signal: req.signal })
         return json(r.ok ? 200 : 409, r)
       }),

@@ -56,6 +56,7 @@ import {
   recordProfilePane,
 } from '../../adapters/profile-panes.ts'
 import { type Env, inheritedProfileDir, loadProfiles } from '../../adapters/profiles.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { isSidebarPane } from '../../core/board-pane.ts'
@@ -72,6 +73,7 @@ import {
   trustDialog,
 } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { advisorArgs, modelArgs } from '../../core/launch/model.ts'
 import { sameDir, slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import {
@@ -96,7 +98,9 @@ import {
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { Card, Category } from '../../core/types.ts'
+import type { ResumeLarge } from '../../core/wake/config.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
+import { largeResume } from '../wake/resume-large.ts'
 import type { projectFolders } from './project-folders.ts'
 import { renameLeft, screenNow } from './prompt.ts'
 
@@ -417,6 +421,7 @@ export async function spawnAgent(
     onAgent,
     processTable,
     folderPolicy,
+    resumeLarge,
   }: {
     claude?: string[]
     pi?: string[]
@@ -430,6 +435,8 @@ export async function spawnAgent(
     categories?: readonly Category[]
     /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
     compact?: unknown
+    /** config.json's `wake.resumeLarge`: the answer to a resumed session's large-session question (#1226). */
+    resumeLarge?: ResumeLarge
     /** Tests: the spawning session's folder when its card has no explicit category. */
     callerCwd?: string
     /** True when started by the board's own launcher (the launcher already set the card's lane). */
@@ -674,8 +681,11 @@ export async function spawnAgent(
   try {
     await herdr(['pane', 'run', pane, command])
 
-    const deadline = Date.now() + o.timeoutSec * 1000
+    let deadline = Date.now() + o.timeoutSec * 1000
     let answered = 0
+    // A resumed or forked Claude may ask how to resume a large session (#1226).
+    const large =
+      o.resume || o.fork ? largeResume(cliWakeHerdr, pane, { resumeLarge, name: o.name, now: Date.now }) : null
     // The agent that came up (herdr says): Claude, or pi for a start command that starts it; for
     // --agent codex, Codex and nothing else.
     while (Date.now() < deadline) {
@@ -699,6 +709,11 @@ export async function spawnAgent(
       naming = own
       kind = p.agent
       session = p.session
+      const held = p.agent === CLAUDE_AGENT ? await large?.step(p.status ?? undefined) : null
+      if (held) {
+        deadline = Math.max(deadline, held)
+        continue
+      }
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
       // hooks-review screen is no idle either. Only the field on screen counts.
       const shown = isCodex ? await screen(pane) : ''

@@ -77,7 +77,8 @@ export function handoffTargetChoices(
   return { targets, defaultTarget }
 }
 
-function place(pop: HTMLElement, from: MenuOrigin | null): void {
+/** Puts a pop-up window beside what it was asked from (the switch window places itself so too, #1119). */
+export function place(pop: HTMLElement, from: MenuOrigin | null): void {
   const r = from instanceof Element ? from.getBoundingClientRect() : from
   const box = r ?? { left: innerWidth / 2, right: innerWidth / 2, top: innerHeight / 3, bottom: innerHeight / 3 }
   const at = setupPopPlace(

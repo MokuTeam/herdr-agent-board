@@ -6,19 +6,11 @@ import { type AgyLimits, type BoardAgyLimits, boardAgyLimitsFrom, parseAgyLimits
 import { agyConfigured } from '../core/launch/agents.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { agyUsageFile } from './paths.ts'
-import { findCommand } from './setup-facts.ts'
-
-let cachedPathKey: string | null = null
-let cachedAgyFound = false
+import { commandOnPathCached } from './setup-facts.ts'
 
 /** Cached PATH check for `agy`, invalidated automatically if PATH or PATHEXT changes (e.g. in tests). */
 export function agyOnPathCached(env: Record<string, string | undefined> = process.env): boolean {
-  const pathKey = `${env.PATH ?? env.Path ?? ''}\0${env.PATHEXT ?? ''}`
-  if (cachedPathKey === pathKey) return cachedAgyFound
-  cachedPathKey = pathKey
-  const found = findCommand('agy', { env })
-  cachedAgyFound = !!(found.ps ?? found.sh)
-  return cachedAgyFound
+  return commandOnPathCached('agy', env)
 }
 
 /** Whether Antigravity CLI is installed or configured on this machine. */

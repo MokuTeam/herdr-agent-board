@@ -89,6 +89,22 @@ export function updateCard(key: string, change: (saved: Card | null) => Card | u
   )
 }
 
+/**
+ * A change to a card under its lock, written as `change` returns it (null: removed; undefined:
+ * left), with no time stamped on it: a card that follows its session to another key (#1118) goes
+ * back exactly as it was.
+ */
+export function rewriteCard(
+  key: string,
+  change: (saved: Card | null) => Card | null | undefined,
+): Card | null | undefined {
+  mkdirSync(cardsDir(), { recursive: true })
+  return updateJson(file(key), change, isCard)
+}
+
+/** Whether two keys share one card file (their names differ only in characters a file name cannot hold). */
+export const sameCardFile = (a: string, b: string): boolean => safe(a) === safe(b)
+
 /** Remove a card; one that is not there is no error. */
 export function removeCard(key: string): void {
   try {

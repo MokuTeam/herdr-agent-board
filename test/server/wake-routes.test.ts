@@ -102,6 +102,8 @@ test('the panel’s switches edit config.json; Start and Start again call the st
     200,
   )
   assert.equal((await post({ op: 'telegram', mode: 'auto' })).status, 200)
+  assert.equal((await post({ op: 'resumeLarge', mode: 'full' })).status, 200)
+  assert.equal((await post({ op: 'resumeLarge', mode: 'never' })).status, 409)
   const bad = await post({ op: 'telegram', mode: 'sometimes' })
   assert.deepEqual(
     [bad.status, await bad.json()],
@@ -113,6 +115,7 @@ test('the panel’s switches edit config.json; Start and Start again call the st
     future: 1,
     reaper: { enabled: true, idleMinutes: 30, exclude: ['Billing', 'Проект x 50%'] },
     telegram: 'auto',
+    resumeLarge: 'full',
   })
 
   // Start while it answers: nothing to do. Start again: always.

@@ -405,6 +405,7 @@ test('settings: the reaper, Telegram and where tg-mcp is, the log file, wake’s
   expect(s).toEqual({
     reaper: { enabled: true, idleMinutes: 45, exclude: ['Billing'], maxPerRound: 3 },
     telegram: 'auto',
+    resumeLarge: 'summary',
     found: { host: 'tg.local:8080' },
     lastError: 'tg-mcp: 401 Unauthorized',
     log: wakeLogFile(),

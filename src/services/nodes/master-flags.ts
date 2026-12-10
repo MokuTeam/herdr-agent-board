@@ -20,7 +20,12 @@ import { workdeskConfig } from '../../core/workdesk.ts'
  * The master's flags: names and switches only, never a section's own values (hubs, keys, sources);
  * with presence on, the user's state as `presence` (the board's view of it) has it.
  */
-export function masterFlagsFor(cfg: Config, master: string, presence: Presence | null = null): MasterFlagsWire {
+export function masterFlagsFor(
+  cfg: Config,
+  master: string,
+  presence: Presence | null = null,
+  pageOpen = false,
+): MasterFlagsWire {
   const raw = cfg as unknown as Record<string, unknown>
   const threads = threadsConfig(raw.threads)
   const todos = todosConfig(raw.todos)
@@ -58,5 +63,6 @@ export function masterFlagsFor(cfg: Config, master: string, presence: Presence |
       presence && {
         presence: { state: presence.state, since: presence.since, by: presence.by, mode: presenceOn.mode },
       }),
+    ...(pageOpen && { pageOpen: true as const }),
   }
 }

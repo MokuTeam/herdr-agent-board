@@ -13,10 +13,13 @@ import { createLinks } from '../adapters/links.ts'
 import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
+import { commandOnPathCached } from '../adapters/setup-facts.ts'
+import { readStartTickets, startGateDir } from '../adapters/start-gate.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
 import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
+import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneRank, PALETTE } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
@@ -47,13 +50,17 @@ import type {
   ThreadsPayload,
   TimePayload,
 } from '../core/payload.ts'
+import { switchTargets } from '../core/payload.ts'
 import type { PresenceView } from '../core/presence.ts'
 import { DEFAULT_PROFILE, type Profile, profileLabel } from '../core/profiles.ts'
 import { quietWindowView } from '../core/quiet-window.ts'
 import type { RemoteView } from '../core/remote.ts'
 import { heldByDevice, type ScheduleEntry } from '../core/schedule-rules.ts'
+import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
+import type { StartWait } from '../core/start-gate.ts'
+import type { ItemSwitchEnd } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
@@ -65,6 +72,7 @@ import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { collect } from '../services/board.ts'
+import type { BrowserViewService } from '../services/browser-view.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
@@ -112,6 +120,8 @@ interface Options {
   launches: Launches
   /** The terminal's shells (services/terminals.ts): the sessions the board opened one for. */
   terminals?: Pick<Terminals, 'keys' | 'stopAll'>
+  /** Live browser tab summaries and stream lifecycle (#1185, services/browser-view.ts). */
+  browserView?: Pick<BrowserViewService, 'summaryFor' | 'stopAll'>
   /** The page's version (web-bundle.ts): open pages reload when it changes. */
   version: () => string
   /** Pushes a payload to the live clients. */
@@ -166,6 +176,15 @@ interface Options {
   nodes?: () => Pick<NodeAggregate, 'part' | 'find'> | null
   /** Local Antigravity (Gemini) usage reading (#647), injectable for tests; defaults to localAgyLimits(cfg.launch). */
   agyLimits?: () => BoardAgyLimits | null | undefined
+  /** Whether Claude Code is on PATH here (#1119, board switch's target), injectable for tests; asked only with an agy card here. */
+  claudeOnPath?: () => boolean
+  /**
+   * Moves to the other agent under way or kept as they are (#1119, services/session-switch.ts
+   * moveView): their cards carry them. Null while there are none: the collect is the one before.
+   */
+  moves?: () => readonly MoveView[] | null
+  /** How the moves asked through this board ended in the last ten minutes, by card key (#1119, server/routes/switch.ts). */
+  switchEnds?: () => ReadonlyMap<string, ItemSwitchEnd>
   /** Continue mid-turn Claude sessions after a restart (#633, services/turn-resume.ts). */
   turnResume?: Pick<TurnResumeService, 'observe' | 'observeFailure'>
   /** Whether a node item is allowed to set `call.parent` to another device's card (#730). */
@@ -203,6 +222,14 @@ const isFolder = (path: string): boolean => {
   } catch {
     return false
   }
+}
+
+/** The sleepers whose wake waits for its turn to start (#1207, adapters/start-gate.ts), by session, with why. */
+function queuedWakes(): Map<string, StartWait> {
+  const out = new Map<string, StartWait>()
+  for (const t of readStartTickets(startGateDir()))
+    if (t.kind === 'wake' && t.since === undefined && t.session && t.wait) out.set(t.session, t.wait)
+  return out
 }
 
 /**
@@ -320,6 +347,7 @@ export function createBoardState({
   deps,
   launches,
   terminals,
+  browserView,
   version,
   push,
   setup,
@@ -347,6 +375,9 @@ export function createBoardState({
   nodes,
   journal,
   agyLimits: readAgyLimits,
+  claudeOnPath = () => commandOnPathCached('claude'),
+  moves,
+  switchEnds,
   turnResume,
   allowCallParent,
   nodeMaster,
@@ -411,9 +442,32 @@ export function createBoardState({
     // process and its pipe.
     // Tasks (#202) only while config.json turns them on: off, the page sees none.
     const todos = todosConfig(cfg.todos)
+    const bvOn = browserViewOn(cfg)
+    // A sleeper whose wake waits for its turn to start (#1207): its card says why. Read only where the
+    // board has the gate (its server, the TUI): a board built without one reads no folder for it.
+    const queued = deps.startGate ? queuedWakes() : null
     const mine = items.map(
-      ({ transcript, claudeRoot, alive, since, pipe, apiError, apiErrorAt, todos: own, ...rest }) =>
-        launches.decorate(todos && own ? { ...rest, todos: own } : rest),
+      ({
+        transcript,
+        claudeRoot,
+        alive,
+        since,
+        paneStartedAt: _p,
+        pipe,
+        apiError,
+        apiErrorAt,
+        todos: own,
+        ...rest
+      }) => {
+        const browser = bvOn ? browserView?.summaryFor(rest.key) : undefined
+        const turn = rest.sleeping && rest.session ? queued?.get(rest.session) : undefined
+        return launches.decorate({
+          ...rest,
+          ...(todos && own && { todos: own }),
+          ...(browser && { browser }),
+          ...(turn && { queued: turn }),
+        })
+      },
     )
     // A node's own cards show its questions with options as its master holds them (#784).
     const fromMaster = masterDecisions?.() ?? null
@@ -499,6 +553,9 @@ export function createBoardState({
         : []
     const mpStatus = mokupilotStatus?.()
     const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
+    // board switch's targets here (#1119): agy where its usage reading above found it installed;
+    // Claude Code looked for on PATH only where an agy card could move to it.
+    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath())
     const devices = others
       ? others.devices.map(d => {
           if (d.id === LOCAL)
@@ -507,6 +564,7 @@ export function createBoardState({
               lanes: ownLanes,
               ...(mpStatus && { mokupilotStatus: mpStatus }),
               ...(localAgyFork && { agyFork: true }),
+              ...(switchTo && { switchTo }),
             }
           const n = held?.[d.id] ?? 0
           return n > 0 ? { ...d, held: n } : d
@@ -535,6 +593,8 @@ export function createBoardState({
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
       shells: terminalOn(cfg) ? (terminals?.keys() ?? []) : [],
+      // browserView: whether live browser viewing is on (config `browserView`).
+      browserView: bvOn,
       // mokupilot: whether a session's sheet offers a MokuPilot call with a fork of it.
       mokupilot: mokupilot?.() ?? false,
       ...(mpStatus && { mokupilotStatus: mpStatus }),
@@ -544,6 +604,8 @@ export function createBoardState({
       ...(list.some(isCodexItem) && canCodexFork() && { codexFork: true }),
       // agyFork: only when local or a node has an agy session and agy >= 1.5.18 is available.
       ...((localAgyFork || others?.devices.some(d => d.agyFork)) && { agyFork: true }),
+      // switchTo: this computer's (#1119), absent when neither; another device's is on its row.
+      ...(switchTo && { switchTo }),
       // aside: whether a session's sheet offers a side question (/btw typed into the session).
       aside: aside?.() ?? false,
       setup: setup?.() ?? null,
@@ -639,6 +701,7 @@ export function createBoardState({
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
     if (!terminalOn(cfg)) terminals?.stopAll()
+    if (!browserViewOn(cfg)) browserView?.stopAll()
     const next = board()
     lastSlices = slicesOf(next)
     lastItems = next.items
@@ -670,7 +733,7 @@ export function createBoardState({
   const lostAccess = createLostAccessMonitor({
     log,
     onFailedTurn: (item, at) =>
-      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(item.key, 'stop', at),
+      threadTurnsEnabled(cfg) && item.key === item.session && threadTurn(cfg, item.key, 'stop', item.pane, at),
   })
   async function warnWrongProfiles(): Promise<void> {
     const wrong = items.filter(i => i.profileWanted && !warned.has(i.key))
@@ -745,13 +808,28 @@ export function createBoardState({
           log(`profile panes: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
+      // Moves under way (#1119): a look that fails costs the cards their move, never the refresh.
+      let moving: readonly MoveView[] | null = null
+      try {
+        moving = moves?.() ?? null
+      } catch (err) {
+        log(`moves: ${err instanceof Error ? err.message : String(err)}`)
+      }
       items = await collect(deps, {
         helpers: true,
         links,
         seen,
         onBgChange: () => void refresh(),
         ...(observeSessions && { observed: observeSessions }),
+        ...(moving && moving.length > 0 && { moves: moving }),
       })
+      // How a move asked here ended (#1119): on its card for ten minutes.
+      const ends = switchEnds?.()
+      if (ends?.size)
+        items = items.map(it => {
+          const end = ends.get(it.key)
+          return end ? { ...it, switchEnd: end } : it
+        })
       logEdges()
       launches.observe(items)
       journal?.observe(items)

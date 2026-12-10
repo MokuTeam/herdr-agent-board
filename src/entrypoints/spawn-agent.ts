@@ -76,6 +76,7 @@ import {
 } from '../core/launch/spawn-args.ts'
 import type { SpawnParty } from '../core/spawn-limits.ts'
 import type { Config } from '../core/types.ts'
+import { wakeConfig } from '../core/wake/config.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
@@ -112,6 +113,41 @@ async function startHere(
   cfg: Config,
   kase?: { onAgent(pane: string): void; started(r: { session: string | null; name: string }): string },
 ): Promise<{ line: string; child: SpawnParty }> {
+  // Its turn of the start gate first (#1207). A launcher the board runs (OWNER_START on every one,
+  // LAUNCHER_CHILD with `nodes`) starts within the board's own turn: a second one would wait on it.
+  const turn = launcherChild || ownerStart ? null : await takeTurn(o, cfg)
+  try {
+    return await startNow(o, cfg, kase)
+  } finally {
+    turn?.release()
+  }
+}
+
+/**
+ * A turn of the start gate (#1207, services/start-gate.ts): one queue with the wakes and the board's
+ * starts, at most so many at once, none while the memory guard says memory is short. What it waits
+ * for goes to stderr; a wait that runs out is the start's failure, with why.
+ */
+async function takeTurn(o: SpawnOptions, cfg: Config): Promise<{ release(): void }> {
+  const [{ startGateFor }, { waitWords }] = await Promise.all([
+    import('../services/start-gate.ts'),
+    import('../core/start-gate.ts'),
+  ])
+  const turn = await startGateFor(() => cfg).take({
+    kind: 'spawn',
+    name: o.name,
+    ...(o.resume && { session: o.resume }),
+    onWait: w => console.error(`spawn-agent: queued, ${waitWords(w)}`),
+  })
+  if (!turn.ok) throw new Error(`not started: ${turn.error}`)
+  return turn
+}
+
+async function startNow(
+  o: SpawnOptions,
+  cfg: Config,
+  kase?: { onAgent(pane: string): void; started(r: { session: string | null; name: string }): string },
+): Promise<{ line: string; child: SpawnParty }> {
   const launch = cfg.launch ?? {}
   const register = o.workdeskWorker
     ? await (await import('../services/workdesk-workers.ts')).prepareWorkerLaunch(cfg)
@@ -134,6 +170,7 @@ async function startHere(
     profiles: loadProfiles({ home }),
     categories: cfg.categories,
     compact: cfg.compact,
+    resumeLarge: wakeConfig(cfg.wake).resumeLarge,
     launcherChild,
     env: process.env,
     home,

@@ -32,6 +32,8 @@ import {
 import { readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
+import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
@@ -54,9 +56,12 @@ import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
+import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
+import { largeResume } from '../wake/resume-large.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
@@ -100,6 +105,8 @@ export interface Launch extends LaunchRequest {
   originFacts?: NodeFolderFacts
   /** The key whose card has its lane. */
   carded: string | null
+  /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
+  turn?: StartWait
   rootPane: string | null
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
@@ -200,19 +207,36 @@ function paneOf(l: Launch): string {
   return l.pane
 }
 
+/** The steps past its agent's start: the launch lets go of its turn of the start gate (#1207). */
+const UP: ReadonlySet<LaunchStep> = new Set<LaunchStep>(['dialog', 'trust', 'rename', 'message'])
+
 /** On Windows, a newly opened linked workspace's empty first tab is marked spare for tidy() when another tab opens (#888). */
 export const spareWorktreeRootTab = (platform: string = process.platform): boolean => platform === 'win32'
 
 /** Runs launches; `step` records a launch's step and publishes the board. */
 export function launchRunner({
   deps,
-  step,
+  step: report,
   platform = process.platform,
+  startGate,
 }: {
   deps: Deps
   step: (l: Launch, name: LaunchStep) => void
   platform?: string
+  /** The start gate (#1207, adapters/start-gate.ts): absent, a launch starts at once, as before. */
+  startGate?: StartGate
 }): LaunchRunner {
+  /** Each launch's turn of the start gate, let go once its agent is up (or the launch ends). */
+  const turns = new Map<Launch, () => void>()
+  const letGo = (l: Launch): void => {
+    turns.get(l)?.()
+    turns.delete(l)
+  }
+  const step = (l: Launch, name: LaunchStep): void => {
+    if (UP.has(name)) letGo(l)
+    report(l, name)
+  }
+
   const events = (l: Launch): LaunchEvents => ({
     step: name => step(l, name),
     pane: (pane, terminal) => {
@@ -237,7 +261,38 @@ export function launchRunner({
 
   const agentSlug = (l: Launch): string => (l.ticketNames ? ticketSlugName(l.name) : slugName(l.name))
 
+  /**
+   * A launch in its turn of the start gate (#1207): one queue with the wakes, at most so many at once,
+   * none while memory is short. Its card says why it waits; a wait that runs out fails it with why.
+   */
   async function runLaunch(l: Launch): Promise<void> {
+    if (!startGate) return runLaunchNow(l)
+    const turn = await startGate.take({
+      kind: 'spawn',
+      name: l.name,
+      ...(l.resume && { session: l.resume }),
+      onWait: w => {
+        l.turn = w
+        step(l, 'queue')
+      },
+      // A card dismissed while it waits starts nothing; one that stays waits as long as anyone may,
+      // its card saying why, not the few seconds a wake asked for over the network has.
+      cancelled: () => l.dismissed || l.closed,
+      waitSec: START_WAIT_MAX_SEC,
+    })
+    delete l.turn
+    if (!turn.ok)
+      throw new LaunchError(turn.error === START_CANCELLED ? t('launch.err.dismissed') : turn.error, 'other')
+    turns.set(l, turn.release)
+    try {
+      if (l.step === 'queue') step(l, 'prepare')
+      await runLaunchNow(l)
+    } finally {
+      letGo(l)
+    }
+  }
+
+  async function runLaunchNow(l: Launch): Promise<void> {
     const node = nodeConfig(deps.cfg.node)
     const policy = node?.folders === 'strict' ? projectFolders(node) : null
     if (policy) {
@@ -555,13 +610,23 @@ export function launchRunner({
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
-    const deadline = Date.now() + limit
+    let deadline = Date.now() + limit
+    const large = resumeOf(l)
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
       const agent = await agentNow(l)
-      if (ready(agent)) return agent
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      if (held) deadline = Math.max(deadline, held)
+      else if (ready(agent)) return agent
     }
     throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+  }
+
+  /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
+  function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
+    if (!l.resume && !l.fork) return null
+    const { resumeLarge } = wakeConfig(deps.cfg.wake)
+    return largeResume(cliWakeHerdr, paneOf(l), { resumeLarge, name: l.name, now: Date.now })
   }
 
   /**
@@ -647,9 +712,12 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
+    const large = resumeOf(l)
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
       const agent = await agentNow(l)
+      // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
+      if (agent?.kind === CLAUDE_AGENT && (await large?.step(agent.status))) continue
       if (ready(agent)) {
         l.state = 'starting'
         return agent

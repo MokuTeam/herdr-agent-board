@@ -181,6 +181,39 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+#### Read an incoming Team MP3
+
+An owner grants access to one service and one exact Team thread. On the board's owner page, the
+local `POST /api/owner-services` action `{ "op": "attachment-grant", "key": "…", "thread": "team/…" }`
+opens the standard passkey confirmation. The thread key is the full key from Team, including
+its scope. The service list includes the granted thread keys. To remove one, use the same endpoint
+with `op: "attachment-remove"`. Revoking a service removes its grants with it.
+
+Call `team` with `op: "file"`, the exact `thread` key, the incoming message ID as both `line`
+and `attachment`, and an integer byte `offset` (start at zero). The result text contains JSON
+with `size`, `sha256` (hex, of the plaintext), `mime`, `offset`, and `bytes_b64`. Advance the
+offset by the decoded length and verify the assembled digest. Each response holds up to 188 KiB.
+The file limit is 10 MiB. Access requires a grant on every call. Request fragments sequentially.
+If the board returns `attachment read busy`, retry the same offset after a short delay. Files received
+before Board stored the verified digest return `verified digest unavailable`.
+
+#### Read one local thread MP3
+
+In Owner Services, find the local thread by key or UUID, choose one attachment and one service,
+and confirm with the owner's passkey. Remove the individual grant from the same settings. The
+owner HTTP actions are `local-attachment-grant` and `local-attachment-remove`, both with the service
+`key` plus exact `thread`, `entry`, and `attachment` UUIDs.
+
+At the issuing board's local HTTP MCP endpoint, call `threads` with `op: "file"`, those three
+UUIDs and a nonnegative byte `offset`. The response has the same five fragment fields as Team.
+The local thread's 5 MiB limit applies, chunks are at most 188 KiB, and offset equal to size
+returns an empty fragment. A grant is checked on every call, and a digest failure or an audit
+failure returns no bytes. The local attachment's storage path is never part of this MCP response.
+
+Existing browser access to local attachments continues. For an older attachment with no verified
+digest and ID, attach a new copy to a local thread before granting service access. This operation
+is for attachments on local threads and uses a separate grant from incoming Team attachments.
+
 ## Codex
 
 For panes herdr reports as `codex`, the board reads the rollout in
@@ -246,6 +279,14 @@ shows the conversation (with clickable file chips), subagent helpers and slash c
 (Antigravity built-ins plus `.agents/skills` and `~/.gemini/config/skills`). Thinking blocks,
 system metadata wrappers and tool outputs stay out of the thread. A missing or unreadable
 transcript or database leaves the card and live terminal available.
+
+An agy card goes by the name given it on the board; without one, by herdr's agent name, its tab's
+label when that is not a number (`spawn-agent --name` sets both), its pane's label, or the
+conversation's title (its preview when it has no title). Only when it has none of these does it go
+by the terminal's title, which is the shell's (agy does not set it), and last by its pane's id. Wake
+puts an agy session to sleep under the same name, so its card asleep, its pane's `💤 <name>` label,
+the tab a wake opens for it and a move to Claude Code all keep it. A session already asleep keeps
+the name it went to sleep under.
 
 To install the board's Antigravity CLI hooks, skills and commands on their own (without touching
 Claude), run from this checkout (the ordinary `install.ts` and updates also install them
@@ -1264,6 +1305,175 @@ failure, the old session stays untouched.
 `src/core/handoff.ts`, `src/services/handoff.ts`, `web/src/hooks/useHandoff.ts`,
 `web/src/components/fork/HandoffPop.tsx`.
 
+## Switch
+
+`board switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut]` (or
+`--session <id|name|pane>`) moves a Claude Code session to Antigravity (`agy`), or an agy session
+to Claude Code, in its own pane (one asleep without being woken, below) and with its whole
+conversation, not a summary as Handoff gives. The card stays the same card under the new session's id: its lane, note, threads, time,
+schedule and chain go along (`sessionLog` names the log the conversation is kept in). Its name goes
+along too: the file a move writes for Claude Code ends with Claude Code's own records of the name,
+so the session it resumes is not named after its folder.
+
+The move runs in the command's own process, never in the web board's (a session file can be
+hundreds of megabytes): it reads the source into the session log while it still runs, has it
+leave its pane (`/exit`), reads what it wrote up to then, writes the target's session (a Claude
+Code session file, or an agy conversation database), types the target's `board resume` line in
+the pane, waits for it to come up on its own session id (`--trust` answers Yes to a folder trust
+dialog for the session's own folder, and leaves one for another folder to you), and then asks the web board to take the card along (`POST /api/switch/commit`). What did
+not travel as it was (an image Claude does not take, an agy step that had not settled) is listed in
+the outcome by kind and count.
+
+It refuses, with nothing changed, when the session is mid-turn, in a dialog, has text in its input
+box or helpers running, is in another agent than Claude Code or agy, has a turn-resume, restart or
+sleep waiting in the schedule, when the separate herdr-wake plugin runs (turn it off, or use
+Handoff), when the web board is off or does not answer, when the log's head cannot be read or lost
+its mark of a session the board wrote, when an agy step still runs, or when agy's storage is of a
+version the board does not know. A move to agy also refuses when the conversation's view (after
+its last compaction) is longer than the limit, 1.4 MB as agy counts it (measured on agy 1.5.24:
+text as UTF-8 bytes, a tool result's text as agy shows it, its first 48 KiB, and an image by its
+pixels, width x height / 250 and at least 3,400, one whose PNG or JPEG header cannot be read as
+2000 x 2000): agy may not show its model the start, and would not say so. The limit sits under
+agy's own cut (1,475,648 by this measure was still shown whole), so a conversation a little over
+it may be shown whole. Compact it with `/compact` and move again, or move anyway with
+`--allow-cut`, and the outcome says agy may not show the start. The outcome also says how many
+tool results agy will show its model cut after their first 48 KiB (agy tells the model so); that
+is never a refusal. A move to agy is refused too, `--allow-cut` or not, when the log does not hold
+an image of the conversation (its file is gone): agy could not be written. Once the source left its pane, a failure undoes the move: the
+target's files are removed (an agy conversation through `agy conversations clean`), the source is
+started again in the pane. While a move is under way, the page's actions that type into the pane
+(a message, Stop, Send now, an answer, wake, sleep, restart, archive, handoff, a side question)
+are refused with a line that says so, and so is `board archive`; reminders, `board send` and
+other scheduled runs wait and go to the session the card ends up with, and so do `board send
+--now`, which falls back to the schedule as it does for a session in a dialog, and your answer to
+the session's thread question or decision. Every other write of the board into the pane (wake, a
+tell, the terminal board, a worker's reminder) meets one guard in the herdr adapter, which leaves
+the pane alone until the move ends (`src/adapters/pane-guard.ts`).
+
+A session asleep moves too, without being woken: the move finds it where wake would wake it, from
+wake's own records, and has wake hold it meanwhile (by its pane, or by its session id where wake
+closed its pane). Asleep in its pane (labelled `💤 <name>`), nothing is asked to leave and the
+target's line is typed there; where wake closed its pane, the target starts in a new tab where it
+was (its workspace, its tab's label, its folder), opened the way a wake opens one. Once the target
+runs, the card follows it as for any move, wake forgets the sleeper and the pane's 💤 label goes: the
+session ends awake. A failure leaves it asleep as wake keeps it: the target's files are removed, its
+wake line is typed back at the prompt of its own pane (not run), or the tab opened for it is
+closed. It is refused, with nothing changed, when wake is off (what wake keeps of it would outlast
+the move), when wake no longer keeps it asleep or it runs again (move it again, as a session that
+runs), when its own pane runs something else or shows no shell prompt, and when its pane was closed
+and its folder is gone. While it moves, its card stays where it is and carries the move, and wake's
+own wake, sleep and Telegram router leave it alone, by its pane, session id or name. Wake keeps
+that hold in memory for ten minutes at most, so while the record is there, the move under way
+included, the web board's look has wake hold the sleeper again at each pass (every 30 seconds; a
+renewal wake does not answer in time leaves the hold as it is). Two windows are left: up to one
+look after wake starts again, and a web board that is down for more than ten minutes while wake
+runs. The target is written for the folder wake recorded for the sleeper, not the one its pane's
+shell shows now. Once the card followed the target, wake is asked to forget the old session, three
+times. When it still does not, the move is done and says so, and its record stays, holding no
+pane: wake holds the old session by its id instead, so the target can be messaged and put to sleep
+as any session, and each look asks wake once more until it forgets (the card carries the move
+meanwhile, with that line). A move of that card is refused meanwhile with the same line. Give-up
+asks wake once more; when wake still does not forget, or is off, the record goes at your word, and
+the answer says that wake still keeps the old session, which must not be woken (nothing holds it
+from then on, so a Telegram message to its topic can wake it; keeping it asleep without wake's
+answer is #1172). A node's sleeper
+moves on the node the same way.
+
+A move whose process was stopped is in `<state>/switches`: the web board finishes or undoes it at
+its start, and looks again every 30 seconds while that folder is there (it goes with its last
+record), and `board switch` asks it to before every move of the card (`POST /api/switch/recover`;
+with nothing to settle, the call tells it a move begins), from what the pane shows, without reading
+the conversation again. What it
+cannot settle by itself (the target was used, the pane runs something else, the card cannot take
+the new session's id as that id holds something of its own) it keeps as it is, says once in its
+log, and names in each refusal of the card's actions, with the way out. While a move is kept, the
+board shows what runs in the pane (the target, as a card of its own, or whatever took the pane), and
+the web board draws the card that moved from the move's record, with no pane, its `switching`
+saying why the move is kept and the command that gives it up: its source runs nowhere. Actions on
+the pane's card are refused
+with the kept move's reason, and so is a new move into that pane. `board switch <word> --give-up`
+finds the move by its record (the card's key, either session's id, the pane or the card's name; a
+pane only while it holds the move's terminal as the pane guard reads it: herdr names that terminal
+there, names none, or does not answer, as herdr gives a pane's id out again). A word
+that names more than one move is refused with each one's name and the command that gives it up
+(on a node a master claimed, its `@<node>:<key>` on the master): give-up never picks one. A
+record that does not read (damaged from outside) is no move: it holds no card back, a new move of
+its card is refused until it is gone, and give-up by the card's key removes it and changes nothing
+else. Give-up
+leaves everything where it is (the card, its threads and the log with the source; the target as a
+session of its own with its files), has wake let go of the pane and gives the pane its label back.
+Its line says where each side runs now, the line that starts the source again (`board resume <id>
+--profile <p>` or `board resume --agy <id>`), and how many schedule entries wait for the card: they
+go once the source runs again, or a one-off is missed after `scheduleWaitMin`. It is refused while
+the move's process runs, and a move whose card went with the target already is finished instead. A
+record holds its pane only while herdr shows the move's terminal there, and a pid only while the
+process that started the move has it: the record holds the system's stamp of that process's start
+(the start time in `/proc/<pid>/stat` on Linux, `ps -o lstart` on macOS, the CreationDate on
+Windows), compared as text, no clock read. A record without a stamp (from an earlier build, or
+written where the system does not say) and a machine where the stamp cannot be read go by the pid
+alone: a pid given out again reads as the move's until that process ends.
+
+While a move runs, the web board's payload carries it on the card (`switching`: the agent it moves
+to, the phase, when it began). Where herdr shows the source nowhere, the card is drawn from the
+move's record; what starts in its pane meanwhile (the target, under its own key or the pane's) is no
+card of its own, unless herdr gave the pane out again; once the card took the target's id, the
+target's card carries the move until its record goes. The web board reads the records at a refresh
+only while there may be one: its look saw their folder, its last read found one, or a move began
+through it (`board switch` or the page) within the last two looks, so a board that moves nothing
+reads nothing more. The payload's `switchTo` says where a session can move to: `agy` where agy is
+installed (as its usage reading found it), `claude` where `claude` is on PATH, looked for only on a
+board with an agy card; a node's comes on its row of devices, and a node's card carries its chain
+and its `switching` to the master, field-checked as the rest of it. A refusal for agy's view (the
+conversation over agy's limit) carries `allowCut: true`, for a "move anyway" with `--allow-cut`,
+also when it comes from a node through the master.
+`POST /api/session/<key>/switch` with `{ to, model?, trust?, allowCut? }`
+runs `board switch --json` as a child of the web board; `{ giveUp: true }` gives the move up there,
+by its record.
+
+On the page, a Claude Code card's menu offers **Switch to agy…** and an agy card's **Switch to
+Claude…**, right after **Continue in another agent…**, where the other agent is on the session's
+computer (`switchTo`; a node's card, its node's row) and the board may change things. Other
+agents' cards, a board without the other agent, a read-only board and a node's own page (its moves
+go through its master) have no such item. The item is gray with the move's own refusal while the
+session works, waits in a dialog or has helpers running, or while an entry of the schedule acts on
+it (a restart, a sleep, a turn's resume). A sleeping card is offered the move, as it moves without
+being woken (its window says so, and where the target starts); what only the move can find out
+(wake off, the sleeper woken meanwhile, its folder gone) is its refusal when asked. Its window takes the profile (a
+move to Claude Code with two profiles or more shown; none picked, the service picks), the model, a
+box that trusts the session's folder (off), and says what will not travel. A refusal shows as the
+move words it; the one for agy's view adds **Move anyway**, saying that agy's model will not see the
+start of the conversation. The outcome shows line by line. The move goes on when the window closes
+or the page reloads: its answer then comes as a toast. An answer lost on the way (a dropped
+connection, or a master's link to the node that dropped once it had asked; `board switch` on the
+master says so too) is said so, with no second try: the move may still run. The card shows the
+move's phase while it runs and, for ten minutes after, how a move that began ended (the payload's
+`switchEnd`, kept in the web board's memory, which a node passes on to its master, never later than
+the master's clock): a failed move's lines say what failed and that the source was started again; a
+refusal that changed nothing leaves the card as it was. While a move holds the card, its menu, its
+Stop, Sleep and Write and the sheet's Wake, Sleep, Restart, Archive and send box (its Enter too)
+gray what types into the pane, ends or moves the session (the service's own list, `MOVING_REFUSED`
+in `src/core/switch-block.ts`), with the service's words said once under the menu. A kept move
+offers **Give up** (on a node's own page, only its master does), pressed twice as Stop is: the first
+press, or the item of a menu opened from the card (a menu opened from the sheet offers only the
+command to copy), arms it and says what giving up does (while the source runs nowhere, its card
+leaves the board and its schedule entries can be missed); and the command that gives it up to copy
+where the board names one; once given up, the card shows so until the board's next look drops the
+move. A sleeper's card is drawn whole while it moves and while it shows how its move ended. A card
+that moved while wake did not forget its old sleeper carries that move, kept, with **Give up**, whose
+armed line says that the card stays where it is and wake is asked once more; it holds no pane, so only another move of the card waits (gray with the service's refusal), and its
+Sleep, Write, send box (its Enter too) and the rest go on. The moved card offers the move back;
+there is no undo. Code: `web/src/models/switch.ts`,
+`web/src/hooks/useSwitch.ts`, `web/src/components/fork/SwitchPop.tsx`.
+
+A session of another device moves on that device, asked through the master (`board switch` on the
+master, or its page). A node a master claimed refuses `board switch` typed on it and from its own
+page: only what comes through the master's door runs there, so a kept move there names the
+master's command (`board switch @<node>:<key> --give-up` on the master). The master takes its own threads, time
+and schedule of the session along to the new key when its request is answered, and also from the
+chain the moved card shows in the node's payload, so a move whose answer it lost, or one cut short
+that the node finished later, is followed too. Code: `src/core/session-switch.ts`, `src/services/session-switch.ts`,
+`src/entrypoints/switch-cli.ts`, `src/server/routes/switch.ts`.
+
 ## When a card is under "Needs me"
 
 1. A dialog holds the session in the terminal (permission prompt, question form, MCP input, a pi
@@ -2093,7 +2303,10 @@ not the focused one and its input box holds no draft; it is not in the list neve
 its conversation shows no CronCreate or ScheduleWakeup call in the last 7 days (such jobs live in
 the session and would stop with it); and it could be woken again in its profile
 ([Claude profiles](#claude-profiles)). When `/exit` asks whether to stop background tasks, wake
-cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute.
+cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute. Wake reads each
+conversation from where its last round stopped, 64 MB a round at most: one longer than that, new to
+wake, keeps its session up until it has been read through (a round for every 64 MB), and so does
+`--reap-dry`, which reads once, calling it a session with scheduled jobs.
 `bun src/entrypoints/wake.ts --reap-dry`, in the plugin's folder, prints the verdict for every
 Claude pane without putting anything to sleep.
 
@@ -2343,10 +2556,35 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `wakeTimeoutSec` | `120` | how long a wake waits for the session |
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
+| `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude; also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude
-starts. `wakeUrl` is used only while wake is off or held by the separate plugin.
+starts. `wakeUrl` is used only while wake is off or held by the separate plugin. On Linux and
+macOS `board resume` hands its process over to the agent (exec, #1207), so no bun process stays
+alive beside the session; on Windows, where there is no exec, it keeps the agent as its child, as
+before.
+
+Wakes and starts take turns (#1207). A wake (by wake, by the board while wake does not answer)
+and a new session's start (the board's launches, spawn-agent run without the board) wait in one
+queue, in the order they asked: at most `starts.atOnce` of them run at once (2; 0 for no limit),
+and while the memory guard is on (`housekeeping.memory.on`) none begins below its warn level,
+measured as the guard measures it (the host's free memory, or its cgroup slice's headroom when
+that is lower). A wake or start that waits says why (wake's log, the card of a wake asked for on
+the board, a start's card, spawn-agent's stderr) and gives up after `starts.waitSec` (40) with
+that reason, for example `waiting for memory: 812 MB free, the memory guard warns below 2253 MB`;
+a Telegram message for a sleeper that gave up waiting is tried again later, and Telegram is told
+the session waits for its turn. A start dismissed on the board while it waits opens nothing. Keep
+`waitSec` and `wake.wakeTimeoutSec` together well under the 165 s that a wake asked for over the
+network waits for its answer, or the asker hears a timeout instead of the reason. A launch on the
+board waits up to 10 minutes whatever `waitSec` says: its card says why, and dismissing it stops it.
+The queue is a folder of tickets in the board's state folder (`starts/`), so the wake process,
+the board and spawn-agent share it; a ticket whose process ended is dropped by the next look.
+
+| `starts` key | default | |
+| --- | --- | --- |
+| `atOnce` | `2` | wakes and starts under way at once, at most (up to 50); `0`: no limit |
+| `waitSec` | `40` | how long a wake or spawn-agent waits for its turn before it gives up (10 to 600) |
 
 ## Archive
 
@@ -3541,6 +3779,8 @@ kept, and every change goes into the database's journal with the entry before an
 "time": {
   "zone": "America/New_York",
   "excludeTags": ["deferred"],
+  "masterPattern": "(^|[-\\s])master$",
+  "billingMasters": ["Billing-master"],
   "clients": {
     "client-a": {
       "projects": ["Support", "Migration", "Internal"],
@@ -3669,8 +3909,15 @@ change of the duration shows the start kept.
   within 15 minutes need `--start`; an agent always gives `--start` and `--stop`. `edit` and `move`
   set values, so a repeat changes nothing.
 - **Whose entries.** A session changes its own; another session's, the owner's or the import's
-  only with `--force` (the owner asked for it). The owner changes any. `--expect <rev>` refuses a
-  change to an entry changed since it was read. A session is known by Claude Code's session id,
+  only with `--force` (the owner asked for it), or as a master: a session whose name fits
+  `time.masterPattern` (a regex, case aside; the default fits `Centium-master`, `Legacy-master`
+  and the like) edits, moves, removes and restores the entries of its own lane, the lane its card
+  is in, and no other lane's; the sessions named in `time.billingMasters` (default
+  `["Billing-master"]`) do so in every lane. Both are set in config.json only. A pattern that does
+  not compile makes no lane masters, and is a problem as any other setting that does not check out.
+  The journal row of the change names the master (`changedBy`); the entry keeps its writer in
+  `by`. The owner changes any. `--expect <rev>` refuses a change to an entry changed since it was
+  read. A session is known by Claude Code's session id,
   which `/clear` changes: after a `/clear`, a session's earlier entries need `--force` too. Run
   outside a session, the command is the owner's.
 - **Move** keeps the start's wall clock in the client's zone on the new date, and the duration,
@@ -4936,9 +5183,9 @@ board todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | done <key> [--why "
                           promise of yours you defer, printed with its key; done closes your own,
                           and on the user's tells them it is done (they confirm); see Tasks
 board doctor              what is set up on this computer, and what is missing
-board resume <session id> [--profile <id>]
+board resume <session id> [--profile <id>] [--model <name>]
                           resumes that session here, in its own Claude profile (what herdr types
-                          into a restored pane); see Claude profiles
+                          into a restored pane), on the model named if one is; see Claude profiles
 board resume --pi <pi session id>
                           resumes a pi session wake put to sleep here, with the command line and
                           the account it had (what wake types into its pane); see Sleep and wake
@@ -5151,9 +5398,10 @@ server's own record, filled in from it when missing; Undo removes it). None of i
 password is ever in it. The board checks every field before it uses it, and runs nothing
 while one does not check out.
 
-`time` (time tracking, [Time](#time); Settings → Time tracking… sets all but the billing rules):
-`on`, `zone`, `excludeTags`, `clients` with each one's `on`, `projects`, `retired`, `billable`,
-`nonBillable`, `systems`, `projectSystems`, `ref`, `zone` and `billing` rules).
+`time` (time tracking, [Time](#time); Settings → Time tracking… sets all but the billing rules and
+the masters): `on`, `zone`, `excludeTags`, `masterPattern`, `billingMasters`, `clients` with each
+one's `on`, `projects`, `retired`, `billable`, `nonBillable`, `systems`, `projectSystems`, `ref`, `zone`
+and `billing` rules).
 
 `calendar` (the [calendar](#calendar); Settings → Calendar… sets it): `on`, `everyMin`,
 `pastDays`, `futureDays`, `reminders` (`on`, `beforeMin` (10), `snoozeMin` (5); `false` turns them

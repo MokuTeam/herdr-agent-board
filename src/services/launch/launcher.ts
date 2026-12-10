@@ -56,6 +56,7 @@ import { choosesSession, claudeCommand, LAUNCHER_CHILD, OWNER_START } from '../.
 import { envRejected } from '../../core/profiles.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { LaunchFailure, LaunchSpec, LaunchStep } from '../../core/types.ts'
+import { COMPACT_LIMIT_MS } from '../wake/resume-large.ts'
 import { takenNames } from './prompt.ts'
 
 export class LaunchError extends Error {
@@ -546,7 +547,8 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
           }),
           messageFile: true,
           step: 'agent',
-          timeout: (readySec + 60) * 1000,
+          // A resume may compact the conversation first (#1226): spawn-agent waits that out.
+          timeout: (readySec + 60) * 1000 + (l.resume || l.fork ? COMPACT_LIMIT_MS : 0),
           sessionId,
           builtin: true,
           // With `nodes` (`mark`) spawn-agent run by the board never asks the board back (#505), whatever its arguments.

@@ -20,6 +20,7 @@ import type { BoardPayload } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
+import { fakeMokutabBridge } from '../support/fake-mokutab-bridge.ts'
 import { fakeWake } from '../support/fake-wake.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
@@ -563,6 +564,173 @@ describe('a node card through the master', () => {
     expect([r.status, r.body]).toEqual([503, { error: 'node-api', device: 'server-1' }])
     expect(asked.filter(a => !a.endsWith('/api/hello'))).toEqual([])
   }, 30_000)
+
+  test('browser view proxies item.browser, tabs, stream with token swap, input and browserView off', async () => {
+    const bridge = await fakeMokutabBridge({
+      tabs: [
+        {
+          pane: 'p',
+          session: null,
+          mcp_session_started: '2026-12-07T17:00:00.000Z',
+          profile: 'work',
+          tab_id: 77,
+          window_id: 1,
+          url: 'https://node.example/',
+          title: 'Node Tab',
+          kind: 'lease',
+          since: '2026-12-07T17:01:00.000Z',
+          holder: { kind: 'agent', since: '2026-12-07T17:01:00.000Z' },
+        },
+      ],
+    })
+    onTestFinished(() => bridge.close())
+
+    const pair = await nodePair({
+      panes: (_id, box) => [{ ...codexPane(box, 'p'), started_at: '2026-12-07T16:50:00.000Z' }],
+      masterCfg: { browserView: { on: true, url: 'http://127.0.0.1:1' } },
+      nodeCfg: () => ({ browserView: { url: bridge.url, dataDir: bridge.dataDir } }),
+      env: { ...PAIR_ENV, BOARD_BROWSER_POLL_MS: '60' },
+    })
+    const { master } = pair
+    const node = pair.nodes[0]
+    if (!node) throw new Error('missing node')
+
+    // With only the node link open (no board page on master), node MUST NOT poll bridge (#1185).
+    await Bun.sleep(150)
+    expect(bridge.tabsCalls.length).toBe(0)
+
+    // Opening a real /api/events viewer on master triggers pageOpen -> node polls -> item.browser flows.
+    const eventsAc = new AbortController()
+    let eventsReader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    void fetch(`${master.url}/api/events`, { signal: eventsAc.signal }).then(async res => {
+      eventsReader = res.body?.getReader()
+      await eventsReader?.read().catch(() => {})
+    })
+    onTestFinished(() => {
+      eventsAc.abort()
+      void eventsReader?.cancel().catch(() => {})
+    })
+
+    const shown = await boardWhen(master.url, b => b.items.find(i => i.key === K)?.browser?.count === 1)
+    expect(shown.items.find(i => i.key === K)?.browser).toEqual({ count: 1, holder: 'agent' })
+
+    const outside = shown.fsToken
+    const inside = (await board(node.url)).fsToken
+
+    // GET /tabs requires fs-token (node's token rejected) and swaps token across the link.
+    expect((await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/tabs`)).status).toBe(403)
+    expect((await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/tabs?t=${inside}`)).status).toBe(403)
+    const tabsRes = await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/tabs?t=${outside}`)
+    expect(tabsRes.status).toBe(200)
+    const tabsBody = (await tabsRes.json()) as { tabs: { tab_id: number }[]; supported: boolean }
+    expect(tabsBody.supported).toBe(true)
+    expect(tabsBody.tabs.map(t => t.tab_id)).toEqual([77])
+
+    // Wrong GET op under browser is 405; POST without X-Board is 403.
+    expect((await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/other`)).status).toBe(405)
+    expect(
+      (
+        await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/input`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: null, type: 'take' }),
+        })
+      ).status,
+    ).toBe(403)
+
+    // GET /stream takes master fsToken outside and swaps to node fsToken inside.
+    expect(
+      (await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/stream?profile=work&tab_id=77&t=${inside}`))
+        .status,
+    ).toBe(403)
+    const streamRes = await fetch(
+      `${master.url}/api/browser/${encodeURIComponent(K)}/stream?profile=work&tab_id=77&t=${outside}`,
+    )
+    expect(streamRes.status).toBe(200)
+    const reader = streamRes.body?.getReader()
+    if (!reader) throw new Error('no stream')
+    const decoder = new TextDecoder()
+    let seen = ''
+    while (!seen.includes('"holder":"agent"')) {
+      const next = await reader.read()
+      if (next.done) throw new Error(`stream ended early: ${seen}`)
+      seen += decoder.decode(next.value, { stream: true })
+    }
+
+    // POST /input forwards session, take & mouse input and echoes x-browser-order over the link.
+    const took = await post(`${master.url}/api/browser/${encodeURIComponent(K)}/input`, {
+      session: null,
+      profile: 'work',
+      tab_id: 77,
+      type: 'take',
+    })
+    expect(took.status).toBe(200)
+    const orderedMouse = await fetch(`${master.url}/api/browser/${encodeURIComponent(K)}/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1', 'x-browser-order': 'np:1' },
+      body: JSON.stringify({
+        session: null,
+        profile: 'work',
+        tab_id: 77,
+        type: 'mouse',
+        event: 'down',
+        x: 10,
+        y: 20,
+        button: 'left',
+        click_count: 1,
+        modifiers: 0,
+      }),
+    })
+    expect(orderedMouse.status).toBe(200)
+    expect(orderedMouse.headers.get('x-browser-order')).toBe('np:1')
+    await until(() => bridge.inputs.some(i => i.msg.type === 'mouse'), 3000)
+
+    // Master page closing /stream closes the node's bridge stream and releases control.
+    await reader.cancel()
+    await until(() => bridge.inputs.some(i => i.msg.type === 'release') || bridge.releaseOnCloseCount >= 1, 5000)
+    const nodeCardPath = join(node.box.cards, 'pane-p.json')
+    await until(() => {
+      try {
+        const card = JSON.parse(readFileSync(nodeCardPath, 'utf8')) as {
+          browserLog?: { op: string; reason?: string }[]
+        }
+        return card.browserLog?.some(e => e.op === 'release' && e.reason === 'close')
+      } catch {
+        return false
+      }
+    }, 5000)
+
+    // Reopen stream, then node forgets master -> proxied stream ends cleanly.
+    const streamRes2 = await fetch(
+      `${master.url}/api/browser/${encodeURIComponent(K)}/stream?profile=work&tab_id=77&t=${outside}`,
+    )
+    expect(streamRes2.status).toBe(200)
+    const reader2 = streamRes2.body?.getReader()
+    if (!reader2) throw new Error('no stream 2')
+    const store = createNodeStore({ dir: join(stateFolder(node.box), 'node') })
+    const [held] = store.list()
+    expect(store.forget(held?.id ?? '')).toBe(true)
+    const ended = await Promise.race([
+      (async () => {
+        for (;;) {
+          const next = await reader2.read().catch(() => ({ done: true as const, value: undefined }))
+          if (next.done) return true
+        }
+      })(),
+      Bun.sleep(5000).then(() => false),
+    ])
+    expect(ended).toBe(true)
+
+    // browserView: false on master disables proxy routes as 404.
+    const offPair = await nodePair({
+      masterCfg: { browserView: false },
+      panes: (_id, box) => [codexPane(box, 'p')],
+    })
+    const offTok = (await board(offPair.master.url)).fsToken
+    expect((await fetch(`${offPair.master.url}/api/browser/${encodeURIComponent(K)}/tabs?t=${offTok}`)).status).toBe(
+      404,
+    )
+  }, 60_000)
 })
 
 describe('without nodes', () => {
@@ -580,5 +748,68 @@ describe('without nodes', () => {
     await until(() => readFileSync(due, 'utf8') !== written, 10_000)
     expect(JSON.parse(readFileSync(due, 'utf8')).why).toBe('gone')
     expect(prompts(box)).toEqual([])
+  }, 30_000)
+})
+
+describe('node proxy idle delivery with Claude hook turn timestamps (#1183)', () => {
+  const RULE = '─'.repeat(40)
+  const claudeScreen = ['● done', RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on'].join('\n')
+
+  test('idle entry reaches a working node Claude card once lastStopAt > lastPromptAt while card stays in working', async () => {
+    const claudePane = (box: Sandbox): FakePane => ({
+      pane_id: 'c',
+      agent: 'claude',
+      agent_session: { value: SID },
+      agent_status: 'working',
+      cwd: box.dir,
+    })
+    const pair = await nodePair({
+      panes: (_id, box) => [claudePane(box)],
+      masterCfg: { scheduleTickSec: 0.2 },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    node.box.state({
+      'api snapshot': { result: { snapshot: { panes: [claudePane(node.box)], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: { agent: 'claude', agent_status: 'working', agent_session: { value: SID } } } },
+      'agent read': { text: claudeScreen },
+      'agent prompt': { result: {} },
+    })
+    herdrOf(pair.master.box, [])
+    mkdirSync(node.box.cards, { recursive: true })
+    const cardPath = join(node.box.cards, `${SID}.json`)
+    writeFileSync(cardPath, JSON.stringify({ key: SID, lastPromptAt: 2000, lastStopAt: 1000 }))
+
+    const remoteSid = `@server-1:${SID}`
+    const whileBusy = await boardWhen(
+      pair.master.url,
+      b => !!b.items.find(i => i.key === remoteSid && i.status === 'working'),
+    )
+    const busyItem = whileBusy.items.find(i => i.key === remoteSid)
+    expect(busyItem?.column).toBe('work')
+    expect(busyItem?.promptFree).toBeUndefined()
+
+    const held = entry(pair.master.box, {
+      id: 'a11830',
+      key: remoteSid,
+      idle: true,
+      text: 'node idle message',
+      next: Date.now() - 1000,
+    })
+    await until(() => JSON.parse(readFileSync(held, 'utf8')).why === 'busy', 10_000)
+    await Bun.sleep(400)
+    expect(prompts(node.box)).toEqual([])
+
+    writeFileSync(cardPath, JSON.stringify({ key: SID, lastPromptAt: 2000, lastStopAt: 3000 }))
+    const whileFree = await boardWhen(
+      pair.master.url,
+      b => !!b.items.find(i => i.key === remoteSid && i.promptFree === true),
+    )
+    const freeItem = whileFree.items.find(i => i.key === remoteSid)
+    expect(freeItem?.status).toBe('working')
+    expect(freeItem?.column).toBe('work')
+
+    await until(() => prompts(node.box).length === 1, 10_000)
+    expect(prompts(node.box)).toEqual([['agent', 'prompt', 'c', '[board reminder] node idle message']])
   }, 30_000)
 })

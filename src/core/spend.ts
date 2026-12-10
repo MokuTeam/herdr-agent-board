@@ -21,6 +21,27 @@ export interface SessionSpend {
   byDay: Record<string, SpendCounts>
 }
 
+/**
+ * What a card's spend covers when the card followed its session to other ids (#1118, #1119): its
+ * native sessions, the ones whose files were read, the agy ones, which have no spend yet (#1152),
+ * the ones not read (no file of theirs here, or a session of another agent), and the ones counted
+ * on another card (one with a card of its own again, or another card's past: core/card-chain.ts
+ * earlierLinks). The last four add up to the first.
+ */
+export interface ChainSpendCover {
+  sessions: number
+  counted: number
+  agy: number
+  missing: number
+  elsewhere: number
+}
+
+/** A card's spend: its session's, or its chain's summed, with what that covers. */
+export interface CardSpend extends SessionSpend {
+  /** Only for a card with a chain of two sessions or more. */
+  chain?: ChainSpendCover
+}
+
 export interface SpendSessionRow {
   key: string
   name: string
@@ -181,6 +202,17 @@ function bucketOf(map: Record<string, SpendCounts>, key: string): SpendCounts {
   const b = emptyCounts()
   map[key] = b
   return b
+}
+
+/** Several sessions' spend as one (#1119): their counts and their days added up. */
+export function sumSpends(spends: readonly SessionSpend[]): SessionSpend {
+  const total = emptyCounts()
+  const byDay: Record<string, SpendCounts> = {}
+  for (const s of spends) {
+    addCounts(total, s.total)
+    for (const [d, c] of Object.entries(s.byDay)) addCounts(bucketOf(byDay, d), c)
+  }
+  return { total, byDay }
 }
 
 function summarizeEntries(entries: Iterable<TokenEntry>): SessionSpend {
@@ -444,6 +476,8 @@ export interface AggregateSessionInput {
   agent: SpendAgent
   spend: SessionSpend
   movedTo?: string
+  /** The key of the card this session was before the card followed its session to another id (#1119): counted into that card's row. */
+  card?: string
 }
 
 function sliceByDay(
@@ -512,11 +546,31 @@ export function aggregateSpend(input: {
   sessions: readonly AggregateSessionInput[]
 }): SpendReport {
   const { from, to, zone, lane = null } = input
-  const rows: SpendSessionRow[] = []
-
+  // A card's earlier sessions (#1119) go into the row of the card's own session, with its name and
+  // lane; with none of that in the input, into one row of their own under the card's key.
+  const groups: { head: AggregateSessionInput; spends: SessionSpend[] }[] = []
+  const byKey = new Map<string, { head: AggregateSessionInput; spends: SessionSpend[] }>()
   for (const s of input.sessions) {
+    if (s.card !== undefined) continue
+    const group = { head: s, spends: [s.spend] }
+    groups.push(group)
+    if (!byKey.has(s.key)) byKey.set(s.key, group)
+  }
+  for (const s of input.sessions) {
+    if (s.card === undefined) continue
+    const group = byKey.get(s.card)
+    if (group) group.spends.push(s.spend)
+    else {
+      const own = { head: { ...s, key: s.card }, spends: [s.spend] }
+      groups.push(own)
+      byKey.set(s.card, own)
+    }
+  }
+
+  const rows: SpendSessionRow[] = []
+  for (const { head: s, spends } of groups) {
     if (lane && s.lane !== lane) continue
-    const { counts, byDay } = sliceByDay(s.spend.byDay, from, to)
+    const { counts, byDay } = sliceByDay(spends.length === 1 ? s.spend.byDay : sumSpends(spends).byDay, from, to)
     if (counts.total <= 0) continue
 
     rows.push({

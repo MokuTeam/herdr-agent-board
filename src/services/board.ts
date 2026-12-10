@@ -18,11 +18,12 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
-import { attentionOf, busy, columnOf, isAgentStatus, PINS } from '../core/board.ts'
+import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait } from '../core/call-start.ts'
+import { chainField, earlierSessions } from '../core/card-chain.ts'
 import { categoryFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
@@ -36,7 +37,6 @@ import {
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
-import { slugName } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
@@ -45,6 +45,7 @@ import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
+import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
@@ -59,32 +60,13 @@ import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
-
-/**
- * Automatic display name for an Antigravity (`agy`) pane (#650): `agy` does not update the
- * terminal title, so prefer herdr's agent name, a non-numeric tab label (set by `spawn-agent
- * --name`), pane label, or conversation title before falling back to the shell's terminal title.
- */
-export function agyAutoName(opts: {
-  agentName?: string | undefined
-  tabLabel?: string | undefined
-  paneLabel?: string | undefined
-  title?: string | undefined
-  terminalTitle?: string | undefined
-  paneId: string
-}): string {
-  const herdrName = opts.agentName?.trim() || ''
-  const rawTab = opts.tabLabel?.trim() || ''
-  const tabLabel = rawTab && !/^\d+$/.test(rawTab) ? rawTab : ''
-  // Keep spawn-agent's original capitalization when herdr's lowercased slug matches the tab label.
-  if (herdrName && tabLabel && slugName(tabLabel) === herdrName) return tabLabel
-  if (herdrName) return herdrName
-  if (tabLabel) return tabLabel
-  const paneLabel = opts.paneLabel?.trim() || ''
-  if (paneLabel) return paneLabel
-  const title = opts.title?.trim() || ''
-  if (title) return title
-  return opts.terminalTitle?.trim() || opts.paneId
+const paneTime = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
+  if (typeof value === 'string' && value) {
+    const ms = Date.parse(value)
+    return Number.isFinite(ms) ? ms : null
+  }
+  return null
 }
 
 /** MokuPilot's call agents (#326), read only where it is not turned off and has run here (looked up once a minute). */
@@ -354,6 +336,7 @@ type Base = Pick<
   | 'activity'
   | 'alive'
   | 'since'
+  | 'paneStartedAt'
   | 'pipe'
   | 'fromFile'
   | 'day'
@@ -373,6 +356,8 @@ export interface CollectOptions {
   /** Called when a background agy footer probe observes a task count change (#676). */
   onBgChange?: () => void
   observed?: (native: Awaited<ReturnType<typeof snapshot>>, items: readonly Item[]) => void
+  /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
+  moves?: readonly MoveView[] | null
 }
 
 /**
@@ -382,7 +367,7 @@ export interface CollectOptions {
  */
 export async function collect(
   deps: Deps,
-  { helpers = false, links = null, seen: panesSeen = () => {}, onBgChange, observed }: CollectOptions = {},
+  { helpers = false, links = null, seen: panesSeen = () => {}, onBgChange, observed, moves }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
   const isNode = nodeConfig(cfg.node) !== null
@@ -399,8 +384,6 @@ export async function collect(
   const cards = allCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
-  const tabLabels = hasAgyPane ? new Map(snap.tabs.map(tab => [tab.tab_id, tab.label ?? ''])) : null
-  const agentNames = hasAgyPane ? new Map((snap.agents ?? []).map(a => [a.pane_id, a.name ?? ''])) : null
   const now = Date.now()
   const stuckMin = bgTaskStuckMin(cfg.bgTaskStuckMin)
   const agyMeta = new Map<
@@ -596,9 +579,16 @@ export async function collect(
       pin, // the column the user dragged it to, or ''
       auto: columnOf(base.status, { ...card, pin: '' }, told), // where it would be without the pin
       ...(card.favorite === true && { favorite: true }), // the user keeps it in sight
+      ...(card.chain !== undefined && chainField(card)), // the native sessions it was the card of (#1118)
       ...todosField(card), // its tasks (#202), when it has any
       ...(checklist && { checklist }), // its active TodoWrite checklist (#637), Claude only
       ...(base.bgTasks && !base.sleeping && { bgTasks: base.bgTasks }), // running background tasks (#676), agy only
+      ...(base.agent === 'claude' &&
+        !base.sleeping &&
+        !base.day &&
+        !call &&
+        base.status === 'working' &&
+        claudeTurnStopped(card) && { promptFree: true as const }),
       ...(compact && { compact }), // its auto-compact (#378), when there is any
       ...secretsField(cfg, card), // what it asks the user to fill in (#273), when it does
       ...decisionField(cfg, card), // its open question's options and default (#487), while decisions are on
@@ -657,14 +647,7 @@ export async function collect(
       : null
     if (bgTasks && status !== 'blocked') status = 'working'
     const name = agyPane
-      ? agyAutoName({
-          agentName: agentNames?.get(p.pane_id) || p.name,
-          tabLabel: p.tab_id ? tabLabels?.get(p.tab_id) : undefined,
-          paneLabel: p.label,
-          title: session ? deps.agy.sessionTitle(session) : undefined,
-          terminalTitle: p.terminal_title_stripped,
-          paneId: p.pane_id,
-        })
+      ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
       : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
     add(
@@ -683,6 +666,7 @@ export async function collect(
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.
         alive: !!reg,
         since: numberOf(reg?.startedAt) ?? null,
+        paneStartedAt: paneTime(p.started_at ?? p.created_at),
         pipe: typeof reg?.messagingSocketPath === 'string' ? reg.messagingSocketPath : '',
         ...(bgTasks && { bgTasks }),
         ...(tgKey && { tgKey }),
@@ -752,8 +736,11 @@ export async function collect(
 
   const panes = new Map(snap.panes.map(p => [p.pane_id, p]))
   let wakeEntries: ReturnType<typeof peekWakeSessions> | null = null
+  // A card that followed its session to another id (#1118): the sessions it was before are its
+  // past, not cards, unless one has a card of its own again. No card with a chain: an empty set.
+  const earlier = earlierSessions(cards)
   for (const s of asleep) {
-    if (!s.session || seen.has(s.session)) continue
+    if (!s.session || seen.has(s.session) || earlier.has(s.session)) continue
     if (s.agent === PI_AGENT) {
       // A pi session asleep (#178), from wake's answer or its file: shown whether its pane is
       // still its own (then with it) or not (it wakes in a new tab), under its session file's key.
@@ -866,6 +853,35 @@ export async function collect(
   for (const a of calls) {
     const it = onCall.includes(a) ? undefined : items.find(i => i.key === a.session)
     if (it) it.call = callView(a, it.key)
+  }
+
+  // Moves to the other agent (#1119, core/session-switch.ts movesOnBoard), which only the web board
+  // passes: the card that moves carries its move, drawn from its record where herdr shows its
+  // session nowhere, and what starts in its pane meanwhile is not a card of its own.
+  if (moves?.length) {
+    const shown = movesOnBoard(moves, items, earlier, pane => panes.get(pane)?.terminal_id ?? null)
+    for (const m of shown.draw)
+      add({
+        key: m.key,
+        session: m.source.session,
+        // A kept move's pane is the target's, which runs there as a session of its own; a sleeper's
+        // move has none until it opens one (#1129).
+        pane: m.kept || !m.pane ? null : m.pane,
+        workspace: labels.get(panes.get(m.pane)?.workspace_id ?? '') ?? '',
+        agent: m.source.agent,
+        name: m.name,
+        cwd: m.cwd,
+        // A session at work is never moved: what runs now is the move.
+        status: 'idle',
+        sleeping: false,
+        focused: false,
+        activity: m.at,
+      })
+    for (const it of items) {
+      const move = shown.marks.get(it.key)
+      if (move) it.switching = move
+    }
+    if (shown.hide.size) items.splice(0, items.length, ...items.filter(i => !shown.hide.has(i.key)))
   }
 
   // Favorites first in their columns, then the latest activity first; a call agent right after

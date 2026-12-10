@@ -10,16 +10,20 @@ import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { readTranscriptSpend } from '../adapters/spend-reader.ts'
-import { isAgyItem } from '../core/agy.ts'
+import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
+import { type ChainLink, type ChainLinkView, chainOf, earlierLinks } from '../core/card-chain.ts'
 import { categoryFor } from '../core/categories.ts'
 import { isCodexItem, isCodexSession } from '../core/codex.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { normDir } from '../core/launch/names.ts'
 import { LOCAL, type NodesConfig } from '../core/nodes.ts'
 import { isPiItem, piSessionCwd, piSessionId } from '../core/pi.ts'
+import type { ProfileSet } from '../core/profiles.ts'
 import {
   type AggregateSessionInput,
   addDays,
   aggregateSpend,
+  type CardSpend,
   type DeviceSpendPart,
   isSpendReport,
   localZone,
@@ -27,6 +31,7 @@ import {
   type SessionSpend,
   type SpendAgent,
   type SpendReport,
+  sumSpends,
 } from '../core/spend.ts'
 import { timeConfig } from '../core/time.ts'
 import type { Card, Config, Item } from '../core/types.ts'
@@ -41,12 +46,24 @@ export function spendZone(cfg: Pick<Config, 'time'>): string {
   return timeConfig(cfg.time)?.zone ?? localZone()
 }
 
-/** Single-session spend for `GET /api/session/<key>`; returns null for agy or sessions without usage. */
+/**
+ * A card's spend for `GET /api/session/<key>`: its session's; for a card that followed its session
+ * to other ids (#1118), the sum over its chain (#1119), with what that covers. Null for no spend.
+ */
 export async function sessionSpend(
-  deps: Pick<Deps, 'cfg' | 'codex'>,
+  deps: Pick<Deps, 'cfg' | 'codex' | 'profiles' | 'homes'>,
   item: Item,
   opts: { zone?: string } = {},
-): Promise<SessionSpend | null> {
+): Promise<CardSpend | null> {
+  const zone = opts.zone ?? spendZone(deps.cfg)
+  if (item.chain && item.chain.length >= 2) return chainSpend(deps, item, item.chain, zone)
+  if (isAgyItem(item)) return null
+  const own = await ownSpend(deps, item, zone)
+  return own && own.total.total > 0 ? own : null
+}
+
+/** The item's own session's spend, as its transcript says (none for agy, which has no spend yet). */
+async function ownSpend(deps: Pick<Deps, 'codex'>, item: Item, zone: string): Promise<SessionSpend | null> {
   if (isAgyItem(item)) return null
   let agent: SpendAgent
   let path: string | null = null
@@ -63,10 +80,106 @@ export async function sessionSpend(
     return null
   }
   if (!path) return null
-  const zone = opts.zone ?? spendZone(deps.cfg)
   const minAt = item.fork?.at && item.fork.at > 0 ? item.fork.at : undefined
   const read = await readTranscriptSpend(path, agent, { zone, ...(minAt !== undefined && { minAt }) })
-  return read && read.spend.total.total > 0 ? read.spend : null
+  return read?.spend ?? null
+}
+
+/**
+ * The sum over a card's chain: its own session as sessionSpend reads it, each earlier Claude Code
+ * session from its file in its own profile (a fork from where it forked, as its link's card says).
+ * An earlier session is counted here only when it is this card's past by the rule the report goes
+ * by (core/card-chain.ts earlierLinks): one with a card of its own again, or one another card has,
+ * is counted there. An agy session is not counted (#1152). `chain` says which went where. A session
+ * the chain names twice counts once. A history the board rendered into a new Claude Code file holds
+ * zero usage, which the parser skips: it is not counted twice.
+ */
+async function chainSpend(
+  deps: Pick<Deps, 'codex' | 'profiles' | 'homes'>,
+  item: Item,
+  view: readonly ChainLinkView[],
+  zone: string,
+): Promise<CardSpend | null> {
+  // The card's own chain has what each session's card said of it (its fork); the item's shows less.
+  // Without its card here, the item's chain stands for it.
+  const cards = allCards()
+  if (!chainOf(cards.get(item.key))) cards.set(item.key, { key: item.key, chain: [...view] })
+  const links: readonly (ChainLinkView & Pick<ChainLink, 'card'>)[] = chainOf(cards.get(item.key)) ?? view
+  const past = earlierLinks(cards)
+  const parts: SessionSpend[] = []
+  let agy = isAgyItem(item) ? 1 : 0
+  let elsewhere = 0
+  // Not read: a file not there (Claude Code removes old ones), or a session of another agent.
+  let missing = 0
+  const own = await ownSpend(deps, item, zone)
+  if (own) parts.push(own)
+  else if (!agy) missing++
+  const seen = new Set([item.session ?? item.key])
+  for (const link of links) {
+    if (seen.has(link.session)) continue
+    seen.add(link.session)
+    // shortcut: only card files say whose past a session is, so a live session with no card file
+    // that another card names as its past counts on both sheets (the report keeps its own row), and
+    // so may the past of a card whose file is gone, which its item's chain stands in for; give this
+    // the board's items, as collectSpend has them, when such cards show up in practice.
+    if (past.get(link.session)?.key !== item.key) {
+      elsewhere++
+      continue
+    }
+    if (link.provider === AGY_AGENT) {
+      agy++
+      continue
+    }
+    if (link.provider !== CLAUDE_AGENT) {
+      missing++
+      continue
+    }
+    const file = claudeFile(deps, link, item.cwd)
+    const forkAt = link.card?.forkAt
+    const minAt = typeof forkAt === 'number' && forkAt > 0 ? forkAt : undefined
+    const read = file
+      ? await readTranscriptSpend(file, 'claude', { zone, ...(minAt !== undefined && { minAt }) })
+      : null
+    if (read) parts.push(read.spend)
+    else missing++
+  }
+  const spend = sumSpends(parts)
+  return spend.total.total > 0
+    ? { ...spend, chain: { sessions: seen.size, counted: parts.length, agy, missing, elsewhere } }
+    : null
+}
+
+/** Each profile folder once: the one the board's env points to first. */
+function profileDirs(profiles: ProfileSet): string[] {
+  const dirs: string[] = []
+  const seen = new Set<string>()
+  for (const dir of [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]) {
+    const norm = normDir(dir)
+    if (seen.has(norm)) continue
+    seen.add(norm)
+    dirs.push(dir)
+  }
+  return dirs
+}
+
+/**
+ * A Claude Code session's file: in the folder of the profile its link names first, then in every
+ * other profile's, as the board may have moved the session to another profile since (the report
+ * finds it there too).
+ */
+function claudeFile(
+  deps: Pick<Deps, 'profiles' | 'homes'>,
+  link: Pick<ChainLink, 'session' | 'profile'>,
+  cwd: string,
+): string | null {
+  const profiles = deps.profiles()
+  const named = link.profile ? profiles.list.find(p => p.id === link.profile)?.dir : undefined
+  const dirs = profileDirs(profiles)
+  for (const d of named ? [named, ...dirs.filter(other => normDir(other) !== normDir(named))] : dirs) {
+    const file = deps.homes.forDir(d).transcriptPath(link.session, cwd)
+    if (file) return file
+  }
+  return null
 }
 
 export interface CollectSpendOptions {
@@ -93,6 +206,8 @@ interface Candidate {
   path: string
   minAt?: number
   movedTo?: string
+  /** The card it is an earlier session of (#1119). */
+  card?: string
 }
 
 const MOVE_GRACE_MS = 5_000
@@ -193,6 +308,10 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
   const cards = allCards()
   const cardsByNorm = new Map<string, ReturnType<typeof cards.get>>()
   for (const [k, v] of cards) cardsByNorm.set(normDir(k), v)
+  // The sessions a card was before it followed its session to another id (#1118): counted into
+  // that card's row, with its name and lane (#1119). No card with a chain: none.
+  const earlier = earlierLinks(cards)
+  const itemsByKey = new Map(items.map(item => [item.key, item]))
 
   for (const item of items) {
     if (isAgyItem(item)) continue
@@ -233,19 +352,11 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
     if (rec.key) archivedByNorm.set(normDir(rec.key), rec)
   }
 
-  const profiles = deps.profiles()
-  const profileDirs: string[] = []
-  const seenDirs = new Set<string>()
-  for (const dir of [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]) {
-    const norm = normDir(dir)
-    if (seenDirs.has(norm)) continue
-    seenDirs.add(norm)
-    profileDirs.push(dir)
-  }
-  const live = deps.homes.liveSessions(profileDirs)
+  const dirs = profileDirs(deps.profiles())
+  const live = deps.homes.liveSessions(dirs)
 
   // Claude projects: <profileDir>/projects/<encoded>/<sessionId>.jsonl
-  for (const dir of profileDirs) {
+  for (const dir of dirs) {
     const projectsDir = join(dir, 'projects')
     for (const proj of await safeDir(projectsDir)) {
       if (!proj.isDirectory()) continue
@@ -257,16 +368,20 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         const full = join(projDir, file.name)
         const st = await stat(full).catch(() => null)
         if (!st?.isFile() || st.size === 0 || st.mtimeMs < cutoffMs) continue
-        const card = cards.get(sessionId)
+        const past = earlier.get(sessionId)
+        const card = past?.card ?? cards.get(sessionId)
+        const head = past && itemsByKey.get(past.key)
         const arch = archivedBySession.get(sessionId)
         const reg = live.get(sessionId)?.session
-        let sessionLane = card?.category || arch?.category || ''
+        let sessionLane = head?.category || card?.category || arch?.category || ''
         if (!sessionLane) {
           const cwd = reg?.cwd || arch?.cwd || (await cwdOf(full)) || ''
           sessionLane = (cwd && categoryFor(cfg, cwd)) || 'other'
         }
-        const name = card?.name || reg?.name || arch?.name || ''
-        const minAt = typeof card?.forkAt === 'number' && card.forkAt > 0 ? card.forkAt : undefined
+        const name = head?.name || card?.name || reg?.name || arch?.name || ''
+        // An earlier session forked where its own card said, not where the card's session now did.
+        const forkAt = past ? past.link.card?.forkAt : card?.forkAt
+        const minAt = typeof forkAt === 'number' && forkAt > 0 ? forkAt : undefined
         const movedTo = opts.includeMoved ? movedTargetOf(card, undefined, st.mtimeMs) : undefined
         addCandidate({
           key: sessionId,
@@ -276,6 +391,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
           path: full,
           ...(minAt !== undefined && { minAt }),
           ...(movedTo && { movedTo }),
+          ...(past && { card: past.key }),
         })
       }
     }
@@ -371,6 +487,7 @@ export async function collectSpend(opts: CollectSpendOptions): Promise<SpendRepo
         agent: c.agent,
         spend: read.spend,
         ...(c.movedTo && { movedTo: c.movedTo }),
+        ...(c.card && { card: c.card }),
       }
     },
   )

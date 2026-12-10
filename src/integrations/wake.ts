@@ -24,8 +24,23 @@ export interface BoardWake extends SleepProvider {
    * on (POST /profile). A wake started before `board move` existed has no such path: it says so.
    */
   moveProfile(session: string, dir: string): Promise<{ ok: true } | { ok: false; error: string }>
+  /**
+   * A session moved to another agent in its pane (#1117, `board switch`): wake holds the pane for
+   * it (POST /hold), or lets go of it with `release`. A wake started before board switch existed
+   * has no such path: `old` says so. `renew`: a hold the move has taken already, taken again (#1129).
+   */
+  hold(pane: string, session: string, release?: boolean, renew?: boolean): Promise<WakeCall>
+  /** The move done (#1117): wake lets go of the pane and forgets the old session `from` (POST /moved). */
+  moved(pane: string, from: string): Promise<WakeCall>
   readonly mode: 'new'
 }
+
+/**
+ * wake's answer to /hold and /moved. released: whether a release let go of a hold (false: there was
+ * none). old: a wake older than the path. timeout: sent, and not answered in time, so wake may have
+ * done it.
+ */
+export type WakeCall = { ok: true; released?: boolean } | { ok: false; error: string; old?: true; timeout?: true }
 
 /** The background question is asked again this long after the last one started. */
 const ASK_EVERY_MS = 5000
@@ -43,6 +58,9 @@ const portOf = (url: string): string => {
     return url
   }
 }
+/** What a wake started before board switch (#1117) existed answers /hold and /moved with. */
+const OLD_WAKE = 'wake started before board switch existed: restart it (Settings → Sleep and wake)'
+
 /** A fetch that gave up waiting (AbortSignal.timeout), as opposed to one that could not connect. */
 const isTimeout = (err: unknown): boolean =>
   typeof err === 'object' && err !== null && 'name' in err && (err.name === 'TimeoutError' || err.name === 'AbortError')
@@ -161,6 +179,37 @@ export function createBoardWake(o: {
     }
   }
 
+  /**
+   * POST `body` to wake's `path` (#1117): its answer, or why there is none; 404 is a wake older
+   * than the path. Only to the board's wake, as sleep: the separate plugin's router left on the port
+   * would answer 404 too, and that is no wake to restart.
+   */
+  async function call(path: string, body: Record<string, unknown>): Promise<WakeCall> {
+    if ((await reach()) !== 'up') return { ok: false, error: t('err.wakeNoAnswer', { port: portOf(o.url) }) }
+    try {
+      const res = await fetchFn(`${o.url}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(answerMs()),
+      })
+      if (res.status === 404) {
+        await res.body?.cancel()
+        return { ok: false, error: OLD_WAKE, old: true }
+      }
+      const answer: unknown = await res.json()
+      if (isObject(answer) && answer.ok === true)
+        return { ok: true, ...(typeof answer.released === 'boolean' && { released: answer.released }) }
+      return {
+        ok: false,
+        error: isObject(answer) && typeof answer.error === 'string' ? answer.error : `HTTP ${res.status}`,
+      }
+    } catch (err) {
+      if (isTimeout(err)) return { ok: false, error: `wake did not answer ${path} in time`, timeout: true }
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
   return {
     mode: 'new',
     async sleepers() {
@@ -178,6 +227,14 @@ export function createBoardWake(o: {
       return api.sleep(item)
     },
     reach,
+    async hold(pane, session, release, renew) {
+      const answer = await call('/hold', { pane, session, ...(release && { release: true }) })
+      // A hold wake may have taken though its answer did not come: let go of it, as the move does not
+      // go on. Not a renewal: that would let go of the hold the move still has.
+      if (!release && !renew && !answer.ok && answer.timeout) await call('/hold', { pane, session, release: true })
+      return answer
+    },
+    moved: (pane, from) => call('/moved', { pane, from }),
     async moveProfile(session, dir) {
       try {
         const res = await fetchFn(`${o.url}/profile`, {

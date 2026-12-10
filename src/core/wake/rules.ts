@@ -8,7 +8,7 @@
 // Pure: the adapters find the shell, the folders and the transcripts, and hand them in.
 import { sameDir } from '../launch/names.ts'
 import { absoluteProfileDir, defaultProfileDir, resolveProfileDir } from '../profiles.ts'
-import { SESSION_ID } from '../resume.ts'
+import { plainModel, SESSION_ID } from '../resume.ts'
 
 /** A sleeping session's profile, as wake's answers carry it: its folder, and its id when listed. */
 export interface WakeProfile {
@@ -51,11 +51,13 @@ export function plainProfile(id: string): boolean {
 /**
  * The one line typed into a pane to wake a session; null for what is not a session id (pi's and
  * Codex's keys, `pane-<id>`). `--profile <id>` only for a plain id; without it `board resume`
- * finds the folder from the session's card.
+ * finds the folder from the session's card. `--model <name>` when one is given (#1117); null for
+ * one that is not a plainModel, as no line would resume the session with it.
  */
-export function wakeLine(session: string, profile?: string | null): string | null {
-  if (!SESSION_ID.test(session)) return null
-  return `board resume ${session}${profile && plainProfile(profile) ? ` --profile ${profile}` : ''}`
+export function wakeLine(session: string, profile?: string | null, model?: string): string | null {
+  if (!SESSION_ID.test(session) || (model !== undefined && !plainModel(model))) return null
+  const named = profile && plainProfile(profile) ? ` --profile ${profile}` : ''
+  return `board resume ${session}${named}${model === undefined ? '' : ` --model ${model}`}`
 }
 
 /** The key that clears the prompt line before the wake line is typed. */

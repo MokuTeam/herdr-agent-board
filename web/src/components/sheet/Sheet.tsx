@@ -25,6 +25,7 @@ import { useSessionActions } from '../../hooks/useSessionActions.ts'
 import { type DetailSnapshot, useSessionDetail } from '../../hooks/useSessionDetail.ts'
 import { useSheetDensity } from '../../hooks/useSheetDensity.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import { browserButton } from '../../models/browser.ts'
 import { inTurn } from '../../models/card.ts'
 import { ConversationScroll } from '../../models/conversation-scroll.ts'
 import { nodeLook } from '../../models/devices.ts'
@@ -42,8 +43,12 @@ import {
   threadPlaceholder,
 } from '../../models/sheet.ts'
 import { reducedMotion } from '../../models/spring.ts'
+import { switchHeld } from '../../models/switch.ts'
 import { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import { useStore } from '../../state/store.ts'
+import { gaveUpMoves } from '../../state/switch-gave-up.ts'
+import { BrowserLog } from '../browser/BrowserLog.tsx'
 import { classNames } from '../class-names.ts'
 import { DecisionButtons } from '../decisions/DecisionButtons.tsx'
 import { DecisionRecord } from '../decisions/DecisionRecord.tsx'
@@ -89,6 +94,8 @@ export interface SheetSlots {
   onNewSession?: OpenLaunch | undefined
   /** "Terminal": the terminal window of the session, from the button (hooks/useTerminal.ts). */
   onTerminal?: ((key: string, button: HTMLElement) => void) | undefined
+  /** "Browser": the live browser viewer of the session (hooks/useBrowserView.ts). */
+  onBrowser?: ((key: string, button: HTMLElement) => void) | undefined
   /** The session's helpers in their window (hooks/useHelpers.ts): it reads the sheet's detail. */
   helpers?: HelpersUi | undefined
   /** "Archive": off the board until Return (hooks/useArchive.ts). */
@@ -127,6 +134,7 @@ export function Sheet(slots: SheetSlots) {
     onRenameWorkspace,
     onNewSession,
     onTerminal,
+    onBrowser,
     helpers,
     onArchive,
     onFork,
@@ -209,6 +217,7 @@ export function Sheet(slots: SheetSlots) {
   const buttons: SessionButtons = {
     focus: at(actions.focusSession),
     terminal: button => open && onTerminal?.(open, button),
+    browser: button => open && onBrowser?.(open, button),
     wake: at(actions.wakeSession),
     sleep: at(actions.sleepSession),
     restart: at(actions.restartSession),
@@ -322,6 +331,9 @@ export function SheetView(props: SheetViewProps) {
   const shownMissing = sessionMissing(detail.key, onBoard(detail.key), detail.status)
   const openItem = open ? data?.items.find(i => i.key === open) : undefined
   const schedules = data?.schedules ?? []
+  // A move to the other agent holds it (#1119): what types into its pane waits, saying why.
+  const gaveUp = useStore(gaveUpMoves).has(open ?? '')
+  const held = openItem ? switchHeld(openItem, t, gaveUp) : ''
   const availability = sheetAvailability(
     {
       canMutate,
@@ -332,6 +344,7 @@ export function SheetView(props: SheetViewProps) {
       archiveBlocked: !!archiveBlock(openItem, schedules),
       // A session of an offline device (#502); nothing for this computer's.
       ...(openItem?.device && { unreachable: nodeLook(openItem, data?.devices, now, t)?.why ?? '' }),
+      held,
     },
     t,
   )
@@ -391,6 +404,7 @@ export function SheetView(props: SheetViewProps) {
             <Screen screen={detail.data?.screen ?? ''} form={hasForm} asking={asking} />
             {/* Decisions (#487): the session's closed questions, while the board has them on. */}
             {data?.decisions && <DecisionRecord item={item} />}
+            {detail.data?.browserLog?.length ? <BrowserLog entries={detail.data.browserLog} /> : null}
             <div className="section-title">{t('thread.title')}</div>
             <div className="thread">
               <Conversation
@@ -422,6 +436,7 @@ export function SheetView(props: SheetViewProps) {
             : NO_HEAD_BUTTONS
         }
         term={item ? termButton(item, data, t) : undefined}
+        browser={item ? browserButton(item, data, t) : undefined}
         changesHidden={!detail.data?.checkout}
         present={!!openItem && detail.status !== 'missing'}
         canMutate={canMutate}

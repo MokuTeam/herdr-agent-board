@@ -571,6 +571,16 @@ export function nodesConfig(raw: unknown, hostName = ''): NodesConfig | null {
   }
 }
 
+/**
+ * The placer's memory floor for this computer, `nodes.devices.local.minFreeMemMb`, when config.json's
+ * `nodes` sets one: the memory guard's default action level (core/housekeeping.ts
+ * resolveMemoryThresholds). Null without `nodes` (a standalone node too).
+ */
+export function localMinFreeMb(raw: unknown): number | null {
+  const local = nodesConfig(raw)?.devices.local
+  return local && typeof local.minFreeMemMb === 'number' ? local.minFreeMemMb : null
+}
+
 /** config.json's `node` and what does not check out in it. */
 function readNode(raw: unknown): { config: NodeConfig | null; problems: NodesProblem[] } {
   if (!isObject(raw)) return { config: null, problems: [] }
@@ -641,6 +651,14 @@ export function nodeKey(device: string, key: string): string {
   if (!isDevice(device)) throw new Error(`not a device id: ${JSON.stringify(device)}`)
   if (!key) throw new Error('an empty key')
   return `@${device}:${key}`
+}
+
+/** A node's error code (the master's door or the node's own answer) put into words; any other as it is. */
+export function nodeErrorLine(raw: string, device: string): string {
+  if (raw === 'node-offline') return `node "${device}" is not reachable now`
+  if (raw === 'node-api') return `node "${device}" runs an incompatible board version: update it first`
+  if (raw === 'gone') return 'that session is no longer on the board'
+  return raw
 }
 
 /** Whether a session of this lane may run on another device: `nodes.lanes` is "all" or names it. */

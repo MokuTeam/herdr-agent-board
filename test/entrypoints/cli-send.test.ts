@@ -122,7 +122,7 @@ test('#619 board send on the board’s computer: to a node’s session and to on
       code: 1,
       out: 'board: that is this session: nothing was sent',
     })
-    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>"')
+    expect((await send(box, ['Monitor'])).out).toBe('board: usage: board send <name|key> "<text>" [--file <path>]...')
     expect(board.calls).toEqual([])
     expect(scheduled(box)).toHaveLength(2)
   } finally {
@@ -507,6 +507,175 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     expect(drop.code).toBe(1)
     expect(drop.out).toContain('went offline while delivering')
     expect(scheduled(box)).toHaveLength(countBeforeDrop)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('#1192 real cli findNotify resolves via nodes and without nodes, handles /clear chain, ambiguity, hub peer, self, and idle for non-Claude', async () => {
+  const box = await sandbox()
+  const OLD_MON = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const DUP_A = '12121212-1111-4111-8111-111111111111'
+  const DUP_B = '34343434-2222-4222-8222-222222222222'
+  const boardPayload = {
+    items: [
+      { key: ME, session: ME, agent: 'claude', name: 'Laptop Work', pane: 'w1:p1', cwd: 'C:\\Work', status: 'working' },
+      {
+        key: MON,
+        session: MON,
+        agent: 'claude',
+        name: 'Monitor',
+        pane: 'w1:p2',
+        cwd: 'C:\\Work\\Monitor',
+        status: 'idle',
+        chain: [{ session: OLD_MON }, { session: MON }],
+      },
+      {
+        key: `@server-2:${N1}`,
+        session: N1,
+        agent: 'agy',
+        name: 'Agent-board Master',
+        device: 'server-2',
+        pane: 'w5:p2',
+        status: 'idle',
+      },
+      { key: DUP_A, session: DUP_A, agent: 'claude', name: 'Dup', pane: 'w1:p3', status: 'idle' },
+      { key: DUP_B, session: DUP_B, agent: 'claude', name: 'Dup', pane: 'w1:p4', status: 'idle' },
+    ],
+    devices: [
+      { id: 'server-2', link: { state: 'online' } },
+      { id: 'local', link: null, status: { id: 'laptop' } },
+    ],
+  }
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === '/api/board') return Response.json(boardPayload)
+      return new Response(null, { status: 404 })
+    },
+  })
+  const runThread = async (args: string[]) => {
+    const proc = Bun.spawn(
+      [process.execPath, join(root, 'src/entrypoints/cli.ts'), 'thread', ...args, '--session', ME],
+      {
+        cwd: root,
+        env: { ...box.env, CLAUDE_CODE_SESSION_ID: '', HERDR_PANE_ID: '' },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+    return { code: await proc.exited, stdout: stdout.trim(), stderr: stderr.trim() }
+  }
+  try {
+    config(box, { port: server.port, threads: true, nodes: { id: 'laptop' } })
+    expect((await runThread(['new', '--lane', 'atlas', 'CLI findNotify'])).code).toBe(0)
+
+    // Pre-/clear session key resolves via chain to Monitor (Claude -> mid-turn, pane/cwd carried);
+    // remote agy node target resolves to @server-2:N1 with idle: true.
+    const ok = await runThread([
+      'post',
+      'atlas-1',
+      '--notify',
+      OLD_MON,
+      '--notify',
+      'Agent-board Master',
+      'chained and remote',
+    ])
+    expect(ok).toEqual({ code: 0, stdout: 'ok · atlas-1 · next · notified: Monitor, Agent-board Master', stderr: '' })
+    const entries = scheduled(box).filter(e => e.by === 'threads-notify')
+    expect(entries).toHaveLength(2)
+    const monEntry = entries.find(e => e.key === MON)
+    expect(monEntry).toMatchObject({ key: MON, pane: 'w1:p2', cwd: 'C:\\Work\\Monitor' })
+    expect(monEntry?.noWake).toBeUndefined()
+    expect(monEntry?.idle).toBeUndefined()
+    const remoteEntry = entries.find(e => e.key === `@server-2:${N1}`)
+    expect(remoteEntry).toMatchObject({ key: `@server-2:${N1}`, idle: true })
+    expect(remoteEntry?.pane).toBeUndefined()
+    expect(remoteEntry?.cwd).toBeUndefined()
+    expect(remoteEntry?.noWake).toBeUndefined()
+
+    // Unknown, ambiguous, public hub-peer, and self-notify all refuse with exit 1 and write no entry.
+    const countBefore = JSON.parse((await runThread(['show', 'atlas-1', '--json'])).stdout).entries.length
+    const missing = await runThread(['post', 'atlas-1', '--notify', 'no-such-session', 'nope'])
+    expect(missing.code).toBe(1)
+    expect(missing.stderr).toContain('no session "no-such-session"')
+
+    const ambig = await runThread(['post', 'atlas-1', '--notify', 'Dup', 'nope'])
+    expect(ambig.code).toBe(1)
+    expect(ambig.stderr).toContain('fits more than one session')
+
+    const peer = await runThread(['post', 'atlas-1', '--notify', 'atlas@dmitrii', 'nope'])
+    expect(peer.code).toBe(1)
+    expect(peer.stderr).toContain('hub peer')
+    expect(peer.stderr).not.toContain('no session')
+
+    const selfRes = await runThread(['post', 'atlas-1', '--notify', 'Laptop Work', 'nope'])
+    expect(selfRes.code).toBe(1)
+    expect(selfRes.stderr).toContain('cannot notify this session itself')
+
+    expect(JSON.parse((await runThread(['show', 'atlas-1', '--json'])).stdout).entries.length).toBe(countBefore)
+
+    // No-nodes path: resolves local panes from herdr snapshot without /api/board (Claude mid-turn, codex idle).
+    server.stop(true)
+    config(box, { threads: true, web: false })
+    const CODEX_ID = '56565656-3333-4333-8333-333333333333'
+    box.state({
+      'api snapshot': {
+        result: {
+          snapshot: {
+            panes: [
+              { pane_id: 'p1', agent: 'claude', agent_session: { value: ME }, agent_status: 'working', cwd: box.dir },
+              { pane_id: 'p2', agent: 'claude', agent_session: { value: MON }, agent_status: 'idle', cwd: box.dir },
+              {
+                pane_id: 'p3',
+                agent: 'codex',
+                agent_session: { value: CODEX_ID },
+                agent_status: 'working',
+                cwd: box.dir,
+              },
+              { pane_id: 'p4', agent: 'claude', agent_session: { value: DUP_A }, agent_status: 'idle', cwd: box.dir },
+              { pane_id: 'p5', agent: 'claude', agent_session: { value: DUP_B }, agent_status: 'idle', cwd: box.dir },
+            ],
+            tabs: [],
+            workspaces: [],
+          },
+        },
+      },
+    })
+    mkdirSync(box.cards, { recursive: true })
+    for (const c of [
+      { key: ME, name: 'Laptop Work' },
+      { key: MON, name: 'Local Claude' },
+      { key: CODEX_ID, name: 'Local Codex' },
+      { key: DUP_A, name: 'Same Local' },
+      { key: DUP_B, name: 'Same Local' },
+    ]) {
+      writeFileSync(join(box.cards, `${c.key}.json`), JSON.stringify(c))
+    }
+
+    const noNodesOk = await runThread([
+      'post',
+      'atlas-1',
+      '--notify',
+      'Local Claude',
+      '--notify',
+      'Local Codex',
+      'local only',
+    ])
+    expect(noNodesOk).toEqual({
+      code: 0,
+      stdout: 'ok · atlas-1 · next · notified: Local Claude, Local Codex',
+      stderr: '',
+    })
+    const localSched = scheduled(box).filter(e => e.text.includes('local only'))
+    const localClaudeEntry = localSched.find(e => e.key === MON)
+    expect(localClaudeEntry).toMatchObject({ key: MON, pane: 'p2' })
+    expect(localClaudeEntry?.idle).toBeUndefined()
+    expect(localSched.find(e => e.key === CODEX_ID)).toMatchObject({ key: CODEX_ID, pane: 'p3', idle: true })
+    expect((await runThread(['post', 'atlas-1', '--notify', 'Same Local', 'fail'])).code).toBe(1)
+    expect((await runThread(['post', 'atlas-1', '--notify', 'ghost', 'fail'])).code).toBe(1)
   } finally {
     server.stop(true)
   }

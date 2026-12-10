@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { writeCard } from '../adapters/cards.ts'
 import { liveConfig } from '../adapters/config-file.ts'
 import { boardFile, cardsDir, stateDir } from '../adapters/paths.ts'
+import { isolateProcessScope } from '../adapters/process-scope.ts'
 import { listEntries } from '../adapters/schedule-store.ts'
 import { columnKey, toggledColumn } from '../core/board-keys.ts'
 import { t } from '../core/lang.ts'
@@ -23,6 +24,7 @@ import { collect } from '../services/board.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { goBack } from '../services/nav.ts'
 import { startScheduler } from '../services/scheduler.ts'
+import { startGateFor } from '../services/start-gate.ts'
 import { createTurnResume } from '../services/turn-resume.ts'
 import { openWeb } from '../services/web-open.ts'
 import { ACTION, hitAt, parseMouse, tokens } from './input.ts'
@@ -45,6 +47,7 @@ const webLog = (msg: string): void => {
     writeFileSync(join(stateDir(), 'web.log'), `${new Date().toISOString()} ${msg}\n`, { flag: 'a' })
   } catch {}
 }
+void isolateProcessScope({ role: 'web', log: webLog }).catch(() => {})
 
 let web: BoardServer | null = null // the web board's server, once it listens
 // Updated in place when config.json changes (by hand or from the web board).
@@ -53,6 +56,8 @@ const cfg = liveConfig(() => {
   void web?.refresh()
 })
 const deps = defaultDeps(cfg, webLog)
+// The board's launches and its own wakes wait their turn with the wake process's (#1207).
+deps.startGate = startGateFor(() => deps.cfg)
 const state = createState(cfg, OVERLAY || !PANE)
 const turnResume = cfg.web === false ? createTurnResume({ cfg, log: webLog }) : null
 

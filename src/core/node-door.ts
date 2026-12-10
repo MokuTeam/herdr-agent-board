@@ -47,7 +47,7 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   {
     method: 'POST',
     path: session(
-      '/(answer|permit|stop|sendnow|message|urgent|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|aside|callstart|callreport|callend)',
+      '/(answer|permit|stop|sendnow|message|urgent|wake|sleep|restart|rename|workspace|card|archive|fork|handoff|switch|aside|callstart|callreport|callend)',
     ),
   },
   // The bulk actions, with the node's own keys.
@@ -58,6 +58,9 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   // The terminal: its stream is a GET, the rest are POSTs.
   { method: 'GET', path: new RegExp(`^/api/term/${KEY}/(agent|shell)/stream$`) },
   { method: 'POST', path: new RegExp(`^/api/term/${KEY}/(agent|shell)/(open|close|input)$`) },
+  // Browser viewer (#1185): tabs and stream are GETs, input is a POST.
+  { method: 'GET', path: new RegExp(`^/api/browser/${KEY}/(tabs|stream)$`) },
+  { method: 'POST', path: new RegExp(`^/api/browser/${KEY}/input$`) },
   // File chips, quick look, a file sent with a message.
   { method: 'POST', path: '/api/fs/stat' },
   { method: 'POST', path: '/api/fs/preview' },

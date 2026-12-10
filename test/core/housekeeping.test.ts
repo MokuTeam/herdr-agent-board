@@ -6,6 +6,7 @@ import {
   formatMb,
   formatMemoryActionNotice,
   formatSleptNotice,
+  formatStatus,
   housekeepingConfig,
   planClaudeTmpSweep,
   planMemoryGuard,
@@ -806,5 +807,249 @@ describe('planProfileIdleClose (binding safe rules)', () => {
       profiles: staleProfiles,
     })
     expect(closePlan.close.map(c => c.profile)).toEqual(['pf', 'pinned-idle'])
+  })
+})
+
+describe('Linux memory and load pressure (#1208)', () => {
+  const cfg = housekeepingConfig({ memory: { on: true, actionMb: 2500, warnMb: 3500, exclude: ['/^keep-/'] } }).memory
+  const okPressure = { swapUsedMb: 200, psiMemSomeAvg10: 1.5, load1m: 1.2 }
+
+  test('pressure defaults and invalid fallback', () => {
+    const def = housekeepingConfig(undefined).memory
+    expect(def.swapMb).toBe(1024)
+    expect(def.psiSomeAvg10).toBe(20)
+    expect(def.loadFactor).toBe(2)
+    expect(def.pressureMinIdleMin).toBe(2)
+    expect(def.pressureMaxSleepPerRound).toBe(6)
+    expect(def.pressureIntervalSec).toBe(20)
+
+    const bad = housekeepingConfig({
+      memory: {
+        swapMb: 0,
+        psiSomeAvg10: 150,
+        loadFactor: 0.1,
+        pressureMinIdleMin: -1,
+        pressureMaxSleepPerRound: 99,
+        pressureIntervalSec: 1,
+      },
+    }).memory
+    expect(bad.swapMb).toBe(1024)
+    expect(bad.psiSomeAvg10).toBe(20)
+    expect(bad.loadFactor).toBe(2)
+    expect(bad.pressureMinIdleMin).toBe(2)
+    expect(bad.pressureMaxSleepPerRound).toBe(6)
+    expect(bad.pressureIntervalSec).toBe(20)
+  })
+
+  test('headroom below warnMb, swap growth, PSI memory some avg10, and load > 2x CPUs each trigger action', () => {
+    const underWarn = planMemoryGuard({
+      memAvailableMb: 3200,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: okPressure,
+      prevSwapUsedMb: 200,
+      items: [],
+      warned: false,
+    })
+    expect(underWarn.level).toBe('action')
+    expect(underWarn.pressure?.triggered).toEqual(['headroom'])
+
+    // Swap > 1024 MB triggers only when growing, not flat/shrinking/first-read.
+    const swapFirst = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, swapUsedMb: 1500 },
+      prevSwapUsedMb: null,
+      items: [],
+      warned: false,
+    })
+    expect(swapFirst.level).toBe('ok')
+    expect(swapFirst.pressure?.triggered).toEqual([])
+
+    const swapFlat = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, swapUsedMb: 1500 },
+      prevSwapUsedMb: 1500,
+      items: [],
+      warned: false,
+    })
+    expect(swapFlat.level).toBe('ok')
+
+    const swapGrowing = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, swapUsedMb: 1500 },
+      prevSwapUsedMb: 1200,
+      items: [],
+      warned: false,
+    })
+    expect(swapGrowing.level).toBe('action')
+    expect(swapGrowing.pressure?.triggered).toEqual(['swap'])
+
+    const psiHigh = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, psiMemSomeAvg10: 25.4 },
+      prevSwapUsedMb: 200,
+      items: [],
+      warned: false,
+    })
+    expect(psiHigh.level).toBe('action')
+    expect(psiHigh.pressure?.triggered).toEqual(['psi'])
+
+    const loadHigh = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, load1m: 16.5 },
+      prevSwapUsedMb: 200,
+      items: [],
+      warned: false,
+    })
+    expect(loadHigh.level).toBe('action')
+    expect(loadHigh.pressure?.triggered).toEqual(['load'])
+
+    // At exactly 2x CPUs (16.00 on 8 CPUs), load does not trigger.
+    const loadAtLimit = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, load1m: 16 },
+      prevSwapUsedMb: 200,
+      items: [],
+      warned: false,
+    })
+    expect(loadAtLimit.level).toBe('ok')
+  })
+
+  test('minimum idle drops to 2 min only under pressure; longest idle first; protected sessions never slept', () => {
+    const items = [
+      item('day-1', { day: true, activity: NOW - 300 * MIN }),
+      item('keep-1', { name: 'keep-me', activity: NOW - 240 * MIN }),
+      item('working-1', { status: 'working', activity: NOW - 200 * MIN }),
+      item('blocked-1', { status: 'blocked', activity: NOW - 200 * MIN }),
+      item('holder-1', { activity: NOW - 200 * MIN }),
+      item('verifier-1', { activity: NOW - 200 * MIN }),
+      item('too-fresh', { activity: NOW - 90_000 }),
+      item('three-min', { activity: NOW - 3 * MIN }),
+      item('five-min', { activity: NOW - 5 * MIN }),
+      item('twenty-min', { status: 'done', activity: NOW - 20 * MIN }),
+    ]
+    const holds = new Map([
+      ['holder-1', 'thread-doing' as const],
+      ['verifier-1', 'verifier' as const],
+    ])
+
+    // Without pressure, minIdleMin stays 10 min.
+    const calm = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: okPressure,
+      prevSwapUsedMb: 200,
+      items,
+      holds,
+      warned: false,
+      now: NOW,
+    })
+    expect(calm.level).toBe('ok')
+    expect(calm.minIdleMin).toBe(10)
+    expect(calm.candidates.map(c => c.name)).toEqual(['twenty-min'])
+
+    // Under PSI pressure, minIdleMin drops to 2 min and order is longest idle first.
+    const pressured = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { ...okPressure, psiMemSomeAvg10: 30 },
+      prevSwapUsedMb: 200,
+      items,
+      holds,
+      warned: false,
+      now: NOW,
+    })
+    expect(pressured.level).toBe('action')
+    expect(pressured.minIdleMin).toBe(2)
+    expect(pressured.candidates.map(c => c.name)).toEqual(['twenty-min', 'five-min', 'three-min'])
+    expect(pressured.skipped.map(s => [s.name, s.reason])).toEqual([
+      ['day-1', 'day-master'],
+      ['keep-me', 'keep-awake'],
+      ['working-1', 'working'],
+      ['blocked-1', 'dialog'],
+      ['holder-1', 'thread-doing'],
+      ['verifier-1', 'verifier'],
+      ['too-fresh', 'recent'],
+    ])
+
+    // Non-Linux (pressure omitted/null) stays unchanged: warn level between actionMb and warnMb, minIdle 10m.
+    const nonLinux = planMemoryGuard({
+      memAvailableMb: 3200,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: null,
+      items,
+      holds,
+      warned: false,
+      now: NOW,
+    })
+    expect(nonLinux.level).toBe('warn')
+    expect(nonLinux.pressure).toBeUndefined()
+    expect(nonLinux.candidates.map(c => c.name)).toEqual(['twenty-min'])
+  })
+
+  test('formatDryRun and formatStatus show pressure signals, over-threshold markers, and sleep order', () => {
+    const plan = planMemoryGuard({
+      memAvailableMb: 6000,
+      memTotalMb: 16_000,
+      cpus: 8,
+      cfg,
+      pressure: { swapUsedMb: 1536, psiMemSomeAvg10: 28.4, load1m: 1.5 },
+      prevSwapUsedMb: 1200,
+      items: [item('anna', { activity: NOW - 30 * MIN }), item('ben', { activity: NOW - 5 * MIN })],
+      warned: false,
+      now: NOW,
+    })
+    const dryText = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig({ memory: { on: true } }),
+      memory: plan,
+      tabs: { profiles: [] },
+    }).join('\n')
+    expect(dryText).toContain('pressure: active (over: swap, psi)')
+    expect(dryText).toContain('signal swap: 1.5 GB (+336 MB) (threshold > 1.0 GB & growing) [OVER]')
+    expect(dryText).toContain('signal psi: 28.4% (threshold > 20%) [OVER]')
+    expect(dryText).toContain('signal load: 1.50 (threshold > 16.00 (2x 8 CPUs)) [ok]')
+    expect(dryText).toContain('would sleep (longest idle first): anna (30m idle), ben (5m idle)')
+
+    const statusText = formatStatus(
+      {
+        config: housekeepingConfig({ memory: { on: true } }),
+        lastMemAvailableMb: 6000,
+        lastMemBound: 'host',
+        lastSliceLimitMb: null,
+        pressure: plan.pressure,
+        sleepOrder: plan.candidates,
+        log: [],
+      },
+      'linux',
+    ).join('\n')
+    expect(statusText).toContain('pressure: active (over: swap, psi)')
+    expect(statusText).toContain('signal psi: 28.4% (threshold > 20%) [OVER]')
+    expect(statusText).toContain('sleep order (longest idle first): anna (30m idle), ben (5m idle)')
   })
 })

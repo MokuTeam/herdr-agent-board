@@ -13,7 +13,7 @@ export interface HousekeepingApp {
 
 export function housekeepingRoutes(app: HousekeepingApp): Route[] {
   return [
-    { method: 'GET', path: '/api/housekeeping', handle: async () => json(200, app.housekeeping.view()) },
+    { method: 'GET', path: '/api/housekeeping', handle: async () => json(200, await app.housekeeping.status()) },
     {
       method: 'POST',
       path: '/api/housekeeping',

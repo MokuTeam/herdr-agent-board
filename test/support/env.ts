@@ -9,6 +9,7 @@ const ENV_KEYS = [
   'HOME',
   'USERPROFILE',
   'CLAUDE_CONFIG_DIR',
+  'ANTIGRAVITY_APP_DATA_DIR',
   'BOARD_SSH_BIN_PATH',
   'BOARD_SSH_KEYGEN_BIN_PATH',
   'BOARD_BW_BIN_PATH',
@@ -134,6 +135,7 @@ export function isolatedHome(names: IsolatedHomeNames = {}): string {
   process.env.BOARD_BW_BIN_PATH = join(dir, 'no-bw.exe')
   process.env.BOARD_POWERSHELL_BIN_PATH = join(dir, 'no-powershell.exe')
   delete process.env.CLAUDE_CONFIG_DIR
+  delete process.env.ANTIGRAVITY_APP_DATA_DIR
   // Bun on macOS (and Linux) can cache homedir() before HOME changes. Keep the fixture isolated
   // there too, including modules that already imported the named export; restore it after the test.
   if (active.originalOs.homedir() !== home || active.mockedOs) {

@@ -240,6 +240,7 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
           ...(got?.part.lanes && { lanes: got.part.lanes }),
           ...(got?.part.mokupilotStatus && { mokupilotStatus: got.part.mokupilotStatus }),
           ...(got?.part.agyFork && { agyFork: true }),
+          ...(got?.part.switchTo && { switchTo: got.part.switchTo }),
         })
         if (!got) continue
         out.items.push(...got.part.items)

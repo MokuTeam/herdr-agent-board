@@ -60,6 +60,7 @@ export const isBoardPayload: Guard<BoardPayload> = (value): value is BoardPayloa
   // The terminal's (a board before it sent neither): whether it is on, the sessions with a shell.
   (value.terminal === undefined || typeof value.terminal === 'boolean') &&
   (value.shells === undefined || (Array.isArray(value.shells) && value.shells.every(s => typeof s === 'string'))) &&
+  (value.browserView === undefined || typeof value.browserView === 'boolean') &&
   // Whether MokuPilot is here for calls (a board before it did not say).
   (value.mokupilot === undefined || typeof value.mokupilot === 'boolean') &&
   // Local MokuPilot status (#956; a board before it did not say).

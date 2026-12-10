@@ -39,7 +39,7 @@ import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
 import { fieldProblem, type TunnelField } from '../core/tunnel.ts'
 import type { Category, Config } from '../core/types.ts'
-import { wakeConfig } from '../core/wake/config.ts'
+import { RESUME_LARGE, wakeConfig } from '../core/wake/config.ts'
 import {
   applyVerifyPatch,
   isThreadMode,
@@ -566,11 +566,19 @@ export function editHousekeeping(body: unknown): EditResult {
     return { ok: false, error: 'housekeeping: invalid settings' }
   const optInt = (v: unknown, min: number, max: number): boolean =>
     v === undefined || v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
+  const optNum = (v: unknown, min: number, max: number): boolean =>
+    v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max)
   if (memIn) {
     if (
       (memIn.on !== undefined && typeof memIn.on !== 'boolean') ||
       !optInt(memIn.warnMb, 256, 1_048_576) ||
       !optInt(memIn.actionMb, 256, 1_048_576) ||
+      !optInt(memIn.swapMb, 1, 1_048_576) ||
+      !optNum(memIn.psiSomeAvg10, 1, 100) ||
+      !optNum(memIn.loadFactor, 0.5, 100) ||
+      !optInt(memIn.pressureMinIdleMin, 0, 1440) ||
+      !optInt(memIn.pressureMaxSleepPerRound, 1, 20) ||
+      !optInt(memIn.pressureIntervalSec, 5, 3600) ||
       (memIn.notifyTo !== undefined && memIn.notifyTo !== null && typeof memIn.notifyTo !== 'string') ||
       (memIn.exclude !== undefined &&
         (!Array.isArray(memIn.exclude) || !memIn.exclude.every(x => typeof x === 'string')))
@@ -625,6 +633,17 @@ export function editHousekeeping(body: unknown): EditResult {
       else if (typeof memIn.warnMb === 'number') m.warnMb = memIn.warnMb
       if (memIn.actionMb === null) delete m.actionMb
       else if (typeof memIn.actionMb === 'number') m.actionMb = memIn.actionMb
+      for (const key of [
+        'swapMb',
+        'psiSomeAvg10',
+        'loadFactor',
+        'pressureMinIdleMin',
+        'pressureMaxSleepPerRound',
+        'pressureIntervalSec',
+      ] as const) {
+        if (memIn[key] === null) delete m[key]
+        else if (typeof memIn[key] === 'number') m[key] = memIn[key]
+      }
       if (memIn.notifyTo === null) delete m.notifyTo
       else if (typeof memIn.notifyTo === 'string') {
         const clean = memIn.notifyTo.trim().slice(0, 120)
@@ -874,7 +893,7 @@ const wakeRefusal = (field: string, why: string): EditResult => ({
 /**
  * Change the Sleep and wake panel's switches in config.json's `wake` section (#119): { on?: boolean;
  * reaper?: { enabled?: boolean; idleMinutes?: number; exclude?: string[] }; telegram?: 'auto' |
- * 'off' }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
+ * 'off'; resumeLarge?: 'summary' | 'full' | 'ask' }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
  * `false`, or a section of another type, first becomes { enabled } as it reads now. A value of the
  * wrong kind refuses the whole edit, and config.json stays as it was. The running board and wake
  * pick the change up as any edit (liveConfig).
@@ -901,6 +920,8 @@ export function editWake(body: unknown): EditResult {
   }
   if (b.telegram !== undefined && b.telegram !== 'auto' && b.telegram !== 'off')
     return wakeRefusal('wake.telegram', 'wake.why.mode')
+  if (b.resumeLarge !== undefined && !RESUME_LARGE.some(m => m === b.resumeLarge))
+    return wakeRefusal('wake.resumeLarge', 'wake.why.resumeLarge')
 
   return editConfig(raw => {
     const section: Raw = isRecord(raw.wake)
@@ -911,6 +932,7 @@ export function editWake(body: unknown): EditResult {
     if (typeof b.on === 'boolean') section.enabled = b.on
     if (reaper) section.reaper = { ...(isRecord(section.reaper) ? section.reaper : {}), ...reaper }
     if (b.telegram !== undefined) section.telegram = b.telegram
+    if (b.resumeLarge !== undefined) section.resumeLarge = b.resumeLarge
     raw.wake = section
     return { ok: true }
   })

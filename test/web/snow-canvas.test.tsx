@@ -5,9 +5,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
-import { SLOW_AFTER, SNOW_KEY } from '../../web/src/models/snow.ts'
+import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
+import { IDLE_TIMEOUT_MS, LIGHT_AFTER, SLOW_AFTER, SNOW_FULL_KEY, SNOW_KEY } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
-import { board } from './support/board.tsx'
+import { board, item, payload } from './support/board.tsx'
 
 describe('SnowCanvas and scrolling (#1058)', () => {
   const dom = new JSDOM(
@@ -52,7 +53,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   // The frames asked for and not yet run, the tiles put on the heap layer, and what a test moves.
   const pending = new Map<number, FrameRequestCallback>()
   const seen = { puts: 0 }
-  const page = { fold: 0, shift: 0, reducedMotion: false }
+  const page = { fold: 0, shift: 0, reducedMotion: false, phone: false }
   let clock = performance.now()
 
   /** Runs the frames asked for, `n` times over, `stepMs` apart. */
@@ -95,7 +96,8 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       pending.delete(id)
     })
     const matchMedia = (query: string) => ({
-      matches: page.reducedMotion && query.includes('reduced-motion'),
+      matches:
+        (page.reducedMotion && query.includes('reduced-motion')) || (page.phone && query.includes('pointer: coarse')),
       addEventListener() {},
       removeEventListener() {},
     })
@@ -354,8 +356,13 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       expect(root.hasAttribute('data-snow-rest')).toBe(false)
       expect(flakes?.hidden).toBe(false)
       expect(pending.size).toBe(1)
-      // 20 frames a second.
-      await frames(SLOW_AFTER, 50)
+      // 20 frames a second: first the light winter, which may be all this computer needs (#1206)...
+      await frames(LIGHT_AFTER, 50)
+      expect(root.getAttribute('data-snow-light')).toBe('1')
+      expect(root.hasAttribute('data-snow-rest')).toBe(false)
+      expect(flakes?.hidden).toBe(false)
+      // ...and with its frames still as slow, the rest.
+      await frames(SLOW_AFTER + 1, 50)
       expect(root.getAttribute('data-snow-rest')).toBe('1')
       // The flakes fade out, what is in the air lands, the last tiles are drawn, and no frame is asked for.
       await frames(400, 50)
@@ -369,6 +376,71 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       await unmount()
     }
     expect(root.hasAttribute('data-snow-rest')).toBe(false)
+  })
+
+  test('the full winter chosen in the settings: slow frames bring the rest and never the light winter (#1206)', async () => {
+    win.localStorage.setItem(SNOW_FULL_KEY, '1')
+    const root = win.document.documentElement
+    try {
+      const { unmount } = await mount()
+      try {
+        await frames(240)
+        await frames(SLOW_AFTER, 50)
+        expect(root.hasAttribute('data-snow-light')).toBe(false)
+        expect(root.getAttribute('data-snow-rest')).toBe('1')
+      } finally {
+        await unmount()
+      }
+    } finally {
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
+  test('a phone gets the light winter with fewer canvas pixels, and the settings bring the full one back (#1206)', async () => {
+    const screen = win as unknown as { devicePixelRatio: number }
+    const root = win.document.documentElement
+    page.phone = true
+    screen.devicePixelRatio = 3
+    try {
+      const { settle, unmount } = await mount()
+      try {
+        const { setSnowFull } = await import('../../web/src/components/SnowCanvas.tsx')
+        const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles > canvas')
+        expect(root.getAttribute('data-snow-light')).toBe('1')
+        // Over the window one canvas pixel to a CSS pixel, whatever the screen has; the ice at 1.5.
+        const view = [win.innerWidth, win.innerHeight]
+        expect([flakes?.width, flakes?.height]).toEqual(view)
+        expect(ice?.width).toBe(1500)
+        expect((ice?.width ?? 0) * (ice?.height ?? 0)).toBeLessThanOrEqual(3_000_000)
+
+        // The full winter asked for in the settings comes at once, at the screen's density (2 at most).
+        await act(async () => {
+          setSnowFull(true)
+        })
+        await settle()
+        expect(win.localStorage.getItem(SNOW_FULL_KEY)).toBe('1')
+        expect(root.hasAttribute('data-snow-light')).toBe(false)
+        expect([flakes?.width, flakes?.height]).toEqual(view.map(px => px * 2))
+        expect(ice?.width).toBe(2000)
+
+        // And the light one asked for is the light one on any computer.
+        page.phone = false
+        await act(async () => {
+          setSnowFull(false)
+        })
+        await settle()
+        expect(root.getAttribute('data-snow-light')).toBe('1')
+        expect([flakes?.width, flakes?.height]).toEqual(view)
+      } finally {
+        await unmount()
+      }
+      expect(root.hasAttribute('data-snow-light')).toBe(false)
+    } finally {
+      page.phone = false
+      screen.devicePixelRatio = 1
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
   })
 
   test('a 40 Hz screen keeps its snow: its frames say the computer keeps up, though the drawings are 50 ms apart (#1065)', async () => {
@@ -388,6 +460,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       const layer = win.document.querySelector('.snow-layer')
       expect(layer?.getAttribute('aria-hidden')).toBe('true')
       expect(layer?.querySelector('.snow-heaps > canvas')).not.toBeNull()
+      expect(layer?.querySelector('.snow-icicles > canvas')).not.toBeNull()
       expect(layer?.querySelector(':scope > canvas.snow-canvas')).not.toBeNull()
       expect(win.document.documentElement.getAttribute('data-snow')).not.toBeNull()
     } finally {
@@ -962,5 +1035,836 @@ describe('snow cost optimizations (#1072)', () => {
       if (prevMatrix) Object.defineProperty(g, 'DOMMatrixReadOnly', prevMatrix)
       else delete g.DOMMatrixReadOnly
     }
+  })
+})
+
+describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', () => {
+  test('icicles layer is pointer-events none, card clicks still fire, clicking an icicle pixel snaps it, and 30 fps gate holds', async () => {
+    // Pick a card id whose ice (the card asleep six hours, #1203) hangs an icicle of 30+ px at width 260.
+    const coldSince = Date.now() - 6 * 3_600_000
+    const level = coldLevel('done', coldSince, Date.now())
+    let seededId = ''
+    for (let i = 1; i < 400; i++) {
+      const id = `click-icicle-${i}`
+      if (seedSpecsForCard(id, 260).some(spec => icicleLength(spec, level) >= 30)) {
+        seededId = id
+        break
+      }
+    }
+    expect(seededId).not.toBe('')
+    const first = seedSpecsForCard(seededId, 260).find(spec => icicleLength(spec, level) >= 30)
+    if (!first) throw new Error('expected a long seeded icicle spec')
+
+    const dom = new JSDOM(
+      `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
+        <div id="board"><div class="col">
+          <div class="card" data-key="${seededId}" data-col="done"></div>
+        </div></div></div></body></html>`,
+      { url: 'http://localhost/', pretendToBeVisual: true },
+    )
+    const win = dom.window
+    const g = globalThis as Record<string, unknown>
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const KEYS = [
+      'window',
+      'document',
+      'navigator',
+      'HTMLElement',
+      'HTMLCanvasElement',
+      'Element',
+      'Node',
+      'Event',
+      'MouseEvent',
+      'MutationObserver',
+      'localStorage',
+      'getComputedStyle',
+    ] as const
+    const OWN = [
+      'devicePixelRatio',
+      'ResizeObserver',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'addEventListener',
+      'removeEventListener',
+      'matchMedia',
+      'innerWidth',
+      'innerHeight',
+      'scrollX',
+      'scrollY',
+    ] as const
+    for (const k of [...KEYS, ...OWN, 'IS_REACT_ACT_ENVIRONMENT']) saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+    const w = win as unknown as Record<string, unknown>
+    for (const k of KEYS) Object.defineProperty(g, k, { value: w[k], configurable: true, writable: true })
+    g.IS_REACT_ACT_ENVIRONMENT = true
+    const own = (k: string, value: unknown) =>
+      Object.defineProperty(g, k, { value, configurable: true, writable: true })
+    own('devicePixelRatio', 1)
+    own('innerWidth', 1000)
+    own('innerHeight', 700)
+    own('scrollX', 0)
+    own('scrollY', 0)
+    own(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    const pending = new Map<number, FrameRequestCallback>()
+    let frameId = 0
+    own('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      pending.set(++frameId, cb)
+      return frameId
+    })
+    own('cancelAnimationFrame', (id: number) => pending.delete(id))
+    const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+    own('matchMedia', matchMedia)
+    w.matchMedia = matchMedia
+    own('addEventListener', win.addEventListener.bind(win))
+    own('removeEventListener', win.removeEventListener.bind(win))
+
+    let cardTop = 80
+    let pageH = 700
+    const place = (el: Element) => {
+      if (el.classList.contains('card')) return { left: 40, top: cardTop, width: 260, height: 100 }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
+      return { left: 0, top: 0, width: 1000, height: pageH }
+    }
+    const proto = win.HTMLElement.prototype
+    const origRect = win.Element.prototype.getBoundingClientRect
+    win.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const p = place(this)
+      return { ...p, x: p.left, y: p.top, right: p.left + p.width, bottom: p.top + p.height, toJSON() {} } as DOMRect
+    }
+    const origProps = new Map<string, PropertyDescriptor | undefined>()
+    for (const [name, read] of [
+      ['offsetLeft', (el: Element) => place(el).left],
+      ['offsetTop', (el: Element) => place(el).top],
+      ['offsetWidth', (el: Element) => place(el).width],
+      ['clientWidth', (el: Element) => place(el).width],
+      ['offsetHeight', (el: Element) => place(el).height],
+      ['offsetParent', () => null],
+    ] as const) {
+      origProps.set(name, Object.getOwnPropertyDescriptor(proto, name))
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        get(this: Element) {
+          return read(this)
+        },
+      })
+    }
+
+    let overlayDraws = 0
+    let overlayRotates = 0
+    let staticSprites = 0
+    // What was cleared on the ice layer's canvas: all of it at once is the whole layer drawn anew.
+    const iceClears: number[][] = []
+    const makeCtx = (canvasEl: HTMLCanvasElement) =>
+      new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            if (key === 'createImageData')
+              return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+            if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+            if (key === 'clearRect')
+              return (...rect: number[]) => {
+                if (canvasEl.classList.contains('snow-canvas')) overlayDraws++
+                if (canvasEl.parentElement?.classList.contains('snow-icicles')) iceClears.push(rect)
+              }
+            if (key === 'rotate')
+              return () => {
+                if (canvasEl.classList.contains('snow-canvas')) overlayRotates++
+              }
+            if (key === 'drawImage')
+              return () => {
+                if (canvasEl.parentElement?.classList.contains('snow-icicles')) staticSprites++
+              }
+            return () => {}
+          },
+          set: () => true,
+        },
+      )
+    const origGetCtx = win.HTMLCanvasElement.prototype.getContext
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return makeCtx(this)
+    } as unknown as typeof origGetCtx
+
+    try {
+      win.localStorage.setItem(SNOW_KEY, '1')
+      win.localStorage.setItem(ICICLES_KEY, '1')
+      const { createRoot } = await import('react-dom/client')
+      const { SnowCanvas, setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const host = win.document.getElementById('snow')
+      if (!host) throw new Error('missing #snow host')
+      const root = createRoot(host)
+      await act(async () => {
+        root.render(
+          <BoardContext.Provider
+            value={board({
+              data: payload({ items: [item({ key: seededId, column: 'done', status: 'done', activity: coldSince })] }),
+            })}
+          >
+            <SnowCanvas />
+          </BoardContext.Provider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+
+      const iciclesLayer = win.document.querySelector<HTMLElement>('.snow-icicles')
+      const icicleCanvas = iciclesLayer?.querySelector<HTMLCanvasElement>('canvas')
+      expect(iciclesLayer).not.toBeNull()
+      expect(iciclesLayer?.classList.contains('away')).toBe(false)
+      expect(staticSprites).toBeGreaterThan(0)
+      expect(readFileSync(join(import.meta.dir, '../../web/styles/snow.css'), 'utf8')).toContain(
+        '.snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none;',
+      )
+
+      let clock = performance.now()
+      const stepFrames = async (count: number, stepMs = 1000 / 60) => {
+        await act(async () => {
+          for (let i = 0; i < count; i++) {
+            clock += stepMs
+            const run = [...pending.values()]
+            pending.clear()
+            for (const cb of run) cb(clock)
+          }
+        })
+      }
+
+      // 1. Card click fires normally and produces zero falling-icicle rotations.
+      const cardEl = win.document.querySelector<HTMLElement>('.card')
+      if (!cardEl) throw new Error('missing .card')
+      let cardClicks = 0
+      cardEl.addEventListener('click', () => {
+        cardClicks++
+      })
+      cardEl.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 80, clientY: 120 }))
+      expect(cardClicks).toBe(1)
+      await stepFrames(10)
+      expect(overlayRotates).toBe(0)
+
+      // 2. Clicking empty space away from the icicle does not snap anything.
+      win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: 12, clientY: 220 }))
+      await stepFrames(10)
+      expect(overlayRotates).toBe(0)
+
+      // 3. Clicking directly on the seeded long icicle pixel below the card snaps it (falling rotates on overlay).
+      // Also verify the 30 fps draw gate holds during dynamic motion: 60 frames at 60 Hz draw <= 35 times.
+      const clickX = 40 + first.offsetX
+      const clickY = 180 + Math.max(6, icicleLength(first, level) * 0.5)
+      const drawsBefore = overlayDraws
+      win.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: clickX, clientY: clickY }))
+      await stepFrames(60, 1000 / 60)
+      expect(overlayRotates).toBeGreaterThan(0)
+      expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(35)
+
+      // 4. When the loop rests (tooSlow -> data-snow-rest), a card push via resize still draws static icicles
+      // instead of hiding them into dynamic mode with no running frame.
+      // Slow frames bring the light winter first (#1206), and the rest when they stay slow.
+      await stepFrames(LIGHT_AFTER + SLOW_AFTER + 1, 50)
+      expect(win.document.documentElement.getAttribute('data-snow-rest')).toBe('1')
+      await stepFrames(400, 50)
+      expect(pending.size).toBe(0)
+      const staticBeforeRestMove = staticSprites
+      cardTop = 110
+      win.dispatchEvent(new win.Event('resize'))
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      expect(staticSprites).toBeGreaterThan(staticBeforeRestMove)
+
+      // 5. Turning icicles off hides the icicles layer and drops its canvas bitmap.
+      await act(async () => {
+        setIciclesEnabled(false)
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      expect(iciclesLayer?.classList.contains('away')).toBe(true)
+      expect(icicleCanvas?.width).toBe(0)
+
+      const settled = async () => {
+        await act(async () => {
+          await new Promise(r => setTimeout(r, 5))
+        })
+      }
+      const allOfIt = () => iceClears.some(([x, y, w = 0, h = 0]) => x === 0 && y === 0 && w >= 1000 && h >= 600)
+
+      // 6. Turned on again, with the page as it was: the new bitmap gets all of the ice (#1206).
+      iceClears.length = 0
+      let stampedBefore = staticSprites
+      await act(async () => {
+        setIciclesEnabled(true)
+      })
+      await settled()
+      expect(icicleCanvas?.width).toBe(1000)
+      expect(allOfIt()).toBe(true)
+      expect(staticSprites).toBeGreaterThan(stampedBefore)
+
+      // 7. A page a pixel longer keeps its ice canvas, and nothing is drawn on it; one much longer
+      // gets a canvas of its length, and all of the ice again.
+      pageH = 900
+      win.dispatchEvent(new win.Event('resize'))
+      await settled()
+      const iceHeight = icicleCanvas?.height ?? 0
+      // The layer under the toolbar, and what the canvas has to spare.
+      expect(iceHeight).toBe(900 - 48 + 64)
+      iceClears.length = 0
+      stampedBefore = staticSprites
+      pageH += 1
+      win.dispatchEvent(new win.Event('resize'))
+      await settled()
+      expect(icicleCanvas?.height).toBe(iceHeight)
+      expect(iceClears).toEqual([])
+      expect(staticSprites).toBe(stampedBefore)
+      pageH += 200
+      win.dispatchEvent(new win.Event('resize'))
+      await settled()
+      expect(icicleCanvas?.height).toBe(iceHeight + 201)
+      expect(allOfIt()).toBe(true)
+      expect(staticSprites).toBeGreaterThan(stampedBefore)
+
+      // 8. A canvas that lost its pixels and has its context back is drawn all over.
+      iceClears.length = 0
+      stampedBefore = staticSprites
+      await act(async () => {
+        icicleCanvas?.dispatchEvent(new win.Event('contextrestored'))
+      })
+      expect(allOfIt()).toBe(true)
+      expect(staticSprites).toBeGreaterThan(stampedBefore)
+
+      await act(async () => {
+        root.unmount()
+      })
+    } finally {
+      win.HTMLCanvasElement.prototype.getContext = origGetCtx
+      win.Element.prototype.getBoundingClientRect = origRect
+      for (const [name, desc] of origProps) {
+        if (desc) Object.defineProperty(proto, name, desc)
+      }
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(g, k, d)
+        else delete g[k]
+      }
+    }
+  })
+
+  test('en and ru translations provide set.icicles and set.icicles.note', async () => {
+    const { DESIGN_STRINGS } = await import('../../src/core/i18n/design-strings.ts')
+    expect(DESIGN_STRINGS.en['set.icicles']).toBe('Icicles')
+    expect(DESIGN_STRINGS.en['set.icicles.note']).toBeTruthy()
+    expect(DESIGN_STRINGS.ru['set.icicles']).toBe('Сосульки')
+    expect(DESIGN_STRINGS.ru['set.icicles.note']).toBeTruthy()
+  })
+})
+
+describe('winter icicles mouse knock-off, wake, and passive guards (#1200)', () => {
+  test('swipe knocks off icicles once per frame, ignores cards/controls, wakes from idle, and respects reduced motion', async () => {
+    // Three long icicles (24+ px, the card asleep six hours) at least 50 px apart, so one sweep never takes the next.
+    const coldSince = Date.now() - 6 * 3_600_000
+    const level = coldLevel('done', coldSince, Date.now())
+    const spread = (id: string) => {
+      const picked: ReturnType<typeof seedSpecsForCard> = []
+      const long = seedSpecsForCard(id, 260)
+        .filter(spec => icicleLength(spec, level) >= 24)
+        .sort((a, b) => a.offsetX - b.offsetX)
+      for (const spec of long) {
+        const last = picked[picked.length - 1]
+        if (!last || spec.offsetX - last.offsetX >= 50) picked.push(spec)
+      }
+      return picked
+    }
+    let seededId = ''
+    for (let i = 1; i < 2000; i++) {
+      const id = `swipe-icicle-${i}`
+      if (spread(id).length >= 3) {
+        seededId = id
+        break
+      }
+    }
+    expect(seededId).not.toBe('')
+    const [specA, specB, specC] = spread(seededId)
+    if (!specA || !specB || !specC) throw new Error('expected three seeded icicle specs')
+
+    const runScenario = async (reduced: boolean) => {
+      const dom = new JSDOM(
+        `<!doctype html><html><body><div class="page"><div id="snow"></div>
+          <div class="toolbar"><button id="btn">Btn</button><a id="lnk" href="#x">Link</a><input id="inp" /></div>
+          <div id="board"><div class="col">
+            <div class="card" data-key="${seededId}" data-col="done"></div>
+          </div></div></div></body></html>`,
+        { url: 'http://localhost/', pretendToBeVisual: true },
+      )
+      const win = dom.window
+      const g = globalThis as Record<string, unknown>
+      const saved = new Map<string, PropertyDescriptor | undefined>()
+      const KEYS = [
+        'window',
+        'document',
+        'navigator',
+        'HTMLElement',
+        'HTMLCanvasElement',
+        'Element',
+        'Node',
+        'Event',
+        'MouseEvent',
+        'MutationObserver',
+        'localStorage',
+        'getComputedStyle',
+      ] as const
+      const OWN = [
+        'devicePixelRatio',
+        'ResizeObserver',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'addEventListener',
+        'removeEventListener',
+        'matchMedia',
+        'innerWidth',
+        'innerHeight',
+        'scrollX',
+        'scrollY',
+      ] as const
+      for (const k of [...KEYS, ...OWN, 'IS_REACT_ACT_ENVIRONMENT']) saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+      const w = win as unknown as Record<string, unknown>
+      for (const k of KEYS) Object.defineProperty(g, k, { value: w[k], configurable: true, writable: true })
+      g.IS_REACT_ACT_ENVIRONMENT = true
+      const own = (k: string, value: unknown) =>
+        Object.defineProperty(g, k, { value, configurable: true, writable: true })
+      own('devicePixelRatio', 1)
+      own('innerWidth', 1000)
+      own('innerHeight', 700)
+      own('scrollX', 0)
+      own('scrollY', 0)
+      own(
+        'ResizeObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      )
+      const pending = new Map<number, FrameRequestCallback>()
+      let frameId = 0
+      own('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        pending.set(++frameId, cb)
+        return frameId
+      })
+      own('cancelAnimationFrame', (id: number) => pending.delete(id))
+      const matchMedia = (q: string) => ({
+        matches: reduced && q.includes('reduced-motion'),
+        addEventListener() {},
+        removeEventListener() {},
+      })
+      own('matchMedia', matchMedia)
+      w.matchMedia = matchMedia
+
+      const listenerOpts: { type: string; passive: boolean | undefined }[] = []
+      let scrollListeners = 0
+      const origWinAdd = win.addEventListener.bind(win)
+      win.addEventListener = function (
+        this: unknown,
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        if (type === 'scroll') scrollListeners++
+        const passive = typeof options === 'object' ? options?.passive : undefined
+        if (type === 'pointermove' || type === 'pointerup' || type === 'pointercancel' || type === 'click') {
+          listenerOpts.push({ type, passive })
+        }
+        return origWinAdd(type, listener, options)
+      } as typeof win.addEventListener
+      own('addEventListener', win.addEventListener.bind(win))
+      own('removeEventListener', win.removeEventListener.bind(win))
+
+      const place = (el: Element) => {
+        if (el.classList.contains('card')) return { left: 40, top: 80, width: 260, height: 100 }
+        if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
+        if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
+        return { left: 0, top: 0, width: 1000, height: 700 }
+      }
+      const proto = win.HTMLElement.prototype
+      const origRect = win.Element.prototype.getBoundingClientRect
+      win.Element.prototype.getBoundingClientRect = function (this: Element) {
+        const p = place(this)
+        return { ...p, x: p.left, y: p.top, right: p.left + p.width, bottom: p.top + p.height, toJSON() {} } as DOMRect
+      }
+      const origProps = new Map<string, PropertyDescriptor | undefined>()
+      for (const [name, read] of [
+        ['offsetLeft', (el: Element) => place(el).left],
+        ['offsetTop', (el: Element) => place(el).top],
+        ['offsetWidth', (el: Element) => place(el).width],
+        ['clientWidth', (el: Element) => place(el).width],
+        ['offsetHeight', (el: Element) => place(el).height],
+        ['offsetParent', () => null],
+      ] as const) {
+        origProps.set(name, Object.getOwnPropertyDescriptor(proto, name))
+        Object.defineProperty(proto, name, {
+          configurable: true,
+          get(this: Element) {
+            return read(this)
+          },
+        })
+      }
+
+      let overlayDraws = 0
+      let overlayRotates = 0
+      let staticDraws = 0
+      const makeCtx = (canvasEl: HTMLCanvasElement) =>
+        new Proxy(
+          {},
+          {
+            get: (_t, key) => {
+              if (key === 'createImageData')
+                return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+              if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+              if (key === 'clearRect')
+                return () => {
+                  if (canvasEl.classList.contains('snow-canvas')) overlayDraws++
+                  else if (canvasEl.parentElement?.classList.contains('snow-icicles')) staticDraws++
+                }
+              if (key === 'rotate')
+                return () => {
+                  if (canvasEl.classList.contains('snow-canvas')) overlayRotates++
+                }
+              return () => {}
+            },
+            set: () => true,
+          },
+        )
+      const origGetCtx = win.HTMLCanvasElement.prototype.getContext
+      win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+        return makeCtx(this)
+      } as unknown as typeof origGetCtx
+
+      let clock = 10_000
+      const realPerfNow = performance.now
+      performance.now = () => clock
+
+      const emitPointerMove = (target: EventTarget, clientX: number, clientY: number, pointerType = 'mouse') => {
+        const ev = new win.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX, clientY })
+        ;(ev as unknown as { pointerType: string }).pointerType = pointerType
+        target.dispatchEvent(ev)
+        expect(ev.defaultPrevented).toBe(false)
+      }
+      const emitPointerUp = (target: EventTarget, pointerType = 'touch') => {
+        const ev = new win.MouseEvent('pointerup', { bubbles: true, cancelable: true })
+        ;(ev as unknown as { pointerType: string }).pointerType = pointerType
+        target.dispatchEvent(ev)
+        expect(ev.defaultPrevented).toBe(false)
+      }
+      const emitClick = (target: EventTarget, clientX: number, clientY: number) => {
+        const ev = new win.MouseEvent('click', { bubbles: true, cancelable: true, clientX, clientY })
+        target.dispatchEvent(ev)
+        expect(ev.defaultPrevented).toBe(false)
+      }
+      const stepFrames = async (count: number, stepMs = 1000 / 60) => {
+        await act(async () => {
+          for (let i = 0; i < count; i++) {
+            clock += stepMs
+            const run = [...pending.values()]
+            pending.clear()
+            for (const cb of run) cb(clock)
+          }
+        })
+      }
+
+      try {
+        win.localStorage.setItem(SNOW_KEY, '1')
+        win.localStorage.setItem(ICICLES_KEY, '1')
+        const { createRoot } = await import('react-dom/client')
+        const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+        const host = win.document.getElementById('snow')
+        if (!host) throw new Error('missing #snow host')
+        const root = createRoot(host)
+        await act(async () => {
+          root.render(
+            <BoardContext.Provider
+              value={board({
+                data: payload({
+                  items: [item({ key: seededId, column: 'done', status: 'done', activity: coldSince })],
+                }),
+              })}
+            >
+              <SnowCanvas />
+            </BoardContext.Provider>,
+          )
+        })
+        await act(async () => {
+          await new Promise(r => setTimeout(r, 5))
+        })
+
+        const cardEl = win.document.querySelector<HTMLElement>('.card')
+        const btnEl = win.document.getElementById('btn')
+        const lnkEl = win.document.getElementById('lnk')
+        const inpEl = win.document.getElementById('inp')
+        if (!cardEl || !btnEl || !lnkEl || !inpEl) throw new Error('missing interactive elements')
+
+        if (reduced) {
+          await stepFrames(60)
+          expect(pending.size).toBe(0)
+          const icX = 40 + specA.offsetX
+          const icY = 180 + 10
+          emitClick(win, icX, icY)
+          emitPointerMove(win, icX - 25, icY)
+          clock += 30
+          emitPointerMove(win, icX + 25, icY)
+          expect(pending.size).toBe(0)
+          expect(overlayRotates).toBe(0)
+          await act(async () => {
+            root.unmount()
+          })
+          return
+        }
+
+        // All click and pointermove listeners are passive; zero scroll listeners.
+        expect(scrollListeners).toBe(0)
+        expect(listenerOpts.length).toBeGreaterThan(0)
+        expect(listenerOpts.every(l => l.passive === true)).toBe(true)
+
+        // Interactive elements (.card, button, a, input) block icicle hits even if positioned near icicles.
+        const icAX = 40 + specA.offsetX
+        const icAY = 180 + 10
+        for (const el of [cardEl, btnEl, lnkEl, inpEl]) {
+          emitClick(el, icAX, icAY)
+          emitPointerMove(el, icAX - 20, icAY)
+          clock += 20
+          emitPointerMove(el, icAX + 20, icAY)
+        }
+        await stepFrames(10)
+        expect(overlayRotates).toBe(0)
+
+        // Two touch pointermove events separated by pointerup (< 500 ms) must not form a phantom swipe.
+        clock += 600
+        const rotatesBeforeTouch = overlayRotates
+        emitPointerMove(win, icAX - 30, icAY, 'touch')
+        emitPointerUp(win, 'touch')
+        clock += 40
+        emitPointerMove(win, icAX + 30, icAY, 'touch')
+        await stepFrames(10)
+        expect(overlayRotates).toBe(rotatesBeforeTouch)
+
+        // Multiple pointermove events in a single frame defer the swipe check to tick (0 static redraws mid-move).
+        clock += 600
+        const staticBeforeMove = staticDraws
+        emitPointerMove(win, icAX - 24, icAY)
+        clock += 25
+        emitPointerMove(win, icAX + 24, icAY)
+        clock += 25
+        emitPointerMove(win, icAX + 40, icAY)
+        expect(staticDraws).toBe(staticBeforeMove)
+
+        const drawsBefore = overlayDraws
+        await stepFrames(60, 1000 / 60)
+        expect(staticDraws).toBeGreaterThan(staticBeforeMove)
+        expect(overlayRotates).toBeGreaterThan(0)
+        expect(overlayDraws - drawsBefore).toBeLessThanOrEqual(35)
+
+        // Advance past IDLE_TIMEOUT_MS so the loop rests naturally (not data-snow-rest), then wake by click.
+        clock += IDLE_TIMEOUT_MS + 1000
+        for (let i = 0; i < 120 && pending.size > 0; i++) await stepFrames(1, 50)
+        expect(pending.size).toBe(0)
+        expect(win.document.documentElement.hasAttribute('data-snow-rest')).toBe(false)
+
+        const icBX = 40 + specB.offsetX
+        const icBY = 180 + 10
+        const rotatesBeforeWakeClick = overlayRotates
+        emitClick(win, icBX, icBY)
+        expect(pending.size).toBeGreaterThan(0)
+        await stepFrames(30, 1000 / 60)
+        expect(overlayRotates).toBeGreaterThan(rotatesBeforeWakeClick)
+
+        // Sleep again and wake by swipe (first move wakes, second move records swipe, tick knocks off).
+        clock += IDLE_TIMEOUT_MS + 1000
+        for (let i = 0; i < 120 && pending.size > 0; i++) await stepFrames(1, 50)
+        expect(pending.size).toBe(0)
+
+        const rotatesBeforeWakeSwipe = overlayRotates
+        const icCX = 40 + specC.offsetX
+        emitPointerMove(win, icCX - 30, icAY)
+        expect(pending.size).toBeGreaterThan(0)
+        clock += 25
+        emitPointerMove(win, icCX + 30, icAY)
+        await stepFrames(20, 1000 / 60)
+        expect(overlayRotates).toBeGreaterThan(rotatesBeforeWakeSwipe)
+
+        await act(async () => {
+          root.unmount()
+        })
+      } finally {
+        performance.now = realPerfNow
+        win.HTMLCanvasElement.prototype.getContext = origGetCtx
+        win.Element.prototype.getBoundingClientRect = origRect
+        for (const [name, desc] of origProps) {
+          if (desc) Object.defineProperty(proto, name, desc)
+        }
+        for (const [k, d] of saved) {
+          if (d) Object.defineProperty(g, k, d)
+          else delete g[k]
+        }
+      }
+    }
+
+    await runScenario(false)
+    await runScenario(true)
+  })
+})
+
+describe("winter ice from the cards' idle time (#1203)", () => {
+  /** Mounts SnowCanvas over one done card (`activity`: its item's) and counts the ice stamped on the icicle layer. */
+  /** The icicle sprites a card last active at `activity` draws, and the frames the layer asked for. */
+  async function iceDrawn(
+    activity: number,
+    url = 'http://localhost/',
+    reduced = false,
+  ): Promise<{ sprites: number; frames: number }> {
+    const dom = new JSDOM(
+      `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
+        <div id="board"><div class="col">
+          <div class="card" data-key="aged-card" data-col="done"></div>
+        </div></div></div></body></html>`,
+      { url, pretendToBeVisual: true },
+    )
+    const win = dom.window
+    const g = globalThis as Record<string, unknown>
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const KEYS = ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event']
+    const MORE = ['MouseEvent', 'MutationObserver', 'localStorage', 'getComputedStyle']
+    const OWN = ['devicePixelRatio', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'matchMedia']
+    const AND = ['addEventListener', 'removeEventListener', 'innerWidth', 'innerHeight', 'scrollX', 'scrollY']
+    for (const k of [...KEYS, ...MORE, ...OWN, ...AND, 'IS_REACT_ACT_ENVIRONMENT'])
+      saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+    const w = win as unknown as Record<string, unknown>
+    for (const k of [...KEYS, ...MORE]) Object.defineProperty(g, k, { value: w[k], configurable: true, writable: true })
+    g.IS_REACT_ACT_ENVIRONMENT = true
+    const own = (k: string, value: unknown) =>
+      Object.defineProperty(g, k, { value, configurable: true, writable: true })
+    own('devicePixelRatio', 1)
+    own('innerWidth', 1000)
+    own('innerHeight', 700)
+    own('scrollX', 0)
+    own('scrollY', 0)
+    own(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    let frames = 0
+    own('requestAnimationFrame', () => {
+      frames++
+      return 0
+    })
+    own('cancelAnimationFrame', () => {})
+    const matchMedia = () => ({ matches: reduced, addEventListener() {}, removeEventListener() {} })
+    own('matchMedia', matchMedia)
+    w.matchMedia = matchMedia
+    own('addEventListener', win.addEventListener.bind(win))
+    own('removeEventListener', win.removeEventListener.bind(win))
+    const place = (el: Element) => {
+      if (el.classList.contains('card')) return { left: 40, top: 80, width: 260, height: 100 }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
+      return { left: 0, top: 0, width: 1000, height: 700 }
+    }
+    const proto = win.HTMLElement.prototype
+    const origRect = win.Element.prototype.getBoundingClientRect
+    win.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const p = place(this)
+      return { ...p, x: p.left, y: p.top, right: p.left + p.width, bottom: p.top + p.height, toJSON() {} } as DOMRect
+    }
+    const origProps = new Map<string, PropertyDescriptor | undefined>()
+    for (const [name, read] of [
+      ['offsetLeft', (el: Element) => place(el).left],
+      ['offsetTop', (el: Element) => place(el).top],
+      ['offsetWidth', (el: Element) => place(el).width],
+      ['clientWidth', (el: Element) => place(el).width],
+      ['offsetHeight', (el: Element) => place(el).height],
+      ['offsetParent', () => null],
+    ] as const) {
+      origProps.set(name, Object.getOwnPropertyDescriptor(proto, name))
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        get(this: Element) {
+          return read(this)
+        },
+      })
+    }
+    let stamped = 0
+    const origGetCtx = win.HTMLCanvasElement.prototype.getContext
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            if (key === 'createImageData')
+              return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+            if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+            if (key === 'drawImage')
+              return () => {
+                if (this.parentElement?.classList.contains('snow-icicles')) stamped++
+              }
+            return () => {}
+          },
+          set: () => true,
+        },
+      )
+    } as unknown as typeof origGetCtx
+    try {
+      win.localStorage.setItem(SNOW_KEY, '1')
+      win.localStorage.setItem(ICICLES_KEY, '1')
+      const { createRoot } = await import('react-dom/client')
+      const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+      const host = win.document.getElementById('snow')
+      if (!host) throw new Error('missing #snow host')
+      const root = createRoot(host)
+      await act(async () => {
+        const items = [item({ key: 'aged-card', column: 'done', status: 'done', activity })]
+        root.render(
+          <BoardContext.Provider value={board({ data: payload({ items }) })}>
+            <SnowCanvas />
+          </BoardContext.Provider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      await act(async () => {
+        root.unmount()
+      })
+      return { sprites: stamped, frames }
+    } finally {
+      win.HTMLCanvasElement.prototype.getContext = origGetCtx
+      win.Element.prototype.getBoundingClientRect = origRect
+      for (const [name, desc] of origProps) {
+        if (desc) Object.defineProperty(proto, name, desc)
+      }
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(g, k, d)
+        else delete g[k]
+      }
+    }
+  }
+
+  test("a card's last activity sets its ice, and ?icicles=age shows the ice of the ages it names", async () => {
+    // Just gone idle: no ice yet. Asleep three days: a lip and icicles.
+    expect((await iceDrawn(Date.now())).sprites).toBe(0)
+    expect((await iceDrawn(Date.now() - 3 * 86_400_000)).sprites).toBeGreaterThan(0)
+    // The review flag dresses the same fresh card as three days cold.
+    expect((await iceDrawn(Date.now(), 'http://localhost/?icicles=age:3d')).sprites).toBeGreaterThan(0)
+  })
+
+  test('with reduced motion the ice of a long-asleep card is simply there, and no frame loop starts for it', async () => {
+    const moving = await iceDrawn(Date.now() - 3 * 86_400_000)
+    const reduced = await iceDrawn(Date.now() - 3 * 86_400_000, 'http://localhost/', true)
+    expect(reduced.sprites).toBeGreaterThan(0)
+    expect(reduced.sprites).toBe(moving.sprites)
+    // Only the paint of what changed asks for a frame: the loop that moves the ice does not start.
+    expect(reduced.frames).toBeLessThan(moving.frames)
   })
 })
