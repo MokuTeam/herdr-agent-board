@@ -1,7 +1,9 @@
 // The board's answer to Claude's large-session resume question (#1226, core/dialogs/claude-resume.ts)
 // by config.json's `wake.resumeLarge`, in each wait for a Claude the board resumes: a wake, a
-// launch from the archive or a fork, `spawn-agent --resume`, a move to Claude. One per wait. Until
-// it has answered a question it asks nothing of herdr, so every other wait goes as it did.
+// launch from the archive or a fork, `spawn-agent --resume`, a move to Claude. One per wait. Its
+// answer goes to wake.log, whichever process waits: the board's launcher drops what spawn-agent
+// writes to stderr. Until it has pressed a key it only reads a blocked pane's screen.
+import { wakeLog } from '../../adapters/wake-files.ts'
 import { compacting, resumeQuestion } from '../../core/dialogs/claude-resume.ts'
 import type { ResumeLarge } from '../../core/wake/config.ts'
 
@@ -32,7 +34,8 @@ export interface ResumeAnswer {
  * Each method gives the time the wait should last until at least (ms, as `now` tells it), or null:
  * nothing to do with the question, the wait judges the pane as it did.
  */
-export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(): number; log(text: string): void }) {
+export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(): number }) {
+  const answers = o.resumeLarge === 'summary' || o.resumeLarge === 'full'
   let first: number | null = null
   let last = 0
   let keys = 0
@@ -40,11 +43,10 @@ export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(
 
   /** On a blocked pane's screen: the setting's answer, when the question is there. Never option 3. */
   async function answer(screen: string): Promise<number | null> {
-    const mode = o.resumeLarge
-    if ((mode !== 'summary' && mode !== 'full') || keys >= MAX_KEYS) return null
+    if (!answers || keys >= MAX_KEYS) return null
     const cursor = resumeQuestion(screen)
     if (cursor === null) return null
-    const want = mode === 'summary' ? 1 : 2
+    const want = o.resumeLarge === 'summary' ? 1 : 2
     if (cursor === want) await io.sendKeys(pane, 'enter')
     else await io.sendText(pane, String(want))
     keys++
@@ -52,7 +54,7 @@ export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(
     if (first === null) {
       first = last
       const where = o.name ? `${o.name} (${pane})` : pane
-      o.log(`answered the large-session resume question in ${where}: ${mode}`)
+      wakeLog(`answered the large-session resume question in ${where}: ${o.resumeLarge}`)
     }
     return until()
   }
@@ -71,7 +73,7 @@ export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(
     /** Both, for a wait with no dialogs of its own to tell apart first. */
     async step(status: string | undefined): Promise<number | null> {
       const held = await hold(status)
-      if (held !== null || status !== 'blocked') return held
+      if (held !== null || status !== 'blocked' || !answers) return held
       return answer(await io.screen(pane))
     },
   }

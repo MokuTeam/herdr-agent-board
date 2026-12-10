@@ -2,8 +2,11 @@
 // against the in-memory fake herdr and a fake clock: answered by wake.resumeLarge, the wake then
 // lasting while the conversation is compacted, and every other pane gone through as before.
 import { expect, test } from 'bun:test'
+import { wakeLogTail } from '../../src/adapters/wake-files.ts'
 import type { ResumeLarge } from '../../src/core/wake/config.ts'
 import { wakeInPane } from '../../src/services/wake/pane-ops.ts'
+import { largeResume } from '../../src/services/wake/resume-large.ts'
+import { isolatedHome } from '../support/env.ts'
 import { type FakePane, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { COMPACTING_SCREEN, resumeScreen } from '../support/resume-screen.ts'
 
@@ -20,12 +23,12 @@ interface Ask {
   stuck?: boolean
 }
 
-/** A wake whose resumed Claude asks the question; what was typed, the log and the time it took. */
+/** A wake whose resumed Claude asks the question; what was typed, wake.log's answers and the time it took. */
 async function wake(resumeLarge: ResumeLarge | undefined, o: Ask = {}) {
+  isolatedHome()
   const pane: FakePane = { pane_id: 'p1', tab_id: 't1', workspace_id: 'w1' }
   const io = fakeWakeHerdr({ panes: [pane], shells: { p1: 'bash' } })
   const clock = { at: 0 }
-  const log: string[] = []
   let cursor: 1 | 2 = 1
   let doneAt = Number.POSITIVE_INFINITY
   io.on(
@@ -71,11 +74,14 @@ async function wake(resumeLarge: ResumeLarge | undefined, o: Ask = {}) {
         clock.at += ms
         return Promise.resolve()
       },
-      log: text => void log.push(text),
     },
   )
   const keys = io.calls.filter(c => c[1] === 'send-text' || (c[1] === 'send-keys' && c[3] !== 'ctrl+u'))
-  const answers = log.filter(l => l.includes('resume question'))
+  // Each line without its time.
+  const answers = wakeLogTail(100)
+    .split('\n')
+    .filter(l => l.includes('resume question'))
+    .map(l => l.slice(l.indexOf(' ') + 1))
   return { outcome, keys: keys.map(c => c[3]), answers, took: clock.at, calls: io.calls }
 }
 
@@ -121,6 +127,12 @@ test('a question that does not go away gets at most 3 keys, and never option 3',
     expect(r.outcome).toMatchObject({ ok: false, why: 'blocked' })
     expect(r.keys).toEqual(Array(3).fill(mode === 'summary' ? 'enter' : '2'))
   }
+})
+
+test('ask: not even a blocked screen is read where the wait has no dialogs of its own', async () => {
+  const io = fakeWakeHerdr({ panes: [{ pane_id: 'p1' }], screens: { p1: resumeScreen() } })
+  expect(await largeResume(io, 'p1', { resumeLarge: 'ask', now: () => 0 }).step('blocked')).toBeNull()
+  expect(io.calls).toEqual([])
 })
 
 test('a session that does not ask: no screen read, nothing pressed', async () => {

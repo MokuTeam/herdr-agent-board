@@ -154,7 +154,7 @@ export async function waitReady(
   t?: Timing & ResumeAnswer,
 ): Promise<'ready' | 'trust' | 'blocked' | 'timeout'> {
   const { sleep, now, log } = clock(t)
-  const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now, log })
+  const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now })
   let confirms = 0
   let lastConfirm: number | null = null
   for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {

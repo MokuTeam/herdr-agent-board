@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
+import { wakeLogTail } from '../../src/adapters/wake-files.ts'
 import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { type TelegramTarget, telegramTarget, wakeConfig } from '../../src/core/wake/config.ts'
 import type { RouteItem } from '../../src/core/wake/route.ts'
@@ -361,9 +362,11 @@ test('#1226: a wake that meets the large-session question answers it and deliver
     ['agent', 'prompt', 'w1:p1', '[telegram message_id=52]\nпроверь счёт'],
   ])
   expect(tg.acks[0]?.body).toEqual({ id: 12, outcome: 'delivered', note: NOTES.woke('Billing chat') })
-  expect(w.log.filter(l => l.includes('resume question'))).toEqual([
-    'answered the large-session resume question in Billing (w1:p1): summary',
-  ])
+  const lines = wakeLogTail(100)
+    .split('\n')
+    .filter(l => l.includes('resume question'))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toEndWith('answered the large-session resume question in Billing (w1:p1): summary')
 })
 
 test('a draft in the input box: retried, its note said once', async () => {

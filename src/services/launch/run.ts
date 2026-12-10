@@ -621,8 +621,7 @@ export function launchRunner({
   function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
     if (!l.resume && !l.fork) return null
     const { resumeLarge } = wakeConfig(deps.cfg.wake)
-    const log = (text: string) => deps.log(`launch: ${text}`)
-    return largeResume(cliWakeHerdr, paneOf(l), { resumeLarge, name: l.name, now: Date.now, log })
+    return largeResume(cliWakeHerdr, paneOf(l), { resumeLarge, name: l.name, now: Date.now })
   }
 
   /**

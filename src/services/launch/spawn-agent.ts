@@ -679,7 +679,7 @@ export async function spawnAgent(
     let answered = 0
     // A resumed or forked Claude may ask how to resume a large session (#1226).
     const large =
-      o.resume || o.fork ? largeResume(cliWakeHerdr, pane, { resumeLarge, name: o.name, now: Date.now, log }) : null
+      o.resume || o.fork ? largeResume(cliWakeHerdr, pane, { resumeLarge, name: o.name, now: Date.now }) : null
     // The agent that came up (herdr says): Claude, or pi for a start command that starts it; for
     // --agent codex, Codex and nothing else.
     while (Date.now() < deadline) {

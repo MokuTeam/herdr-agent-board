@@ -17,10 +17,11 @@ import { workerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { failureKind } from '../../src/core/launch/launcher-command.ts'
 import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../../src/core/launch/spawn-args.ts'
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
+import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
 import { isolatedHome } from '../support/env.ts'
 import { resumeScreen } from '../support/resume-screen.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { enterSandbox, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
@@ -62,6 +63,10 @@ function boardConfig(box: Sandbox, cfg: unknown) {
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const panesFile = (box: Sandbox) =>
   join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board', 'profile-panes.json')
+const wakeLogOf = (box: Sandbox): string => {
+  const file = join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board', 'wake.log')
+  return existsSync(file) ? readFileSync(file, 'utf8') : ''
+}
 const cardOf = (box: Sandbox, key: string): Record<string, unknown> | null => {
   const file = join(box.cards, `${key}.json`)
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
@@ -926,18 +931,61 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
     boardConfig(box, resumeLarge ? { wake: { resumeLarge } } : {})
     transcript(join(box.env.HOME as string, '.claude'), box.dir)
     const r = await runSpawn(box, ['--name', 'Big', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
-    return { ...r, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
   }
 
   const summary = await start()
   assert.equal(summary.code, 0, summary.stderr)
   assert.deepEqual(summary.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
-  assert.match(summary.stderr, /answered the large-session resume question in Big \(wA:p9\): summary/)
+  assert.match(wakeLogOf(summary.box), /answered the large-session resume question in Big \(wA:p9\): summary/)
 
   const ask = await start('ask')
   assert.equal(ask.code, 1)
   assert.match(ask.stderr, /waits for a dialog/)
   assert.deepEqual(ask.keys, [])
+  assert.equal(wakeLogOf(ask.box), '')
+}, 30_000)
+
+test('a Return through the board’s own launcher leaves its answer in wake.log, spawn-agent’s stderr dropped (#1226)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
+    'pane read': { text: resumeScreen() },
+  })
+  boardConfig(box, {})
+  const claude = join(box.env.HOME as string, '.claude')
+  transcript(claude, box.dir)
+  enterSandbox(box, PACED)
+  const launched = await spawnAgentLauncher({}).start(
+    {
+      id: 'launch-1',
+      name: 'Big',
+      label: 'Big',
+      cwd: box.dir,
+      workspaceId: 'wA',
+      workspaceLabel: 'Acme',
+      category: 'acme',
+      message: '',
+      profile: 'default',
+      profileDir: claude,
+      configDir: null,
+      profileArgs: [],
+      profileCommand: null,
+      agent: 'claude',
+      model: null,
+      rootPane: null,
+      rootTab: null,
+      sessionId: SID,
+      resume: SID,
+      fork: null,
+      pane: null,
+    },
+    { step: () => {}, pane: () => {}, session: () => {} },
+  )
+  assert.deepEqual([launched.pane, launched.failure, launched.dialog], ['wA:p9', null, false])
+  assert.match(wakeLogOf(box), /answered the large-session resume question in Big \(wA:p9\): summary/)
 }, 30_000)
 
 test('an agent resumes a session in the profile whose folder holds its conversation: a work one gets --env work, the pane recorded, the card wants work', async () => {
