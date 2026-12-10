@@ -7,7 +7,7 @@
 //
 // Each file is written to a temp file and renamed over the old one, so a crash leaves either the
 // old file or the new one. A conversation is private: files 0600, folders 0700.
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   blobName,
@@ -18,7 +18,7 @@ import {
   readEventLines,
   type SessionEvent,
 } from '../core/session-log.ts'
-import { renameWithRetry, replaceFile, withLock } from './json-store.ts'
+import { renameWithRetry, replaceFile, syncFolder, withLock, writeSynced } from './json-store.ts'
 import { sessionLogsDir } from './paths.ts'
 
 const PRIVATE = 0o600
@@ -99,9 +99,11 @@ export function putSessionBlobs(id: string, blobs: ReadonlyMap<string, Uint8Arra
     const path = blobFile(id, sha)
     if (readSessionBlob(id, sha)) continue
     const tmp = `${path}.${process.pid}.tmp`
-    writeFileSync(tmp, bytes, { mode: PRIVATE })
+    // on disk before it takes its name: a crash never leaves a blob of zeros (json-store.ts writeSynced)
+    writeSynced(tmp, bytes, PRIVATE)
     chmodSync(tmp, PRIVATE)
     renameWithRetry(tmp, path)
+    syncFolder(path)
   }
 }
 

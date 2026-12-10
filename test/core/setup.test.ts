@@ -1002,6 +1002,40 @@ describe('the wake line (#119)', () => {
       )
   })
 
+  test("the node's masters.json (#1232): none when it reads and nothing is set aside; an error with no good copy, a warning with one or once put back", () => {
+    const file = '/home/u/.local/state/herdr/plugins/agent-board/node/masters.json'
+    expect(checkSetup(facts()).some(c => c.id === 'masters')).toBe(false)
+    expect(
+      checkSetup(facts({ nodeMasters: { file, reads: true, good: true, damaged: [] } })).some(c => c.id === 'masters'),
+    ).toBe(false)
+
+    const lost = check(checkSetup(facts({ nodeMasters: { file, reads: false, good: false, damaged: [] } })), 'masters')
+    expect(lost.level).toBe('error')
+    expect(lost.title).toBe("The node's masters.json does not read")
+    expect(lost.detail).toContain(file)
+    expect(lost.detail).toContain('every master is refused')
+    expect(lost.fix).toContain('board node token --name <master>')
+
+    const back = check(checkSetup(facts({ nodeMasters: { file, reads: false, good: true, damaged: [] } })), 'masters')
+    expect(back.level).toBe('warn')
+    expect(back.detail).toContain('puts it back')
+
+    const aside = `${file}.damaged-2026-12-10T14-47-19-000Z`
+    const put = check(
+      checkSetup(facts({ nodeMasters: { file, reads: true, good: true, damaged: [aside] } })),
+      'masters',
+    )
+    expect(put.level).toBe('warn')
+    expect(put.title).toBe("The node's masters.json was found damaged and put back from its good copy")
+    expect(put.detail).toContain(aside)
+
+    const ru = check(
+      checkSetup(facts({ nodeMasters: { file, reads: false, good: false, damaged: [] } }), translator('ru')),
+      'masters',
+    )
+    expect(ru.title).toBe('masters.json узла не читается')
+  })
+
   test('broken board config.json: error line naming the file, parse failure, and that nothing is written until fixed', () => {
     const cfgPath = '/tmp/sandbox/herdr/plugins/config/agent-board/config.json'
     const f = facts({ configFile: cfgPath, configError: 'Unexpected end of JSON input' })

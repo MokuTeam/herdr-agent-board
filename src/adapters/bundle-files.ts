@@ -22,7 +22,6 @@ import {
   rmSync,
   type Stats,
   statSync,
-  writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
@@ -36,6 +35,7 @@ import {
   type SkipWhy,
   secretKeysIn,
 } from '../core/bundle.ts'
+import { syncFolder, writeSynced } from './json-store.ts'
 
 /** A file over this many bytes stays on the master, with a line in the report. */
 export const MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -299,16 +299,18 @@ export const MAX_BLOB_BYTES = 8 * 1024 * 1024
 export const BACKUPS_KEPT = 10
 
 /**
- * `bytes` written to `file` by a temporary name beside it and a rename, so a reader never sees half
- * of it; its folder made first. `mode` on POSIX (the umask may have taken bits off).
+ * `bytes` written to `file` by a temporary name beside it, handed to the disk before a rename, so a
+ * reader never sees half of it and a crash never leaves zeros (json-store.ts writeSynced); its folder
+ * made first. `mode` on POSIX (the umask may have taken bits off).
  */
 export function writeWhole(file: string, bytes: Uint8Array | string, mode?: number): void {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, bytes, mode === undefined ? undefined : { mode })
+    writeSynced(tmp, bytes, mode)
     if (mode !== undefined) chmodSync(tmp, mode)
     renameSync(tmp, file)
+    syncFolder(file)
   } catch (err) {
     rmSync(tmp, { force: true })
     throw err
@@ -485,7 +487,7 @@ export function editJson(
     mkdirSync(dirname(target), { recursive: true })
     const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode })
+      writeSynced(tmp, `${JSON.stringify(next, null, 2)}\n`, mode)
       chmodSync(tmp, mode)
       // Rewritten meanwhile: this text would lose what was written, so again from the new one.
       if (readText() !== before) {
@@ -493,6 +495,7 @@ export function editJson(
         continue
       }
       renameSync(tmp, target)
+      syncFolder(target)
       return 'written'
     } catch (err) {
       rmSync(tmp, { force: true })
