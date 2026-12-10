@@ -21,6 +21,7 @@
 export const SNOW_KEY = 'board.snow'
 export const IDLE_TIMEOUT_MS = 3 * 60 * 1000
 export const MAX_FLAKES = 72
+export const FLAKE_VARIANTS = 7
 export const LAND_DEPTH_MIN = 0.35
 export const BOTTOM_FADE_PX = 90
 export const FADE_IN_SEC = 0.85
@@ -191,6 +192,9 @@ export interface Flake {
   phase: number
   opacity: number
   seed: number
+  variant: number
+  angle: number
+  spin: number
 }
 
 /** The solid top edge of a card (or the page's bottom), and the shape its heap may grow to. */
@@ -497,7 +501,12 @@ export function spawnFlake(
   const x = rand() * Math.max(1, width)
   const y = opts?.fromTop === false ? rand() * Math.max(1, height) : -radius * 2 - rand() * 24
   const seed = (rand() * 0x100000000) >>> 0
-  return { x, y, radius, depth, layer, vy, vx: 0, driftAmp, driftFreq, phase, opacity, seed }
+  const variant = mix(seed, 1) % FLAKE_VARIANTS
+  const angle = unit(mix(seed, 2)) * Math.PI * 2
+  const spinSign = (mix(seed, 3) & 1) === 0 ? 1 : -1
+  const spinRate = layer === 2 ? 0.22 + unit(mix(seed, 4)) * 0.42 : 0.28 + unit(mix(seed, 4)) * 0.52
+  const spin = layer === 0 ? 0 : spinSign * spinRate
+  return { x, y, radius, depth, layer, vy, vx: 0, driftAmp, driftFreq, phase, opacity, seed, variant, angle, spin }
 }
 
 /** A flake's opacity: it fades in under the top edge and, unless the floor is in view, out above the bottom. */
@@ -1974,6 +1983,7 @@ function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
     const sway = Math.sin(w.time * f.driftFreq + f.phase) * f.driftAmp
     f.x += (wind * (0.35 + f.depth * 0.65) + sway + f.vx) * dt
     f.y += f.vy * dt
+    if (f.layer > 0) f.angle += (f.spin + sway * 0.015) * dt
     if (f.x < -12) f.x = w.width + 12
     else if (f.x > w.width + 12) f.x = -12
 

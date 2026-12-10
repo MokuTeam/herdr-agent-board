@@ -47,6 +47,8 @@ import {
   drainDirty,
   FADE_IN_SEC,
   FADE_OUT_SEC,
+  FLAKE_VARIANTS,
+  type Flake,
   type FlakeLayer,
   fadeClearFloor,
   finishFloorClear,
@@ -251,6 +253,127 @@ function isDarkTheme(): boolean {
     : false
 }
 
+export const FLAKE_ATLAS_SRC = 'snowflakes.png'
+export const FLAKE_CELL_HI = 40
+export const FLAKE_CELL_LO = 20
+export const FLAKE_LO_Y = 40
+const FLAKE_SPRITE_SCALE = 3.2
+
+let cachedAtlasSource: HTMLImageElement | null = null
+let loadingAtlasPromise: Promise<HTMLImageElement | null> | null = null
+
+/** Clear the cached snowflake atlas image (used by tests between mounts). */
+export function resetFlakeAtlasCache(): void {
+  cachedAtlasSource = null
+  loadingAtlasPromise = null
+}
+
+function loadFlakeAtlasSource(): Promise<HTMLImageElement | null> {
+  if (cachedAtlasSource) return Promise.resolve(cachedAtlasSource)
+  if (typeof document === 'undefined') return Promise.resolve(null)
+  if (loadingAtlasPromise) return loadingAtlasPromise
+  loadingAtlasPromise = new Promise<HTMLImageElement | null>(resolve => {
+    const img = document.createElement('img')
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      if (ok && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        cachedAtlasSource = img
+        resolve(img)
+      } else {
+        loadingAtlasPromise = null
+        resolve(null)
+      }
+    }
+    img.decoding = 'async'
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(
+          () => finish(true),
+          () => finish(false),
+        )
+      } else {
+        finish(true)
+      }
+    }
+    img.onerror = () => finish(false)
+    img.src = FLAKE_ATLAS_SRC
+    if (img.complete && img.naturalWidth > 0) finish(true)
+  })
+  return loadingAtlasPromise
+}
+
+/**
+ * Produce one theme-calibrated snowflake atlas from the white alpha-mask sheet.
+ * Runs once at load and once on theme change, never per frame.
+ */
+export function tintFlakeAtlas(
+  source: CanvasImageSource & { width: number; height: number; naturalWidth?: number; naturalHeight?: number },
+  dark: boolean,
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null
+  const w = source.naturalWidth && source.naturalWidth > 0 ? source.naturalWidth : source.width
+  const h = source.naturalHeight && source.naturalHeight > 0 ? source.naturalHeight : source.height
+  if (w <= 0 || h <= 0) return null
+  const out = document.createElement('canvas')
+  out.width = w
+  out.height = h
+  const ctx = out.getContext('2d')
+  if (!ctx) return null
+
+  const drawRows = (paintRow: (blur: number) => void) => {
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, w, FLAKE_LO_Y)
+    ctx.clip()
+    paintRow(dark ? 1.2 : 1.6)
+    ctx.restore()
+
+    if (h > FLAKE_LO_Y) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, FLAKE_LO_Y, w, h - FLAKE_LO_Y)
+      ctx.clip()
+      paintRow(dark ? 0.8 : 1.0)
+      ctx.restore()
+    }
+  }
+
+  if (dark) {
+    drawRows(blur => {
+      ctx.shadowColor = 'rgba(214, 234, 255, 0.35)'
+      ctx.shadowBlur = blur
+      ctx.drawImage(source, 0, 0)
+      ctx.shadowBlur = 0
+      ctx.drawImage(source, 0, 0)
+    })
+    return out
+  }
+
+  const mask = document.createElement('canvas')
+  mask.width = w
+  mask.height = h
+  const mctx = mask.getContext('2d')
+  if (!mctx) return null
+  mctx.drawImage(source, 0, 0)
+  mctx.globalCompositeOperation = 'source-in'
+  mctx.fillStyle = '#7fa5d6'
+  mctx.fillRect(0, 0, w, h)
+
+  drawRows(blur => {
+    ctx.shadowColor = 'rgba(84, 126, 186, 0.45)'
+    ctx.shadowBlur = blur
+    ctx.drawImage(mask, 0, 0)
+    ctx.shadowBlur = 0
+    ctx.drawImage(mask, 0, 0)
+    ctx.globalAlpha = 0.25
+    ctx.drawImage(source, 0, 0)
+    ctx.globalAlpha = 1
+  })
+  return out
+}
+
 type SpriteTriple = readonly [HTMLCanvasElement | null, HTMLCanvasElement | null, HTMLCanvasElement | null]
 
 function makeLayerSprite(dark: boolean, layer: FlakeLayer): HTMLCanvasElement | null {
@@ -321,10 +444,32 @@ function drawFlake(
   ctx.globalAlpha = 1
 }
 
+function drawFlakeSprite(
+  ctx: CanvasRenderingContext2D,
+  atlas: HTMLCanvasElement,
+  f: Flake,
+  alpha: number,
+  dark: boolean,
+  dpr: number,
+): void {
+  const d = f.radius * FLAKE_SPRITE_SCALE
+  const half = d * 0.5
+  const useLo = d * dpr <= FLAKE_CELL_LO
+  const cell = useLo ? FLAKE_CELL_LO : FLAKE_CELL_HI
+  const sx = (f.variant % FLAKE_VARIANTS) * cell
+  const sy = useLo ? FLAKE_LO_Y : 0
+  const cos = Math.cos(f.angle) * dpr
+  const sin = Math.sin(f.angle) * dpr
+  ctx.globalAlpha = dark ? alpha : Math.min(0.98, alpha ** 0.7)
+  ctx.setTransform(cos, sin, -sin, cos, f.x * dpr, f.y * dpr)
+  ctx.drawImage(atlas, sx, sy, cell, cell, -half, -half, d, d)
+}
+
 function drawFlakes(
   ctx: CanvasRenderingContext2D,
   world: SnowWorld,
   sprites: SpriteTriple,
+  flakeAtlas: HTMLCanvasElement | null,
   dark: boolean,
   dpr: number,
   masterAlpha: number,
@@ -333,11 +478,25 @@ function drawFlakes(
   ctx.clearRect(0, 0, world.width, world.height)
   if (masterAlpha <= 0.01) return
   const fadeBottom = !floorInView(world)
+  let transformed = false
   for (let i = 0; i < world.flakes.length; i++) {
     const f = world.flakes[i]
     if (!f) continue
-    drawFlake(ctx, f.x, f.y, f.radius, flakeOpacity(f, world.height, fadeBottom) * masterAlpha, sprites[f.layer], dark)
+    const alpha = flakeOpacity(f, world.height, fadeBottom) * masterAlpha
+    if (alpha <= 0.01) continue
+    if (flakeAtlas && f.layer > 0) {
+      drawFlakeSprite(ctx, flakeAtlas, f, alpha, dark, dpr)
+      transformed = true
+    } else {
+      if (transformed) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        transformed = false
+      }
+      drawFlake(ctx, f.x, f.y, f.radius, alpha, sprites[f.layer], dark)
+    }
   }
+  if (transformed) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.globalAlpha = 1
   if (world.sprayCount > 0) {
     const spraySprite = sprites[2] ?? sprites[1]
     for (let i = 0; i < world.sprayCount; i++) {
@@ -704,6 +863,8 @@ export function SnowCanvas() {
     const watched = new WeakSet<Element>()
     let dark = isDarkTheme()
     let sprites = makeFlakeSprites(dark)
+    let atlasSource: HTMLImageElement | null = null
+    let flakeAtlas: HTMLCanvasElement | null = null
     let rafId = 0
     let drainId = 0
     let drainAt = 0
@@ -1006,7 +1167,7 @@ export function SnowCanvas() {
         }
       }
       if (rects.length) hadCards = true
-      if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
+      if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
       drawSoon()
       if (enabledRef.current) {
         heaps.classList.remove('away')
@@ -1295,7 +1456,7 @@ export function SnowCanvas() {
         lastDrawAt = now
         const masterAlpha = smoothFade(world.fade)
         const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
-        drawFlakes(ctx, world, sprites, dark, dpr, masterAlpha)
+        drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, masterAlpha)
         if (hasDynamicIcicles) drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
       }
       // The heaps in the same frames as the flakes. A heap in flight is drawn in every frame (its
@@ -1552,13 +1713,14 @@ export function SnowCanvas() {
       dark = nextDark
       frost.fit()
       sprites = makeFlakeSprites(dark)
+      if (atlasSource) flakeAtlas = tintFlakeAtlas(atlasSource, dark)
       world.wiped = true
       markAllDirty(world)
       icicles.staticDirty = true
       if (iciclesOnRef.current && icicleCtx) {
         paintIce()
       }
-      if (reducedMotion) drawFlakes(ctx, world, sprites, dark, dpr, 1)
+      if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
       drawSoon()
     }
 
@@ -1569,6 +1731,12 @@ export function SnowCanvas() {
 
     measure()
     if (!reducedMotion) ensureRunning()
+    void loadFlakeAtlasSource().then(src => {
+      if (disposed || !src) return
+      atlasSource = src
+      flakeAtlas = tintFlakeAtlas(src, dark)
+      if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
+    })
 
     const observer = new MutationObserver(refreshTheme)
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })

@@ -17,6 +17,7 @@ import {
   EMPTY,
   FADE_IN_SEC,
   FADE_OUT_SEC,
+  FLAKE_VARIANTS,
   FLOOR_CAP_MAX,
   FLOOR_CARD_GAP,
   FLOOR_EXTRA_GRAINS,
@@ -188,6 +189,9 @@ const flake = (f: Partial<Flake>): Flake => ({
   phase: 0,
   opacity: 0.8,
   seed: 1,
+  variant: 0,
+  angle: 0,
+  spin: 0.4,
   ...f,
 })
 
@@ -283,6 +287,45 @@ describe('flakes: area scaling, 3 depth layers, caps (#1053)', () => {
     expect(mid.vy).toBeLessThan(near.vy)
     expect(far.opacity).toBeLessThan(mid.opacity)
     expect(mid.opacity).toBeLessThan(near.opacity)
+  })
+
+  test('spawnFlake assigns deterministic sprite variants and spin by layer (#1229)', () => {
+    const rand = lcg(2026)
+    const variants = new Set<number>()
+    let sawMid = false
+    let sawNear = false
+    let sawFar = false
+    for (let i = 0; i < 80; i++) {
+      const f = spawnFlake(1440, 900, { rand })
+      expect(f.variant).toBeGreaterThanOrEqual(0)
+      expect(f.variant).toBeLessThan(FLAKE_VARIANTS)
+      expect(Number.isInteger(f.variant)).toBe(true)
+      expect(f.angle).toBeGreaterThanOrEqual(0)
+      expect(f.angle).toBeLessThan(Math.PI * 2)
+      variants.add(f.variant)
+      if (f.layer === 0) {
+        sawFar = true
+        expect(f.spin).toBe(0)
+      } else {
+        if (f.layer === 1) sawMid = true
+        else sawNear = true
+        expect(Math.abs(f.spin)).toBeGreaterThan(0.2)
+      }
+    }
+    expect(sawFar && sawMid && sawNear).toBe(true)
+    expect(variants.size).toBe(FLAKE_VARIANTS)
+
+    // Mid and near flakes rotate steadily in stepSnow while keeping their design; far flakes do not rotate.
+    const w = createSnowWorld(1440, 900, { prefill: false, maxFlakes: 3 })
+    const farF = flake({ x: 100, y: 100, layer: 0, depth: 0.2, radius: 1.3, spin: 0, angle: 1.0, variant: 2 })
+    const midF = flake({ x: 200, y: 100, layer: 1, depth: 0.55, radius: 2.5, spin: 0.5, angle: 1.0, variant: 4 })
+    const nearF = flake({ x: 300, y: 100, layer: 2, depth: 0.9, radius: 4.0, spin: -0.4, angle: 1.0, variant: 6 })
+    w.flakes.push(farF, midF, nearF)
+    for (let i = 0; i < 30; i++) stepSnow(w, 1 / 60, () => 0.5)
+    expect(farF.angle).toBe(1.0)
+    expect(midF.angle).not.toBe(1.0)
+    expect(nearF.angle).not.toBe(1.0)
+    expect([farF.variant, midF.variant, nearF.variant]).toEqual([2, 4, 6])
   })
 
   test('stepSnow clamps huge dt to MAX_DT so flakes do not teleport', () => {
