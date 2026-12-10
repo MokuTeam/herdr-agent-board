@@ -267,6 +267,24 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       const b = (await (await fetch(`${n1.url}/api/board`)).json()) as { stale?: boolean; items: Item[] }
       return !b.stale && !b.items.some(i => i.key === S_NODE1_LOCAL)
     }, 10_000)
+    const role = (on: boolean) =>
+      fetch(`${master.url}/api/session/${encodeURIComponent(`@server-1:${S_NODE1}`)}/card`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({ projectMaster: on }),
+      })
+    expect((await role(true)).status).toBe(200)
+    await until(async () => {
+      n1.proc.send('refresh')
+      master.proc.send('refresh')
+      const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      return b.items.some(i => i.key === `@server-1:${S_NODE1}` && i.projectMaster)
+    }, 10_000)
+    const refused = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
+    expect(refused.code, refused.out).toBe(1)
+    expect(refused.out).toContain('project master sessions stay on the board')
+    expect(existsSync(join(stateFolder(n1.box), 'archive', `${S_NODE1}.json`))).toBe(false)
+    expect((await role(false)).status).toBe(200)
     const mToN1 = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(mToN1.code, mToN1.out).toBe(0)
     expect(mToN1.out).toBe(

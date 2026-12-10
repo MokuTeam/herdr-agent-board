@@ -259,6 +259,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.sent': 'Sent /{command}',
     'menu.favorite': 'Add to Favorites',
     'menu.unfavorite': 'Remove from Favorites',
+    'menu.markProjectMaster': 'Mark as project master',
+    'menu.unmarkProjectMaster': 'Remove project master role',
     'tool.peer': '→ another session',
 
     // messages and errors from the board
@@ -1034,6 +1036,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.sent': 'Отправлено /{command}',
     'menu.favorite': 'В избранное',
     'menu.unfavorite': 'Убрать из избранного',
+    'menu.markProjectMaster': 'Назначить мастером проекта',
+    'menu.unmarkProjectMaster': 'Снять роль мастера проекта',
     'tool.peer': '→ другой сессии',
 
     session: 'Сессия',

@@ -274,6 +274,10 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     move: (key, to) => actions().moveCard(key, { cat: to.cat ?? null, column: columnOf(to.column) }),
     dismiss: key => actions().dismissAsk(key),
     favorite: key => actions().setFavorite(key, !deps.item(key)?.favorite),
+    projectMaster: async key => {
+      const r = await actions().act(key, 'card', { projectMaster: !deps.item(key)?.projectMaster })
+      if (!r.ok) toast(r.error, true)
+    },
     modelOk: async key => {
       const r = await actions().act(key, 'card', { modelOk: true })
       if (!r.ok) toast(r.error, true)

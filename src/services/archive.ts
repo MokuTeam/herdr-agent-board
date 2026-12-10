@@ -37,7 +37,7 @@ import {
   removeSessionFiles,
   updateArchived,
 } from '../adapters/archive-store.ts'
-import { readCard } from '../adapters/cards.ts'
+import { isProjectMaster, readCard } from '../adapters/cards.ts'
 import { transcriptCwd } from '../adapters/claude-home.ts'
 import { liveClaudeSessions, removeSessionTempDir, resolveClaudeTempRoots } from '../adapters/claude-tmp.ts'
 import { agentGet, herdr, herdrText, workspaceList } from '../adapters/herdr.ts'
@@ -350,11 +350,12 @@ export async function askArchive(
     handoffTo?: ArchiveRecord['handoffTo']
   } = {},
 ): Promise<AskArchive> {
-  const block = archiveBlock(item, listEntries())
+  const block = archiveBlock({ ...item, projectMaster: isProjectMaster(item.key) }, listEntries())
   if (block) return { ok: false, why: block }
   if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
   const free = await freeToClose(deps, item, tr)
   if (!free.ok) return free
+  if (isProjectMaster(item.key)) return { ok: false, why: 'archive.why.projectMaster' }
   const record: ArchiveRecord = {
     key: item.key,
     session: item.session ?? '',
@@ -466,6 +467,7 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   const r = claim(key, Date.now())
   if (!r) return null
   const zone = scheduleZone(deps.cfg.time)
+  if (isProjectMaster(key)) return keep(r, 'archive.why.projectMaster', '', log, zone)
   // Entries set for it while it was on its way wait in the record too; a MokuPilot report that
   // came for it meanwhile keeps it on the board, to be delivered.
   holdEntries(key)
@@ -479,12 +481,14 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
     return keep(r, free.why, free.detail ?? '', log, zone)
   }
   const pane = free.pane
+  if (isProjectMaster(key)) return keep(r, 'archive.why.projectMaster', '', log, zone)
   if (pane) {
     try {
       // The tab goes when nothing else is in it, else the pane alone. Another plugin's panel beside
       // it (herdr-sidebar's: no agent, the plugin's own metadata tokens) is nothing else; an agent
       // or a plain shell (a server, the user's own) is.
       const others = (await tabPanes(pane.workspace, pane.tab)).filter(p => p.pane !== r.pane && (p.agent || !p.plugin))
+      if (isProjectMaster(key)) return keep(r, 'archive.why.projectMaster', '', log, zone)
       if (!others.length && pane.tab) await herdr(['tab', 'close', pane.tab])
       else await herdr(['pane', 'close', r.pane])
     } catch (err) {
@@ -773,7 +777,11 @@ export function settleReturned(item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleepi
   return putBack(item.key, r.moved ? { pane: item.pane, cwd: item.cwd } : {}, zone)
 }
 
-export type Forget = { ok: true; record: ArchiveRecord } | { ok: false; gone: true } | { ok: false; closing: true }
+export type Forget =
+  | { ok: true; record: ArchiveRecord }
+  | { ok: false; gone: true }
+  | { ok: false; closing: true }
+  | { ok: false; projectMaster: true }
 
 /**
  * "Remove from archive": the record and the session's card go (and the context fill the status
@@ -781,6 +789,7 @@ export type Forget = { ok: true; record: ArchiveRecord } | { ok: false; gone: tr
  * are. A record whose pane is still to close, or that is being put back, is not removed.
  */
 export function forgetArchived(key: string): Forget {
+  if (isProjectMaster(key)) return { ok: false, projectMaster: true }
   const seen: { out: Forget } = { out: { ok: false, gone: true } }
   update(key, rec => {
     if (rec.state === 'closing') {

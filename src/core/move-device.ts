@@ -269,6 +269,7 @@ export interface MovePack {
   session: string
   name: string
   category: string
+  teamMaster?: boolean
   /** The profile id it is to run in on the target (the master maps it per device). */
   profile: string
   workspace: string
@@ -394,6 +395,7 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
     session: raw.session,
     name,
     category,
+    ...(typeof raw.teamMaster === 'boolean' && { teamMaster: raw.teamMaster }),
     profile,
     workspace,
     cwd,

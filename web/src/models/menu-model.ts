@@ -270,6 +270,7 @@ export interface MenuDevice {
 }
 
 export interface CardMenuContext extends MenuContext {
+  canMarkProjectMaster?: boolean
   categories?: readonly MenuCategory[] | undefined
   /** The column the card shows in now. */
   column: string
@@ -339,6 +340,7 @@ export interface MenuSession {
   /** The label of the herdr workspace it is in. */
   workspace?: string | null | undefined
   favorite?: boolean | undefined
+  projectMaster?: true | undefined
   /** A MokuPilot call agent's call (#326); absent for the others. */
   call?: object | null | undefined
   /** Its move to the other agent, under way or kept as it is (#1119); absent otherwise. */
@@ -512,6 +514,12 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
     own && it.workspace && { id: 'renameWorkspace', label: t('menu.renameWorkspace'), ...herdr() },
     // Kept in sight: first in its column, whole, left out of a tidy-up (the card's, so the board's).
     { id: 'favorite', label: t(it.favorite ? 'menu.unfavorite' : 'menu.favorite'), ...edit() },
+    ctx.canMarkProjectMaster &&
+      !!it.session && {
+        id: 'projectMaster',
+        label: t(it.projectMaster ? 'menu.unmarkProjectMaster' : 'menu.markProjectMaster'),
+        ...edit(),
+      },
     // On another model than config.json's `models` expects (#429): the owner allows it here.
     !!it.modelWrong && { id: 'modelOk', label: t('menu.modelOk'), ...edit() },
     SEP,

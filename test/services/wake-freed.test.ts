@@ -5,6 +5,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import type { MemRow } from '../../src/adapters/pane-facts.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
@@ -1379,7 +1380,69 @@ test('#888 giveBack closes a kept Codex sleeper pane on win32 once its tab loses
   await winEngine.remember()
   expect(JSON.parse(readFileSync(codexFile, 'utf8'))[CID]?.terminal).toBe('term-c1')
   side.focused = false
+  writeCard(CID, { name: 'Renamed project master', teamMaster: true })
+  await winEngine.remember()
+  expect(closes(w.io)).toEqual([])
+  expect(pane.terminal_id).toBe('term-c1')
+  writeCard(CID, { teamMaster: '' })
   await winEngine.remember()
   expect(closes(w.io)).toEqual([['tab', 'close', 't2']])
   expect(JSON.parse(readFileSync(codexFile, 'utf8'))[CID]?.freed).toMatchObject({ pane: 'w1:p2', tabLabel: 'Billing' })
 })
+
+for (const stage of ['reaper sleep and wake', 'first tidy', 'repeated tidy'] as const) {
+  test(`#1236 ${stage} preserves a renamed project master's tab and terminal`, async () => {
+    const masterName = 'Смета 100% revised'
+    const master = withTerminal(
+      stage === 'reaper sleep and wake' ? claudePane('w1:p2', 't2', SID) : shellPane('w1:p2', 't2', `💤 ${masterName}`),
+      'term-master',
+    )
+    const worker = withTerminal(
+      stage === 'reaper sleep and wake' ? claudePane('w1:p3', 't3', SID2) : shellPane('w1:p3', 't3', '💤 Executor'),
+      'term-executor',
+    )
+    const w = (stage === 'repeated tidy' ? afterTidy : world)({
+      panes: [master, worker],
+      ...(stage !== 'reaper sleep and wake' && {
+        sessions: (work: string) => ({
+          'w1:p2': asleep(work, SID, masterName, { terminal: 'term-master' }),
+          'w1:p3': asleep(work, SID2, 'Executor', { terminal: 'term-executor' }),
+        }),
+      }),
+    })
+    const tab = w.io.tabs.find(tab => tab.tab_id === 't2')
+    if (!tab) throw new Error('missing master tab')
+    tab.label = 'Renamed tab'
+    w.io.tabs.push({ tab_id: 't3', workspace_id: 'w1', label: 'Executor', number: 3 })
+    writeCard(SID, { name: 'billing-master', category: 'billing', teamMaster: true, result: 'assigned work' })
+    const card = writeCard(SID, { name: masterName })
+    writeCard(SID2, { name: 'Executor', category: 'billing' })
+    const engine = createWakeEngine(w.deps)
+    if (stage === 'reaper sleep and wake') {
+      runningSession(w.work, { id: SID, name: masterName, cwd: PROJECT, n: 1 })
+      runningSession(w.work, { id: SID2, name: 'Executor', cwd: PROJECT, n: 2 })
+      exitsOnPrompt(w.io, master, join(w.work, 'sessions', '1.json'))
+      exitsOnPrompt(w.io, worker, join(w.work, 'sessions', '2.json'))
+      w.settings.reaper.enabled = true
+      await engine.reapRound()
+      expect(master.agent).toBeNull()
+    } else {
+      w.io.screens[master.pane_id] = lineScreen(SID)
+      w.io.screens[worker.pane_id] = `PS ${PROJECT}> board resume ${SID2} --profile work`
+      await engine.remember()
+      await engine.remember()
+    }
+    expect(closes(w.io)).toEqual([['tab', 'close', 't3']])
+    expect(w.io.panes).toContain(master)
+    expect(w.io.tabs.find(tab => tab.tab_id === 't2')?.label).toBe('Renamed tab')
+    expect(master.terminal_id).toBe('term-master')
+    expect(readSessions(w.file)[master.pane_id]?.session).toBe(SID)
+    expect(readCard(SID)).toEqual(card)
+    if (stage === 'reaper sleep and wake') {
+      startsOnRun(w.io, w.work, { id: SID, name: masterName, n: 1 })
+      expect(await engine.wake(SID)).toMatchObject({ ok: true, pane: master.pane_id })
+      expect(master.agent_session?.value).toBe(SID)
+      expect(master.terminal_id).toBe('term-master')
+    }
+  })
+}

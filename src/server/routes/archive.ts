@@ -176,7 +176,17 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
           } else {
             const r = forgetArchived(key)
             if (r.ok) done.push({ key, name: r.record.name })
-            else failed.push({ key, error: t('closing' in r ? 'archive.err.closing' : 'archive.err.gone') })
+            else
+              failed.push({
+                key,
+                error: t(
+                  'projectMaster' in r
+                    ? 'archive.why.projectMaster'
+                    : 'closing' in r
+                      ? 'archive.err.closing'
+                      : 'archive.err.gone',
+                ),
+              })
           }
         }
         if (body.op === 'archive' && done.length)

@@ -26,6 +26,7 @@ export interface ArchiveCandidate {
   launch?: unknown
   /** The user keeps it in sight: a tidy-up leaves it be (by hand it goes as any other). */
   favorite?: boolean
+  projectMaster?: boolean
 }
 
 /** What the archive's rules read of a schedule entry (a ScheduleEntry is one). */
@@ -49,6 +50,7 @@ export function archiveBlock(
   schedules: readonly ArchiveEntryFacts[] = [],
 ): string {
   if (!it || it.launchOnly || it.launch) return 'archive.why.starting'
+  if (it.projectMaster === true) return 'archive.why.projectMaster'
   // Claude, Antigravity and Codex sessions can be taken off the board; without a session id
   // (a pane-only session) the pane closes and the card goes, with no way to bring it back.
   if (it.agent !== 'claude' && it.agent !== 'agy' && it.agent !== 'codex') return 'archive.why.notClaude'

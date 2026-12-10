@@ -544,7 +544,7 @@ export async function collect(
       autoName,
       category,
       categorySet: !!card.category,
-      ...(card.teamMaster === true && { teamMaster: true as const }),
+      ...(card.teamMaster === true && { teamMaster: true as const, projectMaster: true as const }),
       ...(typeof card.serviceStartBy === 'string' && card.serviceStartBy && { by: card.serviceStartBy }),
       doing,
       // A card written before doingAt (#321): its last change, the latest the doing can be from.

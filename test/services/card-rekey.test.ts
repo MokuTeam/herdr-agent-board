@@ -303,6 +303,7 @@ test('a move leaves the old key nowhere but in the chain, and the way back bring
     const root = isolatedHome()
     const same = safe(from) === safe(to)
     seed(from, to, !same)
+    writeCard(from, { teamMaster: true })
     const before = snapshot(root)
     expect(leftovers(before, from, to).length).toBeGreaterThan(15)
 
@@ -317,6 +318,7 @@ test('a move leaves the old key nowhere but in the chain, and the way back bring
       key: to,
       category: 'atlas',
       name: 'Fix the parser',
+      teamMaster: true,
       doing: 'reading',
       sessionLog: 'log-1',
       parent: 'pane-w9:p9',

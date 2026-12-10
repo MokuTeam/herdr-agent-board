@@ -11,6 +11,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { tidyList } from '../../src/core/archive.ts'
+import { movedCard } from '../../src/core/card-chain.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
@@ -1550,6 +1551,7 @@ test('archive win32 gating: expired Sidebar & renamed sleeping agy/pi (#888)', a
   writeFileSync(
     probeScript,
     `
+import { movedCard } from '../../src/core/card-chain.ts'
 import { translator } from ${JSON.stringify(join(import.meta.dir, '../../src/core/i18n/translator.ts'))}
 import { freeToClose, tabPanes } from ${JSON.stringify(join(import.meta.dir, '../../src/services/archive.ts'))}
 import { defaultDeps } from ${JSON.stringify(join(import.meta.dir, '../../src/services/deps.ts'))}
@@ -2024,3 +2026,35 @@ test('pane-only session (no session id): refused while working or with a draft, 
     await b.proc.exited
   }
 }, 40_000)
+
+for (const master of [false, true]) {
+  test(`#1236 archive ${master ? 'refuses a renamed master after a harness change' : 'still accepts an executor'}`, async () => {
+    const box = await sandbox()
+    const card = movedCard(
+      { key: OTHER, name: 'Смета 100% revised', category: 'personal', ...(master && { teamMaster: true }) },
+      null,
+      { from: OTHER, to: S, source: { provider: 'codex' }, target: { provider: 'claude' }, at: Date.now() },
+    )
+    const dir = project(box, card, '')
+    const historyPath = transcript(box, dir)
+    const history = readFileSync(historyPath, 'utf8')
+    herdrWith(box, dir)
+    schedule(box)
+    const b = await board(box)
+    const items = (await b.payload()).items as Item[]
+    const readyForTidy = items
+      .filter(item => item.key === S)
+      .map(item => ({ ...item, sleeping: true, status: 'sleeping', column: 'idle' }))
+    assert.deepEqual(
+      tidyList(readyForTidy, 0).map(item => item.key),
+      master ? [] : [S],
+    )
+    const reply = await b.post('/api/archive', { op: 'archive', keys: [S], immediate: true })
+    assert.equal(reply.status, master ? 409 : 200, JSON.stringify(reply.body))
+    assert.equal(existsSync(entryFile(box, 'abc123')), master)
+    assert.equal(existsSync(archiveFile(box)), !master)
+    assert.equal(calls(box).includes('tab close wP:t1'), !master)
+    assert.deepEqual(cardOf(box).chain, card.chain)
+    assert.equal(readFileSync(historyPath, 'utf8'), history)
+  }, 30_000)
+}

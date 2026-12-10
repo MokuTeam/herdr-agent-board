@@ -220,6 +220,7 @@ export function planSettings(
   const replaced: string[] = []
   const hook = { hooks: [{ type: 'command', command: bunCommand(paths.bun, paths.hook), timeout: 10 }] }
   for (const event of CLAUDE_BOARD_EVENTS) hooks[event] = withOurHook(hooks[event], hook, ours.hook, replaced)
+  hooks.SessionEnd = withOurHook(hooks.SessionEnd, { matcher: 'clear', ...hook }, ours.hook, replaced)
   const [asked, matcher] = QUESTION_HOOK
   hooks[asked] = withOurHook(hooks[asked], { matcher, ...hook }, ours.hook, replaced)
   // Desktop notifications: Windows PowerShell or, on macOS, entrypoints/toast.ts shows them, in the

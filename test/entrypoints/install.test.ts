@@ -76,6 +76,7 @@ test('install: settings.json backed up and rewritten with the Bun path, shims in
       UserPromptSubmit: [ours],
       Stop: [ours],
       StopFailure: [ours],
+      SessionEnd: [{ matcher: 'clear', ...ours }],
       PreToolUse: [{ matcher: 'AskUserQuestion', ...ours }],
     },
     statusLine: { type: 'command', command: command('statusline.ts') },
@@ -130,6 +131,7 @@ test('install: "hooks" that is not an object is replaced with the board’s, as 
     UserPromptSubmit: [ours],
     Stop: [ours],
     StopFailure: [ours],
+    SessionEnd: [{ matcher: 'clear', ...ours }],
     PreToolUse: [{ matcher: 'AskUserQuestion', ...ours }],
   })
   assert.equal(readFileSync(join(claude, 'settings.json.bak-agent-board'), 'utf8'), original)
