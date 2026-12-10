@@ -27,6 +27,7 @@ import { clearKeyFor, plainProfile, wakeLine } from '../../core/wake/rules.ts'
 import { isChannelsWarning, isExitTasksDialog, isTrustDialog } from '../../core/wake/screens.ts'
 import { isFreed, type WakeEntry } from '../../core/wake/sessions.ts'
 import type { Follow } from './follow.ts'
+import { largeResume, type ResumeAnswer } from './resume-large.ts'
 import { openTab, type TabOps, type TabPlace } from './tabs.ts'
 
 /** Woken, with the pane it woke in when that is another than the one asked for (a new tab, #204). */
@@ -142,25 +143,38 @@ export const paneBusy = (pane: string): boolean => locks.has(pane)
  * Waits until the pane's Claude is ready for input: 'ready', 'trust', 'blocked' or 'timeout'
  * ('timeout' at once when herdr no longer has the pane: it will not start there).
  * Sessions started with development channels first ask for a confirmation; that one dialog gets
- * Enter here. The folder trust question, and any other, is left to the user.
+ * Enter here, and the large-session resume question its answer by `resumeLarge` (resume-large.ts),
+ * the wait then lasting while the summary is made. The folder trust question, and any other, is
+ * left to the user.
  */
 export async function waitReady(
   io: WakeHerdr,
   pane: string,
   timeoutMs: number,
-  t?: Timing,
+  t?: Timing & ResumeAnswer,
 ): Promise<'ready' | 'trust' | 'blocked' | 'timeout'> {
   const { sleep, now, log } = clock(t)
+  const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now })
   let confirms = 0
   let lastConfirm: number | null = null
-  for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
+  for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     const p = await io.pane(pane)
     if (!p) return 'timeout'
     if (p.agent !== 'claude') continue
+    const held = await resume.hold(p.agent_status)
+    if (held !== null) {
+      deadline = Math.max(deadline, held)
+      continue
+    }
     if (p.agent_status === 'idle' || p.agent_status === 'done') return 'ready'
     if (p.agent_status !== 'blocked' || (lastConfirm !== null && now() - lastConfirm < CONFIRM_GAP_MS)) continue
     const screen = await io.screen(pane)
     if (isTrustDialog(screen)) return 'trust'
+    const answered = await resume.answer(screen)
+    if (answered !== null) {
+      deadline = Math.max(deadline, answered)
+      continue
+    }
     if (confirms >= MAX_CONFIRMS || !isChannelsWarning(screen)) return 'blocked'
     log(`confirming the development channels warning in ${pane}`)
     await io.sendKeys(pane, 'enter')
@@ -205,6 +219,7 @@ export interface WakeClaudeEntryOpts {
   timeoutMs: number
   platform?: string
   timing?: Timing
+  resumeLarge?: ResumeAnswer['resumeLarge']
   reuseLive?: boolean
   snapshot?: () => Promise<HerdrSnapshot>
   onOpened?: (pane: string) => void
@@ -245,7 +260,7 @@ export async function wakeClaudeEntry(
     const woke = await wakeInPane(
       opts.herdr,
       { pane: openedPane, session: entry.session, profile },
-      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: true },
+      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: true, resumeLarge: opts.resumeLarge, name },
     )
     if (!woke.ok) {
       await opts.herdr.rename(openedPane, `💤 ${name}`).catch(() => {})
@@ -259,7 +274,13 @@ export async function wakeClaudeEntry(
   const woke = await wakeInPane(
     opts.herdr,
     { pane, session: entry?.session ?? session, profile },
-    { ...opts.timing, timeoutMs: opts.timeoutMs, platform },
+    {
+      ...opts.timing,
+      timeoutMs: opts.timeoutMs,
+      platform,
+      resumeLarge: opts.resumeLarge,
+      name: entry?.name || entry?.title,
+    },
   )
   if (!woke.ok) return woke
   await opts.onAwake?.(woke.pane ?? pane, false)
@@ -277,7 +298,7 @@ export async function wakeClaudeEntry(
 export async function wakeInPane(
   io: WakeHerdr,
   target: { pane: string; session: string; profile?: string | null },
-  o: Timing & { timeoutMs: number; platform?: string; fresh?: boolean },
+  o: Timing & ResumeAnswer & { timeoutMs: number; platform?: string; fresh?: boolean },
 ): Promise<WakeOutcome> {
   const found = lineFor(target.session, target.profile)
   if ('error' in found) return { ok: false, why: 'line', error: found.error }

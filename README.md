@@ -2544,6 +2544,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `wakeTimeoutSec` | `120` | how long a wake waits for the session |
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
+| `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude; also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude

@@ -76,6 +76,7 @@ import {
 } from '../core/launch/spawn-args.ts'
 import type { SpawnParty } from '../core/spawn-limits.ts'
 import type { Config } from '../core/types.ts'
+import { wakeConfig } from '../core/wake/config.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
 import { paneInfo, spawnAgent } from '../services/launch/spawn-agent.ts'
 import type { SpawnGate } from '../services/launch/spawn-gate.ts'
@@ -169,6 +170,7 @@ async function startNow(
     profiles: loadProfiles({ home }),
     categories: cfg.categories,
     compact: cfg.compact,
+    resumeLarge: wakeConfig(cfg.wake).resumeLarge,
     launcherChild,
     env: process.env,
     home,

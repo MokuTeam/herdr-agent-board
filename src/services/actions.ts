@@ -291,7 +291,8 @@ async function inTurnHere(deps: Deps, item: Item, fn: () => Promise<ActionResult
 
 async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
   const { profile } = wakeTarget(item, deps.profiles())
-  const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
+  const { wakeTimeoutSec, resumeLarge } = wakeConfig(deps.cfg.wake)
+  const timeoutMs = wakeTimeoutSec * 1000
   let outcome: WakeOutcome
   let pane = item.pane ?? ''
   try {
@@ -320,6 +321,8 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
     const target = { pane, session: item.session ?? '', profile }
     outcome = await wakeInPane(cliWakeHerdr, target, {
       timeoutMs,
+      resumeLarge,
+      name: item.name,
       log: text => deps.log(`wake: ${text}`),
       ...(freed && { fresh: true }),
     })
