@@ -118,6 +118,9 @@ export function renameWithRetry(from: string, to: string, rename: (a: string, b:
   }
 }
 
+/** What fsync answers on a file system that does not have it. */
+const NO_FSYNC: ReadonlySet<unknown> = new Set(['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])
+
 /**
  * `data` in a file of its own at `path` (`flag` 'w', or 'wx': only where there is none), handed to the
  * disk (fsync) before it is closed, so the rename that follows never leaves a file of zeros. `sync`
@@ -128,7 +131,13 @@ export function writeSynced(path: string, data: string | Uint8Array, mode?: numb
   const fd = openSync(path, flag, mode)
   try {
     writeFileSync(fd, data)
-    if (sync) fsyncSync(fd)
+    if (sync)
+      try {
+        fsyncSync(fd)
+      } catch (err) {
+        // A file system with no fsync (some network, FUSE or 9p mounts) is written as before.
+        if (!NO_FSYNC.has(errorCode(err))) throw err
+      }
   } finally {
     closeSync(fd)
   }
@@ -195,7 +204,12 @@ export function replaceFile(
  */
 export function createFile(path: string, text: string, mode?: number): boolean {
   const tmp = `${path}.${process.pid}.new`
-  writeSynced(tmp, text, mode)
+  try {
+    writeSynced(tmp, text, mode)
+  } catch (err) {
+    unlinkIfThere(tmp)
+    throw err
+  }
   try {
     linkSync(tmp, path)
     syncFolder(path)

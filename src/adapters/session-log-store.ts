@@ -95,6 +95,7 @@ export function putSessionBlobs(id: string, blobs: ReadonlyMap<string, Uint8Arra
   for (const [sha, bytes] of blobs) if (blobName(bytes) !== sha) throw new Error(`blob ${sha} does not fit its bytes`)
   if (!blobs.size) return
   made(join(sessionLogDir(id), 'blobs'))
+  let written: string | null = null
   for (const [sha, bytes] of blobs) {
     const path = blobFile(id, sha)
     if (readSessionBlob(id, sha)) continue
@@ -103,8 +104,10 @@ export function putSessionBlobs(id: string, blobs: ReadonlyMap<string, Uint8Arra
     writeSynced(tmp, bytes, PRIVATE)
     chmodSync(tmp, PRIVATE)
     renameWithRetry(tmp, path)
-    syncFolder(path)
+    written = path
   }
+  // The folder once, after the last name it got.
+  if (written) syncFolder(written)
 }
 
 /** The bytes of a blob, or null when it is missing or its bytes no longer fit its name. */

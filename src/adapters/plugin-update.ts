@@ -30,7 +30,7 @@ import { basename, dirname, join } from 'node:path'
 import { ARCHIVE_COMMIT_FILE } from '../core/node-texts.ts'
 import type { TarEntry } from '../core/tar.ts'
 import { archiveStamp, headCommit } from './git.ts'
-import { isRecord, readJson, renameWithRetry, replaceFile, syncFolder, writeSynced } from './json-store.ts'
+import { isRecord, readJson, renameWithRetry, replaceFile, writeSynced } from './json-store.ts'
 import { run } from './process.ts'
 
 /**
@@ -361,14 +361,14 @@ export async function backupPlugin(root: string, old: string): Promise<void> {
 
 /**
  * `file` replaced by `data` through a temp file beside it, handed to the disk and renamed over it (a
- * `.tmp` name no watcher takes for code; json-store.ts writeSynced).
+ * `.tmp` name no watcher takes for code; json-store.ts writeSynced). Its folder is not synced after
+ * each file: a mirror writes up to every file of the copy.
  */
 function replaceBytes(file: string, data: Uint8Array, mode: number): void {
   const tmp = `${file}.${process.pid}.tmp`
   try {
     writeSynced(tmp, data, mode)
     renameWithRetry(tmp, file)
-    syncFolder(file)
   } catch (err) {
     rmSync(tmp, { force: true })
     throw err

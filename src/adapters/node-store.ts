@@ -89,10 +89,10 @@ const DAMAGED = 'EMASTERS'
 /** Whether `err` is a masters.json that does not read as masters, with no good copy that does (#1232). */
 export const mastersDamaged = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === DAMAGED
 
-/** A list of masters, or null when `text` is not one. */
+/** A list of masters, or null when `text` is not one; a BOM a Windows editor put first is no damage. */
 function parsedMasters(text: string): MasterRecord[] | null {
   try {
-    const value: unknown = JSON.parse(text)
+    const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
     return isMasters(value) ? value : null
   } catch {
     return null
@@ -218,9 +218,25 @@ export function createNodeStore({
     const text = textOf(file)
     if (text === null) return []
     const masters = parsedMasters(text)
-    if (!masters) return withLock(file, restore)
-    keepGood(text)
-    return masters
+    if (masters) {
+      keepGood(text)
+      return masters
+    }
+    // Only a copy that reads can help: with none, nothing takes the lock (the hello asks unauthenticated).
+    if (goodCopy() === null) throw damaged()
+    return withLock(file, restore)
+  }
+  /** The good copy's text, when it reads as masters; null otherwise. */
+  function goodCopy(): string | null {
+    try {
+      const text = textOf(goodFile)
+      return text !== null && parsedMasters(text) ? text : null
+    } catch {
+      return null
+    }
+  }
+  function damaged(): Error {
+    return Object.assign(new Error('masters.json is not a list of masters: fix or remove it'), { code: DAMAGED })
   }
   /**
    * Under masters.json's lock: the list as the file has it now or, when it does not read as masters,
@@ -232,15 +248,14 @@ export function createNodeStore({
     if (text === null) return []
     const masters = parsedMasters(text)
     if (masters) return masters
-    let good: string | null = null
-    try {
-      good = textOf(goodFile)
-    } catch {}
+    const good = goodCopy()
     const copy = good === null ? null : parsedMasters(good)
-    if (good === null || !copy)
-      throw Object.assign(new Error('masters.json is not a list of masters: fix or remove it'), { code: DAMAGED })
+    if (good === null || !copy) throw damaged()
     // Copied aside, then replaced by a rename: masters.json is never missing, which would read as no
     // master at all (unclaimed), whatever fails on the way.
+    // shortcut: a hand edit read while an editor is halfway through rewriting it in place is set aside
+    // and replaced from the copy too (the aside keeps it, doctor names it); wait for a second read if
+    // that ever bites.
     const aside = join(dir, `${MASTERS_DAMAGED}${new Date(now()).toISOString().replace(/[:.]/g, '-')}`)
     copyFileSync(file, aside)
     replaceFile(file, good, undefined, 0o600)
@@ -255,7 +270,8 @@ export function createNodeStore({
    * step's list, a hand's edit). Best effort: what fails is tried again at the next read.
    */
   function keepGood(text: string): void {
-    if (text === kept) return
+    // A copy lost since (deleted, or a disk that dropped it) is written again: one stat a read.
+    if (text === kept && existsSync(goodFile)) return
     try {
       if (textOf(goodFile) !== text)
         withLock(file, () => {

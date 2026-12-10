@@ -223,8 +223,17 @@ describe('masters.json', () => {
       // A list older than the copy is not left in it: a later hand edit replaces it at the next read.
       const later = hand.replace('Office', 'Office 2')
       writeFileSync(path, later)
-      expect(createNodeStore({ dir }).list()[0]?.name).toBe('Office 2')
+      const board = createNodeStore({ dir })
+      expect(board.list()[0]?.name).toBe('Office 2')
       expect(readFileSync(`${path}.good`, 'utf8')).toBe(later)
+      // A copy lost since is written again at the next read.
+      rmSync(`${path}.good`)
+      board.list()
+      expect(readFileSync(`${path}.good`, 'utf8')).toBe(later)
+      // A BOM a Windows editor put first is no damage: read as it is, nothing set aside.
+      writeFileSync(path, `\uFEFF${later}`)
+      expect(createNodeStore({ dir, log: () => {} }).list()[0]?.name).toBe('Office 2')
+      expect(readdirSync(dir).filter(n => n.startsWith(MASTERS_DAMAGED))).toEqual([])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
