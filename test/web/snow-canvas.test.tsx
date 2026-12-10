@@ -1,12 +1,19 @@
 // The snow layers and the page (#1058): the heaps are laid out in the page and scroll with it, so a
 // scroll must cost the snow nothing: no measure, no frame asked for, no listener at all.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
-import { IDLE_TIMEOUT_MS, LIGHT_AFTER, SLOW_AFTER, SNOW_FULL_KEY, SNOW_KEY } from '../../web/src/models/snow.ts'
+import {
+  FLAKE_VARIANTS,
+  IDLE_TIMEOUT_MS,
+  LIGHT_AFTER,
+  SLOW_AFTER,
+  SNOW_FULL_KEY,
+  SNOW_KEY,
+} from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
 
@@ -1866,5 +1873,319 @@ describe("winter ice from the cards' idle time (#1203)", () => {
     expect(reduced.sprites).toBe(moving.sprites)
     // Only the paint of what changed asks for a frame: the loop that moves the ice does not start.
     expect(reduced.frames).toBeLessThan(moving.frames)
+  })
+})
+
+describe('snowflake sprite atlas (#1229)', () => {
+  test('shipped atlas web/snowflakes.png meets size, dimension, and decoded memory budgets', async () => {
+    const { FLAKE_CELL_HI, FLAKE_CELL_LO } = await import('../../web/src/components/SnowCanvas.tsx')
+    const atlasPath = join(import.meta.dir, '../../web/snowflakes.png')
+    const stat = statSync(atlasPath)
+    expect(stat.size).toBeGreaterThan(0)
+    expect(stat.size).toBeLessThanOrEqual(24 * 1024)
+
+    const buf = readFileSync(atlasPath)
+    expect(buf.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    const width = buf.readUInt32BE(16)
+    const height = buf.readUInt32BE(20)
+    expect(width).toBe(FLAKE_VARIANTS * FLAKE_CELL_HI)
+    expect(height).toBe(FLAKE_CELL_HI + FLAKE_CELL_LO)
+    const decodedTwoCopies = width * height * 4 * 2
+    expect(decodedTwoCopies).toBeLessThanOrEqual(256 * 1024)
+  })
+
+  test('dots draw until atlas loads, then mid/near draw from one-time tinted atlas with spin and theme switch', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
+        <div id="board"><div class="col">
+          <div class="card" data-key="a" data-col="done"></div>
+        </div></div></div></body></html>`,
+      { url: 'http://localhost/', pretendToBeVisual: true },
+    )
+    const win = dom.window
+    const g = globalThis as Record<string, unknown>
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const KEYS = ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event']
+    const MORE = ['MutationObserver', 'localStorage', 'getComputedStyle']
+    const OWN = ['devicePixelRatio', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'matchMedia']
+    const AND = ['addEventListener', 'removeEventListener', 'innerWidth', 'innerHeight', 'scrollX', 'scrollY']
+    for (const k of [...KEYS, ...MORE, ...OWN, ...AND, 'IS_REACT_ACT_ENVIRONMENT'])
+      saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+    const w = win as unknown as Record<string, unknown>
+    for (const k of [...KEYS, ...MORE]) Object.defineProperty(g, k, { value: w[k], configurable: true, writable: true })
+    g.IS_REACT_ACT_ENVIRONMENT = true
+    const own = (k: string, value: unknown) =>
+      Object.defineProperty(g, k, { value, configurable: true, writable: true })
+    own('devicePixelRatio', 2)
+    own('innerWidth', 1200)
+    own('innerHeight', 800)
+    own('scrollX', 0)
+    own('scrollY', 0)
+    own(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+
+    let nextId = 1
+    const pending = new Map<number, FrameRequestCallback>()
+    own('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextId++
+      pending.set(id, cb)
+      return id
+    })
+    own('cancelAnimationFrame', (id: number) => {
+      pending.delete(id)
+    })
+    let reduced = false
+    const matchMedia = (q: string) => ({
+      matches: reduced && q.includes('reduced-motion'),
+      addEventListener() {},
+      removeEventListener() {},
+    })
+    own('matchMedia', matchMedia)
+    w.matchMedia = matchMedia
+    own('addEventListener', win.addEventListener.bind(win))
+    own('removeEventListener', win.removeEventListener.bind(win))
+
+    const place = (el: Element) => {
+      if (el.classList.contains('card')) return { left: 40, top: 80, width: 260, height: 100 }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1200, height: 48 }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1200, height: 0 }
+      return { left: 0, top: 0, width: 1200, height: 800 }
+    }
+    const proto = win.HTMLElement.prototype
+    const origRect = win.Element.prototype.getBoundingClientRect
+    win.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const p = place(this)
+      return { ...p, x: p.left, y: p.top, right: p.left + p.width, bottom: p.top + p.height, toJSON() {} } as DOMRect
+    }
+    const origProps = new Map<string, PropertyDescriptor | undefined>()
+    for (const [name, read] of [
+      ['offsetLeft', (el: Element) => place(el).left],
+      ['offsetTop', (el: Element) => place(el).top],
+      ['offsetWidth', (el: Element) => place(el).width],
+      ['clientWidth', (el: Element) => place(el).width],
+      ['offsetHeight', (el: Element) => place(el).height],
+      ['offsetParent', () => null],
+    ] as const) {
+      origProps.set(name, Object.getOwnPropertyDescriptor(proto, name))
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        get(this: Element) {
+          return read(this)
+        },
+      })
+    }
+
+    let createdCanvases = 0
+    const tintFillStyles: string[] = []
+    let overlayDotDraws = 0
+    let overlayAtlasDraws = 0
+    let overlayRotates = 0
+    const overlayTransforms: number[][] = []
+    const origGetCtx = win.HTMLCanvasElement.prototype.getContext
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      const isOverlay = this.classList.contains('snow-canvas')
+      return new Proxy(
+        { _fill: '' },
+        {
+          set: (t, key, val) => {
+            if (key === 'fillStyle' && typeof val === 'string') {
+              t._fill = val
+              if (!isOverlay) tintFillStyles.push(val)
+            }
+            return true
+          },
+          get: (_t, key) => {
+            if (key === 'createImageData')
+              return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+            if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+            if (key === 'rotate')
+              return () => {
+                if (isOverlay) overlayRotates++
+              }
+            if (key === 'setTransform')
+              return (...args: number[]) => {
+                if (isOverlay && args.length >= 6) overlayTransforms.push(args)
+              }
+            if (key === 'drawImage')
+              return (...args: unknown[]) => {
+                if (!isOverlay) return
+                if (args.length === 5) overlayDotDraws++
+                else if (args.length === 9) overlayAtlasDraws++
+              }
+            return () => {}
+          },
+        },
+      )
+    } as unknown as typeof origGetCtx
+
+    const origCreateElement = win.document.createElement.bind(win.document)
+    const pendingImages: Array<{
+      src: string
+      width: number
+      height: number
+      naturalWidth: number
+      naturalHeight: number
+      onload: (() => void) | null
+      decode: () => Promise<void>
+    }> = []
+    win.document.createElement = ((tag: string, opts?: ElementCreationOptions) => {
+      if (tag === 'canvas') createdCanvases++
+      if (tag === 'img') {
+        const fakeImg = {
+          src: '',
+          decoding: '',
+          complete: false,
+          width: 280,
+          height: 60,
+          naturalWidth: 280,
+          naturalHeight: 60,
+          onload: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          decode: () => Promise.resolve(),
+        }
+        pendingImages.push(fakeImg)
+        return fakeImg as unknown as HTMLElement
+      }
+      return origCreateElement(tag, opts)
+    }) as typeof win.document.createElement
+
+    const { SnowCanvas, resetFlakeAtlasCache, tintFlakeAtlas } = await import('../../web/src/components/SnowCanvas.tsx')
+    resetFlakeAtlasCache()
+
+    try {
+      // Direct check of one-time tinting in dark and light themes.
+      const fakeSrc = { width: 280, height: 60 } as unknown as HTMLImageElement
+      tintFillStyles.length = 0
+      const darkAtlas = tintFlakeAtlas(fakeSrc, true)
+      const lightAtlas = tintFlakeAtlas(fakeSrc, false)
+      expect([darkAtlas?.width, darkAtlas?.height]).toEqual([280, 60])
+      expect([lightAtlas?.width, lightAtlas?.height]).toEqual([280, 60])
+      expect(tintFillStyles).toContain('#7fa5d6')
+
+      win.localStorage.setItem(SNOW_KEY, '1')
+      win.localStorage.setItem(ICICLES_KEY, '0')
+      win.document.documentElement.dataset.theme = 'light'
+      const { createRoot } = await import('react-dom/client')
+      const host = win.document.getElementById('snow')
+      if (!host) throw new Error('missing #snow host')
+      const root = createRoot(host)
+
+      await act(async () => {
+        root.render(
+          <BoardContext.Provider value={board()}>
+            <SnowCanvas />
+          </BoardContext.Provider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+
+      let clock = performance.now()
+      const stepFrames = async (count: number, stepMs = 1000 / 60) => {
+        await act(async () => {
+          for (let i = 0; i < count; i++) {
+            clock += stepMs
+            const run = [...pending.values()]
+            pending.clear()
+            for (const cb of run) cb(clock)
+          }
+        })
+      }
+
+      // 1. Before the atlas image loads, flakes fall back to dots (5-arg drawImage).
+      expect(pendingImages.length).toBe(1)
+      expect(pendingImages[0]?.src).toBe('snowflakes.png')
+      await stepFrames(12)
+      expect(overlayDotDraws).toBeGreaterThan(0)
+      expect(overlayAtlasDraws).toBe(0)
+
+      // 2. Resolve the atlas image: tints once for light theme, then mid/near draw via 9-arg drawImage.
+      const canvasesBeforeLoad = createdCanvases
+      tintFillStyles.length = 0
+      await act(async () => {
+        pendingImages[0]?.onload?.()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(createdCanvases - canvasesBeforeLoad).toBe(2) // out + temporary mask
+      expect(tintFillStyles).toContain('#7fa5d6')
+
+      overlayDotDraws = 0
+      overlayAtlasDraws = 0
+      overlayTransforms.length = 0
+      const canvasesBeforeDraw = createdCanvases
+      await stepFrames(120)
+      expect(overlayAtlasDraws).toBeGreaterThan(0)
+      // Far flakes still draw as dots.
+      expect(overlayDotDraws).toBeGreaterThan(0)
+      // Rotated via setTransform, never ctx.rotate (which icicle tests monitor).
+      expect(overlayRotates).toBe(0)
+      expect(overlayTransforms.some(t => Math.abs(t[1] ?? 0) > 0.001)).toBe(true)
+      // Zero per-frame canvas allocations or tinting.
+      expect(createdCanvases).toBe(canvasesBeforeDraw)
+
+      // 3. Switching theme re-tints once using the cached atlas source (no new img load).
+      const canvasesBeforeTheme = createdCanvases
+      await act(async () => {
+        win.document.documentElement.dataset.theme = 'dark'
+        await new Promise(r => setTimeout(r, 5))
+      })
+      expect(pendingImages.length).toBe(1)
+      expect(createdCanvases - canvasesBeforeTheme).toBe(4) // 3 layer dot sprites + 1 dark atlas
+
+      await act(async () => {
+        root.unmount()
+      })
+
+      // 4. Reduced motion: redraws once when the atlas finishes loading without starting rAF.
+      resetFlakeAtlasCache()
+      pendingImages.length = 0
+      pending.clear()
+      reduced = true
+      overlayAtlasDraws = 0
+      const host2 = win.document.getElementById('snow')
+      if (!host2) throw new Error('missing #snow host')
+      const root2 = createRoot(host2)
+      await act(async () => {
+        root2.render(
+          <BoardContext.Provider value={board()}>
+            <SnowCanvas />
+          </BoardContext.Provider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 5))
+      })
+      const framesBeforeLoad = pending.size
+      await act(async () => {
+        pendingImages[0]?.onload?.()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(overlayAtlasDraws).toBeGreaterThan(0)
+      expect(pending.size).toBe(framesBeforeLoad)
+      await act(async () => {
+        root2.unmount()
+      })
+    } finally {
+      resetFlakeAtlasCache()
+      delete win.document.documentElement.dataset.theme
+      win.document.createElement = origCreateElement
+      win.HTMLCanvasElement.prototype.getContext = origGetCtx
+      win.Element.prototype.getBoundingClientRect = origRect
+      for (const [name, desc] of origProps) {
+        if (desc) Object.defineProperty(proto, name, desc)
+      }
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(g, k, d)
+        else delete g[k]
+      }
+    }
   })
 })
