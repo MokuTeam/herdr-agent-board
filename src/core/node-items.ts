@@ -442,6 +442,7 @@ const ITEM: Record<string, Check> = {
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),
   auto: COLUMN,
   favorite: bool,
+  projectMaster: yes,
   helpers: orNull(helpers),
   links: orNull(links),
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),

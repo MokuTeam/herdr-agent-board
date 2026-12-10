@@ -78,6 +78,7 @@ export interface BoardMenuActions {
   dismiss(key: string, from: MenuOrigin): unknown
   /** Into the favorites, or out of them. */
   favorite(key: string, from: MenuOrigin): unknown
+  projectMaster?(key: string, from: MenuOrigin): unknown
   /** "This model is fine here" (#429): its card's warning goes until it runs on another family. */
   modelOk?(key: string, from: MenuOrigin): unknown
   clear(key: string, from: MenuOrigin): unknown
@@ -320,6 +321,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       category: board.category(it),
       restarting: (state.data.schedules ?? []).some(e => e.kind === 'restart' && e.key === key && !e.failed),
       archiveWhy: archiveBlock(it, state.data.schedules ?? []),
+      canMarkProjectMaster: !!board.do.projectMaster,
       ...(profiles && { profiles, profile: itemProfile(it, state.data.profiles ?? [])?.id ?? '' }),
       ...(node && { device: { title: node.title, why: node.why } }),
       ...(devices.length >= 2 && { devices, deviceAt: it.device ?? 'local' }),
@@ -355,6 +357,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
         return void board.do.renameWorkspace(key, el.closest('.sheet-head')?.querySelector('#sheet-workspace') ?? null)
       if (id === 'reveal') return void board.do.openPath(it.cwd, 'open')
       if (id === 'newHere') return void board.do.newSession({ item: it }, from)
+      if (id === 'projectMaster') return void board.do.projectMaster?.(key, from)
       if (id === 'modelOk') return void board.do.modelOk?.(key, from)
       if (id === 'handoff') return void board.do.handoff?.(key, from)
       if (id === 'switch') return void board.do.switchAgent?.(key, from)

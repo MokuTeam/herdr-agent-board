@@ -426,7 +426,7 @@ export type FreeOptions = FreeRules & {
 /** freePane once its shell is judged: the close where freePlan allows it, on a snapshot taken now. */
 async function closeFreed(io: WakeHerdr, pane: string, marks: FreeMarks, o: FreeOptions): Promise<FreedPlace | null> {
   const plan = freePlan(await io.snapshot(), pane, o.now, o)
-  if (!plan) return null
+  if (!plan || o.keepPane?.()) return null
   marks.freeing(plan.place)
   try {
     if ('tab' in plan.close) await io.closeTab(plan.close.tab)

@@ -18,6 +18,9 @@ export function readCard(key: string): Card | null {
   return readJson(file(key), isCard)
 }
 
+/** The project role is owned by the native card on the device running the session. */
+export const isProjectMaster = (key: string): boolean => readCard(key)?.teamMaster === true
+
 /** A change to a card: any field, or '' to clear it. */
 export type CardPatch = { [K in keyof Card]?: Card[K] | '' }
 

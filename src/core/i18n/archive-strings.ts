@@ -16,6 +16,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.menuOpen': 'Archive…',
 
     // why a session cannot go now
+    'archive.why.projectMaster': 'Project master sessions stay on the board',
     'archive.why.starting': 'It is still starting',
     'archive.why.notClaude': 'Only a Claude session can come back from the archive',
     'archive.why.noPane': 'It has no pane in herdr',
@@ -130,6 +131,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.openHint': 'Архив: убранные с доски сессии, найти и вернуть',
     'archive.menuOpen': 'Архив…',
 
+    'archive.why.projectMaster': 'Сессии мастеров проектов остаются на доске',
     'archive.why.starting': 'Ещё запускается',
     'archive.why.notClaude': 'Из архива возвращается только сессия Claude',
     'archive.why.noPane': 'У неё нет панели в herdr',

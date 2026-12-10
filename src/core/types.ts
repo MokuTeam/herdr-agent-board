@@ -47,7 +47,7 @@ export interface TurnMark {
 
 /** The agent's card: what it (or the user) wrote about a session. Unknown fields survive. */
 export interface Card {
-  /** The owner marked this session as a master of its lane or project (#867). */
+  /** Owner-set project master role. Kept on the card through a native session change. */
   teamMaster?: true
   /** Attribution of a start made by an owner service, kept across status updates. */
   serviceStartBy?: string
@@ -372,6 +372,8 @@ export interface TranscriptInfo {
 
 /** A board item: one agent session, merged from herdr, its card and its transcript. */
 export interface Item {
+  /** The session's own card carries the role, including on a paired device. */
+  projectMaster?: true
   teamMaster?: true
   by?: string
   key: string

@@ -25,7 +25,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { archivedFiles, getArchived, isArchived } from '../../adapters/archive-store.ts'
-import { readCard } from '../../adapters/cards.ts'
+import { isProjectMaster, readCard } from '../../adapters/cards.ts'
 import type { LiveSession } from '../../adapters/claude-home.ts'
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../../adapters/pane-facts.ts'
@@ -791,6 +791,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     Object.values(codexes).some(s => heldIn(s.freed, ws)) ||
     Object.values(pis).some(s => heldIn(s.freed, ws))
 
+  const freeRules = (session: string) => ({
+    held,
+    keepPane: () => !deps.settings().closePanes || isProjectMaster(session),
+  })
+
   /**
    * Sessions asleep in a pane wake left them in before #204 (put to sleep, not exited by the user):
    * that pane closed, as a sleep closes it now, while it is as wake left it (labelled `💤 <name>`, at
@@ -814,8 +819,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           if (!p || p.agent || p.label !== label) continue
           looked++
           const rules = {
+            ...freeRules(s.session),
             label,
-            held,
             now: now(),
             log: deps.log,
             sleep,
@@ -1009,7 +1014,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         return
       }
       if (terminal && !terminalRecorded) due.push({ ...sleep, note: terminal })
-      if (!exited && !keptShells.has(sleep.shell) && freePlan(snap, pane, now(), { label, held })) due.push(sleep)
+      if (
+        !exited &&
+        !isProjectMaster(session) &&
+        !keptShells.has(sleep.shell) &&
+        freePlan(snap, pane, now(), { label, held })
+      )
+        due.push(sleep)
     }
     // A sleeper's pane a move holds (#1129) is the move's until it ends.
     for (const [pane, s] of Object.entries(sessions)) {
@@ -1067,7 +1078,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       line: rec.line,
       ...(rec.shellPid !== undefined && { shellPid: rec.shellPid }),
     }
-    const rules = { label: d.label, held, now: now(), log: deps.log, sleep, restored, ...(alone && { alone }) }
+    const rules = {
+      ...freeRules(d.session),
+      label: d.label,
+      now: now(),
+      log: deps.log,
+      sleep,
+      restored,
+      ...(alone && { alone }),
+    }
     const r: LookedAt = await lookAgain(deps.herdr, target, rec.freeMarks(), rules).catch(err => {
       deps.log(`${rec.name}: the pane ${d.pane} it sleeps in could not be looked at: ${messageOf(err)}`)
       return 'later' as const
@@ -1225,7 +1244,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         {
           ...timing,
           boardOnPath: deps.boardOnPath(),
-          free: platform === 'win32' && deps.settings().closePanes && { held },
+          free: platform === 'win32' && deps.settings().closePanes && freeRules(file),
           platform,
           ...(freshAlone && { alone: freshAlone }),
         },
@@ -1362,7 +1381,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         {
           ...timing,
           boardOnPath: deps.boardOnPath(),
-          free: platform === 'win32' && deps.settings().closePanes && { held },
+          free: platform === 'win32' && deps.settings().closePanes && freeRules(id),
           platform,
           ...(freshAlone && { alone: freshAlone }),
         },
@@ -1444,7 +1463,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         {
           ...timing,
           boardOnPath: deps.boardOnPath(),
-          free: platform === 'win32' && deps.settings().closePanes && { held },
+          free: platform === 'win32' && deps.settings().closePanes && freeRules(id),
           platform,
           ...(freshAlone && { alone: freshAlone }),
         },
@@ -1733,7 +1752,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const profile = lineProfile(set, s.dir)
       return await putToSleep(deps.herdr, { pane, session: s.session, name: s.name, profile }, marks, {
         ...timing,
-        free: deps.settings().closePanes && { held },
+        free: deps.settings().closePanes && freeRules(s.session),
         platform,
         ...(freshAlone && { alone: freshAlone }),
       })
