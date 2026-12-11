@@ -86,6 +86,12 @@ test('calendar on: the line in the payload, a window from every source, Sync, th
       title: 'Client call',
       start: iso(now + 20 * 60_000),
       end: iso(now + 50 * 60_000),
+      description: '<p>Discuss rollout</p>',
+      organizer: { name: 'Alice', email: 'alice@example.com' },
+      people: [
+        { name: 'Alice', email: 'alice@example.com', response: 'accepted' },
+        { name: 'Bob', email: 'bob@example.com', response: 'tentative' },
+      ],
       join: 'https://meet.google.com/abc-defg-hij',
     },
     {
@@ -116,10 +122,13 @@ test('calendar on: the line in the payload, a window from every source, Sync, th
       return !!(board.calendar as { next?: unknown } | undefined)?.next
     })
     const line = board.calendar as { next: { title: string; join: string; label: string }; failing: number }
-    // the next call not declined, with its join link and its source's label
+    // the next call not declined, with its join link and its source's label; no description or people on /api/board
     assert.equal(line.next.title, 'Client call')
     assert.equal(line.next.join, 'https://meet.google.com/abc-defg-hij')
     assert.equal(line.next.label, 'Work')
+    assert.equal('description' in line.next, false)
+    assert.equal('organizer' in line.next, false)
+    assert.equal('people' in line.next, false)
     assert.equal(line.failing, 0)
 
     const from = now - 3_600_000
@@ -142,6 +151,13 @@ test('calendar on: the line in the payload, a window from every source, Sync, th
         ['board', 'Focus'],
       ],
     )
+    const clientCall = (day.events as Record<string, unknown>[]).find(e => e.id === 'c1')
+    assert.equal(clientCall?.description, 'Discuss rollout')
+    assert.deepEqual(clientCall?.organizer, { name: 'Alice', email: 'alice@example.com' })
+    assert.deepEqual(clientCall?.people, [
+      { name: 'Alice', email: 'alice@example.com', response: 'accepted' },
+      { name: 'Bob', email: 'bob@example.com', response: 'tentative' },
+    ])
     // a phone's view: each source's look and state, never its server's address
     const work = (day.sources as { id: string; url: unknown; account: unknown }[]).find(s => s.id === 'work')
     assert.equal(work?.url, null)

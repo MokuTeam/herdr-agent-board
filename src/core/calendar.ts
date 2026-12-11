@@ -20,6 +20,17 @@ export type EventResponse = 'accepted' | 'declined' | 'tentative' | 'needsAction
 /** What the event is beside a meeting (Google's event types). */
 export type EventKind = 'default' | 'workingLocation' | 'outOfOffice' | 'focusTime'
 
+export const MAX_DESCRIPTION = 8_000
+export const MAX_PEOPLE = 200
+
+/** A person on a calendar event (organizer or attendee). */
+export interface CalPerson {
+  name?: string
+  email?: string
+  response?: EventResponse
+  optional?: boolean
+}
+
 /**
  * One event, whatever source it came from. A timed event's `start` and `end` are ISO instants with
  * an offset or Z; an all-day one's are dates (YYYY-MM-DD), `end` the day after its last. `id` is
@@ -35,10 +46,14 @@ export interface CalEvent {
   /** The zone the event was written in (IANA, or the name its source gave), for a hint. */
   zone?: string
   location?: string
+  /** Plain-text description, line breaks kept. */
+  description?: string
   /** A video call's address (Meet, Zoom, Teams…), one tap away. */
   join?: string
   /** The event's page at its provider. */
   link?: string
+  organizer?: CalPerson
+  people?: CalPerson[]
   /** How many are invited, the owner too. */
   attendees?: number
   status: EventStatus
@@ -79,11 +94,105 @@ export function webAddress(v: unknown): string | null {
   }
 }
 
+/** Whether an email address belongs to a Google Calendar room or resource calendar. */
+export function isResourceEmail(email: string): boolean {
+  return /@resource\.calendar\.google\.com$/i.test(email.trim())
+}
+
+function emailOf(v: unknown): string | undefined {
+  const s = cleanText(str(v), 320)
+    .replace(/^mailto:/i, '')
+    .trim()
+  return /^[^\s@<>]+@[^\s@<>]+$/.test(s) ? s : undefined
+}
+
+function personOf(raw: unknown): CalPerson | null {
+  if (!isObject(raw)) return null
+  let name = cleanText(str(raw.name), 200)
+  const email = emailOf(raw.email)
+  if (email && name.toLowerCase() === email.toLowerCase()) name = ''
+  if (!name && !email) return null
+  const out: CalPerson = {}
+  if (name) out.name = name
+  if (email) out.email = email
+  if (RESPONSES.includes(raw.response as EventResponse)) out.response = raw.response as EventResponse
+  if (raw.optional === true) out.optional = true
+  return out
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  ndash: '\u2013',
+  mdash: '\u2014',
+  hellip: '\u2026',
+  bull: '\u2022',
+  middot: '\u00b7',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+}
+
+function cleanPlain(text: string, max = MAX_DESCRIPTION): string {
+  const lines = text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line =>
+      [...line]
+        .map(ch => {
+          const code = ch.charCodeAt(0)
+          return code < 32 || code === 127 ? ' ' : ch
+        })
+        .join('')
+        .replace(/[ \t\u00a0]+/g, ' ')
+        .trim(),
+    )
+  const plain = lines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return plain.length > max ? plain.slice(0, max) : plain
+}
+
+/** HTML description converted to plain text: block tags and breaks become newlines, entities decoded once. */
+export function htmlToPlain(raw: string, max = MAX_DESCRIPTION): string {
+  const stripped = raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(?:br|hr)\s*\/?>/gi, '\n')
+    .replace(
+      /<\/?(?:p|div|li|tr|h[1-6]|blockquote|pre|section|article|header|footer|ul|ol|table|thead|tbody|dt|dd)\b[^>]*>/gi,
+      '\n',
+    )
+    .replace(/<\/?t[dh]\b[^>]*>/gi, ' ')
+    .replace(
+      /<\/?(?!(?:https?|mailto|ftp|tel):)(?:[a-zA-Z][a-zA-Z0-9-]*|[a-zA-Z]{1,4}:[a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])[^>]*>/g,
+      '',
+    )
+  const decoded = stripped.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, dec, hex, named) => {
+    if (dec || hex) {
+      const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16)
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : m
+    }
+    return NAMED_ENTITIES[String(named).toLowerCase()] ?? m
+  })
+  return cleanPlain(decoded, max)
+}
+
 /**
  * An event as a source handed it over (a push, a generic MCP server's JSON, the cache read back):
  * checked field by field, null when it cannot be one (no id, no title and no times that read).
  */
-export function eventOf(raw: unknown, source: string): CalEvent | null {
+export function eventOf(raw: unknown, source: string, o: { plain?: boolean } = {}): CalEvent | null {
   if (!isObject(raw)) return null
   const id = cleanText(str(raw.id), 300)
   const allDay = raw.allDay === true || (isDate(str(raw.start)) && isDate(str(raw.end)))
@@ -112,12 +221,43 @@ export function eventOf(raw: unknown, source: string): CalEvent | null {
   if (zone) e.zone = zone
   const location = cleanText(str(raw.location), 500)
   if (location) e.location = location
+  if (typeof raw.description === 'string') {
+    const description = o.plain
+      ? cleanPlain(raw.description, MAX_DESCRIPTION)
+      : htmlToPlain(raw.description, MAX_DESCRIPTION)
+    if (description) e.description = description
+  }
   const join = webAddress(raw.join)
   if (join) e.join = join
   const link = webAddress(raw.link)
   if (link) e.link = link
+  const org = personOf(raw.organizer)
+  if (org) {
+    e.organizer = {
+      ...(org.name && { name: org.name }),
+      ...(org.email && { email: org.email }),
+    }
+  }
+  if (Array.isArray(raw.people)) {
+    const seen = new Set<string>()
+    const people: CalPerson[] = []
+    for (const item of raw.people) {
+      const p = personOf(item)
+      if (!p) continue
+      if (p.email && isResourceEmail(p.email)) continue
+      if (p.email) {
+        const key = p.email.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      people.push(p)
+      if (people.length >= MAX_PEOPLE) break
+    }
+    if (people.length) e.people = people
+  }
   if (typeof raw.attendees === 'number' && Number.isInteger(raw.attendees) && raw.attendees >= 0)
     e.attendees = raw.attendees
+  else if (e.people?.length) e.attendees = e.people.length
   if (RESPONSES.includes(raw.response as EventResponse)) e.response = raw.response as EventResponse
   if (KINDS.includes(raw.kind as EventKind) && raw.kind !== 'default') e.kind = raw.kind as EventKind
   const series = cleanText(str(raw.series), 300)

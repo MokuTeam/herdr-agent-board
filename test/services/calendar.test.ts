@@ -4,9 +4,16 @@
 // built-in secret sink, and `board cal` as an agent runs it. Events are invented.
 import { afterEach, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { readCopy, readIcsAddress, secretDir, writeIcsAddress } from '../../src/adapters/calendar-cache.ts'
+import {
+  calendarDir,
+  readCopy,
+  readIcsAddress,
+  secretDir,
+  writeCopy,
+  writeIcsAddress,
+} from '../../src/adapters/calendar-cache.ts'
 import { McpClient } from '../../src/adapters/calendar-fetch.ts'
 import {
   addBoardEvent,
@@ -213,8 +220,82 @@ test('google-workspace preset: get_events paged by its token, the owner’s acco
       ['r1', 'Retro', null, null],
     ],
   )
+  assert.equal(copy?.events[0]?.description, 'Agenda')
+  assert.deepEqual(copy?.events[0]?.organizer, { email: 'a@example.com' })
+  assert.deepEqual(copy?.events[0]?.people, [
+    { email: 'a@example.com', response: 'accepted' },
+    { email: 'me@example.com', response: 'accepted' },
+  ])
   assert.equal(copy?.lastOk, NOW)
   assert.equal(copy?.error, null)
+})
+
+test('calendar-cache: new fields survive writeCopy/readCopy and old cache files without them still read', () => {
+  isolatedHome()
+  writeCopy({
+    source: 'newsrc',
+    from: NOW - 1000,
+    to: NOW + 1000,
+    events: [
+      {
+        source: 'newsrc',
+        id: 'e1',
+        title: 'Design review',
+        start: '2026-11-04T16:00:00Z',
+        end: '2026-11-04T17:00:00Z',
+        allDay: false,
+        status: 'confirmed',
+        description: 'Check <b>bold</b> &lt;',
+        organizer: { name: 'Alice', email: 'alice@example.com' },
+        people: [
+          { name: 'Alice', email: 'alice@example.com', response: 'accepted' },
+          { name: 'Bob', email: 'bob@example.com', response: 'tentative', optional: true },
+        ],
+        attendees: 2,
+      },
+    ],
+    lastOk: NOW,
+    lastTry: NOW,
+    error: null,
+    fails: 0,
+  })
+  const fresh = readCopy('newsrc')
+  assert.equal(fresh?.events[0]?.description, 'Check <b>bold</b> &lt;')
+  assert.deepEqual(fresh?.events[0]?.organizer, { name: 'Alice', email: 'alice@example.com' })
+  assert.equal(fresh?.events[0]?.people?.length, 2)
+
+  mkdirSync(calendarDir(), { recursive: true })
+  writeFileSync(
+    join(calendarDir(), 'legacy.json'),
+    JSON.stringify({
+      source: 'legacy',
+      from: NOW - 1000,
+      to: NOW + 1000,
+      events: [
+        {
+          source: 'legacy',
+          id: 'old1',
+          title: 'Old cached call',
+          start: '2026-11-04T16:00:00Z',
+          end: '2026-11-04T17:00:00Z',
+          allDay: false,
+          attendees: 3,
+          status: 'confirmed',
+        },
+      ],
+      lastOk: NOW,
+      lastTry: NOW,
+      error: null,
+      fails: 0,
+    }),
+  )
+  const legacy = readCopy('legacy')
+  assert.equal(legacy?.events.length, 1)
+  assert.equal(legacy?.events[0]?.title, 'Old cached call')
+  assert.equal(legacy?.events[0]?.attendees, 3)
+  assert.equal(legacy?.events[0]?.description, undefined)
+  assert.equal(legacy?.events[0]?.organizer, undefined)
+  assert.equal(legacy?.events[0]?.people, undefined)
 })
 
 test('a failed fetch keeps the last good copy, says why without the address, and waits longer each time', async () => {
@@ -779,8 +860,66 @@ test('board cal push and sources: a push source’s events taken from a file; ea
     'notPush',
   )
   const list = await cal(cfg, ['list'])
-  assert.match(list.out.join('\n'), /Pushed · \[Laptop\]/)
+  assert.equal(list.out[0], 'Wed 2026-11-04')
   assert.match(list.out.at(-1) as string, /^sources: laptop synced just now; home synced never$/)
   const sources = await cal(cfg, ['sources'])
   assert.match(sources.out[2] as string, /^home · ics · home · read only · no address yet · 0 events, synced never$/)
+})
+
+test('board cal list: shows indented organizer, attendees (+N more) and clipped description; --json keeps full fields', async () => {
+  const dir = isolatedHome()
+  const cfg = cfgWith([{ id: 'work', kind: 'push', label: 'Work' }])
+  const longDesc = `${'a'.repeat(130)}\nSecond line\nThird line`
+  const file = join(dir, 'events.json')
+  await Bun.write(
+    file,
+    JSON.stringify({
+      events: [
+        {
+          id: 'm1',
+          title: 'Team Sync',
+          start: '2026-11-04T16:00:00Z',
+          end: '2026-11-04T17:00:00Z',
+          description: longDesc,
+          organizer: { name: 'Alice', email: 'alice@example.com' },
+          people: [
+            { name: 'Alice', email: 'alice@example.com', response: 'accepted' },
+            { name: 'Bob', email: 'bob@example.com', response: 'accepted' },
+            { email: 'carol@example.com', response: 'tentative' },
+            { name: 'Dan', email: 'dan@example.com', response: 'declined' },
+            { name: 'Eve', email: 'eve@example.com', response: 'needsAction' },
+            { name: 'Frank', email: 'frank@example.com', response: 'accepted' },
+            { name: 'Grace', email: 'grace@example.com', response: 'accepted' },
+          ],
+        },
+      ],
+    }),
+  )
+  await cal(cfg, ['push', '--source', 'work', '--file', file])
+  await cal(cfg, [
+    'add',
+    '--title',
+    'Board Note Event',
+    '--start',
+    '2026-11-04T18:00:00Z',
+    '--minutes',
+    '30',
+    '--note',
+    'Remember slides',
+  ])
+
+  const list = await cal(cfg, ['list'])
+  const textOut = list.out.join('\n')
+  assert.match(textOut, /^ {2}16:00-17:00 · Team Sync · \[Work\] · 7 invited · work\/m1$/m)
+  assert.match(textOut, /^ {4}organizer: Alice · attendees: Bob, carol@example\.com, Dan, Eve, Frank, \+1 more$/m)
+  assert.match(textOut, new RegExp(`^    ${'a'.repeat(120)}\\.\\.\\.$`, 'm'))
+  assert.match(textOut, /^ {4}Second line\.\.\.$/m)
+  assert.equal(textOut.includes('Third line'), false)
+  assert.match(textOut, /^ {4}Remember slides$/m)
+
+  const jsonOut = JSON.parse((await cal(cfg, ['list', '--json'])).out[0] as string)
+  const m1 = jsonOut.events.find((e: { id: string }) => e.id === 'm1')
+  assert.equal(m1.description, longDesc)
+  assert.deepEqual(m1.organizer, { name: 'Alice', email: 'alice@example.com' })
+  assert.equal(m1.people.length, 7)
 })

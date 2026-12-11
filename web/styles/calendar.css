@@ -508,7 +508,7 @@ button.cal-day-head.today:hover .cal-dn { background: var(--red); color: #fff; }
 .cal-card {
   position: fixed;
   z-index: 1000;
-  width: min(320px, calc(100vw - 16px));
+  width: min(360px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow: auto;
   padding: 12px 14px;
@@ -577,6 +577,115 @@ button.cal-day-head.today:hover .cal-dn { background: var(--red); color: #fff; }
 .cal-card-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 12px 0 0; font-size: 12.5px; line-height: 1.4; }
 .cal-card-facts dt { color: var(--label-2); }
 .cal-card-facts dd { margin: 0; overflow-wrap: anywhere; }
+.cal-card-org { display: flex; flex-direction: column; gap: 1px; }
+.cal-card-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  box-shadow: 0 -0.5px 0 var(--separator);
+}
+.cal-card-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--label-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.cal-card-sec-count {
+  color: var(--label-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.cal-card-people {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cal-card-people.expanded {
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+.cal-person {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.cal-rsvp-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--label-3);
+}
+.cal-person.rsvp-accepted .cal-rsvp-dot { background: var(--green); }
+.cal-person.rsvp-declined .cal-rsvp-dot { background: var(--red); }
+.cal-person.rsvp-tentative .cal-rsvp-dot { background: var(--orange); }
+.cal-person.rsvp-needsAction .cal-rsvp-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.2px var(--label-3);
+}
+.cal-person-who { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.cal-person-name { color: var(--label); overflow-wrap: anywhere; }
+.cal-person.rsvp-declined .cal-person-name { color: var(--label-2); text-decoration: line-through; }
+.cal-person-opt { color: var(--label-3); font-size: 11px; font-weight: 400; }
+.cal-person-email { color: var(--label-3); font-size: 11px; line-height: 1.3; overflow-wrap: anywhere; }
+.cal-person-rsvp {
+  flex: none;
+  color: var(--label-3);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cal-person.rsvp-accepted .cal-person-rsvp { color: var(--green); }
+.cal-person.rsvp-declined .cal-person-rsvp { color: var(--red); }
+.cal-person.rsvp-tentative .cal-person-rsvp { color: var(--orange); }
+.cal-card-desc {
+  color: var(--label);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cal-card-desc.clamped {
+  max-height: 7.5em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 68%, transparent 100%);
+}
+.cal-card-desc.expanded {
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+.cal-desc-link { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
+.cal-desc-link:hover { text-decoration: underline; }
+.cal-card-more {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font: 500 12px/1.3 inherit;
+  cursor: pointer;
+  transition: transform 100ms ease-out, opacity 120ms ease;
+}
+.cal-card-more:hover { text-decoration: underline; }
+.cal-card-more:active { transform: scale(0.97); }
+.cal-card-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cal-card-foot {
   display: flex;
   flex-wrap: wrap;
@@ -680,7 +789,8 @@ button.cal-day-head.today:hover .cal-dn { background: var(--red); color: #fff; }
   @keyframes cal-fade { from { opacity: 0; } }
   .cal-event:active,
   .cal-join:active,
-  .cal-source:active { transform: none; }
+  .cal-source:active,
+  .cal-card-more:active { transform: none; }
 }
 @media (prefers-contrast: more) {
   .cal-event,
