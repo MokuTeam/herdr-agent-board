@@ -127,6 +127,19 @@ export function openDecisions(db: BoardDb): DecisionRow[] {
   return (db.db.query('SELECT * FROM decisions WHERE answered_at IS NULL ORDER BY asked_at').all() as Raw[]).map(rowOf)
 }
 
+/**
+ * The ids among `ids` whose row is closed (answered, withdrawn, replaced): what the queue never
+ * shows, so a card that still carries a question already taken off the list is hidden with it (#312).
+ */
+export function closedDecisionIds(db: BoardDb, ids: readonly string[]): Set<string> {
+  if (!ids.length) return new Set()
+  const marks = ids.map(() => '?').join(', ')
+  const rows = db.db
+    .query(`SELECT id FROM decisions WHERE answered_at IS NOT NULL AND id IN (${marks})`)
+    .all(...ids) as Raw[]
+  return new Set(rows.map(r => String(r.id)))
+}
+
 /** Open decisions linked to `thread`, optionally narrowed to `session`. */
 export function openThreadDecisions(db: BoardDb, thread: string, session?: string): DecisionRow[] {
   const sql =
