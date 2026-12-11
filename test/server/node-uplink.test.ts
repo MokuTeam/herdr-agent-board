@@ -30,7 +30,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { memoryBlobs } from '../../hub/src/blobs.ts'
+import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
 import { createOutbox } from '../../src/adapters/node-outbox.ts'
+import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
+import { encodeStep, STEP_COLUMNS, userInputStep } from '../../src/core/agy-steps.ts'
 import { makeKey } from '../../src/core/backup-file.ts'
 import { boxBytes, generateKey, sign } from '../../src/core/team.ts'
 import { generateBoxKey } from '../../src/core/team-box.ts'
@@ -1632,6 +1635,173 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
     db.close()
   }
 }, 60_000)
+
+test.each(['hook', 'lost hook', 'dialog'] as const)(
+  'paired Antigravity continuation · %s',
+  async mode => {
+    const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
+    const child = 'bbbbbbbb-1111-4111-8111-111111111111'
+    const agyPane = (box: Sandbox, status: 'working' | 'idle') => ({
+      ...pane(box)[0],
+      pane_id: 'p1',
+      terminal_id: 'term-original',
+      agent: 'agy',
+      agent_session: { value: sid },
+      agent_status: status,
+    })
+    const pair = await nodePair({
+      count: 2,
+      env: ENV,
+      masterCfg: { threads: { on: true }, scheduleTickSec: 0.1 },
+      masterPanes: () => [],
+      panes: (_id, box) => [agyPane(box, 'working')],
+      nodeCfg: () => ({ refreshSec: 0.1 }),
+      nodeSetup: (_id, box) => {
+        box.env.ANTIGRAVITY_APP_DATA_DIR = join(box.dir, 'agy')
+        mkdirSync(join(box.dir, 'agy', 'conversations'), { recursive: true })
+      },
+    })
+    const [node, other] = pair.nodes
+    if (!node || !other) throw new Error('need both nodes')
+    const target = `@${node.id}:${sid}`
+    const empty = '──────────────\n> \x1b[2mAuto mode: edits & safe commands auto-approved\x1b[0m\n──────────────'
+    const setPane = (n: PairNode, status: 'working' | 'idle', screen = empty) => {
+      const current = agyPane(n.box, status)
+      n.box.state({
+        'api snapshot': { result: { snapshot: { panes: [current], tabs: [], workspaces: [] } } },
+        'agent get': { result: { agent: current } },
+        'agent read': { text: screen },
+        'agent prompt': { result: {} },
+      })
+    }
+    for (const n of [node, other]) {
+      nodeConfigFile(n)
+      setPane(n, 'working')
+      await pair.waitDevice(n.id, d => d.link?.state === 'online', 10_000)
+      await waitFor('threads feature flag', async () => {
+        const file = join(stateFolder(n.box), 'node', 'master-flags.json')
+        return existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).on.includes('threads')
+      })
+    }
+    const created = await cli(other.box, [
+      '--session',
+      sid,
+      'thread',
+      'new',
+      '--lane',
+      'atlas',
+      '--to',
+      target,
+      '--continue',
+      'Partial scan',
+    ])
+    expect(created.code, created.stderr).toBe(0)
+    async function turn(n: PairNode, event: 'PreInvocation' | 'Stop', extra: Record<string, unknown> = {}) {
+      await nativeHook(
+        n,
+        'agy-hook',
+        { hookEventName: event, conversationId: sid, initialNumSteps: 4, invocationNum: 1, ...extra },
+        { ANTIGRAVITY_CONVERSATION_ID: sid },
+      )
+      const dir = join(stateFolder(n.box), 'node', 'outbox')
+      await waitFor('turn received by master', async () => !existsSync(dir) || readdirSync(dir).length === 0)
+    }
+    const checkpoint = (value: string) =>
+      cli(node.box, ['--session', sid, 'thread', 'post', 'atlas-1', '--state', value])
+    using db = new Database(join(stateFolder(pair.master.box), 'board.db'))
+    const reservation = () =>
+      db.query('SELECT phase, reserved_at, input_claimed FROM thread_continuations').get() as {
+        phase: string
+        reserved_at: number
+        input_claimed: number
+      } | null
+    const sends = () => node.proxy.requests.filter(req => req.endsWith('/message'))
+    await turn(node, 'PreInvocation')
+    expect((await checkpoint('9 checked, 0 submitted. Goal open, 7/100. Next SYN-010.')).code).toBe(0)
+    // Continued model calls and child/foreign events cannot reset the user's fresh checkpoint.
+    await turn(node, 'PreInvocation', { invocationNum: 2 })
+    await turn(node, 'PreInvocation', { initialNumSteps: 5, conversationId: child })
+    await turn(node, 'PreInvocation', { initialNumSteps: 5, parentConversationId: child })
+    await turn(other, 'Stop')
+    await turn(node, 'Stop', { conversationId: child })
+    expect(reservation()).toBeNull()
+    await turn(node, 'Stop')
+    await turn(node, 'Stop')
+    expect(reservation()?.phase).toMatch(/pending|queued/)
+    const screen =
+      mode === 'dialog'
+        ? `${empty}\nHow's the CLI experience so far? Help us improve:\n[1] Good  [2] Fine  [3] Bad  [0] Skip`
+        : empty
+    setPane(node, 'idle', screen)
+    node.proc.send('refresh')
+    await waitFor('reserved send reached exact node', async () => sends().length === 1)
+    await waitFor('reservation made durable', async () => reservation()?.phase === 'dispatching')
+    if (mode === 'dialog') {
+      // Let the node answer its guarded refusal before advancing the timeout.
+      await waitFor('dialog screen read', async () =>
+        node.box.calls().some(args => args[0] === 'agent' && args[1] === 'read'),
+      )
+      expect(prompts(node.box)).toHaveLength(0)
+      expect(reservation()?.input_claimed).toBe(0)
+    } else {
+      const text = await waitFor(
+        'continuation typed once to root pane',
+        async () => prompts(node.box).find(args => args[2] === 'p1')?.[3],
+      )
+      expect(text).toContain('atlas-1 checkpoint rev')
+      expect(reservation()?.input_claimed).toBe(1)
+      const nativePath = join(node.box.dir, 'agy', 'conversations', `${sid}.db`)
+      const acceptedAt = Date.now()
+      const ids = newAgyIds()
+      using nativeDb = new Database(nativePath)
+      nativeDb.run(AGY_SCHEMA[0] ?? '')
+      nativeDb.run('INSERT INTO trajectory_meta (cascade_id) VALUES (?)', [sid])
+      nativeDb.run(AGY_SCHEMA[1] ?? '')
+      const insert = nativeDb.query(
+        `INSERT INTO steps (${STEP_COLUMNS.join(', ')}) VALUES (${STEP_COLUMNS.map(() => '?')})`,
+      )
+      const add = (idx: number, at: number, value: string) => {
+        const row = encodeStep(userInputStep(idx, at, ids, value))
+        insert.run(...STEP_COLUMNS.map(col => row[col]))
+      }
+      add(1, (reservation()?.reserved_at ?? 0) - 60_000, text)
+      add(2, acceptedAt, `${text} altered`)
+      if (mode === 'hook') {
+        await turn(node, 'PreInvocation', { initialNumSteps: 7, lastUserInput: text })
+        expect(reservation()?.phase).toBe('dispatching')
+        add(3, acceptedAt, text)
+        await turn(other, 'PreInvocation', { initialNumSteps: 8, lastUserInput: text })
+        expect(reservation()?.phase).toBe('dispatching')
+        await turn(node, 'PreInvocation', { initialNumSteps: 8, lastUserInput: text })
+        expect(reservation()?.phase).toBe('started')
+        await turn(node, 'PreInvocation', { initialNumSteps: 8, invocationNum: 2, lastUserInput: text })
+        const ownerStop = await checkpoint('OWNER_STOP\n9 checked, 0 submitted')
+        expect(ownerStop.code, ownerStop.stderr).toBe(0)
+        await turn(node, 'Stop')
+        expect(reservation()?.phase).toBe('started')
+      } else {
+        add(3, acceptedAt, text)
+        // Model a scheduler restart after the receipt deadline, keeping the durable reservation.
+        db.query('UPDATE thread_continuations SET reserved_at = reserved_at - 31000').run()
+        pair.master.proc.kill()
+        await pair.master.proc.exited
+        await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+        await waitFor('read-only receipt after restart', async () => reservation()?.phase === 'started')
+      }
+      expect(prompts(node.box)).toHaveLength(1)
+    }
+    if (mode === 'dialog') {
+      db.query('UPDATE thread_continuations SET reserved_at = reserved_at - 31000').run()
+      await waitFor('ambiguous delivery retired', async () => reservation()?.phase === 'missed')
+      setPane(node, 'idle')
+      node.proc.send('refresh')
+      expect(prompts(node.box)).toHaveLength(0)
+    }
+    expect(sends()).toHaveLength(1)
+    expect(prompts(other.box)).toHaveLength(0)
+  },
+  30_000,
+)
 
 async function nativeHook(
   node: PairNode,

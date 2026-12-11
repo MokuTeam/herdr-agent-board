@@ -8,11 +8,14 @@
 // The door has checked the Host, the Origin, the master's token and X-Board before they run.
 // `POST /api/node/call`, the other end of the uplink, is this computer's own: nodeCallRoutes,
 // which only the web board's own listener serves (server/app.ts).
+
 import { MAX_BLOB_BYTES } from '../../adapters/bundle-files.ts'
 import { isBranch, isSha } from '../../adapters/fn-git.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { isAgySession } from '../../core/agy.ts'
 import { t } from '../../core/lang.ts'
 import { RELAY_ANSWER_MAX, RELAY_CHUNK_MAX } from '../../core/master-relay.ts'
+import { AGY_CONTINUATION_RECEIPT } from '../../core/node-door.ts'
 import {
   MAX_BRIDGE_RESPONSE_BYTES,
   MAX_BRIDGE_STREAM_BATCH_BYTES,
@@ -43,6 +46,7 @@ import { json, type Route } from '../http.ts'
 import { doorMaster } from '../node-listener.ts'
 
 export interface NodeDoorSources {
+  agyInputAt?: (session: string, digest: string, since: number) => number | undefined
   /** `GET /api/node/status` (services/node/status.ts); null once `node` left config.json. */
   status(): Promise<unknown>
   workdeskReminder?(body: unknown): Promise<unknown>
@@ -200,6 +204,25 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
       },
     },
     ...(o.move ? moveRoutes(o.move) : []),
+    {
+      method: 'POST',
+      path: AGY_CONTINUATION_RECEIPT,
+      async handle(_req, ctx) {
+        const { session, digest, since } = await ctx.body()
+        if (
+          !o.agyInputAt ||
+          typeof session !== 'string' ||
+          !isAgySession(session) ||
+          typeof digest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(digest) ||
+          typeof since !== 'number' ||
+          !Number.isSafeInteger(since) ||
+          since <= 0
+        )
+          return json(400, { error: 'invalid Antigravity receipt query' })
+        return json(200, { found: o.agyInputAt(session, digest, since) !== undefined })
+      },
+    },
     {
       method: 'GET',
       path: WORKDESK_NODE_SESSIONS,

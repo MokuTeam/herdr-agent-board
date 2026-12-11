@@ -1,7 +1,7 @@
 // One session: its detail and changes, its history, and the actions on it (services/actions.ts,
 // services/answer.ts, its card). A session that is gone is a 404 whatever is asked of it, before
 // any guard; what else no route here answers goes on to the page's files and the 405 (main's chain).
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   callEndIdentity,
   callStartIdentity,
@@ -22,7 +22,7 @@ import { paneHolder } from '../../adapters/pane-guard.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
 import { readMoveRecord } from '../../adapters/switch-records.ts'
-import { isAgyItem } from '../../core/agy.ts'
+import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
@@ -46,6 +46,7 @@ import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
 import { scheduleZone } from '../../core/when.ts'
+import { callBoard } from '../../entrypoints/node-call.ts'
 import {
   checkWake,
   focus,
@@ -238,6 +239,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const budget = body.continuationBudgetMs
   const legacyDeadline = body.continuationDeadline
   const continued = budget !== undefined || legacyDeadline !== undefined
+  const agy = continued && body.continuationAgent === AGY_AGENT
   const deadline =
     typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
       ? Date.now() + budget
@@ -245,20 +247,24 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
         ? legacyDeadline
         : null
   const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
+  const exactAgy = (i: Item) => isAgyItem(i) && i.session === item.key && deps.agy.rootSession(i.session) === i.session
+  const exactAgent = (i: Item) => (agy ? exactAgy(i) : isCodexItem(i))
   if (
     continued &&
     (!item.session ||
       item.key !== item.session ||
-      !isCodexSession(item.session) ||
-      !isCodexItem(item) ||
+      !(agy
+        ? nodeConfig(deps.cfg.node) && isAgySession(item.session) && !files.length && body.anyway !== true
+        : isCodexSession(item.session)) ||
+      !exactAgent(item) ||
       !canContinue())
   )
     return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
-  const draft = body.draft === true
+  const draft = agy || body.draft === true
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
-  const free = verifyDelivery && (continued || body.idleOnly === true)
+  const free = agy || (verifyDelivery && (continued || body.idleOnly === true))
   const payload = [
     body.session ?? null,
     body.text,
@@ -266,6 +272,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(anyway ? [true] : []),
     ...(verifyDelivery ? ['verify-delivery', free] : []),
     ...(continued ? [budget ?? legacyDeadline] : []),
+    ...(agy ? [AGY_AGENT] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -277,16 +284,39 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       !fresh ||
       fresh.session !== item.session ||
       (fresh.pane !== item.pane && !moved) ||
-      (continued && (fresh.key !== item.key || !isCodexItem(fresh) || !canContinue()))
+      (continued && (fresh.key !== item.key || !exactAgent(fresh) || !canContinue()))
     )
       return changed(item)
-    return send(deps, fresh, [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n'), {
+    const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
+    return send(deps, fresh, text, {
       look: true,
       anyway,
       verifyDelivery,
       free,
       ...(draft && { draft: true }),
-      ...(continued && { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }),
+      ...(agy
+        ? {
+            requireAgent: AGY_AGENT,
+            canContinueAgy: canContinue,
+            permitAgyDelivery: async () => {
+              if (!canContinue()) return false
+              const digest = createHash('sha256').update(text).digest('hex')
+              const answer = await callBoard(
+                deps.cfg.port,
+                2500,
+              )({
+                cmd: 'thread',
+                argv: ['claim-agy-input', digest],
+                session: item.key,
+                lane: null,
+                files: [],
+              })
+              return answer?.state === 'answered' && answer.code === 0 && canContinue()
+            },
+          }
+        : continued
+          ? { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }
+          : {}),
     })
   })
 }

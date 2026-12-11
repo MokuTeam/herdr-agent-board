@@ -2635,6 +2635,7 @@ export async function startServer({
       // profile bundle its master sends (#506) and a secret given to one of its sinks (#507).
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
+        agyInputAt: deps.agy.userInputAt,
         workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
         bundle: nodeBundle,

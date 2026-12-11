@@ -17,6 +17,7 @@ import {
 import type { ToolCall, TranscriptInfo } from './types.ts'
 
 export const AGY_AGENT = 'agy'
+export const AGY_THREAD_TURN = /^agy(?::[a-f0-9]{64}:\d{1,15})?$/
 export const isAgyItem = (item: { agent?: string | undefined }): boolean => item.agent === AGY_AGENT
 export const isAgySession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 

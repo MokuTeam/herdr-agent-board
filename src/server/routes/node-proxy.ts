@@ -27,10 +27,12 @@
 
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busyForIdle } from '../../core/board.ts'
 import { browserViewOn } from '../../core/browser-view.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { AGY_CONTINUATION_RECEIPT } from '../../core/node-door.ts'
 import {
   type Asked,
   answerHeaders,
@@ -727,6 +729,22 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   return {
     route,
     deviceState,
+    async agyReceipt(key, digest, since) {
+      const at = parseNodeKey(key)
+      if (!at || deviceState(at.device) !== 'online') return
+      const link = app.links.link(at.device)
+      if (!link) return
+      const res = await forward(
+        at.device,
+        link,
+        AGY_CONTINUATION_RECEIPT,
+        jsonInit({ session: at.key, digest, since }),
+        undefined,
+        AbortSignal.timeout(sendMs()),
+      )
+      const answer = await answerOf(res)
+      return res.ok && isRecord(answer) ? answer.found === true : undefined
+    },
     async send(key, text, o): Promise<RemoteSent> {
       const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
@@ -738,11 +756,17 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (state === 'offline') return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const item = app.find(key)
       if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
+      const agy = o.continuationAgent === AGY_AGENT
       if (
         o.continuationBudgetMs !== undefined &&
-        (!isCodexItem(item) || item.session !== at.key || !isCodexSession(at.key))
+        (item.session !== at.key ||
+          !(agy ? isAgyItem(item) && isAgySession(at.key) : isCodexItem(item) && isCodexSession(at.key)))
       )
-        return { ok: false, gone: true, error: 'Codex continuation session changed' }
+        return {
+          ok: false,
+          gone: true,
+          error: agy ? 'Antigravity continuation session changed' : 'Codex continuation session changed',
+        }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
       if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
@@ -763,6 +787,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(o.continuationBudgetMs !== undefined && {
             continuationBudgetMs: o.continuationBudgetMs,
+            ...(agy && { continuationAgent: AGY_AGENT }),
             // Older nodes enforce the original deadline. Updated nodes use their own clock.
             continuationDeadline: Date.now() + o.continuationBudgetMs,
           }),
@@ -774,7 +799,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (res.ok && isRecord(answer) && answer.ok === true)
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
       if (
-        verifyDelivery &&
+        (verifyDelivery || agy) &&
         (limit.aborted || res.status >= 500 || (isRecord(answer) && answer.deliveryUnknown === true))
       )
         return uncertain
