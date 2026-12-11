@@ -197,22 +197,37 @@ test('eventOf: checks each field; an all-day event has dates; a bad time is no e
   assert.equal(d?.end, '2026-11-03')
 })
 
-test('htmlToPlain: block tags become line breaks, entities decode once, plain angle brackets survive', () => {
+test('htmlToPlain: block tags become line breaks, declarations stripped, entities decode once, <word> and http(s) links kept', () => {
   assert.equal(
     htmlToPlain('<h1>Agenda</h1><p>First&nbsp;item<br/>Second line</p><ul><li>One</li><li>Two</li></ul>'),
     'Agenda\n\nFirst item\nSecond line\n\nOne\n\nTwo',
   )
-  // single-pass entity decoding: &lt;script&gt; stays literal text; real <script> is stripped
+  // single-pass entity decoding: &lt;script&gt; stays literal text; real <script> and declarations are stripped
   assert.equal(
-    htmlToPlain('<script>evil()</script><style>.x{}</style><!-- hidden -->Check &lt;script&gt; &amp;lt; and a &lt; b'),
-    'Check <script> &lt; and a < b',
+    htmlToPlain(
+      '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2//EN"><?xml:namespace prefix = o ?><![if !supportLists]>1. <![endif]><head><title>Ignored</title></head><script>evil()</script><style>.x{}</style><!-- hidden -->Check &lt;script&gt; &amp;lt; and a &lt; b',
+    ),
+    '1. Check <script> &lt; and a < b',
   )
+  assert.equal(htmlToPlain('Reply <yes> or <no>'), 'Reply <yes> or <no>')
   assert.equal(
     htmlToPlain('Contact <alice@example.com> or <https://example.com/a> when 2 < 3 &amp; 4 &#x26; 5 &#38; 6'),
     'Contact <alice@example.com> or <https://example.com/a> when 2 < 3 & 4 & 5 & 6',
   )
+  assert.equal(
+    htmlToPlain(
+      '<a href="https://example.com/doc?a=1&amp;b=2">Design doc</a>, <a href="https://example.com">https://example.com</a>, <a href="javascript:alert(1)">Click</a>',
+    ),
+    'Design doc (https://example.com/doc?a=1&b=2), https://example.com, Click',
+  )
   assert.equal(htmlToPlain('Dash: &ndash; and &mdash;').includes('\u2013'), true)
   assert.equal(htmlToPlain('x'.repeat(MAX_DESCRIPTION + 50)).length, MAX_DESCRIPTION)
+  // linear time on adversarial 100 KB inputs
+  for (const bad of ['<!--'.repeat(25_000), '<script>'.repeat(15_000), '<a '.repeat(35_000), '<a>'.repeat(35_000)]) {
+    const t0 = performance.now()
+    htmlToPlain(bad)
+    assert.ok(performance.now() - t0 < 250)
+  }
 })
 
 test('eventOf: checks description, organizer and people; excludes resources, caps and preserves old caches', () => {
@@ -735,6 +750,14 @@ test('icsEvents: Outlook-shaped, Google-shaped and limited-details VEVENTs', () 
     'DTEND:20261104T133000Z',
     'SUMMARY:Busy',
     'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:outlook-alt',
+    'DTSTART:20261104T140000Z',
+    'DTEND:20261104T143000Z',
+    'SUMMARY:Outlook Alt',
+    'DESCRIPTION:   ',
+    'X-ALT-DESC;FMTTYPE=text/html:<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2//EN"><html><head><title>x</title></head><body><?xml:namespace prefix = o ?><p class=MsoNormal><![if !supportLists]>1. <![endif]>Kickoff notes<o:p>&nbsp;</o:p></p></body></html>',
+    'END:VEVENT',
   )
   const evs = icsEvents(text, {
     ...win('2026-11-04T00:00:00Z', '2026-11-05T00:00:00Z'),
@@ -743,8 +766,12 @@ test('icsEvents: Outlook-shaped, Google-shaped and limited-details VEVENTs', () 
   const outlook = evs.find(e => e.id === 'outlook-1')
   const google = evs.find(e => e.id === 'google-ics-1')
   const busy = evs.find(e => e.id === 'outlook-busy')
+  const alt = evs.find(e => e.id === 'outlook-alt')
 
-  assert.equal(outlook?.description, 'Agenda\nReview Q4\n\nJoin: Teams')
+  assert.equal(
+    outlook?.description,
+    'Agenda\nReview Q4\n\nJoin: Teams (https://teams.microsoft.com/l/meetup-join/19%3ameeting_X/0)',
+  )
   assert.deepEqual(outlook?.organizer, { name: 'Smith, Bob', email: 'bob@example.com' })
   assert.deepEqual(outlook?.people, [
     { name: 'Alice Example', email: 'alice@example.com', response: 'accepted' },
@@ -765,6 +792,8 @@ test('icsEvents: Outlook-shaped, Google-shaped and limited-details VEVENTs', () 
   assert.equal(busy?.organizer, undefined)
   assert.equal(busy?.people, undefined)
   assert.equal(busy?.attendees, undefined)
+
+  assert.equal(alt?.description, '1. Kickoff notes')
 })
 
 test('googleEvents: the short form (ID on the head line), no events, and the arguments it is asked with', () => {

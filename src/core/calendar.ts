@@ -22,6 +22,7 @@ export type EventKind = 'default' | 'workingLocation' | 'outOfOffice' | 'focusTi
 
 export const MAX_DESCRIPTION = 8_000
 export const MAX_PEOPLE = 200
+const MAX_RAW_HTML = 128_000
 
 /** A person on a calendar event (organizer or attendee). */
 export interface CalPerson {
@@ -162,30 +163,236 @@ function cleanPlain(text: string, max = MAX_DESCRIPTION): string {
   return plain.length > max ? plain.slice(0, max) : plain
 }
 
-/** HTML description converted to plain text: block tags and breaks become newlines, entities decoded once. */
-export function htmlToPlain(raw: string, max = MAX_DESCRIPTION): string {
-  const stripped = raw
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(?:br|hr)\s*\/?>/gi, '\n')
-    .replace(
-      /<\/?(?:p|div|li|tr|h[1-6]|blockquote|pre|section|article|header|footer|ul|ol|table|thead|tbody|dt|dd)\b[^>]*>/gi,
-      '\n',
-    )
-    .replace(/<\/?t[dh]\b[^>]*>/gi, ' ')
-    .replace(
-      /<\/?(?!(?:https?|mailto|ftp|tel):)(?:[a-zA-Z][a-zA-Z0-9-]*|[a-zA-Z]{1,4}:[a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])[^>]*>/g,
-      '',
-    )
-  const decoded = stripped.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, dec, hex, named) => {
+const SKIP_TAGS = new Set(['script', 'style', 'head', 'xml'])
+const BLOCK_TAGS = new Set([
+  'br',
+  'hr',
+  'p',
+  'div',
+  'li',
+  'tr',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'pre',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'ul',
+  'ol',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'dt',
+  'dd',
+  'dl',
+  'address',
+  'main',
+  'nav',
+  'aside',
+  'figure',
+  'figcaption',
+])
+const CELL_TAGS = new Set(['td', 'th'])
+const INLINE_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'bdi',
+  'bdo',
+  'big',
+  'body',
+  'button',
+  'caption',
+  'center',
+  'cite',
+  'code',
+  'col',
+  'colgroup',
+  'data',
+  'del',
+  'dfn',
+  'em',
+  'font',
+  'html',
+  'i',
+  'img',
+  'input',
+  'ins',
+  'kbd',
+  'label',
+  'link',
+  'mark',
+  'meta',
+  'nobr',
+  'noscript',
+  'q',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strike',
+  'strong',
+  'sub',
+  'sup',
+  'time',
+  'title',
+  'tt',
+  'u',
+  'var',
+  'wbr',
+])
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, dec, hex, named) => {
     if (dec || hex) {
       const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16)
       return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : m
     }
     return NAMED_ENTITIES[String(named).toLowerCase()] ?? m
   })
-  return cleanPlain(decoded, max)
+}
+
+/** HTML description converted to plain text in linear time: declarations/scripts stripped, block tags become newlines, entities decoded once, http(s) anchor URLs preserved. */
+export function htmlToPlain(raw: string, max = MAX_DESCRIPTION): string {
+  const src = raw.length > MAX_RAW_HTML ? raw.slice(0, MAX_RAW_HTML) : raw
+  const lower = src.toLowerCase()
+  const lastGt = src.lastIndexOf('>')
+  const out: string[] = []
+  let linkHref: string | null = null
+  let linkBuf: string[] = []
+
+  const emit = (s: string) => {
+    if (!s) return
+    if (linkHref !== null) linkBuf.push(s)
+    else out.push(s)
+  }
+
+  const flushLink = () => {
+    if (linkHref === null) return
+    const href = linkHref
+    const inner = linkBuf.join('')
+    linkHref = null
+    linkBuf = []
+    const trimmed = inner.trim()
+    if (!trimmed) {
+      out.push(href)
+      return
+    }
+    const bare = href.replace(/\/$/, '').toLowerCase()
+    out.push(trimmed.toLowerCase().includes(bare) ? inner : `${inner} (${href})`)
+  }
+
+  let i = 0
+  while (i < src.length) {
+    const lt = src.indexOf('<', i)
+    if (lt === -1) {
+      emit(decodeEntities(src.slice(i)))
+      break
+    }
+    if (lt > i) emit(decodeEntities(src.slice(i, lt)))
+    if (lt >= lastGt) {
+      emit(decodeEntities(src.slice(lt)))
+      break
+    }
+    if (src.startsWith('<!--', lt)) {
+      const end = src.indexOf('-->', lt + 4)
+      if (end === -1) break
+      i = end + 3
+      continue
+    }
+    if (src[lt + 1] === '!' || src[lt + 1] === '?') {
+      const gt = src.indexOf('>', lt + 2)
+      if (gt === -1) {
+        emit(decodeEntities(src.slice(lt)))
+        break
+      }
+      const nextLt = src.indexOf('<', lt + 2)
+      if (nextLt !== -1 && nextLt < gt) {
+        emit(decodeEntities(src.slice(lt, nextLt)))
+        i = nextLt
+        continue
+      }
+      i = gt + 1
+      continue
+    }
+    const gt = src.indexOf('>', lt + 1)
+    if (gt === -1) {
+      emit(decodeEntities(src.slice(lt)))
+      break
+    }
+    const nextLt = src.indexOf('<', lt + 1)
+    if (nextLt !== -1 && nextLt < gt) {
+      emit(decodeEntities(src.slice(lt, nextLt)))
+      i = nextLt
+      continue
+    }
+    const inside = src.slice(lt + 1, gt)
+    const tagMatch = /^(\/?)([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/]|$)/.exec(inside)
+    if (!tagMatch) {
+      emit(decodeEntities(src.slice(lt, gt + 1)))
+      i = gt + 1
+      continue
+    }
+    const isClose = tagMatch[1] === '/'
+    const name = (tagMatch[2] as string).toLowerCase()
+    const selfClosing = !isClose && inside.trimEnd().endsWith('/')
+    const isNsTag = /^[a-z]{1,4}:[a-z][a-z0-9_-]*$/.test(name)
+    if (SKIP_TAGS.has(name)) {
+      if (!isClose && !selfClosing) {
+        const closeIdx = lower.indexOf(`</${name}`, gt + 1)
+        if (closeIdx === -1) break
+        const closeGt = src.indexOf('>', closeIdx + 2 + name.length)
+        if (closeGt === -1) break
+        i = closeGt + 1
+      } else {
+        i = gt + 1
+      }
+      continue
+    }
+    if (BLOCK_TAGS.has(name)) {
+      flushLink()
+      emit('\n')
+      i = gt + 1
+      continue
+    }
+    if (CELL_TAGS.has(name)) {
+      flushLink()
+      emit(' ')
+      i = gt + 1
+      continue
+    }
+    if (name === 'a') {
+      if (isClose) {
+        flushLink()
+      } else if (!selfClosing) {
+        flushLink()
+        const attrMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(inside.slice(tagMatch[0].length))
+        const rawHref = attrMatch ? (attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? '') : ''
+        const href = rawHref ? webAddress(decodeEntities(rawHref)) : null
+        if (href) {
+          linkHref = href
+          linkBuf = []
+        }
+      }
+      i = gt + 1
+      continue
+    }
+    if (INLINE_TAGS.has(name) || isNsTag) {
+      i = gt + 1
+      continue
+    }
+    emit(decodeEntities(src.slice(lt, gt + 1)))
+    i = gt + 1
+  }
+  flushLink()
+  return cleanPlain(out.join(''), max)
 }
 
 /**

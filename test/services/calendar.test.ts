@@ -861,6 +861,7 @@ test('board cal push and sources: a push source’s events taken from a file; ea
   )
   const list = await cal(cfg, ['list'])
   assert.equal(list.out[0], 'Wed 2026-11-04')
+  assert.match(list.out.join('\n'), /Pushed · \[Laptop\]/)
   assert.match(list.out.at(-1) as string, /^sources: laptop synced just now; home synced never$/)
   const sources = await cal(cfg, ['sources'])
   assert.match(sources.out[2] as string, /^home · ics · home · read only · no address yet · 0 events, synced never$/)
