@@ -378,10 +378,12 @@ function moveStartCard(
     profile ?? (typeof prior?.profileWant === 'string' && prior.profileWant ? prior.profileWant : undefined)
   const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
   const parent = typeof prior?.parent === 'string' && prior.parent ? prior.parent : undefined
-  const cardName = name ?? (typeof prior?.name === 'string' && prior.name ? prior.name : undefined)
+  const priorName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
+  const userRenamed = !!priorName && !!name && priorName !== name
+  const cardName = priorName ?? name
   const existing = readCard(target)
   const patch = {
-    ...(cardName && { name: cardName }),
+    ...(cardName && !existing?.name && { name: cardName }),
     ...(category && (forceCategory || !existing?.category) && { category }),
     ...(profileWant && { profileWant }),
     ...(modelWant && { modelWant }),
@@ -389,7 +391,9 @@ function moveStartCard(
     ...(prior?.serviceStartBy && { serviceStartBy: prior.serviceStartBy }),
   }
   if (Object.keys(patch).length) writeCard(target, patch)
-  if (prior && carded !== target && Object.keys(prior).every(k => START_ONLY.includes(k))) removeCard(carded)
+  const keepRenamed = userRenamed && !!existing?.name
+  if (prior && carded !== target && !keepRenamed && Object.keys(prior).every(k => START_ONLY.includes(k)))
+    removeCard(carded)
 }
 
 /**
@@ -663,9 +667,10 @@ export async function spawnAgent(
   // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
   const writeCategory =
     cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
-  if (carded && (cardName || profile || o.model || parent || writeCategory || o.fork))
+  const writeCardName = cardName && (carded ? !readCard(carded)?.name : false) ? cardName : undefined
+  if (carded && (writeCardName || profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
-      ...(cardName && { name: cardName }),
+      ...(writeCardName && { name: writeCardName }),
       ...(writeCategory && { category: writeCategory }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
@@ -776,10 +781,12 @@ export async function spawnAgent(
     if (!o.resume && carded && carded !== session)
       moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
     else if (!o.resume && (cardName || o.model || cardCategory)) {
-      const cat = cardCategory && (o.lane || !readCard(session)?.category) ? cardCategory : undefined
-      if (cardName || o.model || cat)
+      const existing = readCard(session)
+      const cat = cardCategory && (o.lane || !existing?.category) ? cardCategory : undefined
+      const writeName = cardName && !existing?.name ? cardName : undefined
+      if (writeName || o.model || cat)
         writeCard(session, {
-          ...(cardName && { name: cardName }),
+          ...(writeName && { name: writeName }),
           ...(o.model && { modelWant: o.model }),
           ...(cat && { category: cat }),
         })
@@ -961,10 +968,12 @@ async function cardCodex(
   for (let i = 0; i < 20; i++) {
     const { session } = await paneInfo(pane, 5000).catch(() => ({ session: null }))
     if (session) {
-      const cat = category && (forceCategory || !readCard(session)?.category) ? category : undefined
-      if (name || model || cat)
+      const existing = readCard(session)
+      const cat = category && (forceCategory || !existing?.category) ? category : undefined
+      const writeName = name && !existing?.name ? name : undefined
+      if (writeName || model || cat)
         writeCard(session, {
-          ...(name && { name }),
+          ...(writeName && { name: writeName }),
           ...(model && { modelWant: model }),
           ...(cat && { category: cat }),
         })
