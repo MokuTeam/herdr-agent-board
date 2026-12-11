@@ -51,6 +51,7 @@ import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
 import type { AgentStatus, Attention, Card, Config, Item, Pin, ToolCall, TranscriptInfo } from '../core/types.ts'
 import { agySleeperPane } from '../core/wake/agy.ts'
+import { linkedWorktree } from '../core/wake/freed.ts'
 import { piSleeperPane } from '../core/wake/pi.ts'
 import { asciiKey, keyFor } from '../core/wake/topics.ts'
 import { scheduleZone } from '../core/when.ts'
@@ -330,6 +331,7 @@ type Base = Pick<
   | 'agent'
   | 'name'
   | 'cwd'
+  | 'worktreeCwd'
   | 'status'
   | 'sleeping'
   | 'focused'
@@ -383,6 +385,14 @@ export async function collect(
   const live = deps.homes.liveSessions(dirs)
   const cards = allCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
+  // #310: the worktree a workspace is linked to, where its sessions work. herdr says it for a
+  // workspace of `herdr worktree open`; a plain one and a repository's main checkout say nothing.
+  const worktrees = new Map(
+    snap.workspaces.flatMap(w => {
+      const tree = linkedWorktree(w.worktree)
+      return tree ? [[w.workspace_id, tree.path] as const] : []
+    }),
+  )
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
   const now = Date.now()
   const stuckMin = bgTaskStuckMin(cfg.bgTaskStuckMin)
@@ -648,6 +658,7 @@ export async function collect(
       ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
       : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
+    const worktreeCwd = worktrees.get(p.workspace_id ?? '') ?? ''
     add(
       {
         key,
@@ -657,6 +668,9 @@ export async function collect(
         agent: p.agent,
         name,
         cwd: p.cwd ?? reg?.cwd ?? '',
+        // #310: the folder of the worktree herdr linked its workspace to, which is where the agent
+        // in it works while its pane stands in the repository's main checkout.
+        ...(worktreeCwd && { worktreeCwd }),
         status,
         sleeping: false,
         focused: p.pane_id === snap.focused_pane_id,

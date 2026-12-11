@@ -17,7 +17,9 @@ import { t } from '../core/lang.ts'
 import { isRefusedProgram } from '../core/launch/launcher-command.ts'
 import { sameDir } from '../core/launch/names.ts'
 import {
+  type CallFolder,
   callCommand,
+  callFolder,
   callHarnessOf,
   callLink,
   type MokupilotLauncher,
@@ -144,7 +146,10 @@ export function callProfileEnv(
  */
 export async function startCall(
   cfg: Partial<Config>,
-  item: Pick<Item, 'agent' | 'session' | 'cwd' | 'transcript' | 'profile' | 'profileFolder'> | null | undefined,
+  item:
+    | Pick<Item, 'agent' | 'session' | 'cwd' | 'worktreeCwd' | 'transcript' | 'profile' | 'profileFolder'>
+    | null
+    | undefined,
   {
     platform = process.platform,
     env = process.env,
@@ -195,16 +200,13 @@ export async function startCall(
     }
   // --resume finds a session only from its own folder: the transcript says which that is.
   // For a node call (#618), the folder lives on the node and was verified there.
-  const effectiveCwd = nodeCall
-    ? nodeCall.cwd
-    : isClaude
-      ? await (async () => {
-          const recorded = (item.transcript && (await cwdOf(item.transcript))) || item.cwd || ''
-          return recorded && isDir(recorded) ? recorded : ''
-        })()
-      : item.cwd && isDir(item.cwd)
-        ? item.cwd
-        : ''
+  const recorded = !nodeCall && isClaude ? (item.transcript && (await cwdOf(item.transcript))) || item.cwd || '' : ''
+  // #310: a session of a linked worktree is called in that worktree, never in the main checkout.
+  const folder: CallFolder = nodeCall
+    ? { cwd: nodeCall.cwd }
+    : callFolder({ worktree: item.worktreeCwd || '', recorded, cwd: item.cwd || '' }, isDir)
+  if ('gone' in folder) return { ok: false, error: t('mokupilot.err.worktreeGone', { folder: folder.gone }), ...where }
+  const effectiveCwd = folder.cwd
   // The viewer's MokuPilot runs the fork here over ssh, from this folder: nothing starts here.
   if (!launcher || launcher.state === 'link') {
     if (nodeCall) return { ok: false, error: t('mokupilot.err.nodeLink'), ...where }
