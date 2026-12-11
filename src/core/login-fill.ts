@@ -4,10 +4,11 @@
 // between them, Return after if asked); the board reads which page has the focus itself, and the
 // card goes under "needs you" with that site, what will be typed and the vault's matches (names and
 // usernames only, once the vault is open). The owner approves with the vault's master password
-// (never kept; the vault may stay open in the board's memory for an hour) or declines; the board
-// types the values by keys and locks the vault again. The agent learns ok, declined, expired, no
-// match, or why it did not go through, never a value. The rules here; the life of a request is
-// services/login-fill.ts. Pure, with no node: import: the page uses its types.
+// (never kept; the vault may stay open in the board's memory for the hours the owner picks, up to
+// KEEP_MAX_HOURS) or declines; the board types the values by keys and locks the vault again. The
+// agent learns ok, declined, expired, no match, or why it did not go through, never a value. The
+// rules here; the life of a request is services/login-fill.ts. Pure, with no node: import: the
+// page uses its types.
 import { DESK_KEYED } from './desktop.ts'
 
 export const FILL_FIELDS = ['username', 'password', 'totp'] as const
@@ -15,10 +16,26 @@ export type FillField = (typeof FILL_FIELDS)[number]
 
 /** How long a request waits for the owner. */
 export const FILL_EXPIRES_MS = 10 * 60_000
-/** The vault kept open after an approval with "keep unlocked". */
-export const HOLD_MS = 60 * 60_000
+/** One hour of the vault kept open after an approval: the owner picks how many (KEEP_HOURS). */
+export const KEEP_HOUR_MS = 60 * 60_000
+/** How long the owner may keep the vault unlocked, as the forms offer it, in hours; 0: not kept. */
+export const KEEP_HOURS = [0, 1, 2, 4, 8] as const
+/** The longest the vault is kept unlocked, in hours: more is cut to it. */
+export const KEEP_MAX_HOURS = 8
 /** The vault open while the owner picks among several matches, then locked again. */
 export const PICK_MS = 5 * 60_000
+
+/**
+ * An approval's `keep` as the hours the vault stays unlocked for the owner: a whole number from 1,
+ * more than KEEP_MAX_HOURS cut to it; `true` (a page from before the choice) one hour; false, 0 or
+ * missing not kept (0: the request's own short hold). Anything else null: no answer the board takes.
+ */
+export function keepHours(v: unknown): number | null {
+  if (v === undefined || v === false || v === 0) return 0
+  if (v === true) return 1
+  if (typeof v === 'number' && Number.isInteger(v) && v > 0) return Math.min(v, KEEP_MAX_HOURS)
+  return null
+}
 
 /** A request's end: typed, declined, expired, the vault has no login for the site, or why not. */
 export type FillStatus = 'pending' | 'ok' | 'declined' | 'expired' | 'nomatch' | 'failed'

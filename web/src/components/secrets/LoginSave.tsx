@@ -1,10 +1,10 @@
 // A login the owner typed in an agent's browser, offered to their vault (src/core/login-save.ts),
 // on the board's own server, answered in the session sheet: the site they signed in on and the
 // username (read by the board), whether it is a new login or a password to update; the vault's
-// master password (masked, kept in this form's state only, cleared once the board answers), "keep
-// it unlocked for an hour", Save or Decline. One POST to /api/vault/save/<id>, which only the
-// domain's login reaches. The password the owner typed is never shown here, nor anywhere but the
-// board's own memory until they answer.
+// master password (masked, kept in this form's state only, cleared once the board answers), how
+// long to keep it unlocked (VaultKeep.tsx), Save or Decline. One POST to /api/vault/save/<id>,
+// which only the domain's login reaches. The password the owner typed is never shown here, nor
+// anywhere but the board's own memory until they answer.
 import { useState } from 'react'
 import type { LoginSaveView } from '../../../../src/core/login-save.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -13,6 +13,7 @@ import { useT } from '../../i18n/I18nProvider.tsx'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { SpinQa } from '../questions/QuestionForm.tsx'
+import { useVaultKeep, VaultKeep } from './VaultKeep.tsx'
 
 const isView = (v: unknown): v is LoginSaveView =>
   typeof v === 'object' &&
@@ -65,7 +66,7 @@ function LoginSave({ request: r }: { request: LoginSaveView }) {
   const { canEdit, toast, now } = useBoardContext()
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
-  const [keep, setKeep] = useState(false)
+  const [keep, setKeep] = useVaultKeep()
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const sending = status.kind === 'sending'
   const expired = now >= r.expires
@@ -174,10 +175,7 @@ function LoginSave({ request: r }: { request: LoginSaveView }) {
                 />
               </label>
             )}
-            <label className="qa-opt">
-              <input type="checkbox" checked={keep} disabled={locked} onChange={e => setKeep(e.target.checked)} />
-              <span>{t('fill.form.keep')}</span>
-            </label>
+            <VaultKeep value={keep} disabled={locked} onChange={setKeep} />
           </>
         )}
       </div>

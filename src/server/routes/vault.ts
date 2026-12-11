@@ -12,7 +12,8 @@
 // core/vault.ts vaultOwnerPath), guarded as the board's other changes:
 //   POST /api/vault/fill/<id>  { op: 'approve', password?, code?, keep? } | { op: 'pick', item } |
 //        { op: 'decline' }: the master password goes to bw's stdin and nowhere else; no answer, log
-//        or error here holds it, nor anything typed
+//        or error here holds it, nor anything typed. `keep`: the hours the vault stays open for
+//        the owner, 1-8 (more cut to 8; true is 1, false or 0 not kept); /api/vault/save/<id> alike
 //   POST /api/vault/lock       the vault kept open: locked now
 import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'

@@ -16,7 +16,7 @@ import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from '../adapters/paths.ts'
 import { t } from '../core/lang.ts'
-import { HOLD_MS } from '../core/login-fill.ts'
+import { KEEP_HOUR_MS, keepHours } from '../core/login-fill.ts'
 import {
   type Caught,
   caughtLogin,
@@ -81,7 +81,7 @@ export interface LoginSaves {
   capture(pane: string, c: Caught): Promise<void>
   approve(id: string, b: { password?: unknown; code?: unknown; keep?: unknown }): Promise<Answer>
   decline(id: string): Answer
-  /** The vault kept open by "keep unlocked": locked now (shared with the login fill). */
+  /** The vault kept open for the hours the owner picked: locked now (shared with the login fill). */
   lockNow(): Promise<void>
   /** What the card of `item` shows: its pending offers, under "needs you". */
   card(item: Item): Partial<Item>
@@ -285,10 +285,12 @@ export function createLoginSaves(o: LoginSaveOptions): LoginSaves {
     },
 
     async approve(id, b) {
+      // hours to keep the vault open for the owner (0: this offer's own short hold); no number of hours: no answer
+      const keep = keepHours(b.keep)
+      if (keep === null) return { status: 400, body: { ok: false, error: t('save.err.op') } }
       const got = pendingOf(id)
       if ('refused' in got) return got.refused
       const r = got
-      const keep = b.keep === true
       let session = hold.session(r.id)
       if (!session) {
         const password = typeof b.password === 'string' ? b.password : ''
@@ -306,7 +308,7 @@ export function createLoginSaves(o: LoginSaveOptions): LoginSaves {
         }
         firstLogin = false
         session = opened.session
-        hold.hold(session, keep ? HOLD_MS : WRITE_MS, keep ? null : r.id)
+        hold.hold(session, keep ? keep * KEEP_HOUR_MS : WRITE_MS, keep ? null : r.id)
       }
       return write(r, session)
     },

@@ -1,10 +1,10 @@
 // The one open vault, shared by the login fill (services/login-fill.ts) and the login save
 // (services/login-save.ts): there is one Bitwarden CLI with one data file, so there is one unlock.
 // A request opens it with the master password (services/vault.ts) and holds the session here, in
-// the board's memory only: kept for the owner ("keep unlocked for an hour", `for` null, every
-// request sees it), or for that one request's own turn, locked again after its time. The session
-// bw gives is never logged, said or written; a board restart forgets it, and the vault locks as the
-// board starts again (services/vault.ts).
+// the board's memory only: kept for the owner (for the hours they picked, core/login-fill.ts
+// keepHours, `for` null, every request sees it), or for that one request's own turn, locked again
+// after its time. The session bw gives is never logged, said or written; a board restart forgets
+// it, and the vault locks as the board starts again (services/vault.ts).
 import type { Vault } from './vault.ts'
 
 export interface VaultHold {
@@ -12,7 +12,7 @@ export interface VaultHold {
   session(id: string): string | null
   /** The vault kept open for the owner until then (not for one request): the card's `unlockedUntil`; null otherwise. */
   keptUntil(): number | null
-  /** Holds the session open for `ms`: for every request (`forId` null, "keep unlocked") or for one only. */
+  /** Holds the session open for `ms`: for every request (`forId` null, kept for the owner) or for one only. */
   hold(session: string, ms: number, forId: string | null): void
   /** Locked again, unless it is kept open for longer than `forId` needs it (a request settling locks only its own). */
   lock(forId?: string): Promise<void>

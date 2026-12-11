@@ -1,6 +1,7 @@
 // A login fill's rules (core/login-fill.ts): what an agent may ask, the site and the page's host,
 // the keys typed (a Tab between values, Return when asked, nothing at all for a character no key
-// types), what the agent is told (never a value), and `board browser login`'s words.
+// types), what the agent is told (never a value), `board browser login`'s words, and how long the
+// owner keeps the vault unlocked.
 import { describe, expect, test } from 'bun:test'
 import {
   charKeysym,
@@ -8,6 +9,8 @@ import {
   fillFields,
   fillKeys,
   fillResult,
+  KEEP_HOURS,
+  keepHours,
   loginArgs,
   matchUrl,
   onSite,
@@ -105,5 +108,21 @@ describe('board browser login’s words', () => {
     expect(loginArgs(['--fields']).ok).toBe(false)
     expect(loginArgs(['--fields', 'pin']).ok).toBe(false)
     expect(loginArgs(['hunter2']).ok).toBe(false)
+  })
+})
+
+describe('how long the owner keeps the vault unlocked', () => {
+  test('hours from 1, more than 8 cut to 8; true (an older page) one hour; false, 0 or missing not kept', () => {
+    expect(KEEP_HOURS).toEqual([0, 1, 2, 4, 8])
+    for (const h of [1, 2, 3, 4, 8]) expect(keepHours(h)).toBe(h)
+    expect(keepHours(9)).toBe(8)
+    expect(keepHours(1000)).toBe(8)
+    expect(keepHours(true)).toBe(1)
+    for (const v of [false, 0, undefined]) expect([v, keepHours(v)]).toEqual([v, 0])
+  })
+
+  test('anything else is no answer', () => {
+    for (const v of [null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', 'true', [], {}])
+      expect([v, keepHours(v)]).toEqual([v, null])
   })
 })

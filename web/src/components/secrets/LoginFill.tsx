@@ -1,9 +1,9 @@
 // A login fill an agent asks for (src/core/login-fill.ts), on the board's own server, answered in
 // the session sheet: the site its browser has in front (read by the board), the field with the
 // focus, what will be typed, the vault's matches once it is open; the vault's master password
-// (masked, kept in this form's state only, cleared once the board answers), "keep it unlocked for
-// an hour", Fill in or Decline; with several matches, the one to fill in. One POST to
-// /api/vault/fill/<id>, which only the domain's login reaches.
+// (masked, kept in this form's state only, cleared once the board answers), how long to keep it
+// unlocked (VaultKeep.tsx), Fill in or Decline; with several matches, the one to fill in. One POST
+// to /api/vault/fill/<id>, which only the domain's login reaches.
 import { useState } from 'react'
 import type { FillField, LoginFillView } from '../../../../src/core/login-fill.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -12,6 +12,7 @@ import { useT } from '../../i18n/I18nProvider.tsx'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { SpinQa } from '../questions/QuestionForm.tsx'
+import { useVaultKeep, VaultKeep } from './VaultKeep.tsx'
 
 const isView = (v: unknown): v is LoginFillView =>
   typeof v === 'object' &&
@@ -71,7 +72,7 @@ function LoginFill({ request: r }: { request: LoginFillView }) {
   const { canEdit, toast, now } = useBoardContext()
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
-  const [keep, setKeep] = useState(false)
+  const [keep, setKeep] = useVaultKeep()
   const [picked, setPicked] = useState('')
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const sending = status.kind === 'sending'
@@ -222,10 +223,7 @@ function LoginFill({ request: r }: { request: LoginFillView }) {
                   />
                 </label>
               )}
-              <label className="qa-opt">
-                <input type="checkbox" checked={keep} disabled={locked} onChange={e => setKeep(e.target.checked)} />
-                <span>{t('fill.form.keep')}</span>
-              </label>
+              <VaultKeep value={keep} disabled={locked} onChange={setKeep} />
             </>
           )}
         </div>

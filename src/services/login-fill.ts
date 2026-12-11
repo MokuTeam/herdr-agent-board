@@ -4,8 +4,9 @@
 // (services/vault.ts opens it with the Bitwarden CLI) or declines; the board finds the login for that
 // page, the owner picks one where several match, the board checks the page with the focus is still
 // that site and types the values by keys (services/desktop.ts typeKeys), then locks the vault (or
-// keeps it open in this process's memory for an hour, as the owner said). The agent is told how
-// it ended by a board reminder (browser_fill_login) or reads it (`board browser login` waits).
+// keeps it open in this process's memory for the hours the owner picked, core/login-fill.ts
+// keepHours). The agent is told how it ended by a board reminder (browser_fill_login) or reads it
+// (`board browser login` waits).
 //
 // Requests live in this process's memory only (a board restart forgets them, and the vault is
 // locked as it starts again); no value is ever on a card, in the payload, an answer, a log or the
@@ -25,7 +26,8 @@ import {
   fieldWord,
   fillKeys,
   fillResult,
-  HOLD_MS,
+  KEEP_HOUR_MS,
+  keepHours,
   type LoginFillView,
   matchUrl,
   onSite,
@@ -92,7 +94,7 @@ export interface LoginFills {
   approve(id: string, b: { password?: unknown; code?: unknown; keep?: unknown }): Promise<Answer>
   pick(id: string, item: unknown): Promise<Answer>
   decline(id: string): Answer
-  /** The vault kept open by "keep unlocked": locked now. */
+  /** The vault kept open for the hours the owner picked: locked now. */
   lockNow(): Promise<void>
   /** What the card of `item` shows: its pending requests, under "needs you". */
   card(item: Item): Partial<Item>
@@ -347,10 +349,12 @@ export function createLoginFills(o: LoginFillOptions): LoginFills {
     },
 
     async approve(id, b) {
+      // hours to keep the vault open for the owner (0: this request's own short hold); no number of hours: no answer
+      const keep = keepHours(b.keep)
+      if (keep === null) return { status: 400, body: { ok: false, error: t('fill.err.op') } }
       const got = pendingOf(id)
       if ('refused' in got) return got.refused
       const r = got
-      const keep = b.keep === true
       let session = hold.session(r.id)
       if (!session) {
         const password = typeof b.password === 'string' ? b.password : ''
@@ -369,7 +373,7 @@ export function createLoginFills(o: LoginFillOptions): LoginFills {
         }
         firstLogin = false
         session = opened.session
-        hold.hold(session, keep ? HOLD_MS : PICK_MS, keep ? null : r.id)
+        hold.hold(session, keep ? keep * KEEP_HOUR_MS : PICK_MS, keep ? null : r.id)
       }
       r.stage = 'busy'
       o.onChange()

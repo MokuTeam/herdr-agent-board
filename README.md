@@ -5099,8 +5099,9 @@ keys are copied for it) and run `claude` once to sign in; `herdr` attaches to th
   opens it. An agent asks with `browser_fill_login` (or `board browser login [--fields
   username,password,totp] [--enter]`) for a login typed into the field that has the focus in its
   browser: the board reads which page that is itself, its card goes under "needs you" with the site
-  and what will be typed; you approve with the vault's master password (never kept; "keep unlocked
-  for an hour" holds the Bitwarden CLI's session in the board's memory only), pick a login when
+  and what will be typed; you approve with the vault's master password (never kept; "Keep the vault
+  unlocked" for 1, 2, 4 or 8 hours, the last choice remembered in that browser, holds the Bitwarden
+  CLI's session in the board's memory only, until a restart), pick a login when
   several match, or decline. The board types the values by keys (no clipboard) and locks the vault
   again; the agent hears only whether it was typed. Anything typed into a page can be read back by
   the agent's DevTools: approve only for the site you see on the card. The board's backup does not

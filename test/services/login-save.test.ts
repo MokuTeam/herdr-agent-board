@@ -1,7 +1,8 @@
 // A login save's life (services/login-save.ts) with a vault of the test's own: a sign-in the
 // watcher caught becomes an offer on the card under "needs you" (the site and the username only),
 // approved with the master password wrong or right, a new login created or an existing one's
-// password updated or found the same, declined, expired, "keep unlocked" shared with the fill, the
+// password updated or found the same, declined, expired, kept unlocked for the hours picked and
+// shared with the fill, the
 // vault locked again; and no value of the password caught, nor of the master password, in anything
 // the card, an answer, the audit or the log gets.
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
@@ -228,6 +229,45 @@ describe('the vault kept open, shared with the fill', () => {
     expect(ok.body).toEqual({ ok: true, result: 'updated' })
     // no master password was asked: no unlock in this stretch beyond the test's own
     expect(s.bw.filter(c => c === 'unlock')).toEqual(['unlock'])
+  })
+
+  test('kept for the hours picked: 2 h holds 2 h, 9 is cut to 8, true (an older page) 1 h; not kept: locked again', async () => {
+    const HOUR = 60 * 60_000
+    for (const [keep, hours] of [
+      [2, 2],
+      [9, 8],
+      [true, 1],
+    ] as const) {
+      const s = setup()
+      await s.saves.capture('p1', { url: 'https://acme.test/in', username: 'bot@acme.test', password: CAUGHT })
+      const id = s.saves.card(item()).loginSave?.[0]?.id as string
+      expect(await s.saves.approve(id, { password: MASTER, keep })).toMatchObject({ body: { result: 'saved' } })
+      expect([keep, s.bw.includes('lock'), s.hold.keptUntil()]).toEqual([keep, false, 2_000_000 + hours * HOUR])
+      s.tick(hours * HOUR - 1)
+      expect(s.hold.session('any')).toBe(SESSION)
+      s.tick(1)
+      expect(s.hold.session('any')).toBeNull()
+    }
+    for (const keep of [false, 0, undefined]) {
+      const s = setup()
+      await s.saves.capture('p1', { url: 'https://acme.test/in', username: 'bot@acme.test', password: CAUGHT })
+      const id = s.saves.card(item()).loginSave?.[0]?.id as string
+      expect(await s.saves.approve(id, { password: MASTER, keep })).toMatchObject({ body: { result: 'saved' } })
+      expect([keep, s.bw.at(-1), s.hold.keptUntil()]).toEqual([keep, 'lock', null])
+    }
+  })
+
+  test('a keep that is no number of hours: refused as an unknown answer, the vault not opened', async () => {
+    const s = setup()
+    await s.saves.capture('p1', { url: 'https://acme.test/in', username: 'bot@acme.test', password: CAUGHT })
+    const id = s.saves.card(item()).loginSave?.[0]?.id as string
+    for (const keep of [null, -2, 2.5, '8', {}])
+      expect([keep, await s.saves.approve(id, { password: MASTER, keep })]).toEqual([
+        keep,
+        { status: 400, body: { ok: false, error: 'Unknown answer to a login save.' } },
+      ])
+    expect(s.bw).toEqual([])
+    expect(s.saves.card(item()).loginSave?.[0]).toMatchObject({ stage: 'asked', error: '' })
   })
 
   test('kept unlocked and the sign-in is already saved the same: no offer at all', async () => {

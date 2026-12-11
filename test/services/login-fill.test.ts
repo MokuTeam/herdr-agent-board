@@ -3,7 +3,7 @@
 // fill already waiting), the card under "needs you" with the page the board read, the master
 // password wrong or right, one match typed by keys (Tab between, Return when asked) and the vault
 // locked again, several matches picked by the owner, no match, the page gone meanwhile, declined,
-// expired, "keep unlocked" and lock now; and no value of the vault's, nor the master password, in
+// expired, the vault kept unlocked for the hours the owner picked and lock now; and no value of the vault's, nor the master password, in
 // anything the card, an answer, the agent, the audit or the log gets.
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -378,6 +378,85 @@ describe('the owner’s answer', () => {
     if (!r3.ok) throw new Error(r3.error)
     expect(await s.fills.approve(r3.id, {})).toMatchObject({ status: 400 })
     expect(leaks(view, s.reminders, s.logs)).toEqual([])
+  })
+
+  test('kept for the hours picked: 2 h holds 2 h, 9 is cut to 8, true (an older page) is 1 h', async () => {
+    const HOUR = 60 * 60_000
+    for (const [keep, hours] of [
+      [2, 2],
+      [9, 8],
+      [true, 1],
+      [8, 8],
+    ] as const) {
+      const s = setup()
+      const r = await s.fills.ask('p1', ASK, true)
+      if (!r.ok) throw new Error(r.error)
+      expect(await s.fills.approve(r.id, { password: MASTER, keep })).toMatchObject({
+        status: 200,
+        body: { result: 'ok' },
+      })
+      expect([keep, s.bw.includes('lock')]).toEqual([keep, false])
+      const r2 = await s.fills.ask('p1', ASK, true)
+      if (!r2.ok) throw new Error(r2.error)
+      expect([keep, s.fills.card(item()).loginFill?.[0]?.unlockedUntil]).toEqual([keep, 1_000_000 + hours * HOUR])
+    }
+    // 2 h: still open a moment before its end, approved without the password; locked at its end
+    const s = setup()
+    const r = await s.fills.ask('p1', ASK, true)
+    if (!r.ok) throw new Error(r.error)
+    await s.fills.approve(r.id, { password: MASTER, keep: 2 })
+    s.set.clock(2 * HOUR - 1)
+    const r2 = await s.fills.ask('p1', ASK, true)
+    if (!r2.ok) throw new Error(r2.error)
+    expect(await s.fills.approve(r2.id, {})).toMatchObject({ status: 200, body: { result: 'ok' } })
+    expect(s.bw.filter(c => c === 'unlock')).toEqual(['unlock'])
+    s.set.clock(1)
+    const r3 = await s.fills.ask('p1', ASK, true)
+    if (!r3.ok) throw new Error(r3.error)
+    expect(s.fills.card(item()).loginFill?.[0]?.unlockedUntil).toBeNull()
+    expect(await s.fills.approve(r3.id, {})).toMatchObject({ status: 400 })
+  })
+
+  test('not kept (false, 0 or missing): open for that request only, locked again after it', async () => {
+    for (const keep of [false, 0, undefined]) {
+      const s = setup()
+      const r = await s.fills.ask('p1', ASK, true)
+      if (!r.ok) throw new Error(r.error)
+      expect(await s.fills.approve(r.id, { password: MASTER, keep })).toMatchObject({
+        status: 200,
+        body: { result: 'ok' },
+      })
+      expect([keep, s.bw.at(-1)]).toEqual([keep, 'lock'])
+      const r2 = await s.fills.ask('p1', ASK, true)
+      if (!r2.ok) throw new Error(r2.error)
+      expect([keep, s.fills.card(item()).loginFill?.[0]?.unlockedUntil]).toEqual([keep, null])
+      expect(await s.fills.approve(r2.id, {})).toMatchObject({ status: 400 })
+    }
+    // several matches, not kept: open for this request's pick only, never for the owner
+    const s = setup({
+      matches: [
+        { id: 'i1', name: 'Acme work', username: 'bot@acme.test', totp: false },
+        { id: 'i2', name: 'Acme admin', username: 'admin@acme.test', totp: false },
+      ],
+    })
+    const r = await s.fills.ask('p1', ASK, true)
+    if (!r.ok) throw new Error(r.error)
+    expect(await s.fills.approve(r.id, { password: MASTER, keep: 0 })).toMatchObject({ body: { stage: 'pick' } })
+    expect(s.fills.card(item()).loginFill?.[0]?.unlockedUntil).toBeNull()
+  })
+
+  test('a keep that is no number of hours: refused as an unknown answer, the vault not opened', async () => {
+    const s = setup()
+    const r = await s.fills.ask('p1', ASK, true)
+    if (!r.ok) throw new Error(r.error)
+    for (const keep of [null, -1, 1.5, '2', 'yes', [2], {}])
+      expect([keep, await s.fills.approve(r.id, { password: MASTER, keep })]).toEqual([
+        keep,
+        { status: 400, body: { ok: false, error: 'Unknown answer to a login fill.' } },
+      ])
+    expect(s.bw).not.toContain('unlock')
+    expect(s.typed).toEqual([])
+    expect(s.fills.card(item()).loginFill?.[0]).toMatchObject({ stage: 'asked', error: '' })
   })
 
   test('the audit says who asked for which site and what came of it, never a value', async () => {
