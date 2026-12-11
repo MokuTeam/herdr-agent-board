@@ -145,6 +145,19 @@ test('opening with the system: the right command on each platform, no shell in b
   assert.deepEqual(openCommand('/u/a/x.pdf', 'reveal', 'linux'), ['xdg-open', ['/u/a']])
 })
 
+test('opening URLs on Windows passes &, %, =, and commas whole via rundll32; macOS and Linux unchanged (#1246)', () => {
+  const zoom = 'https://us02web.zoom.us/j/123456789?pwd=abc%20def&uname=Alice,Bob'
+  const teams =
+    'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%22Tid%22%3a%221%22%2c%22Oid%22%3a%222%22%7d&anon=true'
+  const plain = 'http://example.com/a,b?x=1&y=2%203'
+
+  for (const url of [zoom, teams, plain]) {
+    assert.deepEqual(openCommand(url, 'open', 'win32'), ['rundll32.exe', ['url.dll,FileProtocolHandler', url]])
+    assert.deepEqual(openCommand(url, 'open', 'darwin'), ['open', [url]])
+    assert.deepEqual(openCommand(url, 'open', 'linux'), ['xdg-open', [url]])
+  }
+})
+
 // CSV as Excel and other tools export it (#176): `;` where decimals have a comma, Windows-1251 or
 // UTF-8 with a BOM, quoted fields with line breaks, many thousand rows.
 test('a CSV as Excel saves it: its separator, its code page, its quotes, all its rows', () => {
