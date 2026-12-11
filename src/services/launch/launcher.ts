@@ -526,11 +526,10 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
               ...args,
               ...(messageFile ? ['--brief-file', messageFile] : []),
               ...(l.fork ? ['--fork', l.fork] : []),
-              ...(l.resume
-                ? ['--resume', l.resume]
-                : sessionId && (isAgy ? !!l.fork : true)
-                  ? ['--session-id', sessionId]
-                  : []),
+              // The id goes to spawn-agent for its start card (#663); agy is never given it: its
+              // line is built without one (test/entrypoints/agy-spawn.test.ts), and a fork's clone
+              // id goes as `--conversation` instead.
+              ...(l.resume ? ['--resume', l.resume] : sessionId ? ['--session-id', sessionId] : []),
             ],
           }),
           messageFile: true,
