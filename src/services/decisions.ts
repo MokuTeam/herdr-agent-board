@@ -11,6 +11,7 @@ import type { BoardDb } from '../adapters/db.ts'
 import {
   type AnsweredBy,
   closeDecision,
+  closedDecisionIds,
   closedDecisions,
   type DecisionRow,
   getDecision,
@@ -141,10 +142,11 @@ export const releaseDecision = (r: ReservedDecision, schedule: DecisionSchedule 
 
 /**
  * A question with its options: the default goes into the schedule first (refused at the session's
- * cap, which leaves everything as it was); then an open one of the same card is withdrawn (replaced)
- * and its default taken back; then the card, then the row (a queue built between the two finds the
- * card's id with no row yet, which it leaves alone). A node's session (#781) asks through its
- * node's uplink: the card written here is the master's copy for the prefixed key.
+ * cap, which leaves everything as it was); then every open question of the same card or of the same
+ * thread (#312: one live question per case, whoever asked it) is withdrawn (replaced) and its default
+ * taken back, its card's ask with it; then the card, then the row (a queue built between the two
+ * finds the card's id with no row yet, which it leaves alone). A node's session (#781) asks through
+ * its node's uplink: the card written here is the master's copy for the prefixed key.
  */
 export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null } {
   const schedule = a.schedule ?? fileSchedule
@@ -155,6 +157,24 @@ export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: 
   if (prev) {
     try {
       closeRow(db, prev.id, { answer: null, answeredBy: 'withdrawn', via: 'replaced', at: a.now }, by, schedule)
+    } catch (err) {
+      removeQuietly(schedule, entry)
+      throw err
+    }
+  }
+  if (a.thread) {
+    // One live question per case: the thread's other open ones (another session asked them) close as
+    // replaced with their cards' ask, so "Needs me" and the queue hold the newest question alone.
+    try {
+      for (const row of openThreadDecisions(db, a.thread.id)) {
+        if (row.id === prev?.id) continue
+        closeCardDecision(
+          db,
+          row.session,
+          { answer: null, answeredBy: 'withdrawn', via: 'replaced', at: a.now },
+          { id: row.id, ask: true, by, schedule },
+        )
+      }
     } catch (err) {
       removeQuietly(schedule, entry)
       throw err
@@ -718,6 +738,7 @@ export function decisionsPayload(
 ): DecisionsPayload {
   const seen = o.seen ?? seenAt()
   let liveCards = cards
+  let closedIds = new Set<string>()
   const defaulted = readDecisionsDb(db => {
     // Only a master with nodes' cards in view has any (#781).
     if (items.some(i => parseNodeKey(i.key))) settleNodeDecisions(db, items, cards, o.now)
@@ -732,13 +753,21 @@ export function decisionsPayload(
       liveCards = updated
     }
     settleLeftOvers(db, liveCards, o.now)
+    // A question the record has already closed (answered, replaced by a newer ask of the same case):
+    // off the list, whatever its card says, so the queue holds the live ones only (#312).
+    closedIds = closedDecisionIds(
+      db,
+      [...liveCards.values()].map(c => cardDecisionOf(c.decision)?.id).filter((v): v is string => !!v),
+    )
     return defaultedOf(db, seen)
   }, [] as DefaultedView[])
   // A node's card (#781) is in the queue only while this board holds a question of it: its plain asks
   // stay on its card, as before.
   const own = items.filter(i => !parseNodeKey(i.key) || cardDecisionOf(liveCards.get(i.key)?.decision))
   const items_ = orderQueue(
-    cardsWaiting(own, liveCards).map(w => viewOf(w.card?.key ?? '', w.who, liveCards.get(w.card?.key ?? ''), w.text)),
+    cardsWaiting(own, liveCards)
+      .map(w => viewOf(w.card?.key ?? '', w.who, liveCards.get(w.card?.key ?? ''), w.text))
+      .filter(d => d.id === null || !closedIds.has(d.id)),
   )
   return { items: items_, defaulted, defaults: o.defaults }
 }
@@ -746,20 +775,27 @@ export function decisionsPayload(
 /** `board decisions`: the same from the cards alone (no herdr), for a day assistant. */
 export function decisionsFromCards(cards: ReadonlyMap<string, Card>, now = Date.now()): DecisionView[] {
   // A session's name as its open question's row has it (the card keeps only a name the owner gave).
-  const { names, settledIds } = readDecisionsDb(
+  const { names, settledIds, closedIds } = readDecisionsDb(
     db => {
       const open = openDecisions(db)
       const settled = new Set<string>()
       for (const r of open) if (r.thread && threadAskSettled(db, r, cards.get(r.session), now)) settled.add(r.id)
-      return { names: new Map(open.map(r => [r.session, r.name])), settledIds: settled }
+      // A card that still carries a question the record has closed (answered, replaced by a newer
+      // ask of the same case, withdrawn): not on the list (#312).
+      const ids = [...cards.values()].map(c => cardDecisionOf(c.decision)?.id).filter((v): v is string => !!v)
+      return {
+        names: new Map(open.map(r => [r.session, r.name])),
+        settledIds: settled,
+        closedIds: closedDecisionIds(db, ids),
+      }
     },
-    { names: new Map<string, string>(), settledIds: new Set<string>() },
+    { names: new Map<string, string>(), settledIds: new Set<string>(), closedIds: new Set<string>() },
   )
   const list: DecisionView[] = []
   for (const [key, card] of cards) {
     if (typeof card.ask !== 'string' || !card.ask.trim()) continue
     const cd = cardDecisionOf(card.decision)
-    if (cd && settledIds.has(cd.id)) continue
+    if (cd && (settledIds.has(cd.id) || closedIds.has(cd.id))) continue
     const who = (typeof card.name === 'string' && card.name) || names.get(key) || key.slice(0, 8)
     list.push(viewOf(key, who, card, card.ask.trim()))
   }
