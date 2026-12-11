@@ -248,7 +248,8 @@ export function launchRunner({
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
-        ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
+        ...(!l.resume && l.name.trim() && { name: l.name.trim() }),
+        ...(l.codexFork || l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
         ...(l.fork && forkCard(l.fork)),
         ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),

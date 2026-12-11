@@ -339,6 +339,7 @@ export interface SpawnResult {
 // A card the start wrote before it knew the agent, with nothing on it but what a start writes.
 const START_ONLY = [
   'key',
+  'name',
   'category',
   'updatedAt',
   'profileWant',
@@ -369,6 +370,7 @@ function moveStartCard(
   profile: string | undefined,
   model: string | undefined,
   forceCategory = false,
+  name?: string,
 ): void {
   const prior = readCard(carded)
   const category = typeof prior?.category === 'string' && prior.category ? prior.category : undefined
@@ -376,8 +378,10 @@ function moveStartCard(
     profile ?? (typeof prior?.profileWant === 'string' && prior.profileWant ? prior.profileWant : undefined)
   const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
   const parent = typeof prior?.parent === 'string' && prior.parent ? prior.parent : undefined
+  const cardName = name ?? (typeof prior?.name === 'string' && prior.name ? prior.name : undefined)
   const existing = readCard(target)
   const patch = {
+    ...(cardName && { name: cardName }),
     ...(category && (forceCategory || !existing?.category) && { category }),
     ...(profileWant && { profileWant }),
     ...(modelWant && { modelWant }),
@@ -654,12 +658,14 @@ export async function spawnAgent(
   const service = isOwnerServiceKey(parent) ? ownerServices().find(s => s.key === parent) : undefined
   const by = service && ownerServiceBy(service.name)
   const carded = sessionId ?? o.sessionId ?? o.resume
+  const cardName = !o.resume && o.name.trim() ? o.name.trim() : undefined
   // A fork's card says whose fork it is, and since when: its copied lines are older (core/links.ts).
   // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
   const writeCategory =
     cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
-  if (carded && (profile || o.model || parent || writeCategory || o.fork))
+  if (carded && (cardName || profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
+      ...(cardName && { name: cardName }),
       ...(writeCategory && { category: writeCategory }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
@@ -762,22 +768,30 @@ export async function spawnAgent(
     } catch {}
   }
   if (kind === PI_AGENT && carded && isPiSessionFile(session))
-    moveStartCard(carded, session, profile?.id, o.model, !!o.lane)
-  // agy has no pre-assigned --session-id: move the start card's lane, profile and model (or save
-  // --model / lane) onto its conversation card once ready without pinning card.name, so herdr agent
-  // rename and /rename keep working (#650, #663, #903).
+    moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
+  // agy has no pre-assigned --session-id: move the start card's name, lane, profile and model
+  // onto its conversation card once ready so the Board shows the requested --name even if native
+  // /rename fails or lags (#1248); intentional Board renames still overwrite card.name.
   if (kind === AGY_AGENT && session) {
-    if (!o.resume && carded && carded !== session) moveStartCard(carded, session, profile?.id, o.model, !!o.lane)
-    else if (!o.resume && (o.model || cardCategory)) {
+    if (!o.resume && carded && carded !== session)
+      moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
+    else if (!o.resume && (cardName || o.model || cardCategory)) {
       const cat = cardCategory && (o.lane || !readCard(session)?.category) ? cardCategory : undefined
-      if (o.model || cat) writeCard(session, { ...(o.model && { modelWant: o.model }), ...(cat && { category: cat }) })
+      if (cardName || o.model || cat)
+        writeCard(session, {
+          ...(cardName && { name: cardName }),
+          ...(o.model && { modelWant: o.model }),
+          ...(cat && { category: cat }),
+        })
     } else if (o.resume && o.lane) writeCard(session, { category: o.lane })
   }
-  if (parent || cardCategory) {
+  if (parent || cardCategory || cardName) {
     const finalKey = session || `pane-${pane}`
     if (finalKey !== carded) {
       const existing = readCard(finalKey)
+      const writeName = cardName && (!!session || (isCodex && !text)) && !existing?.name ? cardName : undefined
       const patch: Partial<Card> = {
+        ...(writeName && { name: writeName }),
         ...(parent && (!existing?.parent || by) && { parent, ...(by && { serviceStartBy: by }) }),
         ...(cardCategory && !(isCodex && text) && (o.lane || !existing?.category) && { category: cardCategory }),
       }
@@ -870,7 +884,8 @@ export async function spawnAgent(
     if (!sent)
       throw new Error(`The brief did not reach ${naming.title} in ${pane}. Send it by hand: ${hint(pane, '<brief>')}`)
   }
-  if (isCodex && (o.model || cardCategory) && text) await cardCodex(pane, o.model, cardCategory, !!o.lane)
+  if (isCodex && (cardName || o.model || cardCategory) && text)
+    await cardCodex(pane, o.model, cardCategory, !!o.lane, cardName)
   return { pane, name: o.name, agent, kind, session }
 }
 
@@ -941,12 +956,18 @@ async function cardCodex(
   model: string | undefined,
   category: string | undefined,
   forceCategory: boolean,
+  name?: string,
 ): Promise<void> {
   for (let i = 0; i < 20; i++) {
     const { session } = await paneInfo(pane, 5000).catch(() => ({ session: null }))
     if (session) {
       const cat = category && (forceCategory || !readCard(session)?.category) ? category : undefined
-      if (model || cat) writeCard(session, { ...(model && { modelWant: model }), ...(cat && { category: cat }) })
+      if (name || model || cat)
+        writeCard(session, {
+          ...(name && { name }),
+          ...(model && { modelWant: model }),
+          ...(cat && { category: cat }),
+        })
       return
     }
     await pause(500)

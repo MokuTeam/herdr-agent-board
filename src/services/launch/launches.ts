@@ -160,6 +160,7 @@ const codeOf = (err: unknown): string | undefined =>
 const LANE_ONLY = [
   'serviceStartBy',
   'key',
+  'name',
   'category',
   'updatedAt',
   'profileWant',
@@ -467,14 +468,13 @@ export function createLaunches({
         try {
           writeCard(it.key, {
             category: l.category,
+            ...(!l.resume && l.name.trim() && { name: l.name.trim() }),
             // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
-            ...(l.codexFork
-              ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
-              : l.agyFork
-                ? { ...(l.fork && forkCard(l.fork)) }
-                : l.agent === CODEX_AGENT
-                  ? {}
-                  : { profileWant: l.profile }),
+            ...(l.codexFork || l.agyFork
+              ? { ...(l.fork && forkCard(l.fork)) }
+              : l.agent === CODEX_AGENT
+                ? {}
+                : { profileWant: l.profile }),
             ...(l.model && { modelWant: l.model }),
             ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
             ...(l.by && { serviceStartBy: l.by }),
