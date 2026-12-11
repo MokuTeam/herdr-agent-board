@@ -772,8 +772,15 @@ export function startScheduler({
     )
   }
 
-  const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
-    r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
+  // A prompt that never showed in its session's own record (#311) waits under that report: the page
+  // and the run log say what was lost, and a session that only held a dialog takes it on a later try.
+  const whyNot = (r: {
+    draft?: boolean
+    dialog?: boolean
+    busy?: boolean
+    undelivered?: true
+    error: string
+  }): string => (r.undelivered ? r.error : r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error)
 
   function holdPairedContinuation(entry: ScheduleEntry, now: number): void {
     const since = entry.pendingSince
