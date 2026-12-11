@@ -1700,7 +1700,7 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
       await nativeHook(
         n,
         'agy-hook',
-        { hookEventName: event, conversationId: sid, initialNumSteps: 4, invocationNum: 1, ...extra },
+        { hookEventName: event, conversationId: sid, initialNumSteps: 4, invocationNum: 0, ...extra },
         { ANTIGRAVITY_CONVERSATION_ID: sid },
       )
       const dir = join(stateFolder(n.box), 'node', 'outbox')
@@ -1718,8 +1718,8 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
     const sends = () => node.proxy.requests.filter(req => req.endsWith('/message'))
     await turn(node, 'PreInvocation')
     expect((await checkpoint('9 checked, 0 submitted. Goal open, 7/100. Next SYN-010.')).code).toBe(0)
-    // Continued model calls and child/foreign events cannot reset the user's fresh checkpoint.
-    await turn(node, 'PreInvocation', { invocationNum: 2 })
+    // agy increments the trajectory length during tool calls, but invocation 1 is the same turn.
+    await turn(node, 'PreInvocation', { initialNumSteps: 5, invocationNum: 1 })
     await turn(node, 'PreInvocation', { initialNumSteps: 5, conversationId: child })
     await turn(node, 'PreInvocation', { initialNumSteps: 5, parentConversationId: child })
     await turn(other, 'Stop')
@@ -1774,7 +1774,7 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
         expect(reservation()?.phase).toBe('dispatching')
         await turn(node, 'PreInvocation', { initialNumSteps: 8, lastUserInput: text })
         expect(reservation()?.phase).toBe('started')
-        await turn(node, 'PreInvocation', { initialNumSteps: 8, invocationNum: 2, lastUserInput: text })
+        await turn(node, 'PreInvocation', { initialNumSteps: 10, invocationNum: 1, lastUserInput: text })
         const ownerStop = await checkpoint('OWNER_STOP\n9 checked, 0 submitted')
         expect(ownerStop.code, ownerStop.stderr).toBe(0)
         await turn(node, 'Stop')

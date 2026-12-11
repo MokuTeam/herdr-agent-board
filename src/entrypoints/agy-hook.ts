@@ -86,11 +86,19 @@ async function main(): Promise<void> {
   if (card?.agyParentClaude !== parentClaude) patch.agyParentClaude = parentClaude
 
   // PreInvocation runs before every model call in a turn (including after tool results).
-  // Only treat it as a new user prompt when initialNumSteps advanced (or invocationNum <= 1 when absent).
+  // agy can add trajectory steps within a turn. In the paired lifecycle only invocation zero
+  // can advance the stored count and start a user turn.
   const steps = typeof input.initialNumSteps === 'number' ? input.initialNumSteps : null
   const paired = !!(trackTurn && rawConfig && nodeConfig(rawConfig.node))
   let nativeNew = false
-  if (paired && event === 'PreInvocation' && agent.session === sid && steps !== null && Number.isSafeInteger(steps)) {
+  if (
+    paired &&
+    event === 'PreInvocation' &&
+    input.invocationNum === 0 &&
+    agent.session === sid &&
+    steps !== null &&
+    Number.isSafeInteger(steps)
+  ) {
     updateCard(sid, saved => {
       if (steps < 0 || steps <= (saved?.agyTurnSteps ?? -1)) return
       nativeNew = true
@@ -100,18 +108,18 @@ async function main(): Promise<void> {
 
   const isNewTurn =
     event === 'PreInvocation' &&
-    (steps !== null
-      ? paired
-        ? nativeNew
-        : card?.agyTurnSteps !== steps
-      : typeof input.invocationNum !== 'number' || invNum <= 1)
+    (paired
+      ? nativeNew
+      : steps !== null
+        ? card?.agyTurnSteps !== steps
+        : typeof input.invocationNum !== 'number' || invNum <= 1)
   if (isNewTurn && rawConfig && trackTurn && agent.session === sid) {
     const at = Date.now()
     const prompt = input.lastUserInput
     let evidence: { digest: string; stepAt: number } | undefined
     if (nativeNew && typeof prompt === 'string' && prompt.startsWith(CONTINUATION_HEADER)) {
       const expected = createHash('sha256').update(prompt).digest('hex')
-      // Require the native user step until the hook payload has been verified across real resumes.
+      // Corroborate the hook against the persisted native user step.
       const stepAt = createAgyHome().userInputAt(sid, expected, at - 30_000)
       if (stepAt !== undefined) evidence = { digest: expected, stepAt }
     }
