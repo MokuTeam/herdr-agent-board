@@ -245,10 +245,11 @@ export function launchRunner({
     },
     session: id => {
       l.sessionId = id
+      const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
-        ...(!l.resume && l.name.trim() && { name: l.name.trim() }),
+        ...(launchName && !readCard(id)?.name && { name: launchName }),
         ...(l.codexFork || l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
         ...(l.fork && forkCard(l.fork)),

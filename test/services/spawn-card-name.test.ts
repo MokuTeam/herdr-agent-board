@@ -419,4 +419,78 @@ describe('spawn-agent card.name persistence (#1248)', () => {
     expect(cardOf(box2, AGY_ID)).toMatchObject({ name: 'Ручное имя цели' })
     expect(cardOf(box2, START_ID)).not.toBeNull()
   })
+
+  test('Board-managed launch (run.ts events.session) persists launch name on fresh SID and preserves existing manual card.name on repeat SID', async () => {
+    const box = await sandbox()
+    const dir = join(box.dir, 'tripio')
+    mkdirSync(dir)
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(
+      join(box.cards, `${CLAUDE_ID}.json`),
+      JSON.stringify({ key: CLAUDE_ID, name: 'Ручное имя до повтора' }),
+    )
+    box.state({
+      'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
+      'pane run': { result: null },
+      'pane get': {
+        result: {
+          pane: {
+            pane_id: 'wA:p9',
+            tab_id: 'wA:t9',
+            agent: 'claude',
+            agent_status: 'idle',
+            agent_session: { value: CLAUDE_ID },
+          },
+        },
+      },
+      'agent list': { result: { agents: [] } },
+      'agent rename': { result: null },
+      'agent prompt': { error: { code: 'agent_prompt_stalled', message: 'stalled' } },
+      'pane read': { text: '> \n' },
+      'pane send-keys': { result: null },
+    })
+
+    const runInBox = async (sid: string) => {
+      const code = `
+        import { launchRunner, newLaunch } from ${JSON.stringify(join(root, 'src', 'services', 'launch', 'run.ts'))}
+        const deps = { cfg: {}, log: () => {} } as any
+        const runner = launchRunner({ deps, step: () => {} })
+        const l = newLaunch({
+          name: ${JSON.stringify(DISPLAY_NAME)},
+          label: ${JSON.stringify(DISPLAY_NAME)},
+          cwd: ${JSON.stringify(dir)},
+          category: 'tripio',
+          workspaceId: 'wA',
+          workspaceLabel: 'Board',
+          newWorkspace: false,
+          profile: 'default',
+          profileArgs: [],
+          configDir: null,
+          agent: 'claude',
+          message: '',
+          worktree: null,
+        }, [])
+        l.sessionGiven = ${JSON.stringify(sid)}
+        await runner.run(l)
+      `
+      const proc = Bun.spawn([process.execPath, '-e', code], {
+        cwd: root,
+        env: { ...box.env, ...PACED },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+      return { code: await proc.exited, stdout, stderr }
+    }
+
+    // 1. Repeat with the same Claude SID: existing manual card.name is preserved.
+    const rRepeat = await runInBox(CLAUDE_ID)
+    expect(rRepeat.code, rRepeat.stderr).toBe(0)
+    expect(cardOf(box, CLAUDE_ID)).toMatchObject({ name: 'Ручное имя до повтора', category: 'tripio' })
+
+    // 2. Fresh Claude SID: launch name is persisted on the card.
+    const rFresh = await runInBox(START_ID)
+    expect(rFresh.code, rFresh.stderr).toBe(0)
+    expect(cardOf(box, START_ID)).toMatchObject({ name: DISPLAY_NAME, category: 'tripio' })
+  })
 })
