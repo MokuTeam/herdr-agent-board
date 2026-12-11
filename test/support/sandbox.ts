@@ -72,6 +72,11 @@ export async function sandbox(t?: Registrar): Promise<Sandbox> {
     // with this env ends as soon as the process that started it is gone, and ends all it started
     // with it, detached ones included (a launcher's process group, a MokuPilot call).
     BUN_FEATURE_FLAG_NO_ORPHANS: '1',
+    // #311: a send is proved in the session's own record, a wait of up to 20 s when the record stays
+    // quiet. A test that is not about that wait must not sit it out, and the fake agents of most
+    // fixtures never write the user line, so the proof is off here unless a test asks for it: the
+    // delivery tests pass BOARD_DELIVERY_MS themselves (test/services/delivery.test.ts).
+    BOARD_DELIVERY_MS: '0',
   }
   for (const path of [home, config, localState]) mkdirSync(path, { recursive: true })
   writeFileSync(env.FAKE_HERDR_LOG as string, '')

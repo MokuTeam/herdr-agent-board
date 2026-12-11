@@ -16,6 +16,12 @@ type Reply = {
   code?: unknown
   result?: unknown
   /**
+   * `agent prompt` also writes what it was given into a file, as the agent's own record would:
+   * `{ path, line }`, with `{json}` standing for the prompt's text as JSON writes it. A test of a
+   * delivery the board has to prove in a session's transcript needs a record that really grows.
+   */
+  append?: { path: string; line: string }
+  /**
    * What `herdr integration install claude` does: its hook script into the folder CLAUDE_CONFIG_DIR
    * names (else ~/.claude), registered at SessionStart in that folder's settings.json.
    */
@@ -100,6 +106,12 @@ if (reply.claudeHook) {
     list.push({ matcher: '^(startup|resume|clear|compact|fork)$', hooks: [{ type: 'command', command, timeout: 10 }] })
   writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`)
   process.stdout.write(`installed claude integration hook to ${script}\nensured claude settings at ${file}\n`)
+} else if (reply.append) {
+  // The keys went in, and the agent wrote them into its own record, as it does.
+  const { path, line } = reply.append
+  const said = String(args[args.length - 1] ?? '')
+  const json = JSON.stringify(said).slice(1, -1)
+  appendFileSync(path, `${line.replaceAll('{json}', json).replaceAll('{text}', said)}\n`)
 } else if (reply.text !== undefined) {
   // Commands that print plain text (agent read, pane read).
   process.stdout.write(reply.text)

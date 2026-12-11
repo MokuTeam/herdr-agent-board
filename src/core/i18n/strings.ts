@@ -381,6 +381,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.send': 'Could not send to {name}: {why}',
     'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
     'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
+    'err.notDelivered': 'Not delivered to {name}: “{words}” never showed in its record',
+    'err.notDeliveredDialog':
+      'Not delivered to {name}: a dialog holds its pane, and “{words}” never showed in its record',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
     'err.pinWork': 'A session lands in {col} by itself while it works',
@@ -1162,6 +1165,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.send': 'Не отправил в {name}: {why}',
     'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
     'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
+    'err.notDelivered': 'Не доставлено в {name}: «{words}» так и не появилась в её журнале',
+    'err.notDeliveredDialog': 'Не доставлено в {name}: в её панели диалог, и «{words}» так и не появилась в журнале',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
     'err.pinWork': 'В {col} сессия попадает сама, когда работает',

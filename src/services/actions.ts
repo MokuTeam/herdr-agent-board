@@ -53,6 +53,7 @@ import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake
 import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
+import { boardIo, deliverPrompt, type PaneLook } from './delivery.ts'
 import type { Deps } from './deps.ts'
 import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
@@ -81,6 +82,8 @@ export type ActionResult =
       herdrDown?: boolean
       unsupported?: boolean
       deliveryUnknown?: true
+      /** Typed, and the session's own record never showed it (#311); the sender reports this one. */
+      undelivered?: true
     }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -824,6 +827,9 @@ export async function send(
     return null
   }
   let pane = item.pane
+  // What the pane showed where the text goes, from the read send() makes itself: the delivery
+  // check (#311) does not read the same screen twice.
+  let visible: PaneLook | null = null
   if (item.sleeping && probe) return { ok: false, busy: true, error: t('err.sessionChanged', { name: item.name }) }
   if (item.sleeping) {
     const r = await wake(deps, item)
@@ -867,7 +873,9 @@ export async function send(
       // Herdr can miss a dialog (e.g. Teach auto mode). Require the visible prompt for every
       // send; recent scrollback could still contain an old input box. Only scheduled messages
       // also refuse a draft: Enter would send both it and the reminder.
-      const draft = inputDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      const draft = inputDraft(screen)
+      visible = { box: draft === null ? 'dialog' : draft === '' ? 'box' : 'draft', screen }
       if (draft === null || (guardDraft && draft !== '')) {
         return {
           ok: false,
@@ -885,7 +893,9 @@ export async function send(
       if (fresh?.kind !== agent?.kind) return { ok: false, error: t('err.sessionChanged', { name: item.name }) }
     } else if ((agent?.kind === AGY_AGENT || item.agent === AGY_AGENT) && guardDraft) {
       // Scheduled reminders and restart notes must not collide with unsent text or a dialog in agy.
-      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      const draft = agyDraft(screen)
+      visible = { box: draft === null ? 'dialog' : draft === '' ? 'box' : 'draft', screen }
       if (draft === null || draft !== '') {
         return {
           ok: false,
@@ -920,7 +930,9 @@ export async function send(
     // Codex has the same trouble with a draft: Enter sends it together with the text. Only a scheduled
     // message looks, and only at a Codex session, so every other session makes the calls it made.
     if (guardDraft && (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT)) {
-      const draft = codexDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      const draft = codexDraft(screen)
+      visible = { box: draft === null ? 'dialog' : draft === '' ? 'box' : 'draft', screen }
       if (draft) return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
       const fresh = await agentGet(pane)
       const after = refused(fresh)
@@ -932,8 +944,13 @@ export async function send(
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true
-    await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])
-    return { ok: true }
+    // The board's one way of typing a prompt (#311): what stands in front of the pane is looked at
+    // once more, the text goes in, and the session's own record says whether it arrived. A Claude
+    // screen was read above and needs no second read; other kinds are looked at here.
+    return await deliverPrompt(boardIo(deps), item, pane, text, agent?.kind ?? item.agent ?? kind, {
+      ...(visible && { look: visible }),
+      ...(guardDraft && { draft: true }),
+    })
   } catch (err) {
     return {
       ok: false,
@@ -954,6 +971,7 @@ export type UrgentResult =
       draft?: boolean
       unsupported?: boolean
       deliveryUnknown?: true
+      undelivered?: true
     }
 
 /**
@@ -978,13 +996,15 @@ export async function sendUrgent(deps: Deps, item: Item, message: string): Promi
 
   const r = await send(deps, item, text, { free: false, draft: true, requireAgent: 'claude' })
   if (r.ok) return { ok: true }
-  const why = r.dialog
-    ? 'dialog open'
-    : r.draft
-      ? 'draft in input box'
-      : r.error === t('err.sessionChanged', { name: item.name })
-        ? 'session changed in pane'
-        : r.error
+  const why = r.undelivered
+    ? 'not delivered'
+    : r.dialog
+      ? 'dialog open'
+      : r.draft
+        ? 'draft in input box'
+        : r.error === t('err.sessionChanged', { name: item.name })
+          ? 'session changed in pane'
+          : r.error
   return {
     ok: false,
     error: r.error,
@@ -994,5 +1014,6 @@ export async function sendUrgent(deps: Deps, item: Item, message: string): Promi
     ...(r.draft && { draft: true }),
     ...(r.unsupported && { unsupported: true }),
     ...(r.deliveryUnknown && { deliveryUnknown: true as const }),
+    ...(r.undelivered && { undelivered: true as const }),
   }
 }
