@@ -729,7 +729,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   return {
     route,
     deviceState,
-    async agyReceipt(key, digest, since) {
+    async agyReceipt(key, digest) {
       const at = parseNodeKey(key)
       if (!at || deviceState(at.device) !== 'online') return
       const link = app.links.link(at.device)
@@ -738,7 +738,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         at.device,
         link,
         AGY_CONTINUATION_RECEIPT,
-        jsonInit({ session: at.key, digest, since }),
+        jsonInit({ session: at.key, digest }),
         undefined,
         AbortSignal.timeout(sendMs()),
       )

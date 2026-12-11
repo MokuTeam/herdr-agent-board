@@ -1636,7 +1636,7 @@ test('paired Codex continuation reserves one revision and dispatches to its auth
   }
 }, 60_000)
 
-test.each(['hook', 'lost hook', 'dialog'] as const)(
+test.each(['hook', 'lost hook', 'late dialog', 'late draft', 'unknown'] as const)(
   'paired Antigravity continuation · %s',
   async mode => {
     const sid = 'aaaaaaaa-1111-4111-8111-111111111111'
@@ -1665,13 +1665,14 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
     if (!node || !other) throw new Error('need both nodes')
     const target = `@${node.id}:${sid}`
     const empty = '──────────────\n> \x1b[2mAuto mode: edits & safe commands auto-approved\x1b[0m\n──────────────'
-    const setPane = (n: PairNode, status: 'working' | 'idle', screen = empty) => {
+    const setPane = (n: PairNode, status: 'working' | 'idle', lastScreen = empty) => {
       const current = agyPane(n.box, status)
       n.box.state({
         'api snapshot': { result: { snapshot: { panes: [current], tabs: [], workspaces: [] } } },
         'agent get': { result: { agent: current } },
-        'agent read': { text: screen },
-        'agent prompt': { result: {} },
+        // Status reads the recent screen before the two visible prompt checks.
+        'agent read': { seq: [{ text: empty }, { text: empty }, { text: lastScreen }] },
+        'agent prompt': mode === 'unknown' ? { error: 'prompt acknowledgement lost' } : { result: {} },
       })
     }
     for (const n of [node, other]) {
@@ -1728,21 +1729,41 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
     await turn(node, 'Stop')
     await turn(node, 'Stop')
     expect(reservation()?.phase).toMatch(/pending|queued/)
+    const lateBlocked = mode === 'late dialog' || mode === 'late draft'
     const screen =
-      mode === 'dialog'
+      mode === 'late dialog'
         ? `${empty}\nHow's the CLI experience so far? Help us improve:\n[1] Good  [2] Fine  [3] Bad  [0] Skip`
-        : empty
+        : mode === 'late draft'
+          ? '──────────────\n> User draft\n──────────────'
+          : empty
+    let response: Record<string, unknown> | undefined
+    node.proxy.intercept = async (method, path, forward) => {
+      if (method !== 'POST' || !path.endsWith('/message')) return null
+      const result = await forward()
+      response = await result.clone().json()
+      return result
+    }
     setPane(node, 'idle', screen)
     node.proc.send('refresh')
     await waitFor('reserved send reached exact node', async () => sends().length === 1)
     await waitFor('reservation made durable', async () => reservation()?.phase === 'dispatching')
-    if (mode === 'dialog') {
-      // Let the node answer its guarded refusal before advancing the timeout.
-      await waitFor('dialog screen read', async () =>
-        node.box.calls().some(args => args[0] === 'agent' && args[1] === 'read'),
-      )
+    const answer = await waitFor('node answered the reserved send', async () => response)
+    if (lateBlocked) {
+      expect(
+        node.box.calls().filter(args => args[0] === 'agent' && args[1] === 'read' && args.includes('visible')),
+      ).toHaveLength(2)
+      expect(answer).toMatchObject({
+        ok: false,
+        busy: true,
+        dialog: mode === 'late dialog',
+        draft: mode === 'late draft',
+      })
       expect(prompts(node.box)).toHaveLength(0)
       expect(reservation()?.input_claimed).toBe(0)
+    } else if (mode === 'unknown') {
+      expect(answer).toMatchObject({ ok: false, deliveryUnknown: true })
+      expect(reservation()?.input_claimed).toBe(1)
+      expect(prompts(node.box)).toHaveLength(1)
     } else {
       const text = await waitFor(
         'continuation typed once to root pane',
@@ -1751,7 +1772,8 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
       expect(text).toContain('atlas-1 checkpoint rev')
       expect(reservation()?.input_claimed).toBe(1)
       const nativePath = join(node.box.dir, 'agy', 'conversations', `${sid}.db`)
-      const acceptedAt = Date.now()
+      // The native DB is written by a node whose clock is five seconds behind the master.
+      const acceptedAt = (reservation()?.reserved_at ?? 0) - 5_000
       const ids = newAgyIds()
       using nativeDb = new Database(nativePath)
       nativeDb.run(AGY_SCHEMA[0] ?? '')
@@ -1764,12 +1786,12 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
         const row = encodeStep(userInputStep(idx, at, ids, value))
         insert.run(...STEP_COLUMNS.map(col => row[col]))
       }
-      add(1, (reservation()?.reserved_at ?? 0) - 60_000, text)
-      add(2, acceptedAt, `${text} altered`)
+      add(1, acceptedAt, `${text} altered`)
       if (mode === 'hook') {
         await turn(node, 'PreInvocation', { initialNumSteps: 7, lastUserInput: text })
         expect(reservation()?.phase).toBe('dispatching')
-        add(3, acceptedAt, text)
+        add(2, acceptedAt, text)
+        nativeDb.exec(`VACUUM INTO '${join(other.box.dir, 'agy', 'conversations', `${sid}.db`).replaceAll("'", "''")}'`)
         await turn(other, 'PreInvocation', { initialNumSteps: 8, lastUserInput: text })
         expect(reservation()?.phase).toBe('dispatching')
         await turn(node, 'PreInvocation', { initialNumSteps: 8, lastUserInput: text })
@@ -1780,27 +1802,30 @@ test.each(['hook', 'lost hook', 'dialog'] as const)(
         await turn(node, 'Stop')
         expect(reservation()?.phase).toBe('started')
       } else {
-        add(3, acceptedAt, text)
-        // Model a scheduler restart after the receipt deadline, keeping the durable reservation.
-        db.query('UPDATE thread_continuations SET reserved_at = reserved_at - 31000').run()
+        add(2, acceptedAt, text)
+        // The native counter rolled back, so the hook cannot publish a paired Start.
+        await turn(node, 'PreInvocation', { initialNumSteps: 2, lastUserInput: text })
+        expect(reservation()?.phase).toBe('dispatching')
+        const beforeRestart = reservation()?.reserved_at
         pair.master.proc.kill()
         await pair.master.proc.exited
         await serveBoard(pair.master.box, pair.masterConfig, pair.env)
-        await waitFor('read-only receipt after restart', async () => reservation()?.phase === 'started')
+        await waitFor('read-only receipt after restart', async () => reservation()?.phase === 'started', 39_000)
+        expect(reservation()?.reserved_at).toBe(beforeRestart)
       }
       expect(prompts(node.box)).toHaveLength(1)
     }
-    if (mode === 'dialog') {
+    if (lateBlocked || mode === 'unknown') {
       db.query('UPDATE thread_continuations SET reserved_at = reserved_at - 31000').run()
       await waitFor('ambiguous delivery retired', async () => reservation()?.phase === 'missed')
       setPane(node, 'idle')
       node.proc.send('refresh')
-      expect(prompts(node.box)).toHaveLength(0)
+      expect(prompts(node.box)).toHaveLength(mode === 'unknown' ? 1 : 0)
     }
     expect(sends()).toHaveLength(1)
     expect(prompts(other.box)).toHaveLength(0)
   },
-  30_000,
+  55_000,
 )
 
 async function nativeHook(

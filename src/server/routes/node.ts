@@ -46,7 +46,7 @@ import { json, type Route } from '../http.ts'
 import { doorMaster } from '../node-listener.ts'
 
 export interface NodeDoorSources {
-  agyInputAt?: (session: string, digest: string, since: number) => number | undefined
+  agyInputAt?: (session: string, digest: string) => number | undefined
   /** `GET /api/node/status` (services/node/status.ts); null once `node` left config.json. */
   status(): Promise<unknown>
   workdeskReminder?(body: unknown): Promise<unknown>
@@ -208,19 +208,16 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
       method: 'POST',
       path: AGY_CONTINUATION_RECEIPT,
       async handle(_req, ctx) {
-        const { session, digest, since } = await ctx.body()
+        const { session, digest } = await ctx.body()
         if (
           !o.agyInputAt ||
           typeof session !== 'string' ||
           !isAgySession(session) ||
           typeof digest !== 'string' ||
-          !/^[a-f0-9]{64}$/.test(digest) ||
-          typeof since !== 'number' ||
-          !Number.isSafeInteger(since) ||
-          since <= 0
+          !/^[a-f0-9]{64}$/.test(digest)
         )
           return json(400, { error: 'invalid Antigravity receipt query' })
-        return json(200, { found: o.agyInputAt(session, digest, since) !== undefined })
+        return json(200, { found: o.agyInputAt(session, digest) !== undefined })
       },
     },
     {

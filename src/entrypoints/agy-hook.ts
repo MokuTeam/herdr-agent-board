@@ -50,10 +50,12 @@ async function main(): Promise<void> {
   const pane = process.env.HERDR_PANE_ID
   if (!pane || typeof sid !== 'string' || !isAgySession(sid)) return emit(null)
   const own = process.env.ANTIGRAVITY_CONVERSATION_ID
-  if ((own && own !== sid) || input.parentConversationId || input.parent_conversation_id) return emit(null)
+  if (own && own !== sid) return emit(null)
 
   const rawConfig = readConfigFile()
   const trackTurn = rawConfig && threadTurnsEnabled(rawConfig)
+  const paired = !!(trackTurn && rawConfig && nodeConfig(rawConfig.node))
+  if (paired && (input.parentConversationId || input.parent_conversation_id)) return emit(null)
   if (event === 'Stop' && !trackTurn) return emit(null)
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== AGY_AGENT) return emit(null)
@@ -76,7 +78,9 @@ async function main(): Promise<void> {
 
   if (event === 'Stop') {
     if (rawConfig && agent.session === sid)
-      await threadTurn(rawConfig, sid, 'stop', pane, Date.now(), undefined, sid, true).catch(() => {})
+      await threadTurn(rawConfig, sid, 'stop', pane, undefined, undefined, sid, paired ? true : undefined).catch(
+        () => {},
+      )
     return emit(null)
   }
 
@@ -89,7 +93,6 @@ async function main(): Promise<void> {
   // agy can add trajectory steps within a turn. In the paired lifecycle only invocation zero
   // can advance the stored count and start a user turn.
   const steps = typeof input.initialNumSteps === 'number' ? input.initialNumSteps : null
-  const paired = !!(trackTurn && rawConfig && nodeConfig(rawConfig.node))
   let nativeNew = false
   if (
     paired &&
@@ -116,12 +119,11 @@ async function main(): Promise<void> {
   if (isNewTurn && rawConfig && trackTurn && agent.session === sid) {
     const at = Date.now()
     const prompt = input.lastUserInput
-    let evidence: { digest: string; stepAt: number } | undefined
+    let evidence: { digest: string } | undefined
     if (nativeNew && typeof prompt === 'string' && prompt.startsWith(CONTINUATION_HEADER)) {
       const expected = createHash('sha256').update(prompt).digest('hex')
-      // Corroborate the hook against the persisted native user step.
-      const stepAt = createAgyHome().userInputAt(sid, expected, at - 30_000)
-      if (stepAt !== undefined) evidence = { digest: expected, stepAt }
+      // Corroborate the hook against the persisted user step. The delivery UUID is part of the digest.
+      if (createAgyHome().userInputAt(sid, expected) !== undefined) evidence = { digest: expected }
     }
     await threadTurn(rawConfig, sid, 'start', pane, at, undefined, sid, paired ? (evidence ?? true) : undefined).catch(
       () => {},

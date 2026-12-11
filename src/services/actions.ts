@@ -941,16 +941,23 @@ export async function send(
       if (after) return after
     }
     if (probe) return { ok: true }
-    if (permitAgyDelivery) {
-      if (!(await permitAgyDelivery())) return changed()
-      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
-      if (draft !== '') return { ok: false, error: t('err.blocked', { name: item.name }) }
-      const after = refused(await agentGet(pane))
-      if (after) return after
-      if (!canContinueAgy?.()) return changed()
-    }
     if (verifyDelivery && isCodexItem(item))
       return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
+    if (permitAgyDelivery) {
+      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      if (draft !== '')
+        return {
+          ok: false,
+          busy: true,
+          draft: draft !== null,
+          dialog: draft === null,
+          error: t(draft === null ? 'err.blocked' : 'err.draft', { name: item.name }),
+        }
+      const after = refused(await agentGet(pane))
+      if (after) return after
+      // Claim after the final prompt and identity checks. Any prompt error after this is ambiguous.
+      if (!(await permitAgyDelivery()) || !canContinueAgy?.()) return changed()
+    }
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true

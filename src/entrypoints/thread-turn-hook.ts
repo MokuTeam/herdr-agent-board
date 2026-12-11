@@ -23,7 +23,7 @@ export async function threadTurn(
   at = Date.now(),
   codex?: { prompt?: string },
   nativeSid = assignee,
-  agy?: { digest: string; stepAt: number } | true,
+  agy?: { digest: string } | true,
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (nodeConfig(cfg.node)) {
@@ -44,7 +44,7 @@ export async function threadTurn(
         phase === 'stop' && hasThreadWait(assignee) ? '1' : '0',
         pane,
         nativeSid,
-        ...(codex ? [marker] : agy ? [agy === true ? AGY_AGENT : `${AGY_AGENT}:${agy.digest}:${agy.stepAt}`] : []),
+        ...(codex ? [marker] : agy ? [agy === true ? AGY_AGENT : `${AGY_AGENT}:${agy.digest}`] : []),
       ],
       session: assignee,
       lane: null,

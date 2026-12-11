@@ -25,7 +25,7 @@ export interface AgyHome {
   readonly root: string
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
-  userInputAt(session: string, digest: string, since: number): number | undefined
+  userInputAt(session: string, digest: string, since?: number): number | undefined
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
   sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
@@ -123,14 +123,14 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return convDbPath(session)
   }
 
-  function userInputAt(session: string, digest: string, since: number): number | undefined {
+  function userInputAt(session: string, digest: string, since = 0): number | undefined {
     const path = conversationDbPath(session)
     if (!path || rootSession(session) !== session) return
     try {
       using db = new Database(path, { readonly: true })
       const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
       if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
-      // shortcut: the last 32 user inputs cover the reservation window; index by timestamp if that changes.
+      // shortcut: scan the last 32 user inputs; index by digest if a recovery window can contain more.
       const rows = db
         .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 32`)
         .all(STEP.USER_INPUT) as AgyStepRow[]

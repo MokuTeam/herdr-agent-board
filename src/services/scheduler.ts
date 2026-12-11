@@ -175,7 +175,7 @@ export type RemoteSent =
  */
 export interface RemoteDelivery {
   deviceState?(device: string): RemoteDeviceState
-  agyReceipt?(key: string, digest: string, since: number): Promise<boolean | undefined>
+  agyReceipt?(key: string, digest: string): Promise<boolean | undefined>
   send(
     key: string,
     text: string,

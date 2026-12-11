@@ -72,14 +72,9 @@ export function pairedContinuationStart(db: BoardDb, key: string, marker: string
   const runs = db.db
     .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND agent = ? AND prompt IS NOT NULL')
     .all(device, sid, agent) as Run[]
-  const [, digest, stepAt] = marker.split(':')
+  const [, digest] = marker.split(':')
   const run = runs.find(r => r.prompt && createHash('sha256').update(r.prompt).digest('hex') === digest)
-  if (
-    !run ||
-    (agent === AGY_AGENT &&
-      (!run.input_claimed || run.reserved_at === null || !stepAt || Number(stepAt) < run.reserved_at))
-  )
-    return
+  if (!run || (agent === AGY_AGENT && (!run.input_claimed || run.reserved_at === null))) return
   if (run.phase === 'dispatching' && Date.now() - (run.reserved_at ?? run.created_at) < CONTINUATION_TIMEOUT_MS)
     phase(db, run, 'started')
   // An exact late receipt still belongs to this run. Its Stop must not create a fresh chain.
@@ -341,7 +336,7 @@ export function recoverContinuations(
   entries: ScheduleEntry[],
   now: number,
   pairedIdentityChanged?: (key: string, agent: ContinuationAgent) => boolean,
-  agyReceipt?: (key: string, digest: string, since: number) => Promise<boolean | undefined>,
+  agyReceipt?: (key: string, digest: string) => Promise<boolean | undefined>,
 ): void {
   withThreadsDb(false, db => {
     if (!db || db.newer) return
@@ -424,7 +419,9 @@ function reconcileAgy(run: Run, lookup: NonNullable<Parameters<typeof recoverCon
   if (!run.prompt || run.reserved_at === null || reconciling.has(run.thread)) return
   reconciling.add(run.thread)
   const digest = createHash('sha256').update(run.prompt).digest('hex')
-  void lookup(keyOf(run), digest, run.reserved_at)
+  // The persisted prompt includes a unique delivery UUID. Its exact digest identifies this
+  // occurrence without comparing the master's reservation time to the node's SQLite clock.
+  void lookup(keyOf(run), digest)
     .catch(() => undefined)
     .then(found => {
       if (found === undefined && now - (run.reserved_at ?? now) < 2 * CONTINUATION_TIMEOUT_MS) return

@@ -311,7 +311,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
                 lane: null,
                 files: [],
               })
-              return answer?.state === 'answered' && answer.code === 0 && canContinue()
+              return answer?.state === 'answered' && answer.code === 0
             },
           }
         : continued
