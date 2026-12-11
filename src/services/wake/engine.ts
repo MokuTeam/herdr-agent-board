@@ -45,7 +45,7 @@ import {
   writeWakeLook,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { AGY_AGENT, agyPaneName, isAgySession } from '../../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyPaneName, isAgySession } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
@@ -1333,8 +1333,10 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    */
   function agyName(id: string, pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): string {
     const card = agyCard(id)
-    const title = agyOps.sessionTitle(id)
-    return card.name || (card.spawnName && !title ? card.spawnName : agyPaneName(snap, pane, title))
+    const autoName = agyPaneName(snap, pane, agyOps.sessionTitle(id))
+    const nativeTitle = agyOps.sessionNativeTitle?.(id) ?? ''
+    const herdrName = snap.agents?.find(a => a.pane_id === pane.pane_id)?.name || pane.name
+    return agyDisplayName({ cardName: card.name, spawnName: card.spawnName, nativeTitle, herdrName, autoName })
   }
 
   /** The name a Codex session is put to sleep under: its card's, else herdr's title/label/pane. */

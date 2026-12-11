@@ -27,6 +27,8 @@ export interface AgyHome {
   transcriptInfo(session: string | null): TranscriptInfo | null
   sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
   sessionTitle(session: string | null): string
+  /** Real native conversation title (`row.title` only, excluding prompt `preview`), for spawnName fallback (#1248). */
+  sessionNativeTitle(session: string | null): string
   sessionCwd(session: string | null): string
   /** Source conversation UUID from `parent_references` when this conversation is a fork, else null. */
   forkParent(session: string | null): string | null
@@ -285,6 +287,10 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     return (row?.title || row?.preview || '').trim()
   }
 
+  function sessionNativeTitle(session: string | null): string {
+    return (summaryOf(session)?.title || '').trim()
+  }
+
   function sessionCwd(session: string | null): string {
     const row = summaryOf(session)
     return row ? firstWorkspacePath(row.workspace_uris) : ''
@@ -519,6 +525,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     transcriptInfo,
     sessionThread,
     sessionTitle,
+    sessionNativeTitle,
     sessionCwd,
     forkParent,
     rootSession,

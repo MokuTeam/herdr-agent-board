@@ -549,4 +549,59 @@ describe('spawn-agent card.name persistence (#1248)', () => {
     expect(cardOf(box, START_ID)).toMatchObject({ spawnName: DISPLAY_NAME, category: 'tripio' })
     expect(cardOf(box, START_ID)?.name).toBeUndefined()
   })
+
+  test('Antigravity Board collector + agyDisplayName: preview + technical Herdr slug keeps spawnName; native title and manual Herdr rename override it; cards without spawnName keep agyPaneName order', async () => {
+    const { agyDisplayName, agyPaneName } = await import('../../src/core/agy.ts')
+    const snapTech = {
+      tabs: [{ tab_id: 'wA:t9', label: 'tripio-60' }],
+      agents: [{ pane_id: 'wA:p9', name: 'tripio-60' }],
+    }
+    const paneTech = { pane_id: 'wA:p9', tab_id: 'wA:t9', terminal_title_stripped: 'agy' }
+
+    // 1. Prompt preview only (nativeTitle='') + technical Herdr slug ('tripio-60'): spawnName wins!
+    const autoWithPreview = agyPaneName(snapTech, paneTech, 'First user prompt preview...')
+    expect(autoWithPreview).toBe('tripio-60')
+    expect(
+      agyDisplayName({
+        spawnName: DISPLAY_NAME,
+        nativeTitle: '',
+        herdrName: 'tripio-60',
+        autoName: autoWithPreview,
+      }),
+    ).toBe(DISPLAY_NAME)
+
+    // 2. Real native rename (row.title): beats spawnName even with technical Herdr slug.
+    expect(
+      agyDisplayName({
+        spawnName: DISPLAY_NAME,
+        nativeTitle: 'Нативное имя agy',
+        herdrName: 'tripio-60',
+        autoName: agyPaneName(snapTech, paneTech, 'Нативное имя agy'),
+      }),
+    ).toBe('Нативное имя agy')
+
+    // 3. Manual Herdr rename (distinct from launch slug & generic folder-hex slug) without native title: beats spawnName.
+    const snapManual = {
+      tabs: [{ tab_id: 'wA:t9', label: 'tripio-60' }],
+      agents: [{ pane_id: 'wA:p9', name: 'custom-herdr-name' }],
+    }
+    expect(
+      agyDisplayName({
+        spawnName: DISPLAY_NAME,
+        nativeTitle: '',
+        herdrName: 'custom-herdr-name',
+        autoName: agyPaneName(snapManual, paneTech, 'First user prompt preview...'),
+      }),
+    ).toBe('custom-herdr-name')
+
+    // 4. Card without spawnName keeps exact agyPaneName order (Herdr name above native title).
+    expect(
+      agyDisplayName({
+        spawnName: undefined,
+        nativeTitle: 'Нативное имя agy',
+        herdrName: 'custom-herdr-name',
+        autoName: agyPaneName(snapManual, paneTech, 'Нативное имя agy'),
+      }),
+    ).toBe('custom-herdr-name')
+  })
 })
