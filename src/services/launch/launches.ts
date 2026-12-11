@@ -160,7 +160,7 @@ const codeOf = (err: unknown): string | undefined =>
 const LANE_ONLY = [
   'serviceStartBy',
   'key',
-  'name',
+  'spawnName',
   'category',
   'updatedAt',
   'profileWant',
@@ -171,11 +171,10 @@ const LANE_ONLY = [
   'forkAt',
   'parent',
 ]
-const laneOnly = (key: string, launchName?: string): boolean => {
+const laneOnly = (key: string, allowName = false): boolean => {
   const card = readCard(key)
   if (!card) return true
-  if (typeof card.name === 'string' && card.name && launchName && card.name !== launchName.trim()) return false
-  return Object.keys(card).every(k => LANE_ONLY.includes(k))
+  return Object.keys(card).every(k => LANE_ONLY.includes(k) || (allowName && k === 'name'))
 }
 
 // What a retry starts from: a worktree or a workspace this launch made already is used, not
@@ -427,7 +426,7 @@ export function createLaunches({
     }
     l.closed = true
     // A resumed session's card is its own from before: it stays.
-    if (l.sessionId && !l.resume && laneOnly(l.sessionId, l.name)) removeCard(l.sessionId)
+    if (l.sessionId && !l.resume && laneOnly(l.sessionId)) removeCard(l.sessionId)
     launches.delete(id)
     changed()
     return { ok: true }
@@ -471,23 +470,29 @@ export function createLaunches({
       // in a moment, so only other agents get a card by their pane.
       if (l.carded !== it.key && (it.session || it.agent !== 'claude')) {
         try {
-          const existingName = readCard(it.key)?.name
+          const existing = readCard(it.key)
+          const prior = l.carded ? readCard(l.carded) : null
+          const priorUserName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
+          const movedUserName = !!priorUserName && !existing?.name
           const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
           writeCard(it.key, {
             category: l.category,
-            ...(launchName && !existingName && { name: launchName }),
+            ...(movedUserName && { name: priorUserName }),
+            ...(launchName && !existing?.spawnName && { spawnName: launchName }),
             // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
-            ...(l.codexFork || l.agyFork
-              ? { ...(l.fork && forkCard(l.fork)) }
-              : l.agent === CODEX_AGENT
-                ? {}
-                : { profileWant: l.profile }),
+            ...(l.codexFork
+              ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
+              : l.agyFork
+                ? { ...(l.fork && forkCard(l.fork)) }
+                : l.agent === CODEX_AGENT
+                  ? {}
+                  : { profileWant: l.profile }),
             ...(l.model && { modelWant: l.model }),
             ...(l.parent && !l.fork && !l.resume && { parent: l.parent }),
             ...(l.by && { serviceStartBy: l.by }),
           })
           // pi's card is under its file and agy's under its conversation id: the start card goes once moved.
-          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded, l.name)) removeCard(l.carded)
+          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded, movedUserName)) removeCard(l.carded)
           l.carded = it.key
         } catch {}
       }

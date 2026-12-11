@@ -2186,7 +2186,7 @@ test('a profile that starts pi: pi with the board’s id, named with /name, brie
   await until(() => existsSync(card), 5000)
   assert.deepEqual(JSON.parse(readFileSync(card, 'utf8')), {
     key: file,
-    name: 'Pi job',
+    spawnName: 'Pi job',
     category: 'acme',
     profileWant: 'work',
     updatedAt: JSON.parse(readFileSync(card, 'utf8')).updatedAt,
@@ -2507,7 +2507,8 @@ test('a start that asks for agy writes the start card with the lane and spawn-ag
   assert.equal(card.key, AGY_ID)
   assert.equal(card.category, 'acme')
   assert.equal(card.profileWant, 'default')
-  assert.equal(card.name, 'Agy job')
+  assert.equal(card.name, undefined)
+  assert.equal(card.spawnName, 'Agy job')
   assert.deepEqual(readdirSync(box.cards), [`${AGY_ID}.json`])
 }, 40_000)
 

@@ -344,7 +344,10 @@ type Base = Pick<
   | 'by'
   | 'bgTasks'
   | 'tgKey'
->
+> & {
+  /** Real native title (Claude customTitle, agy sessionTitle, pi /name): beats card.spawnName, below card.name (#1248). */
+  nativeName?: string
+}
 
 export interface CollectOptions {
   /** Each session's helpers (adapters/helpers.ts), for the web board. */
@@ -496,7 +499,8 @@ export async function collect(
     // Its own words on the board, else what its task board says it does.
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
-    const name = card.name || autoName
+    const nativeName = pi?.name || base.nativeName || ''
+    const name = card.name || nativeName || card.spawnName || autoName
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
     const category =
@@ -644,8 +648,11 @@ export async function collect(
           : null
       : null
     if (bgTasks && status !== 'blocked') status = 'working'
+    const nativeName = agyPane
+      ? (session ? deps.agy.sessionTitle(session) : undefined) || undefined
+      : reg?.name || undefined
     const name = agyPane
-      ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
+      ? agyPaneName(snap, p, nativeName)
       : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
     add(
@@ -656,6 +663,7 @@ export async function collect(
         workspace: labels.get(p.workspace_id ?? '') ?? '',
         agent: p.agent,
         name,
+        ...(nativeName && { nativeName }),
         cwd: p.cwd ?? reg?.cwd ?? '',
         status,
         sleeping: false,

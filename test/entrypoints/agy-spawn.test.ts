@@ -85,8 +85,9 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
     expect(paneRun).not.toContain('--session-id')
     expect(calls).toContain('agent prompt wA:p9 /rename Agy Task')
     expect(calls).toContain('agent prompt wA:p9 Ship full support')
-    // spawn-agent persists --name and --model on the agy card (#1248), so the Board displays it even if /rename lags.
-    expect(cardOf(box, AGY_ID)).toMatchObject({ name: 'Agy Task', modelWant: 'gemini-4-neon-high' })
+    // spawn-agent saves --model and fallback spawnName on the agy card without pinning card.name, so later native renames still work (#650, #1248).
+    expect(cardOf(box, AGY_ID)).toMatchObject({ spawnName: 'Agy Task', modelWant: 'gemini-4-neon-high' })
+    expect(cardOf(box, AGY_ID)?.name).toBeUndefined()
   })
 
   test('spawn-agent --agent agy moves start card category, profileWant and modelWant to the conversation card and drops the start card (#663)', async () => {
@@ -129,13 +130,14 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
     expect(paneRun).toBe('pane run wA:p9 agy --model gemini-4-neon-high')
     expect(cardOf(box, AGY_ID)).toMatchObject({
       key: AGY_ID,
-      name: 'Agy Lane',
+      spawnName: 'Agy Lane',
       category: 'atlas',
       profileWant: 'default',
       modelWant: 'gemini-4-neon-high',
       agyParentClaude: false,
       briefV: 11,
     })
+    expect(cardOf(box, AGY_ID)?.name).toBeUndefined()
     expect(cardOf(box, START_ID)).toBeNull()
 
     // Non-start fields keep the start card; an existing target category is not overwritten.

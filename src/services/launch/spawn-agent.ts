@@ -339,7 +339,7 @@ export interface SpawnResult {
 // A card the start wrote before it knew the agent, with nothing on it but what a start writes.
 const START_ONLY = [
   'key',
-  'name',
+  'spawnName',
   'category',
   'updatedAt',
   'profileWant',
@@ -370,7 +370,7 @@ function moveStartCard(
   profile: string | undefined,
   model: string | undefined,
   forceCategory = false,
-  name?: string,
+  spawnName?: string,
 ): void {
   const prior = readCard(carded)
   const category = typeof prior?.category === 'string' && prior.category ? prior.category : undefined
@@ -379,11 +379,13 @@ function moveStartCard(
   const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
   const parent = typeof prior?.parent === 'string' && prior.parent ? prior.parent : undefined
   const priorName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
-  const userRenamed = !!priorName && !!name && priorName !== name
-  const cardName = priorName ?? name
+  const priorSpawn = typeof prior?.spawnName === 'string' && prior.spawnName ? prior.spawnName : undefined
+  const carriedSpawn = priorSpawn ?? spawnName
   const existing = readCard(target)
+  const movedUserName = !!priorName && !existing?.name
   const patch = {
-    ...(cardName && !existing?.name && { name: cardName }),
+    ...(movedUserName && { name: priorName }),
+    ...(carriedSpawn && !existing?.spawnName && { spawnName: carriedSpawn }),
     ...(category && (forceCategory || !existing?.category) && { category }),
     ...(profileWant && { profileWant }),
     ...(modelWant && { modelWant }),
@@ -391,9 +393,8 @@ function moveStartCard(
     ...(prior?.serviceStartBy && { serviceStartBy: prior.serviceStartBy }),
   }
   if (Object.keys(patch).length) writeCard(target, patch)
-  const keepRenamed = userRenamed && !!existing?.name
-  if (prior && carded !== target && !keepRenamed && Object.keys(prior).every(k => START_ONLY.includes(k)))
-    removeCard(carded)
+  const disposable = (k: string): boolean => START_ONLY.includes(k) || (movedUserName && k === 'name')
+  if (prior && carded !== target && Object.keys(prior).every(disposable)) removeCard(carded)
 }
 
 /**
@@ -667,10 +668,10 @@ export async function spawnAgent(
   // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
   const writeCategory =
     cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
-  const writeCardName = cardName && (carded ? !readCard(carded)?.name : false) ? cardName : undefined
-  if (carded && (writeCardName || profile || o.model || parent || writeCategory || o.fork))
+  const writeSpawnName = cardName && (carded ? !readCard(carded)?.spawnName : false) ? cardName : undefined
+  if (carded && (writeSpawnName || profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
-      ...(writeCardName && { name: writeCardName }),
+      ...(writeSpawnName && { spawnName: writeSpawnName }),
       ...(writeCategory && { category: writeCategory }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
@@ -783,10 +784,10 @@ export async function spawnAgent(
     else if (!o.resume && (cardName || o.model || cardCategory)) {
       const existing = readCard(session)
       const cat = cardCategory && (o.lane || !existing?.category) ? cardCategory : undefined
-      const writeName = cardName && !existing?.name ? cardName : undefined
-      if (writeName || o.model || cat)
+      const writeSpawn = cardName && !existing?.spawnName ? cardName : undefined
+      if (writeSpawn || o.model || cat)
         writeCard(session, {
-          ...(writeName && { name: writeName }),
+          ...(writeSpawn && { spawnName: writeSpawn }),
           ...(o.model && { modelWant: o.model }),
           ...(cat && { category: cat }),
         })
@@ -796,9 +797,9 @@ export async function spawnAgent(
     const finalKey = session || `pane-${pane}`
     if (finalKey !== carded) {
       const existing = readCard(finalKey)
-      const writeName = cardName && (!!session || (isCodex && !text)) && !existing?.name ? cardName : undefined
+      const writeSpawn = cardName && (!!session || (isCodex && !text)) && !existing?.spawnName ? cardName : undefined
       const patch: Partial<Card> = {
-        ...(writeName && { name: writeName }),
+        ...(writeSpawn && { spawnName: writeSpawn }),
         ...(parent && (!existing?.parent || by) && { parent, ...(by && { serviceStartBy: by }) }),
         ...(cardCategory && !(isCodex && text) && (o.lane || !existing?.category) && { category: cardCategory }),
       }
@@ -970,10 +971,10 @@ async function cardCodex(
     if (session) {
       const existing = readCard(session)
       const cat = category && (forceCategory || !existing?.category) ? category : undefined
-      const writeName = name && !existing?.name ? name : undefined
-      if (writeName || model || cat)
+      const writeSpawn = name && !existing?.spawnName ? name : undefined
+      if (writeSpawn || model || cat)
         writeCard(session, {
-          ...(writeName && { name: writeName }),
+          ...(writeSpawn && { spawnName: writeSpawn }),
           ...(model && { modelWant: model }),
           ...(cat && { category: cat }),
         })

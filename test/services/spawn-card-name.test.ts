@@ -75,9 +75,10 @@ describe('spawn-agent card.name persistence (#1248)', () => {
     // Herdr slug is distinct from the human-readable display name.
     expect(r.stdout.trim()).toContain(`name=${DISPLAY_NAME}`)
     expect(r.stdout.trim()).not.toContain(`agent=${DISPLAY_NAME}`)
-    // Card persists the exact human-readable name with Cyrillic, spaces, and punctuation.
+    // Card persists the exact human-readable name in spawnName (not card.name) so native renames still work.
     const card = cardOf(box, CLAUDE_ID)
-    expect(card).toMatchObject({ name: DISPLAY_NAME })
+    expect(card).toMatchObject({ spawnName: DISPLAY_NAME })
+    expect(card?.name).toBeUndefined()
     // Actual Board collector/API shows DISPLAY_NAME for CLAUDE_ID even when herdr reports tripio-60.
     box.state({
       'api snapshot': {
@@ -103,19 +104,48 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       'agent list': { result: { agents: [] } },
     })
     const { url } = await serveBoard(box)
-    const items = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }).items
-    const row = items.find(i => i.key === CLAUDE_ID)
+    let row: Record<string, unknown> | undefined
+    for (let i = 0; i < 20; i++) {
+      const items = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }).items
+      row = items.find(x => x.key === CLAUDE_ID)
+      if (row) break
+      await Bun.sleep(50)
+    }
     expect(row).toBeDefined()
     expect(row?.name).toBe(DISPLAY_NAME)
 
-    // Intentional Board rename after launch overwrites card.name and updates Board display.
+    // Subsequent native Claude /rename (registry customTitle) overrides spawnName fallback.
+    const sessionsDir = join(box.env.HOME as string, '.claude', 'sessions')
+    mkdirSync(sessionsDir, { recursive: true })
+    writeFileSync(
+      join(sessionsDir, `${process.pid}.json`),
+      JSON.stringify({
+        pid: process.pid,
+        kind: 'interactive',
+        sessionId: CLAUDE_ID,
+        name: 'TRIPIO · нативное имя Claude',
+        cwd: dir,
+        startedAt: Date.now(),
+      }),
+    )
+    writeFileSync(join(box.cards, 'refresh.json'), '{}')
+    let nativeRow: Record<string, unknown> | undefined
+    for (let i = 0; i < 40; i++) {
+      const nextItems = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }).items
+      nativeRow = nextItems.find(x => x.key === CLAUDE_ID)
+      if (nativeRow?.name === 'TRIPIO · нативное имя Claude') break
+      await Bun.sleep(100)
+    }
+    expect(nativeRow?.name).toBe('TRIPIO · нативное имя Claude')
+
+    // Intentional Board rename after launch sets card.name and beats the native title.
     const renameRes = await fetch(`${url}/api/session/${encodeURIComponent(CLAUDE_ID)}/rename`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Board': '1', Origin: url },
       body: JSON.stringify({ name: 'TRIPIO · переименовано вручную' }),
     })
     expect(renameRes.status).toBe(200)
-    expect(cardOf(box, CLAUDE_ID)).toMatchObject({ name: 'TRIPIO · переименовано вручную' })
+    expect(cardOf(box, CLAUDE_ID)).toMatchObject({ name: 'TRIPIO · переименовано вручную', spawnName: DISPLAY_NAME })
     let renamedRow: Record<string, unknown> | undefined
     for (let i = 0; i < 20; i++) {
       const afterItems = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] })
@@ -159,7 +189,8 @@ describe('spawn-agent card.name persistence (#1248)', () => {
 
     const r = await runSpawn(box, ['--name', DISPLAY_NAME, '--cwd', dir, '--workspace', 'wA'])
     expect(r.code, r.stderr).toBe(0)
-    expect(cardOf(box, CLAUDE_ID)).toMatchObject({ name: DISPLAY_NAME })
+    expect(cardOf(box, CLAUDE_ID)).toMatchObject({ spawnName: DISPLAY_NAME })
+    expect(cardOf(box, CLAUDE_ID)?.name).toBeUndefined()
   })
 
   test('Antigravity fresh spawn persists --name onto conversation card even when /rename does not confirm and drops stray startup card', async () => {
@@ -206,7 +237,8 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       START_ID,
     ])
     expect(r.code, r.stderr).toBe(0)
-    expect(cardOf(box, AGY_ID)).toMatchObject({ name: DISPLAY_NAME })
+    expect(cardOf(box, AGY_ID)).toMatchObject({ spawnName: DISPLAY_NAME })
+    expect(cardOf(box, AGY_ID)?.name).toBeUndefined()
     expect(cardOf(box, START_ID)).toBeNull()
   })
 
@@ -281,7 +313,8 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       'Check status',
     ])
     expect(r.code, r.stderr).toBe(0)
-    expect(cardOf(box, CODEX_ID)).toMatchObject({ name: DISPLAY_NAME })
+    expect(cardOf(box, CODEX_ID)).toMatchObject({ spawnName: DISPLAY_NAME })
+    expect(cardOf(box, CODEX_ID)?.name).toBeUndefined()
     expect(cardOf(box, 'pane-wA:p9')).toBeNull()
   })
 
@@ -334,12 +367,12 @@ describe('spawn-agent card.name persistence (#1248)', () => {
   })
 
   test('Late SID write does not overwrite an existing manual card.name and preserves user-renamed startup card', async () => {
-    // 1. Target card already has a manual name: late SID write must not overwrite it.
+    // 1. User renamed temporary startup card: carry user card.name to real SID and remove startup card (no orphan).
     const box1 = await sandbox()
     const dir1 = join(box1.dir, 'tripio')
     mkdirSync(dir1)
     mkdirSync(box1.cards, { recursive: true })
-    writeFileSync(join(box1.cards, `${AGY_ID}.json`), JSON.stringify({ key: AGY_ID, name: 'Ручное имя цели' }))
+    writeFileSync(join(box1.cards, `${START_ID}.json`), JSON.stringify({ key: START_ID, name: 'Ручное имя старта' }))
     box1.state({
       'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
       'pane run': { result: null },
@@ -366,9 +399,21 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       'pane send-keys': { result: null },
     })
 
-    const r1 = await runSpawn(box1, ['--agent', 'agy', '--name', DISPLAY_NAME, '--cwd', dir1, '--workspace', 'wA'])
+    const r1 = await runSpawn(box1, [
+      '--agent',
+      'agy',
+      '--name',
+      DISPLAY_NAME,
+      '--cwd',
+      dir1,
+      '--workspace',
+      'wA',
+      '--session-id',
+      START_ID,
+    ])
     expect(r1.code, r1.stderr).toBe(0)
-    expect(cardOf(box1, AGY_ID)).toMatchObject({ name: 'Ручное имя цели' })
+    expect(cardOf(box1, AGY_ID)).toMatchObject({ name: 'Ручное имя старта', spawnName: DISPLAY_NAME })
+    expect(cardOf(box1, START_ID)).toBeNull()
 
     // 2. Startup card was manually renamed and target also has a manual name: keep startup card instead of dropping it.
     const box2 = await sandbox()
@@ -486,11 +531,16 @@ describe('spawn-agent card.name persistence (#1248)', () => {
     // 1. Repeat with the same Claude SID: existing manual card.name is preserved.
     const rRepeat = await runInBox(CLAUDE_ID)
     expect(rRepeat.code, rRepeat.stderr).toBe(0)
-    expect(cardOf(box, CLAUDE_ID)).toMatchObject({ name: 'Ручное имя до повтора', category: 'tripio' })
+    expect(cardOf(box, CLAUDE_ID)).toMatchObject({
+      name: 'Ручное имя до повтора',
+      spawnName: DISPLAY_NAME,
+      category: 'tripio',
+    })
 
-    // 2. Fresh Claude SID: launch name is persisted on the card.
+    // 2. Fresh Claude SID: launch name is persisted as spawnName fallback without pinning card.name.
     const rFresh = await runInBox(START_ID)
     expect(rFresh.code, rFresh.stderr).toBe(0)
-    expect(cardOf(box, START_ID)).toMatchObject({ name: DISPLAY_NAME, category: 'tripio' })
+    expect(cardOf(box, START_ID)).toMatchObject({ spawnName: DISPLAY_NAME, category: 'tripio' })
+    expect(cardOf(box, START_ID)?.name).toBeUndefined()
   })
 })

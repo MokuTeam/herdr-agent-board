@@ -434,7 +434,7 @@ test('unset, ~/.claude, a trailing slash and another drive case start the child 
       // point elsewhere, and the hooks' report then shows the session in the wrong profile.
       expect(cardOf(box, SID)).toEqual({
         key: SID,
-        name: 'Acme invoices',
+        spawnName: 'Acme invoices',
         profileWant: 'default',
         updatedAt: expect.any(Number),
       })
@@ -1301,8 +1301,8 @@ test('pi’s first Enter takes the completion of /name: the line still in its ed
     'pane send-keys wA:p9 enter',
     'pane read wA:p9 --source visible',
   ])
-  // Without --session-id, pi's card still persists the requested --name (#1248).
-  expect(cardOf(box, PI_CARD)).toMatchObject({ name: 'Acme invoices' })
+  // Without --session-id, pi's card still persists the requested --name as spawnName fallback (#1248).
+  expect(cardOf(box, PI_CARD)).toMatchObject({ spawnName: 'Acme invoices' })
 }, 30_000)
 
 test('pi waiting for a dialog before it is ready: said as pi’s, with /name to type, nothing typed', async () => {
@@ -1425,7 +1425,7 @@ test('--model without --session-id gives the start an id of its own, so its card
   ])
   assert.equal(c.code, 0, c.stderr)
   assert.equal(callList(carded.box)[1], `pane run wA:p9 claude --session-id ${SID}`)
-  expect(Object.keys(cardOf(carded.box, SID) ?? {}).sort()).toEqual(['key', 'name', 'profileWant', 'updatedAt'])
+  expect(Object.keys(cardOf(carded.box, SID) ?? {}).sort()).toEqual(['key', 'profileWant', 'spawnName', 'updatedAt'])
   // A start command that picks its own session gets no id for it either.
   const picks = await profileBox({}, () => [], { default: { command: 'cld --continue' } })
   const p = await runSpawn(picks.box, ['--name', 'Helper', '--cwd', picks.dir, '--workspace', 'wA', '--model', 'haiku'])
