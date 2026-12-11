@@ -10,12 +10,14 @@
 // join link has it one tap away on its block or row; a tap anywhere else on an event opens its card.
 import {
   type CSSProperties,
+  Fragment,
   type KeyboardEvent,
   type MouseEvent,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from 'react'
 import type { CalEvent } from '../../../../src/core/calendar.ts'
 import { bars, clip, columns } from '../../../../src/core/calendar-layout.ts'
@@ -33,10 +35,13 @@ import {
   hourSize,
   hourText,
   isBar,
+  isLongDescription,
   joinProvider,
+  linkifyText,
   localDate,
   midnight,
   minuteIn,
+  PEOPLE_PREVIEW,
   spanOf,
   untilText,
   weekdayHeads,
@@ -678,6 +683,26 @@ export function cardPlace(
   return { left: Math.max(gap, left), top: Math.max(gap, top) }
 }
 
+function LinkedText({ text }: { text: string }) {
+  const segs = linkifyText(text)
+  let offset = 0
+  return (
+    <>
+      {segs.map(seg => {
+        const at = offset
+        offset += seg.text.length
+        return seg.kind === 'link' ? (
+          <a key={`l:${at}`} className="cal-desc-link" href={seg.href} target="_blank" rel="noopener noreferrer">
+            {seg.text}
+          </a>
+        ) : (
+          <Fragment key={`t:${at}`}>{seg.text}</Fragment>
+        )
+      })}
+    </>
+  )
+}
+
 export function EventCard({
   e,
   from,
@@ -703,6 +728,14 @@ export function EventCard({
 }) {
   const t = useT()
   const card = useRef<HTMLDivElement>(null)
+  const [showAllPeople, setShowAllPeople] = useState(false)
+  const [showFullDesc, setShowFullDesc] = useState(false)
+  const eventKey = `${e.source}/${e.id}`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset fold state when opening a different event
+  useEffect(() => {
+    setShowAllPeople(false)
+    setShowFullDesc(false)
+  }, [eventKey])
   const cycle = hourCycle()
   const multiZone = !e.allDay && (zones?.length ?? 0) > 1
   const activePrimary = primaryZone ?? zones?.find(z => z.primary)?.zone
@@ -716,10 +749,22 @@ export function EventCard({
       { width: el.offsetWidth, height: el.offsetHeight },
       { width: innerWidth, height: innerHeight },
     )
+    const ox = p.left >= r.right ? 'left' : p.left + el.offsetWidth <= r.left ? 'right' : 'center'
+    const oy = p.top < r.top ? 'bottom' : 'top'
+    el.style.transformOrigin = `${ox} ${oy}`
     el.style.left = `${p.left}px`
     el.style.top = `${p.top}px`
     el.focus({ preventScroll: true })
   }, [from])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-clamp height when guests or description unfold
+  useLayoutEffect(() => {
+    const el = card.current
+    if (!el) return
+    const top = Number.parseFloat(el.style.top)
+    if (!Number.isFinite(top)) return
+    const overflow = top + el.offsetHeight - (innerHeight - 8)
+    if (overflow > 0) el.style.top = `${Math.max(8, top - overflow)}px`
+  }, [showAllPeople, showFullDesc])
   useEffect(() => {
     const away = (ev: PointerEvent) => {
       if (card.current && !card.current.contains(ev.target as Node) && !from.contains(ev.target as Node)) onClose()
@@ -766,6 +811,16 @@ export function EventCard({
             ? t('cal.tentative')
             : ''
   const live = !e.allDay && s.end > now
+  const people = e.people ?? []
+  const totalPeople = Math.max(people.length, e.attendees ?? 0)
+  const shownPeople = showAllPeople ? people : people.slice(0, PEOPLE_PREVIEW)
+  const hasMorePeople = people.length > PEOPLE_PREVIEW
+  const bodyText = e.description ?? e.note
+  const longDesc = bodyText ? isLongDescription(bodyText) : false
+  const hasLocation = !!(e.location && e.location !== e.join)
+  const hasLegacyGuests = !people.length && !!e.attendees
+  const hasExtraNote = !!(e.description && e.note)
+  const hasFacts = hasLocation || !!e.organizer || hasLegacyGuests || hasExtraNote || !!e.by
   return (
     <div
       className="cal-card"
@@ -824,32 +879,111 @@ export function EventCard({
         </p>
       )}
       {e.join && live && <JoinButton url={e.join} label={e.title} />}
-      <dl className="cal-card-facts">
-        {e.location && e.location !== e.join && (
-          <>
-            <dt>{t('cal.where')}</dt>
-            <dd>{e.location}</dd>
-          </>
-        )}
-        {e.attendees ? (
-          <>
-            <dt>{t('cal.guests')}</dt>
-            <dd>{t('cal.invited', { n: e.attendees })}</dd>
-          </>
-        ) : null}
-        {e.note && (
-          <>
-            <dt>{t('cal.note')}</dt>
-            <dd>{e.note}</dd>
-          </>
-        )}
-        {e.by && (
-          <>
-            <dt>{t('cal.addedBy')}</dt>
-            <dd>{e.by}</dd>
-          </>
-        )}
-      </dl>
+      {hasFacts && (
+        <dl className="cal-card-facts">
+          {hasLocation && (
+            <>
+              <dt>{t('cal.where')}</dt>
+              <dd>
+                <LinkedText text={e.location as string} />
+              </dd>
+            </>
+          )}
+          {e.organizer && (
+            <>
+              <dt>{t('cal.organizer')}</dt>
+              <dd className="cal-card-org">
+                <span>{e.organizer.name || e.organizer.email}</span>
+                {e.organizer.name && e.organizer.email && <span className="cal-person-email">{e.organizer.email}</span>}
+              </dd>
+            </>
+          )}
+          {hasLegacyGuests && (
+            <>
+              <dt>{t('cal.guests')}</dt>
+              <dd>{t('cal.invited', { n: e.attendees ?? 0 })}</dd>
+            </>
+          )}
+          {hasExtraNote && (
+            <>
+              <dt>{t('cal.note')}</dt>
+              <dd>
+                <LinkedText text={e.note as string} />
+              </dd>
+            </>
+          )}
+          {e.by && (
+            <>
+              <dt>{t('cal.addedBy')}</dt>
+              <dd>{e.by}</dd>
+            </>
+          )}
+        </dl>
+      )}
+      {people.length > 0 && (
+        <section className="cal-card-section cal-card-guests">
+          <div className="cal-card-sec-head">
+            <span>{t('cal.guests')}</span>
+            <span className="cal-card-sec-count">{totalPeople}</span>
+          </div>
+          <ul className={classNames('cal-card-people', showAllPeople && 'expanded')}>
+            {(() => {
+              const seenKeys = new Map<string, number>()
+              return shownPeople.map(p => {
+                const base = p.email ? `e:${p.email.toLowerCase()}` : `n:${p.name ?? ''}`
+                const count = seenKeys.get(base) ?? 0
+                seenKeys.set(base, count + 1)
+                const key = count ? `${base}:${count}` : base
+                return (
+                  <li key={key} className={classNames('cal-person', p.response && `rsvp-${p.response}`)}>
+                    <span className="cal-rsvp-dot" aria-hidden="true" />
+                    <span className="cal-person-who">
+                      <span className="cal-person-name">
+                        {p.name || p.email}
+                        {p.optional && <span className="cal-person-opt"> ({t('cal.person.optional')})</span>}
+                      </span>
+                      {p.name && p.email && <span className="cal-person-email">{p.email}</span>}
+                    </span>
+                    {p.response && <span className="cal-person-rsvp">{t(`cal.rsvp.${p.response}`)}</span>}
+                  </li>
+                )
+              })
+            })()}
+          </ul>
+          {hasMorePeople && (
+            <button
+              type="button"
+              className="cal-card-more"
+              aria-expanded={showAllPeople}
+              onClick={() => setShowAllPeople(v => !v)}
+            >
+              {showAllPeople ? t('cal.showLess') : t('cal.showAllGuests', { n: totalPeople })}
+            </button>
+          )}
+        </section>
+      )}
+      {bodyText && (
+        <section className="cal-card-section cal-card-desc-wrap">
+          <div className="cal-card-sec-head">
+            <span>{e.description ? t('cal.description') : t('cal.note')}</span>
+          </div>
+          <div
+            className={classNames('cal-card-desc', longDesc && !showFullDesc && 'clamped', showFullDesc && 'expanded')}
+          >
+            <LinkedText text={bodyText} />
+          </div>
+          {longDesc && (
+            <button
+              type="button"
+              className="cal-card-more"
+              aria-expanded={showFullDesc}
+              onClick={() => setShowFullDesc(v => !v)}
+            >
+              {showFullDesc ? t('cal.showLess') : t('cal.showMore')}
+            </button>
+          )}
+        </section>
+      )}
       <p className="cal-card-foot">
         <span>{sourceLine}</span>
         {e.link && (

@@ -42,7 +42,7 @@ export function readCopy(id: string): SourceCopy | null {
   const raw = readJson(copyFile(id), isRecord)
   if (!raw) return null
   const events = Array.isArray(raw.events)
-    ? raw.events.map(e => eventOf(e, id)).filter((e): e is CalEvent => e !== null)
+    ? raw.events.map(e => eventOf(e, id, { plain: true })).filter((e): e is CalEvent => e !== null)
     : []
   return {
     source: id,

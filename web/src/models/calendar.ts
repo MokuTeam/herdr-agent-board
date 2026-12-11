@@ -2,7 +2,7 @@
 // event's colour and label, times on this browser's clock, the grid's rows. The days are this
 // browser's (its zone), as a calendar on the owner's screen shows them. What the board answers
 // (GET /api/calendar) is checked here before the panel draws it.
-import type { CalEvent, CalZone } from '../../../src/core/calendar.ts'
+import { type CalEvent, type CalZone, webAddress } from '../../../src/core/calendar.ts'
 import { daysFrom, monthWeeks, weekOf } from '../../../src/core/calendar-layout.ts'
 import { addDays, clockIn, dateIn, instantIn } from '../../../src/core/time.ts'
 
@@ -359,3 +359,57 @@ export function reminderWhen(start: number, now: number, t: (k: string, v?: Reco
 
 /** Whether a reminder still offers "At start": the start is more than a minute away. */
 export const offersAtStart = (start: number, now: number): boolean => start - now > 60_000
+
+export type TextSegment = { kind: 'text'; text: string } | { kind: 'link'; text: string; href: string }
+
+export const PEOPLE_PREVIEW = 6
+
+/** Whether a description is long enough to fold behind "Show more" in EventCard. */
+export function isLongDescription(text: string): boolean {
+  return text.length > 280 || text.split('\n').length > 5
+}
+
+/** Split plain text into text runs and verified http(s) links (balanced parens kept, trailing punctuation kept as text). */
+export function linkifyText(text: string): TextSegment[] {
+  if (!text) return []
+  const out: TextSegment[] = []
+  const pushText = (chunk: string) => {
+    if (!chunk) return
+    const prev = out.at(-1)
+    if (prev?.kind === 'text') prev.text += chunk
+    else out.push({ kind: 'text', text: chunk })
+  }
+  const re = /https?:\/\/[^\s<>"'`]+/gi
+  let last = 0
+  for (const m of text.matchAll(re)) {
+    const start = m.index ?? 0
+    if (start > last) pushText(text.slice(last, start))
+    let raw = m[0]
+    let tail = ''
+    while (raw.length > 0) {
+      const ch = raw.at(-1) as string
+      if (/[.,;:!?]/.test(ch)) {
+        tail = ch + tail
+        raw = raw.slice(0, -1)
+      } else if (ch === ')' || ch === ']' || ch === '}') {
+        const open = ch === ')' ? '(' : ch === ']' ? '[' : '{'
+        const opens = raw.split(open).length - 1
+        const closes = raw.split(ch).length - 1
+        if (closes > opens) {
+          tail = ch + tail
+          raw = raw.slice(0, -1)
+        } else break
+      } else break
+    }
+    const href = webAddress(raw)
+    if (href) {
+      out.push({ kind: 'link', text: raw, href })
+      pushText(tail)
+    } else {
+      pushText(m[0])
+    }
+    last = start + m[0].length
+  }
+  if (last < text.length) pushText(text.slice(last))
+  return out
+}

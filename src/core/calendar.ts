@@ -20,6 +20,18 @@ export type EventResponse = 'accepted' | 'declined' | 'tentative' | 'needsAction
 /** What the event is beside a meeting (Google's event types). */
 export type EventKind = 'default' | 'workingLocation' | 'outOfOffice' | 'focusTime'
 
+export const MAX_DESCRIPTION = 8_000
+export const MAX_PEOPLE = 200
+const MAX_RAW_HTML = 128_000
+
+/** A person on a calendar event (organizer or attendee). */
+export interface CalPerson {
+  name?: string
+  email?: string
+  response?: EventResponse
+  optional?: boolean
+}
+
 /**
  * One event, whatever source it came from. A timed event's `start` and `end` are ISO instants with
  * an offset or Z; an all-day one's are dates (YYYY-MM-DD), `end` the day after its last. `id` is
@@ -35,10 +47,14 @@ export interface CalEvent {
   /** The zone the event was written in (IANA, or the name its source gave), for a hint. */
   zone?: string
   location?: string
+  /** Plain-text description, line breaks kept. */
+  description?: string
   /** A video call's address (Meet, Zoom, Teams…), one tap away. */
   join?: string
   /** The event's page at its provider. */
   link?: string
+  organizer?: CalPerson
+  people?: CalPerson[]
   /** How many are invited, the owner too. */
   attendees?: number
   status: EventStatus
@@ -79,11 +95,311 @@ export function webAddress(v: unknown): string | null {
   }
 }
 
+/** Whether an email address belongs to a Google Calendar room or resource calendar. */
+export function isResourceEmail(email: string): boolean {
+  return /@resource\.calendar\.google\.com$/i.test(email.trim())
+}
+
+function emailOf(v: unknown): string | undefined {
+  const s = cleanText(str(v), 320)
+    .replace(/^mailto:/i, '')
+    .trim()
+  return /^[^\s@<>]+@[^\s@<>]+$/.test(s) ? s : undefined
+}
+
+function personOf(raw: unknown): CalPerson | null {
+  if (!isObject(raw)) return null
+  let name = cleanText(str(raw.name), 200)
+  const email = emailOf(raw.email)
+  if (email && name.toLowerCase() === email.toLowerCase()) name = ''
+  if (!name && !email) return null
+  const out: CalPerson = {}
+  if (name) out.name = name
+  if (email) out.email = email
+  if (RESPONSES.includes(raw.response as EventResponse)) out.response = raw.response as EventResponse
+  if (raw.optional === true) out.optional = true
+  return out
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  ndash: '\u2013',
+  mdash: '\u2014',
+  hellip: '\u2026',
+  bull: '\u2022',
+  middot: '\u00b7',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+}
+
+function cleanPlain(text: string, max = MAX_DESCRIPTION): string {
+  const lines = text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line =>
+      [...line]
+        .map(ch => {
+          const code = ch.charCodeAt(0)
+          return code < 32 || code === 127 ? ' ' : ch
+        })
+        .join('')
+        .replace(/[ \t\u00a0]+/g, ' ')
+        .trim(),
+    )
+  const plain = lines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return plain.length > max ? plain.slice(0, max) : plain
+}
+
+const SKIP_TAGS = new Set(['script', 'style', 'head', 'xml'])
+const BLOCK_TAGS = new Set([
+  'br',
+  'hr',
+  'p',
+  'div',
+  'li',
+  'tr',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'pre',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'ul',
+  'ol',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'dt',
+  'dd',
+  'dl',
+  'address',
+  'main',
+  'nav',
+  'aside',
+  'figure',
+  'figcaption',
+])
+const CELL_TAGS = new Set(['td', 'th'])
+const INLINE_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'bdi',
+  'bdo',
+  'big',
+  'body',
+  'button',
+  'caption',
+  'center',
+  'cite',
+  'code',
+  'col',
+  'colgroup',
+  'data',
+  'del',
+  'dfn',
+  'em',
+  'font',
+  'html',
+  'i',
+  'img',
+  'input',
+  'ins',
+  'kbd',
+  'label',
+  'link',
+  'mark',
+  'meta',
+  'nobr',
+  'noscript',
+  'q',
+  's',
+  'samp',
+  'small',
+  'span',
+  'strike',
+  'strong',
+  'sub',
+  'sup',
+  'time',
+  'title',
+  'tt',
+  'u',
+  'var',
+  'wbr',
+])
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, dec, hex, named) => {
+    if (dec || hex) {
+      const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16)
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : m
+    }
+    return NAMED_ENTITIES[String(named).toLowerCase()] ?? m
+  })
+}
+
+/** HTML description converted to plain text in linear time: declarations/scripts stripped, block tags become newlines, entities decoded once, http(s) anchor URLs preserved. */
+export function htmlToPlain(raw: string, max = MAX_DESCRIPTION): string {
+  const src = raw.length > MAX_RAW_HTML ? raw.slice(0, MAX_RAW_HTML) : raw
+  const lower = src.toLowerCase()
+  const lastGt = src.lastIndexOf('>')
+  const out: string[] = []
+  let linkHref: string | null = null
+  let linkBuf: string[] = []
+
+  const emit = (s: string) => {
+    if (!s) return
+    if (linkHref !== null) linkBuf.push(s)
+    else out.push(s)
+  }
+
+  const flushLink = () => {
+    if (linkHref === null) return
+    const href = linkHref
+    const inner = linkBuf.join('')
+    linkHref = null
+    linkBuf = []
+    const trimmed = inner.trim()
+    if (!trimmed) {
+      out.push(href)
+      return
+    }
+    const bare = href.replace(/\/$/, '').toLowerCase()
+    out.push(trimmed.toLowerCase().includes(bare) ? inner : `${inner} (${href})`)
+  }
+
+  let i = 0
+  while (i < src.length) {
+    const lt = src.indexOf('<', i)
+    if (lt === -1) {
+      emit(decodeEntities(src.slice(i)))
+      break
+    }
+    if (lt > i) emit(decodeEntities(src.slice(i, lt)))
+    if (lt >= lastGt) {
+      emit(decodeEntities(src.slice(lt)))
+      break
+    }
+    if (src.startsWith('<!--', lt)) {
+      const end = src.indexOf('-->', lt + 4)
+      if (end === -1) break
+      i = end + 3
+      continue
+    }
+    if (src[lt + 1] === '!' || src[lt + 1] === '?') {
+      const gt = src.indexOf('>', lt + 2)
+      if (gt === -1) {
+        emit(decodeEntities(src.slice(lt)))
+        break
+      }
+      const nextLt = src.indexOf('<', lt + 2)
+      if (nextLt !== -1 && nextLt < gt) {
+        emit(decodeEntities(src.slice(lt, nextLt)))
+        i = nextLt
+        continue
+      }
+      i = gt + 1
+      continue
+    }
+    const gt = src.indexOf('>', lt + 1)
+    if (gt === -1) {
+      emit(decodeEntities(src.slice(lt)))
+      break
+    }
+    const nextLt = src.indexOf('<', lt + 1)
+    if (nextLt !== -1 && nextLt < gt) {
+      emit(decodeEntities(src.slice(lt, nextLt)))
+      i = nextLt
+      continue
+    }
+    const inside = src.slice(lt + 1, gt)
+    const tagMatch = /^(\/?)([a-zA-Z][a-zA-Z0-9:-]*)(?=[\s/]|$)/.exec(inside)
+    if (!tagMatch) {
+      emit(decodeEntities(src.slice(lt, gt + 1)))
+      i = gt + 1
+      continue
+    }
+    const isClose = tagMatch[1] === '/'
+    const name = (tagMatch[2] as string).toLowerCase()
+    const selfClosing = !isClose && inside.trimEnd().endsWith('/')
+    const isNsTag = /^[a-z]{1,4}:[a-z][a-z0-9_-]*$/.test(name)
+    if (SKIP_TAGS.has(name)) {
+      if (!isClose && !selfClosing) {
+        const closeIdx = lower.indexOf(`</${name}`, gt + 1)
+        if (closeIdx === -1) break
+        const closeGt = src.indexOf('>', closeIdx + 2 + name.length)
+        if (closeGt === -1) break
+        i = closeGt + 1
+      } else {
+        i = gt + 1
+      }
+      continue
+    }
+    if (BLOCK_TAGS.has(name)) {
+      flushLink()
+      emit('\n')
+      i = gt + 1
+      continue
+    }
+    if (CELL_TAGS.has(name)) {
+      flushLink()
+      emit(' ')
+      i = gt + 1
+      continue
+    }
+    if (name === 'a') {
+      if (isClose) {
+        flushLink()
+      } else if (!selfClosing) {
+        flushLink()
+        const attrMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(inside.slice(tagMatch[0].length))
+        const rawHref = attrMatch ? (attrMatch[1] ?? attrMatch[2] ?? attrMatch[3] ?? '') : ''
+        const href = rawHref ? webAddress(decodeEntities(rawHref)) : null
+        if (href) {
+          linkHref = href
+          linkBuf = []
+        }
+      }
+      i = gt + 1
+      continue
+    }
+    if (INLINE_TAGS.has(name) || isNsTag) {
+      i = gt + 1
+      continue
+    }
+    emit(decodeEntities(src.slice(lt, gt + 1)))
+    i = gt + 1
+  }
+  flushLink()
+  return cleanPlain(out.join(''), max)
+}
+
 /**
  * An event as a source handed it over (a push, a generic MCP server's JSON, the cache read back):
  * checked field by field, null when it cannot be one (no id, no title and no times that read).
  */
-export function eventOf(raw: unknown, source: string): CalEvent | null {
+export function eventOf(raw: unknown, source: string, o: { plain?: boolean } = {}): CalEvent | null {
   if (!isObject(raw)) return null
   const id = cleanText(str(raw.id), 300)
   const allDay = raw.allDay === true || (isDate(str(raw.start)) && isDate(str(raw.end)))
@@ -112,12 +428,43 @@ export function eventOf(raw: unknown, source: string): CalEvent | null {
   if (zone) e.zone = zone
   const location = cleanText(str(raw.location), 500)
   if (location) e.location = location
+  if (typeof raw.description === 'string') {
+    const description = o.plain
+      ? cleanPlain(raw.description, MAX_DESCRIPTION)
+      : htmlToPlain(raw.description, MAX_DESCRIPTION)
+    if (description) e.description = description
+  }
   const join = webAddress(raw.join)
   if (join) e.join = join
   const link = webAddress(raw.link)
   if (link) e.link = link
+  const org = personOf(raw.organizer)
+  if (org) {
+    e.organizer = {
+      ...(org.name && { name: org.name }),
+      ...(org.email && { email: org.email }),
+    }
+  }
+  if (Array.isArray(raw.people)) {
+    const seen = new Set<string>()
+    const people: CalPerson[] = []
+    for (const item of raw.people) {
+      const p = personOf(item)
+      if (!p) continue
+      if (p.email && isResourceEmail(p.email)) continue
+      if (p.email) {
+        const key = p.email.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      people.push(p)
+      if (people.length >= MAX_PEOPLE) break
+    }
+    if (people.length) e.people = people
+  }
   if (typeof raw.attendees === 'number' && Number.isInteger(raw.attendees) && raw.attendees >= 0)
     e.attendees = raw.attendees
+  else if (e.people?.length) e.attendees = e.people.length
   if (RESPONSES.includes(raw.response as EventResponse)) e.response = raw.response as EventResponse
   if (KINDS.includes(raw.kind as EventKind) && raw.kind !== 'default') e.kind = raw.kind as EventKind
   const series = cleanText(str(raw.series), 300)
