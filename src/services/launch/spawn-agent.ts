@@ -382,9 +382,11 @@ function moveStartCard(
   const priorSpawn = typeof prior?.spawnName === 'string' && prior.spawnName ? prior.spawnName : undefined
   const carriedSpawn = priorSpawn ?? spawnName
   const existing = readCard(target)
-  const movedUserName = !!priorName && !existing?.name
+  const priorAt = typeof prior?.updatedAt === 'number' ? prior.updatedAt : 0
+  const existingAt = typeof existing?.updatedAt === 'number' ? existing.updatedAt : 0
+  const writeUserName = !!priorName && (!existing?.name || priorAt >= existingAt)
   const patch = {
-    ...(movedUserName && { name: priorName }),
+    ...(writeUserName && { name: priorName }),
     ...(carriedSpawn && !existing?.spawnName && { spawnName: carriedSpawn }),
     ...(category && (forceCategory || !existing?.category) && { category }),
     ...(profileWant && { profileWant }),
@@ -393,7 +395,7 @@ function moveStartCard(
     ...(prior?.serviceStartBy && { serviceStartBy: prior.serviceStartBy }),
   }
   if (Object.keys(patch).length) writeCard(target, patch)
-  const disposable = (k: string): boolean => START_ONLY.includes(k) || (movedUserName && k === 'name')
+  const disposable = (k: string): boolean => START_ONLY.includes(k) || k === 'name'
   if (prior && carded !== target && Object.keys(prior).every(disposable)) removeCard(carded)
 }
 

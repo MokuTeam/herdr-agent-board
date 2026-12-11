@@ -500,7 +500,15 @@ export async function collect(
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
     const nativeName = pi?.name || base.nativeName || ''
-    const name = card.name || nativeName || card.spawnName || autoName
+    const name =
+      card.name ||
+      (card.spawnName
+        ? isAgyItem(base)
+          ? nativeName
+            ? autoName
+            : card.spawnName
+          : nativeName || card.spawnName
+        : autoName)
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
     const category =

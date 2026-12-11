@@ -475,11 +475,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
-  const agyCard = (session: string): { name?: string } => {
+  const agyCard = (session: string): { name?: string; spawnName?: string } => {
     if (deps.agyCard) return deps.agyCard(session)
     try {
       const card = readCard(session)
-      return card?.name ? { name: card.name } : {}
+      return {
+        ...(card?.name && { name: card.name }),
+        ...(card?.spawnName && { spawnName: card.spawnName }),
+      }
     } catch {
       return {}
     }
@@ -1329,7 +1332,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * keep the name it had while it ran.
    */
   function agyName(id: string, pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): string {
-    return agyCard(id).name || agyPaneName(snap, pane, agyOps.sessionTitle(id))
+    const card = agyCard(id)
+    const title = agyOps.sessionTitle(id)
+    return card.name || (card.spawnName && !title ? card.spawnName : agyPaneName(snap, pane, title))
   }
 
   /** The name a Codex session is put to sleep under: its card's, else herdr's title/label/pane. */

@@ -473,11 +473,13 @@ export function createLaunches({
           const existing = readCard(it.key)
           const prior = l.carded ? readCard(l.carded) : null
           const priorUserName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
-          const movedUserName = !!priorUserName && !existing?.name
+          const priorAt = typeof prior?.updatedAt === 'number' ? prior.updatedAt : 0
+          const existingAt = typeof existing?.updatedAt === 'number' ? existing.updatedAt : 0
+          const writeUserName = !!priorUserName && (!existing?.name || priorAt >= existingAt)
           const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
           writeCard(it.key, {
             category: l.category,
-            ...(movedUserName && { name: priorUserName }),
+            ...(writeUserName && { name: priorUserName }),
             ...(launchName && !existing?.spawnName && { spawnName: launchName }),
             // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
             ...(l.codexFork
@@ -492,7 +494,7 @@ export function createLaunches({
             ...(l.by && { serviceStartBy: l.by }),
           })
           // pi's card is under its file and agy's under its conversation id: the start card goes once moved.
-          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded, movedUserName)) removeCard(l.carded)
+          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded, true)) removeCard(l.carded)
           l.carded = it.key
         } catch {}
       }

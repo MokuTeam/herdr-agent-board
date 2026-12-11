@@ -415,13 +415,19 @@ describe('spawn-agent card.name persistence (#1248)', () => {
     expect(cardOf(box1, AGY_ID)).toMatchObject({ name: 'Ручное имя старта', spawnName: DISPLAY_NAME })
     expect(cardOf(box1, START_ID)).toBeNull()
 
-    // 2. Startup card was manually renamed and target also has a manual name: keep startup card instead of dropping it.
+    // 2. Both startup and target cards have manual names: carry the freshest manual name and remove startup card (no orphan).
     const box2 = await sandbox()
     const dir2 = join(box2.dir, 'tripio')
     mkdirSync(dir2)
     mkdirSync(box2.cards, { recursive: true })
-    writeFileSync(join(box2.cards, `${START_ID}.json`), JSON.stringify({ key: START_ID, name: 'Ручное имя старта' }))
-    writeFileSync(join(box2.cards, `${AGY_ID}.json`), JSON.stringify({ key: AGY_ID, name: 'Ручное имя цели' }))
+    writeFileSync(
+      join(box2.cards, `${START_ID}.json`),
+      JSON.stringify({ key: START_ID, name: 'Свежее имя старта', updatedAt: 2000 }),
+    )
+    writeFileSync(
+      join(box2.cards, `${AGY_ID}.json`),
+      JSON.stringify({ key: AGY_ID, name: 'Старое имя цели', updatedAt: 1000 }),
+    )
     box2.state({
       'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
       'pane run': { result: null },
@@ -461,8 +467,8 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       START_ID,
     ])
     expect(r2.code, r2.stderr).toBe(0)
-    expect(cardOf(box2, AGY_ID)).toMatchObject({ name: 'Ручное имя цели' })
-    expect(cardOf(box2, START_ID)).not.toBeNull()
+    expect(cardOf(box2, AGY_ID)).toMatchObject({ name: 'Свежее имя старта', spawnName: DISPLAY_NAME })
+    expect(cardOf(box2, START_ID)).toBeNull()
   })
 
   test('Board-managed launch (run.ts events.session) persists launch name on fresh SID and preserves existing manual card.name on repeat SID', async () => {
