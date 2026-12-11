@@ -18,7 +18,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -344,7 +344,12 @@ type Base = Pick<
   | 'by'
   | 'bgTasks'
   | 'tgKey'
->
+> & {
+  /** Real native title (Claude customTitle, agy row.title without preview, pi /name): beats card.spawnName (#1248). */
+  nativeName?: string
+  /** Herdr agent name on the pane (for agyDisplayName manual Herdr rename detection, #1248). */
+  herdrName?: string
+}
 
 export interface CollectOptions {
   /** Each session's helpers (adapters/helpers.ts), for the web board. */
@@ -496,7 +501,16 @@ export async function collect(
     // Its own words on the board, else what its task board says it does.
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
-    const name = card.name || autoName
+    const nativeName = pi?.name || base.nativeName || ''
+    const name = isAgyItem(base)
+      ? agyDisplayName({
+          cardName: card.name,
+          spawnName: card.spawnName,
+          nativeTitle: nativeName,
+          herdrName: base.herdrName,
+          autoName,
+        })
+      : card.name || (card.spawnName ? nativeName || card.spawnName : autoName)
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
     const category =
@@ -644,6 +658,10 @@ export async function collect(
           : null
       : null
     if (bgTasks && status !== 'blocked') status = 'working'
+    const nativeName = agyPane
+      ? (session ? deps.agy.sessionNativeTitle(session) : undefined) || undefined
+      : reg?.name || undefined
+    const herdrName = agyPane ? snap.agents?.find(a => a.pane_id === p.pane_id)?.name || p.name || undefined : undefined
     const name = agyPane
       ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
       : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
@@ -656,6 +674,8 @@ export async function collect(
         workspace: labels.get(p.workspace_id ?? '') ?? '',
         agent: p.agent,
         name,
+        ...(nativeName && { nativeName }),
+        ...(herdrName && { herdrName }),
         cwd: p.cwd ?? reg?.cwd ?? '',
         status,
         sleeping: false,

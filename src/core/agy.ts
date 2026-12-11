@@ -78,6 +78,33 @@ export function agyPaneName(
   })
 }
 
+/**
+ * Shared display-name selection for an Antigravity card (used by both board.ts and wake/engine.ts, #1248):
+ * - Cards without `spawnName` keep the exact `cardName || autoName` (`agyPaneName`) order.
+ * - Cards with `spawnName`: `cardName` > real `nativeTitle` (`row.title`, not `preview`) > manual Herdr rename
+ *   (distinct from the launch slug and generic folder-hex slugs like `tripio-60`) > `spawnName`.
+ */
+export function agyDisplayName({
+  cardName,
+  spawnName,
+  nativeTitle,
+  herdrName,
+  autoName,
+}: {
+  cardName?: string | undefined
+  spawnName?: string | undefined
+  nativeTitle?: string | undefined
+  herdrName?: string | undefined
+  autoName: string
+}): string {
+  if (cardName) return cardName
+  if (!spawnName) return autoName
+  if (nativeTitle) return nativeTitle
+  const trimmedHerdr = (herdrName ?? '').trim()
+  if (trimmedHerdr && trimmedHerdr !== slugName(spawnName) && !/-[0-9a-f]{2}$/i.test(trimmedHerdr)) return trimmedHerdr
+  return spawnName
+}
+
 type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')

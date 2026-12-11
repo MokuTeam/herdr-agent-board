@@ -71,6 +71,8 @@ export interface Card {
   pinBusy?: boolean | 1 | ''
   dismissed?: string
   name?: string
+  /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
+  spawnName?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string
