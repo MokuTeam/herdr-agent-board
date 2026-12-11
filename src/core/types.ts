@@ -381,6 +381,12 @@ export interface Item {
   pane: string | null
   workspace: string | null
   cwd: string
+  /**
+   * The folder of the linked worktree herdr opened its workspace for (`launch.linkedWorkspaces`,
+   * #310); absent for a plain workspace and for a card herdr has no pane of. The pane's `cwd` of a
+   * linked workspace is the repository's main checkout, where the session does not work.
+   */
+  worktreeCwd?: string
   status: AgentStatus
   name: string
   autoName: string

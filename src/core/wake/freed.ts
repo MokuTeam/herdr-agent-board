@@ -216,9 +216,10 @@ const filled = (v: unknown): v is string => typeof v === 'string' && v !== ''
 
 /**
  * The linked worktree herdr says a workspace is for (its `worktree`, `is_linked_worktree`), or null:
- * a plain workspace, or a repository's main checkout.
+ * a plain workspace, or a repository's main checkout. The board reads it for its cards too (#310):
+ * a session of a linked workspace works in the worktree, not in the main checkout its pane reports.
  */
-function linkedWorktree(value: unknown): FreedWorktree | null {
+export function linkedWorktree(value: unknown): FreedWorktree | null {
   const w = record(value)
   if (w?.is_linked_worktree !== true || !filled(w.repo_root) || !filled(w.checkout_path)) return null
   return { root: w.repo_root, path: w.checkout_path }

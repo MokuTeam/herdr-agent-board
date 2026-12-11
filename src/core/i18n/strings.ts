@@ -520,6 +520,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.nodeCheck': 'Node {device} cannot run this call: {why}',
     'mokupilot.err.masterOffline': 'Master board is offline: cannot reach sessions on other devices',
     'mokupilot.err.sessionNotFound': 'Session not found on this board or any online device',
+    'mokupilot.err.worktreeGone':
+      'This session works in the linked worktree “{folder}”, which is not there anymore. The call would run somewhere else than the session does.',
     'mokupilot.err.bridgeOff': 'MokuPilot node bridge is turned off for this device',
     'set.mokupilot': 'MokuPilot…',
     'mokupilot.title': 'MokuPilot',
@@ -1295,6 +1297,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.nodeCheck': 'Нода {device} не может запустить этот звонок: {why}',
     'mokupilot.err.masterOffline': 'Основная доска не в сети: нельзя связаться с сессиями на других устройствах',
     'mokupilot.err.sessionNotFound': 'Сессия не найдена на этой доске и ни на одном устройстве в сети',
+    'mokupilot.err.worktreeGone':
+      'Сессия работает в связанном worktree «{folder}», которого больше нет. Звонок пошёл бы не там, где работает сессия.',
     'mokupilot.err.bridgeOff': 'Мост MokuPilot выключен для этого устройства',
     'set.mokupilot': 'MokuPilot…',
     'mokupilot.title': 'MokuPilot',
