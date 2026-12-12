@@ -2851,7 +2851,8 @@ export function snowBandHeight(width: number, viewHeight: number): number {
   const tileCss = TILE * CELL
   const heapPx = SCALE / CELL
   const budget = Math.min(MAX_ROWS * SCALE, 1_400_000 / Math.max(width * heapPx * heapPx, 1))
-  return Math.ceil(Math.max(viewHeight + 384, Math.min(viewHeight * 2.2, budget)) / tileCss) * tileCss
+  const pad = width < 640 ? 384 : 1024
+  return Math.ceil(Math.max(viewHeight + pad, Math.min(viewHeight * 2.2, budget)) / tileCss) * tileCss
 }
 
 export function snowBandTop(old: number, viewTop: number, viewH: number, bandH: number, layerH: number): number {
