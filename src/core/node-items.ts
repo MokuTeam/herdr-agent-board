@@ -443,6 +443,7 @@ const ITEM: Record<string, Check> = {
   auto: COLUMN,
   favorite: bool,
   projectMaster: yes,
+  projectMasterOffline: yes,
   helpers: orNull(helpers),
   links: orNull(links),
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),

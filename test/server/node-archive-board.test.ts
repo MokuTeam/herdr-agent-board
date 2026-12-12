@@ -299,11 +299,32 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
       return b.items.some(i => i.key === `@server-1:${S_NODE1}` && i.projectMaster)
     }, 10_000)
+    setHerdrPanes(n1.box, [], n1Panes[0] as ReturnType<typeof paneObj>, { sid: S_NODE1, status: 'idle' })
+    await until(async () => {
+      n1.proc.send('refresh')
+      master.proc.send('refresh')
+      const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      const matching = b.items.filter(i => i.key === `@server-1:${S_NODE1}`)
+      return matching.length === 1 && matching[0]?.name === 'Node1Alpha' && matching[0]?.projectMasterOffline === true
+    }, 10_000)
     const refused = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(refused.code, refused.out).toBe(1)
     expect(refused.out).toContain('project master sessions stay on the board')
     expect(existsSync(join(stateFolder(n1.box), 'archive', `${S_NODE1}.json`))).toBe(false)
     expect(n1.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
+    setHerdrPanes(
+      n1.box,
+      n1Panes.slice(0, 1),
+      n1Panes[0] as ReturnType<typeof paneObj>,
+      { sid: S_NODE1, status: 'idle' },
+      true,
+    )
+    await until(async () => {
+      n1.proc.send('refresh')
+      master.proc.send('refresh')
+      const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      return b.items.some(i => i.key === `@server-1:${S_NODE1}` && i.pane)
+    }, 10_000)
     expect((await role(false)).status).toBe(200)
     const mToN1 = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(mToN1.code, mToN1.out).toBe(0)

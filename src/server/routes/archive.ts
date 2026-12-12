@@ -4,6 +4,7 @@
 // wait with a session (#295): one dropped for good, or moved to a session on the board, as
 // `board unschedule <id>` and `board schedule --move <id> --session <s>` do.
 import { readArchiveLog } from '../../adapters/archive-store.ts'
+import { isProjectMaster } from '../../adapters/cards.ts'
 import { publicRecord } from '../../core/archive.ts'
 import { translator } from '../../core/i18n/translator.ts'
 import { t } from '../../core/lang.ts'
@@ -49,12 +50,14 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
         const now = Date.now()
         const zone = scheduleZone(deps.cfg.time)
         return json(200, {
-          records: listArchive().map(r =>
-            publicRecord(r, {
-              returning: !!r.returning && returningOn(app.launches, r.returning),
-              due: e => dueAgain(e, now, zone),
-            }),
-          ),
+          records: listArchive()
+            .filter(r => r.state === 'closing' || !isProjectMaster(r.key))
+            .map(r =>
+              publicRecord(r, {
+                returning: !!r.returning && returningOn(app.launches, r.returning),
+                due: e => dueAgain(e, now, zone),
+              }),
+            ),
           undoMs: undoMs(deps.cfg),
         })
       },

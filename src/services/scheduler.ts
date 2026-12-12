@@ -484,6 +484,7 @@ export function startScheduler({
         if (continuation && at) {
           if (flying.has(entry.key) || headBlocked(entry)) continue
           const item = remoteItems?.().find(i => i.key === entry.key)
+          if (item?.projectMasterOffline) continue
           if (via?.deviceState?.(at.device) !== 'online' || !item) {
             holdPairedContinuation(entry, now)
             continue
@@ -508,6 +509,7 @@ export function startScheduler({
         }
         if (via && at) {
           const item = remoteItems?.().find(i => i.key === entry.key)
+          if (item?.projectMasterOffline) continue
           if ((!entry.kind || entry.kind === 'telegram') && item?.lostAccess?.source === 'agy-quota') {
             refuseQuota(entry, now)
             changed = true
@@ -522,6 +524,7 @@ export function startScheduler({
               other: '' as const,
             }
           : targetOf(entry, items, profileIdOf)
+        if (item?.projectMasterOffline) continue
         // A session being moved to the other agent (#1117, services/session-switch.ts): nothing is
         // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
         // follows once the move ends (the card's move takes its entries along).

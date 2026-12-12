@@ -369,9 +369,10 @@ export type WakeGuard = { ok: true } | { ok: false; error: string; refused: bool
 export async function checkWake(
   deps: Deps,
   item: Pick<Item, 'name' | 'pane' | 'profile' | 'profileFolder'> &
-    Partial<Pick<Item, 'session' | 'cwd' | 'fromFile' | 'agent' | 'sleeping'>>,
+    Partial<Pick<Item, 'session' | 'cwd' | 'fromFile' | 'agent' | 'sleeping' | 'projectMasterOffline'>>,
   set: ProfileSet = deps.profiles(),
 ): Promise<WakeGuard> {
+  if (item.projectMasterOffline) return { ok: false, refused: true, error: t('projectMaster.offline') }
   // A sleeping pi session wakes in the account it slept with, which wake kept (#178).
   if (item.sleeping && isPiItem(item)) return canWakePi(item)
   // An Antigravity (`agy`) session needs no Claude profile, only `board` on PATH and its conversation (#631).
@@ -414,6 +415,7 @@ export async function checkWake(
  * very session, so nothing is typed (`wakeBusy`).
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
+  if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   // Address-bound reminders use the board's local SID-based resume. The HTTP router also
   // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
   if (exactSid && item.agent === 'claude') {
