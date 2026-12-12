@@ -27,6 +27,11 @@ export interface LaunchOptions {
   linkedWorkspaces: boolean
   /** The launcher can start a session on a model of its own (#380): the window offers the Model field. */
   takesModel: boolean
+  /**
+   * The launcher can start a Claude Code session with an advisor (#1110): the window offers the
+   * Advisor field while the agent is Claude Code. False from a board before it.
+   */
+  takesAdvisor: boolean
 }
 
 /** What the window offers before the server said: herdr opening Claude, nothing else. */
@@ -40,6 +45,7 @@ export const NO_OPTIONS: LaunchOptions = {
   recent: [],
   linkedWorkspaces: false,
   takesModel: false,
+  takesAdvisor: false,
 }
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
@@ -73,6 +79,7 @@ export function asOptions(value: unknown): LaunchOptions | null {
     ...(value.folders === 'strict' && { folders: 'strict' }),
     linkedWorkspaces: value.linkedWorkspaces === true,
     takesModel: value.takesModel === true,
+    takesAdvisor: value.takesAdvisor === true,
   }
 }
 

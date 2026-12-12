@@ -223,6 +223,7 @@ const fields = (f: Partial<LaunchFields> = {}): LaunchFields => ({
   branch: '',
   message: '',
   model: '',
+  advisor: '',
   ...f,
 })
 const ok: FolderCheck = { input: 'C:\\Work\\acme', path: 'C:\\Work\\acme', exists: true, dir: true }
@@ -240,6 +241,7 @@ describe('what the form starts with', () => {
       wt: false,
       branch: '',
       model: '',
+      advisor: '',
       workspace: { label: 'Acme' },
       set: { category: true, cwd: true, name: false, branch: false, workspace: true, newWorkspace: true },
       lanes: [],
@@ -312,6 +314,17 @@ describe('what the form starts with', () => {
     })
     const retry = { ...draft, id: 'L1', workspaceId: 'w2' } as const
     expect(formStart({ retry: { ...launchOf(retry) } }, draft, board).workspace).toEqual({ id: 'w2' })
+  })
+
+  test('the advisor (#1110): a draft’s or a failed launch’s comes back; none is empty', () => {
+    expect(formStart({ category: 'acme' }, { model: 'sonnet', advisor: 'opus' }, board)).toMatchObject({
+      model: 'sonnet',
+      advisor: 'opus',
+    })
+    const failed = { ...launchOf({ id: 'L1', workspaceId: 'w2', name: 'a', cwd: '/srv', category: 'web' }) }
+    expect(formStart({ retry: { ...failed, advisor: 'fable' } }, null, board).advisor).toBe('fable')
+    expect(formStart({ retry: { ...failed, advisor: null } }, null, board).advisor).toBe('')
+    expect(formStart({ item: card }, null, board).advisor).toBe('')
   })
 })
 
@@ -480,6 +493,26 @@ describe('what is kept and sent', () => {
     })
   })
 
+  test('the advisor (#1110): kept in the draft when typed; sent only while the window offers it, trimmed', () => {
+    expect(draftOf(fields({ advisor: 'opus' }), 'acme', 'Acme')).toMatchObject({ advisor: 'opus' })
+    expect('advisor' in draftOf(fields({ advisor: '  ' }), 'acme', 'Acme')).toBe(false)
+    const scene = { check: ok, git: null, category: 'acme', label: 'Acme', takesModel: true }
+    const plain = JSON.stringify(startBody(fields({ model: 'sonnet' }), scene))
+    // Not offered (another agent, a launcher that takes none, a board before it): the body of before.
+    expect(JSON.stringify(startBody(fields({ model: 'sonnet', advisor: 'opus' }), scene))).toBe(plain)
+    expect(
+      JSON.stringify(startBody(fields({ model: 'sonnet', advisor: 'opus' }), { ...scene, takesAdvisor: false })),
+    ).toBe(plain)
+    // Offered but empty: the body of before too.
+    expect(JSON.stringify(startBody(fields({ model: 'sonnet', advisor: ' ' }), { ...scene, takesAdvisor: true }))).toBe(
+      plain,
+    )
+    const body = startBody(fields({ model: 'sonnet', advisor: ' opus ' }), { ...scene, takesAdvisor: true })
+    expect(JSON.stringify(body)).toBe(`${plain.slice(0, -1)},"advisor":"opus"}`)
+    expect(startedLaunch('L8', body, 1)).toMatchObject({ model: 'sonnet', advisor: 'opus' })
+    expect('advisor' in startedLaunch('L9', startBody(fields(), scene), 1)).toBe(false)
+  })
+
   test('the body: trimmed, the folder as the server resolved it when that is about what is typed', () => {
     const resolved = { ...ok, input: 'c:/work/acme', path: 'C:\\Work\\acme' }
     const body = startBody(fields({ name: ' acme ', cwd: 'c:/work/acme ', message: ' hi ', wt: true, branch: ' b ' }), {
@@ -549,7 +582,15 @@ describe("the server's answers, narrowed", () => {
       recent: [],
       linkedWorkspaces: false,
       takesModel: false,
+      takesAdvisor: false,
     })
+    // A launcher that takes an advisor (#1110); anything but true is none.
+    expect(
+      asOptions({ launcher: { kind: 'herdr', agent: 'claude' }, workspaces: [], takesAdvisor: true }),
+    ).toMatchObject({ takesAdvisor: true })
+    expect(
+      asOptions({ launcher: { kind: 'herdr', agent: 'claude' }, workspaces: [], takesAdvisor: 'yes' }),
+    ).toMatchObject({ takesAdvisor: false })
     // The agents a start may pick, and the board's default; what is not an agent is left out.
     expect(
       asOptions({

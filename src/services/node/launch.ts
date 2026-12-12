@@ -59,6 +59,8 @@ export interface NodeLaunchRequest {
   profile: string
   agent: string
   model: string
+  /** The advisor it starts with (#1110), Claude Code only; absent for none. */
+  advisor?: string
   effort?: string
   message: string
   /** The master's workspace label, so its sessions of one workspace stay together here too; '' for none. */
@@ -137,6 +139,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     ['profile', 255],
     ['agent', 32],
     ['model', 200],
+    ['advisor', 200],
     ['message', 20_000],
     ['workspace', 60],
   ] as const)
@@ -179,6 +182,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
   const str = (v: unknown): string => (typeof v === 'string' ? v : '')
   const workspaceId = str(b.workspaceId).trim()
   const effort = str(b.effort).trim()
+  const advisor = str(b.advisor).trim()
   return {
     id: b.id,
     name: str(b.name),
@@ -186,6 +190,7 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     profile: str(b.profile),
     agent: str(b.agent),
     model: str(b.model),
+    ...(advisor && { advisor }),
     ...(effort && { effort }),
     message: str(b.message),
     workspace: str(b.workspace).trim(),
@@ -329,6 +334,7 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           ...(needsClaudeProfile ? { profile: r.profile } : profile ? { profile: profile.id } : {}),
           ...(r.agent && !r.exactSession && { agent: r.agent }),
           model: r.model,
+          ...(r.advisor && { advisor: r.advisor }),
           ...(r.effort && { effort: r.effort }),
         },
         r.id,

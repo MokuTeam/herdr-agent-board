@@ -432,6 +432,7 @@ const ITEM: Record<string, Check> = {
   contextSize: orNull(num),
   model: orNull(str(LEN.model)),
   modelAsked: str(LEN.model),
+  advisorAsked: str(LEN.model),
   modelWrong: shape({ runs: str(LEN.model), want: str(LEN.model) }, ['runs', 'want']),
   effort: orNull(str(LEN.effort)),
   effortLive: yes,

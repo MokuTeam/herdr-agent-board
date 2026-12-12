@@ -80,6 +80,8 @@ export interface Card {
   profileWant?: string
   /** The model a start asked for (#380: spawn-agent --model, the board's launch); absent: the profile's default. */
   modelWant?: string
+  /** The advisor a start asked for (#1110: spawn-agent --advisor, the board's launch); absent: none asked. */
+  advisorWant?: string
   /** The model family the owner allowed it from its card (#429, core/model-check.ts): no warning while it runs on it. */
   modelOk?: string
   /** The Claude id inherited by the root Codex hook, false when none. A Claude child has its own id. */
@@ -230,6 +232,8 @@ export interface LaunchView {
   agent?: string
   /** The model it starts on (#380), null for the profile's default. */
   model?: string | null
+  /** The advisor it starts with (#1110), null for none. */
+  advisor?: string | null
   /** The device it starts on, when that is not this computer (#500): its ids carry the device's prefix. */
   device?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
@@ -432,6 +436,8 @@ export interface Item {
   model?: string | null
   /** The model its start asked for (#380, card.modelWant): not the profile's default. Absent for the others. */
   modelAsked?: string
+  /** The advisor its start asked for (#1110, card.advisorWant). Absent for the others. */
+  advisorAsked?: string
   /**
    * It runs on another model family than config.json's `models` expects of it (#429, core/model-check.ts):
    * the model it runs and the family expected. Absent for the others, and always while the rule is off.

@@ -481,6 +481,32 @@ describe('the mounted sheet', () => {
     expect(first).toContain('Model: haiku')
   })
 
+  test('a session started with an advisor (#1110): the meter names it after the model; without one, nothing more', () => {
+    const fields = {
+      key: 'a',
+      name: 'Alpha',
+      status: 'idle',
+      column: 'idle',
+      model: 'Sonnet 5.5',
+      modelAsked: 'sonnet',
+    } as const
+    const advised = item({ ...fields, advisorAsked: 'opus' })
+    const text = canonical([
+      byClass(mounted('a', payload({ items: [advised], categories: CATEGORIES })), 'session-meter'),
+    ])
+    expect(text).toContain('Model: Sonnet 5.5')
+    expect(text).toContain('Advisor: opus')
+    expect(text).toContain('title="Started with opus as its advisor (the advisor tool): it consults it at key moments"')
+    expect(text.indexOf('Advisor: opus')).toBeGreaterThan(text.indexOf('Model: Sonnet 5.5'))
+    expect(text.indexOf('Advisor: opus')).toBeLessThan(text.indexOf('Effort:'))
+    // The same session without an advisor: the meter as before, no Advisor line.
+    const plain = canonical([
+      byClass(mounted('a', payload({ items: [item(fields)], categories: CATEGORIES })), 'session-meter'),
+    ])
+    expect(plain).not.toContain('Advisor')
+    expect(plain.match(/class="meter-fact"/g)).toHaveLength(2)
+  })
+
   test('the slot for a question form fills #sheet-question in place of what the session asks', () => {
     const asking = item({ key: 'b', status: 'blocked', column: 'me', attention: 'ask', question: 'Go?' })
     const react = renderInBoard(

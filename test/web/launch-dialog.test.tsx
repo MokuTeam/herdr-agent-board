@@ -1282,6 +1282,185 @@ describe('the model', () => {
   })
 })
 
+// ---------------------------------------------------------------- the advisor (#1110)
+
+/** The board offers these agents and a launcher that takes an advisor (and a model, unless `model` is false). */
+const offerAdvisor =
+  (agents: unknown[] = [], standard = 'claude', model = true): Step =>
+  async side => {
+    side.server.options = { ...OPTIONS, agents, agent: standard, takesModel: model, takesAdvisor: true }
+  }
+const ADVISOR_ROW = '<label class="advisor-row row">'
+/** The advisor suggestions as drawn: one empty <option> per alias (the snapshot drops their values). */
+const advisorList = (shot: string | undefined) =>
+  shot?.match(/<datalist id="launch-advisors">[\s\S]*?<\/datalist>/)?.[0] ?? ''
+
+describe('the advisor', () => {
+  test('a launcher that takes none: no Advisor row, the body exactly as before', async () => {
+    const before = await react(
+      [
+        offerModel(),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        type('model', 'sonnet'),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      board,
+    )
+    expect(before[4]).not.toContain(ADVISOR_ROW)
+    expect(before[4]).not.toContain('launch-advisors')
+    expect(startBodyOf(before.at(-1))).toEndWith(',"model":"sonnet"}')
+    expect(startBodyOf(before.at(-1))).not.toContain('"advisor"')
+  })
+
+  test('one that takes it, Claude Code: the row after Model, empty for none, Claude’s advisors suggested; an advisor typed goes, trimmed', async () => {
+    const shots = await react(
+      [
+        offerAdvisor(),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        key('Enter', { ctrlKey: true }),
+        settle,
+        ...openAndSettle({ category: 'web' }, 'lane-new'),
+        type('model', 'sonnet'),
+        type('advisor', ' opus '),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      board,
+    )
+    const shown = shots[4] ?? ''
+    expect(shown).toContain(ADVISOR_ROW)
+    expect(shown.indexOf(ADVISOR_ROW)).toBeGreaterThan(shown.indexOf(MODEL_ROW))
+    expect(shown).toContain('list="launch-advisors"')
+    expect(shown).toContain('placeholder="None"')
+    expect(advisorList(shown).match(/<option><\/option>/g)).toHaveLength(3)
+    const sent = sentBodies(shots.at(-1))
+    expect(sent).toHaveLength(2)
+    // Nothing typed: no advisor key at all, the body of a start before the advisor.
+    expect(sent[0]).not.toContain('"advisor"')
+    expect(sent[1]).toEndWith(',"model":"sonnet","advisor":"opus"}')
+  })
+
+  test('a launcher that takes an advisor but no model: the Advisor row alone', async () => {
+    const shots = await react(
+      [
+        offerAdvisor([], 'claude', false),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        type('advisor', 'fable'),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      board,
+    )
+    expect(shots[4]).not.toContain(MODEL_ROW)
+    expect(shots[4]).toContain(ADVISOR_ROW)
+    expect(startBodyOf(shots.at(-1))).toEndWith(',"advisor":"fable"}')
+  })
+
+  test('pi or Codex picked: no Advisor row and no advisor in the body; Claude Code picked: the row', async () => {
+    const codex = { id: 'codex', title: 'Codex CLI' }
+    for (const standard of ['pi', 'codex']) {
+      const shots = await react(
+        [
+          offerAdvisor([CLAUDE_CODE, PI, codex], standard),
+          ...openAndSettle({ category: 'acme' }, 'lane-new'),
+          key('Enter', { ctrlKey: true }),
+          settle,
+        ],
+        board,
+      )
+      expect(shots[4]).not.toContain(ADVISOR_ROW)
+      expect(startBodyOf(shots.at(-1))).not.toContain('"advisor"')
+    }
+    const claude = await react(
+      [
+        offerAdvisor([CLAUDE_CODE, PI], 'pi'),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        click(inWindow('[data-agent="claude"]')),
+        // The row coming in redraws the form's rows in this fake DOM (support/react-commit.ts): the
+        // focus goes where the user types next, as it would.
+        focus(field('advisor')),
+        type('advisor', 'opus'),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      board,
+    )
+    expect(claude[4]).not.toContain(ADVISOR_ROW)
+    expect(claude[5]).toContain(ADVISOR_ROW)
+    expect(startBodyOf(claude.at(-1))).toEndWith(',"agent":"claude","advisor":"opus"}')
+  })
+
+  test('another agent picked: the advisor typed goes with it, also when Claude Code is picked again', async () => {
+    const shots = await react(
+      [
+        offerAdvisor([CLAUDE_CODE, PI]),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        type('advisor', 'opus'),
+        click(inWindow('[data-agent="pi"]')),
+        click(inWindow('[data-agent="claude"]')),
+        focus(field('name')),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      board,
+    )
+    expect(shots[6]).not.toContain(ADVISOR_ROW)
+    expect(shots[7]).toContain(ADVISOR_ROW)
+    expect(startBodyOf(shots.at(-1))).toEndWith(',"agent":"claude"}')
+  })
+
+  test('refused about the advisor: its note under the field and the focus; typing clears it', async () => {
+    const refuse: Step = async side => {
+      side.server.start = {
+        status: 400,
+        body: { ok: false, field: 'advisor', error: 'Not a model name for the advisor' },
+      }
+    }
+    const shots = await react(
+      [
+        offerAdvisor(),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        type('advisor', 'opus5'),
+        refuse,
+        key('Enter', { ctrlKey: true }),
+        type('advisor', 'opus'),
+      ],
+      board,
+    )
+    expect(shots[7]).toContain('data-for="advisor">Not a model name for the advisor')
+    expect(focusLine(shots[7])).toBe('focus: input[name=advisor].row-value')
+    expect(shots[8]).toContain('<p class="field-note" data-for="advisor" hidden="">')
+  })
+
+  test('a failed launch started again keeps its advisor; a draft keeps the one typed in it', async () => {
+    const shots = await react(
+      [
+        offerAdvisor(),
+        ...openAndSettle({ retry: { ...FAILED, model: 'sonnet', advisor: 'opus' } }, 'card'),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      () => board({ launches: [FAILED] }),
+    )
+    expect(startBodyOf(shots.at(-1))).toEndWith(',"model":"sonnet","advisor":"opus"}')
+    const drafted = await react(
+      [
+        offerAdvisor(),
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        type('advisor', 'fable'),
+        key('Escape'),
+        settle,
+        ...openAndSettle({ category: 'acme' }, 'lane-new'),
+        key('Enter', { ctrlKey: true }),
+        settle,
+      ],
+      board,
+    )
+    expect(startBodyOf(drafted.at(-1))).toEndWith(',"advisor":"fable"}')
+  })
+})
+
 // ---------------------------------------------------------------- Codex (#426)
 
 const CODEX = { id: 'codex', title: 'Codex CLI' }

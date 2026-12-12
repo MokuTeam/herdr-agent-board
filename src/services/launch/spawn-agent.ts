@@ -32,6 +32,7 @@
 // profile's arguments, Claude's and pi's alike, never written to the profile's settings. Its card
 // says so (`modelWant`), so a start with it gets a session id of its own when none was given. A
 // resume without it leaves the card as it was: Claude goes on with the model the session last ran.
+// --advisor (#1110) goes after it the same way, for Claude only, and its card says so (`advisorWant`).
 
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
@@ -73,7 +74,7 @@ import {
 } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
-import { modelArgs } from '../../core/launch/model.ts'
+import { advisorArgs, modelArgs } from '../../core/launch/model.ts'
 import { sameDir, slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import {
   choosesSession,
@@ -548,7 +549,7 @@ export async function spawnAgent(
     }
   }
   // A fork is a new session: its id is the one given, else one of its own, so its card is known.
-  // So is a start on a model or lane of its own, whose card says so; not one whose line picks its session, and not non-fork agy (no --session-id flag).
+  // So is a start on a model, advisor or lane of its own, whose card says so; not one whose line picks its session, and not non-fork agy (no --session-id flag).
   // Codex picks its own id: none is given.
   const boards = o.keepEnv || o.configDir !== undefined
   const isBoardChild = boards || launcherChild
@@ -569,14 +570,18 @@ export async function spawnAgent(
   }
   const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
   const ownId =
-    !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
+    !isAgy &&
+    !isCodex &&
+    (!!o.fork || ((!!o.model || !!o.advisor || !!cardCategory) && !o.resume && !choosesSession(program)))
   const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
   // The model goes after the profile's arguments: of two --model, Claude, pi and agy take the last.
+  // The advisor after it (#1110): only a Claude start has one (parseArgs refuses it for another agent).
   // Codex: the pane's env must reach the session (adapters/codex-flags.ts).
   const line = [
     ...program,
     ...(isCodex ? await noDaemonArgs(program) : []),
     ...modelArgs(o.model),
+    ...advisorArgs(o.advisor),
     ...(isCodex ? codexOptions(o) : []),
   ]
   const argv = o.resume
@@ -655,14 +660,15 @@ export async function spawnAgent(
   const by = service && ownerServiceBy(service.name)
   const carded = sessionId ?? o.sessionId ?? o.resume
   // A fork's card says whose fork it is, and since when: its copied lines are older (core/links.ts).
-  // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
+  // The model, advisor and lane it starts with, when asked for or inherited; and the caller that started it, if any.
   const writeCategory =
     cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
-  if (carded && (profile || o.model || parent || writeCategory || o.fork))
+  if (carded && (profile || o.model || o.advisor || parent || writeCategory || o.fork))
     writeCard(carded, {
       ...(writeCategory && { category: writeCategory }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
+      ...(o.advisor && { advisorWant: o.advisor }),
       ...(o.fork && forkCard(o.fork)),
       ...(parent && { parent }),
       ...(by && { serviceStartBy: by }),

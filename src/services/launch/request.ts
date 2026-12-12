@@ -77,6 +77,8 @@ export interface LaunchRequest {
   agent: LaunchAgentId
   /** The model it starts on (`--model`), null for the profile's default. */
   model: string | null
+  /** The advisor it starts with (#1110, `--advisor`), Claude Code only; absent for none. */
+  advisor?: string
   /** "Where" (#504): a device or a tag it must run on. Read only while config.json has `nodes`; absent when not given. */
   pin?: LaunchPin
   /**
@@ -241,6 +243,13 @@ export async function checkRequest(
   if (!read.ok)
     return fail('model', read.why === 'long' ? 'launch.err.modelLong' : 'launch.err.model', { max: MODEL_MAX })
   const model = read.model
+  // An advisor (#1110) follows the model's name rules; only a Claude Code start takes one.
+  const advised = readModel(b.advisor)
+  if (!advised.ok)
+    return fail('advisor', advised.why === 'long' ? 'launch.err.advisorLong' : 'launch.err.advisor', {
+      max: MODEL_MAX,
+    })
+  const advisor = advised.model
   let worktree: LaunchRequest['worktree'] = null
   if (b.worktree) {
     if (newFolder) return fail('worktree', 'launch.err.newFolderWorktree')
@@ -272,6 +281,7 @@ export async function checkRequest(
     ...(pins && b.trust === true && { trust: true as const }),
   }
   const none = { profile: '', profileDir: '', configDir: null, profileArgs: [], profileCommand: null }
+  if (advisor && (codexFork || agyFork)) return fail('advisor', 'launch.err.advisorAgent')
   if (codexFork) return { ok: true, launch: { ...common, codexFork, agent: CODEX_AGENT, model: null, ...none } }
   if (agyFork) return { ok: true, launch: { ...common, agyFork, agent: AGY_AGENT, model: null, ...none } }
   // The agent: the one the request names, which the board must offer; else the board's default.
@@ -283,6 +293,7 @@ export async function checkRequest(
       ? standard(agents)
       : (offered.find(a => a.id === asked)?.id ??
         (pins && remote && asked !== undefined && REMOTE_AGENTS.has(asked) ? (asked as LaunchAgentId) : undefined))
+  if (advisor && agent !== undefined && agent !== CLAUDE_AGENT) return fail('advisor', 'launch.err.advisorAgent')
   if (agent === CODEX_AGENT) {
     // An effort only with a model whose effort levels Codex's cache lists (remote nodes verify against their own cache).
     const effort = given(b.effort)
@@ -337,6 +348,7 @@ export async function checkRequest(
         nodeProfile: true,
         agent,
         model,
+        ...(advisor && { advisor }),
         ...(pin && { pin }),
         remote,
       },
@@ -400,6 +412,7 @@ export async function checkRequest(
       profileCommand: profileCommandWords,
       agent,
       model,
+      ...(advisor && { advisor }),
       ...(pin && { pin }),
       ...(remote && { remote }),
     },

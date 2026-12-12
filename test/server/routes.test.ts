@@ -343,6 +343,7 @@ describe('routes', () => {
       'launcher',
       'linkedWorkspaces',
       'recent',
+      'takesAdvisor',
       'takesModel',
       'workspaces',
     ])

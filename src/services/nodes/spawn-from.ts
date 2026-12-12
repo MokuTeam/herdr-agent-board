@@ -159,6 +159,7 @@ export async function spawnFrom(
     ...(profile !== undefined && { profile }),
     ...(parent && { parent }),
     ...(req.model && { model: req.model }),
+    ...(req.advisor && { advisor: req.advisor }),
     ...(req.agent && { agent: req.agent }),
     ...(pin !== undefined && { pin: { device: pin } }),
     byHand: false,
