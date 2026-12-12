@@ -46,7 +46,7 @@ const PAD_BOTTOM = 4
 const LIP_PAD_X = 3
 const LIP_SAMPLES = 96
 const BUCKETS = 32
-const PARTIAL_PROMOTE_BUDGET = 2
+const PARTIAL_PROMOTE_BUDGET = 4
 
 // Pre-allocated scratch arrays for sprite silhouette building (never allocated per frame).
 const stationY = new Float32Array(PROFILE_STATIONS + 1)
@@ -1690,8 +1690,8 @@ export function drawStaticIcicles(
   }
   layer.slack = world.plain && !all ? 1 : 0
   const cullBand = cssH > 0
-  const bandMinY = top - 200
-  const bandMaxY = top + cssH + 200
+  const bandMinY = top - 600
+  const bandMaxY = top + cssH + 600
 
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
@@ -1811,8 +1811,9 @@ export function drawStaticIcicles(
     visibleSprites[visibleLen++] = k
   }
 
-  cache.promoteBudget = world.plain || scrolling || !all ? 0 : Number.POSITIVE_INFINITY
-  const staticPromote: PromotePolicy = all && !world.plain && !scrolling ? 'always' : 'never'
+  const staticPromote: PromotePolicy = world.plain || scrolling ? 'never' : all ? 'always' : 'reuse'
+  cache.promoteBudget =
+    staticPromote === 'never' ? 0 : staticPromote === 'always' ? Number.POSITIVE_INFINITY : PARTIAL_PROMOTE_BUDGET
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, -top * dpr)
   if (all || layer.damages < 0) {
