@@ -13,7 +13,6 @@ import {
   SLOW_AFTER,
   SNOW_FULL_KEY,
   SNOW_KEY,
-  viewScale,
 } from '../../web/src/models/snow.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
@@ -501,24 +500,20 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
         const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles > canvas')
         expect(root.getAttribute('data-snow-light')).toBe('1')
-        // Over the window scaled within the light pixel budget; ice fits ICE_LIGHT_MAX_PIXELS.
+        // Over the window one canvas pixel to a CSS pixel, whatever the screen has; ice fits ICE_LIGHT_MAX_PIXELS.
         const view = [win.innerWidth, win.innerHeight]
-        const lightScale = viewScale(3, true, win.innerWidth, win.innerHeight)
-        const lightFlakes = view.map(px => Math.floor(px * lightScale))
-        expect([flakes?.width, flakes?.height]).toEqual(lightFlakes)
+        expect([flakes?.width, flakes?.height]).toEqual(view)
         expect(ice?.width).toBe(1000)
         expect((ice?.width ?? 0) * (ice?.height ?? 0)).toBeLessThanOrEqual(1_200_000)
 
-        // The full winter asked for in the settings comes at once, scaled within the pixel budget.
+        // The full winter asked for in the settings comes at once, at the screen's density (2 at most).
         await act(async () => {
           setSnowFull(true)
         })
         await settle()
         expect(win.localStorage.getItem(SNOW_FULL_KEY)).toBe('1')
         expect(root.hasAttribute('data-snow-light')).toBe(false)
-        const fullScale = viewScale(3, false, win.innerWidth, win.innerHeight)
-        expect([flakes?.width, flakes?.height]).toEqual(view.map(px => Math.floor(px * fullScale)))
-        expect(flakes?.width ?? 0).toBeGreaterThan(lightFlakes[0] ?? 0)
+        expect([flakes?.width, flakes?.height]).toEqual(view.map(px => px * 2))
         expect(ice?.width).toBe(1000)
 
         // And the light one asked for is the light one on any computer.
@@ -528,7 +523,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         })
         await settle()
         expect(root.getAttribute('data-snow-light')).toBe('1')
-        expect([flakes?.width, flakes?.height]).toEqual(lightFlakes)
+        expect([flakes?.width, flakes?.height]).toEqual(view)
       } finally {
         await unmount()
       }
@@ -624,7 +619,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         const top = Number.parseInt(heap.style.transform.slice('translateY('.length) || '0', 10) + 48
         expect(ice.style.transform).toBe(heap.style.transform)
         expect(top).toBeLessThanOrEqual(Math.max(48, y))
-        expect(top + Number.parseInt(heap.style.height, 10)).toBeGreaterThanOrEqual(y + win.innerHeight)
+        expect(top + heap.height).toBeGreaterThanOrEqual(y + win.innerHeight)
         expect([heap.width, heap.height, ice.width, ice.height]).toEqual(size)
       }
       expect(counts.rect + counts.offset).toBe(reads)

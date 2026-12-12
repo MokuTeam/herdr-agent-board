@@ -1423,7 +1423,7 @@ describe('the look: paintTile (#1058)', () => {
       paintTile(w, tile, out, dark)
       const px = pixels(out)
       const body = px.filter(p => p.a === 255 && p.y < ledgeY)
-      expect(body.length).toBeGreaterThan(16)
+      expect(body.length).toBeGreaterThan(40)
       for (const p of body) {
         expect(p.r).toBeGreaterThan(190)
         expect(p.b).toBeGreaterThanOrEqual(p.r)
@@ -1550,7 +1550,7 @@ describe('the look: paintTile (#1058)', () => {
     expect(placeGrain(w, 8, 8)).toBe(true)
     expect(paintTile(w, 0, out, true)).toBe(true)
     const px = pixels(out).filter(p => p.a > 0)
-    expect(px.length).toBeGreaterThanOrEqual(4)
+    expect(px.length).toBeGreaterThan(4)
     expect(Math.max(...px.map(p => p.a))).toBeLessThan(200)
   })
 
@@ -1588,8 +1588,8 @@ describe('the look: paintTile (#1058)', () => {
       expect(m.down).toBeLessThanOrEqual(5)
     }
     expect(big.across).toBeGreaterThan(small.across)
-    // Round, where it is big enough to tell: corners are softer than the center of the mote.
-    expect(big.corners).toBeLessThan(big.top * 0.6)
+    // Round, where it is big enough to tell: next to nothing in the corners of the square around it.
+    expect(big.corners).toBeLessThan(big.top / 4)
   })
 })
 
