@@ -63,7 +63,9 @@ export function startPace(doc: Document = document): () => void {
     if (!step()) stop()
   }
   const wake = () => {
-    if (!doc.hidden && step() && !timer) timer = setInterval(run, FRAME_MS)
+    // A column moving into the cold can start many finite animations together. An active
+    // timer will pick up any new loops at its next tick without a full scan for each card.
+    if (!doc.hidden && !timer && step()) timer = setInterval(run, FRAME_MS)
   }
   const visibility = () => (doc.hidden ? stop() : wake())
   doc.addEventListener('animationstart', wake)

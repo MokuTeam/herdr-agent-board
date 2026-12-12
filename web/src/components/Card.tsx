@@ -75,6 +75,7 @@ import {
   Turn,
   WriteGlyph,
 } from './icons.tsx'
+import { CardConditions } from './LocalConditions.tsx'
 import { ModelTag } from './ModelTag.tsx'
 import { plainWebLinks } from './PlainWebLinks.tsx'
 import { ProfileTag } from './ProfileTag.tsx'
@@ -182,6 +183,7 @@ function CardContent({ item, launch, folding }: { item: Item; launch: LaunchSlot
     <>
       {node && <CardDeviceCorner node={node} />}
       <CardTop item={item} node={node} />
+      <CardConditions cardKey={item.key} />
       {item.teamMaster && <div className="card-meter">{t('card.teamMaster')}</div>}
       {/* A wake asked for that waits for its turn to start (#1207). */}
       {item.queued && <div className="card-meter">{turnText(item.queued, t)}</div>}

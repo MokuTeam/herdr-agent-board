@@ -366,7 +366,7 @@ export const PHONE_QUERY = '(pointer: coarse) and (max-width: 760px), (pointer: 
 /**
  * Frames further apart than LIGHT_FRAME_MS on average (25 a second) for LIGHT_AFTER of them running
  * (three seconds and more, tooSlow): the full winter is too much here, and the light one takes over
- * until the snow is turned off or the page is loaded again. It comes before the rest of SLOW_AFTER,
+ * until the next trial five minutes later. It comes before the rest of SLOW_AFTER,
  * which the light winter may still need.
  */
 export const LIGHT_FRAME_MS = 40
@@ -395,8 +395,15 @@ export const ICE_LIGHT_MAX_PIXELS = 3_000_000
 const ICE_SCALES: readonly number[] = [1.5, 1.25, 1, 0.75, 0.5, 0.35, 0.25]
 
 /** The scale the flakes' canvas over the window is drawn at on a screen of `deviceDpr`. */
-export function viewScale(deviceDpr: number, light: boolean): number {
-  return Math.min(deviceDpr > 0 ? deviceDpr : 1, light ? VIEW_LIGHT_DPR : VIEW_DPR)
+export function viewScale(deviceDpr: number, light: boolean, width = 0, height = 0): number {
+  // Soft sprites don't need a 30+ MB swap buffer on a large Retina display. Keep the detail on
+  // smaller screens, and bound *the whole surface* even at very high zoom levels.
+  const budget = light ? 1_800_000 : 3_200_000
+  return Math.min(
+    deviceDpr > 0 ? deviceDpr : 1,
+    light ? VIEW_LIGHT_DPR : VIEW_DPR,
+    Math.sqrt(budget / Math.max(1, width * height)),
+  )
 }
 
 /**
@@ -781,12 +788,12 @@ function markRect(w: SnowWorld, x0: number, y0: number, x1: number, y1: number, 
  * Every tile that holds snow or touches one that does (a heap's soft edge and its shadow reach
  * into the next tile): for a layer drawn from nothing.
  */
-export function markAllDirty(w: SnowWorld): void {
+export function markAllDirty(w: SnowWorld, start = 0, end = w.tilesY): void {
   const { tilesX, tilesY, tileGrains } = w
-  for (let ty = 0; ty < tilesY; ty++) {
+  for (let ty = Math.max(0, start - 1); ty < Math.min(tilesY, end + 1); ty++) {
     for (let tx = 0; tx < tilesX; tx++) {
       if (!tileGrains[ty * tilesX + tx]) continue
-      for (let y = Math.max(0, ty - 1); y <= Math.min(tilesY - 1, ty + 1); y++) {
+      for (let y = Math.max(start, ty - 1); y <= Math.min(end - 1, ty + 1); y++) {
         for (let x = Math.max(0, tx - 1); x <= Math.min(tilesX - 1, tx + 1); x++) markTile(w, y * tilesX + x)
       }
     }
@@ -1240,6 +1247,8 @@ function stampLedge(w: SnowWorld, l: Ledge): void {
 
 interface Box {
   height: number
+  /** Rows actually holding grains above the ledge, excluding the empty lift margin. */
+  depth: number
   kind: Uint8Array
   shade: Uint8Array
 }
@@ -1255,7 +1264,7 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
   const top = boxTop(l)
   const width = l.x1 - l.x0
   const height = l.row - top + 1
-  const box: Box = { height, kind: new Uint8Array(width * height), shade: new Uint8Array(width * height) }
+  const box: Box = { height, depth: 0, kind: new Uint8Array(width * height), shade: new Uint8Array(width * height) }
   if (!l.solid) return box
   for (let x = l.x0; x < l.x1; x++) {
     const base = l.row * cols + x
@@ -1270,11 +1279,13 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
       box.shade[b] = shade[i] as number
       takeSnow(w, i, x, y)
     }
+    box.depth = Math.max(box.depth, l.row - y - 1)
     // What stood higher than the box comes down after it.
     if (y >= 0) queue(w, y * cols + x)
   }
   if (l !== w.floor && w.floorRow > 0 && l.row < w.floorRow && l.row >= w.floorTop) syncFloorCols(w, l.x0, l.x1)
-  markRect(w, l.x0, top, l.x1, l.row, true)
+  // Empty working cards often move together. No pixels travelled with them (#1072).
+  if (box.depth) markRect(w, l.x0, l.row - box.depth, l.x1, l.row, true)
   return box
 }
 
@@ -1283,11 +1294,12 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
  * there is lost to it. `loose`: the card is gone, the heap is let go as it is.
  */
 function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
+  if (!box.depth) return
   const { kind, cols } = w
   const width = l.x1 - l.x0
   const top = l.row - box.height + 1
   // From the bottom up, so each grain knows whether it stands on something.
-  for (let by = box.height - 2; by >= 0; by--) {
+  for (let by = box.height - 2; by >= box.height - 1 - box.depth; by--) {
     const y = top + by
     if (y < 0 || y >= w.capRows) continue
     for (let x = l.x0; x < l.x1; x++) {
@@ -1300,7 +1312,7 @@ function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
       if (loose || i + cols >= kind.length || kind[i + cols] === EMPTY) queue(w, i)
     }
   }
-  markRect(w, l.x0, Math.max(0, top), l.x1, l.row, true)
+  markRect(w, l.x0, Math.max(0, l.row - box.depth), l.x1, l.row, true)
 }
 
 /** A ledge at rest starts its flight: its heap goes into its box, its cells out of the grid. */
@@ -1328,11 +1340,11 @@ function land(w: SnowWorld, l: Ledge): void {
 /** The picture of a heap in flight, at `l.row`: in free cells only, so it hides nothing and breaks nothing. */
 function showBox(w: SnowWorld, l: Ledge): void {
   const box = l.box
-  if (!box || l.shown >= 0) return
+  if (!box?.depth || l.shown >= 0) return
   const { kind, cols } = w
   const width = l.x1 - l.x0
   const top = l.row - box.height + 1
-  for (let by = 0; by < box.height; by++) {
+  for (let by = box.height - 1 - box.depth; by < box.height; by++) {
     const y = top + by
     if (y < 0 || y >= w.capRows) continue
     // The last row is the ledge's: snow lies over the card's edge where a grain stands on it.
@@ -1348,7 +1360,7 @@ function showBox(w: SnowWorld, l: Ledge): void {
     }
   }
   l.shown = l.row
-  markRect(w, l.x0, Math.max(0, top), l.x1, l.row, true)
+  markRect(w, l.x0, Math.max(0, l.row - box.depth), l.x1, l.row, true)
 }
 
 /** Takes the picture of a heap in flight off the grid. A grain that came to rest on it falls on. */
@@ -1356,7 +1368,7 @@ function hideBox(w: SnowWorld, l: Ledge): void {
   const box = l.box
   if (!box || l.shown < 0) return
   const { kind, cols } = w
-  const top = l.shown - box.height + 1
+  const top = l.shown - box.depth
   for (let y = Math.max(0, top); y <= l.shown && y < w.capRows; y++) {
     for (let x = l.x0; x < l.x1; x++) {
       const i = y * cols + x
@@ -1976,7 +1988,7 @@ function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
   }
 
   const { kind, cols } = w
-  const kept: Flake[] = []
+  let kept = 0
   for (let n = 0; n < w.flakes.length; n++) {
     const f = w.flakes[n]
     if (!f) continue
@@ -2015,11 +2027,11 @@ function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
     }
 
     if (landed || f.y > w.height + 10) {
-      if (kept.length + (w.flakes.length - n - 1) < target)
-        kept.push(spawnFlake(w.width, w.height, { fromTop: true, rand }))
-    } else kept.push(f)
+      if (kept + (w.flakes.length - n - 1) < target)
+        w.flakes[kept++] = spawnFlake(w.width, w.height, { fromTop: true, rand })
+    } else w.flakes[kept++] = f
   }
-  w.flakes = kept
+  w.flakes.length = kept
 }
 
 /** One frame: the flakes by `dt`, the grid by as many of its ticks as fit. */
@@ -2159,7 +2171,6 @@ const MOTE_ALPHA = 0.74
 const body = new Float32Array(BODY_W * FIELD_H)
 const air = new Float32Array(BODY_W * FIELD_H)
 const airShade = new Uint8Array(BODY_W * FIELD_H)
-const rowHasHeap = new Uint8Array(FIELD_H)
 const heap = new Float32Array(FIELD_W * FIELD_H)
 /** The motes in reach of one cell: where each is (canvas px from the cell's corner) and its radius. */
 const moteX = new Float32Array(9)
@@ -2226,11 +2237,12 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   const y0 = ty * TILE
 
   // Which cells are heap (a grain that lies on something, beside another) and which a grain on its own.
-  let anyHeap = false
-  let anyAir = false
+  // One bit per source row (FIELD_H = 21). A flurry around a single grain should not
+  // make us shade every row in its tile.
+  let heapRows = 0
+  let airRows = 0
   for (let fy = 0; fy < FIELD_H; fy++) {
     const y = y0 + fy - RIM_UP
-    let rowHeap = 0
     for (let bx = 0; bx < BODY_W; bx++) {
       const x = x0 + bx - SMOOTH - 1
       let inHeap = 0
@@ -2267,24 +2279,19 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       }
       body[fy * BODY_W + bx] = inHeap
       air[fy * BODY_W + bx] = alone
-      if (inHeap > 0) {
-        anyHeap = true
-        rowHeap = 1
-      }
-      if (alone > 0) anyAir = true
+      if (inHeap > 0) heapRows |= 1 << fy
+      if (alone > 0) airRows |= 1 << fy
     }
-    rowHasHeap[fy] = rowHeap
   }
   // A tile beside one with snow often has none in reach of its own: nothing to smooth or shade.
-  if (!anyHeap && !anyAir) {
+  if (!heapRows && !airRows) {
     out.fill(0)
     return false
   }
   // The heap's cells smoothed along the ledge.
   const norm = (SMOOTH + 1) * (SMOOTH + 1)
-  if (!anyHeap) heap.fill(0)
-  for (let fy = 0; anyHeap && fy < FIELD_H; fy++) {
-    if (!rowHasHeap[fy]) {
+  for (let fy = 0; heapRows && fy < FIELD_H; fy++) {
+    if (!(heapRows & (1 << fy))) {
       heap.fill(0, fy * FIELD_W, (fy + 1) * FIELD_W)
       continue
     }
@@ -2302,6 +2309,10 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   out.fill(0)
   let wrote = false
   for (let cy = 0; cy < TILE; cy++) {
+    // A surface samples three rows above and one below. A mote can only reach its neighbours.
+    const anyHeap = (heapRows >> (cy + RIM_UP - 3)) & 31
+    const anyAir = (airRows >> (cy + RIM_UP - 1)) & 7
+    if (!anyHeap && !anyAir) continue
     const y = y0 + cy
     for (let cx = 0; cx < TILE; cx++) {
       const x = x0 + cx
@@ -2335,7 +2346,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       const o = (cy * SCALE * TILE * SCALE + cx * SCALE) * 4
       let grit = 0
       let onEdge = false
-      if (anyHeap && x < cols && y < rows) {
+      if (heapRows && x < cols && y < rows) {
         const i = y * cols + x
         const k = (kind[i] as number) & KIND
         if (k >= GRAIN) grit = (shade[i] as number) & 31
@@ -2361,7 +2372,7 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
             }
             alone = Math.min(0.94, 1 - clear)
           }
-          if (!anyHeap) {
+          if (!heapRows) {
             if (alone > 0) {
               out[p] = P.loose[0]
               out[p + 1] = P.loose[1]
@@ -2441,7 +2452,12 @@ export function seedStaticSnow(w: SnowWorld, rand?: () => number): void {
     w.staticSize = undefined
     return
   }
-  if (rand || w.flakes.length === 0 || w.staticSize?.width !== w.width || w.staticSize?.height !== w.height) {
+  if (
+    rand ||
+    w.flakes.length !== Math.min(w.maxFlakes, 32) ||
+    w.staticSize?.width !== w.width ||
+    w.staticSize?.height !== w.height
+  ) {
     const flakeRand = rand ?? seededRand(1053)
     w.flakes = []
     const count = Math.min(w.maxFlakes, 32)
@@ -2739,4 +2755,23 @@ export function stepFloorFade(w: SnowWorld): boolean {
   if (w.fadingLen === 0) return false
   advanceFades(w)
   return w.fadingLen > 0
+}
+
+/** A tall board keeps the grid for the whole page, but only the pixels around the viewport.
+ * Small pages and narrow phones scroll as a single picture. The spare space lets a swipe cross
+ * several cards before another strip is needed. Heights and offsets are whole heap tiles.
+ */
+export function snowBandHeight(width: number, viewHeight: number): number {
+  // A narrow phone can fit more rows than the grid holds. Asking the heap canvas
+  // to grow that far would rebuild it on every layout measurement.
+  const budget = Math.min(MAX_ROWS * SCALE, 3_000_000 / Math.max(width, 1))
+  return Math.ceil(Math.max(viewHeight + 1024, budget) / (TILE * SCALE)) * TILE * SCALE
+}
+
+export function snowBandTop(old: number, viewTop: number, viewH: number, bandH: number, layerH: number): number {
+  const last = Math.max(0, Math.ceil((layerH - bandH) / (TILE * SCALE)) * TILE * SCALE)
+  if (!last) return 0
+  if (old <= last && (old === 0 || viewTop >= old + 128) && (old === last || viewTop + viewH <= old + bandH - 128))
+    return old
+  return Math.max(0, Math.min(last, Math.floor((viewTop - (bandH - viewH) / 2) / (TILE * SCALE)) * TILE * SCALE))
 }

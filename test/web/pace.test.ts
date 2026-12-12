@@ -84,6 +84,23 @@ describe('the page’s pace', () => {
     stop()
   })
 
+  test('a flurry of frost animations does not rescan the board between ticks (#1072)', async () => {
+    const doc = new Doc()
+    doc.animations = [new Fake(Infinity)]
+    const stop = startPace(doc as unknown as Document)
+    try {
+      const asked = doc.asked
+      const next = new Fake(Infinity)
+      doc.animations.push(next)
+      for (let i = 0; i < 20; i++) doc.dispatchEvent(new Event('animationstart'))
+      expect(doc.asked).toBe(asked)
+      await Bun.sleep(2 * FRAME)
+      expect(next.playState).toBe('paused')
+    } finally {
+      stop()
+    }
+  })
+
   test('a loop that starts wakes it; a hidden page is left alone until it shows again; stopped, it is deaf', () => {
     const doc = new Doc()
     const stop = startPace(doc as unknown as Document)

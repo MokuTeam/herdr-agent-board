@@ -50,6 +50,9 @@ function motionOf(el: HTMLElement, motions: WeakMap<HTMLElement, Motion>): Motio
 
 /** Cards that changed place start from where they were on screen and spring into the new one. */
 function flip(cards: Map<string, HTMLElement>, first: Map<string, DOMRect>, motions: WeakMap<HTMLElement, Motion>) {
+  // A column can move dozens of frosted cards together. Read every destination before the
+  // first style change, or the next card can make the browser recalculate all that styling.
+  const moving: { el: HTMLElement; dx: number; dy: number }[] = []
   for (const [key, before] of first) {
     const el = cards.get(key)
     if (!el?.offsetParent) continue
@@ -57,6 +60,9 @@ function flip(cards: Map<string, HTMLElement>, first: Map<string, DOMRect>, moti
     const dx = before.left - after.left
     const dy = before.top - after.top
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue
+    moving.push({ el, dx, dy })
+  }
+  for (const { el, dx, dy } of moving) {
     const m = motionOf(el, motions)
     el.classList.add('moving')
     m.x.value += dx

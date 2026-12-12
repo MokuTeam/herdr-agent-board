@@ -1321,6 +1321,18 @@ describe('heaps and the layout (#1058)', () => {
     expect(w.dirtyLen).toBeGreaterThan(0)
   })
 
+  test('empty working cards demand no urgent tile paints when their column shifts (#1072)', () => {
+    const { w } = grid(1500, 1300)
+    const cards = (dy: number) =>
+      Array.from({ length: MASS_LIMIT + 2 }, (_, i) =>
+        card(`busy-${i}`, 20 + (i % 5) * 290, 160 + Math.floor(i / 5) * 300 + dy, 'work', 270),
+      )
+    syncCards(w, cards(0), { seed: true })
+    drainDirty(w, () => {})
+    syncCards(w, cards(100))
+    expect(drainDirty(w, () => {}, 0)).toBe(0)
+  })
+
   test('many cards pushed down at once do not ride: their heaps are put where the cards land (#1065)', () => {
     const { w, rand } = grid(1500, 1300)
     const n = MASS_LIMIT + 2

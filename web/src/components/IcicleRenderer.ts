@@ -1368,6 +1368,7 @@ export function drawStaticIcicles(
   dpr: number,
   cssW: number,
   cssH: number,
+  top = 0,
 ): void {
   const layer = cache.layer
   const all = layer.stale || layer.dpr !== dpr || layer.cssW !== cssW || layer.cssH !== cssH
@@ -1431,10 +1432,10 @@ export function drawStaticIcicles(
     stamp(layer, k, sprite.version, st.x - reach, footY - reach, reach * 2, reach * 2, true)
   }
 
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, -top * dpr)
   if (all || layer.damages < 0) {
-    ctx.clearRect(0, 0, cssW, cssH)
-    paintStatic(ctx, world, cache, 0, 0, cssW, cssH)
+    ctx.clearRect(0, top, cssW, cssH)
+    paintStatic(ctx, world, cache, 0, top, cssW, top + cssH)
   } else {
     const d = layer.damage
     for (let i = 0; i < layer.damages; i++) {
@@ -1444,6 +1445,7 @@ export function drawStaticIcicles(
       const y0 = Math.floor((d[o + 1] as number) * dpr) / dpr
       const x1 = Math.ceil((d[o + 2] as number) * dpr) / dpr
       const y1 = Math.ceil((d[o + 3] as number) * dpr) / dpr
+      if (y1 <= top || y0 >= top + cssH) continue
       ctx.save()
       ctx.beginPath()
       ctx.rect(x0, y0, x1 - x0, y1 - y0)

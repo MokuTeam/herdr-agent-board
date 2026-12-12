@@ -12,6 +12,11 @@ export const storage = {
   get(key: string, fallback: string): string {
     return storage.read(key) ?? fallback
   },
+  remove(key: string): void {
+    try {
+      localStorage.removeItem(key)
+    } catch {}
+  },
   set(key: string, value: string): void {
     try {
       localStorage.setItem(key, value)

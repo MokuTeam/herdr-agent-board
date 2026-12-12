@@ -1,0 +1,229 @@
+// #1223. Exactly one renderer owns the page at a time. Clear weather and Off mount no canvases.
+import { useEffect, useRef } from 'react'
+import { useT } from '../i18n/I18nProvider.tsx'
+import { SeasonParticles, type Sky } from '../models/season-particles.ts'
+import { forecastKey, sceneAt } from '../models/seasons.ts'
+import { stepFade, viewScale } from '../models/snow.ts'
+import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useSeasons } from '../state/SeasonProvider.tsx'
+import { seasonPainter } from './SeasonPainter.ts'
+import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
+import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
+import { placeOf, seasonEngine } from './season-engine.ts'
+
+export function SeasonLayer() {
+  const { settings, forecasts, now } = useSeasons()
+  const key = settings.weather ? forecastKey(settings.home) : ''
+  // Do not allocate a complete winter only to discard it when the first forecast is dry.
+  // A failed lookup has a null result and falls through to the seasonal fallback.
+  if (key && !forecasts.has(key)) return null
+  const weather = key ? forecasts.get(key) : null
+  const sky = sceneAt(settings, now, weather ?? undefined)
+  if (!sky) return null
+  return sky === 'winter' ? (
+    <SnowCanvas intensity={weather?.intensity ?? 1} />
+  ) : (
+    <OutdoorCanvas sky={sky} intensity={weather?.intensity ?? 0.72} />
+  )
+}
+
+function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
+  const t = useT()
+  const reduced = useReducedMotion()
+  const quality = useSnowQuality()
+  const options = useRef({ ...quality, intensity })
+  options.current = { ...quality, intensity }
+  const { data, ui } = useBoardContext()
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const track = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const auger = useRef<SVGGElement>(null)
+  const front = useRef<SVGGElement>(null)
+  const back = useRef<SVGGElement>(null)
+  const clear = useRef<(() => void) | null>(null)
+  const layout = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const anchor = anchorRef.current
+    const page = anchor?.parentElement
+    if (reduced || !canvas || !anchor || !page) return
+    const ctx = canvas.getContext('2d', { desynchronized: true })
+    if (!ctx) return
+    const world = new SeasonParticles(sky)
+    const paint = seasonPainter(sky)
+    let dark = isDarkTheme()
+    let floor = 0
+    let left = 0
+    let width = 0
+    let dpr = 1
+    let alpha = 0
+    let elapsed = 0
+    let queued = false
+    let stale = false
+    let disposed = false
+    const watched = new WeakSet<Element>()
+
+    const frog = () => {
+      if (!button.current) return
+      const home = Math.max(0, width - FROG_MARGIN - FROG_W)
+      const pos = home * world.frog
+      const bob = world.clearing ? Math.sin(world.time * 23) * 1.2 : 0
+      button.current.style.transform = `translate3d(${pos}px,${bob}px,0) scaleX(${world.facing})`
+      const spin = world.clearing ? `rotate(${-world.time * 620}deg)` : ''
+      if (auger.current) auger.current.style.transform = spin
+      if (front.current) front.current.style.transform = spin
+      if (back.current) back.current.style.transform = spin
+      if (!world.clearing) delete button.current.dataset.clearing
+    }
+
+    const measure = () => {
+      queued = false
+      if (disposed) return
+      if (document.hidden) {
+        stale = true
+        return
+      }
+      stale = false
+      const { light, intensity } = options.current
+      const w = window.innerWidth,
+        h = window.innerHeight
+      const scale = viewScale(window.devicePixelRatio, light, w, h)
+      const at = placeOf(anchor)
+      left = at.left
+      width = anchor.offsetWidth
+      floor = Math.max(h, placeOf(page).top + page.offsetHeight)
+      if (sky === 'spring') {
+        const edges = []
+        for (const el of document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')) {
+          const width = el.offsetWidth
+          if (width <= 18) continue
+          const card = placeOf(el)
+          edges.push({ x: card.left + 5, right: card.left + width - 5, y: card.top })
+        }
+        world.setEdges(edges)
+        // Content can grow in a shorter column while the board retains its height.
+        if (resize)
+          for (const col of document.querySelectorAll('#board .col')) {
+            if (watched.has(col)) continue
+            watched.add(col)
+            resize.observe(col)
+          }
+      }
+      if (world.width !== w || world.height !== h || dpr !== scale) {
+        engine.clock.rebuilt()
+        dpr = scale
+        canvas.width = Math.max(1, Math.floor(w * dpr))
+        canvas.height = Math.max(1, Math.floor(h * dpr))
+      }
+      world.resize(w, h, light, intensity)
+      if (track.current) {
+        track.current.style.width = `${width}px`
+        track.current.style.height = `${floor - at.top}px`
+        frog()
+      }
+    }
+    const schedule = () => {
+      if (!queued && !disposed) {
+        queued = true
+        queueMicrotask(measure)
+      }
+    }
+
+    const engine = seasonEngine(canvas, {
+      reduced,
+      enabled: () => true,
+      light: () => options.current.light,
+      auto: () => options.current.auto,
+      show: schedule,
+      hide: () => {
+        elapsed = 0
+      },
+      frame(_now, dt, awake, x, y) {
+        alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
+        if (!awake && alpha <= 0.001 && !world.clearing) return false
+        if (engine.clock.scrolling && options.current.light && !world.clearing) {
+          // Clear the floor on the first scroll frame; never pin a pile of leaves to a window.
+          if (world.floorY < world.height + 140) {
+            world.floorY = Infinity
+            paint(ctx, world, dpr, alpha, dark, x, y)
+          }
+          elapsed = 0
+          return true
+        }
+        if (stale && !engine.clock.scrolling) schedule()
+        elapsed += dt
+        if (!engine.clock.due && !world.clearing) return true
+        const driving = world.clearing
+        world.step(Math.min(0.065, elapsed), x, y, floor, left, width)
+        elapsed = 0
+        if (driving) frog()
+        paint(ctx, world, dpr, alpha, dark, x, y)
+        return true
+      },
+    })
+    clear.current = () => {
+      if (world.clearing || performance.now() < engine.clock.restUntil) return
+      world.clear()
+      if (button.current) button.current.dataset.clearing = '1'
+      engine.wake()
+    }
+    const theme = () => {
+      dark = isDarkTheme()
+    }
+    const observer = new MutationObserver(theme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    media?.addEventListener?.('change', theme)
+    const resize =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            if (engine.clock.scrolling && engine.running) stale = true
+            else schedule()
+          })
+        : null
+    resize?.observe(page)
+    const board = document.getElementById('board')
+    if (board) resize?.observe(board)
+    window.addEventListener('resize', schedule, { passive: true })
+    layout.current = schedule
+    schedule()
+    engine.start()
+    return () => {
+      disposed = true
+      engine.dispose()
+      observer.disconnect()
+      media?.removeEventListener?.('change', theme)
+      window.removeEventListener('resize', schedule)
+      resize?.disconnect()
+      layout.current = clear.current = null
+    }
+  }, [sky, reduced])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure a changed board or particle budget after commit.
+  useEffect(() => {
+    layout.current?.()
+  }, [quality.light, intensity, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
+  if (reduced) return null
+  return (
+    <>
+      <div ref={anchorRef} className="snow-layer" data-season={sky} aria-hidden="true">
+        <canvas ref={canvasRef} className="snow-canvas" />
+      </div>
+      {sky === 'autumn' && (
+        <SnowFrog
+          label={t('season.clearLeaves')}
+          stageRef={stage}
+          trackRef={track}
+          buttonRef={button}
+          augerRef={auger}
+          wheelFrontRef={front}
+          wheelBackRef={back}
+          onClick={() => clear.current?.()}
+        />
+      )}
+    </>
+  )
+}
