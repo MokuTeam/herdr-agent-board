@@ -513,7 +513,7 @@ function syncSpriteSlot(
   lean = 0,
   column = false,
 ): boolean {
-  const roundedLen = Math.max(1, Math.round(length))
+  const roundedLen = length >= 20 ? Math.round(length / 2) * 2 : Math.max(1, Math.round(length))
   const growFrac = Math.min(1, length / Math.max(1, fullLength))
   const drawWidth = baseWidth * (0.45 + 0.55 * growFrac)
   const roundedW = Math.max(3, Math.round(drawWidth * 2))
@@ -607,24 +607,21 @@ function paintSprite(ctx: CanvasRenderingContext2D, slot: SpriteSlot): void {
   }
   ctx.fill()
 
-  // Clipped interior refraction: the shaded side and its core line, frosted meniscus fillet, freeze
-  // rings, specular streak on the lit side.
-  ctx.save()
-  traceProfile(ctx, rx, ry, drawWidth)
-  ctx.clip()
+  // Interior refraction without Bezier clip masks: every stroke and gradient polygon stays strictly
+  // inside the silhouette by construction.
 
   // The shaded side: a soft band inside the right edge, and a darker core line nearer the middle.
   if (roundedLen >= 6) {
     ctx.beginPath()
     for (let i = 0; i <= PROFILE_STATIONS - 1; i++) {
       const l = leftEdge[i] as number
-      const sx = rx + l + ((rightEdge[i] as number) - l) * 0.84
+      const sx = rx + l + ((rightEdge[i] as number) - l) * 0.8
       const sy = ry + (stationY[i] as number)
       if (i === 0) ctx.moveTo(sx, sy)
       else ctx.lineTo(sx, sy)
     }
     ctx.strokeStyle = shadeDown(ctx, rx, ry, roundedLen, dark, dark ? 0.26 : 0.3)
-    ctx.lineWidth = Math.max(1, drawWidth * 0.28)
+    ctx.lineWidth = Math.max(0.8, drawWidth * 0.2)
     ctx.lineCap = 'round'
     ctx.stroke()
     ctx.beginPath()
@@ -640,37 +637,52 @@ function paintSprite(ctx: CanvasRenderingContext2D, slot: SpriteSlot): void {
     ctx.stroke()
   }
 
-  // Frosted meniscus fillet near the root where ice clings to the card bottom.
+  // Frosted meniscus fillet near the root bounded by the profile stations.
   const filletH = Math.min(7, roundedLen * 0.34)
   const filletGrad = ctx.createLinearGradient?.(rx, ry, rx, ry + filletH)
   if (filletGrad) {
+    const fEnd = Math.min(
+      PROFILE_STATIONS,
+      Math.max(2, Math.ceil((filletH / Math.max(1, roundedLen)) * PROFILE_STATIONS)),
+    )
     filletGrad.addColorStop(0, dark ? 'rgba(250, 253, 255, 0.8)' : 'rgba(248, 252, 255, 0.88)')
     filletGrad.addColorStop(1, 'rgba(240, 248, 255, 0)')
     ctx.fillStyle = filletGrad
-    ctx.fillRect(rx - drawWidth, ry, drawWidth * 2, filletH)
+    ctx.beginPath()
+    ctx.moveTo(rx + (leftEdge[0] as number), ry)
+    for (let i = 1; i <= fEnd; i++) ctx.lineTo(rx + (leftEdge[i] as number), ry + (stationY[i] as number))
+    for (let i = fEnd; i >= 0; i--) ctx.lineTo(rx + (rightEdge[i] as number), ry + (stationY[i] as number))
+    ctx.closePath()
+    ctx.fill()
   }
 
-  // Curved freeze rings and soft ice striations along the shaft.
+  // Curved freeze rings and soft ice striations batched into two stroke calls.
   const ringCount = Math.max(2, Math.floor(roundedLen / 9.5))
+  ctx.strokeStyle = dark ? 'rgba(236, 248, 255, 0.32)' : 'rgba(255, 255, 255, 0.55)'
+  ctx.lineWidth = 0.75
+  ctx.beginPath()
   for (let r = 1; r <= ringCount; r++) {
     const t = r / (ringCount + 1)
     const y = ry + t * roundedLen
-    const w = drawWidth * 0.46 * (1 - t) ** 1.15
+    const w = drawWidth * 0.4 * (1 - t) ** 1.15
     if (w < 0.8) break
-    ctx.strokeStyle = dark ? 'rgba(236, 248, 255, 0.32)' : 'rgba(255, 255, 255, 0.55)'
-    ctx.lineWidth = 0.75
-    ctx.beginPath()
     ctx.moveTo(rx - w, y - 0.6)
     ctx.quadraticCurveTo(rx, y + 1.1, rx + w, y - 0.4)
-    ctx.stroke()
-
-    ctx.strokeStyle = dark ? 'rgba(72, 126, 190, 0.24)' : 'rgba(72, 114, 174, 0.22)'
-    ctx.lineWidth = 0.65
-    ctx.beginPath()
-    ctx.moveTo(rx - w * 0.85, y + 0.3)
-    ctx.quadraticCurveTo(rx, y + 1.8, rx + w * 0.85, y + 0.4)
-    ctx.stroke()
   }
+  ctx.stroke()
+
+  ctx.strokeStyle = dark ? 'rgba(72, 126, 190, 0.24)' : 'rgba(72, 114, 174, 0.22)'
+  ctx.lineWidth = 0.65
+  ctx.beginPath()
+  for (let r = 1; r <= ringCount; r++) {
+    const t = r / (ringCount + 1)
+    const y = ry + t * roundedLen
+    const w = drawWidth * 0.4 * (1 - t) ** 1.15 * 0.85
+    if (w < 0.68) break
+    ctx.moveTo(rx - w, y + 0.3)
+    ctx.quadraticCurveTo(rx, y + 1.8, rx + w, y + 0.4)
+  }
+  ctx.stroke()
 
   // Crisp bright specular streak down the left ridge.
   ctx.beginPath()
@@ -691,17 +703,17 @@ function paintSprite(ctx: CanvasRenderingContext2D, slot: SpriteSlot): void {
   // Hairline fracture near root during pre-snap shiver.
   if (cracked && roundedLen >= 10) {
     const cy = ry + Math.max(3, roundedLen * 0.14)
+    const st = Math.min(PROFILE_STATIONS - 1, Math.max(1, Math.round(0.14 * PROFILE_STATIONS)))
+    const span = ((rightEdge[st] as number) - (leftEdge[st] as number)) * 0.42
     ctx.beginPath()
-    ctx.moveTo(rx - drawWidth * 0.5, cy - 1)
-    ctx.lineTo(rx - drawWidth * 0.12, cy + 0.8)
-    ctx.lineTo(rx + drawWidth * 0.15, cy - 0.6)
-    ctx.lineTo(rx + drawWidth * 0.5, cy + 1.1)
+    ctx.moveTo(rx - span, cy - 1)
+    ctx.lineTo(rx - span * 0.25, cy + 0.8)
+    ctx.lineTo(rx + span * 0.3, cy - 0.6)
+    ctx.lineTo(rx + span, cy + 1.1)
     ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.95)' : 'rgba(34, 66, 118, 0.82)'
     ctx.lineWidth = 1.1
     ctx.stroke()
   }
-
-  ctx.restore()
 
   // A crystal rim so the silhouette reads on both themes: a cool blue-gray edge in light mode,
   // fading toward the clear tip.
@@ -723,17 +735,21 @@ function paintSprite(ctx: CanvasRenderingContext2D, slot: SpriteSlot): void {
   // A column's foot: rime grown up from the card below, frosted white where it meets it.
   if (column) {
     const footH = Math.min(12, roundedLen * 0.32)
-    ctx.save()
-    traceProfile(ctx, rx, ry, drawWidth)
-    ctx.clip()
     const footGrad = ctx.createLinearGradient?.(rx, ry + roundedLen - footH, rx, ry + roundedLen)
     if (footGrad) {
+      const fStart = Math.max(0, Math.floor(((roundedLen - footH) / Math.max(1, roundedLen)) * PROFILE_STATIONS))
       footGrad.addColorStop(0, 'rgba(240, 248, 255, 0)')
       footGrad.addColorStop(1, dark ? 'rgba(248, 252, 255, 0.78)' : 'rgba(250, 253, 255, 0.92)')
       ctx.fillStyle = footGrad
-      ctx.fillRect(rx - drawWidth * 2, ry + roundedLen - footH, drawWidth * 4, footH + 1)
+      ctx.beginPath()
+      ctx.moveTo(rx + (leftEdge[fStart] as number), ry + (stationY[fStart] as number))
+      for (let i = fStart + 1; i <= PROFILE_STATIONS; i++)
+        ctx.lineTo(rx + (leftEdge[i] as number), ry + (stationY[i] as number))
+      for (let i = PROFILE_STATIONS; i >= fStart; i--)
+        ctx.lineTo(rx + (rightEdge[i] as number), ry + (stationY[i] as number))
+      ctx.closePath()
+      ctx.fill()
     }
-    ctx.restore()
   }
 
   // Pinpoint glint near tip.
@@ -790,24 +806,11 @@ function chippedAt(mask: number, x: number, w: number): boolean {
   return ((mask >>> b) & 1) !== 0
 }
 
-function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  ctx.moveTo(x + r, y)
-  ctx.lineTo(x + w - r, y)
-  ctx.arcTo(x + w, y, x + w, y + r, r)
-  ctx.lineTo(x + w, y + h - r)
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
-  ctx.lineTo(x + r, y + h)
-  ctx.arcTo(x, y + h, x, y + h - r, r)
-  ctx.lineTo(x, y + r)
-  ctx.arcTo(x, y, x + r, y, r)
-  ctx.closePath()
-}
-
 /**
  * Frost creeping up a long-cold card's sides from its bottom corners: a soft glaze and fern-like
  * crystals inside a FROST_BAND_PX band along each side edge, within the card's padding, kept 3 px
  * off its bottom edge (the checklist line there) and off a device mark in a bottom corner; none on a
- * side with a status line along it.
+ * side with a status line along it. Bounded analytically inside the rounded corner without clip masks.
  */
 function drawSideFrost(
   ctx: CanvasRenderingContext2D,
@@ -816,13 +819,19 @@ function drawSideFrost(
   w: number,
   r: number,
   frostH: number,
-  cardH: number,
+  _cardH: number,
   frost: number,
   seed: number,
   mark: number,
   dark: boolean,
 ): void {
   const band = FROST_BAND_PX * (0.6 + 0.4 * frost)
+  const arcY = ry - r
+  const edgeInset = (py: number): number => {
+    if (py <= arcY || r <= 0) return 0
+    const dy = Math.min(r, py - arcY)
+    return r - Math.sqrt(Math.max(0, r * r - dy * dy))
+  }
   for (let side = 0; side < 2; side++) {
     const left = side === 0
     // A status line along this side (a device stripe, a waiting card's accent): no frost over it.
@@ -834,13 +843,13 @@ function drawSideFrost(
     const edgeX = left ? ox : ox + w
     const dir = left ? 1 : -1
     const salt = 800 + side * 300
-    ctx.save()
-    ctx.beginPath()
-    roundedRectPath(ctx, ox, ry - cardH, w, cardH, r)
-    ctx.clip()
-    ctx.beginPath()
-    ctx.rect(left ? edgeX : edgeX - band, y1, band, y0 - y1)
-    ctx.clip()
+    const clampY = (py: number) => Math.max(y1, Math.min(y0, py))
+    const clampX = (px: number, cy: number) => {
+      const minIn = edgeInset(cy) + 0.3
+      return left
+        ? Math.max(edgeX + minIn, Math.min(edgeX + band, px))
+        : Math.min(edgeX - minIn, Math.max(edgeX - band, px))
+    }
 
     // A glaze that thins toward the top and away from the edge.
     const glaze = ctx.createLinearGradient?.(edgeX, 0, edgeX + dir * band, 0)
@@ -852,13 +861,23 @@ function drawSideFrost(
       ctx.fillStyle = dark ? 'rgba(226, 242, 255, 0.2)' : 'rgba(150, 188, 234, 0.2)'
     }
     ctx.beginPath()
-    ctx.moveTo(edgeX, y0)
+    ctx.moveTo(edgeX + dir * edgeInset(y0), y0)
     for (let k = 0; k <= 8; k++) {
       const t = k / 8
-      const reach = band * (1 - t ** 1.6) * (0.72 + 0.28 * hashStep(seed, salt + k))
-      ctx.lineTo(edgeX + dir * reach, y0 - (y0 - y1) * t)
+      const py = y0 - (y0 - y1) * t
+      const minIn = edgeInset(py)
+      const reach = Math.max(minIn, band * (1 - t ** 1.6) * (0.72 + 0.28 * hashStep(seed, salt + k)))
+      ctx.lineTo(edgeX + dir * reach, py)
     }
-    ctx.lineTo(edgeX, y1)
+    ctx.lineTo(edgeX + dir * edgeInset(y1), y1)
+    if (y0 > arcY && r > 0) {
+      const topArc = Math.max(y1, arcY)
+      if (topArc > y1) ctx.lineTo(edgeX, topArc)
+      for (let k = 1; k <= 4; k++) {
+        const py = topArc + ((y0 - topArc) * k) / 4
+        ctx.lineTo(edgeX + dir * edgeInset(py), py)
+      }
+    }
     ctx.closePath()
     ctx.fill()
 
@@ -866,20 +885,24 @@ function drawSideFrost(
     ctx.beginPath()
     const stems = 2 + Math.round(frost * 3)
     for (let s = 0; s < stems; s++) {
-      let x = edgeX + dir * (0.7 + hashStep(seed, salt + 20 + s) * band * 0.55)
-      let y = y0 - hashStep(seed, salt + 40 + s) * 3
+      let y = clampY(y0 - hashStep(seed, salt + 40 + s) * 3)
+      let x = clampX(edgeX + dir * (0.7 + hashStep(seed, salt + 20 + s) * band * 0.55), y)
       const len = (y0 - y1) * (0.4 + 0.6 * hashStep(seed, salt + 60 + s))
       const steps = Math.max(2, Math.floor(len / 2.8))
       ctx.moveTo(x, y)
       for (let k = 1; k <= steps; k++) {
-        const nx = x + dir * (hashStep(seed, salt + 100 + s * 16 + k) - 0.4) * 0.9
-        const ny = y - len / steps
+        const ny = clampY(y - len / steps)
+        const nx = clampX(x + dir * (hashStep(seed, salt + 100 + s * 16 + k) - 0.4) * 0.9, ny)
         ctx.lineTo(nx, ny)
         const arm = (1 + 1.7 * hashStep(seed, salt + 200 + s * 16 + k)) * (1 - (k / steps) * 0.55)
+        const a1y = clampY(ny - arm * 0.62)
+        const a1x = clampX(nx + dir * arm * 0.8, a1y)
         ctx.moveTo(nx, ny)
-        ctx.lineTo(nx + dir * arm * 0.8, ny - arm * 0.62)
+        ctx.lineTo(a1x, a1y)
+        const a2y = clampY(ny - arm * 0.7)
+        const a2x = clampX(nx - dir * arm * 0.45, a2y)
         ctx.moveTo(nx, ny)
-        ctx.lineTo(nx - dir * arm * 0.45, ny - arm * 0.7)
+        ctx.lineTo(a2x, a2y)
         ctx.moveTo(nx, ny)
         x = nx
         y = ny
@@ -894,11 +917,11 @@ function drawSideFrost(
     ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.88)' : 'rgba(255, 255, 255, 0.95)'
     const glints = 2 + Math.round(frost * 4)
     for (let k = 0; k < glints; k++) {
-      const gx = edgeX + dir * hashStep(seed, salt + 260 + k) * band * 0.8
-      const gy = y0 - hashStep(seed, salt + 280 + k) * (y0 - y1)
+      const gy = clampY(y0 - hashStep(seed, salt + 280 + k) * (y0 - y1))
+      const minIn = edgeInset(gy) + 0.5
+      const gx = edgeX + dir * Math.max(minIn, hashStep(seed, salt + 260 + k) * band * 0.8)
       ctx.fillRect(gx - 0.45, gy - 0.45, 0.9, 0.9)
     }
-    ctx.restore()
   }
 }
 
@@ -1543,7 +1566,11 @@ function drawSpriteAt(
   ctx.restore()
 }
 
-/** One more rect of the layer to repaint: joined to one it touches, and all of the layer when they are too many. */
+const DAMAGE_MERGE_PAD = 24
+const DAMAGE_MERGE_MAX_W = 420
+const DAMAGE_MERGE_MAX_H = 220
+
+/** One more rect of the layer to repaint: joined to nearby rects on the same card region, else all when too many. */
 function addDamage(layer: StaticLayer, x: number, y: number, w: number, h: number): void {
   if (layer.damages < 0) return
   const d = layer.damage
@@ -1554,12 +1581,26 @@ function addDamage(layer: StaticLayer, x: number, y: number, w: number, h: numbe
   const y1 = y + h + 1
   for (let i = 0; i < layer.damages; i++) {
     const o = i * 4
-    if (x0 > (d[o + 2] as number) || x1 < (d[o] as number) || y0 > (d[o + 3] as number) || y1 < (d[o + 1] as number))
+    const curX0 = d[o] as number
+    const curY0 = d[o + 1] as number
+    const curX1 = d[o + 2] as number
+    const curY1 = d[o + 3] as number
+    if (
+      x0 > curX1 + DAMAGE_MERGE_PAD ||
+      x1 < curX0 - DAMAGE_MERGE_PAD ||
+      y0 > curY1 + DAMAGE_MERGE_PAD ||
+      y1 < curY0 - DAMAGE_MERGE_PAD
+    )
       continue
-    d[o] = Math.min(d[o] as number, x0)
-    d[o + 1] = Math.min(d[o + 1] as number, y0)
-    d[o + 2] = Math.max(d[o + 2] as number, x1)
-    d[o + 3] = Math.max(d[o + 3] as number, y1)
+    const nextX0 = Math.min(curX0, x0)
+    const nextY0 = Math.min(curY0, y0)
+    const nextX1 = Math.max(curX1, x1)
+    const nextY1 = Math.max(curY1, y1)
+    if (nextX1 - nextX0 > DAMAGE_MERGE_MAX_W || nextY1 - nextY0 > DAMAGE_MERGE_MAX_H) continue
+    d[o] = nextX0
+    d[o + 1] = nextY0
+    d[o + 2] = nextX1
+    d[o + 3] = nextY1
     return
   }
   if (layer.damages >= MAX_DAMAGE) {
