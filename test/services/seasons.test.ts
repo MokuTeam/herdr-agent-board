@@ -1,0 +1,177 @@
+// Optional lookups are tested with local responses only. One service instance per board.
+import { describe, expect, test } from 'bun:test'
+import { WEATHER_MS } from '../../src/core/seasons.ts'
+import { dispatch } from '../../src/server/http.ts'
+import { seasonsRoute } from '../../src/server/routes/seasons.ts'
+import { currentWeather, seasonService } from '../../src/services/seasons.ts'
+
+const dry = { weather_code: 0, temperature_2m: 3.2, precipitation: 0, snowfall: 0, is_day: 1, interval: 900 }
+const weather = { op: 'weather', point: { lat: 52.52027, lon: 13.40703 } }
+const city = { op: 'cities', query: '  Берлин  ', lang: 'ru' }
+
+describe('season providers (#1223)', () => {
+  test('city search is explicit, bounded and language aware. Unknown time zones and invalid locations are dropped', async () => {
+    const sent: string[] = []
+    const berlin = {
+      name: 'Берлин',
+      admin1: 'Берлин',
+      timezone: 'Europe/Berlin',
+      country_code: 'DE',
+      country: 'Германия',
+      latitude: 52.5202,
+      longitude: 13.4074,
+    }
+    const read = seasonService(async (url, opts) => {
+      sent.push(url.href)
+      expect(opts.redirect).toBe('error')
+      expect(opts.signal).toBeInstanceOf(AbortSignal)
+      return Response.json({
+        results: [
+          null,
+          berlin,
+          { ...berlin, timezone: 'not/a/zone' },
+          { ...berlin, longitude: 210 },
+          { ...berlin, country_code: 2 },
+        ],
+      })
+    })
+    for (const bad of [
+      { op: 'cities', query: ' ' },
+      { op: 'cities', query: 'x'.repeat(91) },
+      { op: 'weather', point: { lat: 91, lon: 0 } },
+      { op: 'weather', point: { lat: '0', lon: 1 } },
+      { op: 'weather', point: { lat: 0, lon: Number.NaN } },
+      { op: 'holidays', country: 'ZZZ', year: 2026 },
+      { op: 'holidays', country: 'US', year: 2026.5 },
+      { op: 'holidays', country: 'DE', year: '2026' },
+      { op: 'bad' },
+    ])
+      expect(read(bad)).toBeNull()
+    expect(sent).toHaveLength(0)
+    const result = await read(city)
+    expect(result).toEqual({
+      cities: [{ label: 'Берлин, Германия', zone: 'Europe/Berlin', country: 'DE', point: { lat: 52.52, lon: 13.41 } }],
+    })
+    await read({ ...city, query: 'Берлин' })
+    expect(sent).toHaveLength(1)
+    const url = new URL(sent[0] ?? '')
+    expect(url.origin).toBe('https://geocoding-api.open-meteo.com')
+    expect(url.searchParams.get('name')).toBe('Берлин')
+    expect(url.searchParams.get('language')).toBe('ru')
+  })
+
+  test('the same rounded coordinates share one forecast in flight and for twenty minutes', async () => {
+    const sent: URL[] = []
+    let now = 1
+    const read = seasonService(
+      async url => {
+        sent.push(url)
+        return Response.json({ current: dry })
+      },
+      () => now,
+    )
+    const first = read({ ...weather, peer: 'not-for-the-provider' })
+    expect(read({ op: 'weather', point: { lat: 52.52, lon: 13.41 } })).toBe(first)
+    expect(await first).toEqual({ weather: { sky: 'clear', temperature: 3, intensity: 0, day: true } })
+    expect(sent[0]?.origin).toBe('https://api.open-meteo.com')
+    expect(sent[0]?.searchParams.get('longitude')).toBe('13.41')
+    expect(sent[0]?.searchParams.get('latitude')).toBe('52.52')
+    expect(sent[0]?.href).not.toContain('peer')
+    now = WEATHER_MS
+    await read(weather)
+    expect(sent.length).toBe(1)
+    now++
+    await read(weather)
+    expect(sent.length).toBe(2)
+  })
+
+  test('the same amount over a shorter interval is stronger. Snow wins over rain, rounded precipitation still has a WMO code', () => {
+    const sky = (values: object) => currentWeather({ current: { ...dry, ...values } })
+    expect(sky({ weather_code: 61 }).sky).toBe('rain')
+    expect(sky({ weather_code: 85 }).sky).toBe('snow')
+    expect(sky({ weather_code: 95 }).sky).toBe('rain')
+    expect(sky({ weather_code: 3 }).sky).toBe('clear')
+    expect(sky({ is_day: 0, temperature_2m: -1.8, snowfall: 2, precipitation: 1 })).toEqual({
+      sky: 'snow',
+      temperature: -2,
+      intensity: 1,
+      day: false,
+    })
+    expect(sky({ precipitation: 0.2 }).intensity).toBeGreaterThan(sky({ precipitation: 0.2, interval: 3600 }).intensity)
+    for (const bad of [
+      { weather_code: 180 },
+      { precipitation: -1 },
+      { temperature_2m: null },
+      { snowfall: -2 },
+      { is_day: '1' },
+    ])
+      expect(() => sky(bad)).toThrow()
+  })
+
+  test('only nationwide public holidays, for the requested country and year, are marked as days off', async () => {
+    const entry = {
+      countryCode: 'DE',
+      global: true,
+      date: '2026-01-01',
+      name: 'New Year',
+      localName: 'Neujahr',
+      types: ['Public'],
+    }
+    const read = seasonService(async url => {
+      expect(url.href).toBe('https://date.nager.at/api/v3/PublicHolidays/2026/DE')
+      return Response.json([
+        entry,
+        { ...entry, global: false },
+        { ...entry, countryCode: 'US' },
+        { ...entry, types: ['Bank'] },
+        { ...entry, date: '2027-01-01' },
+        { ...entry, date: '2026-02-29' },
+      ])
+    })
+    expect(await read({ op: 'holidays', year: 2026, country: 'DE' })).toEqual({
+      holidays: [{ date: '2026-01-01', name: 'Neujahr' }],
+    })
+  })
+
+  test('the POST has the board guards. Provider failures are short lived and never echo the request', async () => {
+    let now = 0
+    let count = 0
+    const route = seasonsRoute(
+      seasonService(
+        async () => {
+          count++
+          if (count === 1) throw new Error('provider detail')
+          if (count === 2) return Response.json({ current: {} })
+          return Response.json({ current: dry })
+        },
+        () => now,
+      ),
+    )
+    const url = new URL('http://127.0.0.1:12422/api/seasons')
+    function post(body: unknown, headers: Record<string, string> = { 'x-board': '1' }) {
+      return dispatch(
+        [route],
+        new Request(url, { method: 'POST', headers, body: JSON.stringify(body) }),
+        url,
+        url.pathname,
+        { port: 12422, stale: () => false, token: '' },
+      )
+    }
+    expect((await post(weather, {})).status).toBe(403)
+    expect((await post(weather, { 'x-board': '1', origin: 'https://example.com' })).status).toBe(403)
+    expect((await post({})).status).toBe(400)
+    expect(count).toBe(0)
+    const failed = await post(weather)
+    expect(failed.status).toBe(503)
+    expect(await failed.json()).toEqual({ ok: false })
+    expect((await post(weather)).status).toBe(503)
+    expect(count).toBe(1)
+    now += 31_000
+    expect((await post(weather)).status).toBe(503)
+    now += 31_000
+    const good = await post(weather)
+    expect(good.status).toBe(200)
+    expect(good.headers.get('cache-control')).toBe('no-store')
+    expect(count).toBe(3)
+  })
+})

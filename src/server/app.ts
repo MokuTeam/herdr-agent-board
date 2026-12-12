@@ -354,6 +354,7 @@ import { presenceRoutes } from './routes/presence.ts'
 import { remoteRoutes } from './routes/remote.ts'
 import { nodeRevealAnswer, revealRoute, revealState } from './routes/reveal.ts'
 import { scheduleRoute } from './routes/schedule.ts'
+import { seasonsRoute } from './routes/seasons.ts'
 import { secretsRoutes } from './routes/secrets.ts'
 import { selfUpdateRoutes } from './routes/self-update.ts'
 import { sessionRoutes } from './routes/session.ts'
@@ -1860,6 +1861,7 @@ export async function startServer({
     }),
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
+    seasonsRoute(),
     // Settings → Backup… (#233): the passphrase, the targets, the server's setup; this computer only.
     ...backupRoutes({
       cfg,
