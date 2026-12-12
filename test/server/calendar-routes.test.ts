@@ -199,6 +199,7 @@ test('extra time zones: saved via /api/calendar-settings, returned by /api/calen
     const revBefore = (beforeBoard.calendar as { rev: string }).rev
     const dayBefore = await json(await fetch(`${url}/api/calendar?from=${from}&to=${to}`))
     assert.deepEqual(dayBefore.zones, [])
+    assert.deepEqual(await json(await fetch(`${url}/api/calendar?zones=only`)), { ok: true, zones: [] })
 
     const setZones = await json(
       await post(`${url}/api/calendar-settings`, {
@@ -216,6 +217,7 @@ test('extra time zones: saved via /api/calendar-settings, returned by /api/calen
     ])
 
     const dayAfter = await json(await fetch(`${url}/api/calendar?from=${from}&to=${to}`))
+    assert.deepEqual(await json(await fetch(`${url}/api/calendar?zones=only`)), { ok: true, zones: dayAfter.zones })
     assert.deepEqual(dayAfter.zones, [
       { zone: 'America/New_York', label: 'NY' },
       { zone: 'Asia/Kolkata', label: 'IST' },

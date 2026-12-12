@@ -1,10 +1,10 @@
 // The snow layers and the page (#1058): the heaps are laid out in the page and scroll with it, so a
-// scroll must cost the snow nothing: no measure, no frame asked for, no listener at all.
+// normal scroll never measures or asks for a frame. A tall board moves its pixel buffers in strips.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
-import { act } from 'react'
+import { act, useRef } from 'react'
 import { coldLevel, ICICLES_KEY, icicleLength, seedSpecsForCard } from '../../web/src/models/icicles.ts'
 import {
   FLAKE_VARIANTS,
@@ -59,8 +59,8 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   const restore: (() => void)[] = []
   // The frames asked for and not yet run, the tiles put on the heap layer, and what a test moves.
   const pending = new Map<number, FrameRequestCallback>()
-  const seen = { puts: 0 }
-  const page = { fold: 0, shift: 0, reducedMotion: false, phone: false }
+  const seen = { puts: 0, paints: 0 }
+  const page = { height: 900, fold: 0, shift: 0, reducedMotion: false, phone: false }
   let clock = performance.now()
 
   /** Runs the frames asked for, `n` times over, `stepMs` apart. */
@@ -138,7 +138,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       }
       if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 - page.fold }
       if (el.classList.contains('snow-layer')) return { left: 0, top: 48 - page.fold, width: 1000, height: 0 }
-      return { left: 0, top: 0, width: 1000, height: 900 - page.fold }
+      return { left: 0, top: 0, width: 1000, height: page.height - page.fold }
     }
     const proto = win.HTMLElement.prototype
     const rect = win.Element.prototype.getBoundingClientRect
@@ -194,7 +194,18 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       },
     )
     const getContext = win.HTMLCanvasElement.prototype.getContext
-    win.HTMLCanvasElement.prototype.getContext = (() => ctx) as typeof getContext
+    const overlay = new Proxy(ctx as object, {
+      get(target, key) {
+        if (key === 'clearRect')
+          return () => {
+            seen.paints++
+          }
+        return Reflect.get(target, key)
+      },
+    })
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return this.classList.contains('snow-canvas') ? overlay : ctx
+    } as typeof getContext
     restore.push(() => {
       win.HTMLCanvasElement.prototype.getContext = getContext
     })
@@ -209,8 +220,10 @@ describe('SnowCanvas and scrolling (#1058)', () => {
   })
 
   async function mount(): Promise<{ settle: () => Promise<void>; unmount: () => Promise<void> }> {
+    clock = performance.now()
     win.localStorage.setItem(SNOW_KEY, '1')
     pending.clear()
+    counts.scrollListeners = 0
     seen.puts = 0
     const { createRoot } = await import('react-dom/client')
     const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
@@ -240,6 +253,47 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       },
     }
   }
+
+  test('a column shift reads all card destinations before writing the transforms the snow follows (#1072)', async () => {
+    const { useFlip } = await import('../../web/src/hooks/useFlip.ts')
+    const { flight } = await import('../../web/src/components/SnowCanvas.tsx')
+    const { stopAllSprings } = await import('../../web/src/models/spring.ts')
+    const { createRoot } = await import('react-dom/client')
+    const host = win.document.createElement('div')
+    win.document.body.append(host)
+    const root = createRoot(host)
+    function Column({ shift }: { shift: number }) {
+      const column = useRef<HTMLDivElement>(null)
+      const keys = ['a', 'b', 'c']
+      useFlip(column, keys)
+      return (
+        <div ref={column}>
+          {keys.map((key, i) => (
+            <div key={key} className="card" data-key={key} data-top={100 * i + shift} />
+          ))}
+        </div>
+      )
+    }
+    try {
+      await act(async () => root.render(<Column shift={0} />))
+      const cards = [...host.querySelectorAll<HTMLElement>('.card')]
+      const reads: number[] = []
+      for (const card of cards) {
+        Object.defineProperty(card, 'offsetParent', { get: () => host })
+        card.getBoundingClientRect = () => {
+          reads.push(cards.filter(c => c.classList.contains('moving')).length)
+          return new win.DOMRect(0, Number(card.dataset.top), 220, 90)
+        }
+      }
+      await act(async () => root.render(<Column shift={50} />))
+      expect(cards.map(c => flight(c).lift)).toEqual([-50, -50, -50])
+      expect(reads).toEqual([0, 0, 0, 0, 0, 0])
+    } finally {
+      stopAllSprings()
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
 
   test('scrolling the window, the page or the board triggers no measure and asks for no frame', async () => {
     const { settle, unmount } = await mount()
@@ -353,13 +407,44 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  test('startup, a return from another tab and a touch scroll cannot make a laptop light (#1215, #1216)', async () => {
+    const { unmount } = await mount()
+    const root = win.document.documentElement
+    try {
+      await frames(175, 50)
+      expect(root.hasAttribute('data-snow-light')).toBe(false)
+      expect(root.hasAttribute('data-snow-rest')).toBe(false)
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      await frames(175, 50)
+      expect(root.hasAttribute('data-snow-light')).toBe(false)
+      await frames(130)
+      for (let i = 1; i <= 120; i++) {
+        Object.assign(win, { scrollY: i * 2 })
+        await frames(1, 50)
+      }
+      expect(root.hasAttribute('data-snow-light')).toBe(false)
+      expect(root.hasAttribute('data-snow-rest')).toBe(false)
+      await frames(100, 50)
+      expect(root.dataset.snowLight).toBe('1')
+      expect(win.localStorage.getItem(SNOW_FULL_KEY)).toBeNull()
+      // A tab put aside for five minutes retries on its next active frame.
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      await frames(1, 300_001)
+      expect(root.hasAttribute('data-snow-light')).toBe(false)
+      expect(root.hasAttribute('data-snow-rest')).toBe(false)
+    } finally {
+      Object.assign(win, { scrollY: 0 })
+      await unmount()
+    }
+  })
+
   test('a computer too slow for the snow: it rests, heaps and frost with it, and the canvas over the window is put away (#1065)', async () => {
     const { unmount } = await mount()
     const root = win.document.documentElement
     try {
       const flakes = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
-      // Four seconds at 60 frames a second: the snow is drawn in every second one and keeps up.
-      await frames(240)
+      // Twelve seconds at 60 frames a second: the snow is drawn in every second one and keeps up.
+      await frames(720)
       expect(root.hasAttribute('data-snow-rest')).toBe(false)
       expect(flakes?.hidden).toBe(false)
       expect(pending.size).toBe(1)
@@ -391,7 +476,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     try {
       const { unmount } = await mount()
       try {
-        await frames(240)
+        await frames(720)
         await frames(SLOW_AFTER, 50)
         expect(root.hasAttribute('data-snow-light')).toBe(false)
         expect(root.getAttribute('data-snow-rest')).toBe('1')
@@ -447,6 +532,101 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       page.phone = false
       screen.devicePixelRatio = 1
       win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
+  test('reduced motion keeps the same static flake picture across board measurements', async () => {
+    page.reducedMotion = true
+    const { settle, unmount } = await mount()
+    const height = win.innerHeight
+    try {
+      await frames(50)
+      const before = seen.paints
+      page.shift = 42
+      win.dispatchEvent(new win.Event('resize'))
+      await settle()
+      expect(seen.paints).toBe(before)
+      Object.assign(win, { innerHeight: height + 100 })
+      win.dispatchEvent(new win.Event('resize'))
+      await settle()
+      expect(seen.paints).toBe(before + 1)
+    } finally {
+      Object.assign(win, { innerHeight: height })
+      page.shift = 0
+      page.reducedMotion = false
+      await unmount()
+    }
+  })
+
+  test('a light touch scroll commits no new flake frames, then resumes smoothly (#1215)', async () => {
+    page.phone = true
+    const { unmount } = await mount()
+    try {
+      await frames(60)
+      seen.paints = 0
+      const reads = counts.rect + counts.offset
+      for (let i = 1; i <= 60; i++) {
+        Object.assign(win, { scrollY: i * 2 })
+        await frames(1)
+      }
+      expect(seen.paints).toBe(0)
+      expect(counts.rect + counts.offset).toBe(reads)
+      await frames(66)
+      expect(seen.paints).toBeGreaterThanOrEqual(29)
+      expect(seen.paints).toBeLessThanOrEqual(31)
+    } finally {
+      await unmount()
+      Object.assign(win, { scrollY: 0 })
+      page.phone = false
+    }
+  })
+
+  test('one card moving between columns can shorten and lengthen the board without rebuilding either layer', async () => {
+    const { settle, unmount } = await mount()
+    try {
+      const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles canvas')
+      const heap = win.document.querySelector<HTMLCanvasElement>('.snow-heaps canvas')
+      if (!ice || !heap) throw new Error('Expected both layers')
+      const initial = [ice.height, heap.height]
+      for (const h of [760, 900, 790, 900]) {
+        page.height = h
+        win.dispatchEvent(new win.Event('resize'))
+        await settle()
+        expect([ice.height, heap.height]).toEqual(initial)
+        expect(heap.parentElement?.style.height).toBe(`${Math.max(h, win.innerHeight) - 48}px`)
+      }
+    } finally {
+      page.height = 900
+      await unmount()
+    }
+  })
+
+  test('a tall board keeps bounded, aligned heaps and ice and can jump to the floor without re-reading layout (#1068)', async () => {
+    page.height = 8000
+    const { unmount } = await mount()
+    try {
+      await frames(60)
+      const heap = win.document.querySelector<HTMLCanvasElement>('.snow-heaps canvas')
+      const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles canvas')
+      if (!heap || !ice) throw new Error('Expected both layers')
+      expect(heap.height).toBeLessThan(page.height / 2)
+      expect(ice.height).toBeLessThan(page.height / 2)
+      const size = [heap.width, heap.height, ice.width, ice.height]
+      const reads = counts.offset + counts.rect
+      for (const y of [1100, 2600, 7000, page.height - win.innerHeight, 5420, 0]) {
+        Object.assign(win, { scrollY: y })
+        await frames(2)
+        const top = Number.parseInt(heap.style.transform.slice('translateY('.length) || '0', 10) + 48
+        expect(ice.style.transform).toBe(heap.style.transform)
+        expect(top).toBeLessThanOrEqual(Math.max(48, y))
+        expect(top + heap.height).toBeGreaterThanOrEqual(y + win.innerHeight)
+        expect([heap.width, heap.height, ice.width, ice.height]).toEqual(size)
+      }
+      expect(counts.rect + counts.offset).toBe(reads)
+    } finally {
+      await unmount()
+      page.height = 900
+      Object.assign(win, { scrollY: 0 })
     }
   })
 
@@ -1272,6 +1452,7 @@ describe('winter icicles layer, toggle, hit-testing, and localization (#1197)', 
       // 4. When the loop rests (tooSlow -> data-snow-rest), a card push via resize still draws static icicles
       // instead of hiding them into dynamic mode with no running frame.
       // Slow frames bring the light winter first (#1206), and the rest when they stay slow.
+      await stepFrames(620, 1000 / 60)
       await stepFrames(LIGHT_AFTER + SLOW_AFTER + 1, 50)
       expect(win.document.documentElement.getAttribute('data-snow-rest')).toBe('1')
       await stepFrames(400, 50)

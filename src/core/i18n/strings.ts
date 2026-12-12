@@ -31,6 +31,7 @@ import { PROFILE_STRINGS } from './profile-strings.ts'
 import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
+import { SEASON_STRINGS } from './season-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
 import { SERVER_STRINGS } from './server-strings.ts'
 import { SETUP_STRINGS } from './setup-strings.ts'
@@ -1690,6 +1691,7 @@ for (const code of Object.keys(ONESHOT_STRINGS) as Lang[]) Object.assign(STRINGS
 for (const code of Object.keys(COMPACT_STRINGS) as Lang[]) Object.assign(STRINGS[code], COMPACT_STRINGS[code])
 // And the redesigned header, rail, settings panel and provider marks (#651).
 for (const code of Object.keys(DESIGN_STRINGS) as Lang[]) Object.assign(STRINGS[code], DESIGN_STRINGS[code])
+for (const code of Object.keys(SEASON_STRINGS) as Lang[]) Object.assign(STRINGS[code], SEASON_STRINGS[code])
 // And continue after restart (#633).
 for (const code of Object.keys(TURN_RESUME_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_RESUME_STRINGS[code])
 // And token spend (#636).

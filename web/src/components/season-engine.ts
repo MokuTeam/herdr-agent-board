@@ -1,0 +1,125 @@
+// The same clock, power budget and visibility/input lifecycle for every season. A renderer
+// returns false when even its last particles have settled. No React render per frame.
+import { SeasonClock } from '../models/season-clock.ts'
+import { MAX_DT, shouldAnimateSnow } from '../models/snow.ts'
+import { Store } from '../state/store.ts'
+
+export const slowFrames = new Store(false)
+const inputs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'touchmove', 'focus']
+
+/**
+ * Where an element lies in the document by the layout alone: a card that scales in, flies to a new
+ * place or is dragged has a transform, and its effects belong where the card comes to rest.
+ */
+export function placeOf(el: HTMLElement): { left: number; top: number } {
+  let left = 0
+  let top = 0
+  for (let at: HTMLElement | null = el; at; at = at.offsetParent as HTMLElement | null) {
+    left += at.offsetLeft
+    top += at.offsetTop
+  }
+  return { left, top }
+}
+
+interface Renderer {
+  enabled(): boolean
+  light(): boolean
+  auto(): boolean
+  reduced: boolean
+  frame(now: number, dt: number, awake: boolean, scrollX: number, scrollY: number): boolean
+  show?(): void
+  hide?(): void
+  unlock?(): void
+}
+
+export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
+  const clock = new SeasonClock()
+  const root = document.documentElement
+  let request = 0
+  let lastInput = performance.now()
+  let disposed = false
+
+  function awake(now: number) {
+    return (
+      now >= clock.restUntil &&
+      shouldAnimateSnow({
+        enabled: renderer.enabled(),
+        hidden: document.hidden,
+        idleMs: now - lastInput,
+        reducedMotion: renderer.reduced,
+      })
+    )
+  }
+
+  function tick(now: number) {
+    request = 0
+    if (disposed || document.hidden) return
+    const x = window.scrollX || 0
+    const y = window.scrollY || 0
+    const choice = clock.frame(now, x, y, renderer.light(), renderer.auto(), performance.now() - now)
+    if (choice === 'light') slowFrames.set(true)
+    if (choice === 'retry') {
+      console.debug('Seasons: trying full effects again')
+      slowFrames.set(false)
+    }
+    if (choice === 'rest') root.dataset.snowRest = '1'
+    const dt = clock.gap ? Math.min(clock.gap / 1000, MAX_DT) : 1 / 60
+    if (renderer.frame(now, dt, awake(now), x, y) && !disposed) request = requestAnimationFrame(tick)
+    else canvas.hidden = true
+  }
+
+  function start() {
+    if (request || disposed || renderer.reduced || document.hidden) return
+    // Disabled renderers may still have a short fade to finish.
+    if (renderer.enabled() && !awake(performance.now())) return
+    delete root.dataset.snowRest
+    canvas.hidden = false
+    clock.resume()
+    request = requestAnimationFrame(tick)
+  }
+
+  function wake(e?: Event) {
+    const now = performance.now()
+    const scroll = e?.type === 'wheel' || e?.type === 'touchmove'
+    if (scroll && request) clock.gesture(now)
+    if ((e?.type === 'pointermove' || scroll) && request && now - lastInput < 1000) return
+    lastInput = now
+    if (e?.type === 'pointerdown' || e?.type === 'keydown') renderer.unlock?.()
+    start()
+  }
+
+  function stop() {
+    if (request) cancelAnimationFrame(request)
+    request = 0
+    clock.resume()
+    renderer.hide?.()
+  }
+
+  function visibility() {
+    if (document.hidden) stop()
+    else {
+      clock.resume()
+      renderer.show?.()
+      wake()
+    }
+  }
+
+  if (!renderer.reduced) for (const event of inputs) window.addEventListener(event, wake, { passive: true })
+  document.addEventListener('visibilitychange', visibility)
+  return {
+    clock,
+    start,
+    wake,
+    get running() {
+      return request !== 0
+    },
+    dispose() {
+      disposed = true
+      stop()
+      slowFrames.set(false)
+      delete root.dataset.snowRest
+      for (const event of inputs) window.removeEventListener(event, wake)
+      document.removeEventListener('visibilitychange', visibility)
+    },
+  }
+}

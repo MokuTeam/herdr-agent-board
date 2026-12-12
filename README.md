@@ -595,6 +595,35 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   gives its herdr agent the same name, so other sessions and wake see it: only when ticked,
   and only while the session is idle (not working, not asleep).
 
+### Seasons, weather and team clocks
+
+In **Settings → Display → Seasons** choose a season, Automatic or Off. Automatic follows the
+local date, starting winter in December in the northern hemisphere and in June south of the
+equator. Choose a city or use your location for southern seasons. Until then the board uses
+northern seasons. Browsers with a saved Snow choice keep Winter or Off.
+
+- Spring rain splashes on cards, summer brings fireflies, autumn leaves gather at the bottom
+  and winter snow piles up on cards. Click the frog to clear leaves or snow from the floor.
+  Phones start with lighter effects. A slow computer can switch to light effects and will try
+  again after five minutes. A manual quality choice applies to all seasons until you select
+  **Use automatic quality**. The system setting for reduced motion stops the animation.
+- **Live weather** shows the local temperature and matches the effects to rain or snow.
+  Dry weather clears the sky. Offline the selected season returns. You can leave weather
+  and **Public holidays** on with seasonal effects off.
+- In **Team → People and agents**, open **Local time and location** for a teammate.
+  Pick a time zone (including a saved Calendar zone) for a clock and time of day. Choose a
+  city for weather or enter a two-letter country code for nationwide public holidays.
+  Link sessions here to put the same details on their cards. Calendar marks holidays for
+  you and your teammates, including days without events.
+
+These settings and links stay in this browser. Weather and holidays start off. Location
+access requires a click and browser permission. The board never guesses from an IP address.
+City searches go through the board to [Open-Meteo](https://open-meteo.com/) using
+[GeoNames](https://www.geonames.org/) data. Forecasts use coordinates rounded to 0.01°.
+When using device location, enter a country code for holidays. Only the country and year go
+to [Nager.Date](https://date.nager.at/). The board caches forecasts in memory for 20 minutes
+and city results and holidays for a day. No API key is required.
+
 ## Claude profiles
 
 Claude Code keeps its account, settings and sessions in a config folder: `~/.claude`, or the one

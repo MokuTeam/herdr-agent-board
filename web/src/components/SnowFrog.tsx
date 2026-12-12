@@ -18,14 +18,14 @@ export interface SnowFrogProps {
   augerRef: RefObject<SVGGElement | null>
   wheelFrontRef: RefObject<SVGGElement | null>
   wheelBackRef: RefObject<SVGGElement | null>
-  beanieRef: RefObject<SVGGElement | null>
-  armDriveRef: RefObject<SVGGElement | null>
-  armWaveRef: RefObject<SVGGElement | null>
-  sparkleRef: RefObject<SVGGElement | null>
-  snowmanRef: RefObject<HTMLDivElement | null>
-  onPointerDown: PointerEventHandler<HTMLButtonElement>
-  onPointerUp: PointerEventHandler<HTMLButtonElement>
-  onPointerCancel: PointerEventHandler<HTMLButtonElement>
+  beanieRef?: RefObject<SVGGElement | null>
+  armDriveRef?: RefObject<SVGGElement | null>
+  armWaveRef?: RefObject<SVGGElement | null>
+  sparkleRef?: RefObject<SVGGElement | null>
+  snowmanRef?: RefObject<HTMLDivElement | null>
+  onPointerDown?: PointerEventHandler<HTMLButtonElement>
+  onPointerUp?: PointerEventHandler<HTMLButtonElement>
+  onPointerCancel?: PointerEventHandler<HTMLButtonElement>
   onClick: () => void
 }
 
@@ -54,52 +54,57 @@ export function SnowFrog({
   return (
     <div ref={stageRef} className="snow-frog-stage">
       <div ref={trackRef} className="snow-frog-track">
-        <div ref={snowmanRef} className="snow-frog-snowman" aria-hidden="true" hidden>
-          <svg viewBox="0 0 36 42" width={SNOWMAN_W} height={SNOWMAN_H} aria-hidden="true">
-            <ellipse cx="18" cy="39.5" rx="11.5" ry="2.2" fill="var(--snow-frog-shadow)" />
-            {/* Twig arms */}
-            <path
-              d="M9.5 22 L3.5 16.5 M5.5 18.4 L4.2 15.2 M26.5 22 L32.5 16.5 M30.5 18.4 L31.8 15.2"
-              stroke="var(--snow-snowman-twig)"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              fill="none"
-            />
-            {/* Lower snowball */}
-            <circle
-              cx="18"
-              cy="30"
-              r="9.2"
-              fill="var(--snow-snowman-body)"
-              stroke="var(--snow-snowman-rim)"
-              strokeWidth="0.9"
-            />
-            <path d="M23.5 23.2 A8.5 8.5 0 0 1 18.5 38.6 A7 7 0 0 0 23.5 23.2 Z" fill="var(--snow-snowman-shade)" />
-            {/* Upper snowball */}
-            <circle
-              cx="18"
-              cy="17.2"
-              r="6.6"
-              fill="var(--snow-snowman-body)"
-              stroke="var(--snow-snowman-rim)"
-              strokeWidth="0.9"
-            />
-            <path d="M22.2 12.6 A6.2 6.2 0 0 1 18.4 23.4 A5 5 0 0 0 22.2 12.6 Z" fill="var(--snow-snowman-shade)" />
-            {/* Scarf */}
-            <path d="M12.2 21.8 Q18 23.8 23.8 21.8 Q24.4 23.8 23 24.6 Q18 26 13 24.6 Z" fill="var(--snow-frog-scarf)" />
-            <path d="M21 23.4 L23.4 29.8 L20.6 30.4 L19.2 24 Z" fill="var(--snow-frog-scarf)" />
-            {/* Buttons & face */}
-            <circle cx="18" cy="28.2" r="1.05" fill="var(--snow-frog-ink)" />
-            <circle cx="18" cy="32.4" r="1.05" fill="var(--snow-frog-ink)" />
-            <circle cx="15.8" cy="15.6" r="1.0" fill="var(--snow-frog-ink)" />
-            <circle cx="20.2" cy="15.6" r="1.0" fill="var(--snow-frog-ink)" />
-            <path d="M17.8 16.9 L22.8 18.1 L17.8 18.9 Z" fill="var(--snow-snowman-carrot)" />
-            {/* Tiny winter top hat */}
-            <rect x="11.2" y="10.2" width="13.6" height="2" rx="1" fill="var(--snow-frog-wheel)" />
-            <rect x="13.5" y="4.2" width="9" height="6.4" rx="1.4" fill="var(--snow-frog-wheel)" />
-            <rect x="13.5" y="8.4" width="9" height="1.8" fill="var(--snow-frog-scarf)" />
-          </svg>
-        </div>
+        {snowmanRef && (
+          <div ref={snowmanRef} className="snow-frog-snowman" aria-hidden="true" hidden>
+            <svg viewBox="0 0 36 42" width={SNOWMAN_W} height={SNOWMAN_H} aria-hidden="true">
+              <ellipse cx="18" cy="39.5" rx="11.5" ry="2.2" fill="var(--snow-frog-shadow)" />
+              {/* Twig arms */}
+              <path
+                d="M9.5 22 L3.5 16.5 M5.5 18.4 L4.2 15.2 M26.5 22 L32.5 16.5 M30.5 18.4 L31.8 15.2"
+                stroke="var(--snow-snowman-twig)"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                fill="none"
+              />
+              {/* Lower snowball */}
+              <circle
+                cx="18"
+                cy="30"
+                r="9.2"
+                fill="var(--snow-snowman-body)"
+                stroke="var(--snow-snowman-rim)"
+                strokeWidth="0.9"
+              />
+              <path d="M23.5 23.2 A8.5 8.5 0 0 1 18.5 38.6 A7 7 0 0 0 23.5 23.2 Z" fill="var(--snow-snowman-shade)" />
+              {/* Upper snowball */}
+              <circle
+                cx="18"
+                cy="17.2"
+                r="6.6"
+                fill="var(--snow-snowman-body)"
+                stroke="var(--snow-snowman-rim)"
+                strokeWidth="0.9"
+              />
+              <path d="M22.2 12.6 A6.2 6.2 0 0 1 18.4 23.4 A5 5 0 0 0 22.2 12.6 Z" fill="var(--snow-snowman-shade)" />
+              {/* Scarf */}
+              <path
+                d="M12.2 21.8 Q18 23.8 23.8 21.8 Q24.4 23.8 23 24.6 Q18 26 13 24.6 Z"
+                fill="var(--snow-frog-scarf)"
+              />
+              <path d="M21 23.4 L23.4 29.8 L20.6 30.4 L19.2 24 Z" fill="var(--snow-frog-scarf)" />
+              {/* Buttons & face */}
+              <circle cx="18" cy="28.2" r="1.05" fill="var(--snow-frog-ink)" />
+              <circle cx="18" cy="32.4" r="1.05" fill="var(--snow-frog-ink)" />
+              <circle cx="15.8" cy="15.6" r="1.0" fill="var(--snow-frog-ink)" />
+              <circle cx="20.2" cy="15.6" r="1.0" fill="var(--snow-frog-ink)" />
+              <path d="M17.8 16.9 L22.8 18.1 L17.8 18.9 Z" fill="var(--snow-snowman-carrot)" />
+              {/* Tiny winter top hat */}
+              <rect x="11.2" y="10.2" width="13.6" height="2" rx="1" fill="var(--snow-frog-wheel)" />
+              <rect x="13.5" y="4.2" width="9" height="6.4" rx="1.4" fill="var(--snow-frog-wheel)" />
+              <rect x="13.5" y="8.4" width="9" height="1.8" fill="var(--snow-frog-scarf)" />
+            </svg>
+          </div>
+        )}
         <button
           ref={buttonRef}
           type="button"

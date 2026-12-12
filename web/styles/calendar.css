@@ -991,3 +991,21 @@ button.cal-day-head.today:hover .cal-dn { background: var(--red); color: #fff; }
 .cal-set-zone-opt-off { flex: none; color: var(--label-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .cal-set-zone-opt.picked .cal-set-zone-opt-off { color: var(--accent); }
 .cal-set-zone-empty { margin: 8px; text-align: center; }
+
+/* Holidays are local hints, never calendar events. A compact marker can open the full Day view. */
+.cal-holiday {
+  color: var(--accent);
+  font-size: 12px;
+}
+.cal-day-head .cal-holiday {
+  max-width: 100%;
+  font-size: 11px;
+}
+button.cal-day-head .cal-holiday {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cal-month-dn .cal-holiday { padding-left: 2px; font-size: 10px; }
+.cal-month-day.today .cal-holiday { color: inherit; }
+.cal-agenda-day .cal-holiday { margin: 4px 2px; }

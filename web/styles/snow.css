@@ -268,6 +268,17 @@
   to { opacity: 0.85; }
 }
 
+/* In a stack the curtain from the last card can reach the next heading. Keep a
+   narrow opening for its text and status dot, with no change to the column layout. */
+:root[data-snow="1"] .col-label {
+  position: relative;
+  z-index: 16;
+  align-self: flex-start;
+  background: var(--bg);
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
 /* The two layers of the snow itself (components/SnowCanvas.tsx). The heaps lie in the page and
    scroll with it: a box of no height over the board, under the toolbar, holds them, so no card
    moves for it and a toolbar that folds moves the heaps with the cards. The flakes are fixed to
@@ -313,4 +324,54 @@
   :root[data-snow="1"] .card::before {
     animation: none !important;
   }
+}
+
+/* Local conditions share the lane strip and a compact line in Team and on linked cards. */
+.season-here,
+.season-clock,
+.season-weather {
+  display: inline-flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+.season-clock,
+.season-here {
+  min-width: 0;
+  gap: 2px 8px;
+  color: var(--label-2);
+  font-size: 12px;
+}
+.season-here {
+  flex: none;
+  max-width: min(32%, 280px);
+  white-space: nowrap;
+}
+.season-weather {
+  gap: 4px;
+  flex: none;
+}
+.season-weather svg {
+  width: 15px;
+  height: 15px;
+}
+.season-clock {
+  display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.team-peer .season-clock {
+  padding: 0 8px 4px 30px;
+  font-size: 11.5px;
+}
+.team-card .season-place {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.season-holiday {
+  color: var(--accent);
+}
+.season-here .season-holiday {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

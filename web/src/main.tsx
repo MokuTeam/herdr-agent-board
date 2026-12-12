@@ -18,6 +18,7 @@ import { confirmPage, confirmScope } from './models/team-confirm.ts'
 import { startPhoneApp } from './phone-app.ts'
 import { BoardProvider } from './state/BoardProvider.tsx'
 import { PanelProvider } from './state/PanelProvider.tsx'
+import { SeasonProvider } from './state/SeasonProvider.tsx'
 
 const root = document.getElementById('root')
 const confirming = confirmPage()
@@ -25,7 +26,9 @@ const board = (
   <BoardProvider>
     <ThreadsProvider>
       <PanelProvider>
-        <App />
+        <SeasonProvider>
+          <App />
+        </SeasonProvider>
       </PanelProvider>
     </ThreadsProvider>
   </BoardProvider>

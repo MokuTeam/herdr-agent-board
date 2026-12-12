@@ -117,6 +117,8 @@ export function calendarRoutes(cfg: Config, sync: CalendarSync, rem?: ReminderRo
       handle(_req, ctx) {
         const c = calendarOf(cfg)
         if (!c) return json(409, { ok: false, error: t('cal.err.off') })
+        // The viewer's time-zone picker (#1223) needs neither events nor source settings.
+        if (ctx.url.searchParams.get('zones') === 'only') return json(200, { ok: true, zones: c.zones })
         const from = timeOf(ctx.url.searchParams.get('from'))
         const to = timeOf(ctx.url.searchParams.get('to'))
         if (from === null || to === null || to <= from || to - from > MAX_WINDOW_MS)
