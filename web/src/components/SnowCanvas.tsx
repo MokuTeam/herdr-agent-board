@@ -1092,8 +1092,13 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
           const y = ((t / world.tilesX) | 0) * TILE * SCALE - bandTopPx
           if (y < 0 || y >= heapCanvas.height) return
           const visible = paintTile(world, t, tile.data, dark)
-          if (!visible && !occupied[t]) return
-          occupied[t] = visible ? 1 : 0
+          if (!visible) {
+            if (!occupied[t]) return
+            occupied[t] = 0
+            heapCtx.clearRect((t % world.tilesX) * TILE * SCALE, y, TILE * SCALE, TILE * SCALE)
+            return
+          }
+          occupied[t] = 1
           heapCtx.putImageData(tile, (t % world.tilesX) * TILE * SCALE, y)
         },
         most,

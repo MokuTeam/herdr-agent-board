@@ -1795,6 +1795,12 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
   indexLedges(w)
 }
 
+const riderDirty = new Uint8Array(64)
+
+function ridersOverlapX(a: Ledge, b: Ledge): boolean {
+  return a.x0 < b.x1 && b.x0 < a.x1
+}
+
 function stepLedges(w: SnowWorld, dt: number): void {
   if (w.arriving.length) {
     let kept = 0
@@ -1829,11 +1835,48 @@ function stepLedges(w: SnowWorld, dt: number): void {
   }
   w.riders.length = kept
   if (!changed) return
-  // All the pictures off, then every heap where it is now: one in flight as a picture, one that landed for good.
+  const n = w.riders.length
+  const dirty = n <= riderDirty.length ? riderDirty : new Uint8Array(n)
+  dirty.fill(0, 0, n)
+  for (let j = 0; j < n; j++) {
+    const l = w.riders[j] as Ledge
+    if ((next[j] as number) !== l.row) dirty[j] = 1
+  }
+  // Propagate to any stationary rider whose carried box overlaps a moving or landing rider.
+  let expanded = true
+  while (expanded) {
+    expanded = false
+    for (let j = 0; j < n; j++) {
+      if (dirty[j]) continue
+      const b = w.riders[j] as Ledge
+      const bd = b.box?.depth ?? 0
+      const bTop = b.row - bd
+      const bBot = b.row
+      for (let k = 0; k < n; k++) {
+        if (!dirty[k]) continue
+        const a = w.riders[k] as Ledge
+        if (!ridersOverlapX(a, b)) continue
+        const ad = a.box?.depth ?? 0
+        const oldTop = (a.shown >= 0 ? a.shown : a.row) - ad
+        const oldBot = a.shown >= 0 ? a.shown : a.row
+        const toA = next[k] as number
+        const newBot = toA < 0 ? rowOf(w, a.top) : toA
+        const newTop = newBot - ad
+        if ((bTop <= oldBot && bBot >= oldTop) || (bTop <= newBot && bBot >= newTop)) {
+          dirty[j] = 1
+          expanded = true
+          break
+        }
+      }
+    }
+  }
+  // Only hide and repaint riders that moved, landed, or overlap one that did.
   let landed = false
-  for (const l of w.riders) hideBox(w, l)
+  for (let j = 0; j < n; j++) {
+    if (dirty[j]) hideBox(w, w.riders[j] as Ledge)
+  }
   kept = 0
-  for (let j = 0; j < next.length && j < w.riders.length; j++) {
+  for (let j = 0; j < n; j++) {
     const l = w.riders[j] as Ledge
     const to = next[j] as number
     if (to < 0) {
@@ -2185,9 +2228,8 @@ function fills(k: number, shade: number): number {
     : (size * (FADE_LAST + 1 - k)) / (FADE_LAST - GRAIN + 1)
 }
 
-/** Whether the grain at `i` has another to its left or right. */
-function beside(kind: Uint8Array, cols: number, i: number): boolean {
-  const x = i % cols
+/** Whether the grain at `i` (at column `x`) has another to its left or right. */
+function beside(kind: Uint8Array, cols: number, i: number, x: number): boolean {
   return (
     (x > 0 && ((kind[i - 1] as number) & KIND) >= GRAIN) || (x < cols - 1 && ((kind[i + 1] as number) & KIND) >= GRAIN)
   )
@@ -2247,51 +2289,51 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   // Which cells are heap (a grain that lies on something, beside another) and which a grain on its own.
   // One bit per source row (FIELD_H = 21). A flurry around a single grain should not
   // make us shade every row in its tile.
+  body.fill(0)
+  air.fill(0)
   let heapRows = 0
   let airRows = 0
+  const bxStart = Math.max(0, SMOOTH + 1 - x0)
+  const bxEnd = Math.min(BODY_W, cols + SMOOTH + 1 - x0)
   for (let fy = 0; fy < FIELD_H; fy++) {
     const y = y0 + fy - RIM_UP
+    if (y < 0 || y >= rows) continue
     const bodyRow = fy * BODY_W
-    const rowValid = y >= 0 && y < rows
     const rowOff = y * cols
-    for (let bx = 0; bx < BODY_W; bx++) {
+    for (let bx = bxStart; bx < bxEnd; bx++) {
       const x = x0 + bx - SMOOTH - 1
-      let inHeap = 0
-      let alone = 0
-      if (rowValid && x >= 0 && x < cols) {
-        const i = rowOff + x
-        let k = (kind[i] as number) & KIND
-        let from = i
-        // A ledge under snow is the heap's base, over the card's edge.
-        if (k === LEDGE && y > 0 && ((kind[i - cols] as number) & KIND) >= GRAIN) {
-          from = i - cols
-          k = (kind[from] as number) & KIND
-        }
-        if (k >= GRAIN) {
-          // In a heap: it lies on the ledge, beside another grain, or on one that does. A grain in a
-          // falling thread is on its own, and so is one a card let go.
-          const under = from + cols
-          const lies = under >= kind.length || kind[under] !== EMPTY
-          const settled =
-            k === CARRIED ||
-            (lies &&
-              k !== DRIFTER &&
-              (under >= kind.length ||
-                kind[under] === LEDGE ||
-                beside(kind, cols, from) ||
-                (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under))))
-          const o = fills(k, shade[from] as number)
-          if (settled) inHeap = o
-          else if (from === i) {
-            alone = o
-            airShade[bodyRow + bx] = shade[i] as number
-          }
-        }
+      const i = rowOff + x
+      const raw = kind[i] as number
+      if (raw === EMPTY) continue
+      let k = raw & KIND
+      let from = i
+      // A ledge under snow is the heap's base, over the card's edge.
+      if (k === LEDGE && y > 0 && ((kind[i - cols] as number) & KIND) >= GRAIN) {
+        from = i - cols
+        k = (kind[from] as number) & KIND
       }
-      body[bodyRow + bx] = inHeap
-      air[bodyRow + bx] = alone
-      if (inHeap > 0) heapRows |= 1 << fy
-      if (alone > 0) airRows |= 1 << fy
+      if (k < GRAIN) continue
+      // In a heap: it lies on the ledge, beside another grain, or on one that does. A grain in a
+      // falling thread is on its own, and so is one a card let go.
+      const under = from + cols
+      const lies = under >= kind.length || kind[under] !== EMPTY
+      const settled =
+        k === CARRIED ||
+        (lies &&
+          k !== DRIFTER &&
+          (under >= kind.length ||
+            kind[under] === LEDGE ||
+            beside(kind, cols, from, x) ||
+            (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under, x))))
+      const o = fills(k, shade[from] as number)
+      if (settled) {
+        body[bodyRow + bx] = o
+        heapRows |= 1 << fy
+      } else if (from === i) {
+        air[bodyRow + bx] = o
+        airShade[bodyRow + bx] = shade[i] as number
+        airRows |= 1 << fy
+      }
     }
   }
   // A tile beside one with snow often has none in reach of its own: nothing to smooth or shade.
@@ -2321,8 +2363,8 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   out.fill(0)
   let wrote = false
   for (let cy = 0; cy < TILE; cy++) {
-    // A surface samples three rows above and one below. A mote can only reach its neighbours.
-    const anyHeap = (heapRows >> (cy + RIM_UP - 3)) & 31
+    // Only current row (here) and two above (up1, up2) are read; air motes reach their 8 neighbours.
+    const anyHeap = (heapRows >> (cy + RIM_UP - 2)) & 7
     const anyAir = (airRows >> (cy + RIM_UP - 1)) & 7
     if (!anyHeap && !anyAir) continue
     const y = y0 + cy
@@ -2334,12 +2376,9 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
     for (let cx = 0; cx < TILE; cx++) {
       const x = x0 + cx
       const at = fieldRow + cx + 1
-      let any = 0
-      if (anyHeap) {
-        for (let r = at - 3 * FIELD_W; r <= at + FIELD_W; r += FIELD_W) {
-          any += (heap[r - 1] as number) + (heap[r] as number) + (heap[r + 1] as number)
-        }
-      }
+      const here = anyHeap ? (heap[at] as number) : 0
+      const up1 = anyHeap ? (heap[at - FIELD_W] as number) : 0
+      const up2 = anyHeap ? (heap[at - 2 * FIELD_W] as number) : 0
       // The motes that reach this cell: its own and those of the eight cells around it.
       let motes = 0
       if (anyAir) {
@@ -2359,19 +2398,8 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
           }
         }
       }
-      if (any === 0 && motes === 0) continue
+      if (here === 0 && up1 === 0 && up2 === 0 && motes === 0) continue
       const p = outRow + cx * 4
-      let grit = 0
-      let onEdge = false
-      if (yValid && x < cols) {
-        const i = rowOff + x
-        const k = (kind[i] as number) & KIND
-        if (k >= GRAIN) grit = (shade[i] as number) & 31
-        else if (k === LEDGE && y > 0) {
-          grit = (shade[i - cols] as number) & 31
-          onEdge = true
-        }
-      }
       let alone = 0
       if (motes > 0) {
         let clear = 1
@@ -2393,9 +2421,6 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
         }
         continue
       }
-      const here = heap[at] as number
-      const up1 = heap[at - FIELD_W] as number
-      const up2 = heap[at - 2 * FIELD_W] as number
       let inHeap = 0
       if (here >= 0.64) inHeap = 1
       else if (here > 0.36) {
@@ -2407,6 +2432,17 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       let g = looseG
       let b = looseB
       if (inHeap >= alone) {
+        let grit = 0
+        let onEdge = false
+        if (yValid && x < cols) {
+          const i = rowOff + x
+          const k = (kind[i] as number) & KIND
+          if (k >= GRAIN) grit = (shade[i] as number) & 31
+          else if (k === LEDGE && y > 0) {
+            grit = (shade[i - cols] as number) & 31
+            onEdge = true
+          }
+        }
         // Deeper under the surface the snow is cooler, and coolest where it meets the card.
         const depth = Math.min(1, 0.6 * up1 + 0.4 * up2)
         const toR = onEdge ? baseR : deepR
