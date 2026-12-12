@@ -201,11 +201,14 @@ interface ContextFile {
   effort: string | null | undefined
 }
 
-const STARTUP_DIALOG_CACHE_MS = 3000
+const STARTUP_DIALOG_CACHE_MS = 10_000
+const MAX_WAKING_DIALOG_PROBES = 4
 const startupDialogCache = new Map<
   string,
   { terminal: string; session: string | null; at: number; title: string | null }
 >()
+const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number }>()
+let wakingDialogGen = 0
 
 async function cachedStartupDialog(
   pane: string,
@@ -221,6 +224,77 @@ async function cachedStartupDialog(
   const title = screen ? startupDialogTitle(screen, agent) : null
   startupDialogCache.set(pane, { terminal, session, at: now, title })
   return title
+}
+
+/**
+ * Non-blocking background startup-dialog probe for a waking Claude/Codex pane before native SID
+ * (#1252). Never awaited in collect: returns the cached fixed label (if fresh and matching the
+ * exact terminal_id + saved SID), and schedules at most one in-flight read per pane under a global
+ * cap. Late results after SID arrival, terminal change, or pane disappearance are discarded.
+ */
+export function probeWakingDialogBg(
+  pane: string,
+  agent: 'claude' | 'codex',
+  terminal: string,
+  session: string,
+  now: number,
+  read: (pane: string) => Promise<string> = p =>
+    herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000).catch(() => ''),
+): string {
+  const hit = startupDialogCache.get(pane)
+  let current = ''
+  if (hit && hit.terminal === terminal && hit.session === session) {
+    current = hit.title ?? ''
+    if (now - hit.at < STARTUP_DIALOG_CACHE_MS) return current
+  } else if (hit) {
+    startupDialogCache.delete(pane)
+  }
+  if (wakingDialogInFlight.has(pane) || wakingDialogInFlight.size >= MAX_WAKING_DIALOG_PROBES) return current
+  const gen = ++wakingDialogGen
+  const token = { terminal, session, gen }
+  wakingDialogInFlight.set(pane, token)
+  void read(pane)
+    .catch(() => '')
+    .then(screen => {
+      const cur = wakingDialogInFlight.get(pane)
+      if (!cur || cur.gen !== gen || cur.terminal !== terminal || cur.session !== session) return
+      wakingDialogInFlight.delete(pane)
+      const title = screen ? startupDialogTitle(screen, agent) : null
+      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title })
+    })
+  return current
+}
+
+/** Drop cached/in-flight waking probes for panes that got a native SID, changed terminal, or vanished. */
+export function pruneStartupDialogCache(
+  panes: ReadonlyArray<{
+    pane_id: string
+    terminal_id?: string | undefined
+    agent?: string | undefined
+    agent_session?: { value?: string | null | undefined } | null | undefined
+  }>,
+  asleepByPane: ReadonlyMap<string, { session?: string | undefined; agent?: string | undefined }>,
+): void {
+  const live = new Map(panes.map(p => [p.pane_id, p]))
+  for (const [pane, hit] of startupDialogCache) {
+    const p = live.get(pane)
+    if (!p || p.agent_session?.value || (p.terminal_id ?? '') !== hit.terminal) {
+      startupDialogCache.delete(pane)
+    } else if (hit.session && asleepByPane.get(pane)?.session !== hit.session) {
+      startupDialogCache.delete(pane)
+    }
+  }
+  for (const [pane, tok] of wakingDialogInFlight) {
+    const p = live.get(pane)
+    if (
+      !p ||
+      p.agent_session?.value ||
+      (p.terminal_id ?? '') !== tok.terminal ||
+      asleepByPane.get(pane)?.session !== tok.session
+    ) {
+      wakingDialogInFlight.delete(pane)
+    }
+  }
 }
 
 const contextCache = new Map<string, { mtimeMs: number; data: ContextFile }>() // session -> file
@@ -651,24 +725,30 @@ export async function collect(
   for (const s of asleep) {
     if (s.pane && s.session && !asleepByPane.has(s.pane)) asleepByPane.set(s.pane, s)
   }
+  pruneStartupDialogCache(snap.panes, asleepByPane)
 
   // Probe startup dialogs in parallel ONLY for blocked Claude/Codex panes without native SID,
   // with a short per-pane cache keyed by terminal_id + session (#1252).
+  // Waking idle panes use non-blocking background probes (probeWakingDialogBg) so collect never waits.
   const dialogTitles = new Map<string, string>()
   const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
   for (const p of snap.panes) {
     if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
     if (p.agent_session?.value) continue
     const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
-    if (st !== 'blocked') continue
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
-    probeList.push({
-      pane: p.pane_id,
-      agent: p.agent,
-      terminal: p.terminal_id ?? '',
-      session: waking?.session ?? null,
-    })
+    if (st === 'blocked') {
+      probeList.push({
+        pane: p.pane_id,
+        agent: p.agent,
+        terminal: p.terminal_id ?? '',
+        session: waking?.session ?? null,
+      })
+    } else if (waking?.session) {
+      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, p.terminal_id ?? '', waking.session, now)
+      if (bgTitle) dialogTitles.set(p.pane_id, bgTitle)
+    }
   }
   if (probeList.length) {
     const titles = await Promise.all(

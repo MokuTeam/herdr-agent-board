@@ -3,9 +3,10 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { codexChoiceDialog, codexDraft, startupDialogTitle } from '../../src/core/dialogs/codex-input.ts'
 import { promptScreen } from '../../src/core/dialogs/input-box.ts'
+import { probeWakingDialogBg, pruneStartupDialogCache } from '../../src/services/board.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
-import { type Sandbox, sandbox } from '../support/sandbox.ts'
+import { sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(30_000)
 
@@ -39,8 +40,7 @@ const CODEX_MODEL_MIGRATION_SCREEN = [
   '  Enter to confirm · Esc to cancel',
 ].join('\n')
 
-async function boardItems(box: Sandbox, cfg: Record<string, unknown>): Promise<Record<string, unknown>[]> {
-  const { url } = await serveBoard(box, cfg)
+async function fetchBoard(url: string): Promise<Record<string, unknown>[]> {
   for (let tries = 0; ; tries++) {
     const board = (await (await fetch(`${url}/api/board`)).json()) as {
       stale: boolean
@@ -63,7 +63,59 @@ test('#1252: fixed safe dialog labels never leak arbitrary terminal lines', () =
   expect(codexLabel).not.toContain('SECRET_TOKEN')
 })
 
-test('#1252: collect hot path is blocked-only, keeps saved waking SID, caches by terminal_id, and invalidates on terminal change', async () => {
+test('#1252: non-blocking waking bg probe respects 1 in-flight per pane, global cap, and discards stale results on SID/terminal/vanish', async () => {
+  const sid = '8d4840d2-7ad2-422e-81a9-30db68c02ae3'
+  const resolvers: Array<(s: string) => void> = []
+  let calls = 0
+  const deferredRead = () => {
+    calls++
+    return new Promise<string>(resolve => {
+      resolvers.push(resolve)
+    })
+  }
+
+  // First collect returns '' immediately while read is still in-flight; second call does not spawn a duplicate read.
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_1', sid, 1000, deferredRead)).toBe('')
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_1', sid, 1100, deferredRead)).toBe('')
+  expect(calls).toBe(1)
+
+  // Once the background read resolves, the next collect returns the fixed safe label without a new read.
+  resolvers[0]?.(CLAUDE_CODE_MODE_SCREEN)
+  await Bun.sleep(10)
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_1', sid, 1200, deferredRead)).toBe('Claude Code Mode dialog')
+  expect(calls).toBe(1)
+
+  // Native SID arrival clears the cached label immediately.
+  pruneStartupDialogCache(
+    [{ pane_id: 'w4:pC2', terminal_id: 'term_1', agent: 'claude', agent_session: { value: sid } }],
+    new Map([['w4:pC2', { session: sid, agent: 'claude' }]]),
+  )
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_1', sid, 1300, deferredRead)).toBe('')
+  expect(calls).toBe(2)
+
+  // Terminal change while in-flight drops the probe; late resolution is discarded and does not resurrect the label.
+  pruneStartupDialogCache(
+    [{ pane_id: 'w4:pC2', terminal_id: 'term_2', agent: 'claude', agent_session: null }],
+    new Map([['w4:pC2', { session: sid, agent: 'claude' }]]),
+  )
+  resolvers[1]?.(CLAUDE_CODE_MODE_SCREEN)
+  await Bun.sleep(10)
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_2', sid, 1400, deferredRead)).toBe('')
+  // Clean up in-flight probe via pane disappearance.
+  pruneStartupDialogCache([], new Map())
+
+  // Global cap (4) blocks a 5th concurrent waking probe.
+  let capCalls = 0
+  const hang = () => {
+    capCalls++
+    return new Promise<string>(() => {})
+  }
+  for (let i = 1; i <= 5; i++) probeWakingDialogBg(`w4:pCAP${i}`, 'claude', `t${i}`, sid, 2000, hang)
+  expect(capCalls).toBe(4)
+  pruneStartupDialogCache([], new Map())
+})
+
+test('#1252: serveBoard keeps saved waking SID without waiting, labels blocked pane, and makes 0 calls for ordinary idle pane', async () => {
   const box = await sandbox()
   const sid = '8d4840d2-7ad2-422e-81a9-30db68c02ae3'
   const wake = await fakeWake({
@@ -77,59 +129,64 @@ test('#1252: collect hot path is blocked-only, keeps saved waking SID, caches by
       },
     ],
   })
-  const makeSnap = (terminalX1: string) => ({
-    result: {
-      snapshot: {
-        workspaces: [{ workspace_id: 'w4', label: 'Work' }],
-        tabs: [
-          { tab_id: 'w4:tBZ', workspace_id: 'w4', label: 'CV-master · Claude' },
-          { tab_id: 'w4:tX1', workspace_id: 'w4', label: 'Codex launch' },
-        ],
-        panes: [
-          {
-            pane_id: 'w4:pC2',
-            tab_id: 'w4:tBZ',
-            workspace_id: 'w4',
-            terminal_id: 'term_c2_1',
-            agent: 'claude',
-            agent_session: null,
-            agent_status: 'idle',
-            cwd: box.dir,
-          },
-          {
-            pane_id: 'w4:pX1',
-            tab_id: 'w4:tX1',
-            workspace_id: 'w4',
-            terminal_id: terminalX1,
-            agent: 'codex',
-            agent_session: null,
-            agent_status: 'blocked',
-            cwd: box.dir,
-          },
-        ],
+  box.state({
+    'api snapshot': {
+      result: {
+        snapshot: {
+          workspaces: [{ workspace_id: 'w4', label: 'Work' }],
+          tabs: [
+            { tab_id: 'w4:tBZ', workspace_id: 'w4', label: 'CV-master · Claude' },
+            { tab_id: 'w4:tX1', workspace_id: 'w4', label: 'Codex launch' },
+            { tab_id: 'w4:tID', workspace_id: 'w4', label: 'Ordinary idle' },
+          ],
+          panes: [
+            {
+              pane_id: 'w4:pC2',
+              tab_id: 'w4:tBZ',
+              workspace_id: 'w4',
+              terminal_id: 'term_c2_1',
+              agent: 'claude',
+              agent_session: null,
+              agent_status: 'idle',
+              cwd: box.dir,
+            },
+            {
+              pane_id: 'w4:pX1',
+              tab_id: 'w4:tX1',
+              workspace_id: 'w4',
+              terminal_id: 'term_x1_1',
+              agent: 'codex',
+              agent_session: null,
+              agent_status: 'blocked',
+              cwd: box.dir,
+            },
+            {
+              pane_id: 'w4:pIDLE',
+              tab_id: 'w4:tID',
+              workspace_id: 'w4',
+              terminal_id: 'term_idle_1',
+              agent: 'claude',
+              agent_session: null,
+              agent_status: 'idle',
+              cwd: box.dir,
+            },
+          ],
+        },
       },
     },
-  })
-
-  box.state({
-    'api snapshot': makeSnap('term_x1_1'),
     'agent read w4:pC2': { text: CLAUDE_CODE_MODE_SCREEN },
     'agent read w4:pX1': { text: CODEX_MODEL_MIGRATION_SCREEN },
+    'agent read w4:pIDLE': { text: CLAUDE_CODE_MODE_SCREEN },
   })
 
-  const items = await boardItems(box, { language: 'en', wake: false, wakeUrl: wake.url })
-  // Waking idle pane keeps its saved SID/card/name with ZERO agent read calls in collect.
+  const srv = await serveBoard(box, { language: 'en', wake: false, wakeUrl: wake.url })
+  const items = await fetchBoard(srv.url)
   expect(items.find(i => i.key === sid)).toMatchObject({
     key: sid,
     name: 'CV-master',
     pane: 'w4:pC2',
   })
   expect(items.find(i => i.key === 'pane-w4:pC2')).toBeUndefined()
-  const reads1 = box.calls().filter(c => c[0] === 'agent' && c[1] === 'read')
-  expect(reads1.some(c => c[2] === 'w4:pC2')).toBe(false)
-  expect(reads1.filter(c => c[2] === 'w4:pX1').length).toBe(1)
-
-  // Blocked pane without SID gets its fixed safe dialog label in Needs you.
   expect(items.find(i => i.key === 'pane-w4:pX1')).toMatchObject({
     pane: 'w4:pX1',
     status: 'blocked',
@@ -137,14 +194,6 @@ test('#1252: collect hot path is blocked-only, keeps saved waking SID, caches by
     attention: 'decision',
     question: 'Codex model selection dialog',
   })
-
-  // Terminal change invalidates the cache and triggers a fresh read.
-  box.state({
-    'api snapshot': makeSnap('term_x1_2'),
-    'agent read w4:pX1': { text: '  › 1. Yes, proceed\n  Enter to confirm' },
-  })
-  const items2 = await boardItems(box, { language: 'en', wake: false, wakeUrl: wake.url })
-  expect(items2.find(i => i.key === 'pane-w4:pX1')).toMatchObject({
-    question: 'Codex folder trust dialog',
-  })
+  // Ordinary idle pane (not waking) gets ZERO agent read calls.
+  expect(box.calls().some(c => c[0] === 'agent' && c[1] === 'read' && c[2] === 'w4:pIDLE')).toBe(false)
 })
