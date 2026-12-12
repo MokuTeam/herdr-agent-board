@@ -137,7 +137,7 @@ const QUOTA_COLOUR = /^(?:\x1b\[0m)?\x1b\[(?:31|38;5;1)m\s*⚠/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI SGR
 const ERROR_COLOUR = /^(?:\x1b\[0m)?\x1b\[(?:90|38;5;8)m\s*Error ID:/
 const QUOTA_COPY =
-  /^\s*⚠ Individual quota reached\. Please upgrade your subscription to increase your limits\.(?: Resets in (\d{1,5})h(\d{1,2})m(\d{1,2})s\.?)?\s*$/
+  /^\s*⚠ Individual quota reached\. Please upgrade your subscription to increase your limits\.(?: Resets in (?:(\d{1,5})h)?(?:(\d{1,2})m)?(\d{1,2})s\.?)?\s*$/
 const ERROR_ID = /^\s*Error ID: ([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:-\d+)?)\s*$/i
 
 /** AGY 1.5 uses a red provider warning and a gray Error ID outside the composer. */
@@ -165,8 +165,8 @@ export function agyQuotaScreen(ansi: string): {
       continue
     const [, hours, minutes, seconds] = quota
     const resetMs =
-      hours !== undefined && Number(minutes) < 60 && Number(seconds) < 60
-        ? (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000
+      seconds !== undefined && Number(minutes ?? 0) < 60 && Number(seconds) < 60
+        ? (Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds)) * 1000
         : null
     bottom = { id, resetMs }
   }

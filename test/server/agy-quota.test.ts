@@ -24,6 +24,10 @@ test('only the lower native warning and Error ID outside a blank composer count'
     ids: [first, second],
     bottom: { id: second, resetMs: (70 * 3600 + 10 * 60 + 2) * 1000 },
   })
+  expect(agyQuotaScreen([banner(first).replace('70h10m2s', '9m2s'), composer].join('\n')).bottom?.resetMs).toBe(542_000)
+  expect(
+    agyQuotaScreen([banner(first).replace(' Resets in 70h10m2s.', ''), composer].join('\n')).bottom?.resetMs,
+  ).toBeNull()
   for (const screen of [
     [banner(first, 4), composer].join('\n'),
     [warning, `Error ID: ${first}`, composer].join('\n'),
