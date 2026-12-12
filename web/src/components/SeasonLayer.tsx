@@ -1,4 +1,4 @@
-// #1223. Exactly one renderer owns the page at a time. Clear weather and Off mount no canvases.
+// #1223. Exactly one renderer owns the page at a time. Warm, dry weather without snow and Off mount no canvases.
 import { useEffect, useRef } from 'react'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { SeasonParticles, type Sky } from '../models/season-particles.ts'
@@ -14,14 +14,17 @@ import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } fr
 export function SeasonLayer() {
   const { settings, forecasts, now } = useSeasons()
   const key = settings.weather ? forecastKey(settings.home) : ''
-  // Do not allocate a complete winter only to discard it when the first forecast is dry.
+  // Wait for the forecast before allocating the page-size winter buffers.
   // A failed lookup has a null result and falls through to the seasonal fallback.
   if (key && !forecasts.has(key)) return null
   const weather = key ? forecasts.get(key) : null
   const sky = sceneAt(settings, now, weather ?? undefined)
   if (!sky) return null
   return sky === 'winter' ? (
-    <SnowCanvas intensity={weather?.intensity ?? 1} />
+    <SnowCanvas
+      intensity={weather?.sky === 'clear' ? 0 : (weather?.intensity ?? 1)}
+      snowDepthCm={weather?.snowDepthCm}
+    />
   ) : (
     <OutdoorCanvas sky={sky} intensity={weather?.intensity ?? 0.72} />
   )

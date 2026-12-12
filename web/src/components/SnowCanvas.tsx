@@ -53,6 +53,7 @@ import {
   floorInView,
   floorMaxHeight,
   frostTransitionFrom,
+  grainsBusy,
   iceLayerScale,
   LIGHT_MAX_FLAKES,
   MAX_COLS,
@@ -70,6 +71,7 @@ import {
   SNOW_KEY,
   type SnowWorld,
   seedStaticSnow,
+  setSnowWeather,
   smoothFade,
   snowBandHeight,
   snowBandTop,
@@ -699,10 +701,18 @@ function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
   }
 }
 
-export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
+export function SnowCanvas({
+  intensity = 1,
+  snowDepthCm,
+}: {
+  intensity?: number
+  snowDepthCm?: number | undefined
+} = {}) {
   const enabled = useSnowEnabled(true)
   const intensityRef = useRef(intensity)
   intensityRef.current = intensity
+  const depthRef = useRef(snowDepthCm)
+  depthRef.current = snowDepthCm
   const iciclesEnabled = useIciclesEnabled()
   const { light, auto } = useSnowQuality()
   const bellsEnabled = useBellsEnabled()
@@ -819,8 +829,6 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let bandTop = 0
     let bandH = 0
     let banded = false
-    canvas.width = Math.max(1, Math.floor(width * dpr))
-    canvas.height = Math.max(1, Math.floor(height * dpr))
 
     // Scale the actual count, including on a small screen that never reaches MAX_FLAKES.
     const count = (w: number, h: number) =>
@@ -829,6 +837,14 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       prefill: !reducedMotion,
       maxFlakes: count(width, height),
     })
+    // Keep the full-screen backing store only while something flies through it.
+    // A few grains can still be settling on the page long after the sky clears.
+    const sizeOverlay = (needed: boolean) => {
+      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : 0
+      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : 0
+      if (canvas.width !== w) canvas.width = w
+      if (canvas.height !== h) canvas.height = h
+    }
     let staticFlakesDirty = reducedMotion
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
     // A review of the ice (?icicles=age): the cards look cold for these ages in turn (#1203).
@@ -852,6 +868,17 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let sprites = makeFlakeSprites(dark)
     let atlasSource: HTMLImageElement | null = null
     let flakeAtlas: HTMLCanvasElement | null = null
+    let atlasRequested = false
+    const ensureAtlas = () => {
+      if (atlasRequested || !world.snowing) return
+      atlasRequested = true
+      void loadFlakeAtlasSource().then(src => {
+        if (disposed || !src) return
+        atlasSource = src
+        flakeAtlas = tintFlakeAtlas(src, dark)
+        if (reducedMotion && world.snowing) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
+      })
+    }
     // One byte per grid tile. The margin around a heap is usually transparent and
     // needs no compositor update unless we already painted snow there.
     let occupied = new Uint8Array(0)
@@ -1055,8 +1082,6 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         dpr = nextDpr
         world.width = nextW
         world.height = nextH
-        canvas.width = Math.max(1, Math.floor(nextW * dpr))
-        canvas.height = Math.max(1, Math.floor(nextH * dpr))
       }
 
       // The layer starts where it lies in the page, over the board and under the toolbar: when the
@@ -1194,6 +1219,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       // shortcut: one width for the board, a card of another width stretches the pictures a
       // little; draw them a width when the columns stop being equally wide.
       if (frostLead) frost.fit(frostLead.clientWidth)
+      else if (!intensityRef.current) frost.fit(Math.min(layerW, 400))
       // With no frames running, what changed is simply there: nothing pours while nobody looks.
       world.still = reducedMotion || !engine.running
       icicles.still = reducedMotion || !engine.running || lightRef.current
@@ -1201,6 +1227,11 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const instantRemove = filterChangedRef.current
       filterChangedRef.current = false
       syncCards(world, rects, { seed: seedNow })
+      const wasSnowing = world.snowing
+      setSnowWeather(world, intensityRef.current > 0, depthRef.current)
+      if (world.snowing || !engine.running) sizeOverlay(world.snowing)
+      ensureAtlas()
+      if (!wasSnowing && world.snowing) engine.start()
       nextSettlePaint = 0
       if (sized === 'reset' || world.dirtyLen > TILES_PER_FRAME) clock.rebuilt()
       if (iciclesOnRef.current) {
@@ -1217,7 +1248,8 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       if (rects.length) hadCards = true
       if (staticFlakesDirty) {
         seedStaticSnow(world)
-        drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
+        canvas.hidden = !world.snowing
+        if (world.snowing) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
         staticFlakesDirty = false
       }
       drawSoon()
@@ -1244,7 +1276,25 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     }
     measureTriggerRef.current = scheduleMeasure
 
+    const frogMoving = () =>
+      frog.phase !== 'idle' ||
+      Math.abs(frog.scale.v - frog.scaleTarget) > 0.002 ||
+      Math.abs(frog.scale.vel) > 0.01 ||
+      Math.abs(frog.eggPop.v - frog.eggTarget) > 0.002 ||
+      Math.abs(frog.eggPop.vel) > 0.01
+
+    // Dry frost and lying snow need no animation clock. If the snow stops mid-gesture,
+    // finish settling the grains, ice and frog before hiding only the viewport overlay.
+    const needsFrame = () =>
+      world.snowing ||
+      frogMoving() ||
+      world.sprayCount > 0 ||
+      grainsBusy(world) ||
+      swipePending ||
+      (iciclesOnRef.current && !lightRef.current && iciclesInFlight(icicles))
+
     const engine = seasonEngine(canvas, {
+      needsFrame,
       reduced: reducedMotion,
       enabled: () => enabledRef.current,
       auto: () => lightByPaceRef.current,
@@ -1270,26 +1320,25 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
 
       world.fade = stepFade(world.fade, awake ? 1 : 0, dt, FADE_IN_SEC, isEnabled ? FADE_OUT_SEC : 0.45)
 
-      const frogBusy =
-        frog.phase !== 'idle' ||
-        Math.abs(frog.scale.v - frog.scaleTarget) > 0.002 ||
-        Math.abs(frog.scale.vel) > 0.01 ||
-        Math.abs(frog.eggPop.v - frog.eggTarget) > 0.002 ||
-        Math.abs(frog.eggPop.vel) > 0.01
+      const frogBusy = frogMoving()
 
       if (
-        !awake &&
-        world.fade <= 0.001 &&
-        !frogBusy &&
-        world.sprayCount === 0 &&
-        (!isEnabled || (world.nextLen === 0 && !iciclesInFlight(icicles)) || now - lastAwakeAt > LAND_MS)
+        (isEnabled && !needsFrame()) ||
+        (!awake &&
+          world.fade <= 0.001 &&
+          !frogBusy &&
+          world.sprayCount === 0 &&
+          (!isEnabled || (world.nextLen === 0 && !iciclesInFlight(icicles)) || now - lastAwakeAt > LAND_MS))
       ) {
+        world.fade = 0
         clearDynamicIcicles(icicles)
         if (iciclesOnRef.current && icicles.staticDirty && icicleCtx) {
           paintIce()
         }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-        ctx.clearRect(0, 0, world.width, world.height)
+        if (world.snowing) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+          ctx.clearRect(0, 0, world.width, world.height)
+        } else sizeOverlay(false)
         // No flakes, no layer over the window for the browser to put together.
         pendingTime = 0
         ptrValid = false
@@ -1511,7 +1560,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       }
 
       stepSnow(world, elapsed)
-      icicleStepOpts.allowSpawns = awake
+      icicleStepOpts.allowSpawns = awake && world.snowing
       icicles.nowMs = Date.now()
       const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
@@ -1519,11 +1568,17 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         paintIce()
       }
       if (due) {
-        const masterAlpha = smoothFade(world.fade)
-        const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
-        drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, masterAlpha)
-        if (iciclesActive && !icicles.still && iciclesHasDynamic(icicles))
-          drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
+        const movingIce = iciclesActive && !icicles.still && iciclesHasDynamic(icicles)
+        const needed = world.snowing || movingIce || world.sprayCount > 0
+        if (!world.snowing) sizeOverlay(needed)
+        if (needed) {
+          const masterAlpha = smoothFade(world.fade)
+          drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, masterAlpha)
+          if (movingIce) {
+            const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
+            drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
+          }
+        }
       }
       // Preserve urgent tiles on every frame. Coalesce only small, passive changes. A large
       // slide, the frog, a moving card or new layout must never wait for a settling batch.
@@ -1602,11 +1657,8 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion) return
       if (e.target instanceof Element && e.target.closest(INTERACTIVE_SEL)) return
       const now = performance.now()
-      if (!engine.running) {
-        if (now < clock.restUntil) return
-        engine.wake()
-        if (!engine.running) return
-      }
+      if (now < clock.restUntil) return
+      if (!engine.running && world.snowing) engine.wake()
       icicles.still = lightRef.current
       const cx = e.clientX + (window.scrollX || 0) - origin.x
       const cy = e.clientY + (window.scrollY || 0) - origin.y
@@ -1623,7 +1675,8 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     }
 
     const onIcicleMove = (e: PointerEvent) => {
-      if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion) return
+      // Light ice is static. In particular, a touch scroll must not wake a dry board.
+      if (disposed || !enabledRef.current || !iciclesOnRef.current || reducedMotion || lightRef.current) return
       if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return
       const now = performance.now()
       const blocked = e.target instanceof Element && e.target.closest(INTERACTIVE_SEL) !== null
@@ -1634,7 +1687,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         ptrValid = true
         return
       }
-      if (!engine.running) {
+      if (!engine.running && world.snowing) {
         if (now < clock.restUntil) {
           ptrX = e.clientX
           ptrY = e.clientY
@@ -1661,6 +1714,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         swipeY1 = e.clientY
         swipeAt1 = now
         swipePending = true
+        if (!engine.running) engine.wake()
       }
       ptrX = e.clientX
       ptrY = e.clientY
@@ -1716,7 +1770,8 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       brushPrevX = e.clientX
       brushPrevY = e.clientY
       brushHasPrev = true
-      if (!engine.running || e.pointerType !== 'mouse' || !enabledRef.current) return
+      if (e.pointerType !== 'mouse' || !enabledRef.current || reducedMotion) return
+      if (!engine.running && (world.snowing || performance.now() < clock.restUntil)) return
       if (!(e.target instanceof Element) || !e.target.closest('#board')) return
       const dx = prevValid ? e.clientX - prevX : 0
       const dy = prevValid ? e.clientY - prevY : 0
@@ -1726,8 +1781,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const top = (window.scrollY || 0) - origin.y
       for (let n = 1; n <= steps; n++) {
         const t = n / steps
-        if (brushSnow(world, e.clientX - dx * (1 - t) + left, e.clientY - dy * (1 - t) + top, BRUSH_RADIUS_PX, dir))
+        if (brushSnow(world, e.clientX - dx * (1 - t) + left, e.clientY - dy * (1 - t) + top, BRUSH_RADIUS_PX, dir)) {
           nextSettlePaint = 0
+          if (!engine.running) engine.wake()
+        }
       }
     }
 
@@ -1744,7 +1801,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       if (iciclesOnRef.current && icicleCtx) {
         paintIce()
       }
-      if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
+      if (reducedMotion && world.snowing) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
       drawSoon()
     }
 
@@ -1761,12 +1818,6 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
 
     measure()
     engine.start()
-    void loadFlakeAtlasSource().then(src => {
-      if (disposed || !src) return
-      atlasSource = src
-      flakeAtlas = tintFlakeAtlas(src, dark)
-      if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
-    })
 
     const observer = new MutationObserver(refreshTheme)
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -1809,7 +1860,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       drawSoon()
     }
     const onFlakesRestored = () => {
-      if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
+      if (reducedMotion && world.snowing) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
     }
     heapCanvas.addEventListener('contextrestored', onHeapRestored)
     canvas.addEventListener('contextrestored', onFlakesRestored)
@@ -1907,13 +1958,19 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
   useEffect(() => {
     if (!mounted) return
     measureTriggerRef.current?.()
-  }, [mounted, data, dropped, ui.filter, ui.sleepers, ui.column, ui.query, intensity])
+  }, [mounted, data, dropped, ui.filter, ui.sleepers, ui.column, ui.query, intensity, snowDepthCm])
 
   if (!mounted) return null
 
   return (
     <>
-      <div ref={anchorRef} className="snow-layer" style={seasonAnchor} aria-hidden="true">
+      <div
+        ref={anchorRef}
+        className="snow-layer"
+        style={seasonAnchor}
+        data-frost={intensity === 0 ? '1' : undefined}
+        aria-hidden="true"
+      >
         <div ref={heapsRef} className="snow-heaps away" style={seasonSheet}>
           <canvas ref={heapCanvasRef} />
         </div>

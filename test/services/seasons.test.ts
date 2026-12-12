@@ -1,6 +1,6 @@
 // Optional lookups are tested with local responses only. One service instance per board.
 import { describe, expect, test } from 'bun:test'
-import { WEATHER_MS } from '../../src/core/seasons.ts'
+import { isWeather, WEATHER_MS } from '../../src/core/seasons.ts'
 import { dispatch } from '../../src/server/http.ts'
 import { seasonsRoute } from '../../src/server/routes/seasons.ts'
 import { currentWeather, seasonService } from '../../src/services/seasons.ts'
@@ -72,8 +72,9 @@ describe('season providers (#1223)', () => {
     )
     const first = read({ ...weather, peer: 'not-for-the-provider' })
     expect(read({ op: 'weather', point: { lat: 52.52, lon: 13.41 } })).toBe(first)
-    expect(await first).toEqual({ weather: { sky: 'clear', temperature: 3, intensity: 0, day: true } })
+    expect(await first).toEqual({ weather: { sky: 'clear', temperature: 3.2, intensity: 0, day: true } })
     expect(sent[0]?.origin).toBe('https://api.open-meteo.com')
+    expect(sent[0]?.searchParams.get('current')?.split(',')).toContain('snow_depth')
     expect(sent[0]?.searchParams.get('longitude')).toBe('13.41')
     expect(sent[0]?.searchParams.get('latitude')).toBe('52.52')
     expect(sent[0]?.href).not.toContain('peer')
@@ -85,6 +86,22 @@ describe('season providers (#1223)', () => {
     expect(sent.length).toBe(2)
   })
 
+  test('dry frost and ground snow are independent from precipitation (#1260)', () => {
+    const observation = { ...dry, temperature_2m: -16.4, snow_depth: 0.16 }
+    const current = currentWeather({ current: observation })
+    expect(current).toMatchObject({ sky: 'clear', intensity: 0, snowDepthCm: 16 })
+    expect(isWeather(current)).toBe(true)
+    expect(currentWeather({ current: { ...dry, snow_depth: 0 } }).snowDepthCm).toBe(0)
+    for (const value of [null, '0.16', -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const weather = currentWeather({ current: { ...dry, snow_depth: value } })
+      expect(weather.snowDepthCm).toBeUndefined()
+      expect(isWeather(weather)).toBe(true)
+      expect(isWeather({ ...current, snowDepthCm: value })).toBe(false)
+    }
+    // Rounding for the temperature badge should never start a frost on the warm side of zero.
+    expect(currentWeather({ current: { ...dry, temperature_2m: 0.3 } }).temperature).toBeGreaterThan(0)
+  })
+
   test('the same amount over a shorter interval is stronger. Snow wins over rain, rounded precipitation still has a WMO code', () => {
     const sky = (values: object) => currentWeather({ current: { ...dry, ...values } })
     expect(sky({ weather_code: 61 }).sky).toBe('rain')
@@ -93,7 +110,7 @@ describe('season providers (#1223)', () => {
     expect(sky({ weather_code: 3 }).sky).toBe('clear')
     expect(sky({ is_day: 0, temperature_2m: -1.8, snowfall: 2, precipitation: 1 })).toEqual({
       sky: 'snow',
-      temperature: -2,
+      temperature: -1.8,
       intensity: 1,
       day: false,
     })

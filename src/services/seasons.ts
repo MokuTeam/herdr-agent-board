@@ -62,7 +62,17 @@ export function currentWeather(raw: unknown): Weather {
   const rate =
     (Math.max(precipitation, snowfall) * 3600) / (typeof interval === 'number' && interval > 0 ? interval : 900)
   const intensity = snow || rain ? Math.min(1, 0.22 + Math.sqrt(rate / (snow ? 4 : 10))) : 0
-  return { sky: snow ? 'snow' : rain ? 'rain' : 'clear', temperature: Math.round(temp), intensity, day: day === 1 }
+  // Snowfall is a sum in cm over the interval. The existing cover is a depth in metres.
+  // Keep air temperature unrounded until display, so +0.3 °C is still above freezing.
+  const weather: Weather = {
+    sky: snow ? 'snow' : rain ? 'rain' : 'clear',
+    temperature: temp,
+    intensity,
+    day: day === 1,
+  }
+  const depth = current.snow_depth
+  if (typeof depth === 'number' && Number.isFinite(depth) && depth >= 0) weather.snowDepthCm = Math.round(depth * 100)
+  return weather
 }
 
 function publicHolidays(raw: unknown, country: string, year: number): Holiday[] {
@@ -127,7 +137,7 @@ export function seasonService(request: Fetch = fetch, now: () => number = Date.n
       const url = new URL('https://api.open-meteo.com/v1/forecast')
       url.searchParams.set('latitude', String(point.lat))
       url.searchParams.set('longitude', String(point.lon))
-      url.searchParams.set('current', 'temperature_2m,precipitation,snowfall,weather_code,is_day')
+      url.searchParams.set('current', 'temperature_2m,precipitation,snowfall,snow_depth,weather_code,is_day')
       return read(url, WEATHER_MS, raw => ({ weather: currentWeather(raw) }))
     }
     const { country, year } = body

@@ -38,6 +38,8 @@ interface Renderer {
   enabled(): boolean
   light(): boolean
   auto(): boolean
+  /** A dry winter wakes only for the brush, flying ice and snowblower. */
+  needsFrame?(): boolean
   reduced: boolean
   frame(now: number, dt: number, awake: boolean, scrollX: number, scrollY: number): boolean
   show?(): void
@@ -85,6 +87,10 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     if (request || disposed || renderer.reduced || document.hidden) return
     // Disabled renderers may still have a short fade to finish.
     if (renderer.enabled() && !awake(performance.now())) return
+    if (renderer.enabled() && renderer.needsFrame?.() === false) {
+      canvas.hidden = true
+      return
+    }
     delete root.dataset.snowRest
     canvas.hidden = false
     clock.resume()

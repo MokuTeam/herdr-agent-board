@@ -219,7 +219,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
-  async function mount(): Promise<{ settle: () => Promise<void>; unmount: () => Promise<void> }> {
+  async function mount(initial = 1, snowDepthCm?: number) {
     clock = performance.now()
     win.localStorage.setItem(SNOW_KEY, '1')
     pending.clear()
@@ -236,16 +236,20 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         await new Promise(r => setTimeout(r, 5))
       })
     }
-    await act(async () => {
-      root.render(
-        <BoardContext.Provider value={board()}>
-          <SnowCanvas />
-        </BoardContext.Provider>,
-      )
-    })
-    await settle()
+    const render = async (intensity: number) => {
+      await act(async () => {
+        root.render(
+          <BoardContext.Provider value={board()}>
+            <SnowCanvas intensity={intensity} snowDepthCm={snowDepthCm} />
+          </BoardContext.Provider>,
+        )
+      })
+      await settle()
+    }
+    await render(initial)
     return {
       settle,
+      render,
       unmount: async () => {
         await act(async () => {
           root.unmount()
@@ -485,6 +489,86 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       }
     } finally {
       win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
+  test('dry frost keeps the same heaps, sleeps until an interaction and restarts when snow returns (#1260)', async () => {
+    const { render, unmount } = await mount(0, 16)
+    try {
+      await frames(90)
+      const heaps = win.document.querySelector('.snow-heaps canvas')
+      const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+      expect(win.document.documentElement.dataset.snow).toBe('1')
+      expect(heaps).not.toBeNull()
+      const layer = win.document.querySelector<HTMLElement>('.snow-layer')
+      expect(layer?.dataset.frost).toBe('1')
+      expect(seen.puts).toBeGreaterThan(0)
+      expect(overlay?.hidden).toBe(true)
+      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      expect(pending.size).toBe(0)
+      const painted = seen.paints
+      for (const e of ['wheel', 'keydown', 'focus', 'touchmove']) win.dispatchEvent(new win.Event(e))
+      await frames(60)
+      expect(seen.paints).toBe(painted)
+      expect(pending.size).toBe(0)
+      await render(0.8)
+      await frames(30)
+      expect(layer?.dataset.frost).toBeUndefined()
+      expect(overlay?.hidden).toBe(false)
+      expect(overlay?.width).toBeGreaterThan(0)
+      expect(seen.paints).toBeGreaterThan(painted)
+      await render(0)
+      await frames(240)
+      expect(win.document.querySelector('.snow-heaps canvas')).toBe(heaps)
+      expect(pending.size).toBe(0)
+      expect(overlay?.hidden).toBe(true)
+      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      // No new snowfall is needed to send out the snowblower.
+      const button = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      button?.click()
+      await frames(6)
+      expect(button?.dataset.clearing).toBe('1')
+      await frames(2500, 1000 / 30)
+      expect(button?.dataset.clearing).toBeUndefined()
+      expect(pending.size).toBe(0)
+      expect(overlay?.hidden).toBe(true)
+      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+    } finally {
+      await unmount()
+    }
+  })
+
+  test('touch scrolling a dry winter leaves the animation asleep, including with reduced motion (#1260, #1262)', async () => {
+    for (const reduced of [false, true]) {
+      page.phone = true
+      page.reducedMotion = reduced
+      const { render, unmount } = await mount(0, 16)
+      try {
+        await frames(90)
+        const before = counts.frames
+        for (let y = 240; y > 120; y -= 10) {
+          const event = new win.MouseEvent('pointermove', { clientX: 20, clientY: y })
+          Object.defineProperty(event, 'pointerType', { value: 'touch' })
+          win.dispatchEvent(event)
+          win.dispatchEvent(new win.Event('touchmove'))
+        }
+        expect(counts.frames).toBe(before)
+        const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        expect(overlay?.width).toBe(0)
+        await render(1)
+        await frames(20)
+        expect(overlay?.width).toBeGreaterThan(0)
+        const painted = seen.paints
+        await render(0)
+        await frames(600)
+        expect(overlay?.width).toBe(0)
+        expect(seen.paints).toBe(painted)
+        expect(pending.size).toBe(0)
+      } finally {
+        await unmount()
+        page.reducedMotion = false
+        page.phone = false
+      }
     }
   })
 

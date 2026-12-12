@@ -608,8 +608,10 @@ northern seasons. Browsers with a saved Snow choice keep Winter or Off.
   again after five minutes. A manual quality choice applies to all seasons until you select
   **Use automatic quality**. The system setting for reduced motion stops the animation.
 - **Live weather** shows the local temperature and matches the effects to rain or snow.
-  Dry weather clears the sky. Offline the selected season returns. You can leave weather
-  and **Public holidays** on with seasonal effects off.
+  When snowfall stops, the sky clears. Frost stays at or below freezing, and snow on
+  the ground can last into a thaw. The reported snow depth sets the size of the drifts.
+  The still scene needs no animation loop. Offline the selected season returns. You can
+  leave weather and **Public holidays** on with seasonal effects off.
 - In **Team → People and agents**, open **Local time and location** for a teammate.
   Pick a time zone (including a saved Calendar zone) for a clock and time of day. Choose a
   city for weather or enter a two-letter country code for nationwide public holidays.

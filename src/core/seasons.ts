@@ -23,6 +23,8 @@ export interface Weather {
   sky: 'snow' | 'rain' | 'clear'
   intensity: number
   temperature: number
+  /** Depth on the ground, independent of the precipitation rate. Some models omit it. */
+  snowDepthCm?: number
   day: boolean
 }
 
@@ -53,11 +55,12 @@ export function isPlace(value: unknown): value is Place {
 
 export function isWeather(value: unknown): value is Weather {
   if (!value || typeof value !== 'object') return false
-  const { sky, intensity, temperature, day } = value as Weather
+  const { sky, intensity, temperature, day, snowDepthCm } = value as Weather
   return (
     (sky === 'clear' || sky === 'snow' || sky === 'rain') &&
     typeof day === 'boolean' &&
     Number.isFinite(temperature) &&
+    (snowDepthCm === undefined || (Number.isFinite(snowDepthCm) && snowDepthCm >= 0)) &&
     Number.isFinite(intensity) &&
     intensity >= 0 &&
     intensity <= 1

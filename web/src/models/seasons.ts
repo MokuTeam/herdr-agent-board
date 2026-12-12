@@ -10,6 +10,7 @@ import {
   type Weather,
 } from '../../../src/core/seasons.ts'
 import { clockIn, dateIn } from '../../../src/core/time.ts'
+import type { Translator } from '../../../src/core/types.ts'
 import { formatGutterClock } from './calendar-zones.ts'
 
 export interface TeamPlace {
@@ -64,11 +65,21 @@ export function seasonAt(now: number, home: Place | null): Season {
   return SEASONS[(Math.floor(month / 3) + ((home?.point?.lat ?? 0) < 0 ? 2 : 0)) % 4] ?? 'winter'
 }
 
-/** Weather takes precedence over the seasonal backdrop. On a dry day there's no precipitation. */
+export function weatherLabel(t: Translator, weather: Weather): string {
+  const dryFrost = weather.sky === 'clear' && weather.temperature <= 0
+  const sky = t(dryFrost ? 'season.frost' : `season.${weather.sky}`)
+  return weather.snowDepthCm ? t('season.groundSnow', { sky, cm: weather.snowDepthCm }) : sky
+}
+
+/** A clear sky stops falling flakes. The ground can still be frozen or covered in snow. */
 export function sceneAt(settings: SeasonSettings, now: number, weather?: Weather): Season | null {
   const { choice, home } = settings
   if (choice === 'off') return null
-  if (settings.weather && weather) return weather.sky === 'snow' ? 'winter' : weather.sky === 'rain' ? 'spring' : null
+  if (settings.weather && weather) {
+    if (weather.sky === 'rain') return 'spring'
+    if (weather.sky === 'snow' || weather.temperature <= 0 || weather.snowDepthCm) return 'winter'
+    return null
+  }
   return choice === 'auto' ? seasonAt(now, home) : choice
 }
 

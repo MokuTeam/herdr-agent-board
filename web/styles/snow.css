@@ -150,6 +150,7 @@
 /* Idle: brighter crystals near edges/corners fading to clean card colour by ~25% inward. Top and
    bottom as wide as the card, then left and right, a share of its width, repeated down it. A card
    higher or wider than most has no more frost over its text. */
+:root:not([data-snow-rest]) .snow-layer[data-frost]::before,
 :root[data-snow="1"] .card[data-col="idle"]::before,
 :root[data-snow="1"] .card[data-col="work"].snow-from-idle::before,
 :root[data-snow="1"] .card[data-col="done"].snow-from-idle::before {
@@ -160,6 +161,17 @@
   background-size: 100% 24px, 100% 24px, 26% auto, 26% auto;
   background-repeat: no-repeat, no-repeat, repeat-y, repeat-y;
   box-shadow: inset 0 0 0 1px var(--snow-ice-ring);
+}
+
+/* The first screen can be all warm working cards. Between snowfalls reuse just the
+   top of the idle frost along the board edge, below the toolbar and above any text. */
+:root:not([data-snow-rest]) .snow-layer[data-frost]::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 24px;
+  background-size: min(100%, 480px) 24px, 0 0, 0 0, 0 0;
+  background-repeat: repeat-x;
+  box-shadow: none;
 }
 
 /* One-line sleeping cards in idle keep text sharp with thinner perimeter rime. */
