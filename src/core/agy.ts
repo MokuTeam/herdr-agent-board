@@ -2,9 +2,11 @@
 // `<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`.
 // Each line is a step (`USER_INPUT`, `PLANNER_RESPONSE`, tool result steps such as `GENERIC`).
 // Thinking blocks, system wrappers and tool outputs stay out of the conversation thread.
+
 import type { RunningBgTask } from './bg-task.ts'
 import { MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { slugName } from './launch/names.ts'
+import type { LostAccess } from './lost-access.ts'
 import { boardNotice } from './notices.ts'
 import {
   type ConversationTurn,
@@ -556,4 +558,16 @@ export function agyInterruptedSince(transcript: unknown, since: number): boolean
     if (at >= since) return true
   }
   return false
+}
+
+export interface AgyQuotaTurn {
+  step: number
+  pane: string
+  terminal: string
+  sequence: number
+  before: string[]
+  checked?: number
+  retryScreen?: boolean
+  eventStep?: number
+  event?: LostAccess
 }

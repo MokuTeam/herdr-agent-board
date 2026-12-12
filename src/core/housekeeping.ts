@@ -588,7 +588,7 @@ export function planMemoryGuard(input: {
       item.attention === 'decision' ||
       item.attention === 'ask' ||
       item.attention === 'question' ||
-      item.attention === 'access'
+      (item.attention === 'access' && item.lostAccess?.source !== 'agy-quota')
     ) {
       skipped.push({ key: item.key, name, reason: 'waiting-on-owner' })
       continue

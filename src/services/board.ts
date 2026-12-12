@@ -5,6 +5,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { quotaOnPane } from '../adapters/agy-quota.ts'
 import { allCards, writeCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
@@ -507,7 +508,13 @@ export async function collect(
       const rawSession = p.agent_session?.value ?? null
       // If herdr's PreInvocation hook reported an agy subagent UUID, resolve back to its root conversation (#650).
       const session = rawSession ? (deps.agy.rootSession(rawSession) ?? rawSession) : null
-      const info = session ? deps.agy.transcriptInfo(session) : null
+      let info = session ? deps.agy.transcriptInfo(session) : null
+      const turn = session && session === rawSession ? cards.get(session)?.agyQuotaTurn : undefined
+      if (session && turn && turn.pane === p.pane_id && turn.terminal === p.terminal_id) {
+        const quota = quotaOnPane(turn, p, session)
+        if (quota) info = { ...info, lostAccess: quota }
+        deps.agyQuota?.(turn, p, session, onBgChange)
+      }
       const runningSubagent = !!session && deps.agy.hasRunningSubagent(session)
       const st = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
       const footerCount =
