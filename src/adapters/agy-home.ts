@@ -11,9 +11,17 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isAgySession, parseAgyConversation, parseAgyTail } from '../core/agy.ts'
 import { decodeParentReferenceCascadeId } from '../core/agy-fork.ts'
-import { type AgyStepRow, decodeStep, readStep, STEP, STEP_COLUMNS } from '../core/agy-steps.ts'
+import {
+  type AgyStepRow,
+  agyStepError,
+  decodeStep,
+  readStep,
+  STEP,
+  STEP_COLUMNS,
+  STEP_STATUS,
+} from '../core/agy-steps.ts'
 import type { RunningBgTask } from '../core/bg-task.ts'
-import { agyFooterTasks } from '../core/dialogs/agy-dialogs.ts'
+import { agyFooterTasks, agyQuotaReset } from '../core/dialogs/agy-dialogs.ts'
 import { type Helper, type HelperDetail, type Helpers, publicHelper } from '../core/helpers.ts'
 import { sameDir } from '../core/launch/names.ts'
 import type { ConversationTurn } from '../core/transcript.ts'
@@ -26,6 +34,7 @@ export interface AgyHome {
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
   userInputAt(session: string, digest: string, since?: number): number | undefined
+  turnOutcome(session: string, startStep: number): AgyTurnOutcome | undefined
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
   sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
@@ -43,6 +52,8 @@ export interface AgyHome {
   helperDetail(session: string | null, helperId: string): HelperDetail<ConversationTurn> | null
   searchHistory(cwd: string, query: string | null, excludeSession?: string | null): Promise<HistoryResult>
 }
+
+export type AgyTurnOutcome = { kind: 'quota'; at: number | null; resetMs: number | null } | { kind: 'success' }
 
 interface SummaryRow {
   conversation_id: string
@@ -143,6 +154,38 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
           createHash('sha256').update(content.text).digest('hex') === digest
         )
           return at
+      }
+    } catch {
+      return
+    }
+  }
+
+  function turnOutcome(session: string, startStep: number): AgyTurnOutcome | undefined {
+    const path = conversationDbPath(session)
+    if (!path) return
+    try {
+      using db = new Database(path, { readonly: true })
+      const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
+      if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
+      const row = db
+        .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps
+          WHERE idx >= ? AND step_type IN (?, ?)
+            AND NOT EXISTS (SELECT 1 FROM steps WHERE idx >= ? AND step_type = ?)
+          ORDER BY idx DESC LIMIT 1`)
+        .get(startStep, STEP.PLANNER_RESPONSE, STEP.ERROR_MESSAGE, startStep, STEP.USER_INPUT) as AgyStepRow | null
+      if (!row || row.status !== STEP_STATUS.DONE) return
+      const step = decodeStep(row)
+      const view = readStep(step)
+      if (row.step_type === STEP.ERROR_MESSAGE) {
+        const error = agyStepError(step)
+        if (
+          row.idx === startStep &&
+          /ResourceExhausted|RESOURCE_EXHAUSTED/i.test(error) &&
+          error.includes('Individual quota reached. Please upgrade your subscription to increase your limits.')
+        )
+          return { kind: 'quota', at: view.at, resetMs: agyQuotaReset(error) }
+      } else if (view.content.kind === 'planner' && view.content.text.trim() && !view.content.calls.length) {
+        return { kind: 'success' }
       }
     } catch {
       return
@@ -545,6 +588,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     transcriptPath,
     conversationDbPath,
     userInputAt,
+    turnOutcome,
     hasConversation,
     transcriptInfo,
     sessionThread,

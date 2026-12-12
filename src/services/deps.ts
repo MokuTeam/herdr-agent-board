@@ -52,6 +52,7 @@ export interface Deps {
 export function defaultDeps(cfg: Config, log: (text: string) => void = () => {}): Deps {
   const inheritedDir = inheritedProfileDir()
   const homes = createProfileHomes()
+  const agy = createAgyHome()
   let profiles: { at: number; listed: string; set: ProfileSet } | null = null
   return {
     cfg,
@@ -59,9 +60,9 @@ export function defaultDeps(cfg: Config, log: (text: string) => void = () => {})
     homes,
     pi: createPiHome(),
     codex: createCodexHome(),
-    agy: createAgyHome(),
+    agy,
     agyFooter: createAgyFooterTracker(),
-    agyQuota: createAgyQuotaObserver(),
+    agyQuota: createAgyQuotaObserver(agy.turnOutcome),
     profiles() {
       // A folder made or removed in the home folder shows within a minute; an edit at once.
       const listed = JSON.stringify(cfg.profiles ?? null)

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { createAgyHome } from '../adapters/agy-home.ts'
-import { beginAgyQuota, stopAgyQuota } from '../adapters/agy-quota.ts'
+import { beginAgyQuota, isAgyQuotaStop } from '../adapters/agy-quota.ts'
 import { type CardPatch, readCard, updateCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
     !input.parent_conversation_id &&
     (!input.rootConversationId || input.rootConversationId === sid)
   if (event === 'Stop') {
-    const quota = root && agent.session === sid && (await stopAgyQuota(pane, sid, input.terminationReason, input.error))
+    const quota = root && agent.session === sid && isAgyQuotaStop(createAgyHome(), sid, input.terminationReason)
     if (!quota && rawConfig && trackTurn && agent.session === sid)
       await threadTurn(rawConfig, sid, 'stop', pane, undefined, undefined, sid, paired ? true : undefined).catch(
         () => {},

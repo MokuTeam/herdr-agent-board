@@ -136,8 +136,21 @@ export function agyFooterTasks(ansiScreen: unknown): number | null {
 const QUOTA_COLOUR = /^(?:\x1b\[0m)?\x1b\[(?:31|38;5;1)m\s*⚠/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI SGR
 const ERROR_COLOUR = /^(?:\x1b\[0m)?\x1b\[(?:90|38;5;8)m\s*Error ID:/
-const QUOTA_COPY =
-  /^\s*⚠ Individual quota reached\. Please upgrade your subscription to increase your limits\.(?: Resets in (?:(\d{1,5})h)?(?:(\d{1,2})m)?(\d{1,2})s\.?)?\s*$/
+const QUOTA_COPY = 'Individual quota reached. Please upgrade your subscription to increase your limits.'
+const QUOTA_DURATION = / Resets in (?:(\d{1,5})h)?(?:(\d{1,2})m)?(\d{1,2})s\.?/
+const QUOTA_LINE = new RegExp(`^⚠ ${QUOTA_COPY.replaceAll('.', '\\.')}(?:${QUOTA_DURATION.source})?$`)
+
+export function agyQuotaReset(detail: string): number | null {
+  const offset = detail.indexOf(QUOTA_COPY)
+  if (offset < 0) return null
+  const match = QUOTA_DURATION.exec(detail.slice(offset + QUOTA_COPY.length))
+  if (match?.index !== 0) return null
+  const [, hours, minutes, seconds] = match
+  return Number(minutes ?? 0) < 60 && Number(seconds) < 60
+    ? (Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds)) * 1000
+    : null
+}
+
 const ERROR_ID = /^\s*Error ID: ([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:-\d+)?)\s*$/i
 
 /** AGY 1.5 uses a red provider warning and a gray Error ID outside the composer. */
@@ -152,9 +165,9 @@ export function agyQuotaScreen(ansi: string): {
   let bottom: { id: string; resetMs: number | null } | null = null
   for (let i = 0; i + 1 < lines.length; i++) {
     if (!QUOTA_COLOUR.test(lines[i] ?? '') || !ERROR_COLOUR.test(lines[i + 1] ?? '')) continue
-    const quota = QUOTA_COPY.exec(plain[i] ?? '')
+    const quota = (plain[i] ?? '').trim()
     const id = ERROR_ID.exec(plain[i + 1] ?? '')?.[1]?.toLowerCase()
-    if (!quota || !id) continue
+    if (!QUOTA_LINE.test(quota) || !id) continue
     ids.push(id)
     if (
       box?.draft !== '' ||
@@ -163,12 +176,7 @@ export function agyQuotaScreen(ansi: string): {
       agyDraft(ansi) !== ''
     )
       continue
-    const [, hours, minutes, seconds] = quota
-    const resetMs =
-      seconds !== undefined && Number(minutes ?? 0) < 60 && Number(seconds) < 60
-        ? (Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds)) * 1000
-        : null
-    bottom = { id, resetMs }
+    bottom = { id, resetMs: agyQuotaReset(quota) }
   }
   return { ids, bottom }
 }

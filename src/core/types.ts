@@ -89,7 +89,6 @@ export interface Card {
   /** The trajectory step count at the start of the last Antigravity user turn (PreInvocation initialNumSteps). */
   agyTurnSteps?: number
   agyQuotaStep?: number
-  agyQuotaStopped?: number
   agyQuotaTurn?: import('./agy.ts').AgyQuotaTurn
   agyQuotaSeen?: string[]
   /** A fork's: the id of the session it is a fork of, and when it started (its copied lines are older). */

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { AGY_AGENT, type AgyQuotaTurn } from '../core/agy.ts'
 import { agyQuotaScreen } from '../core/dialogs/agy-dialogs.ts'
 import type { LostAccess } from '../core/lost-access.ts'
+import type { AgyHome } from './agy-home.ts'
 import { readCard, updateCard } from './cards.ts'
 import { asPane, type HerdrPane, herdr, herdrText } from './herdr.ts'
 
@@ -45,8 +46,7 @@ async function screen(pane: string, sid: string, first: HerdrPane, read = readSc
 export async function beginAgyQuota(pane: string, sid: string, step: number): Promise<void> {
   const started = updateCard(sid, card => {
     if (step <= (card?.agyQuotaStep ?? -1)) return
-    const { agyQuotaTurn: _old, ...rest } = card ?? { key: sid }
-    return { ...rest, agyQuotaStep: step }
+    return { ...(card ?? { key: sid }), agyQuotaStep: step }
   })
   if (!started) return
   const agent = await readAgent(pane).catch(() => null)
@@ -62,47 +62,44 @@ export async function beginAgyQuota(pane: string, sid: string, step: number): Pr
   const boundary = await screen(pane, sid, agent)
   if (!boundary) return
   updateCard(sid, card => {
-    if (card?.agyQuotaStep !== step || card.agyQuotaStopped === step) return
+    if (card?.agyQuotaStep !== step) return
+    const prior = card.agyQuotaTurn
+    const keep = prior?.pane === pane && prior.terminal === terminal && prior.event
     return {
       ...card,
-      agyQuotaTurn: { step, pane, terminal, sequence, before: boundary.ids.map(digest) },
+      agyQuotaTurn: {
+        step,
+        pane,
+        terminal,
+        sequence,
+        before: boundary.ids.map(digest),
+        working: agent.agent_status === 'working',
+        ...(keep && { event: keep, eventStep: prior.eventStep ?? prior.step }),
+      },
     }
   })
 }
 
-/** Stop is synchronous in the root hook. Only an error can leave the fence armed for the visible banner. */
-export async function stopAgyQuota(pane: string, sid: string, reason: unknown, error: unknown): Promise<boolean> {
-  const refused =
-    typeof reason === 'string' &&
-    reason.toUpperCase() === 'ERROR' &&
-    typeof error === 'string' &&
-    /(?:ResourceExhausted|RESOURCE_EXHAUSTED)[^:\n]*[):]?:[^\n]*Individual quota reached\./i.test(error)
-  const at = Date.now()
-  const prior = readCard(sid)
-  const step = prior?.agyQuotaStep
-  if (step === undefined || prior?.agyQuotaStopped === step) return false
-  const agent = await readAgent(pane).catch(() => null)
-  if (!exact(agent, pane, sid, prior?.agyQuotaTurn?.terminal)) return false
-  const saved = updateCard(sid, card => {
-    if (card?.agyQuotaStep !== step) return
-    if (refused && card.agyQuotaTurn) {
-      const current = card.agyQuotaTurn
-      return current.refusedAt || current.event ? undefined : { ...card, agyQuotaTurn: { ...current, refusedAt: at } }
-    }
-    const { agyQuotaTurn: _old, ...rest } = card
-    return { ...rest, agyQuotaStopped: step }
-  })
-  return refused && !!(saved?.agyQuotaTurn?.refusedAt || prior?.agyQuotaTurn?.refusedAt || prior?.agyQuotaTurn?.event)
+/** Stop has no native step. It can suppress a duplicate notification but cannot change quota state. */
+export function isAgyQuotaStop(agy: AgyHome, sid: string, reason: unknown): boolean {
+  if (typeof reason !== 'string' || reason.toUpperCase() !== 'ERROR') return false
+  const card = readCard(sid)
+  return card?.agyQuotaStep !== undefined && agy.turnOutcome(sid, card.agyQuotaStep)?.kind === 'quota'
 }
 
 export function quotaOnPane(turn: AgyQuotaTurn | undefined, pane: HerdrPane, sid: string): LostAccess | undefined {
   return turn && pane.pane_id === turn.pane && exact(pane, turn.pane, sid, turn.terminal) ? turn.event : undefined
 }
 
-export function createAgyQuotaObserver(agent = readAgent, read = readScreen, clock = Date.now) {
+export function createAgyQuotaObserver(
+  outcome: AgyHome['turnOutcome'],
+  agent = readAgent,
+  read = readScreen,
+  clock = Date.now,
+) {
   const running = new Set<string>()
-  const previous = new Map<string, { step: number; sequence: number; at: number }>()
   async function check(turn: AgyQuotaTurn, sid: string, onChange?: () => void): Promise<void> {
+    if (readCard(sid)?.agyQuotaStep !== turn.step) return
     const first = await agent(turn.pane)
     if (
       !exact(first, turn.pane, sid, turn.terminal) ||
@@ -111,55 +108,57 @@ export function createAgyQuotaObserver(agent = readAgent, read = readScreen, clo
     )
       return
     const working = first.agent_status === 'working'
-    if (
-      !working &&
-      ((first.agent_status !== 'done' && first.agent_status !== 'idle') ||
-        typeof first.completion_seq !== 'number' ||
-        first.completion_seq <= turn.sequence)
-    )
-      return
+    const settled =
+      (first.agent_status === 'done' || first.agent_status === 'idle') &&
+      typeof first.completion_seq === 'number' &&
+      first.completion_seq === first.state_change_seq &&
+      first.completion_seq > turn.sequence
+    if (!working && !settled) return
+    // A native working boundary fixes the exact working cycle and its completion. If herdr
+    // still showed the previous completion at the hook, the exact new database step is required.
+    if (turn.working && first.state_change_seq !== turn.sequence + (working ? 0 : 1)) return
+
     const visible = await screen(turn.pane, sid, first, read, agent)
-    if (!visible) return
-    const at = clock()
-    const old = previous.get(sid)
+    if (!visible || (!settled && !visible.bottom)) return
+    const result = outcome(sid, turn.step)
     const banner = visible.bottom
     const error = banner && digest(banner.id)
-    if (!banner || !error || turn.before.includes(error)) {
-      if (working) previous.set(sid, { step: turn.step, sequence: first.state_change_seq, at })
-      return
-    }
-    previous.delete(sid)
-    // The short sampling interval bounds countdown accuracy only. Turn ownership is checked by
-    // native step, immutable terminal, state sequence and the changed native Error ID.
-    const fresh = working && old?.step === turn.step && old.sequence === first.state_change_seq && at - old.at <= 500
-    // A settled viewport alone may replay history. A matching native quota Stop lets us accept
-    // the changed banner even if Board missed the working frames.
-    if (!fresh && !turn.refusedAt) return
-    const observed = fresh ? at : (turn.refusedAt ?? at)
-    const event: LostAccess = {
-      kind: 'limit',
-      source: 'agy-quota',
-      at: observed,
-      resetsAt: banner.resetMs !== null ? observed + banner.resetMs : null,
-    }
+    const success = settled && result?.kind === 'success'
+    if (!success && (result?.kind !== 'quota' || !banner || !error || turn.before.includes(error))) return
     const saved = updateCard(sid, card => {
       const current = card?.agyQuotaTurn
       if (
         !current ||
+        card.agyQuotaStep !== turn.step ||
         current.step !== turn.step ||
         current.terminal !== turn.terminal ||
-        current.pane !== turn.pane ||
-        current.event ||
-        card.agyQuotaStopped === turn.step
+        current.pane !== turn.pane
       )
         return
-      if (card.agyQuotaSeen?.includes(error)) return
-      return { ...card, agyQuotaSeen: [...(card.agyQuotaSeen ?? []), error], agyQuotaTurn: { ...current, event } }
+      if (success) {
+        const { agyQuotaTurn: _finished, ...rest } = card
+        return rest
+      }
+      if (!error || !banner || !result || result.kind !== 'quota' || card.agyQuotaSeen?.includes(error)) return
+      const event: LostAccess = {
+        kind: 'limit',
+        source: 'agy-quota',
+        at: result.at ?? clock(),
+        resetsAt:
+          result.at !== null && result.resetMs !== null && banner.resetMs === result.resetMs
+            ? result.at + result.resetMs
+            : null,
+      }
+      return {
+        ...card,
+        agyQuotaSeen: [...(card.agyQuotaSeen ?? []), error],
+        agyQuotaTurn: { ...current, eventStep: turn.step, event },
+      }
     })
     if (saved) onChange?.()
   }
   return (turn: AgyQuotaTurn, sid: string, onChange?: () => void): void => {
-    if (turn.event || running.has(sid)) return
+    if ((turn.event && (turn.eventStep ?? turn.step) === turn.step) || running.has(sid)) return
     running.add(sid)
     void check(turn, sid, onChange)
       .catch(() => {})
