@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { createAgyHome } from '../adapters/agy-home.ts'
+import { beginAgyQuota, stopAgyQuota } from '../adapters/agy-quota.ts'
 import { type CardPatch, readCard, updateCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
   const trackTurn = rawConfig && threadTurnsEnabled(rawConfig)
   const paired = !!(trackTurn && rawConfig && nodeConfig(rawConfig.node))
   if (paired && (input.parentConversationId || input.parent_conversation_id)) return emit(null)
-  if (event === 'Stop' && !trackTurn) return emit(null)
+  if (event === 'Stop' && !trackTurn && readCard(sid)?.agyQuotaStep === undefined) return emit(null)
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== AGY_AGENT) return emit(null)
   // If herdr already knows the pane's conversation id, only that root conversation may write its card.
@@ -76,8 +77,13 @@ async function main(): Promise<void> {
     await reportAgySession(pane, sid, transcript).catch(() => {})
   }
 
+  const root =
+    !input.parentConversationId &&
+    !input.parent_conversation_id &&
+    (!input.rootConversationId || input.rootConversationId === sid)
   if (event === 'Stop') {
-    if (rawConfig && agent.session === sid)
+    const quota = root && agent.session === sid && (await stopAgyQuota(pane, sid, input.terminationReason, input.error))
+    if (!quota && rawConfig && trackTurn && agent.session === sid)
       await threadTurn(rawConfig, sid, 'stop', pane, undefined, undefined, sid, paired ? true : undefined).catch(
         () => {},
       )
@@ -93,6 +99,17 @@ async function main(): Promise<void> {
   // agy can add trajectory steps within a turn. In the paired lifecycle only invocation zero
   // can advance the stored count and start a user turn.
   const steps = typeof input.initialNumSteps === 'number' ? input.initialNumSteps : null
+  if (
+    event === 'PreInvocation' &&
+    root &&
+    agent.session === sid &&
+    input.invocationNum === 0 &&
+    steps !== null &&
+    Number.isSafeInteger(steps) &&
+    steps >= 0
+  ) {
+    await beginAgyQuota(pane, sid, steps)
+  }
   let nativeNew = false
   if (
     paired &&

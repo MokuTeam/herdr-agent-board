@@ -90,7 +90,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
       if (opts.onFailedTurn) {
         for (const item of items) {
           const at = item.lostAccess?.at || item.apiErrorAt
-          if (!at || item.sleeping) continue
+          if (!at || item.sleeping || item.lostAccess?.source === 'agy-quota') continue
           try {
             if (await opts.onFailedTurn(item, at)) scheduled = true
           } catch (err) {
@@ -138,6 +138,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
             opts.log(`lost access notification: ${err instanceof Error ? err.message : String(err)}`)
           }
 
+          if (access.source === 'agy-quota') continue
           const notified = new Set<string>()
           const day = items.find(i => i.day && i.key !== item.key && !i.lostAccess)
           if (day) {

@@ -131,3 +131,44 @@ export function agyFooterTasks(ansiScreen: unknown): number | null {
   const match = FOOTER_TASK_RE.exec(statusLine)
   return match ? Number(match[1]) : 0
 }
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI SGR
+const QUOTA_COLOUR = /^(?:\x1b\[0m)?\x1b\[(?:31|38;5;1)m\s*⚠/
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI SGR
+const ERROR_COLOUR = /^(?:\x1b\[0m)?\x1b\[(?:90|38;5;8)m\s*Error ID:/
+const QUOTA_COPY =
+  /^\s*⚠ Individual quota reached\. Please upgrade your subscription to increase your limits\.(?: Resets in (\d{1,5})h(\d{1,2})m(\d{1,2})s\.?)?\s*$/
+const ERROR_ID = /^\s*Error ID: ([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}(?:-\d+)?)\s*$/i
+
+/** AGY 1.5 uses a red provider warning and a gray Error ID outside the composer. */
+export function agyQuotaScreen(ansi: string): {
+  ids: string[]
+  bottom: { id: string; resetMs: number | null } | null
+} {
+  const lines = ansi.split(/\r?\n/)
+  const plain = lines.map(stripAnsi)
+  const box = findInputBox(lines, plain, lines.length - 1)
+  const ids: string[] = []
+  let bottom: { id: string; resetMs: number | null } | null = null
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!QUOTA_COLOUR.test(lines[i] ?? '') || !ERROR_COLOUR.test(lines[i + 1] ?? '')) continue
+    const quota = QUOTA_COPY.exec(plain[i] ?? '')
+    const id = ERROR_ID.exec(plain[i + 1] ?? '')?.[1]?.toLowerCase()
+    if (!quota || !id) continue
+    ids.push(id)
+    if (
+      box?.draft !== '' ||
+      i + 2 > box.start - 1 ||
+      !plain.slice(i + 2, box.start - 1).every(row => !row.trim()) ||
+      agyDraft(ansi) !== ''
+    )
+      continue
+    const [, hours, minutes, seconds] = quota
+    const resetMs =
+      hours !== undefined && Number(minutes) < 60 && Number(seconds) < 60
+        ? (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000
+        : null
+    bottom = { id, resetMs }
+  }
+  return { ids, bottom }
+}

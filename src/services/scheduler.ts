@@ -488,6 +488,11 @@ export function startScheduler({
             holdPairedContinuation(entry, now)
             continue
           }
+          if (item.lostAccess?.source === 'agy-quota') {
+            refuseQuota(entry, now)
+            changed = true
+            continue
+          }
           if (item.status === 'working') {
             if (entry.pendingSince !== undefined) updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))
             continue
@@ -502,6 +507,12 @@ export function startScheduler({
           continue
         }
         if (via && at) {
+          const item = remoteItems?.().find(i => i.key === entry.key)
+          if ((!entry.kind || entry.kind === 'telegram') && item?.lostAccess?.source === 'agy-quota') {
+            refuseQuota(entry, now)
+            changed = true
+            continue
+          }
           dispatchRemote(entry, via, at.device)
           continue
         }
@@ -622,6 +633,13 @@ export function startScheduler({
    * `more`: reminders that go with it as one prompt, a line each (alongside); claimed, sent, held
    * and logged each on its own, as `entry` is.
    */
+  function refuseQuota(entry: ScheduleEntry, now: number): void {
+    if (!claim(entry.id, now)) return
+    if (entry.kind === CONTINUATION_KIND) settleContinuation(entry, 'cancelled')
+    finish(entry, now)
+    logRun(record(entry, now, 'failed', t('access.agyQuota')))
+  }
+
   async function run(
     entry: ScheduleEntry,
     item: Item | undefined,
@@ -629,6 +647,10 @@ export function startScheduler({
     more: ScheduleEntry[] = [],
   ): Promise<void> {
     const continuation = entry.kind === CONTINUATION_KIND
+    if (item?.lostAccess?.source === 'agy-quota' && (continuation || !entry.kind || entry.kind === 'telegram')) {
+      for (const due of [entry, ...more]) refuseQuota(due, Date.now())
+      return
+    }
     const cancelContinuation = () => {
       settleContinuation(entry, 'cancelled')
       removeEntry(entry.id, 'cancelled')

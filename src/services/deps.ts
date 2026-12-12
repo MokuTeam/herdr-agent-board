@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { type AgyFooterTracker, type AgyHome, createAgyFooterTracker, createAgyHome } from '../adapters/agy-home.ts'
+import { createAgyQuotaObserver } from '../adapters/agy-quota.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { type CodexHome, createCodexHome } from '../adapters/codex-home.ts'
 import { createPiHome, type PiHome } from '../adapters/pi-home.ts'
@@ -30,6 +31,7 @@ export interface Deps {
   agy: AgyHome
   /** Throttled Antigravity CLI footer task tracker, probed only for idle agy panes. */
   agyFooter?: AgyFooterTracker
+  agyQuota?: ReturnType<typeof createAgyQuotaObserver>
   /** The profiles: config.json's merged with the folders found; read again when they change, or after a minute. */
   profiles(): ProfileSet
   /**
@@ -59,6 +61,7 @@ export function defaultDeps(cfg: Config, log: (text: string) => void = () => {})
     codex: createCodexHome(),
     agy: createAgyHome(),
     agyFooter: createAgyFooterTracker(),
+    agyQuota: createAgyQuotaObserver(),
     profiles() {
       // A folder made or removed in the home folder shows within a minute; an edit at once.
       const listed = JSON.stringify(cfg.profiles ?? null)
