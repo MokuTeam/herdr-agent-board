@@ -14,6 +14,7 @@ import {
 } from '../../src/adapters/herdr.ts'
 import { beginPaneInput } from '../../src/adapters/pane-guard.ts'
 import { isAgentStatus } from '../../src/core/board.ts'
+import { compileFake } from '../support/fake-herdr-bin.ts'
 import { HERDR_GUARD_BIN } from '../support/herdr-guard.ts'
 import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -397,4 +398,61 @@ test('pane run shares cooldown with another process on the same socket only', as
     ['pane', 'run'],
     ['agent', 'send-keys'],
   ])
+})
+
+test('Herdr input reuses a discovered socket when neither the environment nor disk names it', async () => {
+  const box = await sandbox()
+  const source = join(box.dir, 'status-fake.ts')
+  writeFileSync(
+    source,
+    String.raw`
+    import { appendFileSync, readFileSync } from 'node:fs'
+    import { dirname, join } from 'node:path'
+    const args = process.argv.slice(2)
+    const log = process.env.FAKE_HERDR_LOG
+    appendFileSync(log, JSON.stringify(args) + '\n')
+    if (args[0] === 'status') console.log(readFileSync(join(dirname(log), 'status.json'), 'utf8'))
+    else console.log(JSON.stringify({ result: {} }))
+  `,
+  )
+  const bin = await compileFake(source, 'herdr-status-input-test')
+  enterSandbox(box, {
+    HERDR_BIN_PATH: bin,
+    HERDR_SOCKET_PATH: undefined,
+    HERDR_SESSION: undefined,
+    FAKE_HERDR_STATE: undefined,
+    XDG_CONFIG_HOME: join(box.dir, 'no-socket-here'),
+  })
+  const statusFile = join(box.dir, 'status.json')
+  const discovered = join(box.dir, 'discovered.sock')
+  const changed = join(box.dir, 'changed.sock')
+  const status = (socket: string) => writeFileSync(statusFile, JSON.stringify({ server: { socket } }))
+  const statusCalls = () => box.calls().filter(args => args[0] === 'status').length
+  status(discovered)
+  const prompt = (input: string) => herdr(['agent', 'prompt', 'wTest:p1', input])
+  expect(await prompt('one')).toEqual({})
+  expect(await prompt('two')).toEqual({})
+  expect(box.calls()).toEqual([
+    ['status', '--json'],
+    ['agent', 'prompt', 'wTest:p1', 'one'],
+    ['agent', 'prompt', 'wTest:p1', 'two'],
+  ])
+
+  // Switch endpoints without changing the environment. Expiry forces a new discovery.
+  status(changed)
+  await Bun.sleep(2050)
+  expect(await prompt('refreshed')).toEqual({})
+  expect(statusCalls()).toBe(2)
+  process.env.HERDR_SOCKET_PATH = discovered
+  expect(await quietEscape('wTest:p1', async () => true)).toBe(true)
+  expect(statusCalls()).toBe(2)
+
+  delete process.env.HERDR_SOCKET_PATH
+  process.env.HERDR_SESSION = 'another-session'
+  rmSync(statusFile)
+  expect(await prompt('missing status')).toEqual({})
+  expect(statusCalls()).toBe(3)
+  status(discovered)
+  expect(await prompt('recovered')).toEqual({})
+  expect(statusCalls()).toBe(4)
 })

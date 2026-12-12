@@ -106,15 +106,37 @@ export function paneWritten(args: readonly string[]): string | null {
   return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
 }
 
+const INPUT_SOCKET_TTL_MS = 2000
+let inputSocketLookup: { key: string; expires: number; endpoint: Promise<string | null> } | undefined
+
 async function inputSocket(env = process.env): Promise<string | null> {
   const { formatSocketEndpoint, locateHerdrSocket } = await import('./herdr-socket.ts')
   const explicit = env.HERDR_SOCKET_PATH?.trim()
   if (explicit) return formatSocketEndpoint(explicit)
   if (env.FAKE_HERDR_STATE) return env.FAKE_HERDR_STATE
-  return locateHerdrSocket({
-    env,
-    statusJson: () => exec(['status', '--json'], 3000, env).catch(() => null),
-  })
+  // The executable, named session and configuration can all depend on the spawned process's environment.
+  const { createHash } = await import('node:crypto')
+  const key = createHash('sha256')
+    .update(JSON.stringify([process.cwd(), Object.entries(env).sort(([a], [b]) => a.localeCompare(b))]))
+    .digest('hex')
+  if (inputSocketLookup?.key === key && inputSocketLookup.expires > performance.now()) return inputSocketLookup.endpoint
+
+  const lookup = {
+    key,
+    expires: Infinity,
+    endpoint: locateHerdrSocket({
+      env,
+      statusJson: () => exec(['status', '--json'], 3000, env).catch(() => null),
+    }),
+  }
+  inputSocketLookup = lookup
+  try {
+    const endpoint = await lookup.endpoint
+    if (endpoint) lookup.expires = performance.now() + INPUT_SOCKET_TTL_MS
+    return endpoint
+  } finally {
+    if (inputSocketLookup === lookup && lookup.expires === Infinity) inputSocketLookup = undefined
+  }
 }
 
 /** Send one Escape only after the pane has had no recent Board input. */
