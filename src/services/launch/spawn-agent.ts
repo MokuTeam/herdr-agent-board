@@ -62,6 +62,7 @@ import { isSidebarPane } from '../../core/board-pane.ts'
 import { categoryFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
+import { codexChoiceDialog } from '../../core/dialogs/codex-input.ts'
 import {
   agyTrustDialog,
   importsDialog,
@@ -847,6 +848,11 @@ export async function spawnAgent(
   // Right after a slash command Claude can drop typed text, and a short turn can end before herdr
   // sees it working: both read as "agent_prompt_stalled". Text still on screen (or a pasted-text
   // chip) gets an Enter; text that vanished is typed again.
+  if (text && !o.resume && isCodex) {
+    const codexScreen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 5000).catch(() => '')
+    if (codexScreen && codexChoiceDialog(codexScreen))
+      throw new Error(`Codex in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
   if (text && isCodex) await codexBrief(pane, text, hint)
   else if (text) {
     let sent = false

@@ -37,6 +37,7 @@ import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
+import { codexChoiceDialog, startupDialogTitle } from '../../core/dialogs/codex-input.ts'
 import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
@@ -612,7 +613,21 @@ export function launchRunner({
       const agent = await agentNow(l)
       const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
       if (held) deadline = Math.max(deadline, held)
-      else if (ready(agent)) return agent
+      else if (ready(agent)) {
+        if (agent && !agent.session && (agent.kind === CLAUDE_AGENT || agent.kind === CODEX_AGENT)) {
+          const screen = await herdrText(['agent', 'read', paneOf(l), '--source', 'visible', '--ansi'], 3000).catch(
+            () => '',
+          )
+          if (screen && startupDialogTitle(screen, agent.kind)) {
+            if (l.state !== 'waiting') {
+              l.state = 'waiting'
+              step(l, 'dialog')
+            }
+            continue
+          }
+        }
+        return agent
+      }
     }
     throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
   }
@@ -783,6 +798,21 @@ export function launchRunner({
         }
       } catch (err) {
         deps.log(`launch ${l.name}: naming: ${messageOf(err)}`)
+      }
+    } else if (kind === CODEX_AGENT && l.message) {
+      let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+      if (screen && codexChoiceDialog(screen)) {
+        l.state = 'waiting'
+        step(l, 'dialog')
+        const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
+        while (screen && codexChoiceDialog(screen)) {
+          if (l.dismissed || l.closed || Date.now() >= deadline)
+            throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+          await pause(1500)
+          await agentNow(l)
+          screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+        }
+        l.state = 'starting'
       }
     }
     if (l.message) {
