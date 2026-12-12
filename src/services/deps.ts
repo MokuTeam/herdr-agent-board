@@ -62,7 +62,7 @@ export function defaultDeps(cfg: Config, log: (text: string) => void = () => {})
     codex: createCodexHome(),
     agy,
     agyFooter: createAgyFooterTracker(),
-    agyQuota: createAgyQuotaObserver(agy.turnOutcome),
+    agyQuota: createAgyQuotaObserver(agy.nativeQuota),
     profiles() {
       // A folder made or removed in the home folder shows within a minute; an edit at once.
       const listed = JSON.stringify(cfg.profiles ?? null)

@@ -566,7 +566,6 @@ export interface AgyQuotaTurn {
   terminal: string
   sequence: number
   before: string[]
-  eventStep?: number
-  working?: boolean
+  checked?: number
   event?: LostAccess
 }

@@ -125,7 +125,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           if (!access) continue
           active.set(item.key, lostAccessSignature(access))
           dirty = true
-          if (item.sleeping) continue
+          if (item.sleeping || access.source === 'agy-quota') continue
 
           const label = item.name || item.autoName || item.key.slice(0, 8)
           const line = item.question || lostAccessLine(access, null, t, now)
@@ -138,7 +138,6 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
             opts.log(`lost access notification: ${err instanceof Error ? err.message : String(err)}`)
           }
 
-          if (access.source === 'agy-quota') continue
           const notified = new Set<string>()
           const day = items.find(i => i.day && i.key !== item.key && !i.lostAccess)
           if (day) {

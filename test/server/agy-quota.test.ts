@@ -51,9 +51,9 @@ test('only the lower native warning and Error ID outside a blank composer count'
   }
 })
 
-for (const textualStop of [false, true])
+for (const nativeTime of [false, true])
   test(
-    `native quota ${textualStop ? 'with' : 'without'} textual Stop across delivery and recovery`,
+    `native quota ${nativeTime ? 'with' : 'without'} a native timestamp across delivery and recovery`,
     async () => {
       const box = await sandbox()
       mkdirSync(box.cards, { recursive: true })
@@ -87,7 +87,7 @@ for (const textualStop of [false, true])
           cwd: box.dir,
           agent_session: { kind: 'id', agent: 'agy', source: 'herdr:agy', value: session },
           state_change_seq: seq,
-          ...(status === 'done' && { completion_seq: seq }),
+          ...((status === 'done' || status === 'idle') && { completion_seq: seq }),
           revision: 23,
         }
         box.state({
@@ -157,44 +157,43 @@ for (const textualStop of [false, true])
       state(old, 2194)
       await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 4 })
       expect(card().agyTurnSteps).toBe(4)
-      state(old, 2260, 'working')
+      const reads = () => box.calls().filter(c => c[0] === 'pane' && c[1] === 'read' && c.includes('--ansi')).length
+      const boundaryReads = reads()
+      state(failed, 2260, 'working')
       let server = await board()
-      await until(() => box.calls().filter(c => c[0] === 'pane' && c[1] === 'read' && c.includes('--ansi')).length >= 2)
       await Bun.sleep(1250)
+      expect(reads()).toBe(boundaryReads)
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
       const at = Date.now()
-      const failedStep = plannerStep(4, at, ids, '', [])
-      put({
-        ...failedStep,
-        type: STEP.ERROR_MESSAGE,
-        payload: [
-          varintField(1, STEP.ERROR_MESSAGE),
-          varintField(4, STEP_STATUS.DONE),
-          messageField(24, [stringField(3, `ResourceExhausted: ${warning.slice(2)}`)]),
-        ],
-      })
-      if (textualStop) {
-        await hook('Stop', {
-          terminationReason: 'ERROR',
-          error:
-            'generating: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 70h10m2s.',
+      if (nativeTime) {
+        const failedStep = plannerStep(4, at, ids, '', [])
+        put({
+          ...failedStep,
+          type: STEP.ERROR_MESSAGE,
+          payload: [
+            varintField(1, STEP.ERROR_MESSAGE),
+            varintField(4, STEP_STATUS.DONE),
+            messageField(24, [stringField(3, `ResourceExhausted: ${warning.slice(2)}`)]),
+          ],
         })
-        state(failed, 2260, 'working')
-      } else {
-        state(failed, 2261)
       }
+      await hook('Stop', { terminationReason: 'ERROR', error: '' })
+      state(failed, 2265, nativeTime ? 'done' : 'idle')
       const items = async (): Promise<Item[]> => (await (await fetch(`${server.url}/api/board`)).json()).items
       const published = async () => (await items()).find(item => item.key === sid)
       await until(() => card().agyQuotaTurn?.event)
       const event = card().agyQuotaTurn?.event
-      expect(event?.at).toBe(at)
-      expect(event?.resetsAt).toBe(at + (70 * 3600 + 10 * 60 + 2) * 1000)
+      expect(event?.resetsAt).toBe(nativeTime ? at + (70 * 3600 + 10 * 60 + 2) * 1000 : null)
+      expect(reads()).toBe(boundaryReads + 1)
       await until(async () => (await published())?.attention === 'access')
       expect(await published()).toMatchObject({ column: 'me', wait: 'Older wait', lostAccess: event })
       await hook('Stop', { terminationReason: 'ERROR', error: '' })
       expect(card().agyQuotaTurn?.event).toEqual(event)
       const translator = Object.assign((key: string) => key, { lang: 'en' as const })
-      if (!event?.resetsAt) throw new Error('expected a persisted reset')
-      expect(lostAccessLine(event, null, translator, event.resetsAt + 1)).toBe('access.agyQuotaPassed')
+      if (!event) throw new Error('expected a persisted event')
+      if (event.resetsAt)
+        expect(lostAccessLine(event, null, translator, event.resetsAt + 1)).toBe('access.agyQuotaPassed')
+      expect(box.calls().some(call => call[0] === 'notification' && call[1] === 'show')).toBe(false)
 
       const schedule = join(dirname(box.cards), 'schedule')
       mkdirSync(schedule, { recursive: true })
@@ -219,6 +218,7 @@ for (const textualStop of [false, true])
       await until(async () => (await published())?.attention === 'access')
       expect((await published())?.lostAccess).toEqual(event)
       expect(runs()).toHaveLength(1)
+      expect(reads()).toBe(boundaryReads + 1)
 
       state(failed, 2261, 'done', other)
       await until(async () => (await items()).some(item => item.key === other))
@@ -229,24 +229,32 @@ for (const textualStop of [false, true])
       state(failed, 2261)
       await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 7 }, true)
       expect(card().agyTurnSteps).toBe(7)
-      state([banner(third), composer].join('\n'), 2270, 'working')
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
       await hook('Stop', { terminationReason: 'NO_TOOL_CALL', error: '' })
       await hook('Stop', { terminationReason: 'ERROR', error: '' })
-      await until(async () => (await published())?.lostAccess?.at === event.at)
-      expect(card().agyQuotaTurn?.event).toEqual(event)
-      put(plannerStep(7, Date.now(), ids, 'Fixture success', []))
-      state(composer, 2271)
-      await until(async () => !!(await published()) && !(await published())?.lostAccess)
-      expect(card().agyQuotaTurn).toBeUndefined()
-      expect((await published())?.column).toBe('ext')
-      await hook('Stop', { terminationReason: 'ERROR', error: '' })
-      state(failed, 2271)
+      await until(async () => (await published())?.column === 'ext')
+      const nextBoundary = reads()
+      state('', 2271)
+      await until(() => reads() === nextBoundary + 1)
+      state([banner(third), composer].join('\n'), 2271)
+      await Bun.sleep(1250)
+      expect(reads()).toBe(nextBoundary + 1)
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
       server.proc.kill()
       await server.proc.exited
       server = await board()
       await until(async () => (await published())?.column === 'ext')
-      expect(card().agyQuotaTurn).toBeUndefined()
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
+      expect(reads()).toBe(nextBoundary + 1)
       expect((await published())?.lostAccess).toBeUndefined()
+      state(composer, 2271)
+      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 10 })
+      const lastBoundary = reads()
+      state(failed, 2290)
+      await until(() => reads() === lastBoundary + 1)
+      await until(() => card().agyQuotaTurn?.checked === 2290)
+      await Bun.sleep(200)
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
     },
     { timeout: 18_000 },
   )

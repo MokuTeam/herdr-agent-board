@@ -34,7 +34,7 @@ export interface AgyHome {
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
   userInputAt(session: string, digest: string, since?: number): number | undefined
-  turnOutcome(session: string, startStep: number): AgyTurnOutcome | undefined
+  nativeQuota(session: string, startStep: number): AgyNativeQuota | undefined
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
   sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
@@ -53,7 +53,10 @@ export interface AgyHome {
   searchHistory(cwd: string, query: string | null, excludeSession?: string | null): Promise<HistoryResult>
 }
 
-export type AgyTurnOutcome = { kind: 'quota'; at: number | null; resetMs: number | null } | { kind: 'success' }
+interface AgyNativeQuota {
+  at: number | null
+  resetMs: number | null
+}
 
 interface SummaryRow {
   conversation_id: string
@@ -160,7 +163,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     }
   }
 
-  function turnOutcome(session: string, startStep: number): AgyTurnOutcome | undefined {
+  function nativeQuota(session: string, startStep: number): AgyNativeQuota | undefined {
     const path = conversationDbPath(session)
     if (!path) return
     try {
@@ -173,20 +176,14 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
             AND NOT EXISTS (SELECT 1 FROM steps WHERE idx >= ? AND step_type = ?)
           ORDER BY idx DESC LIMIT 1`)
         .get(startStep, STEP.PLANNER_RESPONSE, STEP.ERROR_MESSAGE, startStep, STEP.USER_INPUT) as AgyStepRow | null
-      if (!row || row.status !== STEP_STATUS.DONE) return
+      if (row?.idx !== startStep || row.status !== STEP_STATUS.DONE || row.step_type !== STEP.ERROR_MESSAGE) return
       const step = decodeStep(row)
-      const view = readStep(step)
-      if (row.step_type === STEP.ERROR_MESSAGE) {
-        const error = agyStepError(step)
-        if (
-          row.idx === startStep &&
-          /ResourceExhausted|RESOURCE_EXHAUSTED/i.test(error) &&
-          error.includes('Individual quota reached. Please upgrade your subscription to increase your limits.')
-        )
-          return { kind: 'quota', at: view.at, resetMs: agyQuotaReset(error) }
-      } else if (view.content.kind === 'planner' && view.content.text.trim() && !view.content.calls.length) {
-        return { kind: 'success' }
-      }
+      const error = agyStepError(step)
+      if (
+        /ResourceExhausted|RESOURCE_EXHAUSTED/i.test(error) &&
+        error.includes('Individual quota reached. Please upgrade your subscription to increase your limits.')
+      )
+        return { at: readStep(step).at, resetMs: agyQuotaReset(error) }
     } catch {
       return
     }
@@ -588,7 +585,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     transcriptPath,
     conversationDbPath,
     userInputAt,
-    turnOutcome,
+    nativeQuota,
     hasConversation,
     transcriptInfo,
     sessionThread,
