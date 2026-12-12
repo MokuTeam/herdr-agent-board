@@ -82,8 +82,15 @@ import { Panel } from '../panel/Panel.tsx'
 import { EntryEditor } from './EntryEditor.tsx'
 import { TimeSpanView } from './TimeSpanView.tsx'
 
-/** The board said no: its words are the message. */
-class Refused extends Error {}
+/** The board said no: its words are the message (`ahead`: refused by the one-day guard, `future: true` gets past it). */
+class Refused extends Error {
+  constructor(
+    message: string,
+    readonly ahead = false,
+  ) {
+    super(message)
+  }
+}
 
 /** A line's state in a system at a glance, beside the system's name. */
 const MARK_GLYPHS: Record<MarkState, string> = { entered: '✓', partly: '◐', not: '○', changed: '!' }
@@ -193,7 +200,7 @@ export function TimePanel({ open, onClose, client, onClient }: TimePanelProps) {
   type Open = { id: string; base: Entry; reload: number; draft?: Draft }
   const [editing, setEditing] = useState<Open | 'new' | null>(null)
   const [busy, setBusy] = useState(false)
-  const [editError, setEditError] = useState<string | null>(null)
+  const [editError, setEditError] = useState<{ text: string; ahead: boolean } | null>(null)
   /**
    * What was typed in an editor that closed without Save or Cancel (another entry tapped, Add entry,
    * the day or the client changed, midnight): back when the same entry (or a new one on the same
@@ -221,13 +228,25 @@ export function TimePanel({ open, onClose, client, onClient }: TimePanelProps) {
    */
   const post = async (body: Record<string, unknown>): Promise<Entry> => {
     const res = await postJson('/api/time', body)
-    const reply = (await replyOf(res)) as { ok?: boolean; error?: string; code?: string; entry?: Entry }
+    const reply = (await replyOf(res)) as {
+      ok?: boolean
+      error?: string
+      code?: string
+      ahead?: boolean
+      entry?: Entry
+    }
     if (!res.ok || reply.ok === false || !reply.entry) {
-      const own =
-        reply.code && ['changedSince', 'removed', 'gone'].includes(reply.code) ? `time.web.${reply.code}` : null
+      const reload = Boolean(reply.code && ['changedSince', 'removed', 'gone'].includes(reply.code))
+      const own = reload
+        ? `time.web.${reply.code}`
+        : reply.code === 'whenRange'
+          ? reply.ahead
+            ? 'time.web.whenFuture'
+            : 'time.web.whenRange'
+          : null
       // changed or gone since: the day as it is now first, so the editor can offer Reload at once
-      if (own) await ask(shownDate.current)
-      throw new Refused(own ? t(own) : reply.error || t('err.status', { code: res.status }))
+      if (reload) await ask(shownDate.current)
+      throw new Refused(own ? t(own) : reply.error || t('err.status', { code: res.status }), reply.ahead === true)
     }
     await ask(shownDate.current)
     return reply.entry
@@ -247,18 +266,21 @@ export function TimePanel({ open, onClose, client, onClient }: TimePanelProps) {
       await fn()
       setEditing(null)
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : String(err))
+      setEditError({
+        text: err instanceof Error ? err.message : String(err),
+        ahead: err instanceof Refused && err.ahead,
+      })
     } finally {
       setBusy(false)
     }
   }
-  const save = (base: Entry, d: Draft) =>
+  const save = (base: Entry, d: Draft, future = false) =>
     run(async () => {
       const ch = changesOf(base, d)
       if (!ch) throw new Error(t('time.edit.badTime'))
       let now: Entry = base
       if (ch.edit) {
-        now = await post(ch.edit)
+        now = await post(future ? { ...ch.edit, future: true } : ch.edit)
         // saved so far: the editor holds the entry as it now is (a move refused after this is the
         // move's, not a change from elsewhere), its draft as typed
         setEditing(x => (x !== null && x !== 'new' && x.id === base.id ? { ...x, base: now } : x))
@@ -266,15 +288,16 @@ export function TimePanel({ open, onClose, client, onClient }: TimePanelProps) {
         if (k) kept.current.set(base.id, { ...k, base: now })
       }
       // the move says the revision the edit left
-      if (ch.move) now = await post({ op: 'move', id: base.id, rev: now.rev, date: ch.move })
+      if (ch.move)
+        now = await post({ op: 'move', id: base.id, rev: now.rev, date: ch.move, ...(future && { future: true }) })
       forget(base.id)
       followed(now)
     })
-  const add = (d: Draft) =>
+  const add = (d: Draft, future = false) =>
     run(async () => {
       const body = addOf(d)
       if (!body) throw new Error(t('time.edit.badTime'))
-      const made = await post(body)
+      const made = await post(future ? { ...body, future: true } : body)
       forget(`new:${shownDate.current}`)
       followed(made)
     })
@@ -458,13 +481,14 @@ export function TimePanel({ open, onClose, client, onClient }: TimePanelProps) {
         .map(x => x.title)}
       by={byOf(base)}
       busy={busy}
-      error={editError}
+      error={editError?.text ?? null}
+      errorAhead={editError?.ahead}
       stale={now.rev !== base.rev}
       onReload={() => {
         forget(base.id)
         open1({ id: base.id, base: now, reload: reload + 1 })
       }}
-      onSave={d => void save(base, d)}
+      onSave={(d, future) => void save(base, d, future)}
       onDelete={() => void remove(base)}
       onCancel={() => {
         forget(base.id)
@@ -768,8 +792,9 @@ export function TimePanel({ open, onClose, client, onClient }: TimePanelProps) {
                       tags={shown?.tags}
                       billableDefault={billableDefault}
                       busy={busy}
-                      error={editError}
-                      onSave={d => void add(d)}
+                      error={editError?.text ?? null}
+                      errorAhead={editError?.ahead}
+                      onSave={(d, future) => void add(d, future)}
                       onCancel={() => {
                         forget(`new:${date}`)
                         open1(null)
