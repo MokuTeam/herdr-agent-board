@@ -201,6 +201,28 @@ interface ContextFile {
   effort: string | null | undefined
 }
 
+const STARTUP_DIALOG_CACHE_MS = 3000
+const startupDialogCache = new Map<
+  string,
+  { terminal: string; session: string | null; at: number; title: string | null }
+>()
+
+async function cachedStartupDialog(
+  pane: string,
+  agent: 'claude' | 'codex',
+  terminal: string,
+  session: string | null,
+  now: number,
+): Promise<string | null> {
+  const hit = startupDialogCache.get(pane)
+  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
+    return hit.title
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+  const title = screen ? startupDialogTitle(screen, agent) : null
+  startupDialogCache.set(pane, { terminal, session, at: now, title })
+  return title
+}
+
 const contextCache = new Map<string, { mtimeMs: number; data: ContextFile }>() // session -> file
 
 function asContextFile(value: unknown): ContextFile {
@@ -630,6 +652,35 @@ export async function collect(
     if (s.pane && s.session && !asleepByPane.has(s.pane)) asleepByPane.set(s.pane, s)
   }
 
+  // Probe startup dialogs in parallel only for blocked/waking Claude/Codex panes without native SID,
+  // with a short per-pane cache keyed by terminal_id + session (#1252).
+  const dialogTitles = new Map<string, string>()
+  const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
+  for (const p of snap.panes) {
+    if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
+    if (p.agent_session?.value) continue
+    const s = asleepByPane.get(p.pane_id)
+    const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
+    const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    if (waking || st === 'blocked')
+      probeList.push({
+        pane: p.pane_id,
+        agent: p.agent,
+        terminal: p.terminal_id ?? '',
+        session: waking?.session ?? null,
+      })
+  }
+  if (probeList.length) {
+    const titles = await Promise.all(
+      probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now)),
+    )
+    for (let i = 0; i < probeList.length; i++) {
+      const item = probeList[i]
+      const title = titles[i]
+      if (item && title) dialogTitles.set(item.pane, title)
+    }
+  }
+
   for (const p of snap.panes) {
     if (!p.agent) continue
     const agyPane = p.agent === AGY_AGENT
@@ -654,17 +705,8 @@ export async function collect(
     seen.add(key)
     const reg = session ? live.get(session)?.session : null
     let status: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
-    let startupDialog = ''
-    if (!rawSession && (p.agent === 'claude' || p.agent === CODEX_AGENT) && (waking || status === 'blocked')) {
-      const screen = await herdrText(['agent', 'read', p.pane_id, '--source', 'visible', '--ansi'], 3000).catch(
-        () => '',
-      )
-      const title = screen ? startupDialogTitle(screen, p.agent) : null
-      if (title) {
-        status = 'blocked'
-        startupDialog = title
-      }
-    }
+    const startupDialog = dialogTitles.get(p.pane_id) ?? ''
+    if (startupDialog) status = 'blocked'
     if (agyPane && status !== 'blocked' && meta?.runningSubagent) status = 'working'
     const footerRemaining = meta?.footerCount ? meta.footerCount - (meta.info?.daemonBgTasks?.length ?? 0) : 0
     const bgTasks = agyPane

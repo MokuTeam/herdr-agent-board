@@ -6,22 +6,30 @@ import { choiceDialog, nonDimText, stripAnsi } from './input-box.ts'
 
 // "› 1. Yes, proceed": the same mark in front of the highlighted option of a dialog.
 const OPTION = /^\d+\.\s/
-const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
+const HOW_TO_ANSWER =
+  /\b(?:enter to (?:confirm|select|continue|submit)|esc(?:ape)? to (?:cancel|close|start without it))\b/i
 const CODEX_CHOICE = /^\s*›\s*\S/
+const COMPOSER_FOOTER = /\b(?:esc(?:ape)? to interrupt|\? for shortcuts|context left)\b/i
 
 /**
  * Whether a Codex pane shows a startup/model/trust chooser dialog rather than its normal composer:
- * a choice marked `›` with an answer footer ("Enter to confirm · Esc to cancel", etc.) among the
- * last three non-empty lines, or a numbered option (`› 1. ...`).
+ * a numbered option (`› 1. ...`), or a non-dim choice marked `›` with a confirmation footer
+ * ("Enter to confirm · Esc to cancel", etc.) among the last three non-empty lines and no normal
+ * composer/working footer ("esc to interrupt", "? for shortcuts", "context left").
  */
 export function codexChoiceDialog(ansiScreen: unknown): boolean {
-  const lines = stripAnsi(String(ansiScreen ?? ''))
-    .split(/\r?\n/)
-    .filter(l => l.trim())
+  const rawLines = String(ansiScreen ?? '').split(/\r?\n/)
+  const lines = rawLines.map(stripAnsi).filter(l => l.trim())
+  if (lines.slice(-4).some(l => COMPOSER_FOOTER.test(l))) return false
+  const lastChoiceRaw = [...rawLines].reverse().find(l => CODEX_CHOICE.test(stripAnsi(l)))
+  if (!lastChoiceRaw) return false
+  const choiceText = nonDimText(lastChoiceRaw)
+    .replace(/^\s*›\s?/, '')
+    .trim()
+  if (!choiceText) return false
+  if (OPTION.test(choiceText)) return true
   const how = lines.findIndex((l, i) => i >= lines.length - 3 && HOW_TO_ANSWER.test(l))
-  if (how > 0 && lines.slice(0, how).some(l => CODEX_CHOICE.test(l))) return true
-  const lastChoice = [...lines].reverse().find(l => CODEX_CHOICE.test(l))
-  return lastChoice !== undefined && OPTION.test(lastChoice.replace(/^\s*›\s?/, '').trim())
+  return how > 0 && lines.slice(0, how).some(l => CODEX_CHOICE.test(l))
 }
 
 /**

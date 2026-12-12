@@ -548,6 +548,24 @@ export function launchRunner({
     await openLaunchTab(l, ws, !existing)
   }
 
+  /** Shared wait loop for a confirmed Codex startup/model chooser (#1252). */
+  async function waitPastCodexDialog(l: Launch, pane: string): Promise<void> {
+    let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+    if (!screen || !codexChoiceDialog(screen)) return
+    l.state = 'waiting'
+    step(l, 'dialog')
+    const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
+    // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
+    while (!screen || codexChoiceDialog(screen)) {
+      if (l.dismissed || l.closed || Date.now() >= deadline)
+        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      await pause(1500)
+      await agentNow(l)
+      screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+    }
+    l.state = 'starting'
+  }
+
   /** Claude's /rename and the first message, once the agent herdr started waits for input. */
   async function nameAndBrief(l: Launch, kind: string): Promise<void> {
     const pane = paneOf(l)
@@ -555,15 +573,19 @@ export function launchRunner({
     let left = false
     if (kind === 'claude' && !l.resume) {
       step(l, 'rename')
-      // Wait out any startup dialog (e.g. Code Mode) BEFORE the first /rename so zero input is sent
-      // while the dialog is open (#1252).
+      // Wait out any startup dialog (e.g. Code Mode) BEFORE the first /rename when a message follows;
+      // without a message, skip /rename if a dialog is up so zero input is typed into it (#1252).
+      let skipRename = false
       if (l.message) await pastDialog(l, pane, 'rename')
+      else skipRename = (await screenNow(pane))?.kind === 'dialog'
       // The name is cosmetic and Claude runs by now: a herdr error here must not mark the launch
       // failed, or a retry would start a second session.
-      const renamed = await claudeRename(pane, l.name).catch(err => {
-        deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
-        return false
-      })
+      const renamed = skipRename
+        ? false
+        : await claudeRename(pane, l.name).catch(err => {
+            deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
+            return false
+          })
       // A /rename Claude did not take may still be in its box: the message would go with it as
       // one, the name eating it (#479). Asked only when no rename showed; a box herdr cannot show
       // (null) is taken for empty, as before. A dialog there is waited out first (pastDialog), and
@@ -581,20 +603,7 @@ export function launchRunner({
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
     } else if (kind === CODEX_AGENT && l.message) {
-      let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
-      if (screen && codexChoiceDialog(screen)) {
-        l.state = 'waiting'
-        step(l, 'dialog')
-        const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
-        while (!screen || codexChoiceDialog(screen)) {
-          if (l.dismissed || l.closed || Date.now() >= deadline)
-            throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
-          await pause(1500)
-          await agentNow(l)
-          screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
-        }
-        l.state = 'starting'
-      }
+      await waitPastCodexDialog(l, pane)
     }
     if (l.message) {
       step(l, 'message')
@@ -818,21 +827,7 @@ export function launchRunner({
         deps.log(`launch ${l.name}: naming: ${messageOf(err)}`)
       }
     } else if (kind === CODEX_AGENT && l.message) {
-      let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
-      if (screen && codexChoiceDialog(screen)) {
-        l.state = 'waiting'
-        step(l, 'dialog')
-        const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
-        // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
-        while (!screen || codexChoiceDialog(screen)) {
-          if (l.dismissed || l.closed || Date.now() >= deadline)
-            throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
-          await pause(1500)
-          await agentNow(l)
-          screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
-        }
-        l.state = 'starting'
-      }
+      await waitPastCodexDialog(l, pane)
     }
     if (l.message) {
       step(l, 'message')

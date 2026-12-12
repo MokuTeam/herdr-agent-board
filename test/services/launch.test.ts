@@ -1556,6 +1556,23 @@ test('Codex launch with reported idle + model chooser holds before brief, ignore
   assert.deepEqual(promptsSent(box), ['wA:p9 Run checks.'])
 }, 30_000)
 
+test('fresh Claude launch without a brief skips /rename when Code Mode dialog is up (#1252)', async () => {
+  const { box, launched, started } = await boardServer(VIA_HERDR)
+  const dir = join(box.dir, 'no-brief')
+  mkdirSync(dir)
+  box.state({ ...HERDR, 'pane read': { text: CODE_MODE }, 'agent read': { text: CODE_MODE } })
+  const id = await started({
+    name: 'Quiet one',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+  })
+  const l = await launched(id)
+  assert.equal(l.state, 'done', l.error)
+  // Zero /rename and zero Enter sent into the open Code Mode dialog.
+  assert.deepEqual(promptsSent(box), [])
+}, 30_000)
+
 test('a dialog held at the start is dropped with its tab; a start with no first message is not held for its name (#602)', async () => {
   const { box, board, post, started } = await boardServer(VIA_HERDR)
   const dir = join(box.dir, 'node project')
