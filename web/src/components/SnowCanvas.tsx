@@ -926,6 +926,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let drainAt = 0
     let pendingTime = 0
     let nextSettlePaint = 0
+    let nextHeapPaint = 0
     let lastAwakeAt = performance.now()
     let measureQueued = false
     let resizeRaf = 0
@@ -1076,7 +1077,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
      * The tiles that changed: painted by the model, put on the layer. With `most`, at most that many
      * and for no longer than a frame can spare; the rest are drawn in the frames after it.
      */
-    const drawHeaps = (most?: number, frameMs = 0) => {
+    const drawHeaps = (most?: number, frameMs = 0, maxBudgetMs = Number.POSITIVE_INFINITY) => {
       if (!world.dirtyLen && !world.wiped) return
       if (world.wiped) {
         heapCtx.clearRect(0, 0, heapCanvas.width, heapCanvas.height)
@@ -1084,7 +1085,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         else occupied.fill(0)
         world.wiped = false
       }
-      const until = performance.now() + tileBudget(frameMs)
+      const until = performance.now() + Math.min(tileBudget(frameMs), maxBudgetMs)
       const bandTopPx = Math.round(bandTop * heapPx)
       drainDirty(
         world,
@@ -1138,7 +1139,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const bandCssH = heapCanvas.height / heapPx
       const from = delta > 0 && !world.wiped ? top + bandCssH - delta : top
       const to = delta < 0 && !world.wiped ? top - delta : top + bandCssH
-      markAllDirty(world, from / size, Math.min(world.tilesY, to / size))
+      markAllDirty(world, Math.floor(from / size), Math.min(world.tilesY, Math.ceil(to / size)))
       if (iciclesOnRef.current) {
         const deltaIcePx = Math.round(delta * icicleDpr)
         const layer = icicleSprites.layer
@@ -1736,9 +1737,11 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       icicles.nowMs = Date.now()
       const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
+      let paintedIce = false
       if (due) {
         if (iciclesActive && icicles.staticDirty && icicleCtx) {
           paintIce()
+          paintedIce = true
         }
         ensureOverlaySize()
         const masterAlpha = smoothFade(world.fade)
@@ -1747,19 +1750,29 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         if (iciclesActive && !icicles.still && iciclesHasDynamic(icicles))
           drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha, icicleDpr)
       }
-      // Preserve urgent tiles on every frame. Coalesce only small, passive changes. A large
-      // slide, the frog, a moving card or new layout must never wait for a settling batch.
+      // Preserve urgent tiles on every frame; pace off-band scroll strips, mass shifts, and passive
+      // settling, and defer non-urgent heap commits on frames that already repainted static ice.
       if (world.dirtyLen || world.wiped) {
-        const settling =
-          !frogBusy &&
-          !world.sprayCount &&
-          !world.riders.length &&
-          !world.wiped &&
-          world.nextLen <= TILE &&
-          world.dirtyLen <= TILES_PER_FRAME / 4
-        const paint = !settling || now >= nextSettlePaint
-        if (paint) nextSettlePaint = settling ? now + SETTLE_PAINT_MS : 0
-        drawHeaps(paint ? TILES_PER_FRAME : 0, gap)
+        const urgent = frogBusy || world.sprayCount > 0 || world.riders.length > 0 || world.wiped
+        if (urgent) {
+          nextSettlePaint = 0
+          nextHeapPaint = 0
+          drawHeaps(TILES_PER_FRAME, gap)
+        } else if (paintedIce) {
+          drawHeaps(0, gap)
+        } else if (clock.scrolling) {
+          const paint = now >= nextHeapPaint
+          if (paint) nextHeapPaint = now + 64
+          drawHeaps(paint ? 48 : 0, gap, 1.5)
+        } else if (world.nextLen <= TILE && world.dirtyLen <= TILES_PER_FRAME / 4) {
+          const paint = now >= nextSettlePaint
+          if (paint) nextSettlePaint = now + SETTLE_PAINT_MS
+          drawHeaps(paint ? TILES_PER_FRAME : 0, gap)
+        } else {
+          const paint = now >= nextHeapPaint
+          if (paint) nextHeapPaint = now + 64
+          drawHeaps(paint ? 80 : 0, gap, 2.5)
+        }
       }
       return true
     }
@@ -1948,8 +1961,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const top = (window.scrollY || 0) - origin.y
       for (let n = 1; n <= steps; n++) {
         const t = n / steps
-        if (brushSnow(world, e.clientX - dx * (1 - t) + left, e.clientY - dy * (1 - t) + top, BRUSH_RADIUS_PX, dir))
+        if (brushSnow(world, e.clientX - dx * (1 - t) + left, e.clientY - dy * (1 - t) + top, BRUSH_RADIUS_PX, dir)) {
           nextSettlePaint = 0
+          nextHeapPaint = 0
+        }
       }
     }
 
