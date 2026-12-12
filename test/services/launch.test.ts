@@ -1497,13 +1497,63 @@ test("herdr's own start, the name not taken: a dialog in its place holds the fir
   })
   const held = await launchState(board, id, l => l?.state === 'waiting', 'the dialog did not hold the start')
   assert.equal(held.step, 'dialog')
-  // herdr's start called it ready, so its name went before the board read the screen, as before.
-  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one'])
+  // Zero input before the dialog is answered (#1252): neither /rename nor the first message.
+  assert.deepEqual(promptsSent(box), [])
   box.state({ ...state, 'agent read': { text: SCREEN('') }, 'pane read': { text: 'Session renamed to: Fresh one' } })
   const l = await launched(id)
   assert.equal(l.state, 'done', l.error)
-  // The name typed while the dialog was up went to the dialog: it is typed once more, then the message.
-  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
+  // After the dialog is answered, /rename goes once, then the first message once.
+  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
+}, 30_000)
+
+test('Codex launch with reported idle + model chooser holds before brief, ignores unavailable read, then sends brief once (#1252)', async () => {
+  const { box, board, launched, started } = await boardServer({ launch: { agent: 'codex' } })
+  const dir = join(box.dir, 'codex project')
+  mkdirSync(dir)
+  const chooser = [
+    '  GPT-5.6 Sol retires on December 23, 2026.',
+    '  Switch to GPT-6.2 Sol to continue working in Codex.',
+    '',
+    '  › Switch to GPT-6.2 Sol (recommended)',
+    '    Keep current model for now',
+    '',
+    '  Enter to confirm · Esc to cancel',
+  ].join('\n')
+  const state = {
+    ...HERDR,
+    'agent start': {
+      result: {
+        agent: { agent: 'codex', pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', agent_status: 'idle' },
+      },
+    },
+    'agent get': {
+      result: {
+        agent: { agent: 'codex', pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', agent_status: 'idle' },
+      },
+    },
+    'agent read': { text: chooser },
+  }
+  box.state(state)
+  const id = await started({
+    name: 'Codex fresh',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+    message: 'Run checks.',
+  })
+  const held = await launchState(board, id, l => l?.state === 'waiting', 'the Codex chooser did not hold the start')
+  assert.equal(held.step, 'dialog')
+  assert.equal(held.pane, 'wA:p9')
+  assert.deepEqual(promptsSent(box), [])
+  // An unavailable read while the chooser was confirmed must NOT be treated as answered.
+  box.state({ ...state, 'agent read': { text: '' } })
+  await Bun.sleep(100)
+  assert.deepEqual(promptsSent(box), [])
+  // Once the composer is back, the brief is sent exactly once.
+  box.state({ ...state, 'agent read': { text: '› ' } })
+  const l = await launched(id)
+  assert.equal(l.state, 'done', l.error)
+  assert.deepEqual(promptsSent(box), ['wA:p9 Run checks.'])
 }, 30_000)
 
 test('a dialog held at the start is dropped with its tab; a start with no first message is not held for its name (#602)', async () => {

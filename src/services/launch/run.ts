@@ -555,6 +555,9 @@ export function launchRunner({
     let left = false
     if (kind === 'claude' && !l.resume) {
       step(l, 'rename')
+      // Wait out any startup dialog (e.g. Code Mode) BEFORE the first /rename so zero input is sent
+      // while the dialog is open (#1252).
+      if (l.message) await pastDialog(l, pane, 'rename')
       // The name is cosmetic and Claude runs by now: a herdr error here must not mark the launch
       // failed, or a retry would start a second session.
       const renamed = await claudeRename(pane, l.name).catch(err => {
@@ -577,6 +580,21 @@ export function launchRunner({
     } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
+    } else if (kind === CODEX_AGENT && l.message) {
+      let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+      if (screen && codexChoiceDialog(screen)) {
+        l.state = 'waiting'
+        step(l, 'dialog')
+        const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
+        while (!screen || codexChoiceDialog(screen)) {
+          if (l.dismissed || l.closed || Date.now() >= deadline)
+            throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+          await pause(1500)
+          await agentNow(l)
+          screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+        }
+        l.state = 'starting'
+      }
     }
     if (l.message) {
       step(l, 'message')
@@ -805,7 +823,8 @@ export function launchRunner({
         l.state = 'waiting'
         step(l, 'dialog')
         const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
-        while (screen && codexChoiceDialog(screen)) {
+        // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
+        while (!screen || codexChoiceDialog(screen)) {
           if (l.dismissed || l.closed || Date.now() >= deadline)
             throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
           await pause(1500)

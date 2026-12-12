@@ -788,6 +788,19 @@ export async function spawnAgent(
 
   const agent = await nameInHerdr(pane, o.name, ticketNames)
 
+  // Check for a startup dialog (e.g. Claude Code Mode, Codex model chooser) BEFORE sending /rename
+  // or the brief, so zero input is typed into an open dialog (#1252).
+  if (!o.resume && kind === 'claude') {
+    const shown = await screenNow(pane)
+    if (shown?.kind === 'dialog')
+      throw new Error(`Claude in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
+  if (!o.resume && isCodex) {
+    const codexScreen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 5000).catch(() => '')
+    if (codexScreen && codexChoiceDialog(codexScreen))
+      throw new Error(`Codex in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
+
   // /rename runs locally, no turn: herdr never sees it working and calls the prompt stalled. The
   // name is cosmetic and Claude runs by now: no failure for it, or a retry would start a second one.
   // A resumed session keeps the name it had.
