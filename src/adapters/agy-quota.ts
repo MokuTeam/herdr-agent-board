@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { AGY_AGENT, type AgyQuotaTurn } from '../core/agy.ts'
 import { agyQuotaScreen } from '../core/dialogs/agy-dialogs.ts'
+import { stripAnsi } from '../core/dialogs/input-box.ts'
 import type { LostAccess } from '../core/lost-access.ts'
 import type { AgyHome } from './agy-home.ts'
 import { readCard, rewriteCard, updateCard } from './cards.ts'
@@ -24,22 +25,17 @@ function exact(p: HerdrPane | null, pane: string, sid: string, terminal?: string
 }
 
 async function screen(pane: string, sid: string, first: HerdrPane, read = readScreen, agent = readAgent) {
-  try {
-    const ansi = await read(pane)
-    const last = await agent(pane)
-    if (
-      !exact(last, pane, sid, first.terminal_id) ||
-      last.state_change_seq !== first.state_change_seq ||
-      last.completion_seq !== first.completion_seq ||
-      last.revision !== first.revision ||
-      last.agent_status !== first.agent_status ||
-      !ansi.trim()
-    )
-      return null
-    return agyQuotaScreen(ansi)
-  } catch {
+  const ansi = await read(pane).catch(() => undefined)
+  const last = await agent(pane).catch(() => null)
+  if (
+    !exact(last, pane, sid, first.terminal_id) ||
+    last.state_change_seq !== first.state_change_seq ||
+    last.completion_seq !== first.completion_seq ||
+    last.revision !== first.revision ||
+    last.agent_status !== first.agent_status
+  )
     return null
-  }
+  return ansi && stripAnsi(ansi).trim() ? agyQuotaScreen(ansi) : undefined
 }
 
 /** Publish a pending start before doing I/O, so a failed read or late result cannot leave the old turn active. */
@@ -101,18 +97,15 @@ export function createAgyQuotaObserver(
   }
 
   async function check(turn: AgyQuotaTurn, sid: string, seq: number, onChange?: () => void): Promise<void> {
-    // Claim before reading, so polls and restarts cannot retry the completed turn, even on I/O failure.
+    // A durable claim consumes the attempt before I/O, including across restart.
+    let firstAttempt = false
     if (
       !rewriteCard(sid, card => {
         const current = card?.agyQuotaTurn
-        if (
-          card?.agyQuotaStep !== turn.step ||
-          !sameTurn(current, turn) ||
-          current.checked !== undefined ||
-          current.event
-        )
-          return
-        return { ...card, agyQuotaTurn: { ...current, checked: seq } }
+        if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.event) return
+        firstAttempt = current.checked === undefined
+        if (!firstAttempt && (current.checked !== seq || !current.retryScreen)) return
+        return { ...card, agyQuotaTurn: { ...current, checked: seq, retryScreen: false } }
       })
     )
       return
@@ -120,6 +113,16 @@ export function createAgyQuotaObserver(
     const first = await agent(turn.pane)
     if (!exact(first, turn.pane, sid, turn.terminal) || completion(first, turn) !== seq) return
     const visible = await screen(turn.pane, sid, first, read, agent)
+    if (visible === undefined && firstAttempt) {
+      // Only an unavailable screen on the same completion earns one more attempt.
+      rewriteCard(sid, card => {
+        const current = card?.agyQuotaTurn
+        if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.checked !== seq || current.event)
+          return
+        return { ...card, agyQuotaTurn: { ...current, retryScreen: true } }
+      })
+      return
+    }
     const banner = visible?.bottom
     if (!banner) return
     const error = digest(banner.id)
@@ -154,9 +157,9 @@ export function createAgyQuotaObserver(
     if (saved) onChange?.()
   }
   return (turn: AgyQuotaTurn, pane: HerdrPane, sid: string, onChange?: () => void): void => {
-    if (turn.event || turn.checked !== undefined || !exact(pane, turn.pane, sid, turn.terminal)) return
+    if (turn.event || !exact(pane, turn.pane, sid, turn.terminal)) return
     const seq = completion(pane, turn)
-    if (seq !== undefined)
+    if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
       void Promise.resolve()
         .then(() => check(turn, sid, seq, onChange))
         .catch(() => {})
