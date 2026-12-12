@@ -568,5 +568,6 @@ export interface AgyQuotaTurn {
   before: string[]
   checked?: number
   retryScreen?: boolean
+  eventStep?: number
   event?: LostAccess
 }

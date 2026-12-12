@@ -42,8 +42,7 @@ async function screen(pane: string, sid: string, first: HerdrPane, read = readSc
 export async function beginAgyQuota(pane: string, sid: string, step: number): Promise<void> {
   const started = updateCard(sid, card => {
     if (step <= (card?.agyQuotaStep ?? -1)) return
-    const { agyQuotaTurn: _old, ...rest } = card ?? { key: sid }
-    return { ...rest, agyQuotaStep: step }
+    return { ...(card ?? { key: sid }), agyQuotaStep: step }
   })
   if (!started) return
   const agent = await readAgent(pane).catch(() => null)
@@ -60,7 +59,19 @@ export async function beginAgyQuota(pane: string, sid: string, step: number): Pr
   if (!boundary) return
   updateCard(sid, card => {
     if (card?.agyQuotaStep !== step) return
-    return { ...card, agyQuotaTurn: { step, pane, terminal, sequence, before: boundary.ids.map(digest) } }
+    const prior = card.agyQuotaTurn
+    const event = prior?.pane === pane && prior.terminal === terminal && prior.event
+    return {
+      ...card,
+      agyQuotaTurn: {
+        step,
+        pane,
+        terminal,
+        sequence,
+        before: boundary.ids.map(digest),
+        ...(event && { event, eventStep: prior.eventStep ?? prior.step }),
+      },
+    }
   })
 }
 
@@ -68,11 +79,15 @@ export async function beginAgyQuota(pane: string, sid: string, step: number): Pr
 export function isAgyQuotaStop(agy: AgyHome, sid: string, reason: unknown): boolean {
   if (typeof reason !== 'string' || reason.toUpperCase() !== 'ERROR') return false
   const card = readCard(sid)
-  return card?.agyQuotaStep !== undefined && !!agy.nativeQuota(sid, card.agyQuotaStep)
+  return card?.agyQuotaStep !== undefined && agy.turnOutcome(sid, card.agyQuotaStep)?.kind === 'quota'
 }
 
 export function quotaOnPane(turn: AgyQuotaTurn | undefined, pane: HerdrPane, sid: string): LostAccess | undefined {
   return turn && pane.pane_id === turn.pane && exact(pane, turn.pane, sid, turn.terminal) ? turn.event : undefined
+}
+
+function ownEvent(turn: AgyQuotaTurn): boolean {
+  return !!turn.event && (turn.eventStep ?? turn.step) === turn.step
 }
 
 function completion(pane: HerdrPane, turn: AgyQuotaTurn): number | undefined {
@@ -87,7 +102,7 @@ function completion(pane: HerdrPane, turn: AgyQuotaTurn): number | undefined {
 }
 
 export function createAgyQuotaObserver(
-  nativeQuota: AgyHome['nativeQuota'],
+  turnOutcome: AgyHome['turnOutcome'],
   agent = readAgent,
   read = readScreen,
   clock = Date.now,
@@ -102,7 +117,7 @@ export function createAgyQuotaObserver(
     if (
       !rewriteCard(sid, card => {
         const current = card?.agyQuotaTurn
-        if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.event) return
+        if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || ownEvent(current)) return
         firstAttempt = current.checked === undefined
         if (!firstAttempt && (current.checked !== seq || !current.retryScreen)) return
         return { ...card, agyQuotaTurn: { ...current, checked: seq, retryScreen: false } }
@@ -117,47 +132,51 @@ export function createAgyQuotaObserver(
       // Only an unavailable screen on the same completion earns one more attempt.
       rewriteCard(sid, card => {
         const current = card?.agyQuotaTurn
-        if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.checked !== seq || current.event)
+        if (
+          card?.agyQuotaStep !== turn.step ||
+          !sameTurn(current, turn) ||
+          current.checked !== seq ||
+          ownEvent(current)
+        )
           return
         return { ...card, agyQuotaTurn: { ...current, retryScreen: true } }
       })
       return
     }
-    const banner = visible?.bottom
-    if (!banner) return
-    const error = digest(banner.id)
-    if (turn.before.includes(error)) return
-
-    const native = nativeQuota(sid, turn.step)
-    const event: LostAccess = {
-      kind: 'limit',
-      source: 'agy-quota',
-      at: native?.at ?? clock(),
-      resetsAt:
-        native?.at != null && native.resetMs !== null && banner.resetMs === native.resetMs
-          ? native.at + native.resetMs
-          : null,
-    }
+    if (!visible) return
+    const banner = visible.bottom
+    if (!banner && !turn.event) return
+    const error = banner && digest(banner.id)
+    const result = turnOutcome(sid, turn.step)
     const saved = updateCard(sid, card => {
       const current = card?.agyQuotaTurn
-      if (
-        card?.agyQuotaStep !== turn.step ||
-        !sameTurn(current, turn) ||
-        current.checked !== seq ||
-        current.event ||
-        card.agyQuotaSeen?.includes(error)
-      )
+      if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.checked !== seq || ownEvent(current))
         return
+      if (!error || current.before.includes(error) || card.agyQuotaSeen?.includes(error)) {
+        if (result?.kind !== 'success' || !current.event) return
+        const { event: _event, eventStep: _step, ...rest } = current
+        return { ...card, agyQuotaTurn: rest }
+      }
+      const native = result?.kind === 'quota' ? result : undefined
+      const event: LostAccess = {
+        kind: 'limit',
+        source: 'agy-quota',
+        at: native?.at ?? clock(),
+        resetsAt:
+          native?.at != null && native.resetMs !== null && banner?.resetMs === native.resetMs
+            ? native.at + native.resetMs
+            : null,
+      }
       return {
         ...card,
         agyQuotaSeen: [...(card.agyQuotaSeen ?? []), error],
-        agyQuotaTurn: { ...current, event },
+        agyQuotaTurn: { ...current, eventStep: current.step, event },
       }
     })
     if (saved) onChange?.()
   }
   return (turn: AgyQuotaTurn, pane: HerdrPane, sid: string, onChange?: () => void): void => {
-    if (turn.event || !exact(pane, turn.pane, sid, turn.terminal)) return
+    if (ownEvent(turn) || !exact(pane, turn.pane, sid, turn.terminal)) return
     const seq = completion(pane, turn)
     if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
       void Promise.resolve()
