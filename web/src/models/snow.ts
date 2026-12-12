@@ -1259,7 +1259,7 @@ const boxTop = (l: Ledge): number => Math.max(0, l.row - l.capMax - BOX_HEADROOM
  * Takes a ledge at rest and the heap that stands on it out of the grid: every column of the ledge,
  * whatever its cell holds by now. What falls past stays where it is.
  */
-function liftBox(w: SnowWorld, l: Ledge): Box {
+function liftBox(w: SnowWorld, l: Ledge, urgent = false): Box {
   const { kind, shade, cols } = w
   const top = boxTop(l)
   const width = l.x1 - l.x0
@@ -1285,7 +1285,7 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
   }
   if (l !== w.floor && w.floorRow > 0 && l.row < w.floorRow && l.row >= w.floorTop) syncFloorCols(w, l.x0, l.x1)
   // Empty working cards often move together. No pixels travelled with them (#1072).
-  if (box.depth) markRect(w, l.x0, l.row - box.depth, l.x1, l.row, true)
+  if (box.depth) markRect(w, l.x0, l.row - box.depth, l.x1, l.row, urgent)
   return box
 }
 
@@ -1293,7 +1293,7 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
  * Puts a lifted heap into the grid over `l.row`, in the cells that are free: nothing that lies
  * there is lost to it. `loose`: the card is gone, the heap is let go as it is.
  */
-function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
+function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean, urgent = false): void {
   if (!box.depth) return
   const { kind, cols } = w
   const width = l.x1 - l.x0
@@ -1312,13 +1312,13 @@ function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
       if (loose || i + cols >= kind.length || kind[i + cols] === EMPTY) queue(w, i)
     }
   }
-  markRect(w, l.x0, Math.max(0, l.row - box.depth), l.x1, l.row, true)
+  markRect(w, l.x0, Math.max(0, l.row - box.depth), l.x1, l.row, urgent)
 }
 
 /** A ledge at rest starts its flight: its heap goes into its box, its cells out of the grid. */
-function pickUp(w: SnowWorld, l: Ledge): void {
+function pickUp(w: SnowWorld, l: Ledge, urgent = false): void {
   if (!l.solid) return
-  l.box = liftBox(w, l)
+  l.box = liftBox(w, l, urgent)
   l.solid = false
   if (l === w.floor) {
     w.floorRow = -1
@@ -1328,13 +1328,13 @@ function pickUp(w: SnowWorld, l: Ledge): void {
 }
 
 /** The flight is over: the ledge is solid where its card rests, and its heap stands on it again. */
-function land(w: SnowWorld, l: Ledge): void {
+function land(w: SnowWorld, l: Ledge, urgent = false): void {
   const box = l.box
   l.box = null
   l.rideFrom = 0
   l.row = rowOf(w, l.top)
   stampLedge(w, l)
-  if (box) placeBox(w, l, box, false)
+  if (box) placeBox(w, l, box, false, urgent)
 }
 
 /** The picture of a heap in flight, at `l.row`: in free cells only, so it hides nothing and breaks nothing. */
@@ -1709,14 +1709,14 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       l.row = rowOf(w, want.top)
       continue
     }
-    if (l.solid && (lift !== 0 || rowOf(w, want.top) !== l.row)) pickUp(w, l)
+    if (l.solid && (lift !== 0 || rowOf(w, want.top) !== l.row)) pickUp(w, l, lift !== 0)
     if (!l.box) continue
     l.rideFrom = lift
     l.rideT = 0
     if (lift === 0) landing.push(l)
     else l.row = rowOf(w, want.top + lift)
   }
-  for (const l of landing) land(w, l)
+  for (const l of landing) land(w, l, false)
 
   const fresh: Want[] = []
   for (const want of wanted.values()) if (!w.ledges.has(want.id)) fresh.push(want)
@@ -1731,7 +1731,7 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       stampLedge(w, l)
       seedLedge(w, l, fillFor(l, was))
       if (Math.abs(want.lift) > 0.75) {
-        pickUp(w, l)
+        pickUp(w, l, true)
         l.rideFrom = want.lift
         l.row = rowOf(w, want.top + want.lift)
       }
@@ -1880,7 +1880,7 @@ function stepLedges(w: SnowWorld, dt: number): void {
     const l = w.riders[j] as Ledge
     const to = next[j] as number
     if (to < 0) {
-      land(w, l)
+      land(w, l, true)
       landed = true
     } else {
       l.row = to
@@ -2823,10 +2823,11 @@ export function stepFloorFade(w: SnowWorld): boolean {
  * several cards before another strip is needed. Heights and offsets are whole heap tiles.
  */
 export function snowBandHeight(width: number, viewHeight: number): number {
-  // Cap band memory on narrow phones and large desktops while keeping CSS height aligned to whole grid tiles.
+  // Cap heap raster memory (~1M px at SCALE/CELL) while keeping generous scroll margin aligned to whole grid tiles.
   const tileCss = TILE * CELL
-  const budget = Math.min(MAX_ROWS * SCALE, 1_400_000 / Math.max(width, 1))
-  return Math.ceil(Math.max(viewHeight + 384, Math.min(viewHeight * 2, budget)) / tileCss) * tileCss
+  const heapPx = SCALE / CELL
+  const budget = Math.min(MAX_ROWS * SCALE, 1_000_000 / Math.max(width * heapPx * heapPx, 1))
+  return Math.ceil(Math.max(viewHeight + 384, Math.min(viewHeight * 2.2, budget)) / tileCss) * tileCss
 }
 
 export function snowBandTop(old: number, viewTop: number, viewH: number, bandH: number, layerH: number): number {
