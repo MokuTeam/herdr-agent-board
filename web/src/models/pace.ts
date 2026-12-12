@@ -19,8 +19,16 @@ export interface Paceable {
   pause(): void
 }
 
+const infiniteCache = new WeakMap<Paceable, boolean>()
+
 /** Whether it loops for good: the live signs do, a transition or an entrance does not. */
-export const endless = (a: Paceable): boolean => a.effect?.getTiming().iterations === Infinity
+export const endless = (a: Paceable): boolean => {
+  const cached = infiniteCache.get(a)
+  if (cached !== undefined) return cached
+  const val = a.effect?.getTiming().iterations === Infinity
+  infiniteCache.set(a, val)
+  return val
+}
 
 /** The frame a clock that started `elapsed` ms ago is at. */
 export const frameAt = (elapsed: number): number => Math.floor(elapsed / FRAME_MS) * FRAME_MS
@@ -40,7 +48,8 @@ export function tick(animations: Iterable<Paceable>, now: number, starts: WeakMa
       starts.set(a, start)
     }
     if (a.playState !== 'paused') a.pause()
-    a.currentTime = frameAt(now - start)
+    const stepped = frameAt(now - start)
+    if (a.currentTime !== stepped) a.currentTime = stepped
   }
   return any
 }
@@ -62,7 +71,9 @@ export function startPace(doc: Document = document): () => void {
   const run = () => {
     if (!step()) stop()
   }
-  const wake = () => {
+  const wake = (e?: Event) => {
+    // Frost melt/freeze keyframes always finish; skip them without scanning document animations.
+    if (e && 'animationName' in e && typeof e.animationName === 'string' && e.animationName.startsWith('snow-')) return
     // A column moving into the cold can start many finite animations together. An active
     // timer will pick up any new loops at its next tick without a full scan for each card.
     if (!doc.hidden && !timer && step()) timer = setInterval(run, FRAME_MS)

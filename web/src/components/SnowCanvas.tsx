@@ -93,6 +93,7 @@ import {
   drawDynamicIcicles,
   drawStaticIcicles,
   forgetStaticIcicles,
+  scrollStaticIcicles,
 } from './IcicleRenderer.ts'
 import { useBellsEnabled } from './SleighBells.tsx'
 import {
@@ -121,7 +122,7 @@ const ICE_SPARE_PX = 64
 // A card can move to another column and back. Keep both buffers through the dip.
 const SHRINK_AFTER_PX = 384
 /** A couple of grains settling need no full-size canvas commit for each two-pixel step. */
-const SETTLE_PAINT_MS = 90
+const SETTLE_PAINT_MS = 160
 
 const snowRev = new Store(0)
 const iciclesRev = new Store(0)
@@ -858,9 +859,11 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       plain: lightRef.current,
     })
     const icicleSprites = createIcicleSpriteCache()
+    let scrollingNow = () => false
     /** The static ice layer up to date: only what changed on it is drawn (drawStaticIcicles). */
-    const paintIce = () => {
-      if (icicleCtx) drawStaticIcicles(icicleCtx, icicles, icicleSprites, dark, icicleDpr, iceW, iceH, bandTop)
+    const paintIce = (scrolling = scrollingNow()) => {
+      if (icicleCtx)
+        drawStaticIcicles(icicleCtx, icicles, icicleSprites, dark, icicleDpr, iceW, iceH, bandTop, scrolling)
     }
     const tinkle = createIceTinkle()
     const tile = heapCtx.createImageData(TILE * SCALE, TILE * SCALE)
@@ -1115,8 +1118,29 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const to = delta < 0 && !world.wiped ? top - delta : top + bandCssH
       markAllDirty(world, from / size, Math.min(world.tilesY, to / size))
       if (iciclesOnRef.current) {
-        forgetStaticIcicles(icicleSprites)
-        paintIce()
+        const deltaIcePx = Math.round(delta * icicleDpr)
+        const layer = icicleSprites.layer
+        const iceCssH = icicleCanvas.height / Math.max(0.01, icicleDpr)
+        if (
+          icicleCtx &&
+          !layer.stale &&
+          layer.dpr === icicleDpr &&
+          deltaIcePx !== 0 &&
+          Math.abs(deltaIcePx) < icicleCanvas.height &&
+          Math.abs(delta * icicleDpr - deltaIcePx) < 0.01
+        ) {
+          icicleCtx.save()
+          icicleCtx.setTransform(1, 0, 0, 1, 0, 0)
+          icicleCtx.globalCompositeOperation = 'copy'
+          icicleCtx.drawImage(icicleCanvas, 0, -deltaIcePx)
+          icicleCtx.restore()
+          const stripFrom = delta > 0 ? Math.max(top, top + iceCssH - delta - 2) : top
+          const stripTo = delta > 0 ? top + iceCssH : Math.min(top + iceCssH, top - delta + 2)
+          scrollStaticIcicles(icicleSprites, stripFrom, stripTo)
+        } else {
+          forgetStaticIcicles(icicleSprites)
+        }
+        paintIce(true)
       }
     }
     const onBandScroll = () => {
@@ -1333,7 +1357,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
           now: nowMs,
           corner,
         })
-        if (icicles.staticDirty && icicleCtx) {
+        if (icicles.staticDirty && icicleCtx && (!engine.running || reducedMotion || lightRef.current || !hadCards)) {
           paintIce()
         }
       }
@@ -1395,6 +1419,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       },
     })
     const { clock } = engine
+    scrollingNow = () => clock.scrolling
 
     function tick(now: number, dt: number, awake: boolean, x: number, y: number) {
       const isEnabled = enabledRef.current
@@ -1452,18 +1477,9 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       world.viewX = x - origin.x
       world.viewY = y - origin.y
       pendingTime += dt
-      // Falling sand uses fixed ticks and can take two at once. A moving card or the pointer
-      // crossing the ice still gets every display frame, as does a large repaint.
-      if (
-        !due &&
-        !frogBusy &&
-        !swipePending &&
-        !world.riders.length &&
-        !world.sprayCount &&
-        !world.wiped &&
-        world.dirtyLen <= TILES_PER_FRAME
-      )
-        return true
+      // Gate snow riders and tile redraws behind the 30 fps `due` cadence so moving cards never
+      // force 60+ fps canvas redraws on top of React/FLIP layout work.
+      if (!due && !frogBusy && !swipePending && !world.sprayCount && !world.wiped) return true
       const elapsed = pendingTime
       pendingTime = 0
 
@@ -1652,16 +1668,16 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       icicles.nowMs = Date.now()
       const shatters = iciclesActive ? stepIcicles(icicles, world, elapsed, icicleStepOpts) : 0
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
-      if (iciclesActive && icicles.staticDirty && icicleCtx) {
-        paintIce()
-      }
       if (due) {
+        if (iciclesActive && icicles.staticDirty && icicleCtx) {
+          paintIce()
+        }
         ensureOverlaySize()
         const masterAlpha = smoothFade(world.fade)
         const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
         drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, masterAlpha)
         if (iciclesActive && !icicles.still && iciclesHasDynamic(icicles))
-          drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha)
+          drawDynamicIcicles(ctx, icicles, world, icicleSprites, dark, dpr, icicleAlpha, icicleDpr)
       }
       // Preserve urgent tiles on every frame. Coalesce only small, passive changes. A large
       // slide, the frog, a moving card or new layout must never wait for a settling batch.
