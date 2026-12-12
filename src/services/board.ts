@@ -217,7 +217,7 @@ async function cachedStartupDialog(
   const hit = startupDialogCache.get(pane)
   if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
     return hit.title
-  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => '')
   const title = screen ? startupDialogTitle(screen, agent) : null
   startupDialogCache.set(pane, { terminal, session, at: now, title })
   return title
@@ -652,23 +652,23 @@ export async function collect(
     if (s.pane && s.session && !asleepByPane.has(s.pane)) asleepByPane.set(s.pane, s)
   }
 
-  // Probe startup dialogs in parallel only for blocked/waking Claude/Codex panes without native SID,
+  // Probe startup dialogs in parallel ONLY for blocked Claude/Codex panes without native SID,
   // with a short per-pane cache keyed by terminal_id + session (#1252).
   const dialogTitles = new Map<string, string>()
   const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
   for (const p of snap.panes) {
     if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
     if (p.agent_session?.value) continue
+    const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    if (st !== 'blocked') continue
     const s = asleepByPane.get(p.pane_id)
     const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
-    const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
-    if (waking || st === 'blocked')
-      probeList.push({
-        pane: p.pane_id,
-        agent: p.agent,
-        terminal: p.terminal_id ?? '',
-        session: waking?.session ?? null,
-      })
+    probeList.push({
+      pane: p.pane_id,
+      agent: p.agent,
+      terminal: p.terminal_id ?? '',
+      session: waking?.session ?? null,
+    })
   }
   if (probeList.length) {
     const titles = await Promise.all(
