@@ -114,6 +114,53 @@ test('a saved project master remains visible by SID and name after pane and slee
   expect(box.calls().filter(call => call[1] !== 'snapshot')).toEqual([])
 })
 
+test('masters without explicit names save readable herdr titles and ignore stale transfer cards', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const project = '585ccda4-510b-40db-9a7f-c3b300237af0'
+  const pilot = '585ccda4-510b-40db-9a7f-c3b300237af1'
+  const remote = `@server-1:${project}`
+  const snapshot = (panes: unknown[]) =>
+    box.state({ 'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } } })
+  writeCard(project, { teamMaster: true })
+  writeCard(pilot, { teamMaster: true })
+  snapshot(
+    [
+      [project, 'project'],
+      [pilot, 'pilot'],
+    ].map(([sid, name], i) => ({
+      pane_id: `p${i + 1}`,
+      agent: 'codex',
+      agent_session: { value: sid },
+      terminal_title_stripped: name,
+    })),
+  )
+  const deps = defaultDeps({ ...DEFAULT_CONFIG, wakeUrl: null })
+  const names = [
+    expect.objectContaining({ key: project, name: 'project' }),
+    expect.objectContaining({ key: pilot, name: 'pilot' }),
+  ]
+  expect(await collect(deps)).toEqual(expect.arrayContaining(names))
+  snapshot([])
+  const restarted = defaultDeps({ ...DEFAULT_CONFIG, wakeUrl: null })
+  expect(await collect(restarted)).toEqual(expect.arrayContaining(names))
+
+  // The pane snapshot has no source pane while a confirmed remote move records its destination.
+  const afterMove = await collect({
+    ...restarted,
+    wake: {
+      ...restarted.wake,
+      sleepers: async () => {
+        writeCard(project, { moved: { to: 'server-1', at: Date.now() } })
+        writeCard(remote, { teamMaster: true, name: 'project' })
+        return [{ session: project, agent: 'codex', name: 'project', cwd: box.dir }]
+      },
+    },
+  })
+  expect(afterMove).toMatchObject([{ key: pilot, name: 'pilot', status: 'no-pane', sleeping: false }])
+  expect(await collect(restarted)).toMatchObject([{ key: pilot, status: 'no-pane' }])
+})
+
 test('a queued archive rechecks role, while a favorite worker can still be archived and removed', async () => {
   const box = await sandbox()
   enterSandbox(box)

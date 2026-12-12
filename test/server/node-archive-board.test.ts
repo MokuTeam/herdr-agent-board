@@ -336,6 +336,15 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       expect(board.items.filter(i => i.key === S_NODE1 || i.key === `@server-1:${S_NODE1}`)).toEqual([
         expect.objectContaining({ key: `@server-1:${S_NODE1}`, device: 'server-1', status: 'no-pane' }),
       ])
+      const disconnectedSend = await tool(
+        master.url,
+        'agents',
+        { op: 'send', to: `@server-1:${S_NODE1}`, message: 'Example message while disconnected' },
+        { 'x-board-session': S_MASTER },
+      )
+      expect(disconnectedSend.error, disconnectedSend.text).toBe(true)
+      expect(disconnectedSend.text).toContain('cannot be woken')
+      expect(schedFiles(master.box)).toEqual([])
     } finally {
       n1.proxy.restore()
     }
