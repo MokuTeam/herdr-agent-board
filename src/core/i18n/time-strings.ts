@@ -32,11 +32,11 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.usage': 'usage:',
     'time.usage.more': 'board time <command> --help: its flags. The whole of it: the README’s Time section.',
     'time.usage.add':
-      'board time add [--client <lane>] --project "<project>" [--new-project] [--start <time>] (--stop <time> | --minutes <n> | --hours <h>) [--tag <tag>]... [--billable | --non-billable] [--json] [--] "<description>"\n  a time: ISO with an offset, HH:MM or YYYY-MM-DD HH:MM (this computer’s clock); without --start the entry ends now, or at --stop',
+      'board time add [--client <lane>] --project "<project>" [--new-project] [--start <time>] (--stop <time> | --minutes <n> | --hours <h>) [--tag <tag>]... [--billable | --non-billable] [--future] [--json] [--] "<description>"\n  a time: ISO with an offset, HH:MM or YYYY-MM-DD HH:MM (this computer’s clock); without --start the entry ends now, or at --stop; --future allows a date up to a year ahead',
     'time.usage.edit':
-      'board time edit <id> [--description "<text>"] [--project "<project>"] [--new-project] [--client <lane>] [--start <time>] [--stop <time>] [--minutes <n> | --hours <h>] [--tag +<tag> | --tag -<tag>]... [--billable | --non-billable | --default-billable] [--expect <rev>] [--force] [--json]\n  --minutes or --hours keeps the start and sets the stop; --start alone keeps the duration',
+      'board time edit <id> [--description "<text>"] [--project "<project>"] [--new-project] [--client <lane>] [--start <time>] [--stop <time>] [--minutes <n> | --hours <h>] [--tag +<tag> | --tag -<tag>]... [--billable | --non-billable | --default-billable] [--future] [--expect <rev>] [--force] [--json]\n  --minutes or --hours keeps the start and sets the stop; --start alone keeps the duration',
     'time.usage.move':
-      'board time move <id> <YYYY-MM-DD> [--expect <rev>] [--force] [--json]\n  the same wall clock in the client’s zone on that date, and the same duration',
+      'board time move <id> <YYYY-MM-DD> [--future] [--expect <rev>] [--force] [--json]\n  the same wall clock in the client’s zone on that date, and the same duration',
     'time.usage.rm': 'board time rm <id> [--expect <rev>] [--force] [--json]',
     'time.usage.restore': 'board time restore <id> [--expect <rev>] [--force] [--json]',
     'time.usage.show': 'board time show <id> [--json]',
@@ -66,7 +66,8 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.err.config': 'Time is not written while config.json’s "time" does not check out: {problems}',
     'time.err.notBackedUp':
       'Time is not written before a backup has gone through once to the target as it is set now: run Test in Settings → Backup… (or board backup test folder|server). Back up now counts only once the database exists.',
-    'time.err.whenRange': '{value} is more than a day ahead or a year back: is that the time you meant?',
+    'time.err.whenRange':
+      '{value} is more than a day ahead or a year back: is that the time you meant? Use --future for a date up to a year ahead.',
     'time.err.dateFormat':
       'The CSV’s dates read either way (day/month or month/day): say which with --date-format dmy or --date-format mdy.',
     'time.err.dateOrder': 'The CSV’s dates are written both ways (day/month and month/day): export it again.',
@@ -203,12 +204,15 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.edit.stale':
       'Changed elsewhere since you opened it. Reload shows it as it is now (what you typed here goes).',
     'time.edit.reload': 'Reload',
+    'time.edit.saveAnyway': 'Save anyway',
     'time.edit.movedTo': 'Saved on {date}',
     'time.edit.show': 'Show',
     'time.edit.long': 'Longer than 12 hours: are the times right?',
     'time.web.changedSince': 'Changed elsewhere since it was read: Reload it, then change it again.',
     'time.web.removed': 'Removed elsewhere since it was read.',
     'time.web.gone': 'That entry is no longer there.',
+    'time.web.whenRange': 'That time is more than a year back or a year ahead: is that the date you meant?',
+    'time.web.whenFuture': 'That date is more than a day ahead: save it anyway?',
     'time.edit.goneElsewhere': 'The entry open here was removed or moved elsewhere: what was typed is not saved.',
     'time.edit.by': 'Logged by',
     'time.edit.client': 'Client',
@@ -330,11 +334,11 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.usage': 'использование:',
     'time.usage.more': 'board time <команда> --help: её флаги. Целиком: раздел Time в README.',
     'time.usage.add':
-      'board time add [--client <лейн>] --project "<проект>" [--new-project] [--start <время>] (--stop <время> | --minutes <n> | --hours <ч>) [--tag <тег>]... [--billable | --non-billable] [--json] [--] "<описание>"\n  время: ISO со смещением, ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ (часы этого компьютера); без --start запись кончается сейчас или в --stop',
+      'board time add [--client <лейн>] --project "<проект>" [--new-project] [--start <время>] (--stop <время> | --minutes <n> | --hours <ч>) [--tag <тег>]... [--billable | --non-billable] [--future] [--json] [--] "<описание>"\n  время: ISO со смещением, ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ (часы этого компьютера); без --start запись кончается сейчас или в --stop; --future разрешает дату наперёд до года',
     'time.usage.edit':
-      'board time edit <id> [--description "<текст>"] [--project "<проект>"] [--new-project] [--client <лейн>] [--start <время>] [--stop <время>] [--minutes <n> | --hours <ч>] [--tag +<тег> | --tag -<тег>]... [--billable | --non-billable | --default-billable] [--expect <rev>] [--force] [--json]\n  --minutes или --hours оставляют начало и задают конец; одно --start сохраняет длительность',
+      'board time edit <id> [--description "<текст>"] [--project "<проект>"] [--new-project] [--client <лейн>] [--start <время>] [--stop <время>] [--minutes <n> | --hours <ч>] [--tag +<тег> | --tag -<тег>]... [--billable | --non-billable | --default-billable] [--future] [--expect <rev>] [--force] [--json]\n  --minutes или --hours оставляют начало и задают конец; одно --start сохраняет длительность',
     'time.usage.move':
-      'board time move <id> <ГГГГ-ММ-ДД> [--expect <rev>] [--force] [--json]\n  те же часы в поясе клиента на эту дату и та же длительность',
+      'board time move <id> <ГГГГ-ММ-ДД> [--future] [--expect <rev>] [--force] [--json]\n  те же часы в поясе клиента на эту дату и та же длительность',
     'time.usage.rm': 'board time rm <id> [--expect <rev>] [--force] [--json]',
     'time.usage.restore': 'board time restore <id> [--expect <rev>] [--force] [--json]',
     'time.usage.show': 'board time show <id> [--json]',
@@ -364,7 +368,8 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.err.config': 'Время не пишется, пока "time" в config.json не в порядке: {problems}',
     'time.err.notBackedUp':
       'Время не пишется, пока бэкап хотя бы раз не прошёл в цель, как она задана сейчас: нажмите Проверить в Настройки → Бэкап… (или board backup test folder|server). «Бэкап сейчас» засчитывается, только когда база уже есть.',
-    'time.err.whenRange': '{value} больше чем на день вперёд или на год назад: это то время?',
+    'time.err.whenRange':
+      '{value} больше чем на день вперёд или на год назад: это то время? Для даты наперёд до года укажите --future.',
     'time.err.dateFormat':
       'Даты в CSV читаются двояко (день/месяц или месяц/день): укажите --date-format dmy или --date-format mdy.',
     'time.err.dateOrder': 'Даты в CSV записаны по-разному (и день/месяц, и месяц/день): выгрузите его заново.',
@@ -503,12 +508,15 @@ export const TIME_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'time.edit.stale':
       'Запись изменили в другом месте, пока она была открыта. «Обновить» покажет её как есть (набранное здесь пропадёт).',
     'time.edit.reload': 'Обновить',
+    'time.edit.saveAnyway': 'Сохранить всё равно',
     'time.edit.movedTo': 'Сохранено на {date}',
     'time.edit.show': 'Показать',
     'time.edit.long': 'Дольше 12 часов: время указано верно?',
     'time.web.changedSince': 'Запись изменили в другом месте после чтения: обновите её и измените снова.',
     'time.web.removed': 'Запись удалили в другом месте после чтения.',
     'time.web.gone': 'Этой записи больше нет.',
+    'time.web.whenRange': 'Это время больше чем на год назад или на год вперёд: дата указана верно?',
+    'time.web.whenFuture': 'Эта дата больше чем на день вперёд: сохранить всё равно?',
     'time.edit.goneElsewhere': 'Открытую здесь запись удалили или перенесли в другом месте: набранное не сохранено.',
     'time.edit.by': 'Источник:',
     'time.edit.client': 'Клиент',

@@ -6,11 +6,11 @@
 // description after it may start with "--".
 //
 //   board time add [--client <lane>] --project "<p>" [--start <t>] (--stop <t> | --minutes <n> | --hours <h>)
-//                  [--tag <t>]... [--billable | --non-billable] [--new-project] [--] "<description>"
+//                  [--tag <t>]... [--billable | --non-billable] [--future] [--new-project] [--] "<description>"
 //   board time edit <id> [--description "…"] [--project "…"] [--client <lane>] [--start <t>] [--stop <t>]
 //                  [--minutes <n> | --hours <h>] [--tag +<t> | --tag -<t>]...
-//                  [--billable | --non-billable | --default-billable] [--expect <rev>] [--force]
-//   board time move <id> <date> [--expect <rev>] [--force]
+//                  [--billable | --non-billable | --default-billable] [--future] [--expect <rev>] [--force]
+//   board time move <id> <date> [--future] [--expect <rev>] [--force]
 //   board time rm <id> [--force]    board time restore <id> [--force]    board time show <id>
 //   board time list [--date <d> | --from <d> --to <d>] [--client <lane>] [--project "<p>"] [--tag <t>] [--deleted]
 //                  [--not-posted [--system <id>] | --changed-after-post [--system <id>]] [--totals]
@@ -56,7 +56,6 @@ import { isRememberedCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import {
   type Actor,
-  addDays,
   billableOf,
   type ClientDay,
   clientDay,
@@ -74,6 +73,7 @@ import {
   outsideProject,
   parseWhen,
   plausible,
+  plausibleDate,
   problemsText,
   projectIn,
   projectKey,
@@ -405,6 +405,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
     else for (const line of Array.isArray(human) ? human : [human]) out(line)
   }
   const force = a.has('--force')
+  const future = a.has('--future')
   const expect = a.one('--expect') !== undefined ? Number(a.one('--expect')) : undefined
   if (expect !== undefined && !Number.isInteger(expect)) throw new TimeError('time.err.flagValue', { flag: '--expect' })
   /** How a change of an entry is made: `--force`, the revision read, and a master's say over its lane. */
@@ -433,13 +434,13 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
     if (!c) throw new TimeError('time.err.whichClient')
     return c
   }
-  /** A time flag: what parseWhen takes, within a day ahead and a year back. */
-  const when = (flag: string, o: { yesterday?: boolean } = {}): number | null => {
+  /** A time flag: what parseWhen takes, within a day ahead (366 with `future`) and a year back. */
+  const when = (flag: string, o: { yesterday?: boolean; future?: boolean } = {}): number | null => {
     const v = a.one(flag)
     if (v === undefined) return null
     const at = parseWhen(v, now, o)
     if (at === null) throw new TimeError('time.err.when', { value: v })
-    if (!plausible(at, now)) throw new TimeError('time.err.whenRange', { value: v })
+    if (!plausible(at, now, o.future)) throw new TimeError('time.err.whenRange', { value: v })
     return at
   }
   const dayOf = (db: BoardDb | null, client: string, date: string): { day: ClientDay; entries: TimeEntry[] } => {
@@ -477,11 +478,11 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
       const description = a.words.join(' ')
       const client = clientArg()
       const project = a.one('--project') ?? ''
-      const start = when('--start')
+      const start = when('--start', { future })
       // a stop with no start is the end of what was just done: HH:MM ahead of now is a slip, not
       // yesterday's (with a start, the pair may be last evening's)
-      const stopGiven = when('--stop', { yesterday: start !== null })
-      if (start === null && stopGiven !== null && stopGiven > now + 60 * 60_000)
+      const stopGiven = when('--stop', { yesterday: start !== null, future })
+      if (!future && start === null && stopGiven !== null && stopGiven > now + 60 * 60_000)
         throw new TimeError('time.err.stopAhead', { value: a.one('--stop') ?? '' })
       const duration = durationOf({ minutes: a.one('--minutes'), hours: a.one('--hours') })
       let from: number
@@ -539,8 +540,8 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
       const description = a.one('--description')
       const project = a.one('--project')
       const client = a.one('--client')
-      const start = when('--start')
-      const stop = when('--stop')
+      const start = when('--start', { future })
+      const stop = when('--stop', { future })
       const billable = billableFlag()
       const db = writable()
       try {
@@ -583,8 +584,7 @@ async function run(rest: readonly string[], ctx: TimeCmdContext, out: (line: str
     case 'move': {
       const [id, date] = a.words
       if (!id || !date || !isDate(date)) throw new TimeError('time.err.usage')
-      if (date > addDays(today, 1) || date < addDays(today, -366))
-        throw new TimeError('time.err.whenRange', { value: date })
+      if (!plausibleDate(date, today, future)) throw new TimeError('time.err.whenRange', { value: date })
       const db = writable()
       try {
         const was = getEntry(db, id)
