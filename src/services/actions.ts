@@ -772,6 +772,8 @@ export async function send(
     anyway = false,
     verifyDelivery = false,
     permitCodexDelivery,
+    permitAgyDelivery,
+    canContinueAgy,
     requireAgent,
   }: {
     free?: boolean
@@ -783,6 +785,8 @@ export async function send(
     anyway?: boolean
     verifyDelivery?: boolean
     permitCodexDelivery?: () => boolean
+    permitAgyDelivery?: () => Promise<boolean>
+    canContinueAgy?: () => boolean
     requireAgent?: string
   } = {},
 ): Promise<ActionResult> {
@@ -807,7 +811,17 @@ export async function send(
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
         ? (deps.agy.rootSession(agent.session) ?? agent.session)
         : (agent?.session ?? null)
-    if (!agent || actualSession !== expectedSession) return changed()
+    if (
+      !agent ||
+      actualSession !== expectedSession ||
+      (permitAgyDelivery &&
+        (agent.session !== expectedSession ||
+          agent.kind !== AGY_AGENT ||
+          deps.agy.rootSession(expectedSession) !== expectedSession))
+    )
+      return changed()
+    if (permitAgyDelivery && agent.status !== 'idle' && agent.status !== 'done')
+      return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
     if (agent.status === 'blocked')
       return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }) }
     if (
@@ -929,6 +943,21 @@ export async function send(
     if (probe) return { ok: true }
     if (verifyDelivery && isCodexItem(item))
       return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
+    if (permitAgyDelivery) {
+      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      if (draft !== '')
+        return {
+          ok: false,
+          busy: true,
+          draft: draft !== null,
+          dialog: draft === null,
+          error: t(draft === null ? 'err.blocked' : 'err.draft', { name: item.name }),
+        }
+      const after = refused(await agentGet(pane))
+      if (after) return after
+      // Claim after the final prompt and identity checks. Any prompt error after this is ambiguous.
+      if (!(await permitAgyDelivery()) || !canContinueAgy?.()) return changed()
+    }
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true

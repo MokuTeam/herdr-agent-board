@@ -171,7 +171,7 @@ function headOf(r: HeadRow): ThreadHead {
     ...(r.origin !== null && { origin: parse(r.origin) }),
     // Case files (#488): only once set, so the heads of a board without them are as they were.
     ...(r.ref !== null && r.ref !== '' && { ref: r.ref }),
-    ...(r.continue_local !== null && { continueLocal: r.continue_local === 1 }),
+    ...(r.continue_local !== null && { continueLocal: r.continue_local === 2 ? 'agy' : r.continue_local === 1 }),
     ...(stateOf(r.state) && { state: stateOf(r.state) as CaseState }),
     ...(verifyOf(r.verify) && { verify: verifyOf(r.verify) as VerifyHead }),
   }
@@ -332,7 +332,7 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
 export function pairedContinuationThreads(db: BoardDb): ThreadHead[] {
   return (
     db.db
-      .query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE continue_local = 1
+      .query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE continue_local IN (1, 2)
         AND json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') LIKE '@%:%'`)
       .all() as HeadRow[]
   )
@@ -654,7 +654,7 @@ const saveHead = (tx: Tx, h: ThreadHead, fresh: boolean): void => {
     h.ref ?? null,
     json(h.state),
     json(h.verify),
-    h.continueLocal === undefined ? null : Number(h.continueLocal),
+    h.continueLocal === undefined ? null : h.continueLocal === 'agy' ? 2 : Number(h.continueLocal),
   ]
   if (fresh)
     tx.db
@@ -718,7 +718,7 @@ export function createThread(
     ref?: string
     /** It asks for verification from the start (#492); `lane`: because its lane is in verify.lanes. */
     verify?: { on: true; lane: boolean }
-    continueLocal?: true
+    continueLocal?: true | 'agy'
     /** Lane was only the creator's default (not given by --lane or --to) (#903). */
     laneDefault?: boolean
     /** Sessions directly notified on creation (#1192). */
@@ -755,7 +755,7 @@ export function createThread(
     ...(input.parent && { parent: input.parent }),
     ...(input.summary && { summary: input.summary }),
     ...(input.ref && { ref: input.ref }),
-    ...(input.continueLocal && { continueLocal: true }),
+    ...(input.continueLocal && { continueLocal: input.continueLocal }),
     ...(input.verify && { verify: true, ...(input.verify.lane && { verifyLane: true as const }) }),
   }
   const head = applyEntry(empty, {

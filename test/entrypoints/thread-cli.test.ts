@@ -1054,6 +1054,28 @@ test.each([
   expect((await run(replacement, ['post', 'atlas-1', '--state', 'checkpoint'])).err).toContain('does not take --state')
 })
 
+test('paired Antigravity needs its own explicit opt-in and loses it on reassignment', async () => {
+  const { run } = setUp({ threads: true })
+  const paired = { ...worker, key: `@laptop:${worker.key}` }
+  const opts = {
+    cfg: { threads: true, nodes: {} },
+    findSession: async (name: string) => (name === 'local' ? worker : paired),
+    sessionAgent: async () => 'agy',
+  }
+  expect((await run(master, ['new', '--continue', '--to', 'local', 'Local'], opts)).code).not.toBe(0)
+  expect((await run(master, ['new', '--to', 'worker', 'Partial scan'], opts)).code).toBe(0)
+  expect((await run(master, ['set', 'atlas-1', '--continue', 'on'], opts)).code).toBe(0)
+  const db = openDb({ create: false })
+  assert.ok(db)
+  try {
+    expect(findThread(db, 'atlas-1', 'atlas')).toMatchObject({ assignee: paired, continueLocal: 'agy' })
+    expect((await run(master, ['set', 'atlas-1', '--assignee', 'local'], opts)).code).toBe(0)
+    expect(findThread(db, 'atlas-1', 'atlas')).toMatchObject({ assignee: worker, continueLocal: false })
+  } finally {
+    db.close()
+  }
+})
+
 test('cases off with nodes configured preserves local --state usage error', async () => {
   const { run } = setUp({ threads: true })
   const opts = { cfg: { threads: true, nodes: {} } }

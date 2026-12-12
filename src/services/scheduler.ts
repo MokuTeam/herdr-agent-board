@@ -58,6 +58,7 @@ import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { archiveDir, scheduleDir } from '../adapters/paths.ts'
 import { getEntry, listEntries, listWatches, logRun, removeEntry, updateEntry } from '../adapters/schedule-store.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
+import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { itemProfile } from '../core/item-profile.ts'
@@ -91,6 +92,8 @@ import {
   CONTINUATION_KIND,
   CONTINUATION_NOTICE,
   CONTINUATION_TIMEOUT_MS,
+  type ContinuationAgent,
+  continuationAgent,
   continuationNoticeReady,
   continuationPrompt,
   continuationReady,
@@ -172,6 +175,7 @@ export type RemoteSent =
  */
 export interface RemoteDelivery {
   deviceState?(device: string): RemoteDeviceState
+  agyReceipt?(key: string, digest: string): Promise<boolean | undefined>
   send(
     key: string,
     text: string,
@@ -182,6 +186,7 @@ export interface RemoteDelivery {
       draft?: boolean
       verifyDelivery?: boolean
       continuationBudgetMs?: number
+      continuationAgent?: ContinuationAgent
     },
   ): Promise<RemoteSent>
 }
@@ -286,7 +291,7 @@ export function startScheduler({
             all,
             now,
             via && byKey
-              ? key => {
+              ? (key, agent) => {
                   const at = parseNodeKey(key)
                   const item = byKey.get(key)
                   return !!(
@@ -294,10 +299,11 @@ export function startScheduler({
                     item?.agent &&
                     item.session &&
                     via.deviceState?.(at.device) === 'online' &&
-                    (!isCodexItem(item) || item.session !== at.key)
+                    (item.agent !== agent || item.session !== at.key)
                   )
                 }
               : undefined,
+            via?.agyReceipt,
           )
         } catch (err) {
           log(`thread continuation recovery: ${messageOf(err)}`)
@@ -783,6 +789,8 @@ export function startScheduler({
   }
 
   async function continueOnNode(entry: ScheduleEntry, via: RemoteDelivery): Promise<void> {
+    const agent = continuationAgent(entry)
+    if (!agent) return
     const text = continuationPrompt(entry)
     if (!continuationReady(entry, listEntries(), text)) return
     // Reserve before crossing the link. A crash or an unconfirmed response never re-enters send.
@@ -792,10 +800,11 @@ export function startScheduler({
       noWake: false,
       verifyDelivery: true,
       continuationBudgetMs: CONTINUATION_TIMEOUT_MS,
+      ...(agent === AGY_AGENT && { continuationAgent: agent }),
     })
     // A pre-link refusal or explicit busy response proves the native input was never inserted.
     if (result.ok || result.deliveryUnknown) return
-    if (result.beforeSend || result.busy) settleContinuation(entry, 'retry')
+    if (result.beforeSend || (agent !== AGY_AGENT && result.busy)) settleContinuation(entry, 'retry')
     if (result.beforeSend) holdPairedContinuation(entry, Date.now())
     else if (result.busy && entry.pendingSince !== undefined)
       updateEntry(entry.id, e => ({ ...e, pendingSince: undefined }))

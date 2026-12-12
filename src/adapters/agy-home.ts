@@ -4,12 +4,14 @@
 // Reads are bounded and cached by mtime and size; a missing or unreadable file or database
 // degrades gracefully so the card and live terminal remain available.
 import { Database } from 'bun:sqlite'
+import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isAgySession, parseAgyConversation, parseAgyTail } from '../core/agy.ts'
 import { decodeParentReferenceCascadeId } from '../core/agy-fork.ts'
+import { type AgyStepRow, decodeStep, readStep, STEP, STEP_COLUMNS } from '../core/agy-steps.ts'
 import type { RunningBgTask } from '../core/bg-task.ts'
 import { agyFooterTasks } from '../core/dialogs/agy-dialogs.ts'
 import { type Helper, type HelperDetail, type Helpers, publicHelper } from '../core/helpers.ts'
@@ -23,6 +25,7 @@ export interface AgyHome {
   readonly root: string
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
+  userInputAt(session: string, digest: string, since?: number): number | undefined
   hasConversation(session: string | null): boolean
   transcriptInfo(session: string | null): TranscriptInfo | null
   sessionThread(session: string, limit?: number, opts?: { textOnly?: boolean }): SessionThread
@@ -118,6 +121,32 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
   function conversationDbPath(session: string | null): string | null {
     if (!session || !isAgySession(session)) return null
     return convDbPath(session)
+  }
+
+  function userInputAt(session: string, digest: string, since = 0): number | undefined {
+    const path = conversationDbPath(session)
+    if (!path || rootSession(session) !== session) return
+    try {
+      using db = new Database(path, { readonly: true })
+      const meta = db.query('SELECT cascade_id FROM trajectory_meta LIMIT 1').get() as { cascade_id: string } | null
+      if (meta?.cascade_id?.toLowerCase() !== session.toLowerCase()) return
+      // shortcut: scan the last 32 user inputs; index by digest if a recovery window can contain more.
+      const rows = db
+        .query(`SELECT ${STEP_COLUMNS.join(', ')} FROM steps WHERE step_type = ? ORDER BY idx DESC LIMIT 32`)
+        .all(STEP.USER_INPUT) as AgyStepRow[]
+      for (const row of rows) {
+        const { at, content } = readStep(decodeStep(row))
+        if (
+          at !== null &&
+          at >= since &&
+          content.kind === 'user' &&
+          createHash('sha256').update(content.text).digest('hex') === digest
+        )
+          return at
+      }
+    } catch {
+      return
+    }
   }
 
   function forkParent(session: string | null): string | null {
@@ -515,6 +544,7 @@ export function createAgyHome(root = defaultAgyRoot()): AgyHome {
     root,
     transcriptPath,
     conversationDbPath,
+    userInputAt,
     hasConversation,
     transcriptInfo,
     sessionThread,

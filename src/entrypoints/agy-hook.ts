@@ -2,8 +2,10 @@
 // Antigravity CLI expects a JSON object on stdout on every exit path (`{}` when injecting nothing).
 // A pane's reported identity gates all card writes; a SessionStart or first PreInvocation that
 // races herdr's PreInvocation identity hook is still briefed while herdr reports the pane as `agy`.
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { type CardPatch, readCard, writeCard } from '../adapters/cards.ts'
+import { createAgyHome } from '../adapters/agy-home.ts'
+import { type CardPatch, readCard, updateCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -14,8 +16,10 @@ import { readStdin } from '../adapters/stdin.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { BRIEF_VERSION, brief, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
+import { CONTINUATION_HEADER } from '../core/codex.ts'
 import { decisionsConfig } from '../core/decisions.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
+import { nodeConfig } from '../core/nodes.ts'
 import { isNotice } from '../core/notices.ts'
 import { secretsConfig, usableSinks } from '../core/secrets.ts'
 import { teamConfig } from '../core/team.ts'
@@ -50,6 +54,8 @@ async function main(): Promise<void> {
 
   const rawConfig = readConfigFile()
   const trackTurn = rawConfig && threadTurnsEnabled(rawConfig)
+  const paired = !!(trackTurn && rawConfig && nodeConfig(rawConfig.node))
+  if (paired && (input.parentConversationId || input.parent_conversation_id)) return emit(null)
   if (event === 'Stop' && !trackTurn) return emit(null)
   const agent = await agentGet(pane, 2000)
   if (agent?.kind !== AGY_AGENT) return emit(null)
@@ -71,7 +77,10 @@ async function main(): Promise<void> {
   }
 
   if (event === 'Stop') {
-    if (rawConfig && agent.session === sid) await threadTurn(rawConfig, sid, 'stop', pane).catch(() => {})
+    if (rawConfig && agent.session === sid)
+      await threadTurn(rawConfig, sid, 'stop', pane, undefined, undefined, sid, paired ? true : undefined).catch(
+        () => {},
+      )
     return emit(null)
   }
 
@@ -81,15 +90,45 @@ async function main(): Promise<void> {
   if (card?.agyParentClaude !== parentClaude) patch.agyParentClaude = parentClaude
 
   // PreInvocation runs before every model call in a turn (including after tool results).
-  // Only treat it as a new user prompt when initialNumSteps advanced (or invocationNum <= 1 when absent).
+  // agy can add trajectory steps within a turn. In the paired lifecycle only invocation zero
+  // can advance the stored count and start a user turn.
   const steps = typeof input.initialNumSteps === 'number' ? input.initialNumSteps : null
+  let nativeNew = false
+  if (
+    paired &&
+    event === 'PreInvocation' &&
+    input.invocationNum === 0 &&
+    agent.session === sid &&
+    steps !== null &&
+    Number.isSafeInteger(steps)
+  ) {
+    updateCard(sid, saved => {
+      if (steps < 0 || steps <= (saved?.agyTurnSteps ?? -1)) return
+      nativeNew = true
+      return { ...(saved ?? { key: sid }), agyTurnSteps: steps }
+    })
+  } else if (!paired && steps !== null && card?.agyTurnSteps !== steps) patch.agyTurnSteps = steps
+
   const isNewTurn =
     event === 'PreInvocation' &&
-    (steps !== null ? card?.agyTurnSteps !== steps : typeof input.invocationNum !== 'number' || invNum <= 1)
-  if (steps !== null && card?.agyTurnSteps !== steps) patch.agyTurnSteps = steps
-
-  if (isNewTurn && rawConfig && trackTurn && agent.session === sid)
-    await threadTurn(rawConfig, sid, 'start', pane).catch(() => {})
+    (paired
+      ? nativeNew
+      : steps !== null
+        ? card?.agyTurnSteps !== steps
+        : typeof input.invocationNum !== 'number' || invNum <= 1)
+  if (isNewTurn && rawConfig && trackTurn && agent.session === sid) {
+    const at = Date.now()
+    const prompt = input.lastUserInput
+    let evidence: { digest: string } | undefined
+    if (nativeNew && typeof prompt === 'string' && prompt.startsWith(CONTINUATION_HEADER)) {
+      const expected = createHash('sha256').update(prompt).digest('hex')
+      // Corroborate the hook against the persisted user step. The delivery UUID is part of the digest.
+      if (createAgyHome().userInputAt(sid, expected) !== undefined) evidence = { digest: expected }
+    }
+    await threadTurn(rawConfig, sid, 'start', pane, at, undefined, sid, paired ? (evidence ?? true) : undefined).catch(
+      () => {},
+    )
+  }
   if (isNewTurn && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     if (!isNotice(input.lastUserInput)) Object.assign(patch, { ask: '', askSince: '' })
