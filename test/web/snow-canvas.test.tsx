@@ -624,7 +624,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         const top = Number.parseInt(heap.style.transform.slice('translateY('.length) || '0', 10) + 48
         expect(ice.style.transform).toBe(heap.style.transform)
         expect(top).toBeLessThanOrEqual(Math.max(48, y))
-        expect(top + heap.height).toBeGreaterThanOrEqual(y + win.innerHeight)
+        expect(top + Number.parseInt(heap.style.height, 10)).toBeGreaterThanOrEqual(y + win.innerHeight)
         expect([heap.width, heap.height, ice.width, ice.height]).toEqual(size)
       }
       expect(counts.rect + counts.offset).toBe(reads)

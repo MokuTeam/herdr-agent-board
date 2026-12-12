@@ -822,6 +822,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
 
     const width = window.innerWidth || 0
     const height = window.innerHeight || 0
+    const heapPx = SCALE / CELL
     let dpr = viewScale(window.devicePixelRatio || 1, lightRef.current, width, height)
     let icicleDpr = dpr
     // Page-space canvases cover a sliding band on long boards.
@@ -1064,10 +1065,11 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         world.wiped = false
       }
       const until = performance.now() + tileBudget(frameMs)
+      const bandTopPx = Math.round(bandTop * heapPx)
       drainDirty(
         world,
         t => {
-          const y = ((t / world.tilesX) | 0) * TILE * SCALE - bandTop
+          const y = ((t / world.tilesX) | 0) * TILE * SCALE - bandTopPx
           if (y < 0 || y >= heapCanvas.height) return
           const visible = paintTile(world, t, tile.data, dark)
           if (!visible && !occupied[t]) return
@@ -1098,17 +1100,19 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const top = snowBandTop(bandTop, y - origin.y, world.height, bandH, frog.layerH)
       if (top === bandTop) return
       const delta = top - bandTop
+      const deltaPx = Math.round(delta * heapPx)
       bandTop = top
       heapCanvas.style.transform = icicleCanvas.style.transform = `translateY(${top}px)`
       nextSettlePaint = 0
-      if (Math.abs(delta) < heapCanvas.height && !world.wiped) {
+      if (Math.abs(deltaPx) < heapCanvas.height && !world.wiped) {
         heapCtx.globalCompositeOperation = 'copy'
-        heapCtx.drawImage(heapCanvas, 0, -delta)
+        heapCtx.drawImage(heapCanvas, 0, -deltaPx)
         heapCtx.globalCompositeOperation = 'source-over'
       } else world.wiped = true
-      const size = TILE * SCALE
-      const from = delta > 0 && !world.wiped ? top + heapCanvas.height - delta : top
-      const to = delta < 0 && !world.wiped ? top - delta : top + heapCanvas.height
+      const size = TILE * CELL
+      const bandCssH = heapCanvas.height / heapPx
+      const from = delta > 0 && !world.wiped ? top + bandCssH - delta : top
+      const to = delta < 0 && !world.wiped ? top - delta : top + bandCssH
       markAllDirty(world, from / size, Math.min(world.tilesY, to / size))
       if (iciclesOnRef.current) {
         forgetStaticIcicles(icicleSprites)
@@ -1220,18 +1224,19 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         if (banded) window.addEventListener('scroll', onBandScroll, { passive: true })
         else window.removeEventListener('scroll', onBandScroll)
       }
-      const room = heapCanvas.height - Math.min(world.rows * SCALE, bandH)
+      const bandHeapH = Math.round(bandH * heapPx)
+      const room = heapCanvas.height - Math.min(world.rows * SCALE, bandHeapH)
       if (
         heapCanvas.width !== world.cols * SCALE ||
         room < 0 ||
-        room > SHRINK_AFTER_PX ||
+        room > SHRINK_AFTER_PX * heapPx ||
         sized === 'reset' ||
-        (banded && heapCanvas.height > bandH)
+        (banded && heapCanvas.height > bandHeapH)
       ) {
         heapCanvas.width = world.cols * SCALE
-        heapCanvas.height = Math.min(bandH, Math.ceil((world.rows * SCALE + 32) / 64) * 64)
+        heapCanvas.height = Math.min(bandHeapH, Math.ceil((world.rows * SCALE + 16) / 32) * 32)
         heapCanvas.style.width = `${world.cols * CELL}px`
-        heapCanvas.style.height = `${heapCanvas.height}px`
+        heapCanvas.style.height = `${Math.round(heapCanvas.height / heapPx)}px`
         world.wiped = true
         markAllDirty(world)
       } else if (sized === 'grown') {
