@@ -6,14 +6,15 @@
 // holds its pane only while the pane shows the move's terminal: herdr gives a pane's id out again.
 // The move's own writes pass (asMove).
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../core/lang.ts'
 import { giveUpHow } from '../core/session-switch.ts'
 import { herdr } from './herdr.ts'
-import { updateJson } from './json-store.ts'
+import { isRecord, updateJson } from './json-store.ts'
 import { stateDir, switchesDir } from './paths.ts'
+import { pidAlive } from './switch-records.ts'
 
 const own = new AsyncLocalStorage<{ pane: string }>()
 
@@ -87,12 +88,25 @@ export async function paneHeld(pane: string): Promise<string | null> {
     : t('switch.moving', { name })
 }
 
-type PaneInput = { until: number; escape?: true }
-const isPaneInput = (value: unknown): value is PaneInput => typeof (value as PaneInput | null)?.until === 'number'
+type InputClaim = { token: string; pid: number; until: number; quiet: boolean }
+type PaneInput = { until: number; escape?: true; pending?: InputClaim[] }
+const COOLDOWN_MS = 2000
+
+const isInputClaim = (v: unknown): v is InputClaim =>
+  isRecord(v) &&
+  typeof v.token === 'string' &&
+  typeof v.pid === 'number' &&
+  typeof v.until === 'number' &&
+  typeof v.quiet === 'boolean'
+
+const isPaneInput = (v: unknown): v is PaneInput =>
+  isRecord(v) &&
+  typeof v.until === 'number' &&
+  (v.pending === undefined || (Array.isArray(v.pending) && v.pending.every(isInputClaim)))
 
 /**
- * Share the last Board input across the server and CLI. Keep only a timestamp per device socket
- * and pane, never input contents. A guarded Escape claims the pane until its command finishes.
+ * Register each command separately so overlapping ordinary input can run without waiting.
+ * The file lock protects the claim and completion updates across Board processes.
  */
 export function beginPaneInput(pane: string, timeout: number, quiet: boolean): (() => void) | null {
   const dir = join(stateDir(), 'pane-input')
@@ -100,33 +114,37 @@ export function beginPaneInput(pane: string, timeout: number, quiet: boolean): (
     .update(JSON.stringify([process.env.HERDR_SOCKET_PATH ?? '', pane]))
     .digest('hex')
   const file = join(dir, id)
-  try {
-    mkdirSync(dir, { recursive: true })
-    const marked = updateJson(
-      file,
-      last =>
-        last && last.until > Date.now() && (quiet || last.escape)
-          ? undefined
-          : { until: Date.now() + (quiet ? timeout : 0) + 2000, ...(quiet && { escape: true as const }) },
-      isPaneInput,
-      { sync: false },
-    )
-    if (!marked) return null
-    return () => {
-      if (!quiet) return
-      try {
-        updateJson(
-          file,
-          last => (last?.until === marked.until ? { until: Date.now() + 2000 } : undefined),
-          isPaneInput,
-          { sync: false },
-        )
-      } catch {
-        // A failed update keeps the longer reservation.
-      }
+  const token = randomUUID()
+  mkdirSync(dir, { recursive: true })
+  const marked = updateJson(
+    file,
+    last => {
+      const now = Date.now()
+      // A child command can briefly outlive its Board process. Retain the abandoned claim
+      // through its command budget and cooldown. A live writer must finish its own claim.
+      const pending = (last?.pending ?? []).filter(claim => claim.until > now || pidAlive(claim.pid))
+      const until = last?.until ?? 0
+      if ((until > now && (quiet || last?.escape)) || pending.some(claim => quiet || claim.quiet)) return undefined
+      pending.push({ token, pid: process.pid, until: now + timeout + COOLDOWN_MS, quiet })
+      return { until, pending }
+    },
+    isPaneInput,
+    { sync: false },
+  )
+  if (!marked) return null
+  return () => {
+    try {
+      updateJson(
+        file,
+        last => ({
+          until: Math.max(last?.until ?? 0, Date.now() + COOLDOWN_MS),
+          pending: last?.pending?.filter(claim => claim.token !== token) ?? [],
+        }),
+        isPaneInput,
+        { sync: false },
+      )
+    } catch {
+      // Keep the claim if completion cannot be recorded.
     }
-  } catch {
-    // Existing input still works if tracking is unavailable; an Escape requires tracking.
-    return quiet ? null : () => {}
   }
 }

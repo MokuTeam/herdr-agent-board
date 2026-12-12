@@ -110,7 +110,12 @@ export function paneWritten(args: readonly string[]): string | null {
 export async function quietEscape(pane: string, stillSafe: () => Promise<boolean>): Promise<boolean> {
   const guard = await import('./pane-guard.ts')
   if ((await guard.paneHeld(pane)) !== null) return false
-  const finish = guard.beginPaneInput(pane, 60_000, true)
+  let finish: (() => void) | null
+  try {
+    finish = guard.beginPaneInput(pane, 60_000, true)
+  } catch {
+    return false
+  }
   if (!finish) return false
   try {
     if (!(await stillSafe())) return false

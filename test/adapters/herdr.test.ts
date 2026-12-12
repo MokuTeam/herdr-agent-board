@@ -3,10 +3,18 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { asAgent, asPaneProcesses, asSnapshot, herdr, herdrBin, resolveProcessCwd } from '../../src/adapters/herdr.ts'
+import {
+  asAgent,
+  asPaneProcesses,
+  asSnapshot,
+  herdr,
+  herdrBin,
+  quietEscape,
+  resolveProcessCwd,
+} from '../../src/adapters/herdr.ts'
 import { isAgentStatus } from '../../src/core/board.ts'
 import { HERDR_GUARD_BIN } from '../support/herdr-guard.ts'
-import { enterSandbox, sandbox } from '../support/sandbox.ts'
+import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
 test('a snapshot keeps the workspaces, tabs and panes with an id, and the fields of the type the board takes', () => {
   const snap = asSnapshot({
@@ -236,3 +244,79 @@ test.skipIf(process.platform !== 'linux')(
     }
   },
 )
+
+test('quiet Escape waits for slow overlapping input across processes and two seconds after its completion', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const pane = 'wTest:p1'
+  const neighbor = 'wTest:p2'
+  const release = join(box.dir, 'release')
+  box.state({
+    [`agent send-keys ${pane} tab`]: { waitFor: release, result: null },
+    [`agent send-keys ${pane} left`]: { error: 'write failed' },
+    'agent send-keys': { result: null },
+  })
+  const writer = Bun.spawn(
+    [
+      process.execPath,
+      '-e',
+      `import { herdr } from './src/adapters/herdr.ts'; await herdr(['agent', 'send-keys', '${pane}', 'tab'])`,
+    ],
+    { env: box.env },
+  )
+  const exited = writer.exited
+  await until(() => box.calls().some(args => args[3] === 'tab'))
+  await expect(herdr(['agent', 'send-keys', pane, 'left'])).rejects.toThrow('write failed')
+  await Bun.sleep(2100)
+  let inFlight = false
+  await quietEscape(pane, async () => {
+    inFlight = true
+    return false
+  })
+  const nextPane = await quietEscape(neighbor, async () => true)
+  writeFileSync(release, '')
+  expect(await exited).toBe(0)
+  const justFinished = await quietEscape(pane, async () => true)
+  expect({ inFlight, nextPane, justFinished }).toEqual({ inFlight: false, nextPane: true, justFinished: false })
+
+  await Bun.sleep(2050)
+  expect(await quietEscape(pane, async () => true)).toBe(true)
+  expect(
+    box
+      .calls()
+      .filter(args => args[3] === 'esc')
+      .map(args => args[2]),
+  ).toEqual([neighbor, pane])
+}, 10_000)
+
+test('quiet Escape cools down after a timed-out key and recovers a dead writer claim', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const pane = 'wTest:p1'
+  const other = 'wTest:p2'
+  box.state({
+    [`agent send-keys ${pane} tab`]: { waitFor: join(box.dir, 'never'), result: null },
+    'agent send-keys': { result: null },
+  })
+  const writer = Bun.spawn(
+    [
+      process.execPath,
+      '-e',
+      `import { beginPaneInput } from './src/adapters/pane-guard.ts'; if (!beginPaneInput('${other}', 200, false)) process.exit(1)`,
+    ],
+    { env: box.env },
+  )
+  expect(await writer.exited).toBe(0)
+  await expect(herdr(['agent', 'send-keys', pane, 'tab'], 150)).rejects.toThrow()
+  expect(await quietEscape(pane, async () => true)).toBe(false)
+  expect(await quietEscape(other, async () => true)).toBe(false)
+  await Bun.sleep(2250)
+  expect(await quietEscape(pane, async () => true)).toBe(true)
+  expect(await quietEscape(other, async () => true)).toBe(true)
+  expect(
+    box
+      .calls()
+      .filter(args => args[3] === 'esc')
+      .map(args => args[2]),
+  ).toEqual([pane, other])
+}, 10_000)
