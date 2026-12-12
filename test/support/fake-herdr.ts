@@ -34,7 +34,8 @@ const state = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, Repl
 // The reply for the first four words (one pane's: `pane process-info --pane <id>`), else three, else two.
 const four = args.slice(0, 4).join(' ')
 const three = args.slice(0, 3).join(' ')
-const key = state[four] ? four : state[three] ? three : args.slice(0, 2).join(' ')
+const exact = args.join(' ')
+const key = state[exact] ? exact : state[four] ? four : state[three] ? three : args.slice(0, 2).join(' ')
 let reply = state[key]
 if (!reply) throw new Error(`Unexpected fake command: ${args.join(' ')}`)
 // `herdr worktree create` also makes the worktree on disk, as herdr does: a test's git sees it.
@@ -62,8 +63,8 @@ if (reply.until) {
   const called = readFileSync(logPath, 'utf8')
     .split('\n')
     .filter(Boolean)
-    .map(line => (JSON.parse(line) as string[]).slice(0, 2).join(' '))
-  if (reply.until.some(c => called.includes(c))) {
+    .map(line => (JSON.parse(line) as string[]).join(' '))
+  if (reply.until.some(c => called.some(command => command === c || command.startsWith(`${c} `)))) {
     if (!reply.then) throw new Error(`No "then" reply: ${key}`)
     reply = reply.then
   }

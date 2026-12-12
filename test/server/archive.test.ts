@@ -20,7 +20,7 @@ import { dueAgain, hides } from '../../src/services/archive.ts'
 import { archiveApi, isBoardPayload } from '../../web/src/api/client.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 import { unusedPort } from '../support/board-server.ts'
-import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
@@ -257,6 +257,143 @@ function boardConfig(box: Sandbox, cfg: Record<string, unknown>): void {
   mkdirSync(join(configFile(box), '..'), { recursive: true })
   writeFileSync(configFile(box), JSON.stringify(cfg))
 }
+
+const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+const teachRead = (source: 'visible' | 'recent') => `agent read wP:p1 --source ${source} --lines 40 --ansi`
+const sentKeys = (box: Sandbox) => calls(box).filter(c => c.includes(' send-keys '))
+const teachAgent = (sid = S, status = 'blocked') => ({
+  result: { agent: { agent: 'claude', agent_status: status, agent_session: { value: sid } } },
+})
+function teachState(dir: string, shown = teach, after = screen(), opts: HerdrOptions = {}) {
+  const state = herdrState(dir, { status: 'blocked', shared: true, ...opts })
+  const before = state['agent get']
+  const pane = state['pane get']
+  return {
+    ...state,
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+    'agent read wP:p1': { text: shown, until: ['agent send-keys'], then: { text: after } },
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+    'agent get': { ...(before as object), until: ['agent send-keys'], then: teachAgent(S, 'idle') },
+    'pane get': pane,
+    'agent send-keys': { result: null },
+  }
+}
+
+test('explicit archive cancels Teach auto mode with one Esc before recording the archive', async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  box.state(teachState(dir))
+  const b = await board(box, { archiveUndoSec: 1 })
+
+  // Both requests must consult the live pane. Only one can act on its blocked screen.
+  const results = await Promise.all([b.archive(), b.archive()])
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409], JSON.stringify(results))
+  await until(() => record(box)?.state === 'archived', 10_000)
+  assert.deepEqual(sentKeys(box), ['agent send-keys wP:p1 esc'])
+  assert.deepEqual(
+    calls(box).filter(c => /^(pane|tab) close /.test(c)),
+    ['pane close wP:p1'],
+  )
+})
+
+const codeMode = readFileSync(new URL('../support/screens/startup-code-mode.txt', import.meta.url), 'utf8')
+for (const [label, shown, recent, after, keys] of [
+  ['Code Mode', codeMode, codeMode, screen(), 0],
+  ['folder trust', 'Do you trust the files in this folder?\n ❯ Yes\n Esc to cancel', '', screen(), 0],
+  ['resume from summary', 'Resume from summary?\n ❯ Continue\n Enter to continue · Esc to cancel', '', screen(), 0],
+  ['the dialog in scrollback', screen(), teach, screen(), 0],
+  ['stale Teach text followed by a newer prompt', `${teach}\n${screen()}`, '', screen(), 0],
+  ['a working footer', `esc to interrupt\n${teach}`, '', screen(), 0],
+  ['a visible draft', `${screen('leave this intact')}\n${teach}`, '', screen(), 0],
+  ['a draft above the viewport', teach, `${screen('leave this intact')}\n${teach}`, screen(), 0],
+  ['a draft revealed after Escape', teach, '', screen('leave this intact'), 1],
+  ['the dialog staying open', teach, '', teach, 1],
+  ['a different dialog after Escape', teach, '', codeMode, 1],
+] as const) {
+  test(`explicit archive refuses ${label}`, async () => {
+    const box = await sandbox()
+    const dir = project(box)
+    box.state({
+      ...teachState(dir, shown, after),
+      ...(recent && { [teachRead('recent')]: { text: recent } }),
+    })
+    const b = await board(box)
+    const r = await b.archive()
+    assert.equal(r.status, 409, JSON.stringify(r.body))
+    assert.equal(record(box), null)
+    assert.deepEqual(sentKeys(box), keys ? ['agent send-keys wP:p1 esc'] : [])
+  })
+}
+
+for (const after of [false, true]) {
+  test(`explicit archive refuses a SID change ${after ? 'after' : 'before'} Escape`, async () => {
+    const box = await sandbox()
+    const dir = project(box)
+    const before = teachAgent()
+    const changed = teachAgent(OTHER, 'idle')
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+    const changedAfter = { ...before, until: ['agent send-keys'], then: changed }
+    box.state({
+      ...teachState(dir),
+      'agent get': after ? changedAfter : { seq: [before, before, changed] },
+    })
+    const b = await board(box)
+    assert.equal((await b.archive()).status, 409)
+    assert.equal(record(box), null)
+    assert.deepEqual(sentKeys(box), after ? ['agent send-keys wP:p1 esc'] : [])
+  })
+}
+
+test('explicit archive refuses Escape immediately after a different Board key', async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  box.state({ ...teachState(dir), 'pane send-keys': { result: null } })
+  const b = await board(box)
+  const key = Bun.spawn(
+    [
+      process.execPath,
+      '-e',
+      "import { herdr } from './src/adapters/herdr.ts'; await herdr(['pane', 'send-keys', 'wP:p1', 'tab'])",
+    ],
+    { cwd: root, env: box.env },
+  )
+  assert.equal(await key.exited, 0)
+  assert.equal((await b.archive()).status, 409)
+  assert.equal(record(box), null)
+  assert.deepEqual(sentKeys(box), ['pane send-keys wP:p1 tab'])
+})
+
+test('explicit archive refuses a blocked Claude with background work', async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  box.state(teachState(dir))
+  const registry = join(box.env.HOME as string, '.claude', 'sessions')
+  mkdirSync(registry, { recursive: true })
+  writeFileSync(
+    join(registry, `${S}.json`),
+    JSON.stringify({
+      sessionId: S,
+      kind: 'interactive',
+      pid: process.pid,
+      status: 'shell',
+    }),
+  )
+  const b = await board(box)
+  assert.equal((await b.archive()).status, 409)
+  assert.equal(record(box), null)
+  assert.deepEqual(sentKeys(box), [])
+})
+
+test('bulk tidy-up never sends Escape to a live Claude pane', async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  box.state(teachState(dir))
+  const b = await board(box)
+  const r = await b.post('/api/archive', { op: 'archive', keys: [S] })
+  assert.equal(r.body.done?.length, 0)
+  assert.equal(record(box), null)
+  assert.deepEqual(sentKeys(box), [])
+})
 
 test('Archive takes the card off at once and closes its tab after the undo time; its reminder waits in the record', async () => {
   const box = await sandbox()

@@ -67,6 +67,7 @@ import { nextRun, scheduleZone } from '../core/when.ts'
 import { readyToSleep } from './actions.ts'
 import type { Deps } from './deps.ts'
 import type { Launches } from './launch/launches.ts'
+import { cancelTeachDialog } from './teach-dialog.ts'
 
 export { archivedFiles, getArchived, isArchived, listArchive }
 
@@ -341,7 +342,9 @@ export async function askArchive(
     now = Date.now(),
     tr = t,
     handoffTo,
+    explicit = false,
   }: {
+    explicit?: boolean
     by?: 'user' | 'agent'
     from?: SessionRef | null
     grace?: number
@@ -350,10 +353,26 @@ export async function askArchive(
     handoffTo?: ArchiveRecord['handoffTo']
   } = {},
 ): Promise<AskArchive> {
-  const block = archiveBlock({ ...item, projectMaster: isProjectMaster(item.key) }, listEntries())
-  if (block) return { ok: false, why: block }
+  const block = (status = item.status) =>
+    archiveBlock({ ...item, status, projectMaster: isProjectMaster(item.key) }, listEntries())
+  const blocked = block()
+  const teach = explicit && item.agent === 'claude' && !!item.session
+  if (blocked && !(teach && blocked === 'archive.why.dialog')) return { ok: false, why: blocked }
   if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
-  const free = await freeToClose(deps, item, tr)
+  let free = await freeToClose(deps, item, tr)
+  if (teach && !free.ok && free.why === 'archive.why.dialog' && !block('idle')) {
+    const samePane = await cancelTeachDialog(deps, item)
+    if (samePane) {
+      const again = block('idle')
+      if (again) return { ok: false, why: again }
+      if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
+      free = await freeToClose(deps, item, tr)
+      // A pane that disappeared after Escape is not the pane the user asked to archive.
+      if (free.ok && (!free.pane || !(await samePane()))) return { ok: false, why: 'archive.why.gone' }
+    }
+  } else if (blocked) {
+    return { ok: false, why: blocked }
+  }
   if (!free.ok) return free
   if (isProjectMaster(item.key)) return { ok: false, why: 'archive.why.projectMaster' }
   const record: ArchiveRecord = {

@@ -2895,7 +2895,7 @@ async function archive(): Promise<void> {
     )
   const en = translator('en')
   const lower = (s: string): string => `${s.charAt(0).toLowerCase()}${s.slice(1)}`
-  const r = await askArchive(deps, item, { by: 'agent', from, grace: 0, tr: en })
+  const r = await askArchive(deps, item, { by: 'agent', from, grace: 0, tr: en, explicit: true })
   if (!r.ok)
     throw new Error(`${item.name} stays on the board: ${lower(en(r.why, { name: item.name, why: r.detail ?? '' }))}`)
   // Closed here and now; a board's scheduler that gets to it first does the same.
@@ -3147,7 +3147,7 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: dedupedForeign, ...(whenFree && { whenFree: true }) },
+          body: { targets: dedupedForeign, explicit: true, ...(whenFree && { whenFree: true }) },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3197,7 +3197,7 @@ async function sleep(): Promise<void> {
             deps,
             localItems,
             others.map(e => e.resolved),
-            { whenFree, by: 'agent', ...(from && { from }) },
+            { whenFree, by: 'agent', explicit: true, ...(from && { from }) },
           )
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
@@ -3261,7 +3261,7 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: remoteKeys, ...(whenFree && { whenFree: true }) },
+          body: { targets: remoteKeys, explicit: true, ...(whenFree && { whenFree: true }) },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3295,7 +3295,7 @@ async function sleep(): Promise<void> {
             deps,
             items,
             others.map(e => e.resolved),
-            { whenFree, by: 'agent', ...(from && { from }) },
+            { whenFree, by: 'agent', explicit: true, ...(from && { from }) },
           )
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
@@ -3351,7 +3351,9 @@ async function sleep(): Promise<void> {
     })
   }
   const results = [
-    ...(others.length ? await sleepMany(deps, items, others, { whenFree, by: 'agent', ...(from && { from }) }) : []),
+    ...(others.length
+      ? await sleepMany(deps, items, others, { whenFree, by: 'agent', explicit: true, ...(from && { from }) })
+      : []),
     // Itself last, so the others go first; its entry is its own, set by no other session.
     ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []),
   ]

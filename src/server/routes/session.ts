@@ -49,12 +49,12 @@ import { scheduleZone } from '../../core/when.ts'
 import { callBoard } from '../../entrypoints/node-call.ts'
 import {
   checkWake,
+  explicitSleepSession,
   focus,
   NAMED_POLL_MS,
   namedWaitMs,
   send,
   sendUrgent,
-  sleepSession,
   wake,
   wakeAnswers,
   wakeSleepsAgy,
@@ -579,7 +579,7 @@ async function act(
     case 'wake':
       return item.sleeping ? wake(deps, item).finally(() => deps.wake.forget()) : { ok: true }
     case 'sleep':
-      return sleepSession(deps, item).finally(() => deps.wake.forget())
+      return explicitSleepSession(deps, item).finally(() => deps.wake.forget())
     case 'restart':
       return restart(deps, item, await body())
     case 'message':
@@ -606,7 +606,7 @@ async function act(
     // Off the board: hidden at once, its pane closed a few seconds later by the scheduler (services/archive.ts).
     case 'archive': {
       const grace = undoMs(deps.cfg)
-      const r = await askArchive(deps, item, { by: 'user', grace })
+      const r = await askArchive(deps, item, { by: 'user', grace, explicit: true })
       if (!r.ok) return { ok: false, why: r.why, error: t(r.why, { name: item.name, why: r.detail ?? '' }) }
       deps.log(
         `archive ${item.name}: asked, its pane closes in ${grace / 1000} s${r.held ? `, ${r.held} schedule entries held` : ''}`,
