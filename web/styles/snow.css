@@ -279,7 +279,9 @@
   box-shadow: 0 0 0 2px var(--bg);
 }
 
-/* The two layers of the snow itself (components/SnowCanvas.tsx). The heaps lie in the page and
+/* The anchors and canvases carry their layout inline too (#1262). Keep it here for cached
+   builds of app.js on phones that have only refreshed their stylesheets.
+   The two layers of the snow itself (components/SnowCanvas.tsx). The heaps lie in the page and
    scroll with it: a box of no height over the board, under the toolbar, holds them, so no card
    moves for it and a toolbar that folds moves the heaps with the cards. The flakes are fixed to
    the window. Neither takes a click. */

@@ -104,7 +104,15 @@ import {
   SNOWMAN_W,
   SnowFrog,
 } from './SnowFrog.tsx'
-import { placeOf, seasonEngine, slowFrames } from './season-engine.ts'
+import {
+  placeOf,
+  seasonAnchor,
+  seasonContext,
+  seasonEngine,
+  seasonSheet,
+  seasonViewport,
+  slowFrames,
+} from './season-engine.ts'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
 const RELAYOUT_MS = 160
@@ -793,11 +801,9 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     const icicleCanvas = icicleCanvasRef.current
     const canvas = canvasRef.current
     if (!anchor || !heaps || !heapCanvas || !icicleLayer || !icicleCanvas || !canvas) return
-    // Allow the compositor to present these independent, transparent layers without a blocking
-    // copy on the main thread (#1072, #1215). Browsers without low-latency 2D ignore the hint.
-    const overlay = canvas.getContext('2d', { desynchronized: true })
-    const heapCtx = heapCanvas.getContext('2d', { desynchronized: true })
-    const icicleCtx = icicleCanvas.getContext('2d', { desynchronized: true })
+    const overlay = seasonContext(canvas)
+    const heapCtx = seasonContext(heapCanvas)
+    const icicleCtx = seasonContext(icicleCanvas)
     if (!overlay || !heapCtx) return
     const ctx = overlay
     const page = anchor.parentElement ?? document.body
@@ -1907,14 +1913,14 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
 
   return (
     <>
-      <div ref={anchorRef} className="snow-layer" aria-hidden="true">
-        <div ref={heapsRef} className="snow-heaps away">
+      <div ref={anchorRef} className="snow-layer" style={seasonAnchor} aria-hidden="true">
+        <div ref={heapsRef} className="snow-heaps away" style={seasonSheet}>
           <canvas ref={heapCanvasRef} />
         </div>
-        <div ref={iciclesRef} className="snow-icicles away">
+        <div ref={iciclesRef} className="snow-icicles away" style={seasonSheet}>
           <canvas ref={icicleCanvasRef} />
         </div>
-        <canvas ref={canvasRef} className="snow-canvas" />
+        <canvas ref={canvasRef} className="snow-canvas" style={seasonViewport} />
       </div>
       {enabled && (
         <SnowFrog

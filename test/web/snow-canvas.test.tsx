@@ -488,6 +488,55 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  test('winter takes no layout space or taps even when the phone did not load snow.css (#1262)', async () => {
+    // This document deliberately has no stylesheet. A page-sized canvas in normal flow would
+    // push the board down and make each ResizeObserver measurement taller than the previous one.
+    const { unmount } = await mount()
+    try {
+      for (const selector of ['.snow-layer', '.snow-frog-stage']) {
+        const el = win.document.querySelector<HTMLElement>(selector)
+        expect(el?.style.height).toBe('0px')
+        expect(el?.style.pointerEvents).toBe('none')
+      }
+      for (const selector of ['.snow-heaps', '.snow-icicles', '.snow-frog-track']) {
+        const el = win.document.querySelector<HTMLElement>(selector)
+        expect(el?.style.position).toBe('absolute')
+        expect(el?.style.overflow).toBe('hidden')
+      }
+      expect(win.document.querySelector<HTMLElement>('.snow-canvas')?.style.position).toBe('fixed')
+    } finally {
+      await unmount()
+    }
+  })
+
+  test('touch screens keep transparent snow layers in the page compositor even in full winter (#1262)', async () => {
+    const proto = win.HTMLCanvasElement.prototype
+    const get = proto.getContext
+    const contexts: CanvasRenderingContext2DSettings[] = []
+    proto.getContext = function (this: HTMLCanvasElement, name: string, opts?: CanvasRenderingContext2DSettings) {
+      if (this.closest('.snow-layer')) contexts.push(opts ?? {})
+      return Reflect.apply(get, this, [name, opts])
+    } as typeof get
+    page.phone = true
+    win.localStorage.setItem(SNOW_FULL_KEY, '1')
+    try {
+      const { unmount } = await mount()
+      try {
+        expect(contexts.length).toBe(3)
+        for (const opts of contexts) {
+          expect(opts.desynchronized).not.toBe(true)
+          expect(opts.alpha).not.toBe(false)
+        }
+      } finally {
+        await unmount()
+      }
+    } finally {
+      proto.getContext = get
+      page.phone = false
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
   test('a phone gets the light winter with fewer canvas pixels, and the settings bring the full one back (#1206)', async () => {
     const screen = win as unknown as { devicePixelRatio: number }
     const root = win.document.documentElement

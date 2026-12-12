@@ -9,7 +9,7 @@ import { useSeasons } from '../state/SeasonProvider.tsx'
 import { seasonPainter } from './SeasonPainter.ts'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
-import { placeOf, seasonEngine } from './season-engine.ts'
+import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } from './season-engine.ts'
 
 export function SeasonLayer() {
   const { settings, forecasts, now } = useSeasons()
@@ -50,7 +50,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     const anchor = anchorRef.current
     const page = anchor?.parentElement
     if (reduced || !canvas || !anchor || !page) return
-    const ctx = canvas.getContext('2d', { desynchronized: true })
+    const ctx = seasonContext(canvas)
     if (!ctx) return
     const world = new SeasonParticles(sky)
     const paint = seasonPainter(sky)
@@ -209,8 +209,8 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
   if (reduced) return null
   return (
     <>
-      <div ref={anchorRef} className="snow-layer" data-season={sky} aria-hidden="true">
-        <canvas ref={canvasRef} className="snow-canvas" />
+      <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">
+        <canvas ref={canvasRef} className="snow-canvas" style={seasonViewport} />
       </div>
       {sky === 'autumn' && (
         <SnowFrog

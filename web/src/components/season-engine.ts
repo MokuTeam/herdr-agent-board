@@ -4,6 +4,19 @@ import { SeasonClock } from '../models/season-clock.ts'
 import { MAX_DT, shouldAnimateSnow } from '../models/snow.ts'
 import { Store } from '../state/store.ts'
 
+// These dimensions are part of the renderer. If a phone misses snow.css, an in-flow
+// canvas as tall as the page would increase its own next measurement indefinitely (#1262).
+export const seasonAnchor = { position: 'relative', height: 0, pointerEvents: 'none' } as const
+export const seasonSheet = { position: 'absolute', top: 0, left: 0, overflow: 'hidden' } as const
+export const seasonViewport = { position: 'fixed', inset: 0, width: '100%', height: '100%' } as const
+
+/** The low-latency path can bypass normal compositing on Android. Even full-quality
+ * effects over a touch screen need the browser to blend the cards and the transparent pixels. */
+export function seasonContext(canvas: HTMLCanvasElement) {
+  const touch = window.matchMedia?.('(any-pointer: coarse)')?.matches
+  return canvas.getContext('2d', { alpha: true, desynchronized: !touch })
+}
+
 export const slowFrames = new Store(false)
 const inputs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'touchmove', 'focus']
 
