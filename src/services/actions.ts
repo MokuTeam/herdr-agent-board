@@ -26,7 +26,7 @@ import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
-import { codexDraft } from '../core/dialogs/codex-input.ts'
+import { codexChoiceDialog, codexDraft } from '../core/dialogs/codex-input.ts'
 import { inputDraft } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
@@ -934,7 +934,10 @@ export async function send(
     // Codex has the same trouble with a draft: Enter sends it together with the text. Only a scheduled
     // message looks, and only at a Codex session, so every other session makes the calls it made.
     if (guardDraft && (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT)) {
-      const draft = codexDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      if (codexChoiceDialog(screen))
+        return { ok: false, busy: true, draft: false, dialog: true, error: t('err.blocked', { name: item.name }) }
+      const draft = codexDraft(screen)
       if (draft) return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
       const fresh = await agentGet(pane)
       const after = refused(fresh)

@@ -893,3 +893,36 @@ test('#1209: with wake looking all along, a pane agentless for longer than the w
   expect(await engine.sleeping()).toEqual([])
   expect(w.log.filter(line => line.includes('was exited'))).toEqual([])
 })
+
+test('#1252: wake engine tick keeps waking pane without native SID intact in wake-sessions.json + .good (no exit/sleep)', async () => {
+  const sleptAt = Date.UTC(2026, 11, 12, 6, 5)
+  const w = world({
+    panes: [
+      {
+        pane_id: 'w4:pC2',
+        agent: 'claude',
+        agent_session: null,
+        agent_status: 'idle',
+        cwd: PROJECT,
+      },
+    ],
+    sessions: () => ({
+      'w4:pC2': {
+        session: SID,
+        name: 'CV-master',
+        cwd: PROJECT,
+        seen_at: sleptAt - 60_000,
+        slept_at: sleptAt,
+      },
+    }),
+    reaper: { enabled: true },
+  })
+  writeFileSync(`${w.file}.good`, readFileSync(w.file, 'utf8'))
+  const engine = createWakeEngine(w.deps)
+  await engine.seen()
+  const saved = JSON.parse(readFileSync(w.file, 'utf8')) as WakeSessions
+  const good = JSON.parse(readFileSync(`${w.file}.good`, 'utf8')) as WakeSessions
+  expect(saved['w4:pC2']?.session).toBe(SID)
+  expect(saved['w4:pC2']?.exited).toBeUndefined()
+  expect(good['w4:pC2']?.session).toBe(SID)
+})

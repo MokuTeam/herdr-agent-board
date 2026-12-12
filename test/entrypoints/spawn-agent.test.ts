@@ -241,7 +241,7 @@ test('spawn-agent: a dialog where the box should be once Claude is ready stops t
   assert.equal(failureKind(last), 'dialog')
   assert.deepEqual(
     callList(box).filter(c => c.startsWith('agent prompt')),
-    ['agent prompt wA:p9 /rename Calm'],
+    [],
   )
 }, 30_000)
 

@@ -8,7 +8,7 @@ import { isAbsolute, join } from 'node:path'
 import { allCards, writeCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
-import { paneTerminals, snapshot } from '../adapters/herdr.ts'
+import { herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import type { LinksIndex } from '../adapters/links.ts'
 import { callAgentsGate, taskBoard } from '../adapters/mokupilot-call.ts'
@@ -34,6 +34,7 @@ import {
   decisionAnswerOf,
   decisionsConfig,
 } from '../core/decisions.ts'
+import { startupDialogTitle } from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
@@ -178,11 +179,13 @@ function askedText(
   info: TranscriptInfo,
   tool: ToolCall | null,
   lostLine = '',
+  startupDialog = '',
 ): string {
   if (attention === 'access') return lostLine
   if (attention === 'ask') return card.ask || secretAsk(card)
   if (attention === 'question') return info.question ?? ''
-  if (attention !== 'decision' || !tool?.pending) return ''
+  if (attention !== 'decision') return ''
+  if (!tool?.pending) return startupDialog
   return tool.name === 'AskUserQuestion'
     ? (tool.detail ?? '')
     : t('note.permission', { what: `${tool.label}${tool.detail ? ` · ${tool.detail}` : ''}` })
@@ -196,6 +199,109 @@ interface ContextFile {
   model: string | undefined
   /** The effort its last run reported; null: that run had none; undefined: written before effort was kept. */
   effort: string | null | undefined
+}
+
+const STARTUP_DIALOG_CACHE_MS = 10_000
+const MAX_WAKING_DIALOG_PROBES = 4
+const startupDialogCache = new Map<
+  string,
+  { terminal: string; session: string | null; at: number; title: string | null }
+>()
+const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
+let wakingDialogGen = 0
+
+async function cachedStartupDialog(
+  pane: string,
+  agent: 'claude' | 'codex',
+  terminal: string,
+  session: string | null,
+  now: number,
+): Promise<string | null> {
+  const hit = startupDialogCache.get(pane)
+  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
+    return hit.title
+  // Do not start a duplicate read while a background probe for this pane is still in-flight.
+  if (wakingDialogInFlight.has(pane)) return hit?.title ?? null
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => '')
+  const title = screen ? startupDialogTitle(screen, agent) : null
+  startupDialogCache.set(pane, { terminal, session, at: now, title })
+  return title
+}
+
+/**
+ * Non-blocking background startup-dialog probe for a waking Claude/Codex pane before native SID
+ * (#1252). Never awaited in collect: requires a non-empty terminal_id, returns the cached fixed
+ * label (if fresh and matching the exact terminal_id + saved SID), and schedules at most one
+ * in-flight read per pane under a global cap. Invalidation marks the token so late results are
+ * never published, while the in-flight slot is released only on actual settlement.
+ */
+export function probeWakingDialogBg(
+  pane: string,
+  agent: 'claude' | 'codex',
+  terminal: string,
+  session: string,
+  now: number,
+  read: (pane: string) => Promise<string> = p =>
+    herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000).catch(() => ''),
+): string {
+  if (!terminal) return ''
+  const hit = startupDialogCache.get(pane)
+  let current = ''
+  if (hit && hit.terminal === terminal && hit.session === session) {
+    current = hit.title ?? ''
+    if (now - hit.at < STARTUP_DIALOG_CACHE_MS) return current
+  } else if (hit) {
+    startupDialogCache.delete(pane)
+  }
+  if (wakingDialogInFlight.has(pane) || wakingDialogInFlight.size >= MAX_WAKING_DIALOG_PROBES) return current
+  const gen = ++wakingDialogGen
+  const token = { terminal, session, gen, invalidated: false }
+  wakingDialogInFlight.set(pane, token)
+  void read(pane)
+    .catch(() => '')
+    .then(screen => {
+      if (token.invalidated) return
+      const cur = wakingDialogInFlight.get(pane)
+      if (!cur || cur !== token) return
+      const title = screen ? startupDialogTitle(screen, agent) : null
+      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title })
+    })
+    .finally(() => {
+      if (wakingDialogInFlight.get(pane) === token) wakingDialogInFlight.delete(pane)
+    })
+  return current
+}
+
+/** Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or vanished. */
+export function pruneStartupDialogCache(
+  panes: ReadonlyArray<{
+    pane_id: string
+    terminal_id?: string | undefined
+    agent?: string | undefined
+    agent_session?: { value?: string | null | undefined } | null | undefined
+  }>,
+  asleepByPane: ReadonlyMap<string, { session?: string | undefined; agent?: string | undefined }>,
+): void {
+  const live = new Map(panes.map(p => [p.pane_id, p]))
+  for (const [pane, hit] of startupDialogCache) {
+    const p = live.get(pane)
+    if (!p || p.agent_session?.value || (p.terminal_id ?? '') !== hit.terminal) {
+      startupDialogCache.delete(pane)
+    } else if (hit.session && asleepByPane.get(pane)?.session !== hit.session) {
+      startupDialogCache.delete(pane)
+    }
+  }
+  for (const [pane, tok] of wakingDialogInFlight) {
+    const p = live.get(pane)
+    if (
+      !p ||
+      p.agent_session?.value ||
+      (p.terminal_id ?? '') !== tok.terminal ||
+      asleepByPane.get(pane)?.session !== tok.session
+    ) {
+      tok.invalidated = true
+    }
+  }
 }
 
 const contextCache = new Map<string, { mtimeMs: number; data: ContextFile }>() // session -> file
@@ -344,7 +450,7 @@ type Base = Pick<
   | 'by'
   | 'bgTasks'
   | 'tgKey'
->
+> & { startupDialog?: string }
 
 export interface CollectOptions {
   /** Each session's helpers (adapters/helpers.ts), for the web board. */
@@ -572,7 +678,7 @@ export async function collect(
       ...context,
       tool,
       attention,
-      question: askedText(attention, card, told, tool, lostLine),
+      question: askedText(attention, card, told, tool, lostLine, base.startupDialog),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
       activity: info.activity ?? base.activity ?? 0,
       column: columnOf(base.status, card, told),
@@ -620,11 +726,63 @@ export async function collect(
     !!day && !!dayReg && (session === day.session || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
 
+  // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
+  // before herdr knows its native SID keeps its saved card instead of spawning an orphan pane-<id> (#1252).
+  const asleepByPane = new Map<string, (typeof asleep)[number]>()
+  for (const s of asleep) {
+    if (s.pane && s.session && !asleepByPane.has(s.pane)) asleepByPane.set(s.pane, s)
+  }
+  pruneStartupDialogCache(snap.panes, asleepByPane)
+
+  // Probe startup dialogs in parallel ONLY for blocked Claude/Codex panes without native SID,
+  // with a short per-pane cache keyed by terminal_id + session (#1252).
+  // Waking idle panes use non-blocking background probes (probeWakingDialogBg) so collect never waits.
+  const dialogTitles = new Map<string, string>()
+  const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
+  for (const p of snap.panes) {
+    if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
+    if (p.agent_session?.value) continue
+    const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    const s = asleepByPane.get(p.pane_id)
+    const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
+    if (st === 'blocked') {
+      probeList.push({
+        pane: p.pane_id,
+        agent: p.agent,
+        terminal: p.terminal_id ?? '',
+        session: waking?.session ?? null,
+      })
+    } else if (waking?.session) {
+      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, p.terminal_id ?? '', waking.session, now)
+      if (bgTitle) dialogTitles.set(p.pane_id, bgTitle)
+    }
+  }
+  if (probeList.length) {
+    const titles = await Promise.all(
+      probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now)),
+    )
+    for (let i = 0; i < probeList.length; i++) {
+      const item = probeList[i]
+      const title = titles[i]
+      if (item && title) dialogTitles.set(item.pane, title)
+    }
+  }
+
   for (const p of snap.panes) {
     if (!p.agent) continue
     const agyPane = p.agent === AGY_AGENT
     const meta = agyPane ? agyMeta.get(p.pane_id) : undefined
-    const session = agyPane ? (meta?.session ?? null) : (p.agent_session?.value ?? null)
+    const rawSession = agyPane ? (meta?.session ?? null) : (p.agent_session?.value ?? null)
+    const waking =
+      !rawSession && (p.agent === 'claude' || p.agent === CODEX_AGENT)
+        ? (() => {
+            const s = asleepByPane.get(p.pane_id)
+            if (!s?.session) return undefined
+            const sAgent = s.agent ?? 'claude'
+            return sAgent === p.agent ? s : undefined
+          })()
+        : undefined
+    const session = rawSession ?? waking?.session ?? null
     if (dayPane(p, session)) {
       dayWorkspace ||= labels.get(p.workspace_id ?? '') ?? ''
       continue
@@ -634,6 +792,8 @@ export async function collect(
     seen.add(key)
     const reg = session ? live.get(session)?.session : null
     let status: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    const startupDialog = dialogTitles.get(p.pane_id) ?? ''
+    if (startupDialog) status = 'blocked'
     if (agyPane && status !== 'blocked' && meta?.runningSubagent) status = 'working'
     const footerRemaining = meta?.footerCount ? meta.footerCount - (meta.info?.daemonBgTasks?.length ?? 0) : 0
     const bgTasks = agyPane
@@ -646,7 +806,7 @@ export async function collect(
     if (bgTasks && status !== 'blocked') status = 'working'
     const name = agyPane
       ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
-      : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
+      : reg?.name || p.terminal_title_stripped || p.label || waking?.name || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
     add(
       {
@@ -668,6 +828,7 @@ export async function collect(
         pipe: typeof reg?.messagingSocketPath === 'string' ? reg.messagingSocketPath : '',
         ...(bgTasks && { bgTasks }),
         ...(tgKey && { tgKey }),
+        ...(startupDialog && { startupDialog }),
       },
       undefined,
       undefined,

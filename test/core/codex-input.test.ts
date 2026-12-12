@@ -23,3 +23,21 @@ test('no composer, or the highlighted option of a dialog, is null', () => {
   expect(codexDraft('Working (3s • esc to interrupt)')).toBeNull()
   expect(codexDraft('  Allow command?\n› 1. Yes, proceed (y)\n  2. No (esc)')).toBeNull()
 })
+
+test('#1252: codexChoiceDialog rejects real negative Codex screens (dim composer, draft, esc to interrupt, post-turn hint)', () => {
+  const { codexChoiceDialog } = require('../../src/core/dialogs/codex-input.ts')
+  // Empty dim composer
+  expect(codexChoiceDialog('› \x1b[2mAsk Codex to do anything\x1b[0m\n  ? for shortcuts · 100% context left')).toBe(
+    false,
+  )
+  // Typed user draft
+  expect(codexChoiceDialog('› fix the bug in board.ts\n  ? for shortcuts · 95% context left')).toBe(false)
+  // Working screen with esc to interrupt
+  expect(codexChoiceDialog('› Working on tests...\n  esc to interrupt')).toBe(false)
+  // Post-turn hint mentioning Enter to confirm in conversation text above composer
+  expect(
+    codexChoiceDialog(
+      '• Done. Enter to confirm was mentioned in docs.\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n  ? for shortcuts · 91% context left',
+    ),
+  ).toBe(false)
+})
