@@ -357,10 +357,25 @@ export function tintFlakeAtlas(
     ctx.drawImage(source, 0, 0)
     ctx.globalAlpha = 1
   })
+  mask.width = 0
+  mask.height = 0
   return out
 }
 
-type SpriteTriple = readonly [HTMLCanvasElement | null, HTMLCanvasElement | null, HTMLCanvasElement | null]
+type FlakeSprite = HTMLCanvasElement | ImageBitmap
+type SpriteTriple = [FlakeSprite | null, FlakeSprite | null, FlakeSprite | null]
+
+function releaseSprite(s: FlakeSprite | null | undefined): void {
+  if (!s) return
+  if (typeof ImageBitmap !== 'undefined' && s instanceof ImageBitmap) {
+    s.close()
+    return
+  }
+  if ('getContext' in s) {
+    s.width = 0
+    s.height = 0
+  }
+}
 
 function makeLayerSprite(dark: boolean, layer: FlakeLayer): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null
@@ -413,7 +428,7 @@ function drawFlake(
   y: number,
   radius: number,
   alpha: number,
-  sprite: HTMLCanvasElement | null,
+  sprite: FlakeSprite | null,
   dark: boolean,
 ): void {
   if (alpha <= 0.01) return
@@ -427,12 +442,11 @@ function drawFlake(
     ctx.arc(x, y, radius, 0, Math.PI * 2)
     ctx.fill()
   }
-  ctx.globalAlpha = 1
 }
 
 function drawFlakeSprite(
   ctx: CanvasRenderingContext2D,
-  atlas: HTMLCanvasElement,
+  atlas: FlakeSprite,
   f: Flake,
   alpha: number,
   dark: boolean,
@@ -455,7 +469,7 @@ function drawFlakes(
   ctx: CanvasRenderingContext2D,
   world: SnowWorld,
   sprites: SpriteTriple,
-  flakeAtlas: HTMLCanvasElement | null,
+  flakeAtlas: FlakeSprite | null,
   dark: boolean,
   dpr: number,
   masterAlpha: number,
@@ -464,25 +478,26 @@ function drawFlakes(
   ctx.clearRect(0, 0, world.width, world.height)
   if (masterAlpha <= 0.01) return
   const fadeBottom = !floorInView(world)
-  let transformed = false
+  // Pass 1: unrotated far-layer dots (plus all flakes when atlas has not loaded yet).
   for (let i = 0; i < world.flakes.length; i++) {
     const f = world.flakes[i]
-    if (!f) continue
+    if (!f || (flakeAtlas && f.layer > 0)) continue
     const alpha = flakeOpacity(f, world.height, fadeBottom) * masterAlpha
-    if (alpha <= 0.01) continue
-    if (flakeAtlas && f.layer > 0) {
-      drawFlakeSprite(ctx, flakeAtlas, f, alpha, dark, dpr)
-      transformed = true
-    } else {
-      if (transformed) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-        transformed = false
-      }
-      drawFlake(ctx, f.x, f.y, f.radius, alpha, sprites[f.layer], dark)
-    }
+    drawFlake(ctx, f.x, f.y, f.radius, alpha, sprites[f.layer], dark)
   }
-  if (transformed) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.globalAlpha = 1
+  // Pass 2: rotated mid/foreground flake atlas sprites, batching transform work away from dots.
+  if (flakeAtlas) {
+    let drewSprite = false
+    for (let i = 0; i < world.flakes.length; i++) {
+      const f = world.flakes[i]
+      if (!f || f.layer === 0) continue
+      const alpha = flakeOpacity(f, world.height, fadeBottom) * masterAlpha
+      if (alpha <= 0.01) continue
+      drawFlakeSprite(ctx, flakeAtlas, f, alpha, dark, dpr)
+      drewSprite = true
+    }
+    if (drewSprite) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  }
   if (world.sprayCount > 0) {
     const spraySprite = sprites[2] ?? sprites[1]
     for (let i = 0; i < world.sprayCount; i++) {
@@ -493,6 +508,7 @@ function drawFlakes(
       drawFlake(ctx, sx, sy, world.sprayR[i] as number, (1 - t) ** 1.4 * 0.92 * masterAlpha, spraySprite, dark)
     }
   }
+  ctx.globalAlpha = 1
 }
 
 interface SpringVar {
@@ -842,9 +858,53 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     const origin = { x: 0, y: 0 }
     const watched = new WeakSet<Element>()
     let dark = isDarkTheme()
-    let sprites = makeFlakeSprites(dark)
+    let spriteGen = 0
+    let sprites: SpriteTriple = [null, null, null]
     let atlasSource: HTMLImageElement | null = null
-    let flakeAtlas: HTMLCanvasElement | null = null
+    let flakeAtlas: FlakeSprite | null = null
+    const promoteSprites = (triple: SpriteTriple) => {
+      for (let i = 0; i < 3; i++) releaseSprite(sprites[i])
+      sprites = triple
+      if (typeof createImageBitmap !== 'function') return
+      const gen = spriteGen
+      for (let i = 0; i < 3; i++) {
+        const src = triple[i]
+        if (!src || !(src instanceof HTMLCanvasElement)) continue
+        void createImageBitmap(src).then(
+          bmp => {
+            if (disposed || gen !== spriteGen) {
+              bmp.close()
+              return
+            }
+            if (sprites[i] === src) sprites[i] = bmp
+            else bmp.close()
+            src.width = 0
+            src.height = 0
+          },
+          () => {},
+        )
+      }
+    }
+    const promoteAtlas = (tinted: HTMLCanvasElement | null) => {
+      releaseSprite(flakeAtlas)
+      flakeAtlas = tinted
+      if (!tinted || typeof createImageBitmap !== 'function') return
+      const gen = spriteGen
+      void createImageBitmap(tinted).then(
+        bmp => {
+          if (disposed || gen !== spriteGen) {
+            bmp.close()
+            return
+          }
+          if (flakeAtlas === tinted) flakeAtlas = bmp
+          else bmp.close()
+          tinted.width = 0
+          tinted.height = 0
+        },
+        () => {},
+      )
+    }
+    promoteSprites(makeFlakeSprites(dark))
     // One byte per grid tile. The margin around a heap is usually transparent and
     // needs no compositor update unless we already painted snow there.
     let occupied = new Uint8Array(0)
@@ -1796,8 +1856,9 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       if (nextDark === dark) return
       dark = nextDark
       frost.fit()
-      sprites = makeFlakeSprites(dark)
-      if (atlasSource) flakeAtlas = tintFlakeAtlas(atlasSource, dark)
+      spriteGen++
+      promoteSprites(makeFlakeSprites(dark))
+      if (atlasSource) promoteAtlas(tintFlakeAtlas(atlasSource, dark))
       world.wiped = true
       markAllDirty(world)
       icicles.staticDirty = true
@@ -1824,7 +1885,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     void loadFlakeAtlasSource().then(src => {
       if (disposed || !src) return
       atlasSource = src
-      flakeAtlas = tintFlakeAtlas(src, dark)
+      promoteAtlas(tintFlakeAtlas(src, dark))
       if (reducedMotion) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
     })
 
@@ -1886,6 +1947,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       frogActionsRef.current = { press: () => {}, click: () => {} }
       engine.dispose()
       disposeIcicleSprites(icicleSprites)
+      spriteGen++
+      for (let i = 0; i < 3; i++) releaseSprite(sprites[i])
+      releaseSprite(flakeAtlas)
+      flakeAtlas = null
       tinkle.dispose()
       frost.stop()
       if (drainId !== 0) cancelAnimationFrame(drainId)

@@ -225,6 +225,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       disposed = true
       if (resizeRaf) cancelAnimationFrame(resizeRaf)
       engine.dispose()
+      paint.dispose()
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
       window.removeEventListener('resize', schedule)
