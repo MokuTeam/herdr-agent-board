@@ -48,19 +48,96 @@ function motionOf(el: HTMLElement, motions: WeakMap<HTMLElement, Motion>): Motio
   return motion
 }
 
+export interface FlipCardRect {
+  el: HTMLElement
+  id: string
+  left: number
+  top: number
+  width: number
+  height: number
+  slide: number
+  lift: number
+}
+
+export interface FlipSnapshot {
+  time: number
+  scrollX: number
+  scrollY: number
+  cards: FlipCardRect[]
+}
+
+export interface FlipObserver {
+  beforeWrite?(): void
+  afterWrite(snap: FlipSnapshot): void
+}
+
+const flipObservers = new Set<FlipObserver>()
+
+/** Subscribe to post-commit FLIP card rects so effect layers avoid duplicate layout reads (#1261). */
+export function observeFlip(observer: FlipObserver): () => void {
+  flipObservers.add(observer)
+  return () => {
+    flipObservers.delete(observer)
+  }
+}
+
 /** Cards that changed place start from where they were on screen and spring into the new one. */
 function flip(cards: Map<string, HTMLElement>, first: Map<string, DOMRect>, motions: WeakMap<HTMLElement, Motion>) {
   // A column can move dozens of frosted cards together. Read every destination before the
   // first style change, or the next card can make the browser recalculate all that styling.
   const moving: { el: HTMLElement; dx: number; dy: number }[] = []
-  for (const [key, before] of first) {
-    const el = cards.get(key)
-    if (!el?.offsetParent) continue
-    const after = el.getBoundingClientRect()
-    const dx = before.left - after.left
-    const dy = before.top - after.top
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue
-    moving.push({ el, dx, dy })
+  const capture = flipObservers.size > 0 && !reducedMotion.matches
+  let canSnap = capture
+  let scrollX = 0
+  let scrollY = 0
+  const snapCards: FlipCardRect[] = []
+  if (canSnap) {
+    scrollX = window.scrollX || 0
+    scrollY = window.scrollY || 0
+    for (const el of cards.values()) {
+      if (el.style.scale !== '') {
+        canSnap = false
+        break
+      }
+    }
+  }
+  if (canSnap) {
+    for (const [key, el] of cards) {
+      if (!el.offsetParent) continue
+      const after = el.getBoundingClientRect()
+      const m = motions.get(el)
+      const oldX = m ? m.x.value : 0
+      const oldY = m ? m.y.value : 0
+      const before = first.get(key)
+      if (before) {
+        const dx = before.left - after.left
+        const dy = before.top - after.top
+        if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) moving.push({ el, dx, dy })
+      }
+      if (!el.classList.contains('placeholder')) {
+        snapCards.push({
+          el,
+          id: key,
+          left: after.left + scrollX - oldX,
+          top: after.top + scrollY - oldY,
+          width: after.width,
+          height: after.height,
+          slide: oldX,
+          lift: oldY,
+        })
+      }
+    }
+    for (const obs of flipObservers) obs.beforeWrite?.()
+  } else {
+    for (const [key, before] of first) {
+      const el = cards.get(key)
+      if (!el?.offsetParent) continue
+      const after = el.getBoundingClientRect()
+      const dx = before.left - after.left
+      const dy = before.top - after.top
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue
+      moving.push({ el, dx, dy })
+    }
   }
   for (const { el, dx, dy } of moving) {
     const m = motionOf(el, motions)
@@ -70,6 +147,22 @@ function flip(cards: Map<string, HTMLElement>, first: Map<string, DOMRect>, moti
     m.apply() // this frame already, or it would flash at its new place
     m.x.to(0)
     m.y.to(0)
+  }
+  if (canSnap) {
+    for (let i = 0; i < snapCards.length; i++) {
+      const sc = snapCards[i]
+      if (!sc) continue
+      const m = motions.get(sc.el)
+      if (m && (m.x.moving || m.y.moving || m.x.value || m.y.value)) {
+        sc.slide = m.x.value
+        sc.lift = m.y.value
+      } else {
+        sc.slide = 0
+        sc.lift = 0
+      }
+    }
+    const snap: FlipSnapshot = { time: performance.now(), scrollX, scrollY, cards: snapCards }
+    for (const obs of flipObservers) obs.afterWrite(snap)
   }
 }
 

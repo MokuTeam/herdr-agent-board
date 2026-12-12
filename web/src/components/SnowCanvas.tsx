@@ -9,7 +9,8 @@
 // somebody was here in the last three minutes and the computer keeps up with them (#1065); with
 // reduced motion there are none.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useOptionalT } from '../i18n/I18nProvider.tsx'
 import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
 import {
@@ -932,7 +933,23 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let stale = false
     let toolbarEl: Element | null = null
     let cachedCorner: number | undefined
+    let cachedBorderX = 0
     let cachedCornerKey = ''
+    let lastFlipMeasureAt = Number.NEGATIVE_INFINITY
+    let lastFlipLayerW = 0
+    interface FlipEnv {
+      anchorLeft: number
+      anchorTop: number
+      anchorW: number
+      pageBottom: number
+      toolbarBottom: number
+      innerW: number
+      innerH: number
+      scrollX: number
+      scrollY: number
+    }
+    let pendingFlipEnv: FlipEnv | null = null
+    let pendingFlipSnap: FlipSnapshot | null = null
     let prevHeapsW = -1
     let prevHeapsH = -1
     let prevIceLayerW = -1
@@ -1162,20 +1179,30 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         return
       }
       stale = false
+      const snap =
+        pendingFlipSnap && pendingFlipEnv && performance.now() - pendingFlipSnap.time < 50 ? pendingFlipSnap : null
+      const env = snap ? pendingFlipEnv : null
+      pendingFlipSnap = null
+      pendingFlipEnv = null
+
       // Read phase first: collect all DOM geometry before touching any style or canvas attributes,
       // so reading card rects never forces a synchronous layout flush after our own writes.
-      const nextW = window.innerWidth || 0
-      const nextH = window.innerHeight || 0
+      const nextW = env ? env.innerW : window.innerWidth || 0
+      const nextH = env ? env.innerH : window.innerHeight || 0
       const deviceDpr = window.devicePixelRatio || 1
-      const scrollY = window.scrollY || 0
+      const scrollY = snap ? snap.scrollY : window.scrollY || 0
       const nextDpr = viewScale(deviceDpr, lightRef.current, nextW, nextH)
       const target = count(nextW, nextH)
-      const placeCache = new Map<HTMLElement, { left: number; top: number }>()
-      const at = placeOf(anchor, placeCache)
+      const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
+      const at = env
+        ? { left: env.anchorLeft + env.scrollX, top: env.anchorTop + env.scrollY }
+        : placeOf(anchor, placeCache as Map<HTMLElement, { left: number; top: number }>)
       if (!toolbarEl?.isConnected) toolbarEl = document.querySelector('.toolbar')
-      const toolbarBottom = toolbarEl?.getBoundingClientRect().bottom ?? 0
-      const layerW = anchor.offsetWidth
-      const pageEnd = placeOf(page, placeCache).top + page.offsetHeight
+      const toolbarBottom = env ? env.toolbarBottom : (toolbarEl?.getBoundingClientRect().bottom ?? 0)
+      const layerW = env ? Math.round(env.anchorW) : anchor.offsetWidth
+      const pageEnd = env
+        ? env.pageBottom + env.scrollY
+        : placeOf(page, placeCache as Map<HTMLElement, { left: number; top: number }>).top + page.offsetHeight
       const layerH = Math.max(pageEnd, nextH) - at.top
 
       if (!settled && world.cols !== 0 && Math.min(MAX_COLS, Math.ceil(layerW / CELL)) !== world.cols) {
@@ -1188,43 +1215,79 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
 
       const rects: CardRect[] = []
       let frostLead: HTMLElement | undefined
-      const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+      let frostLeadSnapW = 0
       const iceOn = iciclesOnRef.current
       const nowMs = Date.now()
-      for (let i = 0; i < cards.length; i++) {
-        const el = cards[i]
-        if (!el) continue
-        const id = el.dataset.key
-        if (!id) continue
-        const width = el.offsetWidth
-        const height = el.offsetHeight
-        if (width < 20 || height < 10) continue
-        if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) frostLead = el
-        const cardAt = placeOf(el, placeCache)
-        const { slide, lift } = flight(el)
-        const col = (el.dataset.col as CardCol | undefined) ?? 'idle'
-        const age = reviewAges ? reviewAges[rects.length % reviewAges.length] : undefined
-        const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(id)
-        rects.push({
-          id,
-          left: cardAt.left - at.left,
-          top: cardAt.top - at.top,
-          width,
-          height,
-          col,
-          slide,
-          lift,
-          cold,
-          mark: iceOn ? frostMarks(el, col) : 0,
-        })
+      if (snap) {
+        for (let i = 0; i < snap.cards.length; i++) {
+          const c = snap.cards[i]
+          if (!c) continue
+          const el = c.el
+          const width = Math.round(c.width)
+          const height = Math.round(c.height)
+          if (width < 20 || height < 10) continue
+          if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) {
+            frostLead = el
+            frostLeadSnapW = width
+          }
+          const col = (el.dataset.col as CardCol | undefined) ?? 'idle'
+          const age = reviewAges ? reviewAges[rects.length % reviewAges.length] : undefined
+          const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(c.id)
+          rects.push({
+            id: c.id,
+            left: c.left - at.left,
+            top: c.top - at.top,
+            width,
+            height,
+            col,
+            slide: c.slide,
+            lift: c.lift,
+            cold,
+            mark: iceOn ? frostMarks(el, col) : 0,
+          })
+        }
+      } else {
+        const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+        for (let i = 0; i < cards.length; i++) {
+          const el = cards[i]
+          if (!el) continue
+          const id = el.dataset.key
+          if (!id) continue
+          const width = el.offsetWidth
+          const height = el.offsetHeight
+          if (width < 20 || height < 10) continue
+          if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) frostLead = el
+          const cardAt = placeOf(el, placeCache as Map<HTMLElement, { left: number; top: number }>)
+          const { slide, lift } = flight(el)
+          const col = (el.dataset.col as CardCol | undefined) ?? 'idle'
+          const age = reviewAges ? reviewAges[rects.length % reviewAges.length] : undefined
+          const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(id)
+          rects.push({
+            id,
+            left: cardAt.left - at.left,
+            top: cardAt.top - at.top,
+            width,
+            height,
+            col,
+            slide,
+            lift,
+            cold,
+            mark: iceOn ? frostMarks(el, col) : 0,
+          })
+        }
       }
-      const frostLeadW = frostLead ? frostLead.clientWidth : 0
       const cornerKey = `${document.documentElement.dataset.look ?? ''}:${nextW}`
       if (frostLead && (cachedCorner === undefined || cornerKey !== cachedCornerKey)) {
         cachedCorner = cornerRadius(frostLead)
+        cachedBorderX = Math.max(0, frostLead.offsetWidth - frostLead.clientWidth)
         cachedCornerKey = cornerKey
       }
+      const frostLeadW = frostLead ? (snap ? Math.max(0, frostLeadSnapW - cachedBorderX) : frostLead.clientWidth) : 0
       const corner = frostLead ? cachedCorner : undefined
+      if (snap) {
+        lastFlipMeasureAt = performance.now()
+        lastFlipLayerW = layerW
+      }
       const colsToObserve = layoutResize ? document.querySelectorAll('#board .col') : null
 
       // Write phase: update canvases, world state, and only changed DOM styles.
@@ -1903,9 +1966,44 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       drawSoon()
     }
 
+    const unobserveFlip = observeFlip({
+      beforeWrite() {
+        if (disposed || document.hidden) return
+        if (!toolbarEl?.isConnected) toolbarEl = document.querySelector('.toolbar')
+        const aRect = anchor.getBoundingClientRect()
+        const pRect = page.getBoundingClientRect()
+        pendingFlipEnv = {
+          anchorLeft: aRect.left,
+          anchorTop: aRect.top,
+          anchorW: aRect.width,
+          pageBottom: pRect.bottom,
+          toolbarBottom: toolbarEl?.getBoundingClientRect().bottom ?? 0,
+          innerW: window.innerWidth || 0,
+          innerH: window.innerHeight || 0,
+          scrollX: window.scrollX || 0,
+          scrollY: window.scrollY || 0,
+        }
+      },
+      afterWrite(snap) {
+        if (!disposed) pendingFlipSnap = snap
+      },
+    })
+
     const layoutResize =
       typeof ResizeObserver === 'function'
-        ? new ResizeObserver(() => {
+        ? new ResizeObserver(entries => {
+            if (pendingFlipSnap || performance.now() - lastFlipMeasureAt < 80) {
+              let resized = false
+              for (let i = 0; i < entries.length; i++) {
+                const e = entries[i]
+                if (!e) continue
+                if ((e.target === page || e.target === anchor) && Math.abs(e.contentRect.width - lastFlipLayerW) > 1) {
+                  resized = true
+                  break
+                }
+              }
+              if (!resized) return
+            }
             if (clock.scrolling && engine.running) stale = true
             else scheduleFromResize()
           })
@@ -1994,6 +2092,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       clearTimeout(eggHideTimer)
       clearTimeout(eggFadeTimer)
       clearInterval(idleCheck)
+      unobserveFlip()
       observer.disconnect()
       schemeMql?.removeEventListener?.('change', refreshTheme)
       layoutResize?.disconnect()
@@ -2071,6 +2170,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     measureTriggerRef.current?.()
   }, [mounted, data, dropped, ui.filter, ui.sleepers, ui.column, ui.query, intensity])
 
+  const onFrogDown = useCallback(() => frogActionsRef.current.press(true), [])
+  const onFrogUp = useCallback(() => frogActionsRef.current.press(false), [])
+  const onFrogClick = useCallback(() => frogActionsRef.current.click(), [])
+
   if (!mounted) return null
 
   return (
@@ -2098,10 +2201,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
           armWaveRef={armWaveRef}
           sparkleRef={sparkleRef}
           snowmanRef={snowmanRef}
-          onPointerDown={() => frogActionsRef.current.press(true)}
-          onPointerUp={() => frogActionsRef.current.press(false)}
-          onPointerCancel={() => frogActionsRef.current.press(false)}
-          onClick={() => frogActionsRef.current.click()}
+          onPointerDown={onFrogDown}
+          onPointerUp={onFrogUp}
+          onPointerCancel={onFrogUp}
+          onClick={onFrogClick}
         />
       )}
     </>
