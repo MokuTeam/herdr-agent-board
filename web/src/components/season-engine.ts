@@ -11,7 +11,19 @@ const inputs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 
  * Where an element lies in the document by the layout alone: a card that scales in, flies to a new
  * place or is dragged has a transform, and its effects belong where the card comes to rest.
  */
-export function placeOf(el: HTMLElement): { left: number; top: number } {
+export function placeOf(
+  el: HTMLElement,
+  cache?: Map<HTMLElement, { left: number; top: number }>,
+): { left: number; top: number } {
+  if (cache) {
+    const hit = cache.get(el)
+    if (hit) return hit
+    const parent = el.offsetParent as HTMLElement | null
+    const base = parent ? placeOf(parent, cache) : null
+    const pos = { left: el.offsetLeft + (base ? base.left : 0), top: el.offsetTop + (base ? base.top : 0) }
+    cache.set(el, pos)
+    return pos
+  }
   let left = 0
   let top = 0
   for (let at: HTMLElement | null = el; at; at = at.offsetParent as HTMLElement | null) {

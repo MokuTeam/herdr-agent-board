@@ -9,7 +9,7 @@
 // somebody was here in the last three minutes and the computer keeps up with them (#1065); with
 // reduced motion there are none.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useOptionalT } from '../i18n/I18nProvider.tsx'
 import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
 import {
@@ -520,11 +520,11 @@ const TRANSLATE3D_PX = /^translate3d\(([-\d.eE+]+)px,\s*([-\d.eE+]+)px,/
  */
 function frostMarks(el: HTMLElement, col: CardCol): number {
   let marks = col === 'me' ? MARK_SIDE_LEFT : 0
-  const corner = el.querySelector('.card-device-corner')
+  const corner = el.getElementsByClassName('card-device-corner')[0]
   if (corner && !corner.classList.contains('at-top-left') && !corner.classList.contains('at-top-right')) {
     marks |= corner.classList.contains('at-bottom-left') ? MARK_BOTTOM_LEFT : MARK_BOTTOM_RIGHT
   }
-  const stripe = el.querySelector('.card-device-stripe')
+  const stripe = el.getElementsByClassName('card-device-stripe')[0]
   if (stripe?.classList.contains('at-left')) marks |= MARK_SIDE_LEFT
   if (stripe?.classList.contains('at-right')) marks |= MARK_SIDE_RIGHT
   return marks
@@ -669,9 +669,7 @@ function frostPainter(): { fit(cardWidth?: number): void; stop(): void } {
 }
 
 function applyFrostFromClass(el: HTMLElement, from: CardCol): string {
-  for (const cls of Array.from(el.classList)) {
-    if (cls.startsWith('snow-from-')) el.classList.remove(cls)
-  }
+  el.classList.remove('snow-from-work', 'snow-from-me', 'snow-from-ext', 'snow-from-done', 'snow-from-idle')
   switch (from) {
     case 'work':
       el.classList.add('snow-from-work')
@@ -855,8 +853,21 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let nextSettlePaint = 0
     let lastAwakeAt = performance.now()
     let measureQueued = false
+    let resizeRaf = 0
     let hadCards = false
     let stale = false
+    let toolbarEl: Element | null = null
+    let cachedCorner: number | undefined
+    let cachedCornerKey = ''
+    let prevHeapsW = -1
+    let prevHeapsH = -1
+    let prevIceLayerW = -1
+    let prevIceLayerH = -1
+    let prevTrackW = -1
+    let prevTrackH = -1
+    let prevFrogHidden: boolean | null = null
+    let prevFrogTransform = ''
+    let prevSnowmanTransform = ''
     let relayoutTimer: ReturnType<typeof setTimeout> | undefined
     let fadeTimer: ReturnType<typeof setInterval> | undefined
     let eggHideTimer: ReturnType<typeof setTimeout> | undefined
@@ -945,15 +956,26 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       const sx = frog.scale.v * frog.facing.v
       const sy = frog.scale.v
       const ty = frog.y.v + bobY
-      btn.style.transform = `translate3d(${frog.x.v.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
+      const nextTransform = `translate3d(${frog.x.v.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
+      if (nextTransform !== prevFrogTransform) {
+        prevFrogTransform = nextTransform
+        btn.style.transform = nextTransform
+      }
       const wheelSpin = frog.phase === 'idle' || frog.phase === 'wave' ? '' : `rotate(${frog.wheelAngle.toFixed(1)}deg)`
       const augerSpin = frog.phase === 'pass' || frog.phase === 'turn' ? `rotate(${frog.augerAngle.toFixed(1)}deg)` : ''
-      if (augerRef.current) augerRef.current.style.transform = augerSpin
-      if (wheelFrontRef.current) wheelFrontRef.current.style.transform = wheelSpin
-      if (wheelBackRef.current) wheelBackRef.current.style.transform = wheelSpin
+      if (augerRef.current && augerRef.current.style.transform !== augerSpin)
+        augerRef.current.style.transform = augerSpin
+      if (wheelFrontRef.current && wheelFrontRef.current.style.transform !== wheelSpin)
+        wheelFrontRef.current.style.transform = wheelSpin
+      if (wheelBackRef.current && wheelBackRef.current.style.transform !== wheelSpin)
+        wheelBackRef.current.style.transform = wheelSpin
       if (frog.eggActive === 'snowman' && snowmanRef.current) {
         const sxPos = Math.max(8, frog.homeX - SNOWMAN_W - SNOWMAN_GAP)
-        snowmanRef.current.style.transform = `translate3d(${sxPos.toFixed(2)}px, 0, 0) scale(${frog.eggPop.v.toFixed(4)})`
+        const nextSm = `translate3d(${sxPos.toFixed(2)}px, 0, 0) scale(${frog.eggPop.v.toFixed(4)})`
+        if (nextSm !== prevSnowmanTransform) {
+          prevSnowmanTransform = nextSm
+          snowmanRef.current.style.transform = nextSm
+        }
       } else if (frog.eggActive === 'beanie' && beanieRef.current) {
         beanieRef.current.style.transform = `scale(${frog.eggPop.v.toFixed(4)})`
       }
@@ -1032,16 +1054,85 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
 
     const measure = (settled = false) => {
       measureQueued = false
+      if (resizeRaf) {
+        cancelAnimationFrame(resizeRaf)
+        resizeRaf = 0
+      }
       if (disposed) return
       if (document.hidden) {
         stale = true
         return
       }
       stale = false
+      // Read phase first: collect all DOM geometry before touching any style or canvas attributes,
+      // so reading card rects never forces a synchronous layout flush after our own writes.
       const nextW = window.innerWidth || 0
       const nextH = window.innerHeight || 0
-      const nextDpr = viewScale(window.devicePixelRatio || 1, lightRef.current, nextW, nextH)
+      const deviceDpr = window.devicePixelRatio || 1
+      const scrollY = window.scrollY || 0
+      const nextDpr = viewScale(deviceDpr, lightRef.current, nextW, nextH)
       const target = count(nextW, nextH)
+      const placeCache = new Map<HTMLElement, { left: number; top: number }>()
+      const at = placeOf(anchor, placeCache)
+      if (!toolbarEl?.isConnected) toolbarEl = document.querySelector('.toolbar')
+      const toolbarBottom = toolbarEl?.getBoundingClientRect().bottom ?? 0
+      const layerW = anchor.offsetWidth
+      const pageEnd = placeOf(page, placeCache).top + page.offsetHeight
+      const layerH = Math.max(pageEnd, nextH) - at.top
+
+      if (!settled && world.cols !== 0 && Math.min(MAX_COLS, Math.ceil(layerW / CELL)) !== world.cols) {
+        // The page is changing width: the heaps step aside and come back where the cards end up.
+        if (!heaps.classList.contains('away')) heaps.classList.add('away')
+        clearTimeout(relayoutTimer)
+        relayoutTimer = setTimeout(() => measure(true), RELAYOUT_MS)
+        return
+      }
+
+      const rects: CardRect[] = []
+      let frostLead: HTMLElement | undefined
+      const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+      const iceOn = iciclesOnRef.current
+      const nowMs = Date.now()
+      for (let i = 0; i < cards.length; i++) {
+        const el = cards[i]
+        if (!el) continue
+        const id = el.dataset.key
+        if (!id) continue
+        const width = el.offsetWidth
+        const height = el.offsetHeight
+        if (width < 20 || height < 10) continue
+        if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) frostLead = el
+        const cardAt = placeOf(el, placeCache)
+        const { slide, lift } = flight(el)
+        const col = (el.dataset.col as CardCol | undefined) ?? 'idle'
+        const age = reviewAges ? reviewAges[rects.length % reviewAges.length] : undefined
+        const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(id)
+        rects.push({
+          id,
+          left: cardAt.left - at.left,
+          top: cardAt.top - at.top,
+          width,
+          height,
+          col,
+          slide,
+          lift,
+          cold,
+          mark: iceOn ? frostMarks(el, col) : 0,
+        })
+      }
+      const frostLeadW = frostLead ? frostLead.clientWidth : 0
+      const cornerKey = `${document.documentElement.dataset.look ?? ''}:${nextW}`
+      if (frostLead && (cachedCorner === undefined || cornerKey !== cachedCornerKey)) {
+        cachedCorner = cornerRadius(frostLead)
+        cachedCornerKey = cornerKey
+      }
+      const corner = frostLead ? cachedCorner : undefined
+      const colsToObserve = layoutResize ? document.querySelectorAll('#board .col') : null
+
+      // Write phase: update canvases, world state, and only changed DOM styles.
+      origin.x = at.left
+      origin.y = at.top
+      world.toolbarBottom = toolbarBottom
       if (reducedMotion && target !== world.maxFlakes) staticFlakesDirty = true
       world.maxFlakes = target
       if (nextDpr !== dpr || nextW !== world.width || nextH !== world.height) {
@@ -1053,30 +1144,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         canvas.height = Math.max(1, Math.floor(nextH * dpr))
       }
 
-      // The layer starts where it lies in the page, over the board and under the toolbar: when the
-      // toolbar folds or a banner comes, it moves with the cards and no heap has to (#1065).
-      // Found the way the cards are, by the layout alone: a scroll the browser makes while the
-      // toolbar folds (scroll anchoring) is then in neither, and no card seems to have moved.
-      const at = placeOf(anchor)
-      origin.x = at.left
-      origin.y = at.top
-      world.toolbarBottom = document.querySelector('.toolbar')?.getBoundingClientRect().bottom ?? 0
-      // Down to the page's end, and to the window's bottom when the page is shorter: that is the floor.
-      const layerW = anchor.offsetWidth
-      const pageEnd = placeOf(page).top + page.offsetHeight
-      const layerH = Math.max(pageEnd, nextH) - origin.y
-
-      if (!settled && world.cols !== 0 && Math.min(MAX_COLS, Math.ceil(layerW / CELL)) !== world.cols) {
-        // The page is changing width: the heaps step aside and come back where the cards end up.
-        heaps.classList.add('away')
-        clearTimeout(relayoutTimer)
-        relayoutTimer = setTimeout(() => measure(true), RELAYOUT_MS)
-        return
-      }
-
       const sized = resizeGrid(world, layerW, layerH)
-      // The grid's growth reserve is useful for JS arrays but expensive in a compositor buffer.
-      // Allow minor height changes without reallocating or repainting all visible heaps.
       bandH = snowBandHeight(layerW, nextH)
       if (banded !== layerH > bandH) {
         banded = !banded
@@ -1101,16 +1169,20 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         world.wiped = true
         markAllDirty(world)
       }
-      heaps.style.width = `${layerW}px`
-      heaps.style.height = `${layerH}px`
-      if (iciclesOnRef.current) {
-        // The canvas stays while its layer fits it with little to spare; its scale keeps it within
-        // its pixels however long the page is (iceLayerScale).
+      if (layerW !== prevHeapsW) {
+        prevHeapsW = layerW
+        heaps.style.width = `${layerW}px`
+      }
+      if (layerH !== prevHeapsH) {
+        prevHeapsH = layerH
+        heaps.style.height = `${layerH}px`
+      }
+      if (iceOn) {
         const visibleH = Math.min(layerH, bandH)
         const kept =
           icicleCanvas.width !== 0 && layerW === iceW && visibleH <= iceH && iceH - visibleH <= SHRINK_AFTER_PX
         const nextIceH = kept ? iceH : visibleH + ICE_SPARE_PX
-        const scale = iceLayerScale(layerW, nextIceH, window.devicePixelRatio || 1, lightRef.current)
+        const scale = iceLayerScale(layerW, nextIceH, deviceDpr, lightRef.current)
         if (!kept || scale !== icicleDpr) {
           icicleDpr = scale
           iceW = layerW
@@ -1123,21 +1195,37 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
           forgetStaticIcicles(icicleSprites)
           icicles.staticDirty = true
         }
-        icicleLayer.style.width = `${layerW}px`
-        icicleLayer.style.height = `${layerH}px`
+        if (layerW !== prevIceLayerW) {
+          prevIceLayerW = layerW
+          icicleLayer.style.width = `${layerW}px`
+        }
+        if (layerH !== prevIceLayerH) {
+          prevIceLayerH = layerH
+          icicleLayer.style.height = `${layerH}px`
+        }
       } else if (icicleCanvas.width !== 0 || icicleCanvas.height !== 0) {
         icicleCanvas.width = 0
         icicleCanvas.height = 0
         forgetStaticIcicles(icicleSprites)
       }
       if (frogTrackRef.current) {
-        frogTrackRef.current.style.width = `${layerW}px`
-        frogTrackRef.current.style.height = `${layerH}px`
+        if (layerW !== prevTrackW) {
+          prevTrackW = layerW
+          frogTrackRef.current.style.width = `${layerW}px`
+        }
+        if (layerH !== prevTrackH) {
+          prevTrackH = layerH
+          frogTrackRef.current.style.height = `${layerH}px`
+        }
       }
-      if (frogStageRef.current) frogStageRef.current.hidden = world.floor === null
+      const nextFrogHidden = world.floor === null
+      if (frogStageRef.current && nextFrogHidden !== prevFrogHidden) {
+        prevFrogHidden = nextFrogHidden
+        frogStageRef.current.hidden = nextFrogHidden
+      }
       frog.layerW = layerW
       frog.layerH = layerH
-      alignBand(window.scrollY || 0)
+      alignBand(scrollY)
       frog.homeX = Math.max(8, layerW - FROG_MARGIN - FROG_W)
       if (frog.phase === 'idle') {
         frog.x.v = frog.homeX
@@ -1147,48 +1235,15 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         frog.x.v = Math.min(frog.x.v, Math.max(8, layerW - FROG_W))
         if (frog.eggActive === 'snowman' && snowmanRef.current) {
           const sxPos = Math.max(8, frog.homeX - SNOWMAN_W - SNOWMAN_GAP)
-          snowmanRef.current.style.transform = `translate3d(${sxPos.toFixed(2)}px, 0, 0) scale(${frog.eggPop.v.toFixed(4)})`
+          const nextSm = `translate3d(${sxPos.toFixed(2)}px, 0, 0) scale(${frog.eggPop.v.toFixed(4)})`
+          if (nextSm !== prevSnowmanTransform) {
+            prevSnowmanTransform = nextSm
+            snowmanRef.current.style.transform = nextSm
+          }
         }
       }
 
-      const rects: CardRect[] = []
-      let frostLead: HTMLElement | undefined
-      const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
-      const iceOn = iciclesOnRef.current
-      const nowMs = Date.now()
-      for (let i = 0; i < cards.length; i++) {
-        const el = cards[i]
-        if (!el) continue
-        const id = el.dataset.key
-        if (!id) continue
-        const width = el.offsetWidth
-        const height = el.offsetHeight
-        if (width < 20 || height < 10) continue
-        if (!frostLead || (el.dataset.col === 'idle' && frostLead.dataset.col !== 'idle')) frostLead = el
-        const at = placeOf(el)
-        const { slide, lift } = flight(el)
-        // The ice grows from when the card last worked or went to sleep, or (a review) as old as the flag says.
-        const age = reviewAges ? reviewAges[rects.length % reviewAges.length] : undefined
-        const cold = age !== undefined ? nowMs - age * 1000 : coldByKeyRef.current.get(id)
-        rects.push({
-          id,
-          left: at.left - origin.x,
-          top: at.top - origin.y,
-          width,
-          height,
-          col: (el.dataset.col as CardCol | undefined) ?? 'idle',
-          slide,
-          lift,
-          cold,
-          mark: iceOn ? frostMarks(el, (el.dataset.col as CardCol | undefined) ?? 'idle') : 0,
-        })
-      }
-      // The frost is drawn for the width of an idle card, as its pictures span it (models/frost.ts):
-      // the width it is laid out at, whatever a press or a flight does to it.
-      // shortcut: one width for the board, a card of another width stretches the pictures a
-      // little; draw them a width when the columns stop being equally wide.
-      if (frostLead) frost.fit(frostLead.clientWidth)
-      // With no frames running, what changed is simply there: nothing pours while nobody looks.
+      if (frostLeadW > 0) frost.fit(frostLeadW)
       world.still = reducedMotion || !engine.running
       icicles.still = reducedMotion || !engine.running || lightRef.current
       const seedNow = sized === 'reset' || !hadCards
@@ -1197,12 +1252,12 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       syncCards(world, rects, { seed: seedNow })
       nextSettlePaint = 0
       if (sized === 'reset' || world.dirtyLen > TILES_PER_FRAME) clock.rebuilt()
-      if (iciclesOnRef.current) {
+      if (iceOn) {
         syncIcicles(icicles, world, rects, {
           seed: seedNow,
           instantRemove,
           now: nowMs,
-          corner: frostLead ? cornerRadius(frostLead) : undefined,
+          corner,
         })
         if (icicles.staticDirty && icicleCtx) {
           paintIce()
@@ -1216,15 +1271,18 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       }
       drawSoon()
       if (enabledRef.current) {
-        heaps.classList.remove('away')
-        if (iciclesOnRef.current) icicleLayer.classList.remove('away')
-        else icicleLayer.classList.add('away')
+        if (heaps.classList.contains('away')) heaps.classList.remove('away')
+        if (iceOn) {
+          if (icicleLayer.classList.contains('away')) icicleLayer.classList.remove('away')
+        } else if (!icicleLayer.classList.contains('away')) {
+          icicleLayer.classList.add('away')
+        }
       }
 
-      // A card that grows moves the ones under it without the page changing size: its column does.
-      if (layoutResize) {
-        for (const col of document.querySelectorAll('#board .col')) {
-          if (watched.has(col)) continue
+      if (layoutResize && colsToObserve) {
+        for (let i = 0; i < colsToObserve.length; i++) {
+          const col = colsToObserve[i]
+          if (!col || watched.has(col)) continue
           watched.add(col)
           layoutResize.observe(col)
         }
@@ -1235,6 +1293,13 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       if (disposed || measureQueued) return
       measureQueued = true
       queueMicrotask(measure)
+    }
+    const scheduleFromResize = () => {
+      if (disposed || measureQueued || resizeRaf) return
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0
+        if (!disposed) measure()
+      })
     }
     measureTriggerRef.current = scheduleMeasure
 
@@ -1746,7 +1811,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       typeof ResizeObserver === 'function'
         ? new ResizeObserver(() => {
             if (clock.scrolling && engine.running) stale = true
-            else scheduleMeasure()
+            else scheduleFromResize()
           })
         : null
     for (const el of [document.getElementById('board'), page, document.querySelector('.toolbar')]) {
@@ -1822,6 +1887,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       tinkle.dispose()
       frost.stop()
       if (drainId !== 0) cancelAnimationFrame(drainId)
+      if (resizeRaf !== 0) cancelAnimationFrame(resizeRaf)
       clearTimeout(relayoutTimer)
       clearInterval(fadeTimer)
       clearTimeout(eggHideTimer)
@@ -1856,9 +1922,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     lightTriggerRef.current?.()
   }, [mounted, light])
 
-  // Tag remounted/updated cards with their previous column before paint so CSS frost transitions run.
+  // Tag remounted/updated cards with their previous column after FLIP reads rects so CSS frost
+  // transitions run without forcing synchronous style recalc inside useFlip (#1261).
   // biome-ignore lint/correctness/useExhaustiveDependencies: board items and filters trigger column moves
-  useLayoutEffect(() => {
+  useEffect(() => {
     const known = frostColsRef.current
     if (!mounted) {
       known.clear()

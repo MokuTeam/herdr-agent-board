@@ -62,8 +62,12 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     let alpha = 0
     let elapsed = 0
     let queued = false
+    let resizeRaf = 0
     let stale = false
     let disposed = false
+    let prevTrackW = -1
+    let prevTrackH = -1
+    let prevFrogTransform = ''
     const watched = new WeakSet<Element>()
 
     const frog = () => {
@@ -71,16 +75,24 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       const home = Math.max(0, width - FROG_MARGIN - FROG_W)
       const pos = home * world.frog
       const bob = world.clearing ? Math.sin(world.time * 23) * 1.2 : 0
-      button.current.style.transform = `translate3d(${pos}px,${bob}px,0) scaleX(${world.facing})`
+      const nextTransform = `translate3d(${pos}px,${bob}px,0) scaleX(${world.facing})`
+      if (nextTransform !== prevFrogTransform) {
+        prevFrogTransform = nextTransform
+        button.current.style.transform = nextTransform
+      }
       const spin = world.clearing ? `rotate(${-world.time * 620}deg)` : ''
-      if (auger.current) auger.current.style.transform = spin
-      if (front.current) front.current.style.transform = spin
-      if (back.current) back.current.style.transform = spin
-      if (!world.clearing) delete button.current.dataset.clearing
+      if (auger.current && auger.current.style.transform !== spin) auger.current.style.transform = spin
+      if (front.current && front.current.style.transform !== spin) front.current.style.transform = spin
+      if (back.current && back.current.style.transform !== spin) back.current.style.transform = spin
+      if (!world.clearing && button.current.dataset.clearing !== undefined) delete button.current.dataset.clearing
     }
 
     const measure = () => {
       queued = false
+      if (resizeRaf) {
+        cancelAnimationFrame(resizeRaf)
+        resizeRaf = 0
+      }
       if (disposed) return
       if (document.hidden) {
         stale = true
@@ -91,17 +103,21 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       const w = window.innerWidth,
         h = window.innerHeight
       const scale = viewScale(window.devicePixelRatio, light, w, h)
-      const at = placeOf(anchor)
+      const placeCache = new Map<HTMLElement, { left: number; top: number }>()
+      const at = placeOf(anchor, placeCache)
       left = at.left
       width = anchor.offsetWidth
-      floor = Math.max(h, placeOf(page).top + page.offsetHeight)
+      floor = Math.max(h, placeOf(page, placeCache).top + page.offsetHeight)
       if (sky === 'spring') {
         const edges = []
-        for (const el of document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')) {
-          const width = el.offsetWidth
-          if (width <= 18) continue
-          const card = placeOf(el)
-          edges.push({ x: card.left + 5, right: card.left + width - 5, y: card.top })
+        const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+        for (let i = 0; i < cards.length; i++) {
+          const el = cards[i]
+          if (!el) continue
+          const cardW = el.offsetWidth
+          if (cardW <= 18) continue
+          const card = placeOf(el, placeCache)
+          edges.push({ x: card.left + 5, right: card.left + cardW - 5, y: card.top })
         }
         world.setEdges(edges)
         // Content can grow in a shorter column while the board retains its height.
@@ -120,8 +136,15 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       }
       world.resize(w, h, light, intensity)
       if (track.current) {
-        track.current.style.width = `${width}px`
-        track.current.style.height = `${floor - at.top}px`
+        const trackH = floor - at.top
+        if (width !== prevTrackW) {
+          prevTrackW = width
+          track.current.style.width = `${width}px`
+        }
+        if (trackH !== prevTrackH) {
+          prevTrackH = trackH
+          track.current.style.height = `${trackH}px`
+        }
         frog()
       }
     }
@@ -130,6 +153,13 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
         queued = true
         queueMicrotask(measure)
       }
+    }
+    const scheduleFromResize = () => {
+      if (disposed || queued || resizeRaf) return
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0
+        if (!disposed) measure()
+      })
     }
 
     const engine = seasonEngine(canvas, {
@@ -181,7 +211,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       typeof ResizeObserver === 'function'
         ? new ResizeObserver(() => {
             if (engine.clock.scrolling && engine.running) stale = true
-            else schedule()
+            else scheduleFromResize()
           })
         : null
     resize?.observe(page)
@@ -193,6 +223,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     engine.start()
     return () => {
       disposed = true
+      if (resizeRaf) cancelAnimationFrame(resizeRaf)
       engine.dispose()
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
