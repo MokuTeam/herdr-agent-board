@@ -2,10 +2,28 @@
 // starts with "›" (bold) and the text after it. The placeholder ("Ask Codex to do anything") is
 // drawn dim (SGR 2), so only text that is not dim is something the user typed; checked with codex
 // 0.169 on its start screen and with text typed into it. Unlike Claude's box it has no rules around it.
-import { nonDimText, stripAnsi } from './input-box.ts'
+import { choiceDialog, nonDimText, stripAnsi } from './input-box.ts'
 
 // "› 1. Yes, proceed": the same mark in front of the highlighted option of a dialog.
 const OPTION = /^\d+\.\s/
+const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
+const CODEX_CHOICE = /^\s*›\s*\S/
+const RULE_LINE = /^\s*[─━═-]{4,}\s*$/
+
+/**
+ * Whether a Codex pane shows a startup/model/trust chooser dialog rather than its normal composer:
+ * a choice marked `›` with an answer footer ("Enter to confirm · Esc to cancel", etc.) among the
+ * last three non-empty lines, or a numbered option (`› 1. ...`).
+ */
+export function codexChoiceDialog(ansiScreen: unknown): boolean {
+  const lines = stripAnsi(String(ansiScreen ?? ''))
+    .split(/\r?\n/)
+    .filter(l => l.trim())
+  const how = lines.findIndex((l, i) => i >= lines.length - 3 && HOW_TO_ANSWER.test(l))
+  if (how > 0 && lines.slice(0, how).some(l => CODEX_CHOICE.test(l))) return true
+  const lastChoice = [...lines].reverse().find(l => CODEX_CHOICE.test(l))
+  return lastChoice !== undefined && OPTION.test(lastChoice.replace(/^\s*›\s?/, '').trim())
+}
 
 /**
  * What the user has typed into Codex's composer: '' when it is empty or shows only the dim
@@ -13,6 +31,7 @@ const OPTION = /^\d+\.\s/
  * highlighted option). A draft over several lines gives its first line: that is enough to know one is there.
  */
 export function codexDraft(ansiScreen: unknown): string | null {
+  if (codexChoiceDialog(ansiScreen)) return null
   const lines = String(ansiScreen ?? '').split(/\r?\n/)
   for (let i = lines.length - 1; i >= 0; i--) {
     if (
@@ -27,4 +46,27 @@ export function codexDraft(ansiScreen: unknown): string | null {
     return OPTION.test(text) ? null : text
   }
   return null
+}
+
+/**
+ * Safe, concise title of a Claude or Codex startup dialog on screen, or null when no startup
+ * choice dialog is shown. Never returns raw shell lines or secrets.
+ */
+export function startupDialogTitle(ansiScreen: unknown, agent: 'claude' | 'codex'): string | null {
+  const matched = agent === 'claude' ? choiceDialog(ansiScreen) : codexChoiceDialog(ansiScreen)
+  if (!matched) return null
+  const lines = stripAnsi(String(ansiScreen ?? ''))
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+  if (lines.some(l => /^Code Mode\b/i.test(l))) return 'Code Mode (experimental)'
+  const afterRule = lines.findIndex(l => RULE_LINE.test(l))
+  const body = afterRule >= 0 ? lines.slice(afterRule + 1) : lines
+  const heading = body.find(
+    l => !HOW_TO_ANSWER.test(l) && !/^[❯›]/.test(l) && !RULE_LINE.test(l) && !/\bboard resume\b/.test(l),
+  )
+  const text = (heading ?? (agent === 'claude' ? 'Claude startup dialog' : 'Codex startup dialog'))
+    .replace(/\s+/g, ' ')
+    .slice(0, 80)
+  return text
 }
