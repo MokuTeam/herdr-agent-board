@@ -1,19 +1,19 @@
 // Reproduction and regression tests for #1252: Claude Code Mode and Codex startup/model dialogs
 // appearing during wake/launch before herdr knows the native session ID.
 import { expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { saveWakeSessions } from '../../src/adapters/wake-files.ts'
 import { codexChoiceDialog, codexDraft, startupDialogTitle } from '../../src/core/dialogs/codex-input.ts'
 import { promptScreen } from '../../src/core/dialogs/input-box.ts'
 import { rememberSeen } from '../../src/core/wake/sessions.ts'
+import { serveBoard } from '../support/board-server.ts'
 import { fakeWake } from '../support/fake-wake.ts'
-import { sandbox } from '../support/sandbox.ts'
+import { type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(30_000)
 
 const SLEPT = Date.UTC(2026, 11, 12, 6, 5)
-const configDir = (box: { env: Record<string, string | undefined> }): string =>
-  join(box.env.APPDATA as string, 'herdr', 'plugins', 'config', 'agent-board')
 
 const CLAUDE_CODE_MODE_SCREEN = [
   'mayk05@MacBook-M5-Pro--Mayk05 cv % board resume 8d4840d2-7ad2-422e-81a9-30db68c02ae3 --profile default',
@@ -33,6 +33,7 @@ const CLAUDE_CODE_MODE_SCREEN = [
 ].join('\n')
 
 const CODEX_MODEL_MIGRATION_SCREEN = [
+  '  SECRET_TOKEN=should-never-appear-on-card',
   '  GPT-5.6 Sol retires on December 23, 2026.',
   '  Switch to GPT-6.2 Sol to continue working in Codex.',
   '',
@@ -42,12 +43,31 @@ const CODEX_MODEL_MIGRATION_SCREEN = [
   '  Enter to confirm · Esc to cancel',
 ].join('\n')
 
-test('#1252: Claude Code Mode screen is a choice dialog with safe title', () => {
+async function boardItems(box: Sandbox, cfg: Record<string, unknown>): Promise<Record<string, unknown>[]> {
+  const { url } = await serveBoard(box, cfg)
+  for (let tries = 0; ; tries++) {
+    const board = (await (await fetch(`${url}/api/board`)).json()) as {
+      stale: boolean
+      items: Record<string, unknown>[]
+    }
+    if (!board.stale) return board.items
+    if (tries > 200) throw new Error('the board did not refresh')
+    await Bun.sleep(25)
+  }
+}
+
+test('#1252: fixed safe dialog labels never leak arbitrary terminal lines', () => {
   expect(promptScreen(CLAUDE_CODE_MODE_SCREEN)).toEqual({ kind: 'dialog' })
-  expect(startupDialogTitle(CLAUDE_CODE_MODE_SCREEN, 'claude')).toBe('Code Mode (experimental)')
+  expect(startupDialogTitle(CLAUDE_CODE_MODE_SCREEN, 'claude')).toBe('Claude Code Mode dialog')
+
+  expect(codexChoiceDialog(CODEX_MODEL_MIGRATION_SCREEN)).toBe(true)
+  expect(codexDraft(CODEX_MODEL_MIGRATION_SCREEN)).toBeNull()
+  const codexLabel = startupDialogTitle(CODEX_MODEL_MIGRATION_SCREEN, 'codex')
+  expect(codexLabel).toBe('Codex model selection dialog')
+  expect(codexLabel).not.toContain('SECRET_TOKEN')
 })
 
-test('#1252: waking Claude pane blocked on Code Mode before native SID keeps saved card reachable in Needs you', async () => {
+test('#1252: waking Claude pane blocked on Code Mode before SID keeps saved card in Needs you with fixed label', async () => {
   const box = await sandbox()
   const sid = '8d4840d2-7ad2-422e-81a9-30db68c02ae3'
   const wake = await fakeWake({
@@ -61,14 +81,15 @@ test('#1252: waking Claude pane blocked on Code Mode before native SID keeps sav
       },
     ],
   })
-  mkdirSync(configDir(box), { recursive: true })
-  writeFileSync(join(configDir(box), 'config.json'), JSON.stringify({ language: 'en', wake: false, wakeUrl: wake.url }))
   box.state({
     'api snapshot': {
       result: {
         snapshot: {
           workspaces: [{ workspace_id: 'w4', label: 'Work' }],
-          tabs: [{ tab_id: 'w4:tBZ', workspace_id: 'w4', label: 'CV-master · Claude' }],
+          tabs: [
+            { tab_id: 'w4:tBZ', workspace_id: 'w4', label: 'CV-master · Claude' },
+            { tab_id: 'w4:tX1', workspace_id: 'w4', label: 'Codex launch' },
+          ],
           panes: [
             {
               pane_id: 'w4:pC2',
@@ -79,28 +100,48 @@ test('#1252: waking Claude pane blocked on Code Mode before native SID keeps sav
               agent_status: 'idle',
               cwd: box.dir,
             },
+            {
+              pane_id: 'w4:pX1',
+              tab_id: 'w4:tX1',
+              workspace_id: 'w4',
+              agent: 'codex',
+              agent_session: null,
+              agent_status: 'blocked',
+              cwd: box.dir,
+            },
           ],
         },
       },
     },
-    'agent read w4:pC2 --source visible --ansi': CLAUDE_CODE_MODE_SCREEN,
+    'agent read w4:pC2': { text: CLAUDE_CODE_MODE_SCREEN },
+    'agent read w4:pX1': { text: CODEX_MODEL_MIGRATION_SCREEN },
   })
 
-  const out = await box.run('cli', { args: ['list'], env: { HERDR_WAKE_URL: wake.url } }).exited
-  expect(out.code).toBe(0)
-  const lines = out.stdout.trim().split('\n')
-  // Saved card stays reachable by its name/SID (never replaced by orphan w4:pC2) and surfaces Needs you.
-  expect(lines.some(l => l.includes('CV-master'))).toBe(true)
-  expect(lines.some(l => l.startsWith('w4:pC2 '))).toBe(false)
+  const items = await boardItems(box, { language: 'en', wake: false, wakeUrl: wake.url })
+  const claudeCard = items.find(i => i.key === sid)
+  expect(claudeCard).toMatchObject({
+    key: sid,
+    name: 'CV-master',
+    pane: 'w4:pC2',
+    status: 'blocked',
+    column: 'me',
+    attention: 'decision',
+    question: 'Claude Code Mode dialog',
+  })
+  expect(items.find(i => i.key === 'pane-w4:pC2')).toBeUndefined()
+
+  // Ordinary launch without SID that is already blocked also gets its fixed safe dialog label.
+  const codexCard = items.find(i => i.key === 'pane-w4:pX1')
+  expect(codexCard).toMatchObject({
+    pane: 'w4:pX1',
+    status: 'blocked',
+    column: 'me',
+    attention: 'decision',
+    question: 'Codex model selection dialog',
+  })
 })
 
-test('#1252: Codex unnumbered model migration chooser is recognized and not misread as a user draft', () => {
-  expect(codexChoiceDialog(CODEX_MODEL_MIGRATION_SCREEN)).toBe(true)
-  expect(codexDraft(CODEX_MODEL_MIGRATION_SCREEN)).toBeNull()
-  expect(startupDialogTitle(CODEX_MODEL_MIGRATION_SCREEN, 'codex')).toBe('GPT-5.6 Sol retires on December 23, 2026.')
-})
-
-test('#1252: wake rememberSeen does not mark waking pane without SID as exited', () => {
+test('#1252: wake rememberSeen keeps wake-sessions.json + .good intact and does not mark waking pane exited', () => {
   const sid = '8d4840d2-7ad2-422e-81a9-30db68c02ae3'
   const prev = {
     'w4:pC2': {
@@ -130,6 +171,16 @@ test('#1252: wake rememberSeen does not mark waking pane without SID as exited',
     SLEPT + 30_000,
   )
   expect(r.exited).toEqual([])
+  expect(r.changed).toBe(false)
   expect(r.sessions['w4:pC2']?.session).toBe(sid)
   expect(r.sessions['w4:pC2']?.exited).toBeUndefined()
+
+  // Verify saveWakeSessions keeps .good backup intact on repeated save.
+  const dir = join('/tmp', `board-1252-wake-${Date.now()}`)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'wake-sessions.json')
+  writeFileSync(file, JSON.stringify(prev))
+  saveWakeSessions(r.sessions, file)
+  expect(existsSync(`${file}.good`)).toBe(true)
+  expect(JSON.parse(readFileSync(`${file}.good`, 'utf8'))['w4:pC2'].session).toBe(sid)
 })

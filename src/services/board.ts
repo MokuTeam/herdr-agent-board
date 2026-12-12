@@ -655,7 +655,7 @@ export async function collect(
     const reg = session ? live.get(session)?.session : null
     let status: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
     let startupDialog = ''
-    if (waking && !rawSession && (p.agent === 'claude' || p.agent === CODEX_AGENT) && status !== 'blocked') {
+    if (!rawSession && (p.agent === 'claude' || p.agent === CODEX_AGENT) && (waking || status === 'blocked')) {
       const screen = await herdrText(['agent', 'read', p.pane_id, '--source', 'visible', '--ansi'], 3000).catch(
         () => '',
       )

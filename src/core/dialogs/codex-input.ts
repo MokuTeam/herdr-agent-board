@@ -8,7 +8,6 @@ import { choiceDialog, nonDimText, stripAnsi } from './input-box.ts'
 const OPTION = /^\d+\.\s/
 const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
 const CODEX_CHOICE = /^\s*›\s*\S/
-const RULE_LINE = /^\s*[─━═-]{4,}\s*$/
 
 /**
  * Whether a Codex pane shows a startup/model/trust chooser dialog rather than its normal composer:
@@ -49,24 +48,20 @@ export function codexDraft(ansiScreen: unknown): string | null {
 }
 
 /**
- * Safe, concise title of a Claude or Codex startup dialog on screen, or null when no startup
- * choice dialog is shown. Never returns raw shell lines or secrets.
+ * Fixed, safe label for a confirmed Claude or Codex startup choice dialog on screen, or null when
+ * no startup choice dialog is shown. Never returns arbitrary terminal lines or secrets.
  */
 export function startupDialogTitle(ansiScreen: unknown, agent: 'claude' | 'codex'): string | null {
   const matched = agent === 'claude' ? choiceDialog(ansiScreen) : codexChoiceDialog(ansiScreen)
   if (!matched) return null
-  const lines = stripAnsi(String(ansiScreen ?? ''))
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(Boolean)
-  if (lines.some(l => /^Code Mode\b/i.test(l))) return 'Code Mode (experimental)'
-  const afterRule = lines.findIndex(l => RULE_LINE.test(l))
-  const body = afterRule >= 0 ? lines.slice(afterRule + 1) : lines
-  const heading = body.find(
-    l => !HOW_TO_ANSWER.test(l) && !/^[❯›]/.test(l) && !RULE_LINE.test(l) && !/\bboard resume\b/.test(l),
-  )
-  const text = (heading ?? (agent === 'claude' ? 'Claude startup dialog' : 'Codex startup dialog'))
-    .replace(/\s+/g, ' ')
-    .slice(0, 80)
-  return text
+  const plain = stripAnsi(String(ansiScreen ?? ''))
+  if (agent === 'claude') {
+    if (/\bCode Mode\b/i.test(plain)) return 'Claude Code Mode dialog'
+    if (/trust this folder|Yes, I trust this folder/i.test(plain)) return 'Claude folder trust dialog'
+    if (/Resuming the full session uses a lot/i.test(plain)) return 'Claude resume session dialog'
+    return 'Claude startup dialog'
+  }
+  if (/retires on|Switch to |Select a model|Choose a model/i.test(plain)) return 'Codex model selection dialog'
+  if (/trust this (?:folder|directory|workspace)|Yes, proceed/i.test(plain)) return 'Codex folder trust dialog'
+  return 'Codex startup dialog'
 }
