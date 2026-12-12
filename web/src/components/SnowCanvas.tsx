@@ -89,6 +89,7 @@ import { Store, useStore } from '../state/store.ts'
 import {
   createIceTinkle,
   createIcicleSpriteCache,
+  disposeIcicleSprites,
   drawDynamicIcicles,
   drawStaticIcicles,
   forgetStaticIcicles,
@@ -1206,7 +1207,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       } else if (icicleCanvas.width !== 0 || icicleCanvas.height !== 0) {
         icicleCanvas.width = 0
         icicleCanvas.height = 0
-        forgetStaticIcicles(icicleSprites)
+        disposeIcicleSprites(icicleSprites)
       }
       if (frogTrackRef.current) {
         if (layerW !== prevTrackW) {
@@ -1760,7 +1761,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         if (icicleCtx) icicleCtx.clearRect(0, 0, icicleCanvas.width, icicleCanvas.height)
         icicleCanvas.width = 0
         icicleCanvas.height = 0
-        forgetStaticIcicles(icicleSprites)
+        disposeIcicleSprites(icicleSprites)
       } else {
         icicles.staticDirty = true
         scheduleMeasure()
@@ -1884,6 +1885,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       lightTriggerRef.current = null
       frogActionsRef.current = { press: () => {}, click: () => {} }
       engine.dispose()
+      disposeIcicleSprites(icicleSprites)
       tinkle.dispose()
       frost.stop()
       if (drainId !== 0) cancelAnimationFrame(drainId)

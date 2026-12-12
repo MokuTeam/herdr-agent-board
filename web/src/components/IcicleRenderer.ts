@@ -232,6 +232,27 @@ export function createIcicleSpriteCache(): IcicleSpriteCache {
   return { slots, fringeSprites, fallingSprites, stuckSprites, layer }
 }
 
+/** Frees a single offscreen sprite canvas so memory drops when an item goes away or leaves the band. */
+function releaseSlot(slot: SpriteSlot | undefined): void {
+  if (!slot?.canvas) return
+  slot.canvas.width = 0
+  slot.canvas.height = 0
+  slot.canvas = null
+  slot.ctx = null
+  slot.drawnLen = -1
+  slot.drawnDpr = 0
+}
+
+/** Releases every cached icicle/fringe/falling/stuck offscreen sprite canvas and resets the static layer. */
+export function disposeIcicleSprites(cache: IcicleSpriteCache): void {
+  for (let i = 0; i < cache.slots.length; i++) releaseSlot(cache.slots[i])
+  for (let i = 0; i < cache.fringeSprites.length; i++) releaseSlot(cache.fringeSprites[i])
+  for (let i = 0; i < cache.fallingSprites.length; i++) releaseSlot(cache.fallingSprites[i])
+  for (let i = 0; i < cache.stuckSprites.length; i++) releaseSlot(cache.stuckSprites[i])
+  cache.layer.version.fill(-1)
+  cache.layer.stale = true
+}
+
 /** The static layer's canvas was resized or wiped: its next pass draws everything again. */
 export function forgetStaticIcicles(cache: IcicleSpriteCache): void {
   cache.layer.stale = true
@@ -1374,15 +1395,34 @@ export function drawStaticIcicles(
   const all = layer.stale || layer.dpr !== dpr || layer.cssW !== cssW || layer.cssH !== cssH
   layer.damages = 0
   layer.slack = world.plain && !all ? 1 : 0
+  const cullBand = cssH > 0
+  const bandMinY = top - 200
+  const bandMaxY = top + cssH + 200
 
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
     const slot = cache.fringeSprites[i]
-    const sprite =
-      fr?.active && !fr.isDynamic && fr.progress > 0.5 / LIP_STEPS && slot
-        ? renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain)
-        : null
-    if (fr && sprite) {
+    if (!fr?.active) {
+      releaseSlot(slot)
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (fr.isDynamic) {
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (fr.progress <= 0.5 / LIP_STEPS) {
+      releaseSlot(slot)
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (cullBand && (fr.rootY + fr.maxToothPx + fr.seamGap + 20 < bandMinY || fr.rootY - fr.cardH - 20 > bandMaxY)) {
+      releaseSlot(slot)
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    const sprite = slot ? renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain) : null
+    if (sprite) {
       stamp(layer, i, sprite.version, fr.rootX - sprite.rootX, fr.rootY - sprite.rootY, sprite.cssW, sprite.cssH)
     } else stamp(layer, i, -1, 0, 0, 0, 0)
   }
@@ -1391,8 +1431,23 @@ export function drawStaticIcicles(
     const ic = world.icicles[i]
     const slot = cache.slots[i]
     const k = MAX_FRINGES + i
-    if (!ic?.active || ic.isDynamic || ic.length < 1 || !slot) {
-      if (ic?.active && !ic.isDynamic) ic.drawnLen = Math.round(ic.length)
+    if (!ic?.active) {
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (ic.isDynamic) {
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (ic.length < 1 || !slot) {
+      ic.drawnLen = Math.round(ic.length)
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (cullBand && (ic.rootY + ic.length + 20 < bandMinY || ic.rootY - 20 > bandMaxY)) {
+      releaseSlot(slot)
       stamp(layer, k, -1, 0, 0, 0, 0)
       continue
     }
@@ -1418,9 +1473,18 @@ export function drawStaticIcicles(
     const st = world.stuck[i]
     const slot = cache.stuckSprites[i]
     const k = MAX_FRINGES + MAX_ICICLES + i
-    const sprite =
-      st?.active && slot ? renderSprite(slot, st.length, st.baseWidth, st.length, st.seed, dark, dpr, false) : null
-    if (!st || !sprite) {
+    if (!st?.active || !slot) {
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (cullBand && (st.y + 40 < bandMinY || st.y - st.length - 40 > bandMaxY)) {
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    const sprite = renderSprite(slot, st.length, st.baseWidth, st.length, st.seed, dark, dpr, false)
+    if (!sprite) {
       stamp(layer, k, -1, 0, 0, 0, 0)
       continue
     }
@@ -1586,7 +1650,10 @@ export function drawDynamicIcicles(
   for (let i = 0; i < MAX_FALLING; i++) {
     const f = world.falling[i]
     const slot = cache.fallingSprites[i]
-    if (!f?.active || !slot) continue
+    if (!f?.active || !slot) {
+      releaseSlot(slot)
+      continue
+    }
     const sprite = renderSprite(slot, f.length, f.baseWidth, f.length, f.seed, dark, dpr, false, f.lean)
     if (!sprite?.canvas) continue
     ctx.save()
