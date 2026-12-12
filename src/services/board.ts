@@ -207,7 +207,7 @@ const startupDialogCache = new Map<
   string,
   { terminal: string; session: string | null; at: number; title: string | null }
 >()
-const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number }>()
+const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
 let wakingDialogGen = 0
 
 async function cachedStartupDialog(
@@ -220,6 +220,8 @@ async function cachedStartupDialog(
   const hit = startupDialogCache.get(pane)
   if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
     return hit.title
+  // Do not start a duplicate read while a background probe for this pane is still in-flight.
+  if (wakingDialogInFlight.has(pane)) return hit?.title ?? null
   const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => '')
   const title = screen ? startupDialogTitle(screen, agent) : null
   startupDialogCache.set(pane, { terminal, session, at: now, title })
@@ -228,9 +230,10 @@ async function cachedStartupDialog(
 
 /**
  * Non-blocking background startup-dialog probe for a waking Claude/Codex pane before native SID
- * (#1252). Never awaited in collect: returns the cached fixed label (if fresh and matching the
- * exact terminal_id + saved SID), and schedules at most one in-flight read per pane under a global
- * cap. Late results after SID arrival, terminal change, or pane disappearance are discarded.
+ * (#1252). Never awaited in collect: requires a non-empty terminal_id, returns the cached fixed
+ * label (if fresh and matching the exact terminal_id + saved SID), and schedules at most one
+ * in-flight read per pane under a global cap. Invalidation marks the token so late results are
+ * never published, while the in-flight slot is released only on actual settlement.
  */
 export function probeWakingDialogBg(
   pane: string,
@@ -241,6 +244,7 @@ export function probeWakingDialogBg(
   read: (pane: string) => Promise<string> = p =>
     herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000).catch(() => ''),
 ): string {
+  if (!terminal) return ''
   const hit = startupDialogCache.get(pane)
   let current = ''
   if (hit && hit.terminal === terminal && hit.session === session) {
@@ -251,21 +255,24 @@ export function probeWakingDialogBg(
   }
   if (wakingDialogInFlight.has(pane) || wakingDialogInFlight.size >= MAX_WAKING_DIALOG_PROBES) return current
   const gen = ++wakingDialogGen
-  const token = { terminal, session, gen }
+  const token = { terminal, session, gen, invalidated: false }
   wakingDialogInFlight.set(pane, token)
   void read(pane)
     .catch(() => '')
     .then(screen => {
+      if (token.invalidated) return
       const cur = wakingDialogInFlight.get(pane)
-      if (!cur || cur.gen !== gen || cur.terminal !== terminal || cur.session !== session) return
-      wakingDialogInFlight.delete(pane)
+      if (!cur || cur !== token) return
       const title = screen ? startupDialogTitle(screen, agent) : null
       startupDialogCache.set(pane, { terminal, session, at: Date.now(), title })
+    })
+    .finally(() => {
+      if (wakingDialogInFlight.get(pane) === token) wakingDialogInFlight.delete(pane)
     })
   return current
 }
 
-/** Drop cached/in-flight waking probes for panes that got a native SID, changed terminal, or vanished. */
+/** Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or vanished. */
 export function pruneStartupDialogCache(
   panes: ReadonlyArray<{
     pane_id: string
@@ -292,7 +299,7 @@ export function pruneStartupDialogCache(
       (p.terminal_id ?? '') !== tok.terminal ||
       asleepByPane.get(pane)?.session !== tok.session
     ) {
-      wakingDialogInFlight.delete(pane)
+      tok.invalidated = true
     }
   }
 }

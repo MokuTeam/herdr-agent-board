@@ -93,26 +93,50 @@ test('#1252: non-blocking waking bg probe respects 1 in-flight per pane, global 
   expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_1', sid, 1300, deferredRead)).toBe('')
   expect(calls).toBe(2)
 
-  // Terminal change while in-flight drops the probe; late resolution is discarded and does not resurrect the label.
+  // Empty terminal_id must not trigger a manual-resume background probe.
+  let emptyTermCalls = 0
+  expect(probeWakingDialogBg('w4:pEMPTY', 'claude', '', sid, 1500, async () => `${++emptyTermCalls}`)).toBe('')
+  expect(emptyTermCalls).toBe(0)
+
+  // Terminal change while in-flight invalidates the probe without freeing the slot early;
+  // late resolution is discarded and does not resurrect the label.
   pruneStartupDialogCache(
     [{ pane_id: 'w4:pC2', terminal_id: 'term_2', agent: 'claude', agent_session: null }],
     new Map([['w4:pC2', { session: sid, agent: 'claude' }]]),
   )
+  // Still in-flight for w4:pC2: no duplicate read starts before settlement.
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_2', sid, 1400, deferredRead)).toBe('')
+  expect(calls).toBe(2)
   resolvers[1]?.(CLAUDE_CODE_MODE_SCREEN)
   await Bun.sleep(10)
-  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_2', sid, 1400, deferredRead)).toBe('')
-  // Clean up in-flight probe via pane disappearance.
-  pruneStartupDialogCache([], new Map())
+  // Invalidated result was NOT published.
+  expect(probeWakingDialogBg('w4:pC2', 'claude', 'term_2', sid, 1450, deferredRead)).toBe('')
+  expect(calls).toBe(3)
+  resolvers[2]?.('')
+  await Bun.sleep(10)
 
-  // Global cap (4) blocks a 5th concurrent waking probe.
+  // Global cap (4): 4 hanging probes + prune + 4 new calls with new terminal_id must stay at 4 (never 8)
+  // until the original 4 settle; invalidated results are discarded on settlement and slots are then freed.
   let capCalls = 0
-  const hang = () => {
+  const capResolvers: Array<(s: string) => void> = []
+  const deferredCap = () => {
     capCalls++
-    return new Promise<string>(() => {})
+    return new Promise<string>(resolve => {
+      capResolvers.push(resolve)
+    })
   }
-  for (let i = 1; i <= 5; i++) probeWakingDialogBg(`w4:pCAP${i}`, 'claude', `t${i}`, sid, 2000, hang)
+  for (let i = 1; i <= 4; i++) probeWakingDialogBg(`w4:pCAP${i}`, 'claude', `t${i}`, sid, 2000, deferredCap)
   expect(capCalls).toBe(4)
   pruneStartupDialogCache([], new Map())
+  for (let i = 1; i <= 4; i++) probeWakingDialogBg(`w4:pCAP${i}`, 'claude', `t${i}_new`, sid, 2100, deferredCap)
+  expect(capCalls).toBe(4)
+  // Settle the 4 invalidated reads: slots free, none of their results are published.
+  for (const r of capResolvers) r(CLAUDE_CODE_MODE_SCREEN)
+  await Bun.sleep(10)
+  expect(probeWakingDialogBg('w4:pCAP1', 'claude', 't1_new', sid, 2200, deferredCap)).toBe('')
+  expect(capCalls).toBe(5)
+  capResolvers[4]?.('')
+  await Bun.sleep(10)
 })
 
 test('#1252: serveBoard keeps saved waking SID without waiting, labels blocked pane, and makes 0 calls for ordinary idle pane', async () => {
