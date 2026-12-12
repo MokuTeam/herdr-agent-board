@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
-import { tool } from '../support/mcp-client.ts'
+import { boardConfig, tool } from '../support/mcp-client.ts'
 import { nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
 import { root, type Sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -328,6 +328,35 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
     expect(mcpSend.text).toContain('cannot be woken')
     expect(schedFiles(master.box)).toEqual([])
     expect(schedFiles(n1.box)).toEqual([])
+
+    const attachment = join(master.box.dir, 'example.txt')
+    writeFileSync(attachment, 'Example attachment')
+    const urgentFile = await runBoardCli(
+      master.box,
+      ['send', '--now', '--file', attachment, `@server-1:${S_NODE1}`, 'Example message'],
+      { CLAUDE_CODE_SESSION_ID: S_MASTER },
+    )
+    expect(urgentFile.code, urgentFile.out).toBe(1)
+    expect(urgentFile.out).toContain('cannot be woken')
+    const nodeAttachment = join(n2.box.dir, 'example.txt')
+    writeFileSync(nodeAttachment, 'Example attachment on a different node')
+    boardConfig(n2.box, n2.url, {
+      wakeUrl,
+      node: { id: 'server-2', port: n2.doorPort, workRoot: n2.box.dir },
+    })
+    const nodeSend = await tool(
+      n2.url,
+      'agents',
+      { op: 'send', to: `@server-1:${S_NODE1}`, message: 'Example message', now: true, files: [nodeAttachment] },
+      { 'x-board-session': S_NODE2 },
+    )
+    expect(nodeSend.error, nodeSend.text).toBe(true)
+    expect(nodeSend.text).toContain('cannot be woken')
+    for (const { box } of [master, n1, n2]) {
+      expect(schedFiles(box)).toEqual([])
+      expect(existsSync(join(stateFolder(box), 'uploads'))).toBe(false)
+      expect(box.calls().filter(c => c[1] === 'send-keys' || c[1] === 'prompt')).toEqual([])
+    }
 
     await n1.proxy.cut('drop')
     try {

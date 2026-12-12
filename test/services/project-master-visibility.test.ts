@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { getArchived, updateArchived } from '../../src/adapters/archive-store.ts'
 import { readCard, rewriteCard, writeCard } from '../../src/adapters/cards.ts'
+import { wakeCodexFile } from '../../src/adapters/wake-files.ts'
 import { planSend, targetsOf } from '../../src/core/agent-send.ts'
 import { tidyList } from '../../src/core/archive.ts'
 import { movedCard } from '../../src/core/card-chain.ts'
@@ -69,15 +72,19 @@ test('a saved project master remains visible by SID and name after pane and slee
     }),
   ).toMatchObject({ error: expect.stringContaining('cannot be woken') })
 
-  const recovered = await collect({
-    ...restarted,
-    wake: {
-      ...restarted.wake,
-      sleepers: async () => [{ session: sid, agent: 'codex', name, cwd: box.dir }],
-    },
-  })
+  const wakeFile = wakeCodexFile()
+  mkdirSync(dirname(wakeFile), { recursive: true })
+  writeFileSync(
+    wakeFile,
+    JSON.stringify({
+      [sid]: { session: sid, pane: 'p1', name, cwd: box.dir, argv: ['codex'], slept_at: Date.now() },
+    }),
+  )
+  const afterRestart = defaultDeps({ ...DEFAULT_CONFIG, wake: false, wakeUrl: null })
+  const recovered = await collect(afterRestart)
   expect(recovered).toMatchObject([{ key: sid, name, status: 'sleeping', sleeping: true }])
   expect(recovered[0]).not.toHaveProperty('projectMasterOffline')
+  writeFileSync(wakeFile, '{}')
   expect(
     planSend({
       targets: targetsOf(recovered),

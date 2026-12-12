@@ -526,6 +526,10 @@ function itemOf(
       kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
     }
   Object.assign(item, more)
+  if (item.projectMasterOffline) {
+    item.status = 'no-pane'
+    item.sleeping = false
+  }
   // How its last move ended, by the node's clock (#1119): never later than this board's now, so a
   // node whose clock runs ahead cannot keep it on a card it no longer updates (its offline copy)
   // past the ten minutes this board counts from the read.

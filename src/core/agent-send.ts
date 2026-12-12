@@ -149,6 +149,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
     const [name] = names
     if (!name) continue
     const earlier = Array.isArray(i.chain) ? i.chain.slice(0, -1).map(l => (isRecord(l) ? str(l.session) : '')) : []
+    const noPane = i.status === 'no-pane' || i.projectMasterOffline === true
     all.push({
       key: str(i.key),
       name,
@@ -158,8 +159,8 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       device: str(i.device) || null,
       pane: str(i.pane) || null,
       cwd: str(i.cwd),
-      sleeping: i.sleeping === true,
-      status: str(i.status),
+      sleeping: !noPane && i.sleeping === true,
+      status: noPane ? 'no-pane' : str(i.status),
       day: i.day === true,
       activity: Math.max(num(i.activity), num(i.lastAt)),
       movedTo: str(i.movedTo) || null,

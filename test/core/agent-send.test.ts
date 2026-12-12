@@ -571,3 +571,33 @@ test('#1126 parseSendArgs --now, canSendNowAgent, and urgent reply lines', () =>
     'ok · queued for Worker [aaaaaaaa] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
   )
 })
+
+test('refuses legacy no-tab master rows before planning a local or paired message', () => {
+  const sid = '585ccda4-510b-40db-9a7f-c3b300237aec'
+  for (const device of [null, 'server-1']) {
+    const key = device ? `@${device}:${sid}` : sid
+    const targets = targetsOf([
+      {
+        key,
+        session: sid,
+        device,
+        name: 'pilot',
+        pane: null,
+        status: 'sleeping',
+        sleeping: true,
+        projectMasterOffline: true,
+      },
+    ])
+    expect(targets).toMatchObject([{ key, status: 'no-pane', sleeping: false }])
+    expect(
+      planSend({
+        targets,
+        to: key,
+        message: 'Example message',
+        from: { key: 'sender', name: 'Sender', device: null },
+        own: 'laptop',
+        now: 0,
+      }),
+    ).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+  }
+})
