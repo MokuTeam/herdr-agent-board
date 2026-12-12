@@ -621,6 +621,8 @@ function frostPainter(): { fit(cardWidth?: number): void; stop(): void } {
     if (!ctx) throw new Error('no canvas')
     ctx.drawImage(img, 0, 0, width, height)
     const blob = await new Promise<Blob | null>(done => canvas.toBlob(done))
+    canvas.width = 0
+    canvas.height = 0
     if (!blob) throw new Error('no picture')
     return URL.createObjectURL(blob)
   }
@@ -659,7 +661,7 @@ function frostPainter(): { fit(cardWidth?: number): void; stop(): void } {
       if (cardWidth) width = cardWidth
       if (!live || rules.size === 0 || width === 0) return
       const theme: FrostTheme = isDarkTheme() ? 'dark' : 'light'
-      const density = window.devicePixelRatio || 1
+      const density = Math.min(2, window.devicePixelRatio || 1)
       const next = `${theme} ${density} ${width}`
       if (next === wanted) return
       wanted = next
@@ -828,8 +830,15 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let bandTop = 0
     let bandH = 0
     let banded = false
-    canvas.width = Math.max(1, Math.floor(width * dpr))
-    canvas.height = Math.max(1, Math.floor(height * dpr))
+    const ensureOverlaySize = (w = world.width, h = world.height) => {
+      const wantW = Math.max(1, Math.floor(w * dpr))
+      const wantH = Math.max(1, Math.floor(h * dpr))
+      if (canvas.width !== wantW || canvas.height !== wantH) {
+        canvas.width = wantW
+        canvas.height = wantH
+      }
+    }
+    ensureOverlaySize(width, height)
 
     // Scale the actual count, including on a small screen that never reaches MAX_FLAKES.
     const count = (w: number, h: number) =>
@@ -1196,13 +1205,12 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       world.toolbarBottom = toolbarBottom
       if (reducedMotion && target !== world.maxFlakes) staticFlakesDirty = true
       world.maxFlakes = target
-      if (nextDpr !== dpr || nextW !== world.width || nextH !== world.height) {
+      if (nextDpr !== dpr || nextW !== world.width || nextH !== world.height || (reducedMotion && canvas.width === 0)) {
         staticFlakesDirty = reducedMotion
         dpr = nextDpr
         world.width = nextW
         world.height = nextH
-        canvas.width = Math.max(1, Math.floor(nextW * dpr))
-        canvas.height = Math.max(1, Math.floor(nextH * dpr))
+        if (engine.running || reducedMotion) ensureOverlaySize(nextW, nextH)
       }
 
       const sized = resizeGrid(world, layerW, layerH)
@@ -1221,7 +1229,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         (banded && heapCanvas.height > bandH)
       ) {
         heapCanvas.width = world.cols * SCALE
-        heapCanvas.height = Math.min(bandH, Math.ceil((world.rows * SCALE + 96) / 128) * 128)
+        heapCanvas.height = Math.min(bandH, Math.ceil((world.rows * SCALE + 32) / 64) * 64)
         heapCanvas.style.width = `${world.cols * CELL}px`
         heapCanvas.style.height = `${heapCanvas.height}px`
         world.wiped = true
@@ -1242,7 +1250,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         const visibleH = Math.min(layerH, bandH)
         const kept =
           icicleCanvas.width !== 0 && layerW === iceW && visibleH <= iceH && iceH - visibleH <= SHRINK_AFTER_PX
-        const nextIceH = kept ? iceH : visibleH + ICE_SPARE_PX
+        const nextIceH = kept ? iceH : Math.min(bandH, visibleH + ICE_SPARE_PX)
         const scale = iceLayerScale(layerW, nextIceH, deviceDpr, lightRef.current)
         if (!kept || scale !== icicleDpr) {
           icicleDpr = scale
@@ -1410,6 +1418,10 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx.clearRect(0, 0, world.width, world.height)
+        if (!reducedMotion && canvas && canvas.width !== 0) {
+          canvas.width = 0
+          canvas.height = 0
+        }
         // No flakes, no layer over the window for the browser to put together.
         pendingTime = 0
         ptrValid = false
@@ -1639,6 +1651,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
         paintIce()
       }
       if (due) {
+        ensureOverlaySize()
         const masterAlpha = smoothFade(world.fade)
         const icicleAlpha = isEnabled && awake ? 1 : masterAlpha
         drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, masterAlpha)

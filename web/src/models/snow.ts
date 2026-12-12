@@ -389,16 +389,16 @@ export const VIEW_DPR = 2
 export const VIEW_LIGHT_DPR = 1
 export const ICE_LIGHT_DPR = 1.5
 /** The most pixels the ice layer, which is as long as the page, may hold: full and light. */
-export const ICE_MAX_PIXELS = 8_000_000
-export const ICE_LIGHT_MAX_PIXELS = 3_000_000
+export const ICE_MAX_PIXELS = 2_200_000
+export const ICE_LIGHT_MAX_PIXELS = 1_200_000
 /** The scales the ice layer steps down by when it would hold more: in steps, as each one draws every sprite anew. */
 const ICE_SCALES: readonly number[] = [1.5, 1.25, 1, 0.75, 0.5, 0.35, 0.25]
 
 /** The scale the flakes' canvas over the window is drawn at on a screen of `deviceDpr`. */
 export function viewScale(deviceDpr: number, light: boolean, width = 0, height = 0): number {
   // Soft sprites don't need a 30+ MB swap buffer on a large Retina display. Keep the detail on
-  // smaller screens, and bound *the whole surface* even at very high zoom levels.
-  const budget = light ? 1_800_000 : 3_200_000
+  // smaller screens, and bound the whole surface even at very high zoom levels.
+  const budget = light ? 600_000 : 1_000_000
   return Math.min(
     deviceDpr > 0 ? deviceDpr : 1,
     light ? VIEW_LIGHT_DPR : VIEW_DPR,
@@ -420,8 +420,8 @@ export function iceLayerScale(layerW: number, layerH: number, deviceDpr: number,
   for (const scale of ICE_SCALES) {
     if (scale < top && (light || scale <= 1) && area * scale * scale <= most) return scale
   }
-  // A page beyond the last step: whatever fits.
-  return Math.sqrt(most / area)
+  // A page beyond the last step: whatever fits without float-rounding above `most`.
+  return Math.floor(Math.sqrt(most / area) * 1e6) / 1e6
 }
 
 /** Whether the rAF animation loop should stay active right now. */
@@ -2762,10 +2762,9 @@ export function stepFloorFade(w: SnowWorld): boolean {
  * several cards before another strip is needed. Heights and offsets are whole heap tiles.
  */
 export function snowBandHeight(width: number, viewHeight: number): number {
-  // A narrow phone can fit more rows than the grid holds. Asking the heap canvas
-  // to grow that far would rebuild it on every layout measurement.
-  const budget = Math.min(MAX_ROWS * SCALE, 3_000_000 / Math.max(width, 1))
-  return Math.ceil(Math.max(viewHeight + 1024, budget) / (TILE * SCALE)) * TILE * SCALE
+  // Cap band memory on narrow phones and large desktops while keeping enough scroll room per band.
+  const budget = Math.min(MAX_ROWS * SCALE, 1_400_000 / Math.max(width, 1))
+  return Math.ceil(Math.max(viewHeight + 384, Math.min(viewHeight * 2, budget)) / (TILE * SCALE)) * TILE * SCALE
 }
 
 export function snowBandTop(old: number, viewTop: number, viewH: number, bandH: number, layerH: number): number {

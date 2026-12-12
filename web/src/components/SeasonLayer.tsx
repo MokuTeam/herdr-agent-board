@@ -173,11 +173,23 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       },
       frame(_now, dt, awake, x, y) {
         alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
-        if (!awake && alpha <= 0.001 && !world.clearing) return false
+        if (!awake && alpha <= 0.001 && !world.clearing) {
+          if (canvas.width !== 0) {
+            canvas.width = 0
+            canvas.height = 0
+          }
+          return false
+        }
         if (engine.clock.scrolling && options.current.light && !world.clearing) {
           // Clear the floor on the first scroll frame; never pin a pile of leaves to a window.
           if (world.floorY < world.height + 140) {
             world.floorY = Infinity
+            const wantW = Math.max(1, Math.floor(world.width * dpr))
+            const wantH = Math.max(1, Math.floor(world.height * dpr))
+            if (canvas.width !== wantW || canvas.height !== wantH) {
+              canvas.width = wantW
+              canvas.height = wantH
+            }
             paint(ctx, world, dpr, alpha, dark, x, y)
           }
           elapsed = 0
@@ -190,6 +202,12 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
         world.step(Math.min(0.065, elapsed), x, y, floor, left, width)
         elapsed = 0
         if (driving) frog()
+        const wantW = Math.max(1, Math.floor(world.width * dpr))
+        const wantH = Math.max(1, Math.floor(world.height * dpr))
+        if (canvas.width !== wantW || canvas.height !== wantH) {
+          canvas.width = wantW
+          canvas.height = wantH
+        }
         paint(ctx, world, dpr, alpha, dark, x, y)
         return true
       },
