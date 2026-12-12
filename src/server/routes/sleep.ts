@@ -31,7 +31,10 @@ export function sleepRoute(app: SleepApp): Route {
         return json(400, { ok: false, error: 'targets: the ids, names or panes of the sessions to put to sleep' })
       const up = await wakeAnswers(app.deps)
       if (!up.ok) return json(409, { ok: false, error: up.error })
-      const results = await sleepMany(app.deps, app.items(), targets, { whenFree: body.whenFree === true })
+      const results = await sleepMany(app.deps, app.items(), targets, {
+        whenFree: body.whenFree === true,
+        explicit: true,
+      })
       const asleep = results.filter(o => o.result === 'asleep').length
       app.deps.log(`sleep: ${asleep} of ${results.length} put to sleep`)
       app.refresh()

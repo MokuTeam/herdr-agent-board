@@ -54,6 +54,7 @@ import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
+import { cancelTeachDialog } from './teach-dialog.ts'
 import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
@@ -521,6 +522,34 @@ export async function readyToSleep(
   } catch (err) {
     return { ok: false, why: t('err.restart.herdr', { why: messageOf(err) }) }
   }
+}
+
+/** Recheck the standard sleep gates after an explicit dialog cancellation. */
+export async function readyForExplicitSleep(deps: Deps, item: Item): ReturnType<typeof readyToSleep> {
+  const ready = await readyToSleep(deps, item)
+  if (ready.ok || ready.why !== 'dialog') return ready
+  const samePane = await cancelTeachDialog(deps, item)
+  if (!samePane) return ready
+  const again = await readyToSleep(deps, item)
+  if (again.ok && (!['idle', 'done'].includes(again.status) || !(await samePane()))) return { ok: false, why: 'gone' }
+  return again
+}
+
+export async function explicitSleepSession(deps: Deps, item: Item): Promise<ActionResult> {
+  if (item.agent !== 'claude' || item.sleeping || !item.pane || !item.session || item.status === 'working')
+    return sleepSession(deps, item)
+  if (wakeOffByKey(deps.cfg)) {
+    const up = await wakeAnswers(deps)
+    if (!up.ok) return { ok: false, error: up.error }
+  }
+  const ready = await readyForExplicitSleep(deps, item)
+  if (!ready.ok) {
+    return {
+      ok: false,
+      error: t(ready.why === 'dialog' ? 'err.sleepBlocked' : 'err.restart.herdr', { name: item.name, why: ready.why }),
+    }
+  }
+  return sleepSession(deps, { ...item, status: ready.status })
 }
 
 /**

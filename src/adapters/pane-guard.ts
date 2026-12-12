@@ -6,12 +6,14 @@
 // holds its pane only while the pane shows the move's terminal: herdr gives a pane's id out again.
 // The move's own writes pass (asMove).
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../core/lang.ts'
 import { giveUpHow } from '../core/session-switch.ts'
 import { herdr } from './herdr.ts'
-import { switchesDir } from './paths.ts'
+import { updateJson } from './json-store.ts'
+import { stateDir, switchesDir } from './paths.ts'
 
 const own = new AsyncLocalStorage<{ pane: string }>()
 
@@ -83,4 +85,48 @@ export async function paneHeld(pane: string): Promise<string | null> {
   return r.kept || r.ended !== undefined
     ? t('switch.paneKept', { name, pane, how: giveUpHow(r) })
     : t('switch.moving', { name })
+}
+
+type PaneInput = { until: number; escape?: true }
+const isPaneInput = (value: unknown): value is PaneInput => typeof (value as PaneInput | null)?.until === 'number'
+
+/**
+ * Share the last Board input across the server and CLI. Keep only a timestamp per device socket
+ * and pane, never input contents. A guarded Escape claims the pane until its command finishes.
+ */
+export function beginPaneInput(pane: string, timeout: number, quiet: boolean): (() => void) | null {
+  const dir = join(stateDir(), 'pane-input')
+  const id = createHash('sha256')
+    .update(JSON.stringify([process.env.HERDR_SOCKET_PATH ?? '', pane]))
+    .digest('hex')
+  const file = join(dir, id)
+  try {
+    mkdirSync(dir, { recursive: true })
+    const marked = updateJson(
+      file,
+      last =>
+        last && last.until > Date.now() && (quiet || last.escape)
+          ? undefined
+          : { until: Date.now() + (quiet ? timeout : 0) + 2000, ...(quiet && { escape: true as const }) },
+      isPaneInput,
+      { sync: false },
+    )
+    if (!marked) return null
+    return () => {
+      if (!quiet) return
+      try {
+        updateJson(
+          file,
+          last => (last?.until === marked.until ? { until: Date.now() + 2000 } : undefined),
+          isPaneInput,
+          { sync: false },
+        )
+      } catch {
+        // A failed update keeps the longer reservation.
+      }
+    }
+  } catch {
+    // Existing input still works if tracking is unavailable; an Escape requires tracking.
+    return quiet ? null : () => {}
+  }
 }

@@ -126,7 +126,7 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
               continue
             }
             const paneOnly = !item.session
-            const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr })
+            const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr, explicit: immediate })
             if (r.ok) {
               if (immediate) {
                 const { closed } = await closeDue(deps, { keys: [key] })

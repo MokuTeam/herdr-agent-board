@@ -106,6 +106,21 @@ export function paneWritten(args: readonly string[]): string | null {
   return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
 }
 
+/** Send one Escape only after the pane has had no recent Board input. */
+export async function quietEscape(pane: string, stillSafe: () => Promise<boolean>): Promise<boolean> {
+  const guard = await import('./pane-guard.ts')
+  if ((await guard.paneHeld(pane)) !== null) return false
+  const finish = guard.beginPaneInput(pane, 60_000, true)
+  if (!finish) return false
+  try {
+    if (!(await stillSafe())) return false
+    await exec(['agent', 'send-keys', pane, 'esc'], 10_000)
+    return true
+  } finally {
+    finish()
+  }
+}
+
 /** `env`: herdr's environment instead of this process's. */
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
   const pane = paneWritten(args)
@@ -115,7 +130,11 @@ function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.Process
   return import('./pane-guard.ts').then(async guard => {
     const refused = await guard.paneHeld(pane)
     if (refused !== null) throw new HerdrError(args, 'moving', refused)
-    return exec(args, timeoutMs, env)
+    if (env || (args[1] !== 'send-keys' && args[1] !== 'send-text' && args[1] !== 'prompt'))
+      return exec(args, timeoutMs, env)
+    const finish = guard.beginPaneInput(pane, timeoutMs ?? 30_000, false)
+    if (!finish) throw new HerdrError(args, 'busy', 'a dialog cancellation is in progress')
+    return exec(args, timeoutMs, env).finally(finish)
   })
 }
 

@@ -2,7 +2,7 @@
 // session on any device (master -> node, node -> master, node -> node), while local sessions keep
 // today's path with zero new master calls.
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
 import { nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
@@ -62,13 +62,14 @@ function setHerdrPanes(
   panes: ReturnType<typeof paneObj>[],
   activePane: ReturnType<typeof paneObj>,
   agentGet: { sid: string; status: string },
+  teaching = false,
 ): void {
   box.state({
     'api snapshot': {
       result: { snapshot: { panes, tabs: [], workspaces: [{ workspace_id: activePane.workspace_id, label: 'Work' }] } },
     },
     'pane get': {
-      until: ['tab close', 'pane close'],
+      until: [`tab close ${activePane.tab_id}`, `pane close ${activePane.pane_id}`],
       // biome-ignore lint/suspicious/noThenProperty: fake herdr transitions after pane close
       then: { code: 'pane_not_found', error: 'no such pane' },
       result: { pane: activePane },
@@ -77,7 +78,15 @@ function setHerdrPanes(
     'agent get': {
       result: { agent: { agent: 'claude', agent_status: agentGet.status, agent_session: { value: agentGet.sid } } },
     },
-    'agent read': { text: IDLE_SCREEN },
+    'agent read': teaching
+      ? {
+          text: readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8'),
+          until: ['agent send-keys'],
+          // biome-ignore lint/suspicious/noThenProperty: fake herdr transitions after Escape
+          then: { text: IDLE_SCREEN },
+        }
+      : { text: IDLE_SCREEN },
+    ...(teaching && { 'agent send-keys': { result: null } }),
     'pane close': { result: null },
     'tab close': { result: null },
   })
@@ -261,6 +270,7 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       n1Panes.filter(p => p.pane_id !== 'w1:p2'),
       n1Panes[0] as ReturnType<typeof paneObj>,
       { sid: S_NODE1, status: 'idle' },
+      true,
     )
     await until(async () => {
       n1.proc.send('refresh')
@@ -284,9 +294,12 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
     expect(refused.code, refused.out).toBe(1)
     expect(refused.out).toContain('project master sessions stay on the board')
     expect(existsSync(join(stateFolder(n1.box), 'archive', `${S_NODE1}.json`))).toBe(false)
+    expect(n1.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
     expect((await role(false)).status).toBe(200)
     const mToN1 = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(mToN1.code, mToN1.out).toBe(0)
+    expect(n1.box.calls().filter(c => c[1] === 'send-keys')).toEqual([['agent', 'send-keys', 'w1:p1', 'esc']])
+    expect(master.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
     expect(mToN1.out).toBe(
       "ok · archived Node1Alpha: its pane is closed; the user can bring it back from the board's archive (Archive on the toolbar)",
     )
