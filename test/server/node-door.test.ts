@@ -393,6 +393,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/calendar': [['POST', '/api/calendar', 'refused']],
   'GET /api/calendar-settings': [['GET', '/api/calendar-settings', 'refused']],
   'POST /api/calendar-settings': [['POST', '/api/calendar-settings', 'refused']],
+  'POST /api/seasons': [['POST', '/api/seasons', 'refused']],
   'GET /api/backup': [['GET', '/api/backup', 'refused']],
   'POST /api/backup': [['POST', '/api/backup', 'refused']],
   'GET /api/self-update': [['GET', '/api/self-update', 'refused']],
