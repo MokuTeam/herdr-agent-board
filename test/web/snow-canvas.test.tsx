@@ -2375,3 +2375,200 @@ describe('snowflake sprite atlas (#1229)', () => {
     }
   })
 })
+
+describe('idle board timers and visibility aging (#1261)', () => {
+  test('idle board leaves 0 active rAFs and 0 intervals, and visibility show ages icicles after 15 s', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body><div class="page"><div id="snow"></div><div class="toolbar"></div>
+        <div id="board"><div class="col">
+          <div class="card" data-key="idle-aged" data-col="done"></div>
+        </div></div></div></body></html>`,
+      { url: 'http://localhost/', pretendToBeVisual: true },
+    )
+    const win = dom.window
+    const g = globalThis as Record<string, unknown>
+    const saved = new Map<string, PropertyDescriptor | undefined>()
+    const KEYS = ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event']
+    const MORE = ['MutationObserver', 'localStorage', 'getComputedStyle']
+    const OWN = ['devicePixelRatio', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'matchMedia']
+    const AND = ['addEventListener', 'removeEventListener', 'innerWidth', 'innerHeight', 'scrollX', 'scrollY']
+    for (const k of [...KEYS, ...MORE, ...OWN, ...AND, 'IS_REACT_ACT_ENVIRONMENT'])
+      saved.set(k, Object.getOwnPropertyDescriptor(g, k))
+    const w = win as unknown as Record<string, unknown>
+    for (const k of [...KEYS, ...MORE]) Object.defineProperty(g, k, { value: w[k], configurable: true, writable: true })
+    g.IS_REACT_ACT_ENVIRONMENT = true
+    const own = (k: string, value: unknown) =>
+      Object.defineProperty(g, k, { value, configurable: true, writable: true })
+    own('devicePixelRatio', 1)
+    own('innerWidth', 1000)
+    own('innerHeight', 700)
+    own('scrollX', 0)
+    own('scrollY', 0)
+    own(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+
+    let frameId = 0
+    const pending = new Map<number, FrameRequestCallback>()
+    own('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      pending.set(++frameId, cb)
+      return frameId
+    })
+    own('cancelAnimationFrame', (id: number) => {
+      pending.delete(id)
+    })
+    const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+    own('matchMedia', matchMedia)
+    w.matchMedia = matchMedia
+    own('addEventListener', win.addEventListener.bind(win))
+    own('removeEventListener', win.removeEventListener.bind(win))
+
+    const realSetInterval = globalThis.setInterval
+    const realClearInterval = globalThis.clearInterval
+    const activeIntervals = new Set<unknown>()
+    globalThis.setInterval = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      const id = realSetInterval(fn, ms, ...(args as []))
+      activeIntervals.add(id)
+      return id
+    }) as typeof setInterval
+    globalThis.clearInterval = ((id?: ReturnType<typeof setInterval>) => {
+      activeIntervals.delete(id)
+      return realClearInterval(id)
+    }) as typeof clearInterval
+
+    const place = (el: Element) => {
+      if (el.classList.contains('card')) return { left: 40, top: 80, width: 260, height: 100 }
+      if (el.classList.contains('toolbar')) return { left: 0, top: 0, width: 1000, height: 48 }
+      if (el.classList.contains('snow-layer')) return { left: 0, top: 48, width: 1000, height: 0 }
+      return { left: 0, top: 0, width: 1000, height: 700 }
+    }
+    const proto = win.HTMLElement.prototype
+    const origRect = win.Element.prototype.getBoundingClientRect
+    win.Element.prototype.getBoundingClientRect = function (this: Element) {
+      const p = place(this)
+      return { ...p, x: p.left, y: p.top, right: p.left + p.width, bottom: p.top + p.height, toJSON() {} } as DOMRect
+    }
+    const origProps = new Map<string, PropertyDescriptor | undefined>()
+    for (const [name, read] of [
+      ['offsetLeft', (el: Element) => place(el).left],
+      ['offsetTop', (el: Element) => place(el).top],
+      ['offsetWidth', (el: Element) => place(el).width],
+      ['clientWidth', (el: Element) => place(el).width],
+      ['offsetHeight', (el: Element) => place(el).height],
+      ['offsetParent', () => null],
+    ] as const) {
+      origProps.set(name, Object.getOwnPropertyDescriptor(proto, name))
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        get(this: Element) {
+          return read(this)
+        },
+      })
+    }
+
+    let staticDraws = 0
+    const origGetCtx = win.HTMLCanvasElement.prototype.getContext
+    win.HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+      return new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            if (key === 'createImageData')
+              return (wd: number, ht: number) => ({ width: wd, height: ht, data: new Uint8ClampedArray(wd * ht * 4) })
+            if (key === 'createRadialGradient' || key === 'createLinearGradient') return () => ({ addColorStop() {} })
+            if (key === 'clearRect')
+              return () => {
+                if (this.parentElement?.classList.contains('snow-icicles')) staticDraws++
+              }
+            return () => {}
+          },
+          set: () => true,
+        },
+      )
+    } as unknown as typeof origGetCtx
+
+    let clock = 10_000
+    let wallNow = Date.now()
+    const realPerfNow = performance.now
+    const realDateNow = Date.now
+    performance.now = () => clock
+    Date.now = () => wallNow
+
+    const stepFrames = async (count: number, stepMs = 50) => {
+      await act(async () => {
+        for (let i = 0; i < count; i++) {
+          clock += stepMs
+          const run = [...pending.values()]
+          pending.clear()
+          for (const cb of run) cb(clock)
+        }
+      })
+    }
+
+    try {
+      win.localStorage.setItem(SNOW_KEY, '1')
+      win.localStorage.setItem(ICICLES_KEY, '1')
+      const { createRoot } = await import('react-dom/client')
+      const { SnowCanvas } = await import('../../web/src/components/SnowCanvas.tsx')
+      const host = win.document.getElementById('snow')
+      if (!host) throw new Error('missing #snow host')
+      const root = createRoot(host)
+      // Start slightly warm/young so advancing wall clock by 20s produces visible growth on show().
+      const coldStart = wallNow - 20 * 60_000
+      await act(async () => {
+        root.render(
+          <BoardContext.Provider
+            value={board({
+              data: payload({
+                items: [item({ key: 'idle-aged', column: 'done', status: 'done', activity: coldStart })],
+              }),
+            })}
+          >
+            <SnowCanvas />
+          </BoardContext.Provider>,
+        )
+      })
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 15))
+      })
+
+      // Idle past IDLE_TIMEOUT_MS and let fade-out finish cleanly.
+      clock += IDLE_TIMEOUT_MS + 1000
+      for (let i = 0; i < 120 && pending.size > 0; i++) await stepFrames(1, 50)
+      expect(pending.size).toBe(0)
+      expect(activeIntervals.size).toBe(0)
+
+      // Tab hides, 3 days pass, tab shows again: refreshIdleAge ages icicles without any interval timer.
+      let hidden = true
+      Object.defineProperty(win.document, 'hidden', { configurable: true, get: () => hidden })
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      wallNow += 3 * 86_400_000
+      const drawsBeforeShow = staticDraws
+      hidden = false
+      win.document.dispatchEvent(new win.Event('visibilitychange'))
+      expect(staticDraws).toBeGreaterThan(drawsBeforeShow)
+
+      await act(async () => {
+        root.unmount()
+      })
+    } finally {
+      globalThis.setInterval = realSetInterval
+      globalThis.clearInterval = realClearInterval
+      performance.now = realPerfNow
+      Date.now = realDateNow
+      win.HTMLCanvasElement.prototype.getContext = origGetCtx
+      win.Element.prototype.getBoundingClientRect = origRect
+      for (const [name, desc] of origProps) {
+        if (desc) Object.defineProperty(proto, name, desc)
+      }
+      for (const [k, d] of saved) {
+        if (d) Object.defineProperty(g, k, d)
+        else delete g[k]
+      }
+    }
+  })
+})

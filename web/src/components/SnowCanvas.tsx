@@ -927,6 +927,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     let pendingTime = 0
     let nextSettlePaint = 0
     let nextHeapPaint = 0
+    let lastAgeMs = Date.now()
     let lastAwakeAt = performance.now()
     let measureQueued = false
     let resizeRaf = 0
@@ -1224,6 +1225,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       let frostLeadSnapW = 0
       const iceOn = iciclesOnRef.current
       const nowMs = Date.now()
+      lastAgeMs = nowMs
       if (snap) {
         for (let i = 0; i < snap.cards.length; i++) {
           const c = snap.cards[i]
@@ -1470,6 +1472,14 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     }
     measureTriggerRef.current = scheduleMeasure
 
+    const refreshIdleAge = (nowMs = Date.now()) => {
+      if (nowMs - lastAgeMs < 15_000) return
+      lastAgeMs = nowMs
+      if (!disposed && enabledRef.current && iciclesOnRef.current && icicleCtx && !document.hidden) {
+        if (ageIcicles(icicles, world, nowMs)) paintIce()
+      }
+    }
+
     const engine = seasonEngine(canvas, {
       reduced: reducedMotion,
       enabled: () => enabledRef.current,
@@ -1478,6 +1488,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       frame: tick,
       show: () => {
         if (stale) scheduleMeasure()
+        else refreshIdleAge()
       },
       hide: () => {
         pendingTime = 0
@@ -1739,6 +1750,7 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       if ((shatters > 0 || knocked > 0) && bellsOnRef.current) tinkle.play()
       let paintedIce = false
       if (due) {
+        if (lightRef.current) refreshIdleAge()
         if (iciclesActive && icicles.staticDirty && icicleCtx) {
           paintIce()
           paintedIce = true
@@ -2047,21 +2059,6 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
     const schemeMql = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null
     schemeMql?.addEventListener?.('change', refreshTheme)
 
-    const idleCheck = setInterval(() => {
-      // With no frames running (a quiet board, reduced motion) the ice still keeps up with the cards'
-      // age, and so does the light winter's, which no frame grows.
-      if (
-        (!engine.running || lightRef.current) &&
-        !disposed &&
-        enabledRef.current &&
-        iciclesOnRef.current &&
-        icicleCtx &&
-        !document.hidden
-      ) {
-        if (ageIcicles(icicles, world, Date.now())) paintIce()
-      }
-    }, 15_000)
-
     // Only a long board needs a scroll listener while the frame loop is asleep.
     window.addEventListener('resize', scheduleMeasure, { passive: true })
     window.addEventListener('pointermove', onBrush, { passive: true })
@@ -2111,7 +2108,6 @@ export function SnowCanvas({ intensity = 1 }: { intensity?: number } = {}) {
       clearInterval(fadeTimer)
       clearTimeout(eggHideTimer)
       clearTimeout(eggFadeTimer)
-      clearInterval(idleCheck)
       unobserveFlip()
       observer.disconnect()
       schemeMql?.removeEventListener?.('change', refreshTheme)
