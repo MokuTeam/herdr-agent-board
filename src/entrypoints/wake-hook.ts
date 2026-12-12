@@ -585,7 +585,13 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
     return
   const payload = await boardPayload(raw)
   if (!payload && !onNode) return
-  const all = A.targetsOf(payload?.items, A.ownDeviceOf(payload))
+  const own = A.ownDeviceOf(payload)
+  const all = A.targetsOf(payload?.items, own)
+  const hit = A.resolveTarget(all, named, own)
+  if (hit && 'target' in hit) {
+    const blocked = A.sendBlocked(hit.target)
+    if (blocked) return deny(blocked)
+  }
   const mine = all.find(t => t.key === sid)
   const name = mine?.name ?? live.find(s => s.sessionId === sid)?.name?.trim() ?? ''
 
@@ -598,6 +604,8 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
     )
   const [localTarget] = localFits
   if (localTarget) {
+    const blocked = A.sendBlocked(localTarget)
+    if (blocked) return deny(blocked)
     const m = A.messageText(message)
     if ('error' in m) return deny(`Not sent: ${m.error}.`)
     const { addEntry, schedulerRuns } = await import('../adapters/schedule-store.ts')
@@ -636,6 +644,8 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
     )
   const m = A.messageText(message)
   if ('error' in m) return deny(`Not sent: ${m.error}.`)
+  const blocked = A.sendBlocked(target)
+  if (blocked) return deny(blocked)
   // Signed with this session's name on the board: `board send` on the node finds it by that name.
   const device = A.ownDeviceOf(payload) || 'the board'
   const { addEntry, schedulerRuns } = await import('../adapters/schedule-store.ts')

@@ -139,7 +139,7 @@ const words =
 /** A lane: its id, title and colour, nothing of its folders. */
 const LANE = shape({ id: nonEmpty(LEN.id), title: str(LEN.id), color: str(LEN.id) }, ['id', 'title', 'color'])
 const COLUMN = oneOf('work', 'me', 'ext', 'done', 'idle')
-const STATUS = oneOf('idle', 'working', 'blocked', 'done', 'unknown', 'sleeping')
+const STATUS = oneOf('idle', 'working', 'blocked', 'done', 'unknown', 'sleeping', 'no-pane')
 const ATTENTION = oneOf('', 'decision', 'ask', 'question', 'later', 'access')
 
 const option = shape({ label: str(500), description: str(LEN.text), preview: str(8000) }, ['label', 'description'])

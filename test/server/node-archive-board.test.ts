@@ -5,6 +5,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
+import { tool } from '../support/mcp-client.ts'
 import { nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
 import { root, type Sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -305,8 +306,40 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       master.proc.send('refresh')
       const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
       const matching = b.items.filter(i => i.key === `@server-1:${S_NODE1}`)
-      return matching.length === 1 && matching[0]?.name === 'Node1Alpha' && matching[0]?.projectMasterOffline === true
+      return (
+        matching.length === 1 &&
+        matching[0]?.name === 'Node1Alpha' &&
+        matching[0]?.status === 'no-pane' &&
+        matching[0]?.sleeping === false
+      )
     }, 10_000)
+    const sendRefused = await runBoardCli(master.box, ['send', `@server-1:${S_NODE1}`, 'Example message'], {
+      CLAUDE_CODE_SESSION_ID: S_MASTER,
+    })
+    expect(sendRefused.code, sendRefused.out).toBe(1)
+    expect(sendRefused.out).toContain('cannot be woken')
+    const mcpSend = await tool(
+      master.url,
+      'agents',
+      { op: 'send', to: `@server-1:${S_NODE1}`, message: 'Example message' },
+      { 'x-board-session': S_MASTER },
+    )
+    expect(mcpSend.error, mcpSend.text).toBe(true)
+    expect(mcpSend.text).toContain('cannot be woken')
+    expect(schedFiles(master.box)).toEqual([])
+    expect(schedFiles(n1.box)).toEqual([])
+
+    await n1.proxy.cut('drop')
+    try {
+      await pair.waitDevice('server-1', d => d.link?.state === 'offline', 10_000)
+      const board = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      expect(board.items.filter(i => i.key === S_NODE1 || i.key === `@server-1:${S_NODE1}`)).toEqual([
+        expect.objectContaining({ key: `@server-1:${S_NODE1}`, device: 'server-1', status: 'no-pane' }),
+      ])
+    } finally {
+      n1.proxy.restore()
+    }
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
     const refused = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(refused.code, refused.out).toBe(1)
     expect(refused.out).toContain('project master sessions stay on the board')

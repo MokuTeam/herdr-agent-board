@@ -821,6 +821,7 @@ export async function send(
     requireAgent?: string
   } = {},
 ): Promise<ActionResult> {
+  if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   const text = String(message ?? '').trim()
   if (!text) return { ok: false, error: t('err.emptyMessage') }
   const changed = (): Extract<ActionResult, { ok: false }> => ({
@@ -1025,6 +1026,10 @@ export type UrgentResult =
  * harnesses, open dialogs, and input-box drafts fall back to the normal queue.
  */
 export async function sendUrgent(deps: Deps, item: Item, message: string): Promise<UrgentResult> {
+  if (item.projectMasterOffline) {
+    const error = t('projectMaster.offline')
+    return { ok: false, error, why: error, unsupported: true }
+  }
   const text = String(message ?? '').trim()
   if (!text) return { ok: false, error: t('err.emptyMessage'), why: 'empty message' }
   if (item.day || item.call || item.service || (!item.pane && !item.sleeping))

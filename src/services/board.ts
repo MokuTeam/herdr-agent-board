@@ -554,7 +554,7 @@ export async function collect(
   const add = (base: Base, call?: CallAgent, parent?: Item, preloadedAgy?: TranscriptInfo | null): void => {
     const rawSaved = cards.get(base.key) ?? {}
     const master = rawSaved.teamMaster === true && !predecessors.has(base.key)
-    if (isArchived(archived, base.key) && !master) {
+    if (isArchived(archived, base.key)) {
       const record = getArchived(base.key)
       if (hides(record, base)) return
       // In another pane than the one it was archived in: it is back (Return, or resumed by hand).
@@ -587,18 +587,23 @@ export async function collect(
       ...(base.day && !saved.profileDir && hit && { profileDir: hit.home.root }),
     }
     // A pi session's records are its session file, its key: none of Claude's folders has them.
-    const pi = isPiItem(base) ? (deps.pi.transcriptInfo(base.session) ?? {}) : null
-    const codex = isCodexItem(base) ? (deps.codex.transcriptInfo(base.session) ?? {}) : null
-    const agy = isAgyItem(base)
-      ? preloadedAgy !== undefined
-        ? (preloadedAgy ?? {})
-        : (deps.agy.transcriptInfo(base.session) ?? {})
-      : null
+    const pi = !base.projectMasterOffline && isPiItem(base) ? (deps.pi.transcriptInfo(base.session) ?? {}) : null
+    const codex =
+      !base.projectMasterOffline && isCodexItem(base) ? (deps.codex.transcriptInfo(base.session) ?? {}) : null
+    const agy =
+      !base.projectMasterOffline && isAgyItem(base)
+        ? preloadedAgy !== undefined
+          ? (preloadedAgy ?? {})
+          : (deps.agy.transcriptInfo(base.session) ?? {})
+        : null
     const { home, path } =
-      pi || codex || agy ? { home: null, path: null } : recordsOf(deps, card, base.session, base.cwd, hit, searched)
+      base.projectMasterOffline || pi || codex || agy
+        ? { home: null, path: null }
+        : recordsOf(deps, card, base.session, base.cwd, hit, searched)
     const info = agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
-    const autoName = pi?.name || base.name
+    const rawName = pi?.name || base.name
+    const autoName = master ? masterName(rawName, base.session, base.pane) : rawName
     const guess = categoryFor(cfg, base.cwd)
     // A Claude session's question form can be the hook's still (core/held-question.ts).
     const tool = pi || codex || agy ? (info.tool ?? null) : waitingTool(base.status, info, card.asking)
@@ -1101,7 +1106,7 @@ export async function collect(
   const visible = new Set(items.map(item => item.key))
   for (const [session, card] of cards) {
     if (card.teamMaster !== true || visible.has(session) || predecessors.has(session) || movedOf(card)) continue
-    if (!UUID_RE.test(session) && !isPiSessionFile(session)) continue
+    if (isArchived(archived, session) || (!UUID_RE.test(session) && !isPiSessionFile(session))) continue
     const view = card.projectMasterView?.session === session ? card.projectMasterView : undefined
     const head = chainOf(card)?.at(-1)
     const provider = head?.session === session && head.provider !== 'unknown' ? head.provider : undefined
@@ -1110,11 +1115,11 @@ export async function collect(
       provider ||
       (isPiSessionFile(session)
         ? PI_AGENT
-        : deps.codex.transcriptPath(session)
+        : card.codexParentClaude !== undefined
           ? CODEX_AGENT
-          : deps.agy.transcriptPath(session)
+          : card.agyParentClaude !== undefined
             ? AGY_AGENT
-            : 'claude')
+            : 'unknown')
     add({
       key: session,
       session,
@@ -1123,8 +1128,8 @@ export async function collect(
       agent,
       name: view?.name || '',
       cwd: view?.cwd || '',
-      status: 'sleeping',
-      sleeping: true,
+      status: 'no-pane',
+      sleeping: false,
       focused: false,
       projectMasterOffline: true,
     })

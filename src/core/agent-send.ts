@@ -16,6 +16,7 @@
 //   computer, which one (`fromDevice`). The receiver is told to answer with `board send`
 //   (core/schedule-rules.ts promptOf), which works on every computer of the board.
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
+import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { cleanName, cleanText, MAX_TEXT } from './schedule-rules.ts'
 import { MAX_UPLOAD } from './upload-name.ts'
@@ -169,7 +170,11 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
   }
   const hasBoardNode = all.some(t => t.device === LEGACY_MASTER)
   const kept = all.filter(
-    t => t.sleeping || (o.includePaneless && !t.pane) || ((t.pane || t.day) && !all.some(x => replaced(t, x))),
+    t =>
+      t.status === 'no-pane' ||
+      t.sleeping ||
+      (o.includePaneless && !t.pane) ||
+      ((t.pane || t.day) && !all.some(x => replaced(t, x))),
   )
   // Drop cards superseded by an explicit move mark first so a chain move (A -> B -> C) never lets
   // stale card A beat final card C by clock (#642), then apply #641 clock fallback on the rest.
@@ -238,16 +243,21 @@ export function formatAgentLines(
   const asleep = targets.filter(t => t.sleeping).sort((a, b) => b.activity - a.activity)
   const shownAsleep = o.maxSleeping !== undefined ? asleep.slice(0, o.maxSleeping) : asleep
   const hasRemote = targets.some(t => t.device !== null)
+  const noPaneLabel = t('status.no-pane')
   const row = (t: Target): string => {
     const stuck = t.bgTasks ? (o.now !== undefined ? isBgTaskStuck(t.bgTasks, o.now) : t.bgTasks.stuck === true) : false
     return [
       labelOf(t),
       t.agent ?? '',
       t.device ? `node ${t.device}` : hasRemote && o.own ? o.own : '',
-      t.sleeping ? 'asleep' : t.status || 'live',
+      t.status === 'no-pane' ? noPaneLabel : t.sleeping ? 'asleep' : t.status || 'live',
       o.selfKey && t.key === o.selfKey ? '(this session)' : '',
       stuck ? 'background task may be stuck' : '',
-      t.device && o.offline?.has(t.device) ? 'node offline now: goes out once it is back' : '',
+      t.device && o.offline?.has(t.device)
+        ? t.status === 'no-pane'
+          ? 'node offline now'
+          : 'node offline now: goes out once it is back'
+        : '',
     ]
       .filter(Boolean)
       .join('  ·  ')
@@ -460,6 +470,10 @@ export function checkSendFilesMessage(message: unknown): string | null {
 export const sendTooBig = (bytes: number): string =>
   `files total ${Math.ceil(bytes / 1048576)} MB; ${MAX_UPLOAD >> 20} MB at most per send (use git or a shared place)`
 
+export function sendBlocked(target: Pick<Target, 'status' | 'name'>): string | null {
+  return target.status === 'no-pane' ? `${target.name}: ${t('projectMaster.offline')}` : null
+}
+
 /** `board send`'s entry and the line it prints, or why it sends nothing. */
 export function planSend(
   a: SendAsk,
@@ -479,6 +493,8 @@ export function planSend(
         `"${a.to.trim()}" fits more than one session (${others.map(t => `${labelOf(t)} ${whereOf(t, a.own)}`).join(', ')}): ` +
         'send it to one of them as listed: its name with its ref, or its key',
     }
+  const blocked = sendBlocked(target)
+  if (blocked) return { error: blocked }
   const m = messageText(a.message)
   if ('error' in m) return { error: `not sent: ${m.error}` }
   const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''

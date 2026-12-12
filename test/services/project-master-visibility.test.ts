@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { getArchived, updateArchived } from '../../src/adapters/archive-store.ts'
 import { readCard, rewriteCard, writeCard } from '../../src/adapters/cards.ts'
+import { planSend, targetsOf } from '../../src/core/agent-send.ts'
 import { tidyList } from '../../src/core/archive.ts'
 import { movedCard } from '../../src/core/card-chain.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
@@ -37,17 +38,57 @@ test('a saved project master remains visible by SID and name after pane and slee
   expect((await collect(deps)).filter(item => item.key === sid)).toMatchObject([
     { session: sid, name, projectMaster: true },
   ])
-  snapshot([{ pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, terminal_title_stripped: 'w4:pAP' }])
+  snapshot([{ pane_id: 'p1', agent: 'codex', agent_session: { value: sid }, terminal_title_stripped: 'w9:pDEMO' }])
   expect((await collect(deps)).find(item => item.key === sid)?.name).toBe(name)
   snapshot([])
   const restarted = defaultDeps({ ...DEFAULT_CONFIG, wakeUrl: null })
   const offline = await collect(restarted)
   expect(offline).toMatchObject([
-    { session: sid, name, agent: 'codex', projectMaster: true, projectMasterOffline: true, pane: null },
+    {
+      session: sid,
+      name,
+      agent: 'codex',
+      projectMaster: true,
+      projectMasterOffline: true,
+      pane: null,
+      status: 'no-pane',
+      sleeping: false,
+    },
   ])
   const [item] = offline
   if (!item) throw new Error('missing saved master')
   expect(await wake(restarted, item)).toMatchObject({ ok: false })
+  expect(
+    planSend({
+      targets: targetsOf(offline),
+      to: sid,
+      message: 'Example message',
+      from: { key: worker, name: 'Worker', device: null },
+      own: '',
+      now: Date.now(),
+    }),
+  ).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+
+  const recovered = await collect({
+    ...restarted,
+    wake: {
+      ...restarted.wake,
+      sleepers: async () => [{ session: sid, agent: 'codex', name, cwd: box.dir }],
+    },
+  })
+  expect(recovered).toMatchObject([{ key: sid, name, status: 'sleeping', sleeping: true }])
+  expect(recovered[0]).not.toHaveProperty('projectMasterOffline')
+  expect(
+    planSend({
+      targets: targetsOf(recovered),
+      to: sid,
+      message: 'Example message',
+      from: { key: worker, name: 'Worker', device: null },
+      own: '',
+      now: Date.now(),
+    }),
+  ).toHaveProperty('entry')
+
   expect(tidyList([{ ...item, column: 'idle' }], 0)).toEqual([])
   expect(await askArchive(restarted, item, { grace: 0 })).toMatchObject({
     ok: false,

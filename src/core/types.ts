@@ -26,7 +26,7 @@ export interface Translator {
 }
 
 // herdr's agent status; 'sleeping' is the board's own, for sessions herdr-wake put to sleep.
-export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping'
+export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping' | 'no-pane'
 export type ColumnId = 'work' | 'me' | 'ext' | 'done' | 'idle'
 /** Columns the user can drag a card to. */
 export type Pin = 'me' | 'ext' | 'done' | 'idle'
