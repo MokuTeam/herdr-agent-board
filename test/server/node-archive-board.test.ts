@@ -76,6 +76,14 @@ function setHerdrPanes(
     },
     'pane list': { result: { panes } },
     'agent get': {
+      ...(teaching &&
+        agentGet.status === 'blocked' && {
+          until: ['agent send-keys'],
+          // biome-ignore lint/suspicious/noThenProperty: fake herdr transitions after Escape
+          then: {
+            result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: agentGet.sid } } },
+          },
+        }),
       result: { agent: { agent: 'claude', agent_status: agentGet.status, agent_session: { value: agentGet.sid } } },
     },
     'agent read': teaching
@@ -145,6 +153,7 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
     fetch(req) {
       const p = new URL(req.url).pathname
       if (p === '/sleeping') return Response.json([])
+      if (p === '/sleep') return Response.json({ ok: true })
       return Response.json({})
     },
   })
@@ -426,6 +435,29 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
     expect(schedFiles(n2.box)).toEqual([])
     expect(schedFiles(master.box)).toEqual([])
     expect(existsSync(join(stateFolder(master.box), 'schedule', 'watches', 'aa0003.json'))).toBe(false)
+
+    // The node receives the explicit intent through the split bulk route.
+    const teachPane = { ...(n2Panes[2] as ReturnType<typeof paneObj>), agent_status: 'blocked' }
+    setHerdrPanes(n2.box, [teachPane], teachPane, { sid: S_NODE2_BUSY, status: 'blocked' }, true)
+    await until(async () => {
+      n2.proc.send('refresh')
+      const b = (await (await fetch(`${n2.url}/api/board`)).json()) as { items: Item[] }
+      return b.items.some(i => i.key === S_NODE2_BUSY && i.status !== 'working')
+    }, 10_000)
+    const sleepOnNode = async (explicit?: true) => {
+      const r = await fetch(`${master.url}/api/sleep`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({ targets: [`@server-2:${S_NODE2_BUSY}`], explicit }),
+      })
+      expect(r.status, await r.clone().text()).toBe(200)
+      return (await r.json()).results[0]
+    }
+    expect(await sleepOnNode()).toMatchObject({ result: 'kept', why: 'dialog' })
+    expect(n2.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
+    expect(await sleepOnNode(true)).toMatchObject({ result: 'asleep' })
+    expect(n2.box.calls().filter(c => c[1] === 'send-keys')).toEqual([['agent', 'send-keys', teachPane.pane_id, 'esc']])
+    expect(master.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
   } finally {
     wakeServer.stop(true)
   }

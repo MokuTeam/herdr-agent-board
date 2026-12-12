@@ -106,23 +106,36 @@ export function paneWritten(args: readonly string[]): string | null {
   return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
 }
 
+async function inputSocket(env = process.env): Promise<string | null> {
+  const { formatSocketEndpoint, locateHerdrSocket } = await import('./herdr-socket.ts')
+  const explicit = env.HERDR_SOCKET_PATH?.trim()
+  if (explicit) return formatSocketEndpoint(explicit)
+  if (env.FAKE_HERDR_STATE) return env.FAKE_HERDR_STATE
+  return locateHerdrSocket({
+    env,
+    statusJson: () => exec(['status', '--json'], 3000, env).catch(() => null),
+  })
+}
+
 /** Send one Escape only after the pane has had no recent Board input. */
 export async function quietEscape(pane: string, stillSafe: () => Promise<boolean>): Promise<boolean> {
   const guard = await import('./pane-guard.ts')
   if ((await guard.paneHeld(pane)) !== null) return false
-  let finish: (() => void) | null
+  let claim: ReturnType<typeof guard.beginPaneInput>
   try {
-    finish = guard.beginPaneInput(pane, 60_000, true)
+    const socket = await inputSocket()
+    if (!socket) return false
+    claim = guard.beginPaneInput(pane, 60_000, true, socket)
   } catch {
     return false
   }
-  if (!finish) return false
+  if (!claim) return false
   try {
-    if (!(await stillSafe())) return false
+    if (!(await stillSafe()) || !claim.held()) return false
     await exec(['agent', 'send-keys', pane, 'esc'], 10_000)
     return true
   } finally {
-    finish()
+    claim.finish()
   }
 }
 
@@ -135,11 +148,13 @@ function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.Process
   return import('./pane-guard.ts').then(async guard => {
     const refused = await guard.paneHeld(pane)
     if (refused !== null) throw new HerdrError(args, 'moving', refused)
-    if (env || (args[1] !== 'send-keys' && args[1] !== 'send-text' && args[1] !== 'prompt'))
+    if (args[1] !== 'send-keys' && args[1] !== 'send-text' && args[1] !== 'prompt' && args[1] !== 'run')
       return exec(args, timeoutMs, env)
-    const finish = guard.beginPaneInput(pane, timeoutMs ?? 30_000, false)
-    if (!finish) throw new HerdrError(args, 'busy', 'a dialog cancellation is in progress')
-    return exec(args, timeoutMs, env).finally(finish)
+    const socket = await inputSocket(env).catch(() => null)
+    if (!socket) return exec(args, timeoutMs, env)
+    const claim = guard.beginPaneInput(pane, timeoutMs ?? 30_000, false, socket)
+    if (!claim) throw new HerdrError(args, 'busy', 'a dialog cancellation is in progress')
+    return exec(args, timeoutMs, env).finally(claim.finish)
   })
 }
 

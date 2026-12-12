@@ -1,5 +1,5 @@
 // Several sessions put to sleep in one go (services/sleep.ts), for agents that coordinate others:
-// POST /api/sleep { targets: [<id|name|pane>, ...], whenFree?: true } answers { ok, results }, one
+// POST /api/sleep { targets: [<id|name|pane>, ...], whenFree?: true, explicit?: true } answers { ok, results }, one
 // outcome per target, as `board sleep` prints them. Through herdr, so only on fresh data, as the
 // sheet's "Put to sleep".
 import type { Item } from '../../core/types.ts'
@@ -33,7 +33,7 @@ export function sleepRoute(app: SleepApp): Route {
       if (!up.ok) return json(409, { ok: false, error: up.error })
       const results = await sleepMany(app.deps, app.items(), targets, {
         whenFree: body.whenFree === true,
-        explicit: true,
+        explicit: body.explicit === true,
       })
       const asleep = results.filter(o => o.result === 'asleep').length
       app.deps.log(`sleep: ${asleep} of ${results.length} put to sleep`)

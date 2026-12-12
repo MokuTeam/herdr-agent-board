@@ -534,7 +534,7 @@ test('a sleep herdr-wake keeps refusing is given up after three tries, in the lo
 
 test('POST /api/sleep does the same for agents that speak to the board', async () => {
   const box = await sandbox()
-  const panes = [pane('p1', 'One', 'idle'), pane('p2', 'Two', 'working')]
+  const panes = [pane('p1', 'One', 'idle'), pane('p2', 'Two', 'working'), pane('p3', 'Teach', 'blocked')]
   herdrWith(box, panes)
   const wake = await fakeWake(box, panes)
   const port = await unusedPort()
@@ -576,6 +576,29 @@ test('POST /api/sleep does the same for agents that speak to the board', async (
   // A sleep always waits until the session is free.
   assert.equal((await post({ op: 'mode', id, idle: false }, undefined, '/api/schedule')).status, 400)
   assert.equal(read(box, id)?.idle, true)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+  // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+  state['agent read p3'] = { text: teach, until: ['agent send-keys'], then: { text: screen() } }
+  state['agent send-keys'] = { result: null }
+  state['agent get p3'].until = ['agent send-keys']
+  // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+  state['agent get p3'].then = {
+    result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: 's-p3' } } },
+  }
+  box.state(state)
+  const implicit = await (await post({ targets: ['Teach'] })).json()
+  assert.equal(implicit.results[0].result, 'kept')
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [],
+  )
+  const explicit = await (await post({ targets: ['Teach'], explicit: true })).json()
+  assert.equal(explicit.results[0].result, 'asleep')
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [['agent', 'send-keys', 'p3', 'esc']],
+  )
 })
 
 test('a sleep is for its own session only, does not wait in the archive with it, and reads as one on the page', () => {

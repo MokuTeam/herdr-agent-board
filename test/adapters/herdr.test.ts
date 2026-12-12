@@ -1,6 +1,6 @@
 // herdr's JSON answers as the board reads them (src/adapters/herdr.ts): narrowed, never cast.
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -12,6 +12,7 @@ import {
   quietEscape,
   resolveProcessCwd,
 } from '../../src/adapters/herdr.ts'
+import { beginPaneInput } from '../../src/adapters/pane-guard.ts'
 import { isAgentStatus } from '../../src/core/board.ts'
 import { HERDR_GUARD_BIN } from '../support/herdr-guard.ts'
 import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
@@ -320,3 +321,80 @@ test('quiet Escape cools down after a timed-out key and recovers a dead writer c
       .map(args => args[2]),
   ).toEqual([pane, other])
 }, 10_000)
+
+test('a regular file instead of pane-input preserves prompt delivery but refuses quiet Escape', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const pane = 'wTest:p2'
+  const dir = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'pane-input'), 'fixture')
+  box.state({ 'agent prompt': { result: {} }, 'agent send-keys': { result: {} } })
+
+  expect(await quietEscape(pane, async () => true)).toBe(false)
+  expect(await herdr(['agent', 'prompt', pane, 'fixture'], 5000)).toEqual({})
+  rmSync(join(dir, 'pane-input'))
+  expect(await quietEscape(pane, async () => true)).toBe(false)
+  expect(await quietEscape('wTest:p1', async () => true)).toBe(true)
+  await Bun.sleep(2050)
+  expect(await quietEscape(pane, async () => true)).toBe(true)
+  expect(box.calls()).toEqual([
+    ['agent', 'prompt', pane, 'fixture'],
+    ['agent', 'send-keys', 'wTest:p1', 'esc'],
+    ['agent', 'send-keys', pane, 'esc'],
+  ])
+})
+
+test('quiet Escape refuses damaged state and an expired live claim no longer holds the pane', async () => {
+  const box = await sandbox()
+  enterSandbox(box, { BOARD_LOCK_TIMEOUT_MS: '15' })
+  const pane = 'wTest:p2'
+  box.state({ 'agent prompt': { result: {} }, 'agent send-keys': { result: {} } })
+  expect(beginPaneInput(pane, 1000, true)).toBeTruthy()
+  const dir = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/pane-input')
+  const file = join(dir, readdirSync(dir)[0] as string)
+  mkdirSync(`${file}.lock`)
+  await expect(herdr(['agent', 'prompt', pane, 'blocked'])).rejects.toThrow('busy')
+  rmSync(`${file}.lock`, { recursive: true })
+  writeFileSync(
+    file,
+    JSON.stringify({
+      until: 0,
+      pending: [{ pid: process.pid, token: 'missing-finish', until: Date.now() - 1, quiet: true }],
+    }),
+  )
+  expect(await herdr(['agent', 'prompt', pane, 'expired'])).toEqual({})
+  mkdirSync(`${file}.lock`)
+  expect(await herdr(['agent', 'prompt', pane, 'locked'])).toEqual({})
+  expect(await quietEscape(pane, async () => true)).toBe(false)
+  rmSync(`${file}.lock`, { recursive: true })
+  writeFileSync(file, '{broken')
+  expect(await quietEscape(pane, async () => true)).toBe(false)
+  expect(await herdr(['agent', 'prompt', pane, 'damaged'])).toEqual({})
+  expect(box.calls().map(args => args[3])).toEqual(['expired', 'locked', 'damaged'])
+})
+
+test('pane run shares cooldown with another process on the same socket only', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  delete process.env.HERDR_SOCKET_PATH
+  const pane = 'wTest:p2'
+  box.state({ 'pane run': { result: {} }, 'agent send-keys': { result: {} } })
+  expect(await herdr(['pane', 'run', pane, 'fixture'])).toEqual({})
+  const escapeFrom = (socket: string) =>
+    Bun.spawn(
+      [
+        process.execPath,
+        '-e',
+        `import { quietEscape } from './src/adapters/herdr.ts';
+      process.exit(await quietEscape('${pane}', async () => true) ? 0 : 1)`,
+      ],
+      { env: { ...box.env, HERDR_SOCKET_PATH: socket } },
+    ).exited
+  expect(await escapeFrom(box.env.FAKE_HERDR_STATE as string)).toBe(1)
+  expect(await escapeFrom(join(box.dir, 'other.sock'))).toBe(0)
+  expect(box.calls().map(args => args.slice(0, 2))).toEqual([
+    ['pane', 'run'],
+    ['agent', 'send-keys'],
+  ])
+})

@@ -7,14 +7,13 @@
 // The move's own writes pass (asMove).
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../core/lang.ts'
 import { giveUpHow } from '../core/session-switch.ts'
 import { herdr } from './herdr.ts'
-import { isRecord, updateJson } from './json-store.ts'
+import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir, switchesDir } from './paths.ts'
-import { pidAlive } from './switch-records.ts'
 
 const own = new AsyncLocalStorage<{ pane: string }>()
 
@@ -89,7 +88,7 @@ export async function paneHeld(pane: string): Promise<string | null> {
 }
 
 type InputClaim = { token: string; pid: number; until: number; quiet: boolean }
-type PaneInput = { until: number; escape?: true; pending?: InputClaim[] }
+type PaneInput = { until: number; pending?: InputClaim[] }
 const COOLDOWN_MS = 2000
 
 const isInputClaim = (v: unknown): v is InputClaim =>
@@ -108,23 +107,74 @@ const isPaneInput = (v: unknown): v is PaneInput =>
  * Register each command separately so overlapping ordinary input can run without waiting.
  * The file lock protects the claim and completion updates across Board processes.
  */
-export function beginPaneInput(pane: string, timeout: number, quiet: boolean): (() => void) | null {
-  const dir = join(stateDir(), 'pane-input')
+export function beginPaneInput(
+  pane: string,
+  timeout: number,
+  quiet: boolean,
+  socket = process.env.HERDR_SOCKET_PATH ?? process.env.FAKE_HERDR_STATE ?? '',
+): { finish: () => void; held: () => boolean } | null {
+  const root = stateDir()
+  const dir = join(root, 'pane-input')
   const id = createHash('sha256')
-    .update(JSON.stringify([process.env.HERDR_SOCKET_PATH ?? '', pane]))
+    .update(JSON.stringify([socket, pane]))
     .digest('hex')
   const file = join(dir, id)
+  const fallback = join(root, `pane-input-${id}.json`)
+  const fallbackIdle = () => {
+    const last = readPaneInput(fallback)
+    return !last || (last.until <= Date.now() && !liveClaims(last).length)
+  }
+  try {
+    mkdirSync(dir, { recursive: true })
+    if (quiet && !fallbackIdle()) return null
+    const claim = claimPaneInput(file, timeout, quiet)
+    if (!claim || !quiet) return claim
+    return {
+      finish: claim.finish,
+      held: () => {
+        try {
+          return claim.held() && fallbackIdle()
+        } catch {
+          return false
+        }
+      },
+    }
+  } catch {
+    if (quiet) return null
+    let backup: ReturnType<typeof claimPaneInput> = null
+    try {
+      backup = claimPaneInput(fallback, timeout, false)
+    } catch {
+      // The input itself does not depend on Board storage.
+    }
+    // A readable, active Escape reservation is an explicit refusal, even if its lock failed.
+    if (liveClaims(readJson(file, isPaneInput)).some(claim => claim.quiet)) {
+      backup?.finish()
+      return null
+    }
+    return backup ?? { finish: () => {}, held: () => false }
+  }
+}
+
+function readPaneInput(file: string): PaneInput | null {
+  const last = readJson(file, isPaneInput)
+  if (!last && lstatSync(file, { throwIfNoEntry: false })) throw new Error('Cannot read the pane input reservation')
+  return last
+}
+
+const liveClaims = (last: PaneInput | null): InputClaim[] =>
+  (last?.pending ?? []).filter(claim => claim.until > Date.now())
+
+function claimPaneInput(file: string, timeout: number, quiet: boolean) {
   const token = randomUUID()
-  mkdirSync(dir, { recursive: true })
   const marked = updateJson(
     file,
     last => {
+      if (!last) readPaneInput(file)
       const now = Date.now()
-      // A child command can briefly outlive its Board process. Retain the abandoned claim
-      // through its command budget and cooldown. A live writer must finish its own claim.
-      const pending = (last?.pending ?? []).filter(claim => claim.until > now || pidAlive(claim.pid))
+      const pending = liveClaims(last)
       const until = last?.until ?? 0
-      if ((until > now && (quiet || last?.escape)) || pending.some(claim => quiet || claim.quiet)) return undefined
+      if ((quiet && until > now) || pending.some(claim => quiet || claim.quiet)) return undefined
       pending.push({ token, pid: process.pid, until: now + timeout + COOLDOWN_MS, quiet })
       return { until, pending }
     },
@@ -132,19 +182,25 @@ export function beginPaneInput(pane: string, timeout: number, quiet: boolean): (
     { sync: false },
   )
   if (!marked) return null
-  return () => {
-    try {
-      updateJson(
-        file,
-        last => ({
-          until: Math.max(last?.until ?? 0, Date.now() + COOLDOWN_MS),
-          pending: last?.pending?.filter(claim => claim.token !== token) ?? [],
-        }),
-        isPaneInput,
-        { sync: false },
-      )
-    } catch {
-      // Keep the claim if completion cannot be recorded.
-    }
+  return {
+    held: () => liveClaims(readPaneInput(file)).some(claim => claim.token === token),
+    finish: () => {
+      try {
+        updateJson(
+          file,
+          last =>
+            last?.pending?.some(claim => claim.token === token)
+              ? {
+                  until: Math.max(last?.until ?? 0, Date.now() + COOLDOWN_MS),
+                  pending: last?.pending?.filter(claim => claim.token !== token) ?? [],
+                }
+              : undefined,
+          isPaneInput,
+          { sync: false },
+        )
+      } catch {
+        // Keep the claim if completion cannot be recorded.
+      }
+    },
   }
 }

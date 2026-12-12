@@ -3147,7 +3147,7 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: dedupedForeign, ...(whenFree && { whenFree: true }) },
+          body: { targets: dedupedForeign, explicit: true, ...(whenFree && { whenFree: true }) },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3261,7 +3261,7 @@ async function sleep(): Promise<void> {
         const { boardCall, relayLine } = await import('./node-remote-cli.ts')
         const r = await boardCall(cfg.port, '/api/sleep', {
           method: 'POST',
-          body: { targets: remoteKeys, ...(whenFree && { whenFree: true }) },
+          body: { targets: remoteKeys, explicit: true, ...(whenFree && { whenFree: true }) },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
