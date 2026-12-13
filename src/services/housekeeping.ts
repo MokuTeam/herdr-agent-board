@@ -3,7 +3,9 @@
 // - Never kills a process: sleeps idle sessions only through the existing safe sleep path (sleepMany).
 // - Never touches working/blocked/day/keep-awake sessions.
 // - Never closes pinned, leased, last-in-window, recent, or beforeunload tabs; logs URL host only.
+
 import { hostname } from 'node:os'
+import { isProjectMaster } from '../adapters/cards.ts'
 import {
   liveClaudeSessions,
   removeClaudeTempEntry,
@@ -1008,7 +1010,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         if (await claudeTmpSkipReason()) break
         const liveNow = liveClaudeSessions(o.deps)
         if (liveNow === null) break
-        if (boardSessionIds().has(cand.sessionId.toLowerCase())) continue
+        if (boardSessionIds().has(cand.sessionId.toLowerCase()) || isProjectMaster(cand.sessionId)) continue
         const res = removeClaudeTempEntry({
           root: cand.root,
           project: cand.project,

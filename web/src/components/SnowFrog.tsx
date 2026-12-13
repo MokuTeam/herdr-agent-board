@@ -1,4 +1,4 @@
-import type { PointerEventHandler, RefObject } from 'react'
+import { memo, type PointerEventHandler, type RefObject } from 'react'
 import { seasonAnchor, seasonSheet } from './season-engine.ts'
 
 export const FROG_W = 68
@@ -34,7 +34,7 @@ export interface SnowFrogProps {
  * Original frog-on-a-snowblower control sitting over the bottom-right floor corner.
  * Uses CSS tokens so it stays crisp in both light and dark themes.
  */
-export function SnowFrog({
+export const SnowFrog = memo(function SnowFrog({
   label,
   stageRef,
   trackRef,
@@ -306,4 +306,4 @@ export function SnowFrog({
       </div>
     </div>
   )
-}
+})

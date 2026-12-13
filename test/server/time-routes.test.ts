@@ -638,3 +638,102 @@ test('a new project while config.json’s lock is held (a writer stopped a momen
   assert.deepEqual([s2, w2.code], [409, 'configBusy'])
   assert.deepEqual((await json(await fetch(`${url}/api/time?date=${NEAR}`))).entries, [])
 }, 20_000)
+
+test('future: true allows add, edit and move up to 366 days ahead; without it the refusal carries ahead: true and names --future', async () => {
+  const { url, post } = await liveBoard()
+  const today = dateIn(Date.now(), 'America/New_York')
+  const ahead = addDays(today, 5)
+  const aheadEdit = addDays(today, 6)
+  const aheadMove = addDays(today, 7)
+  const farAhead = addDays(today, 400)
+  const farBack = addDays(today, -400)
+
+  const [refusedStatus, refused] = await post({
+    ...add,
+    start: `${ahead}T13:00:00Z`,
+    stop: `${ahead}T16:30:00Z`,
+  })
+  assert.equal(refusedStatus, 400)
+  assert.equal(refused.code, 'whenRange')
+  assert.equal(refused.ahead, true)
+  assert.match(String(refused.error), /--future/)
+
+  const [okStatus, okBody] = await post({
+    ...add,
+    start: `${ahead}T13:00:00Z`,
+    stop: `${ahead}T16:30:00Z`,
+    future: true,
+  })
+  assert.equal(okStatus, 200)
+  const made = okBody.entry as Made & { date: string }
+  assert.equal(made.date, ahead)
+  assert.equal(((await json(await fetch(`${url}/api/time?date=${ahead}`))).entries as unknown[]).length, 1)
+  assert.equal(((await json(await fetch(`${url}/api/time?date=${today}`))).entries as unknown[]).length, 0)
+
+  for (const far of [farAhead, farBack]) {
+    const [st, body] = await post({
+      ...add,
+      start: `${far}T13:00:00Z`,
+      stop: `${far}T14:00:00Z`,
+      future: true,
+    })
+    assert.equal(st, 400)
+    assert.equal(body.code, 'whenRange')
+    assert.equal(body.ahead, undefined)
+  }
+
+  const [editRefusedStatus, editRefused] = await post({
+    op: 'edit',
+    id: made.id,
+    rev: made.rev,
+    start: `${aheadEdit}T13:00:00Z`,
+    stop: `${aheadEdit}T14:00:00Z`,
+  })
+  assert.equal(editRefusedStatus, 400)
+  assert.equal(editRefused.code, 'whenRange')
+  assert.equal(editRefused.ahead, true)
+
+  const [editOkStatus, editOk] = await post({
+    op: 'edit',
+    id: made.id,
+    rev: made.rev,
+    start: `${aheadEdit}T13:00:00Z`,
+    stop: `${aheadEdit}T14:00:00Z`,
+    future: true,
+  })
+  assert.equal(editOkStatus, 200)
+  const edited = editOk.entry as Made & { date: string }
+  assert.equal(edited.date, aheadEdit)
+
+  const [moveRefusedStatus, moveRefused] = await post({
+    op: 'move',
+    id: edited.id,
+    rev: edited.rev,
+    date: aheadMove,
+  })
+  assert.equal(moveRefusedStatus, 400)
+  assert.equal(moveRefused.code, 'whenRange')
+  assert.equal(moveRefused.ahead, true)
+
+  const [moveOkStatus, moveOk] = await post({
+    op: 'move',
+    id: edited.id,
+    rev: edited.rev,
+    date: aheadMove,
+    future: true,
+  })
+  assert.equal(moveOkStatus, 200)
+  const moved = moveOk.entry as Made & { date: string }
+  assert.equal(moved.date, aheadMove)
+
+  const [moveFarStatus, moveFar] = await post({
+    op: 'move',
+    id: moved.id,
+    rev: moved.rev,
+    date: farBack,
+    future: true,
+  })
+  assert.equal(moveFarStatus, 400)
+  assert.equal(moveFar.code, 'whenRange')
+  assert.equal(moveFar.ahead, undefined)
+})

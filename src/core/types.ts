@@ -26,7 +26,7 @@ export interface Translator {
 }
 
 // herdr's agent status; 'sleeping' is the board's own, for sessions herdr-wake put to sleep.
-export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping'
+export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping' | 'no-pane'
 export type ColumnId = 'work' | 'me' | 'ext' | 'done' | 'idle'
 /** Columns the user can drag a card to. */
 export type Pin = 'me' | 'ext' | 'done' | 'idle'
@@ -49,6 +49,8 @@ export interface TurnMark {
 export interface Card {
   /** Owner-set project master role. Kept on the card through a native session change. */
   teamMaster?: true
+  /** Last presentation observed for the exact native session holding the role. */
+  projectMasterView?: { session: string; agent: string; name: string; cwd: string }
   /** Attribution of a start made by an owner service, kept across status updates. */
   serviceStartBy?: string
   key?: string
@@ -377,6 +379,8 @@ export interface TranscriptInfo {
 export interface Item {
   /** The session's own card carries the role, including on a paired device. */
   projectMaster?: true
+  /** A saved role with no current pane or wake record. */
+  projectMasterOffline?: true
   teamMaster?: true
   by?: string
   key: string

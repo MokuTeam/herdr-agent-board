@@ -20,6 +20,7 @@ import {
   outsideProject,
   parseWhen,
   plausible,
+  plausibleDate,
   problemsText,
   projectIn,
   projectKey,
@@ -164,6 +165,23 @@ test('HH:MM past midnight is last evening’s; an entry’s time is within a day
   assert.ok(plausible(now - 300 * 86_400_000, now))
   assert.ok(!plausible(Date.parse('2062-01-01T00:00:00Z'), now))
   assert.ok(!plausible(now - 400 * 86_400_000, now))
+})
+
+test('plausible and plausibleDate allow up to 366 days ahead only when `future` is true; a year back stays', () => {
+  const now = Date.parse('2026-10-29T16:00:00Z')
+  assert.ok(!plausible(now + 2 * 86_400_000, now))
+  assert.ok(plausible(now + 2 * 86_400_000, now, true))
+  assert.ok(plausible(now + 366 * 86_400_000, now, true))
+  assert.ok(!plausible(now + 367 * 86_400_000, now, true))
+  assert.ok(!plausible(Date.parse('2062-01-01T00:00:00Z'), now, true))
+  assert.ok(!plausible(now - 400 * 86_400_000, now, true))
+
+  assert.ok(plausibleDate('2026-10-30', '2026-10-29'))
+  assert.ok(!plausibleDate('2026-11-05', '2026-10-29'))
+  assert.ok(plausibleDate('2026-11-05', '2026-10-29', true))
+  assert.ok(plausibleDate('2027-10-30', '2026-10-29', true))
+  assert.ok(!plausibleDate('2027-10-31', '2026-10-29', true))
+  assert.ok(!plausibleDate('2025-10-27', '2026-10-29', true))
 })
 
 test('the work date is the start’s date in the zone: past midnight in Istanbul is still the day before in New York', () => {

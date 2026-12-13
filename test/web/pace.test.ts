@@ -124,4 +124,44 @@ describe('the page’s pace', () => {
     doc.show(false)
     expect(after.playState).toBe('running')
   })
+
+  test('endless() caches getTiming() and wake skips snow-* animations (#1261)', () => {
+    let timingReads = 0
+    const anim = {
+      currentTime: 0 as CSSNumberish | null,
+      playState: 'running' as AnimationPlayState,
+      effect: {
+        getTiming() {
+          timingReads++
+          return { iterations: Infinity }
+        },
+      } as unknown as AnimationEffect,
+      pause() {
+        this.playState = 'paused'
+      },
+    }
+    const starts = new WeakMap<Paceable, number>()
+    expect(endless(anim)).toBe(true)
+    expect(endless(anim)).toBe(true)
+    tick([anim], 1000, starts)
+    tick([anim], 1200, starts)
+    expect(timingReads).toBe(1)
+
+    const doc = new Doc()
+    const stop = startPace(doc as unknown as Document)
+    try {
+      const askedBefore = doc.asked
+      const snowEv = new Event('animationstart')
+      ;(snowEv as unknown as { animationName: string }).animationName = 'snow-freeze-idle'
+      doc.dispatchEvent(snowEv)
+      expect(doc.asked).toBe(askedBefore)
+
+      const otherEv = new Event('animationstart')
+      ;(otherEv as unknown as { animationName: string }).animationName = 'pulse'
+      doc.dispatchEvent(otherEv)
+      expect(doc.asked).toBe(askedBefore + 1)
+    } finally {
+      stop()
+    }
+  })
 })
