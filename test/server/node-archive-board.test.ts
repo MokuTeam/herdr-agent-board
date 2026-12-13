@@ -2,7 +2,7 @@
 // session on any device (master -> node, node -> master, node -> node), while local sessions keep
 // today's path with zero new master calls.
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
 import { boardConfig, tool } from '../support/mcp-client.ts'
@@ -378,6 +378,42 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       n1.proxy.restore()
     }
     await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    const namesakeCard = join(master.box.cards, `${S_MASTER_BUSY}.json`)
+    const originalNamesake = readFileSync(namesakeCard, 'utf8')
+    writeFileSync(namesakeCard, JSON.stringify({ key: S_MASTER_BUSY, name: 'Node1Alpha' }))
+    try {
+      await until(async () => {
+        master.proc.send('refresh')
+        const board = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+        return board.items.some(i => i.key === S_MASTER_BUSY && i.name === 'Node1Alpha')
+      }, 10_000)
+      const byName = await runBoardCli(master.box, ['send', 'Node1Alpha', 'Example from CLI'], {
+        CLAUDE_CODE_SESSION_ID: S_MASTER,
+      })
+      expect(byName.code, byName.out).toBe(0)
+      const byMcp = await tool(
+        n2.url,
+        'agents',
+        { op: 'send', to: 'Node1Alpha', message: 'Example from MCP' },
+        { 'x-board-session': S_NODE2 },
+      )
+      expect(byMcp.error, byMcp.text).toBe(false)
+      const scheduled = schedFiles(master.box)
+      expect(scheduled).toHaveLength(2)
+      for (const file of scheduled) {
+        const path = join(stateFolder(master.box), 'schedule', file)
+        expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ key: S_MASTER_BUSY })
+        unlinkSync(path)
+      }
+      const exact = await runBoardCli(master.box, ['send', `@server-1:${S_NODE1}`, 'Example exact ref'], {
+        CLAUDE_CODE_SESSION_ID: S_MASTER,
+      })
+      expect(exact.code, exact.out).toBe(1)
+      expect(exact.out).toContain('cannot be woken')
+      expect(schedFiles(master.box)).toEqual([])
+    } finally {
+      writeFileSync(namesakeCard, originalNamesake)
+    }
     const refused = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(refused.code, refused.out).toBe(1)
     expect(refused.out).toContain('project master sessions stay on the board')

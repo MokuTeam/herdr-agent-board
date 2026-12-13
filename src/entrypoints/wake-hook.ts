@@ -282,12 +282,18 @@ async function masterContext(
  * answer, as before. Asked in two steps, `agents` then `send`, so only a send for a session the master
  * has can be left unanswered and so denied as maybe queued.
  */
-async function sendToMaster(named: string, message: string, sid: string, raw: Record<string, unknown> | null) {
+async function sendToMaster(
+  named: string,
+  message: string,
+  sid: string,
+  raw: Record<string, unknown> | null,
+  localRefusal?: string,
+) {
   // First the read, which has no side effects: a master away or slow, or a name it has no session
   // for (a teammate of this process), is Claude Code's at once. Only a name it has is sent.
   const views = await masterViews(raw, sid)
-  if (!views) return
-  const { matching, targetsOf } = await import('../core/agent-send.ts')
+  if (!views) return localRefusal ? deny(localRefusal) : undefined
+  const { resolveTarget, sendBlocked, targetsOf } = await import('../core/agent-send.ts')
   const known = targetsOf(
     views.map(v => {
       // The automatic name too, from a master that sends it (core/agent-send.ts agentViewsOf).
@@ -297,19 +303,26 @@ async function sendToMaster(named: string, message: string, sid: string, raw: Re
         name: v.name,
         autoName: names.find(n => n !== v.name),
         device: v.device,
+        session: v.session,
+        status: v.status,
         sleeping: v.sleeping,
         day: true,
       }
     }),
   )
-  if (!matching(known, named).length) return
+  const hit = resolveTarget(known, named)
+  if (!hit) return localRefusal ? deny(localRefusal) : undefined
+  if ('target' in hit) {
+    const blocked = sendBlocked(hit.target)
+    if (blocked) return deny(blocked)
+  }
   const answer = await nodeCall(raw, { cmd: 'send', argv: [named, message], session: sid }, MASTER_SEND_MS)
   if (answer === 'late')
     return deny(
       `The board's main computer did not answer in time: it may have queued the message for "${named.trim()}" all ` +
         `the same. Check before sending it again (board agents lists who is there).`,
     )
-  if (!isRecord(answer) || answer.state !== 'answered') return
+  if (!isRecord(answer) || answer.state !== 'answered') return localRefusal ? deny(localRefusal) : undefined
   const out = linesOf(answer.out).join(' ').slice(0, MASTER_LINE_MAX)
   const why = linesOf(answer.err).join(' ').slice(0, MASTER_LINE_MAX)
   if (answer.code === 0)
@@ -322,7 +335,8 @@ async function sendToMaster(named: string, message: string, sid: string, raw: Re
   // session there, a master that does not take `send` from a node, a call the node's board refused)
   // is Claude Code's, as before: the name may be a teammate of this process.
   if (/fits more than one session \(|^not sent: |^the board could not take the message/.test(why))
-    deny(`Not sent: ${why.replace(/^not sent: /, '')}`)
+    return deny(`Not sent: ${why.replace(/^not sent: /, '')}`)
+  if (localRefusal) deny(localRefusal)
 }
 
 const deny = (reason: string): void =>
@@ -590,19 +604,29 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
   const hit = A.resolveTarget(all, named, own)
   if (hit && 'target' in hit) {
     const blocked = A.sendBlocked(hit.target)
-    if (blocked) return deny(blocked)
+    if (blocked) {
+      // For a bare name the master can see an available namesake on another device.
+      const bareName =
+        !ref &&
+        hit.target.names.some(n => n.toLowerCase() === to) &&
+        hit.target.key.toLowerCase() !== to &&
+        hit.target.session?.toLowerCase() !== to
+      return onNode && bareName ? sendToMaster(named, message, sid, raw, blocked) : deny(blocked)
+    }
   }
   const mine = all.find(t => t.key === sid)
   const name = mine?.name ?? live.find(s => s.sessionId === sid)?.name?.trim() ?? ''
 
   // Local non-Claude agent sessions (`agy`, `pi`, `codex`, #628) first.
-  const localFits = A.matching(all.filter(A.isOtherAgent), named)
+  const localFits =
+    hit && 'target' in hit ? [hit.target].filter(A.isOtherAgent) : A.matching(all.filter(A.isOtherAgent), named)
   if (localFits.length > 1)
     return deny(
       `Not sent: "${to}" fits more than one other agent session on this machine (${localFits.map(t => `${A.labelOf(t)} (${t.agent})`).join(', ')}). ` +
         `Send it to one of them as listed: its name with its ref, or its key.`,
     )
   const [localTarget] = localFits
+  if (localTarget && hit && 'ambiguous' in hit) return deny(`Not sent: ${hit.error}.`)
   if (localTarget) {
     const blocked = A.sendBlocked(localTarget)
     if (blocked) return deny(blocked)
@@ -631,10 +655,13 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
   // On a node (#639): the master's sessions, through its `board send`.
   if (!hasNodes) return onNode ? sendToMaster(named, message, sid, raw) : undefined
   // Node sessions (#619): only with `nodes` in config.json.
-  const fits = A.matching(
-    all.filter(t => t.device),
-    named,
-  )
+  const fits =
+    hit && 'target' in hit
+      ? [hit.target].filter(t => t.device)
+      : A.matching(
+          all.filter(t => t.device),
+          named,
+        )
   const [target] = fits
   if (!target) return
   if (fits.length > 1)
@@ -642,6 +669,7 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
       `Not sent: "${to}" fits more than one session on the board's nodes (${fits.map(t => `${A.labelOf(t)} on node ${t.device}`).join(', ')}). ` +
         `Send it to one of them as listed: its name with its ref, or its key.`,
     )
+  if (hit && 'ambiguous' in hit) return deny(`Not sent: ${hit.error}.`)
   const m = A.messageText(message)
   if ('error' in m) return deny(`Not sent: ${m.error}.`)
   const blocked = A.sendBlocked(target)
@@ -691,7 +719,13 @@ async function main(): Promise<void> {
     // Wake not answering: nothing of its to go by, as before; a node still asks its master (#639).
     const sleeping = entries(await api(settings.port, '/sleeping', null, 3000).catch(() => null))
     if (!sleeping && isRecord(raw?.node)) return sendToBoardTarget(named, input, raw)
-    const target = sleeping && own(sleeping).find(s => s.name.toLowerCase() === to)
+    const target =
+      sleeping &&
+      own(sleeping).find(
+        s =>
+          s.name.toLowerCase() === to &&
+          (ref.length < 8 || (typeof s.session === 'string' && s.session.toLowerCase().startsWith(ref))),
+      )
     if (sleeping && !target) {
       if (await sendElsewhere(to, ref, input, sleeping, settings.port, raw)) return
       // Nothing in Claude profiles on this computer has the name: a local non-Claude (#628) or node (#619) session may.

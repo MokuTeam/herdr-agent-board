@@ -983,6 +983,19 @@ test('#628 ambiguous local agy names are refused with refs; own-profile Claude w
   expect(scheduled(w)).toMatchObject([{ key: SID_AGY2, pane: 'w5:p8' }])
 })
 
+test('SendMessage prefers an available namesake across devices but refuses an explicit no-tab ref', async () => {
+  const { w } = await nodesWorld([
+    { key: SID_AGY1, session: SID_AGY1, name: 'Pilot', agent: 'agy', status: 'no-pane', projectMasterOffline: true },
+    nodeCard('server-2', SID_N1, 'Pilot'),
+  ])
+  const exact = denied(await runHook(w, 'pre-send', sendFrom(`Pilot [${SID_AGY1.slice(0, 8)}]`, 'hi', SID_ME)))
+  expect(exact).toContain('cannot be woken')
+  expect(scheduled(w)).toEqual([])
+  const bare = denied(await runHook(w, 'pre-send', sendFrom('Pilot', 'hi', SID_ME)))
+  expect(bare).toStartWith('Queued for Pilot on node server-2')
+  expect(scheduled(w)).toMatchObject([{ key: `@server-2:${SID_N1}` }])
+})
+
 test('#628 a node session running agy shows its agent kind in ListAgents while Claude node rows stay unchanged', async () => {
   const { w } = await nodesWorld([
     nodeCard('server-2', SID_N1, 'Agent-board Master', { agent: 'claude' }),
@@ -1248,6 +1261,26 @@ test('#639 on a node this profile’s session and a local agy session of the nam
     'Queued for Gemini Worker (agy) through the board',
   )
   expect(agy.calls).toEqual([])
+})
+
+test('SendMessage on a node checks the master for a bare name before refusing its local no-tab namesake', async () => {
+  const local = masterCard('Pilot', SID_AGY_NODE, {
+    agent: 'agy',
+    pane: null,
+    status: 'no-pane',
+    projectMasterOffline: true,
+  })
+  const { w, calls } = await nodeWorld(
+    c => asMaster(c, [masterCard('Pilot', SID_D), { ...local, key: `@server-2:${SID_AGY_NODE}`, device: 'server-2' }]),
+    { config: { launch: { agy: ['agy'] } }, board: { items: [local] } },
+  )
+  const exact = denied(await runHook(w, 'pre-send', sendFrom(`Pilot [${SID_AGY_NODE.slice(0, 8)}]`, 'hi', SID_ME)))
+  expect(exact).toContain('cannot be woken')
+  expect(calls).toEqual([])
+  const bare = denied(await runHook(w, 'pre-send', sendFrom('Pilot', 'hi', SID_ME)))
+  expect(bare).toStartWith('Queued through the board on its main computer')
+  expect(calls.map(c => c.cmd)).toEqual(['agents', 'send'])
+  expect(scheduled(w)).toEqual([])
 })
 
 const SID_B3 = 'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'

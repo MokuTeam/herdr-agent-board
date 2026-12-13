@@ -601,3 +601,41 @@ test('refuses legacy no-tab master rows before planning a local or paired messag
     ).toMatchObject({ error: expect.stringContaining('cannot be woken') })
   }
 })
+
+test('bare names prefer available namesakes while explicit refs keep their exact destination', () => {
+  const absent = { key: A, session: A, name: 'pilot', status: 'no-pane', projectMasterOffline: true }
+  const sleeper = { key: B, session: B, name: 'pilot', status: 'sleeping', sleeping: true }
+  const live = { key: C, session: C, name: 'pilot', status: 'idle', pane: 'p3' }
+  const send = (targets: ReturnType<typeof targetsOf>, to: string) =>
+    planSend({
+      targets,
+      to,
+      message: 'hi',
+      from: { key: 'sender', name: 'Sender', device: null },
+      own: 'laptop',
+      now: 0,
+    })
+  for (const available of [sleeper, live]) {
+    const targets = targetsOf([absent, available])
+    expect(resolveTarget(targets, 'pilot')).toMatchObject({ target: { key: available.key } })
+    expect(send(targets, 'pilot')).toMatchObject({ entry: { key: available.key } })
+    for (const explicit of [A, A.slice(0, 8), `pilot [${A.slice(0, 8)}]`, `@laptop:${A}`]) {
+      expect(send(targets, explicit)).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+    }
+  }
+  expect(send(targetsOf([absent, sleeper, live]), 'pilot')).toMatchObject({
+    error: expect.stringContaining('fits more than one session'),
+  })
+  expect(send(targetsOf([absent]), 'pilot')).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+  expect(send(targetsOf([{ ...absent, name: 'renamed' }, sleeper]), `pilot [${A.slice(0, 8)}]`)).toMatchObject({
+    error: expect.stringContaining('cannot be woken'),
+  })
+
+  const remoteKey = `@server-1:${A}`
+  const paired = targetsOf([{ ...absent, key: remoteKey, device: 'server-1' }, sleeper])
+  expect(send(paired, 'pilot')).toMatchObject({ entry: { key: B } })
+  expect(send(paired, remoteKey)).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+  expect(send(paired, `@server-1:${A.slice(0, 8)}`)).toMatchObject({
+    error: expect.stringContaining('cannot be woken'),
+  })
+})

@@ -286,8 +286,8 @@ export function parseTo(named: string): { to: string; ref: string } {
  * session to a new one (#1118, `earlier`): the old whole key, or the name with the old ref.
  */
 export function matching<
-  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[] },
->(targets: readonly T[], named: string): T[] {
+  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[]; status?: string },
+>(targets: readonly T[], named: string, preferAvailable = true): T[] {
   const { to, ref } = parseTo(named)
   if (!to) return []
   const exact = targets.filter(t => t.key.toLowerCase() === to || t.session?.toLowerCase() === to)
@@ -297,13 +297,29 @@ export function matching<
   const byName = targets.filter(t => t.names.some(n => nameKey(n) === wanted))
   const before = (pool: readonly T[], fits: (id: string) => boolean): T[] =>
     pool.filter(t => t.earlier?.some(id => fits(id.toLowerCase())))
-  if (ref.length < 8) return byName.length ? byName : before(targets, id => id === to)
+  if (ref.length < 8) {
+    if (!byName.length) return before(targets, id => id === to)
+    if (!preferAvailable || ref || parseNodeKey(to) || HEX_PREFIX.test(to)) return byName
+    const available = byName.filter(t => t.status !== 'no-pane')
+    return available.length ? available : byName
+  }
   const byRef = byName.filter(t =>
     idOf(t.key, t.session ?? null)
       .toLowerCase()
       .startsWith(ref),
   )
-  if (byRef.length || byName.length === 1) return byRef.length ? byRef : byName
+  if (byRef.length) return byRef
+  // A stale display name must not redirect an explicit ref for a master without a tab.
+  const explicit = targets.filter(
+    t =>
+      t.status === 'no-pane' &&
+      (idOf(t.key, t.session ?? null)
+        .toLowerCase()
+        .startsWith(ref) ||
+        t.earlier?.some(id => id.toLowerCase().startsWith(ref))),
+  )
+  if (explicit.length) return explicit
+  if (byName.length === 1) return byName
   return before(byName, id => id.startsWith(ref))
 }
 
@@ -319,7 +335,21 @@ export function resolveTarget(
   own = '',
 ): { target: Target } | { error: string; ambiguous: true } | null {
   const trimmed = word.trim()
-  if (!trimmed) return null
+  const fits = targetMatches(targets, trimmed, own)
+  if (!fits.length) return null
+  const [target] = fits
+  if (!target || fits.length > 1)
+    return {
+      ambiguous: true,
+      error:
+        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
+        'give its name with its ref, or its key',
+    }
+  return { target }
+}
+
+function targetMatches(targets: readonly Target[], trimmed: string, own: string): Target[] {
+  if (!trimmed) return []
   const at = parseNodeKey(trimmed)
   let fits: Target[] = []
   if (at && (!own || at.device !== own)) {
@@ -342,7 +372,7 @@ export function resolveTarget(
     const ownOnly = !!(at && own && at.device === own)
     const pool = ownOnly ? targets.filter(t => t.device === null) : targets
     const ref = ownOnly && at ? at.key : trimmed
-    fits = matching(pool, ref)
+    fits = matching(pool, ref, !ownOnly)
     if (!fits.length) {
       const w = ref.trim().toLowerCase()
       if (w) {
@@ -354,16 +384,7 @@ export function resolveTarget(
       }
     }
   }
-  if (!fits.length) return null
-  const [target] = fits
-  if (!target || fits.length > 1)
-    return {
-      ambiguous: true,
-      error:
-        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
-        'give its name with its ref, or its key',
-    }
-  return { target }
+  return fits
 }
 
 /** The message as the board carries it, or why it does not. */
@@ -479,9 +500,7 @@ export function sendBlocked(target: Pick<Target, 'status' | 'name'>): string | n
 export function planSend(
   a: SendAsk,
 ): { error: string } | { target: Target; entry: ReturnType<typeof messageEntry>; line: string } {
-  const at = parseNodeKey(a.to.trim())
-  const targetRef = at && a.own && at.device === a.own ? at.key : a.to
-  const fits = matching(a.targets, targetRef)
+  const fits = targetMatches(a.targets, a.to.trim(), a.own)
   const others = fits.filter(t => t.key !== a.from.key)
   if (!others.length)
     return {
