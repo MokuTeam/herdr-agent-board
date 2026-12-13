@@ -41,7 +41,7 @@ import type { LaunchView } from '../../core/types.ts'
 import type { StartResult } from '../launch/launches.ts'
 import { type FolderFacts, projectFolders } from '../launch/project-folders.ts'
 import { createCheckouts, type RepoOps } from './checkout.ts'
-import { loggedIn } from './status.ts'
+import { launchLoggedIn } from './status.ts'
 
 export { cloneUrl, type RepoOps } from './checkout.ts'
 
@@ -111,6 +111,7 @@ export interface NodeLaunchDeps {
   dir?: string
   now?: () => number
   home?: string
+  hasClaudeOAuth?: () => Promise<boolean>
   platform?: string
   exists?: (file: string) => boolean
   realDir?: FolderFacts['realDir']
@@ -276,7 +277,8 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
     const profile = r.profile ? d.profiles().list.find(p => p.id === r.profile) : undefined
     if (needsClaudeProfile) {
       if (!profile) return turn('profile', 'missing')
-      if (loggedIn(profile.dir, platform, d.exists ?? existsSync) === false) return turn('profile', 'login')
+      if ((await launchLoggedIn(profile, platform, d.exists ?? existsSync, d.hasClaudeOAuth)) === false)
+        return turn('profile', 'login')
     }
     const policy =
       node.folders === 'strict'

@@ -131,6 +131,33 @@ describe('the status', () => {
     expect([s?.memTotalMb, s?.memAvailableMb, s?.load]).toEqual([32651, 8704, null])
   })
 
+  test('Windows advertises inherited Claude OAuth for the default profile only', async () => {
+    let present = true
+    const status = createNodeStatus(
+      sources({ platform: 'win32', exists: () => false, hasClaudeOAuth: async () => present }),
+    )
+    expect((await status.answer())?.profiles).toEqual([
+      { id: 'default', loggedIn: true, bundle: null },
+      { id: 'work', loggedIn: false, bundle: null },
+    ])
+    present = false
+    expect((await status.answer())?.profiles[0]?.loggedIn).toBe(false)
+  })
+
+  test('existing credentials and non-Windows profiles do not probe the launch environment', async () => {
+    const hasClaudeOAuth = async () => {
+      throw new Error('unexpected probe')
+    }
+    for (const [platform, exists, expected] of [
+      ['win32', true, true],
+      ['darwin', false, null],
+      ['linux', false, false],
+    ] as const) {
+      const status = createNodeStatus(sources({ platform, exists: () => exists, hasClaudeOAuth }))
+      expect((await status.answer())?.profiles.map(p => p.loggedIn)).toEqual([expected, expected])
+    }
+  })
+
   test('the commit is read once, however often the status is asked', async () => {
     let reads = 0
     const status = createNodeStatus(
