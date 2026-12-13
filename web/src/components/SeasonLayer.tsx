@@ -1,5 +1,6 @@
 // #1223. Exactly one renderer owns the page at a time. Clear weather and Off mount no canvases.
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { SeasonParticles, type Sky } from '../models/season-particles.ts'
 import { forecastKey, sceneAt } from '../models/seasons.ts'
@@ -62,8 +63,25 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     let alpha = 0
     let elapsed = 0
     let queued = false
+    let resizeRaf = 0
     let stale = false
     let disposed = false
+    let prevTrackW = -1
+    let prevTrackH = -1
+    let prevFrogTransform = ''
+    let lastFlipMeasureAt = Number.NEGATIVE_INFINITY
+    let lastFlipLayerW = 0
+    interface SpringFlipEnv {
+      anchorLeft: number
+      anchorW: number
+      pageBottom: number
+      innerW: number
+      innerH: number
+      scrollX: number
+      scrollY: number
+    }
+    let pendingFlipEnv: SpringFlipEnv | null = null
+    let pendingFlipSnap: FlipSnapshot | null = null
     const watched = new WeakSet<Element>()
 
     const frog = () => {
@@ -71,37 +89,74 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       const home = Math.max(0, width - FROG_MARGIN - FROG_W)
       const pos = home * world.frog
       const bob = world.clearing ? Math.sin(world.time * 23) * 1.2 : 0
-      button.current.style.transform = `translate3d(${pos}px,${bob}px,0) scaleX(${world.facing})`
+      const nextTransform = `translate3d(${pos}px,${bob}px,0) scaleX(${world.facing})`
+      if (nextTransform !== prevFrogTransform) {
+        prevFrogTransform = nextTransform
+        button.current.style.transform = nextTransform
+      }
       const spin = world.clearing ? `rotate(${-world.time * 620}deg)` : ''
-      if (auger.current) auger.current.style.transform = spin
-      if (front.current) front.current.style.transform = spin
-      if (back.current) back.current.style.transform = spin
-      if (!world.clearing) delete button.current.dataset.clearing
+      if (auger.current && auger.current.style.transform !== spin) auger.current.style.transform = spin
+      if (front.current && front.current.style.transform !== spin) front.current.style.transform = spin
+      if (back.current && back.current.style.transform !== spin) back.current.style.transform = spin
+      if (!world.clearing && button.current.dataset.clearing !== undefined) delete button.current.dataset.clearing
     }
 
     const measure = () => {
       queued = false
+      if (resizeRaf) {
+        cancelAnimationFrame(resizeRaf)
+        resizeRaf = 0
+      }
       if (disposed) return
       if (document.hidden) {
         stale = true
         return
       }
       stale = false
+      const snap =
+        sky === 'spring' && pendingFlipSnap && pendingFlipEnv && performance.now() - pendingFlipSnap.time < 50
+          ? pendingFlipSnap
+          : null
+      const env = snap ? pendingFlipEnv : null
+      pendingFlipSnap = null
+      pendingFlipEnv = null
+
       const { light, intensity } = options.current
-      const w = window.innerWidth,
-        h = window.innerHeight
+      const w = env ? env.innerW : window.innerWidth,
+        h = env ? env.innerH : window.innerHeight
       const scale = viewScale(window.devicePixelRatio, light, w, h)
-      const at = placeOf(anchor)
+      const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
+      const at = env
+        ? { left: env.anchorLeft + env.scrollX, top: 0 }
+        : placeOf(anchor, placeCache as Map<HTMLElement, { left: number; top: number }>)
       left = at.left
-      width = anchor.offsetWidth
-      floor = Math.max(h, placeOf(page).top + page.offsetHeight)
+      width = env ? Math.round(env.anchorW) : anchor.offsetWidth
+      floor = Math.max(
+        h,
+        env
+          ? env.pageBottom + env.scrollY
+          : placeOf(page, placeCache as Map<HTMLElement, { left: number; top: number }>).top + page.offsetHeight,
+      )
       if (sky === 'spring') {
         const edges = []
-        for (const el of document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')) {
-          const width = el.offsetWidth
-          if (width <= 18) continue
-          const card = placeOf(el)
-          edges.push({ x: card.left + 5, right: card.left + width - 5, y: card.top })
+        if (snap) {
+          for (let i = 0; i < snap.cards.length; i++) {
+            const c = snap.cards[i]
+            if (!c || c.width <= 18) continue
+            edges.push({ x: c.left + 5, right: c.left + c.width - 5, y: c.top })
+          }
+          lastFlipMeasureAt = performance.now()
+          lastFlipLayerW = width
+        } else {
+          const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+          for (let i = 0; i < cards.length; i++) {
+            const el = cards[i]
+            if (!el) continue
+            const cardW = el.offsetWidth
+            if (cardW <= 18) continue
+            const card = placeOf(el, placeCache as Map<HTMLElement, { left: number; top: number }>)
+            edges.push({ x: card.left + 5, right: card.left + cardW - 5, y: card.top })
+          }
         }
         world.setEdges(edges)
         // Content can grow in a shorter column while the board retains its height.
@@ -120,8 +175,15 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       }
       world.resize(w, h, light, intensity)
       if (track.current) {
-        track.current.style.width = `${width}px`
-        track.current.style.height = `${floor - at.top}px`
+        const trackH = floor - at.top
+        if (width !== prevTrackW) {
+          prevTrackW = width
+          track.current.style.width = `${width}px`
+        }
+        if (trackH !== prevTrackH) {
+          prevTrackH = trackH
+          track.current.style.height = `${trackH}px`
+        }
         frog()
       }
     }
@@ -130,6 +192,13 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
         queued = true
         queueMicrotask(measure)
       }
+    }
+    const scheduleFromResize = () => {
+      if (disposed || queued || resizeRaf) return
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0
+        if (!disposed) measure()
+      })
     }
 
     const engine = seasonEngine(canvas, {
@@ -143,11 +212,23 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
       },
       frame(_now, dt, awake, x, y) {
         alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
-        if (!awake && alpha <= 0.001 && !world.clearing) return false
+        if (!awake && alpha <= 0.001 && !world.clearing) {
+          if (canvas.width !== 0) {
+            canvas.width = 0
+            canvas.height = 0
+          }
+          return false
+        }
         if (engine.clock.scrolling && options.current.light && !world.clearing) {
           // Clear the floor on the first scroll frame; never pin a pile of leaves to a window.
           if (world.floorY < world.height + 140) {
             world.floorY = Infinity
+            const wantW = Math.max(1, Math.floor(world.width * dpr))
+            const wantH = Math.max(1, Math.floor(world.height * dpr))
+            if (canvas.width !== wantW || canvas.height !== wantH) {
+              canvas.width = wantW
+              canvas.height = wantH
+            }
             paint(ctx, world, dpr, alpha, dark, x, y)
           }
           elapsed = 0
@@ -160,6 +241,12 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
         world.step(Math.min(0.065, elapsed), x, y, floor, left, width)
         elapsed = 0
         if (driving) frog()
+        const wantW = Math.max(1, Math.floor(world.width * dpr))
+        const wantH = Math.max(1, Math.floor(world.height * dpr))
+        if (canvas.width !== wantW || canvas.height !== wantH) {
+          canvas.width = wantW
+          canvas.height = wantH
+        }
         paint(ctx, world, dpr, alpha, dark, x, y)
         return true
       },
@@ -177,11 +264,45 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     const media = window.matchMedia?.('(prefers-color-scheme: dark)')
     media?.addEventListener?.('change', theme)
+    const unobserveFlip =
+      sky === 'spring'
+        ? observeFlip({
+            beforeWrite() {
+              if (disposed || document.hidden) return
+              const aRect = anchor.getBoundingClientRect()
+              const pRect = page.getBoundingClientRect()
+              pendingFlipEnv = {
+                anchorLeft: aRect.left,
+                anchorW: aRect.width,
+                pageBottom: pRect.bottom,
+                innerW: window.innerWidth,
+                innerH: window.innerHeight,
+                scrollX: window.scrollX || 0,
+                scrollY: window.scrollY || 0,
+              }
+            },
+            afterWrite(snap) {
+              if (!disposed) pendingFlipSnap = snap
+            },
+          })
+        : null
     const resize =
       typeof ResizeObserver === 'function'
-        ? new ResizeObserver(() => {
+        ? new ResizeObserver(entries => {
+            if (sky === 'spring' && (pendingFlipSnap || performance.now() - lastFlipMeasureAt < 80)) {
+              let resized = false
+              for (let i = 0; i < entries.length; i++) {
+                const e = entries[i]
+                if (!e) continue
+                if (e.target === page && Math.abs(e.contentRect.width - lastFlipLayerW) > 1) {
+                  resized = true
+                  break
+                }
+              }
+              if (!resized) return
+            }
             if (engine.clock.scrolling && engine.running) stale = true
-            else schedule()
+            else scheduleFromResize()
           })
         : null
     resize?.observe(page)
@@ -193,10 +314,13 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     engine.start()
     return () => {
       disposed = true
+      if (resizeRaf) cancelAnimationFrame(resizeRaf)
       engine.dispose()
+      paint.dispose()
       observer.disconnect()
       media?.removeEventListener?.('change', theme)
       window.removeEventListener('resize', schedule)
+      unobserveFlip?.()
       resize?.disconnect()
       layout.current = clear.current = null
     }
@@ -206,6 +330,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
   useEffect(() => {
     layout.current?.()
   }, [quality.light, intensity, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
+  const onClearClick = useCallback(() => clear.current?.(), [])
   if (reduced) return null
   return (
     <>
@@ -221,7 +346,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
           augerRef={auger}
           wheelFrontRef={front}
           wheelBackRef={back}
-          onClick={() => clear.current?.()}
+          onClick={onClearClick}
         />
       )}
     </>

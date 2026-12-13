@@ -2292,20 +2292,20 @@ describe("the light winter and the canvases' pixels (#1206)", () => {
     expect(viewScale(3, true)).toBe(1)
     expect(viewScale(0, false)).toBe(1)
 
-    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long, three pixels to one.
+    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long (capped by band), three pixels to one.
     const phone = iceLayerScale(390, 3994, 3, true)
     expect(phone).toBeLessThanOrEqual(ICE_LIGHT_DPR)
     expect(390 * 3994 * phone * phone).toBeLessThanOrEqual(ICE_LIGHT_MAX_PIXELS)
-    expect(phone).toBeGreaterThanOrEqual(1)
+    expect(iceLayerScale(390, 1280, 3, true)).toBeGreaterThanOrEqual(1)
     // A short page in the light winter is drawn at ICE_LIGHT_DPR, never at the screen's 3.
     expect(iceLayerScale(390, 844, 3, true)).toBe(ICE_LIGHT_DPR)
     expect(iceLayerScale(390, 844, 1, true)).toBe(1)
 
-    // The full winter is as before on what fitted before: the view's scale, else 1.
+    // The full winter keeps within ICE_MAX_PIXELS while staying at 1x on desktop boards.
     expect(iceLayerScale(1378, 1587, 1, false)).toBe(1)
-    expect(iceLayerScale(1378, 1400, 2, false)).toBe(2)
+    expect(iceLayerScale(1378, 1400, 2, false)).toBe(1)
     expect(iceLayerScale(1378, 1587, 2, false)).toBe(1)
-    expect(iceLayerScale(390, 3994, 3, false)).toBe(2)
+    expect(iceLayerScale(390, 3994, 3, false)).toBe(1)
 
     // A page too long even for 1 (it had no limit): fewer pixels to a CSS pixel, and still within them.
     for (const light of [false, true]) {
@@ -2323,6 +2323,6 @@ describe("the light winter and the canvases' pixels (#1206)", () => {
         }
       }
     }
-    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.5)
+    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.35)
   })
 })
