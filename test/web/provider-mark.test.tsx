@@ -83,6 +83,22 @@ describe('provider mark on cards', () => {
     })
   }
 
+  test('a master without a tab shows the no-tab status and wake explanation', () => {
+    const nodes = drawCard({
+      key: 'master',
+      name: 'pilot',
+      agent: 'codex',
+      column: 'idle',
+      status: 'no-pane',
+      sleeping: false,
+      projectMaster: true,
+      projectMasterOffline: true,
+    })
+    const badge = find(nodes, el => hasClass(el, 'card-status'))
+    expect(badge.children).toEqual([{ kind: 'text', text: 'No tab' }])
+    expect(badge.attrs.get('title')).toContain('cannot be woken')
+  })
+
   test('renders on compact sleeping cards without adding an extra row', () => {
     const nodes = drawCard({
       key: 'sleep-1',

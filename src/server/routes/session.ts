@@ -435,7 +435,10 @@ function card(deps: Deps, item: Item, body: Body): Result {
     })
   // Kept in sight, or not any more.
   if (typeof body.favorite === 'boolean') patch.favorite = body.favorite || ''
-  if (typeof body.projectMaster === 'boolean') patch.teamMaster = body.projectMaster || ''
+  if (typeof body.projectMaster === 'boolean') {
+    patch.teamMaster = body.projectMaster || ''
+    if (!body.projectMaster) patch.projectMasterView = ''
+  }
   // "This model is fine here" (#429): the family it runs now, so another one warns again; false takes it back.
   if (body.modelOk === true) patch.modelOk = modelFamily(item.model) ?? ''
   else if (body.modelOk === false) patch.modelOk = ''

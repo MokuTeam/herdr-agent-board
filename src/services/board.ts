@@ -6,7 +6,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { quotaOnPane } from '../adapters/agy-quota.ts'
-import { allCards, writeCard } from '../adapters/cards.ts'
+import { allCards, rewriteCard, writeCard } from '../adapters/cards.ts'
 import type { ClaudeHome } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
 import { herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
@@ -23,9 +23,9 @@ import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
-import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait } from '../core/call-start.ts'
-import { chainField, earlierSessions } from '../core/card-chain.ts'
-import { categoryFor } from '../core/categories.ts'
+import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait, UUID_RE } from '../core/call-start.ts'
+import { chainField, chainOf, earlierSessions } from '../core/card-chain.ts'
+import { categoryFor, categoryInfo } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
@@ -427,6 +427,17 @@ function recordsOf(
   return { home: null, path: null }
 }
 
+/** Ignore identifiers that herdr can show in place of a title. */
+function masterName(value: string | undefined, session: string | null, pane: string | null): string {
+  const name = typeof value === 'string' ? value.trim() : ''
+  return name === pane ||
+    name === session ||
+    name === session?.slice(0, 8) ||
+    /^(?:pane-(?:w[\w]+:)?p[\w]+|w[\w]+:p[\w]+)$/.test(name)
+    ? ''
+    : name
+}
+
 /** What a pane or a sleeper tells before the card and the transcript are merged in. */
 type Base = Pick<
   Item,
@@ -451,6 +462,7 @@ type Base = Pick<
   | 'by'
   | 'bgTasks'
   | 'tgKey'
+  | 'projectMasterOffline'
 > & { startupDialog?: string }
 
 export interface CollectOptions {
@@ -529,11 +541,19 @@ export async function collect(
   const services = teamConfig(cfg.team) ? serviceAgents(cfg.team) : []
   const serviceLanes = new Map(services.map(s => [s.key, s.lane]))
   const archived = archivedFiles()
+  const predecessors = new Set<string>()
+  for (const [key, card] of cards) {
+    const chain = chainOf(card)
+    if (chain?.at(-1)?.session !== key) continue
+    for (const link of chain.slice(0, -1)) predecessors.add(link.session)
+  }
   const callWaitTtl = knobMs('BOARD_CALL_WAIT_TTL_MS', CALL_WAIT_TTL_MS)
 
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
   const add = (base: Base, call?: CallAgent, parent?: Item, preloadedAgy?: TranscriptInfo | null): void => {
+    const rawSaved = cards.get(base.key) ?? {}
+    const master = rawSaved.teamMaster === true && !predecessors.has(base.key)
     if (isArchived(archived, base.key)) {
       const record = getArchived(base.key)
       if (hides(record, base)) return
@@ -545,7 +565,6 @@ export async function collect(
         } catch {} // its record is locked: the next refresh settles it
       }
     }
-    const rawSaved = cards.get(base.key) ?? {}
     const { card: saved, changed: callWaitExpired } = effectiveCardCallWait(rawSaved, now, callWaitTtl)
     if (callWaitExpired) {
       try {
@@ -568,18 +587,23 @@ export async function collect(
       ...(base.day && !saved.profileDir && hit && { profileDir: hit.home.root }),
     }
     // A pi session's records are its session file, its key: none of Claude's folders has them.
-    const pi = isPiItem(base) ? (deps.pi.transcriptInfo(base.session) ?? {}) : null
-    const codex = isCodexItem(base) ? (deps.codex.transcriptInfo(base.session) ?? {}) : null
-    const agy = isAgyItem(base)
-      ? preloadedAgy !== undefined
-        ? (preloadedAgy ?? {})
-        : (deps.agy.transcriptInfo(base.session) ?? {})
-      : null
+    const pi = !base.projectMasterOffline && isPiItem(base) ? (deps.pi.transcriptInfo(base.session) ?? {}) : null
+    const codex =
+      !base.projectMasterOffline && isCodexItem(base) ? (deps.codex.transcriptInfo(base.session) ?? {}) : null
+    const agy =
+      !base.projectMasterOffline && isAgyItem(base)
+        ? preloadedAgy !== undefined
+          ? (preloadedAgy ?? {})
+          : (deps.agy.transcriptInfo(base.session) ?? {})
+        : null
     const { home, path } =
-      pi || codex || agy ? { home: null, path: null } : recordsOf(deps, card, base.session, base.cwd, hit, searched)
+      base.projectMasterOffline || pi || codex || agy
+        ? { home: null, path: null }
+        : recordsOf(deps, card, base.session, base.cwd, hit, searched)
     const info = agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
-    const autoName = pi?.name || base.name
+    const rawName = pi?.name || base.name
+    const autoName = master ? masterName(rawName, base.session, base.pane) : rawName
     const guess = categoryFor(cfg, base.cwd)
     // A Claude session's question form can be the hook's still (core/held-question.ts).
     const tool = pi || codex || agy ? (info.tool ?? null) : waitingTool(base.status, info, card.asking)
@@ -609,11 +633,38 @@ export async function collect(
     // Its own words on the board, else what its task board says it does.
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
-    const name = card.name || autoName
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
     const category =
       (base.service && serviceLanes.get(base.key)) || card.category || parent?.category || guess || 'other'
+    const priorView = card.projectMasterView?.session === base.session ? card.projectMasterView : undefined
+    // A verified rekey can carry the display name to another SID, but not its harness or folder.
+    const chainedName =
+      master &&
+      !priorView &&
+      card.projectMasterView &&
+      chainOf(card)?.some(link => link.session === card.projectMasterView?.session)
+        ? card.projectMasterView.name
+        : ''
+    const observedName = master ? masterName(autoName, base.session, base.pane) : ''
+    const savedName = master ? masterName(card.name, base.session, base.pane) : card.name
+    const name = master
+      ? savedName ||
+        observedName ||
+        priorView?.name ||
+        chainedName ||
+        `${categoryInfo(cfg, category).title} · ${t('projectMaster.label')}`
+      : savedName || autoName
+    if (master && base.session && base.agent && !base.projectMasterOffline && !call && !moved) {
+      const view = { session: base.session, agent: base.agent, name, cwd: base.cwd || priorView?.cwd || '' }
+      if (!priorView || priorView.name !== view.name || priorView.agent !== view.agent || priorView.cwd !== view.cwd) {
+        try {
+          rewriteCard(base.key, current =>
+            current?.teamMaster === true ? { ...current, projectMasterView: view } : undefined,
+          )
+        } catch {} // A locked card is observed again at the next refresh.
+      }
+    }
     // Its model against the rule (#429), once this start has reported one: a model read before it
     // started is the one it had before a restart or a wake.
     const fresh = !base.since || (modelAt ?? 0) >= base.since
@@ -657,7 +708,7 @@ export async function collect(
       autoName,
       category,
       categorySet: !!card.category,
-      ...(card.teamMaster === true && { teamMaster: true as const, projectMaster: true as const }),
+      ...(master && { teamMaster: true as const, projectMaster: true as const }),
       ...(typeof card.serviceStartBy === 'string' && card.serviceStartBy && { by: card.serviceStartBy }),
       doing,
       // A card written before doingAt (#321): its last change, the latest the doing can be from.
@@ -1048,6 +1099,40 @@ export async function collect(
       if (move) it.switching = move
     }
     if (shown.hide.size) items.splice(0, items.length, ...items.filter(i => !shown.hide.has(i.key)))
+  }
+
+  // A role is owned by a native card on this device. A pane or wake entry can disappear
+  // independently of that card. A saved-only row is visible but is not a wake record.
+  const visible = new Set(items.map(item => item.key))
+  for (const [session, card] of cards) {
+    if (card.teamMaster !== true || visible.has(session) || predecessors.has(session) || movedOf(card)) continue
+    if (isArchived(archived, session) || (!UUID_RE.test(session) && !isPiSessionFile(session))) continue
+    const view = card.projectMasterView?.session === session ? card.projectMasterView : undefined
+    const head = chainOf(card)?.at(-1)
+    const provider = head?.session === session && head.provider !== 'unknown' ? head.provider : undefined
+    const agent =
+      view?.agent ||
+      provider ||
+      (isPiSessionFile(session)
+        ? PI_AGENT
+        : card.codexParentClaude !== undefined
+          ? CODEX_AGENT
+          : card.agyParentClaude !== undefined
+            ? AGY_AGENT
+            : 'unknown')
+    add({
+      key: session,
+      session,
+      pane: null,
+      workspace: '',
+      agent,
+      name: view?.name || '',
+      cwd: view?.cwd || '',
+      status: 'no-pane',
+      sleeping: false,
+      focused: false,
+      projectMasterOffline: true,
+    })
   }
 
   // Favorites first in their columns, then the latest activity first; a call agent right after
