@@ -619,7 +619,7 @@ test('bare names prefer available namesakes while explicit refs keep their exact
     const targets = targetsOf([absent, available])
     expect(resolveTarget(targets, 'pilot')).toMatchObject({ target: { key: available.key } })
     expect(send(targets, 'pilot')).toMatchObject({ entry: { key: available.key } })
-    for (const explicit of [A, A.slice(0, 8), `pilot [${A.slice(0, 8)}]`, `@laptop:${A}`]) {
+    for (const explicit of [A, `pilot [${A.slice(0, 8)}]`, `@laptop:${A}`]) {
       expect(send(targets, explicit)).toMatchObject({ error: expect.stringContaining('cannot be woken') })
     }
   }
@@ -635,7 +635,31 @@ test('bare names prefer available namesakes while explicit refs keep their exact
   const paired = targetsOf([{ ...absent, key: remoteKey, device: 'server-1' }, sleeper])
   expect(send(paired, 'pilot')).toMatchObject({ entry: { key: B } })
   expect(send(paired, remoteKey)).toMatchObject({ error: expect.stringContaining('cannot be woken') })
-  expect(send(paired, `@server-1:${A.slice(0, 8)}`)).toMatchObject({
-    error: expect.stringContaining('cannot be woken'),
-  })
+  expect(send(paired, `@server-1:${A.slice(0, 8)}`)).toMatchObject({ error: expect.stringContaining('no session') })
+})
+
+test('send does not resolve a panel or a bare short SID, while other commands still can', () => {
+  const local = { key: A, session: A, name: 'Demo', pane: 'w1:p1', status: 'idle' }
+  const paired = { ...local, key: `@server-1:${A}`, device: 'server-1' }
+  for (const [card, fallback] of [
+    [local, ['w1:p1', A.slice(0, 8)]],
+    [paired, ['w1:p1', A.slice(0, 8), '@server-1:w1:p1', `@server-1:${A.slice(0, 8)}`]],
+  ] as const) {
+    const targets = targetsOf([card])
+    const send = (to: string) =>
+      planSend({
+        targets,
+        to,
+        message: 'hi',
+        from: { key: 'sender', name: 'Sender', device: null },
+        own: 'laptop',
+        now: 0,
+      })
+    for (const word of fallback) {
+      expect(resolveTarget(targets, word, 'laptop')).toMatchObject({ target: { key: card.key } })
+      expect(send(word)).toMatchObject({ error: expect.stringContaining('no session') })
+    }
+    for (const word of ['Demo', card.key, A, `Demo [${A.slice(0, 8)}]`])
+      expect(send(word)).toMatchObject({ entry: { key: card.key } })
+  }
 })

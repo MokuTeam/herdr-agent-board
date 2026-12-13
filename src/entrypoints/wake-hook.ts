@@ -293,7 +293,7 @@ async function sendToMaster(
   // for (a teammate of this process), is Claude Code's at once. Only a name it has is sent.
   const views = await masterViews(raw, sid)
   if (!views) return localRefusal ? deny(localRefusal) : undefined
-  const { resolveTarget, sendBlocked, targetsOf } = await import('../core/agent-send.ts')
+  const { resolveSendTarget, sendBlocked, targetsOf } = await import('../core/agent-send.ts')
   const known = targetsOf(
     views.map(v => {
       // The automatic name too, from a master that sends it (core/agent-send.ts agentViewsOf).
@@ -310,7 +310,7 @@ async function sendToMaster(
       }
     }),
   )
-  const hit = resolveTarget(known, named)
+  const hit = resolveSendTarget(known, named)
   if (!hit) return localRefusal ? deny(localRefusal) : undefined
   if ('target' in hit) {
     const blocked = sendBlocked(hit.target)
@@ -601,7 +601,7 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
   if (!payload && !onNode) return
   const own = A.ownDeviceOf(payload)
   const all = A.targetsOf(payload?.items, own)
-  const hit = A.resolveTarget(all, named, own)
+  const hit = A.resolveSendTarget(all, named, own)
   if (hit && 'target' in hit) {
     const blocked = A.sendBlocked(hit.target)
     if (blocked) {

@@ -1328,3 +1328,21 @@ test('#639 without `node` in config.json nothing goes up: a plain board and a ma
     expect(calls).toEqual([])
   }
 })
+
+test('SendMessage never treats a pane or bare SID prefix as a board address', async () => {
+  const { w } = await nodesWorld([
+    { key: SID_AGY1, session: SID_AGY1, name: 'Local Demo', agent: 'agy', pane: 'w6:p1', status: 'idle' },
+    nodeCard('server-2', SID_N1, 'Remote Demo'),
+  ])
+  for (const word of ['w6:p1', SID_AGY1.slice(0, 8), 'w5:p2', SID_N1.slice(0, 8), '@server-2:w5:p2']) {
+    passed(await runHook(w, 'pre-send', sendFrom(word, 'hi', SID_ME)))
+  }
+  expect(scheduled(w)).toEqual([])
+})
+
+test('SendMessage on a node does not relay a bare SID prefix to the main board', async () => {
+  const { w, calls } = await nodeWorld(c => asMaster(c, [masterCard('Main Demo', SID_D)]))
+  passed(await runHook(w, 'pre-send', sendFrom(SID_D.slice(0, 8), 'hi', SID_ME)))
+  expect(calls.map(c => c.cmd)).toEqual(['agents'])
+  expect(scheduled(w)).toEqual([])
+})

@@ -335,7 +335,32 @@ export function resolveTarget(
   own = '',
 ): { target: Target } | { error: string; ambiguous: true } | null {
   const trimmed = word.trim()
-  const fits = targetMatches(targets, trimmed, own)
+  return resolvedTarget(targetMatches(targets, trimmed, own), trimmed, own)
+}
+
+/** A send address uses names and exact keys or refs. Pane and bare SID-prefix lookup is for board controls. */
+export function resolveSendTarget(targets: readonly Target[], word: string, own = '') {
+  const trimmed = word.trim()
+  return resolvedTarget(sendMatches(targets, trimmed, own), trimmed, own)
+}
+
+function sendMatches(targets: readonly Target[], word: string, own: string): Target[] {
+  const at = parseNodeKey(word)
+  if (at && at.device === own) {
+    return matching(
+      targets.filter(t => t.device === null),
+      at.key,
+      false,
+    )
+  }
+  return matching(targets, word)
+}
+
+function resolvedTarget(
+  fits: readonly Target[],
+  trimmed: string,
+  own: string,
+): { target: Target } | { error: string; ambiguous: true } | null {
   if (!fits.length) return null
   const [target] = fits
   if (!target || fits.length > 1)
@@ -500,7 +525,7 @@ export function sendBlocked(target: Pick<Target, 'status' | 'name'>): string | n
 export function planSend(
   a: SendAsk,
 ): { error: string } | { target: Target; entry: ReturnType<typeof messageEntry>; line: string } {
-  const fits = targetMatches(a.targets, a.to.trim(), a.own)
+  const fits = sendMatches(a.targets, a.to.trim(), a.own)
   const others = fits.filter(t => t.key !== a.from.key)
   if (!others.length)
     return {
