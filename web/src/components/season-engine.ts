@@ -4,6 +4,42 @@ import { SeasonClock } from '../models/season-clock.ts'
 import { MAX_DT, shouldAnimateSnow } from '../models/snow.ts'
 import { Store } from '../state/store.ts'
 
+// These dimensions are part of the renderer. If a phone misses snow.css, an in-flow
+// canvas as tall as the page would increase its own next measurement indefinitely (#1262).
+export const seasonAnchor = { position: 'relative', height: 0, pointerEvents: 'none' } as const
+export const seasonSheet = { position: 'absolute', top: 0, left: 0, overflow: 'hidden' } as const
+export const seasonViewport = { position: 'fixed', inset: 0, width: '100%', height: '100%' } as const
+
+const touchScreen = () => window.matchMedia?.('(any-pointer: coarse)')?.matches
+
+/** The low-latency path can bypass normal compositing on Android. Even full-quality
+ * effects over a touch screen need the browser to blend the cards and the transparent pixels. */
+export function seasonContext(canvas: HTMLCanvasElement) {
+  return canvas.getContext('2d', { alpha: true, desynchronized: !touchScreen() })
+}
+
+export type WinterContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
+
+// Let the compositor scroll the ice and heaps independently of falling flakes on touch
+// screens. A reduced-motion change can reuse a node, but it can only be transferred once.
+const surfaces = new WeakMap<HTMLCanvasElement, OffscreenCanvas>()
+
+export function winterSurface(element: HTMLCanvasElement) {
+  let canvas = surfaces.get(element)
+  if (!canvas && touchScreen() && window.OffscreenCanvasRenderingContext2D && element.transferControlToOffscreen) {
+    try {
+      canvas = element.transferControlToOffscreen()
+      surfaces.set(element, canvas)
+    } catch {
+      // Some browsers expose the API but refuse a transfer after a context was bound.
+    }
+  }
+  // A 0 × 0 OffscreenCanvas submits no frame. Chromium then holds the old full-size
+  // image and can flash it on wake. A single transparent pixel replaces that image.
+  if (canvas) return { canvas, ctx: canvas.getContext('2d', { alpha: true }), emptySize: 1 }
+  return { canvas: element, ctx: seasonContext(element), emptySize: 0 }
+}
+
 export const slowFrames = new Store(false)
 const inputs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'touchmove', 'focus']
 
@@ -37,6 +73,8 @@ interface Renderer {
   enabled(): boolean
   light(): boolean
   auto(): boolean
+  /** A dry winter wakes only for the brush, flying ice and snowblower. */
+  needsFrame?(): boolean
   reduced: boolean
   frame(now: number, dt: number, awake: boolean, scrollX: number, scrollY: number): boolean
   show?(): void
@@ -84,6 +122,10 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     if (request || disposed || renderer.reduced || document.hidden) return
     // Disabled renderers may still have a short fade to finish.
     if (renderer.enabled() && !awake(performance.now())) return
+    if (renderer.enabled() && renderer.needsFrame?.() === false) {
+      if (!canvas.hidden) canvas.hidden = true
+      return
+    }
     delete root.dataset.snowRest
     canvas.hidden = false
     clock.resume()

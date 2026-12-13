@@ -72,6 +72,7 @@ import {
   type SnowWorld,
   SPRAY_CAP,
   seedStaticSnow,
+  setSnowWeather,
   shouldAnimateSnow,
   smoothFade,
   spawnFlake,
@@ -1751,6 +1752,41 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
 })
 
 describe('floor snowdrifts and snowblower clear (#1088)', () => {
+  test('a real snow depth seeds the floor, survives a dry spell and respects clearing (#1260)', () => {
+    const w = createSnowWorld(700, 500, { prefill: false })
+    resizeGrid(w, 700, 500)
+    syncCards(w, [card('a', 35, 120)], { seed: true })
+    const before = onLedge(w, ledgeOf(w, 'a'))
+    const rand = lcg(42)
+    setSnowWeather(w, false, 2)
+    const thin = floorSnowCount(w)
+    expect(thin).toBeGreaterThan(0)
+    setSnowWeather(w, false, 16)
+    const deep = floorSnowCount(w)
+    expect(deep).toBeGreaterThan(thin)
+    expect(onLedge(w, ledgeOf(w, 'a'))).toBe(before)
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.flakes).toHaveLength(0)
+    expect(floorSnowCount(w)).toBe(deep)
+    clearFloorRange(w, 0, w.width)
+    finishFloorClear(w)
+    setSnowWeather(w, false, 16)
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(floorSnowCount(w)).toBe(0)
+    setSnowWeather(w, true, 16)
+    for (let i = 0; i < 180; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.flakes.length).toBeGreaterThan(0)
+    expect(floorSnowCount(w)).toBeGreaterThan(0)
+    const fallen = floorSnowCount(w)
+    setSnowWeather(w, false, 16)
+    expect(floorSnowCount(w)).toBe(fallen)
+    expect(w.flakes).toHaveLength(0)
+    setSnowWeather(w, false, 0)
+    expect(floorSnowCount(w)).toBe(0)
+    setSnowWeather(w, false, 1000)
+    expect(floorMaxHeight(w)).toBeLessThanOrEqual(FLOOR_CAP_MAX)
+  })
+
   test('floorCapPeak grows from HEAP_CAP.floor to FLOOR_CAP_MAX over FLOOR_GROW_SEC', () => {
     expect(floorCapPeak(0)).toBe(HEAP_CAP.floor)
     expect(floorCapPeak(-10)).toBe(HEAP_CAP.floor)

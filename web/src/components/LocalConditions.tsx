@@ -2,12 +2,12 @@
 import type { Weather } from '../../../src/core/seasons.ts'
 import { dateIn } from '../../../src/core/time.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
-import { forecastKey, localClock, type TeamPlace } from '../models/seasons.ts'
+import { forecastKey, localClock, type TeamPlace, weatherLabel } from '../models/seasons.ts'
 import { holidayAt, useCardPeople, useSeasons } from '../state/SeasonProvider.tsx'
 
 function Sky({ weather }: { weather: Weather }) {
   const t = useT()
-  const label = t(`season.${weather.sky}`)
+  const label = weatherLabel(t, weather)
   return (
     <span className="season-weather" title={label}>
       <svg
@@ -33,7 +33,7 @@ function Sky({ weather }: { weather: Weather }) {
           <path d="M17.5 12A8 8 0 018 2.5a8 8 0 109.5 9.5Z" />
         )}
       </svg>
-      {weather.temperature}°C
+      {Math.round(weather.temperature)}°C
     </span>
   )
 }

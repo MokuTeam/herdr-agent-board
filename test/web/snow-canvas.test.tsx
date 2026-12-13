@@ -219,7 +219,7 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
-  async function mount(): Promise<{ settle: () => Promise<void>; unmount: () => Promise<void> }> {
+  async function mount(initial = 1, snowDepthCm?: number) {
     clock = performance.now()
     win.localStorage.setItem(SNOW_KEY, '1')
     pending.clear()
@@ -236,16 +236,20 @@ describe('SnowCanvas and scrolling (#1058)', () => {
         await new Promise(r => setTimeout(r, 5))
       })
     }
-    await act(async () => {
-      root.render(
-        <BoardContext.Provider value={board()}>
-          <SnowCanvas />
-        </BoardContext.Provider>,
-      )
-    })
-    await settle()
+    const render = async (intensity: number) => {
+      await act(async () => {
+        root.render(
+          <BoardContext.Provider value={board()}>
+            <SnowCanvas intensity={intensity} snowDepthCm={snowDepthCm} />
+          </BoardContext.Provider>,
+        )
+      })
+      await settle()
+    }
+    await render(initial)
     return {
       settle,
+      render,
       unmount: async () => {
         await act(async () => {
           root.unmount()
@@ -485,6 +489,209 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       }
     } finally {
       win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
+  test('dry frost keeps the same heaps, sleeps until an interaction and restarts when snow returns (#1260)', async () => {
+    const { render, unmount } = await mount(0, 16)
+    try {
+      await frames(90)
+      const heaps = win.document.querySelector('.snow-heaps canvas')
+      const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+      expect(win.document.documentElement.dataset.snow).toBe('1')
+      expect(heaps).not.toBeNull()
+      const layer = win.document.querySelector<HTMLElement>('.snow-layer')
+      expect(layer?.dataset.frost).toBe('1')
+      expect(seen.puts).toBeGreaterThan(0)
+      expect(overlay?.hidden).toBe(true)
+      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      expect(pending.size).toBe(0)
+      const painted = seen.paints
+      for (const e of ['wheel', 'keydown', 'focus', 'touchmove']) win.dispatchEvent(new win.Event(e))
+      await frames(60)
+      expect(seen.paints).toBe(painted)
+      expect(pending.size).toBe(0)
+      await render(0.8)
+      await frames(30)
+      expect(layer?.dataset.frost).toBeUndefined()
+      expect(overlay?.hidden).toBe(false)
+      expect(overlay?.width).toBeGreaterThan(0)
+      expect(seen.paints).toBeGreaterThan(painted)
+      await render(0)
+      await frames(240)
+      expect(win.document.querySelector('.snow-heaps canvas')).toBe(heaps)
+      expect(pending.size).toBe(0)
+      expect(overlay?.hidden).toBe(true)
+      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+      // No new snowfall is needed to send out the snowblower.
+      const button = win.document.querySelector<HTMLButtonElement>('button.snow-frog')
+      button?.click()
+      await frames(6)
+      expect(button?.dataset.clearing).toBe('1')
+      await frames(2500, 1000 / 30)
+      expect(button?.dataset.clearing).toBeUndefined()
+      expect(pending.size).toBe(0)
+      expect(overlay?.hidden).toBe(true)
+      expect([overlay?.width, overlay?.height]).toEqual([0, 0])
+    } finally {
+      await unmount()
+    }
+  })
+
+  test('touch scrolling a dry winter leaves the animation asleep, including with reduced motion (#1260, #1262)', async () => {
+    for (const reduced of [false, true]) {
+      page.phone = true
+      page.reducedMotion = reduced
+      const { render, unmount } = await mount(0, 16)
+      try {
+        await frames(90)
+        const before = counts.frames
+        const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        if (!overlay) throw new Error('missing winter overlay')
+        const mutations = new win.MutationObserver(() => {})
+        mutations.observe(overlay, { attributes: true })
+        for (let y = 240; y > 120; y -= 10) {
+          const event = new win.MouseEvent('pointermove', { clientX: 20, clientY: y })
+          Object.defineProperty(event, 'pointerType', { value: 'touch' })
+          win.dispatchEvent(event)
+          win.dispatchEvent(new win.Event('touchmove'))
+        }
+        const changed = mutations.takeRecords()
+        mutations.disconnect()
+        expect(changed.length).toBe(0)
+        expect(counts.frames).toBe(before)
+        expect(overlay.width).toBe(0)
+        await render(1)
+        await frames(20)
+        expect(overlay.width).toBeGreaterThan(0)
+        const painted = seen.paints
+        await render(0)
+        await frames(600)
+        expect(overlay.width).toBe(0)
+        expect(seen.paints).toBe(painted)
+        expect(pending.size).toBe(0)
+      } finally {
+        await unmount()
+        page.reducedMotion = false
+        page.phone = false
+      }
+    }
+  })
+
+  test('winter takes no layout space or taps even when the phone did not load snow.css (#1262)', async () => {
+    // This document deliberately has no stylesheet. A page-sized canvas in normal flow would
+    // push the board down and make each ResizeObserver measurement taller than the previous one.
+    const { unmount } = await mount()
+    try {
+      for (const selector of ['.snow-layer', '.snow-frog-stage']) {
+        const el = win.document.querySelector<HTMLElement>(selector)
+        expect(el?.style.height).toBe('0px')
+        expect(el?.style.pointerEvents).toBe('none')
+      }
+      for (const selector of ['.snow-heaps', '.snow-icicles', '.snow-frog-track']) {
+        const el = win.document.querySelector<HTMLElement>(selector)
+        expect(el?.style.position).toBe('absolute')
+        expect(el?.style.overflow).toBe('hidden')
+      }
+      expect(win.document.querySelector<HTMLElement>('.snow-canvas')?.style.position).toBe('fixed')
+    } finally {
+      await unmount()
+    }
+  })
+
+  test('touch screens keep transparent snow layers in the page compositor even in full winter (#1262)', async () => {
+    const proto = win.HTMLCanvasElement.prototype
+    const get = proto.getContext
+    const contexts: CanvasRenderingContext2DSettings[] = []
+    proto.getContext = function (this: HTMLCanvasElement, name: string, opts?: CanvasRenderingContext2DSettings) {
+      if (this.closest('.snow-layer')) contexts.push(opts ?? {})
+      return Reflect.apply(get, this, [name, opts])
+    } as typeof get
+    page.phone = true
+    win.localStorage.setItem(SNOW_FULL_KEY, '1')
+    try {
+      const { unmount } = await mount()
+      try {
+        expect(contexts.length).toBe(3)
+        for (const opts of contexts) {
+          expect(opts.desynchronized).not.toBe(true)
+          expect(opts.alpha).not.toBe(false)
+        }
+      } finally {
+        await unmount()
+      }
+    } finally {
+      proto.getContext = get
+      page.phone = false
+      win.localStorage.removeItem(SNOW_FULL_KEY)
+    }
+  })
+
+  test('touch winter reuses its three surfaces and retires the last frame when the weather clears (#1262)', async () => {
+    const proto = win.HTMLCanvasElement.prototype
+    const surfaces = new Map<HTMLCanvasElement, HTMLCanvasElement>()
+    const transfer = Object.getOwnPropertyDescriptor(proto, 'transferControlToOffscreen')
+    const drawing = Object.getOwnPropertyDescriptor(win, 'OffscreenCanvasRenderingContext2D')
+    Object.defineProperty(win, 'OffscreenCanvasRenderingContext2D', { configurable: true, value: class {} })
+    Object.defineProperty(proto, 'transferControlToOffscreen', {
+      configurable: true,
+      value(this: HTMLCanvasElement) {
+        expect(surfaces.has(this)).toBe(false)
+        const surface = win.document.createElement('canvas')
+        surface.className = this.className
+        surfaces.set(this, surface)
+        return surface
+      },
+    })
+    page.phone = true
+    try {
+      const { setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { unmount, render, settle } = await mount(0, 16)
+      try {
+        await frames(80)
+        expect(surfaces.size).toBe(3)
+        expect(seen.puts).toBeGreaterThan(0)
+        for (const cls of ['.snow-heaps', '.snow-icicles']) {
+          const el = win.document.querySelector<HTMLCanvasElement>(`${cls} canvas`)
+          if (!el) throw new Error(cls)
+          expect(el.style.width).toBe('1000px')
+          expect(el.width).toBe(300) // No direct resize of the placeholder after transfer.
+          expect(surfaces.get(el)?.width).toBe(1000)
+        }
+        const sky = win.document.querySelector<HTMLCanvasElement>('.snow-canvas')
+        const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles canvas')
+        if (!sky || !ice) throw new Error('missing winter canvases')
+        const overlay = surfaces.get(sky)
+        expect([overlay?.width, overlay?.height]).toEqual([1, 1])
+        await render(1)
+        await frames(10)
+        expect(overlay?.width).toBeGreaterThan(1)
+        expect(sky.hidden).toBe(false)
+        await render(0)
+        await frames(600)
+        expect(surfaces.size).toBe(3)
+        expect(sky.hidden).toBe(true)
+        expect([overlay?.width, overlay?.height]).toEqual([1, 1])
+        await act(async () => setIciclesEnabled(false))
+        await settle()
+        expect([surfaces.get(ice)?.width, surfaces.get(ice)?.height]).toEqual([1, 1])
+        await act(async () => setIciclesEnabled(true))
+        await settle()
+        expect(surfaces.get(ice)?.width).toBe(1000)
+      } finally {
+        await unmount()
+        win.localStorage.removeItem(ICICLES_KEY)
+      }
+      page.phone = false
+      const desktop = await mount()
+      await desktop.unmount()
+      expect(surfaces.size).toBe(3)
+    } finally {
+      page.phone = false
+      if (transfer) Object.defineProperty(proto, 'transferControlToOffscreen', transfer)
+      else Reflect.deleteProperty(proto, 'transferControlToOffscreen')
+      if (drawing) Object.defineProperty(win, 'OffscreenCanvasRenderingContext2D', drawing)
+      else Reflect.deleteProperty(win, 'OffscreenCanvasRenderingContext2D')
     }
   })
 

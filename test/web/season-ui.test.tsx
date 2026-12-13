@@ -184,6 +184,20 @@ test('no location prompt until an explicit request. Keep only a rounded fix. Rem
   expect(calls[0]?.init?.signal?.aborted).toBe(true)
 })
 
+test('a dry forecast reports snow on the ground without saying it is snowing (#1260)', async () => {
+  savedPrefs({ choice: 'auto', home: place, weather: true })
+  answers([200, { weather: { sky: 'clear', intensity: 0, day: true, temperature: -16.4, snowDepthCm: 16 } }])
+  await show(
+    <>
+      <SeasonSettings />
+      <LocalConditions />
+    </>,
+  )
+  expect(rootEl.textContent).toContain('16 cm')
+  expect(rootEl.querySelector('.season-weather')?.getAttribute('title')).toContain('16 cm')
+  expect(rootEl.querySelector('.season-weather')?.textContent).toContain('-16°C')
+})
+
 test('a zone alone needs no provider and a card must be linked explicitly. Team hidden means no card, no peer traffic', async () => {
   const calls = answers()
   const content = (

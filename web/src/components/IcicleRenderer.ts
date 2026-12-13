@@ -38,6 +38,7 @@ import {
   smoothstep,
 } from '../models/icicles.ts'
 import type { SnowWorld } from '../models/snow.ts'
+import type { WinterContext } from './season-engine.ts'
 
 const PROFILE_STATIONS = 14
 const PAD_X = 6
@@ -446,7 +447,7 @@ function buildProfile(length: number, drawWidth: number, seed: number, leanPx: n
   }
 }
 
-function traceProfile(ctx: CanvasRenderingContext2D, rootX: number, rootY: number, drawWidth: number): void {
+function traceProfile(ctx: WinterContext, rootX: number, rootY: number, drawWidth: number): void {
   const filletR = Math.min(4.6, drawWidth * 0.48 + 1.1)
   ctx.beginPath()
   ctx.moveTo(rootX + (leftEdge[0] as number) - filletR, rootY)
@@ -484,7 +485,7 @@ function traceProfile(ctx: CanvasRenderingContext2D, rootX: number, rootY: numbe
 
 /** The shaded side's colour at alpha `a`, fading out down an icicle `len` px long so its tip stays clear. */
 function shadeDown(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   rx: number,
   ry: number,
   len: number,
@@ -560,7 +561,7 @@ function syncSpriteSlot(
   return true
 }
 
-function paintSprite(ctx: CanvasRenderingContext2D, slot: SpriteSlot): void {
+function paintSprite(ctx: WinterContext, slot: SpriteSlot): void {
   const roundedLen = slot.drawnLen
   const drawWidth = slot.drawWidth
   const seed = slot.drawnSeed
@@ -813,7 +814,7 @@ function chippedAt(mask: number, x: number, w: number): boolean {
  * side with a status line along it. Bounded analytically inside the rounded corner without clip masks.
  */
 function drawSideFrost(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   ox: number,
   ry: number,
   w: number,
@@ -926,7 +927,7 @@ function drawSideFrost(
 }
 
 /** The lip's ledge, one subpath per stretch not chipped off, shifted by `dx`, `dy`. */
-function traceLip(ctx: CanvasRenderingContext2D, mask: number, w: number, ox: number, dx: number, dy: number): void {
+function traceLip(ctx: WinterContext, mask: number, w: number, ox: number, dx: number, dy: number): void {
   let open = -1
   for (let s = 0; s <= LIP_SAMPLES + 1; s++) {
     const live = s <= LIP_SAMPLES && !chippedAt(mask, (lipX[s] as number) - ox, w)
@@ -961,7 +962,7 @@ const TEETH_DRIPS = 2
  * tip of some of them once the ice is old (TEETH_DRIPS).
  */
 function traceTeeth(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   fr: FrostFringe,
   level: number,
   w: number,
@@ -1025,14 +1026,7 @@ function traceTeeth(
 }
 
 /** A seam's bridge from `x0` to `x1`, `top` to `bottom`: its ends rounded with radius `end`. */
-function traceBridge(
-  ctx: CanvasRenderingContext2D,
-  x0: number,
-  x1: number,
-  top: number,
-  bottom: number,
-  end: number,
-): void {
+function traceBridge(ctx: WinterContext, x0: number, x1: number, top: number, bottom: number, end: number): void {
   const mid = (top + bottom) * 0.5
   ctx.moveTo(x0 + end, top)
   ctx.lineTo(x1 - end, top)
@@ -1137,7 +1131,7 @@ function syncLipSlot(
   return 'dirty'
 }
 
-function paintLip(ctx: CanvasRenderingContext2D, slot: SpriteSlot, fr: FrostFringe): void {
+function paintLip(ctx: WinterContext, slot: SpriteSlot, fr: FrostFringe): void {
   const step = slot.drawnLen
   const level = step / LIP_STEPS
   const w = slot.drawnWidth
@@ -1514,7 +1508,7 @@ type PromotePolicy = 'never' | 'reuse' | 'always'
  * `cache.promoteBudget`.
  */
 function drawSlotImage(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   cache: IcicleSpriteCache,
   slot: SpriteSlot,
   fr: FrostFringe | null,
@@ -1544,7 +1538,7 @@ function drawSlotImage(
 }
 
 function drawSpriteAt(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   cache: IcicleSpriteCache,
   slot: SpriteSlot | null,
   fr: FrostFringe | null,
@@ -1660,7 +1654,7 @@ const visibleSprites = new Int16Array(STATIC_SPRITES)
 
 /** Stamps every sprite the layer holds that reaches into the rect, in the layer's order: lips, icicles, stuck ones. */
 function paintStatic(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: IcicleWorld,
   cache: IcicleSpriteCache,
   visibleLen: number,
@@ -1711,7 +1705,7 @@ function paintStatic(
  * wiped (forgetStaticIcicles), and when more than MAX_DAMAGE places changed at once.
  */
 export function drawStaticIcicles(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: IcicleWorld,
   cache: IcicleSpriteCache,
   dark: boolean,
@@ -1891,7 +1885,7 @@ export function drawStaticIcicles(
  * falling icicles, and ice shards) onto the viewport overlay canvas.
  */
 export function drawDynamicIcicles(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: IcicleWorld,
   snow: SnowWorld,
   cache: IcicleSpriteCache,

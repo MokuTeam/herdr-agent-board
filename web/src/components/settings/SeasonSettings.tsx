@@ -1,7 +1,7 @@
 import { SEASONS, type SeasonChoice } from '../../../../src/core/seasons.ts'
 import { dateIn } from '../../../../src/core/time.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { forecastKey } from '../../models/seasons.ts'
+import { forecastKey, weatherLabel } from '../../models/seasons.ts'
 import { changeSeasons, useSeasonSettings, useSeasons } from '../../state/SeasonProvider.tsx'
 import { PlaceEditor } from '../PlaceEditor.tsx'
 import {
@@ -37,7 +37,7 @@ export function SeasonSettings() {
   const choiceNote = reduced
     ? t('season.reduced')
     : current && choice !== 'off'
-      ? t('season.current', { sky: t(`season.${current.sky}`) })
+      ? t('season.current', { sky: weatherLabel(t, current) })
       : t('season.note')
   const weatherHint = !home?.point ? 'season.needsCity' : current === null ? 'season.offline' : ''
   const holidayHint = !home?.country

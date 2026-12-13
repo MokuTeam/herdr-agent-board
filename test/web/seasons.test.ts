@@ -72,6 +72,17 @@ describe('viewer settings and local date (#1223)', () => {
     expect(sceneAt({ ...prefs, choice: 'autumn' }, now)).toBe('autumn')
     expect(sceneAt({ ...prefs, weather: false, choice: 'autumn' }, now, weather)).toBe('autumn')
   })
+  test('dry freezing air or surviving snow keeps winter on the board without precipitation (#1260)', () => {
+    const now = Date.UTC(2026, 11, 12)
+    const prefs = { ...defaults, home: north, weather: true }
+    const dry: Weather = { sky: 'clear', day: true, temperature: -5, intensity: 0 }
+    expect(sceneAt(prefs, now, dry)).toBe('winter')
+    expect(sceneAt(prefs, now, { ...dry, temperature: 0, snowDepthCm: 0 })).toBe('winter')
+    expect(sceneAt(prefs, now, { ...dry, temperature: 2, snowDepthCm: 6 })).toBe('winter')
+    expect(sceneAt(prefs, now, { ...dry, temperature: 0.3, snowDepthCm: 0 })).toBeNull()
+    expect(sceneAt({ ...prefs, choice: 'off' }, now, dry)).toBeNull()
+    expect(sceneAt({ ...prefs, weather: false, choice: 'summer' }, now, dry)).toBe('summer')
+  })
   test('a forecast uses coarse coordinates even if a stored fix has extra digits', () => {
     expect(forecastKey({ ...north, point: { lat: 52.52413, lon: 13.41182 } })).toBe('52.52,13.41')
   })

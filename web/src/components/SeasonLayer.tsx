@@ -1,4 +1,4 @@
-// #1223. Exactly one renderer owns the page at a time. Clear weather and Off mount no canvases.
+// #1223. Exactly one renderer owns the page at a time. Warm, dry weather without snow and Off mount no canvases.
 import { useCallback, useEffect, useRef } from 'react'
 import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -10,19 +10,22 @@ import { useSeasons } from '../state/SeasonProvider.tsx'
 import { seasonPainter } from './SeasonPainter.ts'
 import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
 import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
-import { placeOf, seasonEngine } from './season-engine.ts'
+import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } from './season-engine.ts'
 
 export function SeasonLayer() {
   const { settings, forecasts, now } = useSeasons()
   const key = settings.weather ? forecastKey(settings.home) : ''
-  // Do not allocate a complete winter only to discard it when the first forecast is dry.
+  // Wait for the forecast before allocating the page-size winter buffers.
   // A failed lookup has a null result and falls through to the seasonal fallback.
   if (key && !forecasts.has(key)) return null
   const weather = key ? forecasts.get(key) : null
   const sky = sceneAt(settings, now, weather ?? undefined)
   if (!sky) return null
   return sky === 'winter' ? (
-    <SnowCanvas intensity={weather?.intensity ?? 1} />
+    <SnowCanvas
+      intensity={weather?.sky === 'clear' ? 0 : (weather?.intensity ?? 1)}
+      snowDepthCm={weather?.snowDepthCm}
+    />
   ) : (
     <OutdoorCanvas sky={sky} intensity={weather?.intensity ?? 0.72} />
   )
@@ -51,7 +54,7 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
     const anchor = anchorRef.current
     const page = anchor?.parentElement
     if (reduced || !canvas || !anchor || !page) return
-    const ctx = canvas.getContext('2d', { desynchronized: true })
+    const ctx = seasonContext(canvas)
     if (!ctx) return
     const world = new SeasonParticles(sky)
     const paint = seasonPainter(sky)
@@ -334,8 +337,8 @@ function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
   if (reduced) return null
   return (
     <>
-      <div ref={anchorRef} className="snow-layer" data-season={sky} aria-hidden="true">
-        <canvas ref={canvasRef} className="snow-canvas" />
+      <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">
+        <canvas ref={canvasRef} className="snow-canvas" style={seasonViewport} />
       </div>
       {sky === 'autumn' && (
         <SnowFrog

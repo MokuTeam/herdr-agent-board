@@ -237,6 +237,9 @@ export interface SnowWorld {
   fade: number
   flakes: Flake[]
   maxFlakes: number
+  /** A flake budget of zero still allows fine snow. A dry forecast stops both. */
+  snowing: boolean
+  snowDepthCm?: number
   staticSize?: { width: number; height: number } | undefined
   /** Content px = viewport px + view. */
   viewX: number
@@ -559,6 +562,7 @@ export function createSnowWorld(
     fade: 0,
     flakes,
     maxFlakes,
+    snowing: true,
     viewX: 0,
     viewY: 0,
     cols: 0,
@@ -735,6 +739,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
   if (!floored) {
     if (floor) dropLedge(w, floor, true)
     w.floor = null
+    delete w.snowDepthCm
   } else if (!floor?.solid) {
     w.floor = makeLedge(FLOOR_ID, 'floor', false, 0, cols, rows - 1, (rows - 1) * CELL)
     updateFloorCap(w)
@@ -1600,6 +1605,26 @@ function seedLedge(w: SnowWorld, l: Ledge, fill: number): void {
   markRect(w, l.x0, Math.max(0, l.row - l.capMax - 1), l.x1, l.row)
 }
 
+/** Already fallen snow (#1260). Reconcile only a changed observation, never a layout pass
+ * or the same forecast after the user cleared the floor. Keep the card heaps and their edits. */
+export function setSnowWeather(w: SnowWorld, snowing: boolean, depthCm?: number): void {
+  w.snowing = snowing
+  if (!snowing) w.flakes.length = 0
+  const floor = w.floor
+  if (!floor?.solid || w.floorClearing || depthCm === undefined || depthCm === w.snowDepthCm) return
+  w.snowDepthCm = depthCm
+  // The first flakes can be falling before the model records any settled depth.
+  if (snowing && !depthCm) return
+  liftBox(w, floor)
+  // Fit a deep snowpack to the existing drift profile and its per-card clearance.
+  // At 60 cm and above use the tallest safe shape on the board.
+  w.floorAge = FLOOR_GROW_SEC * Math.min(1, depthCm / 60)
+  w.floorPeak = floorCapPeak(w.floorAge)
+  updateFloorCap(w)
+  stampLedge(w, floor)
+  if (depthCm > 0) seedLedge(w, floor, 0.94)
+}
+
 interface Want {
   id: string
   col: CardCol
@@ -1900,7 +1925,7 @@ function settle(w: SnowWorld, rand: () => number): void {
   for (const l of w.ledges.values()) {
     if (!l.solid) continue
     settleLedge(w, l, rand, false)
-    if (l.col !== 'work' && cardDustRoom) dust(w, l, rand)
+    if (w.snowing && l.col !== 'work' && cardDustRoom) dust(w, l, rand)
   }
   // Near the cap the floor gives way first: its grains are the ones nobody is looking at.
   const floorPressed =
@@ -1909,7 +1934,14 @@ function settle(w: SnowWorld, rand: () => number): void {
       : w.grains > w.maxGrains * 0.9
   if (w.floor?.solid) {
     settleLedge(w, w.floor, rand, floorPressed)
-    if (!w.floorClearing && !floorPressed && w.width > 0 && w.height > 0 && w.tick % FLOOR_DUST_TICKS === 0) {
+    if (
+      w.snowing &&
+      !w.floorClearing &&
+      !floorPressed &&
+      w.width > 0 &&
+      w.height > 0 &&
+      w.tick % FLOOR_DUST_TICKS === 0
+    ) {
       dustFloor(w, w.floor, rand)
     }
   }
@@ -2083,9 +2115,9 @@ export function stepSnow(w: SnowWorld, dtSeconds: number, rand: () => number = M
   if (dt === 0) return
   w.time += dt
   if (w.sprayCount > 0) stepSpray(w, dt)
-  stepFlakes(w, dt, rand)
+  if (w.snowing) stepFlakes(w, dt, rand)
   if (w.cols === 0) return
-  if (w.floor?.solid && !w.still && !w.floorClearing) {
+  if (w.snowing && w.floor?.solid && !w.still && !w.floorClearing) {
     w.floorAge += dt
     const nextPeak = floorCapPeak(w.floorAge)
     if (nextPeak !== w.floorPeak) {

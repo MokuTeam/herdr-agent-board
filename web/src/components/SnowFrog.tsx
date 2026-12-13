@@ -1,4 +1,5 @@
 import { memo, type PointerEventHandler, type RefObject } from 'react'
+import { seasonAnchor, seasonSheet } from './season-engine.ts'
 
 export const FROG_W = 68
 export const FROG_H = 48
@@ -52,8 +53,8 @@ export const SnowFrog = memo(function SnowFrog({
   onClick,
 }: SnowFrogProps) {
   return (
-    <div ref={stageRef} className="snow-frog-stage">
-      <div ref={trackRef} className="snow-frog-track">
+    <div ref={stageRef} className="snow-frog-stage" style={seasonAnchor}>
+      <div ref={trackRef} className="snow-frog-track" style={seasonSheet}>
         {snowmanRef && (
           <div ref={snowmanRef} className="snow-frog-snowman" aria-hidden="true" hidden>
             <svg viewBox="0 0 36 42" width={SNOWMAN_W} height={SNOWMAN_H} aria-hidden="true">
@@ -109,6 +110,7 @@ export const SnowFrog = memo(function SnowFrog({
           ref={buttonRef}
           type="button"
           className="snow-frog"
+          style={{ position: 'absolute', bottom: 0, left: 0 }}
           aria-label={label}
           title={label}
           onPointerDown={onPointerDown}
