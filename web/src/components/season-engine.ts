@@ -10,11 +10,31 @@ export const seasonAnchor = { position: 'relative', height: 0, pointerEvents: 'n
 export const seasonSheet = { position: 'absolute', top: 0, left: 0, overflow: 'hidden' } as const
 export const seasonViewport = { position: 'fixed', inset: 0, width: '100%', height: '100%' } as const
 
+const touchScreen = () => window.matchMedia?.('(any-pointer: coarse)')?.matches
+
 /** The low-latency path can bypass normal compositing on Android. Even full-quality
  * effects over a touch screen need the browser to blend the cards and the transparent pixels. */
 export function seasonContext(canvas: HTMLCanvasElement) {
-  const touch = window.matchMedia?.('(any-pointer: coarse)')?.matches
-  return canvas.getContext('2d', { alpha: true, desynchronized: !touch })
+  return canvas.getContext('2d', { alpha: true, desynchronized: !touchScreen() })
+}
+
+// On touch screens the long ice and heap layers are costly to repaint with the page.
+// Submit their bitmaps through the regular compositor. The same DOM canvas can survive
+// a reduced-motion change, but the browser allows only one transfer per element.
+const sheets = new WeakMap<HTMLCanvasElement, OffscreenCanvas>()
+
+export function pageSheet(element: HTMLCanvasElement) {
+  let canvas = sheets.get(element)
+  if (!canvas && touchScreen() && window.OffscreenCanvasRenderingContext2D && element.transferControlToOffscreen) {
+    try {
+      canvas = element.transferControlToOffscreen()
+      sheets.set(element, canvas)
+    } catch {
+      // Some browsers expose the API but refuse a transfer after a context was bound.
+    }
+  }
+  if (canvas) return { canvas, ctx: canvas.getContext('2d', { alpha: true }) }
+  return { canvas: element, ctx: seasonContext(element) }
 }
 
 export const slowFrames = new Store(false)

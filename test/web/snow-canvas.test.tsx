@@ -621,6 +621,52 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
+  test('touch winter draws its long sheets offscreen while leaving layout on the two placeholders (#1262)', async () => {
+    const proto = win.HTMLCanvasElement.prototype
+    const surfaces: HTMLCanvasElement[] = []
+    const transfer = Object.getOwnPropertyDescriptor(proto, 'transferControlToOffscreen')
+    const drawing = Object.getOwnPropertyDescriptor(win, 'OffscreenCanvasRenderingContext2D')
+    Object.defineProperty(win, 'OffscreenCanvasRenderingContext2D', { configurable: true, value: class {} })
+    Object.defineProperty(proto, 'transferControlToOffscreen', {
+      configurable: true,
+      value() {
+        const surface = win.document.createElement('canvas')
+        surfaces.push(surface)
+        return surface
+      },
+    })
+    page.phone = true
+    try {
+      const { unmount, render } = await mount(0, 16)
+      try {
+        await frames(80)
+        expect(surfaces).toHaveLength(2)
+        expect(seen.puts).toBeGreaterThan(0)
+        for (const [i, cls] of ['.snow-heaps', '.snow-icicles'].entries()) {
+          const el = win.document.querySelector<HTMLCanvasElement>(`${cls} canvas`)
+          expect(el?.style.width).toBe('1000px')
+          expect(el?.width).toBe(300) // No direct resize of the placeholder after transfer.
+          expect(surfaces[i]?.width).toBe(1000)
+        }
+        await render(1)
+        await frames(10)
+        expect(surfaces).toHaveLength(2)
+      } finally {
+        await unmount()
+      }
+      page.phone = false
+      const desktop = await mount()
+      await desktop.unmount()
+      expect(surfaces).toHaveLength(2)
+    } finally {
+      page.phone = false
+      if (transfer) Object.defineProperty(proto, 'transferControlToOffscreen', transfer)
+      else Reflect.deleteProperty(proto, 'transferControlToOffscreen')
+      if (drawing) Object.defineProperty(win, 'OffscreenCanvasRenderingContext2D', drawing)
+      else Reflect.deleteProperty(win, 'OffscreenCanvasRenderingContext2D')
+    }
+  })
+
   test('a phone gets the light winter with fewer canvas pixels, and the settings bring the full one back (#1206)', async () => {
     const screen = win as unknown as { devicePixelRatio: number }
     const root = win.document.documentElement

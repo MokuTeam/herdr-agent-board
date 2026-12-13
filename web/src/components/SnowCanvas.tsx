@@ -110,6 +110,7 @@ import {
   SnowFrog,
 } from './SnowFrog.tsx'
 import {
+  pageSheet,
   placeOf,
   seasonAnchor,
   seasonContext,
@@ -825,14 +826,14 @@ export function SnowCanvas({
     if (!mounted) return
     const anchor = anchorRef.current
     const heaps = heapsRef.current
-    const heapCanvas = heapCanvasRef.current
+    const heapElement = heapCanvasRef.current
     const icicleLayer = iciclesRef.current
-    const icicleCanvas = icicleCanvasRef.current
+    const icicleElement = icicleCanvasRef.current
     const canvas = canvasRef.current
-    if (!anchor || !heaps || !heapCanvas || !icicleLayer || !icicleCanvas || !canvas) return
+    if (!anchor || !heaps || !heapElement || !icicleLayer || !icicleElement || !canvas) return
     const overlay = seasonContext(canvas)
-    const heapCtx = seasonContext(heapCanvas)
-    const icicleCtx = seasonContext(icicleCanvas)
+    const { canvas: heapCanvas, ctx: heapCtx } = pageSheet(heapElement)
+    const { canvas: icicleCanvas, ctx: icicleCtx } = pageSheet(icicleElement)
     if (!overlay || !heapCtx) return
     const ctx = overlay
     const page = anchor.parentElement ?? document.body
@@ -1155,7 +1156,7 @@ export function SnowCanvas({
       const delta = top - bandTop
       const deltaPx = Math.round(delta * heapPx)
       bandTop = top
-      heapCanvas.style.transform = icicleCanvas.style.transform = `translateY(${top}px)`
+      heapElement.style.transform = icicleElement.style.transform = `translateY(${top}px)`
       nextSettlePaint = 0
       if (Math.abs(deltaPx) < heapCanvas.height && !world.wiped) {
         heapCtx.globalCompositeOperation = 'copy'
@@ -1355,8 +1356,8 @@ export function SnowCanvas({
       ) {
         heapCanvas.width = world.cols * SCALE
         heapCanvas.height = Math.min(bandHeapH, Math.ceil((world.rows * SCALE + 16) / 32) * 32)
-        heapCanvas.style.width = `${world.cols * CELL}px`
-        heapCanvas.style.height = `${Math.round(heapCanvas.height / heapPx)}px`
+        heapElement.style.width = `${world.cols * CELL}px`
+        heapElement.style.height = `${Math.round(heapCanvas.height / heapPx)}px`
         world.wiped = true
         markAllDirty(world)
       } else if (sized === 'grown') {
@@ -1383,8 +1384,8 @@ export function SnowCanvas({
           iceH = nextIceH
           icicleCanvas.width = Math.max(1, Math.ceil(iceW * icicleDpr))
           icicleCanvas.height = Math.max(1, Math.ceil(iceH * icicleDpr))
-          icicleCanvas.style.width = `${iceW}px`
-          icicleCanvas.style.height = `${iceH}px`
+          icicleElement.style.width = `${iceW}px`
+          icicleElement.style.height = `${iceH}px`
           clock.rebuilt()
           forgetStaticIcicles(icicleSprites)
           icicles.staticDirty = true
