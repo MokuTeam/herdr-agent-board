@@ -546,22 +546,28 @@ describe('SnowCanvas and scrolling (#1058)', () => {
       try {
         await frames(90)
         const before = counts.frames
+        const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
+        if (!overlay) throw new Error('missing winter overlay')
+        const mutations = new win.MutationObserver(() => {})
+        mutations.observe(overlay, { attributes: true })
         for (let y = 240; y > 120; y -= 10) {
           const event = new win.MouseEvent('pointermove', { clientX: 20, clientY: y })
           Object.defineProperty(event, 'pointerType', { value: 'touch' })
           win.dispatchEvent(event)
           win.dispatchEvent(new win.Event('touchmove'))
         }
+        const changed = mutations.takeRecords()
+        mutations.disconnect()
+        expect(changed.length).toBe(0)
         expect(counts.frames).toBe(before)
-        const overlay = win.document.querySelector<HTMLCanvasElement>('canvas.snow-canvas')
-        expect(overlay?.width).toBe(0)
+        expect(overlay.width).toBe(0)
         await render(1)
         await frames(20)
-        expect(overlay?.width).toBeGreaterThan(0)
+        expect(overlay.width).toBeGreaterThan(0)
         const painted = seen.paints
         await render(0)
         await frames(600)
-        expect(overlay?.width).toBe(0)
+        expect(overlay.width).toBe(0)
         expect(seen.paints).toBe(painted)
         expect(pending.size).toBe(0)
       } finally {
@@ -621,43 +627,65 @@ describe('SnowCanvas and scrolling (#1058)', () => {
     }
   })
 
-  test('touch winter draws its long sheets offscreen while leaving layout on the two placeholders (#1262)', async () => {
+  test('touch winter reuses its three surfaces and retires the last frame when the weather clears (#1262)', async () => {
     const proto = win.HTMLCanvasElement.prototype
-    const surfaces: HTMLCanvasElement[] = []
+    const surfaces = new Map<HTMLCanvasElement, HTMLCanvasElement>()
     const transfer = Object.getOwnPropertyDescriptor(proto, 'transferControlToOffscreen')
     const drawing = Object.getOwnPropertyDescriptor(win, 'OffscreenCanvasRenderingContext2D')
     Object.defineProperty(win, 'OffscreenCanvasRenderingContext2D', { configurable: true, value: class {} })
     Object.defineProperty(proto, 'transferControlToOffscreen', {
       configurable: true,
-      value() {
+      value(this: HTMLCanvasElement) {
+        expect(surfaces.has(this)).toBe(false)
         const surface = win.document.createElement('canvas')
-        surfaces.push(surface)
+        surface.className = this.className
+        surfaces.set(this, surface)
         return surface
       },
     })
     page.phone = true
     try {
-      const { unmount, render } = await mount(0, 16)
+      const { setIciclesEnabled } = await import('../../web/src/components/SnowCanvas.tsx')
+      const { unmount, render, settle } = await mount(0, 16)
       try {
         await frames(80)
-        expect(surfaces).toHaveLength(2)
+        expect(surfaces.size).toBe(3)
         expect(seen.puts).toBeGreaterThan(0)
-        for (const [i, cls] of ['.snow-heaps', '.snow-icicles'].entries()) {
+        for (const cls of ['.snow-heaps', '.snow-icicles']) {
           const el = win.document.querySelector<HTMLCanvasElement>(`${cls} canvas`)
-          expect(el?.style.width).toBe('1000px')
-          expect(el?.width).toBe(300) // No direct resize of the placeholder after transfer.
-          expect(surfaces[i]?.width).toBe(1000)
+          if (!el) throw new Error(cls)
+          expect(el.style.width).toBe('1000px')
+          expect(el.width).toBe(300) // No direct resize of the placeholder after transfer.
+          expect(surfaces.get(el)?.width).toBe(1000)
         }
+        const sky = win.document.querySelector<HTMLCanvasElement>('.snow-canvas')
+        const ice = win.document.querySelector<HTMLCanvasElement>('.snow-icicles canvas')
+        if (!sky || !ice) throw new Error('missing winter canvases')
+        const overlay = surfaces.get(sky)
+        expect([overlay?.width, overlay?.height]).toEqual([1, 1])
         await render(1)
         await frames(10)
-        expect(surfaces).toHaveLength(2)
+        expect(overlay?.width).toBeGreaterThan(1)
+        expect(sky.hidden).toBe(false)
+        await render(0)
+        await frames(600)
+        expect(surfaces.size).toBe(3)
+        expect(sky.hidden).toBe(true)
+        expect([overlay?.width, overlay?.height]).toEqual([1, 1])
+        await act(async () => setIciclesEnabled(false))
+        await settle()
+        expect([surfaces.get(ice)?.width, surfaces.get(ice)?.height]).toEqual([1, 1])
+        await act(async () => setIciclesEnabled(true))
+        await settle()
+        expect(surfaces.get(ice)?.width).toBe(1000)
       } finally {
         await unmount()
+        win.localStorage.removeItem(ICICLES_KEY)
       }
       page.phone = false
       const desktop = await mount()
       await desktop.unmount()
-      expect(surfaces).toHaveLength(2)
+      expect(surfaces.size).toBe(3)
     } finally {
       page.phone = false
       if (transfer) Object.defineProperty(proto, 'transferControlToOffscreen', transfer)

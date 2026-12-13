@@ -110,14 +110,14 @@ import {
   SnowFrog,
 } from './SnowFrog.tsx'
 import {
-  pageSheet,
   placeOf,
   seasonAnchor,
-  seasonContext,
   seasonEngine,
   seasonSheet,
   seasonViewport,
   slowFrames,
+  type WinterContext,
+  winterSurface,
 } from './season-engine.ts'
 
 /** A page that changes width (a panel docking, the window dragged) gets its heaps back once it holds still this long. */
@@ -436,7 +436,7 @@ function makeFlakeSprites(dark: boolean): SpriteTriple {
 }
 
 function drawFlake(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   x: number,
   y: number,
   radius: number,
@@ -458,7 +458,7 @@ function drawFlake(
 }
 
 function drawFlakeSprite(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   atlas: FlakeSprite,
   f: Flake,
   alpha: number,
@@ -479,7 +479,7 @@ function drawFlakeSprite(
 }
 
 function drawFlakes(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: SnowWorld,
   sprites: SpriteTriple,
   flakeAtlas: FlakeSprite | null,
@@ -831,9 +831,9 @@ export function SnowCanvas({
     const icicleElement = icicleCanvasRef.current
     const canvas = canvasRef.current
     if (!anchor || !heaps || !heapElement || !icicleLayer || !icicleElement || !canvas) return
-    const overlay = seasonContext(canvas)
-    const { canvas: heapCanvas, ctx: heapCtx } = pageSheet(heapElement)
-    const { canvas: icicleCanvas, ctx: icicleCtx } = pageSheet(icicleElement)
+    const { canvas: viewport, ctx: overlay, emptySize: emptyViewport } = winterSurface(canvas)
+    const { canvas: heapCanvas, ctx: heapCtx } = winterSurface(heapElement)
+    const { canvas: icicleCanvas, ctx: icicleCtx, emptySize: emptyIce } = winterSurface(icicleElement)
     if (!overlay || !heapCtx) return
     const ctx = overlay
     const page = anchor.parentElement ?? document.body
@@ -861,10 +861,10 @@ export function SnowCanvas({
     // Keep the full-screen backing store only while something flies through it.
     // A few grains can still be settling on the page long after the sky clears.
     const sizeOverlay = (needed: boolean) => {
-      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : 0
-      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : 0
-      if (canvas.width !== w) canvas.width = w
-      if (canvas.height !== h) canvas.height = h
+      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : emptyViewport
+      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : emptyViewport
+      if (viewport.width !== w) viewport.width = w
+      if (viewport.height !== h) viewport.height = h
     }
     let staticFlakesDirty = reducedMotion
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
@@ -876,6 +876,12 @@ export function SnowCanvas({
       plain: lightRef.current,
     })
     const icicleSprites = createIcicleSpriteCache()
+    const releaseIce = () => {
+      if (icicleCanvas.width === emptyIce && icicleCanvas.height === emptyIce) return
+      icicleCanvas.width = emptyIce
+      icicleCanvas.height = emptyIce
+      disposeIcicleSprites(icicleSprites)
+    }
     let scrollingNow = () => false
     /** The static ice layer up to date: only what changed on it is drawn (drawStaticIcicles). */
     const paintIce = (scrolling = scrollingNow()) => {
@@ -1375,7 +1381,7 @@ export function SnowCanvas({
       if (iceOn) {
         const visibleH = Math.min(layerH, bandH)
         const kept =
-          icicleCanvas.width !== 0 && layerW === iceW && visibleH <= iceH && iceH - visibleH <= SHRINK_AFTER_PX
+          icicleCanvas.width !== emptyIce && layerW === iceW && visibleH <= iceH && iceH - visibleH <= SHRINK_AFTER_PX
         const nextIceH = kept ? iceH : Math.min(bandH, visibleH + ICE_SPARE_PX)
         const scale = iceLayerScale(layerW, nextIceH, deviceDpr, lightRef.current)
         if (!kept || scale !== icicleDpr) {
@@ -1398,11 +1404,7 @@ export function SnowCanvas({
           prevIceLayerH = layerH
           icicleLayer.style.height = `${layerH}px`
         }
-      } else if (icicleCanvas.width !== 0 || icicleCanvas.height !== 0) {
-        icicleCanvas.width = 0
-        icicleCanvas.height = 0
-        disposeIcicleSprites(icicleSprites)
-      }
+      } else releaseIce()
       if (frogTrackRef.current) {
         if (layerW !== prevTrackW) {
           prevTrackW = layerW
@@ -1992,10 +1994,7 @@ export function SnowCanvas({
         swipePending = false
         clearDynamicIcicles(icicles)
         icicleLayer.classList.add('away')
-        if (icicleCtx) icicleCtx.clearRect(0, 0, icicleCanvas.width, icicleCanvas.height)
-        icicleCanvas.width = 0
-        icicleCanvas.height = 0
-        disposeIcicleSprites(icicleSprites)
+        releaseIce()
       } else {
         icicles.staticDirty = true
         scheduleMeasure()
@@ -2125,7 +2124,7 @@ export function SnowCanvas({
       if (reducedMotion && world.snowing) drawFlakes(ctx, world, sprites, flakeAtlas, dark, dpr, 1)
     }
     heapCanvas.addEventListener('contextrestored', onHeapRestored)
-    canvas.addEventListener('contextrestored', onFlakesRestored)
+    viewport.addEventListener('contextrestored', onFlakesRestored)
     icicleCanvas.addEventListener('contextrestored', onIceRestored)
     window.addEventListener('blur', onPointerReset, { passive: true })
     document.addEventListener('pointerleave', onPointerReset, { passive: true })
@@ -2163,7 +2162,7 @@ export function SnowCanvas({
       window.removeEventListener('pointercancel', onTouchEnd)
       window.removeEventListener('click', onIcicleTap)
       heapCanvas.removeEventListener('contextrestored', onHeapRestored)
-      canvas.removeEventListener('contextrestored', onFlakesRestored)
+      viewport.removeEventListener('contextrestored', onFlakesRestored)
       icicleCanvas.removeEventListener('contextrestored', onIceRestored)
       window.removeEventListener('blur', onPointerReset)
       document.removeEventListener('pointerleave', onPointerReset)

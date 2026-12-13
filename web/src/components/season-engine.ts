@@ -18,23 +18,26 @@ export function seasonContext(canvas: HTMLCanvasElement) {
   return canvas.getContext('2d', { alpha: true, desynchronized: !touchScreen() })
 }
 
-// On touch screens the long ice and heap layers are costly to repaint with the page.
-// Submit their bitmaps through the regular compositor. The same DOM canvas can survive
-// a reduced-motion change, but the browser allows only one transfer per element.
-const sheets = new WeakMap<HTMLCanvasElement, OffscreenCanvas>()
+export type WinterContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
-export function pageSheet(element: HTMLCanvasElement) {
-  let canvas = sheets.get(element)
+// Let the compositor scroll the ice and heaps independently of falling flakes on touch
+// screens. A reduced-motion change can reuse a node, but it can only be transferred once.
+const surfaces = new WeakMap<HTMLCanvasElement, OffscreenCanvas>()
+
+export function winterSurface(element: HTMLCanvasElement) {
+  let canvas = surfaces.get(element)
   if (!canvas && touchScreen() && window.OffscreenCanvasRenderingContext2D && element.transferControlToOffscreen) {
     try {
       canvas = element.transferControlToOffscreen()
-      sheets.set(element, canvas)
+      surfaces.set(element, canvas)
     } catch {
       // Some browsers expose the API but refuse a transfer after a context was bound.
     }
   }
-  if (canvas) return { canvas, ctx: canvas.getContext('2d', { alpha: true }) }
-  return { canvas: element, ctx: seasonContext(element) }
+  // A 0 × 0 OffscreenCanvas submits no frame. Chromium then holds the old full-size
+  // image and can flash it on wake. A single transparent pixel replaces that image.
+  if (canvas) return { canvas, ctx: canvas.getContext('2d', { alpha: true }), emptySize: 1 }
+  return { canvas: element, ctx: seasonContext(element), emptySize: 0 }
 }
 
 export const slowFrames = new Store(false)
@@ -120,7 +123,7 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
     // Disabled renderers may still have a short fade to finish.
     if (renderer.enabled() && !awake(performance.now())) return
     if (renderer.enabled() && renderer.needsFrame?.() === false) {
-      canvas.hidden = true
+      if (!canvas.hidden) canvas.hidden = true
       return
     }
     delete root.dataset.snowRest
