@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import {
   DICTATION_BYTES,
   DICTATION_PATH,
@@ -70,10 +70,14 @@ async function wav(blob: Blob): Promise<ArrayBuffer> {
 export function Dictation({
   token,
   cancelRef,
+  discardDraft,
+  onCancel,
   insert,
 }: {
   token: string
   cancelRef: RefObject<(() => void) | null>
+  discardDraft: ReactNode
+  onCancel: () => void
   insert: (text: string) => void
 }) {
   const t = useT()
@@ -221,16 +225,22 @@ export function Dictation({
       <span className="dictation-status" role="status">
         {state === 'idle' ? '' : t(`dictation.${state}`)}
       </span>
-      {busy && (
+      {busy ? (
         <button
           type="button"
-          className="attach"
+          className="attach dictation-cancel"
           title={t('dictation.cancel')}
           aria-label={t('dictation.cancel')}
-          onClick={() => cancelRef.current?.()}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            cancelRef.current?.()
+            onCancel()
+          }}
         >
           <CrossIcon />
         </button>
+      ) : (
+        discardDraft
       )}
       <button
         type="button"

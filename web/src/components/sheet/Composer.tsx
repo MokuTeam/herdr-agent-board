@@ -217,6 +217,24 @@ export function Composer({
     composer.addFiles(files)
   }
 
+  const discardDraft = (
+    <button
+      type="button"
+      className="draft-clear"
+      id="draft-cancel"
+      hidden={view.discardHidden}
+      disabled={view.discardDisabled}
+      title={t('draft.cancel')}
+      aria-label={t('draft.cancel')}
+      onClick={() => {
+        dictatedDraft.current = false
+        composer.discard()
+      }}
+    >
+      <CrossIcon />
+    </button>
+  )
+
   return (
     <footer className="composer">
       <p id="sheet-connection-state" role="status" hidden={!av.blocked}>
@@ -464,27 +482,13 @@ export function Composer({
           onFocus={() => slash.focus(true)}
           onBlur={() => slash.focus(false)}
         />
-        <button
-          type="button"
-          className="draft-clear"
-          id="draft-cancel"
-          hidden={view.discardHidden}
-          disabled={view.discardDisabled}
-          title={t('draft.cancel')}
-          aria-label={t('draft.cancel')}
-          onClick={() => {
-            cancelDictation.current?.()
-            dictatedDraft.current = false
-            composer.discard()
-          }}
-        >
-          <CrossIcon />
-        </button>
-        {dictationToken && item && !item.device && present && canMutate && !av.edit && !aside.on && (
+        {dictationToken && item && !item.device && present && canMutate && !av.edit && !aside.on ? (
           <Dictation
             key={dictationTarget}
             token={dictationToken}
             cancelRef={cancelDictation}
+            discardDraft={discardDraft}
+            onCancel={() => messageRef.current?.focus({ preventScroll: true })}
             insert={recognized => {
               const box = messageRef.current
               if (!box) return
@@ -494,6 +498,8 @@ export function Composer({
               composer.input(value.slice(0, selectionStart) + recognized + value.slice(selectionEnd))
             }}
           />
+        ) : (
+          discardDraft
         )}
         <SendButton
           item={item}

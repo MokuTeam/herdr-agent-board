@@ -163,12 +163,15 @@ const IDLE_ITEM = {
   sleeping: false,
 } as Item
 
-function CardChatHarness({ sent }: { sent: string[] }) {
-  const [text, setText] = useState('')
+function CardChatHarness({ sent, withFile = false }: { sent: string[]; withFile?: boolean }) {
+  const [text, setText] = useState(withFile ? 'Keep this draft' : '')
+  const [hasFile, setHasFile] = useState(withFile)
   const messageRef = useRef<HTMLTextAreaElement>(null)
   const composer: ComposerControls = {
     text,
-    attachments: [],
+    attachments: hasFile
+      ? [{ id: 1, name: 'notes.txt', size: 12, image: false, url: '', status: 'done', path: 'notes.txt' }]
+      : [],
     sending: false,
     messageRef,
     input: setText,
@@ -177,7 +180,10 @@ function CardChatHarness({ sent }: { sent: string[] }) {
       sent.push(text)
       setText('')
     },
-    discard: () => setText(''),
+    discard: () => {
+      setText('')
+      setHasFile(false)
+    },
     addFiles() {},
     removeFile() {},
     outbox: NO_OUTBOX,
@@ -254,6 +260,79 @@ const MENTIONS: MentionPerson[] = [
   { peer: 'A'.repeat(43), name: 'Anna Lee', word: 'AnnaLee', agents: [{ code: 'helper', about: 'Helper' }] },
   { peer: 'C'.repeat(43), name: 'Cleo', word: 'Cleo', agents: [], none: 'lane' },
 ]
+
+test('dictation cancel replaces draft discard and keeps the selected text and file (#1274)', async () => {
+  const marker = dom.window.document.createElement('meta')
+  marker.name = 'board-local-dictation'
+  dom.window.document.head.append(marker)
+  const globals = ['location', 'MediaRecorder', 'OfflineAudioContext', 'fetch'] as const
+  const previous = globals.map(key => Object.getOwnPropertyDescriptor(g, key))
+  let releasePermission: (stream: MediaStream) => void = () => {}
+  const permission = new Promise<MediaStream>(resolve => {
+    releasePermission = resolve
+  })
+  const media = { getUserMedia: () => permission }
+  class Recorder {
+    static isTypeSupported = () => true
+    state = 'inactive'
+    start() {
+      this.state = 'recording'
+    }
+    stop() {
+      this.state = 'inactive'
+    }
+  }
+  Object.defineProperty(dom.window.navigator, 'mediaDevices', { configurable: true, value: media })
+  const fixtures = [dom.window.location, Recorder, class {}, async () => Response.json({ token: 'fixture' })]
+  globals.forEach((key, index) => {
+    Object.defineProperty(g, key, {
+      configurable: true,
+      writable: true,
+      value: fixtures[index],
+    })
+  })
+  const sent: string[] = []
+  const unmount = await renderDom(<CardChatHarness sent={sent} withFile />)
+  try {
+    const box = dom.window.document.querySelector<HTMLTextAreaElement>('#message')
+    if (!box) throw new Error('Missing composer textarea')
+    expect(q('#draft-cancel')?.hidden).toBe(false)
+    box.focus()
+    box.setSelectionRange(5, 9)
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="permission"]')).toBeTruthy()
+    expect(q('#draft-cancel')).toBeNull()
+    await click(q('button[aria-label="Cancel dictation"]'))
+    const track = Object.assign(new EventTarget(), { stop: () => {} })
+    const stream = { getTracks: () => [track] } as unknown as MediaStream
+    const stopped = { count: 0 }
+    track.stop = () => {
+      stopped.count++
+    }
+    await act(async () => releasePermission(stream))
+    expect(stopped.count).toBe(1)
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="recording"]')).toBeTruthy()
+    expect(q('#draft-cancel')).toBeNull()
+    await click(q('button[aria-label="Cancel dictation"]'))
+    expect(stopped.count).toBe(2)
+    expect([box.value, box.selectionStart, box.selectionEnd]).toEqual(['Keep this draft', 5, 9])
+    expect(q('.attachments')?.textContent).toContain('notes.txt')
+    await click(q('#draft-cancel'))
+    expect(box.value).toBe('')
+    expect(q('.attachments')?.textContent).not.toContain('notes.txt')
+    expect(sent).toEqual([])
+  } finally {
+    await unmount()
+    Reflect.deleteProperty(dom.window.navigator, 'mediaDevices')
+    globals.forEach((key, index) => {
+      const desc = previous[index]
+      if (desc) Object.defineProperty(g, key, desc)
+      else Reflect.deleteProperty(g, key)
+    })
+    marker.remove()
+  }
+})
 
 describe('card chat composer Enter behavior (#977)', () => {
   test('coarse-pointer touch device: Enter inserts a newline and sends nothing; Send button sends multi-line text', async () => {
