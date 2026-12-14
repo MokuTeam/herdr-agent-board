@@ -21,7 +21,7 @@ import { hostname } from 'node:os'
 import { type DoorCert, ensureDoorCert } from '../adapters/door-cert.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import type { NodeJoinStore } from '../adapters/node-join-store.ts'
-import { type MasterRecord, masterName, type NodeStore } from '../adapters/node-store.ts'
+import { type MasterRecord, masterName, mastersDamaged, type NodeStore } from '../adapters/node-store.ts'
 import { RateLimiter } from '../core/access.ts'
 import { doorRoute, loopbackHost, MASTER_BOARD_URL_HEADER, NODE_API } from '../core/node-door.ts'
 import { JOIN_CODE, sameJoinCode } from '../core/node-join.ts'
@@ -247,7 +247,16 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
       url = new URL(req.url)
       const raw = url.pathname
       if (req.method === 'GET' && raw === '/api/hello') {
-        const claimed = o.store.list().length > 0
+        // masters.json that does not read and has no good copy (#1232): claimed, as the door counts
+        // it, and `damaged` tells the master why no token works, instead of a plain 500.
+        let claimed = true
+        let damaged = false
+        try {
+          claimed = o.store.list().length > 0
+        } catch (err) {
+          if (!mastersDamaged(err)) throw err
+          damaged = true
+        }
         const join = !claimed && boundTls && boundCertFp && o.join ? o.join.hello(here.id, boundCertFp) : null
         return json(200, {
           ...o.hello(),
@@ -255,6 +264,7 @@ export function createNodeListener(o: NodeListenerOptions): NodeListener {
             api: NODE_API,
             id: here.id,
             claimed,
+            ...(damaged && { damaged: 'masters' }),
             ...(boundTls && boundCertFp ? { cert: boundCertFp } : {}),
             ...(join && { join }),
           },

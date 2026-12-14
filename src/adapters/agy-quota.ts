@@ -1,0 +1,186 @@
+// Evidence from a root AGY lifecycle hook and its exact visible terminal.
+import { createHash } from 'node:crypto'
+import { AGY_AGENT, type AgyQuotaTurn } from '../core/agy.ts'
+import { agyQuotaScreen } from '../core/dialogs/agy-dialogs.ts'
+import { stripAnsi } from '../core/dialogs/input-box.ts'
+import type { LostAccess } from '../core/lost-access.ts'
+import type { AgyHome } from './agy-home.ts'
+import { readCard, rewriteCard, updateCard } from './cards.ts'
+import { asPane, type HerdrPane, herdr, herdrText } from './herdr.ts'
+
+const readAgent = async (pane: string) =>
+  asPane((await herdr<{ agent?: unknown } | null>(['agent', 'get', pane], 350))?.agent)
+const readScreen = (pane: string) => herdrText(['pane', 'read', pane, '--source', 'visible', '--ansi'], 350)
+const digest = (id: string) => createHash('sha256').update(id).digest('hex')
+
+function exact(p: HerdrPane | null, pane: string, sid: string, terminal?: string): p is HerdrPane {
+  return (
+    !!p &&
+    p.pane_id === pane &&
+    p.agent === AGY_AGENT &&
+    !!p.terminal_id &&
+    (!terminal || p.terminal_id === terminal) &&
+    p.agent_session?.value === sid
+  )
+}
+
+async function screen(pane: string, sid: string, first: HerdrPane, read = readScreen, agent = readAgent) {
+  const ansi = await read(pane).catch(() => undefined)
+  const last = await agent(pane).catch(() => null)
+  if (
+    !exact(last, pane, sid, first.terminal_id) ||
+    last.state_change_seq !== first.state_change_seq ||
+    last.completion_seq !== first.completion_seq ||
+    last.revision !== first.revision ||
+    last.agent_status !== first.agent_status
+  )
+    return null
+  return ansi && stripAnsi(ansi).trim() ? agyQuotaScreen(ansi) : undefined
+}
+
+/** Publish a pending start before doing I/O, so a failed read or late result cannot leave the old turn active. */
+export async function beginAgyQuota(pane: string, sid: string, step: number): Promise<void> {
+  const started = updateCard(sid, card => {
+    if (step <= (card?.agyQuotaStep ?? -1)) return
+    return { ...(card ?? { key: sid }), agyQuotaStep: step }
+  })
+  if (!started) return
+  const agent = await readAgent(pane).catch(() => null)
+  if (
+    !exact(agent, pane, sid) ||
+    typeof agent.state_change_seq !== 'number' ||
+    !Number.isSafeInteger(agent.state_change_seq) ||
+    !agent.terminal_id
+  )
+    return
+  const sequence = agent.state_change_seq
+  const terminal = agent.terminal_id
+  const boundary = await screen(pane, sid, agent)
+  if (!boundary) return
+  updateCard(sid, card => {
+    if (card?.agyQuotaStep !== step) return
+    const prior = card.agyQuotaTurn
+    const event = prior?.pane === pane && prior.terminal === terminal && prior.event
+    return {
+      ...card,
+      agyQuotaTurn: {
+        step,
+        pane,
+        terminal,
+        sequence,
+        before: boundary.ids.map(digest),
+        ...(event && { event, eventStep: prior.eventStep ?? prior.step }),
+      },
+    }
+  })
+}
+
+/** Stop has no native step. It can suppress a duplicate notification but cannot change quota state. */
+export function isAgyQuotaStop(agy: AgyHome, sid: string, reason: unknown): boolean {
+  if (typeof reason !== 'string' || reason.toUpperCase() !== 'ERROR') return false
+  const card = readCard(sid)
+  return card?.agyQuotaStep !== undefined && agy.turnOutcome(sid, card.agyQuotaStep)?.kind === 'quota'
+}
+
+export function quotaOnPane(turn: AgyQuotaTurn | undefined, pane: HerdrPane, sid: string): LostAccess | undefined {
+  return turn && pane.pane_id === turn.pane && exact(pane, turn.pane, sid, turn.terminal) ? turn.event : undefined
+}
+
+function ownEvent(turn: AgyQuotaTurn): boolean {
+  return !!turn.event && (turn.eventStep ?? turn.step) === turn.step
+}
+
+function completion(pane: HerdrPane, turn: AgyQuotaTurn): number | undefined {
+  const seq = pane.completion_seq
+  if (
+    (pane.agent_status === 'done' || pane.agent_status === 'idle') &&
+    typeof seq === 'number' &&
+    Number.isSafeInteger(seq) &&
+    seq > turn.sequence
+  )
+    return seq
+}
+
+export function createAgyQuotaObserver(
+  turnOutcome: AgyHome['turnOutcome'],
+  agent = readAgent,
+  read = readScreen,
+  clock = Date.now,
+) {
+  function sameTurn(current: AgyQuotaTurn | undefined, turn: AgyQuotaTurn): current is AgyQuotaTurn {
+    return !!current && current.step === turn.step && current.pane === turn.pane && current.terminal === turn.terminal
+  }
+
+  async function check(turn: AgyQuotaTurn, sid: string, seq: number, onChange?: () => void): Promise<void> {
+    // A durable claim consumes the attempt before I/O, including across restart.
+    let firstAttempt = false
+    if (
+      !rewriteCard(sid, card => {
+        const current = card?.agyQuotaTurn
+        if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || ownEvent(current)) return
+        firstAttempt = current.checked === undefined
+        if (!firstAttempt && (current.checked !== seq || !current.retryScreen)) return
+        return { ...card, agyQuotaTurn: { ...current, checked: seq, retryScreen: false } }
+      })
+    )
+      return
+
+    const first = await agent(turn.pane)
+    if (!exact(first, turn.pane, sid, turn.terminal) || completion(first, turn) !== seq) return
+    const visible = await screen(turn.pane, sid, first, read, agent)
+    if (visible === undefined && firstAttempt) {
+      // Only an unavailable screen on the same completion earns one more attempt.
+      rewriteCard(sid, card => {
+        const current = card?.agyQuotaTurn
+        if (
+          card?.agyQuotaStep !== turn.step ||
+          !sameTurn(current, turn) ||
+          current.checked !== seq ||
+          ownEvent(current)
+        )
+          return
+        return { ...card, agyQuotaTurn: { ...current, retryScreen: true } }
+      })
+      return
+    }
+    if (!visible) return
+    const banner = visible.bottom
+    if (!banner && !turn.event) return
+    const error = banner && digest(banner.id)
+    const result = turnOutcome(sid, turn.step)
+    const saved = updateCard(sid, card => {
+      const current = card?.agyQuotaTurn
+      if (card?.agyQuotaStep !== turn.step || !sameTurn(current, turn) || current.checked !== seq || ownEvent(current))
+        return
+      if (!error || current.before.includes(error) || card.agyQuotaSeen?.includes(error)) {
+        if (result?.kind !== 'success' || !current.event) return
+        const { event: _event, eventStep: _step, ...rest } = current
+        return { ...card, agyQuotaTurn: rest }
+      }
+      const native = result?.kind === 'quota' ? result : undefined
+      const event: LostAccess = {
+        kind: 'limit',
+        source: 'agy-quota',
+        at: native?.at ?? clock(),
+        resetsAt:
+          native?.at != null && native.resetMs !== null && banner?.resetMs === native.resetMs
+            ? native.at + native.resetMs
+            : null,
+      }
+      return {
+        ...card,
+        agyQuotaSeen: [...(card.agyQuotaSeen ?? []), error],
+        agyQuotaTurn: { ...current, eventStep: current.step, event },
+      }
+    })
+    if (saved) onChange?.()
+  }
+  return (turn: AgyQuotaTurn, pane: HerdrPane, sid: string, onChange?: () => void): void => {
+    if (ownEvent(turn) || !exact(pane, turn.pane, sid, turn.terminal)) return
+    const seq = completion(pane, turn)
+    if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
+      void Promise.resolve()
+        .then(() => check(turn, sid, seq, onChange))
+        .catch(() => {})
+  }
+}

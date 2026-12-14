@@ -26,7 +26,7 @@ import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { claudeTurnStopped } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
-import { codexDraft } from '../core/dialogs/codex-input.ts'
+import { codexChoiceDialog, codexDraft } from '../core/dialogs/codex-input.ts'
 import { inputDraft } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
 import { parseDialog } from '../core/dialogs/questions.ts'
@@ -54,6 +54,7 @@ import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
+import { cancelTeachDialog } from './teach-dialog.ts'
 import { defaultAgyOps, wakeAgy } from './wake/agy.ts'
 import { defaultCodexOps } from './wake/codex.ts'
 import { followFiles } from './wake/follow.ts'
@@ -291,7 +292,8 @@ async function inTurnHere(deps: Deps, item: Item, fn: () => Promise<ActionResult
 
 async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Promise<ActionResult> {
   const { profile } = wakeTarget(item, deps.profiles())
-  const timeoutMs = wakeConfig(deps.cfg.wake).wakeTimeoutSec * 1000
+  const { wakeTimeoutSec, resumeLarge } = wakeConfig(deps.cfg.wake)
+  const timeoutMs = wakeTimeoutSec * 1000
   let outcome: WakeOutcome
   let pane = item.pane ?? ''
   try {
@@ -317,9 +319,13 @@ async function wakeHereNow(deps: Deps, item: Item, freed: FreedPlace | null): Pr
       )
       followed(deps, () => followFiles.paneOpened(item.session ?? '', pane))
     }
-    const target = { pane, session: item.session ?? '', profile }
+    const kept = peekWakeSessions()[pane]
+    const exited = kept?.session === item.session && kept?.exited
+    const target = { pane, session: item.session ?? '', profile, exited }
     outcome = await wakeInPane(cliWakeHerdr, target, {
       timeoutMs,
+      resumeLarge,
+      name: item.name,
       log: text => deps.log(`wake: ${text}`),
       ...(freed && { fresh: true }),
     })
@@ -363,9 +369,10 @@ export type WakeGuard = { ok: true } | { ok: false; error: string; refused: bool
 export async function checkWake(
   deps: Deps,
   item: Pick<Item, 'name' | 'pane' | 'profile' | 'profileFolder'> &
-    Partial<Pick<Item, 'session' | 'cwd' | 'fromFile' | 'agent' | 'sleeping'>>,
+    Partial<Pick<Item, 'session' | 'cwd' | 'fromFile' | 'agent' | 'sleeping' | 'projectMasterOffline'>>,
   set: ProfileSet = deps.profiles(),
 ): Promise<WakeGuard> {
+  if (item.projectMasterOffline) return { ok: false, refused: true, error: t('projectMaster.offline') }
   // A sleeping pi session wakes in the account it slept with, which wake kept (#178).
   if (item.sleeping && isPiItem(item)) return canWakePi(item)
   // An Antigravity (`agy`) session needs no Claude profile, only `board` on PATH and its conversation (#631).
@@ -408,6 +415,7 @@ export async function checkWake(
  * very session, so nothing is typed (`wakeBusy`).
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
+  if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   // Address-bound reminders use the board's local SID-based resume. The HTTP router also
   // accepts pane and name aliases, which must not resolve an exact SID to another sleeper.
   if (exactSid && item.agent === 'claude') {
@@ -516,6 +524,34 @@ export async function readyToSleep(
   } catch (err) {
     return { ok: false, why: t('err.restart.herdr', { why: messageOf(err) }) }
   }
+}
+
+/** Recheck the standard sleep gates after an explicit dialog cancellation. */
+export async function readyForExplicitSleep(deps: Deps, item: Item): ReturnType<typeof readyToSleep> {
+  const ready = await readyToSleep(deps, item)
+  if (ready.ok || ready.why !== 'dialog') return ready
+  const samePane = await cancelTeachDialog(deps, item)
+  if (!samePane) return ready
+  const again = await readyToSleep(deps, item)
+  if (again.ok && (!['idle', 'done'].includes(again.status) || !(await samePane()))) return { ok: false, why: 'gone' }
+  return again
+}
+
+export async function explicitSleepSession(deps: Deps, item: Item): Promise<ActionResult> {
+  if (item.agent !== 'claude' || item.sleeping || !item.pane || !item.session || item.status === 'working')
+    return sleepSession(deps, item)
+  if (wakeOffByKey(deps.cfg)) {
+    const up = await wakeAnswers(deps)
+    if (!up.ok) return { ok: false, error: up.error }
+  }
+  const ready = await readyForExplicitSleep(deps, item)
+  if (!ready.ok) {
+    return {
+      ok: false,
+      error: t(ready.why === 'dialog' ? 'err.sleepBlocked' : 'err.restart.herdr', { name: item.name, why: ready.why }),
+    }
+  }
+  return sleepSession(deps, { ...item, status: ready.status })
 }
 
 /**
@@ -767,6 +803,8 @@ export async function send(
     anyway = false,
     verifyDelivery = false,
     permitCodexDelivery,
+    permitAgyDelivery,
+    canContinueAgy,
     requireAgent,
   }: {
     free?: boolean
@@ -778,9 +816,12 @@ export async function send(
     anyway?: boolean
     verifyDelivery?: boolean
     permitCodexDelivery?: () => boolean
+    permitAgyDelivery?: () => Promise<boolean>
+    canContinueAgy?: () => boolean
     requireAgent?: string
   } = {},
 ): Promise<ActionResult> {
+  if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   const text = String(message ?? '').trim()
   if (!text) return { ok: false, error: t('err.emptyMessage') }
   const changed = (): Extract<ActionResult, { ok: false }> => ({
@@ -802,7 +843,17 @@ export async function send(
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
         ? (deps.agy.rootSession(agent.session) ?? agent.session)
         : (agent?.session ?? null)
-    if (!agent || actualSession !== expectedSession) return changed()
+    if (
+      !agent ||
+      actualSession !== expectedSession ||
+      (permitAgyDelivery &&
+        (agent.session !== expectedSession ||
+          agent.kind !== AGY_AGENT ||
+          deps.agy.rootSession(expectedSession) !== expectedSession))
+    )
+      return changed()
+    if (permitAgyDelivery && agent.status !== 'idle' && agent.status !== 'done')
+      return { ok: false, busy: true, error: t('err.working', { name: item.name }) }
     if (agent.status === 'blocked')
       return { ok: false, busy: true, dialog: true, error: t('err.blocked', { name: item.name }) }
     if (
@@ -915,7 +966,10 @@ export async function send(
     // Codex has the same trouble with a draft: Enter sends it together with the text. Only a scheduled
     // message looks, and only at a Codex session, so every other session makes the calls it made.
     if (guardDraft && (agent?.kind === CODEX_AGENT || item.agent === CODEX_AGENT)) {
-      const draft = codexDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000)
+      if (codexChoiceDialog(screen))
+        return { ok: false, busy: true, draft: false, dialog: true, error: t('err.blocked', { name: item.name }) }
+      const draft = codexDraft(screen)
       if (draft) return { ok: false, busy: true, draft: true, error: t('err.draft', { name: item.name }) }
       const fresh = await agentGet(pane)
       const after = refused(fresh)
@@ -924,6 +978,21 @@ export async function send(
     if (probe) return { ok: true }
     if (verifyDelivery && isCodexItem(item))
       return await submitCodexReminder(deps, item, pane, text, free, permitCodexDelivery)
+    if (permitAgyDelivery) {
+      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      if (draft !== '')
+        return {
+          ok: false,
+          busy: true,
+          draft: draft !== null,
+          dialog: draft === null,
+          error: t(draft === null ? 'err.blocked' : 'err.draft', { name: item.name }),
+        }
+      const after = refused(await agentGet(pane))
+      if (after) return after
+      // Claim after the final prompt and identity checks. Any prompt error after this is ambiguous.
+      if (!(await permitAgyDelivery()) || !canContinueAgy?.()) return changed()
+    }
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true
@@ -957,6 +1026,10 @@ export type UrgentResult =
  * harnesses, open dialogs, and input-box drafts fall back to the normal queue.
  */
 export async function sendUrgent(deps: Deps, item: Item, message: string): Promise<UrgentResult> {
+  if (item.projectMasterOffline) {
+    const error = t('projectMaster.offline')
+    return { ok: false, error, why: error, unsupported: true }
+  }
   const text = String(message ?? '').trim()
   if (!text) return { ok: false, error: t('err.emptyMessage'), why: 'empty message' }
   if (item.day || item.call || item.service || (!item.pane && !item.sleeping))

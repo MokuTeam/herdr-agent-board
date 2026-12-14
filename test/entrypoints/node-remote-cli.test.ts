@@ -205,7 +205,7 @@ test("board sleep, fork and move --device on a node: another machine's session b
     const moved = await nodeCli(box, board.port, ['move', 'atlas', '--device', 'local'])
     expect(moved.code).toBe(0)
     expect(board.posted).toEqual([
-      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`], explicit: true } },
       { path: `/api/session/${encodeURIComponent(`@server-2:${SID}`)}/fork`, body: {} },
       { path: '/api/move', body: { targets: ['@server-1:b1c2d3e4-0000-4000-8000-000000000001'], device: 'local' } },
     ])
@@ -748,7 +748,7 @@ test('board move --profile and --device from a node resolve board-wide (includin
     expect(sleptSessionless.out).toBe('ok · 1 put to sleep\ncleo: asleep')
     expect(calls).toEqual([
       { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
-      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`], explicit: true } },
     ])
 
     calls.length = 0
@@ -757,7 +757,7 @@ test('board move --profile and --device from a node resolve board-wide (includin
     expect(sleptMixed.out).toBe('ok · 1 put to sleep, 1 asleep already\nLocalWorker (p1): asleep already\ncleo: asleep')
     expect(calls).toEqual([
       { path: '/api/node/call', body: { cmd: 'agents', argv: ['--json'], session: ME, lane: null, files: [] } },
-      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`], explicit: true } },
     ])
 
     // Explicit @device:<id> unschedule and unschedule all --session <remote>.

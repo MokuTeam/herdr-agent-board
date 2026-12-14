@@ -808,6 +808,217 @@ describe('planProfileIdleClose (binding safe rules)', () => {
     })
     expect(closePlan.close.map(c => c.profile)).toEqual(['pf', 'pinned-idle'])
   })
+
+  test('counts mokutab lastCallAt, lastCallSince, and activeWatches only when inventorySession is true (#1269)', () => {
+    const baseProfiles = [
+      {
+        name: 'recent-call',
+        cdpPort: 9225,
+        managed: true,
+        tabs: [
+          {
+            tabId: 1,
+            windowId: 1,
+            url: 'https://a.example.com',
+            pinned: false,
+            active: true,
+            lastAccessed: NOW - 120 * MIN,
+          },
+        ],
+      },
+      {
+        name: 'pinned-call',
+        cdpPort: 9226,
+        managed: true,
+        tabs: [
+          { tabId: 2, windowId: 1, url: 'https://pin.example.com', pinned: true, active: true, lastAccessed: null },
+        ],
+      },
+      {
+        name: 'watched',
+        cdpPort: 9227,
+        managed: true,
+        tabs: [
+          {
+            tabId: 3,
+            windowId: 1,
+            url: 'https://w.example.com',
+            pinned: false,
+            active: true,
+            lastAccessed: NOW - 120 * MIN,
+          },
+        ],
+      },
+      {
+        name: 'unknown-since',
+        cdpPort: 9228,
+        managed: true,
+        tabs: [
+          {
+            tabId: 4,
+            windowId: 1,
+            url: 'https://u.example.com',
+            pinned: false,
+            active: true,
+            lastAccessed: NOW - 120 * MIN,
+          },
+        ],
+      },
+      {
+        name: 'stale-call',
+        cdpPort: 9229,
+        managed: true,
+        tabs: [
+          {
+            tabId: 5,
+            windowId: 1,
+            url: 'https://s.example.com',
+            pinned: false,
+            active: true,
+            lastAccessed: NOW - 120 * MIN,
+          },
+        ],
+      },
+    ]
+
+    const withBridge = planProfileIdleClose({
+      now: NOW,
+      cfg: profCfg,
+      leasesKnown: true,
+      leases: [],
+      seenAt: {},
+      profileSeenAt: { 'pinned-call': NOW - 180 * MIN },
+      startedAt: {
+        'recent-call': NOW - 180 * MIN,
+        watched: NOW - 180 * MIN,
+        'unknown-since': NOW - 180 * MIN,
+        'stale-call': NOW - 180 * MIN,
+      },
+      items: [],
+      profiles: baseProfiles,
+      inventorySession: true,
+      lastCallAt: {
+        'recent-call': NOW - 10 * MIN,
+        'pinned-call': NOW - 10 * MIN,
+        'stale-call': NOW - 90 * MIN,
+      },
+      lastCallSince: NOW - 10 * MIN,
+      activeWatches: {
+        watched: 2,
+        'stale-call': 0,
+      },
+    })
+
+    expect(withBridge.close).toEqual([{ profile: 'stale-call', cdpPort: 9229, idleMin: 90 }])
+    expect(withBridge.kept).toEqual([
+      { profile: 'recent-call', reason: 'recent' },
+      { profile: 'pinned-call', reason: 'recent' },
+      { profile: 'watched', reason: 'active-watch' },
+      { profile: 'unknown-since', reason: 'recent' },
+    ])
+
+    const dryText = formatDryRun({
+      at: NOW,
+      config: housekeepingConfig({ profiles: { on: true } }),
+      memory: planMemoryGuard({
+        memAvailableMb: 8000,
+        memTotalMb: 16_000,
+        cpus: 8,
+        cfg: housekeepingConfig(undefined).memory,
+        items: [],
+        warned: false,
+        now: NOW,
+      }),
+      tabs: { profiles: [] },
+      profiles: withBridge,
+    }).join('\n')
+    expect(dryText).toContain('watched (active-watch)')
+
+    // Missing from lastCallAt with an old bridge start (90m ago) closes cleanly.
+    const oldBridge = planProfileIdleClose({
+      now: NOW,
+      cfg: profCfg,
+      leasesKnown: true,
+      leases: [],
+      seenAt: {},
+      items: [],
+      profiles: [
+        {
+          name: 'unknown-old',
+          cdpPort: 9230,
+          managed: true,
+          tabs: [
+            {
+              tabId: 6,
+              windowId: 1,
+              url: 'https://old.example.com',
+              pinned: false,
+              active: true,
+              lastAccessed: NOW - 200 * MIN,
+            },
+          ],
+        },
+      ],
+      inventorySession: true,
+      lastCallAt: {},
+      lastCallSince: NOW - 90 * MIN,
+      activeWatches: {},
+    })
+    expect(oldBridge.close).toEqual([{ profile: 'unknown-old', cdpPort: 9230, idleMin: 90 }])
+
+    // leasesKnown: false still fails closed even when inventorySession is true.
+    const unknownLeases = planProfileIdleClose({
+      now: NOW,
+      cfg: profCfg,
+      leasesKnown: false,
+      leases: [],
+      seenAt: {},
+      items: [],
+      profiles: baseProfiles,
+      inventorySession: true,
+      lastCallAt: { 'recent-call': NOW - 1 * MIN },
+      lastCallSince: NOW - 1 * MIN,
+      activeWatches: { watched: 1 },
+    })
+    expect(unknownLeases.skippedReason).toBe('leases-unknown')
+    expect(unknownLeases.close).toEqual([])
+
+    // Without inventorySession === true (omitted or false), ignore all new fields and close as on main.
+    for (const flag of [undefined, false] as const) {
+      const legacy = planProfileIdleClose({
+        now: NOW,
+        cfg: profCfg,
+        leasesKnown: true,
+        leases: [],
+        seenAt: {},
+        profileSeenAt: { 'pinned-call': NOW - 180 * MIN },
+        startedAt: {
+          'recent-call': NOW - 180 * MIN,
+          watched: NOW - 180 * MIN,
+          'unknown-since': NOW - 180 * MIN,
+          'stale-call': NOW - 180 * MIN,
+        },
+        items: [],
+        profiles: baseProfiles,
+        ...(flag !== undefined && { inventorySession: flag }),
+        lastCallAt: {
+          'recent-call': NOW - 10 * MIN,
+          'pinned-call': NOW - 10 * MIN,
+          'stale-call': NOW - 90 * MIN,
+        },
+        lastCallSince: NOW - 10 * MIN,
+        activeWatches: { watched: 2 },
+      })
+      expect(legacy.close.map(c => c.profile).sort()).toEqual([
+        'pinned-call',
+        'recent-call',
+        'stale-call',
+        'unknown-since',
+        'watched',
+      ])
+      expect(legacy.kept).toEqual([])
+    }
+  })
 })
 
 describe('Linux memory and load pressure (#1208)', () => {

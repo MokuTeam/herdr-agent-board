@@ -7,6 +7,8 @@ import {
   clientDay,
   clientOf,
   clockIn,
+  DEFAULT_BILLING_MASTERS,
+  DEFAULT_MASTER_PATTERN,
   DEFAULT_REF,
   dateIn,
   durationOf,
@@ -14,9 +16,11 @@ import {
   hm,
   instantIn,
   isDate,
+  isMaster,
   outsideProject,
   parseWhen,
   plausible,
+  plausibleDate,
   problemsText,
   projectIn,
   projectKey,
@@ -161,6 +165,23 @@ test('HH:MM past midnight is last evening’s; an entry’s time is within a day
   assert.ok(plausible(now - 300 * 86_400_000, now))
   assert.ok(!plausible(Date.parse('2062-01-01T00:00:00Z'), now))
   assert.ok(!plausible(now - 400 * 86_400_000, now))
+})
+
+test('plausible and plausibleDate allow up to 366 days ahead only when `future` is true; a year back stays', () => {
+  const now = Date.parse('2026-10-29T16:00:00Z')
+  assert.ok(!plausible(now + 2 * 86_400_000, now))
+  assert.ok(plausible(now + 2 * 86_400_000, now, true))
+  assert.ok(plausible(now + 366 * 86_400_000, now, true))
+  assert.ok(!plausible(now + 367 * 86_400_000, now, true))
+  assert.ok(!plausible(Date.parse('2062-01-01T00:00:00Z'), now, true))
+  assert.ok(!plausible(now - 400 * 86_400_000, now, true))
+
+  assert.ok(plausibleDate('2026-10-30', '2026-10-29'))
+  assert.ok(!plausibleDate('2026-11-05', '2026-10-29'))
+  assert.ok(plausibleDate('2026-11-05', '2026-10-29', true))
+  assert.ok(plausibleDate('2027-10-30', '2026-10-29', true))
+  assert.ok(!plausibleDate('2027-10-31', '2026-10-29', true))
+  assert.ok(!plausibleDate('2025-10-27', '2026-10-29', true))
 })
 
 test('the work date is the start’s date in the zone: past midnight in Istanbul is still the day before in New York', () => {
@@ -551,4 +572,54 @@ test('projectSystems guesses nothing: a project not the client’s, one named tw
     systemsFor(c, 'a', 'Side Work').map(s => s.id),
     ['erp', 'tracker'],
   )
+})
+
+test('masters: the pattern and the names read and checked; a lane master is one in its own lane, Billing-master in any', () => {
+  const c = timeConfig({ zone: NY })
+  assert.ok(c)
+  assert.deepEqual([c.masterPattern, c.billingMasters], [DEFAULT_MASTER_PATTERN, DEFAULT_BILLING_MASTERS])
+  assert.deepEqual(
+    [timeConfig(true)?.masterPattern, timeConfig(true)?.billingMasters],
+    [c.masterPattern, c.billingMasters],
+  )
+  const who = (name: string) => ({ key: `k-${name}`, name })
+  for (const name of ['Centium-master', 'PowerFactors-MASTER', 'Legacy-master', 'Agent-board Master', 'master'])
+    assert.ok(isMaster(c, who(name), 'a', 'a'), name)
+  // not a master by its name; a master in another lane or with no lane; the owner and the import are no session
+  for (const name of ['Zevra', 'Centium-masterful', 'Grandmaster', ''])
+    assert.ok(!isMaster(c, who(name), 'a', 'a'), name)
+  assert.ok(!isMaster(c, who('Centium-master'), 'b', 'a'))
+  assert.ok(!isMaster(c, who('Centium-master'), null, 'a'))
+  assert.ok(!isMaster(c, 'user', 'a', 'a') && !isMaster(c, 'import', 'a', 'a'))
+  // Billing-master: any lane, even none, the name's case aside; another name in it is no master
+  assert.ok(isMaster(c, who('Billing-master'), null, 'a') && isMaster(c, who('billing-MASTER'), 'b', 'a'))
+  assert.ok(!isMaster(c, who('Billing-bot'), 'b', 'a'))
+  // set: the pattern is the owner's, the names a list (spaces and repeats cleaned)
+  const set = timeConfig({ zone: NY, masterPattern: '^lead-', billingMasters: [' Cashier ', 'Cashier', ''] })
+  assert.ok(set)
+  assert.deepEqual([set.problems, set.masterPattern, set.billingMasters], [[], '^lead-', ['Cashier']])
+  assert.ok(isMaster(set, who('Lead-A'), 'a', 'a') && !isMaster(set, who('Centium-master'), 'a', 'a'))
+  assert.ok(isMaster(set, who('cashier'), 'z', 'a') && !isMaster(set, who('Billing-master'), 'a', 'a'))
+  // a pattern that does not compile, or is empty (it would fit every name), or is no text: no lane masters, a problem
+  for (const [bad, why] of [
+    ['(', 'regex'],
+    ['  ', 'type'],
+    [5, 'type'],
+  ] as const) {
+    const o = timeConfig({ zone: NY, masterPattern: bad })
+    assert.ok(o)
+    assert.deepEqual(
+      o.problems.map(p => [p.at, p.why]),
+      [['time.masterPattern', why]],
+    )
+    assert.equal(o.masterPattern, null)
+    assert.ok(!isMaster(o, who('Centium-master'), 'a', 'a'))
+    assert.ok(isMaster(o, who('Billing-master'), 'a', 'a'), 'the billing masters stay')
+  }
+  const names = timeConfig({ zone: NY, billingMasters: 'Cashier' })
+  assert.deepEqual(
+    names?.problems.map(p => [p.at, p.why]),
+    [['time.billingMasters', 'type']],
+  )
+  assert.deepEqual(names?.billingMasters, [])
 })

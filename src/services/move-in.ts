@@ -572,6 +572,7 @@ export function createMoveIn(d: MoveInDeps): MoveIn {
     writeCard(p.session, {
       ...(p.name && { name: p.name }),
       ...(p.category && { category }),
+      ...(p.teamMaster !== undefined && { teamMaster: p.teamMaster || '' }),
       moved: '',
     })
     d.log(`move: ${p.name || p.session} from ${p.from} resumed in ${cwd}`)

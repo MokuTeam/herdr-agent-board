@@ -1,0 +1,357 @@
+// #1223. Exactly one renderer owns the page at a time. Warm, dry weather without snow and Off mount no canvases.
+import { useCallback, useEffect, useRef } from 'react'
+import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
+import { useT } from '../i18n/I18nProvider.tsx'
+import { SeasonParticles, type Sky } from '../models/season-particles.ts'
+import { forecastKey, sceneAt } from '../models/seasons.ts'
+import { stepFade, viewScale } from '../models/snow.ts'
+import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useSeasons } from '../state/SeasonProvider.tsx'
+import { seasonPainter } from './SeasonPainter.ts'
+import { isDarkTheme, SnowCanvas, useReducedMotion, useSnowQuality } from './SnowCanvas.tsx'
+import { FROG_MARGIN, FROG_W, SnowFrog } from './SnowFrog.tsx'
+import { placeOf, seasonAnchor, seasonContext, seasonEngine, seasonViewport } from './season-engine.ts'
+
+export function SeasonLayer() {
+  const { settings, forecasts, now } = useSeasons()
+  const key = settings.weather ? forecastKey(settings.home) : ''
+  // Wait for the forecast before allocating the page-size winter buffers.
+  // A failed lookup has a null result and falls through to the seasonal fallback.
+  if (key && !forecasts.has(key)) return null
+  const weather = key ? forecasts.get(key) : null
+  const sky = sceneAt(settings, now, weather ?? undefined)
+  if (!sky) return null
+  return sky === 'winter' ? (
+    <SnowCanvas
+      intensity={weather?.sky === 'clear' ? 0 : (weather?.intensity ?? 1)}
+      snowDepthCm={weather?.snowDepthCm}
+    />
+  ) : (
+    <OutdoorCanvas sky={sky} intensity={weather?.intensity ?? 0.72} />
+  )
+}
+
+function OutdoorCanvas({ sky, intensity }: { sky: Sky; intensity: number }) {
+  const t = useT()
+  const reduced = useReducedMotion()
+  const quality = useSnowQuality()
+  const options = useRef({ ...quality, intensity })
+  options.current = { ...quality, intensity }
+  const { data, ui } = useBoardContext()
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const track = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const auger = useRef<SVGGElement>(null)
+  const front = useRef<SVGGElement>(null)
+  const back = useRef<SVGGElement>(null)
+  const clear = useRef<(() => void) | null>(null)
+  const layout = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const anchor = anchorRef.current
+    const page = anchor?.parentElement
+    if (reduced || !canvas || !anchor || !page) return
+    const ctx = seasonContext(canvas)
+    if (!ctx) return
+    const world = new SeasonParticles(sky)
+    const paint = seasonPainter(sky)
+    let dark = isDarkTheme()
+    let floor = 0
+    let left = 0
+    let width = 0
+    let dpr = 1
+    let alpha = 0
+    let elapsed = 0
+    let queued = false
+    let resizeRaf = 0
+    let stale = false
+    let disposed = false
+    let prevTrackW = -1
+    let prevTrackH = -1
+    let prevFrogTransform = ''
+    let lastFlipMeasureAt = Number.NEGATIVE_INFINITY
+    let lastFlipLayerW = 0
+    interface SpringFlipEnv {
+      anchorLeft: number
+      anchorW: number
+      pageBottom: number
+      innerW: number
+      innerH: number
+      scrollX: number
+      scrollY: number
+    }
+    let pendingFlipEnv: SpringFlipEnv | null = null
+    let pendingFlipSnap: FlipSnapshot | null = null
+    const watched = new WeakSet<Element>()
+
+    const frog = () => {
+      if (!button.current) return
+      const home = Math.max(0, width - FROG_MARGIN - FROG_W)
+      const pos = home * world.frog
+      const bob = world.clearing ? Math.sin(world.time * 23) * 1.2 : 0
+      const nextTransform = `translate3d(${pos}px,${bob}px,0) scaleX(${world.facing})`
+      if (nextTransform !== prevFrogTransform) {
+        prevFrogTransform = nextTransform
+        button.current.style.transform = nextTransform
+      }
+      const spin = world.clearing ? `rotate(${-world.time * 620}deg)` : ''
+      if (auger.current && auger.current.style.transform !== spin) auger.current.style.transform = spin
+      if (front.current && front.current.style.transform !== spin) front.current.style.transform = spin
+      if (back.current && back.current.style.transform !== spin) back.current.style.transform = spin
+      if (!world.clearing && button.current.dataset.clearing !== undefined) delete button.current.dataset.clearing
+    }
+
+    const measure = () => {
+      queued = false
+      if (resizeRaf) {
+        cancelAnimationFrame(resizeRaf)
+        resizeRaf = 0
+      }
+      if (disposed) return
+      if (document.hidden) {
+        stale = true
+        return
+      }
+      stale = false
+      const snap =
+        sky === 'spring' && pendingFlipSnap && pendingFlipEnv && performance.now() - pendingFlipSnap.time < 50
+          ? pendingFlipSnap
+          : null
+      const env = snap ? pendingFlipEnv : null
+      pendingFlipSnap = null
+      pendingFlipEnv = null
+
+      const { light, intensity } = options.current
+      const w = env ? env.innerW : window.innerWidth,
+        h = env ? env.innerH : window.innerHeight
+      const scale = viewScale(window.devicePixelRatio, light, w, h)
+      const placeCache = env ? null : new Map<HTMLElement, { left: number; top: number }>()
+      const at = env
+        ? { left: env.anchorLeft + env.scrollX, top: 0 }
+        : placeOf(anchor, placeCache as Map<HTMLElement, { left: number; top: number }>)
+      left = at.left
+      width = env ? Math.round(env.anchorW) : anchor.offsetWidth
+      floor = Math.max(
+        h,
+        env
+          ? env.pageBottom + env.scrollY
+          : placeOf(page, placeCache as Map<HTMLElement, { left: number; top: number }>).top + page.offsetHeight,
+      )
+      if (sky === 'spring') {
+        const edges = []
+        if (snap) {
+          for (let i = 0; i < snap.cards.length; i++) {
+            const c = snap.cards[i]
+            if (!c || c.width <= 18) continue
+            edges.push({ x: c.left + 5, right: c.left + c.width - 5, y: c.top })
+          }
+          lastFlipMeasureAt = performance.now()
+          lastFlipLayerW = width
+        } else {
+          const cards = document.querySelectorAll<HTMLElement>('#board .card:not(.placeholder)')
+          for (let i = 0; i < cards.length; i++) {
+            const el = cards[i]
+            if (!el) continue
+            const cardW = el.offsetWidth
+            if (cardW <= 18) continue
+            const card = placeOf(el, placeCache as Map<HTMLElement, { left: number; top: number }>)
+            edges.push({ x: card.left + 5, right: card.left + cardW - 5, y: card.top })
+          }
+        }
+        world.setEdges(edges)
+        // Content can grow in a shorter column while the board retains its height.
+        if (resize)
+          for (const col of document.querySelectorAll('#board .col')) {
+            if (watched.has(col)) continue
+            watched.add(col)
+            resize.observe(col)
+          }
+      }
+      if (world.width !== w || world.height !== h || dpr !== scale) {
+        engine.clock.rebuilt()
+        dpr = scale
+        canvas.width = Math.max(1, Math.floor(w * dpr))
+        canvas.height = Math.max(1, Math.floor(h * dpr))
+      }
+      world.resize(w, h, light, intensity)
+      if (track.current) {
+        const trackH = floor - at.top
+        if (width !== prevTrackW) {
+          prevTrackW = width
+          track.current.style.width = `${width}px`
+        }
+        if (trackH !== prevTrackH) {
+          prevTrackH = trackH
+          track.current.style.height = `${trackH}px`
+        }
+        frog()
+      }
+    }
+    const schedule = () => {
+      if (!queued && !disposed) {
+        queued = true
+        queueMicrotask(measure)
+      }
+    }
+    const scheduleFromResize = () => {
+      if (disposed || queued || resizeRaf) return
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0
+        if (!disposed) measure()
+      })
+    }
+
+    const engine = seasonEngine(canvas, {
+      reduced,
+      enabled: () => true,
+      light: () => options.current.light,
+      auto: () => options.current.auto,
+      show: schedule,
+      hide: () => {
+        elapsed = 0
+      },
+      frame(_now, dt, awake, x, y) {
+        alpha = stepFade(alpha, awake ? 1 : 0, dt, 0.8, 0.6)
+        if (!awake && alpha <= 0.001 && !world.clearing) {
+          if (canvas.width !== 0) {
+            canvas.width = 0
+            canvas.height = 0
+          }
+          return false
+        }
+        if (engine.clock.scrolling && options.current.light && !world.clearing) {
+          // Clear the floor on the first scroll frame; never pin a pile of leaves to a window.
+          if (world.floorY < world.height + 140) {
+            world.floorY = Infinity
+            const wantW = Math.max(1, Math.floor(world.width * dpr))
+            const wantH = Math.max(1, Math.floor(world.height * dpr))
+            if (canvas.width !== wantW || canvas.height !== wantH) {
+              canvas.width = wantW
+              canvas.height = wantH
+            }
+            paint(ctx, world, dpr, alpha, dark, x, y)
+          }
+          elapsed = 0
+          return true
+        }
+        if (stale && !engine.clock.scrolling) schedule()
+        elapsed += dt
+        if (!engine.clock.due && !world.clearing) return true
+        const driving = world.clearing
+        world.step(Math.min(0.065, elapsed), x, y, floor, left, width)
+        elapsed = 0
+        if (driving) frog()
+        const wantW = Math.max(1, Math.floor(world.width * dpr))
+        const wantH = Math.max(1, Math.floor(world.height * dpr))
+        if (canvas.width !== wantW || canvas.height !== wantH) {
+          canvas.width = wantW
+          canvas.height = wantH
+        }
+        paint(ctx, world, dpr, alpha, dark, x, y)
+        return true
+      },
+    })
+    clear.current = () => {
+      if (world.clearing || performance.now() < engine.clock.restUntil) return
+      world.clear()
+      if (button.current) button.current.dataset.clearing = '1'
+      engine.wake()
+    }
+    const theme = () => {
+      dark = isDarkTheme()
+    }
+    const observer = new MutationObserver(theme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    media?.addEventListener?.('change', theme)
+    const unobserveFlip =
+      sky === 'spring'
+        ? observeFlip({
+            beforeWrite() {
+              if (disposed || document.hidden) return
+              const aRect = anchor.getBoundingClientRect()
+              const pRect = page.getBoundingClientRect()
+              pendingFlipEnv = {
+                anchorLeft: aRect.left,
+                anchorW: aRect.width,
+                pageBottom: pRect.bottom,
+                innerW: window.innerWidth,
+                innerH: window.innerHeight,
+                scrollX: window.scrollX || 0,
+                scrollY: window.scrollY || 0,
+              }
+            },
+            afterWrite(snap) {
+              if (!disposed) pendingFlipSnap = snap
+            },
+          })
+        : null
+    const resize =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(entries => {
+            if (sky === 'spring' && (pendingFlipSnap || performance.now() - lastFlipMeasureAt < 80)) {
+              let resized = false
+              for (let i = 0; i < entries.length; i++) {
+                const e = entries[i]
+                if (!e) continue
+                if (e.target === page && Math.abs(e.contentRect.width - lastFlipLayerW) > 1) {
+                  resized = true
+                  break
+                }
+              }
+              if (!resized) return
+            }
+            if (engine.clock.scrolling && engine.running) stale = true
+            else scheduleFromResize()
+          })
+        : null
+    resize?.observe(page)
+    const board = document.getElementById('board')
+    if (board) resize?.observe(board)
+    window.addEventListener('resize', schedule, { passive: true })
+    layout.current = schedule
+    schedule()
+    engine.start()
+    return () => {
+      disposed = true
+      if (resizeRaf) cancelAnimationFrame(resizeRaf)
+      engine.dispose()
+      paint.dispose()
+      observer.disconnect()
+      media?.removeEventListener?.('change', theme)
+      window.removeEventListener('resize', schedule)
+      unobserveFlip?.()
+      resize?.disconnect()
+      layout.current = clear.current = null
+    }
+  }, [sky, reduced])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure a changed board or particle budget after commit.
+  useEffect(() => {
+    layout.current?.()
+  }, [quality.light, intensity, data?.items, ui.column, ui.query, ui.filter, ui.sleepers])
+  const onClearClick = useCallback(() => clear.current?.(), [])
+  if (reduced) return null
+  return (
+    <>
+      <div ref={anchorRef} className="snow-layer" style={seasonAnchor} data-season={sky} aria-hidden="true">
+        <canvas ref={canvasRef} className="snow-canvas" style={seasonViewport} />
+      </div>
+      {sky === 'autumn' && (
+        <SnowFrog
+          label={t('season.clearLeaves')}
+          stageRef={stage}
+          trackRef={track}
+          buttonRef={button}
+          augerRef={auger}
+          wheelFrontRef={front}
+          wheelBackRef={back}
+          onClick={onClearClick}
+        />
+      )}
+    </>
+  )
+}

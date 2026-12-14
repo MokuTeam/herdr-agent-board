@@ -595,6 +595,37 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   gives its herdr agent the same name, so other sessions and wake see it: only when ticked,
   and only while the session is idle (not working, not asleep).
 
+### Seasons, weather and team clocks
+
+In **Settings → Display → Seasons** choose a season, Automatic or Off. Automatic follows the
+local date, starting winter in December in the northern hemisphere and in June south of the
+equator. Choose a city or use your location for southern seasons. Until then the board uses
+northern seasons. Browsers with a saved Snow choice keep Winter or Off.
+
+- Spring rain splashes on cards, summer brings fireflies, autumn leaves gather at the bottom
+  and winter snow piles up on cards. Click the frog to clear leaves or snow from the floor.
+  Phones start with lighter effects. A slow computer can switch to light effects and will try
+  again after five minutes. A manual quality choice applies to all seasons until you select
+  **Use automatic quality**. The system setting for reduced motion stops the animation.
+- **Live weather** shows the local temperature and matches the effects to rain or snow.
+  When snowfall stops, the sky clears. Frost stays at or below freezing, and snow on
+  the ground can last into a thaw. The reported snow depth sets the size of the drifts.
+  The still scene needs no animation loop. Offline the selected season returns. You can
+  leave weather and **Public holidays** on with seasonal effects off.
+- In **Team → People and agents**, open **Local time and location** for a teammate.
+  Pick a time zone (including a saved Calendar zone) for a clock and time of day. Choose a
+  city for weather or enter a two-letter country code for nationwide public holidays.
+  Link sessions here to put the same details on their cards. Calendar marks holidays for
+  you and your teammates, including days without events.
+
+These settings and links stay in this browser. Weather and holidays start off. Location
+access requires a click and browser permission. The board never guesses from an IP address.
+City searches go through the board to [Open-Meteo](https://open-meteo.com/) using
+[GeoNames](https://www.geonames.org/) data. Forecasts use coordinates rounded to 0.01°.
+When using device location, enter a country code for holidays. Only the country and year go
+to [Nager.Date](https://date.nager.at/). The board caches forecasts in memory for 20 minutes
+and city results and holidays for a day. No API key is required.
+
 ## Claude profiles
 
 Claude Code keeps its account, settings and sessions in a config folder: `~/.claude`, or the one
@@ -2253,7 +2284,10 @@ and does not answer, the board starts it once more itself; "Start" in Settings d
 reads the sessions of every Claude profile, every 15 seconds; its files are in the board's state
 folder (`%LOCALAPPDATA%\herdr\plugins\agent-board` on Windows): `wake-sessions.json` (the sessions
 it knows, by pane), `wake-pi.json` (the pi sessions asleep, below), `wake-status.json` (its state),
-`wake.log` (kept to 2 MB, the one before as `wake.log.1`).
+`wake.log` (kept to 2 MB, the one before as `wake.log.1`). Each save keeps the session file it
+replaces as `<file>.good`. A session file that does not read is set aside as `<file>.broken-<time>`
+and wake starts from the copy, which is one save older; with no copy that reads, it starts with
+none. `board doctor` names the damaged file until you delete it.
 
 **Settings → "Sleep and wake…"** (its switches and buttons on the computer's own board only; a
 phone sees it read only):
@@ -2291,14 +2325,21 @@ not the focused one and its input box holds no draft; it is not in the list neve
 its conversation shows no CronCreate or ScheduleWakeup call in the last 7 days (such jobs live in
 the session and would stop with it); and it could be woken again in its profile
 ([Claude profiles](#claude-profiles)). When `/exit` asks whether to stop background tasks, wake
-cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute.
+cancels and leaves it running. At most `maxPerRound` (3) go to sleep a minute. Wake reads each
+conversation from where its last round stopped, 64 MB a round at most: one longer than that, new to
+wake, keeps its session up until it has been read through (a round for every 64 MB), and so does
+`--reap-dry`, which reads once, calling it a session with scheduled jobs.
 `bun src/entrypoints/wake.ts --reap-dry`, in the plugin's folder, prints the verdict for every
 Claude pane without putting anything to sleep.
 
-**A session you `/exit` yourself** counts as asleep too while its pane stays open, reaper on or
-not: within 15 seconds its pane is marked `💤` and its card offers Wake, and ListAgents,
-SendMessage and Telegram take it for asleep. Only sessions seen running in the last 10 minutes
-count, so an old shell stays a shell. Close the pane to be done with a session for good.
+**A session you `/exit` yourself**, or one that was killed, counts as asleep too while its pane
+stays open, reaper on or not: within 15 seconds its pane is marked `💤` and its card offers Wake,
+and ListAgents, SendMessage and Telegram take it for asleep. Only sessions seen running within 10
+minutes of wake's last look count, so an old shell stays a shell, while one killed as wake was
+stalled or restarting is not lost. A killed Claude can leave its terminal's keyboard modes on, so
+in a bash, zsh, fish or other POSIX shell wake runs a `printf` that resets them before such a
+session's wake line. A line the shell answers with "command not found" fails the wake, and the
+modes are reset for the next try. Close the pane to be done with a session for good.
 
 **Its pane given back.** Once Claude has left, wake closes the pane where the session comes back
 in the same Telegram topic ([Telegram](#telegram): a workspace's first tab is `topic:<workspace>`,
@@ -2541,6 +2582,7 @@ In the board's config.json, every key optional; no section is all the defaults (
 | `wakeTimeoutSec` | `120` | how long a wake waits for the session |
 | `pollTimeoutSec` | `25` | the Telegram long poll |
 | `listSleepingDays` | `7` | ListAgents lists sessions asleep for less than this |
+| `resumeLarge` | `summary` | the answer to Claude Code's question when it resumes a long or large session: `summary` resumes from a summary (it compacts first, and the wake waits for that), `full` resumes the full session, `ask` leaves the question to you in the terminal. The board answers on a wake, a Return from the archive, a fork, `spawn-agent --resume` and a move to Claude; also in Settings → Sleep and wake… |
 | `closePanes` | `true` | a session put to sleep gives its pane back (and its tab, when only herdr-sidebar's panes are beside it) and wakes in a new tab; a pane kept for it is looked at again, and after herdr starts over; `false`: its pane stays, `💤 <name>` |
 
 There is no `wakeCommand`: every wake is `board resume`, and `launch.claude` says how Claude
@@ -2611,6 +2653,11 @@ it); Claude keeps the conversation on disk, so it can come back.
   cancels; once the pane closes, the archive record, card file, and context files are removed and
   any held reminders are dropped instead of waiting in the archive list. Only sessions with a
   session id are included in "Archive the sleeping ones".
+- Choose **Mark as project master** from the session card's menu to protect its tab during
+  sleep and keep its card, history and assignments on the board. The role follows an explicit
+  harness switch. With the current Board hooks installed in its Claude profile, `/clear` also
+  carries the card to the new SID when Claude reports both ends of the change in the same process,
+  terminal and profile. The archive and its Idle tidy-ups leave project masters on the board.
 - Many at once: the menu of the "Idle" column (its head, or a lane's "Idle" in a narrow window)
   and a lane's menu offer "Archive the sleeping ones": asleep for over a day, 3 days, a week, or
   all of them, each with its count. Only sleeping sessions in "Idle": those that wait on you or
@@ -3762,6 +3809,8 @@ kept, and every change goes into the database's journal with the entry before an
 "time": {
   "zone": "America/New_York",
   "excludeTags": ["deferred"],
+  "masterPattern": "(^|[-\\s])master$",
+  "billingMasters": ["Billing-master"],
   "clients": {
     "client-a": {
       "projects": ["Support", "Migration", "Internal"],
@@ -3856,9 +3905,9 @@ the session that runs it, its lane the client when `--client` is not given. `--j
 agent the whole of it.
 
 ```
-board time add [--client <lane>] --project "<p>" [--start <t>] (--stop <t> | --minutes <n> | --hours <h>) [--tag <t>]... [--billable | --non-billable] [--] "<description>"
-board time edit <id> [--description "…"] [--project "…"] [--client <lane>] [--start <t>] [--stop <t>] [--minutes <n>] [--tag +<t> | --tag -<t>] [--billable | --non-billable | --default-billable] [--expect <rev>] [--force]
-board time move <id> <date> [--force]
+board time add [--client <lane>] --project "<p>" [--start <t>] (--stop <t> | --minutes <n> | --hours <h>) [--tag <t>]... [--billable | --non-billable] [--future] [--] "<description>"
+board time edit <id> [--description "…"] [--project "…"] [--client <lane>] [--start <t>] [--stop <t>] [--minutes <n>] [--tag +<t> | --tag -<t>] [--billable | --non-billable | --default-billable] [--future] [--expect <rev>] [--force]
+board time move <id> <date> [--future] [--force]
 board time rm <id> [--force]    board time restore <id>    board time show <id>
 board time list [--date <d> | --from <d> --to <d>] [--client <lane>] [--project "<p>"] [--tag <t>] [--deleted] [--not-posted [--system <id>] | --changed-after-post] [--totals]
 board time post <id>[@<rev>]... --system <id> [--record "<their id>"]    marked entered in a client's system
@@ -3874,7 +3923,7 @@ board time [<command>] --help      a command's usage with all its flags, or ever
 Times are ISO with an offset (`2026-10-28T09:00:00+03:00`), or this computer's clock (`9:30`,
 `2026-10-28 9:30`); `HH:MM` more than an hour ahead is yesterday's (past midnight, `21:00` is last
 evening); with no `--start`, a `--stop` over an hour ahead is refused instead (give its date).
-A time more than a day ahead or a year back is refused as a likely slip. Without
+A time more than a day ahead or a year back is refused as a likely slip (`--future` allows a date up to 366 days ahead). Without
 `--start` the entry ends now (or at `--stop`). `--` ends the flags: quote the description, or put
 it after `--` when it may hold a word starting with `--`. A command called wrong (a flag without
 its value, `add` without a duration, `edit` without an id) says its usage after the error. An
@@ -3890,8 +3939,15 @@ change of the duration shows the start kept.
   within 15 minutes need `--start`; an agent always gives `--start` and `--stop`. `edit` and `move`
   set values, so a repeat changes nothing.
 - **Whose entries.** A session changes its own; another session's, the owner's or the import's
-  only with `--force` (the owner asked for it). The owner changes any. `--expect <rev>` refuses a
-  change to an entry changed since it was read. A session is known by Claude Code's session id,
+  only with `--force` (the owner asked for it), or as a master: a session whose name fits
+  `time.masterPattern` (a regex, case aside; the default fits `Centium-master`, `Legacy-master`
+  and the like) edits, moves, removes and restores the entries of its own lane, the lane its card
+  is in, and no other lane's; the sessions named in `time.billingMasters` (default
+  `["Billing-master"]`) do so in every lane. Both are set in config.json only. A pattern that does
+  not compile makes no lane masters, and is a problem as any other setting that does not check out.
+  The journal row of the change names the master (`changedBy`); the entry keeps its writer in
+  `by`. The owner changes any. `--expect <rev>` refuses a change to an entry changed since it was
+  read. A session is known by Claude Code's session id,
   which `/clear` changes: after a `/clear`, a session's earlier entries need `--force` too. Run
   outside a session, the command is the owner's.
 - **Move** keeps the start's wall clock in the client's zone on the new date, and the duration,
@@ -3975,7 +4031,7 @@ that falls on the day before in the client's zone) is said, with Show. A line ro
 client that wants the entries themselves to add up to the billed figure; a refusal is a toast, and
 an entry open in the editor stays as it is. The board changes them as the owner (`POST /api/time`),
 each change saying the revision it read (one changed since is refused), with the same checks as
-the command: the config, a backup that went through, times within a day ahead and a year back.
+the command: the config, a backup that went through, times within a day ahead and a year back (`future: true` on `POST /api/time` allows up to 366 days ahead, and the editor offers to save anyway on that refusal).
 
 **New projects in the editor.** The Project field ends with "New project…": the name typed there
 goes with Save, which adds it to the client's list and saves the entry with it in one request
@@ -5372,9 +5428,10 @@ server's own record, filled in from it when missing; Undo removes it). None of i
 password is ever in it. The board checks every field before it uses it, and runs nothing
 while one does not check out.
 
-`time` (time tracking, [Time](#time); Settings → Time tracking… sets all but the billing rules):
-`on`, `zone`, `excludeTags`, `clients` with each one's `on`, `projects`, `retired`, `billable`,
-`nonBillable`, `systems`, `projectSystems`, `ref`, `zone` and `billing` rules).
+`time` (time tracking, [Time](#time); Settings → Time tracking… sets all but the billing rules and
+the masters): `on`, `zone`, `excludeTags`, `masterPattern`, `billingMasters`, `clients` with each
+one's `on`, `projects`, `retired`, `billable`, `nonBillable`, `systems`, `projectSystems`, `ref`, `zone`
+and `billing` rules).
 
 `calendar` (the [calendar](#calendar); Settings → Calendar… sets it): `on`, `everyMin`,
 `pastDays`, `futureDays`, `reminders` (`on`, `beforeMin` (10), `snoozeMin` (5); `false` turns them

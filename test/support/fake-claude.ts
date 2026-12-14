@@ -1,12 +1,29 @@
 // A stand-in for Claude Code, put on PATH as `claude` (fakeClaudeOn): writes down its arguments,
 // its CLAUDE_CONFIG_DIR, its folder and the variables FAKE_CLAUDE_SHOW names to FAKE_CLAUDE_LOG (with
-// FAKE_CLAUDE_PIDS set, its pid and its parent's too), and exits with FAKE_CLAUDE_EXIT. The
-// real Claude is never run by a test.
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+// FAKE_CLAUDE_PIDS set, its pid and its parent's too), and exits with FAKE_CLAUDE_EXIT. With
+// FAKE_CLAUDE_REGISTER it first registers the session it resumes as Claude Code does
+// (`sessions/<pid>.json` in its config folder); with FAKE_CLAUDE_HOLD it waits for that file to
+// appear before it exits (20 s at most). The real Claude is never run by a test.
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 if (import.meta.main) {
+  const dir = process.env.CLAUDE_CONFIG_DIR
+  const at = process.argv.indexOf('--resume')
+  if (process.env.FAKE_CLAUDE_REGISTER && dir && at > 0) {
+    mkdirSync(join(dir, 'sessions'), { recursive: true })
+    writeFileSync(
+      join(dir, 'sessions', `${process.pid}.json`),
+      JSON.stringify({
+        pid: process.pid,
+        sessionId: process.argv[at + 1],
+        cwd: process.cwd(),
+        kind: 'interactive',
+        startedAt: Date.now(),
+      }),
+    )
+  }
   writeFileSync(
     process.env.FAKE_CLAUDE_LOG ?? '',
     JSON.stringify({
@@ -20,6 +37,8 @@ if (import.meta.main) {
       ...(process.env.FAKE_CLAUDE_PIDS && { pid: process.pid, ppid: process.ppid }),
     }),
   )
+  const hold = process.env.FAKE_CLAUDE_HOLD
+  if (hold) for (const end = Date.now() + 20_000; !existsSync(hold) && Date.now() < end; ) await Bun.sleep(20)
   process.exit(Number(process.env.FAKE_CLAUDE_EXIT ?? 0))
 }
 

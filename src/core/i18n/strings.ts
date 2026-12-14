@@ -31,6 +31,7 @@ import { PROFILE_STRINGS } from './profile-strings.ts'
 import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
+import { SEASON_STRINGS } from './season-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
 import { SERVER_STRINGS } from './server-strings.ts'
 import { SETUP_STRINGS } from './setup-strings.ts'
@@ -192,6 +193,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'status.done': 'done',
     'status.idle': 'idle',
     'status.sleeping': 'asleep',
+    'status.no-pane': 'No tab',
     'status.unknown': '?',
     'status.ext': 'waiting on others',
     'lane.work': 'Work',
@@ -259,6 +261,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.sent': 'Sent /{command}',
     'menu.favorite': 'Add to Favorites',
     'menu.unfavorite': 'Remove from Favorites',
+    'menu.markProjectMaster': 'Mark as project master',
+    'menu.unmarkProjectMaster': 'Remove project master role',
     'tool.peer': '→ another session',
 
     // messages and errors from the board
@@ -614,6 +618,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.later': 'PARKED BY YOU',
     'why.access': 'LOST ACCESS',
     'why.default': 'WAITS FOR YOU',
+    'access.agyQuota': 'Antigravity individual quota reached',
+    'access.agyQuotaUntil': 'Antigravity individual quota reached. Reset {when}',
+    'access.agyQuotaPassed': 'Antigravity individual quota reached. Reset time passed ({when})',
     'access.limitUntil': 'limit until {when}',
     'access.limit': 'usage limit reached',
     'access.loggedOut': 'logged out',
@@ -971,6 +978,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'status.done': 'готово',
     'status.idle': 'простой',
     'status.sleeping': 'спит',
+    'status.no-pane': 'Нет вкладки',
     'status.ext': 'ждёт внешнего',
     'lane.work': 'Работа',
     'lane.personal': 'Личные',
@@ -1034,6 +1042,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.sent': 'Отправлено /{command}',
     'menu.favorite': 'В избранное',
     'menu.unfavorite': 'Убрать из избранного',
+    'menu.markProjectMaster': 'Назначить мастером проекта',
+    'menu.unmarkProjectMaster': 'Снять роль мастера проекта',
     'tool.peer': '→ другой сессии',
 
     session: 'Сессия',
@@ -1387,6 +1397,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.later': 'ОТЛОЖЕНО ТОБОЙ',
     'why.access': 'НЕТ ДОСТУПА',
     'why.default': 'ЖДЁТ ТЕБЯ',
+    'access.agyQuota': 'Достигнута персональная квота Antigravity',
+    'access.agyQuotaUntil': 'Достигнута персональная квота Antigravity. Сброс {when}',
+    'access.agyQuotaPassed': 'Достигнута персональная квота Antigravity. Время сброса прошло ({when})',
     'access.limitUntil': 'лимит до {when}',
     'access.limit': 'достигнут лимит',
     'access.loggedOut': 'разлогинен',
@@ -1680,6 +1693,7 @@ for (const code of Object.keys(ONESHOT_STRINGS) as Lang[]) Object.assign(STRINGS
 for (const code of Object.keys(COMPACT_STRINGS) as Lang[]) Object.assign(STRINGS[code], COMPACT_STRINGS[code])
 // And the redesigned header, rail, settings panel and provider marks (#651).
 for (const code of Object.keys(DESIGN_STRINGS) as Lang[]) Object.assign(STRINGS[code], DESIGN_STRINGS[code])
+for (const code of Object.keys(SEASON_STRINGS) as Lang[]) Object.assign(STRINGS[code], SEASON_STRINGS[code])
 // And continue after restart (#633).
 for (const code of Object.keys(TURN_RESUME_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_RESUME_STRINGS[code])
 // And token spend (#636).

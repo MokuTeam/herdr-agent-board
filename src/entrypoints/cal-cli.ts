@@ -36,6 +36,7 @@ import {
   BOARD_SOURCE,
   type CalEvent,
   type CalendarConfig,
+  type CalPerson,
   type CalSource,
   dayWindow,
   fetchedSources,
@@ -202,6 +203,50 @@ function eventLine(e: CalEvent, c: CalendarConfig): string {
     e.rev ? `rev ${e.rev}` : '',
   ].filter(Boolean)
   return `${when} · ${e.title || '(no title)'} · [${labelOf(c, e.source)}]${extra.length ? ` · ${extra.join(' · ')}` : ''} · ${e.source}/${e.id}`
+}
+
+const MAX_CLI_PEOPLE = 5
+const MAX_CLI_DESC_LINE = 120
+
+const personLabel = (p: CalPerson): string => p.name || p.email || ''
+const samePerson = (a: CalPerson, b: CalPerson): boolean =>
+  a.email && b.email ? a.email.toLowerCase() === b.email.toLowerCase() : Boolean(a.name && b.name && a.name === b.name)
+
+/** Indented detail lines under an event in `board cal list`: organizer, attendees, and clipped description. */
+function eventDetailLines(e: CalEvent): string[] {
+  const lines: string[] = []
+  if (e.organizer || e.people?.length) {
+    const parts: string[] = []
+    if (e.organizer) {
+      const org = personLabel(e.organizer)
+      if (org) parts.push(`organizer: ${org}`)
+    }
+    const allPeople = e.people ?? []
+    const orgInPeople = e.organizer ? allPeople.some(p => samePerson(p, e.organizer as CalPerson)) : false
+    const others = e.organizer ? allPeople.filter(p => !samePerson(p, e.organizer as CalPerson)) : allPeople
+    if (others.length) {
+      const shown = others.slice(0, MAX_CLI_PEOPLE).map(personLabel).filter(Boolean)
+      const totalOthers = Math.max(others.length, (e.attendees ?? 0) - (orgInPeople ? 1 : 0))
+      const extra = totalOthers - shown.length
+      if (shown.length) parts.push(`attendees: ${shown.join(', ')}${extra > 0 ? `, +${extra} more` : ''}`)
+    }
+    if (parts.length) lines.push(parts.join(' · '))
+  }
+  const body = e.description ?? e.note
+  if (body) {
+    const bodyLines = body
+      .split('\n')
+      .map(l => l.trim())
+      .filter(Boolean)
+    const shown = bodyLines.slice(0, 2)
+    shown.forEach((line, i) => {
+      const clipped = line.length > MAX_CLI_DESC_LINE
+      let text = clipped ? `${line.slice(0, MAX_CLI_DESC_LINE)}...` : line
+      if (i === shown.length - 1 && bodyLines.length > 2 && !clipped) text += '...'
+      lines.push(text)
+    })
+  }
+  return lines
 }
 
 /** The source a write goes to: the board's own, or a provider's that takes writes, with the owner's words. */
@@ -384,6 +429,7 @@ export async function calCmd(rest: readonly string[], ctx: CalCmdContext): Promi
             out(`${WEEKDAY[new Date(`${d}T12:00:00Z`).getUTCDay()]} ${d}`)
           }
           out(`  ${eventLine(e, c)}`)
+          for (const detail of eventDetailLines(e)) out(`    ${detail}`)
         }
         if (!events.length) out('no events')
         const stale = views

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -103,7 +104,8 @@ test('#1207: a transcript of tens of MB is read in chunks, the look holding a fe
   const fd = openSync(file, 'w')
   try {
     writeSync(fd, `${toolCall('CronCreate', '2026-10-20T12:00:00.000Z')}\n`)
-    for (let n = 0; n < 64 << 20; n += line.length) writeSync(fd, line)
+    // 60 MB, under one look's budget (64 MB), so the look reads it through and finds the schedule.
+    for (let n = 0; n < 60 << 20; n += line.length) writeSync(fd, line)
   } finally {
     closeSync(fd)
   }
@@ -129,7 +131,8 @@ test('#1207: a transcript of tens of MB is read in chunks, the look holding a fe
   expect(r.scheduled).toBe(true)
   // maxRSS in KB; a platform that does not give it reads 0.
   if (!r.after) return
-  // Read whole as before, 64 MB held about 150 MB more at its peak (#1207: 2 GB in the wake process).
+  // Read whole as before, a transcript held more than twice its size at the peak (#1207: 150 MB more
+  // for 64 MB, 2 GB in the wake process).
   expect((r.after - r.before) / 1024).toBeLessThan(48)
 }, 60_000)
 
@@ -187,3 +190,70 @@ test('a line longer than LONGEST_LINE is passed over, a schedule in it too; the 
   writeFileSync(after, `${long}\n${call}\n`)
   expect(await scheduledJobs(after, NOW)).toBe(true)
 }, 30_000)
+
+test('a transcript longer than one look reads is read over several looks, kept up until read through', async () => {
+  const dir = folder()
+  const file = join(dir, 'long.jsonl')
+  const filler = `${JSON.stringify({ type: 'user', timestamp: '2026-10-01T00:00:00.000Z', text: 'x'.repeat(200) })}\n`
+  // An old schedule, then lines, then a line longer than one look, then a recent schedule.
+  const old = `${toolCall('CronCreate', '2026-09-01T12:00:00.000Z')}\n`
+  const huge = `${JSON.stringify({ type: 'user', text: 'y'.repeat(10_000) })}\n`
+  writeFileSync(file, old + filler.repeat(60) + huge + filler.repeat(5))
+  const looks: boolean[] = []
+  for (let i = 0; i < 12; i++) looks.push(await scheduledJobs(file, NOW, { readMax: 4096 }))
+  // Read through within the dozen looks: kept up until then, then the old schedule lets it sleep.
+  expect(looks.slice(0, 3)).toEqual([true, true, true])
+  expect(looks.at(-1)).toBe(false)
+  const read = looks.indexOf(false)
+  expect(read).toBeGreaterThan(3)
+  expect(looks.slice(read)).toEqual(looks.slice(read).map(() => false))
+
+  // The recent schedule appended: found from where the reading stopped.
+  appendFileSync(file, `${toolCall('ScheduleWakeup', '2026-10-21T11:00:00.000Z')}\n`)
+  expect(await scheduledJobs(file, NOW, { readMax: 4096 })).toBe(true)
+})
+
+/** A recent schedule's line, and a line of the same length with none in it. */
+const call = `${toolCall('CronCreate', '2026-10-20T12:00:00.000Z')}\n`
+const quiet = (() => {
+  const bare = JSON.stringify({ type: 'user', text: '' })
+  return `${JSON.stringify({ type: 'user', text: 'q'.repeat(call.length - 1 - bare.length) })}\n`
+})()
+const plain = `${JSON.stringify({ type: 'user', timestamp: '2026-10-20T12:00:00.000Z' })}\n`
+
+test('a transcript that shrank is read again from its start, also while it is read over several looks', async () => {
+  expect(quiet.length).toBe(call.length)
+  const file = join(folder(), 'shrink.jsonl')
+  writeFileSync(file, call + plain.repeat(20))
+  expect(await scheduledJobs(file, NOW)).toBe(true)
+  // The same file cut and written shorter, no schedule in it.
+  writeFileSync(file, plain.repeat(3))
+  expect(await scheduledJobs(file, NOW)).toBe(false)
+
+  // Midway through a read over several looks.
+  writeFileSync(file, call + plain.repeat(400))
+  expect(await scheduledJobs(file, NOW, { readMax: 4096 })).toBe(true)
+  writeFileSync(file, plain.repeat(3))
+  expect(await scheduledJobs(file, NOW, { readMax: 4096 })).toBe(false)
+})
+
+test('another file in its place (rotated) is read from its start, though the bytes before the old offset match', async () => {
+  const dir = folder()
+  const file = join(dir, 'rot.jsonl')
+  const next = join(dir, 'next.jsonl')
+  writeFileSync(file, call + plain.repeat(20))
+  expect(await scheduledJobs(file, NOW)).toBe(true)
+  // Longer, the same bytes where the last look stopped, no schedule: only its inode tells it apart.
+  writeFileSync(next, quiet + plain.repeat(30))
+  renameSync(next, file)
+  expect(await scheduledJobs(file, NOW)).toBe(false)
+
+  // Midway through a read over several looks, the new file just as long.
+  writeFileSync(file, call + plain.repeat(400))
+  expect(await scheduledJobs(file, NOW, { readMax: 4096 })).toBe(true)
+  writeFileSync(next, quiet + plain.repeat(400))
+  renameSync(next, file)
+  const looks: boolean[] = []
+  for (let i = 0; i < 12; i++) looks.push(await scheduledJobs(file, NOW, { readMax: 4096 }))
+  expect(looks.at(-1)).toBe(false)
+})

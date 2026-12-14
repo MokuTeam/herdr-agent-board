@@ -55,12 +55,14 @@ import {
   recordProfilePane,
 } from '../../adapters/profile-panes.ts'
 import { type Env, inheritedProfileDir, loadProfiles } from '../../adapters/profiles.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { isSidebarPane } from '../../core/board-pane.ts'
 import { categoryFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
+import { codexChoiceDialog } from '../../core/dialogs/codex-input.ts'
 import {
   agyTrustDialog,
   importsDialog,
@@ -71,6 +73,7 @@ import {
   trustDialog,
 } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { modelArgs } from '../../core/launch/model.ts'
 import { sameDir, slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import {
@@ -95,7 +98,9 @@ import {
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { Card, Category } from '../../core/types.ts'
+import type { ResumeLarge } from '../../core/wake/config.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
+import { largeResume } from '../wake/resume-large.ts'
 import type { projectFolders } from './project-folders.ts'
 import { renameLeft, screenNow } from './prompt.ts'
 
@@ -416,6 +421,7 @@ export async function spawnAgent(
     onAgent,
     processTable,
     folderPolicy,
+    resumeLarge,
   }: {
     claude?: string[]
     pi?: string[]
@@ -429,6 +435,8 @@ export async function spawnAgent(
     categories?: readonly Category[]
     /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
     compact?: unknown
+    /** config.json's `wake.resumeLarge`: the answer to a resumed session's large-session question (#1226). */
+    resumeLarge?: ResumeLarge
     /** Tests: the spawning session's folder when its card has no explicit category. */
     callerCwd?: string
     /** True when started by the board's own launcher (the launcher already set the card's lane). */
@@ -668,8 +676,11 @@ export async function spawnAgent(
   try {
     await herdr(['pane', 'run', pane, command])
 
-    const deadline = Date.now() + o.timeoutSec * 1000
+    let deadline = Date.now() + o.timeoutSec * 1000
     let answered = 0
+    // A resumed or forked Claude may ask how to resume a large session (#1226).
+    const large =
+      o.resume || o.fork ? largeResume(cliWakeHerdr, pane, { resumeLarge, name: o.name, now: Date.now }) : null
     // The agent that came up (herdr says): Claude, or pi for a start command that starts it; for
     // --agent codex, Codex and nothing else.
     while (Date.now() < deadline) {
@@ -693,6 +704,11 @@ export async function spawnAgent(
       naming = own
       kind = p.agent
       session = p.session
+      const held = p.agent === CLAUDE_AGENT ? await large?.step(p.status ?? undefined) : null
+      if (held) {
+        deadline = Math.max(deadline, held)
+        continue
+      }
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
       // hooks-review screen is no idle either. Only the field on screen counts.
       const shown = isCodex ? await screen(pane) : ''
@@ -772,6 +788,19 @@ export async function spawnAgent(
 
   const agent = await nameInHerdr(pane, o.name, ticketNames)
 
+  // Check for a startup dialog (e.g. Claude Code Mode, Codex model chooser) BEFORE sending /rename
+  // or the brief, so zero input is typed into an open dialog (#1252).
+  if (!o.resume && kind === 'claude') {
+    const shown = await screenNow(pane)
+    if (shown?.kind === 'dialog')
+      throw new Error(`Claude in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
+  if (!o.resume && isCodex) {
+    const codexScreen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 5000).catch(() => '')
+    if (codexScreen && codexChoiceDialog(codexScreen))
+      throw new Error(`Codex in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
+
   // /rename runs locally, no turn: herdr never sees it working and calls the prompt stalled. The
   // name is cosmetic and Claude runs by now: no failure for it, or a retry would start a second one.
   // A resumed session keeps the name it had.
@@ -832,6 +861,11 @@ export async function spawnAgent(
   // Right after a slash command Claude can drop typed text, and a short turn can end before herdr
   // sees it working: both read as "agent_prompt_stalled". Text still on screen (or a pasted-text
   // chip) gets an Enter; text that vanished is typed again.
+  if (text && !o.resume && isCodex) {
+    const codexScreen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 5000).catch(() => '')
+    if (codexScreen && codexChoiceDialog(codexScreen))
+      throw new Error(`Codex in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
   if (text && isCodex) await codexBrief(pane, text, hint)
   else if (text) {
     let sent = false

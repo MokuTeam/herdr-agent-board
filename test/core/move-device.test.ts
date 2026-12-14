@@ -173,6 +173,9 @@ test('a pack that came over a link is checked field by field, never trusted as a
   const ok = movePackOf(pack())
   expect('field' in ok ? ok.field : null).toBeNull()
   expect((ok as MovePack).files.map(f => f.mode)).toEqual([0o644, 0o644, 0o755])
+  expect(ok).not.toHaveProperty('teamMaster')
+  for (const teamMaster of [true, false])
+    expect(movePackOf(pack({ teamMaster }))).toHaveProperty('teamMaster', teamMaster)
   const fieldOf = (over: Record<string, unknown>) => {
     const r = movePackOf({ ...pack(), ...over })
     return 'field' in r ? r.field : null

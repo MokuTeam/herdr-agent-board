@@ -197,3 +197,21 @@ test('prompt: a restart says how it went as upstream’s promptOf at #51 does, i
     }
   }
 })
+
+test('a queued reminder stays bound to its no-tab master and never falls back from a device key to a local pane', () => {
+  const local = item({ key: 'local-master', name: 'pilot', pane: null, status: 'no-pane', projectMasterOffline: true })
+  const remote = { ...local, key: '@server-1:remote-master', device: 'server-1' }
+  const namesake = item({ key: 'namesake', session: 'namesake', name: 'pilot' })
+  for (const master of [local, remote]) {
+    const queued = entry({ key: master.key, name: 'pilot', pane: 'p1', cwd: 'C:/Proj' })
+    assert.deepEqual(
+      targetOf(queued, [namesake, master], () => 'default'),
+      { item: master },
+    )
+  }
+  const queued = entry({ key: remote.key, name: 'pilot', pane: 'p1', cwd: 'C:/Proj' })
+  assert.deepEqual(
+    targetOf(queued, [namesake], () => 'default'),
+    {},
+  )
+})

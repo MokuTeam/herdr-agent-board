@@ -6,7 +6,7 @@
 // phone: those routes are the computer's.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Translator } from '../../../src/core/types.ts'
-import type { TelegramMode } from '../../../src/core/wake/config.ts'
+import type { ResumeLarge, TelegramMode } from '../../../src/core/wake/config.ts'
 import type { Switched, WakeSettingsView } from '../../../src/core/wake/view.ts'
 import { api, errorText, type Reply } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -26,6 +26,7 @@ export interface WakeActions {
   turn(on: boolean): Promise<boolean>
   reaper(fields: ReaperEdit): Promise<boolean>
   telegram(mode: TelegramMode): Promise<boolean>
+  resumeLarge(mode: ResumeLarge): Promise<boolean>
   start(): Promise<boolean>
   again(): Promise<boolean>
   /** wake.log's last lines, shown under the buttons. */
@@ -89,6 +90,7 @@ export function wakeActions(deps: WakeActionDeps): WakeActions {
     turn: on => op({ op: on ? 'on' : 'off' }, { on }),
     reaper: fields => op({ op: 'reaper', ...fields }, reaperSent(fields)),
     telegram: mode => op({ op: 'telegram', mode }, { telegram: mode }),
+    resumeLarge: mode => op({ op: 'resumeLarge', mode }, { resumeLarge: mode }),
     start: () => op({ op: 'start' }),
     again: () => op({ op: 'again' }),
     async log() {

@@ -660,6 +660,9 @@ export interface SurfaceHit {
   cardId: string
 }
 
+const BUCKET_PX = 160
+const BUCKET_COUNT = 32
+
 export interface IcicleWorld {
   icicles: Icicle[]
   fringes: FrostFringe[]
@@ -687,6 +690,10 @@ export interface IcicleWorld {
   staticDirty: boolean
   cards: TrackedCard[]
   cardById: Map<string, TrackedCard>
+  /** Horizontal spatial buckets sorted by `top` ascending, matching `bucketsCardsRef`. */
+  buckets: TrackedCard[][]
+  bucketsCardsRef: TrackedCard[] | null
+  hasRiding: boolean
   icicleNext: Int16Array
   surfaceHit: SurfaceHit
 }
@@ -842,6 +849,9 @@ export function createIcicleWorld(opts?: {
   const stuck: StuckIcicle[] = []
   for (let i = 0; i < MAX_STUCK; i++) stuck.push(makeStuckSlot())
 
+  const buckets: TrackedCard[][] = []
+  for (let i = 0; i < BUCKET_COUNT; i++) buckets.push([])
+
   return {
     icicles,
     fringes,
@@ -866,6 +876,9 @@ export function createIcicleWorld(opts?: {
     staticDirty: false,
     cards: [],
     cardById: new Map(),
+    buckets,
+    bucketsCardsRef: null,
+    hasRiding: false,
     icicleNext: new Int16Array(MAX_ICICLES).fill(-1),
     surfaceHit: { surfaceY: Infinity, kind: 'viewBottom', heapDepthPx: 0, cardId: '' },
   }
@@ -981,6 +994,18 @@ function heapColumnAt(snow: SnowWorld, id: string, xPx: number): number {
   return heapHeight(snow, ledge, gx) * CELL
 }
 
+/** Binary search for first card with `c.top >= targetTop` in a `top`-ascending list. */
+function lowerBoundTop(list: readonly TrackedCard[], targetTop: number): number {
+  let lo = 0
+  let hi = list.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if ((list[mid] as TrackedCard).top < targetTop) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
 /**
  * Physical obstacle surface strictly below `rootYPx` at `xPx` (cards/heaps and floor drift).
  * Unlike `surfaceBelow`, this ignores the viewport bottom so cards below the initial scroll fold
@@ -993,15 +1018,22 @@ function physicalSurfaceBelow(w: IcicleWorld, snow: SnowWorld, xPx: number, root
   let bestHeap = 0
   let bestCard = ''
 
-  for (let i = 0; i < w.cards.length; i++) {
-    const c = w.cards[i]
+  const indexed = w.bucketsCardsRef === w.cards
+  const list = indexed ? (w.buckets[clamp(Math.floor(xPx / BUCKET_PX), 0, BUCKET_COUNT - 1)] as TrackedCard[]) : w.cards
+  const minTop = rootYPx - 2
+  const start = indexed ? lowerBoundTop(list, minTop) : 0
+
+  for (let i = start; i < list.length; i++) {
+    const c = list[i]
     if (!c) continue
+    if (c.top < minTop) continue
+    // At rest (`!hasRiding`), cardVisualTop === c.top and max heap height < 64 px, so lower cards cannot beat bestY.
+    if (indexed && !w.hasRiding && bestY < Infinity && c.top - 64 >= bestY) break
     if (xPx < c.left || xPx > c.left + c.width) continue
-    if (c.top < rootYPx - 2) continue
     const cardVisualTop = c.top + c.offsetY
     const hPx = heapColumnAt(snow, c.id, xPx)
     const sy = cardVisualTop - hPx
-    if (sy >= rootYPx - 2 && sy < bestY) {
+    if (sy >= minTop && sy < bestY) {
       bestY = sy
       bestKind = hPx >= 2 ? 'heap' : 'card'
       bestHeap = hPx
@@ -1467,32 +1499,6 @@ function startFringeMelt(fr: FrostFringe): void {
   fr.isDynamic = true
 }
 
-function resetDynamicForCard(w: IcicleWorld, cardId: string): void {
-  for (let i = 0; i < MAX_ICICLES; i++) {
-    const ic = w.icicles[i]
-    if (!ic?.active || ic.cardId !== cardId) continue
-    const nextDyn = ic.phase !== 'attached'
-    if (ic.isDynamic !== nextDyn || ic.swingAngle !== 0 || ic.swingVel !== 0 || ic.glintProgress !== 0) {
-      w.staticDirty = true
-    }
-    ic.swingAngle = 0
-    ic.swingVel = 0
-    ic.pushWobble = false
-    ic.glintProgress = 0
-    ic.drawX = ic.rootX
-    ic.drawY = ic.rootY
-    ic.isDynamic = nextDyn
-  }
-  for (let i = 0; i < MAX_FRINGES; i++) {
-    const fr = w.fringes[i]
-    if (!fr?.active || fr.cardId !== cardId) continue
-    if (fr.isDynamic !== fr.melting) w.staticDirty = true
-    fr.drawX = fr.rootX
-    fr.drawY = fr.rootY
-    fr.isDynamic = fr.melting
-  }
-}
-
 function clearCardStarIcicles(w: IcicleWorld, cardId: string): void {
   for (let i = 0; i < MAX_ICICLES; i++) {
     const ic = w.icicles[i]
@@ -1537,12 +1543,18 @@ function crackSeam(w: IcicleWorld, fr: FrostFringe, vx: number, vy: number, rand
 function cardBelowInStack(w: IcicleWorld, card: TrackedCard): TrackedCard | undefined {
   let best: TrackedCard | undefined
   let bestGap = Infinity
-  for (let i = 0; i < w.cards.length; i++) {
-    const c = w.cards[i]
+  const indexed = w.bucketsCardsRef === w.cards
+  const list = indexed
+    ? (w.buckets[clamp(Math.floor((card.left + card.width * 0.5) / BUCKET_PX), 0, BUCKET_COUNT - 1)] as TrackedCard[])
+    : w.cards
+  const start = indexed ? lowerBoundTop(list, card.bottom - 1) : 0
+  for (let i = start; i < list.length; i++) {
+    const c = list[i]
     if (!c || c === card) continue
-    if (Math.abs(c.left - card.left) > 4 || Math.abs(c.width - card.width) > 6) continue
     const gap = c.top - card.bottom
+    if (indexed && gap > SEAM_MAX_GAP_PX) break
     if (gap < -1 || gap > SEAM_MAX_GAP_PX || gap >= bestGap) continue
+    if (Math.abs(c.left - card.left) > 4 || Math.abs(c.width - card.width) > 6) continue
     best = c
     bestGap = gap
   }
@@ -1795,6 +1807,20 @@ export function syncIcicles(
 
   w.cards = nextCards
   w.cardById = nextById
+  for (let b = 0; b < BUCKET_COUNT; b++) (w.buckets[b] as TrackedCard[]).length = 0
+  let riding = false
+  for (let i = 0; i < sortedForOrder.length; i++) {
+    const r = sortedForOrder[i]
+    if (!r) continue
+    const c = nextById.get(r.id)
+    if (!c) continue
+    if (c.riding) riding = true
+    const b0 = clamp(Math.floor(c.left / BUCKET_PX), 0, BUCKET_COUNT - 1)
+    const b1 = clamp(Math.floor((c.left + c.width) / BUCKET_PX), 0, BUCKET_COUNT - 1)
+    for (let b = b0; b <= b1; b++) (w.buckets[b] as TrackedCard[]).push(c)
+  }
+  w.bucketsCardsRef = nextCards
+  w.hasRiding = riding
 
   if (mass) {
     for (let i = 0; i < MAX_FALLING; i++) {
@@ -1925,7 +1951,17 @@ export function syncIcicles(
       ic.isDynamic = true
       w.staticDirty = true
     } else if (!card.riding) {
-      resetDynamicForCard(w, card.id)
+      const nextDyn = ic.phase !== 'attached'
+      if (ic.isDynamic !== nextDyn || ic.swingAngle !== 0 || ic.swingVel !== 0 || ic.glintProgress !== 0) {
+        w.staticDirty = true
+      }
+      ic.swingAngle = 0
+      ic.swingVel = 0
+      ic.pushWobble = false
+      ic.glintProgress = 0
+      ic.drawX = ic.rootX
+      ic.drawY = ic.rootY
+      ic.isDynamic = nextDyn
     }
   }
 
@@ -1986,7 +2022,10 @@ export function syncIcicles(
       fr.isDynamic = true
       w.staticDirty = true
     } else if (!card.riding) {
-      resetDynamicForCard(w, card.id)
+      if (fr.isDynamic !== fr.melting) w.staticDirty = true
+      fr.drawX = fr.rootX
+      fr.drawY = fr.rootY
+      fr.isDynamic = fr.melting
     }
   }
 
@@ -2173,20 +2212,26 @@ export function stepIcicles(
   let shatters = 0
 
   // 1. Advance card FLIP rides cleanly with analytical spring kinematics.
-  for (let i = 0; i < w.cards.length; i++) {
-    const c = w.cards[i]
-    if (!c?.riding) continue
-    c.rideT += dt
-    computeRideKinematics(c)
-    if (Math.abs(c.offsetX) < 0.35 && Math.abs(c.offsetY) < 0.35 && Math.abs(c.velX) < 4 && Math.abs(c.velY) < 4) {
-      c.offsetX = 0
-      c.offsetY = 0
-      c.velX = 0
-      c.velY = 0
-      c.accX = 0
-      c.accY = 0
-      c.riding = false
+  if (w.hasRiding) {
+    let stillRiding = false
+    for (let i = 0; i < w.cards.length; i++) {
+      const c = w.cards[i]
+      if (!c?.riding) continue
+      c.rideT += dt
+      computeRideKinematics(c)
+      if (Math.abs(c.offsetX) < 0.35 && Math.abs(c.offsetY) < 0.35 && Math.abs(c.velX) < 4 && Math.abs(c.velY) < 4) {
+        c.offsetX = 0
+        c.offsetY = 0
+        c.velX = 0
+        c.velY = 0
+        c.accX = 0
+        c.accY = 0
+        c.riding = false
+      } else {
+        stillRiding = true
+      }
     }
+    w.hasRiding = stillRiding
   }
 
   // 2. Step attached star icicles (riding, pendulum, cracking, melting, glints).

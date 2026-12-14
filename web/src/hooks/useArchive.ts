@@ -7,7 +7,7 @@
 // in "Idle" at once. The panel is read from the server when it opens and again whenever the board
 // changes while it is open; a close the server called off is said once (models/archive-view.ts).
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { archiveBlock, type PublicArchiveRecord, tidyList } from '../../../src/core/archive.ts'
+import { manualArchiveBlock, type PublicArchiveRecord, tidyList } from '../../../src/core/archive.ts'
 import type { Item } from '../../../src/core/types.ts'
 import { type ArchiveReply, archiveApi } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -288,7 +288,7 @@ export function useArchive(): Archive {
       // On its way already (a double click): one is enough.
       if (!it || isArchiving(key)) return
       const { t, board } = page()
-      const why = archiveBlock(it, board.data?.schedules ?? [])
+      const why = manualArchiveBlock(it, board.data?.schedules ?? [])
       if (why) return toast(t(why), true)
       if (!board.canMutate) return refused()
       closeSheet([key])

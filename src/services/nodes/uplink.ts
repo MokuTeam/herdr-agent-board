@@ -34,6 +34,7 @@ import { pace } from '../../adapters/pacing.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
 import { postUpload } from '../../adapters/send-files.ts'
+import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
 import { formatListLines } from '../../core/board-list.ts'
 import { categoryInfo, itemLane } from '../../core/categories.ts'
 import { CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
@@ -586,17 +587,32 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       }
     }
     const sub = call.argv[0] ?? 'help'
+    if (sub === 'claim-agy-input') {
+      const [, digest] = call.argv
+      if (
+        call.argv.length !== 2 ||
+        call.files.length ||
+        !digest ||
+        !/^[a-f0-9]{64}$/.test(digest) ||
+        !isAgySession(call.session)
+      )
+        return refused('invalid Antigravity input claim')
+      const who = sessionOf(id, call.session)
+      if (!who || !threadsConfig(o.cfg.threads)) return refused('not a session of the node')
+      const { claimAgyInput } = await import('../thread-continuation.ts')
+      return claimAgyInput(who.key, digest) ? { code: 0, out: [], err: [] } : refused('continuation no longer reserved')
+    }
     if (sub === 'turn') {
       const [, phase, stamp, wait, , marker] = call.argv
       const at = Number(stamp)
+      const agy = !!marker && AGY_THREAD_TURN.test(marker)
       if (
         call.session.startsWith('@') ||
         call.files.length ||
         (call.argv.length !== 5 && call.argv.length !== 6) ||
         (marker !== undefined &&
-          (!CODEX_THREAD_TURN.test(marker) ||
-            !isCodexSession(call.session) ||
-            (phase === 'stop' && marker !== 'codex'))) ||
+          (!(agy ? isAgySession(call.session) : CODEX_THREAD_TURN.test(marker) && isCodexSession(call.session)) ||
+            (phase === 'stop' && marker.includes(':')))) ||
         (phase !== 'start' && phase !== 'stop') ||
         !/^\d{1,15}$/.test(stamp ?? '') ||
         at <= 0 ||
@@ -608,7 +624,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       if (threadsConfig(o.cfg.threads)) {
         const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
         if (phase === 'start') beginThreadTurn(who.key, at, undefined, marker)
-        else stopThreadTurn(who.key, at, marker === 'codex', wait === '1')
+        else stopThreadTurn(who.key, at, agy ? AGY_AGENT : marker === 'codex', wait === '1')
       }
       return { code: 0, out: [], err: [] }
     }

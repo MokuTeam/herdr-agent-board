@@ -4,7 +4,8 @@ import { readCard } from '../adapters/cards.ts'
 import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
 import { appendEntry, getThread, pairedContinuationThreads } from '../adapters/work-thread-store.ts'
-import { CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
+import { AGY_AGENT, isAgySession } from '../core/agy.ts'
+import { CODEX_AGENT, CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import { isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
@@ -20,7 +21,10 @@ export const CONTINUATION_TIMEOUT_MS = 30_000
 const MAX_RECEIPT_BYTES = 2 << 20
 
 type Phase = 'pending' | 'queued' | 'dispatching' | 'started' | 'missed' | 'cancelled'
+export type ContinuationAgent = typeof CODEX_AGENT | typeof AGY_AGENT
 type Run = {
+  agent: ContinuationAgent
+  input_claimed: number
   thread: string
   rev: number
   sid: string
@@ -63,16 +67,31 @@ export function continuationForPrompt(db: BoardDb, sid: string, prompt: string):
 /** A paired node reports the exact native prompt occurrence via its authenticated start uplink. */
 export function pairedContinuationStart(db: BoardDb, key: string, marker: string): ContinuationTurn | undefined {
   const { sid, device } = identity(key)
-  if (!device || !marker.startsWith('codex:') || db.newer) return
+  const agent = marker.startsWith('agy:') ? AGY_AGENT : marker.startsWith('codex:') ? CODEX_AGENT : null
+  if (!device || !agent || db.newer) return
   const runs = db.db
-    .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND prompt IS NOT NULL')
-    .all(device, sid) as Run[]
-  const run = runs.find(r => r.prompt && `codex:${createHash('sha256').update(r.prompt).digest('hex')}` === marker)
-  if (!run) return
+    .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND agent = ? AND prompt IS NOT NULL')
+    .all(device, sid, agent) as Run[]
+  const [, digest] = marker.split(':')
+  const run = runs.find(r => r.prompt && createHash('sha256').update(r.prompt).digest('hex') === digest)
+  if (!run || (agent === AGY_AGENT && (!run.input_claimed || run.reserved_at === null))) return
   if (run.phase === 'dispatching' && Date.now() - (run.reserved_at ?? run.created_at) < CONTINUATION_TIMEOUT_MS)
     phase(db, run, 'started')
   // An exact late receipt still belongs to this run. Its Stop must not create a fresh chain.
   return { thread: run.thread, rev: run.rev }
+}
+
+/** A new agy turn without a hook receipt may still be the claimed input. Bind its Stop to that
+ * reservation without counting it as started. Recovery alone can prove delivery in this case. */
+export function claimedAgyTurn(db: BoardDb, key: string): ContinuationTurn | undefined {
+  const { sid, device } = identity(key)
+  if (!device || db.newer) return
+  const rows = db.db
+    .query(
+      "SELECT thread, rev FROM thread_continuations WHERE device = ? AND sid = ? AND agent = 'agy' AND phase = 'dispatching' AND input_claimed = 1 LIMIT 2",
+    )
+    .all(device, sid) as ContinuationTurn[]
+  return rows.length === 1 ? rows[0] : undefined
 }
 
 export function continuationPrompt(entry: ScheduleEntry): string {
@@ -84,11 +103,11 @@ export function continuationPrompt(entry: ScheduleEntry): string {
 export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
   !!turn && sameRun(entry, turn)
 
-function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
+function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
     !!head &&
     head.scope === 'local' &&
-    head.continueLocal === true &&
+    head.continueLocal === (agent === AGY_AGENT ? AGY_AGENT : true) &&
     head.status === 'doing' &&
     (head.createdBy.kind === 'owner' ||
       (head.createdBy.kind === 'session' && (!!parseNodeKey(sid) || !parseNodeKey(head.createdBy.key)))) &&
@@ -100,10 +119,13 @@ function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
 }
 
 /** A fresh native input disarms older unsent checkpoints, without locking the usual prompt path. */
-export function supersedeContinuations(db: BoardDb, sid: string, at: number): void {
+export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy = false): void {
   if (db.newer) return
   const target = identity(sid)
-  const pending = "sid = ? AND device IS ? AND created_at <= ? AND phase IN ('pending', 'queued')"
+  const phases = agy
+    ? "agent = 'agy' AND (phase IN ('pending', 'queued') OR (phase = 'dispatching' AND input_claimed = 0))"
+    : "phase IN ('pending', 'queued')"
+  const pending = `sid = ? AND device IS ? AND created_at <= ? AND ${phases}`
   const args = [target.sid, target.device, at] as const
   if (!db.db.query(`SELECT 1 FROM thread_continuations WHERE ${pending} LIMIT 1`).get(...args)) return
   db.write('thread-continuation', tx => {
@@ -137,13 +159,14 @@ export function reserveContinuation(
   written: ThreadEntry,
   sid: string,
   from?: ContinuationTurn,
+  agent: ContinuationAgent = CODEX_AGENT,
 ): boolean {
   const checkpoint = written.set?.state
   const target = identity(sid)
   if (
     db.newer ||
-    !isCodexSession(target.sid) ||
-    !allowed(head, sid) ||
+    !(agent === AGY_AGENT ? target.device && isAgySession(target.sid) : isCodexSession(target.sid)) ||
+    !allowed(head, sid, agent) ||
     !checkpoint ||
     !isSession(written.author, sid) ||
     !nextDepth(db, head.id, written.n, sid, from)
@@ -151,7 +174,7 @@ export function reserveContinuation(
     return false
   return db.write('thread-continuation', tx => {
     const live = getThread(db, head.id)
-    if (!allowed(live, sid) || live.state?.text !== checkpoint) return false
+    if (!allowed(live, sid, agent) || live.state?.text !== checkpoint) return false
     const newerState = tx.db
       .query(
         "SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND json_type(fields, '$.state') IS NOT NULL LIMIT 1",
@@ -164,10 +187,10 @@ export function reserveContinuation(
     const now = Date.now()
     tx.db
       .query(`
-      INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase, agent)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(thread) DO UPDATE SET rev = excluded.rev, sid = excluded.sid, device = excluded.device, checkpoint = excluded.checkpoint,
-        created_at = excluded.created_at, depth = excluded.depth, phase = excluded.phase, prompt = NULL, reserved_at = NULL
+        created_at = excluded.created_at, depth = excluded.depth, phase = excluded.phase, agent = excluded.agent, prompt = NULL, reserved_at = NULL, input_claimed = 0
     `)
       .run(
         head.id,
@@ -178,6 +201,7 @@ export function reserveContinuation(
         now,
         Math.min(depth, MAX_CHAIN),
         capped ? 'cancelled' : 'pending',
+        agent,
       )
     if (capped)
       recordNotice(
@@ -197,7 +221,7 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
   const key = keyOf(run)
   const card = run.device ? null : readCard(key)
   if (
-    !allowed(head, key) ||
+    !allowed(head, key, run.agent) ||
     head.state?.text !== run.checkpoint ||
     card?.wait ||
     card?.ask ||
@@ -208,12 +232,47 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     .query(`
     SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND (
       json_type(fields, '$.state') IS NOT NULL OR json_type(fields, '$.assignee') IS NOT NULL
-      OR json_extract(fields, '$.continueLocal') = 0
+      OR json_extract(fields, '$.continueLocal') IN (0, 'agy')
       OR json_extract(fields, '$.status') IN ('waiting', 'owner', 'done', 'dropped')
     ) LIMIT 1
   `)
     .get(run.thread, run.rev)
   return later ? null : head
+}
+
+/** The paired node claims the input after wake and the screen guard, while consent is still live. */
+export function claimAgyInput(key: string, digest: string): boolean {
+  const { sid, device } = identity(key)
+  if (!device) return false
+  return (
+    withThreadsDb(false, db => {
+      if (!db || db.newer) return false
+      return db.db
+        .transaction(() => {
+          const runs = db.db
+            .query(
+              "SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND agent = 'agy' AND phase = 'dispatching' AND input_claimed = 0",
+            )
+            .all(device, sid) as Run[]
+          const run = runs.find(r => r.prompt && createHash('sha256').update(r.prompt).digest('hex') === digest)
+          if (
+            !run ||
+            run.reserved_at === null ||
+            Date.now() >= run.reserved_at + CONTINUATION_TIMEOUT_MS ||
+            !current(db, run, listEntries())
+          )
+            return false
+          return (
+            db.db
+              .query(
+                'UPDATE thread_continuations SET input_claimed = 1 WHERE thread = ? AND rev = ? AND input_claimed = 0',
+              )
+              .run(run.thread, run.rev).changes === 1
+          )
+        })
+        .immediate()
+    }) ?? false
+  )
 }
 
 function phase(db: Pick<BoardDb, 'db'>, run: Run, to: Phase, prompt: string | null = run.prompt) {
@@ -276,23 +335,25 @@ export function recoverContinuations(
   deps: Deps,
   entries: ScheduleEntry[],
   now: number,
-  pairedIdentityChanged?: (key: string) => boolean,
+  pairedIdentityChanged?: (key: string, agent: ContinuationAgent) => boolean,
+  agyReceipt?: (key: string, digest: string) => Promise<boolean | undefined>,
 ): void {
   withThreadsDb(false, db => {
     if (!db || db.newer) return
     if (pairedIdentityChanged) {
       for (const head of pairedContinuationThreads(db)) {
         const key = head.assignee?.kind === 'session' ? head.assignee.key : ''
-        if (!parseNodeKey(key) || !pairedIdentityChanged(key)) continue
+        const agent = head.continueLocal === AGY_AGENT ? AGY_AGENT : CODEX_AGENT
+        if (!parseNodeKey(key) || !pairedIdentityChanged(key, agent)) continue
         db.write('thread-continuation', tx => {
           const live = getThread(db, head.id)
-          if (!live?.continueLocal || !isSession(live.assignee, key)) return
+          if (live?.continueLocal !== head.continueLocal || !isSession(live?.assignee, key)) return
           appendEntry(tx, head.id, {
             at: now,
             author: OWNER_PARTY,
             type: 'system',
             private: true,
-            text: 'Continuation disabled because the paired Codex identity changed.',
+            text: `Continuation disabled because the paired ${agent === AGY_AGENT ? 'Antigravity' : 'Codex'} identity changed.`,
             set: { continueLocal: false },
           })
         })
@@ -338,7 +399,11 @@ export function recoverContinuations(
           .immediate()
       } else if (run.phase === 'dispatching') {
         if (!run.device && nativeStart(deps, run)) phase(db, run, 'started')
-        else if (now - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS) missed(db, run, now)
+        else if (now - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS) {
+          if (run.agent === AGY_AGENT && run.input_claimed && agyReceipt && run.prompt && run.reserved_at !== null)
+            reconcileAgy(run, agyReceipt, now)
+          else missed(db, run, now)
+        }
       } else if (run.notice) {
         queueMissedNotice(db, run, entries, now)
       } else if (!entries.some(e => sameRun(e, run))) {
@@ -346,6 +411,28 @@ export function recoverContinuations(
       }
     }
   })
+}
+
+const reconciling = new Set<string>()
+
+function reconcileAgy(run: Run, lookup: NonNullable<Parameters<typeof recoverContinuations>[4]>, now: number): void {
+  if (!run.prompt || run.reserved_at === null || reconciling.has(run.thread)) return
+  reconciling.add(run.thread)
+  const digest = createHash('sha256').update(run.prompt).digest('hex')
+  // The persisted prompt includes a unique delivery UUID. Its exact digest identifies this
+  // occurrence without comparing the master's reservation time to the node's SQLite clock.
+  void lookup(keyOf(run), digest)
+    .catch(() => undefined)
+    .then(found => {
+      if (found === undefined && now - (run.reserved_at ?? now) < 2 * CONTINUATION_TIMEOUT_MS) return
+      withThreadsDb(false, db => {
+        if (!db || db.newer) return
+        if (found) phase(db, run, 'started')
+        else missed(db, run, now)
+      })
+    })
+    .finally(() => reconciling.delete(run.thread))
+    .catch(() => {}) // A later scheduler tick can reconcile if the Board DB could not be opened.
 }
 
 function missed(db: BoardDb, run: Run, now: number): void {
@@ -446,6 +533,9 @@ export function continuationReady(entry: ScheduleEntry, entries: ScheduleEntry[]
     ) ?? false
   )
 }
+
+export const continuationAgent = (entry: ScheduleEntry): ContinuationAgent | undefined =>
+  withRun(entry, (_db, run) => run.agent)
 
 export function settleContinuation(entry: ScheduleEntry, result: 'retry' | 'cancelled' | 'missed'): void {
   withRun(entry, (db, run) => {

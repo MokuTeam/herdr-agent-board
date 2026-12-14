@@ -66,6 +66,16 @@ export type ClearKey = 'esc' | 'ctrl+u'
 const ESC_SHELLS: ReadonlySet<string> = new Set(['pwsh', 'powershell', 'cmd'])
 const CTRL_U_SHELLS: ReadonlySet<string> = new Set(['bash', 'zsh', 'fish', 'sh', 'dash', 'ksh'])
 
+/** A shell known to be a POSIX one (or fish), by its process name as adapters/wake-herdr.ts gives it. */
+export const isPosixShell = (shell: string | null): boolean => CTRL_U_SHELLS.has(shell ?? '')
+
+/**
+ * Run in a POSIX shell (#1209): pops the kitty keyboard protocol and turns modifyOtherKeys off,
+ * which a killed Claude leaves on in the pane's terminal. The clear key then arrives as an escape
+ * sequence and stays on the line; `:;` keeps it out of the printf.
+ */
+export const RESET_KEYS_LINE = ":; printf '\\033[<99u\\033[>4;0m'"
+
 /**
  * Call 18: by the pane's shell (its process name, any case, `.exe` or not): Esc for PowerShell and
  * cmd, Ctrl+U for POSIX shells; an unknown one by the OS, as today.

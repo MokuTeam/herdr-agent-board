@@ -9,7 +9,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { writeCard } from '../adapters/cards.ts'
+import { isProjectMaster, writeCard } from '../adapters/cards.ts'
 import { cwdOf } from '../adapters/claude-home.ts'
 import { checkoutFacts, checkoutIdentity, gitInfo } from '../adapters/git.ts'
 import { asPane, HerdrError, herdr, paneProcesses } from '../adapters/herdr.ts'
@@ -237,6 +237,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
         session,
         name: item.name,
         category: item.category,
+        teamMaster: isProjectMaster(key),
         profile: profile.id,
         workspace: item.workspace ?? '',
         cwd,

@@ -197,6 +197,81 @@ test('the JSON an agent reads: an entry, a repeat, a list, a day, and an error, 
   assert.match(error.message, /--force/)
 })
 
+test('a lane master changes other sessions’ entries of its own lane without --force, Billing-master any lane, a plain session none', async () => {
+  const { cfg } = await setUp()
+  const made = (client: string, project: string) =>
+    jsonOf(cfg, [
+      'add',
+      '--client',
+      client,
+      '--project',
+      project,
+      '--start',
+      '2026-10-28T09:00:00-04:00',
+      '--hours',
+      '1',
+      'Case 10001 X: work',
+    ])
+  const inA = await made('client-a', 'Support')
+  const inB = await made('personal', 'Internal')
+  const as = async (actor: Actor, lane: string | null, args: string[]) =>
+    JSON.parse((await run(cfg, [...args, '--json'], actor, lane)).join('\n'))
+  const master: Actor = { key: 'm1', name: 'Client-a-master' }
+  // in its lane: edit, move, remove, restore, no --force
+  assert.equal((await as(master, 'client-a', ['edit', inA.id, '--minutes', '30'])).seconds, 1800)
+  assert.equal((await as(master, 'client-a', ['move', inA.id, '2026-10-30'])).date, '2026-10-30')
+  assert.ok((await as(master, 'client-a', ['rm', inA.id])).deleted)
+  assert.equal((await as(master, 'client-a', ['restore', inA.id])).deleted, undefined)
+  // not in another lane, its refusal naming the lane's master and --force
+  for (const args of [
+    ['edit', inB.id, '--minutes', '30'],
+    ['move', inB.id, '2026-10-30'],
+    ['rm', inB.id],
+  ]) {
+    assert.equal(await keyOf(run(cfg, args, master, 'client-a')), 'time.err.notYours')
+    assert.equal(await keyOf(run(cfg, args, master, null)), 'time.err.notYours')
+  }
+  const refused = await as(master, 'client-a', ['edit', inB.id, '--minutes', '30'])
+  assert.deepEqual([refused.ok, refused.error], [false, 'notYours'])
+  assert.match(refused.message, /the master of lane personal can change it; use --force only when the owner asked/)
+  // a plain session, and a session whose name only looks like one, none
+  for (const name of ['Session two', 'Client-a-masterful'])
+    assert.equal(
+      await keyOf(run(cfg, ['edit', inA.id, '--minutes', '30'], { key: 's2', name }, 'client-a')),
+      'time.err.notYours',
+    )
+  // --force as before
+  assert.equal(
+    (await as({ key: 's2', name: 'Session two' }, 'client-a', ['edit', inB.id, '--minutes', '20', '--force'])).seconds,
+    1200,
+  )
+  // Billing-master: every lane, whatever its card's lane
+  const billing: Actor = { key: 'b1', name: 'Billing-master' }
+  assert.equal((await as(billing, 'client-a', ['edit', inB.id, '--minutes', '45'])).seconds, 2700)
+  assert.equal((await as(billing, null, ['move', inA.id, '2026-10-29'])).date, '2026-10-29')
+  // the journal names the master that changed the entry, the entry keeps its writer
+  const db = openDb()
+  assert.ok(db)
+  const rows = db.db
+    .query("SELECT by, op, after FROM journal WHERE store = 'time' AND ref = ? ORDER BY seq")
+    .all(inA.id) as {
+    by: string
+    op: string
+    after: string
+  }[]
+  db.close()
+  assert.deepEqual(
+    rows.map(r => r.op),
+    ['add', 'edit', 'move', 'remove', 'restore', 'move'],
+  )
+  assert.deepEqual(
+    rows.slice(1, 5).map(r => JSON.parse(r.by)),
+    Array(4).fill(master),
+  )
+  assert.deepEqual(JSON.parse(rows[5]?.by ?? ''), billing)
+  assert.deepEqual(JSON.parse(rows[5]?.after ?? '').by, me)
+})
+
 test('`--` ends the flags; a time a day ahead or a year back is asked about', async () => {
   const { cfg } = await setUp()
   // after `--` every word is the description's, --json too
@@ -1093,4 +1168,61 @@ test('a project entered nowhere ([]): nothing of it to enter, posted nowhere; a 
     changed.map((e: { id: string }) => e.id),
     [support.id],
   )
+})
+
+test('--future accepts a start up to 366 days ahead on add, edit and move; without it the refusal stays and names --future', async () => {
+  const { cfg } = await setUp()
+  const aheadArgs = [
+    'add',
+    '--project',
+    'Support',
+    '--start',
+    '2026-11-05 10:00',
+    '--hours',
+    '3.5',
+    '--billable',
+    'Case 10001 X: planned',
+  ]
+  try {
+    await run(cfg, aheadArgs)
+    assert.fail('expected range refusal')
+  } catch (err) {
+    assert.ok(err instanceof TimeError)
+    assert.equal(err.key, 'time.err.whenRange')
+    assert.match(err.message, /--future/)
+  }
+  assert.match(translator('ru')('time.err.whenRange', { value: '2026-11-05' }), /--future/)
+
+  const made = await jsonOf(cfg, ['add', '--future', ...aheadArgs.slice(1)])
+  assert.equal(made.date, '2026-11-05')
+  assert.deepEqual(made.posts, [])
+  assert.equal((await jsonOf(cfg, ['list', '--from', '2026-11-05', '--to', '2026-11-05'])).length, 1)
+  assert.deepEqual((await jsonOf(cfg, ['day', '2026-10-29'])).days, [])
+
+  assert.equal(
+    await keyOf(
+      run(cfg, ['add', '--future', '--project', 'Support', '--start', '2062-01-01T09:00:00Z', '--minutes', '15', 'X']),
+    ),
+    'time.err.whenRange',
+  )
+  assert.equal(
+    await keyOf(
+      run(cfg, ['add', '--future', '--project', 'Support', '--start', '2025-01-01T09:00:00Z', '--minutes', '15', 'X']),
+    ),
+    'time.err.whenRange',
+  )
+
+  assert.equal(await keyOf(run(cfg, ['edit', made.id, '--start', '2026-11-06 09:00'])), 'time.err.whenRange')
+  const edited = await jsonOf(cfg, ['edit', made.id, '--future', '--start', '2026-11-06 09:00'])
+  assert.equal(edited.date, '2026-11-06')
+
+  assert.equal(await keyOf(run(cfg, ['move', made.id, '2026-11-07'])), 'time.err.whenRange')
+  const moved = await jsonOf(cfg, ['move', made.id, '2026-11-07', '--future'])
+  assert.equal(moved.date, '2026-11-07')
+  assert.equal(await keyOf(run(cfg, ['move', made.id, '2025-01-01', '--future'])), 'time.err.whenRange')
+
+  for (const sub of ['add', 'edit', 'move']) {
+    const lines = await run(cfg, [sub, '--help'])
+    assert.match(lines.join('\n'), /--future/, sub)
+  }
 })

@@ -15,7 +15,8 @@ import { repairAgyStatusLine } from '../adapters/agy-hooks.ts'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { agyProcessIn } from '../adapters/agy-processes.ts'
 import { listArchive } from '../adapters/archive-store.ts'
-import { allCards, readCard } from '../adapters/cards.ts'
+import { allCards, isProjectMaster, readCard } from '../adapters/cards.ts'
+import { clearMoves, finishClearMove } from '../adapters/claude-clear.ts'
 import {
   editNodes,
   editNodesAdding,
@@ -114,6 +115,7 @@ import {
   withNodeLanes,
 } from '../core/board-slices.ts'
 import { NODE_PROGRAMS } from '../core/bundle.ts'
+import { chainOf } from '../core/card-chain.ts'
 import { itemLane } from '../core/categories.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { journalConfig } from '../core/journal.ts'
@@ -205,7 +207,7 @@ import { createBoardEvents } from '../services/board-events.ts'
 import { type BrowserViewService, createBrowserView } from '../services/browser-view.ts'
 import { createCalendarSync } from '../services/calendar.ts'
 import { createCalendarReminders } from '../services/calendar-reminders.ts'
-import { cardRekeyFile, finishCardRekey } from '../services/card-rekey.ts'
+import { cardRekeyFile, finishCardRekey, rekeyCard } from '../services/card-rekey.ts'
 import { caseItems, liveOf } from '../services/case-sessions.ts'
 import { dayWatchTick } from '../services/day-watches.ts'
 import { decisionsPayload, nodeItemsDecisions } from '../services/decisions.ts'
@@ -352,6 +354,7 @@ import { presenceRoutes } from './routes/presence.ts'
 import { remoteRoutes } from './routes/remote.ts'
 import { nodeRevealAnswer, revealRoute, revealState } from './routes/reveal.ts'
 import { scheduleRoute } from './routes/schedule.ts'
+import { seasonsRoute } from './routes/seasons.ts'
 import { secretsRoutes } from './routes/secrets.ts'
 import { selfUpdateRoutes } from './routes/self-update.ts'
 import { sessionRoutes } from './routes/session.ts'
@@ -1628,6 +1631,24 @@ export async function startServer({
     const again = (ms: number): void => {
       if (switchLooking) switchLook = setTimeout(lookAtSwitches, Math.max(1, Math.min(ms, switchLookMs)))
     }
+    try {
+      let changed = false
+      for (const move of clearMoves()) {
+        const { from, to, at } = move
+        const recorded = chainOf(readCard(to))?.some(link => link.session === from)
+        if (!recorded && isProjectMaster(from)) {
+          const profile = readCard(from)?.profile
+          const side = { provider: 'claude', ...(profile && { profile }) }
+          const result = rekeyCard(rekeyCtx, { from, to, at, source: side, target: side })
+          if (!result.ok) continue
+          changed = true
+        }
+        finishClearMove(move)
+      }
+      if (changed) refresh()
+    } catch (err) {
+      log(`claude clear: ${messageOf(err)}`)
+    }
     const there = existsSync(switchesDir())
     movesShown.seen(there)
     if (!there) {
@@ -1840,6 +1861,7 @@ export async function startServer({
     }),
     // The calendar (#328): every source's events in a window, Sync, the board's own events; Settings → Calendar here only.
     ...calendarRoutes(cfg, calendar, { reminders, events, shown: eventsShown }),
+    seasonsRoute(),
     // Settings → Backup… (#233): the passphrase, the targets, the server's setup; this computer only.
     ...backupRoutes({
       cfg,
@@ -2579,7 +2601,7 @@ export async function startServer({
           home: homedir(),
         }),
     })
-    const nodeStore = createNodeStore()
+    const nodeStore = createNodeStore({ log })
     doorStore = nodeStore
     const nodeJoin = createNodeJoinStore()
     const nodeHandover = createNodeHandover({
@@ -2615,6 +2637,7 @@ export async function startServer({
       // profile bundle its master sends (#506) and a secret given to one of its sinks (#507).
       doorRoutes: nodeDoorRoutes({
         status: () => status.answer(),
+        agyInputAt: deps.agy.userInputAt,
         workdeskReminder: workdeskNodeReminderDoor(deps),
         launch: body => nodeLaunch.answer(body),
         bundle: nodeBundle,

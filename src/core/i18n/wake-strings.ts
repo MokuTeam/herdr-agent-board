@@ -33,11 +33,17 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'wake.telegram.connected': 'connected to {host}',
     'wake.telegram.none': 'no tg-mcp set up',
     'wake.telegram.error': 'last poll: {error}',
+    'wake.resumeLarge': 'Resuming a large session',
+    'wake.resumeLarge.hint': 'the answer when Claude Code asks',
+    'wake.resumeLarge.summary': 'From summary',
+    'wake.resumeLarge.full': 'Full',
+    'wake.resumeLarge.ask': 'Ask me',
     // why a switch's value is refused (adapters/config-file.ts editWake, err.wakeSetting's {why})
     'wake.why.onOff': 'on or off',
     'wake.why.minutes': 'a whole number of minutes, 1 or more',
     'wake.why.mode': 'auto or off',
     'wake.why.names': 'a list of names',
+    'wake.why.resumeLarge': 'summary, full or ask',
     // Task 4.3: the board's own wake and the refusals
     'err.wakeOff': 'Sleep and wake is off (Settings → Sleep and wake…)',
     'err.wakeBusy': 'Wake is slow to answer and may be waking {name} already; try again in a minute',
@@ -149,6 +155,12 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     ],
     'setup.wake.takenOverFix':
       'Turn them on in Settings → Sleep and wake… when you want them; this note goes once it was seen there.',
+    'setup.wake.restored': 'A wake session file was damaged: wake started from its last good copy',
+    'setup.wake.forgot': 'A wake session file was damaged with no good copy: wake started with none of its sessions',
+    'setup.wake.setAsideDetail': 'The damaged file is kept as {files}.',
+    'setup.wake.restoredFix': 'The copy is one save older. Check the sleeping sessions, then delete the damaged file.',
+    'setup.wake.forgotFix':
+      'Bring a forgotten session back with spawn-agent --resume <session id>, then delete the damaged file.',
   },
   ru: {
     // Task 4.1: Settings → Sleep and wake…, its state and switches
@@ -186,11 +198,17 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'wake.telegram.connected': 'подключено к {host}',
     'wake.telegram.none': 'tg-mcp не настроен',
     'wake.telegram.error': 'последний опрос: {error}',
+    'wake.resumeLarge': 'Возобновление большой сессии',
+    'wake.resumeLarge.hint': 'что отвечать, когда Claude Code спрашивает',
+    'wake.resumeLarge.summary': 'Из сводки',
+    'wake.resumeLarge.full': 'Целиком',
+    'wake.resumeLarge.ask': 'Спрашивать',
     // why a switch's value is refused (adapters/config-file.ts editWake, err.wakeSetting's {why})
     'wake.why.onOff': 'включено или выключено',
     'wake.why.minutes': 'целое число минут, от 1',
     'wake.why.mode': 'auto или off',
     'wake.why.names': 'список имён',
+    'wake.why.resumeLarge': 'summary, full или ask',
     // Task 4.3: the board's own wake and the refusals
     'err.wakeOff': 'Сон и пробуждение выключены (Настройки → Сон и пробуждение…)',
     'err.wakeBusy': 'Пробуждение долго не отвечает и, возможно, уже будит {name}; попробуй через минуту',
@@ -308,5 +326,11 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     ],
     'setup.wake.takenOverFix':
       'Включи их в Настройки → Сон и пробуждение…, когда понадобятся; это сообщение пропадёт, когда его там увидят.',
+    'setup.wake.restored': 'Файл сессий wake был повреждён: wake запустился из последней хорошей копии',
+    'setup.wake.forgot': 'Файл сессий wake был повреждён, хорошей копии нет: wake запустился без этих сессий',
+    'setup.wake.setAsideDetail': 'Повреждённый файл сохранён как {files}.',
+    'setup.wake.restoredFix': 'Копия на одно сохранение старше. Проверь спящие сессии, потом удали повреждённый файл.',
+    'setup.wake.forgotFix':
+      'Забытую сессию вернёт spawn-agent --resume <id сессии>; после этого удали повреждённый файл.',
   },
 }

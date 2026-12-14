@@ -39,7 +39,7 @@ import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
 import { fieldProblem, type TunnelField } from '../core/tunnel.ts'
 import type { Category, Config } from '../core/types.ts'
-import { wakeConfig } from '../core/wake/config.ts'
+import { RESUME_LARGE, wakeConfig } from '../core/wake/config.ts'
 import {
   applyVerifyPatch,
   isThreadMode,
@@ -893,7 +893,7 @@ const wakeRefusal = (field: string, why: string): EditResult => ({
 /**
  * Change the Sleep and wake panel's switches in config.json's `wake` section (#119): { on?: boolean;
  * reaper?: { enabled?: boolean; idleMinutes?: number; exclude?: string[] }; telegram?: 'auto' |
- * 'off' }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
+ * 'off'; resumeLarge?: 'summary' | 'full' | 'ask' }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
  * `false`, or a section of another type, first becomes { enabled } as it reads now. A value of the
  * wrong kind refuses the whole edit, and config.json stays as it was. The running board and wake
  * pick the change up as any edit (liveConfig).
@@ -920,6 +920,8 @@ export function editWake(body: unknown): EditResult {
   }
   if (b.telegram !== undefined && b.telegram !== 'auto' && b.telegram !== 'off')
     return wakeRefusal('wake.telegram', 'wake.why.mode')
+  if (b.resumeLarge !== undefined && !RESUME_LARGE.some(m => m === b.resumeLarge))
+    return wakeRefusal('wake.resumeLarge', 'wake.why.resumeLarge')
 
   return editConfig(raw => {
     const section: Raw = isRecord(raw.wake)
@@ -930,6 +932,7 @@ export function editWake(body: unknown): EditResult {
     if (typeof b.on === 'boolean') section.enabled = b.on
     if (reaper) section.reaper = { ...(isRecord(section.reaper) ? section.reaper : {}), ...reaper }
     if (b.telegram !== undefined) section.telegram = b.telegram
+    if (b.resumeLarge !== undefined) section.resumeLarge = b.resumeLarge
     raw.wake = section
     return { ok: true }
   })

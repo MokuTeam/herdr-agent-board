@@ -428,6 +428,7 @@ test('a change saved in part (the edit in, the move refused) is not called a cha
   expect(after?.description).toBe('Case 10001 X: worded better')
   expect(after?.rev).toBe(made.entry.rev + 1)
   expect(q('.time-stale')).toBeNull()
+  expect(q('.time-future')).toBeNull()
   expect(q('.time-editor p.access-problem[role=alert]')?.textContent).toMatch(/a year back/)
   expect(q('.time-editor input[type=date]').value).toBe('2024-01-01')
   mounted.delete(root)
@@ -1030,3 +1031,46 @@ test('an entry on a project retired since, its client with no project offered: i
     ['Old', 'Case 10001 X: corrected'],
   ])
 })
+
+test('a date days ahead offers Save anyway on add and move, and saves when clicked', async () => {
+  const s = await setup()
+  const futureDay = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10)
+  const urlOf = (date: string) => `/api/time?date=${date}`
+  const storedAt = async (date: string) =>
+    ((await (await fetch(urlOf(date))).json()) as { entries: { description: string; date: string }[] }).entries
+
+  const root = await mount(1)
+  await click(q('.time-add-open'))
+  await setValue(q('.time-editor textarea'), 'Case 10001 X: Monday work')
+  await setValue(q('.time-editor input[type=date]'), futureDay)
+  await submit()
+  await settle(600)
+  expect(q('.time-future')).toBeTruthy()
+  expect(q('.time-future span')?.textContent).toMatch(/more than a day ahead/)
+  expect(q('.time-future button')?.textContent).toBe('Save anyway')
+  expect(await storedAt(futureDay)).toEqual([])
+
+  await click(q('.time-future button'))
+  await settle(600)
+  expect(q('.time-editor')).toBeNull()
+  expect((await storedAt(futureDay)).map(e => [e.date, e.description])).toEqual([
+    [futureDay, 'Case 10001 X: Monday work'],
+  ])
+
+  await s.entry()
+  await act(async () => root.render(view(2)))
+  await settle()
+  await click(q('.time-open'))
+  await setValue(q('.time-editor input[type=date]'), futureDay)
+  await submit()
+  await settle(600)
+  expect(q('.time-future')).toBeTruthy()
+  expect(q('.time-future button')?.textContent).toBe('Save anyway')
+  expect((await s.stored()).length).toBe(1)
+
+  await click(q('.time-future button'))
+  await settle(600)
+  expect(q('.time-editor')).toBeNull()
+  expect(await s.stored()).toEqual([])
+  expect((await storedAt(futureDay)).length).toBe(2)
+}, 90_000)

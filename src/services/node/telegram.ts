@@ -147,6 +147,7 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
                 tabs,
                 follow,
                 timeoutMs: wake.wakeTimeoutSec * 1000,
+                resumeLarge: wake.resumeLarge,
                 platform,
                 timing,
                 reuseLive: true,

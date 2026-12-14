@@ -26,6 +26,8 @@ export interface DoorRoute {
   door?: true
 }
 
+export const AGY_CONTINUATION_RECEIPT = '/api/node/agy-continuation-receipt'
+
 /** A session's key in the path as it came: one segment, percent-encoded. */
 const KEY = '[^/]+'
 /** A Claude session id in a move's path (#616). */
@@ -80,6 +82,7 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|dismiss)$/ },
   // The node's facts (6.3) and a start from the master (6.4), on this door only.
   { method: 'GET', path: '/api/node/status', door: true },
+  { method: 'POST', path: AGY_CONTINUATION_RECEIPT, door: true },
   { method: 'POST', path: WORKDESK_NODE_REMINDER, door: true },
   { method: 'GET', path: WORKDESK_NODE_SESSIONS, door: true },
   { method: 'POST', path: '/api/node/launch', door: true },

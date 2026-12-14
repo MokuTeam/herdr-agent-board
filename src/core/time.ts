@@ -70,6 +70,10 @@ export interface TimeClient {
 export interface TimeConfig {
   zone: string
   excludeTags: string[]
+  /** Sessions whose name matches (a regex source, case aside) change other sessions' entries of their own lane; null: none. */
+  masterPattern: string | null
+  /** Sessions with one of these names change other sessions' entries of every lane. */
+  billingMasters: string[]
   /** The lanes that take time, by lane id; null: every lane, any project. */
   clients: Record<string, TimeClient> | null
   /** What does not check out; none: the config is as written. */
@@ -101,6 +105,10 @@ export interface TimeProblem {
 /** The problems as one line: "time.zone: … ; time.clients.x.billing[0].round: …". */
 export const problemsText = (ps: readonly TimeProblem[], tr: Translator): string =>
   ps.map(p => `${p.at}: ${tr(`time.problem.${p.why}`, { value: p.value ?? '' })}`).join('; ')
+
+/** A lane's master: a session named Centium-master, PowerFactors-master, Legacy-master or just master. */
+export const DEFAULT_MASTER_PATTERN = '(^|[-\\s])master$'
+export const DEFAULT_BILLING_MASTERS = ['Billing-master']
 
 /** A case number of five digits, or a ticket key such as ABC-123 (a client with other text before its case sets its own `ref`). */
 export const DEFAULT_REF = '\\b([A-Z][A-Z0-9]+-\\d+|\\d{5})\\b'
@@ -145,7 +153,7 @@ function goodRegex(source: string): boolean {
   }
 }
 
-const TIME_KEYS = ['on', 'zone', 'excludeTags', 'clients']
+const TIME_KEYS = ['on', 'zone', 'excludeTags', 'masterPattern', 'billingMasters', 'clients']
 const CLIENT_KEYS = [
   'on',
   'projects',
@@ -286,7 +294,15 @@ function onOf(v: unknown, at: string, problems: TimeProblem[]): boolean {
 export function timeConfig(raw: unknown): TimeConfig | null {
   if (raw !== true && !isObject(raw)) return null
   const problems: TimeProblem[] = []
-  if (raw === true) return { zone: localZone(), excludeTags: ['deferred'], clients: null, problems }
+  if (raw === true)
+    return {
+      zone: localZone(),
+      excludeTags: ['deferred'],
+      masterPattern: DEFAULT_MASTER_PATTERN,
+      billingMasters: DEFAULT_BILLING_MASTERS,
+      clients: null,
+      problems,
+    }
   const c = raw as Record<string, unknown>
   if (c.on === false) return null
   onOf(c.on, 'time.on', problems)
@@ -300,6 +316,20 @@ export function timeConfig(raw: unknown): TimeConfig | null {
     c.excludeTags === undefined
       ? ['deferred']
       : [...new Set((strings(c.excludeTags, 'time.excludeTags', problems) ?? []).map(cleanTag).filter(Boolean))]
+  // a pattern that does not compile (or is empty, which fits every name) makes no lane master
+  let masterPattern: string | null = DEFAULT_MASTER_PATTERN
+  if (c.masterPattern !== undefined) {
+    masterPattern = null
+    if (typeof c.masterPattern !== 'string' || !text(c.masterPattern))
+      problems.push({ at: 'time.masterPattern', why: 'type', value: shown(c.masterPattern) })
+    else if (!goodRegex(text(c.masterPattern)))
+      problems.push({ at: 'time.masterPattern', why: 'regex', value: text(c.masterPattern) })
+    else masterPattern = text(c.masterPattern)
+  }
+  const billingMasters =
+    c.billingMasters === undefined
+      ? DEFAULT_BILLING_MASTERS
+      : [...new Set(strings(c.billingMasters, 'time.billingMasters', problems) ?? [])]
   let clients: TimeConfig['clients'] = null
   if (c.clients !== undefined && !isObject(c.clients))
     problems.push({ at: 'time.clients', why: 'type', value: shown(c.clients) })
@@ -356,7 +386,19 @@ export function timeConfig(raw: unknown): TimeConfig | null {
       clients[id] = { on, projects, retired, ref, zone: own, billing, billable, nonBillable, systems, projectSystems }
     }
   }
-  return { zone, excludeTags, clients, problems }
+  return { zone, excludeTags, masterPattern, billingMasters, clients, problems }
+}
+
+/**
+ * Whether a session may change other sessions' entries of `client` without `--force`: one named in
+ * `billingMasters` for every lane, one whose name fits `masterPattern` for the lane it works in
+ * (`lane`, its card's) only. The owner and the import need no say.
+ */
+export function isMaster(c: TimeConfig, actor: Actor, lane: string | null, client: string): boolean {
+  if (typeof actor === 'string') return false
+  const name = actor.name.trim()
+  if (c.billingMasters.some(n => n.toLowerCase() === name.toLowerCase())) return true
+  return !!name && !!c.masterPattern && lane === client && new RegExp(c.masterPattern, 'i').test(name)
 }
 
 /** A client's settings, or why it takes no time (a text key). */
@@ -574,12 +616,18 @@ export function parseWhen(s: string, now: number = Date.now(), o: { yesterday?: 
   return null
 }
 
-/** How far from now an entry's time may be: a day ahead, a year back. */
+/** How far from now an entry's time may be: a day ahead (366 days with explicit future), a year back. */
 export const AHEAD_MS = 86_400_000
+export const FUTURE_AHEAD_MS = 366 * 86_400_000
 export const BACK_MS = 366 * 86_400_000
 
-/** Whether an instant is one an entry may have: not more than a day ahead, nor a year back. */
-export const plausible = (at: number, now: number = Date.now()): boolean => at <= now + AHEAD_MS && at >= now - BACK_MS
+/** Whether an instant is one an entry may have: not more than a day ahead (or 366 days with `future`), nor a year back. */
+export const plausible = (at: number, now: number = Date.now(), future = false): boolean =>
+  at <= now + (future ? FUTURE_AHEAD_MS : AHEAD_MS) && at >= now - BACK_MS
+
+/** Whether a work date is one an entry may move to: up to a day ahead (366 with `future`), a year back. */
+export const plausibleDate = (date: string, today: string, future = false): boolean =>
+  date <= addDays(today, future ? 366 : 1) && date >= addDays(today, -366)
 
 /** An instant as the store keeps it: UTC to the second. */
 export const isoOf = (at: number): string => new Date(Math.floor(at / 1000) * 1000).toISOString().replace('.000Z', 'Z')

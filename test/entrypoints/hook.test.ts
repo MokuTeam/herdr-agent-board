@@ -9,7 +9,7 @@ import { sameDir } from '../../src/core/launch/names.ts'
 import { promptOf } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { threadsBrief, threadsConfig } from '../../src/core/work-threads.ts'
-import { unusedPort } from '../support/board-server.ts'
+import { serveBoard, unusedPort } from '../support/board-server.ts'
 import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { notification } from '../support/task-notification.ts'
 
@@ -103,6 +103,56 @@ test('SessionStart where herdr says it is the host: the brief tells the session 
   })
   assert.equal(out, context('SessionStart', text))
   assert.match(text, /runs in herdr, in pane w1:p3 \(tab w1:t2, workspace w1\)\..*herdr-agents skill/)
+})
+
+test('#1236 a native Claude clear rekeys only the master in the same terminal and profile', async () => {
+  const box = await sandbox()
+  englishConfig(box)
+  const master = '96dae8a6-31d8-4c8c-82db-d76fedb63c57'
+  const next = 'acf44d3b-8eb9-4303-9a7f-d2ede569ac0e'
+  const worker = 'ae81feed-8680-41bd-b3cd-49a560b08537'
+  const other = '677faf41-6e82-48af-a3ff-189833357961'
+  const reused = '797faf41-6e82-48af-a3ff-189833357962'
+  const changedProfile = '897faf41-6e82-48af-a3ff-189833357963'
+  const env = { HERDR_ENV: '1', PATH: `${box.env.PATH}${delimiter}${process.env.PATH ?? ''}` }
+  const inTerminal = (sid: string, terminal: string) =>
+    box.state({
+      'agent get': { result: { agent: { agent: 'claude', agent_session: { value: sid }, terminal_id: terminal } } },
+    })
+  const end = (sid: string, pane: string) =>
+    runHook(box, { ...sessionStart(box, sid), hook_event_name: 'SessionEnd', reason: 'clear' }, pane, env)
+  const clear = (sid: string, pane: string) => runHook(box, { ...sessionStart(box, sid), source: 'clear' }, pane, env)
+  putCard(box, { key: master, teamMaster: true, name: 'Renamed project master', category: 'acme' })
+  putCard(box, { key: worker, name: 'Renamed project master', category: 'acme' })
+  inTerminal(master, 'terminal-master')
+  await end(master, 'w1:p1')
+  inTerminal(reused, 'reused-pane-other-terminal')
+  await clear(reused, 'w1:p1')
+  expect(cardOf(box, reused)?.teamMaster).toBeUndefined()
+  inTerminal(changedProfile, 'terminal-master')
+  await runHook(box, { ...sessionStart(box, changedProfile), source: 'clear' }, 'w1:p1', {
+    ...env,
+    CLAUDE_CONFIG_DIR: profileFolder(box, '.claude extra'),
+  })
+  expect(cardOf(box, changedProfile)?.teamMaster).toBeUndefined()
+  inTerminal(worker, 'terminal-worker')
+  await end(worker, 'w1:p2')
+  inTerminal(other, 'terminal-worker')
+  await clear(other, 'w1:p2')
+  expect(cardOf(box, other)?.teamMaster).toBeUndefined()
+  inTerminal(next, 'terminal-master')
+  await clear(next, 'w1:p1')
+  await serveBoard(box, {}, { BOARD_SWITCH_LOOK_MS: '20' })
+  await until(() => cardOf(box, next)?.teamMaster === true)
+  expect(cardOf(box, next)).toMatchObject({
+    name: 'Renamed project master',
+    category: 'acme',
+    chain: [
+      { provider: 'claude', session: master },
+      { provider: 'claude', session: next },
+    ],
+  })
+  expect(cardOf(box, master)).toBeNull()
 })
 
 test('UserPromptSubmit: the brief once for a session briefed by an older version, then the wait reminder', async () => {

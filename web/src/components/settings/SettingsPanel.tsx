@@ -56,16 +56,10 @@ import { classNames } from '../class-names.ts'
 import { ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { setBellsEnabled, useBellsEnabled } from '../SleighBells.tsx'
-import {
-  setIciclesEnabled,
-  setSnowEnabled,
-  setSnowFull,
-  useIciclesEnabled,
-  useSnowEnabled,
-  useSnowLight,
-} from '../SnowCanvas.tsx'
 import { OwnerServices } from './OwnerServices.tsx'
+import { SeasonSettings } from './SeasonSettings.tsx'
 import { Segmented } from './Segmented.tsx'
+import { Switch } from './Switch.tsx'
 import { VerifySettings } from './VerifySettings.tsx'
 
 export type SettingsSection = 'display' | 'board' | 'features' | 'integrations' | 'system'
@@ -101,30 +95,6 @@ const crossFade = (): ((apply: () => void) => unknown) | undefined =>
 const spawnChoices = (key: SpawnNumber, now: number): number[] => {
   const list: number[] = [...SPAWN_CHOICES[key]]
   return list.includes(now) ? list : [now, ...list]
-}
-
-function Switch({
-  checked,
-  disabled,
-  label,
-  onToggle,
-}: {
-  checked: boolean
-  disabled?: boolean
-  label: string
-  onToggle(): void
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      className={classNames('set-switch', checked && 'on')}
-      onClick={onToggle}
-    />
-  )
 }
 
 /**
@@ -246,9 +216,6 @@ export function SettingsPanel({
   const t = useT()
   const { choose } = useLanguage()
   const { data, ui, canEdit, dispatch, toast, now } = useBoardContext()
-  const snowOn = useSnowEnabled()
-  const iciclesOn = useIciclesEnabled()
-  const snowLight = useSnowLight()
   const bellsOn = useBellsEnabled()
   const place = usePanelPlace()
   const [ownerServicesOpen, showOwnerServices] = useState(false)
@@ -609,37 +576,6 @@ export function SettingsPanel({
                 </div>
                 <div className="set-row">
                   <div className="set-lbl">
-                    <b>{t('set.snow')}</b>
-                    <small>{t('set.snow.note')}</small>
-                  </div>
-                  <Switch checked={snowOn} label={t('set.snow')} onToggle={() => setSnowEnabled(!snowOn)} />
-                </div>
-                <div className="set-row">
-                  <div className="set-lbl">
-                    <b>{t('set.icicles')}</b>
-                    <small>{t('set.icicles.note')}</small>
-                  </div>
-                  <Switch
-                    checked={snowOn && iciclesOn}
-                    disabled={!snowOn}
-                    label={t('set.icicles')}
-                    onToggle={() => setIciclesEnabled(!iciclesOn)}
-                  />
-                </div>
-                <div className="set-row">
-                  <div className="set-lbl">
-                    <b>{t('set.snowFull')}</b>
-                    <small>{t('set.snowFull.note')}</small>
-                  </div>
-                  <Switch
-                    checked={snowOn && !snowLight}
-                    disabled={!snowOn}
-                    label={t('set.snowFull')}
-                    onToggle={() => setSnowFull(snowLight)}
-                  />
-                </div>
-                <div className="set-row">
-                  <div className="set-lbl">
                     <b>{t('set.bells')}</b>
                     <small>{t('set.bells.note')}</small>
                   </div>
@@ -667,6 +603,7 @@ export function SettingsPanel({
                   </div>
                 )}
               </div>
+              <SeasonSettings />
             </section>
           )}
 

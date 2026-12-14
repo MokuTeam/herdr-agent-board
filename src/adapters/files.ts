@@ -398,8 +398,14 @@ export function openCommand(
   how: 'open' | 'reveal' = 'open',
   platform: string = process.platform,
 ): [string, string[]] {
-  if (platform === 'win32')
-    return how === 'reveal' ? ['explorer.exe', [`/select,${target}`]] : ['explorer.exe', [target]]
+  if (platform === 'win32') {
+    if (how === 'reveal') return ['explorer.exe', [`/select,${target}`]]
+    // explorer.exe splits arguments on commas and mangles query strings on real join URLs;
+    // rundll32 parses only its first argument and hands the full URL to FileProtocolHandler.
+    return /^https?:\/\//i.test(target)
+      ? ['rundll32.exe', ['url.dll,FileProtocolHandler', target]]
+      : ['explorer.exe', [target]]
+  }
   if (platform === 'darwin') return how === 'reveal' ? ['open', ['-R', target]] : ['open', [target]]
   return ['xdg-open', [how === 'reveal' ? dirname(target) : target]]
 }

@@ -1,7 +1,7 @@
 // What the board shows of wake (#119): its state line, in the payload and the panel (phones read it
 // too), and the panel's settings (GET /api/wake). One type for the server and the page.
 import type { WakeHooksState } from '../install-plan.ts'
-import type { ReaperConfig, TelegramMode } from './config.ts'
+import type { ReaperConfig, ResumeLarge, TelegramMode } from './config.ts'
 import type { TelegramStatus, WakeState } from './status.ts'
 
 export interface WakeView {
@@ -61,6 +61,8 @@ export interface WakeHooksView {
 export interface WakeSettingsView {
   reaper: ReaperConfig
   telegram: TelegramMode
+  /** What the board answers to Claude's large-session resume question (#1226). */
+  resumeLarge: ResumeLarge
   /** tg-mcp's host and port (plus token source name when expanded), when Telegram's url and token are found; never the token. */
   found: { host: string; tokenSource?: string } | null
   /** Telegram's last poll error, as wake answers it. */

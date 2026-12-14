@@ -104,6 +104,7 @@ import { SWITCH_AGENTS, switchProfileOf, switchScheduled } from '../core/switch-
 import { hasUnprintable } from '../core/team.ts'
 import type { Card } from '../core/types.ts'
 import { agySleeperPane, agyWakeLine } from '../core/wake/agy.ts'
+import type { ResumeLarge } from '../core/wake/config.ts'
 import type { WakeMode } from '../core/wake/mode.ts'
 import { clearKeyFor, plainProfile, wakeLine } from '../core/wake/rules.ts'
 import { isFreed } from '../core/wake/sessions.ts'
@@ -161,6 +162,8 @@ export interface SwitchPorts extends SwitchBase {
   reading: FileLinesOptions
   /** How much of a conversation agy shows its model (AGY_VIEW_LIMIT); a test's own. */
   agyViewLimit?: number
+  /** config.json's `wake.resumeLarge`, for a Claude target that asks (#1226); none: left to the owner. */
+  resumeLarge?: ResumeLarge
   /** agy in a pane; and wake's new tabs (AgyOps is a TabOps), where a sleeper's pane was closed (#1129). */
   agyOps: AgyOps
   readCard(key: string): Card | null
@@ -906,7 +909,7 @@ async function targetUp(p: SwitchPorts, pane: string, target: MoveSide, trust: b
     const left = Math.max(1, deadline - p.now())
     const got =
       target.agent === CLAUDE_AGENT
-        ? await waitReady(p.io, pane, left, { sleep: pause, now: p.now, log: p.log })
+        ? await waitReady(p.io, pane, left, { sleep: pause, now: p.now, log: p.log, resumeLarge: p.resumeLarge })
         : await waitAgyReady(p.agyOps, pane, target.session, left, { sleep: pause, now: p.now, log: p.log })
     if (got === 'timeout') return false
     if (got === 'ready') {

@@ -116,6 +116,35 @@ describe('createLostAccessMonitor', () => {
     }
   })
 
+  test('AGY quota is tracked without desktop or session notifications', async () => {
+    const tmp = setupTemp()
+    try {
+      const calls: string[] = []
+      const monitor = createLostAccessMonitor({
+        file: tmp.file,
+        log: () => {},
+        cards: () => new Map([['child-1', { key: 'child-1', parent: 'parent-1' }]]),
+        sendNotice: async () => {
+          calls.push('desktop')
+        },
+        deliverToSession: () => {
+          calls.push('session')
+        },
+        onFailedTurn: () => {
+          calls.push('failed turn')
+          return true
+        },
+      })
+      const quota = makeItem({ lostAccess: { ...LIMIT, source: 'agy-quota' } })
+      const parent = makeItem({ key: 'parent-1', day: true })
+      expect(await monitor.observe([quota, parent], NOW)).toBe(false)
+      expect(calls).toEqual([])
+      expect(existsSync(tmp.file)).toBe(true)
+    } finally {
+      tmp.cleanup()
+    }
+  })
+
   test('resolves parent via pane-<id> card ref and links.from, dedupes when day is parent', async () => {
     const tmp = setupTemp()
     try {

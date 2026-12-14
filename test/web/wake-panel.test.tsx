@@ -44,6 +44,7 @@ const CRASHED: WakeView = {
 const SETTINGS: WakeSettingsView = {
   reaper: { enabled: true, idleMinutes: 60, exclude: ['build', 'Проект x 50%'], maxPerRound: 3 },
   telegram: 'auto',
+  resumeLarge: 'summary',
   found: { host: '127.0.0.1:8787' },
   lastError: null,
   log: 'C:\\Users\\Иван Петров\\AppData\\Local\\herdr\\plugins\\agent-board\\wake.log',
@@ -83,6 +84,7 @@ function recorder(): { act: WakeActions; asked: unknown[][] } {
       turn: rec('turn'),
       reaper: rec('reaper'),
       telegram: rec('telegram'),
+      resumeLarge: rec('resumeLarge'),
       start: rec('start'),
       again: rec('again'),
       log: rec('log'),
@@ -210,6 +212,12 @@ describe('the panel as drawn', () => {
       ['Off', 'false'],
     ])
     expect(textOf(find([body], el => hasClass(el, 'wake-telegram-line')))).toBe('connected to 127.0.0.1:8787')
+    const large = find([body], el => hasClass(el, 'wake-resume-large'))
+    expect(findAll([large], el => el.tag === 'button').map(b => [textOf(b), b.attrs.get('aria-pressed')])).toEqual([
+      ['From summary', 'true'],
+      ['Full', 'false'],
+      ['Ask me', 'false'],
+    ])
     // The reaper off: no "after".
     const off = bodyOf({ settings: { ...SETTINGS, reaper: { ...SETTINGS.reaper, enabled: false } } })
     expect(findAll([off], el => hasClass(el, 'wake-reaper-after'))).toEqual([])
@@ -382,6 +390,11 @@ test('the panel’s controls ask for what they say', async () => {
   await side.world.fire(auto, 'click')
   await side.world.fire(off, 'click')
   await side.world.fire(side.pick('.wake-launcher'), 'click')
+  // The large-session answer: the one pressed sends nothing.
+  const [summary, full] = side.el.querySelectorAll('.wake-resume-large button')
+  if (!summary || !full) throw new Error('no answers')
+  await side.world.fire(summary, 'click')
+  await side.world.fire(full, 'click')
   // Install for the profile without wake's hooks.
   await side.world.fire(side.pick('.wake-hooks[data-id="work"] button'), 'click')
   expect(asked).toEqual([
@@ -392,6 +405,7 @@ test('the panel’s controls ask for what they say', async () => {
     ['reaper', { exclude: ['build', '/^tmp/'] }],
     ['telegram', 'off'],
     ['launcher'],
+    ['resumeLarge', 'full'],
     ['install', 'work'],
   ])
 })

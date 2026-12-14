@@ -86,6 +86,8 @@ function claudeProject(box: Sandbox, sessionId = S, toolLen = 400): string {
 const TIME_CFG = {
   zone: 'UTC',
   excludeTags: [] as string[],
+  masterPattern: null,
+  billingMasters: [] as string[],
   problems: [],
   clients: {
     personal: {

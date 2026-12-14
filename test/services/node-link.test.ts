@@ -217,6 +217,28 @@ describe('a direct link to a node board', () => {
   }, 30_000)
 })
 
+test('a node whose masters.json is damaged and has no good copy says so in its hello: refused, no stream asked (#1232)', async () => {
+  const t = fakeClock()
+  const asked: string[] = []
+  const fetch = async (url: string): Promise<Response> => {
+    asked.push(new URL(url).pathname)
+    if (url.endsWith('/api/hello'))
+      return Response.json({ node: { api: 1, id: 'server-1', claimed: true, damaged: 'masters' } })
+    return new Response('', { status: 500 })
+  }
+  const l = linkTo(
+    device('server-1', { kind: 'direct', url: 'http://127.0.0.1:9' }),
+    { token: () => 'T'.repeat(43), clock: t.clock, fetch, random: () => 0.5 },
+    { deadMs: 90_000, statusMs: 30_000, pace: 1 },
+  )
+  await t.advance(0)
+  const s = l.state()
+  expect([s.state, s.reason]).toEqual(['refused', 'masters'])
+  expect(s.detail).toContain("the node's masters.json is damaged")
+  expect(asked).toEqual(['/api/hello'])
+  await l.close()
+})
+
 test('relay and tailnet are not built yet: refused, with no request and no timer to try again', async () => {
   let asked = 0
   for (const link of [

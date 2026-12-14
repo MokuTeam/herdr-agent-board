@@ -6,6 +6,7 @@
 //   scroll strip on phone) + quiet board summary at far right on wide desktop. Folds smoothly on scroll
 //   (useToolbarCollapse + useCollapse), surfacing a compact restore button (#toolbar-peek) in Row 1.
 // - Below Row 2: connection banner, optional workdesk line, and the 5 column heads.
+
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, errorText } from '../api/client.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
@@ -34,6 +35,7 @@ import { DeviceSwitch } from './devices/DeviceSwitch.tsx'
 import { NodeMasterBanner } from './devices/NodeMasterBanner.tsx'
 import { CloseIcon, FilterIcon, JournalIcon, MenuIcon, PhoneIcon, PlusIcon, SearchIcon } from './icons.tsx'
 import { Lanes } from './Lanes.tsx'
+import { LocalConditions } from './LocalConditions.tsx'
 import { NextAttention } from './NextAttention.tsx'
 import { ProfileSwitch } from './ProfileSwitch.tsx'
 import { StatusControl } from './StatusControl.tsx'
@@ -320,6 +322,7 @@ export function Toolbar({
           data-folded={collapse.collapsed ? '' : undefined}
         >
           <Lanes options={lanes} picked={ui.filter} onPick={id => dispatch({ type: 'toggleLane', id })} picks={picks} />
+          <LocalConditions />
           <Summary parts={parts} />
         </div>
       </div>

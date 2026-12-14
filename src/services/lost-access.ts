@@ -90,7 +90,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
       if (opts.onFailedTurn) {
         for (const item of items) {
           const at = item.lostAccess?.at || item.apiErrorAt
-          if (!at || item.sleeping) continue
+          if (!at || item.sleeping || item.lostAccess?.source === 'agy-quota') continue
           try {
             if (await opts.onFailedTurn(item, at)) scheduled = true
           } catch (err) {
@@ -125,7 +125,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           if (!access) continue
           active.set(item.key, lostAccessSignature(access))
           dirty = true
-          if (item.sleeping) continue
+          if (item.sleeping || access.source === 'agy-quota') continue
 
           const label = item.name || item.autoName || item.key.slice(0, 8)
           const line = item.question || lostAccessLine(access, null, t, now)

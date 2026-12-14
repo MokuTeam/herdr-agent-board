@@ -23,6 +23,14 @@ export interface TelegramStatus {
   error?: string
 }
 
+/** A session file of wake's that did not read (#1234, adapters/wake-files.ts setAsideDamaged). */
+export interface SetAside {
+  /** Where the damaged file is kept. */
+  file: string
+  /** true: wake started from the file's last good copy; false: there was none that read. */
+  copy: boolean
+}
+
 export interface WakeStatusFile {
   state: WakeStatusState
   /** When it was written (ms). */
@@ -39,6 +47,8 @@ export interface WakeStatusFile {
   port?: number
   /** The Telegram router's state, as the wake process last wrote it (stale once that process is gone). */
   telegram?: TelegramStatus
+  /** The session files set aside as damaged and still there, oldest first; every other writer keeps it. */
+  setAside?: SetAside[]
 }
 
 const STATES: readonly string[] = ['starting', 'running', 'crashed', 'stopped', 'held', 'portTaken', 'failed']
@@ -48,6 +58,10 @@ const record = (v: unknown): Record<string, unknown> | null =>
 const isState = (v: unknown): v is WakeStatusState => typeof v === 'string' && STATES.includes(v)
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isId = (v: unknown): v is number => Number.isInteger(v) && Number(v) > 0
+const isSetAside = (v: unknown): v is SetAside => {
+  const r = record(v)
+  return r !== null && typeof r.file === 'string' && typeof r.copy === 'boolean'
+}
 const TELEGRAM_STATES: readonly string[] = ['off', 'polling', 'error']
 const isTelegramState = (v: unknown): v is TelegramStatus['state'] =>
   typeof v === 'string' && TELEGRAM_STATES.includes(v)
@@ -70,6 +84,7 @@ export function asWakeStatus(value: unknown): WakeStatusFile | null {
   if (!v || !isState(v.state) || !isTime(v.at)) return null
   const crashes = Array.isArray(v.crashes) ? v.crashes.filter(isTime) : null
   const telegram = asTelegramStatus(v.telegram)
+  const setAside = Array.isArray(v.setAside) ? v.setAside.filter(isSetAside) : []
   return {
     state: v.state,
     at: v.at,
@@ -79,6 +94,7 @@ export function asWakeStatus(value: unknown): WakeStatusFile | null {
     ...(crashes && { crashes }),
     ...(isId(v.port) && Number(v.port) <= 65535 && { port: v.port }),
     ...(telegram && { telegram }),
+    ...(setAside.length > 0 && { setAside }),
   }
 }
 

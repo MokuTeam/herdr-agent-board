@@ -5,7 +5,7 @@
 // by whoever looks next. The folder's lock (json-store.ts withLock) keeps two from taking the last
 // turn at once; one that finds it held looks again at its next poll. A folder that cannot be written
 // holds no one back: the start goes on as before.
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   liveTickets,
@@ -19,7 +19,7 @@ import {
   waitOf,
   waitWords,
 } from '../core/start-gate.ts'
-import { isRecord, lockBusy, renameWithRetry, withLock } from './json-store.ts'
+import { isRecord, lockBusy, renameWithRetry, syncFolder, withLock, writeSynced } from './json-store.ts'
 import { pause } from './pacing.ts'
 import { stateDir } from './paths.ts'
 import { isAlive } from './process.ts'
@@ -57,11 +57,13 @@ function ticketOf(v: unknown): StartTicket | null {
   }
 }
 
-/** A ticket written whole: to a file of its own first, then renamed over its place. */
+/** A ticket written whole: to a file of its own first, handed to the disk, then renamed over its place. */
 function put(dir: string, t: StartTicket): void {
   const tmp = join(dir, `${t.id}.tmp`)
-  writeFileSync(tmp, JSON.stringify(t))
-  renameWithRetry(tmp, join(dir, `${t.id}.json`))
+  const file = join(dir, `${t.id}.json`)
+  writeSynced(tmp, JSON.stringify(t))
+  renameWithRetry(tmp, file)
+  syncFolder(file)
 }
 
 /**

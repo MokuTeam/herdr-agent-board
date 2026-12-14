@@ -33,9 +33,11 @@ import { readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
+import { codexChoiceDialog, startupDialogTitle } from '../../core/dialogs/codex-input.ts'
 import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
@@ -57,8 +59,10 @@ import type { LaunchPlace } from '../../core/placement.ts'
 import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
+import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
+import { largeResume } from '../wake/resume-large.ts'
 import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
@@ -544,6 +548,24 @@ export function launchRunner({
     await openLaunchTab(l, ws, !existing)
   }
 
+  /** Shared wait loop for a confirmed Codex startup/model chooser (#1252). */
+  async function waitPastCodexDialog(l: Launch, pane: string): Promise<void> {
+    let screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+    if (!screen || !codexChoiceDialog(screen)) return
+    l.state = 'waiting'
+    step(l, 'dialog')
+    const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
+    // Once a chooser is confirmed, an unavailable read (!screen) is NOT an answer.
+    while (!screen || codexChoiceDialog(screen)) {
+      if (l.dismissed || l.closed || Date.now() >= deadline)
+        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      await pause(1500)
+      await agentNow(l)
+      screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+    }
+    l.state = 'starting'
+  }
+
   /** Claude's /rename and the first message, once the agent herdr started waits for input. */
   async function nameAndBrief(l: Launch, kind: string): Promise<void> {
     const pane = paneOf(l)
@@ -551,12 +573,19 @@ export function launchRunner({
     let left = false
     if (kind === 'claude' && !l.resume) {
       step(l, 'rename')
+      // Wait out any startup dialog (e.g. Code Mode) BEFORE the first /rename when a message follows;
+      // without a message, skip /rename if a dialog is up so zero input is typed into it (#1252).
+      let skipRename = false
+      if (l.message) await pastDialog(l, pane, 'rename')
+      else skipRename = (await screenNow(pane))?.kind === 'dialog'
       // The name is cosmetic and Claude runs by now: a herdr error here must not mark the launch
       // failed, or a retry would start a second session.
-      const renamed = await claudeRename(pane, l.name).catch(err => {
-        deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
-        return false
-      })
+      const renamed = skipRename
+        ? false
+        : await claudeRename(pane, l.name).catch(err => {
+            deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
+            return false
+          })
       // A /rename Claude did not take may still be in its box: the message would go with it as
       // one, the name eating it (#479). Asked only when no rename showed; a box herdr cannot show
       // (null) is taken for empty, as before. A dialog there is waited out first (pastDialog), and
@@ -573,6 +602,8 @@ export function launchRunner({
     } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
+    } else if (kind === CODEX_AGENT && l.message) {
+      await waitPastCodexDialog(l, pane)
     }
     if (l.message) {
       step(l, 'message')
@@ -602,13 +633,37 @@ export function launchRunner({
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
-    const deadline = Date.now() + limit
+    let deadline = Date.now() + limit
+    const large = resumeOf(l)
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
       const agent = await agentNow(l)
-      if (ready(agent)) return agent
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      if (held) deadline = Math.max(deadline, held)
+      else if (ready(agent)) {
+        if (agent && !agent.session && (agent.kind === CLAUDE_AGENT || agent.kind === CODEX_AGENT)) {
+          const screen = await herdrText(['agent', 'read', paneOf(l), '--source', 'visible', '--ansi'], 3000).catch(
+            () => '',
+          )
+          if (screen && startupDialogTitle(screen, agent.kind)) {
+            if (l.state !== 'waiting') {
+              l.state = 'waiting'
+              step(l, 'dialog')
+            }
+            continue
+          }
+        }
+        return agent
+      }
     }
     throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+  }
+
+  /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
+  function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
+    if (!l.resume && !l.fork) return null
+    const { resumeLarge } = wakeConfig(deps.cfg.wake)
+    return largeResume(cliWakeHerdr, paneOf(l), { resumeLarge, name: l.name, now: Date.now })
   }
 
   /**
@@ -694,9 +749,12 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
+    const large = resumeOf(l)
     while (Date.now() < deadline && !l.dismissed && !l.closed) {
       await pause(1500)
       const agent = await agentNow(l)
+      // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
+      if (agent?.kind === CLAUDE_AGENT && (await large?.step(agent.status))) continue
       if (ready(agent)) {
         l.state = 'starting'
         return agent
@@ -768,6 +826,8 @@ export function launchRunner({
       } catch (err) {
         deps.log(`launch ${l.name}: naming: ${messageOf(err)}`)
       }
+    } else if (kind === CODEX_AGENT && l.message) {
+      await waitPastCodexDialog(l, pane)
     }
     if (l.message) {
       step(l, 'message')
