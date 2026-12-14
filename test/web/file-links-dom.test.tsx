@@ -397,3 +397,35 @@ test('refused /api/open-url preserves new-tab fallback on 403, toast on 409, and
   expect(openedWindows).toEqual([])
   expect(toasts).toEqual([['No fresh data from herdr: sending and going to sessions wait until it is back', true]])
 })
+
+test('concurrent attachment actions share one request, and the next action checks access again', async () => {
+  const { resolveThreadAttachment } = await import('../../web/src/api/files.ts')
+  const { translator } = await import('../../src/core/i18n/translator.ts')
+  const host = await mountLinks(
+    <button type="button" data-thread-file="thread-id" data-attachment="file-id">
+      file
+    </button>,
+  )
+  const chip = host.querySelector('button') as HTMLElement
+  const response = Promise.withResolvers<Response>()
+  const requests: string[] = []
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(`${init?.method} ${String(input)}`)
+    return response.promise
+  }) as typeof fetch
+  const errors: string[] = []
+  const resolve = () => resolveThreadAttachment(chip, translator('en'), message => errors.push(message))
+  const first = resolve()
+  const second = resolve()
+  const route = 'POST /api/threads/thread-id/files/file-id'
+  expect(requests).toEqual([route])
+  response.resolve(Response.json({ path: '/fixture/after.png' }))
+  expect(await Promise.all([first, second])).toEqual(['/fixture/after.png', '/fixture/after.png'])
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(`${init?.method} ${String(input)}`)
+    return Response.json({ error: 'refused' }, { status: 403 })
+  }) as typeof fetch
+  expect(await resolve()).toBeNull()
+  expect(requests).toEqual([route, route])
+  expect(errors).toEqual(['refused'])
+})

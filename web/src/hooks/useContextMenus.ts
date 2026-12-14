@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ColumnId, Item, Translator } from '../../../src/core/types.ts'
 import { api, errorText } from '../api/client.ts'
-import { filesApi } from '../api/files.ts'
+import { filesApi, resolveThreadAttachment } from '../api/files.ts'
 import { focusLaunch } from '../api/launch.ts'
 import { isFocusable, MenuEngine, type MenuSource } from '../components/menu/menu-engine.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -316,6 +316,7 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     sleepers: () => dispatch({ type: 'toggleSleepers' }),
     search: () => document.getElementById('search')?.focus(),
     copy,
+    resolveAttachment: chip => resolveThreadAttachment(chip, deps.t(), text => toast(text, true)),
     openPath: async (path, how, key) => {
       if (!deps.canEdit()) return toast(deps.t()('live.off'), true)
       const error = await filesApi(() => deps.t()).open(path, how, key)

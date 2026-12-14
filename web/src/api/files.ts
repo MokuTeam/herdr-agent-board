@@ -35,6 +35,32 @@ export async function filesPost(path: string, body: unknown, t: Translator): Pro
   }
 }
 
+const pendingAttachments = new Map<string, Promise<Reply>>()
+
+/** Resolve an attachment on demand. Share only in-flight requests so the next action checks access again. */
+export async function resolveThreadAttachment(
+  chip: HTMLElement,
+  t: Translator,
+  error: (message: string) => void,
+): Promise<string | null> {
+  const { threadFile, attachment } = chip.dataset
+  if (!threadFile || !attachment) {
+    error(t('thread.err.file'))
+    return null
+  }
+  const endpoint = `/api/threads/${encodeURIComponent(threadFile)}/files/${encodeURIComponent(attachment)}`
+  let pending = pendingAttachments.get(endpoint)
+  if (!pending) {
+    pending = filesPost(endpoint, undefined, t).finally(() => pendingAttachments.delete(endpoint))
+    pendingAttachments.set(endpoint, pending)
+  }
+  const reply = await pending
+  if (!chip.isConnected) return null
+  if (typeof reply.path === 'string' && reply.path) return reply.path
+  error(typeof reply.error === 'string' ? reply.error : t('thread.err.file'))
+  return null
+}
+
 export function pathInfoOf(value: unknown): PathInfo | null {
   if (!isReply(value) || typeof value.raw !== 'string') return null
   return {

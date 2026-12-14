@@ -2,7 +2,7 @@
 // listeners): a chip (or Enter or Space on it) opens its quick look; any http(s) web link opens in
 // the default browser through the board, else in a new tab (the terminal's links too: it gets openUrl).
 import { useEffect, useState } from 'react'
-import { filesApi, filesPost } from '../api/files.ts'
+import { filesApi, resolveThreadAttachment } from '../api/files.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { remotePage } from '../models/remote-page.ts'
 import { boardLinkOf } from '../models/work-threads.ts'
@@ -76,16 +76,10 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
       void openUrl(href)
     }
     const openChip = async (chip: HTMLElement) => {
-      const { threadFile, attachment } = chip.dataset
-      if (threadFile === undefined) return latest.current.look(targetOf(chip), chip)
+      if (chip.dataset.threadFile === undefined) return latest.current.look(targetOf(chip), chip)
       const { t, board, look } = latest.current
-      if (!attachment) return board.toast(t('thread.err.file'), true)
-      const endpoint = `/api/threads/${encodeURIComponent(threadFile)}/files/${encodeURIComponent(attachment)}`
-      const reply = await filesPost(endpoint, undefined, t)
-      if (!chip.isConnected) return
-      if (typeof reply.path !== 'string' || !reply.path)
-        return board.toast(typeof reply.error === 'string' ? reply.error : t('thread.err.file'), true)
-      look({ path: reply.path, line: null }, chip)
+      const path = await resolveThreadAttachment(chip, t, text => board.toast(text, true))
+      if (path) look({ path, line: null }, chip)
     }
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0) return

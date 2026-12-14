@@ -123,6 +123,8 @@ export interface BoardMenuActions {
   sleepers(): unknown
   search(): unknown
   copy(text: string | null | undefined, done: string): unknown
+  /** Resolve a thread attachment after a menu item is selected. */
+  resolveAttachment?(chip: HTMLElement): Promise<string | null>
   openPath(path: string, how: 'open' | 'reveal', key?: string): unknown
   look(target: { path: string; line: number | null; key?: string }, el: Element): unknown
   focusLaunch(id: string): unknown
@@ -218,18 +220,29 @@ export function menuFor(target: unknown, at: Point, board: BoardMenuDeps): Board
   const t = board.t()
   const chip = el.closest<HTMLElement>('[data-fs="file"], [data-fs="dir"]')
   if (chip) {
-    const path = chip.dataset.abs ?? ''
+    const threadFile = chip.dataset.threadFile !== undefined
+    const path = threadFile ? '' : (chip.dataset.abs ?? '')
     const key = chip.dataset.key || undefined
     const remote = !!key && !!parseNodeKey(key)
+    const items = chipMenu({ dir: chip.dataset.fs === 'dir', ...(remote && { remote: true }) }, ctxOf(board))
+    const act = (id: string, filePath: string) => {
+      if (id === 'look')
+        board.do.look({ path: filePath, line: Number(chip.dataset.line) || null, ...(key && { key }) }, chip)
+      else if (id === 'open' || id === 'reveal')
+        key ? board.do.openPath(filePath, id, key) : board.do.openPath(filePath, id)
+      else if (id === 'copyPath')
+        board.do.copy(chip.dataset.line ? `${filePath}:${chip.dataset.line}` : filePath, t('ql.copied'))
+      else if (id === 'newHere') board.do.newSession({ cwd: filePath }, chip)
+    }
     return {
-      items: chipMenu({ dir: chip.dataset.fs === 'dir', ...(remote && { remote: true }) }, ctxOf(board)),
-      label: path,
+      items,
+      label: threadFile ? (chip.textContent?.trim() ?? '') : path,
       pick: id => {
-        if (id === 'look') board.do.look({ path, line: Number(chip.dataset.line) || null, ...(key && { key }) }, chip)
-        else if (id === 'open' || id === 'reveal') key ? board.do.openPath(path, id, key) : board.do.openPath(path, id)
-        else if (id === 'copyPath')
-          board.do.copy(chip.dataset.line ? `${path}:${chip.dataset.line}` : path, t('ql.copied'))
-        else if (id === 'newHere') board.do.newSession({ cwd: path }, chip)
+        if (!threadFile) return act(id, path)
+        if (!items.some(item => 'id' in item && item.id === id && !item.disabled)) return
+        return board.do.resolveAttachment?.(chip).then(filePath => {
+          if (filePath) act(id, filePath)
+        })
       },
     }
   }
