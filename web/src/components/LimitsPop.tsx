@@ -54,13 +54,18 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
   const { data, connected, ui, dispatch, toast, now } = useBoardContext()
   const pop = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(false)
+  const [quotaWarning, setQuotaWarning] = useState<string | null>(null)
   const open = ui.limitsOpen
   const usage = profileUsage(data?.profiles, { connected })
   const rawAgy = data?.agyLimits
   const [agyClock, setAgyClock] = useState(0)
   const [previousAgy, setPreviousAgy] = useState<AgyLimitInfo | null>(null)
   const agyNow = Date.now()
-  const agy = agyLimitInfo(rawAgy, { connected, now: agyNow, showExhausted: open })
+  const agy = agyLimitInfo(rawAgy, {
+    connected,
+    now: agyNow,
+    showExhausted: open,
+  })
   const pending = open && (rawAgy === null || agy?.observedAt) ? pendingAgyWindows(agy, previousAgy, agyNow) : []
   const report =
     agy && pending.length
@@ -129,6 +134,10 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopImmediatePropagation()
+      if (pop.current?.querySelector('.quota-warning-trigger[aria-expanded="true"]')) {
+        setQuotaWarning(null)
+        return
+      }
       close(true)
     }
     const onResize = () => close(false)
@@ -139,6 +148,7 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
       removeEventListener('pointerdown', onPress, true)
       removeEventListener('keydown', onKey, true)
       removeEventListener('resize', onResize)
+      setQuotaWarning(null)
     }
   }, [open, close])
 
@@ -289,6 +299,8 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
           <StatusQuota
             reports={reports}
             now={agyNow}
+            warning={quotaWarning}
+            onWarning={setQuotaWarning}
             onLayout={() => {
               if (pop.current && anchor.current && open) place(pop.current, anchor.current)
             }}

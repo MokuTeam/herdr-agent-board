@@ -113,7 +113,10 @@ export function quotaReports(
 }
 
 function formatPct(value: number, t: Translator): string {
-  const percent = new Intl.NumberFormat(t.lang, { style: 'percent', maximumFractionDigits: 1 })
+  const percent = new Intl.NumberFormat(t.lang, {
+    style: 'percent',
+    maximumFractionDigits: 1,
+  })
   if (value > 0 && value < 0.1) return `<${percent.format(0.001)}`
   if (value < 100 && value > 99.9) return `>${percent.format(0.999)}`
   return percent.format(value / 100)
@@ -124,10 +127,13 @@ function compactReset(reset: number, now: number, t: Translator): string {
   if (minutes > 5 * 60) {
     return daysFrom(reset, now) === 1 ? `${dayLabel(reset, t, now)}, ${timeOf(reset, t)}` : shortWhen(reset, t, now)
   }
+  return t('quota.in', { duration: durationUntil(reset, now, t) })
+}
+
+function durationUntil(reset: number, now: number, t: Translator): string {
+  const minutes = Math.ceil((reset - now) / MIN)
   const h = Math.floor(minutes / 60)
-  return t('quota.in', {
-    duration: [h ? t('ago.h', { n: h }) : '', t('ago.min', { n: minutes % 60 })].filter(Boolean).join(' '),
-  })
+  return [h ? t('ago.h', { n: h }) : '', t('ago.min', { n: minutes % 60 })].filter(Boolean).join(' ')
 }
 
 function statusOf(w: Window, report: Report, now: number) {
@@ -161,7 +167,19 @@ const SOURCE = {
   unknown: 'limits.unknownSource',
 }
 
-export function StatusQuota({ reports, now, onLayout }: { reports: Report[]; now: number; onLayout: () => void }) {
+export function StatusQuota({
+  reports,
+  now,
+  onLayout,
+  warning,
+  onWarning,
+}: {
+  reports: Report[]
+  now: number
+  onLayout: () => void
+  warning: string | null
+  onWarning: (key: string | null) => void
+}) {
   const t = useT()
   const prefix = useId()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -199,7 +217,7 @@ export function StatusQuota({ reports, now, onLayout }: { reports: Report[]; now
         )
         const main = leading.length ? leading : windows.slice(0, 1)
         const critical = windows
-          .flatMap(({ w, prediction }) => (prediction?.kind === 'out' ? [{ w, at: prediction.at }] : []))
+          .flatMap(({ w, prediction }) => (prediction?.kind === 'out' ? [{ w, ...prediction }] : []))
           .sort((a, b) => a.at - b.at)[0]
         const exhausted = windows.filter(({ w, waiting }) => !waiting && !w.thirdParty && w.used === 100)
         const allLast = windows.every(({ prediction }) => prediction?.kind === 'lasts')
@@ -227,31 +245,98 @@ export function StatusQuota({ reports, now, onLayout }: { reports: Report[]; now
         }
         const open = expanded[report.key] === true
         const detailsId = `${prefix}-${report.key}`
+        const warningId = `${detailsId}-warning`
+        const warningOpen = warning === report.key
+        const hasWarning = exhausted.length > 0 || critical !== undefined
         return (
           <section className="quota-provider" key={report.key} data-provider={report.provider}>
-            <button
-              type="button"
-              className="quota-disclosure"
-              aria-expanded={open}
-              aria-controls={detailsId}
-              onClick={() => {
-                setExpanded(current => ({ ...current, [report.key]: !open }))
-                requestAnimationFrame(onLayout)
-              }}
-            >
-              <span aria-hidden="true">
-                <ProviderMark item={{ agent: report.provider }} />
-              </span>
-              <b>{report.title}</b>
-              {exhausted.length > 0 && <span className="quota-exhausted">{t('quota.exhausted')}</span>}
-              <span className="quota-chevron" aria-hidden="true" />
-            </button>
+            <div className="quota-heading">
+              <button
+                type="button"
+                className="quota-disclosure"
+                aria-expanded={open}
+                aria-controls={detailsId}
+                onClick={() => {
+                  setExpanded(current => ({
+                    ...current,
+                    [report.key]: !open,
+                  }))
+                  requestAnimationFrame(onLayout)
+                }}
+              >
+                <span aria-hidden="true">
+                  <ProviderMark item={{ agent: report.provider }} />
+                </span>
+                <b>{report.title}</b>
+                {exhausted.length > 0 && <span className="quota-exhausted">{t('quota.exhausted')}</span>}
+                <span className="quota-chevron" aria-hidden="true" />
+              </button>
+              {hasWarning && (
+                <div
+                  onPointerEnter={e => {
+                    if (e.pointerType === 'mouse') onWarning(report.key)
+                  }}
+                  onPointerLeave={e => {
+                    if (e.pointerType === 'mouse' && !e.currentTarget.contains(document.activeElement)) onWarning(null)
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="quota-warning-trigger"
+                    aria-label={t('quota.warningDetails')}
+                    aria-describedby={warningId}
+                    aria-expanded={warningOpen}
+                    onFocus={() => onWarning(report.key)}
+                    onBlur={() => onWarning(null)}
+                    onClick={() => onWarning(report.key)}
+                  >
+                    !
+                  </button>
+                  <div id={warningId} className="quota-warning-tip" role="tooltip" hidden={!warningOpen}>
+                    {exhausted.map(({ w }) => (
+                      <div key={w.key}>
+                        <strong>
+                          {t(report.provider === 'agy' ? 'limits.agyExhausted' : 'quota.exhausted')} · {w.label}
+                        </strong>
+                        <div>{t('limits.agyRemaining')}</div>
+                        <div>
+                          {w.reset === null
+                            ? t('limits.agyResetUnknown')
+                            : t('limits.agyReset', {
+                                when: resetWhen(w.reset, t, now, true),
+                              })}
+                        </div>
+                        {w.reset !== null && (
+                          <div>
+                            {t('limits.agyCountdown', {
+                              duration: durationUntil(w.reset, now, t),
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {critical && (
+                      <div>
+                        {t('limits.forecastOut', {
+                          window: critical.w.label,
+                          at: resetWhen(critical.at, t, now, true),
+                          reset: resetWhen(critical.resetsAt, t, now, true),
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             <div className="quota-windows">{main.map(row)}</div>
             {exhausted.length === 0 && critical && (
               <div className="quota-forecast warn">
                 {t('quota.forecastOut', {
                   window: critical.w.label,
-                  when: t('limits.resetDateTime', { day: dayLabel(critical.at, t, now), time: timeOf(critical.at, t) }),
+                  when: t('limits.resetDateTime', {
+                    day: dayLabel(critical.at, t, now),
+                    time: timeOf(critical.at, t),
+                  }),
                 })}
               </div>
             )}

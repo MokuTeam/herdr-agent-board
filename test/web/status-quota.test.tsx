@@ -25,11 +25,14 @@ const render = (reset: number, observedAt = now - 60_000) =>
   )
 
 test('status panel defaults to remaining and has a Codex disclosure without absent providers', () => {
-  const panel = byId(render(now + 3_600_000), 'limits-content')
+  const panel = byId(render(now + 28 * 3_600_000), 'limits-content')
   expect(text(panel)).toContain('Remaining')
   expect(text(panel)).toContain('15%')
   const rows = findAll([panel], el => el.attrs.get('class') === 'quota-provider')
   expect(rows.map(el => el.attrs.get('data-provider'))).toEqual(['codex'])
+  expect(findAll(rows, el => el.attrs.get('class') === 'quota-row')).toHaveLength(1)
+  expect(text(panel)).toContain('Week')
+  expect(findAll(rows, el => el.attrs.get('role') === 'tooltip')).toHaveLength(1)
 })
 
 test('elapsed or stale Codex quota displays waiting without a percentage', () => {
