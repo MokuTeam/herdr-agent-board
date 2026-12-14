@@ -109,12 +109,18 @@ function herdrWith(box: Sandbox, panes: Pane[]): void {
 }
 
 /** Claude's own registry entry for a session: `shell` while a background command runs. */
-function registry(box: Sandbox, session: string, status: string): void {
+function registry(box: Sandbox, session: string, status: string, event?: number): void {
   const dir = join(box.env.HOME as string, '.claude', 'sessions')
   mkdirSync(dir, { recursive: true })
   writeFileSync(
     join(dir, `${session}.json`),
-    JSON.stringify({ sessionId: session, kind: 'interactive', pid: process.pid, status }),
+    JSON.stringify({
+      sessionId: session,
+      kind: 'interactive',
+      pid: process.pid,
+      status,
+      ...(event && { waitingFor: 'dialog open', statusUpdatedAt: event }),
+    }),
   )
 }
 
@@ -641,4 +647,167 @@ test('board sleep --self: the nudge for a case it holds with no state; with case
   const plain = await agentCli(box, ['sleep', '--self'], lead)
   assert.equal(plain.code, 0, plain.out)
   assert.equal(plain.out.split('\n')[0], (first ?? '').replace(/ · atlas-1: no state yet: .*$/, ''))
+})
+
+test('Board automatically cancels Teach once on a local done Claude pane', async () => {
+  const box = await sandbox()
+  const panes = [pane('p1', 'One', 'done'), pane('p2', 'Neighbor', 'working')]
+  herdrWith(box, panes)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  for (const p of [
+    state['api snapshot'].result.snapshot.panes[0],
+    state['pane get p1'].result.pane,
+    state['agent get p1'].result.agent,
+  ]) {
+    p.terminal_id = 'term1'
+    p.agent_status = 'done'
+  }
+  registry(box, 's-p1', 'waiting', 101)
+  state['agent read p1'] = {
+    text: `previous output\n${RULE}\nTeach auto mode about your environment?
+
+Claude Code reads this project, your recent Claude sessions, and optionally your shell history and other
+repositories. Claude analyzes this data and customizes auto mode to make better decisions.
+
+  How you use Claude here     Mixed
+❯ Also scan shell history     on
+  Also scan your other repos  off
+
+  Continue
+
+↑/↓ to navigate · Space to toggle · Esc to cancel`,
+  }
+  state['agent send-keys'] = { result: null }
+  box.state(state)
+  const wake = await fakeWake(box, panes)
+  const snapshots = () => box.calls().filter(a => a[1] === 'snapshot').length
+  const keys = () => box.calls().filter(a => a[1] === 'send-keys')
+  const port = await unusedPort()
+  box.run('server', {
+    port,
+    language: 'en',
+    categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+    refreshSec: 1,
+    wakeUrl: wake.url,
+  })
+  await until(() => keys().length === 1)
+  const first = snapshots()
+  await until(() => snapshots() >= first + 3)
+  assert.deepEqual(keys(), [['agent', 'send-keys', 'p1', 'esc']])
+  assert.equal(box.calls().filter(a => a[1] === 'read' && a[2] === 'p1').length, 5)
+  const board = (await (await fetch(`http://127.0.0.1:${port}/api/board`)).json()) as { items: Item[] }
+  assert.equal(board.items.find(i => i.pane === 'p1')?.question, 'Teach auto mode about your environment?')
+  const live = state['api snapshot'].result.snapshot.panes[0]
+  live.agent_status = 'idle'
+  state['pane get p1'].result.pane.agent_status = 'idle'
+  state['agent get p1'].result.agent.agent_status = 'idle'
+  box.state(state)
+  const before = snapshots()
+  await until(() => snapshots() >= before + 2)
+  assert.equal(keys().length, 1)
+  const root = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board')
+  const file = join(root, readdirSync(root).find(f => f.startsWith('teach-') && f.endsWith('.json')) ?? 'missing')
+  const attempt = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(attempt.event, 101)
+  registry(box, 's-p1', 'waiting', 102)
+  await until(() => snapshots() >= before + 4)
+  assert.equal(keys().length, 1)
+  writeFileSync(file, JSON.stringify({ ...attempt, at: Date.now() - 190000 }))
+  live.agent_status = 'working'
+  state['agent read p1'].text = screen()
+  box.state(state)
+  await until(() => snapshots() >= before + 6)
+  registry(box, 's-p1', 'waiting', 103)
+  live.agent_status = 'idle'
+  state['agent read p1'].text = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+  box.state(state)
+  await until(() => keys().length === 2)
+  assert.deepEqual(keys(), Array(2).fill(['agent', 'send-keys', 'p1', 'esc']))
+  assert.deepEqual(wake.targets(), [])
+})
+
+test('automatic Teach refuses ambiguous, busy, quoted and stale panes', async () => {
+  const box = await sandbox()
+  const cases = [
+    'quote',
+    'draft',
+    'history',
+    'sid',
+    'terminal',
+    'working',
+    'other',
+    'missing',
+    'codex',
+    'busy',
+    'duplicate',
+    'duplicate2',
+  ]
+  const panes = cases.map(id => pane(id, id, 'blocked'))
+  herdrWith(box, panes)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+  for (const p of state['api snapshot'].result.snapshot.panes) {
+    const id = p.pane_id
+    const live = state[`pane get ${id}`].result.pane
+    const agent = state[`agent get ${id}`].result.agent
+    live.agent_status = 'blocked'
+    if (id !== 'missing') p.terminal_id = live.terminal_id = agent.terminal_id = `term-${id}`
+    if (id === 'sid') agent.agent_session.value = 'changed'
+    if (id === 'terminal') live.terminal_id = 'changed'
+    if (id === 'working') agent.agent_status = 'working'
+    if (id === 'codex') p.agent = 'codex'
+    if (id === 'duplicate2') p.agent_session.value = 's-duplicate'
+    registry(box, p.agent_session.value, id === 'busy' ? 'busy' : 'waiting', 101)
+    state[`agent read ${id}`].text =
+      id === 'quote'
+        ? `Example:\n${teach}`
+        : id === 'draft'
+          ? `${screen('unfinished')}\n${teach}`
+          : id === 'history'
+            ? teach + screen()
+            : id === 'other'
+              ? teach.replace('Continue', 'Approve')
+              : teach
+  }
+  box.state(state)
+  const wake = await fakeWake(box, panes)
+  box.run('server', {
+    port: await unusedPort(),
+    language: 'en',
+    categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+    refreshSec: 1,
+    wakeUrl: wake.url,
+  })
+  await until(() => box.calls().filter(a => a[1] === 'snapshot').length >= 3)
+  assert.ok(box.calls().some(a => a[1] === 'read' && a[2] === 'quote'))
+  assert.ok(
+    !box
+      .calls()
+      .some(a => a[1] === 'read' && ['busy', 'missing', 'codex', 'duplicate', 'duplicate2'].includes(a[2] ?? '')),
+  )
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [],
+  )
+})
+
+test('autoCancelTeach false leaves even a native dialog event unread', async () => {
+  const box = await sandbox()
+  const panes = [pane('p1', 'One', 'idle')]
+  herdrWith(box, panes)
+  registry(box, 's-p1', 'waiting', 101)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  state['api snapshot'].result.snapshot.panes[0].terminal_id = 'term1'
+  box.state(state)
+  const wake = await fakeWake(box, panes)
+  box.run('server', {
+    port: await unusedPort(),
+    language: 'en',
+    categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+    autoCancelTeach: false,
+    refreshSec: 1,
+    wakeUrl: wake.url,
+  })
+  await until(() => box.calls().filter(a => a[1] === 'snapshot').length >= 2)
+  assert.ok(!box.calls().some(a => a[1] === 'read' || a[1] === 'send-keys'))
 })

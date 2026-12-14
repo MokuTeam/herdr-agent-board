@@ -250,6 +250,8 @@ export interface Config {
   categories: Category[]
   placement: 'workspace' | 'tab' | 'overlay'
   workspace: string
+  /** Local server only. Set false to leave Teach auto mode dialogs to the user. */
+  autoCancelTeach?: boolean
   refreshSec: number
   wakeUrl: string | null
   scheduleWaitMin: number

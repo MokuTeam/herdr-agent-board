@@ -80,6 +80,7 @@ import type { Launches } from '../services/launch/launches.ts'
 import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
 import { hooksInPlace } from '../services/profiles.ts'
+import { teachObserver } from '../services/teach-dialog.ts'
 import { type Terminals, terminalOn } from '../services/terminals.ts'
 import type { TurnResumeService } from '../services/turn-resume.ts'
 
@@ -387,6 +388,7 @@ export function createBoardState({
   masterDecisions,
 }: Options): BoardState {
   const { cfg, log } = deps
+  const observeTeach = teachObserver(deps)
   const readCodexLimits = createCodexLimits(deps.codex)
   /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
   const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
@@ -824,7 +826,10 @@ export function createBoardState({
         links,
         seen,
         onBgChange: () => void refresh(),
-        ...(observeSessions && { observed: observeSessions }),
+        observed(snap, local, live) {
+          observeSessions?.(snap, local, live)
+          observeTeach(snap, local, live)
+        },
         ...(moving && moving.length > 0 && { moves: moving }),
       })
       // How a move asked here ended (#1119): on its card for ten minutes.

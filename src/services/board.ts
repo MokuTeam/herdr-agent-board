@@ -481,7 +481,11 @@ export interface CollectOptions {
   seen?: (panes: ReadonlyMap<string, string | null>) => void
   /** Called when a background agy footer probe observes a task count change (#676). */
   onBgChange?: () => void
-  observed?: (native: Awaited<ReturnType<typeof snapshot>>, items: readonly Item[]) => void
+  observed?: (
+    native: Awaited<ReturnType<typeof snapshot>>,
+    items: readonly Item[],
+    live: ReturnType<Deps['homes']['liveSessions']>,
+  ) => void
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
 }
@@ -1176,7 +1180,7 @@ export async function collect(
     }
   }
   panesSeen(paneTerminals(snap))
-  observed?.(snap, items)
+  observed?.(snap, items, live)
   return items
 }
 
