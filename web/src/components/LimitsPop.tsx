@@ -11,9 +11,13 @@ import { backupNoteText } from '../models/backup.ts'
 import { pressAway } from '../models/click-away.ts'
 import {
   AGY_LIMIT_COLOR,
+  type AgyLimitInfo,
   agyLimitInfo,
+  agyResetAt,
   CLAUDE_LIMIT_COLOR,
+  isExhaustedGemini,
   limitInfo,
+  pendingAgyWindows,
   popoverPosition,
   profileUsage,
 } from '../models/limits.ts'
@@ -26,6 +30,7 @@ import type { BoardAction } from '../state/board-ui.ts'
 import { classNames } from './class-names.ts'
 import { WarnIcon } from './icons.tsx'
 import { AgyLimitsReport, LimitsReport } from './LimitsReport.tsx'
+import { quotaReports, StatusQuota } from './StatusQuota.tsx'
 
 type Pill = RefObject<HTMLButtonElement | null>
 
@@ -49,9 +54,64 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
   const { data, connected, ui, dispatch, toast, now } = useBoardContext()
   const pop = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(false)
+  const [quotaWarning, setQuotaWarning] = useState<string | null>(null)
   const open = ui.limitsOpen
   const usage = profileUsage(data?.profiles, { connected })
-  const agy = agyLimitInfo(data?.agyLimits, { connected })
+  const rawAgy = data?.agyLimits
+  const [agyClock, setAgyClock] = useState(0)
+  const [previousAgy, setPreviousAgy] = useState<AgyLimitInfo | null>(null)
+  const agyNow = Date.now()
+  const agy = agyLimitInfo(rawAgy, {
+    connected,
+    now: agyNow,
+    showExhausted: open,
+    showElapsedGemini: open && unified,
+  })
+  const pending =
+    open && (rawAgy === null || agy?.observedAt) ? pendingAgyWindows(agy, previousAgy, agyNow, unified) : []
+  const report =
+    agy && pending.length
+      ? {
+          ...agy,
+          observedAt: agy.observedAt ?? previousAgy?.observedAt ?? null,
+          stale: agy.stale,
+          windows: [...agy.windows, ...pending],
+        }
+      : agy
+  const quotaConnected = connected && !data?.stale
+  const reports =
+    unified && open
+      ? quotaReports(data, report && !quotaConnected ? { ...report, stale: true } : report, quotaConnected, agyNow, t)
+      : []
+  const unifiedDeadline = reports.reduce(
+    (next, entry) =>
+      entry.windows.reduce((min, w) => (w.reset !== null && w.reset > agyNow ? Math.min(min, w.reset) : min), next),
+    Infinity,
+  )
+  const deadline =
+    report?.windows.reduce((next, w) => {
+      const reset = agyResetAt(w)
+      return isExhaustedGemini(w) && reset !== null && reset > agyNow ? Math.min(next, reset) : next
+    }, Infinity) ?? Infinity
+
+  const nextTick = unified ? unifiedDeadline : deadline
+  const tickWithoutReset = reports.length > 0
+  useEffect(() => {
+    if (!open || (!tickWithoutReset && !Number.isFinite(nextTick))) return
+    const remaining = Math.max(0, nextTick - Math.max(Date.now(), agyClock))
+    const timer = setTimeout(() => setAgyClock(Date.now()), Math.min(60_000, remaining))
+    return () => clearTimeout(timer)
+  }, [open, nextTick, agyClock, tickWithoutReset])
+
+  useEffect(() => {
+    setPreviousAgy(previous => {
+      if (!open || rawAgy === undefined) return null
+      if (rawAgy === null) return previous
+      const next = agyLimitInfo(rawAgy, { showExhausted: true, showElapsedGemini: unified })
+      const retained = pendingAgyWindows(next, previous, Date.now(), unified)
+      return next?.observedAt ? { ...next, windows: [...next.windows, ...retained] } : null
+    })
+  }, [open, rawAgy, unified])
   const presence = unified ? presenceSwitch(data?.presence, t) : null
 
   const close = useCallback((refocus: boolean) => closeLimits(dispatch, anchor, refocus), [dispatch, anchor])
@@ -68,6 +128,7 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
     if (!open) return
     const onPress = (e: PointerEvent) => {
       const target = e.target instanceof Element ? e.target : null
+      if (!target?.closest('.quota-warning-anchor')) setQuotaWarning(null)
       if (target?.closest('#limits-pop, #limits')) return
       pressAway(e, window)
       close(false)
@@ -76,6 +137,10 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopImmediatePropagation()
+      if (pop.current?.querySelector('.quota-warning-trigger[aria-expanded="true"]')) {
+        setQuotaWarning(null)
+        return
+      }
       close(true)
     }
     const onResize = () => close(false)
@@ -86,6 +151,7 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
       removeEventListener('pointerdown', onPress, true)
       removeEventListener('keydown', onKey, true)
       removeEventListener('resize', onResize)
+      setQuotaWarning(null)
     }
   }, [open, close])
 
@@ -175,17 +241,12 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
               {presence.offer.text}
             </button>
           )}
-          {data && (
-            <div className="status-pop-row">
-              <span className="status-pop-lbl">{t('tb.sessions')}</span>
-              <span className="status-pop-val">{summaryText(summaryParts(data.items, t))}</span>
-            </div>
-          )}
-          <div className="status-pop-row">
-            <span className="status-pop-lbl">{t('tb.connection')}</span>
+          <div className="status-pop-row quota-status-line">
             <span className={classNames('status-pop-val', connected && !data?.stale && 'ok')}>
+              <span className="quota-connection-dot" aria-hidden="true" />
               {!connected ? t('live.none') : data?.stale ? t('live.staleShort') : t('live.on')}
             </span>
+            {data && <span className="status-pop-lbl">{summaryText(summaryParts(data.items, t))}</span>}
           </div>
           {(setupWarn || backupProblem || wakeDown) && (
             <div className="status-pop-alerts">
@@ -237,36 +298,50 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
         </div>
       )}
       <div id="limits-content">
-        {usage ? (
-          usage.map(u => (
-            <section key={u.id} className="limits-for" data-profile={u.id}>
-              <h4 style={{ '--c': u.color }}>{u.title}</h4>
-              {u.lim.windows.length ? (
-                <LimitsReport lim={u.lim} />
-              ) : (
-                <p className="limits-none">{t('limits.noSession')}</p>
-              )}
-            </section>
-          ))
-        ) : agy ? (
-          <section className="limits-for" data-provider="claude">
-            <h4 style={{ '--c': CLAUDE_LIMIT_COLOR }}>{t('limits.claudeTitle')}</h4>
-            <LimitsReport lim={limitInfo(data?.limits, { connected })} />
-          </section>
+        {unified ? (
+          <StatusQuota
+            reports={reports}
+            now={agyNow}
+            warning={quotaWarning}
+            onWarning={setQuotaWarning}
+            onLayout={() => {
+              if (pop.current && anchor.current && open) place(pop.current, anchor.current)
+            }}
+          />
         ) : (
-          <LimitsReport lim={limitInfo(data?.limits, { connected })} />
-        )}
-        {agy && (
-          <section className="limits-for" data-provider="agy">
-            <h4 style={{ '--c': AGY_LIMIT_COLOR }}>
-              {agy.planTier ? `${t('limits.agyTitle')} · ${agy.planTier}` : t('limits.agyTitle')}
-            </h4>
-            {agy.windows.length ? (
-              <AgyLimitsReport lim={agy} />
+          <>
+            {usage ? (
+              usage.map(u => (
+                <section key={u.id} className="limits-for" data-profile={u.id}>
+                  <h4 style={{ '--c': u.color }}>{u.title}</h4>
+                  {u.lim.windows.length ? (
+                    <LimitsReport lim={u.lim} />
+                  ) : (
+                    <p className="limits-none">{t('limits.noSession')}</p>
+                  )}
+                </section>
+              ))
+            ) : agy ? (
+              <section className="limits-for" data-provider="claude">
+                <h4 style={{ '--c': CLAUDE_LIMIT_COLOR }}>{t('limits.claudeTitle')}</h4>
+                <LimitsReport lim={limitInfo(data?.limits, { connected })} />
+              </section>
             ) : (
-              <p className="limits-none">{t('limits.agyUnavailable')}</p>
+              <LimitsReport lim={limitInfo(data?.limits, { connected })} />
             )}
-          </section>
+            {agy && (
+              <section className="limits-for" data-provider="agy">
+                <h4 style={{ '--c': AGY_LIMIT_COLOR }}>
+                  {agy.planTier ? `${t('limits.agyTitle')} · ${agy.planTier}` : t('limits.agyTitle')}
+                </h4>
+                {report?.windows.length ? (
+                  <AgyLimitsReport lim={report} now={agyNow} />
+                ) : (
+                  <p className="limits-none">{t('limits.agyUnavailable')}</p>
+                )}
+              </section>
+            )}
+          </>
         )}
       </div>
     </div>

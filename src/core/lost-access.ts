@@ -1,7 +1,7 @@
 // Classify transcript API errors that mean a session lost provider access (usage/rate limit,
 // logged out / 401, expired OAuth login) and format one-line card messages. Pure: no I/O.
 import type { Translator } from './types.ts'
-import { shortWhen } from './when-format.ts'
+import { resetWhen, shortWhen } from './when-format.ts'
 
 export type LostAccessKind = 'limit' | 'logged_out' | 'expired'
 
@@ -294,7 +294,7 @@ export function lostAccessLine(
   if (access.source === 'agy-quota') {
     if (access.resetsAt === null) return t('access.agyQuota')
     return t(access.resetsAt <= now ? 'access.agyQuotaPassed' : 'access.agyQuotaUntil', {
-      when: shortWhen(access.resetsAt, t, now),
+      when: resetWhen(access.resetsAt, t, now),
     })
   }
   if (access.kind === 'limit') {

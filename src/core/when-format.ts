@@ -57,3 +57,25 @@ export function dayLabel(ms: number, t: Translator, now = Date.now()): string {
 export function longWhen(ms: number, t: Translator, now = Date.now()): string {
   return daysFrom(ms, now) === 0 ? timeOf(ms, t) : `${dayLabel(ms, t, now)} ${timeOf(ms, t)}`
 }
+
+/** A reset label for a compact card or a report with a full local date, time and zone. */
+export function resetWhen(ms: number, t: Translator, now: number, detail = false): string {
+  if (!detail) return shortWhen(ms, t, now)
+  const date = new Date(ms)
+  const days = daysFrom(ms, now)
+  const calendar = date.toLocaleDateString(t.lang, {
+    day: 'numeric',
+    month: 'long',
+    ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }),
+  })
+  const day = days === 0 || days === 1 ? `${t(days === 0 ? 'when.today' : 'when.tomorrow')}, ${calendar}` : calendar
+  const clock = new Intl.DateTimeFormat(t.lang, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+  const moscow = /^Europe\/Moscow$/.test(clock.resolvedOptions().timeZone)
+  const time = clock
+    .formatToParts(date)
+    .map(part =>
+      moscow && part.type === 'timeZoneName' && part.value === 'GMT+3' ? t('limits.moscowZone') : part.value,
+    )
+    .join('')
+  return t('limits.resetDateTime', { day, time })
+}

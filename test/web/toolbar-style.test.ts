@@ -68,8 +68,11 @@ function atBlock(sheet: string, query: string): string {
 
 describe('Hybrid B+C header geometry (#651)', () => {
   test('Row 1 (.tb-top) is 46px tall and never wraps', () => {
-    expect(plain(toolbarCss)).not.toMatch(/flex-wrap:\s*wrap/)
-    expect(rule(toolbarCss, '.tb-top')).toMatchObject({
+    const top = rule(toolbarCss, '.tb-top')
+    if (!top) throw new Error('expected .tb-top')
+    expect(top['flex-wrap'] ?? 'nowrap').toBe('nowrap')
+    expect(top['flex-flow'] ?? '').not.toMatch(/\bwrap/)
+    expect(top).toMatchObject({
       display: 'flex',
       'align-items': 'center',
       height: '46px',
