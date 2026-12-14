@@ -163,6 +163,35 @@ the `board` command as fallback; where it is not registered, the brief keeps the
 To take the entries out of every harness and keep them out: `bun src/entrypoints/install.ts
 --no-mcp` (it writes `"boardMcp": false` into config.json); `--mcp` puts them back.
 
+### Local dictation on macOS
+
+The session composer can dictate into the draft on the Mac that runs the board. To enable it,
+add a top-level `localDictation` command to that board's local `config.json` and restart the
+board manually. Use absolute paths and an existing GigaAM 1.0 Python environment with the
+cached v4 RNNT checkpoint and both tokenizers. For example:
+
+```json
+{
+  "localDictation": [
+    "/absolute/path/to/venv/bin/python",
+    "/absolute/path/to/herdr-agent-board/scripts/dictation-gigaam.py",
+    "/absolute/path/to/gigaam-cache"
+  ]
+}
+```
+
+Open the Mac's board at its `http://127.0.0.1:<port>/` or `http://localhost:<port>/` address
+in Chromium and select a session running on this Mac. If the Mac is a node that normally
+opens the master's board, stay on the Mac's board with `/?local=1`. Click the microphone,
+speak, then click it again to transcribe. The board replaces the current selection or inserts at the
+caret. Use the send arrow when the draft is ready. Remove the setting and restart to disable it.
+
+The board appends a private WAV file path to the command as one argument. The recognizer must
+write only the transcript to stdout and exit successfully. The process runs with network access
+denied. The browser stops recording at 28 seconds and the server accepts only mono 16 kHz PCM16
+WAV of at most 30 seconds. Upload and recognition have a combined 90-second deadline, with one
+request at a time. Use a trusted local executable and model cache.
+
 ### Owner services
 
 On the master board computer (or a standalone board), open **Settings → Integrations → Owner services**. Name the service and

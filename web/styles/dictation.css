@@ -1,0 +1,20 @@
+.dictation {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.dictation-status:not(:empty) {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  bottom: calc(100% + 0.6rem);
+  width: max-content;
+  max-width: min(16rem, 55vw);
+  padding: 0.35rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.dictation-mic svg { width: 20px; height: 20px; }
+.dictation[data-state="recording"] .dictation-mic { color: var(--red); }

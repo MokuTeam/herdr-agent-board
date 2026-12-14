@@ -2,6 +2,7 @@
 // the owner's domain): a path decoded, what they refuse whoever calls, what a desk may ask of
 // /api/remote, and event streams that end the moment the caller's pairing or login does.
 import { isRecord } from '../adapters/json-store.ts'
+import { DICTATION_PATH } from '../core/dictation.ts'
 import { DESK_REMOTE_OPS, deskFocus, desktopOnly, localOnly, ownerTeam, ownerThreads } from '../core/remote.ts'
 import { json, readBody } from './http.ts'
 import { namedEvent } from './sse.ts'
@@ -32,6 +33,7 @@ export function remoteRefusal(
   owner = false,
   ownerAdmin = false,
 ): Response | null {
+  if (path === DICTATION_PATH || raw === DICTATION_PATH) return json(403, { error: 'local' })
   const focus = desk && deskFocus(raw) && deskFocus(path)
   if (!focus && (desktopOnly(raw) || desktopOnly(path))) return json(403, { error: 'desktop' })
   // Headless master (#694): owner's own strong login with remote.ownerAdmin on may use localOnly admin routes.

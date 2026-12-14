@@ -5,7 +5,8 @@
 // files that go with the next message, and the message box: Enter sends, Shift+Enter breaks the
 // line, the box grows with the text; files come in through the clip or Ctrl+V (a screenshot). While
 // the session's turn runs and the box is empty, its send button is Stop (SendButton.tsx, #340).
-import { type ClipboardEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DICTATION_PATH } from '../../../../src/core/dictation.ts'
 import { changesMeter } from '../../../../src/core/effort.ts'
 import { canStop } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -53,6 +54,7 @@ import {
 import { TermIcon } from '../terminal/Terminal.tsx'
 import { AsideToggle, useAsideBox } from './Aside.tsx'
 import { Attachments } from './Attachments.tsx'
+import { Dictation } from './Dictation.tsx'
 import { SendButton } from './SendButton.tsx'
 import { type FootFold, SessionMeter } from './SessionMeter.tsx'
 import { SLASH_MENU_ID, SlashMenu, slashOptionId } from './SlashMenu.tsx'
@@ -140,6 +142,49 @@ export function Composer({
   // The slash command list over the box (#191): only for a message that starts with a slash.
   const slash = useSlash(item, text, composer.input)
 
+  const { ui } = useBoardContext()
+  const dictationTarget = JSON.stringify([ui.open, ui.opened, item?.key, item?.device, item?.pane])
+  const [dictationToken, setDictationToken] = useState<string>()
+  const cancelDictation = useRef<(() => void) | null>(null)
+  const dictatedDraft = useRef(false)
+  const nextCaret = useRef<number | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a target change resets state owned by its draft
+  useLayoutEffect(() => {
+    dictatedDraft.current = false
+    nextCaret.current = null
+  }, [dictationTarget])
+  useLayoutEffect(() => {
+    if (nextCaret.current === null) return
+    messageRef.current?.focus()
+    messageRef.current?.setSelectionRange(nextCaret.current, nextCaret.current)
+    nextCaret.current = null
+  })
+  useEffect(() => {
+    if (
+      remotePage() ||
+      !document.querySelector('meta[name="board-local-dictation"]') ||
+      location.protocol !== 'http:' ||
+      (location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder !== 'function' ||
+      typeof OfflineAudioContext !== 'function'
+    )
+      return
+    const abort = new AbortController()
+    void fetch(DICTATION_PATH, {
+      headers: { 'x-board': '1' },
+      redirect: 'error',
+      signal: abort.signal,
+    })
+      .then(async response => {
+        if (!response.ok) return
+        const { token } = await response.json()
+        if (!abort.signal.aborted && typeof token === 'string') setDictationToken(token)
+      })
+      .catch(() => undefined)
+    return () => abort.abort()
+  }, [])
+
   // On every draw, as syncComposer ran on every one: the text, the language or the panel's width may have moved.
   useLayoutEffect(() => {
     const box = messageRef.current
@@ -161,7 +206,7 @@ export function Composer({
       return
     e.preventDefault()
     // A move to the other agent holds the session (#1119): its Send is gray, and Enter sends nothing.
-    if (heldFor('message', av.held)) return
+    if (dictatedDraft.current || heldFor('message', av.held)) return
     e.currentTarget.form?.requestSubmit()
   }
 
@@ -171,6 +216,24 @@ export function Composer({
     e.preventDefault()
     composer.addFiles(files)
   }
+
+  const discardDraft = (
+    <button
+      type="button"
+      className="draft-clear"
+      id="draft-cancel"
+      hidden={view.discardHidden}
+      disabled={view.discardDisabled}
+      title={t('draft.cancel')}
+      aria-label={t('draft.cancel')}
+      onClick={() => {
+        dictatedDraft.current = false
+        composer.discard()
+      }}
+    >
+      <CrossIcon />
+    </button>
+  )
 
   return (
     <footer className="composer">
@@ -349,6 +412,8 @@ export function Composer({
         id="composer"
         onSubmit={e => {
           e.preventDefault()
+          cancelDictation.current?.()
+          dictatedDraft.current = false
           slash.sent(text)
           if (aside.submit()) return
           if (changesMeter(text)) setAsked(n => n + 1)
@@ -417,18 +482,25 @@ export function Composer({
           onFocus={() => slash.focus(true)}
           onBlur={() => slash.focus(false)}
         />
-        <button
-          type="button"
-          className="draft-clear"
-          id="draft-cancel"
-          hidden={view.discardHidden}
-          disabled={view.discardDisabled}
-          title={t('draft.cancel')}
-          aria-label={t('draft.cancel')}
-          onClick={composer.discard}
-        >
-          <CrossIcon />
-        </button>
+        {dictationToken && item && !item.device && present && canMutate && !av.edit && !aside.on ? (
+          <Dictation
+            key={dictationTarget}
+            token={dictationToken}
+            cancelRef={cancelDictation}
+            discardDraft={discardDraft}
+            onCancel={() => messageRef.current?.focus({ preventScroll: true })}
+            insert={recognized => {
+              const box = messageRef.current
+              if (!box) return
+              const { value, selectionStart, selectionEnd } = box
+              dictatedDraft.current = true
+              nextCaret.current = selectionStart + recognized.length
+              composer.input(value.slice(0, selectionStart) + recognized + value.slice(selectionEnd))
+            }}
+          />
+        ) : (
+          discardDraft
+        )}
         <SendButton
           item={item}
           stop={sendIsStop({

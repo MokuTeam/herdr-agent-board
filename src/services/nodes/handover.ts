@@ -1177,6 +1177,9 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
           if (!shipRes.ok) throw new Error(`shipping bundle failed: ${shipRes.error}`)
 
           // Step 4: Apply & rekey on target
+          // The local recognizer's command belongs to this Mac, including during handover.
+          const transferableConfig = { ...rawCfg }
+          delete transferableConfig.localDictation
           step = 'apply'
           const applyRes = await fetchJson<{ ok: boolean }>(
             targetLink,
@@ -1187,7 +1190,7 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
               body: JSON.stringify({
                 id,
                 key: sealingKey,
-                oldConfig: rawCfg,
+                oldConfig: transferableConfig,
                 flippedNodes,
                 normalizeTunnelKey: collected.normalizedTunnelKey,
                 carryBackupServer: plan.carryBackupServer,

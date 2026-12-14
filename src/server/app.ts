@@ -118,6 +118,7 @@ import { NODE_PROGRAMS } from '../core/bundle.ts'
 import { chainOf } from '../core/card-chain.ts'
 import { itemLane } from '../core/categories.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
+import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
 import { t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
@@ -340,6 +341,7 @@ import { housekeepingRoutes } from './routes/housekeeping.ts'
 import { journalRoutes } from './routes/journal.ts'
 import { launchRoutes } from './routes/launch.ts'
 import { linksRoutes } from './routes/links.ts'
+import { dictationCommand, dictationLoopback, localDictation } from './routes/local-dictation.ts'
 import { mcpRoutes } from './routes/mcp.ts'
 import { mokupilotRoutes } from './routes/mokupilot.ts'
 import { moveRoute } from './routes/move.ts'
@@ -2080,6 +2082,22 @@ export async function startServer({
     return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`
   }
 
+  // Read only this Mac's raw config. Settings and node/relay configuration never receive the command.
+  const dictation = dictationCommand(readConfigFile()?.localDictation)
+  const dictationRoutes = [localDictation(dictation, port)]
+  const dictationPage =
+    dictation &&
+    staticRoute(
+      WEB,
+      bundle,
+      html =>
+        pageWithNodeMaster(page(html), nodeMasterNow()).replace(
+          '</head>',
+          '<meta name="board-local-dictation"><link rel="stylesheet" href="styles/dictation.css"></head>',
+        ),
+      viewerExtras,
+    )
+
   async function answer(req: Request, srv?: ReturnType<typeof Bun.serve>): Promise<Response> {
     // The header first: with an empty, invalid or missing Host, Bun's req.url is a bare path.
     if (!host.test(req.headers.get('host') ?? '')) return json(403, { error: 'host' })
@@ -2098,6 +2116,15 @@ export async function startServer({
       ) {
         return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
       }
+      if (path === DICTATION_PATH)
+        return await dispatch(dictationRoutes, req, url, path, guards, () => peerOf(srv, req))
+      if (
+        dictationPage &&
+        req.method === 'GET' &&
+        (path === '/' || path === '/index.html') &&
+        dictationLoopback(req, peerOf(srv, req), port)
+      )
+        return await dispatch([dictationPage], req, url, path, guards)
       if (req.method !== 'GET' && path.startsWith('/api/') && path !== '/api/presence' && ownOrigin(req))
         presence.touch()
       // Adding a server or a computer on a node would make a second master by accident (#777): it
