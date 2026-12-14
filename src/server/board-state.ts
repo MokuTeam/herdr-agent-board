@@ -6,6 +6,7 @@ import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import { allCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
+import { createCodexLimits } from '../adapters/codex-limits.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
 import { notify } from '../adapters/herdr.ts'
@@ -386,6 +387,7 @@ export function createBoardState({
   masterDecisions,
 }: Options): BoardState {
   const { cfg, log } = deps
+  const readCodexLimits = createCodexLimits(deps.codex)
   /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
   const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
     list && decideNodes ? (decideNodes(list) as T[]) : list
@@ -541,6 +543,7 @@ export function createBoardState({
     const localAgy = readAgyLimits ? readAgyLimits() : localAgyLimits(cfg.launch)
     const remoteAgy = others?.devices.filter(d => d.id !== LOCAL && !d.revoked).map(d => d.status?.agyLimits) ?? []
     const agyLimits = pickAgyLimits([localAgy, ...remoteAgy])
+    const codexLimits = readCodexLimits(items)
     const held = others ? heldByDevice(schedules) : null
     const { items: relayedItems, categories: relayedLanes, ...fromSlices } = masterSlices?.() ?? {}
     // This board's own lanes (#923): its config's and its own cards', not those only another device's
@@ -581,6 +584,7 @@ export function createBoardState({
       stale,
       limits: own?.limits ?? null,
       ...(agyLimits !== undefined && { agyLimits }),
+      ...(codexLimits.length > 0 && { codexLimits }),
       items: combined,
       launches: others ? [...launches.list(), ...others.launches] : launches.list(),
       // A node's page draws its master's lanes, then its own the master does not have (#923).

@@ -11,6 +11,9 @@ import { readConfigFile } from './config-file.ts'
 import { isRecord } from './json-store.ts'
 
 export interface CodexHome {
+  /** Already discovered by collecting the session card; this lookup never scans. */
+  knownRollout?(session: string): string | undefined
+  quotaHomes?(): { profile: 'default' | 'dedicated'; path: string }[]
   /** The folder in the rollout header, rather than the enclosing shell's folder. */
   cwdOf(session: string): Promise<string | null>
   /** Path to the rollout file for `session`, or null when not found. */
@@ -164,6 +167,8 @@ export function createCodexHome(root = codexRoot()): CodexHome {
   }
 
   return {
+    knownRollout: session => files.get(session.toLowerCase()),
+    quotaHomes: () => codexRoots(root).map((path, i) => ({ profile: i === 0 ? 'default' : 'dedicated', path })),
     transcriptPath: session => locate(session)?.file ?? null,
     transcriptInfo,
     sessionThread,
