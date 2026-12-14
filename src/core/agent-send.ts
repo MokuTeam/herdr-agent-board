@@ -16,6 +16,7 @@
 //   computer, which one (`fromDevice`). The receiver is told to answer with `board send`
 //   (core/schedule-rules.ts promptOf), which works on every computer of the board.
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
+import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { cleanName, cleanText, MAX_TEXT } from './schedule-rules.ts'
 import { MAX_UPLOAD } from './upload-name.ts'
@@ -148,6 +149,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
     const [name] = names
     if (!name) continue
     const earlier = Array.isArray(i.chain) ? i.chain.slice(0, -1).map(l => (isRecord(l) ? str(l.session) : '')) : []
+    const noPane = i.status === 'no-pane' || i.projectMasterOffline === true
     all.push({
       key: str(i.key),
       name,
@@ -157,8 +159,8 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       device: str(i.device) || null,
       pane: str(i.pane) || null,
       cwd: str(i.cwd),
-      sleeping: i.sleeping === true,
-      status: str(i.status),
+      sleeping: !noPane && i.sleeping === true,
+      status: noPane ? 'no-pane' : str(i.status),
       day: i.day === true,
       activity: Math.max(num(i.activity), num(i.lastAt)),
       movedTo: str(i.movedTo) || null,
@@ -169,7 +171,11 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
   }
   const hasBoardNode = all.some(t => t.device === LEGACY_MASTER)
   const kept = all.filter(
-    t => t.sleeping || (o.includePaneless && !t.pane) || ((t.pane || t.day) && !all.some(x => replaced(t, x))),
+    t =>
+      t.status === 'no-pane' ||
+      t.sleeping ||
+      (o.includePaneless && !t.pane) ||
+      ((t.pane || t.day) && !all.some(x => replaced(t, x))),
   )
   // Drop cards superseded by an explicit move mark first so a chain move (A -> B -> C) never lets
   // stale card A beat final card C by clock (#642), then apply #641 clock fallback on the rest.
@@ -238,16 +244,21 @@ export function formatAgentLines(
   const asleep = targets.filter(t => t.sleeping).sort((a, b) => b.activity - a.activity)
   const shownAsleep = o.maxSleeping !== undefined ? asleep.slice(0, o.maxSleeping) : asleep
   const hasRemote = targets.some(t => t.device !== null)
+  const noPaneLabel = t('status.no-pane')
   const row = (t: Target): string => {
     const stuck = t.bgTasks ? (o.now !== undefined ? isBgTaskStuck(t.bgTasks, o.now) : t.bgTasks.stuck === true) : false
     return [
       labelOf(t),
       t.agent ?? '',
       t.device ? `node ${t.device}` : hasRemote && o.own ? o.own : '',
-      t.sleeping ? 'asleep' : t.status || 'live',
+      t.status === 'no-pane' ? noPaneLabel : t.sleeping ? 'asleep' : t.status || 'live',
       o.selfKey && t.key === o.selfKey ? '(this session)' : '',
       stuck ? 'background task may be stuck' : '',
-      t.device && o.offline?.has(t.device) ? 'node offline now: goes out once it is back' : '',
+      t.device && o.offline?.has(t.device)
+        ? t.status === 'no-pane'
+          ? 'node offline now'
+          : 'node offline now: goes out once it is back'
+        : '',
     ]
       .filter(Boolean)
       .join('  ·  ')
@@ -275,8 +286,8 @@ export function parseTo(named: string): { to: string; ref: string } {
  * session to a new one (#1118, `earlier`): the old whole key, or the name with the old ref.
  */
 export function matching<
-  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[] },
->(targets: readonly T[], named: string): T[] {
+  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[]; status?: string },
+>(targets: readonly T[], named: string, preferAvailable = true): T[] {
   const { to, ref } = parseTo(named)
   if (!to) return []
   const exact = targets.filter(t => t.key.toLowerCase() === to || t.session?.toLowerCase() === to)
@@ -286,13 +297,29 @@ export function matching<
   const byName = targets.filter(t => t.names.some(n => nameKey(n) === wanted))
   const before = (pool: readonly T[], fits: (id: string) => boolean): T[] =>
     pool.filter(t => t.earlier?.some(id => fits(id.toLowerCase())))
-  if (ref.length < 8) return byName.length ? byName : before(targets, id => id === to)
+  if (ref.length < 8) {
+    if (!byName.length) return before(targets, id => id === to)
+    if (!preferAvailable || ref || parseNodeKey(to) || HEX_PREFIX.test(to)) return byName
+    const available = byName.filter(t => t.status !== 'no-pane')
+    return available.length ? available : byName
+  }
   const byRef = byName.filter(t =>
     idOf(t.key, t.session ?? null)
       .toLowerCase()
       .startsWith(ref),
   )
-  if (byRef.length || byName.length === 1) return byRef.length ? byRef : byName
+  if (byRef.length) return byRef
+  // A stale display name must not redirect an explicit ref for a master without a tab.
+  const explicit = targets.filter(
+    t =>
+      t.status === 'no-pane' &&
+      (idOf(t.key, t.session ?? null)
+        .toLowerCase()
+        .startsWith(ref) ||
+        t.earlier?.some(id => id.toLowerCase().startsWith(ref))),
+  )
+  if (explicit.length) return explicit
+  if (byName.length === 1) return byName
   return before(byName, id => id.startsWith(ref))
 }
 
@@ -308,7 +335,46 @@ export function resolveTarget(
   own = '',
 ): { target: Target } | { error: string; ambiguous: true } | null {
   const trimmed = word.trim()
-  if (!trimmed) return null
+  return resolvedTarget(targetMatches(targets, trimmed, own), trimmed, own)
+}
+
+/** A send address uses names and exact keys or refs. Pane and bare SID-prefix lookup is for board controls. */
+export function resolveSendTarget(targets: readonly Target[], word: string, own = '') {
+  const trimmed = word.trim()
+  return resolvedTarget(sendMatches(targets, trimmed, own), trimmed, own)
+}
+
+function sendMatches(targets: readonly Target[], word: string, own: string): Target[] {
+  const at = parseNodeKey(word)
+  if (at && at.device === own) {
+    return matching(
+      targets.filter(t => t.device === null),
+      at.key,
+      false,
+    )
+  }
+  return matching(targets, word)
+}
+
+function resolvedTarget(
+  fits: readonly Target[],
+  trimmed: string,
+  own: string,
+): { target: Target } | { error: string; ambiguous: true } | null {
+  if (!fits.length) return null
+  const [target] = fits
+  if (!target || fits.length > 1)
+    return {
+      ambiguous: true,
+      error:
+        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
+        'give its name with its ref, or its key',
+    }
+  return { target }
+}
+
+function targetMatches(targets: readonly Target[], trimmed: string, own: string): Target[] {
+  if (!trimmed) return []
   const at = parseNodeKey(trimmed)
   let fits: Target[] = []
   if (at && (!own || at.device !== own)) {
@@ -331,7 +397,7 @@ export function resolveTarget(
     const ownOnly = !!(at && own && at.device === own)
     const pool = ownOnly ? targets.filter(t => t.device === null) : targets
     const ref = ownOnly && at ? at.key : trimmed
-    fits = matching(pool, ref)
+    fits = matching(pool, ref, !ownOnly)
     if (!fits.length) {
       const w = ref.trim().toLowerCase()
       if (w) {
@@ -343,16 +409,7 @@ export function resolveTarget(
       }
     }
   }
-  if (!fits.length) return null
-  const [target] = fits
-  if (!target || fits.length > 1)
-    return {
-      ambiguous: true,
-      error:
-        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
-        'give its name with its ref, or its key',
-    }
-  return { target }
+  return fits
 }
 
 /** The message as the board carries it, or why it does not. */
@@ -460,13 +517,15 @@ export function checkSendFilesMessage(message: unknown): string | null {
 export const sendTooBig = (bytes: number): string =>
   `files total ${Math.ceil(bytes / 1048576)} MB; ${MAX_UPLOAD >> 20} MB at most per send (use git or a shared place)`
 
+export function sendBlocked(target: Pick<Target, 'status' | 'name'>): string | null {
+  return target.status === 'no-pane' ? `${target.name}: ${t('projectMaster.offline')}` : null
+}
+
 /** `board send`'s entry and the line it prints, or why it sends nothing. */
 export function planSend(
   a: SendAsk,
 ): { error: string } | { target: Target; entry: ReturnType<typeof messageEntry>; line: string } {
-  const at = parseNodeKey(a.to.trim())
-  const targetRef = at && a.own && at.device === a.own ? at.key : a.to
-  const fits = matching(a.targets, targetRef)
+  const fits = sendMatches(a.targets, a.to.trim(), a.own)
   const others = fits.filter(t => t.key !== a.from.key)
   if (!others.length)
     return {
@@ -479,6 +538,8 @@ export function planSend(
         `"${a.to.trim()}" fits more than one session (${others.map(t => `${labelOf(t)} ${whereOf(t, a.own)}`).join(', ')}): ` +
         'send it to one of them as listed: its name with its ref, or its key',
     }
+  const blocked = sendBlocked(target)
+  if (blocked) return { error: blocked }
   const m = messageText(a.message)
   if ('error' in m) return { error: `not sent: ${m.error}` }
   const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''

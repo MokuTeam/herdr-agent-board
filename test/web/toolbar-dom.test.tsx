@@ -423,3 +423,28 @@ test('toolbar filter peek normalises "local" device title to the device id (#758
   expect(peek.getAttribute('title')).toContain('server-2')
   expect(peek.getAttribute('title')).not.toMatch(/Local/i)
 })
+
+// Measuring both ends of the spring briefly gives the filters their folded height. Chromium can
+// clamp to that shorter page before the spring has moved, then report the scroll in frame two.
+test('jumping to the last card keeps the floor and the seasonal frog in view during a fold (#1215, #1223)', async () => {
+  await mountToolbar()
+  const filters = need('#toolbar-filters')
+  Object.defineProperty(filters, 'offsetHeight', {
+    get: () => (filters.hasAttribute('data-moving') ? 36 : filters.hasAttribute('data-folded') ? 0 : 36),
+  })
+  world.scroll = world.page - world.view
+  await act(async () => {
+    dom.window.dispatchEvent(new dom.window.Event('scroll'))
+  })
+  await frames(1)
+  expect(filters.hasAttribute('data-folded')).toBe(true)
+  world.scroll -= 36
+  await act(async () => {
+    dom.window.dispatchEvent(new dom.window.Event('scroll'))
+  })
+  await frames()
+  expect(filters.hasAttribute('data-folded')).toBe(true)
+  // A real upward scroll after the spring still opens it.
+  await scrollTo(world.scroll - 80)
+  expect(filters.hasAttribute('data-folded')).toBe(false)
+})

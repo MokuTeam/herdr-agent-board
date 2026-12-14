@@ -17,8 +17,17 @@
 // A timed event's start and end are ISO with an offset; an all-day one's are dates, its end the day
 // after its last ("exclusive all-day end"). Without `detailed` the ID and Link sit on the first
 // line. More pages: "Next page token: <t>" and "Pagination time_min: <t>", both asked again.
-import { type CalEvent, type CalSource, type EventKind, type EventResponse, eventOf, joinLinkIn } from './calendar.ts'
-import { isDate } from './time.ts'
+import {
+  type CalEvent,
+  type CalPerson,
+  type CalSource,
+  type EventKind,
+  type EventResponse,
+  eventOf,
+  isResourceEmail,
+  joinLinkIn,
+} from './calendar.ts'
+import { cleanText, isDate } from './time.ts'
 
 /** A head line: the title, the start and its bracket, the end and its bracket, the ID and Link when on it. */
 const HEAD = /^- "(.*)" \(Starts: (\S+) \[([^\]]*)\], Ends: (\S+) \[([^\]]*)\]\)(?: ID: (\S+) \| Link: (\S+))?\s*$/
@@ -29,6 +38,7 @@ const LABELS = [
   'Location',
   'Color ID',
   'Recurring Event ID',
+  'Original Start Time',
   'Recurrence',
   'Event Type',
   'Status',
@@ -67,6 +77,94 @@ const ANSWERS: Record<string, EventResponse> = {
   declined: 'declined',
   tentative: 'tentative',
   needsAction: 'needsAction',
+  needsaction: 'needsAction',
+}
+
+/** Parse `_format_person` / attendee display text ("Name <email>", "<email>", "email", or "Name"). */
+function parsePersonText(raw: string): CalPerson | undefined {
+  const s = raw.trim()
+  if (!s || s === 'None' || s === 'unknown') return undefined
+  const m = /^(.*?)<([^>]+)>$/.exec(s)
+  if (m) {
+    const email = (m[2] ?? '').trim()
+    if (!/^[^\s@<>]+@[^\s@<>]+$/.test(email)) return undefined
+    const name = cleanText(m[1] ?? '', 200)
+    return name && name.toLowerCase() !== email.toLowerCase() ? { name, email } : { email }
+  }
+  if (/^[^\s@<>]+@[^\s@<>]+$/.test(s)) return { email: s }
+  const name = cleanText(s, 200)
+  return name ? { name } : undefined
+}
+
+function parseAttendeeDetails(
+  details: string,
+  attendeesLine: string,
+  organizer?: CalPerson,
+): { people: CalPerson[]; total: number; organizerFallback?: CalPerson } {
+  const people: CalPerson[] = []
+  const seen = new Set<string>()
+  let organizerFallback: CalPerson | undefined
+
+  const trimmedDetails = details.trim()
+  if (trimmedDetails && trimmedDetails !== 'None') {
+    for (const line of trimmedDetails.split('\n')) {
+      const m = /^\s*(.+?):\s*(accepted|declined|tentative|needsAction|unknown)\b(.*)$/i.exec(line)
+      if (!m) continue
+      const who = parsePersonText(m[1] ?? '')
+      if (!who) continue
+      const flags = (m[3] ?? '').replace(/\(note:\s*"(?:[^"\\]|\\.)*"\)\s*$/i, '').trim()
+      const isOrg = /\(organizer\)/i.test(flags)
+      const isOpt = /\(optional\)/i.test(flags)
+      const isResource = !!(who.email && isResourceEmail(who.email))
+      if (isOrg && !organizerFallback && !isResource) {
+        organizerFallback = {
+          ...(who.name && { name: who.name }),
+          ...(who.email && { email: who.email }),
+        }
+      }
+      if (isResource) continue
+      if (who.email) {
+        const key = who.email.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      const response = ANSWERS[(m[2] ?? '').toLowerCase()]
+      people.push({
+        ...(who.name && { name: who.name }),
+        ...(who.email && { email: who.email }),
+        ...(response && { response }),
+        ...(isOpt && { optional: true }),
+      })
+    }
+  }
+
+  const trimmedAttendees = attendeesLine.trim()
+  if (trimmedAttendees && trimmedAttendees !== 'None') {
+    for (const part of trimmedAttendees.split(',')) {
+      const who = parsePersonText(part)
+      if (!who) continue
+      if (who.email && isResourceEmail(who.email)) continue
+      if (who.email) {
+        const key = who.email.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      people.push(who)
+    }
+  }
+
+  if (organizer?.name && organizer.email) {
+    const orgEmail = organizer.email.toLowerCase()
+    for (const p of people) {
+      if (p.email?.toLowerCase() === orgEmail && !p.name) p.name = organizer.name
+    }
+  }
+
+  return {
+    people,
+    total: people.length,
+    ...(organizerFallback && { organizerFallback }),
+  }
 }
 
 /** The zone a bracket names first ("America/New_York; weekday: Monday…"), or none. */
@@ -111,7 +209,12 @@ export function googleEvents(text: string, source: Pick<CalSource, 'id' | 'accou
     const location = (f.get('Location') ?? '').trim()
     const place = location && location !== 'No Location' ? location : ''
     const attendees = (f.get('Attendees') ?? '').trim()
-    const description = f.get('Description') ?? ''
+    const details = f.get('Attendee Details') ?? ''
+    const rawDesc = f.get('Description') ?? ''
+    const description = rawDesc.trim() && rawDesc.trim() !== 'No Description' ? rawDesc : undefined
+    const parsedOrg = parsePersonText(f.get('Organizer') ?? '')
+    const parsedDetails = parseAttendeeDetails(details, attendees, parsedOrg)
+    const organizer = parsedOrg ?? parsedDetails.organizerFallback
     const kind = EVENT_KINDS[(f.get('Event Type') ?? '').trim()]
     const status = (f.get('Status') ?? '').trim().toLowerCase()
     const e = eventOf(
@@ -123,11 +226,14 @@ export function googleEvents(text: string, source: Pick<CalSource, 'id' | 'accou
         allDay,
         zone: allDay ? undefined : zoneOfBracket(startB ?? ''),
         location: place,
-        join: joinLinkIn(f.get('Meeting Link'), place, description) ?? undefined,
+        description,
+        join: joinLinkIn(f.get('Meeting Link'), place, rawDesc) ?? undefined,
         link,
-        attendees: attendees && attendees !== 'None' ? attendees.split(',').filter(a => a.trim()).length : undefined,
+        organizer,
+        people: parsedDetails.people.length ? parsedDetails.people : undefined,
+        attendees: parsedDetails.total || undefined,
         status: status === 'cancelled' ? 'cancelled' : status === 'tentative' ? 'tentative' : 'confirmed',
-        response: answerOf(f.get('Attendee Details') ?? '', source.account),
+        response: answerOf(details, source.account),
         kind,
         series: (f.get('Recurring Event ID') ?? '').trim() || undefined,
       },

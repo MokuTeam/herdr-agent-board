@@ -26,7 +26,7 @@ export interface Translator {
 }
 
 // herdr's agent status; 'sleeping' is the board's own, for sessions herdr-wake put to sleep.
-export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping'
+export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping' | 'no-pane'
 export type ColumnId = 'work' | 'me' | 'ext' | 'done' | 'idle'
 /** Columns the user can drag a card to. */
 export type Pin = 'me' | 'ext' | 'done' | 'idle'
@@ -47,8 +47,10 @@ export interface TurnMark {
 
 /** The agent's card: what it (or the user) wrote about a session. Unknown fields survive. */
 export interface Card {
-  /** The owner marked this session as a master of its lane or project (#867). */
+  /** Owner-set project master role. Kept on the card through a native session change. */
   teamMaster?: true
+  /** Last presentation observed for the exact native session holding the role. */
+  projectMasterView?: { session: string; agent: string; name: string; cwd: string }
   /** Attribution of a start made by an owner service, kept across status updates. */
   serviceStartBy?: string
   key?: string
@@ -71,6 +73,8 @@ export interface Card {
   pinBusy?: boolean | 1 | ''
   dismissed?: string
   name?: string
+  /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
+  spawnName?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string
@@ -90,6 +94,9 @@ export interface Card {
   agyParentClaude?: string | false
   /** The trajectory step count at the start of the last Antigravity user turn (PreInvocation initialNumSteps). */
   agyTurnSteps?: number
+  agyQuotaStep?: number
+  agyQuotaTurn?: import('./agy.ts').AgyQuotaTurn
+  agyQuotaSeen?: string[]
   /** A fork's: the id of the session it is a fork of, and when it started (its copied lines are older). */
   forkOf?: string
   forkAt?: number
@@ -376,6 +383,10 @@ export interface TranscriptInfo {
 
 /** A board item: one agent session, merged from herdr, its card and its transcript. */
 export interface Item {
+  /** The session's own card carries the role, including on a paired device. */
+  projectMaster?: true
+  /** A saved role with no current pane or wake record. */
+  projectMasterOffline?: true
   teamMaster?: true
   by?: string
   key: string

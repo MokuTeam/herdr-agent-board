@@ -523,4 +523,119 @@ describe('profile CDP close, session restore preference, and on-demand start', (
     })
     expect(calls).toEqual(['chrome_list_profiles'])
   })
+
+  test('housekeeping client sends x-mokutab-inventory: 1 on initialize and calls, and parses bridge 2.12 activity fields (#1269)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'hk-inv-'))
+    dirs.push(home)
+    mkdirSync(join(home, 'browser', 'profiles'), { recursive: true })
+    writeFileSync(join(home, 'browser', 'profiles', 'pf.env'), 'PROFILE=pf\nCDP_PORT=9225\n')
+
+    const seenHeaders: { method: string; header: string | null }[] = []
+    let replyWithInventory = true
+    const callIso = '2026-12-14T05:50:00.000Z'
+    const sinceIso = '2026-12-14T05:45:00.000Z'
+
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: async req => {
+        if (req.method !== 'POST') return new Response('', { status: 204 })
+        const body = (await req.json().catch(() => ({}))) as { method?: string; params?: { name?: string } }
+        seenHeaders.push({
+          method: body.params?.name ?? body.method ?? 'unknown',
+          header: req.headers.get('x-mokutab-inventory'),
+        })
+        if (body.method === 'initialize') {
+          return Response.json(
+            { jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26' } },
+            { headers: { 'mcp-session-id': 's-inv' } },
+          )
+        }
+        if (body.method === 'tools/call' && body.params?.name === 'chrome_list_profiles') {
+          return Response.json({
+            jsonrpc: '2.0',
+            id: 2,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    replyWithInventory
+                      ? {
+                          connected_profiles: ['pf'],
+                          leases: [],
+                          inventory_session: true,
+                          last_call_at: { pf: callIso, broken: 'not-a-date' },
+                          last_call_since: sinceIso,
+                          active_watches: { pf: 2, idle: 0, neg: -1 },
+                        }
+                      : {
+                          connected_profiles: ['pf'],
+                          leases: [],
+                          inventory_session: false,
+                          last_call_at: { pf: callIso },
+                          last_call_since: sinceIso,
+                          active_watches: { pf: 1 },
+                        },
+                  ),
+                },
+              ],
+            },
+          })
+        }
+        if (body.method === 'tools/call' && body.params?.name === 'get_windows_and_tabs') {
+          return Response.json({
+            jsonrpc: '2.0',
+            id: 3,
+            result: { content: [{ type: 'text', text: JSON.stringify({ windows: [] }) }] },
+          })
+        }
+        return new Response('', { status: 204 })
+      },
+    })
+    servers.push(srv)
+
+    const insp = await inspectBrowsers({
+      mokutabPort: srv.port as number,
+      configuredProfiles: [],
+      home,
+      platform: 'linux',
+    })
+    expect(insp.inventorySession).toBe(true)
+    expect(insp.lastCallAt).toEqual({ pf: Date.parse(callIso) })
+    expect(insp.lastCallSince).toBe(Date.parse(sinceIso))
+    expect(insp.activeWatches).toEqual({ pf: 2 })
+    expect(seenHeaders).toEqual([
+      { method: 'initialize', header: '1' },
+      { method: 'notifications/initialized', header: '1' },
+      { method: 'chrome_list_profiles', header: '1' },
+      { method: 'get_windows_and_tabs', header: '1' },
+    ])
+
+    seenHeaders.length = 0
+    const leaseRes = await inspectBrowserLeases({ mokutabPort: srv.port as number })
+    expect(leaseRes).toEqual({
+      reachable: true,
+      leasesKnown: true,
+      leases: [],
+      inventorySession: true,
+      lastCallAt: { pf: Date.parse(callIso) },
+      lastCallSince: Date.parse(sinceIso),
+      activeWatches: { pf: 2 },
+    })
+    expect(seenHeaders).toEqual([
+      { method: 'initialize', header: '1' },
+      { method: 'notifications/initialized', header: '1' },
+      { method: 'chrome_list_profiles', header: '1' },
+    ])
+
+    replyWithInventory = false
+    const nonInv = await inspectBrowsers({
+      mokutabPort: srv.port as number,
+      configuredProfiles: [],
+      home,
+      platform: 'linux',
+    })
+    expect(nonInv.inventorySession).toBeUndefined()
+  })
 })

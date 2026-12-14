@@ -126,7 +126,7 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
               continue
             }
             const paneOnly = !item.session
-            const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr })
+            const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr, explicit: immediate })
             if (r.ok) {
               if (immediate) {
                 const { closed } = await closeDue(deps, { keys: [key] })
@@ -176,7 +176,17 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
           } else {
             const r = forgetArchived(key)
             if (r.ok) done.push({ key, name: r.record.name })
-            else failed.push({ key, error: t('closing' in r ? 'archive.err.closing' : 'archive.err.gone') })
+            else
+              failed.push({
+                key,
+                error: t(
+                  'projectMaster' in r
+                    ? 'archive.why.projectMaster'
+                    : 'closing' in r
+                      ? 'archive.err.closing'
+                      : 'archive.err.gone',
+                ),
+              })
           }
         }
         if (body.op === 'archive' && done.length)

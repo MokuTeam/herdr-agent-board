@@ -115,6 +115,25 @@ test('a POSIX shell gets Ctrl+U before the line, the profile folder spelled anot
   ])
 })
 
+test('the board’s own wake resets the keyboard modes of an exited session’s POSIX shell (#1209)', async () => {
+  const box = await sandbox()
+  const { work, list } = twoProfiles(box)
+  const cwd = projectDir(box)
+  transcript(work, cwd)
+  asleepInFile(box, { cwd, profileDir: work, profile: 'work', exited: true })
+  card(box, work)
+  herdrAsleep(box, cwd, { shell: '/usr/bin/bash' })
+  const { post } = await board(box, { wake: false, wakeUrl: null, profiles: list }, boardOnPath(box))
+  const r = await post(`/api/session/${SID}/wake`)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.deepEqual(paneCalls(box).slice(0, 4), [
+    ['pane', 'process-info', '--pane', 'p1'],
+    ['pane', 'send-keys', 'p1', 'ctrl+u'],
+    ['pane', 'run', 'p1', ":; printf '\\033[<99u\\033[>4;0m'"],
+    ['pane', 'run', 'p1', RESUME],
+  ])
+})
+
 test('two Wakes at once: the line is typed once, and the second finds the session up', async () => {
   const box = await sandbox()
   const { work, list } = twoProfiles(box)

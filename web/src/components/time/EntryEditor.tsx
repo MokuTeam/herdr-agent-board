@@ -71,10 +71,11 @@ export interface EntryEditorProps {
   entered?: string[] | undefined
   busy: boolean
   error: string | null
+  errorAhead?: boolean | undefined
   /** The entry changed elsewhere since it was opened: Save waits for Reload. */
   stale?: boolean | undefined
   onReload?: (() => void) | undefined
-  onSave(d: Draft): void
+  onSave(d: Draft, future?: boolean): void
   onDelete?: (() => void) | undefined
   onCancel(): void
   /** The draft as it is typed: the panel keeps it, for when the editor closes without Save or Cancel. */
@@ -93,6 +94,7 @@ export function EntryEditor({
   entered = [],
   busy,
   error,
+  errorAhead,
   stale,
   onReload,
   onSave,
@@ -173,6 +175,13 @@ export function EntryEditor({
     e.preventDefault()
     if (!stale && !badDuration) onSave(whole(withTyped(d)))
   }
+  const cannotSave =
+    busy ||
+    !!stale ||
+    badDuration ||
+    seconds === null ||
+    !d.description.trim() ||
+    (naming && (!typedName || !!retiredAs))
   return (
     <form
       className="time-editor"
@@ -472,11 +481,24 @@ export function EntryEditor({
       {entered.length > 0 && (
         <p className="time-entered">{t('time.edit.entered', { systems: listText(entered, t.lang) })}</p>
       )}
-      {error && (
-        <p className="access-problem" role="alert">
-          {error}
-        </p>
-      )}
+      {error &&
+        (errorAhead ? (
+          <div className="access-problem time-stale time-future" role="alert">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="button"
+              disabled={cannotSave}
+              onClick={() => onSave(whole(withTyped(d)), true)}
+            >
+              {t('time.edit.saveAnyway')}
+            </button>
+          </div>
+        ) : (
+          <p className="access-problem" role="alert">
+            {error}
+          </p>
+        ))}
       {by && (
         <p className="time-by">
           {t('time.edit.by')} {by}
@@ -491,18 +513,7 @@ export function EntryEditor({
         <button type="button" className="button" disabled={busy} onClick={onCancel}>
           {t('backup.cancel')}
         </button>
-        <button
-          type="submit"
-          className="button primary"
-          disabled={
-            busy ||
-            !!stale ||
-            badDuration ||
-            seconds === null ||
-            !d.description.trim() ||
-            (naming && (!typedName || !!retiredAs))
-          }
-        >
+        <button type="submit" className="button primary" disabled={cannotSave}>
           {t('backup.save')}
         </button>
       </div>

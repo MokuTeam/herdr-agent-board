@@ -325,6 +325,15 @@ test('a card’s menu is upstream’s cardMenu at #58 (Restart, Archive), case b
                 upstream(menu).filter(i => isSeparator(i) || i.id !== 'archive'),
                 was(it, c),
               )
+            } else if (it.agent === 'claude' && it.status === 'blocked' && canMutate) {
+              // #1257: a manual click can ask the device to inspect the live Claude dialog.
+              assert.equal(find(menu, 'sleep')?.disabled, undefined)
+              assert.deepEqual(
+                upstream(menu).map(i =>
+                  !isSeparator(i) && i.id === 'sleep' ? { ...i, disabled: true, reason: tr('sheet.sleepBusy') } : i,
+                ),
+                was(it, c),
+              )
             } else {
               assert.deepEqual(upstream(menu), was(it, c))
             }

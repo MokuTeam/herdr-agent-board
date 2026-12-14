@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { draftBook } from '../../web/src/models/drafts.ts'
+import { draftBook, newDraftId } from '../../web/src/models/drafts.ts'
 
 test('draft text survives reload and session switches; completed old sends cannot clear new edits', () => {
   const data = new Map<string, string>()
@@ -19,6 +19,26 @@ test('draft text survives reload and session switches; completed old sends canno
   drafts.clear('b')
   assert.equal(drafts.read('b'), null)
   assert.equal(drafts.read('a')?.text, 'edited')
+})
+
+test('a draft id is made where the page has no crypto.randomUUID (an insecure origin)', () => {
+  // http://192.168.3.193:9450 is no secure context: randomUUID is missing there.
+  let run = 0
+  const bytesOnly = {
+    getRandomValues: <T extends ArrayBufferView>(list: T): T => {
+      const bytes = new Uint8Array(list.buffer, list.byteOffset, list.byteLength)
+      for (let i = 0; i < bytes.length; i++) bytes[i] = (0xab + run + i) & 0xff
+      run++
+      return list
+    },
+  } as unknown as Pick<Crypto, 'randomUUID' | 'getRandomValues'>
+  const id = newDraftId(bytesOnly)
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.notEqual(id, newDraftId(bytesOnly))
+  assert.equal(
+    newDraftId({ randomUUID: () => 'given' } as unknown as Pick<Crypto, 'randomUUID' | 'getRandomValues'>),
+    'given',
+  )
 })
 
 test('storage errors do not send anything', () => {

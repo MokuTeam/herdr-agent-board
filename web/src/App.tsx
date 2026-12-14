@@ -26,10 +26,10 @@ import type { PanelBack } from './components/panel/Panel.tsx'
 import { usePhonesPanel } from './components/phones/PhonesPanel.tsx'
 import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
+import { SeasonLayer } from './components/SeasonLayer.tsx'
 import { SetupPop } from './components/SetupPop.tsx'
 import { SidePanels } from './components/SidePanels.tsx'
 import { SleighBells } from './components/SleighBells.tsx'
-import { SnowCanvas } from './components/SnowCanvas.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import { Toolbar } from './components/Toolbar.tsx'
@@ -548,7 +548,7 @@ export function App() {
           railAlert={railAlert}
         />
         <AwayStrip journal={journal} />
-        <SnowCanvas />
+        <SeasonLayer />
         <SleighBells />
         <Board
           onNewSession={newSession}

@@ -82,6 +82,14 @@ function herdrWith(box: Sandbox, panes: Pane[]): void {
       },
     },
     'agent prompt': { result: {} },
+    ...Object.fromEntries(
+      panes.map(p => [
+        `pane get ${p.id}`,
+        {
+          result: { pane: { pane_id: p.id, agent: p.agent ?? 'claude', agent_session: { value: p.session } } },
+        },
+      ]),
+    ),
   }
   for (const p of panes) {
     state[`agent get ${p.id}`] = {
@@ -282,6 +290,97 @@ test('board sleep puts every free one to sleep at once and says for each one tha
   assert.deepEqual(no.targets(), ['p1'])
 })
 
+test('explicit board sleep cancels Teach auto mode with one Esc', async () => {
+  const box = await sandbox()
+  const one = pane('p1', 'One', 'idle')
+  const panes = [one, pane('p2', 'Neighbor', 'idle')]
+  herdrWith(box, panes)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+  // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+  state['agent read p1'] = { text: teach, until: ['agent send-keys'], then: { text: screen() } }
+  state['agent send-keys'] = { result: null }
+  box.state(state)
+  const wake = await fakeWake(box, panes)
+  config(box, { wakeUrl: wake.url })
+
+  const r = await agentCli(box, ['sleep', 'One'])
+  assert.match(r.out, /One \(p1\): asleep/)
+  assert.deepEqual(wake.targets(), ['p1'])
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [['agent', 'send-keys', 'p1', 'esc']],
+  )
+})
+
+for (const draft of ['', 'unsent after Escape']) {
+  test(`the card sleep action ${draft ? 'keeps a draft revealed after Escape' : 'cancels a blocked Claude dialog'}`, async () => {
+    const box = await sandbox()
+    const one = pane('p1', 'One', 'blocked')
+    herdrWith(box, [one])
+    const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+    const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+    state['agent read p1'] = { text: teach, until: ['agent send-keys'], then: { text: screen(draft) } }
+    state['agent send-keys'] = { result: null }
+    state['agent get p1'].until = ['agent send-keys']
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+    state['agent get p1'].then = {
+      result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: one.session } } },
+    }
+    box.state(state)
+    const wake = await fakeWake(box, [one])
+    const port = await unusedPort()
+    box.run('server', {
+      port,
+      language: 'en',
+      categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+      refreshSec: 3600,
+      scheduleTickSec: 3600,
+      wakeUrl: wake.url,
+    })
+    const url = `http://127.0.0.1:${port}`
+    await until(async () => {
+      try {
+        const board = (await (await fetch(`${url}/api/board`)).json()) as { stale?: boolean; items?: Item[] }
+        return !board.stale && !!board.items?.some(item => item.session === one.session)
+      } catch {
+        return false
+      }
+    })
+    const r = await fetch(`${url}/api/session/${one.session}/sleep`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-board': '1' },
+      body: '{}',
+    })
+    assert.equal(r.status, draft ? 409 : 200, await r.text())
+    assert.deepEqual(wake.targets(), draft ? [] : ['p1'])
+    assert.deepEqual(
+      box.calls().filter(a => a[1] === 'send-keys'),
+      [['agent', 'send-keys', 'p1', 'esc']],
+    )
+  })
+}
+
+test('scheduled sleep still waits at Teach auto mode without typing', async () => {
+  const box = await sandbox()
+  const one = pane('p1', 'One', 'idle')
+  herdrWith(box, [one])
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+  state['agent read p1'] = { text: teach }
+  box.state(state)
+  const wake = await fakeWake(box, [one])
+  put(box, 'eeee03', one)
+  await scheduler(box, { wakeUrl: wake.url })
+  await until(() => read(box, 'eeee03')?.why === 'dialog')
+  assert.deepEqual(wake.targets(), [])
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [],
+  )
+})
+
 test('board sleep --when-free: the free ones now, the busy ones once they are free; asked again it keeps one entry', async () => {
   const box = await sandbox()
   const panes = [pane('p1', 'One', 'idle'), pane('p2', 'Two', 'working'), pane('p3', 'Lead', 'working')]
@@ -435,7 +534,7 @@ test('a sleep herdr-wake keeps refusing is given up after three tries, in the lo
 
 test('POST /api/sleep does the same for agents that speak to the board', async () => {
   const box = await sandbox()
-  const panes = [pane('p1', 'One', 'idle'), pane('p2', 'Two', 'working')]
+  const panes = [pane('p1', 'One', 'idle'), pane('p2', 'Two', 'working'), pane('p3', 'Teach', 'blocked')]
   herdrWith(box, panes)
   const wake = await fakeWake(box, panes)
   const port = await unusedPort()
@@ -477,6 +576,29 @@ test('POST /api/sleep does the same for agents that speak to the board', async (
   // A sleep always waits until the session is free.
   assert.equal((await post({ op: 'mode', id, idle: false }, undefined, '/api/schedule')).status, 400)
   assert.equal(read(box, id)?.idle, true)
+  const state = JSON.parse(readFileSync(box.env.FAKE_HERDR_STATE as string, 'utf8'))
+  const teach = readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8')
+  // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+  state['agent read p3'] = { text: teach, until: ['agent send-keys'], then: { text: screen() } }
+  state['agent send-keys'] = { result: null }
+  state['agent get p3'].until = ['agent send-keys']
+  // biome-ignore lint/suspicious/noThenProperty: fake herdr's response after Esc
+  state['agent get p3'].then = {
+    result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: 's-p3' } } },
+  }
+  box.state(state)
+  const implicit = await (await post({ targets: ['Teach'] })).json()
+  assert.equal(implicit.results[0].result, 'kept')
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [],
+  )
+  const explicit = await (await post({ targets: ['Teach'], explicit: true })).json()
+  assert.equal(explicit.results[0].result, 'asleep')
+  assert.deepEqual(
+    box.calls().filter(a => a[1] === 'send-keys'),
+    [['agent', 'send-keys', 'p3', 'esc']],
+  )
 })
 
 test('a sleep is for its own session only, does not wait in the archive with it, and reads as one on the page', () => {

@@ -249,6 +249,11 @@ function userItemLeft(bytes: Uint8Array, text: string): string | null {
   return text.includes(ref) || text.includes(path) ? null : 'user_item:mention'
 }
 
+/** The provider diagnostic carried by a native ERROR_MESSAGE. */
+export function agyStepError(step: AgyStep): string {
+  return step.type === STEP.ERROR_MESSAGE ? stringOf(messageOf(step.payload ?? [], 24) ?? [], 3) : ''
+}
+
 /** What `step` says. Throws a WireError when a field the codec reads as a message is not one. */
 export function readStep(step: AgyStep): AgyStepView {
   const payload = step.payload ?? []

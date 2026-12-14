@@ -155,6 +155,12 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     ],
     'setup.wake.takenOverFix':
       'Turn them on in Settings → Sleep and wake… when you want them; this note goes once it was seen there.',
+    'setup.wake.restored': 'A wake session file was damaged: wake started from its last good copy',
+    'setup.wake.forgot': 'A wake session file was damaged with no good copy: wake started with none of its sessions',
+    'setup.wake.setAsideDetail': 'The damaged file is kept as {files}.',
+    'setup.wake.restoredFix': 'The copy is one save older. Check the sleeping sessions, then delete the damaged file.',
+    'setup.wake.forgotFix':
+      'Bring a forgotten session back with spawn-agent --resume <session id>, then delete the damaged file.',
   },
   ru: {
     // Task 4.1: Settings → Sleep and wake…, its state and switches
@@ -320,5 +326,11 @@ export const WAKE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     ],
     'setup.wake.takenOverFix':
       'Включи их в Настройки → Сон и пробуждение…, когда понадобятся; это сообщение пропадёт, когда его там увидят.',
+    'setup.wake.restored': 'Файл сессий wake был повреждён: wake запустился из последней хорошей копии',
+    'setup.wake.forgot': 'Файл сессий wake был повреждён, хорошей копии нет: wake запустился без этих сессий',
+    'setup.wake.setAsideDetail': 'Повреждённый файл сохранён как {files}.',
+    'setup.wake.restoredFix': 'Копия на одно сохранение старше. Проверь спящие сессии, потом удали повреждённый файл.',
+    'setup.wake.forgotFix':
+      'Забытую сессию вернёт spawn-agent --resume <id сессии>; после этого удали повреждённый файл.',
   },
 }

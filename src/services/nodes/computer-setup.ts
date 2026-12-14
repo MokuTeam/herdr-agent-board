@@ -142,7 +142,7 @@ export interface ComputerSetup {
 }
 
 const LINK_LOOK_MS = 250
-const FATAL: readonly LinkReason[] = ['host-key', 'key', 'api', 'device', 'not-built']
+const FATAL: readonly LinkReason[] = ['host-key', 'key', 'api', 'device', 'not-built', 'masters']
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))

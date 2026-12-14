@@ -6,6 +6,7 @@
 // sections: Team chat, Channels, People, and Former. Per person (and team chat), general and recent
 // or unread topics stay visible while older read topics (> 7 days) fold under one quiet "Older (N)"
 // row remembered in localStorage.
+
 import { useState } from 'react'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
@@ -36,6 +37,7 @@ import { statusColor } from '../../models/work-threads.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { SearchIcon } from '../icons.tsx'
+import { PeerConditions } from '../LocalConditions.tsx'
 import { StatusDot, statusWord } from '../threads/bits.tsx'
 import { TeamDrafts } from './TeamDrafts.tsx'
 import { WelcomeCard } from './TeamPeople.tsx'
@@ -192,6 +194,7 @@ export function TeamList({
     return [
       <div key={p.peer} className={classNames('team-peer', p.pin === 'changed' && 'changed')} data-peer={p.peer}>
         {content}
+        <PeerConditions peer={p.peer} />
       </div>,
     ]
   })

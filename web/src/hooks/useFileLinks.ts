@@ -1,9 +1,11 @@
 // Clicks on the chat's files and links, anywhere on the page (the old page's files.js document
-// listeners): a chip (or Enter or Space on it) opens its quick look; a web link opens in the
-// default browser through the board, else in a new tab (the terminal's links too: it gets openUrl).
+// listeners): a chip (or Enter or Space on it) opens its quick look; any http(s) web link opens in
+// the default browser through the board, else in a new tab (the terminal's links too: it gets openUrl).
 import { useEffect, useState } from 'react'
 import { filesApi } from '../api/files.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import { remotePage } from '../models/remote-page.ts'
+import { boardLinkOf } from '../models/work-threads.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
 import type { QuickLook } from './useQuickLook.ts'
@@ -16,6 +18,32 @@ const targetOf = (chip: HTMLElement) => ({
   line: Number(chip.dataset.line) || null,
   ...(chip.dataset.key && { key: chip.dataset.key }),
 })
+
+/**
+ * The external http(s) URL an anchor points to, or null when the board handles the link itself
+ * (file chips, fs-inline thumbnails, downloads, in-page anchors, board deep links, non-http(s)
+ * schemes, or same-origin links on a remote phone page).
+ */
+export function webLinkOf(
+  a: Pick<HTMLAnchorElement, 'href' | 'getAttribute' | 'hasAttribute' | 'matches' | 'classList'>,
+  here: { href: string; origin: string; pathname: string },
+  remote = false,
+): string | null {
+  if (a.matches(CHIP) || a.classList.contains('fs-inline') || a.hasAttribute('data-path')) return null
+  if (a.hasAttribute('download')) return null
+  const raw = a.getAttribute('href')?.trim() ?? ''
+  if (!raw || raw.startsWith('#')) return null
+  let url: URL
+  try {
+    url = new URL(a.href || raw, here.href)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  if (boardLinkOf(url.href, here)) return null
+  if (remote && url.origin === here.origin) return null
+  return url.href
+}
 
 /** Returns how a web link opens: in the default browser through the board, else in a new tab. */
 export function useFileLinks(look: QuickLook['look']): (href: string) => Promise<void> {
@@ -36,18 +64,30 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
   })
 
   useEffect(() => {
+    const openAnchor = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.altKey) return
+      const target = e.target instanceof Element ? e.target : null
+      const a = target?.closest<HTMLAnchorElement>('a[href]')
+      if (!a) return
+      const here = a.ownerDocument?.defaultView?.location ?? window.location
+      const href = webLinkOf(a, here, remotePage())
+      if (!href) return
+      e.preventDefault()
+      void openUrl(href)
+    }
     const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return
       const target = e.target instanceof Element ? e.target : null
       const chip = target?.closest<HTMLElement>(CHIP)
       if (chip) {
         e.preventDefault()
         return latest.current.look(targetOf(chip), chip)
       }
-      const ext = target?.closest<HTMLAnchorElement>('a.ext[href]')
-      if (ext) {
-        e.preventDefault()
-        void openUrl(ext.href)
-      }
+      openAnchor(e)
+    }
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button !== 1) return
+      openAnchor(e)
     }
     const onKey = (e: KeyboardEvent) => {
       if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLElement && e.target.matches(CHIP)) {
@@ -55,10 +95,13 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
         latest.current.look(targetOf(e.target), e.target)
       }
     }
-    document.addEventListener('click', onClick)
+    // Capture phase runs before component onClick handlers that call stopPropagation (e.g. calendar JoinButton).
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('auxclick', onAuxClick, true)
     document.addEventListener('keydown', onKey)
     return () => {
-      document.removeEventListener('click', onClick)
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('auxclick', onAuxClick, true)
       document.removeEventListener('keydown', onKey)
     }
   }, [latest, openUrl])

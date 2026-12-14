@@ -584,3 +584,100 @@ p.set-note {
   gap: 6px;
   flex: 0 0 auto;
 }
+
+/* The same local place picker in Settings and on a Team member. */
+.season-place {
+  width: 100%;
+  min-width: 0;
+  color: var(--label);
+  font: 500 13px/1.45 var(--font);
+}
+.season-place summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.season-place summary span {
+  margin-inline-start: 8px;
+  color: var(--accent);
+  font-weight: 400;
+}
+.season-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 10px;
+  padding: 12px 0 3px;
+  font-weight: 400;
+}
+.season-fields small {
+  color: var(--label-2);
+  font-size: 12px;
+}
+.season-fields .mini {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.season-fields label,
+.season-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.season-fields .set-select {
+  max-width: 100%;
+  min-width: 0;
+}
+.season-search input {
+  flex: 1 1 120px;
+}
+.season-results {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.season-results button {
+  border: 0;
+  background: none;
+  font: inherit;
+  padding: 8px;
+  color: var(--label);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.season-results button:hover,
+.season-results button:focus-visible {
+  background: var(--fill);
+}
+.set-seasons .set-row {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+.set-seasons .set-lbl { flex: 1; }
+.set-seasons .set-reset {
+  align-self: flex-start;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 9px;
+  margin-top: 4px;
+}
+.set-seasons .set-select { max-width: 48%; }
+.set-seasons .season-fields .set-select { max-width: 100%; }
+.season-fields .mini {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--label);
+  background: var(--fill);
+  font: 500 12px var(--font);
+  cursor: pointer;
+}
+.season-fields .mini:hover:not(:disabled) { color: var(--accent); }
+.season-fields .mini:disabled { opacity: 0.5; cursor: default; }

@@ -238,6 +238,7 @@ export function targetOf(
   if (own) return { item: own }
   if (
     entry.receipt ||
+    parseNodeKey(entry.key) ||
     entry.kind === 'restart' ||
     entry.kind === 'sleep' ||
     entry.kind === TURN_RESUME_KIND ||

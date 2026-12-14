@@ -20,7 +20,7 @@ import {
 import type { MokupilotLauncher } from './mokupilot.ts'
 import type { MokupilotMode } from './mokupilot-mode.ts'
 import type { Translator } from './types.ts'
-import type { WakeState } from './wake/status.ts'
+import type { SetAside, WakeState } from './wake/status.ts'
 
 const english = translator('en')
 
@@ -207,6 +207,11 @@ export interface SetupFacts {
   configError?: string
   /** Effective paths of this process; other writers' environments are not guessed. */
   cardStore?: CardStore | { error: string }
+  /**
+   * The node's masters.json (#1232, adapters/node-store.ts mastersFileState): whether it reads, whether
+   * its good copy does, the damaged files set aside. None: no masters.json and nothing set aside.
+   */
+  nodeMasters?: { file: string; reads: boolean; good: boolean; damaged: string[] } | null
   /** The Node version the runtime reports (Bun: the Node version it is compatible with). */
   node: string
   binDir: string
@@ -245,6 +250,8 @@ export interface SetupFacts {
     log: string
     wakeUrlSet: boolean
     takenOver?: number
+    /** Session files set aside as damaged and still there (#1234, core/wake/status.ts). */
+    setAside?: SetAside[]
   } | null
   launcher: LauncherFacts | null
   /** How the board would start MokuPilot (adapters/setup-facts.ts mokupilotCommand); none: not looked for. */
@@ -311,6 +318,25 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
       t('setup.config.unreadableFix'),
     )
   }
+
+  // The node's masters.json (#1232): damaged now, or found damaged and put back from its good copy.
+  const masters = facts.nodeMasters
+  if (masters && !masters.reads)
+    add(
+      'masters',
+      masters.good ? 'warn' : 'error',
+      t('setup.masters.damaged'),
+      t(masters.good ? 'setup.masters.damagedDetail' : 'setup.masters.lostDetail', { file: masters.file }),
+      masters.good ? '' : t('setup.masters.lostFix'),
+    )
+  else if (masters?.damaged.length)
+    add(
+      'masters',
+      'warn',
+      t('setup.masters.restored'),
+      t('setup.masters.restoredDetail', { files: masters.damaged.join(', ') }),
+      t('setup.masters.restoredFix'),
+    )
 
   const store = facts.cardStore
   if (store) {
@@ -563,6 +589,18 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
     else if (w.state === 'portTaken')
       add('wake', 'error', t('setup.wake.portTaken', port), '', t('setup.wake.portTakenFix'))
     else add('wake', 'warn', t('setup.wake.notAnswering', port), w.error ?? '', t('setup.wake.notAnsweringFix', log))
+    // Session files that did not read (#1234): started from their good copy, or with none.
+    for (const copy of [true, false]) {
+      const files = w.setAside?.filter(a => a.copy === copy).map(a => a.file)
+      if (!files?.length) continue
+      add(
+        copy ? 'wakeRestored' : 'wakeForgot',
+        'warn',
+        t(copy ? 'setup.wake.restored' : 'setup.wake.forgot'),
+        t('setup.wake.setAsideDetail', { files: files.join(', ') }),
+        t(copy ? 'setup.wake.restoredFix' : 'setup.wake.forgotFix'),
+      )
+    }
     // On (and not held), the board talks to wake on its port, not at wakeUrl.
     const on = w.state !== 'off' && w.state !== 'held'
     if (on && w.wakeUrlSet) add('wakeUrl', 'na', t('setup.wake.urlUnused'))

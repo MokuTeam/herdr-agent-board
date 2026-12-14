@@ -249,6 +249,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.why.ssh': 'ssh refused the link',
     'node.dev.why.key': 'no link key yet',
     'node.dev.why.not-built': 'this kind of link is not built yet',
+    'node.dev.why.masters': 'its masters.json is damaged and has no good copy (board doctor there)',
     'node.dev.sessions': '{n} of {max} sessions',
     'node.dev.sessionsAny': ['{n} session awake', '{n} sessions awake'],
     'node.dev.memory': '{free} GB free, keeps {min} GB',
@@ -385,6 +386,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.setup.why.ssh': 'ssh refused the link: {detail}',
     'node.setup.why.key': 'The link key is missing.',
     'node.setup.why.not-built': 'This kind of link is not built yet.',
+    'node.setup.why.masters':
+      "The node's masters.json is damaged and has no good copy: board doctor on the node says how to pair it again.",
     'node.setup.next.lost':
       'The connection went while the server ran: the run goes on there by itself. Look again to see how it ended, then Apply again.',
     'node.setup.next.again': 'Nothing half made stays on the server: fix what it says and Apply again.',
@@ -804,6 +807,7 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.dev.why.ssh': 'ssh не пустил связь',
     'node.dev.why.key': 'ещё нет ключа связи',
     'node.dev.why.not-built': 'такая связь ещё не сделана',
+    'node.dev.why.masters': 'его masters.json повреждён, и хорошей копии нет (board doctor на нём)',
     'node.dev.sessions': '{n} из {max} сессий',
     'node.dev.sessionsAny': ['{n} активная сессия', '{n} активные сессии', '{n} активных сессий'],
     'node.dev.memory': 'свободно {free} ГБ, держит {min} ГБ',
@@ -950,6 +954,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'node.setup.why.ssh': 'ssh не пустил связь: {detail}',
     'node.setup.why.key': 'Нет ключа связи.',
     'node.setup.why.not-built': 'Такая связь ещё не сделана.',
+    'node.setup.why.masters':
+      'masters.json узла повреждён, и хорошей копии нет: board doctor на узле скажет, как связать его заново.',
     'node.setup.next.lost':
       'Соединение пропало, пока сервер работал: прогон идёт там сам. Посмотрите ещё раз, чем он кончился, и примените снова.',
     'node.setup.next.again':

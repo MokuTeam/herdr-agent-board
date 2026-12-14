@@ -65,6 +65,7 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/launch/l-1/trust'],
       ['POST', '/api/launch/l-1/dismiss'],
       ['GET', '/api/node/status'],
+      ['POST', '/api/node/agy-continuation-receipt'],
       ['GET', '/api/node/workdesk-sessions'],
     ] as const)
       expect([method, raw, refusal(method, raw)]).toEqual([method, raw, null])
@@ -89,6 +90,7 @@ describe('the door takes what 6.2 lists', () => {
     expect(NODE_API).toBe(1)
     expect(DOOR_ROUTES.filter(r => r.door).map(r => [r.method, String(r.path)])).toEqual([
       ['GET', '/api/node/status'],
+      ['POST', '/api/node/agy-continuation-receipt'],
       ['POST', '/api/node/workdesk-reminder'],
       ['GET', '/api/node/workdesk-sessions'],
       ['POST', '/api/node/launch'],

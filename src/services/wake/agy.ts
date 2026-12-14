@@ -51,6 +51,7 @@ export interface AgyOps extends ShellAgentOps {
    * for an agy card's name: part of the name a session goes to sleep under (#1180).
    */
   sessionTitle(session: string): string
+  sessionNativeTitle?: (session: string) => string
   /** Last activity timestamp (ms) for the conversation, or null when unknown. */
   lastActivity?(session: string): number | null
 }
@@ -436,6 +437,7 @@ export function defaultAgyOps(herdr: WakeHerdr = cliWakeHerdr, agy: AgyHome = cr
     hasRunningHelpers: session => agy.hasRunningSubagent(session) || agy.hasRunningBgTask(session),
     reportSession: (pane, session) => reportAgySession(pane, session, agy.transcriptPath(session)),
     sessionTitle: session => agy.sessionTitle(session),
+    sessionNativeTitle: session => agy.sessionNativeTitle(session),
     lastActivity: session => agy.transcriptInfo(session)?.activity ?? null,
   }
 }

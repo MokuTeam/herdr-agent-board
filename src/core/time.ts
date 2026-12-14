@@ -616,12 +616,18 @@ export function parseWhen(s: string, now: number = Date.now(), o: { yesterday?: 
   return null
 }
 
-/** How far from now an entry's time may be: a day ahead, a year back. */
+/** How far from now an entry's time may be: a day ahead (366 days with explicit future), a year back. */
 export const AHEAD_MS = 86_400_000
+export const FUTURE_AHEAD_MS = 366 * 86_400_000
 export const BACK_MS = 366 * 86_400_000
 
-/** Whether an instant is one an entry may have: not more than a day ahead, nor a year back. */
-export const plausible = (at: number, now: number = Date.now()): boolean => at <= now + AHEAD_MS && at >= now - BACK_MS
+/** Whether an instant is one an entry may have: not more than a day ahead (or 366 days with `future`), nor a year back. */
+export const plausible = (at: number, now: number = Date.now(), future = false): boolean =>
+  at <= now + (future ? FUTURE_AHEAD_MS : AHEAD_MS) && at >= now - BACK_MS
+
+/** Whether a work date is one an entry may move to: up to a day ahead (366 with `future`), a year back. */
+export const plausibleDate = (date: string, today: string, future = false): boolean =>
+  date <= addDays(today, future ? 366 : 1) && date >= addDays(today, -366)
 
 /** An instant as the store keeps it: UTC to the second. */
 export const isoOf = (at: number): string => new Date(Math.floor(at / 1000) * 1000).toISOString().replace('.000Z', 'Z')

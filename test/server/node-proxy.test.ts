@@ -372,8 +372,13 @@ describe('a node card through the master', () => {
       ['pane-m', 'pane-m', 'kept', 'notClaude'],
       ['@server-1:nobody', null, 'kept', 'unknown'],
     ])
+    const explicitSleep = await post(at('/api/sleep'), { targets: [K, 'pane-m'], explicit: true })
+    expect(explicitSleep.status).toBe(200)
     const sentSleep = node.proxy.received.filter(r => r.request === 'POST /api/sleep')
-    expect(sentSleep.map(r => JSON.parse(r.body).targets)).toEqual([['pane-p', 'nobody']])
+    expect(sentSleep.map(r => JSON.parse(r.body))).toEqual([
+      { targets: ['pane-p', 'nobody'] },
+      { targets: ['pane-p'], explicit: true },
+    ])
     // Move: the node is sent its own keys and the profile by its own id (nodes.devices.<id>.profiles).
     const moved = await answer(await post(at('/api/move'), { targets: [K, 'pane-m'], profile: 'work' }))
     expect(moved.status, JSON.stringify(moved.body)).toBe(200)

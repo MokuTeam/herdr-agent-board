@@ -85,8 +85,8 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
     expect(paneRun).not.toContain('--session-id')
     expect(calls).toContain('agent prompt wA:p9 /rename Agy Task')
     expect(calls).toContain('agent prompt wA:p9 Ship full support')
-    // spawn-agent saves --model on the agy card without pinning card.name, so later renames still work (#650).
-    expect(cardOf(box, AGY_ID)).toMatchObject({ modelWant: 'gemini-4-neon-high' })
+    // spawn-agent saves --model and fallback spawnName on the agy card without pinning card.name, so later native renames still work (#650, #1248).
+    expect(cardOf(box, AGY_ID)).toMatchObject({ spawnName: 'Agy Task', modelWant: 'gemini-4-neon-high' })
     expect(cardOf(box, AGY_ID)?.name).toBeUndefined()
   })
 
@@ -130,6 +130,7 @@ describe('spawn-agent --agent agy and board CLI Antigravity identity', () => {
     expect(paneRun).toBe('pane run wA:p9 agy --model gemini-4-neon-high')
     expect(cardOf(box, AGY_ID)).toMatchObject({
       key: AGY_ID,
+      spawnName: 'Agy Lane',
       category: 'atlas',
       profileWant: 'default',
       modelWant: 'gemini-4-neon-high',

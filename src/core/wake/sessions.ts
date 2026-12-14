@@ -149,8 +149,8 @@ export function markAwake(sessions: WakeSessions, pane: string): WakeSessions | 
 /**
  * router.mjs remember(), pure: who runs where, who was exited by hand (renamed `💤 <name>`), who
  * is awake again (rename cleared), what is gone for 7 days. `live` maps a session id to where the
- * registries show it running; `going`: panes between /exit and the shell prompt. `prev` is not
- * changed.
+ * registries show it running; `going`: panes between /exit and the shell prompt; `lookedAt`: when
+ * wake last looked before this (reaper.ts exitedPanes). `prev` is not changed.
  */
 export function rememberSeen(
   snap: SeenSnapshot,
@@ -158,6 +158,7 @@ export function rememberSeen(
   live: ReadonlyMap<string, Seen>,
   now: number,
   going: ReadonlySet<string> = new Set(),
+  lookedAt: number = now,
 ): Remembered {
   const sessions: WakeSessions = { ...prev }
   const renames: Remembered['renames'] = []
@@ -205,9 +206,9 @@ export function rememberSeen(
     changed = true
   }
 
-  // Exited by the user: asleep from the last time it was seen running, without the wake line
-  // typed in (the user is likely at that prompt).
-  for (const pane of exitedPanes(snap, sessions, live, now)) {
+  // Exited by the user or killed: asleep from the last time it was seen running, without the wake
+  // line typed in (the user is likely at that prompt).
+  for (const pane of exitedPanes(snap, sessions, live, Math.min(lookedAt, now))) {
     const s = sessions[pane]
     if (!s || going.has(pane)) continue
     sessions[pane] = { ...s, slept_at: s.seen_at, exited: true }

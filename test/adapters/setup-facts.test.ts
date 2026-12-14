@@ -89,6 +89,27 @@ describe('findCommand', () => {
 })
 
 describe('gatherFacts', () => {
+  test("the node's masters.json (#1232): read in the node folder of the state folder; none without one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'board-setup-'))
+    try {
+      const home = join(dir, 'home')
+      const env = { PATH: join(dir, 'bin'), LOCALAPPDATA: join(dir, 'local') }
+      const options = { root: ROOT_A, env, platform: 'linux' as const, home }
+      expect((await gatherFacts({ wakeUrl: null, wake: false }, options)).nodeMasters).toBeUndefined()
+      const node = join(dir, 'local', 'herdr', 'plugins', 'agent-board', 'node')
+      mkdirSync(node, { recursive: true })
+      writeFileSync(join(node, 'masters.json'), Buffer.alloc(226))
+      expect((await gatherFacts({ wakeUrl: null, wake: false }, options)).nodeMasters).toEqual({
+        file: join(node, 'masters.json'),
+        reads: false,
+        good: false,
+        damaged: [],
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('a home without anything: settings.json missing, a broken one said where, the launcher as config says', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'board-setup-'))
     try {

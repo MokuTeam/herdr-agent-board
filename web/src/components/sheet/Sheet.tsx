@@ -8,7 +8,7 @@
 // the phone's "More actions" menu and renaming; "New here" opens the launch window.
 
 import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from 'react'
-import { archiveBlock } from '../../../../src/core/archive.ts'
+import { manualArchiveBlock } from '../../../../src/core/archive.ts'
 import type { AssistantTurn } from '../../../../src/core/transcript.ts'
 import { canSendNow } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -339,9 +339,12 @@ export function SheetView(props: SheetViewProps) {
       canMutate,
       canEdit,
       missing,
-      turn: !!openItem && inTurn(openItem),
+      turn:
+        !!openItem &&
+        inTurn(openItem) &&
+        !(openItem.status === 'blocked' && openItem.agent === 'claude' && openItem.session),
       restarting: !!open && restartPending(schedules, open),
-      archiveBlocked: !!archiveBlock(openItem, schedules),
+      archiveBlocked: !!manualArchiveBlock(openItem, schedules),
       // A session of an offline device (#502); nothing for this computer's.
       ...(openItem?.device && { unreachable: nodeLook(openItem, data?.devices, now, t)?.why ?? '' }),
       held,
