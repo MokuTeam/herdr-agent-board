@@ -59,6 +59,14 @@ export interface BoardLimits {
   windows: LimitWindow[]
 }
 
+/** Observed Codex subscription quota for one local Codex home. */
+export interface BoardCodexLimit {
+  profile: 'default' | 'dedicated'
+  observedAt: number
+  stale: boolean
+  windows: { minutes: 300 | 10080; usedPercentage: number; resetsAt: number | null }[]
+}
+
 /** A Claude profile (a config folder sessions run in, core/profiles.ts) as the page shows it. */
 export interface BoardProfile {
   id: string
@@ -107,6 +115,7 @@ export interface BoardPayload {
    * node. Omitted when agy is not installed anywhere; null when installed with no reading yet.
    */
   agyLimits?: BoardAgyLimits | null
+  codexLimits?: BoardCodexLimit[]
   items: Item[]
   launches: LaunchView[]
   categories: BoardCategory[]
