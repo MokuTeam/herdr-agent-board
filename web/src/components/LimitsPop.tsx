@@ -65,8 +65,10 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
     connected,
     now: agyNow,
     showExhausted: open,
+    showElapsedGemini: open && unified,
   })
-  const pending = open && (rawAgy === null || agy?.observedAt) ? pendingAgyWindows(agy, previousAgy, agyNow) : []
+  const pending =
+    open && (rawAgy === null || agy?.observedAt) ? pendingAgyWindows(agy, previousAgy, agyNow, unified) : []
   const report =
     agy && pending.length
       ? {
@@ -105,11 +107,11 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
     setPreviousAgy(previous => {
       if (!open || rawAgy === undefined) return null
       if (rawAgy === null) return previous
-      const next = agyLimitInfo(rawAgy, { showExhausted: true })
-      const retained = pendingAgyWindows(next, previous, Date.now())
+      const next = agyLimitInfo(rawAgy, { showExhausted: true, showElapsedGemini: unified })
+      const retained = pendingAgyWindows(next, previous, Date.now(), unified)
       return next?.observedAt ? { ...next, windows: [...next.windows, ...retained] } : null
     })
-  }, [open, rawAgy])
+  }, [open, rawAgy, unified])
   const presence = unified ? presenceSwitch(data?.presence, t) : null
 
   const close = useCallback((refocus: boolean) => closeLimits(dispatch, anchor, refocus), [dispatch, anchor])
@@ -126,6 +128,7 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
     if (!open) return
     const onPress = (e: PointerEvent) => {
       const target = e.target instanceof Element ? e.target : null
+      if (!target?.closest('.quota-warning-anchor')) setQuotaWarning(null)
       if (target?.closest('#limits-pop, #limits')) return
       pressAway(e, window)
       close(false)

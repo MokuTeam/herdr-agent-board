@@ -43,3 +43,26 @@ test('elapsed or stale Codex quota displays waiting without a percentage', () =>
     expect(content).not.toContain('85%')
   }
 })
+
+test('only the unified panel keeps a partially used Gemini window at its reset', () => {
+  const agyLimits = {
+    source: 'statusline' as const,
+    observedAt: now - 60_000,
+    stale: false,
+    windows: [
+      { id: 'gemini-weekly', label: '7d', minutes: 10080, usedPercentage: 80, resetsAt: now - 1, expired: false },
+    ],
+  }
+  for (const unified of [true, false]) {
+    const panel = byId(
+      renderInBoard(
+        <LimitsPop anchor={createRef<HTMLButtonElement>()} unified={unified} />,
+        board({ data: payload({ agyLimits }), ui: { limitsOpen: true } }),
+      ),
+      'limits-content',
+    )
+    expect(text(panel).includes('Reset time passed. Waiting for updated data.')).toBe(unified)
+    expect(text(panel)).not.toContain('80%')
+    expect(text(panel)).not.toContain('20%')
+  }
+})

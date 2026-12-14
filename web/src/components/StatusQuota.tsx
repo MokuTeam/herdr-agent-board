@@ -1,4 +1,4 @@
-import { Fragment, useId, useState } from 'react'
+import { Fragment, useId, useRef, useState } from 'react'
 import type { BoardPayload } from '../../../src/core/payload.ts'
 import type { Translator } from '../../../src/core/types.ts'
 import { dayLabel, daysFrom, resetWhen, shortWhen, timeOf } from '../../../src/core/when-format.ts'
@@ -182,6 +182,7 @@ export function StatusQuota({
 }) {
   const t = useT()
   const prefix = useId()
+  const touchWarning = useRef<string | null>(null)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [used, setUsed] = useState(() => {
     try {
@@ -273,6 +274,7 @@ export function StatusQuota({
               </button>
               {hasWarning && (
                 <div
+                  className="quota-warning-anchor"
                   onPointerEnter={e => {
                     if (e.pointerType === 'mouse') onWarning(report.key)
                   }}
@@ -286,9 +288,22 @@ export function StatusQuota({
                     aria-label={t('quota.warningDetails')}
                     aria-describedby={warningId}
                     aria-expanded={warningOpen}
-                    onFocus={() => onWarning(report.key)}
+                    onPointerDown={e => {
+                      touchWarning.current = e.pointerType === 'touch' ? report.key : null
+                    }}
+                    onPointerCancel={() => {
+                      touchWarning.current = null
+                    }}
+                    onFocus={() => {
+                      if (touchWarning.current !== report.key) onWarning(report.key)
+                    }}
                     onBlur={() => onWarning(null)}
-                    onClick={() => onWarning(report.key)}
+                    onClick={e => {
+                      // Touch activation may arrive with or without a focus event (Safari).
+                      const touch = e.detail !== 0 && touchWarning.current === report.key
+                      touchWarning.current = null
+                      onWarning(touch && warningOpen ? null : report.key)
+                    }}
                   >
                     !
                   </button>

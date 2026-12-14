@@ -92,7 +92,9 @@ const agyWindowGroup = (id: string): number => {
   return 1
 }
 
-export const isExhaustedGemini = (w: AgyLimitReading): boolean => w.usedPercentage === 100 && agyWindowGroup(w.id) === 0
+const isGeminiWindow = (w: AgyLimitReading): boolean => agyWindowGroup(w.id) === 0
+
+export const isExhaustedGemini = (w: AgyLimitReading): boolean => w.usedPercentage === 100 && isGeminiWindow(w)
 
 export const agyResetAt = (w: AgyLimitReading): number | null =>
   typeof w.resetsAt === 'number' && w.resetsAt > 0 && Number.isFinite(new Date(w.resetsAt).getTime())
@@ -102,7 +104,7 @@ export const agyResetAt = (w: AgyLimitReading): number | null =>
 /** Antigravity (Gemini) usage reading (#647); null when `agyLimits` is omitted (agy not installed). */
 export function agyLimitInfo(
   agyLimits: unknown,
-  { connected = true, now = Date.now(), showExhausted = false } = {},
+  { connected = true, now = Date.now(), showExhausted = false, showElapsedGemini = false } = {},
 ): AgyLimitInfo | null {
   if (agyLimits === undefined) return null
   const l = fields(agyLimits)
@@ -111,6 +113,7 @@ export function agyLimitInfo(
     .map(w => ({ ...w, minutes: typeof w.minutes === 'number' ? w.minutes : null }))
     .filter(
       w =>
+        (showElapsedGemini && isGeminiWindow(w)) ||
         (showExhausted && isExhaustedGemini(w)) ||
         !(typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) && w.resetsAt <= now),
     )
@@ -142,7 +145,12 @@ export function agyLimitInfo(
  * buckets disappear. Keep only the expired evidence from this open popover. A different
  * observation or plan replaces it; undefined means Gemini is absent from the payload.
  */
-export function pendingAgyWindows(current: AgyLimitInfo | null, previous: AgyLimitInfo | null, now: number) {
+export function pendingAgyWindows(
+  current: AgyLimitInfo | null,
+  previous: AgyLimitInfo | null,
+  now: number,
+  includePartial = false,
+) {
   if (
     !current ||
     !previous?.observedAt ||
@@ -152,7 +160,12 @@ export function pendingAgyWindows(current: AgyLimitInfo | null, previous: AgyLim
     return []
   return previous.windows.filter(w => {
     const reset = agyResetAt(w)
-    return isExhaustedGemini(w) && reset !== null && reset <= now && !current.windows.some(next => next.id === w.id)
+    return (
+      (includePartial ? isGeminiWindow(w) : isExhaustedGemini(w)) &&
+      reset !== null &&
+      reset <= now &&
+      !current.windows.some(next => next.id === w.id)
+    )
   })
 }
 
