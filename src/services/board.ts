@@ -37,6 +37,7 @@ import {
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
+import { isLaunchSlug } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
@@ -425,7 +426,12 @@ export async function collect(
 
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
-  const add = (base: Base, call?: CallAgent, parent?: Item, preloadedAgy?: TranscriptInfo | null): void => {
+  const add = (
+    { nativeName, herdrName, ...base }: Base,
+    call?: CallAgent,
+    parent?: Item,
+    preloadedAgy?: TranscriptInfo | null,
+  ): void => {
     if (isArchived(archived, base.key)) {
       const record = getArchived(base.key)
       if (hides(record, base)) return
@@ -501,16 +507,15 @@ export async function collect(
     // Its own words on the board, else what its task board says it does.
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
-    const nativeName = pi?.name || base.nativeName || ''
     const name = isAgyItem(base)
       ? agyDisplayName({
           cardName: card.name,
           spawnName: card.spawnName,
           nativeTitle: nativeName,
-          herdrName: base.herdrName,
+          herdrName,
           autoName,
         })
-      : card.name || (card.spawnName ? nativeName || card.spawnName : autoName)
+      : card.name || (card.spawnName ? pi?.name || nativeName || card.spawnName : autoName)
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
     const category =
@@ -793,12 +798,15 @@ export async function collect(
       const cwd = s.cwd ?? ''
       const own = s.fromFile ? agySleeperPane(snap, { pane: s.pane ?? '', name, cwd })?.pane_id : s.pane
       const ws = own ? panes.get(own)?.workspace_id : undefined
+      const spawnName = s.agent === AGY_AGENT && cards.get(s.session)?.spawnName
+      const savedTitle = spawnName && !isLaunchSlug(name, spawnName) ? name : ''
       add({
         key: s.session,
         session: s.session,
         pane: own || null,
         workspace: (ws === undefined ? undefined : labels.get(ws)) ?? s.workspace ?? '',
         agent: s.agent,
+        ...(spawnName && { nativeName: deps.agy.sessionNativeTitle(s.session) || savedTitle }),
         name: name || (s.agent === AGY_AGENT ? deps.agy.sessionTitle(s.session) : undefined) || s.session.slice(0, 8),
         cwd,
         status: 'sleeping',
@@ -824,6 +832,7 @@ export async function collect(
         tgKey = freedTopic || asciiKey(s.cwd ?? '')
       }
     }
+    const spawnName = cards.get(s.session)?.spawnName
     add({
       key: s.session,
       session: s.session,
@@ -831,6 +840,7 @@ export async function collect(
       workspace: s.fromFile && s.pane ? (labels.get(pane?.workspace_id ?? '') ?? '') : (s.workspace ?? ''),
       agent: 'claude',
       name: s.name || s.session.slice(0, 8),
+      ...(s.name && spawnName && !isLaunchSlug(s.name, spawnName) && { nativeName: s.name }),
       cwd: pane?.cwd ?? s.cwd ?? '',
       status: 'sleeping',
       sleeping: true,

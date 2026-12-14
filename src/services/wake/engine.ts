@@ -157,7 +157,7 @@ export interface WakeEngineDeps {
   /** What putting `agy` to sleep and waking it need (services/wake/agy.ts); default: the real ones over `herdr`. */
   agy?: AgyOps
   /** An `agy` session's card name; default: the card store. */
-  agyCard?(session: string): { name?: string }
+  agyCard?(session: string): { name?: string; spawnName?: string }
   /** New tabs for sleepers whose pane wake closed (#204); default: `pi`'s. */
   tabs?: TabOps
   /** The card and the schedule following a session to its new pane (#204); default: the board's files. */
@@ -1339,9 +1339,10 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return agyDisplayName({ cardName: card.name, spawnName: card.spawnName, nativeTitle, herdrName, autoName })
   }
 
-  /** The name a Codex session is put to sleep under: its card's, else herdr's title/label/pane. */
+  /** The name a Codex session is put to sleep under: its board or launch name, else herdr's title/label/pane. */
   function codexName(id: string, pane: HerdrSnapshot['panes'][number]): string {
-    return agyCard(id).name || pane.terminal_title_stripped || pane.label || pane.pane_id
+    const card = agyCard(id)
+    return card.name || card.spawnName || pane.terminal_title_stripped || pane.label || pane.pane_id
   }
 
   /** putAgyToSleep for the agy pane, its sleeper kept from `going` on (#631). */

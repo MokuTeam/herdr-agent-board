@@ -17,6 +17,7 @@ import { type AgyOps, defaultAgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { spawnCollector } from '../support/spawn-collect.ts'
 import { runningSession } from '../support/wake-fixtures.ts'
 
 const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
@@ -815,4 +816,19 @@ test('idle reaper puts idle/done agy sessions to sleep after idleMinutes and res
   wMax.clock.at += 10 * 60_000
   await eMax.reapRound()
   expect(await eMax.sleepingAll()).toHaveLength(1)
+})
+
+test('#1248 native rename survives sleep and wake on the same SID', async () => {
+  const title = 'Новое имя 50%-ab'
+  const w = world()
+  w.ops.sessionNativeTitle = () => title
+  w.ops.sessionTitle = () => title
+  const engine = createWakeEngine({ ...w.deps, agyCard: () => ({ spawnName: 'Helper' }) })
+  const check = await spawnCollector(w.io, engine, ID)
+  await check(false, title)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: true, name: title })
+  await check(true, title)
+  await check(true, title, '')
+  expect(await engine.wake(ID)).toMatchObject({ ok: true, name: title })
+  await check(false, title)
 })

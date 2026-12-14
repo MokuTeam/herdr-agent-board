@@ -103,7 +103,7 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       },
       'agent list': { result: { agents: [] } },
     })
-    const { url } = await serveBoard(box)
+    const { url, proc } = await serveBoard(box)
     let row: Record<string, unknown> | undefined
     for (let i = 0; i < 20; i++) {
       const items = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }).items
@@ -128,7 +128,7 @@ describe('spawn-agent card.name persistence (#1248)', () => {
         startedAt: Date.now(),
       }),
     )
-    writeFileSync(join(box.cards, 'refresh.json'), '{}')
+    proc.send('refresh')
     let nativeRow: Record<string, unknown> | undefined
     for (let i = 0; i < 40; i++) {
       const nextItems = ((await (await fetch(`${url}/api/board`)).json()) as { items: Record<string, unknown>[] }).items
@@ -138,6 +138,7 @@ describe('spawn-agent card.name persistence (#1248)', () => {
     }
     expect(nativeRow?.name).toBe('TRIPIO · нативное имя Claude')
 
+    expect(nativeRow).not.toHaveProperty('nativeName')
     // Intentional Board rename after launch sets card.name and beats the native title.
     const renameRes = await fetch(`${url}/api/session/${encodeURIComponent(CLAUDE_ID)}/rename`, {
       method: 'POST',
@@ -570,6 +571,13 @@ describe('spawn-agent card.name persistence (#1248)', () => {
       }),
     ).toBe(DISPLAY_NAME)
 
+    for (const [spawnName, herdrName] of [
+      ['Helper', 'helper-2'],
+      ['14404', 'case-14404'],
+      ['14404', 'case-14404-3'],
+    ] as const) {
+      expect(agyDisplayName({ spawnName, herdrName, autoName: herdrName })).toBe(spawnName)
+    }
     // 2. Real native rename (row.title): beats spawnName even with technical Herdr slug.
     expect(
       agyDisplayName({

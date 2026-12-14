@@ -236,3 +236,11 @@ test("Codex goes to sleep under the name it had before #1180, whatever herdr's a
   expect(await createWakeEngine(unnamed.deps).sleep(ID)).toEqual({ ok: true, pane: PANE, name: 'Codex Pane' })
   expect(JSON.parse(readFileSync(unnamed.file, 'utf8'))[ID]).toMatchObject({ name: 'Codex Pane' })
 })
+
+test('#1248 Codex sleeps under its launch name unless pinned', async () => {
+  for (const card of [{ spawnName: 'Helper' }, { spawnName: 'Helper', name: 'Pinned' }]) {
+    const w = world()
+    const engine = createWakeEngine({ ...w.deps, agyCard: () => card })
+    expect(await engine.sleep(ID)).toMatchObject({ ok: true, name: card.name ?? card.spawnName })
+  }
+})

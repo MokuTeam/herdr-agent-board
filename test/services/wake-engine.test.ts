@@ -19,6 +19,7 @@ import type { WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { spawnCollector } from '../support/spawn-collect.ts'
 import { profilesConfig, runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 
 /** The home and folders the tests run with, as this file loads: every test gives them back. */
@@ -892,4 +893,21 @@ test('#1209: with wake looking all along, a pane agentless for longer than the w
 
   expect(await engine.sleeping()).toEqual([])
   expect(w.log.filter(line => line.includes('was exited'))).toEqual([])
+})
+
+test('#1248 native rename survives sleep and wake on the same SID', async () => {
+  const title = 'Новое имя 50%'
+  const pane = claudePane('w1:p1', SID)
+  const w = world({ panes: [pane] })
+  const session = { id: SID, name: title, n: 1 }
+  runningSession(w.work, { ...session, cwd: PROJECT })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  startsOnRun(w.io, pane, w.work, session)
+  const engine = createWakeEngine(w.deps)
+  const check = await spawnCollector(w.io, engine, SID, w.work)
+  await check(false, title)
+  expect(await engine.sleep(SID)).toMatchObject({ ok: true, name: title })
+  await check(true, title)
+  expect(await engine.wake(SID)).toMatchObject({ ok: true, name: title })
+  await check(false, title)
 })

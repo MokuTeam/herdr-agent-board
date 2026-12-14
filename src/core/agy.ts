@@ -4,7 +4,7 @@
 // Thinking blocks, system wrappers and tool outputs stay out of the conversation thread.
 import type { RunningBgTask } from './bg-task.ts'
 import { MAX_BG_TASK_DETAIL } from './bg-task.ts'
-import { slugName } from './launch/names.ts'
+import { isLaunchSlug, slugName } from './launch/names.ts'
 import { boardNotice } from './notices.ts'
 import {
   type ConversationTurn,
@@ -101,7 +101,8 @@ export function agyDisplayName({
   if (!spawnName) return autoName
   if (nativeTitle) return nativeTitle
   const trimmedHerdr = (herdrName ?? '').trim()
-  if (trimmedHerdr && trimmedHerdr !== slugName(spawnName) && !/-[0-9a-f]{2}$/i.test(trimmedHerdr)) return trimmedHerdr
+  if (trimmedHerdr && !isLaunchSlug(trimmedHerdr, spawnName) && !/-[0-9a-f]{2}$/i.test(trimmedHerdr))
+    return trimmedHerdr
   return spawnName
 }
 
