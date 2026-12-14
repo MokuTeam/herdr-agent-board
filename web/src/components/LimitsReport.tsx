@@ -112,7 +112,10 @@ export function AgyLimitsReport({ lim, now }: { lim: AgyLimitInfo; now: number }
           .join(' ')
         return (
           <div className="limits-exhausted" key={w.id}>
-            <strong>{t('limits.agyExhausted')}</strong> · {agyWindowLabel(w, t)}
+            <strong className={passed ? undefined : 'limits-exhausted-title'}>
+              {t(passed ? 'limits.agyPending' : 'limits.agyExhausted')}
+            </strong>{' '}
+            · {agyWindowLabel(w, t)}
             {passed ? (
               <div>{t('limits.agyResetPassed')}</div>
             ) : (

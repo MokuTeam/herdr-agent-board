@@ -673,5 +673,5 @@
 
 /* Exhausted Gemini windows in Status & Usage. */
 .limits-exhausted { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--fill); line-height: 1.5; overflow-wrap: anywhere; }
-.limits-exhausted strong { color: var(--red); }
+.limits-exhausted-title { color: var(--red); }
 .limits-countdown { font-variant-numeric: tabular-nums; }
