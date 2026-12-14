@@ -8,6 +8,7 @@
 // is now. Month: six weeks at most, each day with its first events and how many more (a tap opens
 // that day). Agenda: two weeks from the day on show, day by day, each event a row. A call with a
 // join link has it one tap away on its block or row; a tap anywhere else on an event opens its card.
+
 import {
   type CSSProperties,
   Fragment,
@@ -53,6 +54,7 @@ import {
   gutterRowsFor,
   popoverZoneLines,
 } from '../../models/calendar-zones.ts'
+import { useCalendarHolidays } from '../../state/SeasonProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { CloseIcon, VideoIcon } from '../icons.tsx'
 
@@ -129,6 +131,7 @@ export function TimeGrid({
   /** A day's head tapped: that day on its own. */
   onDay?: (date: string) => void
 }) {
+  const holidays = useCalendarHolidays(days)
   const t = useT()
   const scroller = useRef<HTMLDivElement>(null)
   const cycle = hourCycle()
@@ -248,6 +251,11 @@ export function TimeGrid({
               <>
                 <span className="cal-wd">{h.weekday}</span>
                 <span className="cal-dn">{h.day}</span>
+                {holidays.has(d) && (
+                  <span className="cal-holiday" title={holidays.get(d)}>
+                    ✦ {holidays.get(d)}
+                  </span>
+                )}
                 {shifts && (
                   <span
                     className="cal-dst-note"
@@ -266,7 +274,8 @@ export function TimeGrid({
                 key={d}
                 className={classNames('cal-day-head', d === today && 'today')}
                 onClick={() => onDay(d)}
-                aria-label={agendaDay(d, today, lang, t)}
+                aria-label={[agendaDay(d, today, lang, t), holidays.get(d)].filter(Boolean).join(' · ')}
+                title={holidays.get(d)}
               >
                 {body}
               </button>
@@ -491,6 +500,7 @@ export function MonthGrid({
   onPick: Pick
   onDay: (date: string) => void
 }) {
+  const holidays = useCalendarHolidays(days)
   const t = useT()
   const cycle = hourCycle()
   const today = localDate(now, primaryZone)
@@ -531,9 +541,15 @@ export function MonthGrid({
                 type="button"
                 className="cal-month-dn"
                 onClick={() => onDay(d)}
-                aria-label={agendaDay(d, today, lang, t)}
+                aria-label={[agendaDay(d, today, lang, t), holidays.get(d)].filter(Boolean).join(' · ')}
+                title={holidays.get(d)}
               >
                 {Number(d.slice(8, 10))}
+                {holidays.has(d) && (
+                  <span className="cal-holiday" aria-hidden="true">
+                    ✦
+                  </span>
+                )}
               </button>
               {list.slice(0, more > 0 ? MONTH_SHOWN - 1 : MONTH_SHOWN).map(e => (
                 <button
@@ -585,6 +601,7 @@ export function Agenda({
   primaryZone?: string | undefined
   onPick: Pick
 }) {
+  const holidays = useCalendarHolidays(days)
   const t = useT()
   const cycle = hourCycle()
   const today = localDate(now, primaryZone)
@@ -596,14 +613,15 @@ export function Agenda({
         return first <= d && last >= d
       }),
     }))
-    .filter(g => g.list.length || g.d === today)
+    .filter(g => g.list.length || g.d === today || holidays.has(g.d))
   if (!groups.length) return <p className="cal-empty">{t('cal.noEvents')}</p>
   return (
     <div className="cal-agenda">
       {groups.map(g => (
         <section key={g.d} className={classNames('cal-agenda-day', g.d === today && 'today')}>
           <h4>{agendaDay(g.d, today, lang, t)}</h4>
-          {!g.list.length && <p className="cal-empty">{t('cal.nothingToday')}</p>}
+          {holidays.has(g.d) && <div className="cal-holiday">✦ {holidays.get(g.d)}</div>}
+          {!g.list.length && !holidays.has(g.d) && <p className="cal-empty">{t('cal.nothingToday')}</p>}
           {g.list.length > 0 && (
             <ul>
               {g.list.map(e => {

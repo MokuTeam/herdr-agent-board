@@ -17,6 +17,9 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
 
     // why a session cannot go now
     'archive.why.projectMaster': 'Project master sessions stay on the board',
+    'projectMaster.label': 'Project master',
+    'projectMaster.offline':
+      'The project master has no tab or wake record and cannot be woken. Resume it manually by SID on its own device.',
     'archive.why.starting': 'It is still starting',
     'archive.why.notClaude': 'Only a Claude session can come back from the archive',
     'archive.why.noPane': 'It has no pane in herdr',
@@ -132,6 +135,9 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.menuOpen': 'Архив…',
 
     'archive.why.projectMaster': 'Сессии мастеров проектов остаются на доске',
+    'projectMaster.label': 'Мастер проекта',
+    'projectMaster.offline':
+      'У мастера проекта нет вкладки и записи сна, разбудить его нельзя. Возобновите сессию вручную по SID на её устройстве.',
     'archive.why.starting': 'Ещё запускается',
     'archive.why.notClaude': 'Из архива возвращается только сессия Claude',
     'archive.why.noPane': 'У неё нет панели в herdr',

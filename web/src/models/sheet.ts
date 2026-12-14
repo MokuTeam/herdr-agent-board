@@ -1,7 +1,7 @@
 // What the session sheet shows around the conversation: its head (status, name, the line under
 // it, which buttons show), which of its controls work now, the note over the conversation while
 // the detail loads, fails or is out of date, and what the session asks under "Needs me".
-import { archiveBlock } from '../../../src/core/archive.ts'
+import { manualArchiveBlock } from '../../../src/core/archive.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
@@ -258,7 +258,7 @@ export function headButtons(
 ): HeadButtons {
   const pending = restartPending(schedules, it.key) ? restartOf(schedules, it.key) : undefined
   // Gray with the reason while it works (a turn, a dialog, its helpers), as in its menu.
-  const why = archiveBlock(it, schedules)
+  const why = manualArchiveBlock(it, schedules)
   // A MokuPilot call agent with no pane (#326): none of herdr's buttons.
   const away = inMokupilot(it)
   return {

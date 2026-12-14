@@ -1,9 +1,13 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
+import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
+import { encodeStep, STEP_COLUMNS, userInputStep } from '../../src/core/agy-steps.ts'
 
 const ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
 const CHILD = '909adb87-3850-4c02-acf4-dc87166db197'
@@ -80,6 +84,39 @@ afterEach(() => {
 })
 
 describe('AgyHome adapter (adapters/agy-home.ts)', () => {
+  test('native user receipt compares every byte and only reads the exact root DB after the reservation', () => {
+    const root = makeRoot('agy receipt 100%')
+    const dir = join(root, 'conversations')
+    mkdirSync(dir)
+    writeSummariesDb(root, [{ id: CHILD, parent: ID, title: 'Child', workspace: root }])
+    const text = `[board continuation] atlas-1 checkpoint rev 3\n${'синтетика ✅\r\n'.repeat(3200)}end\n`
+    const digest = (prompt: string) => createHash('sha256').update(prompt).digest('hex')
+    const at = Date.UTC(2026, 11, 11, 10, 0)
+    const row = encodeStep(userInputStep(10, at, newAgyIds(), text))
+    for (const sid of [ID, CHILD]) {
+      using db = new Database(join(dir, `${sid}.db`))
+      const schema = AGY_SCHEMA.find(sql => sql.startsWith('CREATE TABLE `steps`'))
+      if (!schema) throw new Error('test needs the native steps schema')
+      db.run(AGY_SCHEMA[0] ?? '')
+      db.run('INSERT INTO trajectory_meta (cascade_id) VALUES (?)', [sid])
+      db.run(schema)
+      db.query(`INSERT INTO steps (${STEP_COLUMNS.join(', ')}) VALUES (${STEP_COLUMNS.map(() => '?')})`).run(
+        ...STEP_COLUMNS.map(col => row[col]),
+      )
+    }
+    const home = createAgyHome(root)
+    const path = join(dir, `${ID}.db`)
+    copyFileSync(path, join(dir, `${OTHER}.db`))
+    const before = readFileSync(path)
+    expect(home.userInputAt(ID, digest(text), at - 1)).toBe(at)
+    expect(home.userInputAt(ID, digest(text.replaceAll('\r\n', '\n')), at - 1)).toBeUndefined()
+    expect(home.userInputAt(ID, digest(text.trim()), at - 1)).toBeUndefined()
+    expect(home.userInputAt(ID, digest(text), at + 1)).toBeUndefined()
+    expect(home.userInputAt(CHILD, digest(text), at - 1)).toBeUndefined()
+    expect(home.userInputAt(OTHER, digest(text), at - 1)).toBeUndefined()
+    expect(readFileSync(path)).toEqual(before)
+  })
+
   test('reads transcripts, DB titles/cwds, subagent helpers, helper detail, and history', async () => {
     const root = makeRoot('agy дом 100%')
     const cwd = join(root, 'work')

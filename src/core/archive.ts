@@ -71,6 +71,17 @@ export function archiveBlock(
 }
 
 /**
+ * The explicit action can ask the device to inspect a blocked Claude pane live. The server
+ * still refuses any dialog it cannot safely cancel. Tidy-up uses archiveBlock directly.
+ */
+export function manualArchiveBlock(it: ArchiveCandidate | undefined, schedules: readonly ArchiveEntryFacts[]): string {
+  return archiveBlock(
+    it?.agent === 'claude' && it.session && it.pane && it.status === 'blocked' ? { ...it, status: 'idle' } : it,
+    schedules,
+  )
+}
+
+/**
  * The schedule entries that wait with an archived session and come back with it (a restart does
  * not: a resume is one; nor does a sleep, which would put it back to sleep as it comes back).
  */

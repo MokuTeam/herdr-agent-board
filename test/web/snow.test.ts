@@ -72,6 +72,7 @@ import {
   type SnowWorld,
   SPRAY_CAP,
   seedStaticSnow,
+  setSnowWeather,
   shouldAnimateSnow,
   smoothFade,
   spawnFlake,
@@ -1321,6 +1322,18 @@ describe('heaps and the layout (#1058)', () => {
     expect(w.dirtyLen).toBeGreaterThan(0)
   })
 
+  test('empty working cards demand no urgent tile paints when their column shifts (#1072)', () => {
+    const { w } = grid(1500, 1300)
+    const cards = (dy: number) =>
+      Array.from({ length: MASS_LIMIT + 2 }, (_, i) =>
+        card(`busy-${i}`, 20 + (i % 5) * 290, 160 + Math.floor(i / 5) * 300 + dy, 'work', 270),
+      )
+    syncCards(w, cards(0), { seed: true })
+    drainDirty(w, () => {})
+    syncCards(w, cards(100))
+    expect(drainDirty(w, () => {}, 0)).toBe(0)
+  })
+
   test('many cards pushed down at once do not ride: their heaps are put where the cards land (#1065)', () => {
     const { w, rand } = grid(1500, 1300)
     const n = MASS_LIMIT + 2
@@ -1739,6 +1752,41 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
 })
 
 describe('floor snowdrifts and snowblower clear (#1088)', () => {
+  test('a real snow depth seeds the floor, survives a dry spell and respects clearing (#1260)', () => {
+    const w = createSnowWorld(700, 500, { prefill: false })
+    resizeGrid(w, 700, 500)
+    syncCards(w, [card('a', 35, 120)], { seed: true })
+    const before = onLedge(w, ledgeOf(w, 'a'))
+    const rand = lcg(42)
+    setSnowWeather(w, false, 2)
+    const thin = floorSnowCount(w)
+    expect(thin).toBeGreaterThan(0)
+    setSnowWeather(w, false, 16)
+    const deep = floorSnowCount(w)
+    expect(deep).toBeGreaterThan(thin)
+    expect(onLedge(w, ledgeOf(w, 'a'))).toBe(before)
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.flakes).toHaveLength(0)
+    expect(floorSnowCount(w)).toBe(deep)
+    clearFloorRange(w, 0, w.width)
+    finishFloorClear(w)
+    setSnowWeather(w, false, 16)
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(floorSnowCount(w)).toBe(0)
+    setSnowWeather(w, true, 16)
+    for (let i = 0; i < 180; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.flakes.length).toBeGreaterThan(0)
+    expect(floorSnowCount(w)).toBeGreaterThan(0)
+    const fallen = floorSnowCount(w)
+    setSnowWeather(w, false, 16)
+    expect(floorSnowCount(w)).toBe(fallen)
+    expect(w.flakes).toHaveLength(0)
+    setSnowWeather(w, false, 0)
+    expect(floorSnowCount(w)).toBe(0)
+    setSnowWeather(w, false, 1000)
+    expect(floorMaxHeight(w)).toBeLessThanOrEqual(FLOOR_CAP_MAX)
+  })
+
   test('floorCapPeak grows from HEAP_CAP.floor to FLOOR_CAP_MAX over FLOOR_GROW_SEC', () => {
     expect(floorCapPeak(0)).toBe(HEAP_CAP.floor)
     expect(floorCapPeak(-10)).toBe(HEAP_CAP.floor)
@@ -2280,20 +2328,20 @@ describe("the light winter and the canvases' pixels (#1206)", () => {
     expect(viewScale(3, true)).toBe(1)
     expect(viewScale(0, false)).toBe(1)
 
-    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long, three pixels to one.
+    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long (capped by band), three pixels to one.
     const phone = iceLayerScale(390, 3994, 3, true)
     expect(phone).toBeLessThanOrEqual(ICE_LIGHT_DPR)
     expect(390 * 3994 * phone * phone).toBeLessThanOrEqual(ICE_LIGHT_MAX_PIXELS)
-    expect(phone).toBeGreaterThanOrEqual(1)
+    expect(iceLayerScale(390, 1280, 3, true)).toBeGreaterThanOrEqual(1)
     // A short page in the light winter is drawn at ICE_LIGHT_DPR, never at the screen's 3.
     expect(iceLayerScale(390, 844, 3, true)).toBe(ICE_LIGHT_DPR)
     expect(iceLayerScale(390, 844, 1, true)).toBe(1)
 
-    // The full winter is as before on what fitted before: the view's scale, else 1.
+    // The full winter keeps within ICE_MAX_PIXELS while staying at 1x on desktop boards.
     expect(iceLayerScale(1378, 1587, 1, false)).toBe(1)
-    expect(iceLayerScale(1378, 1400, 2, false)).toBe(2)
+    expect(iceLayerScale(1378, 1400, 2, false)).toBe(1)
     expect(iceLayerScale(1378, 1587, 2, false)).toBe(1)
-    expect(iceLayerScale(390, 3994, 3, false)).toBe(2)
+    expect(iceLayerScale(390, 3994, 3, false)).toBe(1)
 
     // A page too long even for 1 (it had no limit): fewer pixels to a CSS pixel, and still within them.
     for (const light of [false, true]) {
@@ -2311,6 +2359,6 @@ describe("the light winter and the canvases' pixels (#1206)", () => {
         }
       }
     }
-    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.5)
+    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.35)
   })
 })

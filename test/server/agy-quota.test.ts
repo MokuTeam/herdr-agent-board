@@ -1,0 +1,285 @@
+import { Database } from 'bun:sqlite'
+import { expect, test } from 'bun:test'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
+import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
+import {
+  type AgyStep,
+  encodeStep,
+  plannerStep,
+  STEP,
+  STEP_COLUMNS,
+  STEP_STATUS,
+  userInputStep,
+} from '../../src/core/agy-steps.ts'
+import { agyQuotaScreen } from '../../src/core/dialogs/agy-dialogs.ts'
+import { lostAccessLine } from '../../src/core/lost-access.ts'
+import { messageField, stringField, varintField } from '../../src/core/protobuf.ts'
+import type { Card, Item } from '../../src/core/types.ts'
+import { serveBoard } from '../support/board-server.ts'
+import { root, sandbox, until } from '../support/sandbox.ts'
+
+const sid = 'a0a00000-0000-4000-8000-000000000001'
+const other = 'a0a00000-0000-4000-8000-000000000002'
+const color = (n: number, text: string) => `\x1b[0m\x1b[38;5;${n}m${text}\x1b[0m`
+const warning =
+  '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 70h10m2s.'
+const first = 'a0a00000-0000-4000-8000-000000000003-1'
+const second = 'a0a00000-0000-4000-8000-000000000004-2'
+const third = 'a0a00000-0000-4000-8000-000000000005-3'
+const banner = (id: string, style = 1) => [color(style, warning), color(8, `Error ID: ${id}`), ''].join('\n')
+const rule = color(8, '─'.repeat(119))
+const composer = [rule, color(12, '>'), rule, color(8, '? for shortcuts')].join('\n')
+
+test('only the lower native warning and Error ID outside a blank composer count', () => {
+  expect(agyQuotaScreen([banner(first), banner(second), composer].join('\n'))).toEqual({
+    ids: [first, second],
+    bottom: { id: second, resetMs: (70 * 3600 + 10 * 60 + 2) * 1000 },
+  })
+  expect(agyQuotaScreen([banner(first).replace('70h10m2s', '9m2s'), composer].join('\n')).bottom?.resetMs).toBe(542_000)
+  expect(
+    agyQuotaScreen([banner(first).replace(' Resets in 70h10m2s.', ''), composer].join('\n')).bottom?.resetMs,
+  ).toBeNull()
+  for (const screen of [
+    [banner(first, 4), composer].join('\n'),
+    [warning, `Error ID: ${first}`, composer].join('\n'),
+    [banner(first), 'more markdown', composer].join('\n'),
+    [banner(first), rule, color(12, `> ${warning}`), rule].join('\n'),
+  ]) {
+    expect(agyQuotaScreen(screen).bottom).toBeNull()
+  }
+})
+
+for (const nativeTime of [false, true])
+  test(
+    `native quota ${nativeTime ? 'with' : 'without'} a native timestamp across delivery and recovery`,
+    async () => {
+      const box = await sandbox()
+      mkdirSync(box.cards, { recursive: true })
+      const cardFile = join(box.cards, `${sid}.json`)
+      writeFileSync(cardFile, JSON.stringify({ key: sid, wait: 'Older wait' }))
+      const card = (): Card => JSON.parse(readFileSync(cardFile, 'utf8'))
+      const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+      mkdirSync(dirname(config), { recursive: true })
+      writeFileSync(config, JSON.stringify({ language: 'en', port: 9 }))
+      const agyRoot = join(box.dir, 'agy-fixture')
+      const conversations = join(agyRoot, 'conversations')
+      mkdirSync(conversations, { recursive: true })
+      using db = new Database(join(conversations, `${sid}.db`))
+      for (const sql of AGY_SCHEMA) db.run(sql)
+      db.run('INSERT INTO trajectory_meta (cascade_id) VALUES (?)', [sid])
+      const ids = { ...newAgyIds(), cascade: sid }
+      function put(step: AgyStep) {
+        const row = encodeStep(step)
+        db.query(`INSERT INTO steps (${STEP_COLUMNS.join(', ')}) VALUES (${STEP_COLUMNS.map(() => '?')})`).run(
+          ...STEP_COLUMNS.map(col => row[col]),
+        )
+      }
+      function state(text: string, seq: number, status = 'done', session = sid, terminal = 'term-fixture') {
+        const pane = {
+          pane_id: 'p-fixture',
+          tab_id: 't-fixture',
+          workspace_id: 'w-fixture',
+          agent: 'agy',
+          agent_status: status,
+          terminal_id: terminal,
+          cwd: box.dir,
+          agent_session: { kind: 'id', agent: 'agy', source: 'herdr:agy', value: session },
+          state_change_seq: seq,
+          ...((status === 'done' || status === 'idle') && { completion_seq: seq }),
+          revision: 23,
+        }
+        box.state({
+          'api snapshot': {
+            result: {
+              snapshot: {
+                panes: [pane],
+                agents: [pane],
+                tabs: [],
+                workspaces: [{ workspace_id: pane.workspace_id, label: 'Fixture' }],
+              },
+            },
+          },
+          'agent get p-fixture': { result: { agent: pane } },
+          'pane read p-fixture': { text },
+          'agent read p-fixture': { text },
+          'notification show': { result: null },
+        })
+      }
+      async function hook(event: string, payload: Record<string, unknown>, paired = false) {
+        if (paired) {
+          const flags = join(dirname(box.cards), 'node', 'master-flags.json')
+          mkdirSync(dirname(flags), { recursive: true })
+          writeFileSync(flags, JSON.stringify({ at: Date.now(), master: 'main', on: ['threads'] }))
+          writeFileSync(
+            config,
+            JSON.stringify({ language: 'en', port: 9, node: { id: 'fx', port: 9, workRoot: box.dir } }),
+          )
+        }
+        const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/agy-hook.ts')], {
+          env: {
+            ...box.env,
+            ANTIGRAVITY_APP_DATA_DIR: agyRoot,
+            HERDR_ENV: '1',
+            HERDR_PANE_ID: 'p-fixture',
+            ANTIGRAVITY_CONVERSATION_ID: sid,
+          },
+          stdin: new TextEncoder().encode(
+            JSON.stringify({
+              hookEventName: event,
+              conversationId: sid,
+              rootConversationId: sid,
+              cwd: box.dir,
+              lastUserInput: 'fixture',
+              ...payload,
+            }),
+          ),
+          stdout: 'pipe',
+          stderr: 'pipe',
+        })
+        expect(await proc.exited).toBe(0)
+        expect(await new Response(proc.stderr).text()).toBe('')
+      }
+      function board() {
+        return serveBoard(
+          box,
+          { launch: { agy: 'agy' }, refreshSec: 1, scheduleTickSec: 0.2 },
+          {
+            ANTIGRAVITY_APP_DATA_DIR: agyRoot,
+            BOARD_TEST_PACE: '0.02',
+          },
+        )
+      }
+      const old = [banner(first), composer].join('\n')
+      const failed = [banner(first), banner(second), composer].join('\n')
+      put(userInputStep(3, Date.now(), ids, 'fixture'))
+      state(old, 2194)
+      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 4 })
+      expect(card().agyTurnSteps).toBe(4)
+      const reads = () => box.calls().filter(c => c[0] === 'pane' && c[1] === 'read' && c.includes('--ansi')).length
+      const boundaryReads = reads()
+      state(failed, 2260, 'working')
+      let server = await board()
+      await Bun.sleep(1250)
+      expect(reads()).toBe(boundaryReads)
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
+      const at = Date.now()
+      if (nativeTime) {
+        const failedStep = plannerStep(4, at, ids, '', [])
+        put({
+          ...failedStep,
+          type: STEP.ERROR_MESSAGE,
+          payload: [
+            varintField(1, STEP.ERROR_MESSAGE),
+            varintField(4, STEP_STATUS.DONE),
+            messageField(24, [stringField(3, `ResourceExhausted: ${warning.slice(2)}`)]),
+          ],
+        })
+      }
+      await hook('Stop', { terminationReason: 'ERROR', error: '' })
+      state(failed, 2265, nativeTime ? 'done' : 'idle')
+      const items = async (): Promise<Item[]> => (await (await fetch(`${server.url}/api/board`)).json()).items
+      const published = async () => (await items()).find(item => item.key === sid)
+      await until(() => card().agyQuotaTurn?.event)
+      const event = card().agyQuotaTurn?.event
+      expect(event?.resetsAt).toBe(nativeTime ? at + (70 * 3600 + 10 * 60 + 2) * 1000 : null)
+      expect(reads()).toBe(boundaryReads + 1)
+      await until(async () => (await published())?.attention === 'access')
+      expect(await published()).toMatchObject({ column: 'me', wait: 'Older wait', lostAccess: event })
+      await hook('Stop', { terminationReason: 'ERROR', error: '' })
+      expect(card().agyQuotaTurn?.event).toEqual(event)
+      const translator = Object.assign((key: string) => key, { lang: 'en' as const })
+      if (!event) throw new Error('expected a persisted event')
+      if (event.resetsAt)
+        expect(lostAccessLine(event, null, translator, event.resetsAt + 1)).toBe('access.agyQuotaPassed')
+      expect(box.calls().some(call => call[0] === 'notification' && call[1] === 'show')).toBe(false)
+
+      const schedule = join(dirname(box.cards), 'schedule')
+      mkdirSync(schedule, { recursive: true })
+      const due = Date.now() - 3_000
+      writeFileSync(
+        join(schedule, 'e2e125.json'),
+        JSON.stringify({ id: 'e2e125', key: sid, at: due, next: due, text: 'fixture reminder', by: 'user' }),
+      )
+      const log = join(schedule, 'log.jsonl')
+      await until(() => existsSync(log) && readFileSync(log, 'utf8').includes('fixture reminder'))
+      const runs = () =>
+        readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(line => line.includes('fixture reminder'))
+          .map(line => JSON.parse(line))
+      expect(runs()).toMatchObject([{ result: 'failed', why: 'Antigravity individual quota reached' }])
+      expect(box.calls().some(call => /^(?:prompt|send-keys)$/.test(call[1] ?? ''))).toBe(false)
+
+      server.proc.kill()
+      await server.proc.exited
+      server = await board()
+      await until(async () => (await published())?.attention === 'access')
+      expect((await published())?.lostAccess).toEqual(event)
+      expect(runs()).toHaveLength(1)
+      expect(reads()).toBe(boundaryReads + 1)
+
+      state(failed, 2261, 'done', other)
+      await until(async () => (await items()).some(item => item.key === other))
+      expect((await items()).find(item => item.key === other)?.lostAccess).toBeUndefined()
+      state(failed, 2261, 'done', sid, 'replacement')
+      await until(async () => !!(await published()) && !(await published())?.lostAccess)
+      put(userInputStep(6, Date.now(), ids, 'fixture'))
+      state(failed, 2261)
+      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 7 }, true)
+      expect(card().agyTurnSteps).toBe(7)
+      expect(card().agyQuotaTurn?.event).toEqual(event)
+      await hook('Stop', { terminationReason: 'NO_TOOL_CALL', error: '' })
+      await hook('Stop', { terminationReason: 'ERROR', error: '' })
+      await until(async () => (await published())?.column === 'me')
+      const nextBoundary = reads()
+      state(nativeTime ? color(8, '   ') : '', 2271)
+      await until(() => reads() === nextBoundary + 1)
+      if (nativeTime) {
+        await until(() => card().agyQuotaTurn?.retryScreen === true)
+        server.proc.kill()
+        await server.proc.exited
+        state([banner(third), composer].join('\n'), 2271)
+        server = await board()
+      }
+      await until(() => reads() === nextBoundary + 2)
+      if (nativeTime) {
+        await until(() => card().agyQuotaTurn?.event?.at !== event.at)
+        expect(card().agyQuotaTurn?.event?.source).toBe('agy-quota')
+      } else {
+        state([banner(third), composer].join('\n'), 2271)
+        await Bun.sleep(1250)
+        expect(card().agyQuotaTurn?.event).toEqual(event)
+      }
+      server.proc.kill()
+      await server.proc.exited
+      server = await board()
+      await until(async () => !!(await published()))
+      await Bun.sleep(1250)
+      expect(reads()).toBe(nextBoundary + 2)
+      expect((await published())?.lostAccess?.source).toBe('agy-quota')
+      state(composer, 2271)
+      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 10 })
+      const lastBoundary = reads()
+      state(composer, 2290)
+      await until(() => reads() === lastBoundary + 1)
+      await until(() => card().agyQuotaTurn?.checked === 2290)
+      await Bun.sleep(200)
+      state(failed, 2290)
+      await Bun.sleep(1250)
+      expect(reads()).toBe(lastBoundary + 1)
+      expect(card().agyQuotaTurn?.event?.source).toBe('agy-quota')
+      state(composer, 2290)
+      put(userInputStep(12, Date.now(), ids, 'fixture'))
+      await hook('PreInvocation', { invocationNum: 0, initialNumSteps: 13 })
+      put(plannerStep(13, Date.now(), ids, 'Fixture success', []))
+      state(composer, 2291, 'working')
+      await hook('Stop', { terminationReason: 'NO_TOOL_CALL', error: '' })
+      expect(card().agyQuotaTurn?.event?.source).toBe('agy-quota')
+      state(composer, 2292)
+      await until(async () => (await published())?.column === 'ext')
+      expect(card().agyQuotaTurn?.event).toBeUndefined()
+    },
+    { timeout: 25_000 },
+  )

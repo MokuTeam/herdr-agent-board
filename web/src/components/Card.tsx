@@ -75,6 +75,7 @@ import {
   Turn,
   WriteGlyph,
 } from './icons.tsx'
+import { CardConditions } from './LocalConditions.tsx'
 import { ModelTag } from './ModelTag.tsx'
 import { plainWebLinks } from './PlainWebLinks.tsx'
 import { ProfileTag } from './ProfileTag.tsx'
@@ -182,6 +183,7 @@ function CardContent({ item, launch, folding }: { item: Item; launch: LaunchSlot
     <>
       {node && <CardDeviceCorner node={node} />}
       <CardTop item={item} node={node} />
+      <CardConditions cardKey={item.key} />
       {item.teamMaster && <div className="card-meter">{t('card.teamMaster')}</div>}
       {/* A wake asked for that waits for its turn to start (#1207). */}
       {item.queued && <div className="card-meter">{turnText(item.queued, t)}</div>}
@@ -221,6 +223,7 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const age = cardAge(item, now, t)
   const renamed = item.name !== item.autoName && !!item.autoName
   const was = renamed ? t('rename.was', { name: item.autoName }) : undefined
+  const status = item.projectMasterOffline ? t('status.no-pane') : t(`col.${item.column}`)
   return (
     <div className="card-top">
       {item.sleeping ? (
@@ -240,8 +243,12 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
       <ProfileTag item={item} mark />
       {/* Another model than config.json's `models` expects (#429). */}
       <ModelTag item={item} />
-      <span className="card-status" style={{ '--c': COLUMN_COLORS[item.column] }} title={t(`col.${item.column}`)}>
-        {t(`col.${item.column}`)}
+      <span
+        className="card-status"
+        style={{ '--c': COLUMN_COLORS[item.column] }}
+        title={item.projectMasterOffline ? t('projectMaster.offline') : status}
+      >
+        {status}
       </span>
       {/* A result you have not opened yet: a dot by the name. */}
       {unseenResult(item, ui.viewed) && <span className="unseen-dot" title={t('attention.unseen')} />}

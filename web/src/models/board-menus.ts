@@ -6,7 +6,7 @@
 // The pure part of the old page's board-menus.js: what is under the pointer
 // or the focus and the menu for it, with the board handed in. The listeners that open it are the
 // page's (hooks/useContextMenus.ts).
-import { archiveBlock } from '../../../src/core/archive.ts'
+import { manualArchiveBlock } from '../../../src/core/archive.ts'
 import { itemProfile, shownProfiles } from '../../../src/core/item-profile.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { BoardDevice, SwitchTargets } from '../../../src/core/payload.ts'
@@ -320,7 +320,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       column: board.column(it),
       category: board.category(it),
       restarting: (state.data.schedules ?? []).some(e => e.kind === 'restart' && e.key === key && !e.failed),
-      archiveWhy: archiveBlock(it, state.data.schedules ?? []),
+      archiveWhy: manualArchiveBlock(it, state.data.schedules ?? []),
       canMarkProjectMaster: !!board.do.projectMaster,
       ...(profiles && { profiles, profile: itemProfile(it, state.data.profiles ?? [])?.id ?? '' }),
       ...(node && { device: { title: node.title, why: node.why } }),

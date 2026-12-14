@@ -51,6 +51,7 @@ import {
   watchesOf,
 } from '../adapters/work-thread-store.ts'
 import { canSendNowAgent, resolveTarget, targetsOf } from '../core/agent-send.ts'
+import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import { OWNER } from '../core/owner-watch.ts'
@@ -377,7 +378,6 @@ interface NewThreadInput {
 /** `board thread new`: a thread in its lane, `next` unless given to someone or started. */
 export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   if (input.ref !== undefined) casesOn(ctx)
-  if (input.continueLocal) mayEnableContinuation(ctx, input.to, input.continuationAgent)
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()
   const targets = resolveNotifyList(input.notify, ctx.actor)
   const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
@@ -407,6 +407,7 @@ export function newThreadIn(
   input: NewThreadInput & { note?: { text: string; links: readonly string[] }; notified?: SessionParty[] },
 ): Pick<Written, 'head' | 'entry'> {
   mayWrite(ctx)
+  const continuation = input.continueLocal && enableContinuation(ctx, input.to, input.continuationAgent)
   const lane = String(input.lane ?? '').toLowerCase()
   if (!LANE.test(lane)) throw new ThreadError('lane', `"${input.lane}" is not a lane id (letters, digits, - and _)`)
   const title = titleOf(input.title)
@@ -426,7 +427,7 @@ export function newThreadIn(
     assignee: input.to ?? null,
     parent: input.parent?.id ?? null,
     ...(ref && { ref }),
-    ...(input.continueLocal && { continueLocal: true }),
+    ...(continuation && { continueLocal: continuation }),
     ...((input.verify || byLane) && { verify: { on: true, lane: byLane } }),
     ...(input.laneDefault && { laneDefault: true }),
     ...(input.notified?.length && { notified: input.notified }),
@@ -778,24 +779,26 @@ function settable(ctx: Pick<ThreadsCtx, 'cfg'>, head: ThreadHead): string {
 export function pairedCheckpointWriter(head: ThreadHead, actor: Party): boolean {
   return (
     head.scope === 'local' &&
-    head.continueLocal === true &&
+    !!head.continueLocal &&
     actor.kind === 'session' &&
     !!parseNodeKey(actor.key) &&
     isSession(head.assignee, actor.key)
   )
 }
 
-function mayEnableContinuation(ctx: ThreadsCtx, assignee: Party | null | undefined, agent?: string | null): void {
+function enableContinuation(ctx: ThreadsCtx, assignee: Party | null | undefined, agent?: string | null): true | 'agy' {
   const key = assignee?.kind === 'session' ? assignee.key : ''
   const paired = parseNodeKey(key)
   if (!paired) casesOn(ctx)
+  if (paired && agent === AGY_AGENT && isAgySession(paired.key)) return AGY_AGENT
   if (!isCodexSession(paired?.key ?? key) || agent !== CODEX_AGENT)
     throw new ThreadError(
       'unsupported_assignee',
       paired
-        ? '--continue requires a verified paired Codex session'
+        ? '--continue requires a verified paired Codex or Antigravity session'
         : '--continue requires an assigned local Codex session',
     )
+  return true
 }
 
 /** `board thread set`: the head's own fields, as an entry with no text. */
@@ -825,8 +828,7 @@ export function setFields(
     if (ctx.actor.kind !== 'owner' && (ctx.actor.kind !== 'session' || !isSession(head.createdBy, ctx.actor.key)))
       throw new ThreadError('owner_only', `${head.key}: only its creator or the owner sets --continue`)
     if (head.scope !== 'local') throw new ThreadError('local_only', `${head.key}: --continue is for local threads`)
-    if (input.continueLocal) mayEnableContinuation(ctx, holder, input.continuationAgent)
-    set.continueLocal = input.continueLocal
+    set.continueLocal = input.continueLocal && enableContinuation(ctx, holder, input.continuationAgent)
   }
   if (input.ref !== undefined) {
     casesOn(ctx)

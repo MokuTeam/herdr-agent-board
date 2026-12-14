@@ -38,6 +38,7 @@ import {
   smoothstep,
 } from '../models/icicles.ts'
 import type { SnowWorld } from '../models/snow.ts'
+import type { WinterContext } from './season-engine.ts'
 
 const PROFILE_STATIONS = 14
 const PAD_X = 6
@@ -46,6 +47,7 @@ const PAD_BOTTOM = 4
 const LIP_PAD_X = 3
 const LIP_SAMPLES = 96
 const BUCKETS = 32
+const PARTIAL_PROMOTE_BUDGET = 4
 
 // Pre-allocated scratch arrays for sprite silhouette building (never allocated per frame).
 const stationY = new Float32Array(PROFILE_STATIONS + 1)
@@ -111,6 +113,18 @@ const SHARD_SHAPES: readonly (readonly [number, number][])[] = [
 interface SpriteSlot {
   canvas: HTMLCanvasElement | null
   ctx: CanvasRenderingContext2D | null
+  bitmap: ImageBitmap | null
+  bitmapVersion: number
+  pendingVersion: number
+  seenVersion: number
+  pxW: number
+  pxH: number
+  drawWidth: number
+  above: number
+  toothMax: number
+  lipFloor: number
+  drape: number
+  roomy: boolean
   /** Counts its drawings: what the static layer compares to know its stamp is old. */
   version: number
   drawnLen: number
@@ -167,6 +181,9 @@ interface StaticLayer {
   /** The rects this pass repaints (x0, y0, x1, y1 each); -1 of them when they were too many. */
   damage: Float64Array
   damages: number
+  /** Page-Y strip [stripFrom, stripTo) exposed by a scroll shift (needs repaint without stale full wipe). */
+  stripFrom: number
+  stripTo: number
 }
 
 export interface IcicleSpriteCache {
@@ -175,12 +192,28 @@ export interface IcicleSpriteCache {
   fallingSprites: SpriteSlot[]
   stuckSprites: SpriteSlot[]
   layer: StaticLayer
+  scratch: HTMLCanvasElement | null
+  scratchCtx: CanvasRenderingContext2D | null
+  gen: number
+  promoteBudget: number
 }
 
 function makeSlot(): SpriteSlot {
   return {
     canvas: null,
     ctx: null,
+    bitmap: null,
+    bitmapVersion: -1,
+    pendingVersion: -1,
+    seenVersion: -1,
+    pxW: 0,
+    pxH: 0,
+    drawWidth: 0,
+    above: 0,
+    toothMax: 0,
+    lipFloor: Number.POSITIVE_INFINITY,
+    drape: 0,
+    roomy: true,
     version: 0,
     drawnLen: -1,
     drawnWidth: -1,
@@ -228,13 +261,138 @@ export function createIcicleSpriteCache(): IcicleSpriteCache {
     cssH: 0,
     damage: new Float64Array(MAX_DAMAGE * 4),
     damages: 0,
+    stripFrom: 0,
+    stripTo: 0,
   }
-  return { slots, fringeSprites, fallingSprites, stuckSprites, layer }
+  return {
+    slots,
+    fringeSprites,
+    fallingSprites,
+    stuckSprites,
+    layer,
+    scratch: null,
+    scratchCtx: null,
+    gen: 0,
+    promoteBudget: 0,
+  }
+}
+
+/**
+ * In browsers (where ImageBitmap exists), cache misses draw straight onto the target context and
+ * promoted sprites rasterize via one shared scratch canvas into a per-slot ImageBitmap (never
+ * `drawImage(canvas)`). In JSDOM, keep per-slot offscreen canvases for tests.
+ */
+function bitmapEnabled(): boolean {
+  return typeof createImageBitmap === 'function'
+}
+
+function promoteSlot(cache: IcicleSpriteCache, slot: SpriteSlot, fr: FrostFringe | null): void {
+  if (
+    cache.promoteBudget <= 0 ||
+    !bitmapEnabled() ||
+    slot.pendingVersion === slot.version ||
+    typeof document === 'undefined'
+  )
+    return
+  cache.promoteBudget--
+  if (!cache.scratch) {
+    cache.scratch = document.createElement('canvas')
+    cache.scratchCtx = cache.scratch.getContext('2d')
+  }
+  const canvas = cache.scratch
+  const ctx = cache.scratchCtx
+  if (!ctx) return
+  const wantW = Math.max(1, slot.pxW)
+  const wantH = Math.max(1, slot.pxH)
+  if (canvas.width < wantW || canvas.height < wantH) {
+    canvas.width = Math.max(canvas.width, wantW)
+    canvas.height = Math.max(canvas.height, wantH)
+  }
+  ctx.save()
+  ctx.setTransform(slot.drawnDpr, 0, 0, slot.drawnDpr, 0, 0)
+  ctx.beginPath()
+  ctx.rect(0, 0, slot.cssW, slot.cssH)
+  ctx.clip()
+  ctx.clearRect(0, 0, slot.cssW, slot.cssH)
+  if (fr) paintLip(ctx, slot, fr)
+  else paintSprite(ctx, slot)
+  ctx.restore()
+  slot.pendingVersion = slot.version
+  const gen = cache.gen
+  const ver = slot.version
+  void createImageBitmap(canvas, 0, 0, wantW, wantH).then(
+    bmp => {
+      if (cache.gen !== gen || slot.version !== ver) {
+        bmp.close()
+        return
+      }
+      if (slot.bitmap) slot.bitmap.close()
+      slot.bitmap = bmp
+      slot.bitmapVersion = ver
+    },
+    () => {},
+  )
+}
+
+/** Frees a single offscreen sprite canvas and ImageBitmap so memory drops when an item goes away. */
+function releaseSlot(slot: SpriteSlot | undefined): void {
+  if (!slot) return
+  if (slot.bitmap) {
+    slot.bitmap.close()
+    slot.bitmap = null
+  }
+  slot.bitmapVersion = -1
+  slot.pendingVersion = -1
+  slot.seenVersion = -1
+  if (slot.canvas) {
+    slot.canvas.width = 0
+    slot.canvas.height = 0
+    slot.canvas = null
+    slot.ctx = null
+  }
+  slot.pxW = 0
+  slot.pxH = 0
+  slot.drawnLen = -1
+  slot.drawnDpr = 0
+}
+
+/** Releases every cached icicle/fringe/falling/stuck offscreen sprite canvas, scratch surface, and layer state. */
+export function disposeIcicleSprites(cache: IcicleSpriteCache): void {
+  cache.gen++
+  for (let i = 0; i < cache.slots.length; i++) releaseSlot(cache.slots[i])
+  for (let i = 0; i < cache.fringeSprites.length; i++) releaseSlot(cache.fringeSprites[i])
+  for (let i = 0; i < cache.fallingSprites.length; i++) releaseSlot(cache.fallingSprites[i])
+  for (let i = 0; i < cache.stuckSprites.length; i++) releaseSlot(cache.stuckSprites[i])
+  if (cache.scratch) {
+    cache.scratch.width = 0
+    cache.scratch.height = 0
+    cache.scratch = null
+    cache.scratchCtx = null
+  }
+  cache.layer.version.fill(-1)
+  cache.layer.stale = true
+  cache.layer.stripFrom = 0
+  cache.layer.stripTo = 0
 }
 
 /** The static layer's canvas was resized or wiped: its next pass draws everything again. */
 export function forgetStaticIcicles(cache: IcicleSpriteCache): void {
   cache.layer.stale = true
+  cache.layer.stripFrom = 0
+  cache.layer.stripTo = 0
+}
+
+/** Marks a newly exposed vertical page strip `[fromY, toY)` after shifting the band canvas on scroll. */
+export function scrollStaticIcicles(cache: IcicleSpriteCache, fromY: number, toY: number): void {
+  if (toY <= fromY) return
+  const layer = cache.layer
+  if (layer.stripTo > layer.stripFrom) {
+    layer.stripFrom = Math.min(layer.stripFrom, fromY)
+    layer.stripTo = Math.max(layer.stripTo, toY)
+  } else {
+    layer.stripFrom = fromY
+    layer.stripTo = toY
+  }
 }
 
 function hashStep(seed: number, n: number): number {
@@ -244,11 +402,9 @@ function hashStep(seed: number, n: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 0x100000000
 }
 
-/** A sprite's canvas and context, sized to `cssW` x `cssH` at `dpr`, cleared; null without a DOM. */
-function prepare(slot: SpriteSlot, cssW: number, cssH: number, dpr: number): CanvasRenderingContext2D | null {
+/** A slot's per-slot canvas/ctx (JSDOM fallback when direct draw is off), sized cleanly. */
+function prepareSlotCanvas(slot: SpriteSlot): CanvasRenderingContext2D | null {
   if (typeof document === 'undefined') return null
-  const pxW = Math.max(1, Math.ceil(cssW * dpr))
-  const pxH = Math.max(1, Math.ceil(cssH * dpr))
   if (!slot.canvas) {
     slot.canvas = document.createElement('canvas')
     slot.ctx = slot.canvas.getContext('2d')
@@ -256,15 +412,12 @@ function prepare(slot: SpriteSlot, cssW: number, cssH: number, dpr: number): Can
   const canvas = slot.canvas
   const ctx = slot.ctx
   if (!ctx) return null
-  if (canvas.width !== pxW || canvas.height !== pxH) {
-    canvas.width = pxW
-    canvas.height = pxH
+  if (canvas.width !== slot.pxW || canvas.height !== slot.pxH) {
+    canvas.width = slot.pxW
+    canvas.height = slot.pxH
   }
-  slot.cssW = cssW
-  slot.cssH = cssH
-  slot.version++
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
+  ctx.setTransform(slot.drawnDpr, 0, 0, slot.drawnDpr, 0, 0)
+  ctx.clearRect(0, 0, slot.cssW, slot.cssH)
   return ctx
 }
 
@@ -294,7 +447,7 @@ function buildProfile(length: number, drawWidth: number, seed: number, leanPx: n
   }
 }
 
-function traceProfile(ctx: CanvasRenderingContext2D, rootX: number, rootY: number, drawWidth: number): void {
+function traceProfile(ctx: WinterContext, rootX: number, rootY: number, drawWidth: number): void {
   const filletR = Math.min(4.6, drawWidth * 0.48 + 1.1)
   ctx.beginPath()
   ctx.moveTo(rootX + (leftEdge[0] as number) - filletR, rootY)
@@ -332,7 +485,7 @@ function traceProfile(ctx: CanvasRenderingContext2D, rootX: number, rootY: numbe
 
 /** The shaded side's colour at alpha `a`, fading out down an icicle `len` px long so its tip stays clear. */
 function shadeDown(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   rx: number,
   ry: number,
   len: number,
@@ -348,7 +501,8 @@ function shadeDown(
   return g
 }
 
-function renderSprite(
+/** Updates icicle sprite key/metrics without allocating a canvas; returns true if version bumped. */
+function syncSpriteSlot(
   slot: SpriteSlot,
   length: number,
   baseWidth: number,
@@ -359,14 +513,15 @@ function renderSprite(
   cracked: boolean,
   lean = 0,
   column = false,
-): SpriteSlot | null {
-  const roundedLen = Math.max(1, Math.round(length))
+): boolean {
+  const roundedLen = length >= 20 ? Math.round(length / 2) * 2 : Math.max(1, Math.round(length))
   const growFrac = Math.min(1, length / Math.max(1, fullLength))
   const drawWidth = baseWidth * (0.45 + 0.55 * growFrac)
   const roundedW = Math.max(3, Math.round(drawWidth * 2))
   const leanPx = Math.round(lean * roundedLen * 2) / 2
+  const hasSurface = bitmapEnabled() ? slot.version > 0 && slot.drawnDpr === dpr : slot.canvas !== null
   if (
-    slot.canvas &&
+    hasSurface &&
     slot.drawnLen === roundedLen &&
     slot.drawnWidth === roundedW &&
     slot.drawnSeed === seed &&
@@ -376,14 +531,16 @@ function renderSprite(
     slot.drawnLean === leanPx &&
     slot.drawnColumn === column
   ) {
-    return slot
+    return false
   }
   const footPad = column ? Math.ceil(drawWidth * 0.6) : 0
   const cssW = Math.ceil(drawWidth + Math.abs(leanPx) + PAD_X * 2 + footPad * 2)
   const cssH = Math.ceil(roundedLen + PAD_TOP + PAD_BOTTOM)
-  const ctx = prepare(slot, cssW, cssH, dpr)
-  if (!ctx) return null
-
+  slot.pxW = Math.max(1, Math.ceil(cssW * dpr))
+  slot.pxH = Math.max(1, Math.ceil(cssH * dpr))
+  slot.cssW = cssW
+  slot.cssH = cssH
+  slot.drawWidth = drawWidth
   slot.drawnLen = roundedLen
   slot.drawnWidth = roundedW
   slot.drawnSeed = seed
@@ -394,7 +551,24 @@ function renderSprite(
   slot.drawnColumn = column
   slot.rootX = PAD_X + footPad + drawWidth * 0.5 + Math.max(0, -leanPx)
   slot.rootY = PAD_TOP
+  if (slot.bitmap) {
+    slot.bitmap.close()
+    slot.bitmap = null
+  }
+  slot.bitmapVersion = -1
+  slot.pendingVersion = -1
+  slot.version++
+  return true
+}
 
+function paintSprite(ctx: WinterContext, slot: SpriteSlot): void {
+  const roundedLen = slot.drawnLen
+  const drawWidth = slot.drawWidth
+  const seed = slot.drawnSeed
+  const dark = slot.drawnDark
+  const cracked = slot.drawnCracked
+  const leanPx = slot.drawnLean
+  const column = slot.drawnColumn
   const rx = slot.rootX
   const ry = slot.rootY
   buildProfile(roundedLen, drawWidth, seed, leanPx, column)
@@ -434,24 +608,21 @@ function renderSprite(
   }
   ctx.fill()
 
-  // Clipped interior refraction: the shaded side and its core line, frosted meniscus fillet, freeze
-  // rings, specular streak on the lit side.
-  ctx.save()
-  traceProfile(ctx, rx, ry, drawWidth)
-  ctx.clip()
+  // Interior refraction without Bezier clip masks: every stroke and gradient polygon stays strictly
+  // inside the silhouette by construction.
 
   // The shaded side: a soft band inside the right edge, and a darker core line nearer the middle.
   if (roundedLen >= 6) {
     ctx.beginPath()
     for (let i = 0; i <= PROFILE_STATIONS - 1; i++) {
       const l = leftEdge[i] as number
-      const sx = rx + l + ((rightEdge[i] as number) - l) * 0.84
+      const sx = rx + l + ((rightEdge[i] as number) - l) * 0.8
       const sy = ry + (stationY[i] as number)
       if (i === 0) ctx.moveTo(sx, sy)
       else ctx.lineTo(sx, sy)
     }
     ctx.strokeStyle = shadeDown(ctx, rx, ry, roundedLen, dark, dark ? 0.26 : 0.3)
-    ctx.lineWidth = Math.max(1, drawWidth * 0.28)
+    ctx.lineWidth = Math.max(0.8, drawWidth * 0.2)
     ctx.lineCap = 'round'
     ctx.stroke()
     ctx.beginPath()
@@ -467,37 +638,52 @@ function renderSprite(
     ctx.stroke()
   }
 
-  // Frosted meniscus fillet near the root where ice clings to the card bottom.
+  // Frosted meniscus fillet near the root bounded by the profile stations.
   const filletH = Math.min(7, roundedLen * 0.34)
   const filletGrad = ctx.createLinearGradient?.(rx, ry, rx, ry + filletH)
   if (filletGrad) {
+    const fEnd = Math.min(
+      PROFILE_STATIONS,
+      Math.max(2, Math.ceil((filletH / Math.max(1, roundedLen)) * PROFILE_STATIONS)),
+    )
     filletGrad.addColorStop(0, dark ? 'rgba(250, 253, 255, 0.8)' : 'rgba(248, 252, 255, 0.88)')
     filletGrad.addColorStop(1, 'rgba(240, 248, 255, 0)')
     ctx.fillStyle = filletGrad
-    ctx.fillRect(rx - drawWidth, ry, drawWidth * 2, filletH)
+    ctx.beginPath()
+    ctx.moveTo(rx + (leftEdge[0] as number), ry)
+    for (let i = 1; i <= fEnd; i++) ctx.lineTo(rx + (leftEdge[i] as number), ry + (stationY[i] as number))
+    for (let i = fEnd; i >= 0; i--) ctx.lineTo(rx + (rightEdge[i] as number), ry + (stationY[i] as number))
+    ctx.closePath()
+    ctx.fill()
   }
 
-  // Curved freeze rings and soft ice striations along the shaft.
+  // Curved freeze rings and soft ice striations batched into two stroke calls.
   const ringCount = Math.max(2, Math.floor(roundedLen / 9.5))
+  ctx.strokeStyle = dark ? 'rgba(236, 248, 255, 0.32)' : 'rgba(255, 255, 255, 0.55)'
+  ctx.lineWidth = 0.75
+  ctx.beginPath()
   for (let r = 1; r <= ringCount; r++) {
     const t = r / (ringCount + 1)
     const y = ry + t * roundedLen
-    const w = drawWidth * 0.46 * (1 - t) ** 1.15
+    const w = drawWidth * 0.4 * (1 - t) ** 1.15
     if (w < 0.8) break
-    ctx.strokeStyle = dark ? 'rgba(236, 248, 255, 0.32)' : 'rgba(255, 255, 255, 0.55)'
-    ctx.lineWidth = 0.75
-    ctx.beginPath()
     ctx.moveTo(rx - w, y - 0.6)
     ctx.quadraticCurveTo(rx, y + 1.1, rx + w, y - 0.4)
-    ctx.stroke()
-
-    ctx.strokeStyle = dark ? 'rgba(72, 126, 190, 0.24)' : 'rgba(72, 114, 174, 0.22)'
-    ctx.lineWidth = 0.65
-    ctx.beginPath()
-    ctx.moveTo(rx - w * 0.85, y + 0.3)
-    ctx.quadraticCurveTo(rx, y + 1.8, rx + w * 0.85, y + 0.4)
-    ctx.stroke()
   }
+  ctx.stroke()
+
+  ctx.strokeStyle = dark ? 'rgba(72, 126, 190, 0.24)' : 'rgba(72, 114, 174, 0.22)'
+  ctx.lineWidth = 0.65
+  ctx.beginPath()
+  for (let r = 1; r <= ringCount; r++) {
+    const t = r / (ringCount + 1)
+    const y = ry + t * roundedLen
+    const w = drawWidth * 0.4 * (1 - t) ** 1.15 * 0.85
+    if (w < 0.68) break
+    ctx.moveTo(rx - w, y + 0.3)
+    ctx.quadraticCurveTo(rx, y + 1.8, rx + w, y + 0.4)
+  }
+  ctx.stroke()
 
   // Crisp bright specular streak down the left ridge.
   ctx.beginPath()
@@ -518,17 +704,17 @@ function renderSprite(
   // Hairline fracture near root during pre-snap shiver.
   if (cracked && roundedLen >= 10) {
     const cy = ry + Math.max(3, roundedLen * 0.14)
+    const st = Math.min(PROFILE_STATIONS - 1, Math.max(1, Math.round(0.14 * PROFILE_STATIONS)))
+    const span = ((rightEdge[st] as number) - (leftEdge[st] as number)) * 0.42
     ctx.beginPath()
-    ctx.moveTo(rx - drawWidth * 0.5, cy - 1)
-    ctx.lineTo(rx - drawWidth * 0.12, cy + 0.8)
-    ctx.lineTo(rx + drawWidth * 0.15, cy - 0.6)
-    ctx.lineTo(rx + drawWidth * 0.5, cy + 1.1)
+    ctx.moveTo(rx - span, cy - 1)
+    ctx.lineTo(rx - span * 0.25, cy + 0.8)
+    ctx.lineTo(rx + span * 0.3, cy - 0.6)
+    ctx.lineTo(rx + span, cy + 1.1)
     ctx.strokeStyle = dark ? 'rgba(255, 255, 255, 0.95)' : 'rgba(34, 66, 118, 0.82)'
     ctx.lineWidth = 1.1
     ctx.stroke()
   }
-
-  ctx.restore()
 
   // A crystal rim so the silhouette reads on both themes: a cool blue-gray edge in light mode,
   // fading toward the clear tip.
@@ -550,17 +736,21 @@ function renderSprite(
   // A column's foot: rime grown up from the card below, frosted white where it meets it.
   if (column) {
     const footH = Math.min(12, roundedLen * 0.32)
-    ctx.save()
-    traceProfile(ctx, rx, ry, drawWidth)
-    ctx.clip()
     const footGrad = ctx.createLinearGradient?.(rx, ry + roundedLen - footH, rx, ry + roundedLen)
     if (footGrad) {
+      const fStart = Math.max(0, Math.floor(((roundedLen - footH) / Math.max(1, roundedLen)) * PROFILE_STATIONS))
       footGrad.addColorStop(0, 'rgba(240, 248, 255, 0)')
       footGrad.addColorStop(1, dark ? 'rgba(248, 252, 255, 0.78)' : 'rgba(250, 253, 255, 0.92)')
       ctx.fillStyle = footGrad
-      ctx.fillRect(rx - drawWidth * 2, ry + roundedLen - footH, drawWidth * 4, footH + 1)
+      ctx.beginPath()
+      ctx.moveTo(rx + (leftEdge[fStart] as number), ry + (stationY[fStart] as number))
+      for (let i = fStart + 1; i <= PROFILE_STATIONS; i++)
+        ctx.lineTo(rx + (leftEdge[i] as number), ry + (stationY[i] as number))
+      for (let i = PROFILE_STATIONS; i >= fStart; i--)
+        ctx.lineTo(rx + (rightEdge[i] as number), ry + (stationY[i] as number))
+      ctx.closePath()
+      ctx.fill()
     }
-    ctx.restore()
   }
 
   // Pinpoint glint near tip.
@@ -573,7 +763,27 @@ function renderSprite(
     ctx.arc(tipSparkX, tipSparkY, 0.85, 0, Math.PI * 2)
     ctx.fill()
   }
+}
 
+function renderSprite(
+  slot: SpriteSlot,
+  length: number,
+  baseWidth: number,
+  fullLength: number,
+  seed: number,
+  dark: boolean,
+  dpr: number,
+  cracked: boolean,
+  lean = 0,
+  column = false,
+): SpriteSlot | null {
+  if (typeof document === 'undefined') return null
+  const changed = syncSpriteSlot(slot, length, baseWidth, fullLength, seed, dark, dpr, cracked, lean, column)
+  if (changed && !bitmapEnabled()) {
+    const ctx = prepareSlotCanvas(slot)
+    if (!ctx) return null
+    paintSprite(ctx, slot)
+  }
   return slot
 }
 
@@ -597,39 +807,32 @@ function chippedAt(mask: number, x: number, w: number): boolean {
   return ((mask >>> b) & 1) !== 0
 }
 
-function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  ctx.moveTo(x + r, y)
-  ctx.lineTo(x + w - r, y)
-  ctx.arcTo(x + w, y, x + w, y + r, r)
-  ctx.lineTo(x + w, y + h - r)
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
-  ctx.lineTo(x + r, y + h)
-  ctx.arcTo(x, y + h, x, y + h - r, r)
-  ctx.lineTo(x, y + r)
-  ctx.arcTo(x, y, x + r, y, r)
-  ctx.closePath()
-}
-
 /**
  * Frost creeping up a long-cold card's sides from its bottom corners: a soft glaze and fern-like
  * crystals inside a FROST_BAND_PX band along each side edge, within the card's padding, kept 3 px
  * off its bottom edge (the checklist line there) and off a device mark in a bottom corner; none on a
- * side with a status line along it.
+ * side with a status line along it. Bounded analytically inside the rounded corner without clip masks.
  */
 function drawSideFrost(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   ox: number,
   ry: number,
   w: number,
   r: number,
   frostH: number,
-  cardH: number,
+  _cardH: number,
   frost: number,
   seed: number,
   mark: number,
   dark: boolean,
 ): void {
   const band = FROST_BAND_PX * (0.6 + 0.4 * frost)
+  const arcY = ry - r
+  const edgeInset = (py: number): number => {
+    if (py <= arcY || r <= 0) return 0
+    const dy = Math.min(r, py - arcY)
+    return r - Math.sqrt(Math.max(0, r * r - dy * dy))
+  }
   for (let side = 0; side < 2; side++) {
     const left = side === 0
     // A status line along this side (a device stripe, a waiting card's accent): no frost over it.
@@ -641,13 +844,13 @@ function drawSideFrost(
     const edgeX = left ? ox : ox + w
     const dir = left ? 1 : -1
     const salt = 800 + side * 300
-    ctx.save()
-    ctx.beginPath()
-    roundedRectPath(ctx, ox, ry - cardH, w, cardH, r)
-    ctx.clip()
-    ctx.beginPath()
-    ctx.rect(left ? edgeX : edgeX - band, y1, band, y0 - y1)
-    ctx.clip()
+    const clampY = (py: number) => Math.max(y1, Math.min(y0, py))
+    const clampX = (px: number, cy: number) => {
+      const minIn = edgeInset(cy) + 0.3
+      return left
+        ? Math.max(edgeX + minIn, Math.min(edgeX + band, px))
+        : Math.min(edgeX - minIn, Math.max(edgeX - band, px))
+    }
 
     // A glaze that thins toward the top and away from the edge.
     const glaze = ctx.createLinearGradient?.(edgeX, 0, edgeX + dir * band, 0)
@@ -659,13 +862,23 @@ function drawSideFrost(
       ctx.fillStyle = dark ? 'rgba(226, 242, 255, 0.2)' : 'rgba(150, 188, 234, 0.2)'
     }
     ctx.beginPath()
-    ctx.moveTo(edgeX, y0)
+    ctx.moveTo(edgeX + dir * edgeInset(y0), y0)
     for (let k = 0; k <= 8; k++) {
       const t = k / 8
-      const reach = band * (1 - t ** 1.6) * (0.72 + 0.28 * hashStep(seed, salt + k))
-      ctx.lineTo(edgeX + dir * reach, y0 - (y0 - y1) * t)
+      const py = y0 - (y0 - y1) * t
+      const minIn = edgeInset(py)
+      const reach = Math.max(minIn, band * (1 - t ** 1.6) * (0.72 + 0.28 * hashStep(seed, salt + k)))
+      ctx.lineTo(edgeX + dir * reach, py)
     }
-    ctx.lineTo(edgeX, y1)
+    ctx.lineTo(edgeX + dir * edgeInset(y1), y1)
+    if (y0 > arcY && r > 0) {
+      const topArc = Math.max(y1, arcY)
+      if (topArc > y1) ctx.lineTo(edgeX, topArc)
+      for (let k = 1; k <= 4; k++) {
+        const py = topArc + ((y0 - topArc) * k) / 4
+        ctx.lineTo(edgeX + dir * edgeInset(py), py)
+      }
+    }
     ctx.closePath()
     ctx.fill()
 
@@ -673,20 +886,24 @@ function drawSideFrost(
     ctx.beginPath()
     const stems = 2 + Math.round(frost * 3)
     for (let s = 0; s < stems; s++) {
-      let x = edgeX + dir * (0.7 + hashStep(seed, salt + 20 + s) * band * 0.55)
-      let y = y0 - hashStep(seed, salt + 40 + s) * 3
+      let y = clampY(y0 - hashStep(seed, salt + 40 + s) * 3)
+      let x = clampX(edgeX + dir * (0.7 + hashStep(seed, salt + 20 + s) * band * 0.55), y)
       const len = (y0 - y1) * (0.4 + 0.6 * hashStep(seed, salt + 60 + s))
       const steps = Math.max(2, Math.floor(len / 2.8))
       ctx.moveTo(x, y)
       for (let k = 1; k <= steps; k++) {
-        const nx = x + dir * (hashStep(seed, salt + 100 + s * 16 + k) - 0.4) * 0.9
-        const ny = y - len / steps
+        const ny = clampY(y - len / steps)
+        const nx = clampX(x + dir * (hashStep(seed, salt + 100 + s * 16 + k) - 0.4) * 0.9, ny)
         ctx.lineTo(nx, ny)
         const arm = (1 + 1.7 * hashStep(seed, salt + 200 + s * 16 + k)) * (1 - (k / steps) * 0.55)
+        const a1y = clampY(ny - arm * 0.62)
+        const a1x = clampX(nx + dir * arm * 0.8, a1y)
         ctx.moveTo(nx, ny)
-        ctx.lineTo(nx + dir * arm * 0.8, ny - arm * 0.62)
+        ctx.lineTo(a1x, a1y)
+        const a2y = clampY(ny - arm * 0.7)
+        const a2x = clampX(nx - dir * arm * 0.45, a2y)
         ctx.moveTo(nx, ny)
-        ctx.lineTo(nx - dir * arm * 0.45, ny - arm * 0.7)
+        ctx.lineTo(a2x, a2y)
         ctx.moveTo(nx, ny)
         x = nx
         y = ny
@@ -701,16 +918,16 @@ function drawSideFrost(
     ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.88)' : 'rgba(255, 255, 255, 0.95)'
     const glints = 2 + Math.round(frost * 4)
     for (let k = 0; k < glints; k++) {
-      const gx = edgeX + dir * hashStep(seed, salt + 260 + k) * band * 0.8
-      const gy = y0 - hashStep(seed, salt + 280 + k) * (y0 - y1)
+      const gy = clampY(y0 - hashStep(seed, salt + 280 + k) * (y0 - y1))
+      const minIn = edgeInset(gy) + 0.5
+      const gx = edgeX + dir * Math.max(minIn, hashStep(seed, salt + 260 + k) * band * 0.8)
       ctx.fillRect(gx - 0.45, gy - 0.45, 0.9, 0.9)
     }
-    ctx.restore()
   }
 }
 
 /** The lip's ledge, one subpath per stretch not chipped off, shifted by `dx`, `dy`. */
-function traceLip(ctx: CanvasRenderingContext2D, mask: number, w: number, ox: number, dx: number, dy: number): void {
+function traceLip(ctx: WinterContext, mask: number, w: number, ox: number, dx: number, dy: number): void {
   let open = -1
   for (let s = 0; s <= LIP_SAMPLES + 1; s++) {
     const live = s <= LIP_SAMPLES && !chippedAt(mask, (lipX[s] as number) - ox, w)
@@ -745,7 +962,7 @@ const TEETH_DRIPS = 2
  * tip of some of them once the ice is old (TEETH_DRIPS).
  */
 function traceTeeth(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   fr: FrostFringe,
   level: number,
   w: number,
@@ -809,14 +1026,7 @@ function traceTeeth(
 }
 
 /** A seam's bridge from `x0` to `x1`, `top` to `bottom`: its ends rounded with radius `end`. */
-function traceBridge(
-  ctx: CanvasRenderingContext2D,
-  x0: number,
-  x1: number,
-  top: number,
-  bottom: number,
-  end: number,
-): void {
+function traceBridge(ctx: WinterContext, x0: number, x1: number, top: number, bottom: number, end: number): void {
   const mid = (top + bottom) * 0.5
   ctx.moveTo(x0 + end, top)
   ctx.lineTo(x1 - end, top)
@@ -833,16 +1043,17 @@ function traceBridge(
  * bottom edge (round its corners as it gets cold) with thick roots where icicles hang, its teeth,
  * and early on the beads of the first rime. Redrawn only when one of these changes by a step.
  */
-function renderLipSprite(
+/** Updates lip sprite key/metrics without allocating a canvas; returns 'empty' | 'hit' | 'dirty'. */
+function syncLipSlot(
   slot: SpriteSlot,
   fr: FrostFringe,
   corner: number,
   dark: boolean,
   dpr: number,
   plain: boolean,
-): SpriteSlot | null {
+): 'empty' | 'hit' | 'dirty' {
   const step = Math.max(0, Math.round(fr.progress * LIP_STEPS))
-  if (step === 0) return null
+  if (step === 0) return 'empty'
   const seamStep = fr.seamGap > 0 ? Math.round(fr.seam * SEAM_STEPS) : 0
   const level = step / LIP_STEPS
   const w = Math.max(16, Math.round(fr.width))
@@ -855,8 +1066,9 @@ function renderLipSprite(
   const frost = plain ? 0 : frostAmount(level)
   const frostH = frost > 0.01 ? Math.round(Math.min(FROST_UP_PX, fr.cardH * 0.45) * frost) : 0
   const r = Math.max(2, Math.min(corner, w * 0.25))
+  const hasSurface = bitmapEnabled() ? slot.version > 0 && slot.drawnDpr === dpr : slot.canvas !== null
   if (
-    slot.canvas &&
+    hasSurface &&
     slot.drawnLen === step &&
     slot.drawnWidth === w &&
     slot.drawnSeed === fr.seed &&
@@ -872,7 +1084,7 @@ function renderLipSprite(
     slot.drawnMark === fr.mark &&
     slot.drawnCorner === r
   ) {
-    return slot
+    return 'hit'
   }
   const thick = lipThickness(level)
   const toothMax = lipToothLength(level, gap)
@@ -882,8 +1094,12 @@ function renderLipSprite(
   const roomy = gap >= LIP_TOOTH_MAX_PX
   const floor = roomy ? Number.POSITIVE_INFINITY : above + gap + 0.5
   const below = Math.ceil(Math.max(thick * (2 + drape) + toothMax, seamGap + 3)) + 3
-  const ctx = prepare(slot, w + LIP_PAD_X * 2, above + below, dpr)
-  if (!ctx) return null
+  const cssW = w + LIP_PAD_X * 2
+  const cssH = above + below
+  slot.pxW = Math.max(1, Math.ceil(cssW * dpr))
+  slot.pxH = Math.max(1, Math.ceil(cssH * dpr))
+  slot.cssW = cssW
+  slot.cssH = cssH
   slot.drawnLen = step
   slot.drawnWidth = w
   slot.drawnSeed = fr.seed
@@ -898,8 +1114,42 @@ function renderLipSprite(
   slot.drawnFrostH = frostH
   slot.drawnMark = fr.mark
   slot.drawnCorner = r
+  slot.above = above
+  slot.toothMax = toothMax
+  slot.lipFloor = floor
+  slot.drape = drape
+  slot.roomy = roomy
   slot.rootX = LIP_PAD_X
   slot.rootY = above
+  if (slot.bitmap) {
+    slot.bitmap.close()
+    slot.bitmap = null
+  }
+  slot.bitmapVersion = -1
+  slot.pendingVersion = -1
+  slot.version++
+  return 'dirty'
+}
+
+function paintLip(ctx: WinterContext, slot: SpriteSlot, fr: FrostFringe): void {
+  const step = slot.drawnLen
+  const level = step / LIP_STEPS
+  const w = slot.drawnWidth
+  const gap = slot.drawnGap
+  const seamStep = slot.drawnSeam
+  const seamGap = slot.drawnSeamGap
+  const seamFrom = slot.drawnSeamFrom
+  const seamTo = slot.drawnSeamTo
+  const frostH = slot.drawnFrostH
+  const dark = slot.drawnDark
+  const r = slot.drawnCorner
+  const above = slot.above
+  const toothMax = slot.toothMax
+  const floor = slot.lipFloor
+  const drape = slot.drape
+  const roomy = slot.roomy
+  const thick = lipThickness(level)
+  const frost = frostH > 0 ? Math.max(0.02, frostAmount(level)) : 0
 
   const ox = LIP_PAD_X
   const ry = above
@@ -1204,7 +1454,8 @@ function renderLipSprite(
   if (beads > 0.02) {
     const count = Math.max(3, Math.round(w / 15))
     const grow = 0.6 + 0.4 * smoothstep(0.03, 0.2, level)
-    ctx.globalAlpha = beads
+    const prevAlpha = ctx.globalAlpha
+    ctx.globalAlpha = prevAlpha * beads
     ctx.beginPath()
     for (let i = 0; i < count; i++) {
       const lx = xStart + (xEnd - xStart) * ((i + 0.15 + 0.7 * hashStep(seed, 1100 + i)) / count)
@@ -1226,32 +1477,94 @@ function renderLipSprite(
     }
     ctx.fillStyle = 'rgba(255, 255, 255, 0.95)'
     ctx.fill()
-    ctx.globalAlpha = 1
+    ctx.globalAlpha = prevAlpha
   }
+}
 
+function renderLipSprite(
+  slot: SpriteSlot,
+  fr: FrostFringe,
+  corner: number,
+  dark: boolean,
+  dpr: number,
+  plain: boolean,
+): SpriteSlot | null {
+  if (typeof document === 'undefined') return null
+  const state = syncLipSlot(slot, fr, corner, dark, dpr, plain)
+  if (state === 'empty') return null
+  if (state === 'dirty' && !bitmapEnabled()) {
+    const ctx = prepareSlotCanvas(slot)
+    if (!ctx) return null
+    paintLip(ctx, slot, fr)
+  }
   return slot
 }
 
+type PromotePolicy = 'never' | 'reuse' | 'always'
+
+/**
+ * Draws `slot` using its promoted ImageBitmap (browsers) or per-slot canvas (JSDOM), else draws
+ * vectors directly onto `ctx` (never `drawImage(scratch)`) and lazily promotes per `promote` and
+ * `cache.promoteBudget`.
+ */
+function drawSlotImage(
+  ctx: WinterContext,
+  cache: IcicleSpriteCache,
+  slot: SpriteSlot,
+  fr: FrostFringe | null,
+  destX: number,
+  destY: number,
+  promote: PromotePolicy,
+): void {
+  if (slot.bitmap && slot.bitmapVersion === slot.version) {
+    ctx.drawImage(slot.bitmap, destX, destY, slot.cssW, slot.cssH)
+    return
+  }
+  if (!bitmapEnabled()) {
+    if (slot.canvas) ctx.drawImage(slot.canvas, destX, destY, slot.cssW, slot.cssH)
+    return
+  }
+  ctx.save()
+  ctx.translate(destX, destY)
+  if (fr) paintLip(ctx, slot, fr)
+  else paintSprite(ctx, slot)
+  ctx.restore()
+  if (promote === 'always') {
+    promoteSlot(cache, slot, fr)
+  } else if (promote === 'reuse') {
+    if (slot.seenVersion === slot.version) promoteSlot(cache, slot, fr)
+    else slot.seenVersion = slot.version
+  }
+}
+
 function drawSpriteAt(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
+  cache: IcicleSpriteCache,
   slot: SpriteSlot | null,
+  fr: FrostFringe | null,
   x: number,
   y: number,
   angle: number,
   alpha: number,
   scaleY = 1,
+  promote: PromotePolicy = 'always',
 ): void {
-  if (!slot?.canvas || alpha <= 0.01) return
+  if (!slot || slot.version <= 0 || alpha <= 0.01) return
+  if (!bitmapEnabled() && !slot.canvas) return
   ctx.save()
   ctx.globalAlpha = alpha
   ctx.translate(x, y)
   if (angle !== 0) ctx.rotate(angle)
   if (scaleY !== 1) ctx.scale(1, scaleY)
-  ctx.drawImage(slot.canvas, -slot.rootX, -slot.rootY, slot.cssW, slot.cssH)
+  drawSlotImage(ctx, cache, slot, fr, -slot.rootX, -slot.rootY, promote)
   ctx.restore()
 }
 
-/** One more rect of the layer to repaint: joined to one it touches, and all of the layer when they are too many. */
+const DAMAGE_MERGE_PAD = 24
+const DAMAGE_MERGE_MAX_W = 420
+const DAMAGE_MERGE_MAX_H = 220
+
+/** One more rect of the layer to repaint: joined to nearby rects on the same card region, else all when too many. */
 function addDamage(layer: StaticLayer, x: number, y: number, w: number, h: number): void {
   if (layer.damages < 0) return
   const d = layer.damage
@@ -1262,12 +1575,26 @@ function addDamage(layer: StaticLayer, x: number, y: number, w: number, h: numbe
   const y1 = y + h + 1
   for (let i = 0; i < layer.damages; i++) {
     const o = i * 4
-    if (x0 > (d[o + 2] as number) || x1 < (d[o] as number) || y0 > (d[o + 3] as number) || y1 < (d[o + 1] as number))
+    const curX0 = d[o] as number
+    const curY0 = d[o + 1] as number
+    const curX1 = d[o + 2] as number
+    const curY1 = d[o + 3] as number
+    if (
+      x0 > curX1 + DAMAGE_MERGE_PAD ||
+      x1 < curX0 - DAMAGE_MERGE_PAD ||
+      y0 > curY1 + DAMAGE_MERGE_PAD ||
+      y1 < curY0 - DAMAGE_MERGE_PAD
+    )
       continue
-    d[o] = Math.min(d[o] as number, x0)
-    d[o + 1] = Math.min(d[o + 1] as number, y0)
-    d[o + 2] = Math.max(d[o + 2] as number, x1)
-    d[o + 3] = Math.max(d[o + 3] as number, y1)
+    const nextX0 = Math.min(curX0, x0)
+    const nextY0 = Math.min(curY0, y0)
+    const nextX1 = Math.max(curX1, x1)
+    const nextY1 = Math.max(curY1, y1)
+    if (nextX1 - nextX0 > DAMAGE_MERGE_MAX_W || nextY1 - nextY0 > DAMAGE_MERGE_MAX_H) continue
+    d[o] = nextX0
+    d[o + 1] = nextY0
+    d[o + 2] = nextX1
+    d[o + 3] = nextY1
     return
   }
   if (layer.damages >= MAX_DAMAGE) {
@@ -1323,32 +1650,49 @@ function stuckMelt(st: { age: number; life: number }): { scale: number; alpha: n
 }
 const stuckNow = { scale: 1, alpha: 1 }
 
+const visibleSprites = new Int16Array(STATIC_SPRITES)
+
 /** Stamps every sprite the layer holds that reaches into the rect, in the layer's order: lips, icicles, stuck ones. */
 function paintStatic(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: IcicleWorld,
   cache: IcicleSpriteCache,
+  visibleLen: number,
   x0: number,
   y0: number,
   x1: number,
   y1: number,
+  promote: PromotePolicy,
 ): void {
   const layer = cache.layer
-  for (let k = 0; k < STATIC_SPRITES; k++) {
-    if ((layer.version[k] as number) < 0) continue
+  for (let i = 0; i < visibleLen; i++) {
+    const k = visibleSprites[i] as number
     const x = layer.x[k] as number
     const y = layer.y[k] as number
     if (x > x1 || y > y1 || x + (layer.w[k] as number) < x0 || y + (layer.h[k] as number) < y0) continue
     if (k < MAX_FRINGES + MAX_ICICLES) {
-      const slot = k < MAX_FRINGES ? cache.fringeSprites[k] : cache.slots[k - MAX_FRINGES]
-      if (slot?.canvas) ctx.drawImage(slot.canvas, x, y, slot.cssW, slot.cssH)
+      const isFringe = k < MAX_FRINGES
+      const slot = isFringe ? cache.fringeSprites[k] : cache.slots[k - MAX_FRINGES]
+      const fr = isFringe ? (world.fringes[k] ?? null) : null
+      if (slot && slot.version > 0) drawSlotImage(ctx, cache, slot, fr, x, y, promote)
       continue
     }
     const st = world.stuck[k - MAX_FRINGES - MAX_ICICLES]
     const slot = cache.stuckSprites[k - MAX_FRINGES - MAX_ICICLES]
     if (!st?.active || !slot) continue
     const melt = stuckMelt(st)
-    drawSpriteAt(ctx, slot, st.x, st.y - st.length * 0.72 * melt.scale, st.angle, melt.alpha, melt.scale)
+    drawSpriteAt(
+      ctx,
+      cache,
+      slot,
+      null,
+      st.x,
+      st.y - st.length * 0.72 * melt.scale,
+      st.angle,
+      melt.alpha,
+      melt.scale,
+      promote,
+    )
   }
 }
 
@@ -1361,27 +1705,53 @@ function paintStatic(
  * wiped (forgetStaticIcicles), and when more than MAX_DAMAGE places changed at once.
  */
 export function drawStaticIcicles(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: IcicleWorld,
   cache: IcicleSpriteCache,
   dark: boolean,
   dpr: number,
   cssW: number,
   cssH: number,
+  top = 0,
+  scrolling = false,
 ): void {
   const layer = cache.layer
   const all = layer.stale || layer.dpr !== dpr || layer.cssW !== cssW || layer.cssH !== cssH
   layer.damages = 0
+  if (layer.stripTo > layer.stripFrom) {
+    addDamage(layer, 0, layer.stripFrom, cssW, layer.stripTo - layer.stripFrom)
+    layer.stripFrom = 0
+    layer.stripTo = 0
+  }
   layer.slack = world.plain && !all ? 1 : 0
+  const cullBand = cssH > 0
+  const bandMinY = top - 600
+  const bandMaxY = top + cssH + 600
 
   for (let i = 0; i < MAX_FRINGES; i++) {
     const fr = world.fringes[i]
     const slot = cache.fringeSprites[i]
-    const sprite =
-      fr?.active && !fr.isDynamic && fr.progress > 0.5 / LIP_STEPS && slot
-        ? renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain)
-        : null
-    if (fr && sprite) {
+    if (!fr?.active) {
+      releaseSlot(slot)
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (fr.isDynamic) {
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (fr.progress <= 0.5 / LIP_STEPS) {
+      releaseSlot(slot)
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (cullBand && (fr.rootY + fr.maxToothPx + fr.seamGap + 20 < bandMinY || fr.rootY - fr.cardH - 20 > bandMaxY)) {
+      releaseSlot(slot)
+      stamp(layer, i, -1, 0, 0, 0, 0)
+      continue
+    }
+    const sprite = slot ? renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain) : null
+    if (sprite) {
       stamp(layer, i, sprite.version, fr.rootX - sprite.rootX, fr.rootY - sprite.rootY, sprite.cssW, sprite.cssH)
     } else stamp(layer, i, -1, 0, 0, 0, 0)
   }
@@ -1390,8 +1760,23 @@ export function drawStaticIcicles(
     const ic = world.icicles[i]
     const slot = cache.slots[i]
     const k = MAX_FRINGES + i
-    if (!ic?.active || ic.isDynamic || ic.length < 1 || !slot) {
-      if (ic?.active && !ic.isDynamic) ic.drawnLen = Math.round(ic.length)
+    if (!ic?.active) {
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (ic.isDynamic) {
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (ic.length < 1 || !slot) {
+      ic.drawnLen = Math.round(ic.length)
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (cullBand && (ic.rootY + ic.length + 20 < bandMinY || ic.rootY - 20 > bandMaxY)) {
+      releaseSlot(slot)
       stamp(layer, k, -1, 0, 0, 0, 0)
       continue
     }
@@ -1417,9 +1802,18 @@ export function drawStaticIcicles(
     const st = world.stuck[i]
     const slot = cache.stuckSprites[i]
     const k = MAX_FRINGES + MAX_ICICLES + i
-    const sprite =
-      st?.active && slot ? renderSprite(slot, st.length, st.baseWidth, st.length, st.seed, dark, dpr, false) : null
-    if (!st || !sprite) {
+    if (!st?.active || !slot) {
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    if (cullBand && (st.y + 40 < bandMinY || st.y - st.length - 40 > bandMaxY)) {
+      releaseSlot(slot)
+      stamp(layer, k, -1, 0, 0, 0, 0)
+      continue
+    }
+    const sprite = renderSprite(slot, st.length, st.baseWidth, st.length, st.seed, dark, dpr, false)
+    if (!sprite) {
       stamp(layer, k, -1, 0, 0, 0, 0)
       continue
     }
@@ -1431,10 +1825,35 @@ export function drawStaticIcicles(
     stamp(layer, k, sprite.version, st.x - reach, footY - reach, reach * 2, reach * 2, true)
   }
 
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  if (!all && layer.damages === 0) {
+    layer.stale = false
+    layer.dpr = dpr
+    layer.cssW = cssW
+    layer.cssH = cssH
+    world.staticDirty = false
+    return
+  }
+
+  let visibleLen = 0
+  const viewTop = top
+  const viewBottom = top + cssH
+  for (let k = 0; k < STATIC_SPRITES; k++) {
+    if ((layer.version[k] as number) < 0) continue
+    if (cullBand) {
+      const y = layer.y[k] as number
+      if (y > viewBottom || y + (layer.h[k] as number) < viewTop) continue
+    }
+    visibleSprites[visibleLen++] = k
+  }
+
+  const staticPromote: PromotePolicy = world.plain || scrolling ? 'never' : all ? 'always' : 'reuse'
+  cache.promoteBudget =
+    staticPromote === 'never' ? 0 : staticPromote === 'always' ? Number.POSITIVE_INFINITY : PARTIAL_PROMOTE_BUDGET
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, -top * dpr)
   if (all || layer.damages < 0) {
-    ctx.clearRect(0, 0, cssW, cssH)
-    paintStatic(ctx, world, cache, 0, 0, cssW, cssH)
+    ctx.clearRect(0, top, cssW, cssH)
+    paintStatic(ctx, world, cache, visibleLen, 0, top, cssW, top + cssH, staticPromote)
   } else {
     const d = layer.damage
     for (let i = 0; i < layer.damages; i++) {
@@ -1444,12 +1863,13 @@ export function drawStaticIcicles(
       const y0 = Math.floor((d[o + 1] as number) * dpr) / dpr
       const x1 = Math.ceil((d[o + 2] as number) * dpr) / dpr
       const y1 = Math.ceil((d[o + 3] as number) * dpr) / dpr
+      if (y1 <= top || y0 >= top + cssH) continue
       ctx.save()
       ctx.beginPath()
       ctx.rect(x0, y0, x1 - x0, y1 - y0)
       ctx.clip()
       ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
-      paintStatic(ctx, world, cache, x0, y0, x1, y1)
+      paintStatic(ctx, world, cache, visibleLen, x0, y0, x1, y1, staticPromote)
       ctx.restore()
     }
   }
@@ -1465,15 +1885,17 @@ export function drawStaticIcicles(
  * falling icicles, and ice shards) onto the viewport overlay canvas.
  */
 export function drawDynamicIcicles(
-  ctx: CanvasRenderingContext2D,
+  ctx: WinterContext,
   world: IcicleWorld,
   snow: SnowWorld,
   cache: IcicleSpriteCache,
   dark: boolean,
   dpr: number,
   masterAlpha: number,
+  spriteDpr = dpr,
 ): void {
   if (masterAlpha <= 0.01) return
+  cache.promoteBudget = world.plain ? 0 : PARTIAL_PROMOTE_BUDGET
   ctx.save()
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.translate(-snow.viewX, -snow.viewY)
@@ -1487,8 +1909,8 @@ export function drawDynamicIcicles(
     const slot = cache.fringeSprites[i]
     if (!fr?.active || !fr.isDynamic || fr.progress <= 0.5 / LIP_STEPS || !slot) continue
     if (fr.drawY + LIP_TOOTH_MAX_PX + SEAM_MAX_GAP_PX < viewTop || fr.drawY - FROST_UP_PX > viewBottom) continue
-    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, dpr, world.plain)
-    drawSpriteAt(ctx, sprite, fr.drawX, fr.drawY, 0, masterAlpha)
+    const sprite = renderLipSprite(slot, fr, world.cornerPx, dark, spriteDpr, world.plain)
+    drawSpriteAt(ctx, cache, sprite, fr, fr.drawX, fr.drawY, 0, masterAlpha, 1, fr.melting ? 'never' : 'reuse')
   }
 
   // Dynamic attached icicles (riding, swinging, cracking shiver, melting) and sliding glints.
@@ -1517,12 +1939,12 @@ export function drawDynamicIcicles(
         ic.fullLength,
         ic.seed,
         dark,
-        dpr,
+        spriteDpr,
         ic.phase === 'cracking',
         ic.lean,
         ic.column,
       )
-      drawSpriteAt(ctx, sprite, drawX, drawY, angle, alpha)
+      drawSpriteAt(ctx, cache, sprite, null, drawX, drawY, angle, alpha, 1, ic.phase === 'melting' ? 'never' : 'reuse')
     } else if (ic.glintProgress > 0) {
       const gx = ic.rootX - ic.baseWidth * 0.14
       const gy = ic.rootY + ic.glintProgress * ic.length
@@ -1584,14 +2006,17 @@ export function drawDynamicIcicles(
   for (let i = 0; i < MAX_FALLING; i++) {
     const f = world.falling[i]
     const slot = cache.fallingSprites[i]
-    if (!f?.active || !slot) continue
-    const sprite = renderSprite(slot, f.length, f.baseWidth, f.length, f.seed, dark, dpr, false, f.lean)
-    if (!sprite?.canvas) continue
+    if (!f?.active || !slot) {
+      releaseSlot(slot)
+      continue
+    }
+    const sprite = renderSprite(slot, f.length, f.baseWidth, f.length, f.seed, dark, spriteDpr, false, f.lean)
+    if (!sprite || (!bitmapEnabled() && !sprite.canvas)) continue
     ctx.save()
     ctx.globalAlpha = masterAlpha
     ctx.translate(f.cx, f.cy)
     ctx.rotate(f.angle)
-    ctx.drawImage(sprite.canvas, -sprite.rootX, -(sprite.rootY + f.length * 0.5), sprite.cssW, sprite.cssH)
+    drawSlotImage(ctx, cache, sprite, null, -sprite.rootX, -(sprite.rootY + f.length * 0.5), 'reuse')
     ctx.restore()
   }
 

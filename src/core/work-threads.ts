@@ -50,7 +50,7 @@ export interface EntrySet {
   /** Case files (#488, core/work-cases.ts): the case's outside reference (null: cleared), and where it stands. */
   ref?: string | null
   state?: string
-  continueLocal?: boolean
+  continueLocal?: boolean | 'agy'
   /** Verification on or off (#492); `verifyLane`: turned on by `verify.lanes`. */
   verify?: boolean
   verifyLane?: true
@@ -233,7 +233,7 @@ export interface ThreadHead {
   /** Case files (#488): present only once set, so a board without them gives the heads it always gave. */
   ref?: string
   state?: CaseState
-  continueLocal?: boolean
+  continueLocal?: boolean | 'agy'
   /** Verification (#492): absent on a thread that never had it, so such a head is as it always was. */
   verify?: VerifyHead
 }

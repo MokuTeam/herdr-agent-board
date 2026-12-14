@@ -595,6 +595,37 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   gives its herdr agent the same name, so other sessions and wake see it: only when ticked,
   and only while the session is idle (not working, not asleep).
 
+### Seasons, weather and team clocks
+
+In **Settings → Display → Seasons** choose a season, Automatic or Off. Automatic follows the
+local date, starting winter in December in the northern hemisphere and in June south of the
+equator. Choose a city or use your location for southern seasons. Until then the board uses
+northern seasons. Browsers with a saved Snow choice keep Winter or Off.
+
+- Spring rain splashes on cards, summer brings fireflies, autumn leaves gather at the bottom
+  and winter snow piles up on cards. Click the frog to clear leaves or snow from the floor.
+  Phones start with lighter effects. A slow computer can switch to light effects and will try
+  again after five minutes. A manual quality choice applies to all seasons until you select
+  **Use automatic quality**. The system setting for reduced motion stops the animation.
+- **Live weather** shows the local temperature and matches the effects to rain or snow.
+  When snowfall stops, the sky clears. Frost stays at or below freezing, and snow on
+  the ground can last into a thaw. The reported snow depth sets the size of the drifts.
+  The still scene needs no animation loop. Offline the selected season returns. You can
+  leave weather and **Public holidays** on with seasonal effects off.
+- In **Team → People and agents**, open **Local time and location** for a teammate.
+  Pick a time zone (including a saved Calendar zone) for a clock and time of day. Choose a
+  city for weather or enter a two-letter country code for nationwide public holidays.
+  Link sessions here to put the same details on their cards. Calendar marks holidays for
+  you and your teammates, including days without events.
+
+These settings and links stay in this browser. Weather and holidays start off. Location
+access requires a click and browser permission. The board never guesses from an IP address.
+City searches go through the board to [Open-Meteo](https://open-meteo.com/) using
+[GeoNames](https://www.geonames.org/) data. Forecasts use coordinates rounded to 0.01°.
+When using device location, enter a country code for holidays. Only the country and year go
+to [Nager.Date](https://date.nager.at/). The board caches forecasts in memory for 20 minutes
+and city results and holidays for a day. No API key is required.
+
 ## Claude profiles
 
 Claude Code keeps its account, settings and sessions in a config folder: `~/.claude`, or the one
@@ -3874,9 +3905,9 @@ the session that runs it, its lane the client when `--client` is not given. `--j
 agent the whole of it.
 
 ```
-board time add [--client <lane>] --project "<p>" [--start <t>] (--stop <t> | --minutes <n> | --hours <h>) [--tag <t>]... [--billable | --non-billable] [--] "<description>"
-board time edit <id> [--description "…"] [--project "…"] [--client <lane>] [--start <t>] [--stop <t>] [--minutes <n>] [--tag +<t> | --tag -<t>] [--billable | --non-billable | --default-billable] [--expect <rev>] [--force]
-board time move <id> <date> [--force]
+board time add [--client <lane>] --project "<p>" [--start <t>] (--stop <t> | --minutes <n> | --hours <h>) [--tag <t>]... [--billable | --non-billable] [--future] [--] "<description>"
+board time edit <id> [--description "…"] [--project "…"] [--client <lane>] [--start <t>] [--stop <t>] [--minutes <n>] [--tag +<t> | --tag -<t>] [--billable | --non-billable | --default-billable] [--future] [--expect <rev>] [--force]
+board time move <id> <date> [--future] [--force]
 board time rm <id> [--force]    board time restore <id>    board time show <id>
 board time list [--date <d> | --from <d> --to <d>] [--client <lane>] [--project "<p>"] [--tag <t>] [--deleted] [--not-posted [--system <id>] | --changed-after-post] [--totals]
 board time post <id>[@<rev>]... --system <id> [--record "<their id>"]    marked entered in a client's system
@@ -3892,7 +3923,7 @@ board time [<command>] --help      a command's usage with all its flags, or ever
 Times are ISO with an offset (`2026-10-28T09:00:00+03:00`), or this computer's clock (`9:30`,
 `2026-10-28 9:30`); `HH:MM` more than an hour ahead is yesterday's (past midnight, `21:00` is last
 evening); with no `--start`, a `--stop` over an hour ahead is refused instead (give its date).
-A time more than a day ahead or a year back is refused as a likely slip. Without
+A time more than a day ahead or a year back is refused as a likely slip (`--future` allows a date up to 366 days ahead). Without
 `--start` the entry ends now (or at `--stop`). `--` ends the flags: quote the description, or put
 it after `--` when it may hold a word starting with `--`. A command called wrong (a flag without
 its value, `add` without a duration, `edit` without an id) says its usage after the error. An
@@ -4000,7 +4031,7 @@ that falls on the day before in the client's zone) is said, with Show. A line ro
 client that wants the entries themselves to add up to the billed figure; a refusal is a toast, and
 an entry open in the editor stays as it is. The board changes them as the owner (`POST /api/time`),
 each change saying the revision it read (one changed since is refused), with the same checks as
-the command: the config, a backup that went through, times within a day ahead and a year back.
+the command: the config, a backup that went through, times within a day ahead and a year back (`future: true` on `POST /api/time` allows up to 366 days ahead, and the editor offers to save anyway on that refusal).
 
 **New projects in the editor.** The Project field ends with "New project…": the name typed there
 goes with Save, which adds it to the client's list and saves the entry with it in one request

@@ -176,7 +176,7 @@ function clearCard(it: Item): void {
 
 async function sleepIt(it: Item): Promise<void> {
   setBusy(it.key, t('tui.sleeping'))
-  const r = await actions.sleepSession(deps, it)
+  const r = await actions.explicitSleepSession(deps, it)
   setBusy(it.key, null)
   say(r.ok ? t('asleep', { name: it.name }) : r.error, !r.ok)
   deps.wake.forget()

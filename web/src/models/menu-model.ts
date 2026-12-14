@@ -498,7 +498,12 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
         claude && {
           id: 'sleep',
           label: t('card.sleep'),
-          ...pane('sleep', turn ? { disabled: true, reason: t('sheet.sleepBusy') } : {}),
+          ...pane(
+            'sleep',
+            turn && !(it.status === 'blocked' && it.agent === 'claude' && it.session)
+              ? { disabled: true, reason: t('sheet.sleepBusy') }
+              : {},
+          ),
         },
     // Waits until the session is free by itself, so a turn does not gray it; one asked for already does.
     own &&

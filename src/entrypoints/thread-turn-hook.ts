@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
+import { AGY_AGENT } from '../core/agy.ts'
 import { CONTINUATION_HEADER } from '../core/codex.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { threadsConfig } from '../core/work-threads.ts'
@@ -22,6 +23,7 @@ export async function threadTurn(
   at = Date.now(),
   codex?: { prompt?: string },
   nativeSid = assignee,
+  agy?: { digest: string } | true,
 ): Promise<boolean> {
   if (parseNodeKey(assignee) || !at) return false
   if (nodeConfig(cfg.node)) {
@@ -42,7 +44,7 @@ export async function threadTurn(
         phase === 'stop' && hasThreadWait(assignee) ? '1' : '0',
         pane,
         nativeSid,
-        ...(codex ? [marker] : []),
+        ...(codex ? [marker] : agy ? [agy === true ? AGY_AGENT : `${AGY_AGENT}:${agy.digest}`] : []),
       ],
       session: assignee,
       lane: null,

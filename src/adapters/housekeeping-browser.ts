@@ -16,7 +16,20 @@ export interface DiscoveredProfile {
   users?: string[]
 }
 
-export interface BrowserInspection {
+export interface BrowserBridgeActivity {
+  inventorySession?: boolean
+  lastCallAt?: Record<string, number>
+  lastCallSince?: number
+  activeWatches?: Record<string, number>
+}
+
+export interface BrowserLeaseInspection extends BrowserBridgeActivity {
+  reachable: boolean
+  leasesKnown: boolean
+  leases: TabLeaseInfo[]
+}
+
+export interface BrowserInspection extends BrowserBridgeActivity {
   /** False when mokutab-bridge was unreachable or returned an invalid profile list. */
   reachable: boolean
   leasesKnown: boolean
@@ -254,6 +267,7 @@ async function createMokutabClient(
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
+      'x-mokutab-inventory': '1',
     }
     if (sessionId) headers['mcp-session-id'] = sessionId
     const res = await fetch(url, {
@@ -351,6 +365,42 @@ function parseMokutabLeases(raw: unknown): TabLeaseInfo[] {
   return leases
 }
 
+function parseIsoTimestamp(v: unknown): number | undefined {
+  if (typeof v !== 'string' || !v.trim()) return undefined
+  const ms = Date.parse(v)
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined
+}
+
+function parseLastCallAt(raw: unknown): Record<string, number> {
+  if (!isRecord(raw)) return {}
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    const ms = parseIsoTimestamp(v)
+    if (ms !== undefined) out[k] = ms
+  }
+  return out
+}
+
+function parseActiveWatches(raw: unknown): Record<string, number> {
+  if (!isRecord(raw)) return {}
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = v
+  }
+  return out
+}
+
+function parseMokutabActivity(r: Record<string, unknown>): BrowserBridgeActivity {
+  const inventorySession = r.inventory_session === true
+  const lastCallSince = parseIsoTimestamp(r.last_call_since)
+  return {
+    ...(inventorySession && { inventorySession: true }),
+    ...(isRecord(r.last_call_at) && { lastCallAt: parseLastCallAt(r.last_call_at) }),
+    ...(lastCallSince !== undefined && { lastCallSince }),
+    ...(isRecord(r.active_watches) && { activeWatches: parseActiveWatches(r.active_watches) }),
+  }
+}
+
 /**
  * Lightweight lease poll (`chrome_list_profiles` only, no tab enumeration) so leases acquired
  * and released between periodic profile sweeps still reset the profile idle clock.
@@ -358,7 +408,7 @@ function parseMokutabLeases(raw: unknown): TabLeaseInfo[] {
 export async function inspectBrowserLeases(opts: {
   mokutabPort: number
   timeoutMs?: number
-}): Promise<{ reachable: boolean; leasesKnown: boolean; leases: TabLeaseInfo[] }> {
+}): Promise<BrowserLeaseInspection> {
   const client = await createMokutabClient(opts.mokutabPort, opts.timeoutMs ?? 3000)
   if (!client) return { reachable: false, leasesKnown: false, leases: [] }
   try {
@@ -369,6 +419,7 @@ export async function inspectBrowserLeases(opts: {
       reachable: true,
       leasesKnown: Array.isArray(r.leases),
       leases: parseMokutabLeases(r.leases),
+      ...parseMokutabActivity(r),
     }
   } finally {
     await client.close()
@@ -419,6 +470,7 @@ export async function inspectBrowsers(opts: {
       ? r.connected_profiles.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
       : []
     const leases = parseMokutabLeases(r.leases)
+    const activity = parseMokutabActivity(r)
     const wantNames = opts.configuredProfiles.length
       ? opts.configuredProfiles.map(p => p.name).filter(n => connected.includes(n))
       : connected
@@ -446,6 +498,7 @@ export async function inspectBrowsers(opts: {
       reachable: true,
       leasesKnown: Array.isArray(r.leases),
       leases,
+      ...activity,
       profiles,
       ...(!wantNames.length && { note: 'no connected Chrome profiles in mokutab-bridge' }),
     }

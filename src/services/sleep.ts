@@ -11,7 +11,7 @@ import { isCodexItem } from '../core/codex.ts'
 import { isPiItem } from '../core/pi.ts'
 import type { SessionRef } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
-import { readyToSleep, sleepSession, wakeSleepsAgy, wakeSleepsPi } from './actions.ts'
+import { readyForExplicitSleep, readyToSleep, sleepSession, wakeSleepsAgy, wakeSleepsPi } from './actions.ts'
 import type { Deps } from './deps.ts'
 
 /**
@@ -83,7 +83,8 @@ export async function sleepMany(
     by = 'agent',
     from,
     moveTo,
-  }: { whenFree?: boolean; by?: string; from?: SessionRef; moveTo?: string } = {},
+    explicit = false,
+  }: { whenFree?: boolean; by?: string; from?: SessionRef; moveTo?: string; explicit?: boolean } = {},
 ): Promise<SleepOutcome[]> {
   const asked = [...new Set(targets.map(s => s.trim()).filter(Boolean))].map(target => ({
     target,
@@ -95,7 +96,10 @@ export async function sleepMany(
   const queue = [...unique.values()]
   const worker = async (): Promise<void> => {
     for (let item = queue.shift(); item; item = queue.shift())
-      done.set(item.key, await sleepOne(deps, item, { whenFree, by, ...(from && { from }), ...(moveTo && { moveTo }) }))
+      done.set(
+        item.key,
+        await sleepOne(deps, item, { whenFree, by, explicit, ...(from && { from }), ...(moveTo && { moveTo }) }),
+      )
   }
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, queue.length) }, worker))
   return asked.map(({ target, fits }): SleepOutcome => {
@@ -116,7 +120,7 @@ export async function sleepMany(
 async function sleepOne(
   deps: Deps,
   item: Item,
-  opts: { whenFree: boolean; by: string; from?: SessionRef; moveTo?: string },
+  opts: { whenFree: boolean; by: string; from?: SessionRef; moveTo?: string; explicit?: boolean },
 ): Promise<Outcome> {
   if (item.sleeping) return { result: 'already' }
   // pi and agy too, where the board's own wake puts sessions to sleep (#178, #631); the separate plugin does not.
@@ -125,7 +129,7 @@ async function sleepOne(
     (isPiItem(item) && wakeSleepsPi(deps)) ||
     ((isAgyItem(item) || isCodexItem(item)) && wakeSleepsAgy(deps))
   if (!item.session || !item.pane || !agentOk) return { result: 'kept', why: 'notClaude' }
-  const ready = await readyToSleep(deps, item)
+  const ready = await (opts.explicit && item.agent === 'claude' ? readyForExplicitSleep : readyToSleep)(deps, item)
   if (!ready.ok) {
     const why: SleepWhy = PASSES.has(ready.why)
       ? (ready.why as SleepWhy)
@@ -148,7 +152,7 @@ async function sleepOne(
 function later(
   item: Item,
   why: SleepWhy,
-  opts: { by: string; from?: SessionRef; moveTo?: string },
+  opts: { by: string; from?: SessionRef; moveTo?: string; explicit?: boolean },
   detail?: string,
 ): Outcome {
   try {
