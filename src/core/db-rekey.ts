@@ -251,6 +251,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       thread_id: 'none',
       schedule_id: 'none',
       released: 'none',
+      agy: 'none',
     },
   },
   workdesk_workers: {
