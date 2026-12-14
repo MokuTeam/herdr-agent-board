@@ -991,7 +991,6 @@ export function SnowCanvas({
     let prevIceLayerH = -1
     let prevTrackW = -1
     let prevTrackH = -1
-    let prevFrogHidden: boolean | null = null
     let prevFrogTransform = ''
     let prevSnowmanTransform = ''
     let relayoutTimer: ReturnType<typeof setTimeout> | undefined
@@ -1043,6 +1042,18 @@ export function SnowCanvas({
 
     const setSvgHidden = (el: SVGGElement | null, hidden: boolean) => {
       if (el) el.style.display = hidden ? 'none' : ''
+    }
+
+    /** The frog hops and waves where it stands, then is idle again. */
+    const startWave = () => {
+      frog.phase = 'wave'
+      frog.eggTime = 0
+      frog.y.v = 0
+      frog.y.vel = -125
+      setSvgHidden(armDriveRef.current, true)
+      setSvgHidden(armWaveRef.current, false)
+      setSvgHidden(sparkleRef.current, false)
+      if (frogBtnRef.current) frogBtnRef.current.dataset.egg = 'wave'
     }
 
     const clearEgg = () => {
@@ -1415,11 +1426,6 @@ export function SnowCanvas({
           frogTrackRef.current.style.height = `${layerH}px`
         }
       }
-      const nextFrogHidden = world.floor === null
-      if (frogStageRef.current && nextFrogHidden !== prevFrogHidden) {
-        prevFrogHidden = nextFrogHidden
-        frogStageRef.current.hidden = nextFrogHidden
-      }
       frog.layerW = layerW
       frog.layerH = layerH
       alignBand(scrollY)
@@ -1725,14 +1731,7 @@ export function SnowCanvas({
             frog.scale.v = frog.scaleTarget
             frog.scale.vel = 0
             if (frog.egg === 'wave') {
-              frog.phase = 'wave'
-              frog.eggTime = 0
-              frog.y.v = 0
-              frog.y.vel = -125
-              setSvgHidden(armDriveRef.current, true)
-              setSvgHidden(armWaveRef.current, false)
-              setSvgHidden(sparkleRef.current, false)
-              if (frogBtnRef.current) frogBtnRef.current.dataset.egg = 'wave'
+              startWave()
             } else if (frog.egg === 'snowman' || frog.egg === 'beanie') {
               frog.eggActive = frog.egg
               frog.eggPop.v = 0
@@ -1876,6 +1875,15 @@ export function SnowCanvas({
           return
         }
         clearEgg()
+        // A page longer than the grid has no floor (resizeGrid): the frog stays at the page's end,
+        // with no drifts to clear, and waves instead (#1220).
+        if (world.floor === null) {
+          frog.egg = 'none'
+          startWave()
+          if (frogBtnRef.current) frogBtnRef.current.dataset.clearing = '1'
+          engine.wake()
+          return
+        }
         world.floorClearing = true
         frog.passIndex = 0
         frog.passCount = planClearPasses(floorMaxHeight(world))
