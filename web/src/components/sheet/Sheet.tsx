@@ -234,6 +234,7 @@ export function Sheet(slots: SheetSlots) {
       id="sheet"
       kind="session"
       cardWindow="session"
+      chatIdentity={JSON.stringify([open, shown.item?.session, shown.item?.device])}
       open={open !== null}
       onClose={() => dispatch({ type: 'open', key: null })}
       about={() => cardOf(open)}

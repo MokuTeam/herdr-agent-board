@@ -61,3 +61,9 @@
   inset: 0 var(--card-right) var(--card-bottom) var(--dialog-left);
   z-index: 60;
 }
+
+.sheet-tools [data-chat-pin][aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--fill));
+  color: var(--accent);
+}
+.sheet-tools [data-chat-pin][aria-pressed="true"] circle { fill: currentColor; }

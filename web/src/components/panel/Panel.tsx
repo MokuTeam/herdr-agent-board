@@ -2,7 +2,7 @@
 // aside with a grip, the head and the panel's content, and the edges that resize it. Where it sits,
 // how it moves and which panels can share the screen are the shared place's (components/panel/place.ts
 // and motion.ts); `open` asks for it, `onClose` hears when it closed itself or gave way to another.
-import { type ReactNode, type Ref, useLayoutEffect } from 'react'
+import { type ReactNode, type Ref, useLayoutEffect, useState } from 'react'
 import { useCardWindow } from '../../hooks/useCardWindow.ts'
 import type { DropHandlers } from '../../hooks/useFileDrop.ts'
 import { usePanel } from '../../hooks/usePanel.ts'
@@ -11,6 +11,7 @@ import type { CardWindowKind } from '../../models/card-window.ts'
 import type { Edge } from '../../models/panel-layout.ts'
 import { EDGES, edgeChrome, type PanelChrome } from '../../models/panel-motion.ts'
 import { classNames } from '../class-names.ts'
+import { PinGlyph } from '../icons.tsx'
 import { CardWindowSwitch } from './CardWindowSwitch.tsx'
 import { ChatBackground } from './ChatBackground.tsx'
 import { type PanelBack, PanelHead } from './PanelHead.tsx'
@@ -96,12 +97,13 @@ interface ShellProps {
 export interface PanelProps extends ShellProps {
   open: boolean
   cardWindow?: CardWindowKind
+  chatIdentity?: string
   onClose(): void
   /** The element the panel is about (the session's card): kept in its place on screen while the board makes room. */
   about?: () => Element | null
 }
 
-export function Panel({ open, onClose, about, cardWindow, ...shell }: PanelProps) {
+export function Panel({ open, onClose, about, cardWindow, chatIdentity, ...shell }: PanelProps) {
   const choice = useCardWindow(cardWindow)
   const modal = choice?.view === 'modal'
   const tool = shell.kind === 'team' || shell.kind === 'threads' || shell.kind === 'schedule' ? shell.kind : undefined
@@ -119,6 +121,9 @@ export function Panel({ open, onClose, about, cardWindow, ...shell }: PanelProps
         tools={
           <>
             {shell.tools}
+            {open && shell.kind === 'session' && !modal && choice?.toggle && (
+              <ChatPin key={chatIdentity} setPinned={panel.setPinned} />
+            )}
             {(open || panel.shown) && choice?.toggle && (
               <CardWindowSwitch view={choice.view} onToggle={choice.toggle} />
             )}
@@ -134,6 +139,30 @@ export function Panel({ open, onClose, about, cardWindow, ...shell }: PanelProps
         onClose={panel.close}
       />
     </>
+  )
+}
+
+// Only this button is keyed by session. Unmounting it also releases click-away without
+// remounting the composer, its draft or an upload in progress.
+function ChatPin({ setPinned }: { setPinned(value: boolean): void }) {
+  const t = useT()
+  const [pressed, setPressed] = useState(false)
+  useLayoutEffect(() => {
+    setPinned(pressed)
+    return () => setPinned(false)
+  }, [pressed, setPinned])
+  return (
+    <button
+      type="button"
+      className="icon-button"
+      data-chat-pin=""
+      aria-pressed={pressed}
+      aria-label={t('panel.pinChat')}
+      title={t(pressed ? 'panel.unpinChatHint' : 'panel.pinChatHint')}
+      onClick={() => setPressed(value => !value)}
+    >
+      <PinGlyph />
+    </button>
   )
 }
 

@@ -69,6 +69,31 @@ describe('a click on the board beside an open panel', () => {
       stop()
     })
   })
+  test('a pinned side chat ignores only click-away, including when another panel takes its dock', async () => {
+    const side = await newSide({ viewport: VP, ids: ['sheet', PANEL] })
+    const stop = listenClickAway(side.shared)
+    try {
+      const { board } = mountBoard(side)
+      const chat = side.panel('sheet')
+      await side.open('sheet')
+      await side.world.settle()
+      chat.pinned = true
+      await clickOn(side, board)
+      expect(chat.isOpen).toBe(true)
+      chat.pinned = false
+      await clickOn(side, board)
+      expect(chat.isOpen).toBe(false)
+      await side.open('sheet')
+      chat.pinned = true
+      await side.open(PANEL)
+      expect(chat.isOpen).toBe(false)
+      expect(side.panel(PANEL).isOpen).toBe(true)
+    } finally {
+      stop()
+      await side.world.settle()
+      side.dispose()
+    }
+  })
   test('one that only put the place menu away leaves the panel; none at all once stopped', async () => {
     await withSide(async side => {
       const stop = listenClickAway(side.shared)

@@ -152,6 +152,7 @@ export class PanelMotion implements PlacedPanel {
   readonly state: Store<PanelState>
   /** The owner's: closed by the panel itself (its close button, a flick, folded away, Esc, the board beside it, Back) or by another opening. */
   onClose: () => void = () => {}
+  pinned = false
   modal = false
 
   setModal(modal: boolean): void {

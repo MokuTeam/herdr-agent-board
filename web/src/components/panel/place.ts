@@ -44,6 +44,7 @@ export interface PlacedPanel {
   readonly isOpen: boolean
   readonly modal?: boolean
   readonly chat?: boolean
+  readonly pinned?: boolean
   readonly tool?: PanelTool | undefined
   readonly layout?: PanelLayout
   contains?(target: Element | null): boolean
