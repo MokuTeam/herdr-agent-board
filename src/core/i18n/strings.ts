@@ -124,6 +124,16 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'limits.hintUsagebar':
       'Claude usage, {time}. From the usagebar cache of the default profile; the board does not check it is the account of these sessions.',
     'limits.stale': 'Claude usage, {time}: an old reading, the windows may have reset since.',
+    'limits.agyExhausted': 'Gemini limit exhausted',
+    'limits.agyRemaining': '0% remaining',
+    'limits.agyReset': 'Reset {when}',
+    'limits.agyResetPassed': 'Reset time passed. Waiting for updated data.',
+    'limits.agyResetUnknown': 'Reset time unknown',
+    'limits.agyCountdown': 'Time until reset: {duration}',
+    'limits.agyObserved': 'Last observed: {time}',
+    'limits.agyObservedStale': 'Last observed: {time} (stale)',
+    'limits.resetDateTime': '{day} at {time}',
+    'limits.moscowZone': 'MSK',
     'limits.agyHint': 'Gemini usage, {time}, as Antigravity CLI reported it to the status line.',
     'limits.agyStale': 'Gemini usage, {time}: an old reading, the windows may have reset since.',
     'limits.agyUnavailable':
@@ -909,6 +919,16 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'limits.hintUsagebar':
       'Расход Claude, {time}. Из кэша usagebar профиля по умолчанию; доска не проверяет, что это аккаунт этих сессий.',
     'limits.stale': 'Расход Claude, {time}: старые данные, окна могли уже обнулиться.',
+    'limits.agyExhausted': 'Лимит Gemini исчерпан',
+    'limits.agyRemaining': 'Осталось 0%',
+    'limits.agyReset': 'Сброс {when}',
+    'limits.agyResetPassed': 'Время сброса прошло, ждём обновления данных',
+    'limits.agyResetUnknown': 'Время сброса неизвестно',
+    'limits.agyCountdown': 'До сброса {duration}',
+    'limits.agyObserved': 'Время наблюдения: {time}',
+    'limits.agyObservedStale': 'Время наблюдения: {time} (данные устарели)',
+    'limits.resetDateTime': '{day} в {time}',
+    'limits.moscowZone': 'МСК',
     'limits.agyHint': 'Расход Gemini, {time}, как Antigravity CLI сообщил в строку состояния.',
     'limits.agyStale': 'Расход Gemini, {time}: старые данные, окна могли уже обнулиться.',
     'limits.agyUnavailable':

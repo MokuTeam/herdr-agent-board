@@ -5,11 +5,12 @@
 //   percentages, reset time / forecast, source and reading time.
 import { describe, expect, test } from 'bun:test'
 import { createRef } from 'react'
+import { boardAgyLimitsFrom, parseAgyLimits, pickAgyLimits } from '../../src/core/agy-limits.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardAgyLimits, BoardLimits, BoardPayload, BoardProfile } from '../../src/core/payload.ts'
 import { Limits } from '../../web/src/components/Limits.tsx'
 import { LimitsPop } from '../../web/src/components/LimitsPop.tsx'
-import { agyLimitInfo, agyWindowLabel } from '../../web/src/models/limits.ts'
+import { agyLimitInfo, agyWindowLabel, pendingAgyWindows } from '../../web/src/models/limits.ts'
 import { board as boardContext, payload, renderInBoard } from './support/board.tsx'
 import { byId, type Element, findAll, type Node } from './support/markup.ts'
 
@@ -354,4 +355,73 @@ describe('Antigravity (Gemini) usage in the board UI (#647)', () => {
       expect(textOf(el)).toContain('Другие модели 5ч')
     }
   })
+})
+
+test('exhausted Gemini has a dedicated status and explains a passed reset', () => {
+  const full = { id: 'gemini-weekly', label: '7d', minutes: 10080, usedPercentage: 100, expired: false }
+  const render = (resetsAt: number | null, lang = 'en') =>
+    popFrame(payload({ agyLimits: { ...AGY_FRESH, windows: [{ ...full, resetsAt }] } }), true, lang)
+      .map(textOf)
+      .join(' ')
+  expect(render(NOW + HOUR)).toContain('Gemini limit exhausted')
+  expect(render(NOW + HOUR)).toContain('0% remaining')
+  expect(render(NOW - MIN)).toContain('Reset time passed. Waiting for updated data.')
+  expect(render(null, 'ru')).toContain('Время сброса неизвестно')
+})
+
+test('only exact exhaustion in a Gemini bucket gets the dedicated status', () => {
+  const reading = {
+    ...AGY_OLD,
+    windows: [
+      { id: 'gemini-pro-weekly', label: 'Pro 7d', minutes: 10080, usedPercentage: 100, expired: false, resetsAt: null },
+      { id: 'gemini-weekly', label: '7d', minutes: 10080, usedPercentage: 99.9, expired: false, resetsAt: null },
+      {
+        id: '3p-weekly',
+        label: 'Other models 7d',
+        minutes: 10080,
+        usedPercentage: 100,
+        expired: false,
+        resetsAt: null,
+      },
+    ],
+  }
+  const text = popFrame(payload({ agyLimits: reading }))
+    .map(textOf)
+    .join(' ')
+  expect(text).toContain('Gemini limit exhausted · Pro 7d')
+  expect(text).toContain('Used: 7d: 100% · Other models 7d: 100%')
+  expect(text.match(/Last observed:/g)).toHaveLength(1)
+  expect(text).toContain('(stale)')
+})
+
+test('retain elapsed exhaustion when the same server observation loses its bucket, including a null response', () => {
+  const raw = {
+    fetchedAtMs: NOW - MIN,
+    planTier: 'Pro',
+    windows: [
+      { id: 'gemini-weekly', label: '7d', minutes: 10080, usedPercentage: 100, resetsAt: NOW },
+      { id: 'gemini-5h', label: '5h', minutes: 300, usedPercentage: 20, resetsAt: NOW + HOUR },
+    ],
+  }
+  const read = (now: number, values = raw) => pickAgyLimits([boardAgyLimitsFrom(parseAgyLimits(values, now), now)], now)
+  const before = agyLimitInfo(read(NOW - 1), { now: NOW - 1 })
+  const after = agyLimitInfo(read(NOW), { now: NOW })
+  expect(after?.windows.map(w => w.id)).toEqual(['gemini-5h'])
+  expect(pendingAgyWindows(after, before, NOW - 1)).toEqual([])
+  expect(pendingAgyWindows(after, before, NOW).map(w => w.id)).toEqual(['gemini-weekly'])
+  const empty = read(NOW, { ...raw, windows: raw.windows.slice(0, 1) })
+  expect(empty).toBeNull()
+  expect(pendingAgyWindows(agyLimitInfo(empty), before, NOW)).toHaveLength(1)
+  expect(pendingAgyWindows(null, before, NOW)).toEqual([])
+  const next = agyLimitInfo(read(NOW, { ...raw, fetchedAtMs: NOW }), { now: NOW })
+  expect(pendingAgyWindows(next, before, NOW)).toEqual([])
+  const otherPlan = agyLimitInfo(read(NOW, { ...raw, planTier: 'Ultra' }), { now: NOW })
+  expect(pendingAgyWindows(otherPlan, before, NOW)).toEqual([])
+  const recoveredWindow = { id: 'gemini-weekly', label: '7d', minutes: 10080, usedPercentage: 4, resetsAt: NOW + HOUR }
+  const recovered = read(NOW, { ...raw, fetchedAtMs: NOW, windows: [recoveredWindow] })
+  expect(
+    popFrame(payload({ agyLimits: recovered ?? null }))
+      .map(textOf)
+      .join(' '),
+  ).toContain('7d: 4%')
 })

@@ -11,9 +11,13 @@ import { backupNoteText } from '../models/backup.ts'
 import { pressAway } from '../models/click-away.ts'
 import {
   AGY_LIMIT_COLOR,
+  type AgyLimitInfo,
   agyLimitInfo,
+  agyResetAt,
   CLAUDE_LIMIT_COLOR,
+  isExhaustedGemini,
   limitInfo,
+  pendingAgyWindows,
   popoverPosition,
   profileUsage,
 } from '../models/limits.ts'
@@ -51,7 +55,43 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
   const [busy, setBusy] = useState(false)
   const open = ui.limitsOpen
   const usage = profileUsage(data?.profiles, { connected })
-  const agy = agyLimitInfo(data?.agyLimits, { connected })
+  const rawAgy = data?.agyLimits
+  const [agyClock, setAgyClock] = useState(0)
+  const [previousAgy, setPreviousAgy] = useState<AgyLimitInfo | null>(null)
+  const agyNow = Date.now()
+  const agy = agyLimitInfo(rawAgy, { connected, now: agyNow, showExhausted: open })
+  const pending = open && (rawAgy === null || agy?.observedAt) ? pendingAgyWindows(agy, previousAgy, agyNow) : []
+  const report =
+    agy && pending.length
+      ? {
+          ...agy,
+          observedAt: agy.observedAt ?? previousAgy?.observedAt ?? null,
+          stale: agy.stale,
+          windows: [...agy.windows, ...pending],
+        }
+      : agy
+  const deadline =
+    report?.windows.reduce((next, w) => {
+      const reset = agyResetAt(w)
+      return isExhaustedGemini(w) && reset !== null && reset > agyNow ? Math.min(next, reset) : next
+    }, Infinity) ?? Infinity
+
+  useEffect(() => {
+    if (!open || !Number.isFinite(deadline)) return
+    const remaining = Math.max(0, deadline - Math.max(Date.now(), agyClock))
+    const timer = setTimeout(() => setAgyClock(Date.now()), Math.min(60_000, remaining))
+    return () => clearTimeout(timer)
+  }, [open, deadline, agyClock])
+
+  useEffect(() => {
+    setPreviousAgy(previous => {
+      if (!open || rawAgy === undefined) return null
+      if (rawAgy === null) return previous
+      const next = agyLimitInfo(rawAgy, { showExhausted: true })
+      const retained = pendingAgyWindows(next, previous, Date.now())
+      return next?.observedAt ? { ...next, windows: [...next.windows, ...retained] } : null
+    })
+  }, [open, rawAgy])
   const presence = unified ? presenceSwitch(data?.presence, t) : null
 
   const close = useCallback((refocus: boolean) => closeLimits(dispatch, anchor, refocus), [dispatch, anchor])
@@ -261,8 +301,8 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
             <h4 style={{ '--c': AGY_LIMIT_COLOR }}>
               {agy.planTier ? `${t('limits.agyTitle')} · ${agy.planTier}` : t('limits.agyTitle')}
             </h4>
-            {agy.windows.length ? (
-              <AgyLimitsReport lim={agy} />
+            {report?.windows.length ? (
+              <AgyLimitsReport lim={report} now={agyNow} />
             ) : (
               <p className="limits-none">{t('limits.agyUnavailable')}</p>
             )}
