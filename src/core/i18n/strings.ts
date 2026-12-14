@@ -744,6 +744,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
     'sched.codexDeliveryUnknown': 'Delivery unconfirmed. Check the Codex conversation before resending.',
+    'sched.workdeskAgyDeliveryUnknown': 'Delivery unconfirmed. Check the Antigravity conversation before resending.',
     'sched.mode.onTime': 'On time',
     'sched.mode.idle': 'When free',
     'sched.mode.onTimeHint':
@@ -1523,6 +1524,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',
     'sched.codexDeliveryUnknown': 'Доставка не подтверждена. Проверь диалог Codex перед повторной отправкой.',
+    'sched.workdeskAgyDeliveryUnknown':
+      'Доставка не подтверждена. Проверь диалог Antigravity перед повторной отправкой.',
     'sched.mode.onTime': 'Вовремя',
     'sched.mode.idle': 'Когда свободна',
     'sched.mode.onTimeHint':

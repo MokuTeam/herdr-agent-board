@@ -27,7 +27,7 @@
 
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
-import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
+import { AGY_AGENT, exactNativeCard, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busyForIdle } from '../../core/board.ts'
 import { browserViewOn } from '../../core/browser-view.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
@@ -755,7 +755,10 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (state === 'revoked') return { ok: false, end: true, error: 'node-revoked' }
       if (state === 'offline') return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const item = app.find(key)
-      if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
+      if (!item)
+        return o.workdeskAgy
+          ? { ok: false, offline: true, error: 'node-offline' }
+          : { ok: false, gone: true, ...beforeSend, error: 'gone' }
       const agy = o.continuationAgent === AGY_AGENT
       if (
         o.continuationBudgetMs !== undefined &&
@@ -772,8 +775,25 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
       if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
+      if (o.workdeskAgy) {
+        const payload = link.payload()
+        const exact = payload?.workdeskAgyDelivery && exactNativeCard(payload.items, at.key)
+        if (
+          exact?.workdeskAgyIdentity !== 'exact' ||
+          !isAgyItem(exact) ||
+          exact.projectMasterOffline ||
+          !isAgyItem(item) ||
+          item.device !== at.device ||
+          item.session !== at.key
+        )
+          return { ok: false, offline: true, error: 'node-offline' }
+      }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)
-      const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
+      const uncertain = {
+        ok: false,
+        deliveryUnknown: true,
+        error: t(o.workdeskAgy ? 'sched.workdeskAgyDeliveryUnknown' : 'err.codexDeliveryUnknown'),
+      } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(
         at.device,
@@ -784,6 +804,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           session: item.session ?? null,
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
+          ...(o.workdeskAgy && { workdeskAgy: true }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
           ...(o.continuationBudgetMs !== undefined && {
             continuationBudgetMs: o.continuationBudgetMs,
@@ -799,8 +820,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (res.ok && isRecord(answer) && answer.ok === true)
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
       if (
-        (verifyDelivery || agy) &&
-        (limit.aborted || res.status >= 500 || (isRecord(answer) && answer.deliveryUnknown === true))
+        (verifyDelivery || agy || o.workdeskAgy) &&
+        (limit.aborted ||
+          res.status >= 500 ||
+          (o.workdeskAgy && res.ok) ||
+          (isRecord(answer) && answer.deliveryUnknown === true))
       )
         return uncertain
       // No answer in time (#876): not sent as far as the master knows; the entry waits and goes

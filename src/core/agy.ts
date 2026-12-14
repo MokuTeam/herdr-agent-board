@@ -16,13 +16,28 @@ import {
   toolLabel,
   trailingQuestion,
 } from './transcript.ts'
-import type { ToolCall, TranscriptInfo } from './types.ts'
+import type { Item, ToolCall, TranscriptInfo } from './types.ts'
 
 export const AGY_AGENT = 'agy'
+export const AGY_HERDR_SESSION_SOURCE = 'herdr:antigravity_cli'
 export const AGY_THREAD_TURN = /^agy(?::[a-f0-9]{64})?$/
 export const isAgyItem = (item: { agent?: string | undefined }): boolean => item.agent === AGY_AGENT
 export const isAgySession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 
+/** On the raw node list, null means a collision or conflicting native identity. */
+export function exactNativeCard(items: readonly Item[], sid: string): Item | null | undefined {
+  const identity = sid.toLowerCase()
+  const matches = items.filter(
+    item =>
+      (typeof item?.key === 'string' && item.key.toLowerCase() === identity) ||
+      (typeof item?.session === 'string' && item.session.toLowerCase() === identity),
+  )
+  const [item] = matches
+  if (!item) return undefined
+  return matches.length === 1 && item.key === sid && item.session === sid && item.workdeskAgyIdentity !== 'conflict'
+    ? item
+    : null
+}
 /**
  * Automatic display name for an Antigravity (`agy`) pane (#650): `agy` does not update the
  * terminal title, so prefer herdr's agent name, a non-numeric tab label (set by `spawn-agent

@@ -4,6 +4,7 @@ import { type BoardDb, dbFile, openDb } from '../../src/adapters/db.ts'
 import { listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { entriesOf, getThread } from '../../src/adapters/work-thread-store.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
+import { exactNativeCard } from '../../src/core/agy.ts'
 import { normalizeConfig } from '../../src/core/categories.ts'
 import { parseArgs as spawnArgs } from '../../src/core/launch/spawn-args.ts'
 import type { Item } from '../../src/core/types.ts'
@@ -498,4 +499,183 @@ test('canonical master collision leaves the card queued instead of claiming for 
   await until(() => !!watcher.view()?.polledAt)
   expect(watcher.view()).toMatchObject({ queue: 1, problem: 'master' })
   expect(fake.calls('claim_task')).toHaveLength(0)
+})
+
+const agySid = '11111111-2222-4333-8444-555555555555'
+const agyKey = `@fixture-node:${agySid}`
+const agyMaster: Item = {
+  ...master('Synthetic paired master', agyKey, 'codex'),
+  agent: 'agy',
+  session: agySid,
+  device: 'fixture-node',
+  sleeping: true,
+  pane: null,
+  status: 'sleeping',
+}
+
+test('explicit paired Antigravity recovers a lost claim ACK with one exact handoff across restarts', async () => {
+  const fake = mcp(isolatedHome())
+  fake.write({ tasks: [task(1271)], dropClaim: 1271 })
+  const prior = openDb()
+  if (!prior) throw new Error('missing db')
+  try {
+    prior.db.exec(`CREATE TABLE workdesk_handoffs (
+      task_id INTEGER PRIMARY KEY, executor TEXT NOT NULL, session_key TEXT NOT NULL,
+      thread_id TEXT, schedule_id TEXT, released INTEGER NOT NULL DEFAULT 0
+    ) STRICT`)
+  } finally {
+    prior.close()
+  }
+  const cfg = normalizeConfig({
+    threads: true,
+    workdesk: { ...fake.config, routeNodeMasters: true, masters: { Board: agyKey } },
+  })
+  let node: Item | undefined = agyMaster
+  const poll = async () => {
+    const watcher = createWorkdeskWatcher({
+      cfg,
+      items: () => testMasters,
+      nodeItems: () => (node ? [node] : []),
+      pairedMaster: () => node,
+      onChange: () => {},
+      log: () => {},
+    })
+    try {
+      watcher.configChanged()
+      await until(() => !!watcher.view()?.polledAt)
+      return watcher.view()
+    } finally {
+      await watcher.stop()
+    }
+  }
+  expect(await poll()).toMatchObject({ problem: 'claim' })
+  expect(rows()).toHaveLength(0)
+  const db = openDb()
+  if (!db) throw new Error('missing db')
+  try {
+    expect(workdeskStore(db).find(1271)).toMatchObject({
+      session_key: agyKey,
+      executor: agyMaster.name,
+      thread_id: null,
+    })
+  } finally {
+    db.close()
+  }
+
+  node = undefined
+  expect(await poll()).toMatchObject({ problem: 'master' })
+  node = { ...agyMaster, agent: 'claude' }
+  expect(await poll()).toMatchObject({ problem: 'master' })
+  node = { ...agyMaster, session: '88888888-2222-4333-8444-555555555555' }
+  expect(await poll()).toMatchObject({ problem: 'master' })
+  const wrongKey = agyKey.replace('fixture-node', 'other-node')
+  cfg.workdesk = { ...fake.config, routeNodeMasters: true, masters: { Board: wrongKey } }
+  node = { ...agyMaster, key: wrongKey, device: 'other-node' }
+  expect(await poll()).toMatchObject({ problem: 'master' })
+  cfg.workdesk = { ...fake.config, routeNodeMasters: true, masters: { Board: agyKey } }
+  node = agyMaster
+  fake.write({ tasks: [{ ...task(1271), status: 'doing', executor: agyMaster.name, device: 'other-node' }] })
+  expect(await poll()).toMatchObject({ problem: 'master' })
+  fake.write({ tasks: [{ ...task(1271), status: 'doing', executor: agyMaster.name, device: 'fixture-node' }] })
+  expect(await poll()).toMatchObject({ problem: null })
+  expect(await poll()).toMatchObject({ problem: null })
+  expect(fake.calls('claim_task').map(call => call.params.arguments)).toEqual([
+    { task_id: 1271, executor: agyMaster.name, device: 'fixture-node' },
+  ])
+  expect(rows()).toEqual([
+    expect.objectContaining({ assignee: JSON.stringify({ kind: 'session', key: agyKey, name: agyMaster.name }) }),
+  ])
+  expect(listEntries()).toEqual([expect.objectContaining({ key: agyKey, workdeskTaskId: 1271, workdeskAgy: true })])
+  expect(listEntries()[0]?.noWake).not.toBe(true)
+})
+
+test.each([
+  ['no opt-in', agyKey, false, [agyMaster]],
+  ['label', agyMaster.name, true, [agyMaster]],
+  ['bare SID', agySid, true, [agyMaster]],
+  ['partial SID', agyKey.slice(0, -1), true, [agyMaster]],
+  ['different node', agyKey, true, [{ ...agyMaster, device: 'other-node' }]],
+  ['different SID', agyKey, true, [{ ...agyMaster, session: '88888888-2222-4333-8444-555555555555' }]],
+  ['different harness', agyKey, true, [{ ...agyMaster, agent: 'pi' }]],
+  ['SID collision', agyKey, true, [agyMaster, { ...agyMaster, key: '@fixture-node:pane-other' }]],
+  ['key collision', agyKey, true, [{ ...agyMaster, agent: 'claude' }, agyMaster]],
+  ['offline', agyKey, true, []],
+] as const)(
+  'Antigravity %s leaves no reservation and does not fall back',
+  async (_label, target, routeNodeMasters, remote) => {
+    const fake = mcp(isolatedHome())
+    fake.write({ tasks: [task(1271)] })
+    const cfg = normalizeConfig({
+      threads: true,
+      workdesk: { ...fake.config, routeNodeMasters, masters: { Board: target } },
+    })
+    const watcher = createWorkdeskWatcher({
+      cfg,
+      items: () => testMasters,
+      nodeItems: () => remote,
+      pairedMaster: (device, sid) => {
+        const raw = remote.map(item => ({ ...item, key: item.key.split(':')[1] ?? '' }))
+        const found = exactNativeCard(raw, sid)
+        return found && remote.find(item => item.device === device && item.key === `@${device}:${found.key}`)
+      },
+      onChange: () => {},
+      log: () => {},
+    })
+    onTestFinished(() => watcher.stop())
+    watcher.configChanged()
+    await until(() => !!watcher.view()?.polledAt)
+    expect(watcher.view()).toMatchObject({ queue: 1, problem: 'master' })
+    expect(fake.calls('claim_task')).toHaveLength(0)
+    const db = openDb()
+    if (!db) throw new Error('missing db')
+    try {
+      expect(workdeskStore(db).find(1271)).toBeNull()
+    } finally {
+      db.close()
+    }
+  },
+)
+
+test('explicit qualified Claude and Codex session keys keep the ordinary claim path', async () => {
+  const fake = mcp(isolatedHome())
+  const claude = { ...agyMaster, name: 'Synthetic Claude', agent: 'claude' } as const
+  const codexKey = '@fixture-node:44444444-2222-7333-8444-555555555555'
+  const codex = {
+    ...agyMaster,
+    key: codexKey,
+    session: codexKey.split(':')[1] ?? null,
+    name: 'Synthetic Codex',
+    agent: 'codex',
+  } as const
+  fake.write({ tasks: [task(41, 'FixtureClaude'), task(42, 'FixtureCodex')] })
+  const cfg = normalizeConfig({
+    threads: true,
+    workdesk: {
+      ...fake.config,
+      routeNodeMasters: true,
+      masters: { FixtureClaude: claude.key, FixtureCodex: codex.key },
+    },
+  })
+  const watcher = createWorkdeskWatcher({
+    cfg,
+    items: () => testMasters,
+    nodeItems: () => [claude, codex],
+    onChange: () => {},
+    log: () => {},
+  })
+  onTestFinished(() => watcher.stop())
+  watcher.configChanged()
+  await until(() => !!watcher.view()?.polledAt)
+  expect(fake.calls('claim_task').map(call => call.params.arguments)).toEqual([
+    { task_id: 41, executor: claude.key },
+    { task_id: 42, executor: codex.key },
+  ])
+  expect(
+    listEntries()
+      .map(entry => [entry.key, entry.workdeskAgy])
+      .sort(),
+  ).toEqual([
+    [claude.key, undefined],
+    [codex.key, undefined],
+  ])
 })

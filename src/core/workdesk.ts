@@ -122,6 +122,7 @@ export type WorkdeskTask = {
   url: string
   status: 'queued' | 'doing' | 'waiting'
   executor: string | null
+  device?: string
   executor_model: WorkdeskExecutorModel
   assignment?: { id: string; revision: number }
 }
@@ -155,6 +156,7 @@ export function workdeskTask(raw: unknown): WorkdeskTask | null {
     url,
     status,
     executor,
+    ...(typeof task.device === 'string' && { device: task.device }),
     executor_model,
     ...(typeof key === 'string' && /^[A-Z]{1,12}-[1-9][0-9]{0,15}$/.test(key) && { key }),
     ...(assignment && { assignment }),

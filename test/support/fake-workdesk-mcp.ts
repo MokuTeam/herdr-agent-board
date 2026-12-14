@@ -115,7 +115,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (params.name !== 'claim_task') continue
 
-  const { task_id, executor } = params.arguments
+  const { task_id, executor, device } = params.arguments
   const updated = updateJson(
     statePath,
     live => {
@@ -124,7 +124,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         ...live,
         tasks: live.tasks.map(task => {
           if (task.id !== task_id || task.executor !== null) return task
-          return { ...task, status: 'doing' as const, executor: live.conflict === task_id ? 'Other master' : executor }
+          return {
+            ...task,
+            status: 'doing' as const,
+            executor: live.conflict === task_id ? 'Other master' : executor,
+            ...(device && { device }),
+          }
         }),
       }
     },

@@ -19,7 +19,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, AGY_HERDR_SESSION_SOURCE, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -1145,6 +1145,42 @@ export async function collect(
     for (const it of items) {
       const l = rel.get(it.key)
       it.links = l && (l.from || l.started.length || l.talks.length) ? l : null
+    }
+  }
+  // The card loop keeps the first pane per key. A Workdesk route on a node needs evidence
+  // from before that fold, including aliases reported by an active agy subagent.
+  if (isNode && (hasAgyPane || items.some(isAgyItem))) {
+    const native = new Map<string, (typeof snap.panes)[number][]>()
+    for (const pane of snap.panes) {
+      const session = pane.agent_session?.value
+      const root = agyMeta.get(pane.pane_id)?.session
+      for (const sid of new Set([session?.toLowerCase(), root?.toLowerCase()])) {
+        if (!sid || !isAgySession(sid)) continue
+        const hits = native.get(sid) ?? []
+        hits.push(pane)
+        native.set(sid, hits)
+      }
+    }
+    for (const item of items) {
+      if (!isAgySession(item.key)) continue
+      const hits = native.get(item.key.toLowerCase()) ?? []
+      if (!isAgyItem(item) && !hits.some(pane => pane.agent === AGY_AGENT)) continue
+      const [pane] = hits
+      const sid = pane?.agent_session
+      const exact =
+        isAgyItem(item) &&
+        item.key === item.session &&
+        !item.projectMasterOffline &&
+        (item.sleeping
+          ? hits.length === 0
+          : hits.length === 1 &&
+            pane?.pane_id === item.pane &&
+            pane?.agent === AGY_AGENT &&
+            sid?.value === item.session &&
+            (sid.kind === undefined || sid.kind === 'id') &&
+            (sid.agent === undefined || sid.agent === AGY_AGENT) &&
+            (sid.source === undefined || sid.source === 'herdr:agy' || sid.source === AGY_HERDR_SESSION_SOURCE))
+      item.workdeskAgyIdentity = exact ? 'exact' : 'conflict'
     }
   }
   panesSeen(paneTerminals(snap))

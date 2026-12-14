@@ -381,6 +381,8 @@ export interface Item {
   projectMaster?: true
   /** A saved role with no current pane or wake record. */
   projectMasterOffline?: true
+  /** On a node, whether the agy card has a unique native identity before card deduplication. */
+  workdeskAgyIdentity?: 'exact' | 'conflict'
   teamMaster?: true
   by?: string
   key: string
