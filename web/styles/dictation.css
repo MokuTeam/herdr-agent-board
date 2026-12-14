@@ -18,3 +18,45 @@
 }
 .dictation-mic svg { width: 20px; height: 20px; }
 .dictation[data-state="recording"] .dictation-mic { color: var(--red); }
+.dictation-live {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.dictation-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--red) 12%, transparent);
+}
+.dictation-meter {
+  width: clamp(40px, 13vw, 82px);
+  height: 15px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  mask-image: repeating-linear-gradient(to right, black 0 3px, transparent 3px 5px);
+}
+.dictation-meter span {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  transform: scaleX(var(--level,0));
+  background: var(--green, #1cb78a);
+}
+.dictation-time { font-variant-numeric: tabular-nums; }
+.dictation:has(.dictation-live) .dictation-status {
+  max-width: none;
+  padding: 9px 13px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+.composer-box:has(.dictation-live) {
+  position: relative;
+}
+.dictation:has(.dictation-live) { position: static; }
+.composer-box .dictation:has(.dictation-live) .dictation-status {
+  inset-inline-end: 0.25rem;
+  bottom: calc(100% + 0.25rem);
+}

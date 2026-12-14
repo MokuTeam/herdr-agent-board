@@ -8,6 +8,7 @@ import {
 } from '../../../../src/core/dictation.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { CrossIcon } from '../icons.tsx'
+import { startLiveAudio } from './live-audio.ts'
 
 type State =
   | 'idle'
@@ -69,12 +70,14 @@ async function wav(blob: Blob): Promise<ArrayBuffer> {
 
 export function Dictation({
   token,
+  live,
   cancelRef,
   discardDraft,
   onCancel,
   insert,
 }: {
   token: string
+  live: undefined | { start: () => void; update: (text: string, final: boolean) => void; clear: () => void }
   cancelRef: RefObject<(() => void) | null>
   discardDraft: ReactNode
   onCancel: () => void
@@ -83,6 +86,11 @@ export function Dictation({
   const t = useT()
   const [state, setState] = useState<State>('idle')
   const attempt = useRef<Attempt | null>(null)
+  const callbacks = useRef(live)
+  callbacks.current = live
+  const meter = useRef<HTMLSpanElement>(null)
+  const clock = useRef<HTMLSpanElement>(null)
+  const audio = useRef<ReturnType<typeof startLiveAudio> | null>(null)
   const recorderType = ['audio/webm;codecs=opus', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type))
 
   const headers = useCallback(
@@ -98,6 +106,11 @@ export function Dictation({
     const a = attempt.current
     if (!a) return
     attempt.current = null
+    if (audio.current) {
+      audio.current.cancel()
+      audio.current = null
+      callbacks.current?.clear()
+    }
     clearTimeout(a.deadline)
     stopTracks(a.stream)
     if (a.recorder && a.recorder.state !== 'inactive') {
@@ -191,6 +204,23 @@ export function Dictation({
     const a: Attempt = { id: crypto.randomUUID(), abort: new AbortController(), sent: false }
     attempt.current = a
     setState('permission')
+    if (live) {
+      live.start()
+      audio.current = startLiveAudio(headers(a), {
+        level: (value, time) => {
+          meter.current?.style.setProperty('--level', String(value))
+          if (clock.current) clock.current.textContent = `0:${String(time).padStart(2, '0')}`
+        },
+        state: setState,
+        fail: error => finish(a, error),
+        text: (value, final) => {
+          if (attempt.current !== a) return
+          callbacks.current?.update(value, final)
+          if (final) finish(a, 'idle')
+        },
+      })
+      return
+    }
     a.deadline = setTimeout(() => finish(a, 'timeout'), 15_000)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false })
@@ -223,7 +253,22 @@ export function Dictation({
   return (
     <span className="dictation" data-state={state}>
       <span className="dictation-status" role="status">
-        {state === 'idle' ? '' : t(`dictation.${state}`)}
+        {live && state === 'recording' ? (
+          <span className="dictation-live">
+            <span className="dictation-dot" aria-hidden="true" />
+            {t('dictation.listening')}
+            <span className="dictation-meter" ref={meter} aria-hidden="true">
+              <span />
+            </span>
+            <span className="dictation-time" ref={clock} aria-hidden="true">
+              0:00
+            </span>
+          </span>
+        ) : state === 'idle' ? (
+          ''
+        ) : (
+          t(`dictation.${state}`)
+        )}
       </span>
       {busy ? (
         <button
@@ -250,19 +295,25 @@ export function Dictation({
         aria-pressed={state === 'recording'}
         disabled={!recorderType || (busy && state !== 'recording')}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => (attempt.current ? stop(attempt.current) : void start())}
+        onClick={() => (audio.current ? audio.current.stop() : attempt.current ? stop(attempt.current) : void start())}
       >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          aria-hidden="true"
-        >
-          <rect x="9" y="2.5" width="6" height="13" rx="3" />
-          <path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6" />
-        </svg>
+        {live && state === 'recording' ? (
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3" />
+          </svg>
+        ) : (
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <rect x="9" y="2.5" width="6" height="13" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6" />
+          </svg>
+        )}
       </button>
     </span>
   )
