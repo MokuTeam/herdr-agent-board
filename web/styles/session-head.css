@@ -136,6 +136,7 @@
   #sheet .sheet-head { position: relative; grid-column: 1; grid-row: 1 / -1; min-height: 0; overflow: auto; padding-bottom: 16px; box-shadow: inset -0.5px 0 0 var(--separator); }
   #sheet .sheet-tools { position: absolute; top: 12px; right: 16px; }
   #sheet .sheet-pills { padding-right: 72px; }
+  #sheet .sheet-head:has([data-chat-pin]) .sheet-pills { padding-right: 144px; }
   #sheet .sheet-meta { display: flex; flex-direction: column; gap: 1px; }
   #sheet .sheet-meta > .sep { display: none; }
   #sheet .sheet-card, #sheet .sheet-inner:has(.sheet-question .qa) .sheet-card { max-height: none; overflow: visible; margin-top: 10px; }
