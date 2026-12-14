@@ -2093,7 +2093,7 @@ export async function startServer({
       html =>
         pageWithNodeMaster(page(html), nodeMasterNow()).replace(
           '</head>',
-          '<meta name="board-local-dictation"></head>',
+          '<meta name="board-local-dictation"><link rel="stylesheet" href="styles/dictation.css"></head>',
         ),
       viewerExtras,
     )
