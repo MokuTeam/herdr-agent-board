@@ -1180,6 +1180,7 @@ export function createMasterHandover(o: MasterHandoverOptions): MasterHandover {
           // The local recognizer's command belongs to this Mac, including during handover.
           const transferableConfig = { ...rawCfg }
           delete transferableConfig.localDictation
+          delete transferableConfig.localDictationStream
           step = 'apply'
           const applyRes = await fetchJson<{ ok: boolean }>(
             targetLink,

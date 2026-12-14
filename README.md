@@ -192,6 +192,18 @@ denied. The browser stops recording at 28 seconds and the server accepts only mo
 WAV of at most 30 seconds. Upload and recognition have a combined 90-second deadline, with one
 request at a time. Use a trusted local executable and model cache.
 
+For live drafts, set `localDictationStream` in the same local file to an argv array
+starting with an absolute executable path. It takes precedence over `localDictation`.
+The board starts the command on the first audio frame. Each stdin frame has a four-byte
+unsigned little-endian byte count followed by 16 kHz mono signed PCM16 LE. Reply to
+each frame with a flushed UTF-8 JSON line like `{"text":"…"}` containing the complete
+current transcript. A zero count requests the final line. Keep each line under 32 KiB.
+The board closes the process group on completion, cancellation, 12 seconds of inactivity
+or the 90-second deadline. There is no model download or background recognizer.
+
+Click the microphone to see the input level and words in the draft. Stop commits the
+transcript. Cancel restores the original selection and retains surrounding manual edits.
+
 ### Owner services
 
 On the master board computer (or a standalone board), open **Settings → Integrations → Owner services**. Name the service and

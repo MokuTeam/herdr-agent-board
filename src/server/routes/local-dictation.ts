@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { DICTATION_BYTES, DICTATION_PATH, DICTATION_RATE, DICTATION_TIMEOUT_MS } from '../../core/dictation.ts'
 import { json, type Route } from '../http.ts'
+import { streamDecoder } from './stream-decoder.ts'
 
 export function dictationCommand(raw: unknown, platform = process.platform): string[] | null {
   if (
@@ -111,7 +112,8 @@ export function dictationLoopback(req: Request, peer: string, port: number): boo
 }
 
 /** Mounted only on the browser loopback listener, outside all proxy and relay route tables. */
-export function localDictation(command: string[] | null, port: number): Route {
+export function localDictation(command: string[] | null, port: number, stream: string[] | null = null): Route {
+  let live: ReturnType<typeof streamDecoder> | null = null
   const token = randomUUID()
   let running: { id: string; abort: AbortController } | null = null
   return {
@@ -128,8 +130,8 @@ export function localDictation(command: string[] | null, port: number): Route {
         req.headers.get('sec-fetch-site') !== 'same-origin'
       )
         return json(403, { error: 'local' })
-      if (!command) return json(404, { error: 'disabled' })
-      if (req.method === 'GET') return json(200, { token })
+      if (!command && !stream) return json(404, { error: 'disabled' })
+      if (req.method === 'GET') return json(200, { token, ...(stream && { stream: true }) })
       if (req.method !== 'POST') return json(405, { error: 'method' })
       if (req.headers.get('origin') !== `http://${host}` || req.headers.get('x-board-dictation') !== token)
         return json(403, { error: 'local' })
@@ -137,12 +139,47 @@ export function localDictation(command: string[] | null, port: number): Route {
       const id = req.headers.get('x-board-dictation-id')
       if (!id || !/^[0-9a-f-]{36}$/.test(id)) return json(400, { error: 'id' })
       if (req.headers.get('x-board-dictation-cancel') === '1') {
+        if (live?.id === id) live.abort.abort()
         if (running?.id === id) running.abort.abort()
         return json(200, {})
       }
+      if (stream && req.headers.get('content-type') === 'audio/pcm') {
+        const seq = req.headers.get('x-board-dictation-seq')
+        const final = req.headers.get('x-board-dictation-final') === '1'
+        if (!live && !running && seq === '0' && !final) {
+          const decoder = streamDecoder(stream, id, () => {
+            if (live === decoder) live = null
+          })
+          live = decoder
+        }
+        const current = live
+        if (!current || current.id !== id || current.busy || seq !== String(current.next))
+          return json(409, { error: 'busy' })
+        current.busy = true
+        const stop = () => current.abort.abort()
+        req.signal.addEventListener('abort', stop, { once: true })
+        try {
+          req.signal.throwIfAborted()
+          const bytes = final && !req.body ? Buffer.alloc(0) : await readAudio(req, current.abort.signal)
+          if (!bytes || bytes.length > 65536) {
+            stop()
+            return json(413, { error: 'size' })
+          }
+          const text = await current.frame(bytes, final)
+          if (final) stop()
+          return final && !text ? json(422, { error: 'empty' }) : json(200, { text })
+        } catch {
+          stop()
+          return json(503, { error: 'engine' })
+        } finally {
+          current.busy = false
+          req.signal.removeEventListener('abort', stop)
+        }
+      }
+      if (!command) return json(415, { error: 'format' })
       if (req.headers.get('content-type') !== 'audio/wav') return json(415, { error: 'format' })
       if (Number(req.headers.get('content-length')) > DICTATION_BYTES) return json(413, { error: 'size' })
-      if (running) return json(409, { error: 'busy' })
+      if (running || live) return json(409, { error: 'busy' })
 
       const abort = new AbortController()
       running = { id, abort }

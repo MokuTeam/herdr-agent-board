@@ -2088,9 +2088,10 @@ export async function startServer({
 
   // Read only this Mac's raw config. Settings and node/relay configuration never receive the command.
   const dictation = dictationCommand(readConfigFile()?.localDictation)
-  const dictationRoutes = [localDictation(dictation, port)]
+  const streamCommand = dictationCommand(readConfigFile()?.localDictationStream)
+  const dictationRoutes = [localDictation(dictation, port, streamCommand)]
   const dictationPage =
-    dictation &&
+    (dictation || streamCommand) &&
     staticRoute(
       WEB,
       bundle,
