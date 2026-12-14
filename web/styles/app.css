@@ -1517,9 +1517,6 @@ button.swatch:active { transform: scale(0.88); }
 .limits-pop h3 { margin: 0; font-size: 15px; }
 .limits-pop p { margin: 12px 0 0; line-height: 1.5; }
 .limits-warning { color: var(--orange); }
-.limits-exhausted { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--fill); line-height: 1.5; overflow-wrap: anywhere; }
-.limits-exhausted strong { color: var(--red); }
-.limits-countdown { font-variant-numeric: tabular-nums; }
 
 /* A wide, low panel (at the bottom, or a window made so) reads side by side: the card's fields
    on the left, the conversation and the composer on the right. */
