@@ -45,7 +45,7 @@ import {
   writeWakeLook,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { AGY_AGENT, agyPaneName, isAgySession } from '../../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyPaneName, isAgySession } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
@@ -157,7 +157,7 @@ export interface WakeEngineDeps {
   /** What putting `agy` to sleep and waking it need (services/wake/agy.ts); default: the real ones over `herdr`. */
   agy?: AgyOps
   /** An `agy` session's card name; default: the card store. */
-  agyCard?(session: string): { name?: string }
+  agyCard?(session: string): { name?: string; spawnName?: string }
   /** New tabs for sleepers whose pane wake closed (#204); default: `pi`'s. */
   tabs?: TabOps
   /** The card and the schedule following a session to its new pane (#204); default: the board's files. */
@@ -337,6 +337,15 @@ function asRunning(s: LiveSession): Running {
   }
 }
 
+// Pick a display name only after the reaper has applied its filters. Its plan can
+// use the terminal title or pane id even when Claude has no registry name.
+function claudeSleepName(session: LiveSession, fallback: string): string {
+  const card = readCard(session.sessionId)
+  if (!card?.spawnName) return fallback
+  const nativeName = typeof session.name === 'string' ? session.name : ''
+  return card.name || nativeName || card.spawnName
+}
+
 const cwdOf = (s: LiveSession): string => (typeof s.cwd === 'string' ? s.cwd : '')
 
 /** A session's transcript as found in its folder; `unreadable` when the lookup threw, with why. */
@@ -475,11 +484,14 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
   }
 
-  const agyCard = (session: string): { name?: string } => {
+  const agyCard = (session: string): { name?: string; spawnName?: string } => {
     if (deps.agyCard) return deps.agyCard(session)
     try {
       const card = readCard(session)
-      return card?.name ? { name: card.name } : {}
+      return {
+        ...(card?.name && { name: card.name }),
+        ...(card?.spawnName && { spawnName: card.spawnName }),
+      }
     } catch {
       return {}
     }
@@ -1329,12 +1341,17 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * keep the name it had while it ran.
    */
   function agyName(id: string, pane: HerdrSnapshot['panes'][number], snap: HerdrSnapshot): string {
-    return agyCard(id).name || agyPaneName(snap, pane, agyOps.sessionTitle(id))
+    const card = agyCard(id)
+    const autoName = agyPaneName(snap, pane, agyOps.sessionTitle(id))
+    const nativeTitle = agyOps.sessionNativeTitle?.(id) ?? ''
+    const herdrName = snap.agents?.find(a => a.pane_id === pane.pane_id)?.name || pane.name
+    return agyDisplayName({ cardName: card.name, spawnName: card.spawnName, nativeTitle, herdrName, autoName })
   }
 
-  /** The name a Codex session is put to sleep under: its card's, else herdr's title/label/pane. */
+  /** The name a Codex session is put to sleep under: its board or launch name, else herdr's title/label/pane. */
   function codexName(id: string, pane: HerdrSnapshot['panes'][number]): string {
-    return agyCard(id).name || pane.terminal_title_stripped || pane.label || pane.pane_id
+    const card = agyCard(id)
+    return card.name || card.spawnName || pane.terminal_title_stripped || pane.label || pane.pane_id
   }
 
   /** putAgyToSleep for the agy pane, its sleeper kept from `going` on (#631). */
@@ -2136,10 +2153,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const cwd = typeof hit.session.cwd === 'string' ? hit.session.cwd : undefined
         const why = cannotWake(hit, seen.set, deps.boardOnPath(), transcriptIn(hit, s.session))
         if (why) return { ok: false, error: `${s.name} cannot be put to sleep: ${why}` }
-        const slept = await putDown(s.pane, { session: s.session, name: s.name, cwd, dir: hit.home.root }, seen.set)
+        const name = claudeSleepName(hit.session, s.name)
+        const slept = await putDown(s.pane, { session: s.session, name, cwd, dir: hit.home.root }, seen.set)
         return slept
-          ? { ok: true, pane: s.pane, name: s.name }
-          : { ok: false, error: `${s.name} did not go to sleep (busy, or text in its input box)` }
+          ? { ok: true, pane: s.pane, name }
+          : { ok: false, error: `${name} did not go to sleep (busy, or text in its input box)` }
       }),
 
     async reapRound() {
@@ -2162,7 +2180,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         // A move may have taken the pane while an earlier one of this round went to sleep (#1117):
         // looked at again right before the pane is taken, which putDown does without a pause.
         if (!p.session || !hit || holdOf(p.pane)) continue
-        const s = { session: p.session, name: p.name, cwd: p.cwd, dir: hit.home.root }
+        const s = { session: p.session, name: claudeSleepName(hit.session, p.name), cwd: p.cwd, dir: hit.home.root }
         await during(() => putDown(p.pane, s, seen.set)).catch(err =>
           deps.log(`sleeping ${p.name} failed: ${messageOf(err)}`),
         )

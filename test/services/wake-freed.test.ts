@@ -16,6 +16,7 @@ import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/e
 import type { TabOps } from '../../src/services/wake/tabs.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { spawnCollector } from '../support/spawn-collect.ts'
 import { runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 
 const PROJECT = process.platform === 'win32' ? 'C:\\Work\\Проект x 50%' : '/work/Проект x 50%'
@@ -1446,3 +1447,24 @@ for (const stage of ['reaper sleep and wake', 'first tidy', 'repeated tidy'] as 
     }
   })
 }
+
+test.each(['manual', 'automatic'])('#1248 %s sleep with closePanes keeps the launch name in a new tab', async mode => {
+  const pane = { ...claudePane('w1:p2', 't2', SID), terminal_title_stripped: 'Готово' }
+  const w = world({ panes: [pane] })
+  w.settings.reaper.enabled = true
+  w.settings.reaper.idleMinutes = 1
+  const session = { id: SID, name: '', n: 1 }
+  runningSession(w.work, { ...session, cwd: PROJECT })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  startsOnRun(w.io, w.work, session)
+  const engine = createWakeEngine(w.deps)
+  const check = await spawnCollector(w.io, engine, SID, w.work)
+  await check(false, 'Helper')
+  if (mode === 'automatic') await engine.reapRound()
+  else expect(await engine.sleep(SID)).toMatchObject({ ok: true, name: 'Helper' })
+  expect(closes(w.io)).toEqual([['tab', 'close', 't2']])
+  expect(readSessions(w.file)[SID]).toMatchObject({ session: SID, name: 'Helper' })
+  await check(true, 'Helper')
+  expect(await engine.wake(SID)).toMatchObject({ ok: true, name: 'Helper', pane: 'w1:new1' })
+  await check(false, 'Helper')
+})

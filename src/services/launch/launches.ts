@@ -160,6 +160,7 @@ const codeOf = (err: unknown): string | undefined =>
 const LANE_ONLY = [
   'serviceStartBy',
   'key',
+  'spawnName',
   'category',
   'updatedAt',
   'profileWant',
@@ -170,7 +171,11 @@ const LANE_ONLY = [
   'forkAt',
   'parent',
 ]
-const laneOnly = (key: string): boolean => Object.keys(readCard(key) ?? {}).every(k => LANE_ONLY.includes(k))
+const laneOnly = (key: string, allowName = false): boolean => {
+  const card = readCard(key)
+  if (!card) return true
+  return Object.keys(card).every(k => LANE_ONLY.includes(k) || (allowName && k === 'name'))
+}
 
 // What a retry starts from: a worktree or a workspace this launch made already is used, not
 // made again (git would refuse the branch; herdr would get a second, empty workspace).
@@ -465,8 +470,17 @@ export function createLaunches({
       // in a moment, so only other agents get a card by their pane.
       if (l.carded !== it.key && (it.session || it.agent !== 'claude')) {
         try {
+          const existing = readCard(it.key)
+          const prior = l.carded ? readCard(l.carded) : null
+          const priorUserName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
+          const priorAt = typeof prior?.updatedAt === 'number' ? prior.updatedAt : 0
+          const existingAt = typeof existing?.updatedAt === 'number' ? existing.updatedAt : 0
+          const writeUserName = !!priorUserName && (!existing?.name || priorAt >= existingAt)
+          const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
           writeCard(it.key, {
             category: l.category,
+            ...(writeUserName && { name: priorUserName }),
+            ...(launchName && !existing?.spawnName && { spawnName: launchName }),
             // Codex and Antigravity have no Claude profile: keep fork metadata without profileWant.
             ...(l.codexFork
               ? { name: l.name, ...(l.fork && forkCard(l.fork)) }
@@ -480,7 +494,7 @@ export function createLaunches({
             ...(l.by && { serviceStartBy: l.by }),
           })
           // pi's card is under its file and agy's under its conversation id: the start card goes once moved.
-          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded)) removeCard(l.carded)
+          if ((isPiItem(it) || isAgyItem(it)) && l.carded && laneOnly(l.carded, true)) removeCard(l.carded)
           l.carded = it.key
         } catch {}
       }

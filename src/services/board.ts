@@ -19,7 +19,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -39,6 +39,7 @@ import { startupDialogTitle } from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
+import { isLaunchSlug } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
@@ -463,7 +464,13 @@ type Base = Pick<
   | 'bgTasks'
   | 'tgKey'
   | 'projectMasterOffline'
-> & { startupDialog?: string }
+> & {
+  startupDialog?: string
+  /** Real native title (Claude customTitle, agy row.title without preview, pi /name): beats card.spawnName (#1248). */
+  nativeName?: string
+  /** Herdr agent name on the pane (for agyDisplayName manual Herdr rename detection, #1248). */
+  herdrName?: string
+}
 
 export interface CollectOptions {
   /** Each session's helpers (adapters/helpers.ts), for the web board. */
@@ -551,7 +558,12 @@ export async function collect(
 
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
-  const add = (base: Base, call?: CallAgent, parent?: Item, preloadedAgy?: TranscriptInfo | null): void => {
+  const add = (
+    { nativeName, herdrName, startupDialog, ...base }: Base,
+    call?: CallAgent,
+    parent?: Item,
+    preloadedAgy?: TranscriptInfo | null,
+  ): void => {
     const rawSaved = cards.get(base.key) ?? {}
     const master = rawSaved.teamMaster === true && !predecessors.has(base.key)
     if (isArchived(archived, base.key)) {
@@ -646,15 +658,20 @@ export async function collect(
       chainOf(card)?.some(link => link.session === card.projectMasterView?.session)
         ? card.projectMasterView.name
         : ''
-    const observedName = master ? masterName(autoName, base.session, base.pane) : ''
+    const observedName = isAgyItem(base)
+      ? agyDisplayName({ spawnName: card.spawnName, nativeTitle: nativeName, herdrName, autoName })
+      : card.spawnName
+        ? pi?.name || nativeName || card.spawnName
+        : autoName
     const savedName = master ? masterName(card.name, base.session, base.pane) : card.name
     const name = master
       ? savedName ||
-        observedName ||
+        (base.projectMasterOffline && (autoName || chainedName)) ||
+        masterName(observedName, base.session, base.pane) ||
         priorView?.name ||
         chainedName ||
         `${categoryInfo(cfg, category).title} · ${t('projectMaster.label')}`
-      : savedName || autoName
+      : savedName || observedName
     if (master && base.session && base.agent && !base.projectMasterOffline && !call && !moved) {
       const view = { session: base.session, agent: base.agent, name, cwd: base.cwd || priorView?.cwd || '' }
       if (!priorView || priorView.name !== view.name || priorView.agent !== view.agent || priorView.cwd !== view.cwd) {
@@ -736,7 +753,7 @@ export async function collect(
       ...context,
       tool,
       attention,
-      question: askedText(attention, card, told, tool, lostLine, base.startupDialog),
+      question: askedText(attention, card, told, tool, lostLine, startupDialog),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
       activity: info.activity ?? base.activity ?? 0,
       column: columnOf(base.status, card, told),
@@ -862,6 +879,10 @@ export async function collect(
           : null
       : null
     if (bgTasks && status !== 'blocked') status = 'working'
+    const nativeName = agyPane
+      ? (session ? deps.agy.sessionNativeTitle(session) : undefined) || undefined
+      : reg?.name || undefined
+    const herdrName = agyPane ? snap.agents?.find(a => a.pane_id === p.pane_id)?.name || p.name || undefined : undefined
     const name = agyPane
       ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
       : reg?.name || p.terminal_title_stripped || p.label || waking?.name || p.pane_id
@@ -874,6 +895,8 @@ export async function collect(
         workspace: labels.get(p.workspace_id ?? '') ?? '',
         agent: p.agent,
         name,
+        ...(nativeName && { nativeName }),
+        ...(herdrName && { herdrName }),
         cwd: p.cwd ?? reg?.cwd ?? '',
         status,
         sleeping: false,
@@ -992,12 +1015,15 @@ export async function collect(
       const cwd = s.cwd ?? ''
       const own = s.fromFile ? agySleeperPane(snap, { pane: s.pane ?? '', name, cwd })?.pane_id : s.pane
       const ws = own ? panes.get(own)?.workspace_id : undefined
+      const spawnName = s.agent === AGY_AGENT && cards.get(s.session)?.spawnName
+      const savedTitle = spawnName && !isLaunchSlug(name, spawnName) ? name : ''
       add({
         key: s.session,
         session: s.session,
         pane: own || null,
         workspace: (ws === undefined ? undefined : labels.get(ws)) ?? s.workspace ?? '',
         agent: s.agent,
+        ...(spawnName && { nativeName: deps.agy.sessionNativeTitle(s.session) || savedTitle }),
         name: name || (s.agent === AGY_AGENT ? deps.agy.sessionTitle(s.session) : undefined) || s.session.slice(0, 8),
         cwd,
         status: 'sleeping',
@@ -1023,6 +1049,7 @@ export async function collect(
         tgKey = freedTopic || asciiKey(s.cwd ?? '')
       }
     }
+    const spawnName = cards.get(s.session)?.spawnName
     add({
       key: s.session,
       session: s.session,
@@ -1030,6 +1057,7 @@ export async function collect(
       workspace: s.fromFile && s.pane ? (labels.get(pane?.workspace_id ?? '') ?? '') : (s.workspace ?? ''),
       agent: 'claude',
       name: s.name || s.session.slice(0, 8),
+      ...(s.name && spawnName && !isLaunchSlug(s.name, spawnName) && { nativeName: s.name }),
       cwd: pane?.cwd ?? s.cwd ?? '',
       status: 'sleeping',
       sleeping: true,

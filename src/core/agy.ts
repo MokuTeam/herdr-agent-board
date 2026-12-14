@@ -5,7 +5,7 @@
 
 import type { RunningBgTask } from './bg-task.ts'
 import { MAX_BG_TASK_DETAIL } from './bg-task.ts'
-import { slugName } from './launch/names.ts'
+import { isLaunchSlug, slugName } from './launch/names.ts'
 import type { LostAccess } from './lost-access.ts'
 import { boardNotice } from './notices.ts'
 import {
@@ -79,6 +79,34 @@ export function agyPaneName(
     terminalTitle: pane.terminal_title_stripped,
     paneId: pane.pane_id,
   })
+}
+
+/**
+ * Shared display-name selection for an Antigravity card (used by both board.ts and wake/engine.ts, #1248):
+ * - Cards without `spawnName` keep the exact `cardName || autoName` (`agyPaneName`) order.
+ * - Cards with `spawnName`: `cardName` > real `nativeTitle` (`row.title`, not `preview`) > manual Herdr rename
+ *   (distinct from the launch slug and generic folder-hex slugs like `tripio-60`) > `spawnName`.
+ */
+export function agyDisplayName({
+  cardName,
+  spawnName,
+  nativeTitle,
+  herdrName,
+  autoName,
+}: {
+  cardName?: string | undefined
+  spawnName?: string | undefined
+  nativeTitle?: string | undefined
+  herdrName?: string | undefined
+  autoName: string
+}): string {
+  if (cardName) return cardName
+  if (!spawnName) return autoName
+  if (nativeTitle) return nativeTitle
+  const trimmedHerdr = (herdrName ?? '').trim()
+  if (trimmedHerdr && !isLaunchSlug(trimmedHerdr, spawnName) && !/-[0-9a-f]{2}$/i.test(trimmedHerdr))
+    return trimmedHerdr
+  return spawnName
 }
 
 type Rec = Record<string, unknown>

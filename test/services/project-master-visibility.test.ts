@@ -210,3 +210,29 @@ test('a queued archive rechecks role, while a favorite worker can still be archi
   expect(readCard(worker)).toBeNull()
   expect(box.calls()).toEqual([])
 })
+
+test('#1265 + #1248: a spawned master keeps its native name offline and honors a manual rename', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const sid = '585ccda4-510b-40db-9a7f-c3b300237aec'
+  writeCard(sid, { teamMaster: true, spawnName: 'Helper' })
+  const deps = defaultDeps({ ...DEFAULT_CONFIG, wakeUrl: null })
+  const pane = { pane_id: 'w1:p1', agent: 'agy', agent_session: { value: sid }, agent_status: 'idle', name: 'helper-2' }
+  const snapshot = (panes: unknown[]) =>
+    box.state({ 'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } } })
+  snapshot([pane])
+  expect(await collect(deps)).toMatchObject([{ key: sid, name: 'Helper', projectMaster: true }])
+  const title = 'Проект · новое имя 50%'
+  const agy = { ...deps.agy, sessionNativeTitle: () => title }
+  const live = await collect({ ...deps, agy })
+  expect(live).toMatchObject([{ key: sid, name: title, projectMaster: true }])
+  expect(live[0]).not.toHaveProperty('nativeName')
+  expect(live[0]).not.toHaveProperty('herdrName')
+  snapshot([])
+  const restarted = defaultDeps({ ...DEFAULT_CONFIG, wakeUrl: null })
+  expect(await collect(restarted)).toMatchObject([{ key: sid, name: title, projectMasterOffline: true }])
+  writeCard(sid, { name: 'Pinned' })
+  expect(await collect(restarted)).toMatchObject([{ key: sid, name: 'Pinned', projectMasterOffline: true }])
+  snapshot([pane])
+  expect(await collect({ ...deps, agy })).toMatchObject([{ key: sid, name: 'Pinned', projectMaster: true }])
+})
