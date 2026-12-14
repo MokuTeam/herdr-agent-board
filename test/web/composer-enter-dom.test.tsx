@@ -485,3 +485,60 @@ describe('Team composer Enter behavior and mention rules (#977)', () => {
     }
   })
 })
+
+test('only a clean primary press and release on the chat background dismisses it (#883)', async () => {
+  const { ChatBackground } = await import('../../web/src/components/panel/ChatBackground.tsx')
+  let closes = 0
+  const unmount = await renderDom(<ChatBackground close={() => closes++} />)
+  const bg = q('.card-window-scrim')
+  if (!bg) throw new Error('Missing chat background')
+  const doc = dom.window.document
+  let hit: Element = bg
+  const original = Object.getOwnPropertyDescriptor(doc, 'elementFromPoint')
+  Object.defineProperty(doc, 'elementFromPoint', { configurable: true, value: () => hit })
+  const fire = (type: string, clientX = 0, pointerId = 1) =>
+    bg.dispatchEvent(
+      new dom.window.PointerEvent(type, { bubbles: true, isPrimary: true, pointerId, clientX, detail: 1 }),
+    )
+  const release = () => {
+    fire('pointerup')
+    fire('click')
+  }
+  try {
+    release()
+    for (const event of ['pointercancel', 'pointerout', 'wheel', 'dragenter', 'drop']) {
+      fire('pointerdown')
+      fire(event)
+      release()
+    }
+    fire('pointerdown')
+    fire('pointermove', 20)
+    release()
+    fire('pointerdown')
+    fire('pointerup', 0, 2)
+    fire('click')
+    fire('pointerdown')
+    hit = doc.body
+    release()
+    hit = bg
+    for (const name of ['menu', 'ql', 'layout-menu', 'fork-pop']) {
+      const layer = doc.createElement('div')
+      layer.className = name
+      bg.after(layer)
+      fire('pointerdown')
+      layer.remove()
+      release()
+    }
+    expect(closes).toBe(0)
+    fire('pointerdown')
+    fire('pointerup')
+    expect(closes).toBe(0)
+    fire('click')
+    fire('click')
+    expect(closes).toBe(1)
+  } finally {
+    if (original) Object.defineProperty(doc, 'elementFromPoint', original)
+    else Reflect.deleteProperty(doc, 'elementFromPoint')
+    await unmount()
+  }
+})
