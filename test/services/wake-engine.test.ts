@@ -944,3 +944,30 @@ test('#1252: wake engine tick keeps waking pane without native SID intact in wak
   expect(saved['w4:pC2']?.exited).toBeUndefined()
   expect(good['w4:pC2']?.session).toBe(SID)
 })
+
+test.each([
+  { terminal: '', native: '', expected: 'Helper' },
+  { terminal: 'Готово', native: '', expected: 'Helper' },
+  { terminal: 'Готово', native: 'Готово', expected: 'Готово' },
+])('#1248 automatic sleep uses the registry or launch name (%j)', async ({ terminal, native, expected }) => {
+  const pane = { ...claudePane('w1:p1', SID), terminal_title_stripped: terminal }
+  const w = world({ panes: [pane], reaper: { enabled: true, idleMinutes: 1, maxPerRound: 1 } })
+  const session = { id: SID, name: native, n: 1 }
+  runningSession(w.work, { ...session, cwd: PROJECT })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  startsOnRun(w.io, pane, w.work, session)
+  const engine = createWakeEngine(w.deps)
+  const check = await spawnCollector(w.io, engine, SID, w.work)
+  await check(false, expected)
+  if (terminal) {
+    w.settings.reaper.exclude = [terminal]
+    await engine.reapRound()
+    expect(exits(w.io)).toEqual([])
+    w.settings.reaper.exclude = []
+  }
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toMatchObject([{ session: SID, name: expected }])
+  await check(true, expected)
+  expect(await engine.wake(SID)).toMatchObject({ ok: true, name: expected, pane: pane.pane_id })
+  await check(false, expected)
+})

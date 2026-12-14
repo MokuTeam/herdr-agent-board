@@ -337,6 +337,15 @@ function asRunning(s: LiveSession): Running {
   }
 }
 
+// Pick a display name only after the reaper has applied its filters. Its plan can
+// use the terminal title or pane id even when Claude has no registry name.
+function claudeSleepName(session: LiveSession, fallback: string): string {
+  const card = readCard(session.sessionId)
+  if (!card?.spawnName) return fallback
+  const nativeName = typeof session.name === 'string' ? session.name : ''
+  return card.name || nativeName || card.spawnName
+}
+
 const cwdOf = (s: LiveSession): string => (typeof s.cwd === 'string' ? s.cwd : '')
 
 /** A session's transcript as found in its folder; `unreadable` when the lookup threw, with why. */
@@ -2144,10 +2153,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const cwd = typeof hit.session.cwd === 'string' ? hit.session.cwd : undefined
         const why = cannotWake(hit, seen.set, deps.boardOnPath(), transcriptIn(hit, s.session))
         if (why) return { ok: false, error: `${s.name} cannot be put to sleep: ${why}` }
-        const slept = await putDown(s.pane, { session: s.session, name: s.name, cwd, dir: hit.home.root }, seen.set)
+        const name = claudeSleepName(hit.session, s.name)
+        const slept = await putDown(s.pane, { session: s.session, name, cwd, dir: hit.home.root }, seen.set)
         return slept
-          ? { ok: true, pane: s.pane, name: s.name }
-          : { ok: false, error: `${s.name} did not go to sleep (busy, or text in its input box)` }
+          ? { ok: true, pane: s.pane, name }
+          : { ok: false, error: `${name} did not go to sleep (busy, or text in its input box)` }
       }),
 
     async reapRound() {
@@ -2170,7 +2180,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         // A move may have taken the pane while an earlier one of this round went to sleep (#1117):
         // looked at again right before the pane is taken, which putDown does without a pause.
         if (!p.session || !hit || holdOf(p.pane)) continue
-        const s = { session: p.session, name: p.name, cwd: p.cwd, dir: hit.home.root }
+        const s = { session: p.session, name: claudeSleepName(hit.session, p.name), cwd: p.cwd, dir: hit.home.root }
         await during(() => putDown(p.pane, s, seen.set)).catch(err =>
           deps.log(`sleeping ${p.name} failed: ${messageOf(err)}`),
         )
