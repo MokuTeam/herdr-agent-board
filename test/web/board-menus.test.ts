@@ -554,3 +554,55 @@ describe('a node file chip’s menu (#906)', () => {
     }
   })
 })
+
+test('thread file menu resolves the attachment only on a pick and dispatches the resolved path', async () => {
+  const world = new FakeWorld({ viewport: { w: 800, h: 600 } })
+  world.install()
+  try {
+    const [node] = parseHtml(
+      '<button data-fs="file" data-thread-file="thread-id" data-attachment="file-id">after.png</button>',
+    )
+    if (node?.kind !== 'element') throw new Error('no chip')
+    const el = world.mount(node)
+    const calls: unknown[] = []
+    const requests: unknown[] = []
+    let path: string | null = '/fixture/local.png'
+    const doActions = {
+      ...({} as BoardMenuDeps['do']),
+      resolveAttachment: async (chip: HTMLElement) => {
+        requests.push([chip.dataset.threadFile, chip.dataset.attachment])
+        return path
+      },
+      look: (target: unknown, from: Element) => calls.push(['look', target, from === asDom(el)]),
+      openPath: (p: string, how: string) => calls.push([how, p]),
+      copy: (p: string | null | undefined) => calls.push(['copy', p]),
+    }
+    const deps: BoardMenuDeps = {
+      t: () => t,
+      canMutate: () => true,
+      canEdit: () => true,
+      item: () => undefined,
+      column: () => 'idle',
+      category: () => 'other',
+      state: () => ({ open: null, filter: ALL_LANES, sleepers: false, data: { categories: [] } }),
+      tidyCount: () => 0,
+      do: doActions,
+    }
+    const menu = menuFor(el, { x: 0, y: 0 }, deps)
+    expect(requests).toEqual([])
+    for (const id of ['look', 'open', 'reveal', 'copyPath']) await menu?.pick(id)
+    expect(calls).toEqual([
+      ['look', { path, line: null }, true],
+      ['open', path],
+      ['reveal', path],
+      ['copy', path],
+    ])
+    expect(requests).toEqual(Array.from({ length: 4 }, () => ['thread-id', 'file-id']))
+    path = null
+    for (const id of ['look', 'open', 'reveal', 'copyPath']) await menu?.pick(id)
+    expect(calls).toHaveLength(4)
+    expect(requests).toHaveLength(8)
+  } finally {
+    world.uninstall()
+  }
+})

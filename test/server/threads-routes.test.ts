@@ -4,7 +4,7 @@
 // from outside. With threads off every route answers 409 and no database is made.
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir, uploadsDir } from '../../src/adapters/paths.ts'
 import type { Party, ThreadRow, ThreadView } from '../../src/core/work-threads.ts'
@@ -19,6 +19,7 @@ import {
   threadsRoutes,
 } from '../../src/server/routes/threads.ts'
 import { remoteRefusal } from '../../src/server/streams.ts'
+import { withThreadsDb } from '../../src/services/work-threads.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const NOW = Date.parse('2026-11-12T14:00:00Z')
@@ -485,4 +486,52 @@ test('HTTP confirm and closing/moving post invoke settleThread; plain note and a
   await call('POST', '/api/threads/atlas-3', { op: 'post', status: 'dropped', text: 'nevermind' })
   assert.equal(settled.length, 3)
   assert.deepEqual(settled[2]?.prev, { asker: mapper.kind === 'session' ? mapper.key : '', question: 'Drop?' })
+})
+
+test('thread attachment bytes are resolved by thread and opaque attachment id', async () => {
+  const { call, cli } = setUp()
+  const source = join(stateDir(), '..', 'preview.txt')
+  mkdirSync(join(source, '..'), { recursive: true })
+  writeFileSync(source, 'saved attachment')
+  await cli(master, ['new', 'Attachment preview'])
+  await cli(master, ['new', 'Another thread'])
+  await cli(master, ['post', 'atlas-1', '--file', source, 'preview'])
+  const view = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+  const file = view.entries[1]?.files?.[0]
+  assert.ok(file?.id)
+  const path = `/api/threads/${view.head.id}/files/${file.id}`
+  const result = await call('GET', path)
+  assert.equal(result.status, 200)
+  assert.equal(await (result.body as Response).text(), 'saved attachment')
+  const other = (await call('GET', '/api/threads/atlas-2')).body as ThreadView
+  assert.equal((await call('GET', `/api/threads/${other.head.id}/files/${file.id}`)).status, 404)
+  assert.equal((await call('GET', `${path}?path=preview.txt`)).status, 404)
+  assert.equal((await call('POST', path, { path: source })).status, 404)
+  assert.equal((await call('POST', path, undefined, { 'x-board': '' })).status, 403)
+  const local = await call('POST', path)
+  assert.equal(local.status, 200)
+  assert.equal((local.body as { path: string }).path, realpathSync(file.path))
+  withThreadsDb(true, db =>
+    db?.db.run("UPDATE thread_entries SET files = json_remove(files, '$[0].id') WHERE id = ?", [
+      view.entries[1]?.id ?? '',
+    ]),
+  )
+  const legacyView = (await call('GET', '/api/threads/atlas-1')).body as ThreadView
+  const legacy = legacyView.entries[1]?.files?.[0]
+  assert.equal(legacy?.id, undefined)
+  assert.match(legacy?.previewId ?? '', /^[a-f0-9]{64}$/)
+  const legacyPath = `/api/threads/${view.head.id}/files/${legacy?.previewId}`
+  const legacyBytes = await call('GET', legacyPath)
+  assert.equal(legacyBytes.status, 200)
+  assert.equal(await (legacyBytes.body as Response).text(), 'saved attachment')
+  assert.equal((await call('GET', path)).status, 404)
+  unlinkSync(file.path)
+  assert.equal((await call('POST', legacyPath)).status, 404)
+  if (process.platform !== 'win32') {
+    symlinkSync(source, file.path)
+    // The target matches the original size, but lies outside the attachment folder.
+    assert.equal((await call('GET', legacyPath)).status, 404)
+  }
+  assert.equal(remoteRefusal(path, path)?.status, 403)
+  assert.equal(remoteRefusal(path, path, false, false, true), null)
 })

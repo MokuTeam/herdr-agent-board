@@ -1162,6 +1162,7 @@ export interface ThreadRow extends ThreadHead {
 
 /** A file of an entry as the routes give it: where it is on the board's computer too. */
 export interface ThreadFileView extends ThreadFile {
+  previewId?: string
   path: string
 }
 

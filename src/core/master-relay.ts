@@ -39,7 +39,7 @@ import { MASTER_SCOPE_PREFIX } from './node-key.ts'
 import { keyedPath } from './node-proxy.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { hasUnprintable } from './team.ts'
-import { MAX_UPLOAD, TEAM_FILE_PATH } from './upload-name.ts'
+import { MAX_UPLOAD, TEAM_FILE_PATH, THREAD_FILE_PATH } from './upload-name.ts'
 
 const TEAM_UPLOAD_PATH = '/api/team/upload'
 
@@ -80,6 +80,7 @@ export const RELAY_TABLE: readonly RelayEntry[] = [
   { group: 'threads', method: 'GET', path: /^\/api\/threads$/ },
   { group: 'threads', method: 'GET', path: /^\/api\/threads\/events$/, stream: true },
   { group: 'threads', method: 'GET', path: /^\/api\/threads\/[^/]+$/ },
+  { group: 'threads', method: 'GET', path: THREAD_FILE_PATH, stream: true },
   { group: 'threads', method: 'POST', path: /^\/api\/threads$/ },
   { group: 'threads', method: 'POST', path: /^\/api\/threads\/[^/]+$/ },
   { group: 'time', method: 'GET', path: /^\/api\/time$/ },

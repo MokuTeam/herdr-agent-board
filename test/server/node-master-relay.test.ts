@@ -7,9 +7,14 @@
 // - The link down: 503 node-master-offline, not the node's 409.
 // - A board without `node` answers its own threads as before.
 import { expect, test } from 'bun:test'
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { RELAY_ANSWER_MAX } from '../../src/core/master-relay.ts'
+import type { ThreadView } from '../../src/core/work-threads.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { nodePair, type PairNode } from '../support/node-pair.ts'
 import { sandbox } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 const post = (url: string, body: unknown): Promise<Response> =>
   fetch(url, {
@@ -102,6 +107,33 @@ test("a node's web board serves the master's threads through the relay, unless t
   })
   expect(((await refused.json()) as { error: string }).error).toBe('master-relay-owner')
 
+  // Above the relay's non-streaming answer limit. Only the click produces the local private copy.
+  const bytes = Buffer.alloc(RELAY_ANSWER_MAX + 1, 17)
+  const source = join(stateFolder(pair.master.box), 'uploads', 'after.png')
+  mkdirSync(dirname(source), { recursive: true })
+  writeFileSync(source, bytes)
+  expect(
+    (await post(`${pair.master.url}/api/threads/${key}`, { op: 'post', text: 'preview', files: [source] })).status,
+  ).toBe(200)
+  const feed = await fetch(`${meshed.url}/api/threads/${key}`)
+  const view = (await feed.json()) as ThreadView
+  const file = view.entries.at(-1)?.files?.[0]
+  expect(file?.previewId).toBeTruthy()
+  const endpoint = `/api/threads/${view.head.id}/files/${file?.previewId}`
+  const click = (url: string) => fetch(url + endpoint, { method: 'POST', headers: { 'x-board': '1' } })
+  expect((await click(turnedOff.url)).status).toBe(403)
+
+  const sameName = join(stateFolder(meshed.box), 'uploads', 'after.png')
+  mkdirSync(dirname(sameName), { recursive: true })
+  writeFileSync(sameName, 'node decoy')
+  const opened = await click(meshed.url)
+  expect(opened.status).toBe(200)
+  const cached = ((await opened.json()) as { path: string }).path
+  expect(relative(realpathSync(stateFolder(meshed.box)), cached)).toMatch(/^uploads[\\/]/)
+  expect(readFileSync(cached).equals(bytes)).toBe(true)
+  if (process.platform !== 'win32') expect(statSync(cached).mode & 0o777).toBe(0o600)
+  expect(readFileSync(sameName, 'utf8')).toBe('node decoy')
+
   // The link down.
   await meshed.proxy.cut('drop')
   const away = await until('the node says the master is away', async () => {
@@ -109,6 +141,7 @@ test("a node's web board serves the master's threads through the relay, unless t
     return res.status === 503 ? res : null
   })
   expect(((await away.json()) as { error: string }).error).toBe('node-master-offline')
+  expect((await click(meshed.url)).status).toBe(503)
 }, 60_000)
 
 test('a board without node answers its own threads as before (off: 409)', async () => {

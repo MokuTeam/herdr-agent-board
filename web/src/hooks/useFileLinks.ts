@@ -2,7 +2,7 @@
 // listeners): a chip (or Enter or Space on it) opens its quick look; any http(s) web link opens in
 // the default browser through the board, else in a new tab (the terminal's links too: it gets openUrl).
 import { useEffect, useState } from 'react'
-import { filesApi } from '../api/files.ts'
+import { filesApi, resolveThreadAttachment } from '../api/files.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { remotePage } from '../models/remote-page.ts'
 import { boardLinkOf } from '../models/work-threads.ts'
@@ -75,13 +75,19 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
       e.preventDefault()
       void openUrl(href)
     }
+    const openChip = async (chip: HTMLElement) => {
+      if (chip.dataset.threadFile === undefined) return latest.current.look(targetOf(chip), chip)
+      const { t, board, look } = latest.current
+      const path = await resolveThreadAttachment(chip, t, text => board.toast(text, true))
+      if (path) look({ path, line: null }, chip)
+    }
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0) return
       const target = e.target instanceof Element ? e.target : null
       const chip = target?.closest<HTMLElement>(CHIP)
       if (chip) {
         e.preventDefault()
-        return latest.current.look(targetOf(chip), chip)
+        return void openChip(chip)
       }
       openAnchor(e)
     }
@@ -92,7 +98,7 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
     const onKey = (e: KeyboardEvent) => {
       if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLElement && e.target.matches(CHIP)) {
         e.preventDefault()
-        latest.current.look(targetOf(e.target), e.target)
+        void openChip(e.target)
       }
     }
     // Capture phase runs before component onClick handlers that call stopPropagation (e.g. calendar JoinButton).
