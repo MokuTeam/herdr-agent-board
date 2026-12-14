@@ -1739,6 +1739,10 @@ export async function startServer({
     ...threadsRoutes(
       {
         cfg,
+        async relayFile(req, ctx) {
+          const get = new Request(req.url, { headers: req.headers, signal: req.signal })
+          return masterRelay?.relay(get, { ...ctx, search: ctx.url.search })
+        },
         changed: () => board.publish(),
         async tell(key, text) {
           key = resolveSessionKey(key)

@@ -3,6 +3,8 @@
 // address takes the web board's routes, for callers Tailscale vouches for and that were paired.
 // The rules here; the listener is server/remote.ts, the pairing services/remote.ts.
 
+import { THREAD_FILE_PATH } from './upload-name.ts'
+
 /** The version of what the board answers a remote caller; an app checks it in /api/hello. */
 export const REMOTE_API = 1
 
@@ -133,7 +135,8 @@ export const isNodesAdminPath = (path: string): boolean => /^\/api\/nodes(\/|$)/
  * tunnel's login, a device paired from the owner's own Tailscale login that is not a desk), as for
  * the Team panel; every other remote caller is refused.
  */
-export const ownerThreads = (path: string): boolean => /^\/api\/threads(\/[^/]+)?$/.test(path)
+export const ownerThreads = (path: string): boolean =>
+  /^\/api\/threads(\/[^/]+)?$/.test(path) || THREAD_FILE_PATH.test(path)
 
 /**
  * The team's routes the owner's own logins may use away from the computer (#355, #218): reading

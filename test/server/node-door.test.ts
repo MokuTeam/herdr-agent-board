@@ -15,10 +15,17 @@ import { relayMatch } from '../../src/core/master-relay.ts'
 import { doorRefusal, NODE_API } from '../../src/core/node-door.ts'
 import { NODE_PORT } from '../../src/core/nodes.ts'
 import { REMOTE_API } from '../../src/core/remote.ts'
+import { THREAD_FILE_PATH } from '../../src/core/upload-name.ts'
 import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { NODE_ONLY_ROUTES, routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
+import {
+  NODE_ONLY_ROUTES,
+  routeTable,
+  stateFolder,
+  type TableRoute,
+  THREAD_ATTACHMENT_SAMPLE,
+} from '../support/tunnel-board.ts'
 
 const TOKEN_A = 'A'.repeat(43)
 const TOKEN_B = 'B'.repeat(43)
@@ -379,6 +386,8 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/threads-settings': [['GET', '/api/threads-settings', 'refused']],
   'POST /api/threads-settings': [['POST', '/api/threads-settings', 'refused']],
   'GET /api/threads': [['GET', '/api/threads', 'refused']],
+  [`GET ${THREAD_FILE_PATH.source}`]: [['GET', THREAD_ATTACHMENT_SAMPLE, 'refused']],
+  [`POST ${THREAD_FILE_PATH.source}`]: [['POST', THREAD_ATTACHMENT_SAMPLE, 'refused']],
   'GET /api/threads/events': [['GET', '/api/threads/events', 'refused']],
   'GET ^\\/api\\/threads\\/([^/]+)$': [['GET', '/api/threads/atlas-1', 'refused']],
   'POST /api/threads': [['POST', '/api/threads', 'refused']],

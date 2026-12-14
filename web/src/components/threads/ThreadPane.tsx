@@ -56,12 +56,19 @@ const lineOf = (e: ThreadEntryView): ThreadLine => ({
   ...(e.replyTo && { replyTo: e.replyTo }),
 })
 
-function Files({ entry }: { entry: ThreadEntryView }) {
+function Files({ entry, thread }: { entry: ThreadEntryView; thread: string }) {
   if (!entry.files?.length && !entry.links?.length) return null
   return (
     <div className="wt-files">
       {entry.files?.map(f => (
-        <button type="button" key={f.ref} className="fs-chip wt-file" data-fs="file" data-abs={f.path}>
+        <button
+          type="button"
+          key={f.ref}
+          className="fs-chip wt-file"
+          data-fs="file"
+          data-thread-file={thread}
+          data-attachment={f.previewId ?? f.id ?? ''}
+        >
           {f.name}
           <small>{f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`}</small>
         </button>
@@ -444,7 +451,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
               {...(!isOwnerParty(e.author) && { mark: <Mark entry={e} /> })}
               extra={
                 <>
-                  <Files entry={e} />
+                  <Files entry={e} thread={head.id} />
                   <NotifiedMark entry={e} />
                   <OutMark entry={e} busy={busy} onSend={sendOut} />
                 </>

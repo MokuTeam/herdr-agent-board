@@ -34,7 +34,7 @@ import {
   relayMatch,
   relayRequestOf,
 } from '../../core/master-relay.ts'
-import { TEAM_FILE_PATH } from '../../core/upload-name.ts'
+import { TEAM_FILE_PATH, THREAD_FILE_PATH } from '../../core/upload-name.ts'
 import type { Link } from './link.ts'
 import type { NodeLinks } from './links.ts'
 
@@ -325,8 +325,9 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
     const res = await o.replay(request, { device, who: req.who })
     const head = answerHeadersOf(res)
     const type = (res.headers.get('content-type') ?? '').toLowerCase()
-    const teamFile = req.method === 'GET' && TEAM_FILE_PATH.test(rawPathOf(path)) && res.ok
-    if ((!teamFile && !type.startsWith('text/event-stream')) || !res.body) {
+    const raw = rawPathOf(path)
+    const file = req.method === 'GET' && res.ok && (TEAM_FILE_PATH.test(raw) || THREAD_FILE_PATH.test(raw))
+    if ((!file && !type.startsWith('text/event-stream')) || !res.body) {
       const bytes = await bytesUpTo(res, RELAY_ANSWER_MAX)
       if (!bytes) return failure(502, RELAY_ERRORS.tooBig)
       return {
