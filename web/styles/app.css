@@ -903,6 +903,27 @@ div.notice, .notice > summary { display: flex; align-items: flex-start; gap: 7px
 .send svg { stroke-width: 2.1; }
 .send:disabled { opacity: 0.3; }
 .send:active:not(:disabled) { transform: scale(0.92); }
+.dictation {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.dictation-status:not(:empty) {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  bottom: calc(100% + 0.6rem);
+  width: max-content;
+  max-width: min(16rem, 55vw);
+  padding: 0.35rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.dictation-mic svg { width: 20px; height: 20px; }
+.dictation[data-state="recording"] .dictation-mic { color: var(--red); }
+
 /* Discard the draft: only there while there is one. */
 .draft-clear { display: grid; place-items: center; flex: none; width: 26px; height: 26px; margin-bottom: 2px; border: 0; border-radius: 50%; background: none; color: var(--label-3); transition: background 120ms ease, color 120ms ease; }
 .draft-clear[hidden] { display: none; }
