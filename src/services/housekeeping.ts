@@ -15,6 +15,7 @@ import {
 import { herdr, notify } from '../adapters/herdr.ts'
 import {
   type BrowserInspection,
+  type BrowserLeaseInspection,
   closeBrowserTabSafely,
   closeProfileViaCdp,
   type DiscoveredProfile,
@@ -146,9 +147,7 @@ export interface HousekeepingOptions {
     mokutabPort: number
     configuredProfiles: HousekeepingConfig['tabs']['profiles']
   }) => Promise<BrowserInspection>
-  inspectLeases?: (opts: {
-    mokutabPort: number
-  }) => Promise<{ reachable: boolean; leasesKnown: boolean; leases: import('../core/housekeeping.ts').TabLeaseInfo[] }>
+  inspectLeases?: (opts: { mokutabPort: number }) => Promise<BrowserLeaseInspection>
   closeTab?: (opts: { cdpPort?: number; url: string }) => Promise<TabCloseOutcome>
   closeProfile?: (opts: { name: string; cdpPort: number }) => Promise<ProfileCloseOutcome>
   startProfile?: (opts: { name: string; cdpPort?: number }) => Promise<ProfileStartOutcome>
@@ -242,12 +241,20 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
   const inspectLeases =
     o.inspectLeases ??
     (o.inspect
-      ? async (opts: { mokutabPort: number }) => {
+      ? async (opts: { mokutabPort: number }): Promise<BrowserLeaseInspection> => {
           const r = await o.inspect?.({
             mokutabPort: opts.mokutabPort,
             configuredProfiles: cfgNow().tabs.profiles,
           })
-          return { reachable: r?.reachable ?? false, leasesKnown: r?.leasesKnown ?? false, leases: r?.leases ?? [] }
+          return {
+            reachable: r?.reachable ?? false,
+            leasesKnown: r?.leasesKnown ?? false,
+            leases: r?.leases ?? [],
+            ...(r?.inventorySession !== undefined && { inventorySession: r.inventorySession }),
+            ...(r?.lastCallAt !== undefined && { lastCallAt: r.lastCallAt }),
+            ...(r?.lastCallSince !== undefined && { lastCallSince: r.lastCallSince }),
+            ...(r?.activeWatches !== undefined && { activeWatches: r.activeWatches }),
+          }
         }
       : (opts: { mokutabPort: number }) => inspectBrowserLeases(opts))
   const closeTab = o.closeTab ?? closeBrowserTabSafely
@@ -515,6 +522,15 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     }
   }
 
+  function watchedProfilesOf(src: { inventorySession?: boolean; activeWatches?: Record<string, number> }): Set<string> {
+    const out = new Set<string>()
+    if (src.inventorySession !== true || !src.activeWatches) return out
+    for (const [name, count] of Object.entries(src.activeWatches)) {
+      if (typeof count === 'number' && Number.isFinite(count) && count > 0) out.add(name)
+    }
+    return out
+  }
+
   async function pollProfileLeases(force = false): Promise<void> {
     if (closed || leaseBusy) return
     const cfg = cfgNow()
@@ -527,10 +543,11 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
       const now = clock.now()
       const items = o.items()
       const meta = profileMeta(cfg)
-      const leased = new Set(res.leases.map(l => l.profile))
+      const busy = new Set(res.leases.map(l => l.profile))
+      for (const name of watchedProfilesOf(res)) busy.add(name)
       const toPersist = new Map<string, number>()
 
-      const activeNames = new Set(leased)
+      const activeNames = new Set(busy)
       for (const name of new Set([...meta.keys(), ...knownProfiles])) {
         if (stoppedNames.has(name)) continue
         if (profileHeldByAwakeSession(name, meta.get(name)?.users, items)) activeNames.add(name)
@@ -548,7 +565,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         const diskAt = activeDiskAt.get(name) ?? 0
         if (memAt > diskAt) toPersist.set(name, memAt)
       }
-      prevLeased = leased
+      prevLeased = busy
 
       if (toPersist.size > 0 && !closed) {
         const updated = updateProfileState(st => {
@@ -599,11 +616,16 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
 
       const items = o.items()
       const leasedProfiles = new Set(browser.leases.map(l => l.profile))
+      const watchedProfiles = watchedProfilesOf(browser)
       const activeNow = new Set<string>()
       for (const p of browser.profiles) {
         knownProfiles.add(p.name)
         const users = [...new Set([...(p.users ?? []), ...(cfg.profiles.users[p.name] ?? [])])]
-        if (leasedProfiles.has(p.name) || profileHeldByAwakeSession(p.name, users, items)) {
+        if (
+          leasedProfiles.has(p.name) ||
+          watchedProfiles.has(p.name) ||
+          profileHeldByAwakeSession(p.name, users, items)
+        ) {
           activeNow.add(p.name)
           activeMem.set(p.name, Math.max(activeMem.get(p.name) ?? 0, now))
         }
@@ -652,6 +674,10 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
         profileSeenAt: profileState.seen,
         startedAt: profileState.started,
         activeAt: profileState.active,
+        ...(browser.inventorySession !== undefined && { inventorySession: browser.inventorySession }),
+        ...(browser.lastCallAt !== undefined && { lastCallAt: browser.lastCallAt }),
+        ...(browser.lastCallSince !== undefined && { lastCallSince: browser.lastCallSince }),
+        ...(browser.activeWatches !== undefined && { activeWatches: browser.activeWatches }),
         now,
       })
 
@@ -1124,6 +1150,10 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
           profileSeenAt,
           startedAt: profState.started,
           activeAt,
+          ...(browser.inventorySession !== undefined && { inventorySession: browser.inventorySession }),
+          ...(browser.lastCallAt !== undefined && { lastCallAt: browser.lastCallAt }),
+          ...(browser.lastCallSince !== undefined && { lastCallSince: browser.lastCallSince }),
+          ...(browser.activeWatches !== undefined && { activeWatches: browser.activeWatches }),
           now,
         })
       : { skippedReason: 'unreachable' as const, close: [], kept: [] }

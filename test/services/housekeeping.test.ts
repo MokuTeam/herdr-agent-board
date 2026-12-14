@@ -1596,6 +1596,178 @@ describe('createHousekeeping', () => {
     hk.close()
   })
 
+  test('sweepProfiles, dryRun, and pollProfileLeases respect mokutab call/watch fields only when inventorySession is true (#1269)', async () => {
+    const dir = makeDir('hk-bridge-calls-')
+    const seenFile = join(dir, 'tabs-seen.json')
+    const profileStateFile = join(dir, 'profiles-state.json')
+    let now = NOW
+    const intervals: { id: number; ms: number; fn: () => void }[] = []
+    let nextTimerId = 1
+    let inventorySession = true
+    let activeWatches: Record<string, number> = {}
+    let lastCallAt: Record<string, number> = { pf: NOW - 10 * MIN }
+    let lastCallSince = NOW - 10 * MIN
+    const closedProfiles: string[] = []
+
+    const hk = createHousekeeping({
+      deps: {
+        cfg: {
+          housekeeping: {
+            profiles: { on: true, idleMinutes: 60, intervalMin: 15 },
+          },
+        },
+      } as unknown as Deps,
+      items: () => [],
+      log: () => {},
+      seenFile,
+      profileStateFile,
+      discoverProfiles: () => [
+        { name: 'pf', cdpPort: 9225 },
+        { name: 'watched', cdpPort: 9226 },
+        { name: 'unknown', cdpPort: 9227 },
+      ],
+      clock: {
+        now: () => now,
+        setTimeout,
+        clearTimeout,
+        setInterval: (fn, ms) => {
+          const id = nextTimerId++
+          intervals.push({ id, ms, fn })
+          return id
+        },
+        clearInterval: () => {},
+      },
+      load: async () => ({ cpus: 8, memTotalMb: 16_000, memAvailableMb: 8000, load: [0.1, 0.1, 0.1] }),
+      inspectLeases: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: [],
+        inventorySession,
+        lastCallAt,
+        lastCallSince,
+        activeWatches,
+      }),
+      inspect: async () => ({
+        reachable: true,
+        leasesKnown: true,
+        leases: [],
+        inventorySession,
+        lastCallAt,
+        lastCallSince,
+        activeWatches,
+        profiles: [
+          {
+            name: 'pf',
+            cdpPort: 9225,
+            managed: true,
+            tabs: [
+              {
+                tabId: 1,
+                windowId: 1,
+                url: 'https://pf.example.com',
+                pinned: false,
+                active: true,
+                lastAccessed: NOW - 180 * MIN,
+              },
+            ],
+          },
+          {
+            name: 'watched',
+            cdpPort: 9226,
+            managed: true,
+            tabs: [
+              {
+                tabId: 2,
+                windowId: 1,
+                url: 'https://w.example.com',
+                pinned: false,
+                active: true,
+                lastAccessed: NOW - 180 * MIN,
+              },
+            ],
+          },
+          {
+            name: 'unknown',
+            cdpPort: 9227,
+            managed: true,
+            tabs: [
+              {
+                tabId: 3,
+                windowId: 1,
+                url: 'https://u.example.com',
+                pinned: false,
+                active: true,
+                lastAccessed: NOW - 180 * MIN,
+              },
+            ],
+          },
+        ].filter(p => !closedProfiles.includes(p.name)),
+      }),
+      closeProfile: async ({ name }) => {
+        closedProfiles.push(name)
+        return { closed: true, method: 'cdp' }
+      },
+    })
+
+    const leasePoll = intervals.find(t => t.ms === Math.max(20, Math.round(60_000 * pace())))
+    const sweepTimer = intervals.find(t => t.ms === Math.max(20, Math.round(15 * 60_000 * pace())))
+    expect(leasePoll).toBeDefined()
+    expect(sweepTimer).toBeDefined()
+    const runPoll = async () => {
+      leasePoll?.fn()
+      await new Promise(r => setTimeout(r, 15))
+    }
+    const runSweep = async () => {
+      sweepTimer?.fn()
+      await new Promise(r => setTimeout(r, 15))
+    }
+
+    // dryRun sees recent call for pf & unknown (via lastCallSince) and active-watch for watched.
+    activeWatches = { watched: 1 }
+    const dryWithInv = await hk.dryRun()
+    expect(dryWithInv.profiles?.close).toEqual([])
+    expect(dryWithInv.profiles?.kept).toEqual([
+      { profile: 'pf', reason: 'recent' },
+      { profile: 'watched', reason: 'active-watch' },
+      { profile: 'unknown', reason: 'recent' },
+    ])
+
+    // Sweep keeps all three with inventorySession=true.
+    await runSweep()
+    expect(closedProfiles).toEqual([])
+
+    // Short watch between sweeps updates activeAt via pollProfileLeases so watched stays kept 60m after watch ends.
+    lastCallAt = { pf: NOW - 180 * MIN }
+    lastCallSince = NOW - 180 * MIN
+    now = NOW + 10 * MIN
+    await runPoll()
+    now = NOW + 11 * MIN
+    activeWatches = {}
+    await runPoll()
+
+    now = NOW + 20 * MIN
+    await runSweep()
+    // pf and unknown are now 200m / 200m idle -> closed; watched had active watch at NOW+10m (10m ago) -> kept!
+    expect(closedProfiles.sort()).toEqual(['pf', 'unknown'])
+
+    now = NOW + 71 * MIN
+    await runSweep()
+    expect(closedProfiles.sort()).toEqual(['pf', 'unknown', 'watched'])
+
+    // Without inventorySession, even recent lastCallAt and activeWatches are ignored.
+    closedProfiles.length = 0
+    now = NOW + 200 * MIN
+    inventorySession = false
+    lastCallAt = { pf: now - 1 * MIN, watched: now - 1 * MIN, unknown: now - 1 * MIN }
+    lastCallSince = now - 1 * MIN
+    activeWatches = { watched: 1 }
+    await runPoll()
+    await runSweep()
+    expect(closedProfiles.sort()).toEqual(['pf', 'unknown', 'watched'])
+
+    hk.close()
+  })
+
   test('Linux pressure from swap growth or PSI triggers sleep longest-idle first (up to 6, min idle 2m) and speeds timer to 20s (#1208)', async () => {
     isolatedHome()
     const me = (key: string) => ({ kind: 'session' as const, key, name: key })
