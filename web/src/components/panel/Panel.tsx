@@ -12,6 +12,7 @@ import type { Edge } from '../../models/panel-layout.ts'
 import { EDGES, edgeChrome, type PanelChrome } from '../../models/panel-motion.ts'
 import { classNames } from '../class-names.ts'
 import { CardWindowSwitch } from './CardWindowSwitch.tsx'
+import { ChatBackground } from './ChatBackground.tsx'
 import { type PanelBack, PanelHead } from './PanelHead.tsx'
 
 export type { PanelBack }
@@ -111,23 +112,28 @@ export function Panel({ open, onClose, about, cardWindow, ...shell }: PanelProps
       ref.current?.focus({ preventScroll: true })
   }, [open, modal, shown, ref])
   return (
-    <PanelView
-      {...shell}
-      tools={
-        <>
-          {shell.tools}
-          {(open || panel.shown) && choice?.toggle && <CardWindowSwitch view={choice.view} onToggle={choice.toggle} />}
-        </>
-      }
-      modal={modal}
-      shown={panel.shown && (!modal || open)}
-      chrome={panel.chrome}
-      over={panel.over}
-      menuOpen={panel.menuOpen}
-      asideRef={panel.ref}
-      onPlace={modal ? undefined : panel.togglePlaceMenu}
-      onClose={panel.close}
-    />
+    <>
+      {open && modal && shell.kind === 'session' && <ChatBackground close={panel.close} />}
+      <PanelView
+        {...shell}
+        tools={
+          <>
+            {shell.tools}
+            {(open || panel.shown) && choice?.toggle && (
+              <CardWindowSwitch view={choice.view} onToggle={choice.toggle} />
+            )}
+          </>
+        }
+        modal={modal}
+        shown={panel.shown && (!modal || open)}
+        chrome={panel.chrome}
+        over={panel.over}
+        menuOpen={panel.menuOpen}
+        asideRef={panel.ref}
+        onPlace={modal ? undefined : panel.togglePlaceMenu}
+        onClose={panel.close}
+      />
+    </>
   )
 }
 

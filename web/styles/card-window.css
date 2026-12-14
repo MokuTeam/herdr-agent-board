@@ -54,3 +54,10 @@
   translate: var(--dialog-left) 0;
   width: calc(100vw - var(--dialog-left) - var(--card-right)) !important;
 }
+
+/* Intercept the board only, leaving the rail, docks and other dialogs accessible. */
+.card-window-scrim {
+  position: fixed;
+  inset: 0 var(--card-right) var(--card-bottom) var(--dialog-left);
+  z-index: 60;
+}
