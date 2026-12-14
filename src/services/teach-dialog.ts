@@ -31,7 +31,7 @@ const legacy =
 const current =
   /^How you use Claude here +Mixed\n❯ Also scan shell history +(?:on|off)\nAlso scan your other repos +(?:on|off)\nContinue\n↑\/↓ to navigate · Space to toggle · Esc to cancel$/
 
-function teachPrompt(screen: string): { prefix: string; dialog: string } | null {
+function teachPrompt(screen: string, automatic = false): { prefix: string; dialog: string } | null {
   const lines = screen.trimEnd().split(/\r?\n/)
   const plain = lines.map(l => stripAnsi(l).trim())
   const start = plain.indexOf(TEACH_HEADER)
@@ -39,7 +39,30 @@ function teachPrompt(screen: string): { prefix: string; dialog: string } | null 
   const rows = plain.slice(start + 1).filter(Boolean)
   const controls = rows.slice(-5).join('\n')
   if (rows.slice(0, -5).join(' ') !== description || !(legacy.test(controls) || current.test(controls))) return null
-  return { prefix: lines.slice(0, start).join('\n'), dialog: controls }
+  const prefix = lines.slice(0, start).join('\n')
+  const above = plain.slice(0, start).filter(Boolean)
+  if (automatic && above.length) {
+    if (above.some(line => /^(?:>|❯|│|\x60{3})/.test(line))) return null
+    if (!/^[─━]{5,}$/.test(above.at(-1) ?? '')) {
+      // Claude 2.1.331 draws this picker directly below ordinary output.
+      // Require its native bold title and italic footer, never a partial input box.
+      const title = lines[start] ?? ''
+      const footer = lines.at(-1) ?? ''
+      const titleAt = title.indexOf(TEACH_HEADER)
+      const cancelAt = footer.indexOf('Esc to cancel')
+      if (
+        !current.test(controls) ||
+        titleAt < 0 ||
+        cancelAt < 0 ||
+        above.some(line => /^[─━]{3}/.test(line)) ||
+        !title.slice(0, titleAt).includes('\x1b[1m') ||
+        !footer.slice(0, cancelAt).includes('\x1b[3m') ||
+        inputDraft(screen) !== null
+      )
+        return null
+    }
+  }
+  return { prefix, dialog: controls }
 }
 
 function instance(reg?: LiveSession): number {
@@ -181,15 +204,8 @@ export async function cancelTeachDialog(
   let format = ''
   let cleared = false
   try {
-    const first = auto ? teachPrompt(await read('visible')) : null
-    if (auto) {
-      if (!first || !auto.valid()) return null
-      if (
-        stripAnsi(first.prefix).trim() &&
-        !/^[─━]{5,}$/u.test(stripAnsi(first.prefix).trimEnd().split('\n').at(-1)?.trim() ?? '')
-      )
-        return null
-    }
+    const first = auto ? teachPrompt(await read('visible'), true) : null
+    if (auto && (!first || !auto.valid())) return null
     const identity = await identify()
     const samePane = async (after = false) => (await identify(after).catch(() => null)) === identity
     if (identity === null) return null
@@ -198,9 +214,9 @@ export async function cancelTeachDialog(
     if (auto) auto.mark = true
     format = current.test(initial.dialog) ? 'on/off' : 'true/false'
     const sent = await quietEscape(pane, async () => {
-      const visible = teachPrompt(await read('visible'))
+      const visible = teachPrompt(await read('visible'), !!auto)
       if (!visible || visible.dialog !== initial.dialog || visible.prefix !== initial.prefix) return false
-      const recent = teachPrompt(await read('recent'))
+      const recent = teachPrompt(await read('recent'), !!auto)
       if (!recent || recent.dialog !== visible.dialog) return false
       // Recent output can retain the input box hidden above the dialog. Protect it as well as a
       // box still visible on screen. An incomplete box is ambiguous.
@@ -211,20 +227,15 @@ export async function cancelTeachDialog(
       // Reserve before the final screen read: a contended file lock must never
       // leave us sending against an old screen. A failed last check consumes the event.
       if (event && !reserve(session, event)) return false
-      const last = teachPrompt(await read('visible'))
+      const last = teachPrompt(await read('visible'), !!auto)
       if (!last || last.dialog !== visible.dialog || last.prefix !== visible.prefix) return false
-      if (auto) {
-        const reg = deps.homes.forDir(dir).liveSessions().get(session)
-        if (
-          !auto.valid() ||
-          deps.cfg.autoCancelTeach === false ||
-          reg?.pid !== auto.pid ||
-          instance(reg) !== auto.event ||
-          isProjectMaster(item.key) ||
-          switchUnderWay(item.key)
-        )
-          return false
-      }
+      // Both the reservation and the last read can outlive a pane's occupant.
+      if (!(await samePane())) return false
+      if (
+        auto &&
+        (!auto.valid() || deps.cfg.autoCancelTeach === false || isProjectMaster(item.key) || switchUnderWay(item.key))
+      )
+        return false
       attempted = true
       return true
     })

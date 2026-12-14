@@ -649,6 +649,19 @@ test('board sleep --self: the nudge for a case it holds with no state; with case
   assert.equal(plain.out.split('\n')[0], (first ?? '').replace(/ · atlas-1: no state yet: .*$/, ''))
 })
 
+const nativeTeach = `\x1b[1mTeach auto mode about your environment?\x1b[0m
+
+Claude Code reads this project, your recent Claude sessions, and optionally your shell history and other
+repositories. Claude analyzes this data and customizes auto mode to make better decisions.
+
+  How you use Claude here     Mixed
+❯ Also scan shell history     on
+  Also scan your other repos  off
+
+  Continue
+
+\x1b[3m↑/↓ to navigate · Space to toggle · Esc to cancel\x1b[0m`
+
 test('Board automatically cancels Teach once on a local done Claude pane', async () => {
   const box = await sandbox()
   const panes = [pane('p1', 'One', 'done'), pane('p2', 'Neighbor', 'working')]
@@ -664,18 +677,7 @@ test('Board automatically cancels Teach once on a local done Claude pane', async
   }
   registry(box, 's-p1', 'waiting', 101)
   state['agent read p1'] = {
-    text: `previous output\n${RULE}\nTeach auto mode about your environment?
-
-Claude Code reads this project, your recent Claude sessions, and optionally your shell history and other
-repositories. Claude analyzes this data and customizes auto mode to make better decisions.
-
-  How you use Claude here     Mixed
-❯ Also scan shell history     on
-  Also scan your other repos  off
-
-  Continue
-
-↑/↓ to navigate · Space to toggle · Esc to cancel`,
+    text: `${Array.from({ length: 29 }, (_, i) => `output ${i}`).join('\n')}\n${nativeTeach}`,
   }
   state['agent send-keys'] = { result: null }
   box.state(state)
@@ -730,6 +732,13 @@ test('automatic Teach refuses ambiguous, busy, quoted and stale panes', async ()
   const box = await sandbox()
   const cases = [
     'quote',
+    'styledQuote',
+    'styledDraft',
+    'styledHistory',
+    'plainTitle',
+    'plainFooter',
+    'lateSid',
+    'lateTerminal',
     'draft',
     'history',
     'sid',
@@ -752,6 +761,14 @@ test('automatic Teach refuses ambiguous, busy, quoted and stale panes', async ()
     const agent = state[`agent get ${id}`].result.agent
     live.agent_status = 'blocked'
     if (id !== 'missing') p.terminal_id = live.terminal_id = agent.terminal_id = `term-${id}`
+    if (id === 'lateSid' || id === 'lateTerminal') {
+      const key = id === 'lateSid' ? 'agent get lateSid' : 'pane get lateTerminal'
+      const original = state[key]
+      const changed = structuredClone(original)
+      if (id === 'lateSid') changed.result.agent.agent_session.value = 'changed'
+      else changed.result.pane.terminal_id = 'replacement'
+      state[key] = { seq: [original, original, changed] }
+    }
     if (id === 'sid') agent.agent_session.value = 'changed'
     if (id === 'terminal') live.terminal_id = 'changed'
     if (id === 'working') agent.agent_status = 'working'
@@ -768,6 +785,12 @@ test('automatic Teach refuses ambiguous, busy, quoted and stale panes', async ()
             : id === 'other'
               ? teach.replace('Continue', 'Approve')
               : teach
+    const read = state[`agent read ${id}`]
+    if (id === 'styledQuote') read.text = `> quoted example\n${nativeTeach}`
+    if (id === 'styledDraft') read.text = `${screen('unfinished')}\noutput\n${nativeTeach}`
+    if (id === 'styledHistory') read.text = nativeTeach + screen()
+    if (id === 'plainTitle') read.text = `output\n${nativeTeach.replace('\x1b[1m', '')}`
+    if (id === 'plainFooter') read.text = `output\n${nativeTeach.replace('\x1b[3m', '')}`
   }
   box.state(state)
   const wake = await fakeWake(box, panes)
@@ -779,6 +802,12 @@ test('automatic Teach refuses ambiguous, busy, quoted and stale panes', async ()
     wakeUrl: wake.url,
   })
   await until(() => box.calls().filter(a => a[1] === 'snapshot').length >= 3)
+  for (const id of ['lateSid', 'lateTerminal']) {
+    const calls = box.calls().filter(a => a[2] === id)
+    assert.equal(calls.filter(a => a[1] === 'read').length, 4)
+    assert.equal(calls.filter(a => a[0] === 'pane' && a[1] === 'get').length, 3)
+    assert.equal(calls.at(-1)?.[1], 'get')
+  }
   assert.ok(box.calls().some(a => a[1] === 'read' && a[2] === 'quote'))
   assert.ok(
     !box
