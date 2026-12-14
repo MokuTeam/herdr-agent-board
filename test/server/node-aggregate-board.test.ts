@@ -189,6 +189,48 @@ describe('a node in the master payload', () => {
     expect(pair.master.box.calls().flat().join('\n')).not.toContain(NODE_PANE)
   }, 60_000)
 
+  test.each([
+    ['herdr:antigravity_cli', true],
+    ['herdr:other', false],
+  ] as const)(
+    'handles an already awake Antigravity master with source %s',
+    async (source, accepted) => {
+      const fake = mcp(mkdtempSync(join(tmpdir(), 'node-workdesk-awake-agy-')))
+      fake.write({ tasks: [] })
+      const key = `@server-1:${REMOTE}`
+      const pair = await nodePair({
+        panes: (_id, box) => [
+          {
+            ...claudePane(box, REMOTE, NODE_PANE),
+            agent: 'agy',
+            agent_session: { agent: 'agy', kind: 'id', source, value: REMOTE },
+          },
+        ],
+        nodeCfg: () => ({ wake: false }),
+        masterCfg: {
+          threads: true,
+          workdesk: { ...fake.config, masters: { Board: key }, intervalSec: 1, routeNodeMasters: true },
+        },
+      })
+      await boardWhen(pair.master.url, b => b.items.some(item => item.key === key && !item.sleeping))
+      const masterDb = join(stateFolder(pair.master.box), 'board.db')
+      const polls = fake.calls('list_board_tasks').length
+      fake.write({ tasks: [task(1271)] })
+      if (accepted) {
+        await until(() => rows(masterDb).length === 1, 8_000)
+        expect(fake.calls('claim_task').map(call => call.params.arguments)).toEqual([
+          expect.objectContaining({ task_id: 1271, device: 'server-1' }),
+        ])
+        expect(rows(masterDb)).toEqual([expect.objectContaining({ assignee: expect.stringContaining(key) })])
+      } else {
+        await until(() => fake.calls('list_board_tasks').length >= polls + 3, 10_000)
+        expect(fake.calls('claim_task')).toHaveLength(0)
+        expect(rows(masterDb)).toHaveLength(0)
+      }
+    },
+    30_000,
+  )
+
   test('explicit Antigravity handoff waits for a live node, wakes its synthetic sleeper, and holds a lost delivery ACK across restart', async () => {
     const fake = mcp(mkdtempSync(join(tmpdir(), 'node-workdesk-agy-')))
     fake.write({ tasks: [] })

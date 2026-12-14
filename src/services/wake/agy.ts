@@ -14,7 +14,7 @@ import { type AgyProcess, agyProcessIn } from '../../adapters/agy-processes.ts'
 import { herdrText } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { AGY_AGENT } from '../../core/agy.ts'
+import { AGY_AGENT, AGY_HERDR_SESSION_SOURCE } from '../../core/agy.ts'
 import { codexPromptAt } from '../../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
@@ -414,7 +414,7 @@ export async function reportAgySession(pane: string, session: string, transcript
     'report-agent-session',
     pane,
     '--source',
-    'herdr:antigravity_cli',
+    AGY_HERDR_SESSION_SOURCE,
     '--agent',
     AGY_AGENT,
     '--seq',

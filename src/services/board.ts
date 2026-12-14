@@ -19,7 +19,7 @@ import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, AGY_HERDR_SESSION_SOURCE, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -1179,7 +1179,7 @@ export async function collect(
             sid?.value === item.session &&
             (sid.kind === undefined || sid.kind === 'id') &&
             (sid.agent === undefined || sid.agent === AGY_AGENT) &&
-            (sid.source === undefined || sid.source === 'herdr:agy'))
+            (sid.source === undefined || sid.source === 'herdr:agy' || sid.source === AGY_HERDR_SESSION_SOURCE))
       item.workdeskAgyIdentity = exact ? 'exact' : 'conflict'
     }
   }
