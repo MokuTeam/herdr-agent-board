@@ -30,6 +30,7 @@ import type { BoardAction } from '../state/board-ui.ts'
 import { classNames } from './class-names.ts'
 import { WarnIcon } from './icons.tsx'
 import { AgyLimitsReport, LimitsReport } from './LimitsReport.tsx'
+import { quotaReports, StatusQuota } from './StatusQuota.tsx'
 
 type Pill = RefObject<HTMLButtonElement | null>
 
@@ -70,18 +71,30 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
           windows: [...agy.windows, ...pending],
         }
       : agy
+  const quotaConnected = connected && !data?.stale
+  const reports =
+    unified && open
+      ? quotaReports(data, report && !quotaConnected ? { ...report, stale: true } : report, quotaConnected, agyNow, t)
+      : []
+  const unifiedDeadline = reports.reduce(
+    (next, entry) =>
+      entry.windows.reduce((min, w) => (w.reset !== null && w.reset > agyNow ? Math.min(min, w.reset) : min), next),
+    Infinity,
+  )
   const deadline =
     report?.windows.reduce((next, w) => {
       const reset = agyResetAt(w)
       return isExhaustedGemini(w) && reset !== null && reset > agyNow ? Math.min(next, reset) : next
     }, Infinity) ?? Infinity
 
+  const nextTick = unified ? unifiedDeadline : deadline
+  const tickWithoutReset = reports.length > 0
   useEffect(() => {
-    if (!open || !Number.isFinite(deadline)) return
-    const remaining = Math.max(0, deadline - Math.max(Date.now(), agyClock))
+    if (!open || (!tickWithoutReset && !Number.isFinite(nextTick))) return
+    const remaining = Math.max(0, nextTick - Math.max(Date.now(), agyClock))
     const timer = setTimeout(() => setAgyClock(Date.now()), Math.min(60_000, remaining))
     return () => clearTimeout(timer)
-  }, [open, deadline, agyClock])
+  }, [open, nextTick, agyClock, tickWithoutReset])
 
   useEffect(() => {
     setPreviousAgy(previous => {
@@ -215,17 +228,12 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
               {presence.offer.text}
             </button>
           )}
-          {data && (
-            <div className="status-pop-row">
-              <span className="status-pop-lbl">{t('tb.sessions')}</span>
-              <span className="status-pop-val">{summaryText(summaryParts(data.items, t))}</span>
-            </div>
-          )}
-          <div className="status-pop-row">
-            <span className="status-pop-lbl">{t('tb.connection')}</span>
+          <div className="status-pop-row quota-status-line">
             <span className={classNames('status-pop-val', connected && !data?.stale && 'ok')}>
+              <span className="quota-connection-dot" aria-hidden="true" />
               {!connected ? t('live.none') : data?.stale ? t('live.staleShort') : t('live.on')}
             </span>
+            {data && <span className="status-pop-lbl">{summaryText(summaryParts(data.items, t))}</span>}
           </div>
           {(setupWarn || backupProblem || wakeDown) && (
             <div className="status-pop-alerts">
@@ -277,36 +285,48 @@ export function LimitsPop({ anchor, unified = false, setup, onBackup, onWake }: 
         </div>
       )}
       <div id="limits-content">
-        {usage ? (
-          usage.map(u => (
-            <section key={u.id} className="limits-for" data-profile={u.id}>
-              <h4 style={{ '--c': u.color }}>{u.title}</h4>
-              {u.lim.windows.length ? (
-                <LimitsReport lim={u.lim} />
-              ) : (
-                <p className="limits-none">{t('limits.noSession')}</p>
-              )}
-            </section>
-          ))
-        ) : agy ? (
-          <section className="limits-for" data-provider="claude">
-            <h4 style={{ '--c': CLAUDE_LIMIT_COLOR }}>{t('limits.claudeTitle')}</h4>
-            <LimitsReport lim={limitInfo(data?.limits, { connected })} />
-          </section>
+        {unified ? (
+          <StatusQuota
+            reports={reports}
+            now={agyNow}
+            onLayout={() => {
+              if (pop.current && anchor.current && open) place(pop.current, anchor.current)
+            }}
+          />
         ) : (
-          <LimitsReport lim={limitInfo(data?.limits, { connected })} />
-        )}
-        {agy && (
-          <section className="limits-for" data-provider="agy">
-            <h4 style={{ '--c': AGY_LIMIT_COLOR }}>
-              {agy.planTier ? `${t('limits.agyTitle')} · ${agy.planTier}` : t('limits.agyTitle')}
-            </h4>
-            {report?.windows.length ? (
-              <AgyLimitsReport lim={report} now={agyNow} />
+          <>
+            {usage ? (
+              usage.map(u => (
+                <section key={u.id} className="limits-for" data-profile={u.id}>
+                  <h4 style={{ '--c': u.color }}>{u.title}</h4>
+                  {u.lim.windows.length ? (
+                    <LimitsReport lim={u.lim} />
+                  ) : (
+                    <p className="limits-none">{t('limits.noSession')}</p>
+                  )}
+                </section>
+              ))
+            ) : agy ? (
+              <section className="limits-for" data-provider="claude">
+                <h4 style={{ '--c': CLAUDE_LIMIT_COLOR }}>{t('limits.claudeTitle')}</h4>
+                <LimitsReport lim={limitInfo(data?.limits, { connected })} />
+              </section>
             ) : (
-              <p className="limits-none">{t('limits.agyUnavailable')}</p>
+              <LimitsReport lim={limitInfo(data?.limits, { connected })} />
             )}
-          </section>
+            {agy && (
+              <section className="limits-for" data-provider="agy">
+                <h4 style={{ '--c': AGY_LIMIT_COLOR }}>
+                  {agy.planTier ? `${t('limits.agyTitle')} · ${agy.planTier}` : t('limits.agyTitle')}
+                </h4>
+                {report?.windows.length ? (
+                  <AgyLimitsReport lim={report} now={agyNow} />
+                ) : (
+                  <p className="limits-none">{t('limits.agyUnavailable')}</p>
+                )}
+              </section>
+            )}
+          </>
         )}
       </div>
     </div>
