@@ -100,6 +100,7 @@ export interface BoardPayload {
   languages: Record<Lang, string>
   fsToken: string
   stale: boolean
+  workdeskAgyDelivery?: true
   lastSuccessfulRefreshAt: number | null
   limits: BoardLimits | null
   /**

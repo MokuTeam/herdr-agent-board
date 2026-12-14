@@ -540,6 +540,7 @@ function itemOf(
 
 /** A schedule entry of a node (core/schedule-rules.ts ScheduleEntry), the scheduler's own fields the page shows among them. */
 const ENTRY: Record<string, Check> = {
+  workdeskAgy: bool,
   id: ref,
   key: ref,
   // A MokuPilot call's results are longer than a reminder's text.

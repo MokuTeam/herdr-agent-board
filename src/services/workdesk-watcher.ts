@@ -3,6 +3,8 @@ import { openDb } from '../adapters/db.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { supportsTopology, WorkdeskToolError, withWorkdeskMcp } from '../adapters/workdesk-mcp.ts'
 import { type WorkdeskMaster, workdeskStore } from '../adapters/workdesk-store.ts'
+import { AGY_AGENT, isAgySession } from '../core/agy.ts'
+import { parseNodeKey } from '../core/node-key.ts'
 import type { Config, Item } from '../core/types.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import {
@@ -26,6 +28,7 @@ type Options = {
   cfg: Config
   items(): readonly Item[] | null
   nodeItems?(): readonly Item[]
+  pairedMaster?(device: string, sid: string): Item | null | undefined
   nodeActivity?(): NodeActivityReader | undefined
   observation?(): BoardObservation | null
   onChange(): void
@@ -58,11 +61,11 @@ function routeMaster(
   items: readonly Item[] | null,
   active: WorkdeskConfig,
   task: WorkdeskTask,
+  configured: string | undefined,
   savedExecutor?: string,
 ): WorkdeskMaster | null {
   const canonical = task.projectKey?.toLowerCase()
-  const explicit =
-    savedExecutor ?? active.masters.get(projectKey(task.project)) ?? (canonical && active.masters.get(canonical))
+  const explicit = savedExecutor ?? configured
   if (explicit) return masterFor(items, explicit)
   if (canonical) {
     const matches = (items ?? []).filter(item => item.name.toLowerCase() === `${canonical}-codex-master`)
@@ -77,6 +80,7 @@ export function createWorkdeskWatcher({
   cfg,
   items,
   nodeItems,
+  pairedMaster,
   nodeActivity,
   observation,
   onChange,
@@ -279,23 +283,65 @@ export function createWorkdeskWatcher({
                 const resumed = saved && task.executor === saved.executor
                 if (saved?.thread_id || (!eligible.has(task.id) && !resumed)) continue
 
+                const canonical = task.projectKey?.toLowerCase()
+                const configured =
+                  active.masters.get(projectKey(task.project)) ??
+                  (canonical ? active.masters.get(canonical) : undefined)
+                const qualified = configured ? parseNodeKey(configured) : null
+                const pair = qualified && isAgySession(qualified.key) ? qualified : null
+                const paired = () =>
+                  pair && active.routeNodeMasters ? pairedMaster?.(pair.device, pair.key) : undefined
+                const exactAgy = (item: Item | null | undefined): WorkdeskMaster | null => {
+                  if (
+                    !pair ||
+                    !item ||
+                    item.key !== configured ||
+                    item.device !== pair.device ||
+                    item.session !== pair.key ||
+                    item.agent !== AGY_AGENT ||
+                    item.projectMasterOffline
+                  )
+                    return null
+                  return { ...masterOf(item, saved?.executor ?? item.name), agy: true }
+                }
+
+                const peer = paired()
+                if (peer === null || (saved && pair && saved.session_key !== configured)) {
+                  problem ??= 'master'
+                  continue
+                }
                 const local = items()
                 const candidates = active.routeNodeMasters && local ? [...local, ...(nodeItems?.() ?? [])] : local
-                const master = routeMaster(candidates, active, task, saved?.executor)
-                if (!master || (saved && master.key !== saved.session_key)) {
+                const master =
+                  exactAgy(peer) ??
+                  (saved?.agy ? null : routeMaster(candidates, active, task, configured, saved?.executor))
+                if (
+                  !master ||
+                  (pair && master.key.toLowerCase() !== configured?.toLowerCase()) ||
+                  (saved && (master.key !== saved.session_key || !!master.agy !== !!saved.agy))
+                ) {
+                  problem ??= 'master'
+                  continue
+                }
+                if (master.agy && resumed && task.status !== 'queued' && task.device !== pair?.device) {
                   problem ??= 'master'
                   continue
                 }
                 if (!store.reserve(task.id, master)) continue
                 let claimed: ReturnType<typeof workdeskTask>
                 try {
-                  claimed = workdeskTask(
-                    await mcp.call('claim_task', {
-                      task_id: task.id,
-                      executor: master.name,
-                      ...(claimKey && { include_key: true }),
-                    }),
-                  )
+                  // The list proves an earlier claim committed even when its reply was lost.
+                  claimed =
+                    master.agy && resumed && task.status !== 'queued'
+                      ? task
+                      : workdeskTask(
+                          await mcp.call('claim_task', {
+                            task_id: task.id,
+                            executor: master.name,
+                            ...(master.agy && { device: pair?.device }),
+                            ...(claimKey && { include_key: true }),
+                          }),
+                        )
                 } catch (err) {
                   problem ??= err instanceof WorkdeskToolError && err.conflict ? 'conflict' : 'claim'
                   if (err instanceof WorkdeskToolError && err.conflict) eligible.delete(task.id)
@@ -313,12 +359,17 @@ export function createWorkdeskWatcher({
                   (task.assignment && claimed.assignment?.id !== task.assignment.id) ||
                   (task.key && claimed.key && claimed.key !== task.key) ||
                   claimed.executor !== master.name ||
+                  (master.agy && claimed.device !== pair?.device) ||
                   claimed.status === 'queued'
                 ) {
                   problem ??= 'claim'
                   continue
                 }
                 eligible.delete(task.id)
+                if (master.agy && !exactAgy(paired())) {
+                  problem ??= 'master'
+                  continue
+                }
                 store.handoff(
                   claimed.key || !task.key ? claimed : { ...claimed, key: task.key, url: task.url },
                   master,

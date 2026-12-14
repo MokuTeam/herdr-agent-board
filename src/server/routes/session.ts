@@ -240,6 +240,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const legacyDeadline = body.continuationDeadline
   const continued = budget !== undefined || legacyDeadline !== undefined
   const agy = continued && body.continuationAgent === AGY_AGENT
+  const workdeskAgy = body.workdeskAgy === true
   const deadline =
     typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
       ? Date.now() + budget
@@ -260,9 +261,11 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       !canContinue())
   )
     return Promise.resolve(changed(item))
+  if (workdeskAgy && (!nodeConfig(deps.cfg.node) || !exactAgy(item) || !isAgySession(item.key) || files.length))
+    return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
-  const draft = agy || body.draft === true
+  const draft = agy || workdeskAgy || body.draft === true
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
   const free = agy || (verifyDelivery && (continued || body.idleOnly === true))
   const payload = [
@@ -273,6 +276,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(verifyDelivery ? ['verify-delivery', free] : []),
     ...(continued ? [budget ?? legacyDeadline] : []),
     ...(agy ? [AGY_AGENT] : []),
+    ...(workdeskAgy ? ['workdesk-agy'] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -284,6 +288,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       !fresh ||
       fresh.session !== item.session ||
       (fresh.pane !== item.pane && !moved) ||
+      (workdeskAgy && (!exactAgy(fresh) || fresh.workdeskAgyIdentity !== 'exact')) ||
       (continued && (fresh.key !== item.key || !exactAgent(fresh) || !canContinue()))
     )
       return changed(item)
@@ -316,7 +321,9 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
           }
         : continued
           ? { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }
-          : {}),
+          : workdeskAgy
+            ? { requireAgent: AGY_AGENT }
+            : {}),
     })
   })
 }

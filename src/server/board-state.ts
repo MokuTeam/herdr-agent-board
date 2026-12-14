@@ -676,7 +676,10 @@ export function createBoardState({
       // deviceMarker (#789): only beside devices, and only once Settings, Devices moved it off today's corner.
       ...deviceMarkerPart(devices ? nodesConfig(cfg.nodes, hostname())?.marker : undefined),
       // machine: only on a node board, so the master can match Telegram X-Herdr-Pane hints (#701).
-      ...(nodeConfig(cfg.node) !== null && { machine: process.env.COMPUTERNAME || hostname() }),
+      ...(nodeConfig(cfg.node) !== null && {
+        machine: process.env.COMPUTERNAME || hostname(),
+        workdeskAgyDelivery: true,
+      }),
       // nodeMaster: only on a pure node with at least one paired master (#744).
       ...nodeMasterOf(nodeMaster),
       // masterFlags: only on a node whose master sent its flags (#775).

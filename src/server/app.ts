@@ -106,6 +106,7 @@ import { rekeyTimeSession } from '../adapters/time-store.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { openThreadKeys, rekeySession } from '../adapters/work-thread-store.ts'
 import { connectWorkdeskEvents } from '../adapters/workdesk-events.ts'
+import { exactNativeCard } from '../core/agy.ts'
 import { boardPatcher } from '../core/board-patch.ts'
 import {
   nodeSlicesView,
@@ -1236,6 +1237,16 @@ export async function startServer({
       if (!part) return []
       const connected = new Set(part.devices.filter(device => device.link?.state === 'online').map(device => device.id))
       return part.items.filter(item => item.device && connected.has(item.device))
+    },
+    pairedMaster: (device, sid) => {
+      const link = nodeLinks?.link(device)
+      const payload = link?.payload()
+      if (link?.state().state !== 'online' || !payload || payload.stale) return undefined
+      // The aggregate keeps the first card per key for display. Check the original list for collisions.
+      const exact = exactNativeCard(payload.items, sid)
+      if (!exact) return exact
+      if (exact.agent === 'agy' && exact.workdeskAgyIdentity !== 'exact') return undefined
+      return nodeAggregate?.find(`@${device}:${sid}`)
     },
     observation: () => board.observation(),
     nodeActivity: () => {

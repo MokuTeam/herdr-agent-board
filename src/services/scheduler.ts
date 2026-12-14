@@ -185,6 +185,7 @@ export interface RemoteDelivery {
       noWake: boolean
       draft?: boolean
       verifyDelivery?: boolean
+      workdeskAgy?: true
       continuationBudgetMs?: number
       continuationAgent?: ContinuationAgent
     },
@@ -507,6 +508,7 @@ export function startScheduler({
             })
           continue
         }
+        if (entry.workdeskAgy === true && (!via || !at)) continue
         if (via && at) {
           const item = remoteItems?.().find(i => i.key === entry.key)
           if (item?.projectMasterOffline) continue
@@ -712,7 +714,7 @@ export function startScheduler({
       }
       const verifyDelivery = isCodexItem(item)
       if (r.ok && verifyDelivery && !entry.receipt && !continuation) {
-        batch = batch.filter(e => holdCodexDelivery(e, now))
+        batch = batch.filter(e => holdUnconfirmedDelivery(e, now))
         const left = batch[0]
         if (!left) return
         entry = left
@@ -847,21 +849,26 @@ export function startScheduler({
       wait(entry, now, 'gone', true)
       return false
     }
-    if (!claim(entry.id, now)) return false
-    if (codex && !holdCodexDelivery(entry, now)) return false
+    const workdeskAgy = entry.workdeskAgy === true
+    if (
+      !claim(entry.id, now, workdeskAgy ? { why: CODEX_DELIVERY_UNKNOWN, pendingSince: entry.pendingSince ?? now } : {})
+    )
+      return false
+    if (codex && !holdUnconfirmedDelivery(entry, now)) return false
     const r = await via.send(entry.key, promptOf(entry, Date.now()), {
       requestId: `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
       ...(entry.kind === 'telegram' && { draft: true }),
       verifyDelivery: true,
+      ...(workdeskAgy && { workdeskAgy: true }),
     })
     if (r.ok) {
       sent(entry)
       return true
     }
     if (r.deliveryUnknown) {
-      holdCodexDelivery(entry, now)
+      holdUnconfirmedDelivery(entry, now)
       return false
     }
     if (r.offline) {
@@ -957,7 +964,7 @@ export function startScheduler({
       if (stopped || !getEntry(entry.id)) return
     }
     const verifyDelivery = isCodexItem(item)
-    if (verifyDelivery && !holdCodexDelivery(entry, now)) return
+    if (verifyDelivery && !holdUnconfirmedDelivery(entry, now)) return
     const r = await send(deps, item, promptOf(entry, Date.now()), { free: true, draft: true, verifyDelivery })
     if (!r.ok) {
       if (!r.deliveryUnknown) wait(entry, now, whyNot(r), false)
@@ -1060,7 +1067,7 @@ export function startScheduler({
    */
   function claim(id: string, now: number, extra: Record<string, unknown> = {}): boolean {
     return !!updateEntry(id, e => {
-      if (e.next > now) return undefined
+      if (e.next > now || (e.workdeskAgy === true && e.why === CODEX_DELIVERY_UNKNOWN)) return undefined
       const held = e.claim as { pid: number; at: number } | undefined
       if (held && held.pid !== process.pid && now - held.at < CLAIM_MS) return undefined
       return { ...e, ...extra, claim: { pid: process.pid, at: now } }
@@ -1151,7 +1158,7 @@ export function startScheduler({
   }
 
   /** Persist before submitting. After a crash or an uncertain result only the owner resolves it. */
-  function holdCodexDelivery(entry: ScheduleEntry, now: number): boolean {
+  function holdUnconfirmedDelivery(entry: ScheduleEntry, now: number): boolean {
     return !!updateEntry(entry.id, e => ({
       ...e,
       pendingSince: e.pendingSince ?? now,

@@ -15,9 +15,10 @@ import type { BoardDb } from './db.ts'
 import { addEntry, listEntries, updateEntry } from './schedule-store.ts'
 import { getThread } from './work-thread-store.ts'
 
-export type WorkdeskMaster = { key: string; name: string; lane: string; sid?: string }
+export type WorkdeskMaster = { key: string; name: string; lane: string; sid?: string; agy?: true }
 type Handoff = { executor: string; session_key: string; thread_id: string | null; schedule_id: string | null }
-type Pending = Handoff & { task_id: number; thread_id: string }
+type Reservation = Handoff & { agy?: number }
+type Pending = Reservation & { task_id: number; thread_id: string }
 const PARKED = 8_640_000_000_000_000 // beyond any normal due time, still a valid Date
 const AUTHOR = { kind: 'owner' } as const
 
@@ -44,26 +45,41 @@ export function workdeskStore(db: BoardDb) {
           session_key TEXT NOT NULL,
           thread_id TEXT,
           schedule_id TEXT,
-          released INTEGER NOT NULL DEFAULT 0
+          released INTEGER NOT NULL DEFAULT 0,
+          agy INTEGER NOT NULL DEFAULT 0
         ) STRICT;
         CREATE INDEX IF NOT EXISTS workdesk_pending ON workdesk_handoffs (task_id)
           WHERE thread_id IS NOT NULL AND released = 0;
       `),
     )
 
-  const find = workdeskHandoffReader(db)
+  const reservation = db.db.query<Reservation, [number]>('SELECT * FROM workdesk_handoffs WHERE task_id = ?')
+  const find = (id: number) => reservation.get(id)
   const finish = db.db.query('UPDATE workdesk_handoffs SET released = 1 WHERE task_id = ?')
 
   return {
     find,
 
-    reserve(id: number, master: WorkdeskMaster): Handoff | null {
+    reserve(id: number, master: WorkdeskMaster): Reservation | null {
       return db.write('workdesk', ({ db: sql }) => {
-        sql
-          .query('INSERT OR IGNORE INTO workdesk_handoffs (task_id, executor, session_key) VALUES (?, ?, ?)')
-          .run(id, master.name, master.key)
+        if (master.agy) {
+          if (!sql.query("SELECT 1 FROM pragma_table_info('workdesk_handoffs') WHERE name = 'agy'").get())
+            sql.exec('ALTER TABLE workdesk_handoffs ADD COLUMN agy INTEGER NOT NULL DEFAULT 0')
+          sql
+            .query('INSERT OR IGNORE INTO workdesk_handoffs (task_id, executor, session_key, agy) VALUES (?, ?, ?, 1)')
+            .run(id, master.name, master.key)
+        } else {
+          sql
+            .query('INSERT OR IGNORE INTO workdesk_handoffs (task_id, executor, session_key) VALUES (?, ?, ?)')
+            .run(id, master.name, master.key)
+        }
         const row = find(id)
-        return row?.executor === master.name && row.session_key === master.key && !row.thread_id ? row : null
+        return row?.executor === master.name &&
+          row.session_key === master.key &&
+          !!row.agy === !!master.agy &&
+          !row.thread_id
+          ? row
+          : null
       })
     },
 
@@ -82,6 +98,7 @@ export function workdeskStore(db: BoardDb) {
           task.status === 'queued' ||
           saved.executor !== task.executor ||
           saved.executor !== master.name ||
+          !!saved.agy !== !!master.agy ||
           saved.session_key !== master.key
         )
           return
@@ -196,6 +213,7 @@ export function workdeskStore(db: BoardDb) {
               by: 'workdesk',
               workdeskThread: thread.id,
               workdeskTaskId: row.task_id,
+              ...(row.agy && { workdeskAgy: true }),
               at: PARKED,
               next: PARKED,
             })

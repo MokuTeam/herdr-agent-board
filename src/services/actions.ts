@@ -846,7 +846,7 @@ export async function send(
     if (
       !agent ||
       actualSession !== expectedSession ||
-      (permitAgyDelivery &&
+      (requireAgent === AGY_AGENT &&
         (agent.session !== expectedSession ||
           agent.kind !== AGY_AGENT ||
           deps.agy.rootSession(expectedSession) !== expectedSession))

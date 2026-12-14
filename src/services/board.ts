@@ -1147,6 +1147,42 @@ export async function collect(
       it.links = l && (l.from || l.started.length || l.talks.length) ? l : null
     }
   }
+  // The card loop keeps the first pane per key. A Workdesk route on a node needs evidence
+  // from before that fold, including aliases reported by an active agy subagent.
+  if (isNode && (hasAgyPane || items.some(isAgyItem))) {
+    const native = new Map<string, (typeof snap.panes)[number][]>()
+    for (const pane of snap.panes) {
+      const session = pane.agent_session?.value
+      const root = agyMeta.get(pane.pane_id)?.session
+      for (const sid of new Set([session?.toLowerCase(), root?.toLowerCase()])) {
+        if (!sid || !isAgySession(sid)) continue
+        const hits = native.get(sid) ?? []
+        hits.push(pane)
+        native.set(sid, hits)
+      }
+    }
+    for (const item of items) {
+      if (!isAgySession(item.key)) continue
+      const hits = native.get(item.key.toLowerCase()) ?? []
+      if (!isAgyItem(item) && !hits.some(pane => pane.agent === AGY_AGENT)) continue
+      const [pane] = hits
+      const sid = pane?.agent_session
+      const exact =
+        isAgyItem(item) &&
+        item.key === item.session &&
+        !item.projectMasterOffline &&
+        (item.sleeping
+          ? hits.length === 0
+          : hits.length === 1 &&
+            pane?.pane_id === item.pane &&
+            pane?.agent === AGY_AGENT &&
+            sid?.value === item.session &&
+            (sid.kind === undefined || sid.kind === 'id') &&
+            (sid.agent === undefined || sid.agent === AGY_AGENT) &&
+            (sid.source === undefined || sid.source === 'herdr:agy'))
+      item.workdeskAgyIdentity = exact ? 'exact' : 'conflict'
+    }
+  }
   panesSeen(paneTerminals(snap))
   observed?.(snap, items)
   return items

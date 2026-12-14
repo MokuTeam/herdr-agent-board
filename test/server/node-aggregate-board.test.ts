@@ -14,6 +14,7 @@ import type { BoardPayload } from '../../src/core/payload.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { type FakePane, nodePair, PAIR_ENV } from '../support/node-pair.ts'
 import { type Child, type Sandbox, until } from '../support/sandbox.ts'
+import { boardOnPath } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 import { mcp, rows, task } from '../support/workdesk-fixture.ts'
 
@@ -186,6 +187,157 @@ describe('a node in the master payload', () => {
     expect(rows(join(stateFolder(node.box), 'board.db'))).toHaveLength(0)
     expect(JSON.stringify(fake.calls('board_heartbeat'))).not.toContain(REMOTE)
     expect(pair.master.box.calls().flat().join('\n')).not.toContain(NODE_PANE)
+  }, 60_000)
+
+  test('explicit Antigravity handoff waits for a live node, wakes its synthetic sleeper, and holds a lost delivery ACK across restart', async () => {
+    const fake = mcp(mkdtempSync(join(tmpdir(), 'node-workdesk-agy-')))
+    fake.write({ tasks: [] })
+    const key = `@server-1:${REMOTE}`
+    const pair = await nodePair({
+      panes: (_id, box) => [
+        { ...claudePane(box, REMOTE, NODE_PANE), agent: 'agy' },
+        claudePane(box, REMOTE, 'duplicate-native-session'),
+      ],
+      masterPanes: box => [{ ...claudePane(box, LOCAL, '2'), terminal_title_stripped: 'Board-codex-master' }],
+      nodeCfg: () => ({ wake: false }),
+      nodeSetup: (_id, box) => {
+        const agyRoot = join(box.dir, 'agy-fixture')
+        const transcript = join(agyRoot, 'brain', REMOTE, '.system_generated', 'logs')
+        mkdirSync(transcript, { recursive: true })
+        writeFileSync(
+          join(transcript, 'transcript.jsonl'),
+          `${JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            created_at: new Date().toISOString(),
+            content: '<USER_REQUEST>Fixture</USER_REQUEST>',
+          })}\n`,
+        )
+        Object.assign(box.env, boardOnPath(box), { ANTIGRAVITY_APP_DATA_DIR: agyRoot })
+        const dir = stateFolder(box)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(
+          join(dir, 'wake-agy.json'),
+          JSON.stringify({
+            [REMOTE]: {
+              session: REMOTE,
+              name: 'Synthetic Antigravity',
+              pane: NODE_PANE,
+              cwd: box.dir,
+              workspace: 'w9',
+              workspaceLabel: 'Fixture',
+              argv: ['agy'],
+              slept_at: Date.now(),
+            },
+          }),
+        )
+      },
+      masterCfg: {
+        threads: true,
+        scheduleTickSec: 1,
+        workdesk: { ...fake.config, masters: { Board: key }, intervalSec: 1, routeNodeMasters: true },
+      },
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    await boardWhen(pair.master.url, b => b.items.some(item => item.key === key))
+    const masterDb = join(stateFolder(pair.master.box), 'board.db')
+    const beforeCollision = fake.calls('list_board_tasks').length
+    fake.write({ tasks: [task(1271)] })
+    await until(() => fake.calls('list_board_tasks').length >= beforeCollision + 2, 10_000)
+    expect(fake.calls('claim_task')).toHaveLength(0)
+    expect(rows(masterDb)).toHaveLength(0)
+    await node.proxy.cut('drop')
+    await pair.waitDevice(node.id, d => d.link?.state === 'offline')
+    const awake = { ...claudePane(node.box, REMOTE, NODE_PANE), agent: 'agy', workspace_id: 'w9', tab_id: 't1' }
+    const shell = {
+      pane_id: NODE_PANE,
+      cwd: node.box.dir,
+      workspace_id: 'w9',
+      tab_id: 't1',
+      label: '💤 Synthetic Antigravity',
+    }
+    const snapshot = (pane: object) => ({
+      result: {
+        snapshot: {
+          panes: [pane],
+          tabs: [{ tab_id: 't1', workspace_id: 'w9' }],
+          workspaces: [{ workspace_id: 'w9', label: 'Fixture' }],
+        },
+      },
+    })
+    const afterRun = { until: ['pane run'] }
+    const screen = ['● Done.', '────────────────', '> ', '────────────────', '? for shortcuts'].join('\n')
+    node.box.state({
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr transition on wake
+      'api snapshot': { ...snapshot(shell), ...afterRun, then: snapshot(awake) },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr transition on wake
+      'pane get': { result: { pane: shell }, ...afterRun, then: { result: { pane: awake } } },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr transition on wake
+      'agent get': { result: { agent: null }, ...afterRun, then: { result: { agent: awake } } },
+      'pane process-info': {
+        result: { process_info: { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: 'bash' }] } },
+      },
+      'tab create': { result: { tab: { tab_id: 't1' }, root_pane: { pane_id: NODE_PANE } } },
+      'agent read': { text: screen },
+      'pane read': { text: screen },
+      'pane run': { result: {} },
+      'pane send-keys': { result: {} },
+      'pane rename': { result: {} },
+      'agent prompt': { result: {} },
+    })
+    node.proc.send('refresh')
+    await boardWhen(node.url, b => b.items.some(item => item.key === REMOTE && item.sleeping))
+    const polls = fake.calls('list_board_tasks').length
+    await until(() => fake.calls('list_board_tasks').length >= polls + 2, 10_000)
+    expect(fake.calls('claim_task')).toHaveLength(0)
+    expect(rows(masterDb)).toHaveLength(0)
+
+    const message = `/api/session/${REMOTE}/message`
+    const replies: string[] = []
+    node.proxy.intercept = async (method, path, forward) => {
+      if (method !== 'POST' || path !== message) return null
+      const result = await forward()
+      if (result.ok) {
+        expect(await result.json()).toMatchObject({ ok: true })
+        return new Response('', { status: 502 })
+      }
+      replies.push(await result.clone().text())
+      return result
+    }
+    node.proxy.restore()
+    const prompts = () => node.box.calls().filter(call => call[0] === 'agent' && call[1] === 'prompt')
+    await until(() => prompts().length === 1, 12_000).catch(async (err: unknown) => {
+      throw new Error(
+        JSON.stringify({
+          replies: [...new Set(replies)],
+          claims: fake.calls('claim_task').length,
+          requests: node.proxy.requests.filter(req => req.includes('/message')).length,
+          schedules: (await board(pair.master.url)).schedules,
+          wakeCalls: node.box
+            .calls()
+            .filter(call => call[0] === 'pane' || call[0] === 'agent')
+            .slice(-16),
+        }),
+        { cause: err },
+      )
+    })
+    const held = await boardWhen(pair.master.url, b =>
+      b.schedules.some(e => e.key === key && e.why === 'delivery-unknown'),
+    )
+    expect(held.schedules.find(e => e.key === key)).toMatchObject({ workdeskAgy: true })
+    expect(prompts()[0]?.slice(0, 3)).toEqual(['agent', 'prompt', NODE_PANE])
+    expect(node.box.calls().filter(call => call[0] === 'pane' && call[1] === 'run')).toHaveLength(1)
+    pair.master.proc.kill()
+    await pair.master.proc.exited
+    const restarted = await serveBoard(pair.master.box, pair.masterConfig, pair.env)
+    const before = fake.calls('list_board_tasks').length
+    await until(() => fake.calls('list_board_tasks').length >= before + 2, 10_000)
+    await boardWhen(restarted.url, b => b.schedules.some(e => e.key === key && e.why === 'delivery-unknown'))
+    expect(fake.calls('claim_task')).toHaveLength(1)
+    expect(rows(masterDb)).toEqual([expect.objectContaining({ assignee: expect.stringContaining(key) })])
+    expect(prompts()).toHaveLength(1)
+    expect(node.proxy.requests.filter(req => req === `POST ${message}`)).toHaveLength(1)
   }, 60_000)
 
   test('the offline copy shows the node cards after a restart; its fsToken is nowhere', async () => {
