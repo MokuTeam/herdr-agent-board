@@ -1599,3 +1599,18 @@ button.swatch:active { transform: scale(0.88); }
   .card { touch-action: pan-y; user-select: text; -webkit-user-select: text; }
   .sheet-body, .sheet-title, .ql-body { user-select: text; -webkit-user-select: text; }
 }
+
+/* Report images keep the Markdown body mounted at its reading position. */
+.ql-body[hidden] { display: none; }
+.ql-gallery, .ql-strip { display: flex; align-items: center; gap: 6px; }
+.ql-gallery { border-top: 1px solid var(--separator); padding: 0 10px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ql-strip { flex: 1; min-width: 0; overflow-x: auto; padding: 8px 4px; overscroll-behavior: contain; }
+.ql-gallery button { color: inherit; background: transparent; border: 0; border-radius: 9px; cursor: pointer; }
+.ql-gallery > button { font-size: 20px; width: 34px; height: 38px; }
+.ql-gallery button:disabled { opacity: .35; cursor: default; }
+.ql-gallery button:enabled:hover { background: var(--separator); }
+.ql-strip button { flex: 0 0 112px; min-width: 0; padding: 4px; font: inherit; }
+.ql-strip button[aria-current] { box-shadow: inset 0 0 0 2px var(--accent); color: var(--accent); }
+.ql-strip img { width: 100%; height: clamp(24px, 7vh, 58px); object-fit: contain; border-radius: 5px; }
+.ql-strip span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.ql-caption { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }

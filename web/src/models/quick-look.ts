@@ -37,9 +37,16 @@ export interface HistoryReply {
 /** A search on its way, or what it found. */
 export type HistoryState = { loading: true } | HistoryReply
 
+export interface ReportGallery {
+  report: LookView
+  items: { path: string; caption: string; label: string }[]
+  index: number
+  origin: number
+}
+
 /** What the quick look shows a step of. */
 export type LookTarget =
-  | { kind: 'file'; path: string; line: number | null; key?: string | undefined }
+  | { kind: 'file'; path: string; line: number | null; key?: string | undefined; gallery?: ReportGallery }
   /** `cache`: the changes as last read. */
   | { kind: 'changes'; key: string; cache?: ChangesLook }
   | { kind: 'history'; key: string; cwd: string; query?: string; result?: HistoryState }
@@ -121,6 +128,7 @@ export interface QuickLookNav {
   open(target: LookTarget): void
   /** A step further, from what is on show. */
   push(target: LookTarget): void
+  selectImage(index: number): void
   /** A step back; false when there is none to go back to. */
   back(): boolean
   /** The step on show read anew (the changes). */
@@ -252,10 +260,25 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
       stack.push(target)
       void show()
     },
+    selectImage(index) {
+      const top = stack.at(-1)
+      if (top?.kind !== 'file' || !top.gallery || top.gallery.index === index) return
+      const item = top.gallery.items[index]
+      if (!item) return
+      stack[stack.length - 1] = { ...top, path: item.path, line: null, gallery: { ...top.gallery, index } }
+      void show()
+    },
     back() {
       if (stack.length < 2) return false
-      stack.pop()
-      void show()
+      const leaving = stack.pop()
+      const report = leaving?.kind === 'file' ? leaving.gallery?.report : undefined
+      if (report?.data && report.top === stack.at(-1)) {
+        ++seq
+        mode = 'view'
+        modeKind = 'markdown'
+        htmlTicket = null
+        shown(report.data)
+      } else void show()
       return true
     },
     refresh: () => void show(true),
