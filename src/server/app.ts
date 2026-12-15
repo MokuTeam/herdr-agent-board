@@ -2032,15 +2032,19 @@ export async function startServer({
       }),
       find: ref => {
         const items = board.items()
+        const sameRef = (i: (typeof items)[number], s: string): boolean =>
+          i.key === s ||
+          i.session === s ||
+          (i.agent === CODEX_AGENT && !!i.day && i.key.toLowerCase() === s.toLowerCase())
         let it =
           (ref.pane && items.find(i => i.pane === ref.pane)) ||
           (ref.session &&
-            (items.find(i => !i.device && (i.key === ref.session || i.session === ref.session)) ??
-              items.find(i => i.key === ref.session || i.session === ref.session))) ||
+            (items.find(i => !i.device && sameRef(i, ref.session as string)) ??
+              items.find(i => sameRef(i, ref.session as string)))) ||
           null
         let resolvedSession: string | undefined
         if (!it && !ref.pane && !ref.session && ref.workspace) {
-          const days = items.filter(i => i.day && !i.pane && !i.device && !i.sleeping)
+          const days = items.filter(i => i.day && i.agent !== CODEX_AGENT && !i.pane && !i.device && !i.sleeping)
           if (days.length === 1) {
             it = days[0] ?? null
             if (it) resolvedSession = it.key
@@ -2053,7 +2057,7 @@ export async function startServer({
         return {
           ...(it?.pane && { pane: it.pane }),
           ...(resolvedSession && { session: resolvedSession }),
-          ...(it?.agent === CODEX_AGENT && { agent: CODEX_AGENT }),
+          ...(it?.agent === CODEX_AGENT && it.day && !it.pane && { agent: CODEX_AGENT, day: true }),
           ...(it?.cwd && { cwd: it.cwd }),
           ...(configDir && { configDir }),
         }

@@ -801,13 +801,13 @@ export async function collect(
   // card is the day's, with no pane: its messages go to the day's inbox.
   const day = daySessionHere(cfg)
   const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
-  const dayCodexMeta = day?.provider === CODEX_AGENT ? (deps.codex.sessionMeta?.(day.session) ?? null) : null
-  const dayCodexValid =
-    day?.provider === CODEX_AGENT &&
-    (!dayCodexMeta || (!dayCodexMeta.subagent && dayCodexMeta.id.toLowerCase() === day.session.toLowerCase()))
-  const dayActive = day?.provider === 'claude' ? !!dayReg : dayCodexValid
+  const dayActive = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const sameSessionId = (a: string | null | undefined, b: string | null | undefined): boolean =>
+    !!a && !!b && a.toLowerCase() === b.toLowerCase()
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
-    !!day && dayActive && (session === day.session || (!session && !!day.pane && p.pane_id === day.pane))
+    day?.provider === 'claude' &&
+    dayActive &&
+    (sameSessionId(session, day.session) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
 
   // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
@@ -926,7 +926,8 @@ export async function collect(
     )
   }
 
-  if (day && dayActive && !seen.has(day.session)) {
+  const seenDay = !!day && (seen.has(day.session) || [...seen].some(k => k.toLowerCase() === day.session.toLowerCase()))
+  if (day && dayActive && !seenDay) {
     seen.add(day.session)
     if (day.provider === CODEX_AGENT) {
       const saved = cards.get(day.session)
@@ -941,7 +942,7 @@ export async function collect(
         workspace: dayWorkspace,
         agent: CODEX_AGENT,
         name: day.name || day.session.slice(0, 8),
-        cwd: day.cwd || dayCodexMeta?.cwd || '',
+        cwd: day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || '',
         status: working ? 'working' : 'idle',
         sleeping: false,
         focused: false,

@@ -449,16 +449,13 @@ const codexCaller = (): boolean => codexCallerOf(process.env, readCard)
 function codexSession(p: HerdrPane | undefined): (Session & { name: string }) | null {
   return codexSessionOf(p, process.env)
 }
-/** A pane-less root Codex day session confirmed by MokuPilot's day state and rollout metadata. */
+/** A pane-less Codex day session matching MokuPilot's running day state on this device. */
 function codexDaySession(id: string | undefined): (Session & { name: string }) | null {
-  const day = runningCodexDay(id, {
-    disabled: cfg.mokupilot === false,
-    rolloutMeta: sid => deps.codex.sessionMeta?.(sid) ?? null,
-  })
+  const day = runningCodexDay(id, { disabled: cfg.mokupilot === false })
   if (!day) return null
   const card = readCard(day.session)
   const name = (typeof card?.name === 'string' && card.name) || day.name || day.session.slice(0, 8)
-  const cwd = day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || process.cwd()
+  const cwd = day.cwd || process.cwd()
   return { key: day.session, cwd, name, pane: undefined }
 }
 const agyCaller = (): boolean => agyCallerOf(process.env, readCard)
@@ -5035,8 +5032,8 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   const { threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
     const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    if (runningDay()?.session === s.key) {
-      const item = (await sessions().catch(() => [])).find(i => i.key === s?.key && i.day)
+    if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
+      const item = (await sessions().catch(() => [])).find(i => i.key.toLowerCase() === s?.key.toLowerCase() && i.day)
       if (item) s = { key: item.key, name: item.name || s.name, cwd: item.cwd }
     }
   }

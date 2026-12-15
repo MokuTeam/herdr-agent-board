@@ -119,7 +119,7 @@ export async function cachedCodexModels(root = codexRoot()): Promise<Record<stri
 export function createCodexHome(root = codexRoot()): CodexHome {
   const files = new Map<string, string>()
   const cache = new Map<string, { mtimeMs: number; size: number; info: TranscriptInfo }>()
-  const metaCache = new Map<string, { mtimeMs: number; size: number; meta: CodexSessionMeta | null }>()
+  const metaCache = new Map<string, { size: number; meta: CodexSessionMeta | null }>()
   let scannedAt = -Infinity
 
   function discover(dir: string, depth = 0): void {
@@ -204,9 +204,10 @@ export function createCodexHome(root = codexRoot()): CodexHome {
     if (!found) return null
     const { file, st } = found
     const hit = metaCache.get(file)
-    if (hit?.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.meta
+    // Line 1 (session_meta) is immutable once written; only re-read if truncated or previously null and now larger.
+    if (hit && st.size >= hit.size && (hit.meta !== null || st.size === hit.size)) return hit.meta
     const meta = parseCodexMeta(readFirstLine(file))
-    metaCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, meta })
+    metaCache.set(file, { size: st.size, meta })
     return meta
   }
 

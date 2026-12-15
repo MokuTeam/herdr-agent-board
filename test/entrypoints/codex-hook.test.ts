@@ -357,7 +357,7 @@ test('Codex gets MCP-first brief when agent-board is in config.toml (#911); boar
   expect(disabled).not.toContain("agent-board` MCP server's tools")
 })
 
-function writeCodexDay(box: Sandbox, session: string, opts: { subagent?: boolean; codexHome?: string } = {}): void {
+function writeCodexDay(box: Sandbox, session: string, opts: { withMcp?: boolean } = {}): void {
   const dayDir = join(box.env.HOME as string, '.meeting-copilot', 'day', dayName(new Date()))
   mkdirSync(dayDir, { recursive: true })
   writeFileSync(
@@ -371,52 +371,55 @@ function writeCodexDay(box: Sandbox, session: string, opts: { subagent?: boolean
       ended_at: null,
     }),
   )
-  const codexHome = opts.codexHome ?? join(box.env.HOME as string, '.codex')
-  const sessDir = join(codexHome, 'sessions', '2026', '12', '15')
-  mkdirSync(sessDir, { recursive: true })
-  writeFileSync(
-    join(sessDir, `rollout-2026-12-15T10-00-00-${session}.jsonl`),
-    `${JSON.stringify({
-      type: 'session_meta',
-      payload: {
-        id: session,
-        cwd: 'C:\\Work',
-        ...(opts.subagent ? { source: { subagent: 'review' } } : { source: 'cli' }),
-      },
-    })}\n`,
-  )
+  if (opts.withMcp) {
+    const codexHome = join(box.env.HOME as string, '.codex')
+    mkdirSync(codexHome, { recursive: true })
+    writeFileSync(join(codexHome, 'config.toml'), '[mcp_servers.agent-board]\nurl = "http://127.0.0.1:9/mcp"\n')
+  }
 }
 
-test('pane-less confirmed Codex day gets briefed, clears ask/pin, and tracks lastPromptAt/lastStopAt without herdr', async () => {
+test('pane-less Codex day gets CLI-only brief (even when agent-board MCP is in config.toml), clears ask/pin, and tracks lastPromptAt/lastStopAt', async () => {
   const box = await sandbox()
   configure(box)
-  writeCodexDay(box, ID)
+  writeCodexDay(box, ID, { withMcp: true })
   const out = JSON.parse(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: '' }))
   expect(out.hookSpecificOutput.additionalContext).toContain('every Codex session')
-  expect(out.hookSpecificOutput.additionalContext).toContain(`board --session ${ID}`)
+  expect(out.hookSpecificOutput.additionalContext).toContain('board send')
+  expect(out.hookSpecificOutput.additionalContext).toContain('not the `agent-board` MCP server')
+  expect(out.hookSpecificOutput.additionalContext).not.toContain("agent-board` MCP server's tools")
   expect(box.calls()).toEqual([])
   expect(readCard(box)).toMatchObject({ briefV: CODEX_BRIEF_VERSION })
 
   putCard(box, { ...readCard(box), ask: 'Push?', askSince: 1, pin: 'me' })
-  expect(await hook(box, 'UserPromptSubmit', '[board reminder] check CI', { HERDR_PANE_ID: '' })).toBe('')
+  expect(
+    await hook(box, 'UserPromptSubmit', '[board reminder] check CI', {
+      HERDR_PANE_ID: '',
+      CODEX_THREAD_ID: ID.toUpperCase(),
+    }),
+  ).toBe('')
   expect(readCard(box)).toMatchObject({ ask: 'Push?', lastPromptAt: expect.any(Number) })
   expect(readCard(box)?.pin).toBeUndefined()
 
   expect(await hook(box, 'UserPromptSubmit', 'yes', { HERDR_PANE_ID: '' })).toBe('')
   expect(readCard(box)?.ask).toBeUndefined()
 
+  putCard(box, { ...readCard(box), wait: 'CI' })
+  const waitOut = JSON.parse(await hook(box, 'UserPromptSubmit', 'next', { HERDR_PANE_ID: '' }))
+  expect(waitOut.hookSpecificOutput.additionalContext).toContain('board doing / done / wait')
+  expect(waitOut.hookSpecificOutput.additionalContext).not.toContain('card op doing')
+
   expect(await hook(box, 'Stop', '', { HERDR_PANE_ID: '' })).toBe('')
   expect(readCard(box)?.lastStopAt).toEqual(expect.any(Number))
   expect(box.calls()).toEqual([])
 })
 
-test('pane-less Codex child or unconfirmed id stays silent and CLI refuses it while accepting confirmed day', async () => {
+test('pane-less Codex works without .codex/sessions while child or mismatched id fails in hook and CLI', async () => {
   const box = await sandbox()
   configure(box)
   writeCodexDay(box, ID)
   const childId = '01a15a8a-bd97-7701-a7f7-401e4bec3199'
 
-  // Child id or mismatched CODEX_THREAD_ID or subagent rollout stays silent in hook.
+  // Child id or mismatched CODEX_THREAD_ID stays silent in hook.
   expect(
     await hook(
       box,
@@ -433,11 +436,11 @@ test('pane-less Codex child or unconfirmed id stays silent and CLI refuses it wh
   expect(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: '', CODEX_THREAD_ID: childId })).toBe('')
   expect(box.calls()).toEqual([])
 
-  // CLI without HERDR_PANE_ID resolves the confirmed Codex day, refuses child/unconfirmed id,
-  // and keeps Claude child isolation.
+  // CLI without HERDR_PANE_ID resolves the matching Codex day without touching .codex/sessions/,
+  // refuses child/unconfirmed id, and keeps Claude child isolation.
   const ok = await box.run('cli', {
     args: ['doing', 'Codex day'],
-    env: { CODEX_THREAD_ID: ID, HERDR_PANE_ID: '' },
+    env: { CODEX_THREAD_ID: ID.toUpperCase(), HERDR_PANE_ID: '' },
   }).exited
   expect(ok.code).toBe(0)
   expect(readCard(box)?.doing).toBe('Codex day')
@@ -457,20 +460,6 @@ test('pane-less Codex child or unconfirmed id stays silent and CLI refuses it wh
   expect(claudeChild.code).toBe(0)
   expect(JSON.parse(readFileSync(join(box.cards, 'claude-child.json'), 'utf8')).doing).toBe('Claude child')
   expect(readCard(box)?.doing).toBe('Codex day')
-})
-
-test('subagent rollout invalidates a pane-less Codex day for both hook and CLI', async () => {
-  const box = await sandbox()
-  configure(box)
-  writeCodexDay(box, ID, { subagent: true })
-  expect(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: '' })).toBe('')
-  expect(readCard(box)).toBeNull()
-  const cliRes = await box.run('cli', {
-    args: ['doing', 'should fail'],
-    env: { CODEX_THREAD_ID: ID, HERDR_PANE_ID: '' },
-  }).exited
-  expect(cliRes.code).toBe(1)
-  expect(readCard(box)).toBeNull()
 })
 
 test('Codex inside a herdr pane keeps the pane check even while a Codex day runs', async () => {

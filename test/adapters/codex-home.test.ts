@@ -116,6 +116,23 @@ test('parseCodexMeta and sessionMeta distinguish root rollouts from subagents an
   const home = createCodexHome(root)
   expect(home.sessionMeta?.(ID)).toEqual({ id: ID, cwd, subagent: false })
   expect(home.sessionMeta?.(childId)).toEqual({ id: childId, cwd, subagent: true })
+
+  // Growing active rollout reuses cached sessionMeta without re-reading line 1.
+  writeFileSync(
+    file,
+    `${JSON.stringify({ type: 'session_meta', payload: { id: ID, cwd: 'C:\\Changed', source: 'subagent' } })}\n${'{"type":"response_item"}\n'}`,
+  )
+  expect(home.sessionMeta?.(ID)).toEqual({ id: ID, cwd, subagent: false })
+
+  // Initially empty rollout (`null`) re-reads once a valid header is appended.
+  const lateId = '01a15a8a-bd97-7701-a7f7-401e4bec3150'
+  const lateFile = join(root, 'sessions', '2026', '10', '20', `rollout-2026-10-20T09-01-00-${lateId}.jsonl`)
+  writeFileSync(lateFile, '')
+  const lateHome = createCodexHome(root)
+  expect(lateHome.sessionMeta?.(lateId)).toBeNull()
+  writeFileSync(lateFile, `${JSON.stringify({ type: 'session_meta', payload: { id: lateId, cwd, source: 'cli' } })}\n`)
+  expect(lateHome.sessionMeta?.(lateId)).toEqual({ id: lateId, cwd, subagent: false })
+
   expect(
     parseCodexMeta(JSON.stringify({ type: 'session_meta', payload: { id: childId, source: 'subagent' } })),
   ).toEqual({

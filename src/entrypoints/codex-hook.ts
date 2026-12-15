@@ -1,8 +1,7 @@
 // Installed only in Codex's hooks.json. A pane's reported identity gates all card writes inside
-// herdr; outside herdr, only a confirmed MokuPilot Codex day session gets a card and brief.
+// herdr; outside herdr, only a running MokuPilot Codex day session gets a card and brief.
 // A SessionStart racing herdr's identity hook is briefed on its first UserPromptSubmit instead.
 import { type CardPatch, readCard, writeCard } from '../adapters/cards.ts'
-import { createCodexHome } from '../adapters/codex-home.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -47,10 +46,7 @@ async function main(): Promise<void> {
       }).catch(() => {})
   } else {
     const raw = readConfigFile()
-    const day = runningCodexDay(sid, {
-      disabled: raw?.mokupilot === false,
-      rolloutMeta: id => createCodexHome().sessionMeta?.(id) ?? null,
-    })
+    const day = runningCodexDay(sid, { disabled: raw?.mokupilot === false })
     if (!day) return
     key = day.session
     if (event === 'Stop') {
@@ -86,7 +82,7 @@ async function main(): Promise<void> {
     const presence = presenceForBrief(cfg) ?? via.presence
     const cwd = typeof input.cwd === 'string' ? input.cwd : ''
     const threads = threadsConfig(cfg.threads) ?? threadsConfig(via.threads)
-    const mcp = boardMcpRegistered('codex', { rawConfig: readConfigFile() })
+    const mcp = !!pane && boardMcpRegistered('codex', { rawConfig: readConfigFile() })
     if (mcp) {
       const team = teamConfig(cfg.team) !== null || via.team
       context = brief(cfg, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
@@ -95,11 +91,14 @@ async function main(): Promise<void> {
         session: key,
       })
     } else {
+      const sendNote = pane
+        ? `Use \`board --session ${key} <command>\` for the commands above, so a tool's shell targets this session even when it does not inherit the pane environment.`
+        : `Send messages and list sessions with the \`board\` CLI from the shell (\`board agents\`, \`board send <name|key> "<text>"\`), not the \`agent-board\` MCP server (HTTP MCP cannot identify a Codex session outside herdr). \`CODEX_THREAD_ID\` identifies this session automatically, or pass \`board --session ${key} <command>\`.`
       context = [
         brief(cfg, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
           workdeskSession: key,
         }),
-        `Use \`board --session ${key} <command>\` for the commands above, so a tool's shell targets this session even when it does not inherit the pane environment.`,
+        sendNote,
       ].join('\n')
     }
     // The presence a node's master last said, when it has not been heard from for a while: its age.
@@ -110,7 +109,7 @@ async function main(): Promise<void> {
     else if (card?.presenceSeen !== undefined) patch.presenceSeen = ''
   } else {
     let mcp: boolean | undefined
-    const isMcp = (): boolean => (mcp ??= boardMcpRegistered('codex', { rawConfig: readConfigFile() }))
+    const isMcp = (): boolean => (mcp ??= !!pane && boardMcpRegistered('codex', { rawConfig: readConfigFile() }))
     if (card?.wait) context = waitReminder(card, isMcp())
     const news = presenceNews(card, isMcp)
     if (news) {

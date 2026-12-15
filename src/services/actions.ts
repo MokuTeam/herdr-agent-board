@@ -765,7 +765,8 @@ async function sendAnyway(pane: string, kind: string, text: string, name: string
  */
 function toDay(item: Item, text: string): ActionResult {
   const day = runningDay()
-  if (!day || day.session !== item.session) return { ok: false, error: t('err.dayOver', { name: item.name }) }
+  if (!day || !item.session || day.session.toLowerCase() !== item.session.toLowerCase())
+    return { ok: false, error: t('err.dayOver', { name: item.name }) }
   try {
     reportToDay(day.folder, boardNotice(text) ? 'agent board' : 'the user, on the agent board', text)
     return { ok: true }

@@ -51,6 +51,8 @@ export interface Caller {
   session?: string
   /** The session's agent kind when known (`codex`, `claude`, ...). */
   agent?: string
+  /** True when this caller is a MokuPilot day session. */
+  day?: boolean
   /** The folder the child runs in: the session's, when the board knows it. */
   cwd?: string
   /** The session's Claude folder as its hooks reported it: its profile, which `spawn` keeps. */
@@ -674,7 +676,7 @@ export function callerEnv(
   }
   if (caller?.pane) env.HERDR_PANE_ID = caller.pane
   if (caller?.session) {
-    if (caller.agent === CODEX_AGENT) env.CODEX_THREAD_ID = caller.session
+    if (caller.agent === CODEX_AGENT && caller.day && !caller.pane) env.CODEX_THREAD_ID = caller.session
     else env.CLAUDE_CODE_SESSION_ID = caller.session
   }
   if (caller?.configDir) env.CLAUDE_CONFIG_DIR = caller.configDir

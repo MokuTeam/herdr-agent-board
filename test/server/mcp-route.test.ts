@@ -23,7 +23,7 @@ function routes() {
       : ref.session === 'day-1'
         ? { cwd: '/work/day', configDir: '/home/day/.claude' }
         : ref.session === 'codex-day-1'
-          ? { agent: 'codex', cwd: 'C:\\Work' }
+          ? { agent: 'codex', day: true, cwd: 'C:\\Work' }
           : ref.workspace === 'w12'
             ? { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude' }
             : null
@@ -70,7 +70,7 @@ describe('/mcp', () => {
       { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work', workspace: 'w0' },
       { pane: 'p1', session: 'anna-1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' },
       { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude', workspace: 'w12' },
-      { session: 'codex-day-1', agent: 'codex', cwd: 'C:\\Work' },
+      { session: 'codex-day-1', agent: 'codex', day: true, cwd: 'C:\\Work' },
       { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude', workspace: 'w12' },
       { workspace: 'w99' },
       { session: 'pane-w2:p9' },
