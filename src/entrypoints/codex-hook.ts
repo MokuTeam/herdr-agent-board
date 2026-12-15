@@ -1,11 +1,14 @@
-// Installed only in Codex's hooks.json. A pane's reported identity gates all card writes;
-// a SessionStart racing herdr's identity hook is briefed on its first UserPromptSubmit instead.
+// Installed only in Codex's hooks.json. A pane's reported identity gates all card writes inside
+// herdr; outside herdr, only a confirmed MokuPilot Codex day session gets a card and brief.
+// A SessionStart racing herdr's identity hook is briefed on its first UserPromptSubmit instead.
 import { type CardPatch, readCard, writeCard } from '../adapters/cards.ts'
+import { createCodexHome } from '../adapters/codex-home.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { boardMcpRegistered } from '../adapters/mcp-register.ts'
+import { runningCodexDay } from '../adapters/mokupilot-day.ts'
 import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
@@ -23,26 +26,52 @@ async function main(): Promise<void> {
   if (event !== 'SessionStart' && event !== 'UserPromptSubmit' && event !== 'Stop') return
   const sid = input.session_id
   const pane = process.env.HERDR_PANE_ID
-  if (!pane || typeof sid !== 'string' || !isCodexSession(sid)) return
+  if (typeof sid !== 'string' || !isCodexSession(sid)) return
   const own = process.env.CODEX_THREAD_ID
-  if (own && own !== sid) return
-  const raw = event !== 'SessionStart' ? readConfigFile() : null
-  const trackTurn = raw && threadTurnsEnabled(raw)
-  if (event === 'Stop' && !trackTurn) return
-  const agent = await agentGet(pane, 2000)
-  if (agent?.kind !== CODEX_AGENT || agent.session !== sid) return
-  if (event === 'Stop') {
-    if (raw) await threadTurn(raw, sid, 'stop', pane, Date.now(), {}).catch(() => {})
-    return
+  if (own && own.toLowerCase() !== sid.toLowerCase()) return
+
+  let key = sid
+  if (pane) {
+    const raw = event !== 'SessionStart' ? readConfigFile() : null
+    const trackTurn = raw && threadTurnsEnabled(raw)
+    if (event === 'Stop' && !trackTurn) return
+    const agent = await agentGet(pane, 2000)
+    if (agent?.kind !== CODEX_AGENT || agent.session !== sid) return
+    if (event === 'Stop') {
+      if (raw) await threadTurn(raw, sid, 'stop', pane, Date.now(), {}).catch(() => {})
+      return
+    }
+    if (raw && trackTurn && event === 'UserPromptSubmit')
+      await threadTurn(raw, sid, 'start', pane, Date.now(), {
+        prompt: typeof input.prompt === 'string' ? input.prompt : '',
+      }).catch(() => {})
+  } else {
+    const raw = readConfigFile()
+    const day = runningCodexDay(sid, {
+      disabled: raw?.mokupilot === false,
+      rolloutMeta: id => createCodexHome().sessionMeta?.(id) ?? null,
+    })
+    if (!day) return
+    key = day.session
+    if (event === 'Stop') {
+      writeCard(key, { lastStopAt: Date.now() })
+      return
+    }
   }
-  if (raw && trackTurn && event === 'UserPromptSubmit')
-    await threadTurn(raw, sid, 'start', pane, Date.now(), {
-      prompt: typeof input.prompt === 'string' ? input.prompt : '',
-    }).catch(() => {})
-  const card = readCard(sid)
+
+  const card = readCard(key)
   const patch: CardPatch = {}
   const parentClaude = process.env.CLAUDE_CODE_SESSION_ID || false
   if (card?.codexParentClaude !== parentClaude) patch.codexParentClaude = parentClaude
+  if (!pane && event === 'UserPromptSubmit') patch.lastPromptAt = Date.now()
+  if (
+    !pane &&
+    event === 'SessionStart' &&
+    typeof card?.lastPromptAt === 'number' &&
+    card.lastPromptAt > 0 &&
+    !(typeof card.lastStopAt === 'number' && card.lastStopAt >= card.lastPromptAt)
+  )
+    patch.lastStopAt = Date.now()
   if (event === 'UserPromptSubmit' && (card?.pin || card?.ask)) {
     Object.assign(patch, { pin: '', pinAt: '', pinBusy: '' })
     if (!isNotice(input.prompt)) Object.assign(patch, { ask: '', askSince: '' })
@@ -63,14 +92,14 @@ async function main(): Promise<void> {
       context = brief(cfg, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
         mcp: true,
         team,
-        session: sid,
+        session: key,
       })
     } else {
       context = [
         brief(cfg, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
-          workdeskSession: sid,
+          workdeskSession: key,
         }),
-        `Use \`board --session ${sid} <command>\` for the commands above, so a tool's shell targets this session even when it does not inherit the pane environment.`,
+        `Use \`board --session ${key} <command>\` for the commands above, so a tool's shell targets this session even when it does not inherit the pane environment.`,
       ].join('\n')
     }
     // The presence a node's master last said, when it has not been heard from for a while: its age.
@@ -89,7 +118,7 @@ async function main(): Promise<void> {
       patch.presenceSeen = news.seen
     }
   }
-  if (Object.keys(patch).length) writeCard(sid, patch)
+  if (Object.keys(patch).length) writeCard(key, patch)
   if (context) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }))
 }
 

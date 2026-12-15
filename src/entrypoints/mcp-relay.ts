@@ -20,12 +20,18 @@ export interface HttpRelayOptions {
 }
 
 /** The caller's headers: the herdr pane when running in one, else session and workspace from env (or --session), else none (the owner). */
-export function httpRelayHeaders(env: Env, session?: string): Record<string, string> {
+export function httpRelayHeaders(
+  env: Env,
+  session?: string,
+  opts?: { confirmCodex?: (id: string) => boolean },
+): Record<string, string> {
   if (!session && env.HERDR_PANE_ID) return { [PANE_HEADER]: env.HERDR_PANE_ID }
   const ws = env.HERDR_WORKSPACE_ID?.trim()
   const workspace = ws ? { [WORKSPACE_HEADER]: ws } : {}
   if (session) return { [SESSION_HEADER]: session, ...workspace }
-  const sid = (env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CODEX_THREAD_ID)?.trim()
+  const codex = env.CODEX_THREAD_ID?.trim()
+  if (codex && opts?.confirmCodex?.(codex)) return { [SESSION_HEADER]: codex, ...workspace }
+  const sid = (env.CLAUDE_CODE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID)?.trim()
   if (sid) return { [SESSION_HEADER]: sid, ...workspace }
   return workspace
 }

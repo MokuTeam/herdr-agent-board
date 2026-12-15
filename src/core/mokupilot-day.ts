@@ -12,40 +12,59 @@
 // Typing into its pane would reach MokuPilot's console, not the session: messages go to the inbox.
 // Pure: what the files say, read and written by adapters/mokupilot-day.ts.
 import { SAFE_NAME } from './call-agent.ts'
+import { CODEX_AGENT, isCodexSession } from './codex.ts'
+
+export type DayProvider = 'claude' | 'codex'
 
 /** The running day's session as its state.json says. */
 export interface DaySession {
-  /** Its Claude session id. */
+  /** Its agent harness: Claude Code or Codex. */
+  provider: DayProvider
+  /** Its Claude session id or Codex thread id. */
   session: string
   /** The herdr pane MokuPilot runs in, '' when it does not say. */
   pane: string
+  /** Its working folder from state.json, '' when absent. */
+  cwd: string
+  /** The name MokuPilot gave the day in state.json, '' when absent. */
+  name: string
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
   typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 
+const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+
 /** A herdr pane id as herdr writes it (`wP:p9N`), else ''. */
 const paneId = (v: unknown): string =>
   typeof v === 'string' && /^[A-Za-z0-9:_-]{1,64}$/.test(v.trim()) ? v.trim() : ''
 
-/** The day a state.json says runs, null for none: not Claude's, no session yet, or ended. */
+/** The day a state.json says runs, null for none: not Claude or Codex, no session yet, or ended. */
 export function parseDayState(raw: unknown): DaySession | null {
   const d = rec(raw)
-  if (d?.provider !== 'claude') return null
+  if (!d) return null
+  const provider = d.provider
+  if (provider !== 'claude' && provider !== CODEX_AGENT) return null
   const session = typeof d.fork_session === 'string' ? d.fork_session : ''
-  if (!SAFE_NAME.test(session)) return null
+  if (provider === CODEX_AGENT ? !isCodexSession(session) : !SAFE_NAME.test(session)) return null
   if (d.ended_at !== undefined && d.ended_at !== null) return null
-  return { session, pane: paneId(d.herdr_pane) }
+  return {
+    provider,
+    session,
+    pane: paneId(d.herdr_pane),
+    cwd: text(d.cwd, 1000),
+    name: text(d.name, 60),
+  }
 }
 
-/** The ids in a state.json list that may be Claude session ids, in order, each once. */
+/** The ids in a state.json list that may be session ids, in order, each once. */
 const ids = (v: unknown): string[] =>
   Array.isArray(v) ? [...new Set(v.filter((s): s is string => typeof s === 'string' && SAFE_NAME.test(s)))] : []
 
 /**
- * The conversations a running Claude day had before the one it runs now (#403): `rotated_from`,
+ * The conversations a running day had before the one it runs now (#403): `rotated_from`,
  * which MokuPilot extends each time it rotates the day into a new conversation, oldest first. []
- * for a state.json that is no running Claude day, or a terminal day (its session is the owner's).
+ * for a state.json that is no running day, or a terminal day (its session is the owner's).
  */
 export function rotatedFrom(raw: unknown): string[] {
   const day = parseDayState(raw)
@@ -54,13 +73,19 @@ export function rotatedFrom(raw: unknown): string[] {
 }
 
 /**
- * The conversations of an earlier day that the next day follows on from (#403): a Claude day that
+ * The conversations of an earlier day that the next day follows on from (#403): a day that
  * MokuPilot ran as its own agent (`mode: agent`; a terminal day's session is the owner's own) and
  * that has ended, its rotated ones first, then its last. [] for any other.
  */
 export function endedAgentDay(raw: unknown): string[] {
   const d = rec(raw)
-  if (d?.provider !== 'claude' || d.mode !== 'agent' || d.ended_at === undefined || d.ended_at === null) return []
+  if (
+    (d?.provider !== 'claude' && d?.provider !== CODEX_AGENT) ||
+    d.mode !== 'agent' ||
+    d.ended_at === undefined ||
+    d.ended_at === null
+  )
+    return []
   return ids([...(Array.isArray(d.rotated_from) ? d.rotated_from : []), d.fork_session])
 }
 
@@ -81,7 +106,6 @@ export function parsePiDay(raw: unknown): PiDay | null {
   const session = typeof d.fork_session === 'string' ? d.fork_session : ''
   if (!SAFE_NAME.test(session)) return null
   if (d.ended_at !== undefined && d.ended_at !== null) return null
-  const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
   return { session, cwd: text(d.cwd, 1000), name: text(d.name, 60) }
 }
 

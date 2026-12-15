@@ -349,6 +349,16 @@ describe('the caller in the env', () => {
       HERDR_WORKSPACE_ID: 'w12',
     })
   })
+
+  test('a Codex caller gets CODEX_THREAD_ID, never CLAUDE_CODE_SESSION_ID', () => {
+    expect(callerEnv(board, { session: 'codex-day-1', agent: 'codex' })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CODEX_THREAD_ID: 'codex-day-1',
+      BOARD_MCP_CALLER: '1',
+    })
+  })
 })
 
 describe('the child', () => {

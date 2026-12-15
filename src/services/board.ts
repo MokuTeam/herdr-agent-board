@@ -800,9 +800,14 @@ export async function collect(
   // where herdr sees it; typing there reaches MokuPilot's console, not the session, so that pane's
   // card is the day's, with no pane: its messages go to the day's inbox.
   const day = daySessionHere(cfg)
-  const dayReg = day ? live.get(day.session)?.session : undefined
+  const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
+  const dayCodexMeta = day?.provider === CODEX_AGENT ? (deps.codex.sessionMeta?.(day.session) ?? null) : null
+  const dayCodexValid =
+    day?.provider === CODEX_AGENT &&
+    (!dayCodexMeta || (!dayCodexMeta.subagent && dayCodexMeta.id.toLowerCase() === day.session.toLowerCase()))
+  const dayActive = day?.provider === 'claude' ? !!dayReg : dayCodexValid
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
-    !!day && !!dayReg && (session === day.session || (!session && !!day.pane && p.pane_id === day.pane))
+    !!day && dayActive && (session === day.session || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
 
   // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
@@ -921,25 +926,50 @@ export async function collect(
     )
   }
 
-  if (day && dayReg && !seen.has(day.session)) {
+  if (day && dayActive && !seen.has(day.session)) {
     seen.add(day.session)
-    add({
-      key: day.session,
-      session: day.session,
-      pane: null,
-      workspace: dayWorkspace,
-      agent: 'claude',
-      name: dayReg.name || day.session.slice(0, 8),
-      cwd: dayReg.cwd ?? '',
-      status: dayReg.status === 'busy' ? 'working' : 'idle',
-      sleeping: false,
-      focused: false,
-      activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
-      alive: true,
-      since: numberOf(dayReg.startedAt) ?? null,
-      pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
-      day: true,
-    })
+    if (day.provider === CODEX_AGENT) {
+      const saved = cards.get(day.session)
+      const working =
+        typeof saved?.lastPromptAt === 'number' &&
+        saved.lastPromptAt > 0 &&
+        !(typeof saved.lastStopAt === 'number' && saved.lastStopAt >= saved.lastPromptAt)
+      add({
+        key: day.session,
+        session: day.session,
+        pane: null,
+        workspace: dayWorkspace,
+        agent: CODEX_AGENT,
+        name: day.name || day.session.slice(0, 8),
+        cwd: day.cwd || dayCodexMeta?.cwd || '',
+        status: working ? 'working' : 'idle',
+        sleeping: false,
+        focused: false,
+        activity: Math.max(saved?.lastPromptAt ?? 0, saved?.lastStopAt ?? 0, saved?.updatedAt ?? 0),
+        alive: true,
+        since: null,
+        pipe: '',
+        day: true,
+      })
+    } else if (dayReg) {
+      add({
+        key: day.session,
+        session: day.session,
+        pane: null,
+        workspace: dayWorkspace,
+        agent: 'claude',
+        name: dayReg.name || day.session.slice(0, 8),
+        cwd: dayReg.cwd ?? '',
+        status: dayReg.status === 'busy' ? 'working' : 'idle',
+        sleeping: false,
+        focused: false,
+        activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
+        alive: true,
+        since: numberOf(dayReg.startedAt) ?? null,
+        pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
+        day: true,
+      })
+    }
   }
 
   // The owner's service agents (#819, core/team-services.ts): a card each with no pane, only while

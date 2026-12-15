@@ -188,6 +188,7 @@ import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
 import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
+import { runningCodexDay } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
@@ -448,6 +449,18 @@ const codexCaller = (): boolean => codexCallerOf(process.env, readCard)
 function codexSession(p: HerdrPane | undefined): (Session & { name: string }) | null {
   return codexSessionOf(p, process.env)
 }
+/** A pane-less root Codex day session confirmed by MokuPilot's day state and rollout metadata. */
+function codexDaySession(id: string | undefined): (Session & { name: string }) | null {
+  const day = runningCodexDay(id, {
+    disabled: cfg.mokupilot === false,
+    rolloutMeta: sid => deps.codex.sessionMeta?.(sid) ?? null,
+  })
+  if (!day) return null
+  const card = readCard(day.session)
+  const name = (typeof card?.name === 'string' && card.name) || day.name || day.session.slice(0, 8)
+  const cwd = day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || process.cwd()
+  return { key: day.session, cwd, name, pane: undefined }
+}
 const agyCaller = (): boolean => agyCallerOf(process.env, readCard)
 function agySession(p: HerdrPane | undefined): (Session & { name: string }) | null {
   return agySessionOf(p, process.env, id => deps.agy.rootSession(id))
@@ -581,6 +594,10 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
     const codex = codexSession(reported)
     if (codex) return codex
   }
+  if (fromCodex && !pane) {
+    const day = codexDaySession(process.env.CODEX_THREAD_ID)
+    if (day) return day
+  }
   if (fromAgy && pane) {
     reported = await paneOf(pane)
     const agy = agySession(reported)
@@ -609,7 +626,13 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
 
 /** The session running this command, { key, name }, or null outside one. */
 function ownSession(): Promise<SessionRef | null> {
-  return ownSessionOf({ env: process.env, paneOf, readCard, nameOf: key => liveSessions().get(key)?.session.name })
+  return ownSessionOf({
+    env: process.env,
+    paneOf,
+    readCard,
+    nameOf: key => liveSessions().get(key)?.session.name,
+    codexDayOf: codexDaySession,
+  })
 }
 
 /** The node session (key and lane) for forwarded commands; called only while `node` is configured. */
@@ -4936,7 +4959,9 @@ async function mcpCommand(): Promise<void> {
     const { boardMcpUrl } = await import('../core/mcp-register.ts')
     const relay = createHttpRelay({
       url: boardMcpUrl(loadConfig().port),
-      headers: httpRelayHeaders(process.env, target),
+      headers: httpRelayHeaders(process.env, target, {
+        confirmCodex: id => codexCaller() && !!codexDaySession(id),
+      }),
     })
     await serve(relay, process.stdin, line => process.stdout.write(line))
     return

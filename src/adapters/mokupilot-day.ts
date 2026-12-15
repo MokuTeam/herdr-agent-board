@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { CODEX_AGENT, type CodexSessionMeta, isCodexSession } from '../core/codex.ts'
 import {
   type DaySession,
   dayName,
@@ -14,7 +15,7 @@ import {
   reportName,
   rotatedFrom,
 } from '../core/mokupilot-day.ts'
-
+import { readConfigFile } from './config-file.ts'
 import { mokupilotHere } from './mokupilot-call.ts'
 
 export type { PiDay }
@@ -36,11 +37,39 @@ export function runningDay({
 } = {}): (DaySession & { folder: string }) | null {
   const folder = join(root, dayName(now))
   try {
-    const day = parseDayState(JSON.parse(readFileSync(join(folder, 'state.json'), 'utf8')))
+    const raw = readFileSync(join(folder, 'state.json'), 'utf8').replace(/^\uFEFF/, '')
+    const day = parseDayState(JSON.parse(raw))
     return day && { ...day, folder }
   } catch {
     return null
   }
+}
+
+/**
+ * Confirm a pane-less Codex thread id belongs to today's running MokuPilot Codex day and is not a
+ * subagent rollout. Null when MokuPilot is disabled, no Codex day runs, or the id does not match.
+ */
+export function runningCodexDay(
+  session: string | undefined,
+  {
+    root = dayRoot(),
+    now = new Date(),
+    disabled = readConfigFile()?.mokupilot === false,
+    rolloutMeta,
+  }: {
+    root?: string
+    now?: Date
+    disabled?: boolean
+    rolloutMeta?: (id: string) => CodexSessionMeta | null
+  } = {},
+): (DaySession & { folder: string }) | null {
+  if (disabled || !session || !isCodexSession(session)) return null
+  const day = runningDay({ root, now })
+  if (!day || day.provider !== CODEX_AGENT) return null
+  if (day.session.toLowerCase() !== session.toLowerCase()) return null
+  const meta = rolloutMeta ? rolloutMeta(day.session) : null
+  if (meta && (meta.subagent || meta.id.toLowerCase() !== day.session.toLowerCase())) return null
+  return day
 }
 
 /**
@@ -55,7 +84,7 @@ export function dayPredecessors(
 ): string[] | null {
   const read = (folder: string): unknown => {
     try {
-      return JSON.parse(readFileSync(join(root, folder, 'state.json'), 'utf8'))
+      return JSON.parse(readFileSync(join(root, folder, 'state.json'), 'utf8').replace(/^\uFEFF/, ''))
     } catch {
       return null
     }
@@ -77,7 +106,7 @@ export function dayPredecessors(
 /** The pi day running now (#393), null for none or a state.json that cannot be read. */
 export function runningPiDay({ root = dayRoot(), now = new Date() }: { root?: string; now?: Date } = {}): PiDay | null {
   try {
-    return parsePiDay(JSON.parse(readFileSync(join(root, dayName(now), 'state.json'), 'utf8')))
+    return parsePiDay(JSON.parse(readFileSync(join(root, dayName(now), 'state.json'), 'utf8').replace(/^\uFEFF/, '')))
   } catch {
     return null
   }

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { BRIEF_VERSION, CODEX_BRIEF_VERSION } from '../../src/core/brief.ts'
+import { dayName } from '../../src/core/mokupilot-day.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 const ID = '01a15a8a-bd97-7701-a7f7-401e4bec3147'
@@ -354,4 +355,146 @@ test('Codex gets MCP-first brief when agent-board is in config.toml (#911); boar
   const disabled = JSON.parse(await hook(box, 'SessionStart')).hookSpecificOutput.additionalContext as string
   expect(disabled).toContain('- board doing')
   expect(disabled).not.toContain("agent-board` MCP server's tools")
+})
+
+function writeCodexDay(box: Sandbox, session: string, opts: { subagent?: boolean; codexHome?: string } = {}): void {
+  const dayDir = join(box.env.HOME as string, '.meeting-copilot', 'day', dayName(new Date()))
+  mkdirSync(dayDir, { recursive: true })
+  writeFileSync(
+    join(dayDir, 'state.json'),
+    JSON.stringify({
+      provider: 'codex',
+      cwd: 'C:\\Work',
+      name: 'work-c0',
+      mode: 'agent',
+      fork_session: session,
+      ended_at: null,
+    }),
+  )
+  const codexHome = opts.codexHome ?? join(box.env.HOME as string, '.codex')
+  const sessDir = join(codexHome, 'sessions', '2026', '12', '15')
+  mkdirSync(sessDir, { recursive: true })
+  writeFileSync(
+    join(sessDir, `rollout-2026-12-15T10-00-00-${session}.jsonl`),
+    `${JSON.stringify({
+      type: 'session_meta',
+      payload: {
+        id: session,
+        cwd: 'C:\\Work',
+        ...(opts.subagent ? { source: { subagent: 'review' } } : { source: 'cli' }),
+      },
+    })}\n`,
+  )
+}
+
+test('pane-less confirmed Codex day gets briefed, clears ask/pin, and tracks lastPromptAt/lastStopAt without herdr', async () => {
+  const box = await sandbox()
+  configure(box)
+  writeCodexDay(box, ID)
+  const out = JSON.parse(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: '' }))
+  expect(out.hookSpecificOutput.additionalContext).toContain('every Codex session')
+  expect(out.hookSpecificOutput.additionalContext).toContain(`board --session ${ID}`)
+  expect(box.calls()).toEqual([])
+  expect(readCard(box)).toMatchObject({ briefV: CODEX_BRIEF_VERSION })
+
+  putCard(box, { ...readCard(box), ask: 'Push?', askSince: 1, pin: 'me' })
+  expect(await hook(box, 'UserPromptSubmit', '[board reminder] check CI', { HERDR_PANE_ID: '' })).toBe('')
+  expect(readCard(box)).toMatchObject({ ask: 'Push?', lastPromptAt: expect.any(Number) })
+  expect(readCard(box)?.pin).toBeUndefined()
+
+  expect(await hook(box, 'UserPromptSubmit', 'yes', { HERDR_PANE_ID: '' })).toBe('')
+  expect(readCard(box)?.ask).toBeUndefined()
+
+  expect(await hook(box, 'Stop', '', { HERDR_PANE_ID: '' })).toBe('')
+  expect(readCard(box)?.lastStopAt).toEqual(expect.any(Number))
+  expect(box.calls()).toEqual([])
+})
+
+test('pane-less Codex child or unconfirmed id stays silent and CLI refuses it while accepting confirmed day', async () => {
+  const box = await sandbox()
+  configure(box)
+  writeCodexDay(box, ID)
+  const childId = '01a15a8a-bd97-7701-a7f7-401e4bec3199'
+
+  // Child id or mismatched CODEX_THREAD_ID or subagent rollout stays silent in hook.
+  expect(
+    await hook(
+      box,
+      'SessionStart',
+      '',
+      { HERDR_PANE_ID: '', CODEX_THREAD_ID: childId },
+      JSON.stringify({
+        hook_event_name: 'SessionStart',
+        session_id: childId,
+        cwd: box.dir,
+      }),
+    ),
+  ).toBe('')
+  expect(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: '', CODEX_THREAD_ID: childId })).toBe('')
+  expect(box.calls()).toEqual([])
+
+  // CLI without HERDR_PANE_ID resolves the confirmed Codex day, refuses child/unconfirmed id,
+  // and keeps Claude child isolation.
+  const ok = await box.run('cli', {
+    args: ['doing', 'Codex day'],
+    env: { CODEX_THREAD_ID: ID, HERDR_PANE_ID: '' },
+  }).exited
+  expect(ok.code).toBe(0)
+  expect(readCard(box)?.doing).toBe('Codex day')
+
+  const childCli = await box.run('cli', {
+    args: ['doing', 'wrong'],
+    env: { CODEX_THREAD_ID: childId, HERDR_PANE_ID: '' },
+  }).exited
+  expect(childCli.code).toBe(1)
+  expect(childCli.stderr).toContain('cannot tell which session this is')
+  expect(readCard(box)?.doing).toBe('Codex day')
+
+  const claudeChild = await box.run('cli', {
+    args: ['doing', 'Claude child'],
+    env: { CODEX_THREAD_ID: ID, HERDR_PANE_ID: '', CLAUDE_CODE_SESSION_ID: 'claude-child' },
+  }).exited
+  expect(claudeChild.code).toBe(0)
+  expect(JSON.parse(readFileSync(join(box.cards, 'claude-child.json'), 'utf8')).doing).toBe('Claude child')
+  expect(readCard(box)?.doing).toBe('Codex day')
+})
+
+test('subagent rollout invalidates a pane-less Codex day for both hook and CLI', async () => {
+  const box = await sandbox()
+  configure(box)
+  writeCodexDay(box, ID, { subagent: true })
+  expect(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: '' })).toBe('')
+  expect(readCard(box)).toBeNull()
+  const cliRes = await box.run('cli', {
+    args: ['doing', 'should fail'],
+    env: { CODEX_THREAD_ID: ID, HERDR_PANE_ID: '' },
+  }).exited
+  expect(cliRes.code).toBe(1)
+  expect(readCard(box)).toBeNull()
+})
+
+test('Codex inside a herdr pane keeps the pane check even while a Codex day runs', async () => {
+  const box = await sandbox()
+  configure(box, 'codex', 'other-pane-codex')
+  box.state({
+    'api snapshot': {
+      result: {
+        snapshot: {
+          panes: [{ pane_id: 'p1', agent: 'codex', agent_session: { value: 'other-pane-codex' } }],
+          tabs: [],
+          workspaces: [],
+        },
+      },
+    },
+  })
+  writeCodexDay(box, ID)
+  // Pane runs other-pane-codex, not ID: both hook and CLI must still refuse ID in that pane.
+  expect(await hook(box, 'SessionStart', '', { HERDR_PANE_ID: 'p1', CODEX_THREAD_ID: ID })).toBe('')
+  expect(readCard(box)).toBeNull()
+  const cliRes = await box.run('cli', {
+    args: ['doing', 'wrong'],
+    env: { CODEX_THREAD_ID: ID, HERDR_PANE_ID: 'p1' },
+  }).exited
+  expect(cliRes.code).toBe(1)
+  expect(cliRes.stderr).toContain('cannot tell which Codex session')
 })

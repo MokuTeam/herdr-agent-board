@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
+import { CODEX_AGENT } from '../core/codex.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
@@ -48,6 +49,8 @@ export interface Caller {
   pane?: string
   /** The session's key. */
   session?: string
+  /** The session's agent kind when known (`codex`, `claude`, ...). */
+  agent?: string
   /** The folder the child runs in: the session's, when the board knows it. */
   cwd?: string
   /** The session's Claude folder as its hooks reported it: its profile, which `spawn` keeps. */
@@ -670,7 +673,10 @@ export function callerEnv(
     delete env[LAUNCHER_CHILD]
   }
   if (caller?.pane) env.HERDR_PANE_ID = caller.pane
-  if (caller?.session) env.CLAUDE_CODE_SESSION_ID = caller.session
+  if (caller?.session) {
+    if (caller.agent === CODEX_AGENT) env.CODEX_THREAD_ID = caller.session
+    else env.CLAUDE_CODE_SESSION_ID = caller.session
+  }
   if (caller?.configDir) env.CLAUDE_CONFIG_DIR = caller.configDir
   if (caller?.workspace) env.HERDR_WORKSPACE_ID = caller.workspace
   // A caller named by its pane alone is still a session: spawn-agent's limits hold for it (#815).

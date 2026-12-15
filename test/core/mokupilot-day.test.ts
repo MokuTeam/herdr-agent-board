@@ -9,20 +9,55 @@ import { dayName, endedAgentDay, parseDayState, reportName, rotatedFrom } from '
 
 const SID = '3dbb2396-0539-4168-a668-213f1041ed3f'
 
-test('parseDayState: a running Claude day, its session and pane; anything else is none', () => {
+test('parseDayState: a running Claude or Codex day, its session, pane, cwd and name; anything else is none', () => {
   const day = { provider: 'claude', fork_session: SID, ended_at: null }
-  expect(parseDayState(day)).toEqual({ session: SID, pane: '' })
-  expect(parseDayState({ ...day, herdr_pane: ' wP:p9N ' })).toEqual({ session: SID, pane: 'wP:p9N' })
-  expect(parseDayState({ ...day, ended_at: undefined })).toEqual({ session: SID, pane: '' })
+  expect(parseDayState(day)).toEqual({ provider: 'claude', session: SID, pane: '', cwd: '', name: '' })
+  expect(parseDayState({ ...day, herdr_pane: ' wP:p9N ', cwd: ' C:\\Work ', name: ' Ева ' })).toEqual({
+    provider: 'claude',
+    session: SID,
+    pane: 'wP:p9N',
+    cwd: 'C:\\Work',
+    name: 'Ева',
+  })
+  expect(parseDayState({ ...day, ended_at: undefined })).toEqual({
+    provider: 'claude',
+    session: SID,
+    pane: '',
+    cwd: '',
+    name: '',
+  })
   // A pane id that is no herdr id is left out, the day still shows.
-  expect(parseDayState({ ...day, herdr_pane: 'a b' })).toEqual({ session: SID, pane: '' })
-  expect(parseDayState({ ...day, herdr_pane: 5 })).toEqual({ session: SID, pane: '' })
+  expect(parseDayState({ ...day, herdr_pane: 'a b' })).toEqual({
+    provider: 'claude',
+    session: SID,
+    pane: '',
+    cwd: '',
+    name: '',
+  })
+  expect(parseDayState({ ...day, herdr_pane: 5 })).toEqual({
+    provider: 'claude',
+    session: SID,
+    pane: '',
+    cwd: '',
+    name: '',
+  })
+  expect(
+    parseDayState({ provider: 'codex', fork_session: SID, ended_at: null, cwd: 'C:\\Work', name: 'work-c0' }),
+  ).toEqual({
+    provider: 'codex',
+    session: SID,
+    pane: '',
+    cwd: 'C:\\Work',
+    name: 'work-c0',
+  })
   for (const not of [
     null,
     [],
     'x',
     { ...day, ended_at: 1793870263.9 },
     { ...day, provider: 'pi' },
+    { ...day, provider: 'codex', fork_session: 'not-a-codex-uuid' },
+    { ...day, provider: 'codex', ended_at: 1793870263.9 },
     { ...day, provider: undefined },
     { ...day, fork_session: '' },
     { ...day, fork_session: null },
@@ -52,39 +87,60 @@ test('reportToDay: one whole file per message, in order, in the format MokuPilot
   ])
 })
 
-test('runningDay reads today’s folder only; the gate reads nothing where MokuPilot is off or never ran', () => {
+test('runningDay reads today’s folder only; strips UTF-8 BOM; the gate reads nothing where MokuPilot is off or never ran', () => {
   const root = mkdtempSync(join(tmpdir(), 'days '))
   const today = new Date()
   expect(runningDay({ root, now: today })).toBeNull()
   const folder = join(root, dayName(today))
   reportToDay(folder, 'x', 'y') // makes the folder
-  writeFileSync(join(folder, 'state.json'), JSON.stringify({ provider: 'claude', fork_session: SID, ended_at: null }))
-  expect(runningDay({ root, now: today })).toEqual({ session: SID, pane: '', folder })
+  writeFileSync(
+    join(folder, 'state.json'),
+    `\uFEFF${JSON.stringify({ provider: 'claude', fork_session: SID, ended_at: null })}`,
+  )
+  expect(runningDay({ root, now: today })).toEqual({
+    provider: 'claude',
+    session: SID,
+    pane: '',
+    cwd: '',
+    name: '',
+    folder,
+  })
   expect(runningDay({ root, now: new Date(today.getTime() + 86_400_000) })).toBeNull()
 
   let reads = 0
   const read = () => {
     reads++
-    return { session: SID, pane: '' }
+    return { provider: 'claude' as const, session: SID, pane: '', cwd: '', name: '' }
   }
   expect(dayGate({ here: () => true, read })({ mokupilot: false })).toBeNull()
   expect(dayGate({ here: () => false, read })({})).toBeNull()
   expect(reads).toBe(0)
-  expect(dayGate({ here: () => true, read })({})).toEqual({ session: SID, pane: '' })
+  expect(dayGate({ here: () => true, read })({})).toEqual({
+    provider: 'claude',
+    session: SID,
+    pane: '',
+    cwd: '',
+    name: '',
+  })
 })
 
-test('rotatedFrom and endedAgentDay: the conversations a day had, ids only, each once', () => {
+test('rotatedFrom and endedAgentDay: the conversations a Claude or Codex day had, ids only, each once', () => {
   const day = { provider: 'claude', fork_session: SID, ended_at: null }
   expect(rotatedFrom({ ...day, rotated_from: ['a1', '../x', 5, 'a2', 'a1', SID] })).toEqual(['a1', 'a2'])
   expect(rotatedFrom(day)).toEqual([])
   expect(rotatedFrom({ ...day, ended_at: 1, rotated_from: ['a1'] })).toEqual([])
   expect(rotatedFrom({ ...day, provider: 'pi', rotated_from: ['a1'] })).toEqual([])
+  expect(rotatedFrom({ provider: 'codex', fork_session: SID, ended_at: null, rotated_from: ['a1', 'a2'] })).toEqual([
+    'a1',
+    'a2',
+  ])
   // A terminal day's session is the owner's own: nothing before it is the day's.
   expect(rotatedFrom({ ...day, mode: 'terminal', rotated_from: ['a1'] })).toEqual([])
   expect(rotatedFrom({ ...day, mode: 'agent', rotated_from: ['a1'] })).toEqual(['a1'])
   const ended = { provider: 'claude', mode: 'agent', fork_session: SID, ended_at: 1795104031.0, rotated_from: ['a1'] }
   expect(endedAgentDay(ended)).toEqual(['a1', SID])
-  // Still running, the owner's own terminal session, or not Claude's: nothing to follow on from.
+  expect(endedAgentDay({ ...ended, provider: 'codex' })).toEqual(['a1', SID])
+  // Still running, the owner's own terminal session, or neither Claude nor Codex: nothing to follow on from.
   for (const not of [{ ...ended, ended_at: null }, { ...ended, mode: 'terminal' }, { ...ended, provider: 'pi' }, null])
     expect(endedAgentDay(not)).toEqual([])
 })

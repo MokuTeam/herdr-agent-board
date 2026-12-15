@@ -22,9 +22,11 @@ function routes() {
       ? { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' }
       : ref.session === 'day-1'
         ? { cwd: '/work/day', configDir: '/home/day/.claude' }
-        : ref.workspace === 'w12'
-          ? { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude' }
-          : null
+        : ref.session === 'codex-day-1'
+          ? { agent: 'codex', cwd: 'C:\\Work' }
+          : ref.workspace === 'w12'
+            ? { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude' }
+            : null
   return { table: mcpRoutes({ mcp, find }), seen }
 }
 
@@ -58,6 +60,7 @@ describe('/mcp', () => {
     await send(table, req({ 'x-board-pane': 'p1', 'x-board-session': 'stale-old', 'x-board-workspace': 'w0' }))
     await send(table, req({ 'x-board-session': 'anna-1' }))
     await send(table, req({ 'x-board-session': 'day-1', 'x-board-workspace': 'w12' }))
+    await send(table, req({ 'x-board-session': 'codex-day-1' }))
     await send(table, req({ 'x-board-workspace': 'w12' }))
     await send(table, req({ 'x-board-workspace': 'w99' }))
     await send(table, req({ 'x-board-session': 'pane-w2:p9' }))
@@ -67,6 +70,7 @@ describe('/mcp', () => {
       { pane: 'p1', cwd: '/work/anna', configDir: '/home/anna/.claude-work', workspace: 'w0' },
       { pane: 'p1', session: 'anna-1', cwd: '/work/anna', configDir: '/home/anna/.claude-work' },
       { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude', workspace: 'w12' },
+      { session: 'codex-day-1', agent: 'codex', cwd: 'C:\\Work' },
       { session: 'day-1', cwd: '/work/day', configDir: '/home/day/.claude', workspace: 'w12' },
       { workspace: 'w99' },
       { session: 'pane-w2:p9' },

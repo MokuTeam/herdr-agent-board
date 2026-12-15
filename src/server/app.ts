@@ -117,6 +117,7 @@ import {
 import { NODE_PROGRAMS } from '../core/bundle.ts'
 import { chainOf } from '../core/card-chain.ts'
 import { itemLane } from '../core/categories.ts'
+import { CODEX_AGENT } from '../core/codex.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
@@ -2052,6 +2053,7 @@ export async function startServer({
         return {
           ...(it?.pane && { pane: it.pane }),
           ...(resolvedSession && { session: resolvedSession }),
+          ...(it?.agent === CODEX_AGENT && { agent: CODEX_AGENT }),
           ...(it?.cwd && { cwd: it.cwd }),
           ...(configDir && { configDir }),
         }
