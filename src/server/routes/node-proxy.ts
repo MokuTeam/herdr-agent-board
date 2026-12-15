@@ -772,7 +772,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
       if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
-      const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)
+      const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(

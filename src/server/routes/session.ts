@@ -263,7 +263,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
   const draft = agy || body.draft === true
-  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
+  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
   const free = agy || (verifyDelivery && (continued || body.idleOnly === true))
   const payload = [
     body.session ?? null,

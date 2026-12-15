@@ -349,6 +349,31 @@ describe('the caller in the env', () => {
       HERDR_WORKSPACE_ID: 'w12',
     })
   })
+
+  test('a pane-less Codex day caller gets CODEX_THREAD_ID, while non-day/pane Codex keeps main env', () => {
+    expect(callerEnv(board, { session: 'codex-day-1', agent: 'codex', day: true })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CODEX_THREAD_ID: 'codex-day-1',
+      BOARD_MCP_CALLER: '1',
+    })
+    expect(callerEnv(board, { session: 'codex-sleep-1', agent: 'codex' })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CLAUDE_CODE_SESSION_ID: 'codex-sleep-1',
+      BOARD_MCP_CALLER: '1',
+    })
+    expect(callerEnv(board, { pane: 'p1', session: 'codex-pane-1', agent: 'codex', day: true })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      HERDR_PANE_ID: 'p1',
+      CLAUDE_CODE_SESSION_ID: 'codex-pane-1',
+      BOARD_MCP_CALLER: '1',
+    })
+  })
 })
 
 describe('the child', () => {

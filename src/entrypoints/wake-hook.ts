@@ -171,7 +171,8 @@ function othersContext(sleeping: Entry[], running: Entry[] | null, others: Profi
 async function daySession(): Promise<string | null> {
   try {
     const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    return runningDay()?.session ?? null
+    const day = runningDay()
+    return day?.provider === 'claude' ? day.session : null
   } catch {
     return null
   }

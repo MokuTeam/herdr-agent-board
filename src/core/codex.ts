@@ -19,6 +19,25 @@ export const CODEX_THREAD_TURN = /^codex(?::[a-f0-9]{64})?$/
 export const isCodexItem = (item: { agent?: string | undefined }): boolean => item.agent === CODEX_AGENT
 export const isCodexSession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 
+export interface CodexSessionMeta {
+  id: string
+  cwd: string
+  subagent: boolean
+}
+
+/** Parse a Codex rollout's `session_meta` line; null for any other record or invalid id. */
+export function parseCodexMeta(line: string): CodexSessionMeta | null {
+  const entry = parse(line)
+  const item = rec(entry?.payload)
+  if (entry?.type !== 'session_meta' || !item) return null
+  const id = str(item.id).trim()
+  if (!isCodexSession(id)) return null
+  const source = rec(item.source)
+  const subagent =
+    (!!source && 'subagent' in source) || (typeof item.source === 'string' && item.source.toLowerCase() === 'subagent')
+  return { id, cwd: str(item.cwd), subagent }
+}
+
 /**
  * The session id in a `codex resume <id>` command line (argv, program first); null for any other
  * command, `resume` with no id (the picker, `--last`) included.

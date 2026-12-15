@@ -33,11 +33,15 @@ const rpcError = (status: number, message: string): Response =>
  * The session the board knows by this pane, key or workspace: its key, folder, Claude folder, and
  * pane when it runs on this computer.
  */
-export type FindCaller = (ref: {
+export type FindCaller = (ref: { pane?: string; session?: string; workspace?: string }) => {
   pane?: string
   session?: string
+  agent?: string
+  day?: boolean
+  cwd?: string
+  configDir?: string
   workspace?: string
-}) => { pane?: string; session?: string; cwd?: string; configDir?: string; workspace?: string } | null
+} | null
 
 /** Who the request says it is from; a string when what it says cannot be read. */
 export function callerOf(req: Request, find: FindCaller): Caller | null | string {
@@ -61,6 +65,8 @@ export function callerOf(req: Request, find: FindCaller): Caller | null | string
   return {
     ...(ownPane && { pane: ownPane }),
     ...(ownSession && { session: ownSession }),
+    ...(known?.agent && { agent: known.agent }),
+    ...(known?.day && { day: known.day }),
     ...(known?.cwd && { cwd: known.cwd }),
     ...(known?.configDir && { configDir: known.configDir }),
     ...(ownWorkspace && { workspace: ownWorkspace }),
