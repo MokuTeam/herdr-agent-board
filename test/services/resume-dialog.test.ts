@@ -459,6 +459,50 @@ test('gates settled idle panes before paneBusy/launchBusy/switchUnderWay and ign
   await h.flush()
 })
 
+test('clears questionSince when hint === null in starting or settled so a later dialog waits the full stand time', async () => {
+  const h = unitHarness('summary')
+  const steady: HerdrPane = {
+    pane_id: 'pS',
+    terminal_id: 'term-S',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID_STEADY },
+  }
+  const p1: HerdrPane = { pane_id: 'p1', terminal_id: 'term-1', agent: 'claude', agent_status: 'idle' }
+  h.livePanes.set('pS', steady)
+  h.livePanes.set('p1', p1)
+  h.screens.set('p1', resumeScreen(1))
+
+  // Prime with steady pane, then see question on p1 at t=0 (phase starting).
+  h.observe(h.snapOf([steady]), [h.itemFor('pS', 'Steady', SID_STEADY)], liveMap(SID_STEADY), new Map())
+  h.observe(h.snapOf([steady, p1]), [h.itemFor('p1', 'One')], liveMap(SID_STEADY), new Map([['p1', 1]]))
+  await h.flush()
+  expect(h.sent).toHaveLength(0)
+
+  // Question disappears (hint === null) at t=15s while phase is still starting.
+  h.advance(15_000)
+  h.observe(h.snapOf([steady, p1]), [h.itemFor('p1', 'One')], liveMap(SID_STEADY), new Map([['p1', null]]))
+  await h.flush()
+  expect(h.sent).toHaveLength(0)
+
+  // Re-appears in the same terminal at t=16s: must not key at t=21s using the stale t=0 timestamp.
+  h.advance(1_000)
+  h.observe(h.snapOf([steady, p1]), [h.itemFor('p1', 'One')], liveMap(SID_STEADY), new Map([['p1', 1]]))
+  await h.flush()
+  expect(h.sent).toHaveLength(0)
+
+  h.advance(5_000)
+  h.observe(h.snapOf([steady, p1]), [h.itemFor('p1', 'One')], liveMap(SID_STEADY), new Map([['p1', 1]]))
+  await h.flush()
+  expect(h.sent).toHaveLength(0)
+
+  // Full 20s from the second appearance (t=16s -> t=36s) answers it.
+  h.advance(15_000)
+  h.observe(h.snapOf([steady, p1]), [h.itemFor('p1', 'One')], liveMap(SID_STEADY), new Map([['p1', 1]]))
+  await h.flush()
+  expect(h.sent).toHaveLength(1)
+})
+
 test('probes pre-SID or unlisted idle panes once on first collect (self-update/herdr restart)', async () => {
   const h = unitHarness('summary', 0)
   const preSidQuestion: HerdrPane = { pane_id: 'pQ', terminal_id: 'tQ', agent: 'claude', agent_status: 'idle' }

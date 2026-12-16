@@ -255,9 +255,9 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
         states.set(p.pane_id, st)
       }
       const hint = startupResume?.has(p.pane_id) ? startupResume.get(p.pane_id) : undefined
-      if (hint === null && st.phase === 'answered') {
-        st.phase = 'settled'
+      if (hint === null) {
         st.questionSince = null
+        if (st.phase === 'answered') st.phase = 'settled'
       }
       if (!answering || st.inFlight || st.phase === 'answered') continue
       if (p.agent_status === 'working' && st.questionSince !== null && st.phase !== 'confirm') {
