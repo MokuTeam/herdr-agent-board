@@ -139,11 +139,16 @@ async function wakeAgyHereNow(deps: Deps, item: Item): Promise<ActionResult> {
         log: text => deps.log(`wake: ${text}`),
       },
     )
-    if (!outcome.ok) return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
+    if (!outcome.ok) {
+      deps.log(`wake: ${item.name} (${codex ? CODEX_AGENT : AGY_AGENT}) did not wake: ${outcome.error}`)
+      return { ok: false, error: t('err.wake', { name: item.name, why: outcome.error }) }
+    }
     deps.log(`wake: woke ${item.name} (${codex ? CODEX_AGENT : AGY_AGENT}) in ${outcome.pane} from the board`)
     return { ok: true, pane: outcome.pane }
   } catch (err) {
-    return { ok: false, herdrDown: true, error: t('err.wake', { name: item.name, why: messageOf(err) }) }
+    const why = messageOf(err)
+    deps.log(`wake: ${item.name} (${codex ? CODEX_AGENT : AGY_AGENT}) did not wake: ${why}`)
+    return { ok: false, herdrDown: true, error: t('err.wake', { name: item.name, why }) }
   }
 }
 

@@ -46,7 +46,7 @@ import {
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT, agyDisplayName, agyPaneName, isAgySession } from '../../core/agy.ts'
-import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
+import { CODEX_AGENT, codexOpenElsewhere, isCodexSession } from '../../core/codex.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
 import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
 import { SESSION_ID } from '../../core/resume.ts'
@@ -94,7 +94,7 @@ import {
   type WakeSessions,
 } from '../../core/wake/sessions.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
-import { type AgyOps, type CodexOps, defaultAgyOps, putAgyToSleep, wakeAgy } from './agy.ts'
+import { type AgyOps, type AgyWakeOutcome, type CodexOps, defaultAgyOps, putAgyToSleep, wakeAgy } from './agy.ts'
 import { defaultCodexOps } from './codex.ts'
 import { type Follow, followFiles } from './follow.ts'
 import {
@@ -114,7 +114,7 @@ import {
   wakeProfileFor,
   withPane,
 } from './pane-ops.ts'
-import { defaultPiOps, type PiOps, putPiToSleep, wakePi } from './pi.ts'
+import { defaultPiOps, type PiOps, type PiWakeOutcome, putPiToSleep, wakePi } from './pi.ts'
 import type { TabOps } from './tabs.ts'
 
 export interface WakeEngineDeps {
@@ -1270,8 +1270,17 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   /** wakePi for the sleeper, forgotten once it is up (#178). */
   async function wakePiNow(s: PiSleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
-    const outcome = await wakePi(piOps, s, snap, { ...timing, timeoutMs })
-    if (!outcome.ok) return { ok: false, error: outcome.error }
+    let outcome: PiWakeOutcome
+    try {
+      outcome = await wakePi(piOps, s, snap, { ...timing, timeoutMs })
+    } catch (err) {
+      deps.log(`${s.name} (pi) did not wake: ${messageOf(err)}`)
+      throw err
+    }
+    if (!outcome.ok) {
+      deps.log(`${s.name} (pi) did not wake: ${outcome.error}`)
+      return { ok: false, error: outcome.error }
+    }
     if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
     // Its old pane, when it woke elsewhere, keeps its label only while it is still a shell there.
     await forgetPi(s, outcome.pane === s.pane ? null : await snapshotNow().catch(() => null), 'woke')
@@ -1412,8 +1421,17 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   /** wakeAgy for the sleeper, forgotten once it is up (#631). */
   async function wakeAgyNow(s: AgySleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
-    const outcome = await wakeAgy(agyOps, s, snap, { ...timing, timeoutMs })
-    if (!outcome.ok) return { ok: false, error: outcome.error }
+    let outcome: AgyWakeOutcome
+    try {
+      outcome = await wakeAgy(agyOps, s, snap, { ...timing, timeoutMs })
+    } catch (err) {
+      deps.log(`${s.name} (agy) did not wake: ${messageOf(err)}`)
+      throw err
+    }
+    if (!outcome.ok) {
+      deps.log(`${s.name} (agy) did not wake: ${outcome.error}`)
+      return { ok: false, error: outcome.error }
+    }
     if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
     await forgetAgy(s, outcome.pane === s.pane ? null : await snapshotNow().catch(() => null), 'woke')
     deps.log(`woke ${s.name} (agy) in ${outcome.pane} on request`)
@@ -1424,12 +1442,27 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const ids = Object.keys(codexes).filter(id => !codexGoing.has(id))
     if (!ids.length) return
     const gone = archived(ids)
-    const woken = new Set(agyWoken(snap, codexes, CODEX_AGENT))
+    const woken = new Set<string>()
+    for (const id of agyWoken(snap, codexes, CODEX_AGENT)) {
+      const matching = snap.panes.filter(
+        p => p.agent === CODEX_AGENT && p.agent_session?.value?.toLowerCase() === id.toLowerCase(),
+      )
+      for (const p of matching) {
+        const locked = codexOpenElsewhere(await deps.herdr.screen(p.pane_id).catch(() => ''))
+        if (!locked) {
+          woken.add(id)
+          break
+        }
+      }
+    }
     for (const id of ids) {
       const s = codexes[id]
       if (s && (gone.has(id) || woken.has(id))) {
         delete codexes[id]
         saveCodex()
+        deps.log(
+          `${s.name || s.session} (codex) ${gone.has(id) ? 'is in the archive' : 'is awake again'}: no longer asleep in ${s.pane}`,
+        )
         if (!s.freed) {
           const pane = snap.panes.find(p => p.pane_id === s.pane)
           if (!gone.has(id) && pane?.label === agySleepLabel(s)) await deps.herdr.rename(s.pane, null).catch(() => {})
@@ -1492,24 +1525,37 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   }
 
   async function wakeCodex(s: AgySleeper, snap: HerdrSnapshot): Promise<TargetAnswer> {
-    if (codexGoing.has(s.session)) return { ok: false, error: `${s.name} is already changing state` }
+    if (codexGoing.has(s.session)) {
+      const error = `${s.name} is already changing state`
+      deps.log(`${s.name} (codex) did not wake: ${error}`)
+      return { ok: false, error }
+    }
     codexGoing.add(s.session)
     try {
-      const outcome = await wakeAgy(codexIO(), s, snap, { ...timing, timeoutMs: deps.settings().wakeTimeoutSec * 1000 })
-      if (!outcome.ok) return { ok: false, error: outcome.error }
+      let outcome: AgyWakeOutcome
+      try {
+        outcome = await wakeAgy(codexIO(), s, snap, { ...timing, timeoutMs: deps.settings().wakeTimeoutSec * 1000 })
+      } catch (err) {
+        deps.log(`${s.name} (codex) did not wake: ${messageOf(err)}`)
+        throw err
+      }
+      if (!outcome.ok) {
+        deps.log(`${s.name} (codex) did not wake: ${outcome.error}`)
+        return { ok: false, error: outcome.error }
+      }
       delete codexes[s.session]
       saveCodex()
       if (s.freed || outcome.pane !== s.pane) followed(() => follow.paneOpened(s.session, outcome.pane))
       if (!s.freed && snap.panes.find(p => p.pane_id === s.pane)?.label === agySleepLabel(s))
         await deps.herdr.rename(s.pane, null).catch(() => {})
-      deps.log(`woke ${s.name} (codex) in ${outcome.pane} on request`)
-      return { ok: true, pane: outcome.pane, name: s.name }
+      deps.log(`woke ${s.name} (codex) in ${outcome.pane} on request${outcome.already ? ' (already running)' : ''}`)
+      return { ok: true, pane: outcome.pane, name: s.name, ...(outcome.already && { already: true }) }
     } finally {
       codexGoing.delete(s.session)
     }
   }
 
-  function wakeCodexTarget(target: unknown, snap: HerdrSnapshot): Promise<TargetAnswer> | TargetAnswer | undefined {
+  async function wakeCodexTarget(target: unknown, snap: HerdrSnapshot): Promise<TargetAnswer | undefined> {
     const sleeper = findAgySleeper(target, codexes)
     if (sleeper)
       return inTurn(
@@ -1527,7 +1573,17 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         refusedTarget,
       )
     const up = agyPane(target, snap, CODEX_AGENT)
-    if (up) return { ok: true, pane: up.pane_id, name: up.terminal_title_stripped ?? '', already: true }
+    if (up) {
+      const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
+      const name = up.terminal_title_stripped ?? ''
+      if (locked) {
+        const error = 'this conversation is open in another app'
+        deps.log(`${codexName(up.agent_session?.value ?? '', up)} (codex) did not wake: ${error}`)
+        return { ok: false, error }
+      }
+      return { ok: true, pane: up.pane_id, name, already: true }
+    }
+    return undefined
   }
 
   /** Whether a Linux pane cwd was unlinked and has not been recreated (herdr keeps ` (deleted)`). */
@@ -2051,7 +2107,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         const seen = await look()
         if (heldTarget(target, seen.snap)) return { ok: false, error: MOVING }
         if (agent === CODEX_AGENT)
-          return wakeCodexTarget(target, seen.snap) ?? { ok: false, error: `no Codex session named ${String(target)}` }
+          return (
+            (await wakeCodexTarget(target, seen.snap)) ?? {
+              ok: false,
+              error: `no Codex session named ${String(target)}`,
+            }
+          )
         const s = find(target, seen.snap)
         if (!s) {
           const p = findPiSleeper(target, pis)
@@ -2092,12 +2153,20 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
           const agyUp = agyPane(target, seen.snap)
           if (agyUp) return { ok: true, pane: agyUp.pane_id, name: agyUp.terminal_title_stripped ?? '', already: true }
           return (
-            wakeCodexTarget(target, seen.snap) ?? { ok: false, error: `no session named ${String(target)} in herdr` }
+            (await wakeCodexTarget(target, seen.snap)) ?? {
+              ok: false,
+              error: `no session named ${String(target)} in herdr`,
+            }
           )
         }
         if (s.live) return { ok: true, pane: s.pane, name: s.name, already: true }
         // Its pane closed when it went to sleep (#204): it wakes in a new tab.
         let upMeanwhile: string | null = null
+        let turnRefused = false
+        const onRefused = (error: string): WakeOutcome => {
+          turnRefused = true
+          return refusedOutcome(error)
+        }
         const outcome = await inTurn(
           s.name,
           s.session,
@@ -2115,9 +2184,12 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
             }
             return isFreed(w) ? wakeFreed(w.pane, again.set) : wakeKept(w.pane, w, again.set)
           },
-          refusedOutcome,
+          onRefused,
         )
-        if (!outcome.ok) return { ok: false, error: outcome.error }
+        if (!outcome.ok) {
+          if (!turnRefused) deps.log(`${s.name} did not wake: ${outcome.error}`)
+          return { ok: false, error: outcome.error }
+        }
         if (upMeanwhile) return { ok: true, pane: upMeanwhile, name: s.name, already: true }
         const pane = outcome.pane ?? s.pane
         // Reachable for SendMessage once it has registered itself again, in whichever profile.
