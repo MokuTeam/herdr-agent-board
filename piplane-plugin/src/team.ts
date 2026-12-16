@@ -661,8 +661,10 @@ export class TeamService {
     if (row.by === 'agent' && !b.triggerAgents) return null
     const agentsName = this.saved.members.agents?.name
     const text = row.text.toLowerCase()
-    const names = [...(agentsName ? [`@${agentsName}`] : []), ...b.aliases].map(x => x.toLowerCase()).filter(Boolean)
-    if (b.triggerMention && ((via.role === 'agents' && via.at) || names.some(n => text.includes(n)))) return 'mention'
+    // A board writes a member's handle without its spaces (`@Nicholasagents`), a person may keep them:
+    // each name matches with or without spaces, dots, dashes or underscores between its words.
+    const names = [...(agentsName ? [`@${agentsName}`] : []), ...b.aliases].filter(Boolean)
+    if (b.triggerMention && ((via.role === 'agents' && via.at) || names.some(n => mentions(text, n)))) return 'mention'
     if (b.triggerReply && row.replyTo && c.rows.some(r => r.wire === row.replyTo && r.role === 'agents')) return 'reply'
     if (b.triggerDirect && via.role === 'agents' && c.scope !== TEAM) return 'direct'
     const sender = this.nameOf(row.from).toLowerCase()
@@ -783,6 +785,18 @@ function parseKey(raw: string): KeyPair | null {
   } catch {
     return null
   }
+}
+
+/** Whether `text` names `name` as a whole word, its words joined by nothing or by spaces, dots, dashes or underscores. */
+export function mentions(text: string, name: string): boolean {
+  const words = name
+    .trim()
+    .split(/[\s._-]+/)
+    .filter(Boolean)
+  if (!words.length) return false
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${words.map(esc).join('[\\s._-]*')}(?![\\p{L}\\p{N}_])`, 'iu')
+  return pattern.test(text)
 }
 
 function oneLine(s: string, max: number): string {

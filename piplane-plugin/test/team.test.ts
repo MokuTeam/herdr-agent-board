@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { buildPost, GENERAL, type KeyPair, type Message, TEAM } from '../../src/client/index.ts'
 import { type Client, type Harness, keys, msgOf, startHarness } from '../../test/hub/harness.ts'
 import { bindingOf } from '../src/settings.ts'
-import { type BlockOut, type ChatDoc, type Host, type Saved, TeamService } from '../src/team.ts'
+import { type BlockOut, type ChatDoc, type Host, mentions, type Saved, TeamService } from '../src/team.ts'
 
 const BOARD = ['threads', 'channels', 'replies', 'reactions']
 const SESSION = 'sess-1'
@@ -249,5 +249,17 @@ describe('the plugin against the real hub', () => {
     await benPosts(w, 'lunch?')
     await new Promise(r => setTimeout(r, 150))
     expect(w.blocks).toHaveLength(2)
+  })
+  test("a mention matches the board's handle without spaces, and not a mention of the person alone", async () => {
+    expect(mentions('@Nicholasagents связь есть, прием', '@Nicholas agents')).toBe(true)
+    expect(mentions('hey @nicholas agents!', '@Nicholas agents')).toBe(true)
+    expect(mentions('@Nicholas_agents ping', '@Nicholas agents')).toBe(true)
+    expect(mentions('@Nicholas ракетная база на связи', '@Nicholas agents')).toBe(false)
+    expect(mentions('@Nicholasagentsx', '@Nicholas agents')).toBe(false)
+    expect(mentions('ask lobster please', 'lobster')).toBe(true)
+    const w = await setup()
+    await benPosts(w, '@Nicholasagents связь есть, подтвердите получение')
+    await until(() => w.blocks.length === 1)
+    expect(w.blocks[0]?.text).toContain('(mention)')
   })
 })
