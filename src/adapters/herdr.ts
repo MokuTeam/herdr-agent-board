@@ -139,8 +139,8 @@ async function inputSocket(env = process.env): Promise<string | null> {
   }
 }
 
-/** Send one Escape only after the pane has had no recent Board input. */
-export async function quietEscape(pane: string, stillSafe: () => Promise<boolean>): Promise<boolean> {
+/** Send one quiet command only after the pane has had no recent Board input. */
+export async function quietPaneInput(pane: string, choose: () => Promise<string[] | null>): Promise<boolean> {
   const guard = await import('./pane-guard.ts')
   if ((await guard.paneHeld(pane)) !== null) return false
   let claim: ReturnType<typeof guard.beginPaneInput>
@@ -153,13 +153,18 @@ export async function quietEscape(pane: string, stillSafe: () => Promise<boolean
   }
   if (!claim) return false
   try {
-    if (!(await stillSafe()) || !claim.held()) return false
-    await exec(['agent', 'send-keys', pane, 'esc'], 10_000)
+    const args = await choose()
+    if (!args || !claim.held()) return false
+    await exec(args, 10_000)
     return true
   } finally {
     claim.finish()
   }
 }
+
+/** Send one Escape only after the pane has had no recent Board input. */
+export const quietEscape = (pane: string, stillSafe: () => Promise<boolean>): Promise<boolean> =>
+  quietPaneInput(pane, async () => ((await stillSafe()) ? ['agent', 'send-keys', pane, 'esc'] : null))
 
 /** `env`: herdr's environment instead of this process's. */
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {

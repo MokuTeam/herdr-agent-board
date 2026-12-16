@@ -719,9 +719,19 @@ export async function spawnAgent(
       kind = p.agent
       session = p.session
       const held = p.agent === CLAUDE_AGENT ? await large?.step(p.status ?? undefined) : null
-      if (held) {
+      if (typeof held === 'number') {
         deadline = Math.max(deadline, held)
         continue
+      }
+      if (held === 'blocked') {
+        const after = o.resume
+          ? text
+            ? `send the brief: ${hint(pane, '<brief>')}`
+            : 'the session will resume there'
+          : `${hint(pane, `/rename ${o.name}`)} and send the brief`
+        throw new Error(
+          `Claude in ${pane} waits for the large-session resume dialog. Answer it in that tab, then ${after}.`,
+        )
       }
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
       // hooks-review screen is no idle either. Only the field on screen counts.

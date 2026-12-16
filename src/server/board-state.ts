@@ -80,6 +80,7 @@ import type { Launches } from '../services/launch/launches.ts'
 import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
 import { hooksInPlace } from '../services/profiles.ts'
+import { resumeLargeObserver } from '../services/resume-dialog.ts'
 import { teachObserver } from '../services/teach-dialog.ts'
 import { type Terminals, terminalOn } from '../services/terminals.ts'
 import type { TurnResumeService } from '../services/turn-resume.ts'
@@ -389,6 +390,9 @@ export function createBoardState({
 }: Options): BoardState {
   const { cfg, log } = deps
   const observeTeach = teachObserver(deps)
+  const observeResumeLarge = resumeLargeObserver(deps, {
+    launchBusy: pane => launches.list().some(l => l.pane === pane && l.state !== 'done' && l.state !== 'failed'),
+  })
   const readCodexLimits = createCodexLimits(deps.codex)
   /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
   const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
@@ -826,9 +830,10 @@ export function createBoardState({
         links,
         seen,
         onBgChange: () => void refresh(),
-        observed(snap, local, live) {
+        observed(snap, local, live, startupResume) {
           observeSessions?.(snap, local, live)
           observeTeach(snap, local, live)
+          observeResumeLarge(snap, local, live, startupResume)
         },
         ...(moving && moving.length > 0 && { moves: moving }),
       })

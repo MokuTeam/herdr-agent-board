@@ -931,7 +931,8 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
     box.state({
       ...STATE,
       'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
-      'pane read': { text: resumeScreen() },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
     })
     boardConfig(box, resumeLarge ? { wake: { resumeLarge } } : {})
     transcript(join(box.env.HOME as string, '.claude'), box.dir)
@@ -943,6 +944,23 @@ test('spawn-agent --resume answers the large-session question by wake.resumeLarg
   assert.equal(summary.code, 0, summary.stderr)
   assert.deepEqual(summary.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
   assert.match(wakeLogOf(summary.box), /answered the large-session resume question in Big \(wA:p9\): summary/)
+
+  const idle = await (async () => {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'pane get': { seq: [at('idle'), at('working'), at('idle')] },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
+    })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const r = await runSpawn(box, ['--name', 'BigIdle', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+  })()
+  assert.equal(idle.code, 0, idle.stderr)
+  assert.deepEqual(idle.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(idle.box), /answered the large-session resume question in BigIdle \(wA:p9\): summary/)
 
   const ask = await start('ask')
   assert.equal(ask.code, 1)
@@ -957,7 +975,8 @@ test('a Return through the board’s own launcher leaves its answer in wake.log,
   box.state({
     ...STATE,
     'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
-    'pane read': { text: resumeScreen() },
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+    'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
   })
   boardConfig(box, {})
   const claude = join(box.env.HOME as string, '.claude')

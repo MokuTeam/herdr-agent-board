@@ -15,6 +15,10 @@ const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 interface Ask {
   /** How long the compaction after "from summary" takes. */
   compactMs?: number
+  /** What herdr calls Claude while the question is up. */
+  initialStatus?: string
+  /** Initial cursor position on the question. */
+  cursor?: 1 | 2 | 3
   /** What herdr calls Claude while it compacts. */
   status?: string
   /** A digit only moves the cursor: Enter picks. */
@@ -29,16 +33,17 @@ async function wake(resumeLarge: ResumeLarge | undefined, o: Ask = {}) {
   const pane: FakePane = { pane_id: 'p1', tab_id: 't1', workspace_id: 'w1' }
   const io = fakeWakeHerdr({ panes: [pane], shells: { p1: 'bash' } })
   const clock = { at: 0 }
-  let cursor: 1 | 2 = 1
+  let cursor: 1 | 2 | 3 = o.cursor ?? 1
   let doneAt = Number.POSITIVE_INFINITY
   io.on(
     argv => argv[1] === 'run',
     () => {
-      Object.assign(pane, { agent: 'claude', agent_status: 'blocked' })
-      io.screens.p1 = resumeScreen()
+      Object.assign(pane, { agent: 'claude', agent_status: o.initialStatus ?? 'blocked' })
+      io.screens.p1 = resumeScreen(cursor)
     },
   )
-  const pick = (option: 1 | 2): void => {
+  const pick = (option: 1 | 2 | 3): void => {
+    if (option === 3) throw new Error('unexpected option 3')
     const summary = option === 1
     doneAt = clock.at + (summary ? (o.compactMs ?? 60_000) : 0)
     pane.agent_status = summary ? (o.status ?? 'working') : 'idle'
@@ -135,14 +140,65 @@ test('ask: not even a blocked screen is read where the wait has no dialogs of it
   expect(io.calls).toEqual([])
 })
 
-test('a session that does not ask: no screen read, nothing pressed', async () => {
-  const pane: FakePane = { pane_id: 'p1' }
-  const io = fakeWakeHerdr({ panes: [pane], shells: { p1: 'bash' } })
-  io.on(
-    argv => argv[1] === 'run',
-    () => Object.assign(pane, { agent: 'claude', agent_status: 'idle' }),
-  )
-  const o = { timeoutMs: 10_000, resumeLarge: 'summary' as const, sleep: () => Promise.resolve() }
-  expect(await wakeInPane(io, { pane: 'p1', session: SID }, o)).toEqual({ ok: true })
-  expect(io.calls.map(c => c[1])).toEqual(['process-info', 'send-keys', 'run', 'get'])
+test('a session that does not ask: ask reads nothing, summary reads idle once and presses nothing', async () => {
+  for (const [resumeLarge, expectedReads] of [
+    ['summary', 1],
+    ['ask', 0],
+    [undefined, 0],
+  ] as const) {
+    const pane: FakePane = { pane_id: 'p1' }
+    const io = fakeWakeHerdr({ panes: [pane], shells: { p1: 'bash' } })
+    io.on(
+      argv => argv[1] === 'run',
+      () => Object.assign(pane, { agent: 'claude', agent_status: 'idle' }),
+    )
+    const o = { timeoutMs: 10_000, resumeLarge, sleep: () => Promise.resolve() }
+    expect(await wakeInPane(io, { pane: 'p1', session: SID }, o)).toEqual({ ok: true })
+    expect(io.calls.filter(c => c[1] === 'read')).toHaveLength(expectedReads)
+    expect(io.calls.filter(c => c[1] === 'send-text' || (c[1] === 'send-keys' && c[3] !== 'ctrl+u'))).toEqual([])
+  }
+})
+
+test('idle or done with the question on screen is not ready: answers by wake.resumeLarge (#1293)', async () => {
+  for (const initialStatus of ['idle', 'done'] as const) {
+    const sum = await wake('summary', { initialStatus, compactMs: 120_000 })
+    expect([sum.outcome, sum.keys, sum.answers]).toEqual([{ ok: true }, ['enter'], answered('summary')])
+    expect(sum.took).toBeGreaterThanOrEqual(120_000)
+
+    const full = await wake('full', { initialStatus, moves: true })
+    expect([full.outcome, full.keys, full.answers]).toEqual([{ ok: true }, ['2', 'enter'], answered('full')])
+
+    // Cursor on option 3 ("Don't ask again"): never presses Enter on 3.
+    const c3Summary = await wake('summary', { initialStatus, cursor: 3, compactMs: 0 })
+    expect([c3Summary.outcome, c3Summary.keys, c3Summary.answers]).toEqual([{ ok: true }, ['1'], answered('summary')])
+    const c3Full = await wake('full', { initialStatus, cursor: 3 })
+    expect([c3Full.outcome, c3Full.keys, c3Full.answers]).toEqual([{ ok: true }, ['2'], answered('full')])
+
+    const stuck = await wake('summary', { initialStatus, stuck: true })
+    expect(stuck.outcome).toMatchObject({ ok: false, why: 'blocked' })
+    expect(stuck.keys).toEqual(['enter', 'enter', 'enter'])
+  }
+})
+
+test('largeResume.step handles idle and done when answering, and reads nothing in ask (#1293)', async () => {
+  for (const status of ['idle', 'done'] as const) {
+    const io = fakeWakeHerdr({ panes: [{ pane_id: 'p1' }], screens: { p1: resumeScreen(2) } })
+    const r = largeResume(io, 'p1', { resumeLarge: 'summary', now: () => 0 })
+    expect(await r.step(status)).toBe(60_000)
+    expect(io.calls.filter(c => c[1] === 'send-text')).toEqual([['pane', 'send-text', 'p1', '1']])
+
+    const askIo = fakeWakeHerdr({ panes: [{ pane_id: 'p1' }], screens: { p1: resumeScreen() } })
+    expect(await largeResume(askIo, 'p1', { resumeLarge: 'ask', now: () => 0 }).step(status)).toBeNull()
+    expect(askIo.calls).toEqual([])
+  }
+
+  // Stuck question returns 'blocked' after MAX_KEYS once SETTLE_MS has elapsed instead of treating idle as ready.
+  let stuckAt = 0
+  const stuckIo = fakeWakeHerdr({ panes: [{ pane_id: 'p1' }], screens: { p1: resumeScreen() } })
+  const stuck = largeResume(stuckIo, 'p1', { resumeLarge: 'summary', now: () => stuckAt })
+  for (let i = 0; i < 3; i++) {
+    expect(await stuck.step('idle')).toBe(stuckAt + 60_000)
+    stuckAt += 6000
+  }
+  expect(await stuck.step('idle')).toBe('blocked')
 })

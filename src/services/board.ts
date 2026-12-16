@@ -35,6 +35,7 @@ import {
   decisionAnswerOf,
   decisionsConfig,
 } from '../core/decisions.ts'
+import { resumeQuestion } from '../core/dialogs/claude-resume.ts'
 import { startupDialogTitle } from '../core/dialogs/codex-input.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
@@ -207,10 +208,14 @@ const STARTUP_DIALOG_CACHE_MS = 10_000
 const MAX_WAKING_DIALOG_PROBES = 4
 const startupDialogCache = new Map<
   string,
-  { terminal: string; session: string | null; at: number; title: string | null }
+  { terminal: string; session: string | null; at: number; title: string | null; resume: number | null | undefined }
 >()
 const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
 let wakingDialogGen = 0
+
+export function invalidateStartupDialog(pane: string): void {
+  startupDialogCache.delete(pane)
+}
 
 async function cachedStartupDialog(
   pane: string,
@@ -218,16 +223,17 @@ async function cachedStartupDialog(
   terminal: string,
   session: string | null,
   now: number,
-): Promise<string | null> {
+): Promise<{ title: string | null; resume: number | null | undefined }> {
   const hit = startupDialogCache.get(pane)
   if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < STARTUP_DIALOG_CACHE_MS)
-    return hit.title
+    return { title: hit.title, resume: hit.resume }
   // Do not start a duplicate read while a background probe for this pane is still in-flight.
-  if (wakingDialogInFlight.has(pane)) return hit?.title ?? null
-  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => '')
+  if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => null)
   const title = screen ? startupDialogTitle(screen, agent) : null
-  startupDialogCache.set(pane, { terminal, session, at: now, title })
-  return title
+  const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
+  startupDialogCache.set(pane, { terminal, session, at: now, title, resume })
+  return { title, resume }
 }
 
 /**
@@ -243,8 +249,7 @@ export function probeWakingDialogBg(
   terminal: string,
   session: string,
   now: number,
-  read: (pane: string) => Promise<string> = p =>
-    herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000).catch(() => ''),
+  read: (pane: string) => Promise<string> = p => herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000),
 ): string {
   if (!terminal) return ''
   const hit = startupDialogCache.get(pane)
@@ -259,14 +264,21 @@ export function probeWakingDialogBg(
   const gen = ++wakingDialogGen
   const token = { terminal, session, gen, invalidated: false }
   wakingDialogInFlight.set(pane, token)
-  void read(pane)
-    .catch(() => '')
+  const startRead = (): Promise<string | null> => {
+    try {
+      return Promise.resolve(read(pane)).catch(() => null)
+    } catch {
+      return Promise.resolve(null)
+    }
+  }
+  void startRead()
     .then(screen => {
       if (token.invalidated) return
       const cur = wakingDialogInFlight.get(pane)
       if (!cur || cur !== token) return
       const title = screen ? startupDialogTitle(screen, agent) : null
-      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title })
+      const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
+      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title, resume })
     })
     .finally(() => {
       if (wakingDialogInFlight.get(pane) === token) wakingDialogInFlight.delete(pane)
@@ -485,6 +497,7 @@ export interface CollectOptions {
     native: Awaited<ReturnType<typeof snapshot>>,
     items: readonly Item[],
     live: ReturnType<Deps['homes']['liveSessions']>,
+    startupResume?: ReadonlyMap<string, number | null>,
   ) => void
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
@@ -822,6 +835,7 @@ export async function collect(
   // with a short per-pane cache keyed by terminal_id + session (#1252).
   // Waking idle panes use non-blocking background probes (probeWakingDialogBg) so collect never waits.
   const dialogTitles = new Map<string, string>()
+  const startupResume = new Map<string, number | null>()
   const probeList: Array<{ pane: string; agent: 'claude' | 'codex'; terminal: string; session: string | null }> = []
   for (const p of snap.panes) {
     if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
@@ -837,18 +851,25 @@ export async function collect(
         session: waking?.session ?? null,
       })
     } else if (waking?.session) {
-      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, p.terminal_id ?? '', waking.session, now)
+      const terminal = p.terminal_id ?? ''
+      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, terminal, waking.session, now)
       if (bgTitle) dialogTitles.set(p.pane_id, bgTitle)
+      if (p.agent === 'claude') {
+        const hit = startupDialogCache.get(p.pane_id)
+        if (hit && hit.terminal === terminal && hit.session === waking.session && hit.resume !== undefined)
+          startupResume.set(p.pane_id, hit.resume)
+      }
     }
   }
   if (probeList.length) {
-    const titles = await Promise.all(
+    const results = await Promise.all(
       probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now)),
     )
     for (let i = 0; i < probeList.length; i++) {
       const item = probeList[i]
-      const title = titles[i]
-      if (item && title) dialogTitles.set(item.pane, title)
+      const res = results[i]
+      if (item && res?.title) dialogTitles.set(item.pane, res.title)
+      if (item && res && item.agent === 'claude' && res.resume !== undefined) startupResume.set(item.pane, res.resume)
     }
   }
 
@@ -1211,7 +1232,7 @@ export async function collect(
     }
   }
   panesSeen(paneTerminals(snap))
-  observed?.(snap, items, live)
+  observed?.(snap, items, live, startupResume)
   return items
 }
 
