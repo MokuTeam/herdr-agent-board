@@ -379,6 +379,8 @@ export function createPlacer(o: PlacerOptions): Placer {
       label: l.label,
       cwd: l.cwd,
       category: l.category,
+      // Its sub-lane (#1251), kept across a restart with the rest of the queued start.
+      ...(l.subLane !== undefined && { subLane: l.subLane }),
       workspaceId: l.workspaceId,
       workspaceLabel: l.workspaceLabel,
       newWorkspace: l.newWorkspace,

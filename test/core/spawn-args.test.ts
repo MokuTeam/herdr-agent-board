@@ -238,6 +238,8 @@ describe('spawn-agent options', () => {
       '--lane must be a lane id (letters, digits, - and _), not "acme/ui"',
     )
     expect(() => parseArgs(args('acme/ui'))).toThrow('--lane must be a lane id')
+    // --help says so in one line, worded for a board with them off too (it reads no config).
+    expect(HELP).toContain('While sub-lanes are on, --lane <id>/<sub> puts it in that sub-lane.')
   })
 })
 

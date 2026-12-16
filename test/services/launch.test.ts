@@ -3025,19 +3025,20 @@ test('the new-session window is told whether the launcher takes a model: its own
 test('a start names its sub-lane only while sub-lanes are on (#1251)', async () => {
   useLanguage('en')
   const here = fileURLToPath(new URL('.', import.meta.url))
+  const on = { categories: [{ id: 'work', title: 'Work', color: 'blue', paths: [] }], subLanes: true }
   const ask = (extra: Record<string, unknown>, subLanes?: boolean) =>
     checkRequest(
       { name: 'A', cwd: here, workspace: { id: 'w2' }, category: 'work', ...extra },
-      { codexFork: true, ...(subLanes !== undefined && { subLanes }) },
+      { codexFork: true, ...(subLanes !== undefined && { subLanes: subLanes ? on : null }) },
     )
   // Off: not looked at, the launch as before.
   for (const off of [await ask({ subLane: 'ui' }), await ask({ subLane: 'Bad Sub' }, false)]) {
     assert.ok(off.ok, JSON.stringify(off))
     assert.equal('subLane' in off.launch, false)
   }
-  const on = await ask({ subLane: ' UI ' }, true)
-  assert.ok(on.ok, JSON.stringify(on))
-  assert.equal(on.launch.subLane, 'ui')
+  const named = await ask({ subLane: ' UI ' }, true)
+  assert.ok(named.ok, JSON.stringify(named))
+  assert.equal(named.launch.subLane, 'ui')
   // None named: the lane itself.
   for (const none of [await ask({}, true), await ask({ subLane: '' }, true), await ask({ subLane: null }, true)]) {
     assert.ok(none.ok, JSON.stringify(none))
@@ -3048,4 +3049,32 @@ test('a start names its sub-lane only while sub-lanes are on (#1251)', async () 
     field: 'subLane',
     error: 'The board has no lane work/a/b',
   })
+})
+
+test("a New session start that names no sub-lane gets its folder's, in its folder's lane only (#1251)", async () => {
+  useLanguage('en')
+  const here = fileURLToPath(new URL('.', import.meta.url))
+  const routed = {
+    categories: [{ id: 'work', title: 'Work', color: 'blue', paths: [], subLanes: [{ id: 'ui', paths: [here] }] }],
+    subLanes: true,
+  }
+  const sub = async (extra: Record<string, unknown>, subLanes: typeof routed | null = routed) => {
+    const r = await checkRequest(
+      { name: 'A', cwd: here, workspace: { id: 'w2' }, category: 'work', ...extra },
+      { codexFork: true, subLanes },
+    )
+    assert.ok(r.ok, JSON.stringify(r))
+    return r.launch.subLane
+  }
+  assert.equal(await sub({}), 'ui')
+  // Another lane picked in that folder: the lane itself.
+  assert.equal(await sub({ category: 'other' }), '')
+  // Named: as named; '' or null: the lane itself (a fork's, a handoff's of a card in the lane itself).
+  assert.equal(await sub({ subLane: 'api' }), 'api')
+  assert.equal(await sub({ subLane: '' }), '')
+  assert.equal(await sub({ subLane: null }), '')
+  // An agent's start resolved its own (spawn-agent: a bare --lane is the lane itself).
+  assert.equal(await sub({ byHand: false }), '')
+  // Off: nothing read, though config.json routes the folder.
+  assert.equal(await sub({}, null), undefined)
 })

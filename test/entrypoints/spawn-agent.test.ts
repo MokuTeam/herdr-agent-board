@@ -2339,3 +2339,39 @@ test('#1145 direct CLI checks the canonical parent of a new project before creat
   const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
   assert.equal(tab?.[tab.indexOf('--cwd') + 1], realpathSync.native(wanted))
 })
+
+test('spawn-agent --lane: bare, the lane itself while sub-lanes are on, so an old sub-lane goes; off, only another lane takes it off (#1251)', async () => {
+  for (const [on, lane, kept] of [
+    [true, 'acme', undefined],
+    [false, 'acme', 'ui'],
+    [false, 'other', undefined],
+  ] as const) {
+    const box = await sandbox()
+    box.state(STATE)
+    const dir = join(box.dir, 'work')
+    mkdirSync(dir)
+    boardConfig(box, {
+      port: 9,
+      wakeUrl: FAKE_WAKE,
+      categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [], subLanes: [{ id: 'ui' }] }],
+      ...(on && { subLanes: true }),
+    })
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(join(box.cards, `${SID}.json`), JSON.stringify({ key: SID, category: 'acme', subLane: 'ui' }))
+    const r = await runSpawn(box, [
+      '--name',
+      'Worker',
+      '--cwd',
+      dir,
+      '--workspace',
+      'wA',
+      '--session-id',
+      SID,
+      '--lane',
+      lane,
+    ])
+    assert.equal(r.code, 0, r.stderr)
+    const card = cardOf(box, SID)
+    assert.deepEqual([card?.category, card?.subLane], [lane, kept], JSON.stringify({ on, lane }))
+  }
+}, 60_000)

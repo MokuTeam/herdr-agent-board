@@ -60,7 +60,7 @@ import { homedir } from 'node:os'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { loadConfig } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
-import { readMasterFlags } from '../adapters/master-flags-store.ts'
+import { nodeMasterFlags } from '../adapters/master-flags-store.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { agyCommand, codexCommand, piCommand } from '../core/launch/agents.ts'
 import {
@@ -202,9 +202,8 @@ async function startNow(
   }
 }
 
-/** Sub-lanes are on (#1251): config.json's switch; on a node, the master's too. */
-const subLanesHere = (c: Config): boolean =>
-  subLanesOn(withMasterFlags(c, c.node !== undefined && c.node !== null && c.node !== false ? readMasterFlags() : null))
+/** Sub-lanes are on (#1251): config.json's switch; on a node, the master's too (as cli.ts's gate). */
+const subLanesHere = (c: Config): boolean => subLanesOn(withMasterFlags(c, nodeMasterFlags(c)))
 
 /** The pane herdr reported an agent in, once a start here got that far. */
 let opened: string | null = null

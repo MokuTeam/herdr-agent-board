@@ -12,7 +12,7 @@ import { presenceForBrief, presenceNews } from '../adapters/presence-store.ts'
 import { readStdin } from '../adapters/stdin.ts'
 import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
-import { briefFlags, staleFlagsLine } from '../core/master-flags.ts'
+import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { isNotice } from '../core/notices.ts'
 import { teamConfig } from '../core/team.ts'
 import { threadsConfig } from '../core/work-threads.ts'
@@ -79,13 +79,15 @@ async function main(): Promise<void> {
     // On a node (#775): threads and presence as its master has them; without `node` nothing is read.
     const flags = nodeMasterFlags(cfg)
     const via = briefFlags(flags)
+    // Sub-lanes (#1251) as the master has them on; without `node` this is cfg itself.
+    const gated = withMasterFlags(cfg, flags)
     const presence = presenceForBrief(cfg) ?? via.presence
     const cwd = typeof input.cwd === 'string' ? input.cwd : ''
     const threads = threadsConfig(cfg.threads) ?? threadsConfig(via.threads)
     const mcp = !!pane && boardMcpRegistered('codex', { rawConfig: readConfigFile() })
     if (mcp) {
       const team = teamConfig(cfg.team) !== null || via.team
-      context = brief(cfg, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
+      context = brief(gated, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
         mcp: true,
         team,
         session: key,
@@ -95,7 +97,7 @@ async function main(): Promise<void> {
         ? `Use \`board --session ${key} <command>\` for the commands above, so a tool's shell targets this session even when it does not inherit the pane environment.`
         : `Send messages and list sessions with the \`board\` CLI from the shell (\`board agents\`, \`board send <name|key> "<text>"\`), not the \`agent-board\` MCP server (HTTP MCP cannot identify a Codex session outside herdr). \`CODEX_THREAD_ID\` identifies this session automatically, or pass \`board --session ${key} <command>\`.`
       context = [
-        brief(cfg, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
+        brief(gated, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
           workdeskSession: key,
         }),
         sendNote,

@@ -3,7 +3,7 @@
 // session from its folder (the longest match wins) until the agent sets one itself. Agents may
 // use ids that are not listed: they get a lane too.
 import { t } from './lang.ts'
-import { subLanesOn } from './sub-lanes.ts'
+import { SUB_ID, subLanesOn } from './sub-lanes.ts'
 import type { Category, Config, SubLane } from './types.ts'
 
 // Apple's system colors; a category's color is one of these names or a #hex.
@@ -120,11 +120,16 @@ export function laneFor(cfg: LaneConfig, cwd: string): { lane: string | null; su
   return best
 }
 
-/** A lane's configured sub-lanes (#1251): the entries with a string id, as config.json has them. */
+/**
+ * A lane's configured sub-lanes (#1251): the entries with a sub-lane id (SUB_ID), as config.json has
+ * them; a hand-edited id that is none never reaches a card, the payload or the page.
+ */
 export function subLanesIn(c: Pick<Category, 'subLanes'> | null | undefined): SubLane[] {
   const list = c?.subLanes
   return Array.isArray(list)
-    ? list.filter((s): s is SubLane => typeof s === 'object' && s !== null && typeof s.id === 'string' && !!s.id)
+    ? list.filter(
+        (s): s is SubLane => typeof s === 'object' && s !== null && typeof s.id === 'string' && SUB_ID.test(s.id),
+      )
     : []
 }
 

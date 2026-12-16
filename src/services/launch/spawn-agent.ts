@@ -374,11 +374,14 @@ function moveStartCard(
   model: string | undefined,
   forceCategory = false,
   spawnName?: string,
+  bareLane = false,
 ): void {
   const prior = readCard(carded)
   const category = typeof prior?.category === 'string' && prior.category ? prior.category : undefined
-  // Its sub-lane goes with its lane (#1251).
-  const subLane = category && typeof prior?.subLane === 'string' && prior.subLane ? prior.subLane : undefined
+  // Its sub-lane goes with its lane (#1251); a bare --lane while sub-lanes are on (`bareLane`) is the
+  // lane itself, so one the card had goes.
+  const subLane =
+    category && typeof prior?.subLane === 'string' && prior.subLane ? prior.subLane : bareLane ? '' : undefined
   const profileWant =
     profile ?? (typeof prior?.profileWant === 'string' && prior.profileWant ? prior.profileWant : undefined)
   const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
@@ -393,7 +396,7 @@ function moveStartCard(
   const patch = {
     ...(writeUserName && { name: priorName }),
     ...(carriedSpawn && !existing?.spawnName && { spawnName: carriedSpawn }),
-    ...(category && (forceCategory || !existing?.category) && { category, ...(subLane && { subLane }) }),
+    ...(category && (forceCategory || !existing?.category) && { category, ...(subLane !== undefined && { subLane }) }),
     ...(profileWant && { profileWant }),
     ...(modelWant && { modelWant }),
     ...(parent && !existing?.parent && { parent }),
@@ -601,9 +604,10 @@ export async function spawnAgent(
     }
   }
   const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
-  // Its sub-lane, with the lane it gets: the one --lane names, else the caller's with the caller's lane.
-  const cardSub = o.lane ? o.subLane : cardCategory ? callerSub : undefined
-  const withSub = cardSub ? { subLane: cardSub } : {}
+  // Its sub-lane, with the lane it gets: the one --lane names ('' for a bare --lane while sub-lanes are
+  // on: the lane itself, so one the card had goes), else the caller's with the caller's lane.
+  const cardSub = o.lane ? (subLanes ? (o.subLane ?? '') : undefined) : cardCategory ? callerSub : undefined
+  const withSub = cardSub !== undefined ? { subLane: cardSub } : {}
   const ownId =
     !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
   const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
@@ -811,13 +815,13 @@ export async function spawnAgent(
     } catch {}
   }
   if (kind === PI_AGENT && carded && isPiSessionFile(session))
-    moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
+    moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName, subLanes && !!o.lane)
   // agy has no pre-assigned --session-id: move the start card's name, lane, profile and model
   // onto its conversation card once ready so the Board shows the requested --name even if native
   // /rename fails or lags (#1248); intentional Board renames still overwrite card.name.
   if (kind === AGY_AGENT && session) {
     if (!o.resume && carded && carded !== session)
-      moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName)
+      moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName, subLanes && !!o.lane)
     else if (!o.resume && (cardName || o.model || cardCategory)) {
       const existing = readCard(session)
       const cat = cardCategory && (o.lane || !existing?.category) ? cardCategory : undefined
@@ -1034,7 +1038,7 @@ async function cardCodex(
         writeCard(session, {
           ...(writeSpawn && { spawnName: writeSpawn }),
           ...(model && { modelWant: model }),
-          ...(cat && { category: cat, ...(subLane && { subLane }) }),
+          ...(cat && { category: cat, ...(subLane !== undefined && { subLane }) }),
         })
       return
     }

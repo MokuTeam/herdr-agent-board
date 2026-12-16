@@ -122,6 +122,23 @@ test('a node the master sent nothing yet, and a board without node beside a flag
   }
 })
 
+test("sub-lanes on at the master (#1251): a node's brief names the card's sub-lane and the lane's; without the flag, the lane alone", async () => {
+  const lanes = [{ id: 'acme', title: 'Acme', color: 'blue', paths: [], subLanes: [{ id: 'ui', title: 'UI' }] }]
+  for (const on of [true, false]) {
+    const box = await sandbox()
+    config(box, { node: NODE, categories: lanes })
+    flags(box, { ...FLAGS, on: on ? [...FLAGS.on, 'subLanes'] : FLAGS.on, at: Date.now() })
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(cardFile(box), JSON.stringify({ key: SID, name: 'ticket-12', category: 'acme', subLane: 'ui' }))
+    const text = await sessionStart(box)
+    if (on) expect(text).toContain('Now: acme/ui. Known: acme (Acme; acme/ui)')
+    else {
+      expect(text).toContain('Now: acme. Known: acme (Acme)')
+      expect(text).not.toContain('acme/ui')
+    }
+  }
+})
+
 test('board todo on a node: on via the master; off without its flags, as before', async () => {
   const box = await sandbox()
   config(box, { node: NODE })

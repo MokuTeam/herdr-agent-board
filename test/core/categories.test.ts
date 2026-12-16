@@ -145,10 +145,14 @@ test('laneFor (#1251): a sub-lane folder routes to its lane and sub-lane only wh
   assert.deepEqual(laneFor(on, 'D:\\Api\\src'), { lane: 'acme', sub: 'api' })
   assert.equal(categoryFor(on, 'D:\\Api'), 'acme')
   assert.deepEqual(laneFor(on, 'C:\\Clients\\Web\\Globex'), { lane: 'globex' })
-  // What config.json lists that is no sub-lane is left out.
+  // What config.json lists that is no sub-lane is left out, a hand-edited id that is none too.
   assert.deepEqual(
     subLanesIn({ subLanes: [{ id: 'ui' }, null, 'x', { title: 'no id' }, { id: '' }] as never }).map(s => s.id),
     ['ui'],
+  )
+  assert.deepEqual(
+    subLanesIn({ subLanes: [{ id: 'a/b' }, { id: 'Web App' }, { id: '-x' }, { id: 'web_2' }] as never }).map(s => s.id),
+    ['web_2'],
   )
   assert.deepEqual(subLanesIn(null), [])
 })

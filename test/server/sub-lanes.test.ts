@@ -1,7 +1,7 @@
 // Sub-lanes on the web board's server (#1251): while config.json's switch is on, each session's
 // sub-lane comes with whatever gave it its lane (its card, its folder), the payload lists each lane's
 // sub-lanes, and the card route sets or clears one. Off, none of it: no field, no list, the route's
-// subLane not read.
+// subLane not read; only a card that goes to another lane leaves a sub-lane it had behind, on or off.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -121,11 +121,17 @@ describe('sub-lanes on the server', () => {
     expect(after.items.find(i => i.key === 's3')?.subLane).toBe('ui')
   })
 
-  test('off: the route does not read subLane, and a lane change leaves the card as before', async () => {
+  test('off: the route does not read subLane; the same lane keeps one a card had, another lane takes it off', async () => {
     expect(await set(offUrl, 's2', { subLane: 'ui' })).toEqual({ ok: true })
     expect(card(off, 's2') ?? {}).not.toHaveProperty('subLane')
     expect(await set(offUrl, 's2', { subLane: 'a/b' })).toEqual({ ok: true })
+    expect(await set(offUrl, 's3', { category: 'acme' })).toEqual({ ok: true })
+    expect(card(off, 's3')).toEqual(expect.objectContaining({ category: 'acme', subLane: 'api' }))
     expect(await set(offUrl, 's3', { category: 'other' })).toEqual({ ok: true })
-    expect(card(off, 's3')).toEqual(expect.objectContaining({ category: 'other', subLane: 'api' }))
+    expect(card(off, 's3')).toEqual(expect.objectContaining({ category: 'other' }))
+    expect(card(off, 's3')).not.toHaveProperty('subLane')
+    // A card without one gets none.
+    expect(await set(offUrl, 's2', { category: 'other' })).toEqual({ ok: true })
+    expect(card(off, 's2')).not.toHaveProperty('subLane')
   })
 })

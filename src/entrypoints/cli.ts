@@ -311,9 +311,14 @@ const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend']
  */
 /** `board wait`'s watch flags (#486), in the usage only while config.json turns watches on. */
 const WATCH_FLAGS = '[--probe "<command>" [--every 10m] [--timeout 20s] [--silence 3d]]'
-/** The usage line as this board has it: with the watch flags while watches are on, else as before. */
-const usageText = (): string =>
-  watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+/**
+ * The usage line as this board has it: with the watch flags while watches are on, and cat's
+ * lane/sub while sub-lanes are on (#1251), else as before.
+ */
+const usageText = (): string => {
+  const usage = watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+  return subLanesOn(gate) ? usage.replace('[cat <id> ["<Title>"]', '[cat <id>[/<sub>] ["<Title>"]') : usage
+}
 
 function usageOf(command: string): string {
   const usage = usageText()

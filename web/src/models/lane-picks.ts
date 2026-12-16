@@ -61,6 +61,9 @@ export const onlyLane = (id: string): LanePicks => (id === 'all' ? ALL_LANES : [
 export const withLane = (picks: LanePicks, id: string): LanePicks =>
   !picks.length || picks.includes(id) ? picks : [...picks.filter(p => !p.startsWith(`${id}/`)), id]
 
+/** The lanes picked, each once, a sub-lane's as its lane (#1251). */
+export const pickedLanes = (picks: LanePicks): LanePicks => [...new Set(picks.map(p => splitLane(p).lane))]
+
 /** The lane a new session starts in when nothing else names one: the first picked (a sub-lane's lane, #1251). */
 export const firstPicked = (picks: LanePicks): string | null =>
   picks[0] === undefined ? null : splitLane(picks[0]).lane

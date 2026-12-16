@@ -418,6 +418,29 @@ test('board cat lane/sub picks a sub-lane while sub-lanes are on (#1251); off, t
   assert.deepEqual([card().category, card().subLane], ['acme', undefined])
 })
 
+test('board cat with sub-lanes off: the same lane keeps a sub-lane the card had, another lane takes it off (#1251)', async () => {
+  const box = await sandbox()
+  const key = '11111111-2222-3333-4444-555555555555'
+  const s = ['--session', key]
+  const cards = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/cards')
+  const card = () => JSON.parse(readFileSync(join(cards, `${key}.json`), 'utf8'))
+  config(box, { categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [], subLanes: [{ id: 'ui' }] }] })
+  mkdirSync(cards, { recursive: true })
+  writeFileSync(join(cards, `${key}.json`), JSON.stringify({ key, category: 'acme', subLane: 'ui' }))
+  assert.match((await cli(box, ['cat', ...s, 'acme'])).out, /^ok · acme$/)
+  assert.deepEqual([card().category, card().subLane], ['acme', 'ui'])
+  assert.equal((await cli(box, ['cat', ...s, 'other'])).code, 0)
+  assert.deepEqual([card().category, card().subLane], ['other', undefined])
+})
+
+test('board cat --help names lane/sub only while sub-lanes are on (#1251)', async () => {
+  const box = await sandbox()
+  config(box)
+  assert.equal((await cli(box, ['cat', '--help'])).out, 'usage: board cat <id> ["<Title>"]')
+  config(box, { subLanes: true })
+  assert.equal((await cli(box, ['cat', '--help'])).out, 'usage: board cat <id>[/<sub>] ["<Title>"]')
+})
+
 test('board remind records who set it, the pane and the pane folder, and no control characters', async () => {
   const box = await sandbox()
   config(box)

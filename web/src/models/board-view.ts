@@ -226,7 +226,9 @@ export function lanesOf(board: BoardShape, visible: Item[], filter: LanePicks, m
       const sub = subOf(moves, it)
       return subs.some(s => s.id === sub) ? sub : ''
     }
-    const picked = on ? pickedSubs(filter, id) : null
+    // Only the sub-lanes picked that it has: a pick of one it no longer has shows it whole.
+    const known = on ? pickedSubs(filter, id)?.filter(p => subs.some(s => s.id === p)) : undefined
+    const picked = known?.length ? known : null
     const inLane = visible.filter(it => catOf(moves, it) === id)
     const items = picked ? inLane.filter(it => picked.includes(partOf(it))) : inLane
     const columns = board.columns.map((c): ColumnView => {

@@ -4,7 +4,7 @@
 // its sessions go back to the lane). One only cards name, not in the settings, can be added to them.
 // The field at the end makes a new one, its id from the title. Folders are added to a sub-lane in
 // config.json or by the board command for now, not here.
-import { type FocusEvent, type KeyboardEvent, useRef, useState } from 'react'
+import { type FocusEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import type { BoardCategory, BoardSubLane, Swatch } from '../../../../src/core/payload.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { CONFIRM_MS, draftCategory } from '../../models/categories.ts'
@@ -108,6 +108,9 @@ function SubLaneRow({
   // A swatch picked shows at once, until the board says anything new of it.
   const [picked, setPicked] = useState<{ hex: string; base: BoardSubLane } | null>(null)
   const escaping = useRef(false)
+  // The ask's own end, cleared with the row: no state set on a row that is gone.
+  const disarm = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(disarm.current), [])
   const typed = title && (title.focused || title.base === s) ? title : null
   const which = { id: lane.id, sub: s.id }
 
@@ -119,7 +122,8 @@ function SubLaneRow({
     }
     // Destructive: the first click only asks.
     setAsking(count ? t('sub.confirmN', { n: count }) : t('cat.confirm'))
-    setTimeout(() => setAsking(null), CONFIRM_MS)
+    clearTimeout(disarm.current)
+    disarm.current = setTimeout(() => setAsking(null), CONFIRM_MS)
   }
 
   function titleKey(e: KeyboardEvent<HTMLInputElement>): void {

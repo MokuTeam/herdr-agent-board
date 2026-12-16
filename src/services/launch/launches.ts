@@ -310,7 +310,7 @@ export function createLaunches({
       items,
       strictFolders: strict && !resume && !fork,
       // Sub-lanes (#1251): a start's sub-lane is read only while they are on.
-      subLanes: subLanesOn(deps.cfg),
+      subLanes: subLanesOn(deps.cfg) ? deps.cfg : null,
       typesCommand: launcher.kind === 'builtin',
       ...(parent && { parent }),
       // A start of the server's own (a fork, a verifier) picks no agent: Claude Code's.

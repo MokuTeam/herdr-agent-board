@@ -26,7 +26,6 @@ import { besideParents, type CallAgent, type CallView } from '../core/call-agent
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait, UUID_RE } from '../core/call-start.ts'
 import { chainField, chainOf, earlierSessions } from '../core/card-chain.ts'
 import { categoryInfo, laneFor } from '../core/categories.ts'
-import { subId, subLanesOn } from '../core/sub-lanes.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
@@ -51,6 +50,7 @@ import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
 import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
+import { subId, subLanesOn } from '../core/sub-lanes.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
@@ -669,15 +669,16 @@ export async function collect(
     const serviceLane = base.service && serviceLanes.get(base.key)
     const category = serviceLane || card.category || parent?.category || guess || 'other'
     // Its sub-lane (#1251) comes with whatever gave it its lane: its card, its parent, its folder.
-    const subLane = !subLanesOn(cfg) || serviceLane
-      ? undefined
-      : card.category
-        ? subId(card.subLane)
-        : parent?.category
-          ? parent.subLane
-          : guess
-            ? folder.sub
-            : undefined
+    const subLane =
+      !subLanesOn(cfg) || serviceLane
+        ? undefined
+        : card.category
+          ? subId(card.subLane)
+          : parent?.category
+            ? parent.subLane
+            : guess
+              ? folder.sub
+              : undefined
     const priorView = card.projectMasterView?.session === base.session ? card.projectMasterView : undefined
     // A verified rekey can carry the display name to another SID, but not its harness or folder.
     const chainedName =

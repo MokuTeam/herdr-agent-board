@@ -392,14 +392,12 @@ function card(deps: Deps, item: Item, body: Body): Result {
   const by = body.by === 'agent' ? 'agent' : 'user'
   const patch: CardPatch = {}
   if (typeof body.category === 'string') patch.category = body.category.toLowerCase().replace(/[^a-z0-9_-]/g, '')
-  // Sub-lanes (#1251), read only while they are on: its sub-lane ('' for the lane itself); a lane of
-  // its own without one takes off the sub-lane of the lane it leaves.
-  if (subLanesOn(deps.cfg)) {
-    if (typeof body.subLane === 'string') {
-      const sub = body.subLane.trim() ? subId(body.subLane) : ''
-      if (sub === undefined) return { ok: false, error: t('err.cat.id') }
-      patch.subLane = sub
-    } else if (patch.category !== undefined && patch.category !== item.category) patch.subLane = ''
+  // Sub-lanes (#1251), read only while they are on: its sub-lane ('' for the lane itself). Another lane
+  // without one takes off the sub-lane of the lane it leaves, on or off (adapters/cards.ts writeCard).
+  if (subLanesOn(deps.cfg) && typeof body.subLane === 'string') {
+    const sub = body.subLane.trim() ? subId(body.subLane) : ''
+    if (sub === undefined) return { ok: false, error: t('err.cat.id') }
+    patch.subLane = sub
   }
   if (typeof body.wait === 'string')
     Object.assign(

@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory, BoardSubLane } from '../../src/core/payload.ts'
-import type { ColumnId, Item } from '../../src/core/types.ts'
+import type { ColumnId, Item, LaunchView } from '../../src/core/types.ts'
 import { laneContext } from '../../web/src/hooks/useNewSession.ts'
 import { type FeatureSetting, settingsMenuFrom } from '../../web/src/hooks/useSettingsMenu.ts'
 import {
@@ -28,10 +28,13 @@ import {
   laneShown,
   lanesText,
   parseLanes,
+  pickedLanes,
   pickedSubs,
   toggledLane,
   withLane,
 } from '../../web/src/models/lane-picks.ts'
+import { placeholderOf } from '../../web/src/models/launch.ts'
+import { formStart } from '../../web/src/models/launch-form.ts'
 import { categoryChoices, laneMenu, type MenuEntry } from '../../web/src/models/menu-model.ts'
 import { type SettingsNow, settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
 import { loadSubFolds, NO_SUB_FOLDS, SUB_FOLDS_KEY, saveSubFolds, toggledFold } from '../../web/src/models/sub-lanes.ts'
@@ -107,6 +110,32 @@ describe('grouping', () => {
     const moves = withMove(NO_MOVES, 'w1', { cat: null, column: null, sub: 'gone', at: 0 })
     const [acme] = lanesOf(ON, ITEMS, [], moves)
     expect(groupsOf(acme as never, 'done')?.[0]).toEqual(['', ['own', 'w1']])
+  })
+
+  test("a launch's card sits in its sub-lane's group from the start; one without a sub-lane, in the lane itself", () => {
+    const view = {
+      id: 'l1',
+      name: 'A',
+      cwd: '/w',
+      category: 'acme',
+      workspace: 'acme',
+      workspaceId: null,
+      state: 'starting',
+      step: 'tab',
+      error: '',
+      kind: '',
+      pane: null,
+      key: null,
+      startedAt: 1,
+    } as unknown as LaunchView
+    expect(placeholderOf(view)).not.toHaveProperty('subLane')
+    const [acme] = lanesOf(ON, [placeholderOf({ ...view, subLane: 'web' })], [], NO_MOVES)
+    expect(acme && groupsOf(acme, 'work')).toEqual([
+      ['', []],
+      ['web', ['launch:l1']],
+      ['api', []],
+      ['ops', []],
+    ])
   })
 
   test('off: the payload read as before, sub-lanes and all, with no groups', () => {
@@ -248,6 +277,23 @@ describe('the lanes control', () => {
     expect(keys(lanesOf(ON, ITEMS, ['acme'], NO_MOVES)[0]?.items ?? [])).toHaveLength(5)
     // Off: the lane whole.
     expect(keys(lanesOf({ ...ON, subLanes: undefined }, ITEMS, ['acme/web'], NO_MOVES)[0]?.items ?? [])).toHaveLength(5)
+  })
+
+  test('a pick of a sub-lane the lane no longer has shows the lane whole; beside one it has, only that one', () => {
+    const [acme] = lanesOf(ON, ITEMS, ['acme/gone'], NO_MOVES)
+    expect(acme?.shown).toBe(true)
+    expect(keys(acme?.items ?? [])).toHaveLength(5)
+    expect(keys(lanesOf(ON, ITEMS, ['acme/gone', 'acme/web'], NO_MOVES)[0]?.items ?? [])).toEqual(['w1', 'w2'])
+  })
+
+  test('New session: the lanes picked are lanes, a sub-lane as its lane, each once', () => {
+    expect(pickedLanes(['acme/web', 'acme/api', 'other'])).toEqual(['acme', 'other'])
+    const start = (filter: string[]) => formStart({}, null, { items: [], filter })
+    expect(start(['acme/web', 'other']).lanes).toEqual(['acme', 'other'])
+    expect(start(['acme/web', 'other']).category).toBe('acme')
+    // Two sub-lanes of one lane: one lane, nothing to say.
+    expect(start(['acme/web', 'acme/api']).lanes).toEqual([])
+    expect(start(['acme', 'other']).lanes).toEqual(['acme', 'other'])
   })
 
   test('picking: a lane whole or by sub-lanes, never both; old stored values read as before', () => {

@@ -23,7 +23,6 @@ import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slice
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
-import { subLanesOn } from '../core/sub-lanes.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { compactDefaultText } from '../core/compact.ts'
 import type { DecisionsPayload } from '../core/decisions.ts'
@@ -42,10 +41,10 @@ import { LOCAL, nodeConfig, nodesConfig, parseNodeKey } from '../core/nodes.ts'
 import type {
   BackupPayload,
   BoardCategory,
-  BoardSubLane,
   BoardLimits,
   BoardPayload,
   BoardProfile,
+  BoardSubLane,
   CalendarPayload,
   JournalPayload,
   MasterFlagsPayload,
@@ -63,6 +62,7 @@ import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
 import type { StartWait } from '../core/start-gate.ts'
+import { subLanesOn } from '../core/sub-lanes.ts'
 import type { ItemSwitchEnd } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'

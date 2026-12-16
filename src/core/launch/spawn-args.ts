@@ -31,7 +31,7 @@ devices, or local for the board's own computer (the master). On a node the start
 which places it. Without it the board places the session by its rules, as before.
 
 --lane <id> puts the session in that lane outright; without it, a folder matching a category wins,
-else the spawning session's own lane.`
+else the spawning session's own lane. While sub-lanes are on, --lane <id>/<sub> puts it in that sub-lane.`
 
 /**
  * Set by the board's own launcher on the spawn-agent it runs (services/launch/launcher.ts): that one
