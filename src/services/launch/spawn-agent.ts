@@ -692,6 +692,7 @@ export async function spawnAgent(
 
     let deadline = Date.now() + o.timeoutSec * 1000
     let answered = 0
+    let idleUnconfirmed = false
     // A resumed or forked Claude may ask how to resume a large session (#1226).
     const large =
       o.resume || o.fork ? largeResume(cliWakeHerdr, pane, { resumeLarge, name: o.name, now: Date.now }) : null
@@ -699,6 +700,7 @@ export async function spawnAgent(
     // --agent codex, Codex and nothing else.
     while (Date.now() < deadline) {
       await pause(1500)
+      idleUnconfirmed = false
       let p: Awaited<ReturnType<typeof paneInfo>>
       try {
         p = await paneInfo(pane, 10_000)
@@ -721,6 +723,10 @@ export async function spawnAgent(
       const held = p.agent === CLAUDE_AGENT ? await large?.step(p.status ?? undefined) : null
       if (typeof held === 'number') {
         deadline = Math.max(deadline, held)
+        continue
+      }
+      if (held === 'waiting') {
+        idleUnconfirmed = true
         continue
       }
       if (held === 'blocked') {
@@ -758,6 +764,7 @@ export async function spawnAgent(
         )
       }
     }
+    if (!ready && idleUnconfirmed) ready = true
     if (!ready)
       throw new Error(
         `${isCodex ? 'Codex' : isAgy ? 'Antigravity' : 'Claude'} did not get ready in ${pane} within ${o.timeoutSec} s`,

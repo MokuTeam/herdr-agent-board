@@ -772,3 +772,184 @@ test('serveBoard integration: answers startup blocked/idle pre-SID and herdr-res
   await until(() => box3.calls().filter(c => c[1] === 'snapshot').length >= 3)
   expect(box3.calls().filter(c => c[1] === 'send-keys' || c[1] === 'send-text')).toEqual([])
 })
+
+test('does not settle a new resumed pane on agent_session alone: answers a late question drawn a few polls later (#1295)', async () => {
+  const h = unitHarness('summary', RESUME_STAND_MS)
+  const steady: HerdrPane = {
+    pane_id: 'p0',
+    terminal_id: 't0',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID_STEADY },
+  }
+  h.livePanes.set('p0', steady)
+  h.screens.set('p0', EMPTY_INPUT)
+  // Prime snapshot 1 with steady pane in liveMap.
+  h.observe(h.snapOf([steady]), [h.itemFor('p0', 'Steady', SID_STEADY)], liveMap(SID_STEADY), new Map())
+  await h.flush()
+
+  // Snapshot 2: new resumed pane p1 arrives with agent_session already set and empty screen.
+  const p1: HerdrPane = {
+    pane_id: 'p1',
+    terminal_id: 't1',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID },
+  }
+  h.livePanes.set('p1', p1)
+  h.screens.set('p1', '')
+  h.observe(
+    h.snapOf([steady, p1]),
+    [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+    liveMap(SID_STEADY),
+    new Map(),
+  )
+  await h.flush()
+  expect(h.sent).toEqual([])
+  expect(h.reads).toEqual(['p1'])
+
+  // Rapid event-driven refreshes within 3s must be skipped without burning probe budget.
+  for (let i = 0; i < 5; i++) {
+    h.advance(500)
+    h.observe(
+      h.snapOf([steady, p1]),
+      [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+      liveMap(SID_STEADY),
+      new Map(),
+    )
+    await h.flush()
+    expect(h.reads).toEqual(['p1'])
+  }
+
+  // Poll 2 at t+3000: screen still empty; must continue probing instead of settling on agent_session.
+  h.advance(500)
+  h.observe(
+    h.snapOf([steady, p1]),
+    [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+    liveMap(SID_STEADY),
+    new Map(),
+  )
+  await h.flush()
+  expect(h.sent).toEqual([])
+  expect(h.reads).toEqual(['p1', 'p1'])
+
+  // Poll 3 at t+6000: resume question appears; records questionSince without keying before standMs.
+  h.advance(3_000)
+  h.screens.set('p1', resumeScreen(1))
+  h.observe(
+    h.snapOf([steady, p1]),
+    [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+    liveMap(SID_STEADY),
+    new Map(),
+  )
+  await h.flush()
+  expect(h.sent).toEqual([])
+
+  // Past RESUME_STAND_MS: answers once and logs it.
+  h.advance(RESUME_STAND_MS)
+  h.observe(
+    h.snapOf([steady, p1]),
+    [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+    liveMap(SID_STEADY),
+    new Map(),
+  )
+  await h.flush()
+  expect(h.sent).toEqual([{ pane: 'p1', kind: 'keys', value: 'enter' }])
+  expect(h.invalidated).toEqual(['p1'])
+  expect(wakeLogTail(20)).toContain('answered the large-session resume question in Master (p1): summary')
+
+  // Subsequent refresh on the same screen sends no second key and makes no extra reads.
+  const readsBefore = h.reads.length
+  h.observe(
+    h.snapOf([steady, p1]),
+    [h.itemFor('p0', 'Steady', SID_STEADY), h.itemFor('p1', 'Master', SID)],
+    liveMap(SID_STEADY),
+    new Map(),
+  )
+  await h.flush()
+  expect(h.sent).toHaveLength(1)
+  expect(h.reads).toHaveLength(readsBefore)
+})
+
+test('settles a starting pane with agent_session on input box, probe budget, or startup window (bounded reads, #1295)', async () => {
+  // Case A: input box drawn -> settles on probe 1.
+  const caseA = unitHarness('summary', 0)
+  caseA.observe(caseA.snapOf([]), [], new Map(), new Map())
+  const pA: HerdrPane = {
+    pane_id: 'p1',
+    terminal_id: 't1',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID },
+  }
+  caseA.livePanes.set('p1', pA)
+  caseA.screens.set('p1', EMPTY_INPUT)
+  caseA.observe(caseA.snapOf([pA]), [caseA.itemFor('p1', 'A')], new Map(), new Map())
+  await caseA.flush()
+  caseA.observe(caseA.snapOf([pA]), [caseA.itemFor('p1', 'A')], new Map(), new Map())
+  await caseA.flush()
+  expect(caseA.reads).toHaveLength(1)
+  expect(caseA.sent).toEqual([])
+
+  // Case B: probe budget (MAX_STARTUP_PROBES = 5) bounds reads when screen stays empty across 3s intervals.
+  const caseB = unitHarness('summary', 0)
+  caseB.observe(caseB.snapOf([]), [], new Map(), new Map())
+  const pB: HerdrPane = {
+    pane_id: 'p1',
+    terminal_id: 't1',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID },
+  }
+  caseB.livePanes.set('p1', pB)
+  caseB.screens.set('p1', '')
+  for (let i = 0; i < 8; i++) {
+    caseB.observe(caseB.snapOf([pB]), [caseB.itemFor('p1', 'B')], new Map(), new Map())
+    await caseB.flush()
+    caseB.advance(3_000)
+  }
+  expect(caseB.reads).toHaveLength(5)
+  expect(caseB.sent).toEqual([])
+
+  // Case C: startup window (15s) settles after second probe at t=15_000.
+  const caseC = unitHarness('summary', 0)
+  caseC.observe(caseC.snapOf([]), [], new Map(), new Map())
+  const pC: HerdrPane = {
+    pane_id: 'p1',
+    terminal_id: 't1',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID },
+  }
+  caseC.livePanes.set('p1', pC)
+  caseC.screens.set('p1', '')
+  caseC.observe(caseC.snapOf([pC]), [caseC.itemFor('p1', 'C')], new Map(), new Map())
+  await caseC.flush()
+  caseC.advance(15_000)
+  caseC.observe(caseC.snapOf([pC]), [caseC.itemFor('p1', 'C')], new Map(), new Map())
+  await caseC.flush()
+  caseC.advance(4_000)
+  caseC.observe(caseC.snapOf([pC]), [caseC.itemFor('p1', 'C')], new Map(), new Map())
+  await caseC.flush()
+  expect(caseC.reads).toHaveLength(2)
+  expect(caseC.sent).toEqual([])
+
+  // Case D: ask mode makes zero reads and sends nothing.
+  const caseD = unitHarness('ask', 0)
+  caseD.observe(caseD.snapOf([]), [], new Map(), new Map())
+  const pD: HerdrPane = {
+    pane_id: 'p1',
+    terminal_id: 't1',
+    agent: 'claude',
+    agent_status: 'idle',
+    agent_session: { value: SID },
+  }
+  caseD.livePanes.set('p1', pD)
+  caseD.screens.set('p1', '')
+  caseD.observe(caseD.snapOf([pD]), [caseD.itemFor('p1', 'D')], new Map(), new Map())
+  await caseD.flush()
+  caseD.observe(caseD.snapOf([pD]), [caseD.itemFor('p1', 'D')], new Map(), new Map())
+  await caseD.flush()
+  expect(caseD.reads).toEqual([])
+  expect(caseD.sent).toEqual([])
+})

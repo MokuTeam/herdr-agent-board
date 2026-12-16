@@ -162,8 +162,10 @@ export async function waitReady(
   const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now })
   let confirms = 0
   let lastConfirm: number | null = null
+  let idleUnconfirmed = false
   const since = now()
   for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
+    idleUnconfirmed = false
     const p = await io.pane(pane)
     if (!p) return 'timeout'
     if (p.agent !== 'claude') {
@@ -185,6 +187,10 @@ export async function waitReady(
           continue
         }
         if (resumeQuestion(screen) !== null) return 'blocked'
+        if (!resume.answered && inputDraft(screen) === null) {
+          idleUnconfirmed = true
+          continue
+        }
       }
       return 'ready'
     }
@@ -202,7 +208,7 @@ export async function waitReady(
     confirms++
     lastConfirm = now()
   }
-  return 'timeout'
+  return idleUnconfirmed ? 'ready' : 'timeout'
 }
 
 export function wakeProfileFor(

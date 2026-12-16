@@ -3,9 +3,11 @@
 // launch from the archive or a fork, `spawn-agent --resume`, a move to Claude. One per wait. Its
 // answer goes to wake.log, whichever process waits: the board's launcher drops what spawn-agent
 // writes to stderr. When `resumeLarge` is `summary` or `full`, it reads `blocked`, `idle` and
-// `done` screens (herdr can report `idle` while the question is up, #1293); in `ask`, it reads nothing.
+// `done` screens (herdr can report `idle` while the question is up, #1293); before an answer,
+// idle/done waits stay pending until the input box is drawn or the question appears (#1295). In `ask`, it reads nothing.
 import { wakeLog } from '../../adapters/wake-files.ts'
 import { compacting, resumeQuestion } from '../../core/dialogs/claude-resume.ts'
+import { inputDraft } from '../../core/dialogs/input-box.ts'
 import type { ResumeLarge } from '../../core/wake/config.ts'
 
 /** Keys for one question at most: a digit that only moved the cursor takes Enter after it. */
@@ -88,17 +90,23 @@ export function largeResume(io: ResumeIo, pane: string, o: ResumeAnswer & { now(
 
   return {
     answers,
+    get answered() {
+      return first !== null
+    },
     answer,
     hold,
     /** Both, for a wait with no dialogs of its own to tell apart first. */
-    async step(status: string | undefined): Promise<number | 'blocked' | null> {
+    async step(status: string | undefined): Promise<number | 'blocked' | 'waiting' | null> {
       const held = await hold(status)
       if (held !== null) return held
       if (!answers || (status !== 'blocked' && status !== 'idle' && status !== 'done')) return null
       const screen = await io.screen(pane)
       const answered = await answer(screen)
       if (answered !== null) return answered
-      return resumeQuestion(screen) !== null ? 'blocked' : null
+      if (resumeQuestion(screen) !== null) return 'blocked'
+      return (status === 'idle' || status === 'done') && first === null && inputDraft(screen) === null
+        ? 'waiting'
+        : null
     },
   }
 }

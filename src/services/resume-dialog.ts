@@ -24,6 +24,7 @@ import {
 /** Longer than MAX_KEYS * (SETTLE_MS + 1.5 s) so active wake/spawn waits answer before the safety net keys. */
 export const RESUME_STAND_MS = 20_000
 const STARTUP_WINDOW_MS = 15_000
+const PROBE_INTERVAL_MS = 3_000
 const MAX_STARTUP_PROBES = 5
 const MAX_IN_FLIGHT = 4
 const CONFIRM_WINDOW_MS = 15_000
@@ -36,6 +37,7 @@ interface PaneState {
   phase: PanePhase
   startedAt: number
   probes: number
+  lastProbeAt: number | null
   maxProbes: number
   questionSince: number | null
   confirmAt: number
@@ -190,12 +192,12 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
       }
       if (!readyToAnswer) {
         st.probes++
+        st.lastProbeAt = ports.now()
         const screen = await ports.read(pane.pane_id)
         if (states.get(pane.pane_id) !== st) return
         if (resumeQuestion(screen) === null) {
           if (
             inputDraft(screen) !== null ||
-            pane.agent_session?.value ||
             st.probes >= st.maxProbes ||
             ports.now() - st.startedAt >= STARTUP_WINDOW_MS
           ) {
@@ -216,7 +218,12 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
       }
       await answerOnce(pane, st, item)
     } catch {
-      if (states.get(pane.pane_id) === st && !confirming && !readyToAnswer && st.probes >= st.maxProbes)
+      if (
+        states.get(pane.pane_id) === st &&
+        !confirming &&
+        !readyToAnswer &&
+        (st.probes >= st.maxProbes || ports.now() - st.startedAt >= STARTUP_WINDOW_MS)
+      )
         st.phase = 'settled'
     } finally {
       st.inFlight = false
@@ -247,6 +254,7 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
           phase: alreadyRunning ? 'settled' : 'starting',
           startedAt: now,
           probes: 0,
+          lastProbeAt: null,
           maxProbes: primed ? MAX_STARTUP_PROBES : 1,
           questionSince: null,
           confirmAt: 0,
@@ -270,8 +278,9 @@ export function resumeLargeObserver(deps: Pick<Deps, 'cfg'>, overrides: Partial<
       if (confirmedByBoard && st.questionSince === null && st.phase !== 'confirm') st.questionSince = now
       const confirming = st.phase === 'confirm'
       const readyToAnswer = !confirming && st.questionSince !== null && now - st.questionSince >= standMs
+      const probeDue = st.lastProbeAt === null || now - st.lastProbeAt >= PROBE_INTERVAL_MS
       const needsInitialProbe =
-        !confirming && st.questionSince === null && st.phase === 'starting' && hint === undefined
+        !confirming && st.questionSince === null && st.phase === 'starting' && hint === undefined && probeDue
       if (!confirming && !readyToAnswer && !needsInitialProbe) continue
       if (inFlightCount >= MAX_IN_FLIGHT) continue
       if (ports.paneBusy(p.pane_id) || ports.launchBusy(p.pane_id)) continue
