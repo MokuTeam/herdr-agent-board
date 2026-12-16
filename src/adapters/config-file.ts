@@ -13,6 +13,7 @@ import { limitText, parseCompactLimit } from '../core/compact.ts'
 import { decisionsConfig } from '../core/decisions.ts'
 import { switched, withField } from '../core/feature-switch.ts'
 import { isFoldMode } from '../core/fold-mode.ts'
+import { SUB_ID } from '../core/sub-lanes.ts'
 import { LANGUAGES } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { profileCommand } from '../core/launch/spawn-args.ts'
@@ -486,7 +487,7 @@ export function editThreads(body: unknown): EditResult & { on?: boolean } {
 }
 
 /** The switches `editFeatures` takes (#596). */
-export const FEATURE_SWITCHES = ['watches', 'decisions', 'decisionsDefaults', 'journal'] as const
+export const FEATURE_SWITCHES = ['watches', 'decisions', 'decisionsDefaults', 'journal', 'subLanes'] as const
 
 /**
  * Watches (#486), decisions (#487) and the away journal (#489) from Settings (#596): { watches?,
@@ -504,7 +505,7 @@ export function editFeatures(body: unknown): EditResult {
   return editConfig(raw => {
     const owned = masterOwnedEdit(raw)
     if (owned) return owned
-    for (const key of ['watches', 'decisions', 'journal'] as const) {
+    for (const key of ['watches', 'decisions', 'journal', 'subLanes'] as const) {
       if (typeof b[key] !== 'boolean') continue
       const next = switched(raw[key], b[key])
       if (next === undefined) delete raw[key]
@@ -1098,7 +1099,51 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       if (i < 0) return { ok: false, error: t('err.cat.missing', { id: String(b.id) }) }
       cats.splice(i, 1)
       for (const card of allCards().values())
-        if (card.key && card.category === b.id) writeCard(card.key, { category: '' })
+        if (card.key && card.category === b.id)
+          writeCard(card.key, { category: '', ...(card.subLane !== undefined && { subLane: '' }) })
+      break
+    }
+    // Sub-lanes of a lane (#1251): { op, id: the lane, sub, title?, color?, paths? }.
+    case 'sub-create':
+    case 'sub-update':
+    case 'sub-delete': {
+      const cat = find(b.id)
+      if (!cat) return { ok: false, error: t('err.cat.missing', { id: String(b.id) }) }
+      const sub = String(b.sub ?? '')
+        .trim()
+        .toLowerCase()
+      if (!SUB_ID.test(sub)) return { ok: false, error: t('err.cat.id') }
+      const subs: Raw[] = Array.isArray(cat.subLanes) ? [...cat.subLanes] : []
+      const at = subs.findIndex(s => editable(s) && s.id === sub)
+      if (b.op === 'sub-create') {
+        if (at >= 0) return { ok: false, error: t('err.cat.exists', { id: sub }) }
+        subs.push({
+          id: sub,
+          title: cleanTitle(b.title) || sub,
+          ...(validColor(b.color) && { color: String(b.color) }),
+          ...(cleanPaths(b.paths)?.length && { paths: cleanPaths(b.paths) }),
+        })
+      } else if (at < 0) return { ok: false, error: t('err.cat.missing', { id: `${String(b.id)}/${sub}` }) }
+      else if (b.op === 'sub-update') {
+        const s = subs[at] as Raw
+        if (b.title !== undefined) {
+          if (!cleanTitle(b.title)) return { ok: false, error: t('err.cat.emptyTitle') }
+          s.title = cleanTitle(b.title)
+        }
+        if (b.color !== undefined && validColor(b.color)) s.color = String(b.color)
+        if (b.paths !== undefined) {
+          const paths = cleanPaths(b.paths)
+          if (paths?.length) s.paths = paths
+          else if (paths) delete s.paths
+        }
+      } else {
+        // Its cards go back to the lane itself.
+        subs.splice(at, 1)
+        for (const card of allCards().values())
+          if (card.key && card.category === cat.id && card.subLane === sub) writeCard(card.key, { subLane: '' })
+      }
+      if (subs.length) cat.subLanes = subs
+      else delete cat.subLanes
       break
     }
     case 'order': {
