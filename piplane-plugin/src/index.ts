@@ -60,6 +60,13 @@ const parameters = obj({
 
 type UiOf = Pick<PluginContext, 'ui'>['ui']
 
+/** A short stable key for a conversation, for a panel key. */
+function keyOf(conversation: string): string {
+  let h = 2166136261
+  for (const ch of conversation) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0
+  return h.toString(36)
+}
+
 /** Largest file the tool reads; the hub's own limit (25 MB by default) still applies. */
 const MAX_FILE_BYTES = 25 * 1024 * 1024
 const home = homedir()
@@ -101,6 +108,8 @@ export const createPlugin: PluginFactory = () => {
   let service: PluginServiceContext | undefined
   // The panels of each session that showed its tab: the service changes them from the hub's side.
   const uis = new Map<string, UiOf>()
+  /** The chat panel each session shows now, by its key. */
+  const shownPanels = new Map<string, string>()
   let pending: ReturnType<typeof setTimeout> | undefined
 
   async function panels(address: string, ui: UiOf, values: Readonly<Record<string, unknown>>): Promise<void> {
@@ -156,8 +165,11 @@ export const createPlugin: PluginFactory = () => {
         },
       ],
     }
+    // One panel per conversation: the page keeps a chat's rows for as long as its panel lives, so a
+    // switch to another conversation gets a fresh panel instead of rows mixed with the last one.
+    const chatKey = `chat-${keyOf(shown)}`
     const chat: UiPanel = {
-      id: 'chat',
+      id: chatKey,
       title: team ? team.label(shown) : 'Team chat',
       rows: [],
       fill: true,
@@ -176,7 +188,10 @@ export const createPlugin: PluginFactory = () => {
       },
     }
     await ui.panel('team', top)
-    await ui.panel('chat', chat)
+    const before = shownPanels.get(address) ?? 'chat'
+    if (before !== chatKey) await ui.panel(before, null)
+    shownPanels.set(address, chatKey)
+    await ui.panel(chatKey, chat)
     // piplane refuses the channel's document while the session's switch is off.
     if (team && service && b.connected)
       await commitChat(address, team.chat(shown)).catch(err => console.log(`mokuboard: chat not drawn: ${String(err)}`))

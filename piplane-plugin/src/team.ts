@@ -106,6 +106,11 @@ export interface Saved {
   roster: RosterPeer[]
   convs: Record<string, Conv>
   outbox: OutItem[]
+  /**
+   * The next message number, one sequence for every conversation on this machine: a chat row's id
+   * is `m<number>`, and the page keeps rows by id, so two conversations must never share one.
+   */
+  nextN?: number
 }
 
 export interface Conv {
@@ -212,6 +217,7 @@ export class TeamService {
 
   async start(): Promise<void> {
     this.saved = (await this.host.load()) ?? this.saved
+    if (this.saved.nextN === undefined) this.renumber()
     for (const role of ROLES) {
       const m = this.saved.members[role]
       const raw = m && (await this.host.secrets.get(KEY_SECRET[role]))
@@ -309,7 +315,10 @@ export class TeamService {
       onState: f => this.settle(f.id, f.state),
       onRefused: (id, code) => {
         const up = this.uploads.get(id)
-        if (up) return up.done(`the hub refused the file (${code})`)
+        if (up) {
+          up.done(`the hub refused the file (${code})`)
+          return
+        }
         this.settle(id, 'refused')
       },
       unsettled: () => this.saved.outbox.filter(o => o.role === role).map(o => o.env),
@@ -401,12 +410,25 @@ export class TeamService {
   }
 
   private addRow(c: Conv, row: Omit<Row, 'n'>): Row {
-    const r: Row = { ...row, n: c.nextN++ }
+    const n = this.saved.nextN ?? 1
+    this.saved.nextN = n + 1
+    c.nextN = n + 1
+    const r: Row = { ...row, n }
     c.rows.push(r)
     // shortcut: a conversation keeps its newest MAX_ROWS lines in one JSON file; move to SQLite if teams talk more.
     if (c.rows.length > MAX_ROWS) c.rows.splice(0, c.rows.length - MAX_ROWS)
     c.lastAt = this.host.now()
     return r
+  }
+
+  /** Gives every kept row a number of one sequence across conversations, oldest first (state from before nextN). */
+  private renumber(): void {
+    const all = Object.values(this.saved.convs).flatMap(c => c.rows)
+    all.sort((a, b) => a.at - b.at || a.n - b.n)
+    all.forEach((r, i) => {
+      r.n = i + 1
+    })
+    this.saved.nextN = all.length + 1
   }
 
   rows(key: string): Row[] {
@@ -570,7 +592,10 @@ export class TeamService {
   private onBlob(live: Live, f: { t: 'blob_have' | 'blob_ready' | 'blob_data'; id: string; have?: number }): void {
     const up = this.uploads.get(f.id)
     if (!up) return
-    if (f.t === 'blob_ready') return up.done()
+    if (f.t === 'blob_ready') {
+      up.done()
+      return
+    }
     if (f.t !== 'blob_have' || typeof f.have !== 'number') return
     // The first answer says where the hub stands (a resume).
     if (!up.opened || f.have > up.sent) {

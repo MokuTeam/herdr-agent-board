@@ -262,4 +262,14 @@ describe('the plugin against the real hub', () => {
     await until(() => w.blocks.length === 1)
     expect(w.blocks[0]?.text).toContain('(mention)')
   })
+  test('message numbers are one sequence across conversations, so two chats never share a row id', async () => {
+    const w = await setup({ connected: true, conversation: '*' })
+    await w.team.sendAsPerson(`${TEAM}/${GENERAL}`, 'in the team chat')
+    const pair = await w.team.sendAsPerson(`${w.benKey.pub}/${GENERAL}`, 'just to Ben')
+    expect(pair).toMatchObject({ ok: true, n: 2 })
+    const ids = [...w.team.chat(`${TEAM}/${GENERAL}`).rows, ...w.team.chat(`${w.benKey.pub}/${GENERAL}`).rows].map(
+      r => r.id,
+    )
+    expect(new Set(ids).size).toBe(ids.length)
+  })
 })
